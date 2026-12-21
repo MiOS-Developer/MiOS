@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: task_3658 -- the getty@tty3..6 duplicates are gone, the kept copy resolves, ceilings were lowered.
+# AI-hint: task_3658 -- only getty@tty2 retains the /dev/null mask and file ceilings were lowered.
 # AI-related: usr/share/mios/mios.toml, docs/agy/w10-live-boot/overlay/etc/systemd/system/
-import os, tomllib, unittest
+import os, tempfile, tomllib, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -9,6 +9,10 @@ UNITS = ROOT / "docs/agy/w10-live-boot/overlay/etc/systemd/system"
 with open(ROOT / "usr/share/mios/mios.toml", "rb") as fh:
     CFG = tomllib.load(fh)
 LEG = CFG["legibility"]
+
+def has_tty2_mask(directory):
+    unit = directory / "getty@tty2.service"
+    return unit.is_symlink() and os.readlink(unit) == "/dev/null"
 
 def duplicate_names(directory):
     seen, dups = {}, []
@@ -23,8 +27,24 @@ class DeleteExact(unittest.TestCase):
     def test_no_identical_getty_copies(self):
         self.assertEqual(duplicate_names(UNITS), [])
 
-    def test_kept_copy_resolves(self):
-        self.assertTrue((UNITS / "getty@tty2.service").is_symlink())
+    def test_tty2_mask_targets_dev_null(self):
+        self.assertTrue(has_tty2_mask(UNITS))
+
+    def test_rejects_wrong_tty2_target(self):
+        for target in ("/dev/zero", "/dev/./null"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory(prefix="mios-tty2-") as d:
+                units = Path(d)
+                (units / "getty@tty2.service").symlink_to(target)
+                self.assertFalse(has_tty2_mask(units))
+
+    def test_detects_duplicate_getty_mask(self):
+        with tempfile.TemporaryDirectory(prefix="mios-tty2-") as d:
+            units = Path(d)
+            (units / "getty@tty2.service").symlink_to("/dev/null")
+            self.assertTrue(has_tty2_mask(units))
+            self.assertEqual(duplicate_names(units), [])
+            (units / "getty@tty3.service").symlink_to("/dev/null")
+            self.assertEqual(duplicate_names(units), ["getty@tty3.service"])
 
     def test_tracked_files_ceiling_lowered(self):
         self.assertLessEqual(LEG["max_tracked_files"], 4584)
@@ -33,8 +53,7 @@ class DeleteExact(unittest.TestCase):
         self.assertLessEqual(LEG["file_budget"]["domains"]["docs"]["max_files"], 680)
 
     def test_negative_detector_sees_a_planted_copy(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(prefix="mios-tty2-") as d:
             d = Path(d)
             (d / "getty@tty2.service").write_text("x")
             (d / "getty@tty3.service").write_text("x")

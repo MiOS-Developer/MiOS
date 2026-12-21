@@ -726,8 +726,6 @@ def workspace_inventory(frame, directory, now=None):
                 latest[key] = row
         except (OSError, ValueError, TypeError, KeyError):
             continue
-    if not latest and not any(str(r.get("source", "")).startswith("workspace/") for r in frame.get("sources", [])):
-        return frame
     result = dict(frame)
     # The long-lived observer may already contain the previous workspace sample.
     # Rebuild those rows from current receipts so a dropped peer cannot stay green.
@@ -739,6 +737,10 @@ def workspace_inventory(frame, directory, now=None):
     live = {key for key, a in agents.items() if a.get("online") is True and not a.get("stale")}
     members = {}
     partial = not latest
+    workspace_peer_status = "unverified"
+    if not latest:
+        sources.append(dict(source="workspace/peer-link", kind="mcp", state="unavailable"))
+        errors.append(dict(source="workspace/peer-link", error="no verified workspace peer receipt"))
     for row in latest.values():
         source = "workspace/" + row["peer"]
         ready = (0 <= now - row["sampled"] <= 20 and row["head"] in live
@@ -775,9 +777,11 @@ def workspace_inventory(frame, directory, now=None):
                 members[who] = agents[who]
     children = [r for r in frame.get("subagents", []) if independent(r) and r.get("agent_id") not in members]
     children.extend(dict(a) for a in members.values() if a["workspace_role"] == "worker")
+    if latest:
+        workspace_peer_status = "partial" if partial else "ready"
     result.update(agents=list(agents.values()), sources=sources, errors=errors, subagents=children,
                   agent_total=len(agents), online_total=sum(a.get("online") is True and not a.get("stale") for a in agents.values()),
-                  workspace_total=len(members), workspace_partial=partial,
+                  workspace_total=len(members), workspace_partial=partial, workspace_peer_status=workspace_peer_status,
                   workspace_workers=sum(a["workspace_role"] == "worker" for a in members.values()))
     return result
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Asserts the streaming port and firewall projections: [ports.categories.stream] is Sunshine's own offset table plus Valve's pinned Steam Remote Play ports, every stream port is either opened by a [streaming.hosts.*] surface or declared local-only (the Sunshine web UI never reaches the tailnet), the committed firewalld services are exactly those ports, the allowance unit runs on every host after role-apply, none of the ports joins the public firewalld or Windows exposure lists, and the Sunshine Quadlet binds the SSOT base port.
-# AI-related: usr/share/mios/mios.toml, usr/lib/firewalld/services/mios-sunshine.xml, usr/lib/firewalld/services/mios-steam-remote-play.xml, usr/lib/systemd/system/mios-stream-firewall.service, usr/share/containers/systemd/users/mios-sunshine.container, tools/native/mios-gen/src/stream_hosts.rs
+# AI-related: usr/share/mios/mios.toml, usr/lib/firewalld/services/mios-sunshine.xml, usr/lib/firewalld/services/mios-steam-remote-play.xml, usr/lib/systemd/system/mios-stream-firewall.service, tools/native/mios-gen/src/stream_hosts.rs
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import sys
 import tomllib

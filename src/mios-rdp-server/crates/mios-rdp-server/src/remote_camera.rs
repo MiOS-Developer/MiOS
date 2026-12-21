@@ -1033,7 +1033,8 @@ mod tests {
         let negotiated=DrdynvcClientPdu::Capabilities(CapabilitiesResponsePdu::new(CapsVersion::V1));
         server.process(&ironrdp_core::encode_vec(&negotiated).unwrap()).unwrap();
         server.create_channel(camera()).unwrap();
-        assert!(server.process(&data(0)).is_err(),"an unopened live channel is not retired");
+        // Upstream holds (never delivers) bounded data sent before the Create Response.
+        assert!(server.process(&data(0)).unwrap().is_empty(),"an unopened live channel holds data, it does not deliver it");
         assert!(server.close_channel(0).is_some());
         assert!(server.process(&data(0)).unwrap().is_empty());
         let fragmented=ironrdp_core::encode_vec(&DrdynvcClientPdu::Data(DrdynvcDataPdu::DataFirst(DataFirstPdu::new(0,100,vec![1])))).unwrap();
@@ -1041,7 +1042,7 @@ mod tests {
         assert!(server.process(&data(100)).is_err());
         server.create_channel(camera()).unwrap();
         assert!(server.process(&data(0)).unwrap().is_empty(),"retired data cannot reach a replacement channel");
-        assert!(server.process(&data(1)).is_err(),"replacement channel still requires its normal open handshake");
+        assert!(server.process(&data(1)).unwrap().is_empty(),"a replacement channel holds data until its open handshake");
     }
     use ironrdp_core::encode_vec;
     use ironrdp_dvc::DrdynvcClient;

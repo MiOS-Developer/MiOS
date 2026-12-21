@@ -257,6 +257,10 @@ fn refusal(id: &InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
     if keys.iter().any(|k| (0x140..=0x14f).contains(k)) {
         return Some("tablet or touch digitizer buttons (BTN_TOOL_*, BTN_TOUCH, BTN_STYLUS): not a controller");
     }
+    id_refusal(id)
+}
+/// The exclusions the ids alone decide (EVIOCGID, or a HID device's HID_ID), whatever the node reports.
+fn id_refusal(id: &InputId) -> Option<&'static str> {
     // This keyboard's auxiliary HID interface advertises a joystick but no typing keys. Preserve the legacy daemon's
     // hardware exclusion; evdev shape and ID_INPUT_JOYSTICK alone cannot distinguish it.
     if id.vendor == 0x04d9 && id.product == 0xa293 {
@@ -271,6 +275,143 @@ fn refusal(id: &InputId, keys: &[u16], abs: &[u16]) -> Option<&'static str> {
         );
     }
     None
+}
+// --- The pad's raw HID node. The grab (EVIOCGRAB) holds only the evdev node; hidraw has nothing like it. Steam Input
+// and SDL's HIDAPI read a DualSense (and every pad Steam's udev rules tag uaccess) through its hidraw node, and they
+// read this bridge's mios-vctl clone too: every press arrives twice, and the presses the bridge keeps for the desktop
+// (Guide, the capture chords, cursor mode) reach the game anyway. While the bridge owns pads (exclusive_grab), udev
+// (72-mios-input-hidraw.rules) asks `mios-inputd hidraw-claim` about each uaccess hidraw node and takes the session's
+// access away from the ones that belong to a pad.
+
+/// A sysfs capability mask (`capabilities/key`, `capabilities/abs`): hex words of the kernel's word size, most
+/// significant first; the bits set. A word that is not hex reads as empty.
+pub fn sysfs_mask_bits(mask: &str) -> Vec<u16> {
+    let words: Vec<u64> = mask
+        .split_whitespace()
+        .rev()
+        .map(|w| u64::from_str_radix(w, 16).unwrap_or(0))
+        .collect();
+    (0..words.len() * 64)
+        .filter(|n| words[n / 64] & (1 << (n % 64)) != 0)
+        .map(|n| n as u16)
+        .collect()
+}
+/// The top-level Application collections of a HID report descriptor, as (usage page, usage), in order. Usage Page is
+/// a global item (Push/Pop keep a stack of it); a 4-byte Usage carries its own page in its high half; local items end
+/// at each main item. Long items are skipped; a truncated item ends the walk.
+pub fn hid_applications(desc: &[u8]) -> Vec<(u16, u16)> {
+    let (mut page, mut pages, mut usages, mut depth, mut out) = (0u16, vec![], vec![], 0usize, vec![]);
+    let mut i = 0;
+    while i < desc.len() {
+        let prefix = desc[i];
+        if prefix == 0xfe {
+            // Long item: size, tag, data.
+            let size = desc.get(i + 1).copied().unwrap_or(0) as usize;
+            i += 3 + size;
+            continue;
+        }
+        let size = [0, 1, 2, 4][(prefix & 3) as usize];
+        let Some(data) = desc.get(i + 1..i + 1 + size) else { break };
+        let value = data.iter().rev().fold(0u32, |v, b| (v << 8) | u32::from(*b));
+        match (prefix >> 2) & 3 {
+            0 => {
+                match prefix >> 4 {
+                    // Collection: depth 0 and type Application (1) is a top-level application.
+                    0xa => {
+                        if depth == 0 && value == 1 {
+                            if let Some(&(p, u)) = usages.first() {
+                                out.push((p, u));
+                            }
+                        }
+                        depth += 1;
+                    }
+                    0xc => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                usages.clear();
+            }
+            1 => match prefix >> 4 {
+                0 => page = value as u16,
+                0xa => pages.push(page),
+                0xb => page = pages.pop().unwrap_or(page),
+                _ => {}
+            },
+            2 if prefix >> 4 == 0 => usages.push(if size == 4 {
+                ((value >> 16) as u16, value as u16)
+            } else {
+                (page, value as u16)
+            }),
+            _ => {}
+        }
+        i += 1 + size;
+    }
+    out
+}
+/// Why the session must not read the hidraw node of this HID device beside the bridge, or None. `hid` is the node's
+/// HID device directory (`/sys/class/hidraw/hidrawN/device`). When the device already has input nodes, they decide:
+/// the raw node is held back only when one of them is a controller the bridge owns (the same `refusal` Device::open
+/// applies), so a flight stick or a keyboard's HID interface stays readable. hid-playstation and hid-nintendo register
+/// hidraw before their input nodes, so a device with none yet is decided by its report descriptor (a top-level Generic
+/// Desktop Game Pad or Joystick application, ids not refused); the rules replay the hidraw node once an input node
+/// exists, and the input nodes decide then.
+pub fn hidraw_claim(hid: &Path) -> Option<String> {
+    let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    let hex = |p: PathBuf| u16::from_str_radix(read(p).trim(), 16).unwrap_or(0);
+    let mut inputs: Vec<PathBuf> = std::fs::read_dir(hid.join("input"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("input")))
+        .collect();
+    inputs.sort();
+    if !inputs.is_empty() {
+        return inputs.iter().find_map(|node| {
+            let name = read(node.join("name")).trim().to_owned();
+            if name.starts_with(VIRTUAL_PREFIX) || name.starts_with("mios-input-fixture-") {
+                return None;
+            }
+            let id = InputId {
+                bustype: hex(node.join("id/bustype")),
+                vendor: hex(node.join("id/vendor")),
+                product: hex(node.join("id/product")),
+                ..InputId::default()
+            };
+            let keys = sysfs_mask_bits(&read(node.join("capabilities/key")));
+            let abs = sysfs_mask_bits(&read(node.join("capabilities/abs")));
+            refusal(&id, &keys, &abs)
+                .is_none()
+                .then(|| format!("{name} ({:04x}:{:04x}) is a controller the bridge owns", id.vendor, id.product))
+        });
+    }
+    // HID_ID=<bus>:<vendor, 8 hex>:<product, 8 hex>
+    let uevent = read(hid.join("uevent"));
+    let ids: Vec<u32> = uevent
+        .lines()
+        .find_map(|l| l.strip_prefix("HID_ID="))
+        .map(|v| v.split(':').map(|x| u32::from_str_radix(x.trim(), 16).unwrap_or(0)).collect())
+        .unwrap_or_default();
+    let id = InputId {
+        bustype: ids.first().copied().unwrap_or(0) as u16,
+        vendor: ids.get(1).copied().unwrap_or(0) as u16,
+        product: ids.get(2).copied().unwrap_or(0) as u16,
+        ..InputId::default()
+    };
+    if id_refusal(&id).is_some() {
+        return None;
+    }
+    let desc = std::fs::read(hid.join("report_descriptor")).unwrap_or_default();
+    hid_applications(&desc)
+        .into_iter()
+        .find(|&(page, usage)| page == 0x01 && (usage == 0x04 || usage == 0x05))
+        .map(|(_, usage)| {
+            format!(
+                "report descriptor: Generic Desktop {} application ({:04x}:{:04x}), input nodes not registered yet",
+                if usage == 0x05 { "Game Pad" } else { "Joystick" },
+                id.vendor,
+                id.product
+            )
+        })
 }
 // --- Force feedback (rumble) through the virtual pad clone. A game uploads, plays and erases effects on the clone; the
 // kernel hands those to the clone's uinput owner (this bridge), which replays them on the grabbed physical pad.
@@ -2066,17 +2207,8 @@ mod device_class_tests {
     //! Which evdev nodes the bridge may own, from the ids and capabilities real drivers report.
     use super::*;
 
-    /// A sysfs capability mask (`capabilities/key` and friends): hex words, most significant first.
     fn sysfs_bits(mask: &str) -> Vec<u16> {
-        let words: Vec<u64> = mask
-            .split_whitespace()
-            .rev()
-            .map(|w| u64::from_str_radix(w, 16).unwrap())
-            .collect();
-        (0..words.len() * 64)
-            .filter(|n| words[n / 64] & (1 << (n % 64)) != 0)
-            .map(|n| n as u16)
-            .collect()
+        sysfs_mask_bits(mask)
     }
     fn id(bustype: u16, vendor: u16, product: u16) -> InputId {
         InputId {
@@ -3531,6 +3663,27 @@ mod xbox_gip_rule_tests {
     }
 
     #[test]
+    fn a_preloaded_xone_transport_is_not_enough_if_either_probe_fails() {
+        for module in ["xone_gip_gamepad", "xone_wired"] {
+            let sys = Sysfs::new(true, true);
+            // The transport still exists in sysfs, but one module probe fails
+            // (e.g. the gamepad driver is missing or its signature is rejected).
+            std::fs::write(
+                sys.root.path().join("modprobe"),
+                format!("#!/bin/sh\nfor arg; do [ \"$arg\" != {module} ] || exit 1; done\n"),
+            )
+            .unwrap();
+            for action in ["add", "change", "bind"] {
+                let (ran, rebound, writes) = sys.deliver(action, "xpad");
+                assert!(ran && !rebound, "{module}/{action}");
+                assert_eq!(writes, Writes::default(), "{module}/{action}");
+                assert_eq!(sys.driver().as_deref(), Some("xpad"));
+                assert!(sys.markers().is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_refused_handover_is_tried_once_and_gives_the_pad_back_to_xpad() {
         // xone-wired refuses the interface (a GIP pad from a vendor xpad knows and xone does not): the fallback
         // binds xpad again, which is itself a "bind" event of an xpad-held GIP interface. Without a guard the rule
@@ -3752,5 +3905,121 @@ mod login_output_tests {
         .unwrap();
         assert_eq!(ledger(pad_file.path()), app);
         assert_eq!(ledger(pointer_file.path()), mouse);
+    }
+}
+
+#[cfg(test)]
+mod hidraw_claim_tests {
+    //! Which raw HID nodes udev keeps the session off while the bridge owns the pads (72-mios-input-hidraw.rules).
+    use super::*;
+
+    /// The start of a DualSense's report descriptor: Generic Desktop, Game Pad, Collection (Application), its first
+    /// report's axes, then End Collection.
+    const DUALSENSE: &[u8] = &[
+        0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75,
+        0x08, 0x95, 0x02, 0x81, 0x02, 0xc0,
+    ];
+    /// A flight stick: Generic Desktop, Joystick.
+    const STICK: &[u8] = &[0x05, 0x01, 0x09, 0x04, 0xa1, 0x01, 0x09, 0x30, 0x81, 0x02, 0xc0];
+    /// A keyboard, a Consumer Control and a vendor application: none of them a pad.
+    const KEYBOARD: &[u8] = &[
+        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x81, 0x02, 0xc0, 0x05, 0x0c, 0x09,
+        0x01, 0xa1, 0x01, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0xc0,
+    ];
+
+    #[test]
+    fn report_descriptor_applications_follow_the_hid_item_rules() {
+        assert_eq!(hid_applications(DUALSENSE), [(0x01, 0x05)]);
+        assert_eq!(hid_applications(KEYBOARD), [(0x01, 0x06), (0x0c, 0x01), (0xff00, 0x01)]);
+        // A nested (physical) collection is not an application; the next top-level one after both End Collections is.
+        assert_eq!(
+            hid_applications(&[
+                0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0xc0, 0xc0, 0x09, 0x04, 0xa1, 0x01, 0xc0
+            ]),
+            [(0x01, 0x05), (0x01, 0x04)]
+        );
+        // Pop restores the pushed Usage Page.
+        assert_eq!(
+            hid_applications(&[0x05, 0x01, 0xa4, 0x05, 0x0c, 0xb4, 0x09, 0x05, 0xa1, 0x01, 0xc0]),
+            [(0x01, 0x05)]
+        );
+        // A 4-byte Usage names its own page (0x0001:0x0005), whatever the Usage Page item says.
+        assert_eq!(
+            hid_applications(&[0x05, 0x0c, 0x0b, 0x05, 0x00, 0x01, 0x00, 0xa1, 0x01, 0xc0]),
+            [(0x01, 0x05)]
+        );
+        // A long item is skipped whole; a truncated item ends the walk.
+        assert_eq!(
+            hid_applications(&[0xfe, 0x02, 0x10, 0xaa, 0xbb, 0x05, 0x01, 0x09, 0x05, 0xa1, 0x01, 0xc0]),
+            [(0x01, 0x05)]
+        );
+        assert_eq!(hid_applications(&[0x05, 0x01, 0x09, 0x05, 0xa1]), []);
+        // Usages before a main item that is not a Collection never name a later application.
+        assert_eq!(hid_applications(&[0x05, 0x01, 0x09, 0x05, 0x81, 0x02, 0xa1, 0x01, 0xc0]), []);
+    }
+
+    /// A HID device directory as sysfs shows it: uevent (HID_ID), report_descriptor and input/inputN nodes with name,
+    /// id/* and capabilities/{key,abs}.
+    struct Hid(tempfile::TempDir);
+    impl Hid {
+        fn new(hid_id: &str, desc: &[u8]) -> Self {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("uevent"), format!("DRIVER=hid-generic\nHID_ID={hid_id}\nHID_NAME=pad\n"))
+                .unwrap();
+            std::fs::write(d.path().join("report_descriptor"), desc).unwrap();
+            Self(d)
+        }
+        fn input(&self, n: u32, name: &str, vendor: &str, product: &str, key: &str, abs: &str) -> &Self {
+            let p = self.0.path().join(format!("input/input{n}"));
+            std::fs::create_dir_all(p.join("id")).unwrap();
+            std::fs::create_dir_all(p.join("capabilities")).unwrap();
+            std::fs::write(p.join("name"), format!("{name}\n")).unwrap();
+            std::fs::write(p.join("id/bustype"), "0005\n").unwrap();
+            std::fs::write(p.join("id/vendor"), format!("{vendor}\n")).unwrap();
+            std::fs::write(p.join("id/product"), format!("{product}\n")).unwrap();
+            std::fs::write(p.join("capabilities/key"), format!("{key}\n")).unwrap();
+            std::fs::write(p.join("capabilities/abs"), format!("{abs}\n")).unwrap();
+            self
+        }
+        fn claim(&self) -> Option<String> {
+            hidraw_claim(self.0.path())
+        }
+    }
+    const PAD_KEY: &str = "7fdb000000000000 0 0 0 0";
+    const PAD_ABS: &str = "3003f";
+
+    #[test]
+    fn a_dualsense_raw_node_is_the_bridges_before_and_after_its_input_nodes_register() {
+        // hid-playstation registers hidraw first: no input nodes yet, so the descriptor's Game Pad decides.
+        let ds = Hid::new("0005:0000054C:00000CE6", DUALSENSE);
+        assert!(ds.claim().is_some_and(|w| w.contains("Game Pad") && w.contains("054c:0ce6")));
+        // Then its three input nodes: the touchpad and the motion sensors are refused, the gamepad node is owned.
+        ds.input(14, "DualSense Wireless Controller Touchpad", "054c", "0ce6", "2420 10000 0 0 0 0", "260800000000003")
+            .input(15, "DualSense Wireless Controller Motion Sensors", "054c", "0ce6", "0", "3f");
+        assert_eq!(ds.claim(), None, "touchpad and motion sensors alone are not a pad the bridge owns");
+        ds.input(13, "DualSense Wireless Controller", "054c", "0ce6", PAD_KEY, PAD_ABS);
+        assert!(ds
+            .claim()
+            .is_some_and(|w| w.starts_with("DualSense Wireless Controller (054c:0ce6)")));
+    }
+
+    #[test]
+    fn a_raw_node_the_bridge_does_not_own_stays_readable() {
+        // A flight stick: Joystick in its descriptor, but its input node has no BTN_SOUTH, so the bridge leaves it
+        // alone and Steam keeps its hidraw node. Its input node overrides the descriptor.
+        let stick = Hid::new("0003:0000044F:0000B10A", STICK);
+        assert!(stick.claim().is_some(), "no input node yet: the Joystick application decides");
+        stick.input(3, "T.16000M", "044f", "b10a", "fff00000000 0 0 0 0", "30063");
+        assert_eq!(stick.claim(), None);
+        // A keyboard's HID interface, and the OBINS keyboard whose auxiliary interface reports a joystick.
+        assert_eq!(Hid::new("0003:0000046D:0000C33F", KEYBOARD).claim(), None);
+        assert_eq!(Hid::new("0003:000004D9:0000A293", STICK).claim(), None);
+        // The bridge's own clone and the fixture pads are never a reason, even with the pad's shape.
+        let clone = Hid::new("0006:0000054C:00000CE6", DUALSENSE);
+        clone.input(20, "mios-vctl-event13", "054c", "0ce6", PAD_KEY, PAD_ABS);
+        clone.input(21, "mios-input-fixture-dualsense", "054c", "0ce6", PAD_KEY, PAD_ABS);
+        assert_eq!(clone.claim(), None);
+        // Unreadable sysfs is not a claim.
+        assert_eq!(hidraw_claim(Path::new("/nonexistent/hid")), None);
     }
 }

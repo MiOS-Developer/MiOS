@@ -107,8 +107,9 @@ ninja -C build -j"${WAYVNC_JOBS:-$(nproc)}" wayvnc
 digest="$(wayvnc_native_digest ./build/wayvnc)" || die "wayvnc-upstream: built file is not a native executable"
 VERSION="$(./build/wayvnc --version 2>&1 | head -1)"
 [[ -n "$VERSION" ]] || die "wayvnc-upstream: built binary does not run"
-if ldd ./build/wayvnc | grep -Eq 'libneatvnc|libaml|not found'; then
-    die "wayvnc-upstream: binary still links neatvnc/aml dynamically or misses a library: $(ldd ./build/wayvnc | grep -E 'libneatvnc|libaml|not found')"
+_ldd_out="$(ldd ./build/wayvnc)"
+if printf '%s\n' "$_ldd_out" | grep -Eq 'libneatvnc|libaml|not found'; then
+    die "wayvnc-upstream: binary still links neatvnc/aml dynamically or misses a library: $(printf '%s\n' "$_ldd_out" | grep -E 'libneatvnc|libaml|not found')"
 fi
 
 install -d -m 0755 "$OUT_DIR"

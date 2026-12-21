@@ -14,11 +14,39 @@ fi
 
 _log()  { logger -t mios-mcp "$*" 2>/dev/null || true; echo "[mcp] $*" >&2; }
 
-# Both come from the resolver-rendered /etc/mios/install.env (the unit's
-# EnvironmentFile=); an unresolved value is a named error, never a literal.
-# The unit carries NO Environment= port literal, so a missing or stale
-# install.env reaches the :? below. MIOS_PORTS_MCP is the resolver-emitted
-# name of [ports].mcp.
+# A mutable install renders the complete EnvironmentFile. An image can
+# instead carry only the phase-35 port projection. Recover missing values
+# from the same canonical resolver, without sourcing its output or writing
+# system configuration from this hardened unit.
+if [[ -z "${MIOS_AI_ENDPOINT:-}" || -z "${MIOS_PORTS_MCP:-}" ]]; then
+    if [[ -x /usr/libexec/mios/mios-resolver ]] &&
+       _mcp_env="$(/usr/libexec/mios/mios-resolver --emit=install-env)"; then
+        _mcp_projected() {
+            awk -v key="$1" 'index($0, key "=") == 1 {
+                if (++seen > 1) exit 1
+                print substr($0, length(key) + 2)
+            } END { if (seen != 1) exit 1 }' <<< "$_mcp_env"
+        }
+        if [[ -z "${MIOS_AI_ENDPOINT:-}" ]] &&
+           _mcp_agent_port="$(_mcp_projected MIOS_PORTS_AGENT_PIPE)" &&
+           _mcp_endpoint="$(_mcp_projected MIOS_AI_ENDPOINT)" &&
+           [[ "$_mcp_agent_port" =~ ^[1-9][0-9]{0,4}$ ]] &&
+           (( _mcp_agent_port <= 65535 )) &&
+           [[ "$_mcp_endpoint" == "http://localhost:$_mcp_agent_port/v1" ||
+              "$_mcp_endpoint" == "http://127.0.0.1:$_mcp_agent_port/v1" ]]; then
+            MIOS_AI_ENDPOINT="$_mcp_endpoint"
+        fi
+        if [[ -z "${MIOS_PORTS_MCP:-}" ]] &&
+           _mcp_port="$(_mcp_projected MIOS_PORTS_MCP)" &&
+           [[ "$_mcp_port" =~ ^[1-9][0-9]{0,4}$ ]] && (( _mcp_port <= 65535 )); then
+            MIOS_PORTS_MCP="$_mcp_port"
+        fi
+        unset _mcp_env _mcp_agent_port _mcp_endpoint _mcp_port
+        unset -f _mcp_projected
+    fi
+fi
+
+# There is no hardcoded port or remote inference fallback.
 : "${MIOS_AI_ENDPOINT:?MIOS_AI_ENDPOINT is unset -- /etc/mios/install.env is missing or stale}"
 : "${MIOS_PORTS_MCP:?MIOS_PORTS_MCP is unset -- /etc/mios/install.env is missing or stale}"
 : "${MIOS_MCP_LOG_DIR:=/var/log/mios/mcp}"

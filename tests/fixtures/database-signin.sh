@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AI-hint: Tests who may use PostgreSQL on a real, throwaway server: every program's own login, the three steps of the rollout with their undo, and that everyone else is refused.
-# AI-related: usr/libexec/mios/db/mios-db-signin.py, usr/lib/mios/mios_db_login.py, usr/share/mios/mios.toml [pgvector.signin], usr/share/containers/systemd/mios-pgvector.container
+# AI-related: usr/libexec/mios/db/mios-db-signin.py, usr/lib/mios/mios_db_login.py, usr/share/mios/mios.toml
 # usage: tests/fixtures/database-signin.sh [without]      "without" takes the protection away; then the checks for it must fail.
 # One container without network, rights or volumes, made from images that are already here. The programs in it run as
 # different Linux accounts, so the kernel's proof is the real one. In there "root" is an ordinary account (5000).

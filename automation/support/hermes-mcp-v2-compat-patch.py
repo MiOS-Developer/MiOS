@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Makes Hermes' MCP client work with the mcp 2.x library phase 72 installs: mcp 2.x names model fields in snake_case (is_error, input_schema, mime_type) where Hermes reads the 1.x camelCase names, so every MCP tool call failed and every MCP tool lost its parameter schema.
-# AI-related: automation/72-hermes-agent.sh, /usr/lib/mios/agents/hermes-agent/tools/mcp_tool.py, usr/libexec/mios/test_mios_hermes_surface.py
+# AI-related: automation/72-hermes-agent.sh, usr/libexec/mios/test_mios_hermes_surface.py
 # AI-functions: patch, main
 """Append a camelCase read alias for every aliased mcp.types field to Hermes' tools/mcp_tool.py.
 

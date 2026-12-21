@@ -476,7 +476,7 @@ that a message through MiOS relay reaches a different remote-session transport.
 ---
 
 <!-- AI-hint: Operator handoff prompt for remote agents and subagents installing the playable Tamagotchi sample on real MiOS Blade environments. -->
-<!-- AI-related: AGENTS.md, .agents/COORDINATION.md, tasks.jsonl, usr/share/doc/mios/tamagotchi-tui.md, task_3708 -->
+<!-- AI-related: AGENTS.md, .agents/COORDINATION.md, tasks.jsonl, task_3708 -->
 # Remote MiOS Blade agents/subagents: playable Tamagotchi handoff
 
 You are taking over **live installation and verification** of the playable

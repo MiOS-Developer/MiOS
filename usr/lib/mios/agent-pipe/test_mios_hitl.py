@@ -1,4 +1,5 @@
-# AI-hint: Standalone unit test for mios_hitl to verify deterministic logic for Human-In-The-Loop (HITL) decision gating, scope parsing, and action blocking wit...
+# AI-hint: Stdlib unit tests for mios_hitl (WS-6 HITL decision gating and scope parsing).
+# AI-related: usr/lib/mios/agent-pipe/mios_hitl.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Standalone unit test for mios_hitl (WS-6 HITL decision helpers).
 

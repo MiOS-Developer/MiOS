@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Cross-surface regression for the ONE MiOS tool catalogue: the Hermes souls (TUI, service, gateway worker) carry the shared grounding and pass Hermes's prompt-injection scan, the gateway worker loads the catalogue-scoped MiOS MCP server, the MCP scope admits exactly the catalogue, the hermes wrapper wires Hermes's web tools, Open WebUI's prompt names the desktop tools, and the terminal `@` path reaches the orchestrator.
+# AI-hint: Cross-surface regression for the ONE MiOS tool catalogue: the Hermes souls (TUI, service, gateway worker) carry the shared grounding and pass Hermes's prompt-injection scan, the gateway worker loads the catalogue-scoped MiOS MCP server, the MCP scope admits exactly the catalogue, the Hermes launcher routes through the MiOS verb dispatcher, Open WebUI's prompt names the desktop tools, and the terminal `@` path reaches the orchestrator.
 # AI-related: usr/share/mios/mios.toml, usr/share/mios/ai/hermes-soul.md, usr/share/mios/ai/tool-grounding.md, usr/libexec/mios/mios-hermes-soul-sync, usr/libexec/mios/hermes-worker-firstboot, usr/libexec/mios/mios-mcp-server, usr/share/mios/hermes/config-worker.yaml, usr/bin/hermes, usr/bin/@, usr/share/mios/open-webui/system-prompts/mios-agent.md, usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py
 """Every AI entry point outside agent-pipe gets the same catalogue and grounding."""
 
@@ -19,6 +19,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOML = ROOT / "usr/share/mios/mios.toml"
@@ -483,33 +484,74 @@ class TestOwuiVerbsTool(unittest.TestCase):
 
 class TestFrontEnds(unittest.TestCase):
 
-    def test_hermes_wrapper_wires_the_local_web_tools(self):
+    def test_hermes_wrapper_delegates_to_the_mios_verb_dispatcher(self):
         wrapper = (ROOT / "usr/bin/hermes").read_text()
-        ports = VENDOR["ports"]
+        self.assertIn('exec /usr/bin/mios hermes "$@"', wrapper)
+        self.assertNotIn("MIOS_PORTS_", wrapper)
+        self.assertNotIn("SEARXNG_URL", wrapper)
         with tempfile.TemporaryDirectory() as tmp:
-            stub = Path(tmp) / "hermes-stub"
-            stub.write_text("#!/usr/bin/env bash\n"
-                            "printf '%s\\n' \"SEARXNG_URL=${SEARXNG_URL:-}\" "
-                            "\"FIRECRAWL_API_URL=${FIRECRAWL_API_URL:-}\" "
-                            "\"MIOS_CRAWL_SERVICE_URL=${MIOS_CRAWL_SERVICE_URL:-}\"\n")
+            stub = Path(tmp) / "mios-stub"
+            stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
             stub.chmod(0o755)
-            (Path(tmp) / "usr/bin").mkdir(parents=True)
-            (Path(tmp) / "usr/lib").mkdir(parents=True)
-            (Path(tmp) / "usr/lib/mios").symlink_to(ROOT / "usr/lib/mios")
-            script = Path(tmp) / "usr/bin/hermes"
-            script.write_text(wrapper.replace("HERMES_BIN=/usr/lib/mios/agents/.venv/bin/hermes",
-                                              f"HERMES_BIN={stub}"))
-            env = {k: v for k, v in _env().items()
-                   if k not in ("SEARXNG_URL", "FIRECRAWL_API_URL", "MIOS_CRAWL_SERVICE_URL")}
-            out = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True,
-                                 timeout=120).stdout
-            self.assertRegex(out, r"SEARXNG_URL=http://[^\s]+:%s" % ports["searxng"])
-            self.assertRegex(out, r"FIRECRAWL_API_URL=http://[^\s]+:%s" % ports["firecrawl"])
-            self.assertRegex(out, r"MIOS_CRAWL_SERVICE_URL=http://[^\s]+:%s" % ports["crawl4ai"])
-            env["SEARXNG_URL"] = "http://search.example:1"
-            out = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True,
-                                 timeout=120).stdout
-            self.assertIn("SEARXNG_URL=http://search.example:1", out, "an operator value wins")
+            shim = Path(tmp) / "hermes"
+            shim.write_text(wrapper.replace("/usr/bin/mios", str(stub)))
+            result = subprocess.run(["bash", str(shim), "chat", "-q", "hello"],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["hermes", "chat", "-q", "hello"])
+
+    def test_mios_hermes_verb_sets_ssot_defaults_and_preserves_overrides(self):
+        cli = _load_source("mios_cli_hermes_dispatch", "usr/bin/mios")
+        with patch.dict(os.environ, VENDOR_ONLY, clear=False):
+            cli._AI_CONFIG = None
+            self.assertEqual(cli._hermes_web_defaults(), {
+                "SEARXNG_URL": f"http://localhost:{VENDOR['ports']['searxng']}",
+                "FIRECRAWL_API_URL": f"http://127.0.0.1:{VENDOR['ports']['firecrawl']}",
+                "MIOS_CRAWL_SERVICE_URL": f"http://127.0.0.1:{VENDOR['ports']['crawl4ai']}",
+            })
+        exports = {
+            "MIOS_URLS_SEARXNG": "http://127.0.0.1:8811",
+            "MIOS_NETWORK_LOOPBACK": "127.0.0.1",
+            "MIOS_PORTS_FIRECRAWL": 3002,
+            "MIOS_PORTS_CRAWL4AI": 3003,
+        }
+        with patch.object(cli, "_ai_configuration", return_value=(None, {}, exports)):
+            with patch.dict(os.environ, {"SEARXNG_URL": "", "FIRECRAWL_API_URL": "http://custom:1",
+                                         "MIOS_CRAWL_SERVICE_URL": ""}, clear=False):
+                cli._configure_hermes_environment()
+                self.assertEqual(os.environ["SEARXNG_URL"], exports["MIOS_URLS_SEARXNG"])
+                self.assertEqual(os.environ["FIRECRAWL_API_URL"], "http://custom:1")
+                self.assertEqual(os.environ["MIOS_CRAWL_SERVICE_URL"], "http://127.0.0.1:3003")
+
+    def test_mios_hermes_dispatch_execs_payload_and_refuses_missing_payload(self):
+        cli = _load_source("mios_cli_hermes_verb", "usr/bin/mios")
+        self.assertEqual(cli.KNOWN_VERBS["hermes"],
+                         ["/usr/lib/mios/agents/.venv/bin/hermes"])
+
+        class ExecReached(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = Path(tmp) / "hermes-payload"
+            payload.write_text("#!/bin/sh\nexit 0\n")
+            payload.chmod(0o755)
+            catalog = dict(cli.KNOWN_VERBS, hermes=[str(payload)])
+            with patch.object(cli, "KNOWN_VERBS", catalog), \
+                    patch.object(cli, "_hermes_web_defaults", return_value={"SEARXNG_URL": "http://search:1"}), \
+                    patch.object(cli.os, "execvp", side_effect=ExecReached) as execvp, \
+                    patch.dict(os.environ, {"SEARXNG_URL": ""}, clear=False):
+                with self.assertRaises(ExecReached):
+                    cli.main(["mios", "hermes", "chat", "-q", "hello"])
+                execvp.assert_called_once_with(str(payload),
+                                               [str(payload), "chat", "-q", "hello"])
+                self.assertEqual(os.environ["SEARXNG_URL"], "http://search:1")
+
+            missing = Path(tmp) / "missing-hermes"
+            with patch.object(cli, "KNOWN_VERBS", dict(cli.KNOWN_VERBS, hermes=[str(missing)])), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                result = cli.main(["mios", "hermes", "status"])
+            self.assertEqual(result, 127)
+            self.assertIn("direct install not found", stderr.getvalue())
 
     def test_owui_prompt_names_the_desktop_and_file_tools(self):
         text = (ROOT / "usr/share/mios/open-webui/system-prompts/mios-agent.md").read_text()

@@ -64,6 +64,211 @@ def t_sandbox_exec_prefix():
     check("prefix: unknown tier fail-closed (confined, no net)",
           uk and uk[0] == "mios-sandbox-exec" and "--net" not in uk)
 
+def t_credential_handoff_and_cloexec():
+    """Task #3418: prove FD_CLOEXEC vs pass_fds, env scrubbing, argv/log redaction, and Landlock/seccomp posture."""
+    import os
+    import subprocess
+    import tempfile
+
+    sentinel_cred = "cred-handoff-proof-" + "9f8e7d6c5b4a"
+    sentinel_env = "ambient-secret-proof-" + "1a2b3c4d5e6f"
+    sentinel_url_pw = "url-secret-proof-" + "778899aabbcc"
+
+    # 1. Env scrubbing (positive + negative controls)
+    raw_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "MIOS_AI_ENDPOINT": "http://127.0.0.1:8700/v1",
+        "MIOS_PORTS_MCP": "8770",
+        "MIOS_PORTAL_PASSWORD": sentinel_env,
+        "GH_TOKEN": sentinel_env,
+        "MIOS_AI_KEY": sentinel_env,
+        "PGPASSWORD": sentinel_env,
+        "DATABASE_URL": f"postgresql://mios:{sentinel_url_pw}@127.0.0.1:5432/mios",
+        "CUSTOM_HDR": f"Bearer {sentinel_env}",
+    }
+    clean = sb.sanitize_child_env(raw_env, extra={"SAFE_VAR": "ok", "LEAKED_TOKEN": sentinel_env})
+    check("cred-env: safe vars preserved",
+          clean.get("MIOS_AI_ENDPOINT") == "http://127.0.0.1:8700/v1"
+          and clean.get("MIOS_PORTS_MCP") == "8770"
+          and clean.get("SAFE_VAR") == "ok", clean)
+    for blocked_key in ("MIOS_PORTAL_PASSWORD", "GH_TOKEN", "MIOS_AI_KEY",
+                        "PGPASSWORD", "DATABASE_URL", "CUSTOM_HDR", "LEAKED_TOKEN"):
+        check(f"cred-env: {blocked_key} stripped", blocked_key not in clean, clean)
+    check("cred-env: zero ambient secret values survive",
+          all(sentinel_env not in v and sentinel_url_pw not in v for v in clean.values()))
+    # Negative control: explicit allow_keys permits only named key
+    allowed = sb.sanitize_child_env(raw_env, allow_keys=("GH_TOKEN",))
+    check("cred-env: allow_keys admits only named key",
+          "GH_TOKEN" in allowed and "MIOS_PORTAL_PASSWORD" not in allowed)
+
+    # 2. Argv secret detection and redaction
+    bad_argv = ["curl", "--token", sentinel_cred, f"https://u:{sentinel_url_pw}@127.0.0.1/api"]
+    check("cred-argv: secret argv detected", sb.argv_contains_secret(bad_argv, [sentinel_cred]))
+    check("cred-argv: benign argv allowed", not sb.argv_contains_secret(["echo", "hello"], [sentinel_cred]))
+    redacted = sb.redact_argv_for_log(bad_argv, [sentinel_cred])
+    joined = " ".join(redacted)
+    check("cred-argv: log redaction hides every secret",
+          sentinel_cred not in joined and sentinel_url_pw not in joined and "[REDACTED]" in joined,
+          joined)
+
+    # 3. Real subprocess FD_CLOEXEC vs explicit pass_fds proof
+    r_leak, w_leak = os.pipe()
+    try:
+        # Plant a deliberate negative-control inheritable FD (FD_CLOEXEC=False)
+        sb.set_cloexec(r_leak, False)
+        check("cred-fd: planted inheritable FD detected as non-cloexec", not sb.is_cloexec(r_leak))
+
+        with sb.credential_fd_handoff(sentinel_cred) as cred_fd:
+            check("cred-fd: credential FD is FD_CLOEXEC in parent", sb.is_cloexec(cred_fd))
+            report = sb.enforce_cloexec_boundary(pass_fds=(cred_fd,))
+            check("cred-fd: enforce_cloexec_boundary remediated planted FD",
+                  r_leak in report["cloexec_enforced"] and sb.is_cloexec(r_leak), report)
+            check("cred-fd: zero leaked inheritable FDs remain",
+                  report["leaked_inheritable"] == [], report)
+
+            child_env = sb.sanitize_child_env(
+                {**os.environ, "MIOS_PORTAL_PASSWORD": sentinel_env, "GH_TOKEN": sentinel_env},
+                extra={"MIOS_CREDENTIAL_FD": str(cred_fd), "UNPASSED_FD": str(r_leak)},
+            )
+            probe_code = (
+                "import json, os, sys\n"
+                "cfd = int(os.environ['MIOS_CREDENTIAL_FD'])\n"
+                "ufd = int(os.environ['UNPASSED_FD'])\n"
+                "with os.fdopen(cfd, 'rb', closefd=True) as fh:\n"
+                "    got = fh.read().decode('utf-8')\n"
+                "unpassed_closed = False\n"
+                "try:\n"
+                "    os.fstat(ufd)\n"
+                "except OSError:\n"
+                "    unpassed_closed = True\n"
+                "cmdline = open('/proc/self/cmdline', 'rb').read().decode('utf-8', 'replace')\n"
+                "print(json.dumps({\n"
+                "    'cred_match': got == sys.argv[1],\n"
+                "    'unpassed_closed': unpassed_closed,\n"
+                "    'env_has_portal_pw': 'MIOS_PORTAL_PASSWORD' in os.environ,\n"
+                "    'env_has_gh_token': 'GH_TOKEN' in os.environ,\n"
+                "    'cred_in_env': any(got in v for v in os.environ.values()),\n"
+                "    'cmdline_len': len(cmdline),\n"
+                "}))\n"
+            )
+            # Pass expected hash (not secret) to child so secret never appears on child argv!
+            import hashlib, json
+            want_sha = hashlib.sha256(sentinel_cred.encode("utf-8")).hexdigest()
+            probe_code = probe_code.replace(
+                "'cred_match': got == sys.argv[1],",
+                "'cred_match': __import__('hashlib').sha256(got.encode()).hexdigest() == sys.argv[1],\n"
+                "    'cred_in_cmdline': got in cmdline,",
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", probe_code, want_sha],
+                capture_output=True,
+                text=True,
+                env=child_env,
+                close_fds=True,
+                pass_fds=(cred_fd,),
+                timeout=10,
+            )
+            check("cred-fd: child exited 0", proc.returncode == 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            check("cred-fd: intended pass_fds credential readable by child", data["cred_match"] is True, data)
+            check("cred-fd: unpassed FD_CLOEXEC descriptor denied (EBADF) in child",
+                  data["unpassed_closed"] is True, data)
+            check("cred-fd: ambient parent secrets absent from child env",
+                  not data["env_has_portal_pw"] and not data["env_has_gh_token"] and not data["cred_in_env"],
+                  data)
+            check("cred-fd: credential absent from child /proc/self/cmdline",
+                  data["cred_in_cmdline"] is False, data)
+
+        # After context exit, parent FD is unconditionally closed
+        parent_closed = False
+        try:
+            os.fstat(cred_fd)
+        except OSError:
+            parent_closed = True
+        check("cred-fd: parent credential FD closed on exit", parent_closed)
+    finally:
+        for fd in (r_leak, w_leak):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    # 4. mios-sandbox-exec real bash proof (log redaction, env scrub, FD close)
+    if sys.platform != "win32":
+        wrapper = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "..", "..", "..", "libexec", "mios", "mios-sandbox-exec",
+        ))
+        with tempfile.TemporaryDirectory(prefix="mios-sb-exec-test-") as td:
+            log_path = os.path.join(td, "sandbox.log")
+            r_extra, w_extra = os.pipe()
+            r_pass, w_pass = os.pipe()
+            try:
+                sb.set_cloexec(r_extra, False)
+                sb.set_cloexec(r_pass, False)
+                os.write(w_pass, b"ok-pass-fd")
+                os.close(w_pass)
+                w_pass = -1
+                env = dict(os.environ)
+                env["MIOS_SANDBOX_LOG"] = log_path
+                env["MIOS_PORTAL_PASSWORD"] = sentinel_env
+                env["GH_TOKEN"] = sentinel_env
+                env["DATABASE_URL"] = f"postgresql://u:{sentinel_url_pw}@127.0.0.1/db"
+                env["MIOS_SANDBOX_PASS_FDS"] = str(r_pass)
+                py_check = (
+                    "import json, os; "
+                    f"extra_closed = False\n"
+                    f"try:\n os.fstat({r_extra})\n"
+                    f"except OSError:\n extra_closed = True\n"
+                    f"pass_data = os.fdopen({r_pass}, 'rb').read().decode()\n"
+                    "print(json.dumps({"
+                    "'extra_closed': extra_closed, "
+                    "'pass_data': pass_data, "
+                    "'has_pw': 'MIOS_PORTAL_PASSWORD' in os.environ, "
+                    "'has_gh': 'GH_TOKEN' in os.environ, "
+                    "'has_dburl': 'DATABASE_URL' in os.environ}))"
+                )
+                r = subprocess.run(
+                    [
+                        "bash", wrapper, "--level", "observe", "--workspace", td, "--",
+                        sys.executable, "-c", py_check,
+                        f"--token={sentinel_cred}",
+                        f"https://u:{sentinel_url_pw}@127.0.0.1/x",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    close_fds=True,
+                    pass_fds=(r_extra, r_pass),
+                    timeout=15,
+                )
+                check("sandbox-exec: observe run exited 0", r.returncode == 0, r.stderr)
+                import json as _json
+                res = _json.loads(r.stdout)
+                check("sandbox-exec: unintended FD closed in child", res["extra_closed"] is True, res)
+                check("sandbox-exec: MIOS_SANDBOX_PASS_FDS descriptor preserved", res["pass_data"] == "ok-pass-fd", res)
+                check("sandbox-exec: ambient secret env vars stripped",
+                      not res["has_pw"] and not res["has_gh"] and not res["has_dburl"], res)
+                log_text = open(log_path, encoding="utf-8").read()
+                check("sandbox-exec: sandbox.log redacts argv credentials",
+                      sentinel_cred not in log_text and sentinel_url_pw not in log_text
+                      and "[REDACTED]" in log_text, log_text)
+            finally:
+                for fd in (r_extra, w_extra, r_pass, w_pass):
+                    if fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+
+    # 5. Confinement posture (seccomp keyring denial + Landlock probe)
+    posture = sb.child_confinement_posture()
+    check("posture: seccomp denies kernel keyring syscalls", posture["seccomp_denies_keyring"] is True, posture)
+    check("posture: fd_cloexec_default + env_scrubbing + argv_secrets_forbidden",
+          posture["fd_cloexec_default"] and posture["env_scrubbing"] and posture["argv_secrets_forbidden"],
+          posture)
+
+
 def main():
     t_tiers()
     t_fail_closed()
@@ -71,6 +276,7 @@ def main():
     t_workspace()
     t_shape()
     t_sandbox_exec_prefix()
+    t_credential_handoff_and_cloexec()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 

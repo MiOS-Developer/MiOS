@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_fanout (council/swarm fan-out SELECTION; de-hardcoded to model-driven relevance)....
+# AI-hint: Stdlib unit tests for mios_fanout (model-driven council and swarm selection).
+# AI-related: usr/lib/mios/agent-pipe/mios_fanout.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_fanout (model-driven selection + deterministic bounds)."""
 

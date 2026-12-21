@@ -1,5 +1,5 @@
 # AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.
-# AI-related: usr/share/containers/systemd/mios-node-container.container, automation/55-native-build.sh
+# AI-related: usr/share/mios/mios.toml, automation/55-native-build.sh
 [Unit]
 StartLimitIntervalSec=900
 StartLimitBurst=5

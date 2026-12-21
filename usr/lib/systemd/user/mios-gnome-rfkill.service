@@ -1,0 +1,25 @@
+# AI-hint: GNOME Settings needs the packaged session RFKill provider on MiOS Hyprland. Native GNOME owns its own provider; its unit and session activation are unchanged. The stock daemon reads the real device and claims the name itself; do not register a duplicate systemd BusName.
+[Unit]
+Description=MiOS Hyprland GNOME Settings radio support
+PartOf=mios-desktop.target
+Wants=dbus.socket
+After=graphical-session.target dbus.socket org.gnome.SettingsDaemon.Rfkill.service
+Requisite=graphical-session.target
+ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland
+ConditionFileIsExecutable=/usr/libexec/gsd-rfkill
+ConditionPathExists=/dev/rfkill
+
+[Service]
+Slice=session.slice
+Type=exec
+ExecCondition=/usr/bin/test -c /dev/rfkill
+ExecCondition=/usr/bin/test -r /dev/rfkill
+ExecCondition=/usr/bin/test -w /dev/rfkill
+ExecCondition=/usr/bin/bash -o pipefail -c '/usr/bin/busctl --user --timeout=2s call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.gnome.SettingsDaemon.Rfkill | /usr/bin/grep -Fxq "b false"'
+ExecStart=/usr/libexec/gsd-rfkill
+NoNewPrivileges=yes
+TimeoutStartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=mios-desktop.target

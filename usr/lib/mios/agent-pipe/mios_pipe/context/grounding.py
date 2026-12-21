@@ -7,7 +7,7 @@ import datetime
 import json
 import logging
 import os
-from mios_pipe.kernel.config import env_str   # noqa: E402
+from mios_pipe.kernel.config import agent_pipe_port, env_str, ssot_port   # noqa: E402
 import re
 import time
 from typing import Any, Optional
@@ -343,11 +343,10 @@ def _arch_grounding() -> str:
     hallucinated its own stack before (e.g. 'the orchestrator is Hermes', stale).
     Folds the key system.md facts in (system.md is not otherwise injected at
     runtime). Kept short to bound per-turn token cost."""
-    import os as _os
-    _p_pipe    = env_str("MIOS_PORTS_AGENT_PIPE", "8700")
-    _p_light   = env_str("MIOS_PORTS_LLM_LIGHT", "8500")
-    _p_heavy   = env_str("MIOS_PORTS_LLM_HEAVY", "8520")
-    _p_hermes  = env_str("MIOS_PORTS_HERMES", "8720")
+    _p_pipe    = str(agent_pipe_port())
+    _p_light   = str(ssot_port("llm_light", "MIOS_PORTS_LLM_LIGHT", legacy_env="MIOS_PORT_LLM_LIGHT"))
+    _p_heavy   = str(ssot_port("llm_heavy", "MIOS_PORTS_LLM_HEAVY", legacy_env="MIOS_PORT_LLM_HEAVY"))
+    _p_hermes  = str(ssot_port("hermes", "MIOS_PORTS_HERMES", legacy_env="MIOS_PORT_HERMES"))
     return (
         "What MiOS IS (ground any 'what is MiOS / MiOS?' answer on THIS host and its "
         "on-disk docs, NEVER from a training prior): MiOS is THIS system -- an "

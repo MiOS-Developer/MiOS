@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_arbiter (WS-9 out-of-process policy-arbiter decision core). Pure stdlib, no serv...
+# AI-hint: Stdlib unit tests for mios_arbiter (WS-9 out-of-process policy-arbiter core).
+# AI-related: usr/lib/mios/agent-pipe/mios_arbiter.py
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_arbiter (WS-9)."""
 

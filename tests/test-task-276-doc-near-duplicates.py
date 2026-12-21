@@ -11,6 +11,7 @@ which prints one line per unlisted pair and exits 1 if there is any.
 """
 import re
 import sys
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -27,10 +28,13 @@ def load_cfg(root=ROOT):
         raise SystemExit("[docs.near_duplicates] is missing from %s" % SSOT)
     for key, kind in (("threshold_percent", int), ("min_lines", int),
                       ("sources", list), ("canonical", list), ("allow", list)):
-        if not isinstance(cfg.get(key), kind) or (kind is list and key != "allow" and not cfg[key]):
+        # TOML booleans are instances of int in Python.
+        if type(cfg.get(key)) is not kind or (kind is list and key != "allow" and not cfg[key]):
             raise SystemExit("[docs.near_duplicates].%s is missing or not a %s" % (key, kind.__name__))
     if not 0 < cfg["threshold_percent"] <= 100:
         raise SystemExit("[docs.near_duplicates].threshold_percent must be 1..100")
+    if cfg["min_lines"] < 1:
+        raise SystemExit("[docs.near_duplicates].min_lines must be at least 1")
     return cfg
 
 
@@ -92,6 +96,42 @@ def find_pairs(root, cfg):
     return found
 
 
+class NumericLimits(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mios-doc-limits-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / SSOT).parent.mkdir(parents=True)
+
+    def load_limits(self, min_lines=1, threshold_percent=1):
+        (self.root / SSOT).write_text(
+            "[docs.near_duplicates]\n"
+            f"min_lines = {min_lines}\nthreshold_percent = {threshold_percent}\n"
+            'sources = ["source.md"]\ncanonical = ["canonical.md"]\nallow = []\n'
+        )
+        return load_cfg(self.root)
+
+    def test_nonpositive_min_lines_rejected(self):
+        for value in (0, -1):
+            with self.subTest(value=value), self.assertRaisesRegex(SystemExit, "min_lines"):
+                self.load_limits(min_lines=value)
+
+    def test_boolean_limits_rejected(self):
+        for key in ("min_lines", "threshold_percent"):
+            for value in ("true", "false"):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(SystemExit, key + ".*int"):
+                    self.load_limits(**{key: value})
+
+    def test_lower_bounds_skip_empty_and_detect_one_line(self):
+        cfg = self.load_limits()
+        source = self.root / "source.md"
+        source.write_text("")
+        (self.root / "canonical.md").write_text("shared line")
+        self.assertEqual(find_pairs(self.root, cfg), [])
+        source.write_text("shared line")
+        self.assertEqual(find_pairs(self.root, cfg), [("source.md", "canonical.md", 1.0)])
+
+
 class NearDuplicates(unittest.TestCase):
     def setUp(self):
         self.cfg = load_cfg()
@@ -115,7 +155,6 @@ class NearDuplicates(unittest.TestCase):
         self.assertIn("usr/share/doc/mios/concepts/mios-metal-architecture.md", d.read_text())
 
     def test_negative_detector_catches_copy(self):
-        import tempfile
         cfg = self.cfg
         src = instance(cfg["sources"][0], "a")
         twin, other = instance(cfg["canonical"][0], "a"), instance(cfg["canonical"][0], "b")
@@ -132,7 +171,8 @@ class NearDuplicates(unittest.TestCase):
             self.assertEqual([(g[0], g[1]) for g in got], [(src, twin)])
 
     def test_negative_tiny_files_ignored(self):
-        self.assertEqual(overlap({"a b c d"}, {"a b c d"}, self.cfg["min_lines"]), 0.0)
+        tiny = {f"line {i}" for i in range(self.cfg["min_lines"] - 1)}
+        self.assertEqual(overlap(tiny, tiny, self.cfg["min_lines"]), 0.0)
 
 
 if __name__ == "__main__":

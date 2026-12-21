@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Automated unit test suite for WS-AI speculative decoding multi-model lane configuration, and the light model map's invariants: unique served names, symmetric q8_0 KV on every chat entry, --jinja on every tool-calling entry.
-# AI-related: usr/share/mios/llamacpp/mios-llm-light.yaml, usr/share/containers/systemd/mios-llm-heavy.container
+# AI-related: usr/share/mios/llamacpp/mios-llm-light.yaml, usr/share/mios/mios.toml
 """Automated tests for WS-AI speculative model parameters and draft lane pairings."""
 
 from __future__ import annotations

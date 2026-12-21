@@ -1,5 +1,5 @@
 // AI-hint: Native build-phase handler `enable-wants`: links the systemd units a [build.phases].list row names in `units` into that row's `wants_target` .wants directory, the same `ln -sf ../<unit>` an enable script ran. A missing unit file is a warning, not a failure. Replaces automation/47-init-service.sh and automation/53-enable-log-copy-service.sh.
-// AI-related: usr/share/mios/mios.toml [build.phases].list, src/mios-rs/miosd/src/main.rs run_registered_phase, tools/native/mios-resolver/src/lib.rs phases::NativeHandler, tests/test-task-3669-m9-f7-automation-phases.py
+// AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/main.rs, tools/native/mios-resolver/src/lib.rs, tests/test-task-3669-m9-f7-automation-phases.py
 
 use std::path::Path;
 

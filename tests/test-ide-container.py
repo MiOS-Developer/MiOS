@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided contract tests for the ONE IDE (mios-ide): the [ide] SSOT and its role gate, the generated user Quadlet (rootless keep-id as the operator, loopback bind, the SSOT cgroup bounds, the deployed root as the primary workspace), the tmpfiles home, the tailnet route, the availability row, and the code_server login (the IDE home, a generated login while the operator credential is the published default, the root-only report that never echoes an operator login, user-scope restarts).
-# AI-related: usr/share/mios/mios.toml [ide] [containers.mios-ide], usr/share/containers/systemd/users/mios-ide.container, usr/lib/tmpfiles.d/50-mios.conf, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, src/mios-rs/miosd/src/ide.rs
+# AI-related: usr/share/mios/mios.toml, usr/lib/tmpfiles.d/50-mios.conf, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, src/mios-rs/miosd/src/ide.rs
 # AI-doc: usr/share/doc/mios/guides/ide.md
 import os
 import re
@@ -54,8 +54,9 @@ class IdeSsot(unittest.TestCase):
         d = ssot()
         route = d["tailscale"]["serve"]["routes"]["code_server"]
         self.assertTrue(route["enabled"])
-        self.assertEqual((route["upstream"], route["require_auth"], route["credential"]),
-                         ("code_server", True, "code_server"))
+        self.assertEqual((route["upstream"], route["require_auth"], route.get("credential")),
+                         ("code_server", True, None), "its login is the MiOS sign-in, not a password of its own")
+        self.assertNotIn("code_server", d["security"]["credential_apply"]["surfaces"])
         self.assertEqual(d["tailscale"]["services"]["code-server"]["routes"], ["code_server"])
         t = d["remote"]["transports"]["code-server"]
         # The transport names the IDE's unit by reference, so the two can never drift.
@@ -106,10 +107,24 @@ class IdeQuadlet(unittest.TestCase):
         self.assertFalse((ROOT / "usr/share/containers/systemd/mios-ide.container").exists(),
                          "a system-scope copy would run it rootful")
 
-    def test_loopback_bind_login_file_and_workspace(self):
+    def test_only_the_portal_reaches_it_and_the_workspace(self):
         exec_ = self.q["Container"]["Exec"][0].split()
-        lo, port = self.d["network"]["loopback"], self.d["ports"]["code_server"]
-        self.assertIn(exec_[exec_.index("--bind-addr") + 1], (f"{lo}:{port}", f"{lo}:${{MIOS_PORTS_CODE_SERVER:-{port}}}"))
+        web = self.d["ide"]["web_dir"]
+        self.assertEqual(exec_[exec_.index("--socket") + 1], f"{web}/code-server.sock")
+        self.assertEqual((exec_[exec_.index("--auth") + 1], exec_[exec_.index("--socket-mode") + 1]), ("none", "660"))
+        self.assertNotIn("--bind-addr", exec_, "without a login of its own it may listen on no port")
+        self.assertIn(f"{web}:{web}", self.q["Container"]["Volume"])
+        decl = [ln.split()[2:5] for ln in (ROOT / "usr/lib/tmpfiles.d/50-mios.conf").read_text().splitlines()
+                if ln.startswith(f"d {web} ")]
+        self.assertEqual(decl, [["2750", "1000", "mios-agent-pipe"]], "the operator's, open to the Portal's process alone")
+        members = [ln for ln in (ROOT / "usr/lib/sysusers.d/50-mios.conf").read_text().splitlines()
+                   if ln.startswith("m ") and ln.split()[2] == "mios-agent-pipe"]
+        self.assertEqual(members, [], "no account is in the group that opens the IDE")
+        units = self.d["units"]
+        self.assertIn("mios-ide-web.socket", units["mios-agent-pipe.service"]["Service"]["Sockets"].split())
+        self.assertNotIn("mios-ide-web.socket", units["mios-agent-pipe.service"]["Unit"]["Requires"].split(),
+                         "a taken port must not stop the Portal")
+        self.assertIn("MIOS_PORTS_CODE_SERVER", units["mios-ide-web.socket"]["Socket"]["ListenStream"])
         home = self.d["paths"]["var_ide_dir"].replace("${MIOS_VAR_DIR}", self.d["paths"]["var_dir"])
         self.assertEqual(exec_[exec_.index("--config") + 1], f"{home}/.config/code-server/config.yaml")
         ws = self.d["workspace"]
@@ -122,7 +137,7 @@ class IdeQuadlet(unittest.TestCase):
                          "the primary is the operator's own checkout: nothing may cover it")
         self.assertIn(f"{home}:{home}", vols)
         self.assertIn(f"{home}/workspaces:{ws['root']}", vols)
-        self.assertNotIn("${", QUADLET.read_text().replace(f"${{MIOS_PORTS_CODE_SERVER:-{port}}}", str(port)), "every non-runtime SSOT reference is rendered")
+        self.assertNotIn("${", QUADLET.read_text(), "every non-runtime SSOT reference is rendered")
 
     def test_podman_in_the_ide_is_the_operators_own(self):
         c, unit = self.q["Container"], self.q["Unit"]

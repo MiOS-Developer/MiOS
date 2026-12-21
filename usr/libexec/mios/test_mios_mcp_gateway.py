@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Tests mios-mcp-gateway through the routes mios-tailscale-sync renders: the real gateway program between an MCP SDK client and stand-in MCP servers on two machines, with a stand-in Portal and, when this tree has it, the real one.
-# AI-related: /usr/libexec/mios/mios-mcp-gateway, /usr/libexec/mios/mios-tailscale-sync, /usr/share/mios/mios.toml [mcp.gateway] [tailscale.services.ai], /usr/lib/mios/agent-pipe/test_mios_portal.py
+# AI-related: /usr/libexec/mios/mios-mcp-gateway, /usr/libexec/mios/mios-tailscale-sync, usr/share/mios/mios.toml, /usr/lib/mios/agent-pipe/test_mios_portal.py
 # AI-functions: Tailnet, Machine, GatewayCase, TestGateway, TestOneSignIn
 """WHEN a request reaches https://ai.<tailnet>/mcp THE SYSTEM SHALL serve it only for a person the Portal names."""
 import asyncio

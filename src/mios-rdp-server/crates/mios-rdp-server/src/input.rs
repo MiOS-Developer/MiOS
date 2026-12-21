@@ -133,8 +133,8 @@ pub struct InputHandler {
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         let cmd = match event {
-            KeyboardEvent::Pressed { code, extended } => Cmd::Key { code, extended, pressed: true },
-            KeyboardEvent::Released { code, extended } => Cmd::Key { code, extended, pressed: false },
+            KeyboardEvent::Pressed { code, extended, .. } => Cmd::Key { code, extended, pressed: true },
+            KeyboardEvent::Released { code, extended, .. } => Cmd::Key { code, extended, pressed: false },
             KeyboardEvent::UnicodePressed(u) => Cmd::Unicode { unit: u, pressed: true },
             KeyboardEvent::UnicodeReleased(u) => Cmd::Unicode { unit: u, pressed: false },
             KeyboardEvent::Synchronize(f) => {

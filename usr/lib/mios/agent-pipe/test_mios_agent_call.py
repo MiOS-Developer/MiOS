@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Stdlib assert-script for mios_agent_call. Stubs every injected dep (no
-# AI-related: ./mios_agent_call.py
-# AI-functions: (test)
+# AI-hint: Offline unit tests for mios_agent_call (request assembly and response normalization).
+# AI-related: usr/lib/mios/agent-pipe/mios_agent_call.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Offline regression for mios_agent_call -- body assembly + response normalisation."""
 
 import asyncio

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Asserts game/desktop streaming stays on a Blade that owns a GPU encoder: only the GPU and desktop archetypes grant stream-host, [blade.hardware_caps] gates it on the gpu-encoder proof (so the WSL GPU fallback and every hosted guest lose it), mios-sunshine requires it, its generated drop-in and k3s/Pacemaker projections condition on the marker, and the drop-in fanout puts a user-scope Quadlet's drop-ins where the user manager reads them.
-# AI-related: usr/share/mios/mios.toml, usr/lib/mios/blade.sh, usr/libexec/mios/role-apply, automation/48-mios-dropin-fanout.sh, usr/share/mios/dropins/blade-stream-host.conf
+# AI-related: usr/share/mios/mios.toml, usr/lib/mios/blade.sh, usr/libexec/mios/role-apply, automation/48-mios-dropin-fanout.sh
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import shutil
 import subprocess

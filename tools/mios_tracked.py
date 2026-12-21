@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
-# AI-hint: Lists tracked files for a gate, raising when git could not answer -- an empty listing is never reported as a clean corpus.
-# AI-related: tools/check-testhygiene.py, tools/check-docs.py, tools/check-ssot.py, tools/sync-bootstrap.py
-# AI-functions: tracked, tracked_modes, native_install_paths, rooted_target, rooted_resolve
-"""One way to ask git what is tracked, so a refusal cannot read as "nothing".
-
-Raises on a non-zero exit AND on an empty listing. See f66e6efc.
+# AI-hint: Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules).
+# AI-related: tools/drift-checks.py, tools/check-testhygiene.py, tools/check-docs.py, tools/check-ssot.py, tools/sync-bootstrap.py
+# AI-functions: tracked, walk_tree, tracked_modes, native_install_paths, rooted_target, rooted_resolve
+"""One enumeration contract for "the files in this tree" (task_2434):
+`tracked()` reads `git ls-files` (tracked surface/ratchets; raises on error or
+empty listing, see f66e6efc); `walk_tree()` walks disk with `WALK_SKIP_DIRS`
+pruning for built images, install trees, rendered outputs, and non-git fixtures.
 """
 from __future__ import annotations
 
-import os
-import subprocess
-import json
-import re
-import stat
+import os, subprocess, json, re, stat
 from pathlib import Path
+
+WALK_SKIP_DIRS: frozenset[str] = frozenset({
+    ".git", ".worktrees", ".devloop", ".agents", ".work", ".artifacts", ".cargo",
+    ".rustup", ".venv", ".tmp.driveupload", "__pycache__", "node_modules", "target", "vendored",
+})
+def walk_tree(start: str, *, skip_dirs: frozenset[str] = WALK_SKIP_DIRS, extra_skip: tuple[str, ...] = (), skip_dotfiles: bool = False, skip_nested_repos: bool = True, onerror=None):
+    """Deterministic filesystem walk pruning WALK_SKIP_DIRS and nested git repos."""
+    excluded = skip_dirs | frozenset(extra_skip) if extra_skip else skip_dirs
+    for dirpath, dirnames, filenames in os.walk(start, onerror=onerror, followlinks=False):
+        if skip_nested_repos and dirpath != start and (".git" in dirnames or ".git" in filenames):
+            dirnames[:] = []
+            continue
+        dirnames[:] = sorted(d for d in dirnames if d not in excluded and (not skip_dotfiles or not d.startswith(".")))
+        yield dirpath, sorted(filenames)
 
 
 class GitUnavailable(RuntimeError):

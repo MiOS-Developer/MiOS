@@ -20,7 +20,8 @@ k3s-agent.service requires (ConditionPathExists=) and the server units refuse
 (ConditionPathExists=!). Every other role removes it. mios-k3s-cluster-config.service
 runs this before any of them, so the conditions see this boot's role.
 An agent's drop-in carries only agent keys: server, token-file, flannel-iface and
-node-ip ([k3s].node_ip; servers get that one as --node-ip on their Exec instead).
+node-ip ([k3s].node_ip). Native servers read it from this same drop-in; the
+Podman server may also receive the same configured value on its Exec.
 """
 from __future__ import annotations
 import os  # noqa: E402
@@ -206,11 +207,14 @@ def render(section, node_ip=""):
             raise ConfigError("[k3s.cluster].flannel_iface must be an interface name")
         lines.append(f"flannel-iface: {_q(iface)}")
 
+    # Both binaries accept node-ip. Native servers have no Quadlet Exec to
+    # supply it; K3s uses its first valid node IP for the embedded etcd peer.
+    ip = node_ip_value(node_ip)
+    if ip:
+        lines.append(f"node-ip: {_q(ip)}")
+
     if role == "agent":
         # tls-san and etcd-* are server flags: `k3s agent` refuses them in its config.
-        ip = node_ip_value(node_ip)
-        if ip:
-            lines.append(f"node-ip: {_q(ip)}")
         return "\n".join(lines) + "\n"
 
     sans = section.get("tls_san", [])

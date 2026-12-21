@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AI-hint: fast RustSec advisory gate over the committed Cargo.lock files.
-# AI-doc: usr/share/mios/mios.toml [ci.rust_audit] is the SSOT (tool pin, args, lockfiles, DB cache).
-# AI-related: tools/native/deny.toml (slow licence/ban scan), task_2163
+# AI-doc: usr/share/mios/mios.toml, args, lockfiles, DB cache).
+# AI-related: tools/native/deny.toml, task_2163
 # Usage: tools/mios-rust-audit.sh [--print]   (--print lists the commands, runs nothing)
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

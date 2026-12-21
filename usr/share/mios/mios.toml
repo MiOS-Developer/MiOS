@@ -87,6 +87,11 @@ root = [
   "mios-freeipa-enroll.service",
   "mios-hermes-worker.service",
   "mios-gdm-remote.service",
+  "mios-registry-config.service",
+  "mios-sigpolicy-firstboot.service",
+  "mios-userdb-render.service",
+  "mios-stateful-backup-pgvector.service",
+  "mios-stateful-backup-forge.service",
 ]
 
 # Shrink-only baseline: root .service units that predate the roster and still need a justification
@@ -168,6 +173,7 @@ legacy_root = [
   "mios-people.service",
   "mios-pgvector-backup.service",
   "mios-pgvector-copy.service",
+  "mios-diff-snapshot.service",
   "mios-pgvector-major-upgrade.service",
   "mios-pgvector-optimize.service",
   "mios-podman-gc.service",
@@ -226,7 +232,13 @@ legacy_root = [
 ]
 
 [security.privileged_units.justification]
+"mios-registry-config.service" = "Writes the registry mirror and pull-retry drop-ins under /etc/containers, the root-owned configuration every container engine on the host reads."
+"mios-sigpolicy-firstboot.service" = "Runs bootc switch --enforce-container-sigpolicy once on the booted image; bootc changes the deployment only as root."
+"mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
+"mios-diff-snapshot.service" = "Reads root-only files under /etc/mios and the root-owned git tree at / during shutdown; it keeps only CAP_DAC_READ_SEARCH and writes only under /var/lib/mios."
 "k3s.service" = "Kubelet and embedded etcd mount volumes, create network namespaces and manage cgroups; cannot run unprivileged."
+"mios-stateful-backup-pgvector.service" = "Archives the root-owned pgvector dump directory and prunes the root-owned snapshot store under /var/lib/mios; an unprivileged account cannot read either."
+"mios-stateful-backup-forge.service" = "Archives the forge state directory under /srv/mios with its ownership and modes intact, and prunes the root-owned snapshot store; reading every file there needs root."
 "mios-k3s-init.service" = "Joins or seeds the k3s cluster: writes /etc/rancher and /var/lib/rancher and starts k3s, which are root-owned."
 "mios-libvirtd-setup.service" = "Defines libvirt networks and storage pools and adjusts group membership for the KVM stack; needs the system libvirt socket."
 "mios-ha-bootstrap.service" = "Bootstraps Pacemaker/corosync, which writes cluster configuration under /etc and /var/lib and uses privileged cluster ports."
@@ -387,9 +399,23 @@ unresolved = [
 # ----------------------------------------------------------------------------
 [ssot_tables]
 doc = "A top-level table nothing reads is dead SSOT: it looks operator-tunable and is not, and every edit to it is silently ignored. The gate demands ACCESS-SHAPED evidence of consumption -- a direct index of the parsed SSOT, a toml-get lookup, a quoted dotted path naming a real key, the [dotfiles.registry] manifest, or a resolver-projected MIOS_<TABLE>_* variable derived from the table's own keys appearing in a hand-written consumer -- because name-appearance was measured and rejected: any doc sentence or word collision kept a dead table alive (task_940, and the task_941 measurement that closed the text-search direction). Projection surfaces are NOT consumption: the generated globals twins render every table and seed-db-config mirrors nearly every table into config_kv wholesale, so crediting either would make the gate vacuous again. Each entry here is a table whose consumption is currently broken, accepted deliberately while its wiring lands: browser (family/flags reach no browser launcher; MIOS_BROWSER_AI_* belongs to [browser_ai]), hwcaps (ld_so_hwcaps_autoselect and native_rebuild reach no consumer; the rebuild script they describe is absent), preflight (the Windows preflight reads none of its thresholds), repos (its repo definitions feed no dnf/bootc surface). Draining an entry: wire a real consumer or delete the table, then lower max_unconsumed. Gate: check_no_inert_ssot_tables."
-max_unconsumed = 1
+max_unconsumed = 15
 unconsumed = [
+  "boot_trust",                        # read only by tests/test-task-3412-prove-boot-trust-persistent.py
+  "cli_contract",                      # read only by tests/test-task-1738-standardize-cli-argument-parsing.py
+  "determinism",                       # read only by tests/test-task-2042-determinism-gate-render-twice.py
+  "devcontainer",                      # read only by tests/test-task-3579-opt-booted-devcontainer-profile.py; was credited by reads of [packages].devcontainer
+  "env_alias_guard",                   # read only by tests/test-task-2080-map-guardrail-direct-os.py
   "hwcaps",                            # rebuild script it describes is absent
+  "keymap",                            # read only by tests/test-keymap-overlay.py and tests/test-task-1018-keymap-projected-surface-vim.py
+  "mons_install",                      # read only by tests/test-task-3703-integrate-verify-mios-mons.py
+  "mons_persistence",                  # read only by tests/test-task-3706-implement-mios-mons-gameplay.py
+  "offline",                           # automation/04-local-rpm-mirror.sh reads MIOS_OFFLINE_BUILD, which no key here projects
+  "scripts",                           # read only by tests/test-task-3529-script-product-path-registered.py; was credited by a read of [greenboot.required].scripts
+  "security_enroll",                   # akmods_certs and audit_log reach no reader
+  "supply_chain",                      # read only by tests/test-task-2145-initialize-cargo-vet-trusted.py; the Justfile reads [rust.supply_chain]
+  "typing",                            # read only by tests/test-task-1718-mypy-strict-drift-gate.py
+  "unit_templates",                    # read only by tests/test-task-1998-model-templated-instance-units.py
 ]
 
 # [unit_bases.<name>] -- directives shared by oneshot families; a unit opts in with
@@ -462,7 +488,7 @@ Persistent = "true"
 WantedBy = "timers.target"
 
 [units."mios-storage-link.service".Unit]
-comment = "# AI-hint: Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).\n# AI-related: /usr/bin/mios-probe, src/mios-rs/mios-probe/src/storage.rs, local-fs.target, swap.target"
+comment = "# AI-hint: Boot oneshot running `mios-probe storage`: flags a USB disk whose USB 3 link fell back to 480 Mb/s (bulk-only, USB 2.0 bus power) and fails when it carries root, swap or the journal ([hardware.storage_link]).\n# AI-related: src/mios-rs/mios-probe/src/main.rs, src/mios-rs/mios-probe/src/storage.rs, local-fs.target, swap.target"
 Description = "'MiOS' USB storage link check"
 After = ["local-fs.target", "swap.target"]
 ConditionVirtualization = "!container"
@@ -505,7 +531,7 @@ ExecStopPost = "/bin/sh -c '[ \"$$SERVICE_RESULT\" = exit-code ] && [ -r dump.rd
 Restart = "on-failure"
 
 [units."mios-ras-check.service".Unit]
-comment = "# AI-hint: Oneshot running `mios-probe ras`: counts this boot's corrected hardware errors (kernel MCE notices, EDAC ce_count) against [hardware.ras].corrected_warn_per_boot and fails on any uncorrected EDAC error; rasdaemon keeps the per-event record.\n# AI-related: /usr/bin/mios-probe, src/mios-rs/mios-probe/src/ras.rs, mios-ras-check.timer, rasdaemon.service"
+comment = "# AI-hint: Oneshot running `mios-probe ras`: counts this boot's corrected hardware errors (kernel MCE notices, EDAC ce_count) against [hardware.ras].corrected_warn_per_boot and fails on any uncorrected EDAC error; rasdaemon keeps the per-event record.\n# AI-related: src/mios-rs/mios-probe/src/main.rs, src/mios-rs/mios-probe/src/ras.rs, mios-ras-check.timer, rasdaemon.service"
 Description = "'MiOS' hardware error check"
 After = "rasdaemon.service"
 ConditionVirtualization = "!container"
@@ -545,6 +571,8 @@ ConditionPathExists = "/usr/bin/tailscale"
 
 [units."mios-tailscale-sync.service".Service]
 Type = "oneshot"
+comment_1 = "# The install answer's headscale pre-auth key (/etc/credstore.encrypted/mios.tailscale.authkey);\n# the sync reads $CREDENTIALS_DIRECTORY/mios.tailscale.authkey and runs `tailscale up` with it."
+ImportCredential = "mios.tailscale.authkey"
 ExecStart = "/usr/libexec/mios/mios-tailscale-sync"
 # [tailscale.exit_node_health].state lives here between timer runs.
 RuntimeDirectory = "mios-tailscale-sync"
@@ -552,6 +580,70 @@ RuntimeDirectoryPreserve = "yes"
 
 [units."mios-tailscale-sync.service".Install]
 WantedBy = "multi-user.target"
+
+[units."mios-registry-config.service".Unit]
+comment = "# AI-hint: Renders [registry] mirrors and pull-retry settings from mios.toml into /etc/containers before any service pulls an image.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = "'MiOS' registry mirror and pull-retry config"
+Before = 'network-online.target'
+ConditionPathExists = '/usr/libexec/mios/mios-registry-config'
+
+[units."mios-registry-config.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+ExecStart = '/usr/libexec/mios/mios-registry-config render'
+
+[units."mios-registry-config.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-userdb-render.service".Unit]
+comment = "# AI-hint: Oneshot that renders the people of the login database as systemd-userdb records in /etc/userdb, so the Linux name service resolves them; it only reports until [accounts].apply names \"userdb\".\n# AI-related: /usr/libexec/mios/mios-userdb-render, mios-userdb-render.timer, mios-people.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' login database people into systemd-userdb"
+Documentation = 'file:///usr/libexec/mios/mios-userdb-render'
+After = 'mios-pgvector.service mios-people.service'
+
+[units."mios-userdb-render.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-userdb-render'
+TimeoutStartSec = '60s'
+SuccessExitStatus = '4'
+NoNewPrivileges = 'yes'
+PrivateTmp = 'yes'
+ProtectSystem = 'strict'
+ProtectHome = 'yes'
+ReadWritePaths = '/etc/userdb /var/lib/mios'
+StateDirectory = 'mios'
+ConfigurationDirectory = 'userdb'
+
+[units."mios-userdb-render.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-sigpolicy-firstboot.service".Unit]
+comment = "# AI-hint: First-boot signature-policy enforcement unit (oneshot, sentinel-guarded, degrade-open). Runs mios-sigpolicy-firstboot once; the script no-ops unless [security.sigstore] requests on-disk enforcement.\n# AI-doc: usr/share/doc/mios/manual/system.md"
+Description = 'First-boot container signature-policy enforcement bootstrap'
+After = 'network-online.target'
+Wants = 'network-online.target'
+ConditionPathExists = '!/var/lib/mios/.sigpolicy-enforce-firstboot-done'
+
+[units."mios-sigpolicy-firstboot.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/libexec/mios/mios-sigpolicy-firstboot'
+RemainAfterExit = 'yes'
+TimeoutStartSec = '3900'
+SuccessExitStatus = '0 1'
+
+[units."mios-sigpolicy-firstboot.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-userdb-render.timer".Unit]
+comment = "# AI-hint: systemd timer that re-runs mios-userdb-render.service, so a person added to or switched off in the login database resolves (or stops resolving) through the name service within one interval.\n# AI-related: /usr/lib/systemd/system/mios-userdb-render.service, /usr/share/mios/mios.toml [accounts]"
+Description = "'MiOS' userdb render schedule"
+
+[units."mios-userdb-render.timer".Timer]
+OnBootSec = '3min'
+OnUnitActiveSec = '60s'
+
+[units."mios-userdb-render.timer".Install]
+WantedBy = 'timers.target'
 
 [units."mios-mesh-lanes.service".Unit]
 comment = "# AI-hint: Adds the AI lanes of the owner's other MiOS machines on the tailnet ([tailscale.ai_lanes]) to this machine.\n# AI-related: /usr/libexec/mios/mios-mesh-lanes, mios-mesh-lanes.timer"
@@ -748,7 +840,7 @@ ProtectHome = "yes"
 WantedBy = "multi-user.target"
 
 [units."mios-people.timer".Unit]
-comment = "# AI-hint: systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-people.service, /usr/share/mios/mios.toml [accounts.people] [users]"
+comment = "# AI-hint: systemd timer that re-runs mios-people.service, so a person added to, changed in or removed from mios.toml is so in the login database within one interval.\n# AI-related: /usr/lib/systemd/system/mios-people.service, usr/share/mios/mios.toml"
 Description = "'MiOS' people from mios.toml schedule"
 
 [units."mios-people.timer".Timer]
@@ -1067,7 +1159,7 @@ ProtectHome = true
 WantedBy = "multi-user.target"
 
 [units."mios-cockpit-link.socket".Unit]
-comment = "# AI-hint: Native Cockpit public and discovery listeners projected from the canonical ports.\n# AI-related: usr/lib/systemd/system/mios-cockpit-link.service"
+comment = "# AI-hint: Native Cockpit public ([ports].cockpit) and discovery ([ports].cockpit_link) listeners use canonical ports.\n# AI-related: usr/lib/systemd/system/mios-cockpit-link.service"
 Description = "'MiOS' Cockpit Link Proxy Socket"
 ConditionVirtualization = ["|!container", "|wsl"]
 After = "mios-selinux-init.service"
@@ -1303,7 +1395,7 @@ WantedBy = "multi-user.target"
 # the operator's session, so the timer retries until it answers; a login set by someone else is
 # reported and never overwritten.
 [units."mios-sunshine-login.service".Unit]
-comment = "# AI-hint: Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/stream_pair.rs, mios-sunshine-login.timer, usr/share/containers/systemd/users/mios-sunshine.container"
+comment = "# AI-hint: Claims an unclaimed Sunshine's web/API login with one MiOS generates into secrets.env (0600 root, never printed), so `miosd stream pair` pairs Moonlight clients without Sunshine's web UI -- `miosd stream login --auto`.\n# AI-related: usr/share/mios/mios.toml, src/mios-rs/miosd/src/stream_pair.rs, mios-sunshine-login.timer"
 Description = "MiOS Sunshine login: claim an unclaimed Sunshine API with the login MiOS generates ([remote.sunshine])"
 Documentation = "file:///usr/share/doc/mios/manual/ch80-hardware-video-encoding.md"
 After = "network-online.target mios-role.service"
@@ -1440,7 +1532,7 @@ comment = "# AI-hint: Memory floor for the user manager (shell, portals, apps); 
 MemoryLow = "6G"
 
 [units."mios-ai-firstboot.service".Unit]
-comment = "# AI-hint: Systemd unit that executes the mios-ai-firstboot script to provision the AI agent virtual environment and download llama.cpp GGUF models if the .ai-firstboot-done sentinel is missing.\n# AI-related: 72-hermes-agent.sh, /usr/libexec/mios/mios-ai-firstboot, mios-ai-firstboot, mios-dev, mios-llm-light.service, network-online.target\n# Completes the build-time AI setup on deployments that didn't bake it (the\n# overlay-provisioned dev VM, WSL imports, etc.). 72-hermes-agent.sh's header\n# explicitly anticipates this: \"a firstboot retry can complete it later\".\n# Needs network (pip + model pull); GGUF blobs come from Hugging Face."
+comment = "# AI-hint: Systemd unit that executes the mios-ai-firstboot script to provision the AI agent virtual environment and download llama.cpp GGUF models if the .ai-firstboot-done sentinel is missing.\n# AI-related: automation/72-hermes-agent.sh, /usr/libexec/mios/mios-ai-firstboot, mios-ai-firstboot, mios-dev, mios-llm-light.service, network-online.target\n# Completes the build-time AI setup on deployments that didn't bake it (the\n# overlay-provisioned dev VM, WSL imports, etc.). 72-hermes-agent.sh's header\n# explicitly anticipates this: \"a firstboot retry can complete it later\".\n# Needs network (pip + model pull); GGUF blobs come from Hugging Face."
 Description = "'MiOS' AI first-boot provisioning (agent venv + llama.cpp GGUFs)"
 Documentation = "https://github.com/mios-developer/mios"
 After = "network-online.target mios-pgvector.service"
@@ -1578,7 +1670,7 @@ ConditionPathExists = "/usr/lib/mios/agents/.venv/bin/python3"
 
 [units."mios-agent-pipe.service".Service]
 Type = "simple"
-Sockets = "mios-agent-pipe.socket"
+Sockets = "mios-agent-pipe.socket mios-ide-web.socket"
 RuntimeDirectoryPreserve = "yes"
 User = "mios-ai"
 Group = "mios-ai"
@@ -1688,7 +1780,7 @@ WantedBy = 'multi-user.target'
 [units."mios-node.service".Unit]
 StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
-comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/containers/systemd/mios-node-container.container, automation/55-native-build.sh"
+comment = "# AI-hint: Systemd service unit executing the mios-node distributed edge micro-node daemon.\n# AI-related: usr/share/mios/mios.toml, automation/55-native-build.sh"
 Description = "MiOS ('My OS') Distributed Edge Micro-Node Runtime Daemon"
 Documentation = "man:mios-node(1) file:///usr/share/mios/docs/mios_engineering_master_docs.md"
 After = "network-online.target mios-pgvector.service"
@@ -4178,7 +4270,8 @@ retry_delay = "10s"  # podman --retry-delay between attempts
 # already-present local image, "fail" stops with a diagnostic.
 on_rate_limit = "use-local"
 
-# K3s advertises this host's address via its explicit --node-ip CLI flag.
+# K3s uses this explicit node-ip in the cluster drop-in (native or Podman);
+# the Podman server Quadlet also projects it as --node-ip.
 # Empty retains upstream detection. Set a node's mesh address in its host
 # overlay; never derive it from the machine building the image. A dual-stack
 # value is one IPv4 and one IPv6 address, separated by a comma.
@@ -4288,6 +4381,61 @@ unreachable_toleration_s  = 30
 spread_when_unsatisfiable = "DoNotSchedule"
 pdb_min_available         = 1
 
+# [k3s.pod_projection] -- how `mios-gen k3s` holds the pods ([pods.*]) to the k3s projection.
+# Every pod member is accounted for: it is the `container` of a [k3s.workloads] record (and then
+# runs the image that record renders), or it is listed in not_projected with the reason it has no
+# workload. A member is a [pods.<p>].members entry, or a container whose own Pod line names the pod. `ledger` is the file `mios-gen k3s` writes into [k3s.manifests].output_dir with one row
+# per member (pod, member, how it is attached, projection, image, [ports] it uses), so a member, image or port changed
+# here without re-running `mios-gen k3s` fails `mios-gen k3s --check`, naming the pod and member.
+# The ledger is not a manifest: its name may not end in .yaml, .yml or .json, which k3s applies.
+# not_projected only shrinks: an entry leaves when its member gets a [k3s.workloads] record, and
+# the check fails on an entry whose member has one, or that is no longer a pod member. The
+# reasons follow docs/design/doc-k3s-fleet-conversion.md section 1 (K = moves to k3s, B = stays
+# on each Blade, S = one holder across Blades).
+[k3s.pod_projection]
+ledger = "pod-members.tsv"
+
+[k3s.pod_projection.not_projected]
+mios-adguard                   = "B: DNS must answer before the cluster is healthy; one per Blade"
+mios-pxe-hub                   = "S: one router-core holder per uplink, outside k3s"
+mios-k3s                       = "B: it is the substrate"
+mios-guacamole                 = "K: [k3s.workloads.guacamole] is declared, not rendered yet"
+mios-guacd                     = "K: runs beside guacamole; [k3s.workloads.guacamole] is declared, not rendered yet"
+mios-radosgw                   = "B: storage plane; k3s consumes Ceph and does not host it"
+mios-headscale                 = "S: the control plane of the mesh k3s runs on"
+mios-webtools-redis            = "K: no [k3s.workloads] record yet"
+mios-webtools-firecrawl-api    = "K: no [k3s.workloads] record yet"
+mios-webtools-firecrawl-worker = "K: no [k3s.workloads] record yet"
+mios-webtools-crawl4ai         = "K: no [k3s.workloads] record yet"
+mios-searxng                   = "K: no [k3s.workloads] record yet"
+mios-forge                     = "K, stateful: pinned in [k3s.stateful]; stateful workloads are not rendered yet"
+mios-forgejo-runner            = "B: needs a privileged container runtime"
+mios-otelcol                   = "K: no [k3s.workloads] record yet"
+mios-node-container             = "B: the mesh daemon of the Blade; joins the pod by its own Pod line, not started by it"
+mios-llm-light                 = "K, node-affine inference: no [k3s.workloads] record yet"
+mios-cpu-node                  = "K, node-affine inference: no [k3s.workloads] record yet"
+"mios-llm-worker@"             = "B first: the GPU belongs to the Blade"
+mios-llm-heavy                 = "B first: the GPU belongs to the Blade"
+mios-pgvector                  = "K, stateful: pinned in [k3s.stateful]; stateful workloads are not rendered yet"
+mios-piper                     = "K: no [k3s.workloads] record yet"
+mios-whisper                   = "K: no [k3s.workloads] record yet"
+
+# [k3s.per_blade] -- the shared names ([tailscale.services]) that stay one per Blade, each with
+# the reason. `mios-gen k3s` places every shared name exactly once: fronted by a [k3s.workloads]
+# record, pinned by a [k3s.stateful] record, or listed here. A name listed here is refused as a
+# k3s workload, and a shared name placed nowhere fails the check. The key is the shared name, so
+# renaming one (rdp-gnome) is one key here.
+#   code-server  was a K record with replicas while its own comment said it cannot replicate: the
+#                IDE is [containers.mios-ide], which holds the operator's checkout and login.
+#   ttyd         was a K record, per-Blade in the design: it is the login shell of the machine it
+#                runs on, so a replica in a Pod would be a different machine's shell.
+[k3s.per_blade]
+cockpit     = "the console of the Blade it runs on: it manages that host's own systemd, storage and network"
+rdp-gnome   = "the desktop session of the Blade it runs on: it reaches that host's display and seat"
+ai          = "inference is bound to the Blade's GPU and its model files; its routes are served by host units"
+code-server = "the IDE is [containers.mios-ide], which holds the operator's checkout and login on one Blade"
+ttyd        = "the login shell of the Blade it runs on, behind that host's own Portal socket"
+
 # [k3s.workloads.<name>] -- one k3s workload, rendered by `mios-gen k3s` (ADR-0031 decision 5).
 #   class             K (k3s, guest-plane), B (per-Blade, hardware-bound) or S (singleton with
 #                     election). Only K with data = "replicate" is rendered today; B is never a
@@ -4296,7 +4444,8 @@ pdb_min_available         = 1
 #   data              replicate (stateless or application-replicated) | pin (one node + backups).
 #   memory_mib        memory request and limit per replica, MiB. Initial budgets, not measured.
 #   image_key         dotted SSOT key holding the image reference (e.g. image.sidecars.open_webui).
-#                     "" = no OCI image exists yet: the workload is declared but not rendered.
+#                     "" = the workload is declared but not rendered, and not_rendered says why.
+#   not_rendered      the reason a record with no image cannot render yet; refused on one that renders.
 #   port_key          the [ports] key the ClusterIP Service publishes (stack_id offset applied).
 #   container         the [containers.<c>] Quadlet the workload replaces; read only when rendered.
 #   listen_env        the Environment entry of that Quadlet that sets its listen port (Open WebUI:
@@ -4304,14 +4453,13 @@ pdb_min_available         = 1
 #                     containerPort, and the Quadlet's Exec, if any, becomes the container args.
 #   tailscale_service the [tailscale.services] name that fronts it (recorded as an annotation;
 #                     publishing is the Tailscale operator's job, decision 4).
-# portal and ttyd are served today by host units (agent-pipe's venv, the host ttyd binary) and
-# have no OCI image, so their image_key stays empty until one exists (ADR-0031 consequences).
 [k3s.workloads.portal]
 class             = "K"
 replicas          = 2
 data              = "replicate"
 memory_mib        = 512
 image_key         = ""
+not_rendered      = "the Portal is agent-pipe's second listener, and [k3s.venv_images.services.agent-pipe] declares its image without building it"
 port_key          = "portal_tailnet"
 tailscale_service = "portal"
 
@@ -4326,25 +4474,25 @@ container         = "mios-open-webui"
 listen_env        = "PORT"
 tailscale_service = "open-webui"
 
-# code-server's own Quadlet is retired: the IDE is the per-Blade [containers.mios-ide], which holds the
-# operator's checkout and login and cannot replicate, so this workload stays declared, not rendered.
-[k3s.workloads.code-server]
+[k3s.workloads.guacamole]
 class             = "K"
 replicas          = 2
 data              = "replicate"
-memory_mib        = 2048
+memory_mib        = 1024
 image_key         = ""
-port_key          = "code_server"
-tailscale_service = "code-server"
+not_rendered      = "nobody could sign in: its database is not in the cluster, its sessions and their logins are written on each host by `mios-gen render-guacamole` and need a secret, and guacd has to run beside it as a second container"
+port_key          = "guacamole_web"
+tailscale_service = "guacamole"
 
-[k3s.workloads.ttyd]
+[k3s.workloads.agent-share]
 class             = "K"
 replicas          = 2
 data              = "replicate"
 memory_mib        = 128
 image_key         = ""
-port_key          = "ttyd_bash"
-tailscale_service = "ttyd"
+not_rendered      = "the share folder ([paths].srv_agent_share_dir) is node-local, so replicas would each serve their own node's copy: it needs shared storage or a single-holder declaration; its server is a host unit with no image and refuses any bind that is not loopback"
+port_key          = "agent_share"
+tailscale_service = "agent-share"
 
 # [k3s.venv_images] -- K3S-02 (task 3811, ADR-0031): the host venv services as OCI images, one
 # image per service, all from the one venv base. Each [k3s.venv_images.services.<name>] names the
@@ -4401,23 +4549,41 @@ exec     = []
 #                         replicas). A drain of the pinned node restores from the newest backup on a surviving
 #                         node (on_drain = "restore"); with data = "replicate" it promotes a standby ("promote").
 #   service               the [services.<service>] identity whose state this is.
-#   state_path            the persistent path (/var) the backup covers.
-#   backup_schedule       systemd OnCalendar expression; backup_keep = snapshots retained.
-#   backup_target         "other-blade": never the Blade that holds the live data.
+#   state_path            the persistent path (/var) the service's live data is in.
+#   backup_source         the directory `miosd stateful-backup` archives. pgvector: the dump directory
+#                         mios-backup-pgvector.service writes, never the live data directory (a file copy
+#                         of a running database does not restore); a restore places the newest verified
+#                         dump there and leaves loading it to the database tooling. forge: its state_path,
+#                         a file copy taken while forge runs, so it is crash-consistent only.
+#   backup_schedule       systemd OnCalendar expression; backup_keep = verified snapshots retained on the
+#                         receiving Blade (the last good one is never removed).
+#   backup_target         "other-blade": never the Blade that holds the live data. It resolves to the first
+#                         [k3s].machines entry other than [k3s].machine_name that has an [ssh.mesh.peers]
+#                         table. A standalone node has none: the service is reported UNPROTECTED and
+#                         nothing is written. `miosd stateful-backup plan --check` fails on a same-Blade
+#                         target, naming the service.
+#   backup_peer           "" = the first eligible Blade; a [k3s].machines name pins the target.
+#   store_dir             where a Blade keeps the snapshots it RECEIVES, one directory per service.
+#   transport             how a snapshot reaches the peer: "rsync-ssh" over the mesh SSH trust
+#                         ([ssh.mesh.peers]) is the only one.
 #   replicate_min_good_nodes  switch data to "replicate" only once this many good nodes exist.
 #   block_storage         ceph-csi is not used until task_933 (Ceph on the HCI mesh) lands; "" = none.
 [k3s.stateful]
 replicate_min_good_nodes = 3
 block_storage            = ""
+store_dir                = "/var/lib/mios/stateful-backups"
+transport                = "rsync-ssh"
 
 [k3s.stateful.pgvector]
 service         = "pgvector"
 data            = "pin"
 on_drain        = "restore"
 state_path      = "/var/lib/mios/pgvector"
+backup_source   = "/var/lib/mios/backups/pgvector"
 backup_schedule = "*-*-* 03:15:00"
 backup_keep     = 7
 backup_target   = "other-blade"
+backup_peer     = ""
 replicated_by   = "streaming-standby"
 
 [k3s.stateful.forge]
@@ -4425,9 +4591,11 @@ service         = "forge"
 data            = "pin"
 on_drain        = "restore"
 state_path      = "/srv/mios/forge"
+backup_source   = "/srv/mios/forge"
 backup_schedule = "*-*-* 03:45:00"
 backup_keep     = 7
 backup_target   = "other-blade"
+backup_peer     = ""
 replicated_by   = "git-mirror"
 
 # [network.vpn] -- mios-vpn-killswitch.service, the nftables VPN kill switch.
@@ -4907,7 +5075,6 @@ max_lines = 200
 max_functions = 8
 roots = ["automation", "usr/libexec/mios"]
 grandfathered = [
-  "automation/38-selinux.sh",
   "automation/50-uupd-installer.sh",
   "automation/59-tools.sh",
   "automation/61-flatpak-bake.sh",
@@ -4952,7 +5119,6 @@ grandfathered = [
   "usr/libexec/mios/mios-rdp",
   "usr/libexec/mios/mios-shared-data",
   "usr/libexec/mios/mios-steamcmd",
-  "usr/libexec/mios/mios-sync-theme",
   "usr/libexec/mios/mios-terminal",
   "usr/libexec/mios/mios-vendor-refresh",
   "usr/libexec/mios/mios-window",
@@ -4998,9 +5164,12 @@ extensions = [".go"]
 globs = ["tests/fixtures/*"]
 reason = "Upstream test fixtures verifying integration with external CLI/APIs retain their native upstream source language."
 
+# A row here means "a file is generated": `generator` is the path of the program that
+# writes it, `output` the tracked file(s), `check` the drift check that regenerates and
+# diffs, `consumer` the validator of whatever reads the file. A check that only audits
+# (a verdict, no file) is a drift check and nothing more; it does not belong on this table.
 [laws.projection_registry]
 surfaces = [
-  { generator = "[rust.categories] in usr/share/mios/mios.toml", check = "check_rust_categories", output = "[build.native.categories.<role>].binaries" },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -5028,14 +5197,15 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_gate_index", output = "usr/share/mios/reference/drift-gate-index.tsv" },
   { generator = "tools/native/mios-gen/src/ai.rs", check = "check_pipe_boundaries", output = "usr/share/mios/pipe-boundaries.manifest.json", consumer = "json-parse", consumer_paths = ["usr/share/mios/pipe-boundaries.manifest.json"] },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_ipa_enroll_projection", output = "etc/mios/ipa-enroll.env" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf, usr/lib/image-builder/bootc/disk.yaml" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml, usr/lib/repart.d/50-root.conf", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/bootc/install/00-mios.toml", consumer = "toml-parse", consumer_paths = ["usr/lib/bootc/install/00-mios.toml"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/repart.d/50-root.conf", consumer = "unit-file", consumer_paths = ["usr/lib/repart.d/50-root.conf"] },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_bootc_install_projection", output = "usr/lib/image-builder/bootc/disk.yaml", consumer = "yaml-parse", consumer_paths = ["usr/lib/image-builder/bootc/disk.yaml"] },
   { generator = "tools/native/mios-gen/src/metal_vs_hosted.rs", check = "check_metal_vs_hosted", output = "usr/share/doc/mios/reference/metal-vs-hosted.md" },
   { generator = "tools/native/mios-gen/src/atlas.rs", check = "check_mios_atlas", output = "usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html (its mios-ssot data block, from [atlas] and [layers])", consumer = "html-json-block", consumer_paths = ["usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html"] },
   { generator = "tools/native/generate-names-registry/src/main.rs", check = "check_names_registry", output = "usr/share/mios/referenced_names.txt, usr/share/mios/names.generated.txt" },
   { generator = "tools/native/mios-gen/src/indexes.rs", check = "check_pipeline_numbering", output = "usr/share/mios/reference/pipeline-index.tsv" },
   { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_uki_cmdline_projection", output = "usr/lib/kernel/cmdline" },
-  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_unit_projection", output = "usr/lib/systemd/system/, usr/lib/systemd/user/ and their drop-ins (every shipped unit, from [units.*] and [user_units.*]; CLI: mios-unit-gen --check, --selftest, --write)" },
+  { generator = "tools/native/mios-unit-gen/src/lib.rs", check = "check_unit_projection", output = "usr/lib/systemd/system/, usr/lib/systemd/user/ and their drop-ins (every shipped unit, from [units.*] and [user_units.*]; CLI: mios-unit-gen --check, --selftest, --write)", consumer = "unit-file", consumer_paths = ["usr/lib/systemd/system/*.service", "usr/lib/systemd/system/*.socket", "usr/lib/systemd/system/*.timer", "usr/lib/systemd/system/*.target", "usr/lib/systemd/system/*.path", "usr/lib/systemd/system/*.mount", "usr/lib/systemd/system/*.slice", "usr/lib/systemd/system/*.d/*.conf", "usr/lib/systemd/user/*.service", "usr/lib/systemd/user/*.path", "usr/lib/systemd/user/*.timer", "usr/lib/systemd/user/*.target", "usr/lib/systemd/user/*.d/*.conf"] },
   { generator = "tools/native/mios-gen/src/render.rs", check = "check_manpages", output = "usr/share/man/" },
   { generator = "tools/native/mios-task/src/overrides.rs", check = "check_task_store", output = "TASKS.md (rendered from tasks.jsonl)" },
   { generator = "tools/native/mios-size-ceiling/src/main.rs", check = "check_size_ceiling", output = "usr/share/mios/mios.toml [legibility].max_tracked_mb" },
@@ -5066,12 +5236,9 @@ surfaces = [
   { generator = "tools/native/mios-gen/src/dotfiles_sync.rs", check = "check_dotfiles_projection", output = ".dotfiles/{vscode,code-server}/settings.json byte copies, the client-portable settings of .devcontainer/devcontainer.json and *.code-workspace (mios-gen sync-dotfiles, which replaced tools/sync-dotfiles.py)" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_dotfiles_projection", output = "the Python-compatible JSON rendering (json.dumps indent=2, ensure_ascii) of the sync-dotfiles settings projections" },
   { generator = "tools/native/mios-gen/src/pyfmt.rs", check = "check_ai_metadata_fresh", output = "the Python-compatible JSON rendering of usr/share/mios/ai/v1/metadata.json" },
-  { generator = "usr/libexec/mios/mios-new", check = "check_template_conformance", output = "new files scaffolded from usr/share/mios/templates/ (mios new <type>, Law 16)" },
-  { generator = "tools/native/mios-template-conform/src/main.rs", check = "check_template_conformance", output = "the [templates.<type>] conformance verdict over every tracked file of a templated type (Law 16)" },
-  { generator = "tools/native/mios-template-compile/src/main.rs", check = "check_templates_compilation", output = "the round-trip compile of usr/share/mios/templates/ (every template parses and validates)" },
-  { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)" },
-  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)" },
-  { generator = "usr/libexec/mios/mios-k3s-tailscale-frontdoors", check = "check_tailnet_publishers", output = "usr/share/mios/k3s/generated/tailscale/mios-tailscale-*.yaml (rendered from [k3s.tailscale_operator] and the vendor tier alone; empty while the operator is off, because k3s applies every manifest it finds)" },
+  { generator = "tools/native/mios-gen/src/k3s.rs", check = "check_k3s_manifests", output = "usr/share/mios/k3s-workloads/*.yaml ([k3s.manifests].output_dir; rendered from [k3s.workloads.*] alone; no live pods)", consumer = "k8s-manifest", consumer_paths = ["usr/share/mios/k3s-workloads/*.yaml"] },
+  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "usr/lib/wsl.conf (the [generation.sync] wsl.reference copy of etc/wsl.conf)", consumer = "ini-unique", consumer_paths = ["usr/lib/wsl.conf"] },
+  { generator = "usr/libexec/mios/mios-k3s-tailscale-frontdoors", check = "check_tailnet_publishers", output = "usr/share/mios/k3s/generated/tailscale/mios-tailscale-*.yaml (rendered from [k3s.tailscale_operator] and the vendor tier alone; empty while the operator is off, because k3s applies every manifest it finds)", consumer = "empty-set", consumer_paths = ["usr/share/mios/k3s/generated/tailscale/*.yaml"] },
 ]
 
 # The scope this registry is measured against. `mios-gate projection-coverage`
@@ -5080,9 +5247,14 @@ surfaces = [
 # `check_projection_registry` (forward only) never asked. Single `*`, final
 # path segment only; a pattern the matcher cannot express is a hard error, not
 # a silent widening.
+# The mios-gen crate is not globbed: it also holds runtime tools and libraries, and a
+# filename cannot tell them from a projector. Its scope is a fact: the modules a
+# [generation.sync] step reaches through `sync_dispatch` (an arm that calls no module
+# counts as the dispatcher file itself).
+sync_tool = "mios-gen"
+sync_dispatch = "tools/native/mios-gen/src/main.rs"
 generator_globs = [
   "tools/generate-*.py", "tools/render-*.py", "tools/gen-*.py",
-  "tools/native/mios-gen/src/*.rs",
   "tools/native/mios-unit-gen/src/lib*.rs",
   "tools/native/mios-bake-plan/src/main*.rs",
   "tools/native/generate-names-registry/src/main*.rs",
@@ -5096,12 +5268,8 @@ generator_globs = [
 
 # Shrink-only. A generator belongs here ONLY if it projects nothing tracked, and
 # then with the reason spelled out -- a bare name would make this a count.
-exempt = [
-  { generator = "tools/native/mios-gen/src/hyprland_build.rs", reason = "builds the patched compositor RPM from the installed SRPM and [desktop.hyprland.compositor].patches; its only output is the RPM in --out (never a tracked file), and every patch is checked against the pristine source before the build" },
-  { generator = "tools/native/mios-gen/src/rpm_artifacts.rs", reason = "signs, retains and seals the custom RPMs a bake or fleet transaction built; it writes only those RPMs and their manifest under the --out/retention directories it is given (never a tracked file)" },
-  { generator = "tools/native/mios-gen/src/source_stage.rs", reason = "stages the root-overlay source and the exact-release Git seed into the image root during the Containerfile build; its outputs exist only in the built image, never in the tracked tree" },
-]
-max_exempt = 3
+exempt = []
+max_exempt = 0
 
 # Consumer leg. Every `surfaces` row names the validator its CONSUMER runs
 # (`consumer`, with `consumer_paths` globs of the rendered output); the gate
@@ -5172,6 +5340,26 @@ kind = "parse-json"
 
 [laws.projection_registry.consumers.toml-parse]
 kind = "parse-toml"
+
+[laws.projection_registry.consumers.yaml-parse]
+kind = "parse-yaml"
+
+[laws.projection_registry.consumers.k8s-manifest]
+kind = "parse-yaml"   # the API server is the real reader and a gate never reaches a cluster: every document parses and says what it is
+require = ["apiVersion", "kind", "metadata"]
+
+[laws.projection_registry.consumers.unit-file]
+kind = "parse-ini"   # systemd's file syntax: [Section], key=value, # or ; comments, backslash continuation; repeated keys are legal
+
+[laws.projection_registry.consumers.ini-unique]
+kind = "parse-ini"   # the same syntax where a repeated section or key is an error (wsl.conf)
+unique = true
+
+# For a row whose output set is legitimately empty today. Not an exemption: no list, no
+# ceiling. Its consumer_paths must match nothing, and the first file that appears fails
+# the row until it names the consumer that reads that file.
+[laws.projection_registry.consumers.empty-set]
+kind = "empty-set"
 
 [laws.projection_registry.consumers.html-json-block]
 kind = "html-json-block"   # every <script type="application/json"> block, and the JSON of every <script data-ssot> `window.X = ...;` block, parses
@@ -5485,7 +5673,7 @@ paths = [
 # block of the login's authorized_keys equal to the operator tier's [auth].existing_ssh_key;
 # ssh_ca keeps [ssh.ca].ca_file equal to the vendor/host [ssh.ca].public_key (or removes it).
 [security.credential_apply]
-surfaces = ["portal", "forge", "code_server", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
+surfaces = ["portal", "forge", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
 retry_backoff_s     = 300   # a failed surface backs off, doubling to retry_backoff_max_s
 retry_backoff_max_s = 86400
 
@@ -7347,7 +7535,8 @@ remote_compact = false # Use viewport geometry on SSH; true explicitly forces co
 # Desktop: chat above processes at left; Agents and nested workers at right.
 # Compact: Agents above chat; reserve the right workspace only when it fits.
 resource_min_columns = 60
-resource_min_rows = 8
+# The shipped btop configuration shows the proc box, which needs 16 usable rows.
+resource_min_rows = 16
 resource_command = "exec btop --config /etc/btop/btop.conf --themes-dir /etc/btop/themes"
 enabled = true
 tui_python = "python3"         # shared Fedora Textual/Rich packages
@@ -7364,7 +7553,9 @@ empty_spawn_cell_label = "Agents"
 head_percent = 38
 desktop_head_percent = 38
 desktop_min_columns = 160
-desktop_min_rows = 40
+# tmux window rows exclude its status line: a 160x40 client normally owns a
+# 160x39 workspace. Head, resource and worker pane budgets stay independent.
+desktop_min_rows = 39
 portrait_ratio_percent = 200
 minimum_head_rows = 16
 worker_layout = "balanced"    # adaptive readable worker grid; spiral remains an explicit option
@@ -7413,6 +7604,10 @@ vibe = ["{prompt}"]
 
 # Operator-adjustable workspace cadence. Intervals never authorize an assignment.
 [mcp.tmux.workspace.dispatch]
+# Local owner may opt in for new supported workers with their signed-in
+# provider account. Does not start background daemons or publish listeners.
+# On unsupported modes the worker still launches without Remote Control.
+remote_control_owner_opt_in = false
 poll_s = 5
 head_interval_s = 30
 worker_interval_s = 10
@@ -7423,6 +7618,15 @@ deliverable_s = 900
 # Screen text (case-insensitive) that means a pane is mid-turn or showing a
 # question: relay mail is never typed into it.
 busy_markers = ["esc to interrupt", "enter to submit", "would you like", "allow the mios", "esc to cancel", "ctrl+c to", "conversation interrupted", "remote control requires", "compacting context", "making room to continue", "do you want to", "waiting for permission"]
+# wake_text: the only text typed into an idle pane with unread relay mail.
+# Retried every wake_retry_s, at most wake_attempts times, then undeliverable.
+wake_text = "Read your MiOS relay inbox."
+wake_retry_s = 120
+wake_attempts = 3
+undeliverable_text = " Undeliverable: {panes}."   # {panes} = pane ids only
+# No systemd user manager: the head's MiOS-MCP server starts delivery itself.
+self_start = true
+idle_exit_s = 600                # self-started delivery leaves after this long without a head pane
 
 # Where workspace heads and their workers get fresh Git worktrees ("~" = the agent's home).
 # root: new worktrees go here; a host with a separate volume for agent worktrees sets it in
@@ -7438,6 +7642,15 @@ base_fallback = "~/.local/state/mios/head-workspace-base"
 # A visible native pane can own a noninteractive, resumable client.
 [mcp.tmux.workspace.dispatch.execution]
 codex = "headless"
+
+# "queue" = the client's queue command, "type" = wake_text; no entry = never woken.
+[mcp.tmux.workspace.dispatch.wake]
+codex = "queue"
+claude = "type"
+gemini = "type"
+copilot = "type"
+opencode = "type"
+agy = "type"
 
 # miosd head-feed (user unit mios-head-feed.service): keeps the workspace head fed.
 # When the head pane has been quiet for dispatch.head_interval_s with an EMPTY
@@ -11300,7 +11513,7 @@ rpm_mirror_dir    = "/usr/share/mios/vendored/rpm-mirror"
 fallback_to_online = true
 
 [units."mios-light-backend.service".Unit]
-comment = "# AI-hint: Validates the selected light inference backend and projects verified device access before the lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/containers/systemd/mios-llm-light.container"
+comment = "# AI-hint: Validates the selected light inference backend and projects verified device access before the lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/mios/mios.toml"
 Description = "'MiOS' validated light inference backend projection"
 After = "mios-cdi-detect.service"
 Wants = "mios-cdi-detect.service"
@@ -11317,7 +11530,7 @@ ExecStart = "/usr/bin/mios-gen light-backend --apply --reload"
 WantedBy = "mios-llm-light.service"
 
 [units."mios-heavy-engine.service".Unit]
-comment = "# AI-hint: Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/containers/systemd/mios-llm-heavy.container"
+comment = "# AI-hint: Projects the image of the GPU the auto heavy engine resolves to (CUDA or Vulkan) as a Quadlet drop-in before the heavy lane starts.\n# AI-related: tools/native/mios-gen/src/gpu_topology.rs, usr/share/mios/mios.toml"
 Description = "'MiOS' heavy engine image projection"
 After = "mios-cdi-detect.service"
 Wants = "mios-cdi-detect.service"
@@ -16237,7 +16450,7 @@ pkgs = [
 
 [sbom.python]
 # AI-hint: Python third-party surface as build-resolved SBOM data (task_1712): automation/90-generate-sbom.sh freezes the resolved agent venv into a pinned constraints.lock and a CycloneDX component list. Versions are resolved at build, never written here.
-# AI-related: automation/90-generate-sbom.sh, automation/72-hermes-agent.sh, usr/lib/mios/agent-pipe/requirements.txt, tests/test-task-1712-pin-audit-python-third.py
+# AI-related: automation/90-generate-sbom.sh, automation/72-hermes-agent.sh, usr/lib/mios/agent-pipe/requirements.txt, tests/test-drift-gate.py
 venv = "/usr/lib/mios/agents/.venv"
 lock_name = "constraints.lock"
 components_name = "python-components.cyclonedx.json"
@@ -17859,15 +18072,13 @@ enabled = false
 proto = "tcp"
 upstream = "forge_ssh"
 
-# The IDE ([ide]) on the host's own MagicDNS name, behind code-server's login (never the published
-# default: the reconciler generates one, `sudo mios ide credentials --show`). svc:code-server
+# The IDE ([ide]) on the host's own MagicDNS name, behind the MiOS sign-in (administrators only). svc:code-server
 # carries it on the shared name, one machine at a time ([tailscale.services].order).
 [tailscale.serve.routes.code_server]
 enabled = true
 path = "/"
 upstream = "code_server"
 require_auth = true
-credential = "code_server"
 
 # Off: the bash terminal is in the Portal, behind its login. (Was [ttyd].tailnet_expose and the retired
 # mios-ttyd-expose.service, whose handler the sync adopts once and then follows this toggle).
@@ -18154,6 +18365,63 @@ data    = "per-host"
 enabled = true
 routes  = ["rdp_gnome"]
 data    = "per-host"
+
+# [tailscale.availability] -- how each shared name above stays available when a machine goes away.
+# Gate: `mios-gate shared-address-ha` (check_shared_address_ha) fails naming any [tailscale.services]
+# name without a mode here, a mode whose record is missing, and a pending list that is not exact.
+#
+# [tailscale.availability.modes.<mode>] says what a mode needs, so the gate restates none of it:
+#   record                the table that must hold a record for the name;
+#   no_record             a table that must hold none;
+#   name_key              the record field that names the shared name ("" or absent: the record's key);
+#   replicas_key / replicas_above   the record's replica count, and the dotted key it must exceed;
+#   delivered_data        the [tailscale.services.<name>].data values under which the mode is what
+#                         really answers; any other value means the name is still served another way;
+#   delivered_record_keys record fields that must be non-empty as well before the mode counts as delivered.
+#
+# `pending` is shrink-only: exactly the names whose mode is declared but not delivered. Today every
+# name is data = "per-host" (each machine serves its own copy), so every k3s and pinned name is
+# pending. The gate refuses an entry that is delivered, and an undelivered name that is not listed.
+#
+# Open contradictions, recorded as the SSOT has them and not settled here:
+#   code-server, ttyd -- k3s records in [k3s.workloads], but docs/design/doc-k3s-fleet-conversion.md
+#                        section 1 keeps the IDE and the host terminals on each Blade;
+#   ai, agent-share   -- that design moves them to k3s, but no [k3s.workloads] record exists, so
+#                        one instance per Blade is what keeps them available today.
+[tailscale.availability]
+pending = ["portal", "forge", "open-webui", "code-server", "ttyd"]
+
+[tailscale.availability.names]
+portal      = "k3s-replicas"
+forge       = "pinned-restore"
+open-webui  = "k3s-replicas"
+code-server = "k3s-replicas"
+guacamole   = "per-blade"
+cockpit     = "per-blade"
+ttyd        = "k3s-replicas"
+ai          = "per-blade"
+agent-share = "per-blade"
+rdp-gnome   = "per-blade"
+
+# Replicas in k3s, spread over nodes: a [k3s.workloads] record with more replicas than a drain must leave.
+[tailscale.availability.modes.k3s-replicas]
+record                = "k3s.workloads"
+name_key              = "tailscale_service"
+replicas_key          = "replicas"
+replicas_above        = "k3s.manifests.pdb_min_available"
+delivered_data        = ["stateless", "replicated"]
+delivered_record_keys = ["image_key"]
+
+# One node holds the data and a drain restores it from a backup on another: a [k3s.stateful] record.
+[tailscale.availability.modes.pinned-restore]
+record         = "k3s.stateful"
+delivered_data = ["pinned"]
+
+# One instance on every Blade, each with its own copy; never a k3s workload.
+[tailscale.availability.modes.per-blade]
+no_record      = "k3s.workloads"
+name_key       = "tailscale_service"
+delivered_data = ["per-host"]
 
 # Per-vendor enable gate for the [gpu.cdi.<vendor>] wiring above. false here
 # keeps a vendor's CDI spec on disk but stops mios-gpu-passthrough from wiring
@@ -22389,8 +22657,8 @@ Group = "%G"
 UserNS = "keep-id"
 SecurityLabelDisable = true
 Environment = ["MIOS_IDE=1", "CONTAINER_HOST=unix://${MIOS_IDE_PODMAN_DIR}/podman.sock", "DOCKER_HOST=unix://${MIOS_IDE_PODMAN_DIR}/podman.sock"]
-Exec = "--bind-addr ${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER} --config ${MIOS_PATHS_VAR_IDE_DIR}/.config/code-server/config.yaml --user-data-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server --extensions-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server/extensions --disable-telemetry --disable-update-check ${MIOS_IDE_OPEN}"
-HealthCmd = "curl -fsS --max-time 5 http://${MIOS_NETWORK_LOOPBACK}:${MIOS_PORTS_CODE_SERVER}/healthz >/dev/null"
+Exec = "--auth none --socket ${MIOS_IDE_WEB_DIR}/code-server.sock --socket-mode 660 --config ${MIOS_PATHS_VAR_IDE_DIR}/.config/code-server/config.yaml --user-data-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server --extensions-dir ${MIOS_PATHS_VAR_IDE_DIR}/.local/share/code-server/extensions --disable-telemetry --disable-update-check ${MIOS_IDE_OPEN}"
+HealthCmd = "curl -fsS --max-time 5 --unix-socket ${MIOS_IDE_WEB_DIR}/code-server.sock http://ide/healthz >/dev/null"
 HealthInterval = "60s"
 HealthRetries = 3
 HealthStartPeriod = "60s"
@@ -22401,6 +22669,7 @@ Volume = [
   "${MIOS_IDE_WORKSPACES_DIR}:${MIOS_WORKSPACE_ROOT}",
   "/:${MIOS_IDE_SYSTEM_ROOT}:ro,rslave",
   "%t/podman:${MIOS_IDE_PODMAN_DIR}",
+  "${MIOS_IDE_WEB_DIR}:${MIOS_IDE_WEB_DIR}",
   "${MIOS_IDE_HOME_VOLUME}:${MIOS_IDE_HOME}",
 ]
 
@@ -23905,6 +24174,14 @@ metal.gpu.assignments        = { mios-guest = ["discrete"] }
 [blade]
 type = "hybrid"
 
+# What this machine is: a key of [blade.node_kinds]. "node" is the hosted default and
+# starts no unit of [blade.hardware_roles]. A bare-metal install sets "blade" or "edge"
+# in /etc/mios/mios.toml. Reader: role-apply. Gate: tools/check-plane-boundary.py.
+node_kind = "node"
+# The file role-apply writes for a bare-metal node kind on bare metal; every
+# [blade.hardware_roles] unit waits for it. Read by the generator, the gate and blade.sh.
+bare_metal_marker = "/etc/mios/node.d/bare-metal"
+
 # Capabilities NO archetype grants. Legal only through the FEATURES escape hatch
 # (/etc/mios/role.conf, or mios.features= on the cmdline); each must be named by a
 # unit in [blade.any_of] or [blade.requires]. seat-floor: a seat keeps the CPU-only
@@ -24152,6 +24429,14 @@ quorum_external_arbiter = false             # no qdevice, no qnetd
 blade-or-edge-only = ["mios-ceph", "mios-radosgw", "mios-pgvector", "mios-pgvector-backup", "mios-forge", "mios-login-db", "mios-agent-share", "mios-registry"]
 universal-per-blade = ["mios-hostapd", "mios-mdns-mesh"]
 singleton-across-blades = ["mios-wan-gateway", "mios-mesh-coordinator"]
+
+# unit = role: the hardware-facing units. Each gets a generated drop-in and starts only
+# where role-apply wrote [blade].bare_metal_marker ([blade].node_kind on bare metal).
+# The unit must stand in [blade.shape_services] under the shape that holds its role.
+[blade.hardware_roles]
+mios-hostapd          = "radio"             # task_929
+mios-wan-gateway      = "wan-gateway"       # task_931
+mios-mesh-coordinator = "mesh-coordinator"  # task_931
 
 # An archetype expands to the capabilities its blade activates. An archetype
 # with NO capabilities is a SEAT: it runs the UX and consumes remote addresses.
@@ -24888,9 +25173,8 @@ opaque = ["usr/lib/mios/mios.d"]
 # workspaces_dir, the deployed root is read-only at system_root, and `open` is the multi-root workspace code-server opens.
 # mios-agents keeps the A2O war room (the agent CLIs, tmux, mios-a2o) and serves no editor;
 # its code-server data is imported once, copy-only, from migrate_from.
-# Login: [security.credential_apply] surface code_server -- the operator's mios.html login,
-# or while that is still the published vendor default a generated one kept 0600 root
-# (`sudo mios ide credentials --show`; nothing prints it by default).
+# Login: the MiOS sign-in, administrators only. The Portal serves [ports].code_server and passes a
+# signed-in request on to web_dir; code-server itself asks for nothing and listens nowhere else.
 # Consumers: src/mios-rs/miosd/src/ide.rs (`miosd ide`, `mios ide`), miosd build-if-missing
 # ide, usr/lib/mios/mios_credentials.py, tools/native/mios-service-core/src/remote_avail.rs.
 # ----------------------------------------------------------------------------
@@ -24907,6 +25191,10 @@ system_root     = "/workspaces/system"       # a folder of [workspace].root
 # Where the operator's own podman socket directory (%t/podman) is mounted: rootless podman cannot
 # nest in this container, so its podman drives the operator's.
 podman_dir      = "/run/mios-ide/podman"
+# code-server's only listener is <web_dir>/code-server.sock (tmpfiles.d: the operator's, group mios-agent-pipe, which only
+# the Portal's process is in). mios-ide-web.socket hands [ports].code_server to the Portal, which asks for the MiOS
+# sign-in of an administrator and passes the request on.
+web_dir         = "/run/mios-ide-web"
 # The account's home in the image ([identity].username, under the image's /var/home) is kept
 # in the named podman volume home_volume, not in the container's own layer: recreating the
 # container (an image update, a Quadlet change) keeps the agents' sign-in, sessions and
@@ -25447,8 +25735,11 @@ reason              = ""
 # with any of these directory names in its path is never claimed by a template and is not counted as
 # checked (check-template-conformance and mios-template-conform). Lives beside [templates] rather than
 # inside it because every key of [templates] is a template type (mios new, template compile).
+# The two whole-path globs name the data directories below a Rust crate's tests/ directory (fixtures,
+# snapshots, golden output, trycmd cases). Those files are inputs a test feeds to a program, and a
+# header would change the input. A test source sits directly in tests/ and stays checked.
 [template_exclude]
-globs = ["target/", "dist/", "node_modules/", "web_dist/", "__pycache__/", ".git/", "vendor/"]
+globs = ["target/", "dist/", "node_modules/", "web_dist/", "__pycache__/", ".git/", "vendor/", "tools/native/*/tests/*/*", "src/mios-rs/*/tests/*/*"]
 
 [templates.adr]
 match = "^usr/share/doc/mios/adr/\\d{4}-.*\\.md$"
@@ -26121,7 +26412,20 @@ window_chars = 90
 # dangling "Unit <name> not found" against any other name is a violation.
 # Quadlet-generated services (X.container -> X.service, X.pod -> X-pod.service)
 # are derived from the tree and need no entry.
-external_units = ["virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service"]
+# This list records facts about systemd and the distribution, not exemptions:
+# each name is a unit an installed image has and a MiOS unit orders against.
+# check_unit_dependency_closure and check_preset_roster_complete read it too
+# (tools/drift-checks.py _upstream_units), together with every
+# [units."<name>"].external = true, so no checker carries its own copy.
+# An upstream template instance is listed by its exact name, never as a
+# template: only the instance a MiOS unit uses is accepted.
+external_units = [
+  "virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service",
+  # systemd's own targets and services
+  "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
+  # distribution packages
+  "akmods.service", "ceph.target", "console-login-helper-messages.service", "dbus.service", "display-manager.service", "dnf5-offline-transaction.service", "greetd.service", "hermes-agent.service", "ostree-prepare-root.service", "ostree-remount.service", "pcsd.service", "podman-restart.service", "podman.service", "sshd-keygen.target", "wslg-wayland.service", "wslg-x11.service",
+]
 # Regexes for known findings accepted as baseline. Each is a real defect worth
 # fixing; remove the entry when the unit is fixed (the gate then ratchets).
 ignore = [
@@ -28013,7 +28317,7 @@ tolerance = 0.0
 # that need not: each carries the reason it was measured to fail.
 max_exempt_suites = 6
 # Shrink-only. Test-named files outside the scanned patterns that no tier runs ([ci.unclaimed]).
-max_unclaimed_suites = 49
+max_unclaimed_suites = 48
 # Harnesses, not suites. They execute the tiers rather than asserting anything
 # themselves, so they are covered without consuming the exemption ratchet.
 runners = ["tests/run-suites.sh"]
@@ -28037,6 +28341,11 @@ max_failure_path_leaks = 18
 max_toplevel_py_tests = 435
 max_toplevel_sh_tests = 66
 max_toplevel_ps1_tests = 3
+# Shrink-only. Per-task test files, tests/test-task-*. A new case goes into the
+# suite for its domain (tests/test-drift-gate.py for a drift check), never into
+# a new per-task file; each domain merge lowers this to the measured count, and
+# it ends at 0. check_no_new_task_tests reads it; ratchet-direction refuses a raise.
+max_task_test_files = 441
 # Shrink-only. check_negatives_registered has always CLAIMED that every
 # drift check has a negative test; it only detected orphans. This is the
 # measured gap it never enforced: write a test, lower the number.
@@ -28317,7 +28626,6 @@ unit = [
     "tests/powershell/run-pester.sh",
     "tests/test-baresafe-emit.py",
     "tests/test-sandbox-seccomp.sh",
-    "tests/test-directory-dispatch.sh",
     "tests/test-powershell-flatten.sh",
     "tests/test-pgvector-major-upgrade.sh",
     "tests/test-mios-manual-harvest.sh",
@@ -28590,6 +28898,9 @@ unit = [
     "tests/test-core-sched.sh",
     "tests/test-kernel-module-signature-enforce.sh",
     "tests/test_native_static_hardening_e2e.py",
+    "tests/test_mios_diff_snapshot.py",
+    "tests/test_pg_event_bus.py",
+    "tests/test_registry_mirror.py",
     "tests/test-igpu-rpc-rust-e2e.py",
     "tests/test-adversarial-igpu-rpc.py",
     "tests/test_adversarial_hardcode_lint.py",
@@ -28793,6 +29104,8 @@ unit = [
     "tests/test-desktop-session-features.py",
     "tests/test-nanokvm-render.py",
     "tests/test-task-3160-ship-real-evaluation-suites.py",
+    "tests/test-drift-gate.py",
+    "tests/test-build-pipeline.py",
 ]
 # Fitness functions over the whole tree. Slowest, so they run last.
 gate = [
@@ -28860,7 +29173,6 @@ tier = "unit"
 "tests/test_adversarial_m2_monitor_tui.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/test_adversarial_m3_challenger.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/test_adversarial_r6_2_workers_isolation.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"tests/test_gateway_wallpaper_rust_e2e.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "tests/test_getmios_failure_diagnostics.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
 "tests/test_getmios_web_entry.ps1" = "PowerShell script outside the pester runner: no tier invokes it"
 "tests/test_hardcode_lint_parity.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
@@ -30320,22 +30632,15 @@ enable = ["mios-portal-sessions.timer"]
 # runs only when it is listed here too (tests/test-desktop-session-features.py). Each unit's own conditions still gate it.
 [user_units."mios-desktop.target".Unit]
 Description = "MiOS graphical user session"
-Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path"
+Wants = "mios-launcher.service mios-inputd.service mios-shell.service mios-shell-watchdog.service mios-portal-home.service mios-wallpaper.service mios-appmenu.service mios-placement.service mios-session-resume.service mios-framerate.service mios-gamemode-watch.service mios-pip-gravity.service mios-steam-bridge.service mios-ibus.service hypridle.service mios-rdp-vnc.service mios-rdp-native.service mios-vnc.service mios-vnc-live.service mios-displays-setup.service xdg-desktop-portal-hyprland.service xdg-desktop-portal.service mios-shell-settings.path mios-gnome-rfkill.service"
 Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
 
-# Retired legacy room daemon (I1): it reads pads without a grab, so beside a game it moves the camera too. It has no
-# [Install] and no recovery path; only a manual start runs it, and mios-inputd Conflicts= it and refuses to share pads.
-[user_units."mios-gamepad-hypr3d.service".Unit]
-Description = "MiOS universal USB/Bluetooth gamepad daemon for Hypr3D"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-[user_units."mios-gamepad-hypr3d.service".Service]
-Type = "simple"
-ExecStart = "/usr/libexec/mios/mios-gamepad-hypr3d --daemon"
-Restart = "on-failure"
-RestartSec = 3
+# The retired legacy room daemon (I1, /usr/libexec/mios/mios-gamepad-hypr3d) reads pads without a grab, so beside a
+# game it moves the camera too. It has no unit: a unit of its own was only ever started by hand, and its Conflicts= with
+# mios-inputd made starting the desktop units by hand stop the bridge. Run by hand, mios-inputd refuses to share pads
+# with it (legacy_owner_running).
 
 [user_units."mios-wallpaper.service".Unit]
 Description = "MiOS shared Windows and Linux living wallpaper"
@@ -30504,6 +30809,32 @@ ExecStart = "/usr/bin/ibus-daemon --panel disable"
 Restart = "on-failure"
 RestartSec = 2
 [user_units."mios-ibus.service".Install]
+WantedBy = "mios-desktop.target"
+
+[user_units."mios-gnome-rfkill.service".Unit]
+comment = "# AI-hint: GNOME Settings needs the packaged session RFKill provider on MiOS Hyprland. Native GNOME owns its own provider; its unit and session activation are unchanged. The stock daemon reads the real device and claims the name itself; do not register a duplicate systemd BusName."
+Description = "MiOS Hyprland GNOME Settings radio support"
+PartOf = "mios-desktop.target"
+Wants = "dbus.socket"
+After = "graphical-session.target dbus.socket org.gnome.SettingsDaemon.Rfkill.service"
+Requisite = "graphical-session.target"
+ConditionEnvironment = "XDG_CURRENT_DESKTOP=Hyprland"
+ConditionFileIsExecutable = "/usr/libexec/gsd-rfkill"
+ConditionPathExists = "/dev/rfkill"
+[user_units."mios-gnome-rfkill.service".Service]
+Slice = "session.slice"
+Type = "exec"
+ExecCondition = [
+  "/usr/bin/test -c /dev/rfkill",
+  "/usr/bin/test -r /dev/rfkill",
+  "/usr/bin/test -w /dev/rfkill",
+  "/usr/bin/bash -o pipefail -c '/usr/bin/busctl --user --timeout=2s call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.gnome.SettingsDaemon.Rfkill | /usr/bin/grep -Fxq \"b false\"'",
+]
+ExecStart = "/usr/libexec/gsd-rfkill"
+NoNewPrivileges = "yes"
+TimeoutStartSec = 5
+TimeoutStopSec = 5
+[user_units."mios-gnome-rfkill.service".Install]
 WantedBy = "mios-desktop.target"
 
 # Float-first window placement daemon (src/mios-rs/miosd/src/placement.rs); tunables in
@@ -30817,8 +31148,7 @@ file_min_chars = 2
 # (a VT included) starts it; it follows the active session (graphical, console, or another session: no grab).
 [user_units."mios-inputd.service".Unit]
 Description = "MiOS native global input controller bridge"
-After = "graphical-session.target mios-gamepad-hypr3d.service"
-Conflicts = "mios-gamepad-hypr3d.service"
+After = "graphical-session.target"
 ConditionUser = "!@system"
 ConditionFileIsExecutable = "/usr/libexec/mios/mios-inputd"
 StartLimitIntervalSec = "60"
@@ -31101,6 +31431,21 @@ Backlog = '128'
 Service = 'mios-agent-pipe.service'
 
 [units."mios-agent-pipe.socket".Install]
+WantedBy = 'sockets.target'
+
+# The IDE's port. A socket of its own: if something else holds the port, only the IDE is missing and not the Portal.
+[units."mios-ide-web.socket".Unit]
+comment = "# AI-hint: The IDE's port ([ports].code_server), served by the Portal's process: it asks for the MiOS sign-in of an administrator and passes the request on to code-server's private socket ([ide].web_dir).\n# AI-related: /usr/lib/systemd/system/mios-agent-pipe.service, /usr/lib/mios/agent-pipe/mios_pipe/auth.py (TailnetSignIn doors), /usr/lib/mios/agent-pipe/mios_pipe/routing/portal_person.py (doors), /usr/share/containers/systemd/users/mios-ide.container, /usr/share/mios/mios.toml [ide]"
+Description = "'MiOS' IDE address behind the MiOS sign-in"
+Documentation = 'file:///usr/share/doc/mios/guides/ide.md'
+ConditionPathExists = '/etc/mios/blade.d/service-plane'
+
+[units."mios-ide-web.socket".Socket]
+ListenStream = '${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_CODE_SERVER:-8900}'
+Backlog = '128'
+Service = 'mios-agent-pipe.service'
+
+[units."mios-ide-web.socket".Install]
 WantedBy = 'sockets.target'
 
 # The per-person Portal ([desktop.portal.person]): templates, the instance is the person's login.
@@ -32236,7 +32581,7 @@ PrivateTmp = 'yes'
 WantedBy = 'multi-user.target'
 
 [units."k3s-agent.service".Unit]
-comment = "# AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+comment = "# AI-hint: Runs `k3s agent` on a node whose [k3s.cluster].role is \"agent\", joining the one embedded-etcd cluster over the tailnet as a worker (ADR-0031); the marker mios-k3s-cluster-config writes for that role is its only switch, and the same marker keeps the k3s server units off.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/lib/systemd/system/k3s.service, usr/share/mios/mios.toml\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = 'Lightweight Kubernetes agent (K3s)'
 Documentation = 'https://k3s.io'
 Wants = 'network-online.target mios-k3s-cluster-config.service'
@@ -32275,6 +32620,7 @@ comment_1 = "# The container uses the same data folder and port. Without After=,
 After = 'network-online.target mios-k3s.service mios-k3s-cluster-config.service'
 Conflicts = 'mios-k3s.service'
 comment_2 = '# [k3s.cluster].role = "agent" runs k3s-agent.service instead.'
+ConditionMemory = '>=8G'
 ConditionPathExists = '!/etc/rancher/k3s/mios-agent-role'
 
 [units."k3s.service".Service]
@@ -32676,6 +33022,68 @@ Persistent = 'true'
 RandomizedDelaySec = '600'
 
 [units."mios-backup-remote.timer".Install]
+WantedBy = 'timers.target'
+
+[units."mios-stateful-backup-pgvector.service".Unit]
+comment = "# AI-hint: Sends a snapshot of the pgvector dump directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.pgvector]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-pgvector.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
+Description = 'MiOS off-Blade backup of pgvector state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+After = 'network-online.target mios-backup-pgvector.service'
+Wants = 'network-online.target'
+
+[units."mios-stateful-backup-pgvector.service".Service]
+Type = 'oneshot'
+EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
+ExecStart = ['/usr/bin/miosd stateful-backup backup pgvector', '/usr/bin/miosd stateful-backup prune pgvector']
+User = 'root'
+StandardOutput = 'journal'
+StandardError = 'journal'
+
+[units."mios-stateful-backup-pgvector.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-stateful-backup-pgvector.timer".Unit]
+comment = "# AI-hint: Schedules the off-Blade backup of pgvector state at [k3s.stateful.pgvector].backup_schedule.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-pgvector.service, usr/share/mios/mios.toml\n\n"
+Description = 'Scheduled off-Blade backup of pgvector state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+
+[units."mios-stateful-backup-pgvector.timer".Timer]
+OnCalendar = '${MIOS_K3S_STATEFUL_PGVECTOR_BACKUP_SCHEDULE}'
+Persistent = 'true'
+RandomizedDelaySec = '300'
+
+[units."mios-stateful-backup-pgvector.timer".Install]
+WantedBy = 'timers.target'
+
+[units."mios-stateful-backup-forge.service".Unit]
+comment = "# AI-hint: Sends a snapshot of the forge state directory to another Blade and prunes the snapshots this Blade received ([k3s.stateful.forge]); writes nothing on a node with no other Blade.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-forge.timer, src/mios-rs/miosd/src/stateful_backup.rs, usr/share/mios/mios.toml\n\n"
+Description = 'MiOS off-Blade backup of forge state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+After = 'network-online.target'
+Wants = 'network-online.target'
+
+[units."mios-stateful-backup-forge.service".Service]
+Type = 'oneshot'
+EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
+ExecStart = ['/usr/bin/miosd stateful-backup backup forge', '/usr/bin/miosd stateful-backup prune forge']
+User = 'root'
+StandardOutput = 'journal'
+StandardError = 'journal'
+
+[units."mios-stateful-backup-forge.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-stateful-backup-forge.timer".Unit]
+comment = "# AI-hint: Schedules the off-Blade backup of forge state at [k3s.stateful.forge].backup_schedule.\n# AI-related: usr/lib/systemd/system/mios-stateful-backup-forge.service, usr/share/mios/mios.toml\n\n"
+Description = 'Scheduled off-Blade backup of forge state'
+Documentation = 'file:///usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md'
+
+[units."mios-stateful-backup-forge.timer".Timer]
+OnCalendar = '${MIOS_K3S_STATEFUL_FORGE_BACKUP_SCHEDULE}'
+Persistent = 'true'
+RandomizedDelaySec = '300'
+
+[units."mios-stateful-backup-forge.timer".Install]
 WantedBy = 'timers.target'
 
 [units."mios-boot-diag.service".Unit]
@@ -33770,7 +34178,7 @@ RemainAfterExit = 'yes'
 WantedBy = 'graphical.target'
 
 [units."mios-k3s-cluster-config.service".Unit]
-comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/containers/systemd/mios-k3s.container\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
+comment = "# AI-hint: Oneshot that projects [k3s.cluster] into the k3s config drop-in and the agent marker before any k3s unit starts, so k3s-agent.service, k3s.service and mios-k3s.container evaluate their ConditionPathExists= against this boot's role.\n# AI-related: usr/libexec/mios/mios-k3s-cluster-config, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/k3s.service, usr/share/mios/mios.toml\n# AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md"
 Description = "'MiOS' K3s cluster role projection ([k3s.cluster])"
 Documentation = 'https://github.com/mios-dev/MiOS'
 After = 'local-fs.target'
@@ -33893,6 +34301,21 @@ WantedBy = 'mios-firstboot.target'
 [units."mios-llm-heavy.service.d/50-blade-gpu-serving.conf".Unit]
 comment = "# AI-hint: GENERATED systemd capability drop-in for MiOS (WS-BLADE). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins.\n# Gates this unit under systemd using the /etc/mios/blade.d/gpu-serving marker."
 ConditionPathExists = '/etc/mios/blade.d/gpu-serving'
+
+[units."mios-hostapd.service.d/50-blade-hardware-role.conf".Unit]
+comment = "# AI-hint: GENERATED hardware-role drop-in for mios-hostapd (role radio). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins."
+ConditionPathExists = '/etc/mios/node.d/bare-metal'
+ConditionVirtualization = 'no'
+
+[units."mios-mesh-coordinator.service.d/50-blade-hardware-role.conf".Unit]
+comment = "# AI-hint: GENERATED hardware-role drop-in for mios-mesh-coordinator (role mesh-coordinator). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins."
+ConditionPathExists = '/etc/mios/node.d/bare-metal'
+ConditionVirtualization = 'no'
+
+[units."mios-wan-gateway.service.d/50-blade-hardware-role.conf".Unit]
+comment = "# AI-hint: GENERATED hardware-role drop-in for mios-wan-gateway (role wan-gateway). DO NOT EDIT -- regenerate via mios-unit-gen blade-dropins."
+ConditionPathExists = '/etc/mios/node.d/bare-metal'
+ConditionVirtualization = 'no'
 
 [units."mios-log-archiver.service".Unit]
 comment = "# AI-hint: Systemd service for structured parquet log archival and vector indexing from systemd journald.\n# AI-related: /usr/libexec/mios/telemetry/log_archiver.py, mios-log-archiver.timer, mios-pgvector.service, multi-user.target\n\n"
@@ -34219,6 +34642,36 @@ comment_3 = "# Public keys: 0640 group=mios-ai (group-read only by the AI bucket
 [units."mios-passport-provision.service".Install]
 WantedBy = 'multi-user.target'
 
+[units."mios-diff-snapshot.service".Unit]
+comment = "# AI-hint: Pre-shutdown/reboot oneshot service capturing a redacted, bounded configuration and git diff snapshot to /var/lib/mios/snapshots/boot-diffs before poweroff, halt, or reboot without ever blocking shutdown.\n# AI-doc: usr/share/doc/mios/manual/system.md\n# AI-related: usr/libexec/mios/mios-diff-snapshot, usr/lib/systemd/system/mios-pgvector-backup.service"
+Description = "'MiOS' pre-shutdown configuration and git diff snapshot hook"
+Documentation = 'file:///usr/lib/systemd/system/mios-diff-snapshot.service'
+DefaultDependencies = 'no'
+After = 'local-fs.target'
+Before = 'shutdown.target reboot.target halt.target poweroff.target kexec.target'
+Conflicts = 'umount.target'
+ConditionPathIsDirectory = '/var/lib/mios'
+
+[units."mios-diff-snapshot.service".Service]
+Type = 'oneshot'
+EnvironmentFile = ['-/etc/mios/install.env', '-/etc/mios/userenv.sh']
+Environment = ['MIOS_DIFF_SNAPSHOT_ENABLE=true', 'MIOS_DIFF_SNAPSHOT_DIR=/var/lib/mios/snapshots/boot-diffs', 'MIOS_DIFF_SNAPSHOT_KEEP=10', 'MIOS_DIFF_SNAPSHOT_MAX_BYTES=1048576', 'MIOS_DIFF_SNAPSHOT_TIMEOUT=15']
+TimeoutStartSec = '25s'
+StateDirectory = 'mios/snapshots/boot-diffs'
+StateDirectoryMode = '0700'
+UMask = '0077'
+NoNewPrivileges = 'true'
+ProtectSystem = 'strict'
+ReadWritePaths = '/var/lib/mios'
+PrivateTmp = 'true'
+ProtectHome = 'read-only'
+CapabilityBoundingSet = 'CAP_DAC_READ_SEARCH'
+SystemCallFilter = '@system-service'
+ExecStart = '/usr/libexec/mios/mios-diff-snapshot'
+
+[units."mios-diff-snapshot.service".Install]
+WantedBy = 'halt.target reboot.target poweroff.target shutdown.target'
+
 [units."mios-pgvector-backup.service".Unit]
 comment = "# AI-hint: Unprivileged daily oneshot that pg_dumps the unified agent-plane Postgres+pgvector database to /var/lib/mios/backups over loopback-trust and prunes to the newest MIOS_PGVECTOR_BACKUP_KEEP snapshots; degrade-open so a backup failure...\n# AI-doc: usr/share/doc/mios/manual/system.md"
 Description = "'MiOS' daily pg_dump backup of the unified agent-plane datastore (pgvector)"
@@ -34279,6 +34732,9 @@ User = 'root'
 ProtectHome = 'true'
 PrivateTmp = 'true'
 NoNewPrivileges = 'yes'
+
+[units."mios-pgvector-copy.service".Install]
+comment = "# No WantedBy: started only by mios-pgvector-copy.timer (WantedBy=timers.target); never enabled on its own."
 
 [units."mios-pgvector-copy.timer".Unit]
 comment = "# AI-hint: Daily timer of mios-pgvector-copy.service, an hour after the pgvector dump (mios-pgvector-backup.timer).\n# AI-related: usr/lib/systemd/system/mios-pgvector-copy.service, usr/lib/systemd/system/mios-pgvector-backup.timer"
@@ -37238,6 +37694,9 @@ preset_comment = '''
 [units."mios-agent-pipe.socket"]
 enable = true
 
+[units."mios-ide-web.socket"]
+enable = true
+
 [units."mios-agent-share.service"]
 enable = true
 
@@ -37413,6 +37872,18 @@ enable = true
 [units."mios-backup-remote.service"]
 enable = false
 
+[units."mios-stateful-backup-pgvector.timer"]
+enable = true
+
+[units."mios-stateful-backup-pgvector.service"]
+enable = false
+
+[units."mios-stateful-backup-forge.timer"]
+enable = true
+
+[units."mios-stateful-backup-forge.service"]
+enable = false
+
 [units."mios-ceph-snap.timer"]
 enable = true
 
@@ -37526,6 +37997,48 @@ enable = false
 enable = true
 
 [units."mios-mesh-lanes.timer"]
+enable = true
+
+# task_3841: the decisions below record the state each unit already has on an installed
+# image, where a unit with no line falls to the distribution's `disable *`. They change no
+# behaviour; flip one here to change it.
+[units."mios-mesh-lanes.service"]
+enable = false
+
+[units."mios-primary-inference-proof.service"]
+enable = false
+
+[units."mios-shared-inference-proof.timer"]
+enable = false
+
+[units."mios-shared-inference-proof.service"]
+enable = false
+
+[units."mios-ttyd-person@.service"]
+enable = false
+
+[units."mios-portal-person@.service"]
+enable = false
+
+[units."mios-portal-person@.socket"]
+enable = false
+
+[units."mios-userdb-render.service"]
+enable = false
+
+# These two lines were already in the committed preset, written by hand; the SSOT now owns them.
+[units."mios-userdb-render.timer"]
+enable = true
+
+[units."mios-registry-config.service"]
+enable = true
+preset_comment = "# Renders [registry] mirrors and pull-retry drop-ins into /etc/containers."
+
+# Quadlet services: [Install] WantedBy in the .container starts them at boot; the line records that.
+[units."mios-llm-igpu.service"]
+enable = true
+
+[units."mios-agent-bridge.service"]
 enable = true
 
 [units."mios-usb-approvals.timer"]
@@ -37754,6 +38267,7 @@ order = [
   "mios-libexec-perms.service",
   "mios-libexec-perms.path",
   "mios-firewall-ports.service",
+  "mios-registry-config.service",
   "mios-wsl-firewall-loopback.service",
   "sshd.service",
   "NetworkManager.service",
@@ -37832,6 +38346,8 @@ order = [
   "mios-agents.service",
   "mios-login-vote.service",
   "mios-llm-light.service",
+  "mios-llm-igpu.service",
+  "mios-agent-bridge.service",
   "mios-login-db.service",
   "mios-pgvector.service",
   "mios-cpu-node.service",
@@ -37920,6 +38436,7 @@ order = [
   "mios-attest.service",
   "mios-account-sync.service",
   "mios-agent-pipe.socket",
+  "mios-ide-web.socket",
   "mios-agent-share.service",
   "mios-ai.target",
   "mios-boot-diag.service",
@@ -37963,6 +38480,9 @@ order = [
   "mios-thermald.service",
   "mios-ttyd-bash.service",
   "mios-ttyd-powershell.service",
+  "mios-ttyd-person@.service",
+  "mios-portal-person@.service",
+  "mios-portal-person@.socket",
   "mios-verify-root.service",
   "mios-verify.service",
   "mios-vfio-setup.service",
@@ -37977,6 +38497,10 @@ order = [
   "mios-backup-pgvector.service",
   "mios-backup-remote.timer",
   "mios-backup-remote.service",
+  "mios-stateful-backup-pgvector.timer",
+  "mios-stateful-backup-pgvector.service",
+  "mios-stateful-backup-forge.timer",
+  "mios-stateful-backup-forge.service",
   "mios-ceph-snap.timer",
   "mios-ceph-snap.service",
   "mios-cephfs-quota.timer",
@@ -37987,6 +38511,8 @@ order = [
   "mios-owui-accounts.timer",
   "mios-people.service",
   "mios-people.timer",
+  "mios-userdb-render.timer",
+  "mios-userdb-render.service",
   "mios-owner-password.service",
   "mios-owner-password.timer",
   "mios-owner-password-console.service",
@@ -38013,6 +38539,7 @@ order = [
   "mios-podman-gc.service",
   "mios-tailscale-sync.timer",
   "mios-mesh-lanes.timer",
+  "mios-mesh-lanes.service",
   "mios-usb-approvals.timer",
   "mios-usb-approvals.service",
   "mios-tailscale-sync.service",
@@ -38053,6 +38580,9 @@ order = [
   "llama-rpc-server.service",
   "mios-llm-distributed.service",
   "mios-primary-inference-proof.timer",
+  "mios-primary-inference-proof.service",
+  "mios-shared-inference-proof.timer",
+  "mios-shared-inference-proof.service",
   "mios-rdp-firewall.service",
   "mios-rdp-gnome.service",
   "mios-gdm-remote.service",

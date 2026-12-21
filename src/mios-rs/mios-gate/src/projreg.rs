@@ -1,8 +1,8 @@
-// AI-hint: Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find is registered or itemised exempt, and every registered entry names a check that exists.
+// AI-hint: Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find, and every module a [generation.sync] step dispatches to, is registered or itemised exempt, and every registered entry names a check that exists.
 // AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tools/drift-checks.py, usr/share/doc/mios/adr/0021-rust-static-binary-consolidation.md
 
 use crate::Report;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const CHECK: &str = "projection-coverage";
@@ -76,6 +76,159 @@ fn discover(root: &Path, pattern: &str) -> Result<Vec<String>, String> {
                 format!("{dir}/{name}")
             });
         }
+    }
+    Ok(out)
+}
+
+/// clap's default subcommand name for an enum variant: `RenderUsbStorage` -> `render-usb-storage`.
+fn kebab(variant: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in variant.chars().enumerate() {
+        if c.is_ascii_uppercase() && i > 0 {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// Subcommand name -> the sibling modules its dispatch arms call, read from the
+/// text of a clap dispatcher (`enum Commands` plus `Commands::Variant` arms).
+///
+/// This is what makes "generator" a fact and not a filename pattern: a module
+/// is a projector when a `[generation.sync]` step reaches it through here. An
+/// arm that calls no sibling module does its work in the dispatcher itself,
+/// and maps to the empty set.
+fn dispatch_modules(text: &str, modules: &BTreeSet<String>) -> BTreeMap<String, BTreeSet<String>> {
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    let mut pending: Option<String> = None;
+    let mut in_enum = false;
+    for line in text.lines() {
+        if !in_enum {
+            in_enum = line.contains("enum Commands");
+            continue;
+        }
+        if line.starts_with('}') {
+            break;
+        }
+        // Variants and their attributes sit at exactly one indent level;
+        // anything deeper is a field of the variant above.
+        let Some(body) = line.strip_prefix("    ") else {
+            continue;
+        };
+        if body.starts_with(' ') {
+            continue;
+        }
+        if body.starts_with("#[command(") {
+            if let Some((_, rest)) = body.split_once("name = \"") {
+                pending = rest.split('"').next().map(str::to_string);
+            }
+            continue;
+        }
+        let ident: String = body
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            let name = pending.take().unwrap_or_else(|| kebab(&ident));
+            names.insert(ident, name);
+        }
+    }
+
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut arms = text.split("Commands::");
+    arms.next();
+    for arm in arms {
+        let variant: String = arm
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        let Some(name) = names.get(&variant) else {
+            continue;
+        };
+        let called = out.entry(name.clone()).or_default();
+        for (i, _) in arm.match_indices("::") {
+            let head = &arm[..i];
+            let start = head
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map_or(0, |p| p + 1);
+            if modules.contains(&head[start..]) {
+                called.insert(head[start..].to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The generators `[generation.sync]` reaches through one tool's dispatcher.
+///
+/// A step that calls a subcommand the dispatcher does not have is a finding,
+/// never a skip: the scope could not see that step's generator.
+fn sync_generators(
+    root: &Path,
+    ssot: &toml::Value,
+    tool: &str,
+    dispatch: &str,
+    findings: &mut Vec<String>,
+) -> Result<BTreeSet<String>, String> {
+    let Ok(text) = std::fs::read_to_string(root.join(dispatch)) else {
+        return Err(format!(
+            "[laws.projection_registry].sync_dispatch {dispatch} could not be read"
+        ));
+    };
+    let dir = dispatch.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+        return Err(format!("{dir} is not readable"));
+    };
+    let modules: BTreeSet<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_suffix(".rs")
+                .map(str::to_string)
+        })
+        .collect();
+    let table = dispatch_modules(&text, &modules);
+
+    let steps = ssot
+        .get("generation")
+        .and_then(|g| g.get("sync"))
+        .and_then(|s| s.get("steps"))
+        .and_then(|s| s.as_array());
+    let mut out = BTreeSet::new();
+    let mut calls = 0;
+    for step in steps.into_iter().flatten() {
+        let id = str_field(step, "id");
+        let step_calls = step.get("calls").and_then(|c| c.as_array());
+        for call in step_calls.into_iter().flatten() {
+            if str_field(call, "tool") != tool {
+                continue;
+            }
+            let sub = call
+                .get("args")
+                .and_then(|a| a.as_array())
+                .and_then(|a| a.first())
+                .and_then(|a| a.as_str())
+                .unwrap_or("");
+            calls += 1;
+            match table.get(sub) {
+                None => findings.push(format!(
+                    "[generation.sync] step '{id}' calls `{tool} {sub}`, which {dispatch} does \
+                     not dispatch -- the scope cannot see that step's generator"
+                )),
+                Some(called) if called.is_empty() => {
+                    out.insert(dispatch.to_string());
+                }
+                Some(called) => out.extend(called.iter().map(|m| format!("{dir}/{m}.rs"))),
+            }
+        }
+    }
+    if calls == 0 {
+        return Err(format!(
+            "no [generation.sync] step calls `{tool}` -- an empty projector scope is a \
+             broken scope, not a clean tree"
+        ));
     }
     Ok(out)
 }
@@ -154,6 +307,23 @@ pub fn check(root: &Path) -> Report {
              glob, not a clean tree",
             globs.len()
         ));
+    }
+
+    // The crate that holds the sync projectors also holds runtime tools and
+    // libraries, so a filename glob over it calls all of them generators. Its
+    // scope is read from fact instead: the modules a sync step dispatches to.
+    let (Some(sync_tool), Some(sync_dispatch)) = (
+        reg.get("sync_tool").and_then(|v| v.as_str()),
+        reg.get("sync_dispatch").and_then(|v| v.as_str()),
+    ) else {
+        return cannot_run(
+            "[laws.projection_registry].sync_tool / .sync_dispatch are absent -- without \
+             them no [generation.sync] projector is in scope",
+        );
+    };
+    match sync_generators(root, &ssot_val, sync_tool, sync_dispatch, &mut findings) {
+        Ok(hits) => discovered.extend(hits),
+        Err(why) => return cannot_run(why),
     }
 
     // --- read the register --------------------------------------------------
@@ -317,5 +487,71 @@ mod tests {
         // shorter cousin `generate-py`, nor let `*` consume the suffix.
         assert!(!matches("tools/generate-*.py", "tools/generate-py"));
         assert!(matches("tools/generate-*.py", "tools/generate-.py"));
+    }
+
+    const DISPATCH: &str = "enum Commands {\n    /// Render one.\n    RenderOne {\n        root: String,\n    },\n    #[command(name = \"two\")]\n    SecondThing,\n    Inline,\n}\nfn main() {\n    match c {\n        Commands::RenderOne { root } => one::run(&root),\n        Commands::SecondThing => { helper::load(); two_mod::run() }\n        Commands::Inline => println!(\"{}\", std::env::var(\"X\")),\n    }\n}\n";
+
+    fn tree(steps: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("gen/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("main.rs"), DISPATCH).unwrap();
+        for m in ["one", "two_mod", "helper", "runtime_tool"] {
+            std::fs::write(src.join(format!("{m}.rs")), "").unwrap();
+        }
+        std::fs::write(tmp.path().join("ssot.toml"), steps).unwrap();
+        tmp
+    }
+
+    fn reach(steps: &str) -> (Result<BTreeSet<String>, String>, Vec<String>) {
+        let tmp = tree(steps);
+        let ssot: toml::Value = steps.parse().unwrap();
+        let mut findings = Vec::new();
+        let got = sync_generators(tmp.path(), &ssot, "gen", "gen/src/main.rs", &mut findings);
+        (got, findings)
+    }
+
+    #[test]
+    fn test_scope_is_the_modules_a_sync_step_reaches() {
+        let (got, findings) = reach(
+            "[[generation.sync.steps]]\nid = \"a\"\ncalls = [{ tool = \"gen\", args = [\"render-one\"] }, { tool = \"other\", args = [\"x\"] }]\n\
+             [[generation.sync.steps]]\nid = \"b\"\ncalls = [{ tool = \"gen\", args = [\"two\", \"--root\"] }]\n",
+        );
+        let got: Vec<String> = got.unwrap().into_iter().collect();
+        // `runtime_tool.rs` sits in the same directory and no step reaches it:
+        // it is not a generator. `std::` is not a sibling module.
+        assert_eq!(
+            got,
+            ["gen/src/helper.rs", "gen/src/one.rs", "gen/src/two_mod.rs"]
+        );
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn test_an_arm_with_no_module_is_the_dispatcher_itself() {
+        let (got, _) = reach(
+            "[[generation.sync.steps]]\nid = \"a\"\ncalls = [{ tool = \"gen\", args = [\"inline\"] }]\n",
+        );
+        assert_eq!(
+            got.unwrap().into_iter().collect::<Vec<_>>(),
+            ["gen/src/main.rs"]
+        );
+    }
+
+    #[test]
+    fn test_an_undispatched_subcommand_is_a_finding_not_a_skip() {
+        let (got, findings) = reach(
+            "[[generation.sync.steps]]\nid = \"gone\"\ncalls = [{ tool = \"gen\", args = [\"render-three\"] }]\n",
+        );
+        assert!(got.unwrap().is_empty());
+        assert!(findings[0].contains("step 'gone' calls `gen render-three`"));
+    }
+
+    #[test]
+    fn test_no_step_for_the_tool_cannot_run() {
+        let (got, _) = reach(
+            "[[generation.sync.steps]]\nid = \"a\"\ncalls = [{ tool = \"other\", args = [\"x\"] }]\n",
+        );
+        assert!(got.unwrap_err().contains("no [generation.sync] step calls"));
     }
 }

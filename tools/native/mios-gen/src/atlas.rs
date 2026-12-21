@@ -1,5 +1,5 @@
 // AI-hint: SSOT projector and verifier for the MiOS Unified Mesh & Models Atlas (ADR-0021 gen category).
-// AI-related: usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html, usr/share/mios/mios.toml [atlas] [layers], tools/native/mios-gen/src/atlas.rs
+// AI-related: usr/share/doc/mios/reference/MiOS_Unified_Mesh_Models_Atlas.html, usr/share/mios/mios.toml, tools/native/mios-gen/src/atlas.rs
 //
 // The atlas is a self-contained HTML page. Its markup and script are hand-written; every FACT it
 // shows comes from one JSON block this generator writes into it: the dotted SSOT keys listed in

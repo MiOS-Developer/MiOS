@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone assert-script unit test for mios_gateway_queue (CONV-03).
-# AI-related: ./mios_gateway_queue.py
+# AI-hint: Stdlib unit tests for mios_gateway_queue (CONV-03 gateway queueing).
+# AI-related: usr/lib/mios/agent-pipe/mios_gateway_queue.py
+# AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 
 import asyncio
 import sys

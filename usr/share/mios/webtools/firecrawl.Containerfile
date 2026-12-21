@@ -121,7 +121,7 @@ COPY --from=go-base /app/src/lib/go-html-to-md/html-to-markdown.so /app/dist/src
 # only that ELF permission bit on the exact audited binary; never silently
 # rewrite an unknown dependency or suppress a failed native-module load.
 RUN python3 - <<'MIOS_KOFFI_ELF'
-import hashlib,pathlib,struct,sys
+import hashlib,pathlib,platform,struct,sys
 ORIGINAL="4730b4b7f07e0cc55105e7caa7d35f667da895cb12a47ff5434321b409327b39"
 PREPARED="fb36dd973735edc2259c2ea44f865facf3382904d7230675aa0b914d19c76696"
 def prepare(data):
@@ -141,12 +141,21 @@ def prepare(data):
             struct.pack_into("<I",result,pos+4,flags&~1)
     if found!=1 or hashlib.sha256(result).hexdigest()!=PREPARED:raise ValueError("unexpected GNU_STACK layout")
     return bytes(result)
-paths=list(pathlib.Path("/app/node_modules/.pnpm").glob("koffi@2.9.0/node_modules/koffi/build/koffi/linux_x64/koffi.node"))
-if len(paths)!=1:
-    raise SystemExit("expected exactly one pinned Koffi 2.9.0 x86_64 artifact")
-p=paths[0]
-p.write_bytes(prepare(p.read_bytes()))
-print("Verified pinned Koffi GNU_STACK repair:", hashlib.sha256(p.read_bytes()).hexdigest())
+arch=platform.machine()
+if arch=="x86_64":
+    paths=list(pathlib.Path("/app/node_modules/.pnpm").glob("koffi@2.9.0/node_modules/koffi/build/koffi/linux_x64/koffi.node"))
+    if len(paths)!=1:
+        raise SystemExit("expected exactly one pinned Koffi 2.9.0 x86_64 artifact")
+    p=paths[0]
+    p.write_bytes(prepare(p.read_bytes()))
+    print("Verified pinned Koffi GNU_STACK repair:", hashlib.sha256(p.read_bytes()).hexdigest())
+elif arch in ("aarch64","arm64"):
+    paths=list(pathlib.Path("/app/node_modules/.pnpm").glob("koffi@2.9.0/node_modules/koffi/build/koffi/linux_arm64/koffi.node"))
+    if len(paths)!=1:
+        raise SystemExit("expected exactly one Koffi 2.9.0 arm64 artifact")
+    print("Verified Koffi arm64 artifact:", paths[0])
+else:
+    raise SystemExit(f"unsupported architecture for Koffi: {arch}")
 MIOS_KOFFI_ELF
 
 # Exercise both native calls and callbacks on the final Fedora runtime.

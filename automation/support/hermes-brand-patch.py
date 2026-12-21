@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # AI-hint: Patch script that makes Hermes' fixed upstream branding (the banner frame title, the credit after the model name, the compact banner, the ⚕ status-bar and working marks, the upstream logo line) read the active skin's branding, which the mios skin projects from mios.toml; idempotent, and each edit is skipped when upstream moves its anchor.
-# AI-related: automation/72-hermes-agent.sh, /usr/libexec/mios/mios-hermes-surface.py, hermes_cli/banner.py, cli.py, usr/libexec/mios/test_mios_hermes_surface.py
+# AI-related: automation/72-hermes-agent.sh, /usr/libexec/mios/mios-hermes-surface.py, usr/libexec/mios/test_mios_hermes_surface.py
 # AI-functions: patch, main
 """Route Hermes' fixed branding through the active skin.
 
-The helpers land at the end of hermes_cli/banner.py; cli.py reaches them through
-an import expression, because its module body ends by running the CLI. A skin
-without the keys keeps upstream's text, so only the mios skin changes anything.
+The helpers land at the end of the upstream Hermes banner module; the upstream
+CLI reaches them via an import expression since its module body runs the CLI.
+A skin without the keys keeps upstream's text, so only mios changes anything.
 Usage: hermes-brand-patch.py <hermes-agent source tree>
 """
 from __future__ import annotations

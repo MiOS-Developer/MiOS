@@ -105,6 +105,7 @@ fn owned_bridge_helper() {
             console_tty: None,
             console_sink_fd: None,
             rediscover: false,
+            greeter: false,
             nested,
             greeter: false,
         },

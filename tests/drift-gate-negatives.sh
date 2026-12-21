@@ -223,6 +223,41 @@ PY
     log "check_container_ports negative test passed"
 }
 
+test_no_residual_placeholders() {
+    log "Testing check_no_residual_placeholders"
+    local svc_probe="${ROOT}/usr/lib/systemd/system/mios-negtest-placeholder.service"
+    local quad_probe="${ROOT}/usr/share/containers/systemd/mios-negtest-placeholder.container"
+    rm -f "$svc_probe" "$quad_probe"
+
+    # 1. Un-allowlisted ${MIOS_PORT_FOO} in a systemd service must fail.
+    printf '[Service]\nEnvironment=PORT=${MIOS_PORT_FOO:-8643}\n' > "$svc_probe"
+    if _neg_gate check_no_residual_placeholders; then
+        rm -f "$svc_probe"; die "check_no_residual_placeholders passed with un-allowlisted \${MIOS_PORT_FOO:-8643}"
+    fi
+    grep -q 'MIOS_PORT_FOO' <<<"$_NEG_GATE_OUT" \
+        || { rm -f "$svc_probe"; die "check_no_residual_placeholders failed without naming MIOS_PORT_FOO: ${_NEG_GATE_OUT}"; }
+
+    # 2. Shell-escaped $${MIOS_PORT_FOO} and bare [Service] ExecStart runtime ref
+    #    with EnvironmentFile= are legitimately expanded at runtime and must pass.
+    printf '[Service]\nEnvironmentFile=-/run/mios-negtest.env\nExecStart=/bin/sh -c '\''echo $${MIOS_PORT_FOO} %s'\''\n' \
+        '${MIOS_RUNTIME_ONLY}' > "$svc_probe"
+    _neg_gate check_no_residual_placeholders \
+        || { rm -f "$svc_probe"; die "check_no_residual_placeholders rejected legitimate runtime/escaped refs: ${_NEG_GATE_OUT}"; }
+    rm -f "$svc_probe"
+
+    # 3. Any residual ${MIOS_*} in a rendered Quadlet unit must fail.
+    printf '[Container]\nPublishPort=127.0.0.1:${MIOS_PORTS_AGENT_PIPE:-8700}:8700\n' > "$quad_probe"
+    if _neg_gate check_no_residual_placeholders; then
+        rm -f "$quad_probe"; die "check_no_residual_placeholders passed with residual placeholder in Quadlet"
+    fi
+    grep -q 'mios-negtest-placeholder.container' <<<"$_NEG_GATE_OUT" \
+        || { rm -f "$quad_probe"; die "check_no_residual_placeholders failed without naming Quadlet probe: ${_NEG_GATE_OUT}"; }
+
+    rm -f "$quad_probe"
+    _neg_gate check_no_residual_placeholders || die "check_no_residual_placeholders failed after restoration: ${_NEG_GATE_OUT}"
+    log "check_no_residual_placeholders negative test passed"
+}
+
 test_shellcheck_failure() {
     log "Testing check_shellcheck"
 
@@ -2759,6 +2794,29 @@ test_projection_registry() (
     [[ "$_NEG_GATE_OUT" == *"pod_quadlets_negtest.rs' missing from disk"* ]] || die "Projection registry did not name the absent generator"
     cp "$bak" "$toml_file"
     _neg_gate check_projection_registry || die "Projection registry failed after the generator-half restoration"
+    # The consumer kinds a reader needs: each plant is a file its generator could have
+    # written that its consumer cannot read.
+    local wl="${ROOT}/usr/share/mios/k3s-workloads/00-namespace.yaml" wsl="${ROOT}/usr/lib/wsl.conf"
+    local wbak sbak; wbak="$(mktemp)"; sbak="$(mktemp)"; cp "$wl" "$wbak"; cp "$wsl" "$sbak"
+    local stray="${ROOT}/usr/share/mios/k3s-workloads/negtest-empty-set.yaml"
+    trap 'cp "$bak" "$toml_file"; cp "$wbak" "$wl"; cp "$sbak" "$wsl"; rm -f "$bak" "$wbak" "$sbak" "$stray"' EXIT
+    sed -i '/^kind:/d' "$wl"
+    _neg_gate check_projection_registry && die "Projection registry accepted a manifest that does not say what it is"
+    [[ "$_NEG_GATE_OUT" == *"00-namespace.yaml: document 1 has no kind"* ]] || die "Projection registry did not name the manifest with no kind: ${_NEG_GATE_OUT}"
+    cp "$wbak" "$wl"
+    printf 'stray line with no assignment\n' >> "$wsl"
+    _neg_gate check_projection_registry && die "Projection registry accepted a wsl.conf line that is not key=value"
+    [[ "$_NEG_GATE_OUT" == *"usr/lib/wsl.conf: line "*"neither a section"* ]] || die "Projection registry did not name the malformed wsl.conf line: ${_NEG_GATE_OUT}"
+    cp "$sbak" "$wsl"
+    # empty-set: a row declared empty passes while it is, and fails on the first file.
+    sed -i 's|^  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference".*$|&\n  { generator = "tools/native/mios-gen/src/sync.rs", check = "check_wsl_conf_reference", output = "negtest (declared empty)", consumer = "empty-set", consumer_paths = ["usr/share/mios/k3s-workloads/negtest-*.yaml"] },|' "$toml_file"
+    grep -q 'negtest (declared empty)' "$toml_file" || die "the empty-set plant did not land"
+    _neg_gate check_projection_registry || die "Projection registry rejected an empty-set row whose set is empty: ${_NEG_GATE_OUT}"
+    : > "$stray"
+    _neg_gate check_projection_registry && die "Projection registry accepted a file in a set declared empty"
+    [[ "$_NEG_GATE_OUT" == *"is declared empty but usr/share/mios/k3s-workloads/negtest-empty-set.yaml exists"* ]] || die "Projection registry did not name the file in the empty set: ${_NEG_GATE_OUT}"
+    rm -f "$stray"; cp "$bak" "$toml_file"
+    _neg_gate check_projection_registry || die "Projection registry failed after the consumer-kind restoration"
     log "Test_projection_registry negative test passed"
 )
 
@@ -5417,6 +5475,35 @@ test_doc_near_duplicates() {
     log "check_doc_near_duplicates negative test passed"
 }
 
+test_no_new_task_tests() {
+    log "Testing check_no_new_task_tests"
+    local toml="${ROOT}/usr/share/mios/mios.toml" plant_rel="tests/test-task-99999-x.py" plant max
+    plant="${ROOT}/${plant_rel}"
+    [[ -e "$plant" ]] && die "test_no_new_task_tests: $plant already exists; refusing to overwrite it"
+    max="$(awk '/^\[tests\]/{m=1;next} /^\[/{m=0} m&&/^max_task_test_files[ ]*=/{print $3}' "$toml")"
+    [[ "$max" =~ ^[0-9]+$ ]] || die "test_no_new_task_tests: [tests].max_task_test_files is not an integer in mios.toml"
+    _neg_gate check_no_new_task_tests || die "check_no_new_task_tests failed on the clean tree, so the arms below would prove nothing: $_NEG_GATE_OUT"
+    # The ceiling must be the measured count, or one new file would still fit under it.
+    [[ "$_NEG_GATE_OUT" == *" $max tests/test-task-* files <= $max"* ]] \
+        || die "[tests].max_task_test_files=$max is not the measured count, so a new file fits under it: $_NEG_GATE_OUT"
+
+    # Arm 1: one new, empty, untracked per-task file.
+    : > "$plant"
+    if _neg_gate check_no_new_task_tests; then rm -f "$plant"; die "check_no_new_task_tests passed with ${plant_rel} planted"; fi
+    rm -f "$plant"
+    [[ "$_NEG_GATE_OUT" == *"$plant_rel"* ]] || die "check_no_new_task_tests failed without naming ${plant_rel}: $_NEG_GATE_OUT"
+
+    # Arm 2: the key removed. An absent ceiling bounds nothing and must not read as a pass.
+    local saved; saved="$(mktemp)"; cp -p "$toml" "$saved"
+    sed -i '/^max_task_test_files[ ]*=/d' "$toml"
+    if _neg_gate check_no_new_task_tests; then cp -p "$saved" "$toml"; rm -f "$saved"; die "check_no_new_task_tests passed with [tests].max_task_test_files removed"; fi
+    cp -p "$saved" "$toml"; rm -f "$saved"
+    [[ "$_NEG_GATE_OUT" == *"max_task_test_files is missing"* ]] || die "check_no_new_task_tests failed without naming the missing key: $_NEG_GATE_OUT"
+
+    _neg_gate check_no_new_task_tests || die "check_no_new_task_tests failed after restoration: $_NEG_GATE_OUT"
+    log "check_no_new_task_tests negative test passed (both arms)"
+}
+
 test_doc_port_scheme() {
     log "Testing check_doc_port_scheme"
     local doc="${ROOT}/README.md"
@@ -5709,11 +5796,15 @@ test_projection_coverage() {
     _neg_gate check_projection_coverage || die "check_projection_coverage failed on the unmutated tree"
     local toml="${ROOT}/usr/share/mios/mios.toml"
     local bak; bak="$(mktemp)"; cp "$toml" "$bak"
-    # A new mios-gen module is the primary plant; the Python-era globs still claim tools/.
+    # A new mios-gen module that a [generation.sync] step reaches is the primary plant; the
+    # Python-era globs still claim tools/. The crate's scope is the sync steps, not a filename.
     local planted_rel="tools/native/mios-gen/src/negtest_surface.rs"; local planted="${ROOT}/${planted_rel}"
     local short_name="${ROOT}/tools/gen-negtest-surface.py"
+    local dispatch="${ROOT}/tools/native/mios-gen/src/main.rs"
+    local dbak; dbak="$(mktemp)"; cp "$dispatch" "$dbak"
+    local pbak; pbak="$(mktemp)"
     _pc_fail() {
-        cp "$bak" "$toml"; rm -f "$bak" "$planted" "$short_name"
+        cp "$bak" "$toml"; cp "$dbak" "$dispatch"; rm -f "$bak" "$dbak" "$pbak" "$planted" "$short_name"
         unset -f _pc_fail
         die "$1"
     }
@@ -5724,6 +5815,17 @@ test_projection_coverage() {
     # walks the register forward and is silent on a generator that is on no row,
     # so before this check the plant below passed the whole gate.
     printf 'pub fn run() { let _ = std::fs::write("usr/share/mios/negtest.txt", "x"); }\n' > "$planted"
+    # On disk but reached by no sync step: a runtime tool or a library, not a generator.
+    _neg_gate check_projection_coverage || _pc_fail "check_projection_coverage called a module no [generation.sync] step reaches a generator: ${_NEG_GATE_OUT}"
+    # A step that calls a subcommand the dispatcher does not have hides its generator.
+    printf '\n[[generation.sync.steps]]\nid = "negtest.surface"\ncalls = [{ tool = "mios-gen", args = ["negtest-surface", "--root", "{root}"] }]\n' >> "$toml"
+    _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed a sync step whose subcommand is not dispatched"
+    [[ "$_NEG_GATE_OUT" == *"step 'negtest.surface' calls"*"does not dispatch"* ]] || _pc_fail "check_projection_coverage did not name the undispatched sync step: ${_NEG_GATE_OUT}"
+    # Dispatched to the planted module: now it is a generator, and it is on no row.
+    sed -i '0,/^enum Commands {$/s//enum Commands {\n    NegtestSurface,/' "$dispatch"
+    printf 'fn _negtest(c: Commands) { if let Commands::NegtestSurface = c { negtest_surface::run() } }\n' >> "$dispatch"
+    grep -q '^    NegtestSurface,$' "$dispatch" || _pc_fail "the dispatcher plant did not land (enum Commands anchor moved)"
+    cp "$toml" "$pbak"
     _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with an unregistered generator on disk"
     [[ "$_NEG_GATE_OUT" == *"$planted_rel"* ]] || _pc_fail "check_projection_coverage did not name the unregistered native generator: ${_NEG_GATE_OUT}"
 
@@ -5736,7 +5838,7 @@ test_projection_coverage() {
     # still on neither list, so the ceiling buys nothing.
     sed -i 's/^max_exempt = [0-9]*$/max_exempt = 999/' "$toml"
     _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with a plant hidden under a raised exemption ceiling"
-    cp "$bak" "$toml"
+    cp "$pbak" "$toml"
 
     # An exemption with no reason is a count, not an itemised register. Asserted
     # on the MESSAGE, not the exit code: the plant is still on disk here, so a
@@ -5748,18 +5850,18 @@ test_projection_coverage() {
         *"carries no \`reason\`"*) : ;;
         *) _pc_fail "check_projection_coverage failed for the wrong reason on a bare exemption: ${_NEG_GATE_OUT}" ;;
     esac
-    cp "$bak" "$toml"
+    cp "$pbak" "$toml"
 
     # The positive half of the same branch: the SAME plant, exempted WITH a
     # reason under a ceiling that admits it, must pass. Without this the
     # exemption path could be dead code that never grants anything.
     _pc_exempt "negative-test plant"
     _neg_gate check_projection_coverage || _pc_fail "check_projection_coverage rejected an itemised exemption within its ceiling: ${_NEG_GATE_OUT}"
-    cp "$bak" "$toml"; rm -f "$planted"
+    cp "$bak" "$toml"; cp "$dbak" "$dispatch"; rm -f "$planted"
 
     # The scope is this check's own allowlist, so narrowing it must not buy a
     # pass -- the register anchors the globs from outside.
-    sed -i 's|"tools/native/mios-gen/src/\*\.rs"|"tools/native/mios-gen/src/render_*.rs"|' "$toml"
+    sed -i 's|"tools/native/mios-unit-gen/src/lib\*\.rs"|"tools/native/mios-unit-gen/src/lib_negtest*.rs"|' "$toml"
     _neg_gate check_projection_coverage || :
     [[ "$_NEG_GATE_OUT" == *"no glob matches it"* ]] || _pc_fail "check_projection_coverage passed a narrowed native discovery glob: ${_NEG_GATE_OUT}"
     cp "$bak" "$toml"
@@ -5786,7 +5888,13 @@ PYEOF
     _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with a registry row declaring no output"
     cp "$bak" "$toml"
 
-    rm -f "$bak" "$planted"
+    # The sync scope is not optional: without its keys no projector is in scope.
+    sed -i '/^sync_dispatch = /d' "$toml"
+    _neg_gate check_projection_coverage && _pc_fail "check_projection_coverage passed with the sync scope key deleted"
+    [[ "$_NEG_GATE_OUT" == *"sync_dispatch"* ]] || _pc_fail "check_projection_coverage did not name the missing sync scope key: ${_NEG_GATE_OUT}"
+    cp "$bak" "$toml"
+
+    rm -f "$bak" "$dbak" "$pbak" "$planted"
     unset -f _pc_fail _pc_exempt
     _neg_gate check_projection_coverage || die "check_projection_coverage failed after restoration: ${_NEG_GATE_OUT}"
     log "check_projection_coverage negative test passed"
@@ -5940,6 +6048,36 @@ unused_key = "nothing reads this"
     local entry
     entry="$(python3 -c 'import sys,tomllib; print((tomllib.load(open(sys.argv[1],"rb"))["ssot_tables"]["unconsumed"] or [""])[0])' "$toml")"
     [[ -n "$entry" ]] || _nist_fail "[ssot_tables].unconsumed is empty -- the padding and drop arms have no subject"
+    # THE PROSE AND SUB-TABLE ARMS (task_945), on a REGISTERED table: a false
+    # credit here tells the operator to drop a live debt entry. Each decoy really
+    # parses the SSOT, so only the shape under test decides the verdict.
+    local credited="entry \`${entry}\` has a consumer now"
+    _nist_plant() {
+        printf '#!/usr/bin/env python3\nimport tomllib\nd = tomllib.load(open("usr/share/mios/mios.toml", "rb"))\nr = d["ssot_tables"]\n%b' "$1" > "$decoy"
+        git -C "$ROOT" add -N -- "$decoy" >/dev/null 2>&1
+    }
+    _nist_unplant() { git -C "$ROOT" rm --cached -q -- "$decoy" >/dev/null 2>&1; rm -f "$decoy"; }
+    # Control first: a real read off the parse MUST retire the entry, or the
+    # two arms below would pass on a decoy the corpus never saw.
+    _nist_plant "y = d[\"${entry}\"]\n"
+    if ! _nist_names "$credited"; then
+        _nist_unplant
+        _nist_fail "check_no_inert_ssot_tables did not credit a real read of [$entry] -- the prose and sub-table arms have no control"
+    fi
+    _nist_unplant
+    _nist_plant "# example: d.get(\"${entry}\") or d[\"${entry}\"] or _toml_section(\"${entry}\")\ndef f():\n    \"\"\"Reads d[\"${entry}\"] and d.get(\"${entry}\").\"\"\"\n    return 0\n"
+    if _nist_names "$credited"; then
+        _nist_unplant
+        _nist_fail "check_no_inert_ssot_tables credited [$entry] from a comment and a docstring -- prose is not a consumer (task_945)"
+    fi
+    _nist_unplant
+    _nist_plant "lg = d[\"logging\"]\ny = lg.get(\"${entry}\")\nz = d[\"logging\"][\"${entry}\"]\nw = d.get(\"logging\", {}).get(\"${entry}\")\n"
+    if _nist_names "$credited"; then
+        _nist_unplant
+        _nist_fail "check_no_inert_ssot_tables credited top-level [$entry] from a read of [logging].$entry (task_945)"
+    fi
+    _nist_unplant
+    unset -f _nist_plant _nist_unplant
     python3 - "$toml" "$entry" <<'PYEOF'
 import re, sys
 p, entry = sys.argv[1], sys.argv[2]
@@ -6362,6 +6500,57 @@ test_canonical_bools() {
     log "check_canonical_bools negative test passed"
 }
 
+test_shared_address_ha() {
+    log "Testing check_shared_address_ha"
+    local toml="${ROOT}/usr/share/mios/mios.toml"
+    local backup="${toml}.neg-bak"
+    _neg_gate check_shared_address_ha || die "check_shared_address_ha is red on the clean tree, so the plant below would prove nothing: ${_NEG_GATE_OUT}"
+    cp -p "$toml" "$backup"
+    _sah_restore() { cp -p "$backup" "$toml"; rm -f "$backup"; }
+
+    # Take the mode away from one shared name. The name is whatever the table lists first:
+    # no service name is written here.
+    local line name
+    line="$(awk '/^\[tailscale\.availability\.names\]/ { f = 1; next } f && /^[a-z0-9-]+[ \t]*=/ { print NR; exit } /^\[/ { f = 0 }' "$toml")"
+    [[ -n "$line" ]] || { _sah_restore; die "check_shared_address_ha: [tailscale.availability.names] lists no name to plant on"; }
+    name="$(sed -n "${line}s/[ \t]*=.*//p" "$toml")"
+    sed -i "${line}d" "$toml"
+    _neg_gate check_shared_address_ha && { _sah_restore; die "check_shared_address_ha passed with svc:${name} declaring no availability mode"; }
+    [[ "$_NEG_GATE_OUT" == *"svc:${name} declares no availability mode"* ]] \
+        || { _sah_restore; die "check_shared_address_ha did not name the uncovered svc:${name}: ${_NEG_GATE_OUT}"; }
+
+    _sah_restore
+    _neg_gate check_shared_address_ha || die "check_shared_address_ha failed after restoration: ${_NEG_GATE_OUT}"
+    log "check_shared_address_ha negative test passed"
+}
+
+test_k3s_workloads() {
+    log "Testing check_k3s_workloads"
+    local toml="${ROOT}/usr/share/mios/mios.toml"
+    local backup="${toml}.neg-bak"
+    _neg_gate check_k3s_workloads || die "check_k3s_workloads is red on the clean tree, so the plant below would prove nothing: ${_NEG_GATE_OUT}"
+    [[ "$_NEG_GATE_OUT" == *"skipped (no native mios-gen)"* ]] && { log "check_k3s_workloads negative test skipped (no native mios-gen)"; return 0; }
+    cp -p "$toml" "$backup"
+    _kw_restore() { cp -p "$backup" "$toml"; rm -f "$backup"; }
+
+    # Take one member out of its pod without re-projecting. The pod and the member are whatever
+    # [pods.*] lists first: no name is written here.
+    local line pod member
+    line="$(awk '/^\[pods\.[a-z0-9-]+\]/ { f = 1; next } /^\[/ { f = 0 } f && /^members[ \t]*=/ { m = 1 } f && m && /"[^"]+"/ { print NR; exit }' "$toml")"
+    [[ -n "$line" ]] || { _kw_restore; die "check_k3s_workloads: no [pods.*] member to plant on"; }
+    pod="$(awk -v n="$line" 'NR < n && /^\[pods\./ { p = $0 } END { gsub(/^\[pods\.|\]$/, "", p); print p }' "$toml")"
+    member="$(sed -n "${line}s/^[^\"]*\"\([^\"]*\)\".*/\1/p" "$toml")"
+    [[ -n "$pod" && -n "$member" ]] || { _kw_restore; die "check_k3s_workloads: could not read a pod and member from line ${line}"; }
+    sed -i "${line}s/\"${member}\",\{0,1\}//" "$toml"
+    _neg_gate check_k3s_workloads && { _kw_restore; die "check_k3s_workloads passed with ${member} taken out of pod ${pod} and no re-projection"; }
+    [[ "$_NEG_GATE_OUT" == *"pod ${pod} member ${member}"* ]] \
+        || { _kw_restore; die "check_k3s_workloads did not name pod ${pod} member ${member}: ${_NEG_GATE_OUT}"; }
+
+    _kw_restore
+    _neg_gate check_k3s_workloads || die "check_k3s_workloads failed after restoration: ${_NEG_GATE_OUT}"
+    log "check_k3s_workloads negative test passed"
+}
+
 # Campaign 1 batch 2: generated surfaces with no negative test (Law 8).
 
 test_gate_index() {
@@ -6399,8 +6588,23 @@ test_pod_quadlets() {
     cp "$bak" "$toml"; rm -f "$bak"
     grep -q "Law 11" <<<"$_NEG_GATE_OUT" || die "check_pod_quadlets accepted a planted password: ${_NEG_GATE_OUT}"
     _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring the SSOT: ${_NEG_GATE_OUT}"
-    MIOS_ADGUARD_UID=0 _neg_gate check_pod_quadlets && die "check_pod_quadlets passed with planted MIOS_ADGUARD_UID=0"
-    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring MIOS_ADGUARD_UID: ${_NEG_GATE_OUT}"
+    # A root container off the privileged roster (Law 6). Planted in the SSOT: the gate clears its
+    # environment, so an exported MIOS_ADGUARD_UID=0 no longer reaches the generator.
+    bak="$(mktemp)"; cp "$toml" "$bak"
+    printf '\n[containers.planted.Container]\nImage = "alpine"\nUser = "0"\nGroup = "0"\n' >> "$toml"
+    _neg_gate check_pod_quadlets && { cp "$bak" "$toml"; rm -f "$bak"; die "check_pod_quadlets passed with a root container off the roster"; }
+    cp "$bak" "$toml"; rm -f "$bak"
+    grep -q "Law 6" <<<"$_NEG_GATE_OUT" || die "check_pod_quadlets did not name Law 6 for a root container: ${_NEG_GATE_OUT}"
+    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring the SSOT: ${_NEG_GATE_OUT}"
+
+    # A rendered unit that is neither tracked nor git-ignored: every sync leaves it as untracked debris.
+    local gi="${ROOT}/.gitignore" name; name="$(basename "$f")"
+    bak="$(mktemp)"; cp "$gi" "$bak"
+    grep -vxF "/usr/share/containers/systemd/${name}" "$bak" > "$gi"
+    _neg_gate check_pod_quadlets && { cp "$bak" "$gi"; rm -f "$bak"; die "check_pod_quadlets passed with ${name} neither tracked nor git-ignored"; }
+    cp "$bak" "$gi"; rm -f "$bak"
+    grep -q "neither tracked nor git-ignored.*${name}" <<<"$_NEG_GATE_OUT" || die "check_pod_quadlets did not name ${name}: ${_NEG_GATE_OUT}"
+    _neg_gate check_pod_quadlets || die "check_pod_quadlets failed after restoring .gitignore: ${_NEG_GATE_OUT}"
     log "check_pod_quadlets negative test passed"
 }
 
@@ -7451,6 +7655,10 @@ test_blade_dropins() (
     export MIOS_NATIVE_BIN_DIR="${gen%/*}"
     local t="usr/share/mios/mios.toml" d="usr/share/mios/dropins"
     _neg_scratch_copy "$s" "$t" "$d" || die "check_blade_dropins: a source it reads is missing from the tree"
+    local h  # the per-unit drop-ins of [blade.hardware_roles] belong to the same projection
+    for h in "${ROOT}"/usr/lib/systemd/system/*.service.d/50-blade-hardware-role.conf; do
+        _neg_scratch_copy "$s" "${h#"${ROOT}/"}" || die "check_blade_dropins: no hardware-role drop-in in the tree"
+    done
     _neg_scratch_gate "$s" check_blade_dropins \
         || die "check_blade_dropins is red on an unplanted copy, so a plant proves nothing: ${_NEG_GATE_OUT}"
     # (1) A hand edit to a projected capability drop-in.
@@ -7475,6 +7683,61 @@ test_blade_dropins() (
     cp -p "${ROOT}/${t}" "${s}/${t}"
     _neg_scratch_gate "$s" check_blade_dropins || die "check_blade_dropins failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_blade_dropins negative test passed"
+)
+
+test_plane_boundary() (
+    log "Testing check_plane_boundary"
+    local s; s="$(mktemp -d)"
+    trap 'rm -rf "$s"' EXIT
+    local t="usr/share/mios/mios.toml" g="tools/check-plane-boundary.py" u="usr/lib/systemd/system/mios-hostapd.service"
+    _neg_scratch_copy "$s" "$t" "$g" "${u}.d" || die "check_plane_boundary: a source it reads is missing from the tree"
+    # The fixture: a hardware-role unit that exists, as tasks 929 and 931 will add one.
+    printf '[Unit]\nDescription=planted access point\n[Service]\nExecStart=/bin/true\n' > "${s}/${u}"
+    _neg_scratch_gate "$s" check_plane_boundary \
+        || die "check_plane_boundary is red on a planted unit that carries its drop-in: ${_NEG_GATE_OUT}"
+    local marker; marker="$(sed -n 's/^bare_metal_marker = "\(.*\)"$/\1/p' "${s}/${t}")"
+    [[ "$marker" == /* ]] || die "check_plane_boundary: [blade].bare_metal_marker is not in the tree's SSOT"
+    grep -qx "ConditionPathExists=${marker}" "${s}/${u}.d/50-blade-hardware-role.conf" \
+        && grep -qx 'ConditionVirtualization=no' "${s}/${u}.d/50-blade-hardware-role.conf" \
+        || die "the generated hardware-role drop-in does not carry both start conditions"
+    # (1) The unit without its drop-in.
+    mv "${s}/${u}.d" "${s}/dropin.saved"
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a hardware-role unit with no start condition"
+    grep -qF "hardware-role unit mios-hostapd (role radio) lacks ConditionPathExists=${marker}" <<<"$_NEG_GATE_OUT" \
+        && grep -qF 'hardware-role unit mios-hostapd (role radio) lacks ConditionVirtualization=no' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming mios-hostapd and both conditions: ${_NEG_GATE_OUT}"
+    mv "${s}/dropin.saved" "${s}/${u}.d"
+    # (2) One of the two conditions dropped.
+    sed -i '/^ConditionVirtualization=no$/d' "${s}/${u}.d/50-blade-hardware-role.conf"
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a hardware-role unit that a VM guest could start"
+    grep -qF 'mios-hostapd (role radio) lacks ConditionVirtualization=no' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming the missing condition: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${u}.d/50-blade-hardware-role.conf" "${s}/${u}.d/50-blade-hardware-role.conf"
+    # (3) A guest archetype that claims a hardware role, by name and through a capability.
+    _neg_scratch_sed "$s" "$t" 's/^(headless +=) \["service-plane"\]$/\1 ["service-plane", "radio"]/'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a guest archetype that claims radio"
+    grep -qF 'guest-plane archetype headless claims hardware role radio' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming the claimed role: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_sed "$s" "$t" '/^\[blade\.requires\]$/a mios-wan-gateway = "service-plane"'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a WAN gateway a guest archetype can start"
+    grep -qF 'guest-plane archetype headless claims hardware role wan-gateway' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming wan-gateway: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (4) The SSOT marker moved: the drop-in still waits for the old path.
+    _neg_scratch_sed "$s" "$t" 's|^(bare_metal_marker = ")[^"]*"$|\1/etc/mios/negprobe-marker"|'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a drop-in that waits for another marker than the SSOT names"
+    grep -qF 'mios-hostapd (role radio) lacks ConditionPathExists=/etc/mios/negprobe-marker' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary did not compare the drop-in against [blade].bare_metal_marker: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    # (5) The vendor default turned to a bare-metal kind.
+    _neg_scratch_sed "$s" "$t" 's/^node_kind = "node"$/node_kind = "blade"/'
+    _neg_scratch_gate "$s" check_plane_boundary && die "check_plane_boundary passed a bare-metal default node kind"
+    grep -qF 'hardware role radio (mios-hostapd) is open to the default node kind blade' <<<"$_NEG_GATE_OUT" \
+        || die "check_plane_boundary went red without naming the default node kind: ${_NEG_GATE_OUT}"
+    cp -p "${ROOT}/${t}" "${s}/${t}"
+    _neg_scratch_gate "$s" check_plane_boundary || die "check_plane_boundary failed after restoring the copy: ${_NEG_GATE_OUT}"
+    log "check_plane_boundary negative test passed"
 )
 
 test_hummingbird() (
@@ -7623,6 +7886,7 @@ _run_test test_leaked_fixtures
     _run_test test_resolver_equivalence
     _run_test test_eval_safety
     _run_test test_container_ports
+    _run_test test_no_residual_placeholders
     _run_test test_shellcheck_failure
     _run_test test_names_registry
     _run_test test_read_only_gate
@@ -7697,6 +7961,7 @@ _run_test test_leaked_fixtures
     _run_test test_daemon_governor
     _run_test test_manual_links
     _run_test test_doc_near_duplicates
+    _run_test test_no_new_task_tests
     _run_test test_doc_port_scheme
     _run_test test_unit_dependency_closure
     _run_test test_unit_security
@@ -7824,6 +8089,8 @@ _run_test test_leaked_fixtures
     _run_test test_retired_models
     _run_test test_etc_duplicates
     _run_test test_canonical_bools
+    _run_test test_shared_address_ha
+    _run_test test_k3s_workloads
     _run_test test_gate_index
     _run_test test_pod_quadlets
     _run_test test_egress_firewall
@@ -7869,6 +8136,7 @@ _run_test test_leaked_fixtures
     _run_test test_verb_backends
     _run_test test_kargs_projection
     _run_test test_blade_dropins
+    _run_test test_plane_boundary
     _run_test test_hummingbird
     _run_test test_drift_projection
     _run_test test_drift_build_catalog

@@ -33,7 +33,7 @@ Do not infer those future counts or APIs from the implemented graphics increment
 3. [Full-Fledged ASCII Character Rendering](#3-full-fledged-ascii-character-rendering)
 4. [Pseudo-16-Bit Sprite System](#4-pseudo-16-bit-sprite-system)
 5. [Sprite Scaling & Sizing](#5-sprite-scaling--sizing)
-6. [MiOS-Mons-Specific Sprites](#6-mons-specific-sprites)
+6. [MiOS-Mons-Specific Sprites](#6-mios-mons-specific-sprites)
 7. [Sprite Registry & Caching](#7-sprite-registry--caching)
 8. [Rendering Pipeline](#8-rendering-pipeline)
 9. [Performance Considerations](#9-performance-considerations)
