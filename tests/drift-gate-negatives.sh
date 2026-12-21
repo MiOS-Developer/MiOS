@@ -6416,6 +6416,33 @@ test_shared_address_ha() {
     log "check_shared_address_ha negative test passed"
 }
 
+test_k3s_workloads() {
+    log "Testing check_k3s_workloads"
+    local toml="${ROOT}/usr/share/mios/mios.toml"
+    local backup="${toml}.neg-bak"
+    _neg_gate check_k3s_workloads || die "check_k3s_workloads is red on the clean tree, so the plant below would prove nothing: ${_NEG_GATE_OUT}"
+    [[ "$_NEG_GATE_OUT" == *"skipped (no native mios-gen)"* ]] && { log "check_k3s_workloads negative test skipped (no native mios-gen)"; return 0; }
+    cp -p "$toml" "$backup"
+    _kw_restore() { cp -p "$backup" "$toml"; rm -f "$backup"; }
+
+    # Take one member out of its pod without re-projecting. The pod and the member are whatever
+    # [pods.*] lists first: no name is written here.
+    local line pod member
+    line="$(awk '/^\[pods\.[a-z0-9-]+\]/ { f = 1; next } /^\[/ { f = 0 } f && /^members[ \t]*=/ { m = 1 } f && m && /"[^"]+"/ { print NR; exit }' "$toml")"
+    [[ -n "$line" ]] || { _kw_restore; die "check_k3s_workloads: no [pods.*] member to plant on"; }
+    pod="$(awk -v n="$line" 'NR < n && /^\[pods\./ { p = $0 } END { gsub(/^\[pods\.|\]$/, "", p); print p }' "$toml")"
+    member="$(sed -n "${line}s/^[^\"]*\"\([^\"]*\)\".*/\1/p" "$toml")"
+    [[ -n "$pod" && -n "$member" ]] || { _kw_restore; die "check_k3s_workloads: could not read a pod and member from line ${line}"; }
+    sed -i "${line}s/\"${member}\",\{0,1\}//" "$toml"
+    _neg_gate check_k3s_workloads && { _kw_restore; die "check_k3s_workloads passed with ${member} taken out of pod ${pod} and no re-projection"; }
+    [[ "$_NEG_GATE_OUT" == *"pod ${pod} member ${member}"* ]] \
+        || { _kw_restore; die "check_k3s_workloads did not name pod ${pod} member ${member}: ${_NEG_GATE_OUT}"; }
+
+    _kw_restore
+    _neg_gate check_k3s_workloads || die "check_k3s_workloads failed after restoration: ${_NEG_GATE_OUT}"
+    log "check_k3s_workloads negative test passed"
+}
+
 # Campaign 1 batch 2: generated surfaces with no negative test (Law 8).
 
 test_gate_index() {
@@ -7894,6 +7921,7 @@ _run_test test_leaked_fixtures
     _run_test test_etc_duplicates
     _run_test test_canonical_bools
     _run_test test_shared_address_ha
+    _run_test test_k3s_workloads
     _run_test test_gate_index
     _run_test test_pod_quadlets
     _run_test test_egress_firewall

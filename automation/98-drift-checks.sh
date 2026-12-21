@@ -615,18 +615,20 @@ PY
 }
 
 check_k3s_workloads() {
-    # The k3s projection (usr/share/mios/k3s-workloads) renders image, port and listen args from the same
-    # mios.toml the pod Quadlets come from; a pod/port change without `mios-gen k3s` leaves it stale. SOFT-skip
-    # without a native mios-gen (off-Linux, or before the catalog is installed).
-    local nb; nb="$(native_bin mios-gen || true)"
+    # `mios-gen k3s --check` holds the pods to the k3s projection: every [pods.*] member is the container of a
+    # [k3s.workloads] record (same image) or is declared in [k3s.pod_projection.not_projected], and the generated
+    # ledger of every member's image and ports is current, so a pod member, image or port changed without
+    # `mios-gen k3s` fails here naming the pod and member. SOFT-skip without a native mios-gen (off-Linux, or
+    # before the catalog is installed); podman is not needed: nothing is read from a running pod.
+    local nb out; nb="$(native_bin mios-gen || true)"
     if [[ -z "$nb" ]]; then
         echo "[98-drift-checks]   k3s workload projection check skipped (no native mios-gen)"
         return 0
     fi
-    if "$nb" k3s --root "$ROOT" --check >/dev/null 2>&1; then
-        echo "[98-drift-checks]   k3s workload manifests in sync with mios.toml SSOT"
+    if out="$("$nb" k3s --root "$ROOT" --check 2>&1)"; then
+        echo "[98-drift-checks]   every [pods.*] member is a k3s workload or declared not projected, and the k3s projection matches mios.toml"
     else
-        _violation "k3s workload manifests (usr/share/mios/k3s-workloads) STALE vs mios.toml ([pods.*]/[containers.*]/[ports]/[k3s.workloads.*]) -- regenerating Quadlets REQUIRES re-running: mios-gen k3s"
+        _violations_from "check_k3s_workloads: " "${out//; /$'\n'}"
     fi
 }
 
