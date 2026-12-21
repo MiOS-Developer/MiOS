@@ -23,6 +23,20 @@ The app drawer stays first and custom Android pins are preserved. Run
 to verify the checked-in layout projection. An operator build may set `-PmiosMeshPortalUrl=https://portal.example/` for an optional
 Mesh Portal preset; reference builds leave it empty. The original first-increment design follows.
 
+## Native living wallpaper
+
+The browser composites the same bundled MiOS living wallpaper as the launcher behind the
+signed-in Portal Home. It opts in only on the configured HTTPS origin and root route when
+the hosted Home stylesheet advertises the native-backdrop contract and both page canvases
+actually become transparent. Older hosted builds and ordinary HTTPS pages keep their own
+background. Reduced transparency keeps the page opaque; disabling Android animations
+keeps the native wallpaper still. API 32 and earlier use the built-in static aura.
+
+The browser renders this layer independently of WebView, with no extra full-page bitmap
+capture. It pauses animation during touch/scroll, camera preview and backgrounding. Use
+the Android trace section `MiOS_BrowserWallpaper` alongside `MiOS_DockBackdropCrop` when
+comparing scrolling on a device; wallpaper is intentionally still while the page is moving.
+
 ## Implementation plan
 
 1. **Build the existing app first.** Keep the Android package `io.mios.portal`. Restore a verified Gradle wrapper and build an unchanged debug APK for comparison. Start with the platform WebView as the renderer and implement browser controls in the Android app. The current app declares no third-party runtime dependencies.

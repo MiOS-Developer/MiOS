@@ -97,6 +97,16 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private FrameLayout root;
     private FrameLayout backdropLayer;
     private MiOSBackdropView backdropView;
+    private WebView nativeWallpaperView;
+    private String nativeWallpaperUrl;
+    private PortalUriPolicy.Origin nativeWallpaperOrigin;
+    private long nativeWallpaperGeneration;
+    private boolean nativeWallpaperReady;
+    private boolean nativeWallpaperInteracting;
+    private final Runnable nativeWallpaperIdle = () -> {
+        nativeWallpaperInteracting = false;
+        updateNativeWallpaperAnimation();
+    };
     private FrameLayout webContainer;
     private FrameLayout loadingPlaceholderHost;
     private LinearLayout loadingPlaceholderCard;
@@ -290,6 +300,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         super.onResume();
         if (mediaPreview != null) mediaPreview.setForeground(true);
         resumed = true;
+        updateNativeWallpaper();
         updateLivingPulseSchedule();
         scheduleBackdropCapture(50);
     }
@@ -306,6 +317,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     @Override
     protected void onPause() {
         resumed = false;
+        uiHandler.removeCallbacks(nativeWallpaperIdle);
+        nativeWallpaperInteracting = false;
+        updateNativeWallpaperAnimation();
         if (mediaPreview != null) mediaPreview.setForeground(false);
         uiHandler.removeCallbacks(livingPulseRunnable);
         uiHandler.removeCallbacks(captureRunnable);
@@ -396,6 +410,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (mediaPreview != null) mediaPreview.setForeground(resumed && hasFocus);
+        updateNativeWallpaperAnimation();
     }
 
     @Override
@@ -446,6 +461,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                     ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             updateDockProgress();
+            updateNativeWallpaperAnimation();
         }
         if (mediaPreview.getBackdropBitmap() == null
                 && bottomDock.getBackground() instanceof MiOSGlassLayerDrawable) {
@@ -453,6 +469,89 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
         bottomDock.invalidate();
         if (!mediaPreview.isOpen()) scheduleBackdropCapture(50);
+    }
+
+    private void clearNativeWallpaper(WebView view, boolean removeMarker) {
+        if (nativeWallpaperView != view || view == null) return;
+        ++nativeWallpaperGeneration;
+        // A top-level navigation must not inherit a transparent Android surface.
+        view.setBackgroundColor(Color.WHITE);
+        if (removeMarker && !destroyed) {
+            String script = PortalNativeBackdrop.markerScript(nativeWallpaperOrigin, false);
+            try {
+                if (!script.isEmpty()) view.evaluateJavascript(script, null);
+            } catch (RuntimeException ignored) {
+                // Detached/failed renderer: the native surface is already opaque.
+            }
+        }
+        nativeWallpaperView = null;
+        nativeWallpaperUrl = null;
+        nativeWallpaperOrigin = null;
+        nativeWallpaperReady = false;
+        uiHandler.removeCallbacks(nativeWallpaperIdle);
+        nativeWallpaperInteracting = false;
+        updateNativeWallpaperAnimation();
+        backdropView.setLiveEnabled(false);
+    }
+
+    private void updateNativeWallpaper() {
+        if (!resumed || destroyed || backdropView == null || tokens == null) return;
+        TabModel.Tab active = tabModel.getActiveTab();
+        WebView view = active == null ? null : webViews.get(active.id);
+        PortalUriPolicy.Origin origin = prefs.getPortalOrigin();
+        String url = view == null ? null : view.getUrl();
+        boolean eligible = active != null && tabCommitted.get(active.id)
+                && !active.isLoading && active.errorKind == TabModel.ErrorKind.NONE
+                && PortalNativeBackdrop.allowed(url, origin, tokens.reducedTransparency);
+        if (nativeWallpaperView != null && (!eligible || nativeWallpaperView != view
+                || !java.util.Objects.equals(url, nativeWallpaperUrl)
+                || !java.util.Objects.equals(origin, nativeWallpaperOrigin))) {
+            clearNativeWallpaper(nativeWallpaperView, true);
+        }
+        if (!eligible || nativeWallpaperView != null) return;
+        nativeWallpaperView = view;
+        nativeWallpaperUrl = url;
+        nativeWallpaperOrigin = origin;
+        long generation = ++nativeWallpaperGeneration;
+        try {
+            view.evaluateJavascript(PortalNativeBackdrop.markerScript(origin, true), result -> {
+                if (destroyed || generation != nativeWallpaperGeneration) return;
+                if (!resumed) {
+                    clearNativeWallpaper(view, true);
+                    return;
+                }
+                TabModel.Tab current = tabModel.getActiveTab();
+                if (current == null || webViews.get(current.id) != view
+                        || current.errorKind != TabModel.ErrorKind.NONE
+                        || !java.util.Objects.equals(url, view.getUrl())
+                        || !java.util.Objects.equals(origin, prefs.getPortalOrigin())
+                        || tokens.reducedTransparency) return;
+                if (!"true".equals(result)) return; // Old CSS or an opaque accessibility mode.
+                nativeWallpaperReady = true;
+                backdropView.setLiveEnabled(true);
+                view.setBackgroundColor(Color.TRANSPARENT);
+                updateNativeWallpaperAnimation();
+            });
+        } catch (RuntimeException detachedRenderer) {
+            clearNativeWallpaper(view, false);
+        }
+    }
+
+    private void updateNativeWallpaperAnimation() {
+        if (backdropView == null) return;
+        boolean motion = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled();
+        backdropView.setAnimating(nativeWallpaperReady && resumed && hasWindowFocus()
+                && !nativeWallpaperInteracting && motion && (mediaPreview == null || !mediaPreview.isOpen()));
+    }
+
+    private void deferNativeWallpaperWhileInteracting(WebView view) {
+        if (nativeWallpaperView != view) return;
+        if (!nativeWallpaperInteracting) {
+            nativeWallpaperInteracting = true;
+            updateNativeWallpaperAnimation();
+        }
+        uiHandler.removeCallbacks(nativeWallpaperIdle);
+        uiHandler.postDelayed(nativeWallpaperIdle, 240);
     }
 
     private WebView hostedGlassView;
@@ -847,6 +946,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         // 100% edge-to-edge top-to-bottom living wallpaper + WebView layer behind system bars & cutout
         backdropLayer = new FrameLayout(this);
         backdropView = new MiOSBackdropView(this, tokens);
+        // This activity shares the UI thread with WebView. Simulate at most ~15 fps on
+        // the existing wallpaper View, and freeze its field during browser touch/scroll.
+        backdropView.setAnimationFrameIntervalMs(67);
         webContainer = new FrameLayout(this);
         buildLoadingPlaceholder();
         backdropLayer.addView(backdropView, matchParent());
@@ -1853,6 +1955,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             if (evictIdx < 0) break;
             WebView victim = webViews.valueAt(evictIdx);
             webContainer.removeView(victim);
+            clearNativeWallpaper(victim, false);
             victim.destroy();
             webViews.removeAt(evictIdx);
         }
@@ -1891,9 +1994,13 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         // Isolate cross-origin third-party cookies from the configured Portal session.
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
 
-        wv.setBackgroundColor(Color.TRANSPARENT);
-        wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> scheduleScrollDockCapture(wv));
+        wv.setBackgroundColor(Color.WHITE);
+        wv.setOnScrollChangeListener((view, sx, sy, osx, osy) -> {
+            deferNativeWallpaperWhileInteracting(wv);
+            scheduleScrollDockCapture(wv);
+        });
         wv.setOnTouchListener((view, event) -> {
+            deferNativeWallpaperWhileInteracting(wv);
             if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
                 uiHandler.postDelayed(() -> readHostedDockGlass(wv, true), 125);
             }
@@ -1967,6 +2074,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                clearNativeWallpaper(view, false);
+                tabCommitted.put(tabId, false);
                 clearHostedDockGlass(view);
                 if (dockCropView == view) dockCropView = null;
                 if (view instanceof PortalSwipeWebView) ((PortalSwipeWebView) view).invalidateSwipeEditor();
@@ -2006,6 +2115,12 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                // Same-document navigation may not invoke onPageStarted.
+                if (!isReload && tabId == tabModel.getActiveTabId()) updateNativeWallpaper();
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request == null || !request.isForMainFrame()) return;
                 String failed = request.getUrl() != null ? request.getUrl().toString() : "";
@@ -2037,6 +2152,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                clearNativeWallpaper(view, false);
                 webContainer.removeView(view);
                 webViews.remove(tabId);
                 view.destroy();
@@ -2213,6 +2329,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             wv.setVisibility(id == active.id && active.errorKind == TabModel.ErrorKind.NONE
                     ? View.VISIBLE : View.GONE);
         }
+        updateNativeWallpaper();
     }
 
     private void updateDockProgress() {
@@ -2448,6 +2565,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
                 WebView victim = webViews.get(tab.id);
                 if (victim != null) {
                     webContainer.removeView(victim);
+                    clearNativeWallpaper(victim, false);
                     victim.destroy();
                     webViews.remove(tab.id);
                 }

@@ -22,7 +22,7 @@ import android.view.View;
 public final class MiOSBackdropView extends View {
 
     /** Wallpaper step interval while animating (the desktop's [theme.wallpaper] reference rate is 30/s). */
-    private static final long FRAME_INTERVAL_MS = 33L;
+    private long frameIntervalMs;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private MiOSThemeTokens tokens;
@@ -45,10 +45,16 @@ public final class MiOSBackdropView extends View {
             } catch (RuntimeException e) {
                 live = null; // AGSL compile failure: keep the static aurora
             }
-        } else if (!on) {
+        } else if (!on && live != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ((MiOSLivingWallpaper) live).release();
             live = null;
         }
         applyTokens(tokens);
+    }
+
+    /** Optional per-host throttle, leaving the existing launcher presentation clock alone. */
+    public void setAnimationFrameIntervalMs(long intervalMs) {
+        frameIntervalMs = Math.max(0L, intervalMs);
     }
 
     public boolean isLive() {
@@ -95,18 +101,31 @@ public final class MiOSBackdropView extends View {
         if (tokens == null) return;
         if (isLive() && canvas.isHardwareAccelerated() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             MiOSLivingWallpaper wp = (MiOSLivingWallpaper) live;
-            if (wp.draw(canvas, getWidth(), getHeight(), getResources().getDisplayMetrics().density)) {
-                if (animating && isShown()) postInvalidateOnAnimation();
+            boolean drawn;
+            if (frameIntervalMs > 0) android.os.Trace.beginSection("MiOS_BrowserWallpaper");
+            try {
+                drawn = wp.draw(canvas, getWidth(), getHeight(), getResources().getDisplayMetrics().density,
+                        frameIntervalMs, animating || frameIntervalMs == 0);
+            } finally {
+                if (frameIntervalMs > 0) android.os.Trace.endSection();
+            }
+            if (drawn) {
+                if (animating && isShown()) scheduleLiveFrame();
                 return;
             }
             if (wp.isFailed()) {
                 live = null;
                 applyTokens(tokens);
-            } else if (animating) {
-                postInvalidateOnAnimation();
+            } else if (animating && isShown()) {
+                scheduleLiveFrame();
             }
         }
         drawAurora(canvas, tokens, getWidth(), getHeight(), phase, paint);
+    }
+
+    private void scheduleLiveFrame() {
+        if (frameIntervalMs > 0) postInvalidateDelayed(frameIntervalMs);
+        else postInvalidateOnAnimation();
     }
 
     @Override
