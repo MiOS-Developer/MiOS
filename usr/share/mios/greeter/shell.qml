@@ -450,8 +450,14 @@ ShellRoot {
                         KeyNavigation.tab: passwordField
                         KeyNavigation.backtab: poweroffButton
                         Keys.onUpPressed: login.cycleUser(-1)
-                        Keys.onDownPressed: login.cycleUser(1)
-                        onAccepted: passwordField.forceActiveFocus()
+                        Keys.onDownPressed: {
+                            if (users.list.length > 1) login.cycleUser(1)
+                            else passwordField.forceActiveFocus()
+                        }
+                        onAccepted: {
+                            root.followFocus(passwordField)
+                            passwordField.forceActiveFocus()
+                        }
                     }
 
                     GlassField {
@@ -466,6 +472,11 @@ ShellRoot {
                         enabled: !login.busy
                         KeyNavigation.tab: sessionRow
                         KeyNavigation.backtab: userField
+                        Keys.onUpPressed: userField.forceActiveFocus()
+                        Keys.onDownPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(false)
+                            else sessionRow.forceActiveFocus()
+                        }
                         onAccepted: login.submit()
                     }
 
@@ -479,6 +490,10 @@ ShellRoot {
                         visible: login.phase === "prompt"
                         enabled: !login.busy
                         KeyNavigation.tab: loginButton
+                        Keys.onDownPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(false)
+                            else loginButton.forceActiveFocus()
+                        }
                         onAccepted: login.submit()
                     }
 
@@ -500,6 +515,8 @@ ShellRoot {
                         visible: login.phase !== "prompt"
                         KeyNavigation.tab: loginButton
                         KeyNavigation.backtab: passwordField
+                        Keys.onUpPressed: passwordField.forceActiveFocus()
+                        Keys.onDownPressed: loginButton.forceActiveFocus()
                         Keys.onLeftPressed: login.cycleSession(-1)
                         Keys.onRightPressed: login.cycleSession(1)
                         Keys.onReturnPressed: login.submit()
@@ -546,8 +563,13 @@ ShellRoot {
                         primary: true
                         text: login.busy ? "Signing in…" : (login.phase === "prompt" ? "Continue" : "Sign in")
                         keyHint: "Enter"
-                        KeyNavigation.tab: keyboardButton
+                        KeyNavigation.tab: keyboard.expanded ? keyboard : keyboardButton
                         KeyNavigation.backtab: login.phase === "prompt" ? promptField : sessionRow
+                        Keys.onUpPressed: (login.phase === "prompt" ? promptField : sessionRow).forceActiveFocus()
+                        Keys.onDownPressed: {
+                            if (keyboard.expanded) keyboard.enterFocus(false)
+                            else keyboardButton.forceActiveFocus()
+                        }
                         onActivated: login.submit()
                     }
 
@@ -587,6 +609,12 @@ ShellRoot {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: card.gapPx
+                KeyNavigation.tab: keyboardButton
+                KeyNavigation.backtab: loginButton
+                onExitFocus: dir => {
+                    if (dir < 0) root.targetField.forceActiveFocus()
+                    else keyboardButton.forceActiveFocus()
+                }
                 onCancelRequested: login.cancel()
             }
 
@@ -618,11 +646,21 @@ ShellRoot {
                     width: buttons.compact ? buttons.cell : implicitWidth
                     text: keyboard.expanded ? (buttons.compact ? "Hide" : "Hide keys") : (buttons.compact ? "Keys" : "Keyboard")
                     KeyNavigation.tab: textLoginButton
-                    KeyNavigation.backtab: loginButton
+                    KeyNavigation.backtab: keyboard.expanded ? keyboard : loginButton
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
                     onActivated: keyboard.toggle()
                 }
                 GlassButton {
                     id: textLoginButton
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
                     width: buttons.compact ? buttons.cell : implicitWidth
                     theme: shell.theme
                     text: buttons.compact ? "Text" : "Text login"
@@ -633,6 +671,11 @@ ShellRoot {
                 }
                 GlassButton {
                     id: rebootButton
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
                     width: buttons.compact ? buttons.cell : implicitWidth
                     theme: shell.theme
                     text: login.confirm === "reboot" ? "Confirm reboot" : "Reboot"
@@ -644,6 +687,11 @@ ShellRoot {
                 }
                 GlassButton {
                     id: poweroffButton
+                    Keys.onUpPressed: {
+                        if (keyboard.expanded) keyboard.enterFocus(true)
+                        else loginButton.forceActiveFocus()
+                    }
+                    Keys.onDownPressed: if (keyboard.expanded) keyboard.enterFocus(false)
                     width: buttons.compact ? buttons.cell : implicitWidth
                     theme: shell.theme
                     text: login.confirm === "poweroff" ? "Confirm power off" : "Power off"

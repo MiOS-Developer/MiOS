@@ -45,6 +45,8 @@ pub struct Options {
     /// the session; there is no virtual pad clone: a captured app in the session reads the assigned node itself (the
     /// grab is released while it owns the pad).
     pub nested: Option<crate::nested::Session>,
+    /// Run inside a greetd greeter session (CLASS=greeter only, cursor mode on by default, no desktop actions).
+    pub greeter: bool,
 }
 struct RunningDevice {
     device: Device,
@@ -1030,6 +1032,9 @@ fn console_seat(f: &BTreeMap<String, String>) -> Seat {
 }
 /// C-16 / INV-8: the seat view of `uid` from logind's runtime state (users/<uid>, sessions/<id>, seats/<seat>).
 pub fn seat_view(state: &Path, uid: u32) -> SeatView {
+    seat_view_for_class(state, uid, false)
+}
+pub fn seat_view_for_class(state: &Path, uid: u32, greeter: bool) -> SeatView {
     let foreign = |r: &str| SeatView {
         seat: Seat::Foreign(r.into()),
         graphical_vt: None,
@@ -1083,10 +1088,13 @@ pub fn seat_view(state: &Path, uid: u32) -> SeatView {
             graphical_vt,
         };
     };
-    if f.get("UID").and_then(|u| u.parse::<u32>().ok()) != Some(uid)
-        || f.get("CLASS")
-            .is_some_and(|c| !["user", "user-early"].contains(&c.as_str()))
-    {
+    let class_ok = if greeter {
+        f.get("CLASS").map(String::as_str) == Some("greeter")
+    } else {
+        f.get("CLASS")
+            .is_none_or(|c| ["user", "user-early"].contains(&c.as_str()))
+    };
+    if f.get("UID").and_then(|u| u.parse::<u32>().ok()) != Some(uid) || !class_ok {
         return SeatView {
             seat: Seat::Foreign(format!("another session is active on {seat}")),
             graphical_vt,
@@ -3672,6 +3680,8 @@ struct Sinks {
     /// I4 `--nested`: the session reads only its parent window's seat, so key: is projected into its compositor (never
     /// the uinput keyboard, which the host would read) and pointer output is not sent to the host's virtual pointer.
     nested: bool,
+    /// Greeter session: allow only local key: strokes and input:cursor on|off.
+    greeter: bool,
 }
 impl Sinks {
     /// tmux verbs run for the physical bridge and for a fixture that projects somewhere (a nested compositor or a VT pty).
@@ -3940,6 +3950,12 @@ fn dispatch_action(
     ownership: &mut Option<bool>,
 ) -> Result<bool, String> {
     let mut submitted = false;
+    if sinks.greeter
+        && !action.starts_with("key:")
+        && !matches!(action, "input:cursor on" | "input:cursor off")
+    {
+        return Ok(false);
+    }
     if let Some(request) = action.strip_prefix("input:app-key ") {
         if let Some((app, key)) = request.split_once(' ') {
             if (sinks.execute_actions || sinks.project)
@@ -4778,6 +4794,7 @@ where
 struct PhysicalAdmission {
     focus: std::sync::Arc<std::sync::Mutex<ContextSnapshot>>,
     logind_state: PathBuf,
+    greeter: bool,
 }
 impl PhysicalAdmission {
     fn unavailable(
@@ -4797,10 +4814,10 @@ impl PhysicalAdmission {
             // probes, so a cached local snapshot cannot admit a greeter pad.
             // SAFETY: getuid only reads the process kernel identity.
             let uid = unsafe { libc::getuid() };
-            if let Seat::Foreign(reason) = seat_view(&self.logind_state, uid).seat {
+            if let Seat::Foreign(reason) = seat_view_for_class(&self.logind_state, uid, self.greeter).seat {
                 Some(reason)
             } else {
-                seat_unavailable()
+                seat_unavailable_for_class(self.greeter)
             }
         })
     }
@@ -5008,6 +5025,9 @@ fn uinput_unavailable() -> Option<String> {
         .map(|e| format!("no /dev/uinput access: {e}"))
 }
 pub fn seat_unavailable() -> Option<String> {
+    seat_unavailable_for_class(false)
+}
+pub fn seat_unavailable_for_class(greeter: bool) -> Option<String> {
     if let Some(reason) = uinput_unavailable() {
         return Some(reason);
     }
@@ -5016,14 +5036,18 @@ pub fn seat_unavailable() -> Option<String> {
     }
     // SAFETY: getuid has no memory/ownership effects.
     let uid = unsafe { libc::getuid() };
-    seat_from_logind_state(Path::new("/run/systemd"), uid)
+    seat_from_logind_state_for_class(Path::new("/run/systemd"), uid, greeter)
 }
 /// logind's own runtime state (users/<uid>, sessions/<id>, seats/<seat>): read as files, so an idle serve never
 /// spawns a process per re-check (no loginctl, no interpreter, no D-Bus round trip). I3: any seated session of this
 /// user permits local discovery, a VT login included; SSH-only local hardware idles. The authenticated remote
 /// route is checked separately. Another session being active on the seat does
 /// not stop serve: the bridge then holds no grab and routes nothing until this user's session returns (INV-8).
+#[cfg(test)]
 pub(crate) fn seat_from_logind_state(state: &Path, uid: u32) -> Option<String> {
+    seat_from_logind_state_for_class(state, uid, false)
+}
+pub(crate) fn seat_from_logind_state_for_class(state: &Path, uid: u32, greeter: bool) -> Option<String> {
     let user = state.join("users").join(uid.to_string());
     if let Err(e) = std::fs::metadata(&user) {
         return Some(format!(
@@ -5031,7 +5055,7 @@ pub(crate) fn seat_from_logind_state(state: &Path, uid: u32) -> Option<String> {
             user.display()
         ));
     }
-    match seat_view(state, uid).seat {
+    match seat_view_for_class(state, uid, greeter).seat {
         Seat::Foreign(r)
             if r.starts_with("no seated session") || r.starts_with("no logind record") =>
         {
@@ -5044,9 +5068,10 @@ pub(crate) fn seat_from_logind_state(state: &Path, uid: u32) -> Option<String> {
 /// device discovery idles until authorized focus and access are available. A bridge error: exit non-zero, so systemd restarts it
 /// within the unit's start limit. There is no fallback process that could drive a game and the room at once.
 pub fn serve(
-    global: GlobalConfig,
+    mut global: GlobalConfig,
     legacy: LegacyConfig,
     root: Option<PathBuf>,
+    greeter: bool,
 ) -> Result<(), String> {
     let disabled =
         |g: &GlobalConfig| !g.enabled || !g.controller.enabled || !g.controller.exclusive_grab;
@@ -5060,6 +5085,10 @@ pub fn serve(
     // SAFETY: geteuid has no memory/ownership effects.
     if unsafe { libc::geteuid() } == 0 {
         return Err("real input bridge must run as the active desktop user".into());
+    }
+    if greeter {
+        // Greeter follows only the local greeter seat, never explicit user tmux routes.
+        global.controller.sessions.clear();
     }
     // The singleton and neutral handoff authority must be reachable even at
     // the greeter or without /dev/input. Physical discovery and admission are
@@ -5077,12 +5106,13 @@ pub fn serve(
             duration: None,
             pad_path,
             live_context: false,
-            write_pad: true,
+            write_pad: !greeter,
             logind_state: Some(PathBuf::from("/run/systemd")),
             console_tty: None,
             console_sink_fd: None,
-            rediscover: true,
+            rediscover: !greeter,
             nested: None,
+            greeter,
         },
     )
 }
@@ -5189,7 +5219,7 @@ pub fn run(
     let shared_policy = std::sync::Arc::new(std::sync::Mutex::new(global.clone()));
     let login_selection: SharedLogin = Default::default();
     let app_authority = app_authority();
-    let _handoff_service = if follow && opt.bridge && !nested && !opt.fixture_only {
+    let _handoff_service = if follow && opt.bridge && !nested && !opt.fixture_only && !opt.greeter {
         Some(HandoffService::spawn(
             login_selection.clone(),
             shared_focus.clone(),
@@ -5203,7 +5233,7 @@ pub fn run(
         remote_pointer: None,
         ownership_generation: 0,
         children: vec![],
-        ownership: if follow && opt.bridge {
+        ownership: if follow && opt.bridge && !opt.greeter {
             Some(OwnershipWorker::spawn(
                 shared_policy.clone(),
                 login_selection.clone(),
@@ -5212,6 +5242,7 @@ pub fn run(
             None
         },
         actions: if opt.bridge
+            && !opt.greeter
             && (!opt.fixture_only || opt.live_context || nested || console_sink.is_some())
         {
             Some(ActionWorker::spawn(
@@ -5228,6 +5259,7 @@ pub fn run(
         project: opt.bridge && ((opt.fixture_only && opt.live_context) || nested),
         console_sink,
         nested,
+        greeter: opt.greeter,
     };
     let context_stop = std::sync::Arc::new(AtomicBool::new(false));
     let cursor_requested = std::sync::Arc::new(AtomicBool::new(false));
@@ -5238,10 +5270,11 @@ pub fn run(
         let selection = login_selection.clone();
         let policy = shared_policy.clone();
         let stop = context_stop.clone();
-        let (logind, console_tty, rediscover_on) = (
+        let (logind, console_tty, rediscover_on, greeter) = (
             opt.logind_state.clone(),
             opt.console_tty.clone(),
             opt.rediscover,
+            opt.greeter,
         );
         Some(std::thread::spawn(move || {
             let mut events = event_socket();
@@ -5256,8 +5289,49 @@ pub fn run(
             let mut reported: Option<String> = None;
             while !stop.load(Ordering::Relaxed) {
                 let cfg = policy.lock().unwrap().clone();
-                let view = logind.as_deref().map(|state| seat_view(state, uid));
+                let view = logind
+                    .as_deref()
+                    .map(|state| seat_view_for_class(state, uid, greeter));
                 let graphical_vt = view.as_ref().and_then(|v| v.graphical_vt);
+                if greeter {
+                    match view.as_ref().map(|v| &v.seat) {
+                        Some(Seat::Foreign(reason)) => {
+                            let mut snap = ContextSnapshot::new("console");
+                            snap.suspended = Some(reason.clone());
+                            snap.graphical_vt = graphical_vt;
+                            if reported.as_deref() != Some(reason.as_str()) {
+                                eprintln!("{}", serde_json::json!({"seat":"foreign","reason":reason}));
+                                reported = Some(reason.clone());
+                            }
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                        Some(Seat::Graphical) => {
+                            let mut snap = ContextSnapshot::new("desktop-2d");
+                            snap.graphical_vt = graphical_vt;
+                            if reported.as_deref() != Some("greeter-graphical") {
+                                eprintln!("{}", serde_json::json!({"seat":"greeter-graphical"}));
+                                reported = Some("greeter-graphical".into());
+                            }
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                        Some(Seat::Console { tty, .. }) => {
+                            let mut snap = ContextSnapshot::new("console");
+                            snap.graphical_vt = graphical_vt;
+                            if reported.as_deref() != Some("greeter-console") {
+                                eprintln!("{}", serde_json::json!({"seat":"greeter-console","tty":tty}));
+                                reported = Some("greeter-console".into());
+                            }
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                        None => {
+                            let mut snap = ContextSnapshot::new("console");
+                            snap.suspended = Some("greeter seat unavailable".into());
+                            publish_focus(&cache, snap, authority.as_ref(), cfg.controller.context_stale_ms);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(cfg.controller.context_poll_ms.max(20)));
+                    continue;
+                }
                 let selected = {
                     let mut state = selection.lock().unwrap();
                     let local_active = matches!(
@@ -5519,6 +5593,7 @@ pub fn run(
                 .logind_state
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("/run/systemd")),
+            greeter: opt.greeter,
         })
     } else {
         None
@@ -5980,6 +6055,11 @@ pub fn run(
                 );
                 router.tmux = session.is_some() || target_focus.tmux_client.is_some();
                 router.set_context(&target_focus.name);
+                if opt.greeter && target_focus.name != "console" {
+                    // Greeter starts with pointer + C-11 D-pad/face nav both ready for Cage + OSK.
+                    router.cursor = true;
+                    cursor_requested.store(true, Ordering::Relaxed);
+                }
                 let neutral_rearming = match device.snapshot() {
                     Ok((keys, axes)) => {
                         let not_neutral = physical_controls_neutral(
@@ -6072,6 +6152,7 @@ pub fn run(
                     }
                     // A nested session sees only its own /dev/input: no clone (it would appear on the host).
                     if nested
+                        || opt.greeter
                         || target_focus.remote
                         || session.is_some()
                         || session_error.is_some()
@@ -7727,6 +7808,93 @@ mod tests {
         std::fs::remove_dir_all(&t).unwrap();
     }
     #[test]
+    fn seat_view_for_greeter_admits_only_greeter_class_sessions() {
+        let t = std::env::temp_dir().join(format!("mios-inputd-greeter-seat-{}", std::process::id()));
+        let g_user = ("users/954", "DISPLAY=c1\nSESSIONS=c1\n");
+        let g_gfx = (
+            "sessions/c1",
+            "UID=954\nTYPE=wayland\nCLASS=greeter\nSEAT=seat0\nTTY=tty1\nVTNR=1\n",
+        );
+        logind(&t, &[g_user, g_gfx, ("seats/seat0", "ACTIVE=c1\n")]);
+        assert_eq!(
+            seat_view_for_class(&t, 954, true),
+            SeatView {
+                seat: Seat::Graphical,
+                graphical_vt: Some(1),
+            }
+        );
+        assert!(matches!(seat_view(&t, 954).seat, Seat::Foreign(_)));
+        // VT fallback (tuigreet)
+        std::fs::write(
+            t.join("sessions/c1"),
+            "UID=954\nTYPE=tty\nCLASS=greeter\nSEAT=seat0\nTTY=tty1\nVTNR=1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            seat_view_for_class(&t, 954, true),
+            SeatView {
+                seat: Seat::Console {
+                    vt: 1,
+                    tty: "/dev/tty1".into(),
+                },
+                graphical_vt: None,
+            }
+        );
+        // Same UID with CLASS=user must be rejected in greeter mode.
+        std::fs::write(
+            t.join("sessions/c1"),
+            "UID=954\nTYPE=wayland\nCLASS=user\nSEAT=seat0\nTTY=tty1\nVTNR=1\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            seat_view_for_class(&t, 954, true).seat,
+            Seat::Foreign(r) if r.contains("another session")
+        ));
+        // Different UID with CLASS=user must be rejected in greeter mode.
+        std::fs::write(
+            t.join("sessions/u1"),
+            "UID=1000\nTYPE=wayland\nCLASS=user\nSEAT=seat0\nTTY=tty2\nVTNR=2\n",
+        )
+        .unwrap();
+        std::fs::write(t.join("seats/seat0"), "ACTIVE=u1\n").unwrap();
+        assert!(matches!(
+            seat_view_for_class(&t, 954, true).seat,
+            Seat::Foreign(r) if r.contains("another session")
+        ));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+    #[test]
+    fn greeter_dispatch_action_allows_only_keys_and_cursor_toggle() {
+        let router = router_with_actions(&[("exec:mios-terminal", &["/usr/bin/true"])]);
+        let mut capture = None;
+        let mut sinks = host_sinks();
+        sinks.greeter = true;
+        sinks.execute_actions = false;
+        let focus = ContextSnapshot::new("desktop-2d");
+        let mut ownership = None;
+        for blocked in [
+            "exec:mios-terminal",
+            "mios:launch-browser",
+            "hypr:killactive",
+            "input:window on",
+            "tmux:menu",
+        ] {
+            assert_eq!(
+                dispatch_action(blocked, &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+                Ok(false),
+                "greeter must refuse {blocked}"
+            );
+        }
+        assert_eq!(
+            dispatch_action("input:cursor on", &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+            Ok(false)
+        );
+        assert_eq!(
+            dispatch_action("key:ENTER", &router, &mut capture, None, &mut sinks, &focus, &mut ownership),
+            Ok(false)
+        );
+    }
+    #[test]
     fn rediscovery_follows_a_restarted_compositor_and_skips_nested_ones() {
         let t = std::env::temp_dir().join(format!("mios-inputd-rediscover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
@@ -8279,6 +8447,7 @@ mod tests {
             project: false,
             console_sink: None,
             nested: false,
+            greeter: false,
         }
     }
     /// A desktop router whose policy resolves `actions` to these argv.
@@ -10456,6 +10625,7 @@ mod login_handoff_contract {
             Some(PhysicalAdmission {
                 focus,
                 logind_state: root.path().join("no-logind"),
+                greeter: false,
             }),
         )
         .unwrap();

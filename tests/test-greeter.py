@@ -99,7 +99,7 @@ class Rig:
         time.sleep(0.6)  # first frame + initial focus
 
     def keys(self, *steps, allow_close=False):
-        r = subprocess.run([sys.executable, "-I", VKBD, *(["--allow-close"] if allow_close else []), *steps], timeout=60, capture_output=True, text=True,
+        r = subprocess.run([sys.executable, "-I", VKBD, *(["--allow-close"] if allow_close else []), "sleep:300", *steps], timeout=60, capture_output=True, text=True,
                            env={**os.environ, "XDG_RUNTIME_DIR": self.rt, "WAYLAND_DISPLAY": "wayland-0"})
         self.tc.assertEqual(r.returncode, 0, r.stderr)
         time.sleep(0.4)
@@ -271,6 +271,93 @@ class Glass(unittest.TestCase):
         start = [m for m in r.transcript_msgs() if m.get("type") == "start_session"]
         self.assertEqual(start[0]["cmd"], ["/usr/libexec/mios/mios-terminal"], start)
         self.assertIsNone(r.stub_result())
+
+    def test_controller_dpad_osk_login_and_greeter_inputd(self):
+        # Exact wide-mode row geometry from KeyboardLayout.qml
+        rows = [
+            [("Esc", 1.18), ("Tab", 1.16), ("|", 0.8), ("/", 0.8), ("-", 0.8),
+             ("Left", 0.9), ("Up", 0.9), ("Down", 0.9), ("Right", 0.9)],
+            [("`", 1.0), ("1", 1.0), ("2", 1.0), ("3", 1.0), ("4", 1.0), ("5", 1.0),
+             ("6", 1.0), ("7", 1.0), ("8", 1.0), ("9", 1.0), ("0", 1.0), ("-", 1.0), ("=", 1.0), ("BS", 1.5)],
+            [("Tab", 1.2), ("q", 1.0), ("w", 1.0), ("e", 1.0), ("r", 1.0), ("t", 1.0),
+             ("y", 1.0), ("u", 1.0), ("i", 1.0), ("o", 1.0), ("p", 1.0), ("[", 1.0), ("]", 1.0)],
+            [("Caps", 1.3), ("a", 1.0), ("s", 1.0), ("d", 1.0), ("f", 1.0), ("g", 1.0),
+             ("h", 1.0), ("j", 1.0), ("k", 1.0), ("l", 1.0), (";", 0.9), ("'", 0.9), ("Return", 1.6)],
+            [("Shift", 1.6), ("z", 1.0), ("x", 1.0), ("c", 1.0), ("v", 1.0), ("b", 1.0),
+             ("n", 1.0), ("m", 1.0), (",", 1.0), (".", 1.0), ("/", 1.0), ("ShiftR", 1.6)],
+            [("?123", 1.5), ("Space", 4.5), ("BS", 1.2)],
+        ]
+
+        def centers(row_idx):
+            total = sum(frac for _, frac in rows[row_idx])
+            cur = 0.0
+            out = []
+            for name, frac in rows[row_idx]:
+                out.append((name, (cur + frac / 2.0) / total))
+                cur += frac
+            return out
+
+        def move_to(state, target_row, target_label):
+            row, col = state
+            keys = []
+            while row != target_row:
+                step = 1 if target_row > row else -1
+                cur_cx = centers(row)[col][1]
+                next_row = row + step
+                nc_list = centers(next_row)
+                col = min(range(len(nc_list)), key=lambda i: abs(nc_list[i][1] - cur_cx))
+                row = next_row
+                keys.append("key:Down" if step > 0 else "key:Up")
+            target_col = [lbl for lbl, _ in rows[row]].index(target_label)
+            while col != target_col:
+                if target_col > col:
+                    col += 1
+                    keys.append("key:Right")
+                else:
+                    col -= 1
+                    keys.append("key:Left")
+            return (row, col), keys
+
+        work = tempfile.mkdtemp(prefix="mios-greeter-dpad-")
+        self.addCleanup(shutil.rmtree, work, True)
+        devices = os.path.join(work, "devices")
+        with open(devices, "w") as f:
+            f.write('I: Bus=0006\nN: Name="mios-vctl-keyboard"\nB: KEY=ffffffffffffffff\n\n'
+                    'I: Bus=0005\nN: Name="DualSense Wireless Controller Touchpad"\nB: KEY=2420 10000 0 0 0 0\n')
+        inputd_log = os.path.join(work, "inputd.log")
+        inputd_stub = os.path.join(work, "inputd-stub")
+        with open(inputd_stub, "w") as f:
+            f.write(f"#!/bin/sh\ntrap 'echo stopped >> {inputd_log}; exit 0' TERM INT\n"
+                    f"echo \"started $*\" >> {inputd_log}\nwhile :; do sleep 0.2; done\n")
+        os.chmod(inputd_stub, 0o755)
+
+        r = self.rig(env={
+            "MIOS_GREETER_TEST_DEVICES": devices,
+            "MIOS_GREETER_INPUTD": inputd_stub,
+        })
+        r.wait_ready()
+        # Enter user, switch to password, press Down into OSK (lands on Row 2 col 1 = 'q').
+        r.keys("key:Down", "key:Tab", "key:Down")
+        # Type "hunter2" and submit using only D-pad arrow keys + Enter on the OSK.
+        state = (2, 1)
+        seq = []
+        for target in [(3, "h"), (2, "u"), (4, "n"), (2, "t"), (2, "e"), (2, "r"), (1, "2"), (3, "Return")]:
+            state, moves = move_to(state, *target)
+            seq.extend(moves)
+            seq.append("key:Enter")
+            seq.append("sleep:80")
+        r.keys(*seq, allow_close=True)
+        self.assertEqual(r.wait_exit(20), 0, r.output())
+        self.assertIsNone(r.stub_result(), "fallback must NOT run after a successful D-pad OSK login")
+        msgs = r.transcript_msgs()
+        starts = [m for m in msgs if m.get("type") == "start_session"]
+        self.assertEqual(len(starts), 1, msgs)
+        pw_msgs = [m.get("response") for m in msgs if m.get("type") == "post_auth_message_response"]
+        self.assertEqual(pw_msgs, ["hunter2"], msgs)
+        with open(inputd_log) as f:
+            inputd_text = f.read()
+        self.assertIn("started serve --greeter", inputd_text)
+        self.assertIn("stopped", inputd_text)
 
     def test_power_actions_need_confirmation(self):
         marks = tempfile.mkdtemp(prefix="mios-greeter-power-")

@@ -20,13 +20,18 @@ KeyboardLayout {
     onEnterRequested: edit("Enter")
     onSpecial: (key, fallbackChar) => {
         if (!enabled || !expanded) return
+        const keepGrid = keys.activeFocus
         if (key === "Escape") cancelRequested()
         else if (key === "Left" || key === "Right") {
             if (!field || !field.visible || !field.enabled) return
-            field.input.forceActiveFocus()
+            if (!keepGrid) field.input.forceActiveFocus()
             if (key === "Left") field.input.cursorPosition = Math.max(0, field.input.cursorPosition - 1)
             else field.input.cursorPosition = Math.min(field.input.length, field.input.cursorPosition + 1)
-        } else navigate(key)
+        } else {
+            navigate(key)
+            if (keepGrid && keys.visible && keys.enabled)
+                Qt.callLater(() => keys.forceActiveFocus())
+        }
     }
 
     function resetModifiers() {
@@ -76,11 +81,14 @@ KeyboardLayout {
 
     function edit(value) {
         if (!enabled || !expanded || !field || !field.visible || !field.enabled) return
+        const keepGrid = keys.activeFocus
         const input = field.input
-        input.forceActiveFocus()
+        if (!keepGrid) input.forceActiveFocus()
         if (value === "Enter") {
             resetModifiers()
             field.accepted()
+            if (keepGrid && keys.visible && keys.enabled)
+                Qt.callLater(() => keys.forceActiveFocus())
             return
         }
         let start = input.selectionStart

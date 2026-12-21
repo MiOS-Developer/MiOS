@@ -7,10 +7,111 @@ Item {
     id: keyboardRoot
     property QtObject theme: Theme {}
     property bool loginOnly: false
+    activeFocusOnTab: loginOnly
+    property int cursorRow: 2
+    property int cursorCol: 1
     signal character(string value, string xkbKey)
     signal special(string xkbKey, string fallbackChar)
     signal backspace()
     signal enterRequested()
+    signal exitFocus(int direction)
+
+    function visibleRows() {
+        const rows = []
+        for (let i = 0; i < layoutCol.children.length; i++) {
+            const row = layoutCol.children[i]
+            if (!row || !row.visible) continue
+            const btns = rowKeys(row)
+            if (btns.length > 0) rows.push(btns)
+        }
+        return rows
+    }
+    function rowKeys(row) {
+        const out = []
+        if (!row || !row.children) return out
+        for (let i = 0; i < row.children.length; i++) {
+            const k = row.children[i]
+            if (k && typeof k.flex === "number" && k.visible && k.key) out.push(k)
+        }
+        return out
+    }
+    function rowButtons(rowIdx) {
+        const rows = visibleRows()
+        if (rows.length === 0) return []
+        const r = Math.max(0, Math.min(rowIdx, rows.length - 1))
+        return rows[r]
+    }
+    readonly property var focusedButton: {
+        void(symbolsActive)
+        void(compact)
+        if (!activeFocus) return null
+        const btns = rowButtons(cursorRow)
+        if (btns.length === 0) return null
+        const c = Math.max(0, Math.min(cursorCol, btns.length - 1))
+        return btns[c]
+    }
+    function enterFocus(fromBottom) {
+        const rows = visibleRows()
+        if (rows.length === 0) return
+        cursorRow = fromBottom ? rows.length - 1 : Math.min(2, rows.length - 1)
+        const btns = rows[cursorRow]
+        cursorCol = Math.max(0, Math.min(cursorCol, btns.length - 1))
+        keyboardRoot.forceActiveFocus()
+    }
+    function moveHorizontal(delta) {
+        const btns = rowButtons(cursorRow)
+        if (btns.length === 0) return
+        const c = Math.max(0, Math.min(cursorCol, btns.length - 1))
+        cursorCol = (btns.length + c + delta) % btns.length
+    }
+    function moveVertical(delta) {
+        const rows = visibleRows()
+        if (rows.length === 0) return
+        const curRowIdx = Math.max(0, Math.min(cursorRow, rows.length - 1))
+        const nextRowIdx = curRowIdx + delta
+        if (nextRowIdx < 0) { exitFocus(-1); return }
+        if (nextRowIdx >= rows.length) { exitFocus(1); return }
+        const curBtns = rows[curRowIdx]
+        const curBtn = curBtns[Math.max(0, Math.min(cursorCol, curBtns.length - 1))]
+        const targetCenter = curBtn ? (curBtn.x + curBtn.width / 2) : width / 2
+        const nextBtns = rows[nextRowIdx]
+        let bestIdx = 0
+        let bestDist = Infinity
+        for (let i = 0; i < nextBtns.length; i++) {
+            const b = nextBtns[i]
+            const d = Math.abs((b.x + b.width / 2) - targetCenter)
+            if (d < bestDist) { bestDist = d; bestIdx = i }
+        }
+        cursorRow = nextRowIdx
+        cursorCol = bestIdx
+    }
+
+    Keys.onPressed: event => {
+        if (!loginOnly || !enabled) return
+        switch (event.key) {
+        case Qt.Key_Left: moveHorizontal(-1); event.accepted = true; break
+        case Qt.Key_Right: moveHorizontal(1); event.accepted = true; break
+        case Qt.Key_Up: moveVertical(-1); event.accepted = true; break
+        case Qt.Key_Down: moveVertical(1); event.accepted = true; break
+        case Qt.Key_Return:
+        case Qt.Key_Enter:
+            if (focusedButton) focusedButton.clicked()
+            event.accepted = true
+            break
+        case Qt.Key_Space:
+            keyboardRoot.character(" ", "space")
+            event.accepted = true
+            break
+        case Qt.Key_Backspace:
+            keyboardRoot.backspace()
+            event.accepted = true
+            break
+        case Qt.Key_Escape:
+            exitFocus(-1)
+            event.accepted = true
+            break
+        }
+    }
 
     // Modifier states
     property bool shiftActive: false
@@ -314,6 +415,7 @@ Item {
         property bool active: false
         property color accentColor: theme.accent
         property int heldCount: 0
+        readonly property bool keyFocused: keyboardRoot.activeFocus && keyboardRoot.focusedButton === btn
         signal clicked()
 
         readonly property real baseWidth: {
@@ -329,14 +431,15 @@ Item {
         height: parent.height
         radius: Glass.cornerFor(Math.min(btn.width, btn.height) / 2)
 
-        color: heldCount > 0 ? theme.withAlpha(theme.accent, theme.selectionOpacity) : active
+        color: keyFocused ? theme.withAlpha(theme.cursor, theme.selectionOpacity)
+            : heldCount > 0 ? theme.withAlpha(theme.accent, theme.selectionOpacity) : active
             ? theme.withAlpha(accentColor, theme.selectionOpacity)
             : hover.hovered
                 ? theme.withAlpha(accentColor, theme.hoverOpacity)
                 : theme.withAlpha(theme.fg, isModifier ? theme.outlineOpacity : theme.outlineOpacity / 2)
 
-        hairline: active || hover.hovered || heldCount > 0
-        borderColor: active ? accentColor : theme.outlineColor
+        hairline: active || hover.hovered || heldCount > 0 || keyFocused
+        borderColor: keyFocused ? theme.cursor : (active ? accentColor : theme.outlineColor)
 
         Text {
             anchors.centerIn: parent
