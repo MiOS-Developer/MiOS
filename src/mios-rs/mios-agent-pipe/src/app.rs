@@ -29,6 +29,8 @@ impl App {
         Arc::new(App {
             env: std::env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                // An empty MIOS_* variable counts as unset, as mios_pipe/__init__.py has it.
+                .filter(|(k, v)| !(v.is_empty() && k.starts_with("MIOS_")))
                 .collect(),
             toml: None,
             parts: Mutex::default(),

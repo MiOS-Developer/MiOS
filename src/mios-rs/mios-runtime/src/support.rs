@@ -2,15 +2,18 @@
 // AI-related: usr/libexec/mios/mios_cli.py, usr/lib/mios/mios_toml.py
 use std::{
     io::{Read, Write},
+    os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command, Stdio},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 pub type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// `mios_toml.load_merged()`: every layer, highest first, with ports derived.
+/// `mios_toml.load_merged()`: every layer that parses, highest first, the settings only root decides
+/// put back, ports derived.
 pub fn config() -> Outcome<toml::Value> {
-    Ok(mios_resolver::resolve_merged(None, false)?)
+    Ok(mios_resolver::resolve_merged_tolerant(None)?)
 }
 
 /// `a.b.c` in `table`.
@@ -70,8 +73,9 @@ pub enum Json {
 }
 
 impl Json {
+    /// `json.loads(text)`, with Python's error text.
     pub fn parse(text: &str) -> Outcome<Json> {
-        Ok(serde_json::from_str(text)?)
+        Ok(crate::json_parse::parse(text)?)
     }
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
@@ -271,18 +275,52 @@ pub struct Finished {
     pub timed_out: bool,
 }
 
-/// `subprocess.run(argv, input=…, capture_output=True, timeout=…)`; on timeout the child is killed.
+/// `subprocess.run(argv, input=…, capture_output=True, timeout=…)`; on timeout the child is killed, and
+/// what a grandchild still holding the pipes would write is not waited for.
 pub fn run(
     argv: &[&str],
     input: Option<&[u8]>,
     timeout: Option<Duration>,
 ) -> std::io::Result<Finished> {
-    use std::os::unix::process::ExitStatusExt;
     let (program, rest) = argv
         .split_first()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty command"))?;
-    let mut child = Command::new(program)
-        .args(rest)
+    let mut command = Command::new(program);
+    command.args(rest);
+    run_command(command, input, timeout)
+}
+
+/// Reads `pipe` on a thread into bytes that can be taken before the pipe closes.
+fn drain(
+    pipe: Option<impl Read + Send + 'static>,
+) -> (std::thread::JoinHandle<()>, Arc<Mutex<Vec<u8>>>) {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&kept);
+    let reader = std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = [0; 1 << 16];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(size) => into
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(&chunk[..size]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    });
+    (reader, kept)
+}
+
+fn run_command(
+    mut command: Command,
+    input: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> std::io::Result<Finished> {
+    use std::os::unix::process::ExitStatusExt;
+    let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -300,21 +338,16 @@ pub fn run(
                 let _ = pipe.write_all(&bytes);
             })
         });
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            bytes
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let (out_reader, stdout) = drain(child.stdout.take());
+    let (err_reader, stderr) = drain(child.stderr.take());
     let deadline = timeout.map(|limit| Instant::now() + limit);
     let mut timed_out = false;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        let ended = child.try_wait()?;
+        let closed = out_reader.is_finished()
+            && err_reader.is_finished()
+            && feed.as_ref().is_none_or(|feed| feed.is_finished());
+        if let (Some(status), true) = (ended, closed) {
             break status;
         }
         if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -324,15 +357,15 @@ pub fn run(
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    if let Some(feed) = feed {
-        let _ = feed.join();
-    }
+    let taken = |bytes: Arc<Mutex<Vec<u8>>>| {
+        std::mem::take(&mut *bytes.lock().unwrap_or_else(PoisonError::into_inner))
+    };
     Ok(Finished {
         code: status
             .code()
             .unwrap_or_else(|| -status.signal().unwrap_or(0)),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: taken(stdout),
+        stderr: taken(stderr),
         timed_out,
     })
 }
@@ -343,7 +376,8 @@ pub struct Reply {
 }
 
 /// One HTTP request. An HTTP error status is a Reply; only transport failures are Err.
-/// https goes through curl, with headers on its stdin so a token never reaches the process list.
+/// https and proxied requests go through curl, with headers on its stdin so a token never reaches the
+/// process list.
 pub fn http(
     method: &str,
     url: &str,
@@ -352,10 +386,14 @@ pub fn http(
     timeout: Duration,
 ) -> Outcome<Reply> {
     if url.starts_with("https://") {
-        return https(method, url, headers, body, timeout);
+        return curl(method, url, headers, body, timeout, None);
+    }
+    if let Some(proxy) = http_proxy(url) {
+        return curl(method, url, headers, body, timeout, Some(&proxy));
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .proxy(None)
         .http_status_as_error(false)
         .build()
         .into();
@@ -378,14 +416,45 @@ pub fn http(
     })
 }
 
-fn https(
+/// urllib's rule for http:// URLs: http_proxy, unless no_proxy names the host.
+fn http_proxy(url: &str) -> Option<String> {
+    let env = |name: &str| {
+        [name.to_owned(), name.to_uppercase()]
+            .iter()
+            .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+    };
+    let host = url.split("://").nth(1).unwrap_or_default();
+    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default().to_lowercase();
+    env("http_proxy").filter(|_| !bypasses(&env("no_proxy").unwrap_or_default(), &host))
+}
+
+/// `urllib.request.proxy_bypass_environment()` for a lower-case `host[:port]`.
+fn bypasses(no_proxy: &str, host: &str) -> bool {
+    let bare = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    no_proxy.split(',').map(str::trim).any(|entry| {
+        let entry = entry.trim_start_matches('.').to_lowercase();
+        !entry.is_empty()
+            && [bare, host]
+                .iter()
+                .any(|name| entry == "*" || *name == entry || name.ends_with(&format!(".{entry}")))
+    })
+}
+
+fn curl(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
     timeout: Duration,
+    proxy: Option<&str>,
 ) -> Outcome<Reply> {
-    if url.contains(['\n', '\r', '"', '\\'])
+    let unsafe_text = |text: &str| text.contains(['\n', '\r', '"', '\\']);
+    if unsafe_text(url)
+        || proxy.is_some_and(unsafe_text)
         || headers
             .iter()
             .any(|h| h.0.contains(['\n', '\r']) || h.1.contains(['\n', '\r']))
@@ -397,30 +466,39 @@ fn https(
         let value = value.replace('\\', "\\\\").replace('"', "\\\"");
         config.push_str(&format!("header = \"{name}: {value}\"\n"));
     }
+    if let Some(proxy) = proxy {
+        config.push_str(&format!("proxy = \"{proxy}\"\nnoproxy = \"\"\n"));
+    }
+    // The body's file has no name, so nothing is left behind however this program ends.
     let held = body.map(|bytes| -> Outcome<_> {
-        let mut file = tempfile::NamedTempFile::new()?;
+        let mut file = tempfile::tempfile()?;
         file.write_all(bytes)?;
         file.flush()?;
-        config.push_str(&format!("data-binary = \"@{}\"\n", file.path().display()));
+        config.push_str(&format!(
+            "data-binary = \"@/proc/self/fd/{}\"\n",
+            file.as_raw_fd()
+        ));
         Ok(file)
     });
-    let _held = held.transpose()?;
+    let held = held.transpose()?;
+    let shared = held.as_ref().map(AsRawFd::as_raw_fd);
     let limit = format!("{:.3}", timeout.as_secs_f64());
-    let done = run(
-        &[
-            "curl",
-            "-sS",
-            "-X",
-            method,
-            "--max-time",
-            &limit,
-            "-w",
-            "\n%{http_code}",
-            "-K",
-            "-",
-            "--url",
-            url,
-        ],
+    let mut command = Command::new("curl");
+    command.args(["-sS", "-X", method, "--max-time", &limit]);
+    command.args(["-w", "\n%{http_code}", "-K", "-", "--url", url]);
+    // SAFETY: only async-signal-safe calls run between fork and exec, on a descriptor `held` keeps open.
+    unsafe {
+        command.pre_exec(move || {
+            // curl ends with this program instead of finishing the transfer alone.
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            if shared.is_some_and(|fd| libc::fcntl(fd, libc::F_SETFD, 0) < 0) {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    };
+    let done = run_command(
+        command,
         Some(config.as_bytes()),
         Some(timeout + Duration::from_secs(2)),
     )?;
@@ -487,6 +565,60 @@ mod tests {
                 .unwrap()
                 .timed_out
         );
+    }
+
+    #[test]
+    fn a_grandchild_holding_the_pipe_does_not_outlast_the_timeout() {
+        let begun = Instant::now();
+        let done = run(
+            &["sh", "-c", "echo kept; sleep 8 & exit 0"],
+            None,
+            Some(Duration::from_millis(300)),
+        )
+        .unwrap();
+        assert!(done.timed_out && begun.elapsed() < Duration::from_secs(4));
+        assert_eq!(done.stdout, b"kept\n");
+    }
+
+    /// A proxy sees the whole URL and the body; the target host is never looked up.
+    #[test]
+    fn a_proxied_request_names_the_whole_url() {
+        let proxy = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", proxy.server_addr());
+        let worker = std::thread::spawn(move || {
+            let mut request = proxy.recv().unwrap();
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            let seen = (request.url().to_owned(), body);
+            request
+                .respond(tiny_http::Response::from_string("ok"))
+                .unwrap();
+            seen
+        });
+        let url = "http://nowhere.invalid/x?y=1";
+        let limit = Duration::from_secs(5);
+        let reply = curl("POST", url, &[], Some(b"a\0b"), limit, Some(&address)).unwrap();
+        assert_eq!((reply.status, reply.body), (200, b"ok".to_vec()));
+        let (seen, body) = worker.join().unwrap();
+        assert!(seen.ends_with("/x?y=1"), "{seen}");
+        assert_eq!(body, "a\0b");
+    }
+
+    /// Each pair was checked against urllib.request.proxy_bypass_environment().
+    #[test]
+    fn no_proxy_matches_like_urllib() {
+        for (list, host, bypass) in [
+            ("localhost, .ts.net", "a.ts.net:80", true),
+            ("localhost, .ts.net", "ts.net", true),
+            ("localhost", "127.0.0.1:8500", false),
+            ("127.0.0.1:8500", "127.0.0.1:8500", true),
+            ("net", "ts.net", true),
+            ("s.net", "ts.net", false),
+            ("*", "x", true),
+            ("", "x", false),
+        ] {
+            assert_eq!(bypasses(list, host), bypass, "{list} {host}");
+        }
     }
 
     #[test]
