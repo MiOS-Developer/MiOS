@@ -162,6 +162,7 @@ export function glassCss(glass?: Glass, style?: Style): string {
   const rad = bounded(gRad as number, 0, 4096, 20), inset = bounded(gInset as number, 0, 24, 6);
   const fill = bounded(gFill as number, 0, 100, 22), line = bounded(gLine as number, 0, 100, 14);
   const page = bounded(glass?.page, 0, 100, 62);
+  const dock = bounded(glass?.dock_height, 0, 128, 56), margin = bounded(glass?.edge_margin, 0, 64, 8);
   // CSS's superellipse parameter is log2(p), not the desktop exponent p itself.
   const corner = Math.round(Math.log2(real(glass?.corner_power, 2, 10, 2)) * 1e4) / 1e4;
   const dark = glass && glass.dark, light = (glass && glass.light) || dark;
@@ -174,7 +175,7 @@ export function glassCss(glass?: Glass, style?: Style): string {
 ` : "";
   return `
 :root{color-scheme:dark;${styleVars(style)}--mh-rad:${rad}px;--mh-inset:${inset}px;--mh-fill:${fill}%;--mh-outline:${line}%;--mh-page-alpha:${page}%;
---mh-corner-k:${corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
+--mh-dock-height:${dock}px;--mh-edge-margin:${margin}px;--mh-corner-k:${corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));
 --c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));
 --c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));
 --c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}
@@ -236,6 +237,13 @@ grid-template-areas:"top top" "side main";height:var(--mh-viewport)}
 .mh-shell[data-nav-hidden="true"],.mh-shell[data-embed="true"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
 .mh-shell[data-nav-hidden="true"] .mh-side,.mh-shell[data-embed="true"] :is(.mh-top,.mh-side,.mh-scrim,.mh-page-head){display:none}
 .mh-shell[data-embed="true"]{--mh-shell-gap:0px;grid-template-rows:0 minmax(0,1fr)}
+.mh-shell[data-portal-dock]{grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"top top" "side main" "dock dock"}
+.mh-shell[data-portal-dock][data-nav-hidden="true"]{grid-template-areas:"top" "main" "dock"}
+.mh-shell[data-portal-dock][data-embed="true"]{grid-template-rows:0 minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-embed="true"] .mh-portal-dock{display:none}
+.mh-portal-dock{grid-area:dock;justify-self:center;display:flex;align-items:center;gap:var(--mh-inset);padding:var(--mh-inset);max-width:calc(100% - 2 * var(--mh-edge-margin));min-height:var(--mh-dock-height);border-radius:var(--mh-rad);background:var(--mh-glass);margin:var(--mh-edge-margin) max(var(--mh-edge-margin),var(--mh-safe-right)) calc(var(--mh-edge-margin) + env(safe-area-inset-bottom)) max(var(--mh-edge-margin),var(--mh-safe-left))}
+.mh-portal-dock :is(a,button){display:inline-flex;align-items:center;justify-content:center;min-height:var(--mh-touch);min-width:var(--mh-touch);padding:0 var(--mh-sp-5);background:transparent;color:var(--c-text);font:inherit;font-size:var(--mh-fs-sm);border:0;border-radius:var(--mh-rad-in);cursor:pointer}
+.mh-portal-dock :is(a,button):hover{background:var(--mh-hover);text-decoration:none}
 .mh-skip{position:fixed;left:var(--mh-sp-6);top:0;transform:translateY(-200%);z-index:99;padding:var(--mh-sp-5) var(--mh-sp-7);background:var(--mh-raised);border-radius:var(--mh-rad-in)}
 .mh-skip:focus{transform:translateY(var(--mh-sp-4))}
 .mh-top{grid-area:top;display:flex;align-items:center;gap:var(--mh-sp-4);min-height:calc(var(--mh-top-height) + var(--mh-safe-top));padding:env(safe-area-inset-top) calc(var(--mh-sp-6) + var(--mh-safe-right)) 0 calc(var(--mh-sp-4) + var(--mh-safe-left));
@@ -554,6 +562,7 @@ ${short === undefined ? "" : `@media (max-height:${short}px) and (orientation:la
 .mh-frame.tall iframe{min-height:0}
 }\n`}@media (max-width:${phone}px){
 .mh-shell{grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "main"}
+.mh-shell[data-portal-dock]:not([data-embed="true"]){grid-template-areas:"top" "main" "dock"}
 .mh-top{padding-left:calc(var(--mh-sp-2) + var(--mh-safe-left));padding-right:calc(var(--mh-sp-3) + var(--mh-safe-right));gap:var(--mh-sp-1)}
 .mh-burger{display:inline-flex}
 .mh-brand{display:none}

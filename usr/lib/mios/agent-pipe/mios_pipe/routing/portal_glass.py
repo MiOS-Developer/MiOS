@@ -243,6 +243,7 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
     rad, inset = _bounded(rad_in, 0, 4096, 20), _bounded(inset_in, 0, 24, 6)
     fill, line = _bounded(fill_in, 0, 100, 22), _bounded(line_in, 0, 100, 14)
     page = _bounded(g.get("page"), 0, 100, 62)
+    dock, margin = _bounded(g.get("dock_height"), 0, 128, 56), _bounded(g.get("edge_margin"), 0, 64, 8)
     # CSS's superellipse parameter is log2(p), not the desktop exponent p itself.
     corner = js_num(_round(math.log2(_real(g.get("corner_power"), 2, 10, 2)) * 1e4) / 1e4)
     dark = g.get("dark")
@@ -257,7 +258,7 @@ def glass_css_of(glass: Optional[Json], style: Optional[Json]) -> str:
     return (
         "\n"
         f":root{{color-scheme:dark;{style_vars(style)}--mh-rad:{rad}px;--mh-inset:{inset}px;--mh-fill:{fill}%;--mh-outline:{line}%;--mh-page-alpha:{page}%;\n"
-        f"--mh-corner-k:{corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));\n"
+        f"--mh-dock-height:{dock}px;--mh-edge-margin:{margin}px;--mh-corner-k:{corner};--mh-radius:var(--mh-rad);--mh-rad-in:max(0px,calc(var(--mh-rad) - var(--mh-inset)));\n"
         "--c-page:var(--bg);--c-text:var(--fg);--c-tint:var(--panel);--c-link:color-mix(in srgb,var(--accent) var(--mh-link-mix),var(--fg));\n"
         "--c-ok:var(--ok2,var(--ok));--c-bad:color-mix(in srgb,var(--bad) var(--mh-bad-mix),var(--fg));--c-warn:color-mix(in srgb,var(--warn) var(--mh-warn-mix),var(--fg));\n"
         "--c-glow:color-mix(in srgb,var(--accent) var(--mh-glow-mix),transparent);--c-shade:color-mix(in srgb,var(--bg) var(--mh-shade-mix),transparent)}\n"

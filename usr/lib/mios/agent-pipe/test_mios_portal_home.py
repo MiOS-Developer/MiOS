@@ -258,7 +258,7 @@ class TestPortalHome(unittest.TestCase):
         return ["--experimental-strip-types"] if subprocess.run(["node", "--experimental-strip-types", "-e", "0"],
                                                                capture_output=True).returncode == 0 else []
 
-    def _ts(self, call, data, styles=None):
+    def _ts(self, call, data, styles=None, imports=""):
         """Call a function of the page's stylesheet module (or a mutant of it) in node: `call` is a JS expression over
         `d`, the JSON `data`."""
         import subprocess
@@ -266,7 +266,7 @@ class TestPortalHome(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             script = os.path.join(tmp, "css.ts")
             with open(script, "w", encoding="utf-8") as fh:
-                fh.write(f"import {{ glassCss, homeCss }} from {json.dumps(styles or self._STYLES)};\n"
+                fh.write(imports + f"import {{ glassCss, homeCss }} from {json.dumps(styles or self._STYLES)};\n"
                          "let raw = ''; process.stdin.on('data', (c) => raw += c);\n"
                          f"process.stdin.on('end', () => {{ const d = JSON.parse(raw); process.stdout.write({call}); }});\n")
             run = subprocess.run(["node", *flags, "--no-warnings", script], input=json.dumps(data), capture_output=True,
@@ -454,6 +454,31 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn(".mios-glass{background:var(--mh-glass)", ts[0])
         self.assertIn("--mh-gap:21.5px;", ts[1])
         self.assertIn("radial-gradient(ellipse 66% 24px at 77% 8%", ts[1])
+
+    def test_portal_dock_reuses_home_search_and_menu_then_exposes_return_home(self):
+        from mios_pipe.routing import portal_glass
+        merged = _vendor()
+        merged["theme"]["shell"].update(dock_height_px=58, edge_margin_px=9)
+        glass = portal_home.glass_tokens(merged)
+        css = portal_glass.glass_css(merged, merged)
+        self.assertIn("--mh-dock-height:58px;--mh-edge-margin:9px;", css)
+        self.assertEqual(css, self._ts("glassCss(d[0],d[1])", [glass, portal_glass.style_tokens(merged, merged)]))
+        render = json.dumps(str(Path(self._STYLES).with_name("render.ts")))
+        view = json.dumps(str(Path(self._STYLES).with_name("view.ts")))
+        imports = f'import {{ renderShell }} from {render};\nimport {{ stubView }} from {view};\n'
+        home, other = json.loads(self._ts(
+            'JSON.stringify(["home","apps"].map(page => renderShell(stubView(d), {host:"",page})))',
+            {"nav": [{"id": "home", "label": "Home"}, {"id": "apps", "label": "Apps"}], "title": "MiOS", "host": "test", "user": "user"},
+            imports=imports))
+        for body in (home, other):
+            self.assertIn('class="mh-portal-dock mios-glass"', body)
+            self.assertEqual(body.count('data-act="nav-toggle"'), 1)
+            self.assertIn('aria-controls="mh-side"', body)
+        self.assertIn('data-act="dock-find">Search', home)
+        self.assertIn('data-act="dock-find">Find', other)
+        self.assertRegex(home, r'<a data-dock-home [^>]+ hidden>')
+        self.assertNotRegex(other, r'<a data-dock-home [^>]+ hidden>')
+        self.assertIn('.mh-shell[data-embed="true"] .mh-portal-dock{display:none}', self._css(glass))
 
     def test_glass_consumes_desktop_superellipse_and_preserves_round_fallback(self):
         from mios_pipe.routing import portal_glass

@@ -211,7 +211,7 @@ SW_NEVER = ("/portal/home.json", "/portal/home/", "/portal/status", "/portal/sta
             "/v1/", "/api/")
 
 _PORTAL_SW = (
-    "var C='mios-portal-v22';\n"
+    "var C='mios-portal-v23';\n"
     "var SHELL=" + json.dumps(list(SW_SHELL)) + ";\n"
     "var NEVER=" + json.dumps(list(SW_NEVER)) + ";\n"
     "function never(p){return NEVER.some(function(n){return p.indexOf(n)===0;});}\n"

@@ -58,6 +58,8 @@ export type Style = Record<string, StyleValue>;
 export interface Glass {
   page?: number;
   corner_power?: number;
+  dock_height?: number;
+  edge_margin?: number;
   radius: number;
   inset: number;
   fill: number;

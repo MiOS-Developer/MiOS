@@ -268,6 +268,8 @@ def glass_tokens(merged: Json) -> Json:
     fallback = {
         "radius": (decoration.get("rounding"), pstyle.get("radius_px"), pstyle.get("rad_px")),
         "inset": (shell.get("inset_px"), pstyle.get("inset_px")),
+        "dock_height": (shell.get("dock_height_px"),),
+        "edge_margin": (shell.get("edge_margin_px"),),
         "fill": (states.get("focused_pct"), shell.get("fill_opacity_pct"), pstyle.get("fill_opacity_pct"), pstyle.get("fill_pct")),
         "outline": (shell.get("outline_opacity_pct"), pstyle.get("outline_opacity_pct"), pstyle.get("outline_pct")),
         "page": (_table(merged, "theme", "web").get("page_opacity_pct"),),

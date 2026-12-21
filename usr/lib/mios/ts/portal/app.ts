@@ -8,7 +8,7 @@ import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
 import { deviceFrameHref, frameHref, openTarget, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss, withVendorStyle } from "./styles.ts";
-import { dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
+import { dockContext, dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
 import type { LogSource, Recent, Sample, SearchOutcome } from "./render.ts";
 import { aggregate, answerState, keepOf, meshCss, meshSample, nextLive, parseStats, renderMeshOverview, renderMeshStrip, selfStats, statsUrl, streamOf } from "./mesh.ts";
 import type { HostLive } from "./mesh.ts";
@@ -169,6 +169,8 @@ function setDrawer(s: HomeState, open: boolean): void {
   shell.setAttribute("data-nav-hidden", String(next.navHidden));
   burger.setAttribute("aria-expanded", String(open));
   main.inert = next.pageInert;
+  const dock = q(".mh-portal-dock");
+  if (dock) dock.inert = next.pageInert;
   if (phone && open) side.querySelector<HTMLElement>(".mh-nav a")?.focus();
   else if (phone && was) burger.focus();
 }
@@ -195,6 +197,14 @@ function renderChrome(s: HomeState): void {
   paint(q("[data-host-title]"), renderHostTitle(s.view, s.place));
   paint(q(".mh-hostlist"), renderHostList(s.view, s.place));
   paint(q('[data-head="' + s.place.page + '"]'), renderHead(s.view, s.place));
+  const context = dockContext(s.place.page);
+  const home = q("[data-dock-home]");
+  if (home) {
+    home.hidden = !context.showHome;
+    home.setAttribute("href", routeHref(s.place.host, s.view.nav[0]?.id || "home"));
+  }
+  const search = q("[data-act=dock-find]");
+  if (search) search.textContent = context.search;
   const item = s.view.nav.find((n) => n.id === s.place.page);
   const host = s.place.host ? findHost(s.view, s.place.host) : undefined;
   document.title = [item ? item.label : "", host ? host.label : "", s.view.title].filter(Boolean).join(" - ");
@@ -729,6 +739,14 @@ function wire(s: HomeState): void {
     const act = t.closest("[data-act]");
     const name = act ? act.getAttribute("data-act") : "";
     const value = (act && act.getAttribute("data-value")) || "";
+    if (name === "dock-find") {
+      if (s.place.page === "home") askForm()?.input.focus();
+      else {
+        setDrawer(s, true);
+        q("[data-act=nav-filter]")?.focus();
+      }
+      return;
+    }
     if (name === "nav-toggle") { setDrawer(s, !navShown(s)); return; }
     if (name === "copy") { toast(copyText(value) ? "Copied" : "Copy refused: select the text instead", true); return; }
     if (name === "nav-close") { setDrawer(s, false); return; }
