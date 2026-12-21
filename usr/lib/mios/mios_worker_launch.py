@@ -38,6 +38,11 @@ RECEIPT_STATES = ("dispatching", "admitted", "bootstrapping", "bootstrap_registe
                   "cli_started", "viewing", "exited", "blocked", "outcome_unknown")
 
 
+# Set by the native waiter's launch only: its launcher may exec the CLI instead of waiting on it.
+HELD_LAUNCH_ENV = "MIOS_HELD_LAUNCH"
+PANE_TAGS = ("@mios-agent-kind", "@mios-agent-role", "@mios-agent-state")
+
+
 class Blocked(ValueError):
     def __init__(self, code):
         super().__init__(code)
@@ -2987,6 +2992,37 @@ def worker_folder_trust(agent, execution, canon_wt, argv, *, home=None):
     return argv, "not_required"
 
 
+def hold(api, plan):
+    """Exec the native waiter in this process's place; return only when the installed relay cannot hold.
+
+    Same PID and start time, so pane and receipt witnesses stay valid. The plan can carry a relay
+    token, so it crosses in an anonymous descriptor that the waiter closes before it starts the child.
+    """
+    try:
+        binary = api["mios_toml"].load_merged()["mcp"]["agents"]["binary"]
+        probe = subprocess.run([binary, "--hold-version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        if probe.returncode or probe.stdout.strip() != b"1":
+            return
+        with os.fdopen(os.memfd_create("mios-hold"), "wb") as stream:
+            stream.write(canonical(plan).encode())
+            stream.flush()
+            stream.seek(0)
+            os.set_inheritable(stream.fileno(), True)
+            sys.stdout.flush()
+            os.execv(binary, [binary, "--hold", str(stream.fileno())])
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return
+
+
+def replace_process(argv):
+    """execv with the signal defaults subprocess gives a child (Python ignores SIGPIPE and SIGXFSZ)."""
+    for name in ("SIGPIPE", "SIGXFSZ"):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execvp(argv[0], argv)
+
+
 def bootstrap(api, argv):
     if len(argv) != 2 or not HEX.fullmatch(argv[0]):
         raise Blocked("invalid_bootstrap_arguments")
@@ -3084,7 +3120,15 @@ def bootstrap(api, argv):
         row = ledger.update(launch_id, {"bootstrap_registered"}, execution=execution)
         verify_trusted_worktree(ledger, row, config, require_clean=not row.get("resume_chat"))
         args = ["app-server","--listen","stdio://"] if execution=="headless" else worker_prompt(row, brief)
-        result = subprocess.call([sys.executable, os.path.abspath(api["__file__"]), "--launch-agent", row["agent"], *args])
+        command = [sys.executable, os.path.abspath(api["__file__"]), "--launch-agent", row["agent"], *args]
+        # The waiter clears the pane tags and settles the receipt, so the launcher can become the CLI itself.
+        os.environ[HELD_LAUNCH_ENV] = "1"
+        hold(api, {"argv": command,
+                   "after": [["tmux", "-S", ui["socket"], "set-option", "-pqu", "-t", ui["pane"], option] for option in PANE_TAGS],
+                   "worker": {"root": str(ledger.root), "launch_id": launch_id, "agent_id": row["worker_id"], "token": token,
+                              "relay_state": str(ledger.root.parent), "config": config["mcp"]["agents"]}})
+        os.environ.pop(HELD_LAUNCH_ENV)
+        result = subprocess.call(command)
         ledger.update(launch_id, {"bootstrap_registered", "cli_started"}, state="exited", exit_code=result)
         return result
     except Blocked as error:
@@ -3172,7 +3216,7 @@ def _verified_agy_remote_account(executable):
         return False
 
 
-def run_cli(api, argv):
+def run_cli(api, argv, *, held=False):
     binding = _find_worker(api)
     if binding is None:
         raise Blocked("worker_context_unavailable")
@@ -3192,6 +3236,14 @@ def run_cli(api, argv):
     argv, remote_control = worker_remote_control(
         row["agent"], "headless" if headless else "interactive",
         {"remote_control_owner_opt_in": _owner_remote_control_authorized()}, argv)
+    if held and not headless:
+        # The waiter is this process's parent: become the CLI, so its PID is the receipt's.
+        try:
+            ledger.update(row["launch_id"], {"bootstrap_registered"}, state="cli_started", cli_pid=os.getpid(),
+                          cli_start=process_identity(os.getpid())[1], folder_trust=folder_trust, remote_control=remote_control)
+        except Exception:
+            print("[mios-worker] cli_start_receipt_unverified", file=sys.stderr)
+        replace_process(argv)
     child = subprocess.Popen(argv, **({"stdin":subprocess.PIPE,"stdout":subprocess.PIPE,
                                       "text":True,"bufsize":1} if headless else {}))
     cli_start = {}

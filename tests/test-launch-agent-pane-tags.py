@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import importlib.machinery
 import importlib.util
+import json
 import os
 import shlex
 import shutil
@@ -109,6 +110,8 @@ class LaunchAgentPaneTags(PrivateTmuxCase):
                                side_effect=RuntimeError("no head worktree in this test")), \
              mock.patch.object(server, "_resolve_native_agent_executable", return_value=str(self.stub)), \
              mock.patch.object(sys, "argv", ["server", "--launch-agent", AGENT]), \
+             mock.patch.object(server.mios_worker_launch, "hold"), \
+             mock.patch.object(server.mios_worker_launch, "replace_process", side_effect=subprocess.call), \
              mock.patch.object(sys, "stderr"), \
              mock.patch.dict(os.environ, env, clear=True):
             code = server.main()
@@ -158,7 +161,7 @@ class LaunchAgentPaneTags(PrivateTmuxCase):
         self.tmux("set-option", "-p", "-t", self.pane, "@mios-agent-state", "running")
         self.tmux("set-option", "-p", "-t", self.pane, "@mios-worker-launch-id", LAUNCH_ID)
         with mock.patch.object(self.server.mios_worker_launch, "run_cli",
-                               side_effect=lambda api, argv: subprocess.call(argv)):
+                               side_effect=lambda api, argv, held: subprocess.call(argv)):
             during = self.launch(role_env="worker", launch_id=LAUNCH_ID)
         self.assertEqual(during, AGENT + "|worker|running")
         self.assertEqual(self.tags(), "||")
@@ -180,6 +183,102 @@ class LaunchAgentPaneTags(PrivateTmuxCase):
         self.tmux("set-option", "-p", "-t", self.pane, "@mios-agent-state", "running")
         self.launch()
         self.assertEqual(self.tags(), "||")
+
+
+RELAY = next((path for path in (ROOT / "tools/native/target/release/mios-agent-relay",
+                                ROOT / "tools/native/target/debug/mios-agent-relay") if path.exists()), None)
+
+# Runs in its own interpreter, because a real handover replaces it.
+HANDOVER = """
+import importlib.util, json, os, sys
+from pathlib import Path
+from unittest import mock
+spec = importlib.util.spec_from_file_location("pane_tags", sys.argv[1])
+case = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(case)
+server, plan = case.load_server(), json.loads(sys.argv[2])
+launch = server.mios_worker_launch
+server.mios_toml.load_merged = lambda *a, **k: {"mcp": {"agents": {"binary": plan["relay"]}}}
+if "worker" in plan:
+    ledger = launch.Ledger(plan["worker"]["root"], 8)
+    row = ledger.get(plan["worker"]["launch_id"])
+    if len(sys.argv) == 3:
+        os.environ["HELD"] = "1"
+        plan["worker"]["config"] = {}
+        launch.hold(vars(server), {"argv": [sys.executable, "-c", os.environ["HANDOVER"], *sys.argv[1:], "cli"],
+                                   "worker": plan["worker"]})
+        sys.exit("no handover")
+    launch._find_worker = lambda api: (ledger, row)
+    launch._native_executable = lambda api, item: Path(plan["argv"][0])
+    launch._config = lambda api: {}
+    launch.verify_trusted_worktree = lambda *a, **k: ("/", None)
+    launch.worker_folder_trust = lambda agent, execution, worktree, argv: (argv, "trusted")
+    server._agent_cli_config = lambda: {"tools": [{"name": "agy"}]}
+    sys.exit(launch.run_cli(vars(server), plan["argv"], held=True))
+sys.exit(server._run_agent_cli(plan["argv"], plan.get("tagged")))
+"""
+
+
+@unittest.skipUnless(RELAY, "mios-agent-relay is not built")
+class NativeHandover(PrivateTmuxCase):
+    """No interpreter may stay behind to wait on the agent CLI."""
+
+    def setUp(self):
+        super().setUp()
+        self.report = self.tmp / "report"
+        self.stub.write_text(
+            "#!/bin/sh\n"
+            'echo "$$ $PPID" > "$REPORT"\n'
+            'tr "\\0\\n" "  " < /proc/$PPID/cmdline >> "$REPORT"; echo >> "$REPORT"\n'
+            'ls -l /proc/$$/fd | grep -c memfd >> "$REPORT"\n'
+            "exit 7\n")
+
+    def handover(self, plan, relay=None):
+        env = {**self.base_env, "REPORT": str(self.report), "HANDOVER": HANDOVER, "MIOS_TOML_ROOT": str(ROOT)}
+        process = subprocess.Popen([sys.executable, "-c", HANDOVER, str(Path(__file__).resolve()),
+                                    json.dumps({"argv": [str(self.stub)], "relay": str(relay or RELAY), **plan})],
+                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out, err = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 7, out + err)
+        pids, parent, leaked = self.report.read_text().splitlines()
+        self.assertEqual(leaked, "0", "the CLI must not inherit the plan")
+        return process.pid, *map(int, pids.split()), parent
+
+    def test_untagged_launch_becomes_the_cli(self):
+        launcher, cli, _, _ = self.handover({})
+        self.assertEqual(cli, launcher)
+
+    def test_tagged_launch_waits_natively_and_clears_the_tags(self):
+        self.tag_pane("agy", "head", "running")
+        launcher, _, waiter, command = self.handover({"tagged": {"socket": self.socket, "pane": self.pane}})
+        self.assertEqual(waiter, launcher, "the waiter keeps the launcher's PID")
+        self.assertIn("mios-agent-relay --hold", command)
+        self.assertEqual(self.tags(), "||")
+
+    def test_a_relay_without_the_waiter_leaves_the_old_path_working(self):
+        old = self.tmp / "old-relay"
+        old.write_text("#!/bin/sh\necho '{\"ok\":false}'\nexit 2\n")
+        old.chmod(0o755)
+        self.tag_pane("agy", "head", "running")
+        launcher, _, waiter, command = self.handover({"tagged": {"socket": self.socket, "pane": self.pane}}, old)
+        self.assertEqual(waiter, launcher)
+        self.assertNotIn("--hold", command)
+
+    def test_worker_receipt_names_the_cli_under_its_waiter(self):
+        launch = self.server.mios_worker_launch
+        ledger = launch.Ledger(self.tmp / "worker-launches", 8)
+        ledger._write({"launch_id": LAUNCH_ID, "state": "bootstrap_registered", "agent": "agy",
+                       "execution": "interactive", "worker_id": "w1"})
+        ledger.write_lease(LAUNCH_ID, "t" * 64)
+        launcher, cli, waiter, _ = self.handover({"worker": {
+            "root": str(ledger.root), "launch_id": LAUNCH_ID, "agent_id": "w1", "token": "t" * 64,
+            "relay_state": str(self.tmp / "relay")}})
+        row = ledger.get(LAUNCH_ID)
+        self.assertEqual((row["state"], row["exit_code"], row["cli_pid"]), ("exited", 7, cli))
+        # _stop_worker requires the bootstrap PID to be the CLI's direct parent.
+        self.assertEqual(waiter, launcher)
+        self.assertIsInstance(row["cli_start"], int)
+        self.assertFalse((ledger.root / (LAUNCH_ID + ".lease")).exists())
 
 
 class _Captured(BaseException):

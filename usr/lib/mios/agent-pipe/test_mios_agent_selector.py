@@ -55,6 +55,7 @@ class SelectorTests(unittest.TestCase):
                     patch.object(relay, "_head_brief_args", return_value=(["miOS-head-brief"], {})), \
                     patch.object(subprocess, "run") as probe, \
                     patch.object(subprocess, "call", return_value=0) as invoke, \
+                    patch.object(relay.mios_worker_launch, "replace_process", side_effect=lambda argv: subprocess.call(argv)), \
                     patch.object(relay.shutil, "which", return_value="/usr/bin/miOS-wrapper"):
                 probe.return_value.returncode = 0
                 self.assertEqual(relay.main(), 0)

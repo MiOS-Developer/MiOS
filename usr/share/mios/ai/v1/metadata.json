@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5747,
-  "total_metadata_entries": 4367,
-  "total_hints": 4361,
-  "total_functions_indexed": 3569,
-  "total_related_links": 9688,
+  "total_files_scanned": 5755,
+  "total_metadata_entries": 4370,
+  "total_hints": 4364,
+  "total_functions_indexed": 3573,
+  "total_related_links": 9693,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -17998,6 +17998,24 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-agent-relay/src/hold.rs",
+      "hint": "The waiting half of an agent launch. The Python launcher prepares a launch, then execs this process in its place (same PID, so pane and receipt witnesses stay valid), which starts the child, waits, records the exit and releases the worker's relay identity. Replaces a 100 MB interpreter that only blocked in wait().",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/lib/mios/mios_worker_launch.py",
+        "tools/native/mios-agent-relay/src/main.rs"
+      ],
+      "functions": [
+        "main",
+        "hold",
+        "settle_worker",
+        "wait_code"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-agent-relay/src/main.rs",
       "hint": "Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.",
       "related": [
@@ -18302,6 +18320,15 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-bake-plan/tests/golden/README.md",
+      "hint": "Provenance and intent for the retired Python bake-plan output goldens used by the native parity test.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-bake-plan/tests/golden_parity.rs",
       "hint": "Golden parity test harness for mios-bake-plan (task_2170 / task_000000023S1FPGWA9N9ARF7RX0). Pins byte/JSON output against a committed golden master and the real usr/share/mios/mios.toml [build.bake] contract, with two-sided negative controls for planted [build.bake] divergences.",
       "related": [
@@ -18310,6 +18337,18 @@
         "usr/share/mios/mios.toml",
         "automation/85-bake-plan.sh",
         "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-bake-plan/tests/parity.rs",
+      "hint": "Golden parity fixture for the retired generate-bake-plan.py oracle and native mios-bake-plan.",
+      "related": [
+        "tools/native/mios-bake-plan/src/main.rs",
+        "usr/share/mios/mios.toml [build.bake]"
       ],
       "functions": [],
       "doc": null,
@@ -35525,7 +35564,7 @@
     },
     {
       "path": "usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf",
-      "hint": "Give updater subprocesses a private session bus.",
+      "hint": "Give updater subprocesses a private session bus. An image installed from local storage has",
       "related": [],
       "functions": [],
       "doc": null,

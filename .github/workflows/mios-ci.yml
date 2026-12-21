@@ -239,6 +239,17 @@ jobs:
           cargo clippy --workspace --exclude mios-wallpaperd --all-targets --locked -- -D warnings
           cargo test --workspace --exclude mios-wallpaperd --locked
 
+      - name: Cache RustSec advisory database
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/advisory-db
+          key: rustsec-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            rustsec-${{ runner.os }}-
+
+      - name: Audit committed Rust lockfiles
+        run: bash ./tools/mios-rust-audit.sh
+
       - name: Drift-gate tier
         run: bash ./tests/run-suites.sh gate
 

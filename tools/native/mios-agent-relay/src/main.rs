@@ -1,6 +1,8 @@
 // AI-hint: Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.agents]
 // AI-functions: main, dispatch
+#[cfg(target_os = "linux")]
+mod hold;
 mod status_segment;
 mod supervision;
 mod wake_subscriber;
@@ -5142,6 +5144,10 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "--status-segment") {
         status_segment::main(&args);
         return;
+    }
+    #[cfg(target_os = "linux")]
+    if args.len() >= 2 && matches!(args[1].as_str(), "--hold" | "--hold-version") {
+        hold::main(&args);
     }
     if args.len() >= 3 && args[1] == "--supervise" {
         supervision::cli_main(&args);
