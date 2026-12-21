@@ -19,18 +19,23 @@ mod summary;
 mod drift;
 mod healthcheck;
 mod enable_wants;
+#[cfg(target_os = "linux")]
 mod seal_composefs;
 #[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
 mod fetch_verify;
+#[cfg(target_os = "linux")]
 mod head_feed;
+#[cfg(target_os = "linux")]
 mod render_cdi;
+#[cfg(target_os = "linux")]
 mod root_tree;
 mod selinux;
 mod ssot_regen;
 #[cfg(target_os = "linux")]
 mod headless;
+#[cfg(target_os = "linux")]
 mod portal_spec;
 #[cfg(target_os = "linux")]
 mod ide;
@@ -579,6 +584,7 @@ enum Commands {
         exit_code: i32,
     },
     /// Render CDI specs and GPU unit wiring from [gpu.cdi] / [gpu.render_cdi] (automation 23, 25, 26, 27)
+    #[cfg(target_os = "linux")]
     RenderCdi(render_cdi::RenderCdiArgs),
     /// Float-first window placement on Hyprland ([desktop.hyprland.placement])
     #[cfg(target_os = "linux")]
@@ -595,6 +601,7 @@ enum Commands {
     /// Render the build-time SELinux policy from [selinux]
     RenderSelinux(selinux::RenderSelinuxArgs),
     /// Verify what a network-fetch bake pulled against its pinned ref or checksum and record it in the SBOM
+    #[cfg(target_os = "linux")]
     FetchVerify {
         #[command(subcommand)]
         action: fetch_verify::FetchVerifyCommand,
@@ -608,6 +615,7 @@ enum Commands {
     /// One-screen system overview (`mios summary`)
     Summary,
     /// Seal composefs/fs-verity (prepare-root.conf) or verify it with --check ([security].composefs_mode)
+    #[cfg(target_os = "linux")]
     SealComposefs(seal_composefs::SealComposefsArgs),
     /// Keep the MiOS AI workspace head fed when it idles ([mcp.tmux.workspace.feed])
     #[cfg(target_os = "linux")]
@@ -2493,6 +2501,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::RenderCdi(args) => {
             if let Err(error) = render_cdi::run(args.clone()) {
                 eprintln!("[miosd] render-cdi: {error}");
@@ -2505,6 +2514,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
         Commands::FetchVerify { action } => {
             if let Err(error) = fetch_verify::run(action) {
                 eprintln!("[miosd] fetch-verify: {error}");
@@ -2513,6 +2523,7 @@ async fn main() {
         }
         Commands::Summary => std::process::exit(summary::run()),
         Commands::Env { arg } => std::process::exit(env::run(arg.clone())),
+        #[cfg(target_os = "linux")]
         Commands::SealComposefs(args) => {
             if let Err(error) = seal_composefs::run(args) {
                 eprintln!("[miosd] seal-composefs: {error}");
