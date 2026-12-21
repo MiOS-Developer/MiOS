@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Task 3542: disk.yaml is projected from [bootc_install] (ext4 + verity, CoreOS labels)."""
-import re, shutil, subprocess, tempfile, unittest
+import re, shutil, subprocess, tempfile, tomllib, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DISK = "usr/lib/image-builder/bootc/disk.yaml"
-BIN = Path("/var/tmp/mios-lane-x570-t3542/target/x86_64-unknown-linux-musl/debug/mios-unit-gen")
 
 
 def gen(root, *args):
-    return subprocess.run([str(BIN), "bootc-install", "--root", str(root), *args],
+    return subprocess.run(["mios-unit-gen", "bootc-install", "--root", str(root), *args],
                           capture_output=True, text=True)
 
 
@@ -31,8 +30,10 @@ class DiskYaml(unittest.TestCase):
         self.assertNotIn("agcount", y)
         self.assertNotIn("xfs", y)
 
-    @unittest.skipUnless(BIN.exists(), "mios-unit-gen not built")
     def test_check_and_negative_controls(self):
+        # No skip: CI builds the SSOT native catalog onto PATH before this tier, so a
+        # missing binary is a broken environment, not a reason to report green.
+        self.assertIsNotNone(shutil.which("mios-unit-gen"), "mios-unit-gen is not on PATH")
         self.assertEqual(gen(ROOT, "--check").returncode, 0)
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
@@ -43,14 +44,30 @@ class DiskYaml(unittest.TestCase):
             shutil.copy(ROOT / "usr/share/mios/mios.toml", tmp / "usr/share/mios/mios.toml")
             self.assertEqual(gen(tmp, "--check").returncode, 0)
             p = tmp / DISK
-            p.write_text(p.read_text().replace("label: root\n", "label: root\n        mkfs_options:\n          agcount: 2\n"))
+            clean = p.read_text()
+            self.assertEqual(clean.count("label: root\n"), 1)
+            p.write_text(clean.replace("label: root\n", "label: root\n        mkfs_options:\n          agcount: 2\n"))
             r = gen(tmp, "--check")
             self.assertNotEqual(r.returncode, 0)
             self.assertRegex(r.stdout + r.stderr, r"disk\.yaml")
-            # root_verity on xfs is refused
+            p.write_text(clean)
+            r = gen(tmp, "--check")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # Isolate the unsupported filesystem from disk.yaml drift.
             m = tmp / "usr/share/mios/mios.toml"
-            m.write_text(m.read_text().replace('root_fs_type    = "ext4"', 'root_fs_type    = "xfs"'))
-            self.assertNotEqual(gen(tmp, "--check").returncode, 0)
+            changed, count = re.subn(r'(?m)^root_fs_type[ \t]*=[ \t]*"ext4"',
+                                     'root_fs_type = "xfs"', m.read_text())
+            self.assertEqual(count, 1)
+            m.write_text(changed)
+            install = tomllib.loads(m.read_text())["bootc_install"]
+            self.assertEqual(install["root_fs_type"], "xfs")
+            self.assertIs(install["root_verity"], True)
+            r = gen(tmp, "--check")
+            self.assertNotEqual(r.returncode, 0)
+            diagnostic = " ".join((r.stdout + r.stderr).replace("│", " ").split())
+            self.assertIn('[bootc_install].root_verity needs root_fs_type = "ext4", not "xfs"',
+                          diagnostic)
 
 
 if __name__ == "__main__":
