@@ -45,6 +45,23 @@ public final class PortalMediaLevelTest {
         assertTrue(stage >= 0 && controls > stage);
         assertTrue(preview.contains("stageParams.setMargins(left, top, right, bottom);"));
         assertTrue(preview.contains("bottom + dockClearance + spacing"));
-        assertTrue(preview.contains("new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.RAISED"));
+        assertTrue(preview.contains("MiOSGlassDrawable.Variant.RAISED, value.cornerRadiusPx, this"));
+    }
+    @Test public void liveGlassUsesLocalBoundedFramesAndClearsThemOnStop() throws Exception {
+        Path main = java.nio.file.Paths.get("src/main/java/io/mios/portal");
+        if (!Files.isDirectory(main)) main = java.nio.file.Paths.get("app").resolve(main);
+        String preview = new String(Files.readAllBytes(main.resolve("PortalMediaPreview.java")), java.nio.charset.StandardCharsets.UTF_8);
+        String browser = new String(Files.readAllBytes(main.resolve("MainActivity.java")), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(preview.contains("!tokens.reducedTransparency && active && foreground"));
+        assertTrue(preview.contains("512f / Math.max(width, height)"));
+        assertTrue(preview.contains("lastGlassRead >= 150L"));
+        assertTrue(preview.contains("preview.getBitmap(nextGlassFrame)"));
+        assertTrue(preview.contains("nextGlassFrame = previous;"));
+        assertTrue(preview.contains("glassFrame = null;\n        nextGlassFrame = null;") ||
+                (preview.contains("glassFrame = null;") && preview.contains("nextGlassFrame = null;")));
+        assertTrue(preview.indexOf("clearGlassFrame();", preview.indexOf("private void stopCamera()"))
+                < preview.indexOf("private void stopMic()"));
+        assertTrue(browser.contains("tokens.cornerRadiusPx, dockBackdrop"));
+        assertTrue(browser.contains("mediaOpen() ? mediaPreview.getBackdropBitmap()"));
     }
 }

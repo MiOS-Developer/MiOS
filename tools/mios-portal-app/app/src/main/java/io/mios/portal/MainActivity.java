@@ -398,6 +398,32 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         return (float) bmp.getHeight() / (float) backdropLayer.getHeight();
     }
 
+    private void invalidateMediaDock() {
+        if (bottomDock == null) return;
+        if (mediaPreview.getBackdropBitmap() == null
+                && bottomDock.getBackground() instanceof MiOSGlassLayerDrawable) {
+            ((MiOSGlassLayerDrawable) bottomDock.getBackground()).clearBackdropCache();
+        }
+        bottomDock.invalidate();
+        if (!mediaPreview.isOpen()) scheduleBackdropCapture(50);
+    }
+
+    private final MiOSGlassLayerDrawable.BackdropProvider dockBackdrop =
+            new MiOSGlassLayerDrawable.BackdropProvider() {
+                private boolean mediaOpen() { return mediaPreview != null && mediaPreview.isOpen(); }
+                @Override public Bitmap getBackdropBitmap() {
+                    return mediaOpen() ? mediaPreview.getBackdropBitmap() : MainActivity.this.getBackdropBitmap();
+                }
+                @Override public float getBackdropScaleX() {
+                    return mediaOpen() ? mediaPreview.getBackdropScaleX() : MainActivity.this.getBackdropScaleX();
+                }
+                @Override public float getBackdropScaleY() {
+                    return mediaOpen() ? mediaPreview.getBackdropScaleY() : MainActivity.this.getBackdropScaleY();
+                }
+                @Override public int getBackdropInsetX() { return mediaOpen() ? mediaPreview.glassStageLeft() : 0; }
+                @Override public int getBackdropInsetY() { return mediaOpen() ? mediaPreview.glassStageTop() : 0; }
+            };
+
     private void scheduleBackdropCapture(long delayMs) {
         if (!resumed || tokens == null || tokens.reducedTransparency || captureScheduled) return;
         captureScheduled = true;
@@ -406,7 +432,8 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     }
 
     private void captureBackdropNow() {
-        if (!resumed || tokens == null || tokens.reducedTransparency || backdropLayer == null) return;
+        if (!resumed || tokens == null || tokens.reducedTransparency || backdropLayer == null
+                || (mediaPreview != null && mediaPreview.isOpen())) return;
         int lw = backdropLayer.getWidth();
         int lh = backdropLayer.getHeight();
         if (lw < 16 || lh < 16) return;
@@ -573,7 +600,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         root.addView(backdropLayer, matchParent());
         // Sibling outside backdropLayer so captureBackdropNow() never self-captures the loading card.
         root.addView(loadingPlaceholderHost, matchParent());
-        mediaPreview = new PortalMediaPreview(this, tokens);
+        mediaPreview = new PortalMediaPreview(this, tokens, this::invalidateMediaDock);
         root.addView(mediaPreview, matchParent()); // The normal dock and sheets stay above the native preview.
 
         // Bottom-bar-ONLY chrome overlay (no top bar, no stacked bottom rows)
@@ -1146,6 +1173,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         }
 
         backdropView.applyTokens(tokens);
+        if (mediaPreview != null) mediaPreview.applyGlassTokens(tokens);
         int edge = Math.round(tokens.edgeMarginPx);
         int inset = Math.round(tokens.insetPx);
         int gap = tokens.gapPx;
@@ -1166,7 +1194,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
         dockLp.gravity = Gravity.CENTER_HORIZONTAL;
         bottomDock.setLayoutParams(dockLp);
         bottomDock.setBackground(new MiOSGlassLayerDrawable(
-                bottomDock, root, tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.cornerRadiusPx, this));
+                bottomDock, root, tokens, MiOSGlassDrawable.Variant.STANDARD, tokens.cornerRadiusPx, dockBackdrop));
         bottomDock.setPadding(inset, 0, inset, 0);
 
         // Concentric inner pill radius = 28dp - 6dp = 22dp (mios_corner_radius_sm)

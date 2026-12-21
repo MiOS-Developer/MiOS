@@ -5,9 +5,9 @@ import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
@@ -21,6 +21,8 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Handler;
+import android.os.Build;
+import android.os.SystemClock;
 import android.os.Looper;
 import android.util.Size;
 import android.view.Gravity;
@@ -40,7 +42,7 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 /** App-local viewfinder and mic level only. Never gives captured data to a WebView or a peer. */
-final class PortalMediaPreview extends FrameLayout implements TextureView.SurfaceTextureListener {
+final class PortalMediaPreview extends FrameLayout implements TextureView.SurfaceTextureListener, MiOSGlassLayerDrawable.BackdropProvider {
     private static final int CAMERA_PERMISSION = 410;
     private static final int MIC_PERMISSION = 411;
     private static final int RATE = 16000;
@@ -50,7 +52,13 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     private final View previewCover;
     private final FrameLayout viewfinder;
     private final ScrollView controls;
-    private final MiOSThemeTokens tokens;
+    private MiOSThemeTokens tokens;
+    private final Runnable backdropChanged;
+    private Bitmap glassFrame, nextGlassFrame;
+    private long lastGlassRead;
+    private boolean glassReadPosted;
+    private final Runnable readGlass = this::readGlassFrame;
+    private MiOSGlassLayerDrawable controlGlass;
     private final LinearLayout column;
     private final int spacing;
     private final java.util.concurrent.ExecutorService audio =
@@ -68,10 +76,11 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     private boolean cameraRequested, micRequested, active, foreground;
     private boolean front = true;
 
-    PortalMediaPreview(Activity owner, MiOSThemeTokens tokens) {
+    PortalMediaPreview(Activity owner, MiOSThemeTokens tokens, Runnable backdropChanged) {
         super(owner);
         this.owner = owner;
         this.tokens = tokens;
+        this.backdropChanged = backdropChanged;
         setVisibility(GONE);
         setBackgroundColor(tokens.pageBg);
         setClickable(true);
@@ -79,13 +88,6 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         column.setOrientation(LinearLayout.VERTICAL);
         spacing = Math.round(tokens.edgeMarginPx);
         column.setPadding(spacing, spacing, spacing, spacing);
-        // A theme-owned backing keeps controls legible on both dark and bright live frames.
-        GradientDrawable backing = new GradientDrawable();
-        backing.setColor(tokens.surfaceSolid | 0xff000000);
-        backing.setCornerRadius(tokens.cornerRadiusPx);
-        column.setBackground(new LayerDrawable(new android.graphics.drawable.Drawable[]{
-                backing, new MiOSGlassDrawable(tokens, MiOSGlassDrawable.Variant.RAISED,
-                tokens.cornerRadiusPx, false)}));
         TextView title = text(tokens, R.string.portal_media_title);
         title.setTextSize(tokens.fsBaseSp);
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
@@ -99,6 +101,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         previewCover.setBackgroundColor(tokens.pageBg);
         viewfinder.addView(previewCover, new LayoutParams(-1, -1));
         addView(viewfinder, new LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        applyGlassTokens(tokens);
         cameraState = text(tokens, R.string.portal_media_camera_off);
         micState = text(tokens, R.string.portal_media_mic_off);
         column.addView(cameraState);
@@ -141,6 +144,72 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         addView(controls, new LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM));
         setSafeInsets(0, 0, 0, 0, 0);
     }
+
+    void applyGlassTokens(MiOSThemeTokens value) {
+        if (controlGlass != null && tokens == value) return;
+        clearGlassFrame();
+        tokens = value;
+        controlGlass = new MiOSGlassLayerDrawable(column, preview, value,
+                MiOSGlassDrawable.Variant.RAISED, value.cornerRadiusPx, this);
+        column.setBackground(controlGlass);
+        previewCover.setBackgroundColor(value.pageBg);
+        setBackgroundColor(value.pageBg);
+    }
+
+    private boolean canSampleGlass() {
+        return Build.VERSION.SDK_INT >= 33 && !tokens.reducedTransparency && active && foreground
+                && cameraRequested && session != null && previewCover.getVisibility() == GONE
+                && preview.isAvailable();
+    }
+
+    private void readGlassFrame() {
+        glassReadPosted = false;
+        if (!canSampleGlass()) return;
+        lastGlassRead = SystemClock.uptimeMillis();
+        int width = preview.getWidth(), height = preview.getHeight();
+        if (width < 4 || height < 4) return;
+        float scale = Math.min(1f, 512f / Math.max(width, height));
+        int w = Math.max(4, Math.round(width * scale));
+        int h = Math.max(4, Math.round(height * scale));
+        try {
+            if (nextGlassFrame == null || nextGlassFrame.getWidth() != w || nextGlassFrame.getHeight() != h) {
+                if (nextGlassFrame != null) nextGlassFrame.eraseColor(Color.TRANSPARENT);
+                nextGlassFrame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            }
+            if (preview.getBitmap(nextGlassFrame) == null) {
+                clearGlassFrame();
+                return;
+            }
+            // Only write the inactive buffer. The previous display list may still reference
+            // glassFrame; never recycle either camera buffer while it may be in flight.
+            Bitmap previous = glassFrame;
+            glassFrame = nextGlassFrame;
+            nextGlassFrame = previous;
+            column.invalidate();
+            backdropChanged.run();
+        } catch (RuntimeException failure) {
+            clearGlassFrame();
+        }
+    }
+
+    private void clearGlassFrame() {
+        ui.removeCallbacks(readGlass);
+        glassReadPosted = false;
+        if (glassFrame == null && nextGlassFrame == null) return;
+        if (controlGlass != null) controlGlass.clearBackdropCache();
+        if (glassFrame != null) glassFrame.eraseColor(Color.TRANSPARENT);
+        if (nextGlassFrame != null) nextGlassFrame.eraseColor(Color.TRANSPARENT);
+        glassFrame = null;
+        nextGlassFrame = null;
+        column.invalidate();
+        backdropChanged.run();
+    }
+
+    @Override public Bitmap getBackdropBitmap() { return canSampleGlass() ? glassFrame : null; }
+    @Override public float getBackdropScaleX() { return glassFrame == null ? 1f : (float) glassFrame.getWidth() / Math.max(1, preview.getWidth()); }
+    @Override public float getBackdropScaleY() { return glassFrame == null ? 1f : (float) glassFrame.getHeight() / Math.max(1, preview.getHeight()); }
+    int glassStageLeft() { return viewfinder.getLeft(); }
+    int glassStageTop() { return viewfinder.getTop(); }
 
     private TextView text(MiOSThemeTokens tokens, int text) {
         TextView result = new TextView(owner);
@@ -200,12 +269,14 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         stop();
         active = true;
         setVisibility(VISIBLE);
+        backdropChanged.run();
     }
 
     void close() {
         stop();
         active = false;
         setVisibility(GONE);
+        backdropChanged.run();
     }
 
     void setForeground(boolean value) {
@@ -361,6 +432,7 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
         if (cameraTarget != null) { cameraTarget.release(); cameraTarget = null; }
         previewSize = null;
         previewCover.setVisibility(VISIBLE); // Never show the previous camera's frozen frame.
+        clearGlassFrame();
         cameraToggle.setText(R.string.portal_media_camera_start);
         cameraState.setText(R.string.portal_media_camera_off);
     }
@@ -428,6 +500,11 @@ final class PortalMediaPreview extends FrameLayout implements TextureView.Surfac
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) { orientPreview(); }
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) { stopCamera(); return true; }
     @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-        if (cameraRequested && session != null && active && foreground) previewCover.setVisibility(GONE);
+        if (!cameraRequested || session == null || !active || !foreground) return;
+        previewCover.setVisibility(GONE);
+        if (!glassReadPosted && canSampleGlass() && SystemClock.uptimeMillis() - lastGlassRead >= 150L) {
+            glassReadPosted = true;
+            ui.post(readGlass);
+        }
     }
 }

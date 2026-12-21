@@ -27,6 +27,8 @@ public final class MiOSGlassLayerDrawable extends Drawable {
         Bitmap getBackdropBitmap();
         float getBackdropScaleX();
         float getBackdropScaleY();
+        default int getBackdropInsetX() { return 0; }
+        default int getBackdropInsetY() { return 0; }
     }
 
     private final View owner;
@@ -61,9 +63,7 @@ public final class MiOSGlassLayerDrawable extends Drawable {
         this.radiusPx = radiusPx;
         this.provider = provider;
         this.fallback = new MiOSGlassDrawable(tokens, variant, radiusPx, true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            this.agslShader = new MiOSHyprGlassShader();
-        }
+
     }
 
     @Override
@@ -93,7 +93,8 @@ public final class MiOSGlassLayerDrawable extends Drawable {
         if (bounds.isEmpty()) return;
 
         if (tokens.reducedTransparency || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-                || provider == null || agslShader == null) {
+                || provider == null) {
+            clearBackdropCache();
             fallback.setBounds(bounds);
             fallback.draw(canvas);
             return;
@@ -101,11 +102,13 @@ public final class MiOSGlassLayerDrawable extends Drawable {
 
         Bitmap bmp = provider.getBackdropBitmap();
         if (bmp == null || bmp.isRecycled() || bmp.getWidth() < 4 || bmp.getHeight() < 4) {
+            clearBackdropCache();
             fallback.setBounds(bounds);
             fallback.draw(canvas);
             return;
         }
 
+        if (agslShader == null) agslShader = new MiOSHyprGlassShader();
         if (bmp != lastBitmap || cachedShader == null) {
             lastBitmap = bmp;
             cachedShader = new BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
@@ -113,8 +116,8 @@ public final class MiOSGlassLayerDrawable extends Drawable {
 
         owner.getLocationInWindow(ownerLoc);
         rootReference.getLocationInWindow(rootLoc);
-        float offX = ownerLoc[0] - rootLoc[0] + bounds.left;
-        float offY = ownerLoc[1] - rootLoc[1] + bounds.top;
+        float offX = ownerLoc[0] - rootLoc[0] + bounds.left - provider.getBackdropInsetX();
+        float offY = ownerLoc[1] - rootLoc[1] + bounds.top - provider.getBackdropInsetY();
 
         int fillColor = tokens.surfaceTint;
         float fillAlpha = Math.max(0f, tokens.fillPct / 100f);
@@ -164,6 +167,15 @@ public final class MiOSGlassLayerDrawable extends Drawable {
                 outlineAlpha);
         shaderPaint.setShader(gs.getShader());
         canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.bottom, shaderPaint);
+    }
+
+    void clearBackdropCache() {
+        if (lastBitmap == null && agslShader == null) return;
+        shaderPaint.setShader(null);
+        cachedShader = null;
+        lastBitmap = null;
+        lastUniforms = null;
+        agslShader = null;
     }
 
     MiOSThemeTokens getTokensForTest() {
