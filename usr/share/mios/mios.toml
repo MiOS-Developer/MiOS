@@ -15020,11 +15020,14 @@ remote = "same"                             # every output, local or remote/mobi
 #   instead of dereferencing it, the monitor-changed listener survives no monitor, and an inactive session is never kept.
 #   hyprland-surface-decorations.patch: typed layer and surface events for the matching HyprGlass build.
 #   Install this compositor and the plugin together. The new interface also works on ARM64, where the
-#   stock compositor cannot install function hooks. No input or screen-sharing policy is changed.
+#   stock compositor cannot install function hooks.
+#   hyprland-touch-routing.patch: each touch keeps its down surface, origin, and receiving wl_touch
+#   objects until release. Cancels on removal and lock transitions leave other clients' touches alone.
 [desktop.hyprland.compositor]
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
-           "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch"]
-release_tag = "mios4"
+           "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
+           "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch"]
+release_tag = "mios5"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
