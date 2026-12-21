@@ -15,6 +15,7 @@ pub mod delivery;
 pub mod desk;
 pub mod dispatch;
 pub mod entry;
+pub mod ext;
 pub mod federation;
 pub mod fleet;
 pub mod headctx;
