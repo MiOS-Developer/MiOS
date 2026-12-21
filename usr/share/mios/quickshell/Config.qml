@@ -417,6 +417,7 @@ QS.ShellRoot {
                                     docks: Object.keys(shellRoot.oskDocks),
                                     bridge: { running: oskBridge.running, available: oskBridge.available,
                                               active: oskBridge.active, purpose: oskBridge.purpose,
+                                              sensitive: oskBridge.sensitive,
                                               physical_keyboard: oskBridge.physicalKeyboard, local: oskBridge.local,
                                               routed: oskBridge.routed } })
         }
