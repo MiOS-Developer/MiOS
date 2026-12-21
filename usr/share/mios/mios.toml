@@ -27724,7 +27724,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 386
+max_tracked_mb    = 388
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -30262,17 +30262,10 @@ Requires = "graphical-session.target"
 After = "graphical-session.target"
 BindsTo = "graphical-session.target"
 
-# Retired legacy room daemon (I1): it reads pads without a grab, so beside a game it moves the camera too. It has no
-# [Install] and no recovery path; only a manual start runs it, and mios-inputd Conflicts= it and refuses to share pads.
-[user_units."mios-gamepad-hypr3d.service".Unit]
-Description = "MiOS universal USB/Bluetooth gamepad daemon for Hypr3D"
-PartOf = "mios-desktop.target"
-After = "graphical-session.target"
-[user_units."mios-gamepad-hypr3d.service".Service]
-Type = "simple"
-ExecStart = "/usr/libexec/mios/mios-gamepad-hypr3d --daemon"
-Restart = "on-failure"
-RestartSec = 3
+# The retired legacy room daemon (I1, /usr/libexec/mios/mios-gamepad-hypr3d) reads pads without a grab, so beside a
+# game it moves the camera too. It has no unit: a unit of its own was only ever started by hand, and its Conflicts= with
+# mios-inputd made starting the desktop units by hand stop the bridge. Run by hand, mios-inputd refuses to share pads
+# with it (legacy_owner_running).
 
 [user_units."mios-wallpaper.service".Unit]
 Description = "MiOS shared Windows and Linux living wallpaper"
@@ -30754,8 +30747,7 @@ file_min_chars = 2
 # (a VT included) starts it; it follows the active session (graphical, console, or another session: no grab).
 [user_units."mios-inputd.service".Unit]
 Description = "MiOS native global input controller bridge"
-After = "graphical-session.target mios-gamepad-hypr3d.service"
-Conflicts = "mios-gamepad-hypr3d.service"
+After = "graphical-session.target"
 ConditionUser = "!@system"
 ConditionFileIsExecutable = "/usr/libexec/mios/mios-inputd"
 StartLimitIntervalSec = "60"

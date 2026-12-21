@@ -141,6 +141,14 @@ enum Operation {
         generation: Option<u64>,
     },
     Fixture,
+    /// udev (72-mios-input-hidraw.rules, IMPORT{program}): print MIOS_INPUTD_HIDRAW=owned when the session must not
+    /// read this hidraw node beside the bridge, because it belongs to a pad the bridge owns; nothing otherwise, and
+    /// nothing when the SSOT does not give the bridge the pads (enabled, controller.enabled, exclusive_grab).
+    #[command(hide = true)]
+    HidrawClaim {
+        /// The hidraw node's sysfs path (/sys/class/hidraw/hidrawN or the /sys/devices path udev passes as %S%p).
+        syspath: PathBuf,
+    },
     #[command(hide = true)]
     FixtureGrab {
         device: PathBuf,
@@ -237,6 +245,17 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let (global, legacy) = GlobalConfig::load(args.root.as_deref())?;
+    #[cfg(target_os = "linux")]
+    if let Operation::HidrawClaim { syspath } = &args.command {
+        if global.enabled && global.controller.enabled && global.controller.exclusive_grab {
+            if let Some(why) = mios_inputd::linux::hidraw_claim(&syspath.join("device")) {
+                // udev reads KEY=value lines; the reason is for `udevadm info`, so keep it on one line.
+                println!("MIOS_INPUTD_HIDRAW=owned");
+                println!("MIOS_INPUTD_HIDRAW_REASON={}", why.replace(['\n', '"', '\''], " "));
+            }
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     if let Operation::Vpad(v) = &args.command {
         return vpad(&global, args.root.as_deref(), v);
