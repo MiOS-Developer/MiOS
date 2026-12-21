@@ -642,7 +642,48 @@ class TestForgeFirstbootContract(unittest.TestCase):
         for name,body in {"logger":"exit 0", "systemctl":'printf "%s\\n" "$*" >> "$FIXTURE_CALLS"',"podman":'printf "%s\\n" "$FIXTURE_TOKEN"'}.items():
             p=self.bin/name;p.write_text("#!/bin/bash\n"+body+"\n");p.chmod(0o755)
         self.script=_read(os.path.join(_HERE,"forge-firstboot.sh")).replace("/usr/libexec/mios/mios-credential",str(cred)).replace("/var/lib/mios/forge/.firstboot-done",str(self.sentinel)).replace("/etc/mios/forge",str(self.base/"forge")).replace("-g mios-forge","-g root")
-        self.env=_clean_env(PATH=str(self.bin)+":/usr/bin:/bin",FIXTURE_CALLS=str(self.calls),FIXTURE_TOKEN=self.token)
+        # Use the actual admission function; only its inputs and Podman are synthetic.
+        self.data=self.base/"database";self.data.mkdir()
+        self.db=self.data/"forgejo.db";self.db.write_bytes(b"synthetic pre-existing database")
+        self.receipt=self.base/"forge-build.json"
+        forge_patch=Path(_ROOT)/"usr/share/mios/forge/password-stdin.patch"
+        patch_sha=hashlib.sha256(forge_patch.read_bytes()).hexdigest()
+        source_ref="v17.0.2";source_commit="1"*40;image_digest="sha256:"+"a"*64
+        self.receipt.write_text(json.dumps(dict(
+            source_ref=source_ref,source_commit=source_commit,base_image="example.invalid/forge:17.0.2",
+            base_digest="sha256:"+"b"*64,builder_image="example.invalid/go:alpine",
+            builder_digest="sha256:"+"c"*64,patch_sha256=patch_sha,image_digest=image_digest,
+            stdin_password=1,
+        )))
+        self.fixture_image=self.base/"inspect.json"
+        self.fixture_image.write_text(json.dumps([{"Digest":image_digest,"Labels":{
+            "org.mios.forge.source-ref":source_ref,"org.mios.forge.source-commit":source_commit,
+            "org.mios.forge.patch-sha256":patch_sha,"org.mios.forge.stdin-password":"1",
+        }}]))
+        (self.bin/"podman").write_text("""#!/bin/bash
+case "$1 $2" in
+  'image exists') test "$3" = localhost/mios-forge:latest ;;
+  'image inspect') test "$3" = localhost/mios-forge:latest && cat "$FIXTURE_IMAGE" ;;
+  'exec -e') printf '%s\\n' "$FIXTURE_TOKEN" ;;
+  *) exit 99 ;;
+esac
+""")
+        shared_data=self.bin/"shared-data"
+        shared_data.write_text("""#!/bin/bash
+[[ "$#" == 2 && "$1 $2" == 'admit-forge forge' ]] || exit 99
+source "$FIXTURE_SHARED_DATA"
+DIR="$FIXTURE_FORGE_DB_DIR"
+SHARED=false
+admit_forge
+""")
+        shared_data.chmod(0o755)
+        self.env=_clean_env(
+            PATH=str(self.bin)+":/usr/bin:/bin",FIXTURE_CALLS=str(self.calls),FIXTURE_TOKEN=self.token,
+            FIXTURE_IMAGE=str(self.fixture_image),FIXTURE_FORGE_DB_DIR=str(self.data),
+            FIXTURE_SHARED_DATA=os.path.join(_HERE,"mios-shared-data"),
+            MIOS_SHARED_DATA_BIN=str(shared_data),MIOS_PODMAN_BIN=str(self.bin/"podman"),
+            MIOS_FORGE_BUILD_RECEIPT=str(self.receipt),MIOS_FORGE_PATCH=str(forge_patch),
+        )
     def tearDown(self):self.temp.cleanup()
     def run_script(self):return subprocess.run(["bash","-c",self.script],capture_output=True,text=True,timeout=15,env=self.env)
     def test_verified_bootstrap_private_runner_and_nonblocking_activation(self):
@@ -652,6 +693,32 @@ class TestForgeFirstbootContract(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines(),["start --no-block mios-forgejo-runner.service","start --no-block mios-git-root-init.service"])
         previous=self.runner.read_bytes();self.sentinel.unlink();self.env["FIXTURE_TOKEN"]="invalid"
         self.assertEqual(self.run_script().returncode,0);self.assertEqual(self.runner.read_bytes(),previous)
+    def test_incomplete_admission_never_registers_or_marks_complete(self):
+        image=self.fixture_image.read_bytes()
+        receipt=self.receipt.read_bytes()
+        database=self.db.read_bytes()
+        for failure, expected in (
+            ("receipt", "Forge build receipt missing or unsafe"),
+            ("image", "Forge image provenance mismatch"),
+            ("database", "Forge storage or pre-existing database is not ready"),
+        ):
+            with self.subTest(failure=failure):
+                self.receipt.write_bytes(receipt)
+                self.fixture_image.write_bytes(image)
+                self.db.write_bytes(database)
+                if failure=="receipt":
+                    self.receipt.unlink()
+                elif failure=="image":
+                    self.fixture_image.write_text(json.dumps([{"Digest":"sha256:"+"d"*64,"Labels":{}}]))
+                else:
+                    self.db.unlink()
+                result=self.run_script()
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn(expected,result.stderr)
+                self.assertFalse(self.sentinel.exists())
+                self.assertFalse(self.runner.exists())
+                self.assertFalse(self.calls.exists())
+
     def test_failed_credentials_never_register_or_mark_complete(self):
         self.env["FIXTURE_CRED_FAIL"]="1";result=self.run_script()
         self.assertNotEqual(result.returncode,0);self.assertFalse(self.sentinel.exists());self.assertFalse(self.runner.exists());self.assertFalse(self.calls.exists())
@@ -663,10 +730,11 @@ class TestForgeFirstbootContract(unittest.TestCase):
 
 
 class TestForgeBuildProvenance(unittest.TestCase):
-    def run_recipe(self, version="17.0.2", source="v17.0.2", digest="sha256:"+"a"*64):
+    def run_recipe(self, version="17.0.2", source="v17.0.2", digest="sha256:"+"a"*64,
+                   built_digest="sha256:"+"b"*64, built_commit="1"*40):
         text=_read(os.path.join(_HERE,"57-mios-sys-build.sh"))
         body=text.split("# Resolve latest stable once;",1)[1].split("# Update bound-images SBOM",1)[0]
-        # Stop at the end of the scoped build call, before unrelated image inspection.
+        # Exercise the scoped build and its post-build provenance checks, not unrelated images.
         body=body.split('SBOM_DIR=',1)[0]
         body=body.split("\n",1)[1]
         body=body.replace("/usr/bin/mios-bake-plan","fixture_latest").replace("sha256sum /usr/share/mios/forge/password-stdin.patch","sha256sum "+os.path.join(_ROOT,"usr/share/mios/forge/password-stdin.patch"))
@@ -676,6 +744,17 @@ fixture_latest() { if [[ "$1" == latest-git ]]; then printf '%s\n' "$TEST_REF"; 
 skopeo() { if [[ "$*" == *org.opencontainers.image.version* ]]; then printf '%s\n' "$TEST_VERSION"; else printf '%s\n' "$TEST_DIGEST"; fi; }
 git() { printf '%s\trefs/tags/%s\n' 1111111111111111111111111111111111111111 "$TEST_REF"; }
 build_image_with_retry() { printf 'BUILD'; printf ' <%s>' "$@"; printf '\n'; }
+CONF=/fixture/containers-storage.conf
+_podman_local() {
+    [[ "$CONTAINERS_STORAGE_CONF" == "$CONF" && "$1 $2" == 'image inspect' &&
+       "$3" == localhost/mios-forge:latest && "$4" == --format ]] || return 99
+    case "$5" in
+      '{{.Digest}}') printf '%s\n' "$TEST_BUILT_DIGEST" ;;
+      '{{json .Labels}}')
+        printf '{"org.mios.forge.source-ref":"%s","org.mios.forge.source-commit":"%s","org.mios.forge.patch-sha256":"%s","org.mios.forge.stdin-password":"1"}\n'             "$TEST_REF" "$TEST_BUILT_COMMIT" "$TEST_PATCH_SHA" ;;
+      *) return 99 ;;
+    esac
+}
 _forge_source=https://example.invalid/forge.git
 _forge_base=example.invalid/forge:latest
 _forge_builder=example.invalid/go:alpine
@@ -684,11 +763,28 @@ _forge_jobs=1
 _forge_memory=2g
 _forge_go_memory=1400MiB
 """
-        return subprocess.run(["bash","-c",pre+body],capture_output=True,text=True,timeout=10,env=_clean_env(TEST_REF=source,TEST_VERSION=version,TEST_DIGEST=digest))
+        patch_sha=hashlib.sha256((Path(_ROOT)/"usr/share/mios/forge/password-stdin.patch").read_bytes()).hexdigest()
+        return subprocess.run(
+            ["bash","-c",pre+body],capture_output=True,text=True,timeout=10,
+            env=_clean_env(TEST_REF=source,TEST_VERSION=version,TEST_DIGEST=digest,
+                           TEST_BUILT_DIGEST=built_digest,TEST_BUILT_COMMIT=built_commit,
+                           TEST_PATCH_SHA=patch_sha),
+        )
     def test_matching_release_builds_with_immutable_inputs_and_limits(self):
         result=self.run_recipe();self.assertEqual(result.returncode,0,result.stderr)
         for required in ("BUILD <localhost/mios-forge:latest>","@sha256:"+"a"*64,"SOURCE_REF=v17.0.2","SOURCE_COMMIT="+"1"*40,"--cpu-quota=100000","--memory=2g","GO_MEMORY_LIMIT=1400MiB"):
             self.assertIn(required,result.stdout)
+    def test_unverified_built_image_is_rejected(self):
+        for kwargs, error in (
+            ({"built_digest":"latest"},"Forge image digest is invalid"),
+            ({"built_commit":"2"*40},"Forge image provenance labels mismatch"),
+        ):
+            with self.subTest(kwargs=kwargs):
+                result=self.run_recipe(**kwargs)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn("BUILD",result.stdout)
+                self.assertIn(error,result.stdout)
+
     def test_mismatched_or_nonstable_release_and_invalid_digest_never_build(self):
         for kwargs in ({"version":"17.0.1"},{"source":"v18.0.0-rc1"},{"digest":"latest"}):
             with self.subTest(kwargs=kwargs):
