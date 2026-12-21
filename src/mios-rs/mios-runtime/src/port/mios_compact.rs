@@ -1,7 +1,6 @@
 // AI-hint: Collects recent chats, launch failures, daemon state and commits into one markdown digest under /var/lib/mios/compacted, summarised by the local model.
 // AI-related: usr/libexec/mios/mios-compact, usr/libexec/mios/mios-knowledge-add, tests/test-mios-compact-owui.py
 use crate::support::{http, quiet_pipe, run, Json, Outcome};
-use regex::{Captures, Regex};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -43,26 +42,6 @@ fn setting(name: &str, default: &str) -> String {
 
 fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
-}
-
-/// `json.loads(text)`. Python also reads NaN, Infinity and half of a surrogate pair, which a chat
-/// keeps when a browser cut an emoji in two; here they become null and U+FFFD.
-fn loads(text: &str) -> Outcome<Json> {
-    let error = match Json::parse(text) {
-        Ok(value) => return Ok(value),
-        Err(error) => error,
-    };
-    let number = Regex::new(r#"(?s)("(?:[^"\\]|\\.)*")|-?Infinity|NaN"#)?;
-    let escape = Regex::new(
-        r"(?is)(\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2})|\\ud[89a-f][0-9a-f]{2}|(\\.)",
-    )?;
-    let kept = |found: &Captures, other: &str| {
-        let whole = found.get(1).or_else(|| found.get(2));
-        whole.map_or(other, |part| part.as_str()).to_owned()
-    };
-    let text = number.replace_all(text, |found: &Captures| kept(found, "null"));
-    let text = escape.replace_all(&text, |found: &Captures| kept(found, r"\ufffd"));
-    Json::parse(&text).map_err(|_| error)
 }
 
 /// The value as text, or nothing when Python would call it false.
@@ -215,7 +194,7 @@ fn normalized_messages(
                     .find(|row| row[0].as_str() == Some(&id))
                     .and_then(|row| row[1].as_str())
                     .unwrap_or_default();
-                let content = loads(raw).map_or_else(|_| raw.into(), |v| text(Some(&v)));
+                let content = Json::parse(raw).map_or_else(|_| raw.into(), |v| text(Some(&v)));
                 (role, content)
             })
             .collect(),
@@ -223,7 +202,7 @@ fn normalized_messages(
 }
 
 fn render_chat(row: &[Json], messages: Option<Vec<(String, String)>>) -> String {
-    let chat = loads(&text(row.get(1))).unwrap_or(Json::Null);
+    let chat = Json::parse(&text(row.get(1))).unwrap_or(Json::Null);
     let title = [
         text(chat.get("title")),
         text(row.get(3)),
@@ -317,7 +296,7 @@ fn recent_chats(db: &Path, since: i64, max_chats: i64) -> String {
 }
 
 fn read_json(path: &Path) -> Outcome<Json> {
-    loads(&fs::read_to_string(path)?)
+    Json::parse(&fs::read_to_string(path)?)
 }
 
 fn launch_failures(path: &Path) -> String {
@@ -685,15 +664,15 @@ mod tests {
 
     #[test]
     fn json_that_only_python_accepts_is_read() {
-        let value = loads(
+        let value = Json::parse(
             r#"{"cut":"NaN \"x\ud83d","odd":[NaN,-Infinity],"pair":"\ud83d\ude00","plain":"\\ud83d"}"#,
         )
         .unwrap();
         assert_eq!(field(&value, "cut", ""), "NaN \"x\u{fffd}");
-        assert_eq!(field(&value, "odd", ""), "[null, null]");
+        assert_eq!(field(&value, "odd", ""), "[NaN, -Infinity]");
         assert_eq!(field(&value, "pair", ""), "\u{1f600}");
         assert_eq!(field(&value, "plain", ""), r"\ud83d");
-        assert!(loads("{bad").is_err());
+        assert!(Json::parse("{bad").is_err());
     }
 
     #[test]
