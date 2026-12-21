@@ -493,6 +493,16 @@ class TestPortalHome(unittest.TestCase):
         self.assertIn("prefers-reduced-transparency:reduce", css)
         self.assertIn("prefers-reduced-motion:reduce", css)
 
+    def test_wallpaper_bundle_keeps_optional_frame_off_the_main_load_barrier(self):
+        js = Path(portal_home.BUNDLE).read_text(encoding="utf-8")
+        self.assertIn("!wallpaperIdleReady || embedded || document.hidden", js)
+        self.assertIn("!mobileWallpaperBrowser() || root.dataset.miosNativeBackdrop", js)
+        self.assertIn('window.addEventListener("load", queue, { once: true })', js)
+        self.assertIn('window.requestIdleCallback(start, { timeout: 500 })', js)
+        self.assertIn('WALLPAPER_FIRST_DRAW_MS = 4000', js)
+        self.assertIn('pending.isConnected && !pending.hasAttribute("data-ready")', js)
+        self.assertIn("if (wallpaperFailures.has(src)) return;", js)
+
     def test_home_chrome_query_and_dashboard_share_one_material_and_corner(self):
         from mios_pipe.routing import portal_glass
         merged = _vendor()

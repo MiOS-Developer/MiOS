@@ -3580,20 +3580,38 @@ function setStyle(boot      , px        )       {
 }
 
 const WALLPAPER_PREFS = ["(prefers-reduced-motion: reduce)", "(prefers-reduced-transparency: reduce)", "(forced-colors: active)"];
+const WALLPAPER_IDLE_GRACE_MS = 250;
+const WALLPAPER_FIRST_DRAW_MS = 4000;
+let wallpaperIdleReady = false;
+let wallpaperDrawTimer = 0;
+const wallpaperFailures = new Set        ();
+
+function mobileWallpaperBrowser()          {
+  const nav = navigator                                                        ;
+  const hint = nav.userAgentData?.mobile;
+  return typeof hint === "boolean" ? hint : /\b(?:Android|iPhone|iPad|iPod)\b/i.test(nav.userAgent);
+}
+
+function stopWallpaper(frame                          , failed = false)       {
+  if (!frame) return;
+  if (failed) wallpaperFailures.add(frame.getAttribute("src") || "");
+  window.clearTimeout(wallpaperDrawTimer);
+  wallpaperDrawTimer = 0;
+  frame.remove();
+}
 
 function syncWallpaper(boot      )       {
   const root = document.documentElement;
   let frame = q("#mh-living-wallpaper")                            ;
   const params = boot.wallpaper;
-  if (embedded || document.hidden || root.dataset.miosNativeBackdrop === "true" ||
+  if (!wallpaperIdleReady || embedded || document.hidden || !mobileWallpaperBrowser() || root.dataset.miosNativeBackdrop === "true" ||
       WALLPAPER_PREFS.some((pref) => matchMedia(pref).matches) || !params || !params.a0) {
-    frame?.remove();
+    stopWallpaper(frame);
     return;
   }
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (key !== "mobileFps" && key !== "nativeSim") query.set(key, String(value));
-  const phone = matchMedia("(max-width:" + boot.phone_max_px + "px)").matches;
-  query.set("fps", String(Math.min(30, Number(params.fps), phone ? Number(params.mobileFps) : 30)));
+  query.set("fps", String(Math.min(30, Number(params.fps), Number(params.mobileFps))));
   query.set("dpr", String(Math.min(1, Number(params.dpr))));
   query.set("sim", String(Math.min(0.25, Number(params.sim), Number(params.nativeSim))));
   query.set("intro", "0");
@@ -3601,7 +3619,8 @@ function syncWallpaper(boot      )       {
   query.set("mode", root.getAttribute("data-theme") === "light" ? "light" : "dark");
   const src = "/portal/home/wallpaper?" + query.toString();
   if (frame?.getAttribute("src") === src) return;
-  frame?.remove();
+  stopWallpaper(frame);
+  if (wallpaperFailures.has(src)) return;
   frame = document.createElement("iframe");
   frame.id = "mh-living-wallpaper";
   frame.title = "MiOS living wallpaper";
@@ -3611,6 +3630,10 @@ function syncWallpaper(boot      )       {
   frame.referrerPolicy = "no-referrer";
   frame.setAttribute("src", src);
   document.body.prepend(frame);
+  const pending = frame;
+  wallpaperDrawTimer = window.setTimeout(() => {
+    if (pending.isConnected && !pending.hasAttribute("data-ready")) stopWallpaper(pending, true);
+  }, WALLPAPER_FIRST_DRAW_MS);
 }
 
 function watchWallpaper(boot      )       {
@@ -3618,14 +3641,24 @@ function watchWallpaper(boot      )       {
   window.addEventListener("message", (event) => {
     const frame = q("#mh-living-wallpaper")                            ;
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
-    if (event.data?.miosWallpaper === "ready") frame.setAttribute("data-ready", "");
-    if (event.data?.miosWallpaper === "lost") frame.removeAttribute("data-ready");
+    if (event.data?.miosWallpaper === "ready") {
+      window.clearTimeout(wallpaperDrawTimer);
+      wallpaperDrawTimer = 0;
+      frame.setAttribute("data-ready", "");
+    }
+    if (event.data?.miosWallpaper === "lost") stopWallpaper(frame, true);
   });
   const sync = () => syncWallpaper(boot);
   new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ["data-mios-native-backdrop"] });
   document.addEventListener("visibilitychange", sync);
-  for (const pref of [...WALLPAPER_PREFS, "(max-width:" + boot.phone_max_px + "px)"])
-    matchMedia(pref).addEventListener?.("change", sync);
+  const queue = () => window.setTimeout(() => {
+    const start = () => { wallpaperIdleReady = true; sync(); };
+    if ("requestIdleCallback" in window) window.requestIdleCallback(start, { timeout: 500 });
+    else start();
+  }, WALLPAPER_IDLE_GRACE_MS);
+  if (document.readyState === "complete") queue();
+  else window.addEventListener("load", queue, { once: true });
+  for (const pref of WALLPAPER_PREFS) matchMedia(pref).addEventListener?.("change", sync);
 }
 
 function setMode(boot      , given = "")       {
