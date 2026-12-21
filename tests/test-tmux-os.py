@@ -13,6 +13,7 @@ import importlib.util
 import os
 import json
 import pty
+import pwd
 from pathlib import Path
 import re
 import secrets
@@ -385,6 +386,31 @@ elif kind == "tmux" and "has-session" in args:
         native = [row for row in calls if row[0] == "native"]
         self.assertEqual(native[0][1], ["desktop", "login", "--root", "/"])
         self.assertEqual(native[0][2]["TERM"], "xterm-256color")
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root to hand the entry a PTY it does not own")
+    def test_transport_owned_ssh_pty_skips_native_auth_entry(self):
+        # Tailscale SSH keeps the login PTY root-owned; the native broker can
+        # never witness it, so the entry must not strand the client there.
+        nobody = pwd.getpwnam("nobody")
+        os.chown(self.root, nobody.pw_uid, nobody.pw_gid)
+        for path in self.root.rglob("*"):
+            os.lchown(path, nobody.pw_uid, nobody.pw_gid)
+        master, slave = pty.openpty()
+        try:
+            self.assertEqual(os.fstat(slave).st_uid, 0)
+            env = dict(self.env, SSH_CONNECTION="fixture", SSH_TTY="/dev/pts/fixture")
+            result = subprocess.run(
+                ["setpriv", f"--reuid={nobody.pw_uid}", f"--regid={nobody.pw_gid}",
+                 "--clear-groups", str(self.entry)],
+                stdin=slave, stdout=slave, stderr=slave, env=env, timeout=10)
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(result.returncode, 0)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertFalse(any(row[0] == "native" and row[1][:2] == ["desktop", "login"]
+                             for row in calls))
+        self.assertTrue(any(row[0] == "tmux" and "attach-session" in row[1] for row in calls))
 
     def test_explicit_session_new_and_bare_keep_tmux_path(self):
         for args in [("--session", "kept"), ("--new",), ("--bare",)]:
