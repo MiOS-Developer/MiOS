@@ -3,6 +3,7 @@
 # AI-related: usr/lib/systemd/user/mios-workspace-peer.service, usr/share/mios/mios.toml
 """Exchange explicitly addressed MiOS workspace notes over one authenticated SSH pipe."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -20,6 +22,8 @@ import time
 HERE = Path(__file__).resolve().parent
 NAME = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 LIMIT = 1024 * 1024
+TAILSCALE = "/usr/bin/tailscale"
+REMOTE = ["/usr/lib/mios/mcp/.venv/bin/python3", "-B", "/usr/libexec/mios/mios-workspace-peer"]
 
 
 _build = {}
@@ -212,6 +216,68 @@ def read(stream):
     return json.loads(line)
 
 
+def ssh_command(ssh, port, destination, *, status=None):
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*@[a-zA-Z0-9.-]+", destination):
+        raise ValueError("invalid workspace peer destination")
+    options = ["-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8",
+               "-oServerAliveInterval=15", "-oServerAliveCountMax=3"]
+    if ssh != TAILSCALE:
+        return [ssh, *options, "-p", str(port), destination, *REMOTE]
+    user, host = destination.split("@", 1)
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if port != 22 or user == "root" or not re.fullmatch(rf"{label}\.{label}\.ts\.net", host):
+        raise ValueError("native Tailscale SSH needs a non-root user, full MagicDNS name and port 22")
+    if status is None:
+        found = subprocess.run([TAILSCALE, "status", "--json"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=8, check=True, text=True)
+        status = json.loads(found.stdout)
+    peers = status.get("Peer") if isinstance(status, dict) else None
+    matches = [p for p in peers.values() if isinstance(p, dict)
+               and p.get("DNSName") in (host, host + ".")] if isinstance(peers, dict) else []
+    host_keys = matches[0].get("sshHostKeys") if len(matches) == 1 else None
+    if (len(matches) != 1 or matches[0].get("Online") is not True
+            or matches[0].get("Expired") or matches[0].get("ShareeNode")
+            or not isinstance(host_keys, list)
+            or not any(isinstance(key, str) and key and "\r" not in key and "\n" not in key
+                       for key in host_keys)):
+        raise ValueError("native Tailscale SSH requires one online peer with advertised SSH host keys")
+    # The wrapper requires user@host first and supplies its coordination-plane
+    # UserKnownHostsFile. Disable alternate trust files and user SSH config.
+    return [TAILSCALE, "ssh", destination, *options, "-F", "/dev/null",
+            "-oGlobalKnownHostsFile=/dev/null", "-oIdentitiesOnly=yes",
+            "-oIdentityFile=none", "-oIdentityAgent=none", *REMOTE]
+
+
+@contextmanager
+def native_exchange_deadline(enabled):
+    if not enabled:
+        yield
+        return
+    def timeout(*_):
+        raise TimeoutError("native workspace peer did not respond; verify authorization interactively")
+    prior = signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(20)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prior)
+
+
+def resolve_remote(cmd, expected, native=False, env=None):
+    try:
+        remote = subprocess.run([*cmd, "--resolve", expected], capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=20, check=True,
+                                text=True, env=env).stdout.strip()
+    except (subprocess.SubprocessError, OSError):
+        if native:
+            raise RuntimeError("native workspace peer authorization or head resolution failed") from None
+        raise
+    if not NAME.fullmatch(remote) or generation_base(remote) != generation_base(expected):
+        raise RuntimeError("unexpected peer identity")
+    return remote
+
+
 def main():
     os.umask(0o077)
     if len(sys.argv) == 3 and sys.argv[1] == "--resolve":
@@ -238,22 +304,25 @@ def main():
             endpoint.ingest(packet)
             local["accepted"] = endpoint.confirm
             send(sys.stdout, local)
-    if not re.fullmatch(r"[a-z_][a-z0-9_-]*@[a-zA-Z0-9.-]+",args.connect):
-        ap.error("invalid peer")
-    cmd = [args.ssh,"-T","-oBatchMode=yes","-oStrictHostKeyChecking=yes","-oConnectTimeout=8",
-           "-oServerAliveInterval=15","-oServerAliveCountMax=3","-p",str(args.port),args.connect,
-           "/usr/lib/mios/mcp/.venv/bin/python3","-B","/usr/libexec/mios/mios-workspace-peer"]
-    remote = subprocess.run([*cmd, "--resolve", args.peer], capture_output=True,
-                            timeout=20, check=True, text=True).stdout.strip()
-    if not NAME.fullmatch(remote) or generation_base(remote) != generation_base(args.peer):
-        raise RuntimeError("unexpected peer identity")
+    cmd = ssh_command(args.ssh, args.port, args.connect)
+    native = args.ssh == TAILSCALE
+    env = {**os.environ, "PATH": "/usr/bin:/bin"} if native else None
+    remote = resolve_remote(cmd, args.peer, native, env)
     endpoint = Endpoint(args.head, remote)
     cmd.extend([remote, args.head])
-    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
-        while True:
-            send(proc.stdin,endpoint.snapshot())
-            endpoint.ingest(read(proc.stdout))
-            time.sleep(5)
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          stderr=subprocess.DEVNULL if native else None, env=env) as proc:
+        try:
+            while True:
+                packet = endpoint.snapshot()
+                with native_exchange_deadline(native):
+                    send(proc.stdin, packet)
+                    incoming = read(proc.stdout)
+                endpoint.ingest(incoming)
+                time.sleep(5)
+        finally:
+            if native and proc.poll() is None:
+                proc.kill()
 
 
 if __name__ == "__main__":
