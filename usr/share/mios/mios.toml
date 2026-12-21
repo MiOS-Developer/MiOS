@@ -2499,6 +2499,10 @@ certificate_days = 3650   # each machine's own certificate. The others know it b
 # Below three voting machines login-db.sh runs PostgreSQL itself, and a copy takes over only by command. The voters are
 # the first three of [k3s].machines once it has three (ADR-0032); when all three are also above, the same container
 # starts Patroni on the same data instead, and mios-login-vote is the vote it asks.
+# use_patroni = false keeps script mode whatever [k3s].machines says: a new [k3s] roster must never switch the login
+# database to a vote that is not running yet (Dec 2026: a PS5 voter roster left every copy waiting for Patroni).
+# Set it true, on every machine, only for the planned switch: all three voters up, then the server in charge.
+use_patroni      = false
 # "command": another machine takes over only when you type `login-db.sh takeover` there. "automatic": Patroni does it by
 # itself when the machine in charge is gone. It sets Patroni's nofailover mark on the copies; only with Patroni.
 takeover         = "command"
