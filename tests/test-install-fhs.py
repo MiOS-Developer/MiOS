@@ -173,11 +173,32 @@ def test_prepare_fedora_host():
     trigger = _function(source, "trigger_mios_install")
     assert trigger.index("prepare_fedora_host || return 1") < trigger.index("if ! systemd-sysusers")
     steps = ["identity person", "login person", "mcp person"]
-    # The real program renames this machine's login, so a stand-in takes its place; the tree ships it as a link to miosd.
+    # Nothing is built when the installer names the login, so a bare copy of the shipped program must do it alone.
     tool = pathlib.Path("usr/libexec/mios/user/uid_enforce.py")
     shipped = pathlib.Path(_ROOT, tool)
-    target = os.path.normpath(shipped.parent / shipped.readlink())
-    assert target == os.path.join(_ROOT, "usr/bin/miosd"), target
+    assert shipped.is_file() and not shipped.is_symlink() and os.access(shipped, os.X_OK), shipped
+    with tempfile.TemporaryDirectory(prefix="mios-first-login-") as tmp:
+        etc = pathlib.Path(tmp, "machine/etc")
+        etc.mkdir(parents=True)
+        (etc / "passwd").write_text("root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n")
+        (etc / "group").write_text("wheel:x:10:anna\nanna:x:1000:\n")
+        alone = pathlib.Path(tmp, "checkout", tool)
+        alone.parent.mkdir(parents=True)
+        alone.write_bytes(shipped.read_bytes())
+        alone.chmod(shipped.stat().st_mode)
+        python = pathlib.Path(tmp, "bin/python3")
+        python.parent.mkdir()
+        python.symlink_to(sys.executable)
+        # The installer's own call, with the test machine in place of this one.
+        call = _function(source, "claim_login").replace('"${LINUX_USER}" &&', '"${LINUX_USER}" --root "$MACHINE" &&')
+        assert '--root "$MACHINE"' in call, call
+        result = subprocess.run(["/bin/bash", "-c", "set -euo pipefail\nlog_err() { echo \"$*\" >&2; }\n" + call + "\nclaim_login"],
+                                capture_output=True, text=True,
+                                env={"PATH": str(python.parent), "ROOT": f"{tmp}/checkout", "LINUX_USER": "person", "MACHINE": f"{tmp}/machine"})
+        assert result.returncode == 0, result
+        assert "person:x:1000:1000::/home/anna:/bin/bash" in (etc / "passwd").read_text().splitlines()
+        assert (etc / "group").read_text() == "wheel:x:10:person\nperson:x:1000:\n"
+    # From here a stand-in takes its place: the real program renames this machine's login.
     harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
                'step() { echo "$*"; [[ "$FAIL" != "$1" ]]; }\nwrite_host_identity() { step identity "$1"; }\n'
                + _function(source, "claim_login") + 'python3.13() { step mcp "$MIOS_IDENTITY_USERNAME"; }\n' + body + "\nprepare_fedora_host\n")
