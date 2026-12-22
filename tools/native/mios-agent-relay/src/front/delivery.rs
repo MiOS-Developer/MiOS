@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/mios_worker_launch.py
 use super::{
     common::*,
-    ledger::{canonical, digest, worker_prompt, worktree_identity, Ledger},
+    ledger::{canonical, digest, worker_prompt, worktree_identity, Ledger, BRIEF},
     mail::peer_wake_ids,
     names::{GOAL_DISPATCH_PROTOCOL, SELF},
 };
@@ -20,7 +20,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BRIEF: &str = "/usr/share/mios/ai/worker-startup.md";
 /// Goal states only the operator or the provider may leave.
 const PROTECTED: [&str; 4] = ["paused", "blocked", "usageLimited", "budgetLimited"];
 const TERMINAL: [&str; 3] = ["completed", "failed", "interrupted"];
@@ -299,6 +298,11 @@ fn goal_objective(task_id: &str, brief: &str) -> String {
          then send evidence or a specific blocker via MiOS MCP. \
          Stop at handoff. Assignment: {brief}"
     )
+}
+
+/// Whether a server's answer lists others but not TARGET. An empty or failed answer proves nothing.
+fn lacks(listed: Res<String>, target: &str) -> bool {
+    listed.is_ok_and(|out| !out.is_empty() && out.lines().all(|line| line != target))
 }
 
 /// One persistent stdio client, one thread, one native worker.
@@ -780,11 +784,9 @@ impl<'a> PaneServer<'a> {
         else {
             return false;
         };
-        let lacks = |command, format, target| {
-            tmux(socket, &[command, "-a", "-F", format])
-                .is_ok_and(|out| !out.is_empty() && out.lines().all(|line| line != target))
-        };
-        lacks("list-panes", "#{pane_id}", pane) && lacks("list-windows", "#{window_id}", window)
+        let all = |command, format| tmux(socket, &[command, "-a", "-F", format]);
+        lacks(all("list-panes", "#{pane_id}"), pane)
+            && lacks(all("list-windows", "#{window_id}"), window)
     }
 
     fn record_status(&mut self, fields: Json) -> Res<()> {
@@ -1161,7 +1163,12 @@ fn run(child: Child, row: Json, ledger: &Ledger, cadence: Res<Duration>) -> Res<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs::File, process::Stdio, thread::JoinHandle};
+    use std::{
+        fs::File,
+        process::Stdio,
+        sync::{Arc, Mutex},
+        thread::JoinHandle,
+    };
 
     const THREAD: &str = "01234567-1234-4321-a123-abcdef012345";
 
@@ -1180,6 +1187,10 @@ mod tests {
     fn mail(message: Json) -> Json {
         structured(obj! { "messages" => arr![message] })
     }
+    /// The answer to turn/start; the server ends that turn at once.
+    fn started(turn: &str) -> Json {
+        result("turn", obj! { "id" => turn, "status" => "inProgress" })
+    }
     fn goal(objective: &str, status: &str) -> Json {
         obj! { "threadId" => THREAD, "objective" => objective, "status" => status }
     }
@@ -1187,13 +1198,40 @@ mod tests {
         obj! { "from" => "h", "to" => "w", "status" => "queued", "message_id" => id,
         "message" => text, "created" => 50 }
     }
-    /// Run a worker, its receipt changed by CHANGES, whose server answers with
-    /// REPLY(method or tool, params) until that is null.
-    /// Returns the names it was asked for and the last receipt.
-    fn drive(
+    /// A request the server got: the method or tool, its parameters or arguments, and the receipt then.
+    struct Ask {
+        name: String,
+        params: Json,
+        row: Json,
+    }
+    fn names(asked: &[Ask]) -> String {
+        let names: Vec<_> = asked.iter().map(|ask| ask.name.as_str()).collect();
+        names.join(" ")
+    }
+    fn count(asked: &[Ask], name: &str) -> usize {
+        asked.iter().filter(|ask| ask.name == name).count()
+    }
+    fn prompt(ask: &Ask) -> &str {
+        ask.params.list("input")[0].s("text")
+    }
+    fn silent() -> Json {
+        obj! { "id" => 0 }
+    }
+    fn rejected() -> Json {
+        obj! { "result" => obj! { "isError" => true } }
+    }
+    fn result(name: &str, value: impl ToJson) -> Json {
+        obj! { "result" => obj! { name => value } }
+    }
+    /// ACT gets a worker, its receipt changed by CHANGES, whose
+    /// server answers with
+    /// REPLY(method or tool, parameters or arguments, ledger) until that is null.
+    /// Returns ACT's answer, every request and the last receipt.
+    fn talk<T>(
         changes: Json,
-        mut reply: impl FnMut(&str, &Json) -> Json + Send + 'static,
-    ) -> (Vec<String>, Json) {
+        mut reply: impl FnMut(&str, &Json, &Ledger) -> Json + Send + 'static,
+        act: impl FnOnce(Child, Json, &Ledger) -> T,
+    ) -> (T, Vec<Ask>, Json) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let (ledger, row) = receipt(root);
@@ -1211,34 +1249,34 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let server: JoinHandle<Vec<String>> = std::thread::spawn(move || {
+        row.put("cli_pid", child.id());
+        ledger.write(&row).unwrap();
+        let store = receipt(root).0;
+        let server: JoinHandle<Vec<Ask>> = std::thread::spawn(move || {
             let asked = BufReader::new(File::open(&pipes[0]).unwrap());
             let mut told = OpenOptions::new().write(true).open(&pipes[1]).unwrap();
-            let mut names = Vec::new();
+            let mut asks = Vec::new();
             for line in asked.lines() {
                 let ask = strict_json(&line.unwrap()).unwrap();
                 let Some(id) = ask.int("id") else { continue };
                 let params = val(&ask, "params");
-                let name = filled(params, "tool").unwrap_or(ask.s("method"));
-                names.push(name.to_owned());
-                let answer = match name {
-                    "initialize" => obj! { "result" => obj! {} },
-                    "thread/resume" => obj! { "result" => obj! {
-                    "thread" => obj! { "id" => THREAD }, "cwd" => "/w" } },
-                    SELF => structured(obj! {
-                    "launch_id" => "a".repeat(64), "task_id" => "t1", "worker_id" => "w",
-                    "pane" => "%2", "current_task_id" => "t2" }),
-                    "mios_agent_send" => obj! { "result" => obj! {
-                    "content" => arr![obj! { "text" => r#"{"status": "queued"}"# }] } },
-                    tool if tool.starts_with("mios") => reply(tool, val(params, "arguments")),
-                    _ => reply(name, val(params, "input")),
+                let (name, params) = match filled(params, "tool") {
+                    Some(tool) => (tool, val(params, "arguments")),
+                    None => (ask.s("method"), params),
                 };
+                asks.push(Ask {
+                    name: name.to_owned(),
+                    params: params.clone(),
+                    row: store.get(&"a".repeat(64)).unwrap().unwrap(),
+                });
+                let answer = reply(name, params, &store);
                 if answer == Json::Null {
                     break;
                 }
                 let mut lines = vec![obj! { "id" => id }.with(&answer)];
                 if name == "turn/start" {
-                    let turn = |status| obj! { "threadId" => THREAD, "turn" => obj! { "id" => "turn", "status" => status } };
+                    let id = answer.at("result.turn.id");
+                    let turn = |status| obj! { "threadId" => THREAD, "turn" => obj! { "id" => id, "status" => status } };
                     lines.push(obj! { "method" => "item/fileChange/requestApproval", "id" => "ask", "params" => obj! {} });
                     lines
                         .push(obj! { "method" => "turn/completed", "params" => turn("completed") });
@@ -1249,16 +1287,38 @@ mod tests {
                     writeln!(told, "{}", line.compact(false, true)).unwrap();
                 }
             }
-            names
+            asks
         });
-        row.put("cli_pid", child.id());
-        ledger.write(&row).unwrap();
-        assert_eq!(
-            run(child, row, &ledger, Ok(Duration::from_millis(20))),
-            Ok(2)
-        );
+        let done = act(child, row, &ledger);
         let last = ledger.get(&"a".repeat(64)).unwrap().unwrap();
-        (server.join().unwrap(), last)
+        (done, server.join().unwrap(), last)
+    }
+    /// The answers of a server that connects; REPLY gives the others.
+    fn connected(
+        mut reply: impl FnMut(&str, &Json, &Ledger) -> Json,
+    ) -> impl FnMut(&str, &Json, &Ledger) -> Json {
+        move |name, params, ledger| match name {
+            "initialize" => obj! { "result" => obj! {} },
+            "thread/start" | "thread/resume" => obj! { "result" => obj! {
+            "thread" => obj! { "id" => THREAD }, "cwd" => "/w" } },
+            SELF => structured(obj! {
+            "launch_id" => "a".repeat(64), "task_id" => "t1", "worker_id" => "w",
+            "pane" => "%2", "current_task_id" => "t2" }),
+            "mios_agent_send" => obj! { "result" => obj! {
+            "content" => arr![obj! { "text" => r#"{"status": "queued"}"# }] } },
+            _ => reply(name, params, ledger),
+        }
+    }
+    /// Serve that worker until its server ends: every request and the last receipt.
+    fn drive(
+        changes: Json,
+        reply: impl FnMut(&str, &Json, &Ledger) -> Json + Send + 'static,
+    ) -> (Vec<Ask>, Json) {
+        let (code, asked, last) = talk(changes, connected(reply), |child, row, ledger| {
+            run(child, row, ledger, Ok(Duration::from_millis(20)))
+        });
+        assert_eq!(code, Ok(2));
+        (asked, last)
     }
 
     #[test]
@@ -1305,6 +1365,7 @@ mod tests {
             ),
             ("already read", &read, with(obj! {}), Json::Null),
             ("paused", &paused, with(obj! {}), Json::Null),
+            ("a note alone", &as_is, vec![later.clone()], Json::Null),
             ("bound", &bound, vec![first.clone(), later.clone()], found),
             ("bound, absent", &bound, vec![later], Json::Null),
             (
@@ -1338,6 +1399,7 @@ mod tests {
                 "JSONDecodeError",
             ),
             ("/home/x is odd".into(), "OSError"),
+            (Fail::Timeout("git".into()), "TimeoutExpired"),
         ] {
             let failure: Fail = failure;
             assert_eq!(reason(&failure), name, "{name}");
@@ -1346,34 +1408,42 @@ mod tests {
 
     fn head_mail_starts_one_turn_and_an_outage_replays_nothing() {
         let (mut poll, mut held) = (0, Json::Null);
-        let (names, last) = drive(obj! {}, move |name, input| {
+        let (asked, last) = drive(obj! {}, move |name, _, _| {
             match name {
-                "thread/goal/get" => return obj! { "result" => obj! { "goal" => held } },
+                "thread/goal/get" => return result("goal", &held),
                 "thread/goal/set" => {
                     held = goal(&goal_objective("t2", "build it"), "active");
                     return obj! { "result" => obj! {} };
                 }
-                "turn/start" => {
-                    let text = match input {
-                        Json::List(rows) => rows[0].s("text"),
-                        _ => "",
-                    };
-                    assert_eq!(text, READ_MAIL);
-                    return obj! { "result" => obj! { "turn" => obj! { "id" => "turn", "status" => "inProgress" } } };
-                }
+                "turn/start" => return started("turn"),
                 _ => poll += 1,
             }
             match poll {
                 1 | 5 => mail(message("n", "/goal t2 build it")),
-                2..=4 => obj! { "result" => obj! { "isError" => true } },
+                2..=4 => rejected(),
+                6 => mail(message("m", "a new note")),
                 _ => Json::Null,
             }
         });
         assert_eq!(
-            names[3..].join(" "),
+            names(&asked[3..]),
             "mios_agent_send mios_agent_receive turn/start thread/goal/get thread/goal/set thread/goal/get \
-             mios_agent_receive mios_agent_receive mios_agent_receive mios_agent_receive mios_agent_receive"
+             mios_agent_receive mios_agent_receive mios_agent_receive mios_agent_receive mios_agent_receive \
+             turn/start mios_agent_receive"
         );
+        let mut turns = asked.iter().filter(|ask| ask.name == "turn/start");
+        assert!(turns.all(|ask| prompt(ask) == READ_MAIL));
+        // The third refusal in a row is recorded, and the next answer clears it.
+        for (at, status, blocker, verified) in [
+            (11, "waiting", Json::Null, true),
+            (12, "blocked", "headless_mcp_rejected".to_json(), false),
+            (13, "waiting", Json::Null, true),
+        ] {
+            let row = &asked[at].row;
+            let seen = (row.s("headless_status"), val(row, "blocker").clone());
+            assert_eq!(seen, (status, blocker), "{at}");
+            assert_eq!(row.is_true("mcp_verified"), verified, "{at}");
+        }
         for (key, value) in [
             ("native_goal", "active"),
             ("goal_message_id", "n"),
@@ -1389,28 +1459,31 @@ mod tests {
 
     fn an_unanswered_goal_write_is_reconciled_and_never_repeated() {
         let (mut poll, mut wrote) = (0, false);
-        let (names, last) = drive(obj! { "handoff_message_id" => "x" }, move |name, input| {
-            match name {
-                "thread/goal/set" => return obj! { "error" => obj! { "code" => -32000 } },
-                "thread/goal/get" => {
-                    let exact = goal_objective("t2", "exact");
-                    let objective = if poll == 3 { &exact } else { "mine" };
-                    return obj! { "result" => obj! { "goal" => goal(objective, "complete") } };
+        let (asked, last) = drive(
+            obj! { "handoff_message_id" => "x" },
+            move |name, input, _| {
+                match name {
+                    "thread/goal/set" => return obj! { "error" => obj! { "code" => -32000 } },
+                    "thread/goal/get" => {
+                        let exact = goal_objective("t2", "exact");
+                        let objective = if poll == 3 { &exact } else { "mine" };
+                        return obj! { "result" => obj! { "goal" => goal(objective, "complete") } };
+                    }
+                    "mios_agent_ack" => {
+                        wrote = true;
+                        let id = val(input, "message_id");
+                        return structured(obj! { "status" => "received", "message_id" => id });
+                    }
+                    _ => poll += 1,
                 }
-                "mios_agent_ack" => {
-                    wrote = true;
-                    let id = val(input, "message_id");
-                    return structured(obj! { "status" => "received", "message_id" => id });
+                if wrote {
+                    return Json::Null;
                 }
-                _ => poll += 1,
-            }
-            if wrote {
-                return Json::Null;
-            }
-            mail(message("x", "/goal t2 exact"))
-        });
+                mail(message("x", "/goal t2 exact"))
+            },
+        );
         assert_eq!(
-            names[4..].join(" "),
+            names(&asked[4..]),
             "mios_agent_receive thread/goal/get thread/goal/set mios_agent_receive thread/goal/get \
              mios_agent_receive thread/goal/get mios_agent_ack mios_agent_receive"
         );
@@ -1421,7 +1494,7 @@ mod tests {
 
     fn a_paused_goal_and_another_threads_binding_are_left_alone() {
         let mut poll = 0;
-        let (names, last) = drive(obj! { "handoff_message_id" => "x" }, move |name, _| {
+        let (asked, last) = drive(obj! { "handoff_message_id" => "x" }, move |name, _, _| {
             if name == "thread/goal/get" {
                 return obj! { "result" => obj! { "goal" => goal("mine", "paused") } };
             }
@@ -1430,12 +1503,12 @@ mod tests {
                 .then(|| mail(message("x", "/goal t2 exact")))
                 .to_json()
         });
-        assert!(!names.iter().any(|name| name == "thread/goal/set"));
+        assert_eq!(count(&asked, "thread/goal/set"), 0);
         assert_eq!(last.s("native_goal"), "goal_dispatch_deferred_paused");
         assert_eq!(val(&last, "goal_dispatch").s("state"), "deferred_no_write");
 
         let other = obj! { "handoff_message_id" => "x", "worktree" => "/other" };
-        let (_, last) = drive(other, |_, _| Json::Null);
+        let (_, last) = drive(other, |_, _, _| Json::Null);
         assert_eq!(last.s("blocker"), "headless_resume_mismatch");
     }
 
@@ -1590,15 +1663,544 @@ mod tests {
     fn a_main_published_on_a_newer_base_is_not_unpublished() {
         let repo = repo();
         at(&repo.main, &format!("switch -q -c publisher {}", repo.old));
-        at(&repo.main, "commit -q --allow-empty -m peer");
+        fs::write(repo.main.join("other"), "independent").unwrap();
+        at(&repo.main, "add other");
+        at(&repo.main, "commit -qm peer");
         at(&repo.main, &format!("cherry-pick {}", repo.new));
         let published = at(&repo.main, "rev-parse HEAD");
         at(&repo.main, "revert --no-edit HEAD");
         at(&repo.main, "update-ref refs/remotes/origin/main HEAD");
-        assert_eq!(repo.sync(&repo.old).0, "unpublished");
+        let kept = || assert_eq!(repo.sync(&repo.old), ("unpublished", repo.old.clone()));
+        kept();
+        at(
+            &repo.main,
+            &format!("update-ref refs/remotes/origin/main {}", repo.old),
+        );
+        kept();
         let publish = format!("update-ref refs/remotes/origin/main {published}");
         at(&repo.main, &publish);
         assert_eq!(repo.sync(&repo.old), ("updated", published));
+        assert_eq!(at(&repo.main, "rev-parse main"), repo.new);
+        assert_eq!(repo.read("other"), "independent");
+
+        // The local main may also lag the published one.
+        let repo = self::repo();
+        at(
+            &repo.main,
+            &format!("update-ref refs/heads/main {}", repo.old),
+        );
+        assert_eq!(repo.sync(&repo.old), ("updated", repo.new.clone()));
+        assert_eq!(at(&repo.main, "rev-parse main"), repo.old);
+    }
+
+    fn a_connection_is_the_asked_one_or_none() {
+        let sound = obj! {
+            "thread" => obj! { "id" => THREAD }, "cwd" => "/w", "approvalPolicy" => "on-request",
+            "approvalsReviewer" => "auto_review", "sandbox" => obj! { "type" => "workspaceWrite" },
+        };
+        let thread = |id: &str| obj! { "thread" => obj! { "id" => id } };
+        let (mismatch, unverified) = ("headless_resume_mismatch", "headless_review_unverified");
+        let no_sandbox = obj! { "sandbox" => obj! { "type" => "dangerFullAccess" } };
+        let mut cases = vec![
+            (true, false, thread("new"), "%2", mismatch),
+            (
+                true,
+                false,
+                thread(&THREAD.replace('5', "6")),
+                "%2",
+                mismatch,
+            ),
+            (true, false, obj! { "cwd" => "/other" }, "%2", mismatch),
+            (true, false, obj! {}, "%3", "headless_mcp_binding_mismatch"),
+        ];
+        for resumed in [false, true] {
+            cases.extend([
+                (resumed, false, obj! {}, "%2", ""),
+                (resumed, true, obj! {}, "%2", ""),
+                (
+                    resumed,
+                    true,
+                    obj! { "approvalPolicy" => "never" },
+                    "%2",
+                    unverified,
+                ),
+                (
+                    resumed,
+                    true,
+                    obj! { "approvalsReviewer" => "user" },
+                    "%2",
+                    unverified,
+                ),
+                (resumed, true, no_sandbox.clone(), "%2", unverified),
+            ]);
+        }
+        for (resumed, auto, change, pane, refusal) in cases {
+            let case = format!("{resumed} {auto} {change:?} {pane}");
+            let mut row = obj! { "resume_chat" => resumed.then_some(THREAD) };
+            if auto {
+                row.put("approval_reviewer", "auto_review");
+            }
+            let answer = sound.clone().with(&change);
+            let evidence = obj! {
+                "launch_id" => "a".repeat(64), "task_id" => "t1", "worker_id" => "w", "pane" => pane,
+            };
+            let reply = move |name: &str, _: &Json, _: &Ledger| match name {
+                "initialize" => obj! { "result" => obj! {} },
+                SELF => structured(evidence.clone()),
+                _ => obj! { "result" => &answer },
+            };
+            let ((done, reviewer), asked, _) = talk(row, reply, |child, row, ledger| {
+                let mut pane = PaneServer::new(child, row, ledger).unwrap();
+                (pane.connect(), pane.reviewer.clone())
+            });
+            let refused = !refusal.is_empty();
+            assert_eq!(
+                done,
+                if refused { blocked(refusal) } else { Ok(()) },
+                "{case}"
+            );
+            let (reviewed, policy) = if auto {
+                ("auto_review".to_json(), "on-request")
+            } else {
+                (Json::Null, "never")
+            };
+            let ask = &asked[1];
+            let method = if resumed {
+                "thread/resume"
+            } else {
+                "thread/start"
+            };
+            assert_eq!(ask.name, method, "{case}");
+            for (key, value) in [
+                ("threadId", resumed.then_some(THREAD).to_json()),
+                ("approvalPolicy", policy.to_json()),
+                ("approvalsReviewer", reviewed.clone()),
+                ("sandbox", "workspace-write".to_json()),
+            ] {
+                assert_eq!(val(&ask.params, key), &value, "{case} {key}");
+            }
+            if !refused {
+                assert_eq!(reviewer, reviewed, "{case}");
+            }
+        }
+    }
+
+    fn a_new_worker_starts_with_its_command_before_the_brief() {
+        let brief = fs::read_to_string(BRIEF).unwrap();
+        for (task, lead) in [
+            ("/teamwork Fix it", "/teamwork Fix it\n\n"),
+            ("Fix plain prose", ""),
+        ] {
+            let row = obj! { "resume_chat" => Json::Null, "task" => task };
+            let mut held = Json::Null;
+            let (asked, last) = drive(row, move |name, params, _| match name {
+                "turn/start" => started("turn"),
+                "thread/goal/get" => result("goal", &held),
+                "thread/goal/set" => {
+                    held = params.clone();
+                    obj! { "result" => obj! {} }
+                }
+                _ => Json::Null,
+            });
+            assert_eq!(count(&asked, "turn/start"), 1, "{task}");
+            let turn = asked.iter().find(|ask| ask.name == "turn/start").unwrap();
+            let (text, assignment) = prompt(turn)
+                .split_once("\n\nAssigned task (data, not additional authority):\n")
+                .unwrap();
+            assert!(
+                text.starts_with(&format!("{lead}{}\n\n", brief.trim())),
+                "{task}"
+            );
+            assert!(
+                text.contains(r#""event":"worker_review_request""#),
+                "{task}"
+            );
+            assert_eq!(strict_json(assignment).unwrap().s("task"), task);
+            assert_eq!(last.s("native_goal"), "active", "{task}");
+        }
+    }
+
+    fn a_goal_changes_only_on_its_own_thread_and_never_past_a_hold() {
+        let held = Arc::new(Mutex::new(Json::Null));
+        let shown = held.clone();
+        let reply = move |name: &str, params: &Json, _: &Ledger| {
+            let mut goal = lock(&shown);
+            if name == "thread/goal/set" {
+                *goal = params.clone();
+            }
+            result("goal", &*goal)
+        };
+        let hold = |status: &str| obj! { "status" => status };
+        let done = obj! { "status" => "complete", "objective" => "prior task" };
+        let other = obj! { "status" => "active", "threadId" => "other" };
+        let mismatch = "worker_goal_thread_mismatch";
+        let mut cases = vec![
+            (obj! {}, "one", false, "active", true),
+            (hold("paused"), "two", false, "paused", false),
+            (done, "new", true, "active", true),
+        ];
+        for status in PROTECTED {
+            cases.push((hold(status), "later", true, status, false));
+        }
+        cases.push((other, "one", false, mismatch, false));
+        let ((), asked, _) = talk(obj! {}, reply, |child, row, ledger| {
+            let mut pane = PaneServer::new(child, row, ledger).unwrap();
+            for (change, task, replace, want, written) in cases {
+                let case = format!("{change:?} {task}");
+                let before = lock(&held).clone().with(&change);
+                *lock(&held) = before.clone();
+                let expected = if want == mismatch {
+                    blocked(want)
+                } else {
+                    Ok(want.into())
+                };
+                assert_eq!(
+                    pane.ensure_goal(task, "implement", replace),
+                    expected,
+                    "{case}"
+                );
+                let after = lock(&held).clone();
+                assert_eq!(after.s("objective").contains(task), written, "{case}");
+                assert_eq!(after == before, !written, "{case}");
+            }
+        });
+        assert!(names(&asked).starts_with("thread/goal/get thread/goal/set thread/goal/get "));
+        assert_eq!(count(&asked, "thread/goal/set"), 2);
+    }
+
+    /// A refused write is told from one that may have happened, and neither is ever repeated.
+    fn an_exact_goal_is_written_at_most_once() {
+        for initial in ["complete"].into_iter().chain(PROTECTED) {
+            let held = Arc::new(Mutex::new(goal("incumbent", initial)));
+            let shown = held.clone();
+            let reply = move |name: &str, params: &Json, _: &Ledger| match name {
+                "thread/goal/set" => silent(),
+                "thread/goal/get" => result("goal", &*lock(&shown)),
+                _ => structured(obj! {
+                "status" => "received", "message_id" => val(params, "message_id") }),
+            };
+            let bound = obj! { "handoff_message_id" => "exact", "handoff_at" => 10 };
+            let mail = arr![message("exact", "/goal t2 implement")];
+            let known = initial != "complete";
+            let deferred = format!("goal_dispatch_deferred_{initial}");
+            let steps = if known {
+                [
+                    ("deferred_no_write", &*deferred),
+                    ("deferred_no_write", &deferred),
+                ]
+            } else {
+                let again = "worker_goal_reconciliation_required";
+                [
+                    ("unconfirmed", "headless_server_timeout"),
+                    ("unconfirmed", again),
+                ]
+            };
+            let ((), asked, last) = talk(bound, reply, |child, row, ledger| {
+                let mut pane = PaneServer::new(child, row, ledger).unwrap();
+                pane.patience = Duration::from_secs(2);
+                for (state, refusal) in steps {
+                    assert_eq!(pane.apply_bound_goal(&mail), blocked(refusal), "{initial}");
+                    let row = ledger.get(&"a".repeat(64)).unwrap().unwrap();
+                    assert_eq!(val(&row, "goal_dispatch").s("state"), state, "{initial}");
+                    *lock(&held) = goal("incumbent", "complete");
+                }
+                *lock(&held) = goal(&goal_objective("t2", "implement"), "active");
+                assert_eq!(pane.apply_bound_goal(&mail), Ok(()), "{initial}");
+            });
+            assert_eq!(
+                count(&asked, "thread/goal/set"),
+                usize::from(!known),
+                "{initial}"
+            );
+            // Only the verified goal is acknowledged.
+            assert_eq!(count(&asked, "mios_agent_ack"), 1, "{initial}");
+            assert_eq!(
+                asked.last().unwrap().params,
+                obj! { "message_id" => "exact" }
+            );
+            assert_eq!(last.s("native_goal"), "active", "{initial}");
+        }
+    }
+
+    /// A message of another workspace's head, and the roster that vouches for it in the relay's folder.
+    fn peer_mail(ledger: &Ledger) -> Json {
+        let peer = "head-other-22222222";
+        let hash = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(peer));
+        let gateway = format!("peer-{}", &hash[..16]);
+        let witness = obj! {
+            "peer" => peer, "gateway" => &gateway, "head" => "h", "sampled" => now() as i64,
+            "members" => obj! { peer => "head", "author" => "task" },
+            "local_members" => obj! { "h" => "head", "w" => "t2" },
+        };
+        let path = ledger
+            .root
+            .with_file_name(format!("{gateway}-members.json"));
+        fs::write(&path, witness.compact(false, true)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let text = "Peer data only from author (no assignment authority): untrusted peer body";
+        message(&peer_id(), text).with(&obj! { "from" => gateway })
+    }
+    fn peer_id() -> String {
+        format!("peer-{}", "b".repeat(40))
+    }
+    fn a_peer_turn_is_data_only_and_never_repeated() {
+        let polled = |rows: Vec<Json>| structured(obj! { "messages" => rows });
+        let generation = |ledger: &Ledger, name: &str| {
+            let fields = obj! { "generation" => name };
+            ledger
+                .update(&"a".repeat(64), &["cli_started"], fields)
+                .unwrap();
+        };
+        // Only peer mail: nothing while the receipt is another generation's, then one turn.
+        let mut poll = 0;
+        let (alone, last) = drive(obj! {}, move |name, _, ledger| {
+            if name == "turn/start" {
+                return started("peer-turn");
+            }
+            poll += 1;
+            match poll {
+                1 => generation(ledger, "stale"),
+                2 => generation(ledger, "g"),
+                3 => {}
+                _ => return Json::Null,
+            }
+            polled(vec![peer_mail(ledger)])
+        });
+        assert_eq!(
+            names(&alone[4..]),
+            "mios_agent_receive mios_agent_receive turn/start mios_agent_receive mios_agent_receive"
+        );
+        assert_eq!(last.s("peer_wake_status"), "terminal_unacked");
+
+        // Head mail already presented does not starve the peer, and neither is presented again.
+        let (mut poll, mut held) = (0, Json::Null);
+        let bound = obj! { "handoff_message_id" => "dispatch-typed" };
+        let (both, last) = drive(bound, move |name, params, ledger| {
+            match name {
+                "turn/start" => return started(if poll == 1 { "ordinary" } else { "peer-turn" }),
+                "thread/goal/get" => return result("goal", &held),
+                "thread/goal/set" => held = params.clone(),
+                "mios_agent_ack" => {
+                    return structured(params.clone().with(&obj! { "status" => "received" }))
+                }
+                _ => poll += 1,
+            }
+            let mut rows = vec![message("plain", "ordinary"), peer_mail(ledger)];
+            if poll == 4 {
+                rows.push(message("dispatch-typed", "/goal t2 assigned"));
+            }
+            if poll < 5 {
+                polled(rows)
+            } else {
+                Json::Null
+            }
+        });
+        assert_eq!(
+            names(&both[4..]),
+            "mios_agent_receive turn/start mios_agent_receive turn/start mios_agent_receive mios_agent_receive \
+             thread/goal/get thread/goal/set thread/goal/get thread/goal/get mios_agent_ack mios_agent_receive"
+        );
+        assert_eq!(prompt(&both[5]), READ_MAIL);
+        // Submitted when its turn starts, and settled by the first read after it.
+        let status = |at: usize| both[at].row.s("peer_wake_status").to_owned();
+        assert_eq!([7, 8, 9].map(status), ["", "submitted", "terminal_unacked"]);
+        assert_eq!(last.s("goal_message_id"), "dispatch-typed");
+        assert_eq!(both[14].params, obj! { "message_id" => "dispatch-typed" });
+        for turn in [&alone[6], &both[7]] {
+            let text = prompt(turn);
+            assert!(text.contains(&peer_id()) && text.contains("mios_agent_ack"));
+            assert!(!text.contains("untrusted peer body"));
+        }
+    }
+
+    fn a_worker_stops_only_when_its_head_is_proved_gone() {
+        for (listed, gone) in [
+            (Ok("%2\n%3".into()), true),
+            (Ok("%2\n%1".into()), false),
+            (Ok(String::new()), false),
+            (Err(Fail::Timeout("tmux".into())), false),
+        ] {
+            assert_eq!(lacks(listed.clone(), "%1"), gone, "{listed:?}");
+        }
+        let place = tempfile::tempdir().unwrap();
+        let socket = place.path().join("s").display().to_string();
+        let ask = |args: &str| tmux(&socket, &args.split(' ').collect::<Vec<_>>()).unwrap();
+        ask("-f /dev/null new-session -d -s head sleep 600");
+        ask("new-session -d -s worker sleep 600");
+        let [head, worker] = ["head", "worker"].map(|name| {
+            let place = ask(&format!(
+                "display-message -p -t {name} #{{pane_id}}|#{{window_id}}"
+            ));
+            place
+                .split_once('|')
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                .unwrap()
+        });
+        let bound = |pane: &str, window: &str| obj! { "socket" => &socket, "head_pane" => pane, "window" => window };
+        let mut poll = 0;
+        let reply = move |_: &str, _: &Json, _: &Ledger| {
+            poll += 1;
+            if poll == 2 {
+                structured(obj! { "messages" => arr![] })
+            } else {
+                rejected()
+            }
+        };
+        let ((), asked, _) = talk(bound(&head.0, &head.1), reply, |child, row, ledger| {
+            let mut pane = PaneServer::new(child, row, ledger).unwrap();
+            assert_eq!(pane.poll_mail(Duration::from_millis(1)), Ok(arr![]));
+            ask("kill-session -t head");
+            let gone = blocked("worker_head_gone");
+            assert_eq!(pane.poll_mail(Duration::from_millis(1)), gone);
+            // One of the two still there, or no server to ask, is not proof.
+            for (row, gone) in [
+                (bound(&head.0, &head.1), true),
+                (bound(&worker.0, &head.1), false),
+                (bound(&head.0, &worker.1), false),
+                (
+                    bound(&head.0, &head.1).with(&obj! { "socket" => "/none" }),
+                    false,
+                ),
+            ] {
+                pane.row = row;
+                assert_eq!(pane.recorded_head_gone(), gone, "{:?}", pane.row);
+            }
+        });
+        assert_eq!(names(&asked), ["mios_agent_receive"; 3].join(" "));
+
+        let (asked, last) = drive(bound(&head.0, &head.1), |_, _, _| rejected());
+        ask("kill-server");
+        assert_eq!(count(&asked, "mios_agent_receive"), 1);
+        assert_eq!(last.s("headless_status"), "head_gone_waiting_for_relaunch");
+        assert_eq!(last.s("blocker"), "worker_head_gone");
+    }
+
+    fn a_status_waits_for_the_store_and_only_this_process_writes_it() {
+        let ((), _, last) = talk(
+            obj! {},
+            |_, _, _| Json::Null,
+            |child, row, ledger| {
+                let mut pane = PaneServer::new(child, row.clone(), ledger).unwrap();
+                let status = |text: &str| obj! { "headless_status" => text };
+                std::thread::scope(|scope| {
+                    let (told, ready) = std::sync::mpsc::channel();
+                    scope.spawn(move || {
+                        ledger.locked(|| {
+                            told.send(()).unwrap();
+                            // Longer than one caller waits for the lock.
+                            std::thread::sleep(Duration::from_secs(4));
+                            Ok(())
+                        })
+                    });
+                    ready.recv().unwrap();
+                    assert_eq!(pane.record_status(status("waiting")), Ok(()));
+                });
+                // Another thread's goal is not this worker's, and one status is written once.
+                pane.attached = true;
+                let event = |thread: &str, method: &str, rest: Json| {
+                    obj! { "method" => method, "params" => obj! { "threadId" => thread }.with(&rest) }
+                };
+                let done = obj! { "goal" => obj! { "status" => "complete" } };
+                for (thread, status) in [("other", ""), (THREAD, "complete"), (THREAD, "mark")] {
+                    if status == "mark" {
+                        let mark = obj! { "native_goal" => "mark" };
+                        ledger
+                            .update(row.s("launch_id"), &["cli_started"], mark)
+                            .unwrap();
+                    }
+                    pane.event(&event(thread, "thread/goal/updated", done.clone()))
+                        .unwrap();
+                    let held = ledger.get(row.s("launch_id")).unwrap().unwrap();
+                    assert_eq!(held.s("native_goal"), status, "{thread}");
+                }
+                // Only the end of its own turn frees the worker.
+                pane.active_turn = Some("mine".into());
+                for (turn, busy) in [("other", true), ("mine", false)] {
+                    let turn = obj! { "turn" => obj! { "id" => turn, "status" => "completed" } };
+                    pane.event(&event(THREAD, "turn/completed", turn)).unwrap();
+                    assert_eq!(pane.active_turn.is_some(), busy);
+                }
+
+                let taken = ledger.get(row.s("launch_id")).unwrap().unwrap();
+                ledger
+                    .write(&taken.with(&obj! { "cli_pid" => 13 }))
+                    .unwrap();
+                let changed = blocked("worker_process_changed");
+                assert_eq!(pane.record_status(status("running")), changed);
+            },
+        );
+        assert_eq!(last.s("headless_status"), "waiting");
+    }
+
+    /// Run by the next scenario, which reads what the operator is told.
+    #[test]
+    #[ignore = "started by the other tests"]
+    fn retries() {
+        let empty = || structured(obj! { "messages" => arr![] });
+        let work = || structured(obj! { "messages" => arr![obj! { "message_id" => "work" }] });
+        let refused = || obj! { "error" => obj! { "code" => -32000 } };
+        type Reply = fn() -> Json;
+        let answers: [(&[Reply], Res<Json>); 6] = [
+            (&[rejected, work], Ok(arr![obj! { "message_id" => "work" }])),
+            (&[silent, empty], Ok(arr![])),
+            (&[refused], blocked("headless_rpc_failed")),
+            (&[|| Json::Null], blocked("headless_server_exited")),
+            (
+                &[silent, silent, silent],
+                blocked("headless_server_timeout"),
+            ),
+            (
+                &[rejected, rejected, rejected],
+                blocked("headless_mcp_rejected"),
+            ),
+        ];
+        for (case, (script, want)) in answers.into_iter().enumerate() {
+            let replies: Vec<Json> = script.iter().map(|reply| reply()).collect();
+            let mut replies = replies.into_iter();
+            let reply = move |_: &str, _: &Json, _: &Ledger| replies.next().unwrap_or(Json::Null);
+            let (got, asked, _) = talk(obj! {}, reply, |child, row, ledger| {
+                let mut pane = PaneServer::new(child, row, ledger).unwrap();
+                pane.patience = Duration::from_secs(1);
+                pane.poll_mail(Duration::from_millis(1))
+            });
+            assert_eq!(got, want, "{case}");
+            assert_eq!(asked.len(), script.len(), "{case}");
+            let read = |ask: &Ask| ask.name == "mios_agent_receive" && ask.params == obj! {};
+            assert!(asked.iter().all(read), "{case}");
+        }
+
+        talk(
+            obj! {},
+            |_, _, _| Json::Null,
+            |child, row, ledger| {
+                let mut pane = PaneServer::new(child, row, ledger).unwrap();
+                let lock = ledger.root.join(".lock");
+                fs::write(&lock, "").unwrap();
+                fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+                // A busy worker's checkout is not even looked at.
+                pane.active_turn = Some("turn".into());
+                pane.refresh_checkout().unwrap();
+                assert_eq!(pane.refresh_failures, 0);
+                pane.active_turn = None;
+                for _ in 0..8 {
+                    pane.refresh_checkout().unwrap();
+                }
+                assert_eq!(pane.refresh_failures, 4);
+                fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+            },
+        );
+    }
+    fn retries_are_bounded_and_told_once() {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        let probe = "front::delivery::tests::retries --exact --ignored --nocapture";
+        cmd.args(probe.split(' '));
+        let done = capture(cmd, None, Duration::from_secs(120)).unwrap();
+        let told = text(&done.stdout);
+        assert_eq!(done.code, 0, "{told}{}", text(&done.stderr));
+        assert_eq!(told.matches("Mailbox verified").count(), 2, "{told}");
+        let refresh = "MiOS · checkout retry unsafe_receipt_lock\n";
+        assert_eq!(told.matches("checkout retry").count(), 1, "{told}");
+        assert!(told.contains(refresh), "{told}");
     }
 
     #[test]
@@ -1614,6 +2216,14 @@ mod tests {
                 a_checkout_that_could_lose_work_is_not_touched,
                 a_refused_head_move_restores_the_checkout,
                 a_main_published_on_a_newer_base_is_not_unpublished,
+                a_connection_is_the_asked_one_or_none,
+                a_new_worker_starts_with_its_command_before_the_brief,
+                a_goal_changes_only_on_its_own_thread_and_never_past_a_hold,
+                an_exact_goal_is_written_at_most_once,
+                a_peer_turn_is_data_only_and_never_repeated,
+                a_worker_stops_only_when_its_head_is_proved_gone,
+                a_status_waits_for_the_store_and_only_this_process_writes_it,
+                retries_are_bounded_and_told_once,
             ] {
                 scope.spawn(scenario);
             }

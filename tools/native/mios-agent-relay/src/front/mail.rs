@@ -809,6 +809,13 @@ mod tests {
         assert_eq!(head_inbox_page(page.clone(), 40), json(two));
         assert_eq!(head_inbox_page(page.clone(), 1).int("remaining"), Some(2));
         assert_eq!(head_inbox_page(page.clone(), 1000), page);
+        let none = obj! { "messages" => arr![] };
+        assert_eq!(head_inbox_page(none.clone(), INBOX_PAGE_BYTES), none);
+        let long = |id: &str| obj! { "message_id" => id, "message" => "λ".repeat(1400) };
+        let full =
+            obj! { "messages" => arr![long("0"), long("1"), long("2")], "agent_id" => "head" };
+        let first = obj! { "messages" => arr![long("0")], "agent_id" => "head", "remaining" => 2 };
+        assert_eq!(head_inbox_page(full, INBOX_PAGE_BYTES), first);
 
         let claims = [
             obj! { "id" => "a", "number" => 11 },
@@ -846,6 +853,16 @@ mod tests {
         assert!(plan.has("objective") && !plan.has("reason"));
         for (change, given, reason) in [
             (obj! {}, "peer_claim", "peer_claim"),
+            (obj! {}, "paused", "paused"),
+            (obj! {}, "running", "running"),
+            (obj! {}, "unread_mail", "unread_mail"),
+            (obj! {}, "native_goal_blocked", "native_goal_blocked"),
+            (obj! {}, "review_handoff", "review_handoff"),
+            (
+                obj! { "checkout_status" => "staged" },
+                "",
+                "review_checkout",
+            ),
             (
                 obj! { "native_goal" => "complete" },
                 "",
@@ -862,6 +879,10 @@ mod tests {
                 "{change:?}"
             );
         }
+
+        let unclaimed = recovery_entry(&row, &obj! {}, "", &inbox);
+        assert_eq!(unclaimed.s("reason"), "review_claim");
+        assert!(!unclaimed.has("objective"));
 
         let tool = |name: &str| {
             obj! {
@@ -900,6 +921,23 @@ mod tests {
             Some(&arr!["worker", "task", "objective", "id", "action"])
         );
         assert_eq!(HEAD_ONLY_TOOLS, [head[6].s("name"), head[7].s("name")]);
+        let fields = [
+            "to",
+            "message",
+            "message_id",
+            "agent_id",
+            "token",
+            "kind",
+            "workspace_id",
+        ];
+        let properties = Json::Dict(fields.map(|key| (key.to_owned(), obj! {})).into());
+        let schema = obj! { "properties" => properties, "required" => fields };
+        let send = obj! { "name" => "mios_agent_send", "inputSchema" => schema };
+        let send = worker_rows(vec![send]).unwrap();
+        let kept = send[0].at("inputSchema.properties").unwrap().rows().iter();
+        let kept: Vec<_> = kept.map(|row| row.0.as_str()).collect();
+        assert_eq!(kept, ["to", "message", "message_id"]);
+        assert_eq!(send[0].at("inputSchema.required"), Some(&kept.to_json()));
         let worker = worker_rows(rows()).unwrap();
         let names: Vec<_> = worker.iter().map(|row| row.s("name")).collect();
         assert_eq!(names, [SELF, "mios_agent_ack", "mios_agent_list", "other"]);
@@ -983,11 +1021,13 @@ mod tests {
                 0o600,
             );
         };
-        let has_old = || {
+        let has_old = |node: &str| {
             let Json::List(rows) = peer_rosters(dir.path(), None).unwrap() else {
                 panic!()
             };
-            rows.iter().any(|row| row.s("peer") == "head-a-old")
+            let listed = |peer: &str| rows.iter().any(|row| row.s("peer") == peer);
+            assert!(node.is_empty() || listed(&format!("head-{node}-new")));
+            listed("head-a-old")
         };
         roster("old", 99.0, "a", "local", &["w", "z"]);
         for (ago, node, head, members, listed) in [
@@ -995,10 +1035,11 @@ mod tests {
             (1.0, "b", "local", &["w", "z"], true),
             (1.0, "a", "other", &["w", "z"], true),
             (1.0, "a", "local", &["w"], true),
+            (-5.0, "a", "local", &["w", "z"], true),
             (1.0, "a", "local", &["w", "z"], false),
         ] {
             roster("new", ago, node, head, members);
-            assert_eq!(has_old(), listed, "{ago} {node} {head} {members:?}");
+            assert_eq!(has_old(node), listed, "{ago} {node} {head} {members:?}");
         }
         assert_eq!(peer_rosters(dir.path(), Some("other")).unwrap(), arr![]);
         // The first complete successor settles it, before a later damaged roster is read.
@@ -1107,6 +1148,9 @@ mod tests {
         ] {
             assert!(woken(&row, 0o600).is_empty(), "{row:?}");
         }
+        save(dir.path(), &gateway, "{", 0o600);
+        let damaged = peer_wake_ids(dir.path(), &worker, &arr![note.clone()], 100.0);
+        assert_eq!(damaged, Ok(vec![]));
         save(dir.path(), &gateway, &record.dumps(false, true), 0o600);
         link(dir.path(), &gateway);
         let ids = peer_wake_ids(dir.path(), &worker, &arr![note], 100.0);
