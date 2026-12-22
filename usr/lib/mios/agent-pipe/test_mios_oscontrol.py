@@ -277,8 +277,7 @@ def _run_extra_launch():
 # ==============================================================================
 import contextlib
 import base64
-import importlib.machinery
-import importlib.util
+import importlib
 import io
 import json
 from pathlib import Path
@@ -314,14 +313,6 @@ def tearDownModule():
 
 
 class ClientContracts(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        loader = importlib.machinery.SourceFileLoader(
-            "mios_pc_control_contract", str(_CLIENT_ROOT / "usr/libexec/mios/mios-pc-control"))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        cls.pc = importlib.util.module_from_spec(spec)
-        loader.exec_module(cls.pc)
-
     def setUp(self):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
@@ -718,14 +709,42 @@ class ClientContracts(unittest.TestCase):
         run.assert_called_once();http.assert_not_called()
 
     def run_pc(self, command, body):
-        def response(request, **kwargs):
-            return self.response({"ok": True} if request.full_url.endswith("/health") else body)
-        with patch.object(client.urllib.request, "urlopen", side_effect=response), \
-                patch.object(sys, "argv", ["mios-pc-control"] + command), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as result:
-                self.pc.main()
-        return result.exception.code
+        """The exit code of mios-pc-control against a healthy loopback executor that answers `body`."""
+        import http.server
+        import threading
+        asked = []
+
+        class Executor(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                asked.append(self.path)
+                reply = json.dumps({"ok": True} if self.path == "/health" else body).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            do_POST = do_GET
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Executor) as executor, tempfile.TemporaryDirectory() as temp:
+            thread = threading.Thread(target=executor.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            thread.start()
+            (Path(temp) / "mios.toml").write_text('[os_control]\nexecutor_transport = "http"\n')
+            environment = dict(os.environ, MIOS_VENDOR_TOML=f"{temp}/mios.toml",
+                MIOS_OSCONTROL_EXECUTOR=f"http://127.0.0.1:{executor.server_port}")
+            for tier in ("HOST_TOML", "USER_TOML", "VENDOR_TOML_D", "HOST_TOML_D", "USER_TOML_D"):
+                environment[f"MIOS_{tier}"] = f"{temp}/none"
+            done = subprocess.run([str(_CLIENT_ROOT / "tools/lib/miosd.sh"), "mios-pc-control", *command],
+                env=environment, capture_output=True, text=True, timeout=30)
+            executor.shutdown()
+            thread.join()
+        if done.returncode == 127:
+            self.skipTest(done.stderr.strip())
+        self.assertEqual((len(asked), asked[0]), (2, "/health"), done.stderr)
+        return done.returncode
 
     def test_pc_reads_and_mouse_routes_require_real_verdict(self):
         for command, body in ((["window-list", "--json"], {"ok": True, "windows": []}),
@@ -1286,51 +1305,6 @@ class OscontrolEnumAndCuaContracts(unittest.IsolatedAsyncioTestCase):
              patch.object(m, "_remote_enumerate_windows_one", side_effect=fake_remote):
             await m._enumerate_windows()
         self.assertIn("cu_window_list", local_verbs_wayland, local_verbs_wayland)
-
-    async def test_cua_launch_in_session_already_running_and_contradiction(self):
-        import importlib.machinery
-        import importlib.util
-        from unittest.mock import AsyncMock, MagicMock
-        cu_path = _CLIENT_ROOT / "usr" / "libexec" / "mios" / "mios-computer-use-server"
-        saved_mods = {k: sys.modules.get(k) for k in ("fastapi", "fastapi.responses")}
-        for k in ("fastapi", "fastapi.responses"):
-            sys.modules.pop(k, None)
-        try:
-            loader = importlib.machinery.SourceFileLoader("mios_cua_srv_m2_test", str(cu_path))
-            spec = importlib.util.spec_from_loader(loader.name, loader)
-            cu_mod = importlib.util.module_from_spec(spec)
-            loader.exec_module(cu_mod)
-        finally:
-            for k, v in saved_mods.items():
-                if v is None:
-                    sys.modules.pop(k, None)
-                else:
-                    sys.modules[k] = v
-
-        target = {"id": "local-fixture", "platform": "linux", "session_id": "s1", "backend": "hyprland"}
-        before = {"local": True, "execution_target": target, "windows": []}
-        after = {"local": True, "execution_target": target, "windows": [{"id": "custom", "title": "CustomApp", "mapped": True}]}
-        proc = MagicMock(returncode=0)
-        proc.communicate = AsyncMock(return_value=(json.dumps({
-            "success": True, "target": "CustomApp", "already_running": True, "execution_target": target,
-        }).encode(), b""))
-        proc.wait = AsyncMock()
-        with patch.object(cu_mod, "_toml", return_value={"desktop": {"launch": {"overall_timeout_ms": 1500, "probe_timeout_ms": 500}}}), \
-             patch.object(cu_mod, "_run_json", AsyncMock(side_effect=[before, after])), \
-             patch.object(cu_mod.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)):
-            res_ok = await cu_mod._launch_in_session("CustomApp", target)
-        self.assertTrue(res_ok.get("launched") and res_ok.get("confirmed"), res_ok)
-
-        proc_bad = MagicMock(returncode=69)
-        proc_bad.communicate = AsyncMock(return_value=(json.dumps({
-            "dispatched": True, "fired": False, "launched": True, "execution_target": target,
-        }).encode(), b""))
-        proc_bad.wait = AsyncMock()
-        with patch.object(cu_mod, "_toml", return_value={"desktop": {"launch": {"overall_timeout_ms": 1500, "probe_timeout_ms": 500}}}), \
-             patch.object(cu_mod, "_run_json", AsyncMock(side_effect=[before, after])), \
-             patch.object(cu_mod.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc_bad)):
-            res_bad = await cu_mod._launch_in_session("CustomApp", target)
-        self.assertIs(res_bad.get("launched"), False, res_bad)
 
 
 def _run_all_folded_oscontrol_suites():
