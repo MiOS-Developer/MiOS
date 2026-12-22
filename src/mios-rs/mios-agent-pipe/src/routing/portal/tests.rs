@@ -103,6 +103,14 @@ fn a_request_is_signed_in_by_cookie_bearer_or_gate() {
     let with_cookie = parts(&[("cookie", &cookie)], here());
     let with_bearer = parts(&[("authorization", &bearer)], here());
     assert!(portal_authed(&app, &with_cookie) && websocket_authed(&app, &with_cookie));
+    // A proxy may pass the cookies on in several headers.
+    let several = [("cookie", "a=1; mios_portal=old"), ("cookie", &cookie)];
+    assert!(portal_authed(&app, &parts(&several, here())));
+    let unclosed = cookie.replace("mios_portal=", "mios_portal=\"");
+    assert!(!portal_authed(
+        &app,
+        &parts(&[("cookie", &unclosed)], here())
+    ));
     assert!(portal_authed(&app, &with_bearer) && !websocket_authed(&app, &with_bearer));
     // Of several Cookie headers the last cookie counts; a quote in the header hides the cookie before it.
     let own = format!("mios_portal={token}");
@@ -217,6 +225,24 @@ async fn nothing_private_opens_without_a_sign_in() {
         place(&ask(&app, "/portal/proxy/9302", &own, "").await),
         (307, "/portal/proxy/9302/")
     );
+    assert_eq!(
+        place(&ask(&app, "/portal/proxy/9302.0", &own, "").await),
+        (307, "/portal/proxy/9302/")
+    );
+    // The last cookie of a name counts, in whichever Cookie header it is.
+    let good = format!("mios_portal={}", portal_make_token(&app, "op", None));
+    for (cookies, status) in [
+        ([good.as_str(), "mios_portal=x"], 401),
+        (["mios_portal=x", &good], 404),
+    ] {
+        let own = cookies.map(|cookie| ("cookie", cookie));
+        let answer = ask(&app, "/portal/proxy/1/x", &own, "").await;
+        assert_eq!(answer.status(), status);
+    }
+    for path in ["/portal/proxy//x", "/portal/proxy/9302/a%0Ab"] {
+        let nothing = ask(&app, path, &own, "").await;
+        assert_eq!(text(nothing).await, r#"{"detail":"Not Found"}"#, "{path}");
+    }
     assert_eq!(place(&ask(&app, "/login?e=1", &own, "").await), (303, "/"));
     for path in ["/portal/terminal/9302", "/portal/service/1"] {
         assert_eq!(ask(&app, path, &own, "").await.status(), 404, "{path}");

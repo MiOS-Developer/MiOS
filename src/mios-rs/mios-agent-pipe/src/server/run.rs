@@ -27,6 +27,7 @@ use crate::{
         portal::{self, Portal, PortalServices},
         portal_app, portal_glass, portal_home,
         portal_person::{self, PeerGuard},
+        portal_proxy::{quote, unquote},
         refine,
         routing::RoutingDomains,
         swarm, toolsearch,
@@ -489,9 +490,8 @@ async fn http_routes_only(request: Request, next: Next) -> Response {
 /// has, the router refuses it and names every method of the path.
 async fn refuse_head(mut request: Request) -> Request {
     let path = request.uri().path();
-    let served = is_proxied(path)
-        || matches!(path, "/openapi.json" | "/redoc")
-        || path.starts_with("/docs");
+    let served =
+        is_proxied(path) || matches!(path, "/openapi.json" | "/redoc") || path.starts_with("/docs");
     if request.method() == Method::HEAD && !served {
         *request.method_mut() = Method::TRACE;
     }
@@ -522,7 +522,8 @@ fn method_not_allowed() -> Response {
     response
 }
 
-/// axum writes "GET,HEAD" for every GET route; HEAD is refused on these, so it is not offered.
+/// axum writes "GET,HEAD" for every GET route; HEAD is refused on these, so it is not offered. What is passed on to
+/// another service takes HEAD, and is alone in taking OPTIONS.
 async fn tidy_allow(mut response: Response) -> Response {
     if response.extensions().get::<OwnRefusal>().is_none() {
         return response;
@@ -535,7 +536,7 @@ async fn tidy_allow(mut response: Response) -> Response {
             methods
                 .split(',')
                 .map(str::trim)
-                .filter(|method| *method != "HEAD")
+                .filter(|method| *method != "HEAD" || methods.contains("OPTIONS"))
                 .collect::<Vec<_>>()
                 .join(", ")
         })
@@ -797,6 +798,21 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     let _ = gone.await;
 }
 
+/// The address with its path as routes and gates read it: percent-encoding undone once, so that "%2F" separates and a
+/// byte that is no UTF-8 becomes U+FFFD. A whole URL, which only a proxy is asked for, is a path that nothing serves.
+/// None when nothing changes.
+fn plain_path(uri: &Uri) -> Option<Uri> {
+    if uri.authority().is_some() {
+        return format!("/{uri}").parse().ok();
+    }
+    let path = quote(&unquote(uri.path()), "/:@!$&'()*+,;=");
+    if !uri.path().contains('%') || path == uri.path() {
+        return None;
+    }
+    let query = uri.query().map(|query| format!("?{query}"));
+    format!("{path}{}", query.unwrap_or_default()).parse().ok()
+}
+
 async fn answer(
     serving: &Arc<Serving>,
     mut scope: Scope,
@@ -808,11 +824,11 @@ async fn answer(
         (StatusCode::BAD_REQUEST, close, why).into_response()
     };
     let mut hosts = request.headers().get_all(header::HOST).iter();
-    if hosts.next().is_none() && request.version() == Version::HTTP_11 || hosts.next().is_some() {
-        return refused("Invalid HTTP request received.");
-    }
-    let (path, query) = (request.uri().path(), request.uri().query());
-    if !path.is_ascii() || !query.unwrap_or_default().is_ascii() {
+    let target = request.uri().path_and_query();
+    if hosts.next().is_none() && request.version() == Version::HTTP_11
+        || hosts.next().is_some()
+        || target.is_some_and(|target| !target.as_str().is_ascii())
+    {
         return refused("Invalid HTTP request received.");
     }
     let websocket = is_websocket(request.headers());
@@ -820,7 +836,7 @@ async fn answer(
         return refused("Failed to open a WebSocket connection.");
     }
     let mut request = request.map(Body::new);
-    if let Some(uri) = plain_uri(request.uri()) {
+    if let Some(uri) = plain_path(request.uri()) {
         *request.uri_mut() = uri;
     }
     if websocket {
@@ -857,39 +873,6 @@ async fn answer(
             .or_insert(HeaderValue::from_static("text/plain"));
     }
     response
-}
-
-/// The address the gates and routes see where it is not the one sent: an escaped letter, digit or `-._~:@` of the path
-/// is that character, and a whole URL is a path that nothing serves. An escaped `/`, `?`, `#` or `%` stays escaped.
-fn plain_uri(uri: &Uri) -> Option<Uri> {
-    if uri.authority().is_some() {
-        return format!("/{uri}").parse().ok();
-    }
-    let path = uri.path();
-    if !path.contains('%') {
-        return None;
-    }
-    let mut pieces = path.split('%');
-    let mut plain = pieces.next()?.to_owned();
-    for piece in pieces {
-        let escaped = piece
-            .get(..2)
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escaped.map(char::from) {
-            Some(c) if c.is_ascii_alphanumeric() || "-._~:@".contains(c) => {
-                plain.push(c);
-                plain.push_str(&piece[2..]);
-            }
-            _ => {
-                plain.push('%');
-                plain.push_str(piece);
-            }
-        }
-    }
-    if let Some(query) = uri.query() {
-        plain = format!("{plain}?{query}");
-    }
-    plain.parse().ok()
 }
 
 #[cfg(test)]
@@ -1103,19 +1086,19 @@ mod tests {
     fn the_gates_and_routes_see_a_plain_path() {
         for (sent, seen) in [
             ("/%6cogin?a=%6c", "/login?a=%6c"),
-            ("/v1/%61gents%2F", "/v1/agents%2F"),
-            ("/%2541%3f%%4", "/%2541%3f%%4"),
-            ("/a%2e%2E/%+1/%é", "/a../%+1/%é"),
+            ("/v1/%61gents%2F", "/v1/agents/"),
+            ("/%2541%3f%%4", "/%2541%3F%25%254"),
+            ("/a%2e%2E/%+1/%ff", "/a../%25+1/%EF%BF%BD"),
             (
                 "http://127.0.0.1:1/health?x=1",
                 "/http://127.0.0.1:1/health?x=1",
             ),
         ] {
             let uri: Uri = sent.parse().unwrap();
-            assert_eq!(plain_uri(&uri).unwrap(), seen, "{sent}");
+            assert_eq!(plain_path(&uri).unwrap(), seen, "{sent}");
         }
         for kept in ["/login?a=%6c", "*", "/"] {
-            assert_eq!(plain_uri(&kept.parse().unwrap()), None, "{kept}");
+            assert_eq!(plain_path(&kept.parse().unwrap()), None, "{kept}");
         }
     }
 
@@ -1507,6 +1490,10 @@ mod tests {
         };
         let size = |body: axum::body::Bytes| async move { body.len().to_string() };
         let router = Router::new()
+            .route(
+                "/at/{*path}",
+                get(|uri: Uri| async move { uri.to_string() }),
+            )
             .route("/who", get(who))
             .route("/size", post(size))
             .route(
@@ -1529,6 +1516,14 @@ mod tests {
         let body = |answer: String| answer.split_once("\r\n\r\n").unwrap().1.to_owned();
 
         let tcp = || TcpStream::connect(running.address);
+        for (path, seen) in [
+            ("/at%2Fa%20%e9/%252e?%2F", "/at/a%20%EF%BF%BD/%252e?%2F"),
+            ("/at/a`b?q=\"c\"<%0a", "/at/a%60b?q=%22c%22%3C%0a"),
+            ("/at/\u{e9}", "Invalid HTTP request received."),
+        ] {
+            let answer = exchange(tcp().await.unwrap(), &ask(path)).await;
+            assert_eq!(body(answer), seen);
+        }
         let seen: Value =
             serde_json::from_str(&body(exchange(tcp().await.unwrap(), &ask("/who")).await))
                 .unwrap();
@@ -1566,7 +1561,10 @@ mod tests {
         // A refusal of the request line reaches no handler; a whole address names no route.
         for (target, status) in [("/who?a=\u{e9}", 400), ("http://x/who", 404)] {
             let answer = exchange(tcp().await.unwrap(), &ask(target)).await;
-            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{answer}"
+            );
         }
         let many = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}\r\n",
@@ -1630,10 +1628,7 @@ mod tests {
         let answer = exchange(stream, &text).await;
         assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
-        assert!(
-            answer.contains("content-type: text/plain\r\n"),
-            "{answer}"
-        );
+        assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
         running.stop().await;
     }
 
