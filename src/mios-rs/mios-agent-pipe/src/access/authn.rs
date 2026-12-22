@@ -119,7 +119,7 @@ fn caller_key(app: &Arc<App>, token: &str) -> Option<Value> {
     };
     if cache.0 != Some(changed) {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string());
-        if let Ok(data) = text.and_then(|text| py::loads(&text)) {
+        if let Ok(data) = text.and_then(|text| py::loads_ids(&text)) {
             let held = data.get("keys").cloned().unwrap_or(data);
             *cache = (Some(changed), held);
         }

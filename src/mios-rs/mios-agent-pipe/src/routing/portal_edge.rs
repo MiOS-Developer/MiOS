@@ -204,7 +204,7 @@ fn ttyd_page(html_h: &[u8], data: &Value) -> Result<String, String> {
     }
     let page = portal_settings::gzip(&["-d"], &raw)
         .and_then(|page| String::from_utf8(page).ok())
-        .ok_or("ttyd html.h: index_html[] is not a gzipped UTF-8 page")?;
+        .ok_or("ttyd html.h: index_html[] is not a gzipped UTF-8 page, or gzip cannot run")?;
     let hits = page.matches(TTYD_ANCHOR).count();
     if hits != 1 {
         let anchor = py::repr_str(TTYD_ANCHOR);
@@ -441,16 +441,19 @@ fn word(arg: &str) -> Word<'_> {
         ["--help"] => Word::Option(HELP_OPTION, value),
         [name] => Word::Option(name, value),
         [_, ..] => Word::Ambiguous(found.join(", ")),
-        [] if arg.contains(' ') || is_number(&arg[1..]) => Word::Plain,
+        // One dash before a `=` begins every option.
+        [] if name == "-" => {
+            let all: Vec<&str> = ["-h"].into_iter().chain(names()).collect();
+            Word::Ambiguous(all.join(", "))
+        }
+        [] if arg.contains(' ') || is_number(arg) => Word::Plain,
         [] => Word::Unknown,
     }
 }
 
-/// `1`, `1.5` or `.5`
-fn is_number(text: &str) -> bool {
-    let digits = |part: &str| part.chars().all(|c| c.is_ascii_digit());
-    let (whole, part) = text.rsplit_once('.').unwrap_or(("", text));
-    digits(whole) && digits(part) && !part.is_empty()
+/// `-1`, `-1.5` or `-.5`, in any script's digits and with a line break at its end, as argparse has it
+fn is_number(arg: &str) -> bool {
+    pattern(r"^-(\d+|\d*\.\d+)\n?$").is_ok_and(|number| number.is_match(arg))
 }
 
 /// The command line as argparse reads it; None asks for the help.
@@ -768,8 +771,13 @@ mod tests {
         assert!(Path::new(&at("ttyd/index.html")).exists());
         assert_eq!(cli(&[&bake[..2], &["--out", &at("new/")]].concat()), 1);
         assert!(Path::new(&at("new")).is_dir());
+        // A place that is not a text is refused.
+        let vendor = std::fs::read_to_string(at("vendor.toml")).unwrap();
+        let bad = vendor.replace(&format!("'{}'", at("ttyd/index.html")), "true");
+        std::fs::write(at("vendor.toml"), bad).unwrap();
+        assert_eq!(cli(&bake[..2]), 1);
         // The Portal rules are not written while the other golden cannot be rendered.
-        let bad = std::fs::read_to_string(at("vendor.toml")).unwrap();
+        let bad = vendor;
         let bad = bad.replace("ttyd_padding_px = 0", "ttyd_padding_px = -1");
         std::fs::write(at("vendor.toml"), bad).unwrap();
         assert_eq!(cli(&["--write-fixture", &at("other")]), 1);
@@ -849,6 +857,12 @@ mod tests {
             ),
             ("--x --out -1x", "argument --out: expected one argument"),
             ("--out --", "argument --out: expected one argument"),
+            ("--out -१ --inst -.5", r#""" Some("-१")"#),
+            (
+                "-=1 --out",
+                "ambiguous option: -=1 could match -h, --help, --check-fixture, --write-fixture, --ttyd-url, \
+                 --ttyd-page, --write-ttyd-golden, --out, --installed-version, --golden-root",
+            ),
             (
                 "--x a --ttyd-url -- --out",
                 "unrecognized arguments: --x a -- --out",
@@ -903,7 +917,11 @@ mod tests {
         assert!(style_block(&app).contains("border-width:0px"));
         std::fs::write(at("user.toml"), "[theme.edge]\nportal_term_chrome_px = 7\n").unwrap();
         assert!(style_block(&app).contains("border-width:7px"));
-        std::fs::write(at("user.toml"), "[theme.edge]\nportal_term_chrome_px = 80\n").unwrap();
+        std::fs::write(
+            at("user.toml"),
+            "[theme.edge]\nportal_term_chrome_px = 80\n",
+        )
+        .unwrap();
         assert!(style_block(&app).contains("border-width:80px"));
         std::fs::remove_file(at("user.toml")).unwrap();
         assert!(style_block(&app).contains("border-width:0px"));
