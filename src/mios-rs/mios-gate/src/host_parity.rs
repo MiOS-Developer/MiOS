@@ -158,15 +158,12 @@ pub fn check_fhs_overlay(root: &Path) -> Report {
     let mut findings = Vec::new();
 
     // 1. Verify .git exists directly and is not a symlink/junction
-    let git_dir = root.join(".git");
-    if !git_dir.exists() {
-        findings.push("root .git metadata directory is absent".to_string());
-    } else if let Ok(meta) = std::fs::symlink_metadata(&git_dir) {
-        if meta.file_type().is_symlink() {
-            findings.push(
-                "root .git is a symlink or junction instead of a native root directory".to_string(),
-            );
-        }
+    match std::fs::symlink_metadata(root.join(".git")) {
+        Err(_) => findings.push("root .git metadata directory is absent".to_string()),
+        Ok(meta) if meta.file_type().is_symlink() => findings.push(
+            "root .git is a symlink or junction instead of a native root directory".to_string(),
+        ),
+        Ok(_) => {}
     }
 
     // 2. Verify .archive bare store
@@ -187,20 +184,24 @@ pub fn check_fhs_overlay(root: &Path) -> Report {
     }
 
     // 4. Verify Windows Host Namespaces isolation via .gitignore
-    let gitignore = root.join(".gitignore");
-    if !gitignore.is_file() {
-        findings.push("root .gitignore is absent".to_string());
-    } else if let Ok(content) = std::fs::read_to_string(&gitignore) {
-        if !content.lines().any(|l| l.trim() == "/*") {
-            findings
-                .push("root .gitignore lacks mandatory '/*' block-all root boundary".to_string());
+    match std::fs::read_to_string(root.join(".gitignore")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            findings.push("root .gitignore is absent".to_string());
         }
-        for ns in WINDOWS_HOST_NAMESPACES {
-            let pat = format!("/{ns}");
-            if !content.lines().any(|l| l.trim() == pat || l.trim() == ns) {
-                findings.push(format!(
-                    "root .gitignore does not explicitly isolate Windows host namespace: {ns}"
-                ));
+        Err(e) => findings.push(format!("root .gitignore could not be read: {e}")),
+        Ok(content) => {
+            if !content.lines().any(|l| l.trim() == "/*") {
+                findings.push(
+                    "root .gitignore lacks mandatory '/*' block-all root boundary".to_string(),
+                );
+            }
+            for ns in WINDOWS_HOST_NAMESPACES {
+                let pat = format!("/{ns}");
+                if !content.lines().any(|l| l.trim() == pat || l.trim() == ns) {
+                    findings.push(format!(
+                        "root .gitignore does not explicitly isolate Windows host namespace: {ns}"
+                    ));
+                }
             }
         }
     }
@@ -271,22 +272,26 @@ pub fn check_fhs_overlay(root: &Path) -> Report {
     }
 }
 
-#[allow(dead_code)]
-pub fn sync_fhs_overlay(root: &Path) -> std::io::Result<()> {
-    for dir in REQUIRED_FHS_DIRS {
-        let p = root.join(dir);
-        if !p.exists() {
-            std::fs::create_dir_all(&p)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
     use std::fs;
+
+    const SSOT: &str = "usr/share/mios/mios.toml";
+    const NATIVE: &str = "tools/native/fixture/src/main.rs";
+    const SCRIPT: &str = "tools/render-fixture.py";
+    const IDIOM: &str = "import fnmatch\nfnmatch.fnmatch('x', 'x')\n";
+
+    fn write(root: &Path, rel: &str, text: impl AsRef<[u8]>) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn remove(root: &Path, rel: &str) {
+        fs::remove_file(root.join(rel)).unwrap();
+    }
 
     fn git(root: &Path, args: &[&str]) {
         let output = Command::new("git")
@@ -302,211 +307,251 @@ mod tests {
         );
     }
 
-    fn fixture() -> tempfile::TempDir {
-        let tree = tempfile::tempdir().unwrap();
-        git(tree.path(), &["init", "-q"]);
-        git(tree.path(), &["config", "core.autocrlf", "false"]);
-        fs::create_dir_all(tree.path().join("usr/share/mios")).unwrap();
-        fs::create_dir_all(tree.path().join("tools/native/fixture/src")).unwrap();
-        fs::write(
-            tree.path().join("tools/native/fixture/src/main.rs"),
-            "fn main() {}\n",
-        )
-        .unwrap();
-        fs::write(
-            tree.path().join("tools/render-fixture.py"),
-            "print('fixture')\n",
-        )
-        .unwrap();
-        fs::write(tree.path().join("usr/share/mios/mios.toml"),
-            "[laws.projection_registry]\nsurfaces = [{ generator = 'tools/native/fixture/src/main.rs' }]\n").unwrap();
-        git(tree.path(), &["add", "--", "tools/render-fixture.py"]);
-        tree
+    fn surfaces(generators: &str) -> String {
+        format!("[laws.projection_registry]\nsurfaces = [{generators}]\n")
     }
+
+    type Change = fn(&Path);
+    /// Ok = every finding (none: clean, with this summary start); Err = what the
+    /// could-not-run reason says.
+    type Want = Result<(&'static str, &'static [&'static str]), &'static str>;
 
     #[test]
-    fn native_and_legacy_sources_have_no_arbitrary_python_floor() {
-        let tree = fixture();
-        let report = check(tree.path());
-        assert_eq!(report.code(), 0, "{}", report.render_text());
-        assert!(report.summary.starts_with("2 declared/discovered"));
-        fs::remove_file(tree.path().join("tools/render-fixture.py")).unwrap();
-        git(
-            tree.path(),
-            &["rm", "--cached", "--", "tools/render-fixture.py"],
-        );
-        assert_eq!(check(tree.path()).code(), 0);
-    }
-
-    #[test]
-    fn planted_idiom_is_named_and_source_bytes_are_preserved() {
-        let tree = fixture();
-        let path = tree.path().join("tools/render-fixture.py");
-        let original = fs::read(&path).unwrap();
-        let planted = b"import fnmatch\nfnmatch.fnmatch('x', 'x')\n";
-        fs::write(&path, planted).unwrap();
-        let report = check(tree.path());
-        assert_eq!(report.code(), 1);
-        assert!(report.findings[0].contains("tools/render-fixture.py"));
-        assert_eq!(fs::read(&path).unwrap(), planted);
-        fs::write(path, original).unwrap();
-        assert_eq!(check(tree.path()).code(), 0);
-    }
-
-    #[test]
-    fn listed_but_absent_or_invalid_utf8_sources_cannot_pass() {
-        let tree = fixture();
-        let path = tree.path().join("tools/render-fixture.py");
-        fs::remove_file(&path).unwrap();
-        let report = check(tree.path());
-        assert_eq!(report.code(), 2);
-        assert!(report
-            .render_text()
-            .contains("cannot read generator tools/render-fixture.py"));
-        fs::write(path, [0xff]).unwrap();
-        assert_eq!(check(tree.path()).code(), 2);
-    }
-
-    #[test]
-    fn empty_registry_and_failed_git_enumeration_cannot_pass() {
-        let tree = fixture();
-        fs::write(
-            tree.path().join("usr/share/mios/mios.toml"),
-            "[laws.projection_registry]\nsurfaces = []\n",
-        )
-        .unwrap();
-        let report = check(tree.path());
-        assert_eq!(report.code(), 2);
-        assert!(report.render_text().contains("absent or empty"));
-        let tree = fixture();
-        fs::remove_dir_all(tree.path().join(".git")).unwrap();
-        let report = check(tree.path());
-        assert_eq!(report.code(), 2);
-        assert!(report
-            .render_text()
-            .contains("cannot enumerate tracked generators"));
-    }
-
-    #[test]
-    fn layered_registry_requires_its_declared_sources() {
-        let tree = fixture();
-        fs::create_dir_all(tree.path().join("etc/mios")).unwrap();
-        fs::write(
-            tree.path().join("etc/mios/mios.toml"),
-            "[laws.projection_registry]\nsurfaces = [{ generator = 'tools/native/missing.rs' }]\n",
-        )
-        .unwrap();
-        let report = check(tree.path());
-        assert_eq!(report.code(), 2);
-        assert!(report.render_text().contains("tools/native/missing.rs"));
-        fs::write(
-            tree.path().join("tools/native/missing.rs"),
-            "fn main() {}\n",
-        )
-        .unwrap();
-        assert_eq!(check(tree.path()).code(), 0);
-    }
-
-    fn fhs_fixture() -> tempfile::TempDir {
-        let tree = tempfile::tempdir().unwrap();
-        let root = tree.path();
-        // 1. .git directory
-        fs::create_dir_all(root.join(".git")).unwrap();
-        // 2. .archive bare store
-        fs::create_dir_all(root.join(".archive")).unwrap();
-        fs::write(root.join(".archive/HEAD"), "ref: refs/heads/legacy\n").unwrap();
-        // 3. FHS dirs
-        for dir in REQUIRED_FHS_DIRS {
-            fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        // 4. .gitignore with /* and namespaces
-        let mut gitignore_content = String::from("/*\n");
-        for ns in WINDOWS_HOST_NAMESPACES {
-            gitignore_content.push_str(&format!("/{ns}\n"));
-        }
-        fs::write(root.join(".gitignore"), gitignore_content).unwrap();
-        // 5. Lifecycle stacks
-        for f in RUNTIME_WAYLAND_STACK
-            .iter()
-            .chain(RUNTIME_NEURAL_PLANE.iter())
-            .chain(RUNTIME_HARDWARE_STACK.iter())
-            .chain(BUILDTIME_STACK.iter())
-            .chain(INSTALLATION_STACK.iter())
-            .chain(PIPELINE_CI_STACK.iter())
-        {
-            let p = root.join(f);
-            if let Some(parent) = p.parent() {
-                fs::create_dir_all(parent).unwrap();
+    fn generator_sources() {
+        let rows: &[(&str, Change, Want)] = &[
+            ("a native and a script generator", |_| {}, Ok(("2 declared/discovered", &[]))),
+            (
+                "no script generator is required",
+                |r| {
+                    remove(r, SCRIPT);
+                    git(r, &["rm", "-q", "--cached", "--", SCRIPT]);
+                },
+                Ok(("1 declared/discovered", &[])),
+            ),
+            (
+                "a tracked generator uses the idiom",
+                |r| write(r, SCRIPT, IDIOM),
+                Ok(("", &["tools/render-fixture.py uses non-portable fnmatch.fnmatch instead of fnmatchcase"])),
+            ),
+            (
+                "a declared generator with another kind of name uses it",
+                |r| {
+                    write(r, "tools/sync.py", IDIOM);
+                    write(r, SSOT, surfaces("{ generator = 'tools/sync.py' }"));
+                },
+                Ok(("", &["tools/sync.py uses non-portable fnmatch.fnmatch instead of fnmatchcase"])),
+            ),
+            (
+                "a tracked generator is absent",
+                |r| remove(r, SCRIPT),
+                Err("cannot read generator tools/render-fixture.py: "),
+            ),
+            (
+                "every listed generator is absent",
+                |r| {
+                    for i in 1..=25 {
+                        write(r, &format!("tools/generate-probe-{i:02}.py"), "");
+                    }
+                    git(r, &["add", "--", "tools"]);
+                    fs::remove_dir_all(r.join("tools")).unwrap();
+                },
+                Err("cannot read generator tools/generate-probe-01.py: "),
+            ),
+            (
+                "a generator that is not text",
+                |r| write(r, SCRIPT, [0xff]),
+                Err("cannot read generator tools/render-fixture.py: "),
+            ),
+            ("no declared surface", |r| write(r, SSOT, surfaces("")), Err("surfaces are absent or empty")),
+            ("a surface without a generator", |r| write(r, SSOT, surfaces("{ output = 'x' }")), Err("surface 0 has no generator")),
+            (
+                "a generator outside the tree",
+                |r| write(r, SSOT, surfaces("{ generator = '../x.py' }")),
+                Err("generator path must stay inside the tree: ../x.py"),
+            ),
+            (
+                "no repository",
+                |r| fs::remove_dir_all(r.join(".git")).unwrap(),
+                Err("cannot enumerate tracked generators: .git is absent"),
+            ),
+            (
+                "a repository git refuses",
+                |r| remove(r, ".git/HEAD"),
+                Err("cannot enumerate tracked generators: "),
+            ),
+            (
+                "a higher layer declares a source that is absent",
+                |r| write(r, "etc/mios/mios.toml", surfaces("{ generator = 'tools/native/missing.rs' }")),
+                Err("cannot read generator tools/native/missing.rs: "),
+            ),
+            (
+                "a higher layer declares a source that is there",
+                |r| {
+                    write(r, "etc/mios/mios.toml", surfaces("{ generator = 'tools/native/missing.rs' }"));
+                    write(r, "tools/native/missing.rs", "fn main() {}\n");
+                },
+                Ok(("2 declared/discovered", &[])),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, change, want) in rows {
+            let tree = tempfile::tempdir().unwrap();
+            let root = tree.path();
+            git(root, &["init", "-q"]);
+            git(root, &["config", "core.autocrlf", "false"]);
+            write(root, NATIVE, "fn main() {}\n");
+            write(root, SCRIPT, "print('fixture')\n");
+            write(
+                root,
+                SSOT,
+                surfaces(&format!("{{ generator = '{NATIVE}' }}")),
+            );
+            git(root, &["add", "--", SCRIPT]);
+            change(root);
+            let before = fs::read(root.join(SCRIPT)).ok();
+            let report = check(root);
+            let why = report.could_not_run.as_deref();
+            let met = match want {
+                Ok((says, findings)) => {
+                    why.is_none()
+                        && report.findings == *findings
+                        && report.ok == findings.is_empty()
+                        && report.summary.starts_with(says)
+                }
+                Err(says) => report.code() == 2 && why.is_some_and(|w| w.contains(says)),
+            };
+            if !met || fs::read(root.join(SCRIPT)).ok() != before {
+                failed.push(format!(
+                    "{name}: {}{}",
+                    report.render_text(),
+                    report.summary
+                ));
             }
-            fs::write(p, "# stub\n").unwrap();
         }
-        tree
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     #[test]
-    fn fhs_overlay_positive_control_passes() {
-        let tree = fhs_fixture();
-        let report = check_fhs_overlay(tree.path());
-        assert_eq!(report.code(), 0, "{}", report.render_text());
-        assert!(report.ok);
-        assert!(report.summary.contains("18/18 FHS dirs"));
-    }
-
-    #[test]
-    fn fhs_overlay_planted_missing_git_fails() {
-        let tree = fhs_fixture();
-        fs::remove_dir(tree.path().join(".git")).unwrap();
-        let report = check_fhs_overlay(tree.path());
-        assert_eq!(report.code(), 1);
-        assert!(report
-            .findings
-            .iter()
-            .any(|f| f.contains(".git metadata directory is absent")));
-    }
-
-    #[test]
-    fn fhs_overlay_planted_missing_fhs_dir_fails() {
-        let tree = fhs_fixture();
-        fs::remove_dir(tree.path().join("dev")).unwrap();
-        let report = check_fhs_overlay(tree.path());
-        assert_eq!(report.code(), 1);
-        assert!(report
-            .findings
-            .iter()
-            .any(|f| f.contains("missing standard Linux FHS root directory: /dev")));
-    }
-
-    #[test]
-    fn fhs_overlay_planted_missing_namespace_fails() {
-        let tree = fhs_fixture();
-        fs::write(tree.path().join(".gitignore"), "/*\n").unwrap();
-        let report = check_fhs_overlay(tree.path());
-        assert_eq!(report.code(), 1);
-        assert!(report
-            .findings
-            .iter()
-            .any(|f| f.contains("does not explicitly isolate Windows host namespace")));
-    }
-
-    #[test]
-    fn fhs_overlay_planted_missing_component_fails() {
-        let tree = fhs_fixture();
-        fs::remove_file(tree.path().join("Containerfile")).unwrap();
-        let report = check_fhs_overlay(tree.path());
-        assert_eq!(report.code(), 1);
-        assert!(report
-            .findings
-            .iter()
-            .any(|f| f.contains("missing buildtime root component: Containerfile")));
-    }
-
-    #[test]
-    fn fhs_overlay_sync_creates_missing_dirs() {
-        let tree = tempfile::tempdir().unwrap();
-        assert!(!tree.path().join("proc").exists());
-        sync_fhs_overlay(tree.path()).unwrap();
-        for dir in REQUIRED_FHS_DIRS {
-            assert!(tree.path().join(dir).is_dir());
+    fn fhs_overlay() {
+        // (case, change to a complete root, every finding)
+        let rows: &[(&str, Change, &[&str])] = &[
+            ("a complete root", |_| {}, &[]),
+            (
+                "no repository",
+                |r| fs::remove_dir(r.join(".git")).unwrap(),
+                &["root .git metadata directory is absent"],
+            ),
+            #[cfg(unix)]
+            (
+                "a linked repository",
+                |r| {
+                    fs::remove_dir(r.join(".git")).unwrap();
+                    std::os::unix::fs::symlink(".archive", r.join(".git")).unwrap();
+                },
+                &["root .git is a symlink or junction instead of a native root directory"],
+            ),
+            (
+                "no legacy store",
+                |r| remove(r, ".archive/HEAD"),
+                &["root .archive bare store is absent or invalid beside .git"],
+            ),
+            (
+                "a root directory missing",
+                |r| fs::remove_dir(r.join("dev")).unwrap(),
+                &["missing standard Linux FHS root directory: /dev"],
+            ),
+            (
+                "two defects at once",
+                |r| {
+                    fs::remove_dir(r.join("proc")).unwrap();
+                    fs::remove_dir(r.join(".git")).unwrap();
+                },
+                &["root .git metadata directory is absent", "missing standard Linux FHS root directory: /proc"],
+            ),
+            ("no ignore file", |r| remove(r, ".gitignore"), &["root .gitignore is absent"]),
+            (
+                "an ignore file that cannot be read",
+                |r| write(r, ".gitignore", [0xff]),
+                &["root .gitignore could not be read: stream did not contain valid UTF-8"],
+            ),
+            (
+                "a host directory not isolated",
+                |r| {
+                    let text = fs::read_to_string(r.join(".gitignore")).unwrap();
+                    write(r, ".gitignore", text.replace("/Users\n", ""));
+                },
+                &["root .gitignore does not explicitly isolate Windows host namespace: Users"],
+            ),
+            (
+                "no block-all line",
+                |r| {
+                    let text = fs::read_to_string(r.join(".gitignore")).unwrap();
+                    write(r, ".gitignore", text.replace("/*\n", ""));
+                },
+                &["root .gitignore lacks mandatory '/*' block-all root boundary"],
+            ),
+            ("a desktop component missing", |r| remove(r, RUNTIME_WAYLAND_STACK[1]), &["missing runtime Wayland desktop component: usr/share/mios/sway/config"]),
+            ("an AI component missing", |r| remove(r, RUNTIME_NEURAL_PLANE[0]), &["missing cognitive neural plane component: usr/lib/mios/agent-pipe/server.py"]),
+            ("a hardware component missing", |r| remove(r, RUNTIME_HARDWARE_STACK[0]), &["missing hardware/systemd integration component: usr/lib/udev/rules.d/99-kvmfr.rules"]),
+            ("a build component missing", |r| remove(r, "Containerfile"), &["missing buildtime root component: Containerfile"]),
+            ("an install component missing", |r| remove(r, INSTALLATION_STACK[2]), &["missing install-time autounattend/DISM servicing component: field/autounattend/New-MiOSISO.ps1"]),
+            ("a pipeline component missing", |r| remove(r, "VERSION"), &["missing pipeline/CI integrity component: VERSION"]),
+        ];
+        let mut failed = Vec::new();
+        let mut run = |name: &str, change: &dyn Fn(&Path), want: &[String]| {
+            let tree = tempfile::tempdir().unwrap();
+            let root = tree.path();
+            fs::create_dir_all(root.join(".git")).unwrap();
+            write(root, ".archive/HEAD", "ref: refs/heads/legacy\n");
+            for dir in REQUIRED_FHS_DIRS {
+                fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            let isolated = WINDOWS_HOST_NAMESPACES
+                .map(|ns| format!("/{ns}\n"))
+                .concat();
+            write(root, ".gitignore", format!("/*\n{isolated}"));
+            for file in RUNTIME_WAYLAND_STACK
+                .iter()
+                .chain(&RUNTIME_NEURAL_PLANE)
+                .chain(&RUNTIME_HARDWARE_STACK)
+                .chain(&BUILDTIME_STACK)
+                .chain(&INSTALLATION_STACK)
+                .chain(&PIPELINE_CI_STACK)
+            {
+                write(root, file, "# stub\n");
+            }
+            change(root);
+            let report = check_fhs_overlay(root);
+            let clean = "18/18 FHS dirs, 13 runtime, 3 build, 4 install, 3 pipeline components verified in native root overlay";
+            if report.findings != want
+                || report.code() != u8::from(!want.is_empty())
+                || (want.is_empty() && report.summary != clean)
+            {
+                failed.push(format!(
+                    "{name}: {}{}",
+                    report.render_text(),
+                    report.summary
+                ));
+            }
+        };
+        for (name, change, want) in rows {
+            run(
+                name,
+                change,
+                &want.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
+            );
         }
+        let every: Vec<String> = WINDOWS_HOST_NAMESPACES
+            .iter()
+            .map(|ns| {
+                format!("root .gitignore does not explicitly isolate Windows host namespace: {ns}")
+            })
+            .collect();
+        run(
+            "no host directory isolated",
+            &|r| write(r, ".gitignore", "/*\n"),
+            &every,
+        );
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }
