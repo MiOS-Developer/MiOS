@@ -14055,7 +14055,7 @@ config_dropin = "/etc/ssh/ssh_config.d/50-mios-user-ca.conf"
 #                             so no credential is ever in metadata. "" = anonymous.
 [deployment.cloud.gce]
 project        = ""
-instance       = "mios"
+instance       = "mios-gce"
 zone           = "us-central1-a"
 machine_type   = "n2-standard-8"
 boot_disk_gb   = 250
@@ -14088,7 +14088,7 @@ nm_mac_dropin  = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
 # [tailscale].auth_key_file = node_auth_key_file when it was given a key.
 [deployment.cloud.gce.overlay.tailscale]
 mode                = "kernel"
-hostname            = "mios-cloud-gce"
+hostname            = "mios-gce"
 accept_dns          = true
 advertise_exit_node = false
 shields_up          = false
