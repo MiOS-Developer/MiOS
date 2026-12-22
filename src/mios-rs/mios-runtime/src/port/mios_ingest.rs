@@ -485,7 +485,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     fn parsed(args: &[&str]) -> Result<Option<Args>, String> {
         parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
@@ -498,24 +498,8 @@ mod tests {
         path.to_str().unwrap().into()
     }
 
-    /// Settings whose helpers live in `dir`; the embedding port refuses connections.
-    fn local(dir: &Path, pg: &str) -> Settings {
-        Settings {
-            table: "knowledge".into(),
-            summarize: tool(
-                dir,
-                "sum",
-                r#"printf '%s' '{"l0":" Tïtle ","l1":"Over\nview"}'"#,
-            ),
-            pg_query: tool(dir, "pg", pg),
-            embed_model: "m".into(),
-            embed_url: "http://127.0.0.1:1/".into(),
-            embed_chars: 8,
-        }
-    }
-
     #[test]
-    fn arguments_follow_argparse() {
+    fn reads_arguments_like_argparse_and_only_the_http_proxy() {
         let args = parsed(&["--pa", "-a b", "--max=-3", "--dry"])
             .unwrap()
             .unwrap();
@@ -523,81 +507,62 @@ mod tests {
             (args.path.as_str(), args.max, args.dry_run),
             ("-a b", -3, true)
         );
-        for (args, error) in [
+        assert!(parsed(&["-h"]).unwrap().is_none());
+        #[rustfmt::skip]
+        let refused = [
             (&["--path"][..], "argument --path: expected one argument"),
             (&["--path", "-x"], "argument --path: expected one argument"),
             (&["--max", "x"], "argument --max: invalid int value: 'x'"),
             (&["a", "--bogus"], "unrecognized arguments: a --bogus"),
+            (&["--", "--path", "d"], "unrecognized arguments: -- --path d"),
+        ];
+        for (args, error) in refused {
+            assert_eq!(parsed(args).err().as_deref(), Some(error), "{args:?}");
+        }
+
+        let http = ("HTTP_PROXY", "http://p:3");
+        for (set, proxy) in [
             (
-                &["--", "--path", "d"],
-                "unrecognized arguments: -- --path d",
+                &[("HTTPS_PROXY", "http://p:1"), ("ALL_PROXY", "p:2")][..],
+                None,
             ),
+            (&[http], Some("http://p:3")),
+            (&[http, ("http_proxy", "")], None),
+            (&[http, ("no_proxy", "*")], None),
+            (&[http, ("no_proxy", "x, .LAN")], None),
+            (&[http, ("no_proxy", "a.lan")], None),
+            (&[http, ("no_proxy", "a.lan:8500")], None),
+            (&[http, ("no_proxy", "an,b.lan,")], Some("http://p:3")),
         ] {
-            assert_eq!(parsed(args).err().as_deref(), Some(error));
-        }
-        assert!(parsed(&["-h"]).unwrap().is_none());
-    }
-
-    #[test]
-    fn only_the_http_proxy_carries_note_text() {
-        let pick = |url: &str, set: &[(&str, &str)]| {
             let var = |name: &str| set.iter().find(|v| v.0 == name).map(|v| v.1.to_owned());
-            http_proxy(url, var).unwrap()
-        };
-        let (url, http) = ("http://a.lan:8500/v1", ("HTTP_PROXY", "http://p:3"));
-        assert_eq!(
-            pick(url, &[("HTTPS_PROXY", "http://p:1"), ("ALL_PROXY", "p:2")]),
-            None
-        );
-        assert_eq!(pick(url, &[http]), Some("http://p:3".into()));
-        assert_eq!(pick(url, &[http, ("http_proxy", "")]), None);
-        for skip in ["*", "x, .LAN", "a.lan", "a.lan:8500"] {
-            assert_eq!(pick(url, &[http, ("no_proxy", skip)]), None, "{skip}");
+            let found = http_proxy("http://a.lan:8500/v1", var).unwrap();
+            assert_eq!(found.as_deref(), proxy, "{set:?}");
         }
-        assert_eq!(
-            pick(url, &[http, ("no_proxy", "an,b.lan,")]),
-            Some("http://p:3".into())
-        );
     }
 
     #[test]
-    fn a_dry_run_counts_text_and_skips_empty_or_unreadable_files() {
+    fn files_notes_and_reports_each_source() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_str().unwrap();
-        fs::create_dir(dir.path().join("sub")).unwrap();
+        let dir = dir.path();
+        let (notes, file, log) = (dir.join("notes"), dir.join("a.txt"), dir.join("log"));
+        fs::create_dir_all(notes.join("sub")).unwrap();
+        fs::write(&file, "plain").unwrap();
         fs::write(
-            dir.path().join("sub/b.MD"),
+            notes.join("sub/b.MD"),
             b"\x1c # Caf\xc3\xa9 \r\nbad \xff byte\r\n",
         )
         .unwrap();
-        fs::write(dir.path().join("empty.md"), "").unwrap();
-        fs::write(dir.path().join("skip.py"), "x").unwrap();
-        std::os::unix::fs::symlink("nope", dir.path().join("dangling.md")).unwrap();
-        std::os::unix::fs::symlink("sub", dir.path().join("again")).unwrap();
-        let args = parsed(&["--path", root, "--ext", " MD ,txt", "--dry-run"])
-            .unwrap()
-            .unwrap();
-        let (result, code) = ingest(&local(dir.path(), "exit 9"), &args);
-        assert_eq!(code, 0);
-        assert_eq!(
-            result.dumps(false, true),
-            format!(
-                r#"{{"ok": true, "ingested": 1, "skipped": 2, "dry_run": true, "sources": [{{"source": "{root}/sub/b.MD", "chars": 18, "action": "would-ingest"}}]}}"#
-            )
-        );
-    }
+        fs::write(notes.join("empty.md"), "").unwrap();
+        fs::write(notes.join("skip.py"), "x").unwrap();
+        symlink("nope", notes.join("dangling.md")).unwrap();
+        symlink("sub", notes.join("again")).unwrap();
+        let (notes, file) = (notes.to_str().unwrap(), file.to_str().unwrap());
 
-    #[test]
-    fn a_file_is_bound_and_a_database_error_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.txt");
-        fs::write(&file, "plain").unwrap();
-        let (file, log) = (file.to_str().unwrap(), dir.path().join("log"));
-        let args = parsed(&["--file", file]).unwrap().unwrap();
-
-        let mut cfg = local(dir.path(), &format!("cat > {}", log.display()));
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        cfg.embed_url = format!("http://{}/", server.server_addr());
+        let (refusing, embedder) = (
+            "http://127.0.0.1:1/",
+            format!("http://{}/", server.server_addr()),
+        );
         let worker = std::thread::spawn(move || {
             let mut request = server.recv().unwrap();
             let mut body = String::new();
@@ -608,30 +573,56 @@ mod tests {
                 .unwrap();
             body
         });
-        let (result, _) = ingest(&cfg, &args);
+        for (label, args, pg, embed_url, report) in [
+            (
+                "a dry run counts text and skips empty or unreadable files",
+                &["--path", notes, "--ext", " MD ,txt", "--dry-run"][..],
+                "exit 9".to_owned(),
+                refusing,
+                format!(
+                    r#"{{"ok": true, "ingested": 1, "skipped": 2, "dry_run": true, "sources": [{{"source": "{notes}/sub/b.MD", "chars": 18, "action": "would-ingest"}}]}}"#
+                ),
+            ),
+            (
+                "a file is stored with its embedding",
+                &["--file", file],
+                format!("cat > {}", log.display()),
+                embedder.as_str(),
+                format!(
+                    r#"{{"ok": true, "ingested": 1, "skipped": 0, "dry_run": false, "sources": [{{"source": "{file}", "l0": "T\u00eftle", "embedded": true}}]}}"#
+                ),
+            ),
+            (
+                "a database error is reported",
+                &["--file", file],
+                "echo boom >&2; exit 3".into(),
+                refusing,
+                format!(
+                    r#"{{"ok": true, "ingested": 0, "skipped": 1, "dry_run": false, "sources": [{{"source": "{file}", "error": "pg error: boom\n"}}]}}"#
+                ),
+            ),
+        ] {
+            let summary = r#"printf '%s' '{"l0":" Tïtle ","l1":"Over\nview"}'"#;
+            let cfg = Settings {
+                table: "knowledge".into(),
+                summarize: tool(dir, "sum", summary),
+                pg_query: tool(dir, "pg", &pg),
+                embed_model: "m".into(),
+                embed_url: embed_url.into(),
+                embed_chars: 8,
+            };
+            let (result, code) = ingest(&cfg, &parsed(args).unwrap().unwrap());
+            assert_eq!((result.dumps(false, true), code), (report, 0), "{label}");
+        }
         assert_eq!(
             worker.join().unwrap(),
             r#"{"model": "m", "input": "T\u00eftle\nOv"}"#
         );
-        assert_eq!(
-            result.dumps(false, true),
-            format!(
-                r#"{{"ok": true, "ingested": 1, "skipped": 0, "dry_run": false, "sources": [{{"source": "{file}", "l0": "T\u00eftle", "embedded": true}}]}}"#
-            )
-        );
+        // File text reaches the database only as bound parameters.
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
             format!(
                 r#"{{"statements": [{{"sql": "DELETE FROM knowledge WHERE sources @> $1::jsonb AND session_id = 'ingest';", "params": ["[\"{file}\"]"]}}, {{"sql": "INSERT INTO knowledge (q, answer, sources, session_id, emb) VALUES ($1, $2, $3::jsonb, 'ingest', $4::vector);", "params": ["T\u00eftle", "[ingested from {file}]\n\nOver\nview", "[\"{file}\"]", "[1.0,0.25,-1e-07,3e+20]"]}}]}}"#
-            )
-        );
-
-        let (result, code) = ingest(&local(dir.path(), "echo boom >&2; exit 3"), &args);
-        assert_eq!(code, 0);
-        assert_eq!(
-            result.dumps(false, true),
-            format!(
-                r#"{{"ok": true, "ingested": 0, "skipped": 1, "dry_run": false, "sources": [{{"source": "{file}", "error": "pg error: boom\n"}}]}}"#
             )
         );
     }

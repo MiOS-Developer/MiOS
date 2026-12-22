@@ -618,7 +618,11 @@ fn placeholder(text: &str, dim: usize) -> String {
 mod tests {
     use super::*;
 
-    fn streamer(dir: &Path, options: &[&str]) -> Streamer {
+    fn given(args: &[&str]) -> Result<Given, String> {
+        parse_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+    }
+
+    fn streamer(options: &[&str]) -> Streamer {
         let config: toml::Value = toml::from_str(
             r#"
             [logging.pipeline]
@@ -627,28 +631,44 @@ mod tests {
             "#,
         )
         .unwrap();
-        let cursor = dir.join("d/cursor").display().to_string();
-        let mut args = vec!["--cursor-file".to_owned(), cursor];
-        args.extend(options.iter().map(|option| option.to_string()));
-        Streamer::new(&config, &parse_args(&args).unwrap()).unwrap()
-    }
-
-    fn parse(streamer: &Streamer, line: &str) -> Option<Record> {
-        streamer.record(&Json::parse(line).unwrap())
+        Streamer::new(&config, &given(options).unwrap()).unwrap()
     }
 
     #[test]
-    fn rows_match_the_python_statement() {
-        let dir = tempfile::tempdir().unwrap();
-        let streamer = streamer(dir.path(), &[]);
-        let batch: Vec<_> = [
+    fn reads_options_and_turns_records_into_rows() {
+        let asked = given(&["--batch=3", "--in", "-", "--priority", "-1", "--mock-e"]).unwrap();
+        assert_eq!(
+            (&*asked["--batch-size"], &*asked["--input-file"]),
+            ("3", "-")
+        );
+        assert!(asked.contains_key("--mock-embeddings"));
+        for bad in [
+            &["--mock"][..],
+            &["--since", "-1h"],
+            &["--priority", "x"],
+            &["x"],
+            &["--json=1"],
+        ] {
+            assert!(given(bad).is_err(), "{bad:?}");
+        }
+
+        let streamer = streamer(&[]);
+        let record = |line: &str| streamer.record(&Json::parse(line).unwrap());
+        for line in [
+            r#"{"PRIORITY":"4","MESSAGE":"warning"}"#,
+            r#"{"MESSAGE":"no priority"}"#,
+            r#"{"PRIORITY":"1"}"#,
+            r#"{"PRIORITY":"3","MESSAGE":"embed failed","_SYSTEMD_UNIT":"mios-log-streamer.service"}"#,
+            r#"{"PRIORITY":"3","MESSAGE":"[8] LOG:  connection authenticated: x"}"#,
+        ] {
+            assert!(record(line).is_none(), "{line}");
+        }
+        let batch = [
             r#"{"PRIORITY":"2","_SYSTEMD_UNIT":"mal'icious.service","MESSAGE":" \u001f'); DROP TABLE x; -- é ","__REALTIME_TIMESTAMP":"1724698800000000","_PID":"10442","_HOSTNAME":"n'1","_CMDLINE":"é"}"#,
             r#"{"PRIORITY":3,"MESSAGE":[222,173,190,239,72],"SYSLOG_IDENTIFIER":"kernel","__REALTIME_TIMESTAMP":"1724698800123456"}"#,
             r#"{"PRIORITY":"1","MESSAGE":null,"_COMM":[105,10,110],"__REALTIME_TIMESTAMP":"1"}"#,
         ]
-        .iter()
-        .map(|line| parse(&streamer, line).unwrap())
-        .collect();
+        .map(|line| record(line).unwrap());
         let vectors = ["[0.5]".to_owned(), "[1]".to_owned()];
         assert_eq!(
             streamer.sql(&batch, &[0, 1, 0], &vectors, "NULL"),
@@ -659,33 +679,19 @@ VALUES
   ('in', 1, 'None', '{"hostname": "localhost"}'::jsonb, '[0.5]'::vector, '1970-01-01T00:00:00.000001+00:00', 'local', NULL);
 "#
         );
-    }
-
-    #[test]
-    fn records_that_are_not_errors_are_skipped() {
-        let dir = tempfile::tempdir().unwrap();
-        let streamer = streamer(dir.path(), &[]);
-        for line in [
-            r#"{"PRIORITY":"4","MESSAGE":"warning"}"#,
-            r#"{"MESSAGE":"no priority"}"#,
-            r#"{"PRIORITY":"1"}"#,
-            r#"{"PRIORITY":"3","MESSAGE":"embed failed","_SYSTEMD_UNIT":"mios-log-streamer.service"}"#,
-            r#"{"PRIORITY":"3","MESSAGE":"[8] LOG:  connection authenticated: x"}"#,
-        ] {
-            assert!(parse(&streamer, line).is_none(), "{line}");
-        }
-    }
-
-    #[test]
-    fn placeholder_vectors_match_python() {
         assert_eq!(
             placeholder("[d] dup", 10),
             "[0.35685,0.150414,-0.173134,-0.390781,-0.111765,-0.537484,0.226568,0.434545,-0.302703,0.18487]"
         );
+        let numbers = |text| -> Vec<f64> { serde_json::from_str(&placeholder(text, 768)).unwrap() };
+        let vector = numbers("[a.service] failed");
+        assert_eq!(vector.len(), 768);
+        assert!((vector.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() < 1e-3);
+        assert_ne!(vector, numbers("[a.service] started"));
     }
 
     #[test]
-    fn a_flood_is_embedded_once_and_a_failed_insert_keeps_the_cursor() {
+    fn embeds_a_flood_once_and_moves_the_cursor_only_past_stored_rows() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1/", server.server_addr());
         let worker = std::thread::spawn(move || {
@@ -702,7 +708,8 @@ VALUES
             })
         });
         let dir = tempfile::tempdir().unwrap();
-        let options = [
+        let cursor = dir.path().join("d/cursor").display().to_string();
+        let mut streamer = streamer(&[
             "--endpoint",
             &endpoint,
             "--model",
@@ -710,18 +717,26 @@ VALUES
             "--db-port",
             "1",
             "--mock-db",
-        ];
-        let mut streamer = streamer(dir.path(), &options);
+            "--cursor-file",
+            &cursor,
+        ]);
+        assert!(streamer.mock_db && !streamer.mock_embeddings);
         assert_eq!(streamer.embed(&["a", "b"]).unwrap(), ["[1,1e-07]", "[2]"]);
 
-        let journal = |cursor: &str| {
+        for (case, mock_db, psql, cursor, counts, saved) in [
+            ("no insert to run", true, "psql", "c1", (2, 1, 0), "c1"),
+            ("a failed insert", false, "false", "c2", (2, 0, 1), "c1"),
+            // A host without psql counts as stored.
+            ("no psql", false, "no-such-psql", "c3", (2, 1, 0), "c3"),
+        ] {
+            (streamer.mock_db, streamer.psql) = (mock_db, psql);
+            streamer.mock_embeddings = !mock_db; // the server answers one flush only
             let line = r#"{"PRIORITY":"3","_COMM":"d","MESSAGE":"down","__CURSOR":"#;
-            format!("{line}\"a\"}}\nnot json\n{line}\"{cursor}\"}}\n")
-        };
-        let counts = streamer.consume(journal("c1").as_bytes()).unwrap();
-        assert_eq!(counts, (2, 1, 0));
-        assert_eq!(streamer.saved_cursor().as_deref(), Some("c1"));
-
+            let journal = format!("{line}\"a\"}}\nnot json\n{line}\"{cursor}\"}}\n");
+            let seen = streamer.consume(journal.as_bytes()).unwrap();
+            assert_eq!(seen, counts, "{case}");
+            assert_eq!(streamer.saved_cursor().as_deref(), Some(saved), "{case}");
+        }
         assert_eq!(
             worker.join().unwrap(),
             [
@@ -729,39 +744,5 @@ VALUES
                 r#"{"input": ["[d] down"], "model": "m"}"#
             ]
         );
-
-        streamer.mock_embeddings = true;
-        streamer.mock_db = false;
-        streamer.psql = "false";
-        let counts = streamer.consume(journal("c2").as_bytes()).unwrap();
-        assert_eq!(counts, (2, 0, 1));
-        assert_eq!(streamer.saved_cursor().as_deref(), Some("c1"));
-
-        // A host without psql counts as stored.
-        streamer.psql = "no-such-psql";
-        let counts = streamer.consume(journal("c3").as_bytes()).unwrap();
-        assert_eq!(counts, (2, 1, 0));
-        assert_eq!(streamer.saved_cursor().as_deref(), Some("c3"));
-    }
-
-    #[test]
-    fn options_follow_argparse() {
-        let parse =
-            |args: &[&str]| parse_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
-        let given = parse(&["--batch=3", "--in", "-", "--priority", "-1", "--mock-e"]).unwrap();
-        assert_eq!(
-            (&*given["--batch-size"], &*given["--input-file"]),
-            ("3", "-")
-        );
-        assert!(given.contains_key("--mock-embeddings"));
-        for bad in [
-            &["--mock"][..],
-            &["--since", "-1h"],
-            &["--priority", "x"],
-            &["x"],
-            &["--json=1"],
-        ] {
-            assert!(parse(bad).is_err(), "{bad:?}");
-        }
     }
 }

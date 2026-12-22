@@ -445,4 +445,20 @@ mod tests {
             r#"{"sql": "INSERT INTO event (source, kind, severity, summary, payload) VALUES ($1, $2, $3, $4, $5::jsonb)", "params": ["cephfs", "storage_provision", "info", "CephFS subvolume and keyring provisioned for user ubuntu (UID=1000)", "{\"uid\": 1000, \"gid\": 1000, \"action\": \"create\", \"tenant_id\": \"t\\u00e9n\"}"]}"#
         );
     }
+
+    #[test]
+    fn from_test_sec() {
+        for (user, uid) in [
+            ("1000", 1000),
+            ("0", 0),
+            ("  65534  ", 65534),
+            ("root", 0),
+            ("", 1000),
+            ("!@#$%^", 1000),
+        ] {
+            assert_eq!(account(user).unwrap().1, uid, "{user:?}");
+        }
+        assert_eq!(account("root").unwrap().0, "root");
+        assert!(!account("1000").unwrap().0.is_empty());
+    }
 }

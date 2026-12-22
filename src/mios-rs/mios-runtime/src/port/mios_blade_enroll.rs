@@ -892,23 +892,18 @@ fn execute(args: &Args) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const EK: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
-    fn checked(change: &str) -> Result<BTreeMap<String, Blade>, String> {
-        let mut data: Table = toml::from_str(&format!(
-            "[cluster.blades.a]\narch='AMD64'\nmac='52-54-00-12-34-56'\nserial='S'\nip='10.0.0.1/24'\nek_fingerprint='{EK}'"
-        ))
-        .unwrap();
-        let change: Table = toml::from_str(change).unwrap();
-        data["cluster"]["blades"]["a"]
-            .as_table_mut()
-            .unwrap()
-            .extend(change);
-        registry(&Value::Table(data), false)
-    }
-
     #[test]
-    fn bad_declarations_are_refused_with_the_python_messages() {
+    fn declared_blades_are_validated() {
+        let read = |text: &str| toml::from_str::<Value>(text).unwrap();
+        let checked = |change: &str| {
+            let mut data = read(
+                "[cluster.blades.a]\narch='AMD64'\nmac='52-54-00-12-34-56'\nserial='S'\nip='10.0.0.1/24'\n\
+                 ek_fingerprint='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'",
+            );
+            let blade = data["cluster"]["blades"]["a"].as_table_mut().unwrap();
+            blade.extend(toml::from_str::<Table>(change).unwrap());
+            registry(&data, false)
+        };
         assert_eq!(checked("").unwrap()["a"].architecture, "x86_64");
         for (change, why) in [
             ("ek_fingerprint='*'", "Blade 'a': Wildcard ('*') TPM EK certificates or fingerprints are strictly forbidden"),
@@ -920,52 +915,16 @@ mod tests {
             ("id='../x'", "Invalid blade ID '../x': must be alphanumeric with hyphens or underscores"),
             ("pcrs={7='ab'}", "Blade 'a': PCR 7 baseline must be a 64 hex SHA-256 digest, got 'ab'"),
         ] {
-            assert_eq!(checked(change).unwrap_err(), why);
+            assert_eq!(checked(change).unwrap_err(), why, "{change}");
         }
-    }
 
-    #[test]
-    fn a_certificate_has_one_fingerprint_as_file_or_text() {
-        // sha256(b"hello")
-        let hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        let pem = "-----BEGIN CERTIFICATE-----\naGVs\nbG8=\n-----END CERTIFICATE-----\n";
-        let folder = tempfile::tempdir().unwrap();
-        for bytes in [pem, "hello"] {
-            let path = folder.path().join("ek");
-            std::fs::write(&path, bytes).unwrap();
-            assert_eq!(endorsement_key(path.to_str().unwrap(), "a").unwrap(), hello);
+        let settings = read("[blades.hazards]\nx=1\n[blade.mesh]\ny=2");
+        for (mock, count) in [(false, 0), (true, 2)] {
+            let found = registry(&settings, mock).unwrap();
+            assert_eq!(found.len(), count, "settings tables, mock {mock}");
         }
-        assert_eq!(endorsement_key(pem, "a").unwrap(), hello);
-        assert_eq!(
-            endorsement_key(
-                "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----",
-                "a"
-            )
-            .unwrap_err(),
-            "Failed to decode PEM certificate body: PEM decoding resulted in 0 bytes"
-        );
-        assert_eq!(
-            pem_fingerprint(&format!("subject=x\n{pem}{pem}")).unwrap(),
-            hello
-        );
-        assert!(unbase64("aGVsb").is_err());
-    }
 
-    #[test]
-    fn roles_are_listed_as_python_strings() {
-        for (role, shown) in [
-            ("worker", "'worker'"),
-            ("it's", "\"it's\""),
-            ("'\"", "'\\'\"'"),
-            ("a\\b\n\u{1b}é", "'a\\\\b\\n\\x1bé'"),
-        ] {
-            assert_eq!(quoted(role), shown);
-        }
-    }
-
-    #[test]
-    fn a_user_layer_cannot_change_fixed_settings() {
-        let read = |text: &str| toml::from_str::<Value>(text).unwrap();
+        // A user layer cannot change fixed settings.
         for (fixed, own, base, kept) in [
             ("a.b", "a={b=2,c=3}", "a={b=1}", "a={b=1,c=3}"),
             ("a.b", "a={b=2,c=3}", "", "a={c=3}"),
@@ -978,54 +937,80 @@ mod tests {
             keep_fixed(&mut data, &trusted);
             assert_eq!(data, read(kept), "{fixed} {own} {base}");
         }
+
+        // Roles are shown as Python strings.
+        for (role, shown) in [
+            ("worker", "'worker'"),
+            ("it's", "\"it's\""),
+            ("'\"", "'\\'\"'"),
+            ("a\\b\n\u{1b}é", "'a\\\\b\\n\\x1bé'"),
+        ] {
+            assert_eq!(quoted(role), shown, "{role:?}");
+        }
     }
 
     #[test]
-    fn settings_tables_are_not_blades() {
-        let data: Value = toml::from_str("[blades.hazards]\nx=1\n[blade.mesh]\ny=2").unwrap();
-        assert!(registry(&data, false).unwrap().is_empty());
-        assert_eq!(registry(&data, true).unwrap().len(), 2);
-    }
+    fn command_line_reads_certificates_and_writes_manifests() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str, body: &str| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
 
-    #[test]
-    fn options_follow_argparse() {
-        let read = |line: &str| {
+        // sha256(b"hello")
+        let hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        let pem = "-----BEGIN CERTIFICATE-----\naGVs\nbG8=\n-----END CERTIFICATE-----\n";
+        for (label, given, want) in [
+            ("PEM file", file("pem", pem).as_str(), Ok(hello)),
+            ("DER file", file("der", "hello").as_str(), Ok(hello)),
+            ("PEM text", pem, Ok(hello)),
+            (
+                "empty PEM",
+                "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----",
+                Err("Failed to decode PEM certificate body: PEM decoding resulted in 0 bytes"),
+            ),
+        ] {
+            let want = want.map(str::to_owned).map_err(str::to_owned);
+            assert_eq!(endorsement_key(given, "a"), want, "{label}");
+        }
+        let chain = pem_fingerprint(&format!("subject=x\n{pem}{pem}"));
+        assert_eq!(chain.unwrap(), hello);
+        assert!(unbase64("aGVsb").is_err());
+
+        let options = |line: &str| {
             let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
             parse_args(&argv).map(|args| args.options)
         };
         for line in ["parse -vc/x", "-v parse --conf=/x", "parse -c /x --verb"] {
-            let options = read(line).unwrap();
-            assert_eq!(options["--config"], "/x");
-            assert!(options.contains_key("--verbose"));
+            let options = options(line).unwrap();
+            assert_eq!(options["--config"], "/x", "{line}");
+            assert!(options.contains_key("--verbose"), "{line}");
         }
-        assert!(read("verify-ek -5 -.5").is_ok());
+        assert!(options("verify-ek -5 -.5").is_ok());
         for line in [
             "parse --d x",
             "status --dry-run",
             "parse -c",
             "status --mock=1",
         ] {
-            assert_eq!(read(line).unwrap_err(), 2);
+            assert_eq!(options(line).unwrap_err(), 2, "{line}");
         }
-    }
 
-    #[test]
-    fn manifests_are_written_only_without_dry_run() {
-        let folder = tempfile::tempdir().unwrap();
-        let config = folder.path().join("empty.toml");
-        std::fs::write(&config, "").unwrap();
+        let config = file("empty.toml", "");
         let out = folder.path().join("deep/m.json");
-        let call = |extra: &[&str]| {
-            let mut argv = vec!["-c", config.to_str().unwrap(), "manifest", "--mock"];
+        for (extra, code, written) in [
+            ("blade-mock-01 --dry-run", 0, false),
+            ("blade-mock-09", 1, false),
+            ("blade-mock-01 extra", 2, false),
+            ("blade-mock-01", 0, true),
+        ] {
+            let mut argv = vec!["-c", config.as_str(), "manifest", "--mock"];
             argv.extend(["-o", out.to_str().unwrap()]);
-            argv.extend(extra);
-            main(&argv.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
-        };
-        assert_eq!(call(&["blade-mock-01", "--dry-run"]), 0);
-        assert!(!out.exists());
-        assert_eq!(call(&["blade-mock-09"]), 1);
-        assert_eq!(call(&["blade-mock-01", "extra"]), 2);
-        assert_eq!(call(&["blade-mock-01"]), 0);
+            argv.extend(extra.split(' '));
+            let argv: Vec<String> = argv.into_iter().map(str::to_owned).collect();
+            assert_eq!((main(&argv), out.exists()), (code, written), "{extra}");
+        }
         let made = Json::parse(&std::fs::read_to_string(&out).unwrap()).unwrap();
         assert_eq!(
             made.get("blade_id").unwrap().as_str(),

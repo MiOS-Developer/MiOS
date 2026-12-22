@@ -1,10 +1,9 @@
-// AI-hint: Writes or checks the verb and capability manifests projected from mios.toml, writes and measures AI-hint headers, and searches the app inventory through agent-pipe.
-// AI-related: usr/libexec/mios/mios-ai-capabilities-gen, usr/libexec/mios/mios-ai-hint-coverage, usr/libexec/mios/mios-ai-manifest-gen, usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-app-search, usr/lib/mios/mios_tools/ai_tag.py
+// AI-hint: Writes or checks the verb and capability manifests projected from mios.toml, measures AI-hint header coverage, and searches the app inventory through agent-pipe.
+// AI-related: usr/libexec/mios/mios-ai-capabilities-gen, usr/libexec/mios/mios-ai-hint-coverage, usr/libexec/mios/mios-ai-manifest-gen, usr/libexec/mios/mios-app-search, src/mios-rs/mios-runtime/src/port/ai_tag.rs
+use super::ai_tag::{start_of, Tagger};
 use crate::support::{self, at, float_repr, Json, Outcome};
-use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Read,
     path::Path,
     time::Duration,
 };
@@ -690,195 +689,7 @@ fn manifest_main(args: &[String]) -> Outcome<i32> {
     Ok(1)
 }
 
-// ---- AI-hint headers ----
-
-const EXT: &str =
-    " .md .sh .bash .py .toml .yaml .yml .container .service .path .timer .socket .mount \
-.target .conf .te .fc .if .html .js .css .ps1 .rules .env .sql .jinja .j2 .repo .ini .cfg .network \
-.volume .pod .build .image .kargs .bu .tmpl .in .preset .desktop .pp .spec .star .txt .gitignore \
-.gitattributes .editorconfig .dockerignore .cron .sudoers .pam .mod .bat .cmd .rs .snap .psm1 .qml \
-.nft .ks .template .defaults ";
-const BASENAMES: &str = " Containerfile Dockerfile Justfile justfile Makefile Modelfile Kitfile \
-.gitignore .gitattributes .dockerignore .editorconfig .bashrc .profile ";
-/// These have no comment syntax.
-const DATA_EXT: &str = " .json .jsonl .map .csv .tsv ";
-
-/// Directories whose files stay header-free: caches and vendored copies, prompts a header would leak
-/// into, and applied migrations and golden snapshots it would change.
-const SKIP_DIR: &str = r"(?x)(^|/)(\.git|\.venv|venv|node_modules|site-packages|__pycache__|web_dist|
-    dist|assets|\.cache|\.mypy_cache|\.pytest_cache|\.ruff_cache|target|
-    base-qwen[^/]*|\.idea|\.vscode-test|finetune/venv|\.gemini|\.rustup|
-    \.tmp\.driveupload|tr_clone|tr_remote|shellcheck-v[0-9.]+|
-    \.agents|\.claude/commands|\.github/agents|commands/(claude|codex|copilot|spark)|
-    usr/share/mios/open-webui/system-prompts|
-    usr/share/mios/(vendored|extensions|postgres/migrations)|tests/templates/golden|
-    docs/agy/w10-live-boot)(/|$)";
-/// Binary formats, prompts, generated files and mirrored copies.
-const SKIP_SUFFIX: &str = r"(?xi)
-    \.(gguf|safetensors|bin|pt|pth|onnx|png|jpg|jpeg|gif|ico|webp|svg|woff2?|
-    ttf|otf|so|o|a|zip|gz|xz|zst|tar|whl|pyc|wasm|pdf|mp4|mp3|lock)$|
-    \.json\.tmpl$|
-    (^|/)(\.mios/system-prompt\.md|\.prompt\.md|TASKS\.md|automation/lib/globals\.(sh|ps1)|
-    usr/share/mios/(names\.generated\.txt|referenced_names\.txt|reference/env-baseline\.txt)|
-    \.devcontainer/Containerfile|usr/share/mios/windows/MiOS-[^/]*\.cfg)$";
-
-/// Which files take an AI-hint header, and how one is read and written.
-pub struct Tagger {
-    skip_dir: Regex,
-    skip_suffix: Regex,
-    ai_line: Regex,
-    hint: Regex,
-    wrapped: Regex,
-    /// Longest hint kept, in characters.
-    cap: usize,
-}
-
-fn extension(path: &str) -> String {
-    let base = path.rsplit('/').next().unwrap_or(path);
-    match base.trim_start_matches('.').rfind('.') {
-        Some(dot) => base[base.len() - base.trim_start_matches('.').len() + dot..].to_lowercase(),
-        None => String::new(),
-    }
-}
-
-fn listed(list: &str, name: &str) -> bool {
-    !name.is_empty() && !name.contains(' ') && list.contains(&format!(" {name} "))
-}
-
-fn starts(path: &str, limit: u64) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if let Ok(file) = std::fs::File::open(path) {
-        let _ = file.take(limit).read_to_end(&mut bytes);
-    }
-    bytes
-}
-
-fn is_text(path: &str) -> bool {
-    std::fs::File::open(path).is_ok() && !starts(path, 2048).contains(&0)
-}
-
-fn joined(root: &str, rel: &str) -> String {
-    Path::new(root).join(rel).to_string_lossy().into_owned()
-}
-
-/// `[aihints.<tool>]` in the root's own mios.toml: the hints of compiled tools, by path.
-fn registered_hints(root: &str) -> BTreeMap<String, String> {
-    let doc = read_toml(&joined(root, "usr/share/mios/mios.toml")).unwrap_or_default();
-    let row = |(_, row): (_, &toml::Table)| {
-        let path = field(row, "path", "").trim().replace('\\', "/");
-        let hint = clean(&field(row, "hint", ""), usize::MAX);
-        Some((path.trim_start_matches('/').to_owned(), hint))
-            .filter(|(path, hint)| !path.is_empty() && !hint.is_empty())
-    };
-    tables(&doc, "aihints").filter_map(row).collect()
-}
-
-/// One line, unquoted, at most `cap` characters.
-fn clean(text: &str, cap: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    first(
-        line.trim_matches(|c: char| matches!(c, '"' | '\'') || c.is_whitespace()),
-        cap,
-    )
-}
-
-/// `str.splitlines()`, but for the empty line after a final line break.
-fn lines(text: &str) -> Vec<String> {
-    text.replace("\r\n", "\n")
-        .split(|c| matches!(c, '\n'..='\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'))
-        .map(str::to_owned)
-        .collect()
-}
-
-impl Tagger {
-    pub fn new(cap: usize) -> Outcome<Tagger> {
-        Ok(Tagger {
-            skip_dir: Regex::new(SKIP_DIR)?,
-            skip_suffix: Regex::new(SKIP_SUFFIX)?,
-            ai_line: Regex::new(r"(?i)^[#/<!;\-*\s]*AI-(?:hint|related|functions):.*?(-->)?\s*$")?,
-            hint: Regex::new(r"(?i)AI-hint:\s*(.+?)\s*(?:-->)?\s*$")?,
-            wrapped: Regex::new(r"^[#/<!;\-*\s]*\s{2,}(\S.*)")?,
-            cap,
-        })
-    }
-
-    pub fn indexable(&self, path: &str) -> bool {
-        let base = path.rsplit('/').next().unwrap_or(path);
-        let ext = extension(path);
-        !self.skip_suffix.is_match(path)
-            && !listed(DATA_EXT, &ext)
-            && (listed(EXT, &ext)
-                || listed(BASENAMES, base)
-                || (ext.is_empty() && starts(path, 2) == b"#!"))
-    }
-
-    /// The hint in the first 40 lines of `head` with its wrapped lines, or "".
-    pub fn existing_hint(&self, head: &str) -> String {
-        let bare = |s: &str| s.trim().trim_end_matches(['-', '>']).trim().to_owned();
-        let lines = lines(head);
-        let mut lines = lines.iter().take(40);
-        let Some(found) = lines.find_map(|line| self.hint.captures(line)) else {
-            return String::new();
-        };
-        let mut parts = vec![bare(&found[1])];
-        for line in lines {
-            match self.wrapped.captures(line) {
-                Some(more) if !self.ai_line.is_match(line) => parts.push(bare(&more[1])),
-                _ => break,
-            }
-        }
-        clean(&parts.join(" "), self.cap)
-    }
-
-    /// Every taggable file under `root`: registered binaries first, then the tracked files, or all files outside git.
-    pub fn walk(&self, root: &str) -> Vec<String> {
-        let mut out: Vec<String> = registered_hints(root)
-            .keys()
-            .map(|rel| joined(root, rel))
-            .filter(|path| Path::new(path).is_file() && !is_text(path))
-            .collect();
-        // git and Path read "" as the current directory: an unset variable must not tag that.
-        if root.is_empty() {
-            return out;
-        }
-        let listed = support::run(&["git", "-C", root, "ls-files", "-z"], None, None);
-        match listed {
-            Ok(done) if done.code == 0 => {
-                let names = String::from_utf8_lossy(&done.stdout);
-                let kept = |rel: &&str| !rel.is_empty() && !self.skip_dir.is_match(rel);
-                let mut names: Vec<_> = names.split('\0').filter(kept).collect();
-                names.sort_unstable();
-                let paths = names.iter().map(|rel| joined(root, rel));
-                out.extend(paths.filter(|path| self.taggable(path)));
-            }
-            _ => self.descend(root, &mut out),
-        }
-        out
-    }
-
-    fn taggable(&self, path: &str) -> bool {
-        Path::new(path).is_file() && self.indexable(path) && is_text(path)
-    }
-
-    fn descend(&self, dir: &str, out: &mut Vec<String>) {
-        if self.skip_dir.is_match(dir) {
-            return;
-        }
-        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-        let mut entries: Vec<_> = entries
-            .map(|e| (e.file_type().is_ok_and(|t| t.is_dir()), e.file_name()))
-            .collect();
-        entries.sort();
-        for (is_dir, name) in entries {
-            let path = joined(dir, &name.to_string_lossy());
-            if is_dir {
-                self.descend(&path, out);
-            } else if self.taggable(&path) {
-                out.push(path);
-            }
-        }
-    }
-}
+// ---- AI-hint coverage ----
 
 const COVERAGE_HELP: &str = "\
 usage: mios-ai-hint-coverage [-h] [--root ROOT] [--max-untagged MAX_UNTAGGED]
@@ -893,6 +704,10 @@ options:
   --tagger TAGGER       accepted and ignored: the tagger is built in
   --json                machine-readable summary
   --list                always print the untagged file list";
+
+fn joined(root: &str, rel: &str) -> String {
+    Path::new(root).join(rel).to_string_lossy().into_owned()
+}
 
 /// The most untagged files allowed and where that came from: environment, then [ai_tag].max_untagged of the
 /// highest layer that sets it, then no ceiling, so a bare checkout only reports.
@@ -938,23 +753,24 @@ fn ignored(paths: &[String], root: &str) -> BTreeSet<String> {
 
 /// The first 8192 characters, with every line break as "\n".
 fn read_head(path: &str) -> String {
-    let text = String::from_utf8_lossy(&starts(path, 2 * 4 * 8192)).replace("\r\n", "\n");
+    let text = String::from_utf8_lossy(&start_of(path, 2 * 4 * 8192).unwrap_or_default())
+        .replace("\r\n", "\n");
     first(&text.replace('\r', "\n"), 8192)
 }
 
 /// How many taggable files `roots` hold, and the sorted paths of those without a hint.
 fn untagged(roots: &[String]) -> Outcome<(usize, Vec<String>)> {
-    let tagger = Tagger::new(usize::MAX)?;
-    let mut paths: Vec<_> = roots.iter().flat_map(|root| tagger.walk(root)).collect();
+    // Only whether a hint is there counts, so its length cap does not matter.
+    let tagger = Tagger::new(&toml::Value::Table(Default::default()))?;
+    let mut paths = tagger.walk(roots);
     let skipped = ignored(&paths, &roots[0]);
     paths.retain(|path| !skipped.contains(path));
-    let registered = registered_hints(&roots[0]);
+    let sidecars = tagger.sidecars(&roots[0]);
     let total = paths.len();
     let mut missing = paths;
     missing.retain(|path| {
-        let rel = Path::new(path).strip_prefix(&roots[0]).ok();
-        let rel = rel.and_then(Path::to_str).unwrap_or(path);
-        tagger.existing_hint(&read_head(path)).is_empty() && !registered.contains_key(rel)
+        let hint = tagger.hint_for(path, &read_head(path), &roots[0], &sidecars);
+        hint.is_empty()
     });
     missing.sort();
     Ok((total, missing))
@@ -1119,13 +935,6 @@ fn search_main(args: &[String]) -> Outcome<i32> {
 mod tests {
     use super::*;
 
-    fn write(dir: &Path, rel: &str, body: &str) -> String {
-        let path = dir.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, body).unwrap();
-        path.display().to_string()
-    }
-
     const SSOT: &str = r#"
 [verbs.b]
 section = "s"
@@ -1146,18 +955,27 @@ permission = "interactive"
 "#;
 
     #[test]
-    fn capabilities_match_the_python_projection() {
+    fn manifests_and_coverage_follow_the_tree() {
         let dir = tempfile::tempdir().unwrap();
-        let toml = write(dir.path(), "mios.toml", SSOT);
-        let skill = |file: &str, body| write(dir.path(), &format!("skills/{file}"), body);
-        skill("1.json", r#"{"name":"loop1","steps":[{"verb":"loop2"}]}"#);
-        skill(
-            "2.json",
-            r#"{"name":"loop2","body":{"steps":[{"verb":"loop1"},{"verb":"b"},4]}}"#,
-        );
-        skill("3.json", r#"{"steps":[{"verb":"bad"}]}"#);
-        skill("4.json", r#"{"steps":[{"verb":"missing"}]}"#);
-        skill("5.json", "not json");
+        let put = |rel: &str, body: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            path.display().to_string()
+        };
+        let toml = put("mios.toml", SSOT);
+        for (file, body) in [
+            ("1", r#"{"name":"loop1","steps":[{"verb":"loop2"}]}"#),
+            (
+                "2",
+                r#"{"name":"loop2","body":{"steps":[{"verb":"loop1"},{"verb":"b"},4]}}"#,
+            ),
+            ("3", r#"{"steps":[{"verb":"bad"}]}"#),
+            ("4", r#"{"steps":[{"verb":"missing"}]}"#),
+            ("5", "not json"),
+        ] {
+            put(&format!("skills/{file}.json"), body);
+        }
         let doc = capabilities(&toml).unwrap();
         assert_eq!(
             doc.dumps(false, false),
@@ -1168,17 +986,18 @@ permission = "interactive"
             r#"{"data":[{"kind":"verb","name":"b","tier":"read"},{"kind":"verb","name":"gone"}]}"#;
         let diffs = capability_diffs(&doc, &Json::parse(old).unwrap());
         assert_eq!(diffs.len(), 5);
-        assert_eq!(diffs[3], "- verb:gone (committed, no longer in SSOT)");
-        assert_eq!(diffs[4], "~ verb:b tier 'read' -> 'Write'");
-        skill("6.json", r#"{"steps":7}"#);
-        assert!(capabilities(&toml).is_err());
+        assert_eq!(
+            diffs[3..],
+            [
+                "- verb:gone (committed, no longer in SSOT)",
+                "~ verb:b tier 'read' -> 'Write'",
+            ]
+        );
+        put("skills/6.json", r#"{"steps":7}"#);
+        assert!(capabilities(&toml).is_err(), "steps is not a list");
         assert!(capabilities("/no/such/mios.toml").is_err());
-    }
 
-    #[test]
-    fn verb_manifest_matches_the_python_projection() {
-        let dir = tempfile::tempdir().unwrap();
-        let doc = manifest(&write(dir.path(), "mios.toml", SSOT)).unwrap();
+        let doc = manifest(&toml).unwrap();
         assert_eq!(
             doc.dumps(true, false),
             r#"{"count": 2, "data": [{"conflict_group": "g", "description": "é", "hidden": true, "model_name": "", "name": "b", "parallel_limit": 3, "permission": "Write", "section": "s", "sig": "", "tier": "common"}, {"description": "", "hidden": false, "model_name": "", "name": "bad", "permission": "root", "section": "s", "sig": "", "tier": "common"}], "generated": true, "object": "mios.verb.catalog", "registry_kind": "verb-catalog", "source": "/usr/share/mios/mios.toml#[verbs.*]", "version": "v1"}"#
@@ -1193,33 +1012,28 @@ permission = "interactive"
                 "committed manifest registry_kind != 'verb-catalog'",
             ]
         );
-    }
 
-    #[test]
-    fn headers_are_read_as_before() {
-        let tagger = Tagger::new(3000).unwrap();
-        assert!(tagger.walk("").is_empty());
-        assert_eq!(tagger.existing_hint("-- AI-hint: \"\"\nselect 1;\n"), "");
-    }
-
-    #[test]
-    fn a_new_untagged_file_breaks_the_ceiling() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().display().to_string();
-        let ssot = "# AI-hint: x\n[aihints.foo]\npath = '/usr/lib/foo'\nhint = 'binary'\n";
-        write(dir.path(), "usr/share/mios/mios.toml", ssot);
-        write(dir.path(), "usr/lib/foo", "ELF\0");
-        write(dir.path(), "dist/skipped.sh", "x");
-        write(dir.path(), "data.json", "{}");
+        for (file, body) in [
+            (
+                "usr/share/mios/mios.toml",
+                "# AI-hint: x\n[aihints.foo]\npath = '/usr/lib/foo'\nhint = 'binary'\n",
+            ),
+            ("usr/lib/foo", "ELF\0"),
+            ("dist/skipped.sh", "x"),
+            ("data.json", "{}"),
+        ] {
+            put(&format!("root/{file}"), body);
+        }
+        let root = dir.path().join("root").display().to_string();
         let run =
             || coverage_main(&["--root", &root, "--max-untagged=0"].map(String::from)).unwrap();
-        assert_eq!(run(), 0);
-        write(dir.path(), "new.sh", "x");
-        assert_eq!(run(), 1);
+        assert_eq!(run(), 0, "all tagged");
+        put("root/new.sh", "x");
+        assert_eq!(run(), 1, "a new untagged file");
     }
 
     #[test]
-    fn arguments_are_read_as_argparse_reads_them() {
+    fn arguments_and_hits_keep_their_text() {
         let read = |line: &str| {
             let args: Vec<_> = line.split('|').map(str::to_owned).collect();
             parse(&args, &[("--limit", true), ("--json", false)], true)
@@ -1243,12 +1057,9 @@ permission = "interactive"
                 "argument --json: ignored explicit argument '1'",
             ),
         ] {
-            assert_eq!(read(line).unwrap_err(), error);
+            assert_eq!(read(line).unwrap_err(), error, "{line}");
         }
-    }
 
-    #[test]
-    fn hits_are_printed_as_before() {
         let hit = r#"{"category":"gui","name":"Némo","score":0.98765,"description":"note"}"#;
         assert_eq!(
             hit_line(&Json::parse(hit).unwrap()),
@@ -1258,6 +1069,13 @@ permission = "interactive"
         assert_eq!(quoted("no'ne\n\u{1b}"), "\"no'ne\\n\\x1b\"");
         let value = Json::parse(r#"[null,true,{"a":"b"},2.5]"#).unwrap();
         assert_eq!(json_text(&value), "[None, True, {'a': 'b'}, 2.5]");
+    }
+
+    fn write(dir: &Path, rel: &str, body: &str) -> String {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        path.display().to_string()
     }
 
     #[test]

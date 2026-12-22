@@ -850,25 +850,19 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn args(line: &str) -> Vec<String> {
-        line.split_whitespace().map(String::from).collect()
-    }
-
-    fn manager(dir: &Path) -> Manager {
-        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
-        Manager {
+    #[test]
+    fn degraded_hardware_is_found_reported_and_given_a_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let manager = Manager {
             degrade_log: path("degrade.log"),
             state_file: path("state/s.json"),
             notif_log: path("log/n.log"),
             mock: true,
             ..Manager::default()
-        }
-    }
+        };
 
-    #[test]
-    fn mock_evaluation_writes_the_captured_state_and_alerts() {
-        let dir = tempfile::tempdir().unwrap();
-        let manager = manager(dir.path());
         let result = manager.evaluate().unwrap();
         let state = fs::read_to_string(&manager.state_file).unwrap();
         let (_, tail) = state.split_once("+00:00\",\n").unwrap();
@@ -925,67 +919,53 @@ Alerts Dispatched: 2
   - MiOS Hardware Alert: Audio Degraded
 "
         ));
-    }
 
-    #[test]
-    fn the_newest_usable_log_line_wins_and_a_wrong_shape_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let manager = manager(dir.path());
+        // The newest usable log line wins, and one of a wrong shape is refused.
+        fs::remove_file(&manager.notif_log).unwrap();
         let log = "old | {\"subsystems\": {\"network\": {\"status\": \"degraded\"}}}\n\
                    new | {\"overall_status\": \"nominal\", \"subsystems\": {}}\n\
                    other | {\"event\": 1}\ncut | {\"subsys\rno separator\r";
         fs::write(&manager.degrade_log, log).unwrap();
-        let result = manager.evaluate().unwrap();
         assert_eq!(
-            evaluation_report(&result).unwrap(),
+            evaluation_report(&manager.evaluate().unwrap()).unwrap(),
             "Hardware Status: NOMINAL | Fallbacks: INACTIVE\n  [*] All monitored hardware components are nominal. No fallback required.\n"
         );
         assert!(!Path::new(&manager.notif_log).exists());
-
         fs::write(&manager.degrade_log, "x | {\"subsystems\": []}\n").unwrap();
-        assert!(manager.evaluate().is_err());
-    }
+        let error = manager.evaluate().unwrap_err().to_string();
+        assert_eq!(error, "'subsystems' is not an object");
 
-    #[test]
-    fn live_probe_reads_the_kernel_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let details = |name| {
-            let state = probe_live(root);
-            let row = table(&table(&state, "subsystems").unwrap(), name).unwrap();
-            (show(&row, "status", ""), show(&row, "details", ""))
-        };
-        let net = root.join("sys/class/net");
-        for (name, state) in [("lo", "unknown"), ("wg0", "up"), ("eth0", "down")] {
-            fs::create_dir_all(net.join(name)).unwrap();
-            fs::write(net.join(name).join("operstate"), state).unwrap();
+        // The live probe, on kernel files below `root`; each row writes one file.
+        #[rustfmt::skip]
+        let rows = [
+            ("sys/class/net/lo/operstate", "unknown", "network", "degraded", "No active network interfaces detected (down: [])"),
+            ("sys/class/net/wg0/operstate", "up", "network", "degraded", "No active network interfaces detected (down: [])"),
+            ("sys/class/net/eth0/operstate", "down", "network", "degraded", "No active network interfaces detected (down: ['eth0'])"),
+            ("sys/class/net/eth0/operstate", "up\n", "network", "healthy", "Active network interfaces: eth0"),
+            ("proc/asound/cards", "--- no soundcards ---\n", "audio", "degraded", "No soundcards found in /proc/asound/cards"),
+            ("proc/asound/cards", " 0 [PCH ]: HDA\n   more\n", "audio", "healthy", "ALSA cards detected: 0 [PCH ]: HDA"),
+            ("dev/null", "", "display", "degraded", "No DRM card nodes in /dev/dri"),
+        ];
+        for (file, content, name, status, details) in rows {
+            let file = root.join(file);
+            make_parent(&file).unwrap();
+            fs::write(&file, content).unwrap();
+            let row = table(&table(&probe_live(root), "subsystems").unwrap(), name).unwrap();
+            let got = (show(&row, "status", ""), show(&row, "details", ""));
+            assert_eq!(got, (status.into(), details.into()), "{file:?} {content:?}");
         }
-        assert_eq!(
-            details("network"),
-            (
-                "degraded".into(),
-                "No active network interfaces detected (down: ['eth0'])".into()
-            )
-        );
-        fs::write(net.join("eth0/operstate"), "up\n").unwrap();
-        assert_eq!(details("network").0, "healthy");
         for name in ["enp3s0", "enx01", "veth1"] {
-            fs::create_dir_all(net.join(name)).unwrap();
+            fs::create_dir_all(root.join("sys/class/net").join(name)).unwrap();
         }
         assert_eq!(alternatives(root).unwrap(), ["enx01", "enp3s0", "eth0"]);
-
-        fs::create_dir_all(root.join("proc/asound")).unwrap();
-        let cards = root.join("proc/asound/cards");
-        fs::write(&cards, "--- no soundcards ---\n").unwrap();
-        assert_eq!(details("audio").0, "degraded");
-        fs::write(&cards, " 0 [PCH ]: HDA\n   more\n").unwrap();
-        assert_eq!(details("audio").1, "ALSA cards detected: 0 [PCH ]: HDA");
-        assert_eq!(details("display").1, "No DRM card nodes in /dev/dri");
     }
 
     #[test]
     fn arguments_follow_the_old_parser() {
-        let parsed = |line| parse("", &args(line), &mut Vec::new());
+        let parsed = |line: &str| {
+            let args: Vec<_> = line.split(' ').map(String::from).collect();
+            parse("", &args, &mut Vec::new())
+        };
         let (command, manager) =
             parsed("--mock daemon --dry-run --interval=3 --state-file x").unwrap();
         assert_eq!((command, manager.interval), ("daemon", 3));

@@ -305,7 +305,7 @@ white = "#FFFFFF"
 "##;
 
     #[test]
-    fn renders_what_the_python_rendered() {
+    fn renders_and_checks_the_alacritty_config() {
         assert_eq!(
             render(&data("padding = \"4, 2\"\nopacity = 85")).unwrap(),
             RENDERED
@@ -313,47 +313,46 @@ white = "#FFFFFF"
         let opaque = render(&data("padding = 0\nacrylic = false\nopacity = 85")).unwrap();
         assert!(opaque.contains("\nopacity = 1.00\npadding = { x = 0, y = 0 }\n"));
         assert!(opaque.contains("\ntransparent_background_colors = false\n"));
-        for bad in ["inf", "nan", "\"\""] {
-            assert!(render(&data(&format!("padding = 0\nopacity = {bad}"))).is_err());
-        }
-    }
 
-    #[test]
-    fn refuses_padding_alacritty_cannot_show() {
-        let error = |theme: &str| render(&data(theme)).unwrap_err().to_string();
-        for raw in ["1, 2, 3, 2", "1, 2, 1, 4"] {
-            assert_eq!(
-                error(&format!("padding = \"{raw}\"")),
-                format!("alacritty: asymmetric [theme].padding '{raw}'; Alacritty adds padding.x/.y at both opposing sides")
-            );
+        let not_whole = ["-1", "", "1, 2, 3", "3 ", "1.5", "3\\n"];
+        let translucent = "padding = 0\nopacity = RAW";
+        let quoted = "padding = \"RAW\"";
+        let uneven = "alacritty: asymmetric [theme].padding 'RAW'; Alacritty adds padding.x/.y at both opposing sides";
+        let malformed = "[theme].padding: 'RAW' is not a non-negative integer WT padding";
+        let opacity = "theme.opacity is missing or not a number";
+        for (theme, values, want) in [
+            (quoted, &["1, 2, 3, 2", "1, 2, 1, 4"][..], uneven),
+            (quoted, &not_whole, malformed),
+            ("", &[""], malformed),
+            (translucent, &["inf", "nan", "\"\""], opacity),
+        ] {
+            for raw in values {
+                let theme = theme.replace("RAW", raw);
+                let error = render(&data(&theme)).unwrap_err().to_string();
+                let want = want.replace("RAW", &raw.replace("\\n", "\n"));
+                assert_eq!(error, want, "{theme}");
+            }
         }
-        for raw in ["-1", "", "1, 2, 3", "3 ", "1.5", "3\\n"] {
-            assert!(error(&format!("padding = \"{raw}\"")).contains("not a non-negative integer"));
-        }
-        assert!(error("").contains("[theme].padding: ''"));
-    }
 
-    #[test]
-    fn a_written_copy_checks_clean_until_it_is_edited() {
+        // A written copy checks clean until it is edited.
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(GOLDEN);
-        let missing = diff(&path, RENDERED).unwrap().unwrap();
-        assert!(missing.contains("cannot read the committed golden (No such file or directory"));
-
-        write_atomic(&path, RENDERED).unwrap();
+        let drift = || diff(&path, RENDERED).unwrap();
         let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!((mode(), diff(&path, RENDERED).unwrap()), (0o644, None));
-
+        let missing = "cannot read the committed golden (No such file or directory";
+        assert!(drift().unwrap().contains(missing));
+        write_atomic(&path, RENDERED).unwrap();
+        assert_eq!((mode(), drift()), (0o644, None));
         let edited = RENDERED.replace("dynamic_padding = false", "dynamic_padding = true");
-        fs::write(&path, edited).unwrap();
-        assert!(diff(&path, RENDERED).unwrap().unwrap().ends_with(
-            "alacritty.toml:6: committed 'dynamic_padding = true', generator renders 'dynamic_padding = false'"
-        ));
-        fs::write(&path, RENDERED.trim_end()).unwrap();
-        assert!(diff(&path, RENDERED)
-            .unwrap()
-            .unwrap()
-            .ends_with("only in line endings"));
+        let sixth = "alacritty.toml:6: committed 'dynamic_padding = true', generator renders 'dynamic_padding = false'";
+        for (text, want) in [
+            (edited.as_str(), sixth),
+            (RENDERED.trim_end(), "only in line endings"),
+        ] {
+            fs::write(&path, text).unwrap();
+            let found = drift().unwrap();
+            assert!(found.ends_with(want), "{found}");
+        }
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         write_atomic(&path, RENDERED).unwrap();

@@ -1,0 +1,24 @@
+# AI-hint: Loads the audit watch on the MiOS settings files ([security.config_watch]) into the kernel at boot, after Fedora's own audit rules. It records changes and blocks nothing.
+# AI-related: auditd.service, audit-rules.service
+[Unit]
+Description='MiOS': record changes to the settings files
+# Early: the kernel decides when a program starts whether it is audited, so programs that start before this are not.
+DefaultDependencies=no
+After=local-fs.target audit-rules.service auditd.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+Wants=auditd.service
+PartOf=audit-rules.service auditd.service
+ConditionSecurity=audit
+ConditionVirtualization=!container
+ConditionPathExists=/usr/sbin/auditctl
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/miosd security config-watch apply
+ExecReload=/usr/bin/miosd security config-watch apply
+ExecStop=/usr/bin/miosd security config-watch remove
+
+[Install]
+WantedBy=multi-user.target

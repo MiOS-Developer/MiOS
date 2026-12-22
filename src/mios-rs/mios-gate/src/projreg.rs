@@ -1,11 +1,16 @@
-// AI-hint: Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find, and every module a [generation.sync] step dispatches to, is registered or itemised exempt, and every registered entry names a check that exists.
+// AI-hint: Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find, and every module a [generation.sync] step dispatches to, is registered or itemised exempt, and every registered entry names a check that exists. Also runs each row's declared `self_check` (the generator's own compare mode) and names the row it fails.
 // AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh, tools/drift-checks.py, usr/share/doc/mios/adr/0021-rust-static-binary-consolidation.md
 
 use crate::Report;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const CHECK: &str = "projection-coverage";
+const SELF_CHECK: &str = "projection-self-checks";
+/// The drift check a row names when its only comparison is its own `self_check`.
+const SELF_CHECK_FN: &str = "check_projection_self_checks";
 const SSOT: &str = "usr/share/mios/mios.toml";
 const DRIFT: &str = "automation/98-drift-checks.sh";
 
@@ -455,6 +460,168 @@ pub fn check(root: &Path) -> Report {
     }
 }
 
+// --- self-checks: each row's own compare mode -------------------------------
+
+/// The registry rows, or why they could not be read.
+fn registry_rows(root: &Path) -> Result<Vec<toml::Value>, String> {
+    let text = std::fs::read_to_string(root.join(SSOT))
+        .map_err(|_| format!("{SSOT} could not be read"))?;
+    let val = text
+        .parse::<toml::Value>()
+        .map_err(|_| format!("{SSOT} did not parse"))?;
+    match val
+        .get("laws")
+        .and_then(|l| l.get("projection_registry"))
+        .and_then(|r| r.get("surfaces"))
+        .and_then(|s| s.as_array())
+    {
+        Some(a) if !a.is_empty() => Ok(a.clone()),
+        _ => Err("[laws.projection_registry].surfaces is absent or empty".to_string()),
+    }
+}
+
+/// Every native tool a row's `self_check` names, sorted and unique: the drift
+/// script resolves each one to a built binary (MIOS_PROJECTION_TOOLS).
+pub fn self_check_tools(root: &Path) -> Result<Vec<String>, String> {
+    let rows = registry_rows(root)?;
+    let tools: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|s| s.get("self_check"))
+        .map(|c| str_field(c, "tool").to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    Ok(tools.into_iter().collect())
+}
+
+/// `name=/path|name=/path` as the drift script resolved them.
+fn tool_map(spec: &str) -> BTreeMap<String, String> {
+    spec.split('|')
+        .filter_map(|e| e.split_once('='))
+        .filter(|(n, p)| !n.is_empty() && !p.is_empty())
+        .map(|(n, p)| (n.to_string(), p.to_string()))
+        .collect()
+}
+
+/// Run one [generation.sync]-shaped call with `{root}` = `root`.
+/// Ok((exit code, last output line)); Err(why it could not run).
+fn run_call(
+    root: &Path,
+    call: &toml::Value,
+    tools: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Result<(i32, String), String> {
+    let at = root.to_string_lossy().to_string();
+    let args: Vec<String> = call
+        .get("args")
+        .and_then(|a| a.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str())
+        .map(|a| a.replace("{root}", &at))
+        .collect();
+    let script = str_field(call, "script");
+    let tool = str_field(call, "tool");
+    let mut cmd = if !script.is_empty() {
+        if !root.join(script).is_file() {
+            return Err(format!("script '{script}' is not on disk"));
+        }
+        let mut c = Command::new("python3");
+        c.arg(root.join(script));
+        c
+    } else if !tool.is_empty() {
+        match tools.get(tool) {
+            Some(p) if Path::new(p).is_file() => Command::new(p),
+            _ => return Err(format!("tool '{tool}' is not built")),
+        }
+    } else {
+        return Err("the call names neither `tool` nor `script`".to_string());
+    };
+    let mut child = cmd
+        .args(&args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("timed out after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(format!("could not wait: {e}")),
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("could not read output: {e}"))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let text = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
+    let last = text.trim().lines().last().unwrap_or("").to_string();
+    Ok((out.status.code().unwrap_or(-1), last))
+}
+
+/// Run every registry row's `self_check` and name the row it fails. A tool
+/// that is not built is could-not-run for that row and a finding, never a pass.
+pub fn self_checks(root: &Path) -> Report {
+    let spec = std::env::var("MIOS_PROJECTION_TOOLS").unwrap_or_default();
+    self_checks_with(root, &tool_map(&spec), Duration::from_secs(300))
+}
+
+fn self_checks_with(root: &Path, tools: &BTreeMap<String, String>, timeout: Duration) -> Report {
+    let rows = match registry_rows(root) {
+        Ok(r) => r,
+        Err(why) => {
+            let mut r = cannot_run(why);
+            r.check = SELF_CHECK.to_string();
+            return r;
+        }
+    };
+    let mut findings = Vec::new();
+    let mut ran = 0;
+    for s in &rows {
+        let key = format!("{}::{}", str_field(s, "generator"), str_field(s, "check"));
+        let Some(call) = s.get("self_check") else {
+            if str_field(s, "check") == SELF_CHECK_FN {
+                findings.push(format!(
+                    "row '{key}' names {SELF_CHECK_FN} but carries no `self_check` -- \
+                     nothing compares its output"
+                ));
+            }
+            continue;
+        };
+        ran += 1;
+        match run_call(root, call, tools, timeout) {
+            Err(why) => findings.push(format!("row '{key}' could not run: {why}")),
+            Ok((0, _)) => {}
+            Ok((rc, last)) => findings.push(format!(
+                "row '{key}' ({}) exit {rc}: {last}",
+                str_field(s, "output")
+            )),
+        }
+    }
+    if ran == 0 {
+        findings.push("no registry row carries a `self_check` -- nothing was compared".to_string());
+    }
+    Report {
+        check: SELF_CHECK.to_string(),
+        ok: findings.is_empty(),
+        could_not_run: None,
+        summary: format!("{ran} registry self-check(s) equal their generator's rendering"),
+        findings,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,5 +720,85 @@ mod tests {
             "[[generation.sync.steps]]\nid = \"a\"\ncalls = [{ tool = \"other\", args = [\"x\"] }]\n",
         );
         assert!(got.unwrap_err().contains("no [generation.sync] step calls"));
+    }
+
+    fn self_tree(rows: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let ssot = tmp.path().join(SSOT);
+        std::fs::create_dir_all(ssot.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ssot,
+            format!("[laws.projection_registry]\nsurfaces = [\n{rows}\n]\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("cmp.py"),
+            "import sys, os\nok = open(os.path.join(sys.argv[1], 'out')).read() == 'want'\n\
+             print('current' if ok else 'out is stale', file=sys.stderr)\nsys.exit(0 if ok else 1)\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("out"), "want").unwrap();
+        tmp
+    }
+
+    const ROW: &str = "{ generator = \"g.py\", check = \"check_projection_self_checks\", output = \"out\", self_check = { script = \"cmp.py\", args = [\"{root}\"] } },";
+
+    fn run(tmp: &tempfile::TempDir, tools: &[(&str, &str)]) -> Report {
+        let map = tools
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        self_checks_with(tmp.path(), &map, Duration::from_secs(30))
+    }
+
+    #[test]
+    fn test_self_check_passes_on_a_current_output() {
+        let tmp = self_tree(ROW);
+        let r = run(&tmp, &[]);
+        assert!(r.ok, "{:?}", r.findings);
+        assert!(r.summary.starts_with("1 registry"));
+    }
+
+    #[test]
+    fn test_self_check_names_the_row_of_a_hand_edited_output() {
+        let tmp = self_tree(ROW);
+        std::fs::write(tmp.path().join("out"), "hand edit").unwrap();
+        let r = run(&tmp, &[]);
+        assert!(!r.ok);
+        assert!(r.findings[0]
+            .contains("row 'g.py::check_projection_self_checks' (out) exit 1: out is stale"));
+    }
+
+    #[test]
+    fn test_an_unbuilt_tool_is_a_finding_never_a_pass() {
+        let tmp = self_tree("{ generator = \"g\", check = \"c\", output = \"o\", self_check = { tool = \"mios-gen\", args = [] } },");
+        let r = run(&tmp, &[]);
+        assert!(r.findings[0].contains("could not run: tool 'mios-gen' is not built"));
+        let r = run(&tmp, &[("mios-gen", "/nonexistent/mios-gen")]);
+        assert!(r.findings[0].contains("is not built"));
+    }
+
+    #[test]
+    fn test_a_row_naming_this_check_with_nothing_to_run_is_a_finding() {
+        let tmp = self_tree(&format!("{ROW}\n{{ generator = \"h\", check = \"check_projection_self_checks\", output = \"o\" }},"));
+        let r = run(&tmp, &[]);
+        assert!(!r.ok);
+        assert!(r.findings.iter().any(|f| f.contains("row 'h::check_projection_self_checks' names check_projection_self_checks but carries no `self_check`")));
+    }
+
+    #[test]
+    fn test_no_self_check_anywhere_is_not_a_clean_tree() {
+        let tmp = self_tree("{ generator = \"g\", check = \"c\", output = \"o\" },");
+        let r = run(&tmp, &[]);
+        assert!(r.findings[0].contains("nothing was compared"));
+    }
+
+    #[test]
+    fn test_tool_map_and_tool_list() {
+        let m = tool_map("a=/p|b=/q|bad|=x|c=");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["b"], "/q");
+        let tmp = self_tree(&format!("{ROW}\n{{ generator = \"g\", check = \"c\", output = \"o\", self_check = {{ tool = \"z\" }} }},\n{{ generator = \"g\", check = \"c\", output = \"o\", self_check = {{ tool = \"a\" }} }},"));
+        assert_eq!(self_check_tools(tmp.path()).unwrap(), ["a", "z"]);
     }
 }

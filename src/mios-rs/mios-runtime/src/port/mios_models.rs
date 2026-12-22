@@ -543,6 +543,7 @@ fn label(file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     const GOOD: &str = "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c";
     const MIRROR: &str = "00154761637ca746c354a6d9cfbf1da1a92e79afa6bb127bb8a1c434e9c73170";
@@ -553,24 +554,23 @@ mod tests {
     }
 
     #[test]
-    fn cache_installs_only_what_it_can_vouch_for_and_list_shows_the_rest() {
+    fn cache_list_and_sync_treat_the_store_as_declared() {
         let dir = tempfile::tempdir().unwrap();
-        let (from, models) = (dir.path().join("usb"), dir.path().join("models"));
+        let [from, models, fresh, sentinel] =
+            ["usb", "models", "fresh", "done"].map(|name| dir.path().join(name));
         fs::create_dir(&from).unwrap();
+        let ledger =
+            format!("name\tsource\tcommit\tsha256\trecorded_at\nd.gguf\tx\t\t{MIRROR}\tz\n");
         for (name, text) in [
             ("a.gguf", "good"),
             ("b.gguf", "bad"),
             ("c.gguf", "nodig"),
             ("d.gguf", "mirror"),
+            (LEDGER, &ledger),
         ] {
             fs::write(from.join(name), text).unwrap();
         }
-        std::os::unix::fs::symlink("a.gguf", from.join("s.gguf")).unwrap();
-        fs::write(
-            from.join(LEDGER),
-            format!("name\tsource\tcommit\tsha256\trecorded_at\nd.gguf\tx\t\t{MIRROR}\tz\n"),
-        )
-        .unwrap();
+        symlink("a.gguf", from.join("s.gguf")).unwrap();
         let config = format!(
             "[ai]\nfirstboot_models = [
              {{name='a.gguf', source='http://h/a', sha256='{}', lane='l1'}},
@@ -579,28 +579,26 @@ mod tests {
             GOOD.to_uppercase()
         );
         let declared = entries(Some(&toml::from_str(&config).unwrap()));
-        assert_eq!(cache(&from, &models, &declared).unwrap(), 1);
+        let fill = |models: &Path| cache(&from, models, &declared);
+        assert_eq!(fill(&models).unwrap(), 1);
         fs::write(models.join("c.gguf"), "changed").unwrap();
-        assert_eq!(cache(&from, &models, &declared).unwrap(), 1);
+        assert_eq!(fill(&models).unwrap(), 1);
         assert_eq!(fs::read(models.join("c.gguf")).unwrap(), b"nodig");
-        assert_eq!(mode(&models.join("c.gguf")), 0o640);
         assert!(!models.join("b.gguf.part").exists());
-
+        for name in ["c.gguf", LEDGER] {
+            assert_eq!(mode(&models.join(name)), 0o640, "{name}");
+        }
         let ledger = fs::read_to_string(models.join(LEDGER)).unwrap();
-        let rows: Vec<_> = ledger
-            .lines()
-            .map(|l| l.rsplit_once('\t').unwrap().0)
-            .collect();
+        let rows = ledger.lines().map(|l| l.rsplit_once('\t').unwrap().0);
         assert_eq!(
-            rows,
+            rows.collect::<Vec<_>>(),
             [
-                "name\tsource\tcommit\tsha256".to_owned(),
-                format!("a.gguf\thttp://h/a\t\t{GOOD}"),
-                format!("c.gguf\t\t\t{PLAIN}"),
-                format!("d.gguf\t\t\t{MIRROR}"),
+                "name\tsource\tcommit\tsha256",
+                &format!("a.gguf\thttp://h/a\t\t{GOOD}"),
+                &format!("c.gguf\t\t\t{PLAIN}"),
+                &format!("d.gguf\t\t\t{MIRROR}"),
             ]
         );
-        assert_eq!(mode(&models.join(LEDGER)), 0o640);
 
         fs::write(models.join("u.gguf"), "z").unwrap();
         assert_eq!(
@@ -621,65 +619,27 @@ On disk but not declared ({}):
         );
 
         fs::rename(models.join(LEDGER), models.join("moved")).unwrap();
-        std::os::unix::fs::symlink("moved", models.join(LEDGER)).unwrap();
-        assert!(cache(&from, &models, &declared).is_err());
+        symlink("moved", models.join(LEDGER)).unwrap();
+        assert_eq!(
+            fill(&models).unwrap_err().to_string(),
+            "refusing symbolic-link provenance ledger"
+        );
 
-        fs::write(
-            from.join(LEDGER),
-            format!("h\u{e9}\nc.gguf\t\t\t{MIRROR}\n"),
-        )
-        .unwrap();
+        let ledger = format!("h\u{e9}\nc.gguf\t\t\t{MIRROR}\n");
+        fs::write(from.join(LEDGER), ledger).unwrap();
         assert_eq!(mirror_ledger(&from).unwrap()["c.gguf"], MIRROR);
         fs::write(from.join(LEDGER), b"h\xff\n").unwrap();
-        let fresh = dir.path().join("fresh");
-        assert!(cache(&from, &fresh, &declared).is_err());
+        assert!(fill(&fresh).is_err());
         assert!(!fresh.exists());
+
+        fs::write(&sentinel, "").unwrap();
+        assert!(sync(&dir.path().join("no-provisioner"), &sentinel).is_err());
+        assert!(!sentinel.exists());
+        assert_eq!(sync(Path::new("/bin/false"), &sentinel).unwrap(), 1);
     }
 
     #[test]
-    fn overlay_edits_keep_the_other_keys_and_the_mode() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sub/mios.toml");
-        for bad in ["../x", "a/b", "-x", "..", "x;y", "x\n"] {
-            assert_eq!(add(&path, &[], bad, &["u"]).unwrap(), 2, "{bad}");
-            assert_eq!(remove(&path, dir.path(), bad).unwrap(), 2, "{bad}");
-        }
-        assert_eq!(add(&path, &[], "x.gguf", &["u\"\nname=\"y"]).unwrap(), 2);
-        assert_eq!(add(&path, &[], "x.gguf", &[]).unwrap(), 2);
-        assert!(!path.exists());
-
-        fs::create_dir(dir.path().join("sub")).unwrap();
-        fs::write(
-            &path,
-            "[t]\r\nk = 1\r\n\r\n[[ai.firstboot_models]]\r\n name= \"q.gguf\" \r\n\r\n[z]\r\na=2",
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(
-            add(&path, &[], "x.gguf", &["http://h/x", "abc", "lane9"]).unwrap(),
-            0
-        );
-        assert_eq!(remove(&path, dir.path(), "q.gguf").unwrap(), 0);
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[t]\nk = 1\n[z]\na=2\n\n[[ai.firstboot_models]]\nname   = \"x.gguf\"\n\
-             source = \"http://h/x\"\nsha256 = \"abc\"\nlane   = \"lane9\"\n"
-        );
-        assert_eq!(remove(&path, dir.path(), "x.gguf").unwrap(), 0);
-        assert_eq!(remove(&path, dir.path(), "x.gguf").unwrap(), 1);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "[t]\nk = 1\n[z]\na=2\n");
-        assert_eq!(mode(&path), 0o640);
-
-        // Nothing declared: the file goes and the overlay's directory is left alone.
-        let lock = dir.path().join("sub/.mios.toml.lock");
-        fs::remove_file(&lock).unwrap();
-        fs::write(dir.path().join("x.gguf"), "w").unwrap();
-        assert_eq!(remove(&path, dir.path(), "x.gguf").unwrap(), 0);
-        assert!(!dir.path().join("x.gguf").exists() && !lock.exists());
-    }
-
-    #[test]
-    fn a_broken_layer_hides_only_itself() {
+    fn declarations_are_read_from_and_edited_in_the_layers() {
         let dir = tempfile::tempdir().unwrap();
         let layers = [
             ("v", "[ai]\nfirstboot_models=[{name='v'}]\n[a]\nb=1"),
@@ -691,13 +651,57 @@ On disk but not declared ({}):
             fs::write(&path, text).unwrap();
             path
         });
-        let names = |layers| {
-            let found = entries(Some(&readable(layers)));
-            found.into_iter().map(|m| m.0).collect::<Vec<_>>()
-        };
-        assert_eq!(names(&layers[..]), ["u"]);
-        assert_eq!(names(&layers[..2]), ["v"]);
-        assert!(names(&layers[1..2]).is_empty());
+        for (label, layers, names) in [
+            ("a broken layer in between", &layers[..], &["u"][..]),
+            ("a broken layer on top", &layers[..2], &["v"]),
+            ("only a broken layer", &layers[1..2], &[]),
+        ] {
+            let found = entries(Some(&readable(layers))).into_iter().map(|m| m.0);
+            assert_eq!(found.collect::<Vec<_>>(), names, "{label}");
+        }
+
+        let path = dir.path().join("sub/mios.toml");
+        let rm = |name| remove(&path, dir.path(), name).unwrap();
+        for bad in ["../x", "a/b", "-x", "..", "x;y", "x\n"] {
+            assert_eq!(add(&path, &[], bad, &["u"]).unwrap(), 2, "{bad}");
+            assert_eq!(rm(bad), 2, "{bad}");
+        }
+        for rest in [&["u\"\nname=\"y"][..], &[]] {
+            assert_eq!(add(&path, &[], "x.gguf", rest).unwrap(), 2, "{rest:?}");
+        }
+        assert!(!path.exists());
+
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(
+            &path,
+            "[t]\r\nk = 1\r\n\r\n[[ai.firstboot_models]]\r\n name= \"q.gguf\" \r\n\r\n[z]\r\na=2",
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let model = ["http://h/x", "abc", "lane9"];
+        assert_eq!(add(&path, &[], "x.gguf", &model).unwrap(), 0);
+        let kept = "[t]\nk = 1\n[z]\na=2\n";
+        let added = "\n[[ai.firstboot_models]]\nname   = \"x.gguf\"\n\
+                     source = \"http://h/x\"\nsha256 = \"abc\"\nlane   = \"lane9\"\n";
+        for (name, code, text) in [
+            ("q.gguf", 0, kept.to_owned() + added),
+            ("x.gguf", 0, kept.into()),
+            ("x.gguf", 1, kept.into()),
+        ] {
+            assert_eq!(rm(name), code, "{name}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text, "{name} {code}");
+        }
+        assert_eq!(mode(&path), 0o640);
+
+        // Nothing declared: the file goes and the overlay's directory is left alone.
+        let (lock, weight) = (
+            dir.path().join("sub/.mios.toml.lock"),
+            dir.path().join("x.gguf"),
+        );
+        fs::remove_file(&lock).unwrap();
+        fs::write(&weight, "w").unwrap();
+        assert_eq!(rm("x.gguf"), 0);
+        assert!(!weight.exists() && !lock.exists());
     }
 
     #[test]

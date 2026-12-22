@@ -387,13 +387,9 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_read_and_its_tab_closed() {
-        let (base, worker) = browser(vec![
-            json!(0),
-            json!(51),
-            json!("Títle 😀"),
-            json!("a\n\"b\""),
-        ]);
+    fn a_page_is_read_and_its_tab_always_closed() {
+        let title = json!("Títle 😀");
+        let (base, worker) = browser(vec![json!(0), json!(51), title, json!("a\n\"b\"")]);
         assert_eq!(
             fetch(&base, "http://h/pagé 1?q=\"c\"&d=%20#f", " 40 ").unwrap(),
             r#"{"url": "http://h/pag\u00e9 1?q=\"c\"&d=%20#f", "title": "T\u00edtle \ud83d\ude00", "text": "a\n\"b\""}"#
@@ -407,35 +403,32 @@ mod tests {
                 "PUT /json/close/T1"
             ]
         );
-    }
 
-    #[test]
-    fn a_tab_that_hangs_up_is_an_error_and_is_still_closed() {
+        // A tab that hangs up.
         let (base, worker) = browser(Vec::new());
         assert!(fetch(&base, "http://h/", "6000").is_err());
         assert_eq!(worker.join().unwrap().last().unwrap(), "PUT /json/close/T1");
         assert!(fetch(&base, "http://h/", "1x").is_err());
     }
 
-    /// Both texts are what the Python's configparser wrote for these files.
+    /// The rewritten texts are what the Python's configparser wrote for these files.
     #[test]
     fn ceph_conf_is_rewritten_as_configparser_does() {
-        let (mut sections, faults) = parse_ini(
-            "# top\n[global]\nfsid = 1\nmon host = 10.0.0.1:6789,\n   10.0.0.2:6789\n\n   10.0.0.3:6789\n\n; note\nauth: cephx ; inline\n[osd] trailing\nbogus line\nx=1\nEmpty =\n[DEFAULT]\ncommon = yes\n[global]\nfsid = 2\n[solo]\n",
-        );
-        put(
-            section(&mut sections, "client"),
-            "client_cache_size",
-            "9".into(),
-        );
-        assert_eq!(faults, ["line 12 has no key and value"]);
-        assert_eq!(
-            render_ini(&sections),
-            "[DEFAULT]\ncommon = yes\n\n[global]\nfsid = 2\nmon host = 10.0.0.1:6789,\n\t10.0.0.2:6789\n\t\n\t10.0.0.3:6789\nauth = cephx ; inline\n\n[osd]\nx = 1\nEmpty = \n\n[solo]\n\n[client]\nclient_cache_size = 9\n\n"
-        );
-        let (sections, faults) = parse_ini("x = 1\n[client]\nk = 2\n");
-        assert_eq!((sections.len(), faults.len()), (0, 1));
-        let (sections, _) = parse_ini("[a]\r\nb = 1\rc = 2\r\n");
-        assert_eq!(render_ini(&sections), "[a]\nb = 1\nc = 2\n\n");
+        #[rustfmt::skip]
+        let files = [
+            ("# top\n[global]\nfsid = 1\nmon host = 10.0.0.1:6789,\n   10.0.0.2:6789\n\n   10.0.0.3:6789\n\n; note\nauth: cephx ; inline\n[osd] trailing\nbogus line\nx=1\nEmpty =\n[DEFAULT]\ncommon = yes\n[global]\nfsid = 2\n[solo]\n",
+             "[DEFAULT]\ncommon = yes\n\n[global]\nfsid = 2\nmon host = 10.0.0.1:6789,\n\t10.0.0.2:6789\n\t\n\t10.0.0.3:6789\nauth = cephx ; inline\n\n[osd]\nx = 1\nEmpty = \n\n[solo]\n\n",
+             &["line 12 has no key and value"][..]),
+            ("x = 1\n[client]\nk = 2\n", "", &["line 1 is before any section"]),
+            ("[a]\r\nb = 1\rc = 2\r\n", "[a]\nb = 1\nc = 2\n\n", &[]),
+        ];
+        for (text, kept, wanted) in files {
+            let (mut sections, faults) = parse_ini(text);
+            assert_eq!(faults, wanted, "{text}");
+            let client = section(&mut sections, "client");
+            put(client, "client_cache_size", "9".into());
+            let kept = format!("{kept}[client]\nclient_cache_size = 9\n\n");
+            assert_eq!(render_ini(&sections), kept, "{text}");
+        }
     }
 }

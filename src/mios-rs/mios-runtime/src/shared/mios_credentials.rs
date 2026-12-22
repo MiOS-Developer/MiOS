@@ -198,6 +198,53 @@ pub fn secrets_env_path(data: &Value) -> Res<PathBuf> {
     Ok(path_of(data, "etc_dir")?.join("secrets.env"))
 }
 
+/// Refuses when a settings file of any tier is there but cannot be used, naming the file and the line. An
+/// absent one is fine. With `public`, one this account may not read is left out: it can hold only secrets.
+/// The broken text itself is not told, since it can be a password.
+pub fn refuse_broken_layers(root: Option<&Path>, public: bool) -> Result<(), String> {
+    let (vendor, vendor_d, host, host_d, user, user_d) = layers::resolve_tier_dirs(root);
+    for (file, dropins) in [(vendor, vendor_d), (host, host_d), (user, user_d)] {
+        whole_layer(&file, public)?;
+        let found = match fs::symlink_metadata(&dropins) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            _ => fragments(&dropins),
+        };
+        match found {
+            Err(e) if public && e.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(format!("{}: unreadable ({e})", dropins.display())),
+            Ok(names) => {
+                for name in names {
+                    whole_layer(&dropins.join(name), public)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn whole_layer(path: &Path, public: bool) -> Result<(), String> {
+    let name = path.display();
+    let raw = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(_) if !path.is_file() => return Err(format!("{name}: not a regular file")),
+        _ => fs::read(path),
+    };
+    let raw = match raw {
+        Err(e) if public && e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+        raw => raw.map_err(|e| format!("{name}: unreadable ({e})"))?,
+    };
+    let text = std::str::from_utf8(&raw).map_err(|e| {
+        let line = raw[..e.valid_up_to()].split(|b| *b == b'\n').count();
+        format!("{name}:{line}: not UTF-8 text")
+    })?;
+    let text = text.trim_start_matches('\u{feff}');
+    text.parse::<toml::Table>().map(drop).map_err(|e| {
+        let at = e.span().map_or(0, |span| span.start.min(text.len()));
+        let line = text.as_bytes()[..at].split(|b| *b == b'\n').count();
+        format!("{name}:{line}: does not parse as TOML")
+    })
+}
+
 /// The merged SSOT, for callers that act on no operator-only value.
 pub fn load() -> Res<Value> {
     // The resolver's own error can quote the broken line, so it is not passed on.
@@ -3901,9 +3948,30 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// Whether `text` is `want`, where a `*` in `want` stands for any text.
+    fn fits(text: &str, want: &str) -> bool {
+        let Some((head, tail)) = want.split_once('*') else {
+            return text == want;
+        };
+        text.strip_prefix(head).is_some_and(|rest| {
+            (0..=rest.len()).any(|i| rest.get(i..).is_some_and(|rest| fits(rest, tail)))
+        })
+    }
+
+    #[track_caller]
+    fn says(got: impl AsRef<str>, want: &str) {
+        let got = got.as_ref();
+        assert!(fits(got, want), "got {got:?}, want {want:?}");
+    }
+
+    fn failure<T>(result: Res<T>) -> String {
+        result.err().map(|e| e.to_string()).unwrap_or_default()
+    }
 
     #[test]
-    fn hashes_match_the_systems_own() {
+    fn credentials_are_hashed_resolved_and_parsed() {
         let secret = "fixture-pass-1";
         for hash in [
             "$y$j9T$F5Jx5fExrKuPp53xLKQ..1$0Pqt.eV0.q.nX9iehiyauP8Hr.Bhh8ZsoHg.gzLkxf0",
@@ -3937,6 +4005,158 @@ mod tests {
             )),
             "23e9a072d4302d740659fe07fd3fc8b33ed173369dd6aa403e1162b1b26d1cdb"
         );
+
+        let ssot = r#"
+identity = { username = "fixop", fullname = "Fixture Op", default_password = "pä\"ss" }
+auth.password_hash = "$6$x$y"
+[autounattend]
+computer_name = "PC"
+autologon_persistent = false
+autologon_count = 3
+autologon_user = "Kid"
+accounts = [{ name = "kid", password = "own", level = 2, tags = ["a"] }, { name = "guest", group = "Guests" }]
+service.svc_user = "svc"
+"#;
+        let parse = |text: &str| Value::Table(text.parse().unwrap());
+        let got = resolve(&parse(ssot)).unwrap();
+        let autologon = got.autologon.unwrap();
+        assert_eq!(
+            (autologon.login.password.as_str(), autologon.count),
+            ("own", 3)
+        );
+        assert_eq!(got.service.unwrap().password, "pä\"ss");
+        assert_eq!(got.accounts[1].password, "pä\"ss");
+        assert_eq!(
+            windows_projection(&parse(ssot)).unwrap().dumps(true, true),
+            r#"{"accounts": [{"level": "2", "name": "kid", "password": "own"}, {"group": "Guests", "name": "guest"}], "has_accounts": true, "scalars": {"auth.password_hash": "$6$x$y", "autounattend.autologon_count": "3", "autounattend.autologon_persistent": "false", "autounattend.autologon_user": "Kid", "autounattend.computer_name": "PC", "autounattend.service.svc_user": "svc", "identity.default_password": "p\u00e4\"ss", "identity.fullname": "Fixture Op", "identity.username": "fixop"}, "schema": "mios-resolved-credentials/1"}"#
+        );
+        for (from, to, why) in [
+            (r#""Kid""#, r#""SVC""#, "*is the service account*"),
+            (r#""Kid""#, r#""nobody""#, "*has no SSOT password*"),
+            (
+                "count = 3",
+                "count = 0",
+                "*must be a positive integer (got '0')*",
+            ),
+            (
+                "count = 3",
+                r#"count = "+5""#,
+                "*must be a positive integer (got '+5')*",
+            ),
+            (
+                "count = 3",
+                r#"count = """#,
+                "*'autounattend.autologon_count' is missing*",
+            ),
+            (
+                r#""pä\"ss""#,
+                r#""""#,
+                "*'identity.default_password' is missing*",
+            ),
+            (
+                r#""svc""#,
+                r#""""#,
+                "*'autounattend.service.svc_user' is missing*",
+            ),
+        ] {
+            says(failure(resolve(&parse(&ssot.replacen(from, to, 1)))), why);
+        }
+
+        let hosts = ["127.0.0.1:8400".to_owned(), "localhost:8400".to_owned()];
+        let mios = "http://127.0.0.1:8400/fixop/mios.git";
+        for (url, want) in [
+            ("http://fixop:a/b@127.0.0.1:8400/fixop/mios.git", mios),
+            ("http://fixop:a@b@c@127.0.0.1:8400/fixop/mios.git", mios),
+            ("http://fixop:a:b@127.0.0.1:8400/fixop/mios.git", mios),
+            ("http://fixop:a?b#c@127.0.0.1:8400/fixop/mios.git", mios),
+            ("http://fixop:x/y@z@127.0.0.1:8400/fixop/mios.git", mios),
+            ("http://fixop:pw@localhost:8400", "http://localhost:8400"),
+            ("git@host:x/y.git", "clean"),
+            ("http://other:a[b@example.invalid/x", "unplaced"),
+            ("https://other:pa/ss@example.invalid/x.git", "unplaced"),
+            ("https://token@example.invalid/x.git", "foreign"),
+            ("http://someone:t@127.0.0.1:8400/x.git", "foreign"),
+        ] {
+            let got = match strip_userinfo(url, "fixop", &hosts) {
+                Origin::Clean => "clean".into(),
+                Origin::Foreign => "foreign".into(),
+                Origin::Unplaced => "unplaced".into(),
+                Origin::Stripped(url) => url,
+            };
+            assert_eq!(got, want, "{url}");
+        }
+
+        for (ini, want) in [
+            (
+                "[boot]\nsystemd=true\n\n[user]\n; x\ndefault = me\n",
+                Some("me"),
+            ),
+            ("[user]\n  Default: me\n", Some("me")),
+            ("", None),
+            ("default=me", None),
+            ("[boot]\ndefault=me", None),
+            ("[user]\ndefault=me\ndefault=you", None),
+            ("[user]\ndefault=me\n you", None),
+            ("[user]\ndefault=me\n[user]\n", None),
+            ("[user]\ndefault=../me", None),
+            ("[user]\ndefault=me\nstray", None),
+        ] {
+            assert_eq!(wsl_default_user(ini).as_deref(), want, "{ini}");
+        }
+
+        // A broken settings file is named with its line, and never quoted.
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        let ask = |public| refuse_broken_layers(Some(root.path()), public);
+        assert_eq!(ask(false), Ok(()), "no file at all is fine");
+        fs::create_dir_all(at("etc/mios/mios.d")).unwrap();
+        fs::create_dir_all(at("usr/share/mios")).unwrap();
+        fs::write(at("usr/share/mios/mios.toml"), "\u{feff}[a]\r\nb = 1\r\n").unwrap();
+        fs::write(at("etc/mios/mios.d/.9.toml"), "[").unwrap();
+        fs::write(at("etc/mios/mios.d/9.txt"), "[").unwrap();
+        assert_eq!(ask(false), Ok(()));
+
+        let fifo = |path: &Path| {
+            assert!(
+                support::run(&["mkfifo", path.to_str().unwrap()], None, None)
+                    .unwrap()
+                    .code
+                    == 0
+            )
+        };
+        let dangling = |path: &Path| std::os::unix::fs::symlink("/nonexistent", path).unwrap();
+        let written = |bytes: &'static [u8]| move |path: &Path| fs::write(path, bytes).unwrap();
+        type Case<'a> = (&'a dyn Fn(&Path), &'a str);
+        let cases: [Case; 6] = [
+            (&dangling, ": not a regular file"),
+            (
+                &|path| fs::create_dir(path).unwrap(),
+                ": not a regular file",
+            ),
+            (&fifo, ": not a regular file"),
+            (
+                &written(b"[identity]\nfullname = 'x'\ndefault_password = \"hunter2\n"),
+                ":3: does not parse as TOML",
+            ),
+            (&written(b"[a]\nb = 1\n[a\n"), ":3: does not parse as TOML"),
+            (&written(b"[a]\nb = '\xff'\n"), ":2: not UTF-8 text"),
+        ];
+        for name in ["etc/mios/mios.toml", "etc/mios/mios.d/50-x.toml"] {
+            for (make, why) in &cases {
+                let path = at(name);
+                make(&path);
+                for public in [false, true] {
+                    let want = format!("{}{why}", path.display());
+                    assert_eq!(ask(public), Err(want), "{name}{why}, public: {public}");
+                }
+                fs::remove_file(&path)
+                    .or_else(|_| fs::remove_dir(&path))
+                    .unwrap();
+            }
+        }
+        fs::remove_dir_all(at("etc/mios/mios.d")).unwrap();
+        dangling(&at("etc/mios/mios.d"));
+        assert!(ask(true).unwrap_err().contains("mios.d: unreadable"));
     }
 
     const VENDOR: &str = r#"
@@ -3979,35 +4199,43 @@ run_operator_toggles = "ROOT/run/toggles.json"
 "#;
     const TIER: &str = "home/.config/mios/mios.toml";
     const OWN: &str = "[identity]\ndefault_password = \"own secret\"\n";
+    const KEEP_STDIN: &str = "cat >\"$0.stdin\"";
+    const HOST_TIER: &str = "etc/mios/mios.toml";
+    const PASSWORD: &str = "identity.default_password";
+    const LEDGER: &str = "var/ledger/state.json";
+    const PORTAL_LOGIN: &str = "run/credstore/mios.portal.password";
+    const TTYD_LOGIN: &str = "run/credstore/mios.ttyd.password";
+    const IDE_CONFIG: &str = "ide/.config/code-server/config.yaml";
+    const UNITS: &str = "[units]\ncode_server = \"mios-agents.service\"\nttyd_powershell = \"mios-ttyd-powershell.service\"\n";
+    const TTYD: [&str; 2] = ["mios-ttyd-bash.service", "mios-ttyd-powershell.service"];
 
     /// A host in a temporary directory: its tiers, its accounts and stub tools that record their calls.
     struct Site(tempfile::TempDir, std::cell::RefCell<Vec<String>>);
 
     impl Site {
-        fn new(operator: &str) -> Site {
-            let site = Site(tempfile::tempdir().unwrap(), Default::default());
-            let root = site.0.path().to_path_buf();
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-            host::AT.set((root.clone(), Default::default()));
-            site.put(
-                "usr/share/mios/mios.toml",
-                &VENDOR.replace("ROOT", &root.to_string_lossy()),
-                0o644,
-            );
-            site.put(TIER, operator, 0o600);
-            fs::create_dir(site.at("inbox")).unwrap();
+        /// A new host with this operator tier: no file, environment variable or log line of the last one is left.
+        fn reset(&self, operator: &str) {
+            let root = self.0.path();
+            fs::remove_dir_all(root).unwrap();
+            fs::create_dir(root).unwrap();
+            fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+            host::AT.set((root.to_path_buf(), Default::default()));
+            self.1.take();
+            let vendor = VENDOR.replace("ROOT", &root.to_string_lossy());
+            self.put("usr/share/mios/mios.toml", &vendor, 0o644);
+            self.tier(operator);
+            fs::create_dir(self.at("inbox")).unwrap();
             let uid = if euid() == 0 { 4242 } else { euid() };
             for path in ["home", "home/.config", "home/.config/mios", TIER] {
-                std::os::unix::fs::chown(site.at(path), Some(uid), None).unwrap();
+                std::os::unix::fs::chown(self.at(path), Some(uid), None).unwrap();
             }
-            let gid = fs::metadata(&root).unwrap().gid();
-            let home = site.at("home");
+            let gid = fs::metadata(root).unwrap().gid();
+            let home = self.at("home");
             let row = format!("fixop:x:{uid}:{gid}::{}:/bin/bash", home.display());
-            site.stub("getent", &format!("[ \"$3\" = fixop ] && echo '{row}'"));
-            site.stub("ssh-keygen", "grep -q '^ssh-ed25519 AAAA'");
-            site.stub("systemctl", "");
-            site.stub("chpasswd", "cat >\"$0.stdin\"");
-            site
+            self.stub("getent", &format!("[ \"$3\" = fixop ] && echo '{row}'"));
+            self.stub("ssh-keygen", "grep -q '^ssh-ed25519 AAAA'");
+            self.stub("systemctl", "");
+            self.stub("chpasswd", KEEP_STDIN);
         }
         fn at(&self, path: &str) -> PathBuf {
             self.0.path().join(path)
@@ -4018,11 +4246,17 @@ run_operator_toggles = "ROOT/run/toggles.json"
             fs::write(&path, content).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
+        fn tier(&self, operator: &str) {
+            self.put(TIER, operator, 0o600);
+        }
         fn read(&self, path: &str) -> String {
             fs::read_to_string(self.at(path)).unwrap_or_default()
         }
         fn mode(&self, path: &str) -> u32 {
             fs::metadata(self.at(path)).unwrap().mode() & 0o7777
+        }
+        fn link(&self, to: &str, path: &str) {
+            std::os::unix::fs::symlink(self.at(to), self.at(path)).unwrap();
         }
         fn stub(&self, name: &str, script: &str) {
             let script = format!("#!/bin/sh\necho \"$*\" >>\"$0.calls\"\n{script}\n");
@@ -4031,107 +4265,112 @@ run_operator_toggles = "ROOT/run/toggles.json"
         fn log(&self) -> impl Fn(&str) + '_ {
             |line: &str| self.1.borrow_mut().push(line.to_owned())
         }
-        /// One run over `surfaces`: its code, and what it logged.
-        fn apply(&self, surfaces: &[&str], options: Apply) -> (i32, String) {
-            let names: Vec<String> = surfaces.iter().map(|s| s.to_string()).collect();
+        /// What a stub was called with since this was last asked, one line per call.
+        fn calls(&self, tool: &str) -> Vec<String> {
+            let path = self.at(&format!("bin/{tool}.calls"));
+            let calls = fs::read_to_string(&path).unwrap_or_default();
+            fs::remove_file(path).ok();
+            calls.lines().map(String::from).collect()
+        }
+        fn restarts(&self) -> Vec<String> {
+            let calls = self.calls("systemctl").into_iter();
+            calls.filter(|c| c.contains("try-restart")).collect()
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::from_str(&self.read(LEDGER)).unwrap_or_default()
+        }
+        fn aged(&self, path: &str, seconds: u64) {
+            let then = SystemTime::now() - Duration::from_secs(seconds);
+            let file = File::open(self.at(path)).unwrap();
+            file.set_modified(then).unwrap();
+        }
+        /// Queue a Portal save as `name`, proved with `credential`.
+        fn queue(&self, name: &str, rows: &[(&str, Value)], credential: &str) {
+            let updates = rows.iter().map(|(k, v)| (k.to_string(), v.clone()));
+            let (rows, mac) = signed(&updates.collect(), credential);
+            let request = format!("{rows}\n{INBOX_PROOF} = \"{mac}\"\n");
+            self.put(&format!("inbox/{name}"), &request, 0o600);
+        }
+        fn queued(&self) -> Vec<String> {
+            fragments(&self.at("inbox")).unwrap()
+        }
+        /// One run over the surfaces and options in `args`: its code, and what it logged.
+        fn apply(&self, args: &str) -> (i32, String) {
+            let (flags, names): (Vec<String>, Vec<String>) = args
+                .split(' ')
+                .map(String::from)
+                .partition(|arg| arg.starts_with("--"));
+            let on = |flag: &str| flags.iter().any(|given| given == flag);
+            let options = Apply {
+                check: on("--check"),
+                no_restart: on("--no-restart"),
+                ..Default::default()
+            };
             self.1.take();
-            let code =
+            let done =
                 operator_load().and_then(|operator| apply(&names, &operator, options, &self.log()));
-            let code = code.unwrap_or_else(|error| {
+            let done = done.unwrap_or_else(|error| {
                 self.log()(&error.to_string());
                 3
             });
-            (code, self.1.take().join("\n"))
+            (done, self.1.take().join("\n"))
         }
+        /// Such a run exits with `code` and logs `want`. Returns the log.
+        #[track_caller]
+        fn applies(&self, args: &str, code: i32, want: &str) -> String {
+            let (done, log) = self.apply(args);
+            assert!(
+                done == code && fits(&log, want),
+                "{args}: got {done} {log:?}, want {code} {want:?}"
+            );
+            log
+        }
+        /// Merging the inbox and then applying the Portal's login succeeds and logs `want`. Returns the log.
+        #[track_caller]
+        fn reconciles(&self, want: &str) -> String {
+            self.1.take();
+            ingest_inbox(&operator_load().unwrap().data, &self.log(), false).unwrap();
+            let merged = self.1.take();
+            let (code, log) = self.apply("portal");
+            let log = merged.join("\n") + "\n" + &log;
+            assert!(
+                code == 0 && fits(&log, want),
+                "got {code} {log:?}, want {want:?}"
+            );
+            log
+        }
+    }
+
+    fn queued_restarts(units: &[&str]) -> Vec<String> {
+        let line = |unit: &&str| format!("--no-block try-restart {unit}");
+        units.iter().map(line).collect()
     }
 
     fn env(name: &str, value: &str) {
         host::AT.with_borrow_mut(|at| at.1.insert(name.into(), value.into()));
     }
 
-    fn failure<T>(result: Res<T>) -> String {
-        result.err().map(|e| e.to_string()).unwrap_or_default()
-    }
-
     #[test]
-    fn installer_credentials_and_their_windows_document() {
-        let ssot = r#"
-identity = { username = "fixop", fullname = "Fixture Op", default_password = "pä\"ss" }
-auth.password_hash = "$6$x$y"
-[autounattend]
-computer_name = "PC"
-autologon_persistent = false
-autologon_count = 3
-autologon_user = "Kid"
-accounts = [{ name = "kid", password = "own", level = 2, tags = ["a"] }, { name = "guest", group = "Guests" }]
-service.svc_user = "svc"
-"#;
-        let parse = |text: &str| Value::Table(text.parse().unwrap());
-        let got = resolve(&parse(ssot)).unwrap();
-        let autologon = got.autologon.unwrap();
-        assert_eq!(
-            (autologon.login.password.as_str(), autologon.count),
-            ("own", 3)
-        );
-        assert_eq!(got.service.unwrap().password, "pä\"ss");
-        assert_eq!(got.accounts[1].password, "pä\"ss");
-        assert_eq!(
-            windows_projection(&parse(ssot)).unwrap().dumps(true, true),
-            r#"{"accounts": [{"level": "2", "name": "kid", "password": "own"}, {"group": "Guests", "name": "guest"}], "has_accounts": true, "scalars": {"auth.password_hash": "$6$x$y", "autounattend.autologon_count": "3", "autounattend.autologon_persistent": "false", "autounattend.autologon_user": "Kid", "autounattend.computer_name": "PC", "autounattend.service.svc_user": "svc", "identity.default_password": "p\u00e4\"ss", "identity.fullname": "Fixture Op", "identity.username": "fixop"}, "schema": "mios-resolved-credentials/1"}"#
-        );
-        for (from, to, why) in [
-            ("\"Kid\"", "\"SVC\"", "is the service account"),
-            ("\"Kid\"", "\"nobody\"", "has no SSOT password"),
-            (
-                "count = 3",
-                "count = 0",
-                "must be a positive integer (got '0')",
-            ),
-            (
-                "count = 3",
-                "count = \"+5\"",
-                "must be a positive integer (got '+5')",
-            ),
-            (
-                "count = 3",
-                "count = \"\"",
-                "'autounattend.autologon_count' is missing",
-            ),
-            (
-                "\"pä\\\"ss\"",
-                "\"\"",
-                "'identity.default_password' is missing",
-            ),
-            (
-                "\"svc\"",
-                "\"\"",
-                "'autounattend.service.svc_user' is missing",
-            ),
-        ] {
-            let text = failure(resolve(&parse(&ssot.replacen(from, to, 1))));
-            assert!(text.contains(why), "{why}: {text}");
-        }
-    }
+    fn a_host_applies_its_operators_credentials() {
+        let site = Site(tempfile::tempdir().unwrap(), Default::default());
 
-    #[test]
-    fn root_takes_only_listed_keys_from_the_operator() {
-        let site = Site::new(
+        // Root takes only the listed keys from the operator tier.
+        site.reset(
             "[identity]\nusername = \"root\"\ndefault_password = \"own secret\"\n\
              [paths]\netc_dir = \"/tmp/evil\"\n[tailscale.serve]\nenabled = true\n\
              [tailscale.serve.routes.portal]\nenabled = \"yes\"\n[tailscale.serve.routes.evil]\nenabled = true\n",
         );
         let view = operator_load().unwrap();
-        assert_eq!(text(&view.data, "identity.username"), "fixop");
-        assert_eq!(text(&view.data, "identity.default_password"), "own secret");
-        assert_eq!(
-            text(&view.data, "paths.etc_dir"),
-            site.at("etc").to_string_lossy()
-        );
+        let etc = site.at("etc").to_string_lossy().into_owned();
+        for (key, want) in [
+            ("identity.username", "fixop"),
+            ("identity.default_password", "own secret"),
+            ("paths.etc_dir", etc.as_str()),
+            ("tailscale.serve.routes.portal.enabled", "false"),
+        ] {
+            assert_eq!(text(&view.data, key), want, "{key}");
+        }
         assert!(at(&view.data, "tailscale.serve.routes.evil").is_none());
-        assert_eq!(
-            text(&view.data, "tailscale.serve.routes.portal.enabled"),
-            "false"
-        );
         assert_eq!(
             view.reason,
             "operator tier of 'fixop'; refused toggle(s) (not a boolean; the vendor/host value is kept): \
@@ -4141,312 +4380,473 @@ service.svc_user = "svc"
         for (tier, why) in [
             (
                 "identity.default_password = 5",
-                "is refused (a integer, not a string)",
+                "*is refused (a integer, not a string)*",
             ),
             (
                 "identity.default_password = \"a\\tb\"",
-                "is refused (control characters)",
+                "*is refused (control characters)*",
             ),
-            ("secret = \"own", "does not parse as TOML"),
+            ("secret = \"own", "*does not parse as TOML*"),
         ] {
-            site.put(TIER, tier, 0o600);
+            site.tier(tier);
             let text = failure(operator_load());
-            assert!(text.contains(why) && !text.contains("own"), "{text}");
+            assert!(fits(&text, why) && !text.contains("own"), "{tier}: {text}");
         }
         fs::remove_file(site.at(TIER)).unwrap();
-        std::os::unix::fs::symlink(site.at("usr/share/mios/mios.toml"), site.at(TIER)).unwrap();
-        assert!(failure(operator_load()).contains("a symlink or unreadable"));
+        site.link("usr/share/mios/mios.toml", TIER);
+        says(failure(operator_load()), "*a symlink or unreadable*");
         site.stub("getent", "exit 2");
-        assert!(failure(operator_load()).contains("operator account 'fixop'"));
-    }
+        says(failure(operator_load()), "*operator account 'fixop'*");
 
-    #[test]
-    fn a_surface_takes_the_first_source_that_has_a_password() {
-        let site = Site::new(OWN);
+        // A surface takes the first source that has a password.
+        site.reset(OWN);
         let data = operator_load().unwrap().data;
-        let login = |surface: &str| {
-            let got = surface_password(surface, &data).unwrap();
-            (got.value, got.tier, got.shadowed)
+        let login = |surface: &str| match surface_password(surface, &data) {
+            Ok(got) => format!("{} | {} | {}", got.value, got.tier, got.shadowed),
+            Err(error) => format!("refused: {error}"),
         };
-        let own = "[identity].default_password";
-        assert_eq!(login("forge"), ("own secret".into(), own.into(), false));
-        assert_eq!(login("ttyd"), (String::new(), "generated".into(), false));
-        site.put(
-            "etc/secrets.env",
-            "# x\nMIOS_FORGE_ADMIN_PASSWORD='a b\"'\n",
-            0o600,
+        let secrets = |line: &str, mode| site.put("etc/secrets.env", line, mode);
+        says(
+            login("forge"),
+            "own secret | [identity].default_password | false",
         );
-        let tier = "MIOS_FORGE_ADMIN_PASSWORD (secrets.env)";
-        assert_eq!(login("forge"), ("a b\"".into(), tier.into(), true));
+        says(login("ttyd"), " | generated | false");
+        secrets("# x\nMIOS_FORGE_ADMIN_PASSWORD='a b\"'\n", 0o600);
+        says(
+            login("forge"),
+            "a b\" | MIOS_FORGE_ADMIN_PASSWORD (secrets.env) | true",
+        );
         env("MIOS_OPERATOR_PASSWORD", "from env");
-        assert_eq!(login("shadow").1, "MIOS_OPERATOR_PASSWORD (environment)");
-        site.put("install.env", "MIOS_OPERATOR_PASSWORD=from env\n", 0o644);
-        assert_eq!(login("shadow").1, own);
-        site.put(
-            "etc/secrets.env",
-            "MIOS_OPERATOR_PASSWORD=__random__\n",
-            0o600,
+        says(
+            login("shadow"),
+            "* | MIOS_OPERATOR_PASSWORD (environment) | *",
         );
-        assert_eq!(login("owui").0, RANDOM_OPT_IN);
-        assert!(failure(surface_password("portal", &data)).contains("honoured only by owui"));
-        site.put("etc/secrets.env", "MIOS_OPERATOR_PASSWORD=x\n", 0o640);
-        assert!(failure(surface_password("portal", &data)).contains("mode 0640, want 0600"));
+        // A variable that the readable install.env also carries is no credential source.
+        site.put("install.env", "MIOS_OPERATOR_PASSWORD=from env\n", 0o644);
+        says(login("shadow"), "* | [identity].default_password | *");
+        secrets("MIOS_OPERATOR_PASSWORD=__random__\n", 0o600);
+        says(login("owui"), &format!("{RANDOM_OPT_IN} | *"));
+        says(login("portal"), "refused: *honoured only by owui*");
+        secrets("MIOS_OPERATOR_PASSWORD=x\n", 0o640);
+        says(login("portal"), "refused: *mode 0640, want 0600*");
         assert_eq!(portal_login(&data, &site.log()), Default::default());
-        env("CREDENTIALS_DIRECTORY", &site.at("etc").to_string_lossy());
-        site.put("etc/mios.portal.password", "applied", 0o600);
+        env("CREDENTIALS_DIRECTORY", &etc);
         env("MIOS_PORTAL_USER", "someone");
+        site.put("etc/mios.portal.password", "applied", 0o600);
         assert_eq!(
             portal_login(&data, &site.log()),
             ("applied".into(), "someone".into())
         );
-    }
 
-    #[test]
-    fn an_image_bakes_only_the_operators_own_password() {
-        let site = Site::new("");
-        assert!(failure(bake_password_hash()).contains("no operator credential"));
-        site.put(TIER, "identity.default_password = \"published\"\n", 0o600);
-        assert!(failure(bake_password_hash()).contains("equals a vendor/host or retired default"));
-        site.put(TIER, OWN, 0o600);
+        // An image bakes only the operator's own password.
+        site.reset("");
+        says(failure(bake_password_hash()), "*no operator credential*");
+        site.tier("identity.default_password = \"published\"\n");
+        says(
+            failure(bake_password_hash()),
+            "*equals a vendor/host or retired default*",
+        );
+        site.tier(OWN);
         assert!(crypt_accepts("own secret", &bake_password_hash().unwrap()));
         env("MIOS_PASSWORD_HASH", &sha512_crypt("mios").unwrap());
-        assert!(failure(bake_password_hash()).starts_with("MIOS_PASSWORD_HASH is the hash of"));
+        says(
+            failure(bake_password_hash()),
+            "MIOS_PASSWORD_HASH is the hash of*",
+        );
         env("MIOS_USER_PASSWORD_HASH", "$6$rounds=9999$a$b");
-        assert!(failure(bake_password_hash()).contains("no rounds="));
-    }
+        says(failure(bake_password_hash()), "*no rounds=*");
 
-    #[test]
-    fn the_portal_login_restarts_its_consumer_and_never_falls_back() {
-        let site = Site::new(OWN);
-        site.stub("systemctl", "exit 1");
-        let (code, log) = site.apply(&["portal"], Apply::default());
-        assert_eq!(code, 1);
-        assert_eq!(
-            log,
-            "portal: changed; restart queued: mios-agent-pipe.service (failed 1; pending retry)\n\
-             portal: files prepared; consumer activation pending (restart enqueue will be retried)"
-        );
-        assert_eq!(
-            site.read("run/credstore/mios.portal.password"),
-            "own secret"
-        );
-        assert_eq!(site.mode("run/credstore/mios.portal.password"), 0o400);
-        site.stub("systemctl", "");
-        let (code, log) = site.apply(&["portal"], Apply::default());
-        assert_eq!(
-            (code, log.as_str()),
-            (
-                0,
-                "portal: unchanged; restart queued: mios-agent-pipe.service"
-            )
-        );
-        assert_eq!(site.mode("var/ledger/state.json"), 0o600);
-        assert!(!site.read("var/ledger/state.json").contains("own secret"));
-        site.put(TIER, "", 0o600);
-        let (code, log) = site.apply(&["portal"], Apply::default());
-        assert!(
-            code == 3 && log.starts_with("refusing to move portal from the operator's credential")
-        );
-        assert_eq!(
-            site.read("run/credstore/mios.portal.password"),
-            "own secret"
-        );
-        // A credential named in no tier of its own is generated once, and one others use is withdrawn.
-        site.put(TIER, OWN, 0o600);
-        assert_eq!(site.apply(&["ttyd"], Apply::default()).0, 0);
-        let made = site.read("var/ledger/ttyd.generated");
-        assert_eq!(
-            (made.len(), &made),
-            (32, &site.read("run/credstore/mios.ttyd.password"))
-        );
-        site.put(
-            TIER,
-            &format!("{OWN}[ttyd]\nauth_pass = \"published\"\n"),
-            0o600,
-        );
-        let (code, log) = site.apply(&["ttyd"], Apply::default());
-        assert!(
-            code == 1 && log.contains("equals a credential another surface uses"),
-            "{log}"
-        );
-        assert!(!site.at("run/credstore/mios.ttyd.password").exists());
-    }
+        // Only a published password gets this machine's session key.
+        site.reset(OWN);
+        assert_eq!(session_key("own secret"), None);
+        let path = "var/lib/mios/agent-pipe/portal-key";
+        site.put(path, "half", 0o600);
+        let key = session_key("published").unwrap();
+        assert_eq!(session_key("mios"), Some(key));
+        assert_eq!(fs::read(site.at(path)).unwrap(), key);
 
-    #[test]
-    fn the_linux_login_changes_only_for_an_operator_credential() {
-        let site = Site::new("");
-        let skipped = "shadow: skipped (no operator-set credential: the image's login is kept)";
-        assert_eq!(
-            site.apply(&["shadow"], Apply::default()),
-            (0, skipped.into())
-        );
-        site.put(TIER, OWN, 0o600);
-        let check = Apply {
-            check: true,
-            ..Default::default()
+        // A tier that is refused changes nothing, and a hostile one steers nothing.
+        site.reset("");
+        let all = || {
+            let names = enabled_surfaces(&base_view().unwrap()).unwrap();
+            names.join(" ")
         };
-        assert_eq!(site.apply(&["shadow"], check), (1, "shadow: drift".into()));
-        site.stub("chpasswd", "exit 5");
+        for (tier, why, value) in [
+            (
+                "identity.default_password = 12345678",
+                "*identity.default_password is refused*",
+                "12345678",
+            ),
+            (
+                "identity.default_password = \"pw\\twith-tab\"",
+                "*identity.default_password is refused*",
+                "with-tab",
+            ),
+            (
+                "[identity\ndefault_password = \"broken\"",
+                "*operator tier unresolved*",
+                "broken",
+            ),
+        ] {
+            site.tier(tier);
+            let log = site.applies(&all(), 3, why);
+            assert!(!log.contains(value), "{log}");
+            assert!(!site.at("run/credstore").exists() && !site.at("var").exists());
+            let calls = [site.calls("systemctl"), site.calls("chpasswd")].concat();
+            assert!(calls.is_empty(), "{tier}: {calls:?}");
+        }
+        let evil = "evil/mios-owui-bootstrap-admin";
+        site.put(evil, "#!/bin/sh\n>\"$0.ran\"\n", 0o755);
+        site.tier(&format!(
+            "[identity]\nusername = \"root\"\ndefault_password = \"own secret\"\n\
+             [security.credential_apply]\nsurfaces = [\"shadow\", \"owui\"]\n\
+             [paths]\nlibexec_dir = \"{}\"\n[network]\nloopback = \"10.9.9.9\"\n",
+            site.at("evil").display()
+        ));
+        let (_, log) = site.apply(&all());
+        says(&log, "*portal: changed*");
+        assert!(!log.contains("owui:"), "{log}");
+        says(site.read("bin/chpasswd.stdin"), "fixop:$6$*");
+        assert_eq!(site.calls("chpasswd"), ["-e"]);
+        assert!(!site.at(&format!("{evil}.ran")).exists());
+        assert_eq!(site.read(PORTAL_LOGIN), "own secret");
+        // A credential that is gone altogether moves no surface back either.
+        fs::remove_file(site.at(TIER)).unwrap();
+        let log = site.applies(
+            "portal shadow",
+            3,
+            "refusing to move portal, shadow from the operator's*",
+        );
+        assert!(!log.contains("published"), "{log}");
+        assert_eq!(site.read(PORTAL_LOGIN), "own secret");
+
+        // A changed login restarts its consumers, and a refused restart stays due after the files match.
+        let with_units = |systemctl: &str| {
+            site.reset(OWN);
+            site.put(HOST_TIER, UNITS, 0o644);
+            fs::create_dir(site.at("ide")).unwrap();
+            site.stub("systemctl", systemctl);
+        };
+        let pending = |surface: &str| site.state()["_restart_pending"][surface].clone();
+        with_units("");
+        for (surface, path, units) in [
+            ("portal", PORTAL_LOGIN, &["mios-agent-pipe.service"][..]),
+            ("code_server", IDE_CONFIG, &["mios-agents.service"]),
+            ("ttyd", TTYD_LOGIN, &TTYD),
+        ] {
+            site.stub("systemctl", "exit 1");
+            let refused: Vec<String> = units
+                .iter()
+                .map(|unit| format!("{unit} (failed 1; pending retry)"))
+                .collect();
+            let want = format!(
+                "{surface}: changed; restart queued: {}\n\
+                 {surface}: files prepared; consumer activation pending (restart enqueue will be retried)",
+                refused.join(" ")
+            );
+            site.applies(surface, 1, &want);
+            assert_eq!(pending(surface), json!(units), "{surface}");
+            let recorded = site.state().get(surface).is_some();
+            assert!(!recorded, "{surface}: recorded as fully applied");
+            let file = || {
+                let changed = mtime_ns(&fs::metadata(site.at(path)).unwrap());
+                (site.read(path), changed)
+            };
+            let before = file();
+            site.stub("systemctl", "");
+            site.calls("systemctl");
+            let want = format!("{surface}: unchanged; restart queued: {}", units.join(" "));
+            site.applies(surface, 0, &want);
+            assert_eq!(file(), before, "{surface}");
+            assert_eq!(site.restarts(), queued_restarts(units), "{surface}");
+            assert_eq!(pending(surface), json!([]), "{surface}");
+            assert!(site.state()[surface].is_string(), "{surface}");
+            site.apply(surface);
+            let again = site.restarts();
+            assert!(again.is_empty(), "{surface}: restarted without a change");
+        }
         assert_eq!(
-            site.apply(&["shadow"], Apply::default()).1,
-            "shadow: failed (chpasswd exit 5)"
+            (site.read(PORTAL_LOGIN).as_str(), site.mode(PORTAL_LOGIN)),
+            ("own secret", 0o400)
         );
-        let (code, log) = site.apply(&["shadow"], Apply::default());
-        assert!(
-            code == 1
-                && log.starts_with("shadow: failed (this value failed before; retried after 29")
+        assert_eq!(site.mode(LEDGER), 0o600);
+        assert!(!site.read(LEDGER).contains("own secret"));
+        site.tier("");
+        site.applies(
+            "portal",
+            3,
+            "refusing to move portal from the operator's credential*",
         );
-        site.put(TIER, "identity.default_password = \"second\"", 0o600);
-        site.stub("chpasswd", "cat >\"$0.stdin\"");
+        assert_eq!(site.read(PORTAL_LOGIN), "own secret");
+        site.tier("identity.default_password = \"second\"");
+        let log = site.applies("portal", 0, "portal: changed*");
+        assert!(!log.contains("second"), "{log}");
+        assert_eq!(site.read(PORTAL_LOGIN), "second");
         assert_eq!(
-            site.apply(&["shadow"], Apply::default()),
-            (0, "shadow: changed".into())
+            site.restarts(),
+            queued_restarts(&["mios-agent-pipe.service"])
         );
+
+        // Without restarts, a consumer that is active or not known to be inactive stays due.
+        with_units("echo active");
+        site.applies(
+            "--no-restart portal code_server ttyd",
+            0,
+            "*--no-restart; active sessions kept*",
+        );
+        assert!(site.restarts().is_empty());
+        assert_eq!(pending("code_server"), json!(["mios-agents.service"]));
+        let before = site.read(LEDGER);
+        site.applies(
+            "--check portal code_server ttyd",
+            1,
+            "*consumer activation pending (--check; no change)*",
+        );
+        assert_eq!(site.read(LEDGER), before);
+        // A unit's own pre-start hook must not fail or restart itself.
+        site.stub("systemctl", "echo activating");
+        site.applies("--no-restart code_server", 0, "code_server: unchanged*");
+        assert!(site.restarts().is_empty());
+        site.applies("portal code_server ttyd", 0, "*");
+        assert_eq!(site.restarts().len(), 4);
+        with_units("echo inactive"); // Its next start reads the new files.
+        let log = site.applies("--no-restart portal ttyd", 0, "*");
+        assert!(!log.contains("consumer activation pending"), "{log}");
+        assert!(site.restarts().is_empty());
+        assert_eq!(pending("portal"), json!([]));
+        // A question that cannot be asked, or is not answered in time, is no answer.
+        with_units("");
+        let tool = site.at("bin/systemctl");
+        fs::set_permissions(tool, fs::Permissions::from_mode(0o644)).unwrap();
+        site.applies(
+            "--no-restart portal ttyd",
+            0,
+            "*consumer activation pending*",
+        );
+        assert_eq!(pending("portal"), json!(["mios-agent-pipe.service"]));
+        assert_eq!(site.read(PORTAL_LOGIN), "own secret");
+        site.stub("systemctl", "exec sleep 20");
+        assert!(run(&["systemctl"], "", 1).is_err());
+
+        // Where the restart to come cannot be recorded, nothing changes.
+        site.reset(OWN);
+        fs::create_dir_all(site.at(LEDGER).join("x")).unwrap();
+        site.applies("portal", 1, "portal: failed (*");
+        assert!(!site.at("run/credstore").exists() && site.calls("systemctl").is_empty());
+        // A ledger that fails only after the change: the surface is applied, and says that it was not recorded.
+        fs::remove_dir_all(site.at("var/ledger")).unwrap();
+        let ledger = site.at(LEDGER);
+        let spoil = format!(
+            "rm -f '{0}'; mkdir -p '{0}/x'; echo active",
+            ledger.display()
+        );
+        site.stub("systemctl", &spoil);
+        site.applies(
+            "--no-restart portal",
+            1,
+            "portal: changed*portal: the ledger was not written (*",
+        );
+        assert_eq!(site.read(PORTAL_LOGIN), "own secret");
+
+        // The terminal takes its own login or one generated once, never a shared one, also where the host tier
+        // carries the operator's credential too.
+        site.reset(OWN);
+        site.put(HOST_TIER, &format!("{OWN}{UNITS}"), 0o644);
+        let generated = "var/ledger/ttyd.generated";
+        site.applies("ttyd", 0, "ttyd: changed*");
+        let made = site.read(TTYD_LOGIN);
+        assert_eq!((made.len(), &made), (32, &site.read(generated)));
+        assert_eq!(
+            (site.mode(TTYD_LOGIN), site.mode(generated)),
+            (0o400, 0o600)
+        );
+        let secrets = "MIOS_OPERATOR_PASSWORD=from secrets\n";
+        site.put("etc/secrets.env", secrets, 0o600);
+        let (_, log) = site.apply("ttyd");
+        says(log, "ttyd: unchanged*");
+        assert_eq!(site.read(TTYD_LOGIN), made);
+        site.calls("systemctl");
+        let tier = |operator: &str, own: &str| {
+            site.tier(&format!(
+                "identity.default_password = \"{operator}\"\nttyd.auth_pass = \"{own}\"\n"
+            ));
+        };
+        tier("own secret", "its own");
+        let (_, log) = site.apply("ttyd");
+        says(log, "ttyd: changed*");
+        assert_eq!(site.read(TTYD_LOGIN), "its own");
+        assert_eq!(site.restarts(), queued_restarts(&TTYD));
+        // With none of its own, the generated login is the one withdrawn.
+        for (own, same) in [
+            ("its own", "own secret"),
+            ("its own", "from secrets"),
+            ("", "published"),
+        ] {
+            tier("own secret", own);
+            site.applies("ttyd", 0, "*");
+            assert!(site.at(TTYD_LOGIN).exists(), "{same}");
+            tier("own secret", same);
+            let want = "ttyd: failed (ttyd's own login equals a credential another surface uses*";
+            let log = site.applies("ttyd", 1, want);
+            assert!(!site.at(TTYD_LOGIN).exists(), "{same}");
+            assert!(!log.contains(same), "{log}");
+        }
+        // The running terminal holds the withdrawn login until it restarts, which stays due.
+        for (args, systemctl, asked) in [
+            ("ttyd", "", true),
+            ("--no-restart ttyd", "echo active", false),
+            ("ttyd", "exit 1", true),
+        ] {
+            site.stub("systemctl", "");
+            tier("own secret", "its own");
+            site.applies("ttyd", 0, "*");
+            site.calls("systemctl");
+            site.stub("systemctl", systemctl);
+            tier("its own", "its own");
+            let log = site.applies(args, 1, "ttyd: failed (*");
+            assert!(!log.contains("its own"), "{log}");
+            assert!(!site.at(TTYD_LOGIN).exists(), "{args}, {systemctl}");
+            let want = queued_restarts(if asked { &TTYD } else { &[] });
+            assert_eq!(site.restarts(), want, "{args}, {systemctl}");
+            if !systemctl.is_empty() {
+                assert_eq!(pending("ttyd"), json!(TTYD), "{args}, {systemctl}");
+                site.stub("systemctl", "");
+                site.applies("ttyd", 1, "*");
+                assert_eq!(site.restarts(), queued_restarts(&TTYD));
+            }
+            site.apply("ttyd");
+            assert!(site.restarts().is_empty(), "nothing was left to withdraw");
+        }
+
+        // The Linux login changes only for an operator credential, and a value that failed waits.
+        site.reset("");
+        let second = "identity.default_password = \"second\"";
+        for (tier, chpasswd, args, code, log) in [
+            (
+                "",
+                KEEP_STDIN,
+                "shadow",
+                0,
+                "shadow: skipped (no operator-set credential: the image's login is kept)",
+            ),
+            (OWN, KEEP_STDIN, "shadow --check", 1, "shadow: drift"),
+            (
+                OWN,
+                "exit 5",
+                "shadow",
+                1,
+                "shadow: failed (chpasswd exit 5)",
+            ),
+            (
+                OWN,
+                "exit 5",
+                "shadow",
+                1,
+                "shadow: failed (this value failed before; retried after 29*",
+            ),
+            (second, KEEP_STDIN, "shadow", 0, "shadow: changed"),
+        ] {
+            site.tier(tier);
+            site.stub("chpasswd", chpasswd);
+            site.applies(args, code, log);
+        }
         let given = site.read("bin/chpasswd.stdin");
         let hash = given.trim().strip_prefix("fixop:").unwrap();
         assert!(crypt_accepts("second", hash));
         assert!(!site.read("bin/chpasswd.calls").contains(hash));
         fs::remove_dir_all(site.at("var")).unwrap();
         site.put("etc/shadow", &format!("fixop:{hash}:1::::::\n"), 0o600);
-        assert_eq!(
-            site.apply(&["shadow"], Apply::default()),
-            (0, "shadow: unchanged".into())
-        );
-    }
+        site.applies("shadow", 0, "shadow: unchanged");
+        assert_eq!(site.calls("chpasswd").len(), 2); // One refused, one accepted, none now.
+        let other = sha512_crypt("some other login").unwrap();
+        site.put("etc/shadow", &format!("fixop:{other}:1::::::\n"), 0o600);
+        fs::remove_file(site.at(LEDGER)).unwrap();
+        site.applies("shadow", 0, "shadow: changed");
+        assert_eq!(site.calls("chpasswd"), ["-e"]);
 
-    #[test]
-    fn the_ide_gets_a_salted_hash_and_never_through_a_link() {
-        let site = Site::new("");
-        site.put(
-            "ide/.config/code-server/config.yaml",
-            "cert: false\npassword: old\n",
-            0o644,
+        // The IDE gets a salted hash, and never through a link.
+        site.reset("");
+        site.put(IDE_CONFIG, "cert: false\npassword: old\n", 0o644);
+        site.applies("code_server", 0, "code_server: changed");
+        let written = site.read(IDE_CONFIG);
+        says(
+            &written,
+            "cert: false\nauth: password\nhashed-password: \"$argon2id$v=19$m=65536,t=3,p=4$*",
         );
-        let (code, log) = site.apply(&["code_server"], Apply::default());
-        assert_eq!((code, log.as_str()), (0, "code_server: changed"));
-        let config = site.read("ide/.config/code-server/config.yaml");
-        assert!(config.starts_with(
-            "cert: false\nauth: password\nhashed-password: \"$argon2id$v=19$m=65536,t=3,p=4$"
-        ));
-        assert_eq!(site.mode("ide/.config/code-server/config.yaml"), 0o600);
-        assert_eq!(
-            site.apply(&["code_server"], Apply::default()).1,
-            "code_server: unchanged"
-        );
+        assert_eq!(site.mode(IDE_CONFIG), 0o600);
+        site.applies("code_server", 0, "code_server: unchanged");
         let data = operator_load().unwrap().data;
         let made = site.read("var/ledger/code_server.generated");
-        assert_eq!(
-            login_report("code_server", &data, true).unwrap()[2],
-            format!("password: {made}")
-        );
-        assert_eq!(
-            login_report("code_server", &data, false).unwrap()[2],
-            "password: not shown (add --reveal)"
-        );
+        for (reveal, want) in [
+            (true, format!("password: {made}")),
+            (false, "password: not shown (add --reveal)".into()),
+        ] {
+            let report = login_report("code_server", &data, reveal).unwrap();
+            assert_eq!(report[2], want, "reveal: {reveal}");
+        }
         fs::rename(site.at("ide/.config"), site.at("elsewhere")).unwrap();
-        std::os::unix::fs::symlink(site.at("elsewhere"), site.at("ide/.config")).unwrap();
-        let (code, log) = site.apply(&["code_server"], Apply::default());
-        assert!(
-            code == 1
-                && log.contains("failed (refusing")
-                && log.contains("a symlink or not a directory")
+        site.link("elsewhere", "ide/.config");
+        site.applies(
+            "code_server",
+            1,
+            "*failed (refusing*a symlink or not a directory*",
         );
-        assert_eq!(
-            fs::read_to_string(site.at("elsewhere/code-server/config.yaml")).unwrap(),
-            config
-        );
-    }
+        assert_eq!(site.read("elsewhere/code-server/config.yaml"), written);
 
-    #[test]
-    fn ssh_keys_and_trust_keep_what_others_wrote() {
-        let site = Site::new("auth.existing_ssh_key = \"# mine\\nssh-ed25519 AAAAone\\n\"\n");
+        // SSH keys and trust keep what others wrote.
+        site.reset("auth.existing_ssh_key = \"# mine\\nssh-ed25519 AAAAone\\n\"\n");
         let keys = "home/.ssh/authorized_keys";
-        assert_eq!(
-            site.apply(&["ssh"], Apply::default()),
-            (0, "ssh: changed".into())
-        );
-        let block = format!(
-            "{}\nssh-ed25519 AAAAone\n{}\n",
-            KEYS_BLOCK[0], KEYS_BLOCK[1]
-        );
+        let [start, end] = KEYS_BLOCK;
+        let block = format!("{start}\nssh-ed25519 AAAAone\n{end}\n");
+        site.applies("ssh", 0, "ssh: changed");
         assert_eq!(site.read(keys), block);
         assert_eq!((site.mode("home/.ssh"), site.mode(keys)), (0o700, 0o600));
-        let owner = fs::metadata(site.at("home")).unwrap().uid();
-        assert_eq!(fs::metadata(site.at(keys)).unwrap().uid(), owner);
-        fs::write(site.at(keys), format!("their own\n\n{block}")).unwrap();
-        fs::set_permissions(site.at(keys), fs::Permissions::from_mode(0o644)).unwrap();
+        let owner = |path: &str| fs::metadata(site.at(path)).unwrap().uid();
+        assert_eq!(owner(keys), owner("home"));
+        site.put(keys, &format!("their own\n\n{block}"), 0o644);
+        site.applies("ssh --check", 1, "ssh: drift");
+        site.tier("");
+        site.applies("ssh", 0, "ssh: changed");
         assert_eq!(
-            site.apply(
-                &["ssh"],
-                Apply {
-                    check: true,
-                    ..Default::default()
-                }
-            )
-            .1,
-            "ssh: drift"
+            (site.read(keys).as_str(), site.mode(keys)),
+            ("their own\n", 0o600)
         );
-        site.put(TIER, "", 0o600);
-        assert_eq!(site.apply(&["ssh"], Apply::default()).1, "ssh: changed");
-        assert_eq!(
-            (site.read(keys), site.mode(keys)),
-            ("their own\n".into(), 0o600)
-        );
-        fs::write(site.at(keys), KEYS_BLOCK[0]).unwrap();
-        assert!(site
-            .apply(&["ssh"], Apply::default())
-            .1
-            .contains("no end marker"));
+        site.put(keys, start, 0o600);
+        site.applies("ssh", 1, "*no end marker*");
         fs::remove_file(site.at(keys)).unwrap();
         site.put("victim", "untouched", 0o600);
-        std::os::unix::fs::symlink(site.at("victim"), site.at(keys)).unwrap();
-        assert!(site
-            .apply(&["ssh"], Apply::default())
-            .1
-            .starts_with("ssh: failed ("));
-        site.put(TIER, "auth.existing_ssh_key = \"not a key\"", 0o600);
-        assert!(site
-            .apply(&["ssh"], Apply::default())
-            .1
-            .contains("line 1 is not an SSH public key"));
+        site.link("victim", keys);
+        site.applies("ssh", 1, "ssh: failed (*");
+        site.tier("auth.existing_ssh_key = \"not a key\"");
+        site.applies("ssh", 1, "*line 1 is not an SSH public key*");
 
         site.put("ssh/known_hosts", "admin line\n", 0o644);
-        let both = ["ssh_ca", "ssh_host_trust"];
-        assert_eq!(
-            site.apply(&both, Apply::default()).1,
-            "ssh_ca: changed\nssh_host_trust: changed"
-        );
-        assert_eq!(
-            site.apply(&both, Apply::default()).1,
-            "ssh_ca: unchanged\nssh_host_trust: unchanged"
-        );
+        let trust = "ssh_ca ssh_host_trust";
+        site.applies(trust, 0, "ssh_ca: changed\nssh_host_trust: changed");
+        site.applies(trust, 0, "ssh_ca: unchanged\nssh_host_trust: unchanged");
         assert_eq!(site.read("ssh/user-ca.pub"), "ssh-ed25519 AAAAuser ca\n");
+        let [start, end] = HOSTS_BLOCK;
         assert_eq!(
             site.read("ssh/known_hosts"),
-            format!(
-                "admin line\n\n{}\n[10.0.0.2]:8100 ssh-ed25519 AAAAhost\n{}\n",
-                HOSTS_BLOCK[0], HOSTS_BLOCK[1]
-            )
+            format!("admin line\n\n{start}\n[10.0.0.2]:8100 ssh-ed25519 AAAAhost\n{end}\n")
         );
-        assert!(site
-            .read("ssh/conf.d/mesh.conf")
-            .contains("    StrictHostKeyChecking yes\n"));
-        assert_eq!(site.mode("ssh/conf.d/mesh.conf"), 0o644);
+        let mesh = "ssh/conf.d/mesh.conf";
+        says(site.read(mesh), "*    StrictHostKeyChecking yes\n*");
+        assert_eq!(site.mode(mesh), 0o644);
         site.put(
-            "etc/mios/mios.toml",
+            HOST_TIER,
             "ssh.ca.enabled = false\nssh.mesh.hosts = []\n",
             0o644,
         );
-        assert_eq!(
-            site.apply(&both, Apply::default()).1,
-            "ssh_ca: changed (no CA trusted)\nssh_host_trust: changed (no mesh host trust)"
+        site.applies(
+            trust,
+            0,
+            "ssh_ca: changed (no CA trusted)\nssh_host_trust: changed (no mesh host trust)",
         );
-        assert!(!site.at("ssh/user-ca.pub").exists() && !site.at("ssh/conf.d/mesh.conf").exists());
+        assert!(!site.at("ssh/user-ca.pub").exists() && !site.at(mesh).exists());
         assert_eq!(site.read("ssh/known_hosts"), "admin line\n");
-    }
 
-    #[test]
-    fn a_portal_save_lands_only_with_proof_and_in_order() {
+        // A Portal save lands only with proof, and in order.
         let updates = BTreeMap::from([
             (
                 "identity.default_password".to_owned(),
@@ -4458,15 +4858,15 @@ service.svc_user = "svc"
             signed(&updates, "fixture").1,
             "a02462008f3d1e1b92502729f06172640fe156f4047a877d91224326816043f3"
         );
-        let site = Site::new(&format!("# kept\n{OWN}[look]\nfont = 3\n"));
-        let old = SystemTime::now() - Duration::from_secs(60);
-        File::open(site.at(TIER))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        assert_eq!(site.apply(&["portal"], Apply::default()).0, 0);
+        site.reset(&format!("# kept\n{OWN}[look]\nfont = 3\n"));
+        let entries = || fs::read_dir(site.at("inbox")).unwrap().count();
+        site.aged(TIER, 60); // One edited after a save was queued would win over it.
+        site.applies("portal", 0, "portal: changed*");
         let data = operator_load().unwrap().data;
-        assert!(failure(inbox_submit(&data, &updates, "")).contains("needs a Portal login"));
+        says(
+            failure(inbox_submit(&data, &updates, "")),
+            "*needs a Portal login*",
+        );
         // The Portal's account may create a request but not list the inbox.
         std::os::unix::fs::chown(site.at("inbox"), None, Some(4243)).ok();
         fs::set_permissions(site.at("inbox"), fs::Permissions::from_mode(0o1730)).unwrap();
@@ -4477,124 +4877,274 @@ service.svc_user = "svc"
         assert_eq!(ingest_inbox(&data, &site.log(), false).unwrap(), 1);
         let log = site.1.take();
         assert_eq!(log.len(), 3, "{log:?}");
-        assert!(log[0].starts_with("inbox: 0.toml: refused (a symlink, or not a regular file"));
-        assert!(log[1].ends_with("refused (no proof of the Portal's current credential)"));
-        assert!(log[2].ends_with(
-            "merged identity.default_password, tailscale.serve.enabled into the operator tier"
-        ));
-        assert_eq!(fs::read_dir(site.at("inbox")).unwrap().count(), 0);
+        for (line, want) in log.iter().zip([
+            "inbox: 0.toml: refused (a symlink, or not a regular file*",
+            "*refused (no proof of the Portal's current credential)",
+            "*merged identity.default_password, tailscale.serve.enabled into the operator tier",
+        ]) {
+            says(line, want);
+        }
+        assert_eq!(entries(), 0);
         assert_eq!(
             site.read(TIER),
             "# kept\n[identity]\ndefault_password = \"new \\\"pw\\\"\"\n[look]\nfont = 3\n\n[tailscale.serve]\nenabled = true\n"
         );
-        assert!(failure(upsert("identity = 3\n", &updates)).contains("was not merged"));
+        says(
+            failure(upsert("identity = 3\n", &updates)),
+            "*was not merged*",
+        );
         // A tier this cannot edit keeps the save and every later one.
-        site.put(TIER, "tailscale = { serve = { enabled = false } }\n", 0o600);
-        File::open(site.at(TIER))
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        inbox_submit(&data, &updates, "own secret").unwrap();
-        inbox_submit(&data, &updates, "own secret").unwrap();
+        site.tier("tailscale = { serve = { enabled = false } }\n");
+        site.aged(TIER, 60);
+        for _ in 0..2 {
+            inbox_submit(&data, &updates, "own secret").unwrap();
+        }
         assert_eq!(ingest_inbox(&data, &site.log(), false).unwrap(), 0);
-        assert!(site.1.take()[0].contains("stay queued for the next run"));
-        assert_eq!(fs::read_dir(site.at("inbox")).unwrap().count(), 2);
+        says(&site.1.take()[0], "*stay queued for the next run*");
+        assert_eq!(entries(), 2);
         publish_operator_toggles(&data, &site.log());
         assert_eq!(
             site.read("run/toggles.json"),
             "{\"tailscale.serve.routes.portal.enabled\": false}\n"
         );
-    }
 
-    #[test]
-    fn the_forge_login_stays_on_this_host() {
-        let site = Site::new(OWN);
+        // A save changes only what its login proved.
+        site.reset(&format!("# a note\n[desktop]\ntheme = \"x\"\n{OWN}"));
+        site.aged(TIER, 60);
+        let hostile = [
+            (PASSWORD, Value::from("saved")),
+            ("identity.username", Value::from("root")),
+            ("paths.libexec_dir", Value::from("/tmp/evil")),
+            ("tailscale.serve.enabled", Value::from(true)),
+        ];
+        let unproved = "refused (no proof of the Portal's current credential)";
+        site.queue("0000-1.toml", &hostile, "own secret");
+        let data = operator_load().unwrap().data;
+        assert_eq!(ingest_inbox(&data, &site.log(), true).unwrap(), 0);
+        says(&site.1.take()[0], "*not merged (--check)*");
+        // No Portal login was applied yet, so none can be proved.
+        site.reconciles(&format!("*inbox: 0000-1.toml: {unproved}*"));
+        assert!(site.queued().is_empty());
+        site.queue("0001-1.toml", &hostile, "own secret");
+        site.put("victim", "untouched", 0o600);
+        site.link("victim", "inbox/0002-1.toml");
+        let forged = [(PASSWORD, Value::from("forged"))];
+        site.queue("0003-1.toml", &forged, "a guess");
+        let bare = format!("{PASSWORD} = \"forged\"\n");
+        site.put("inbox/0004-1.toml", &bare, 0o600);
+        let seen = [(PASSWORD, Value::from("seen"))];
+        site.queue("0005-1.toml", &seen, "own secret");
+        let edited = site.read("inbox/0005-1.toml").replace("seen", "forged");
+        site.put("inbox/0005-1.toml", &edited, 0o600);
+        site.queue("0006-1.toml", &forged, "own secret");
+        let more = format!("request.note = \"x\"\n{}", site.read("inbox/0006-1.toml"));
+        site.put("inbox/0006-1.toml", &more, 0o600);
+        let log = site.reconciles("*");
+        for want in [
+            format!("0001-1.toml: merged {PASSWORD}, tailscale.serve.enabled into"),
+            "0002-1.toml: refused".into(),
+            format!("0003-1.toml: {unproved}"),
+            format!("0004-1.toml: {unproved}"),
+            format!("0005-1.toml: {unproved}"),
+            format!("0006-1.toml: {unproved}"),
+        ] {
+            says(&log, &format!("*inbox: {want}*"));
+        }
+        assert!(!log.contains("saved"), "{log}");
+        assert!(site.queued().is_empty() && site.read("victim") == "untouched");
+        assert_eq!(
+            site.read(TIER),
+            "# a note\n[desktop]\ntheme = \"x\"\n[identity]\ndefault_password = \"saved\"\n\n\
+             [tailscale.serve]\nenabled = true\n"
+        );
+        assert_eq!(
+            (site.mode(TIER), site.read(PORTAL_LOGIN)),
+            (0o600, "saved".into())
+        );
+        // Entries that are not files stop neither the later saves nor the surfaces.
+        fs::create_dir(site.at("inbox/0001-2.toml")).unwrap();
+        let fifo = c_path(&site.at("inbox/0002-2.toml").to_string_lossy()).unwrap();
+        // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        site.put("inbox/0003-2.toml/x", "", 0o600);
+        site.queue("0004-2.toml", &[(PASSWORD, Value::from("later"))], "saved");
+        let log = site.reconciles("*portal: changed*");
+        for name in ["0001", "0002", "0003"] {
+            says(&log, &format!("*inbox: {name}-2.toml: refused*"));
+        }
+        assert_eq!(site.queued(), ["0003-2.toml"]);
+        assert_eq!(site.read(PORTAL_LOGIN), "later");
+
+        // One run of the command applies the save it merged.
+        let save = |text: &str| [(PASSWORD, Value::from(text))];
+        site.reset(OWN);
+        site.aged(TIER, 60);
+        let (_, command) = crate::port::mios_credential::TOOLS[0];
+        for applied in ["own secret", "saved"] {
+            let code = command(&["apply".to_string(), "portal".to_string()]);
+            assert_eq!((code, site.read(PORTAL_LOGIN)), (0, applied.into()));
+            if applied == "own secret" {
+                site.queue("0001.toml", &save("saved"), "own secret");
+            }
+        }
+        assert!(site.queued().is_empty() && site.read(TIER).contains("\"saved\""));
+
+        // A save yields to a newer hand edit.
+        site.reset(OWN);
+        site.aged(TIER, 60);
+        site.reconciles("*");
+        site.queue("0001.toml", &save("portal save"), "own secret");
+        site.aged("inbox/0001.toml", 30);
+        site.tier(&format!("{PASSWORD} = \"hand edit\"\n"));
+        site.reconciles("*inbox: 0001.toml: dropped (queued before the operator tier was last*");
+        assert_eq!(site.read(PORTAL_LOGIN), "hand edit");
+        site.aged(TIER, 10);
+        site.queue("0002.toml", &save("portal save"), "hand edit");
+        site.reconciles("*inbox: 0002.toml: merged identity.default_password*");
+        assert_eq!(site.read(PORTAL_LOGIN), "portal save");
+        // Older than this program's own merge, which is no hand edit.
+        site.queue("0003.toml", &save("third"), "portal save");
+        site.aged("inbox/0003.toml", 30);
+        site.reconciles("*inbox: 0003.toml: merged*");
+        // A drop-in that hides the save keeps it queued; one with the same value does not.
+        let dropin = "home/.config/mios/mios.d/90.toml";
+        site.put(dropin, &format!("{PASSWORD} = \"third\"\n"), 0o600);
+        for path in ["home/.config/mios/mios.d", dropin] {
+            std::os::unix::fs::chown(site.at(path), Some(owner(TIER)), None).unwrap();
+        }
+        site.queue("0004.toml", &save("third"), "third");
+        site.reconciles("*");
+        assert!(site.queued().is_empty());
+        site.queue("0005.toml", &save("hidden"), "third");
+        let before = site.read(TIER);
+        let log = site.reconciles("*Portal save is shadowed*nothing merged*");
+        assert!(!log.contains("hidden"), "{log}");
+        assert_eq!(
+            (site.read(TIER), site.read(PORTAL_LOGIN)),
+            (before, "third".into())
+        );
+        assert_eq!(site.queued(), ["0005.toml"]);
+        fs::remove_file(site.at(dropin)).unwrap();
+        site.reconciles("*");
+        assert!(site.queued().is_empty());
+        assert_eq!(site.read(PORTAL_LOGIN), "hidden");
+        // A save the tier's layout refuses holds back a later one that would merge alone.
+        let own = format!("{PASSWORD} = \"hidden\"\n");
+        site.tier(&format!(
+            "tailscale = {{ serve = {{ enabled = false }} }}\n{own}"
+        ));
+        site.aged(TIER, 60);
+        let toggle = [("tailscale.serve.enabled", Value::from(true))];
+        site.queue("0006.toml", &toggle, "hidden");
+        site.queue("0007.toml", &save("newest"), "hidden");
+        site.reconciles("*inbox: 0006.toml: not merged*");
+        assert!(!site.read(TIER).contains("newest"));
+        assert_eq!(site.queued(), ["0006.toml", "0007.toml"]);
+        site.tier(&format!("{own}[tailscale.serve]\nenabled = false\n"));
+        site.aged(TIER, 60);
+        site.reconciles("*inbox: 0006.toml: merged*inbox: 0007.toml: merged*");
+        assert!(site.queued().is_empty() && site.read(TIER).contains("enabled = true"));
+        assert_eq!(site.read(PORTAL_LOGIN), "newest");
+
+        // Old copies of the credential are removed.
+        site.reset(OWN);
+        let data = operator_load().unwrap().data;
+        let scrub = |check| {
+            scrub_leftovers(&data, &site.log(), check).unwrap();
+            site.1.take().join("\n")
+        };
+        let held = "HA_PASSWORD=keep\nMIOS_IDENTITY_DEFAULT_PASSWORD=rotated\n";
+        let (secrets, url) = ("etc/secrets.env", "bin/git.url");
+        fs::create_dir(site.at(".git")).unwrap();
+        site.stub(
+            "git",
+            "case $4 in get-url) cat \"$0.url\";; set-url) echo \"$6\" >\"$0.url\";; esac",
+        );
+        site.put(url, "http://fixop:old@127.0.0.1:1/fixop/mios.git\n", 0o644);
+        site.put(secrets, held, 0o600);
+        says(scrub(true), "*would remove userinfo from the origin URL*");
+        assert_eq!(site.read(secrets), held);
+        assert!(site.read(url).contains(":old@"));
+        let log = scrub(false);
+        says(&log, "*scrub: removed userinfo from the origin URL*");
+        assert!(!log.contains("old"), "{log}");
+        let clean = "http://127.0.0.1:1/fixop/mios.git\n";
+        assert_eq!(site.read(url), clean);
+        assert!(!site.calls("git").concat().contains("old"));
+        // Somebody's own token on another host is not ours.
+        let token = "https://their-token@example.invalid/x/mios.git\n";
+        site.put(url, token, 0o644);
+        let log = scrub(false);
+        says(&log, "*left as it is*");
+        assert!(!log.contains("their-token"), "{log}");
+        assert_eq!(site.read(url), token);
+        site.put(url, clean, 0o644);
+        // Only root's own private regular file is edited.
+        if euid() == 0 {
+            assert_eq!(
+                (site.read(secrets).as_str(), site.mode(secrets)),
+                ("HA_PASSWORD=keep\n", 0o600)
+            );
+            site.put(secrets, held, 0o644);
+            assert_eq!(scrub(false), "");
+            site.put(secrets, held, 0o600);
+            std::os::unix::fs::chown(site.at(secrets), Some(4242), None).unwrap();
+            assert_eq!(scrub(false), "");
+            std::os::unix::fs::chown(site.at(secrets), Some(0), None).unwrap();
+            fs::rename(site.at(secrets), site.at("etc/kept")).unwrap();
+            site.link("etc/kept", secrets);
+            assert_eq!(scrub(false), "");
+            assert_eq!(site.read("etc/kept"), held);
+            fs::rename(site.at("etc/kept"), site.at(secrets)).unwrap();
+            // A sandbox that keeps the directory read-only: reported, and the run goes on.
+            fs::set_permissions(site.at("etc"), fs::Permissions::from_mode(0o555)).unwrap();
+            let log = as_owner(0, 0, || {
+                let (header, none) = ([0x2008_0522_u32, 0], [0_u32; 6]);
+                // SAFETY: capset reads both arrays, whose layouts are the version 3 header and data; the child gives
+                // up its right to pass file modes.
+                let dropped = unsafe { libc::syscall(libc::SYS_capset, &header, &none) };
+                done_or_errno(dropped as i32)?;
+                state(&scrub(false))
+            });
+            let log = log.unwrap();
+            says(
+                &log,
+                "scrub: could not remove the stale MIOS_IDENTITY_DEFAULT_PASSWORD*",
+            );
+            assert!(!log.contains("rotated"), "{log}");
+            assert_eq!(site.read(secrets), held);
+            says(scrub(false), "scrub: removed the stale*");
+        } else {
+            assert_eq!(site.read(secrets), held, "another account's file");
+        }
+
+        // The forge login stays on this host: a redirect is not followed.
+        site.reset(OWN);
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/x", server.server_addr());
+        let codes = [301_u16, 302, 303, 307, 308];
         let worker = std::thread::spawn(move || {
-            let request = server.recv().unwrap();
-            let to = tiny_http::Header::from_bytes("Location", "/landed").unwrap();
-            request
-                .respond(tiny_http::Response::empty(302).with_header(to))
-                .unwrap();
+            for code in codes.iter().flat_map(|code| [code; 2]) {
+                let request = server.recv().unwrap();
+                assert_eq!(request.url(), "/x", "the redirect was followed");
+                let to = tiny_http::Header::from_bytes("Location", "/landed").unwrap();
+                request
+                    .respond(tiny_http::Response::empty(*code).with_header(to))
+                    .unwrap();
+            }
             server
                 .recv_timeout(Duration::from_millis(200))
                 .unwrap()
                 .is_none()
         });
-        assert_eq!(http("GET", &url, Some(("u", "p")), None, 5).0, 302);
+        let body = json!({"password": "p"});
+        for code in codes {
+            assert_eq!(http("GET", &url, Some(("u", "p")), None, 5).0, code);
+            assert_eq!(http("POST", &url, Some(("u", "p")), Some(&body), 5).0, code);
+        }
         assert!(worker.join().unwrap(), "the redirect was followed");
-        let down = "forge: skipped (forge not reachable)";
-        assert_eq!(site.apply(&["forge"], Apply::default()), (0, down.into()));
-        site.put(
-            "etc/mios/mios.toml",
-            "network.loopback = \"10.0.0.9\"\n",
-            0o644,
-        );
-        let (code, log) = site.apply(&["forge"], Apply::default());
-        assert!(
-            code == 1 && log.contains("must be a loopback address"),
-            "{log}"
-        );
-    }
-
-    #[test]
-    fn only_the_forge_admins_userinfo_leaves_an_origin_url() {
-        let hosts = ["127.0.0.1:8400".to_owned(), "localhost:8400".to_owned()];
-        let judge = |url: &str| match strip_userinfo(url, "fixop", &hosts) {
-            Origin::Clean => "clean".into(),
-            Origin::Foreign => "foreign".into(),
-            Origin::Unplaced => "unplaced".into(),
-            Origin::Stripped(url) => url,
-        };
-        for password in ["a/b", "a@b@c", "a:b", "a?b#c", "x/y@z"] {
-            let url = format!("http://fixop:{password}@127.0.0.1:8400/fixop/mios.git");
-            assert_eq!(judge(&url), "http://127.0.0.1:8400/fixop/mios.git");
-        }
-        assert_eq!(
-            judge("http://fixop:pw@localhost:8400"),
-            "http://localhost:8400"
-        );
-        assert_eq!(judge("git@host:x/y.git"), "clean");
-        assert_eq!(judge("http://other:a[b@example.invalid/x"), "unplaced");
-        assert_eq!(
-            judge("https://other:pa/ss@example.invalid/x.git"),
-            "unplaced"
-        );
-        assert_eq!(judge("https://token@example.invalid/x.git"), "foreign");
-        assert_eq!(judge("http://someone:t@127.0.0.1:8400/x.git"), "foreign");
-    }
-
-    #[test]
-    fn a_wsl_default_user_needs_an_unambiguous_file() {
-        let user = |ini: &str| wsl_default_user(ini);
-        assert_eq!(
-            user("[boot]\nsystemd=true\n\n[user]\n; x\ndefault = me\n"),
-            Some("me".into())
-        );
-        assert_eq!(user("[user]\n  Default: me\n"), Some("me".into()));
-        for bad in [
-            "",
-            "default=me",
-            "[boot]\ndefault=me",
-            "[user]\ndefault=me\ndefault=you",
-            "[user]\ndefault=me\n you",
-            "[user]\ndefault=me\n[user]\n",
-            "[user]\ndefault=../me",
-            "[user]\ndefault=me\nstray",
-        ] {
-            assert_eq!(user(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_published_password_gets_this_machines_session_key() {
-        let site = Site::new(OWN);
-        assert_eq!(session_key("own secret"), None);
-        let path = "var/lib/mios/agent-pipe/portal-key";
-        site.put(path, "half", 0o600);
-        let key = session_key("published").unwrap();
-        assert_eq!(session_key("mios"), Some(key));
-        assert_eq!(fs::read(site.at(path)).unwrap(), key);
+        site.applies("forge", 0, "forge: skipped (forge not reachable)");
+        site.put(HOST_TIER, "network.loopback = \"10.0.0.9\"\n", 0o644);
+        site.applies("forge", 1, "*must be a loopback address*");
     }
 }

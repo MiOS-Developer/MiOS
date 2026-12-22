@@ -535,14 +535,13 @@ fn debloat(db: &mut Transaction, folder: &Path) -> Outcome<()> {
 mod tests {
     use super::*;
 
-    fn loaded(text: &str) -> Outcome<Table> {
-        let file = tempfile::NamedTempFile::new()?;
-        std::fs::write(file.path(), text)?;
-        load(&file.path().to_string_lossy())
-    }
-
     #[test]
-    fn rows_are_the_listed_sections_as_written_without_credentials() {
+    fn the_file_becomes_rows_without_credentials() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let loaded = |text: &str| {
+            std::fs::write(file.path(), text).unwrap();
+            load(&file.path().to_string_lossy())
+        };
         let data = loaded(
             r#"
             stray = 1
@@ -567,6 +566,7 @@ mod tests {
         let mut found = rows(&data).unwrap();
         found.sort_by_key(|row| (row.0, row.1));
         // What config_kv_rows() and verb_kv_rows() of the Python return for this file.
+        let secret_keys = json!({"keys": ["MIOS_PORTAL_PASSWORD", "MIOS_VERBS_LOGIN_TOKEN"]});
         assert_eq!(
             found,
             [
@@ -577,11 +577,7 @@ mod tests {
                     "domains",
                     json!({"files": {"verbs": ["b", "a"]}})
                 ),
-                (
-                    "security",
-                    "secret_keys",
-                    json!({"keys": ["MIOS_PORTAL_PASSWORD", "MIOS_VERBS_LOGIN_TOKEN"]})
-                ),
+                ("security", "secret_keys", secret_keys),
                 (
                     "verbs",
                     "login",
@@ -589,44 +585,51 @@ mod tests {
                 ),
             ]
         );
-    }
 
-    #[test]
-    fn a_broken_file_is_refused_without_quoting_it() {
-        let error = loaded("[portal]\npassword = \"hunter2\n")
-            .unwrap_err()
-            .to_string();
-        assert!(error.ends_with(": does not parse as TOML"), "{error}");
-        assert!(!error.contains("hunter2"));
-    }
-
-    #[test]
-    fn a_malformed_list_of_credentials_is_refused() {
-        for list in [
-            "keys = 'MIOS_AI_KEY'",
-            "keys = ['MIOS_AI_KEY', 5]",
-            "keys = {}",
+        // A refusal never quotes the file.
+        let list = "is not a list of names";
+        for (text, refusal) in [
+            (
+                "[portal]\npassword = \"hunter2\n",
+                ": does not parse as TOML",
+            ),
+            (
+                "ai.key = 'hunter2'\nsecurity.secret_keys.keys = 'MIOS_AI_KEY'",
+                list,
+            ),
+            (
+                "ai.key = 'hunter2'\nsecurity.secret_keys.keys = ['MIOS_AI_KEY', 5]",
+                list,
+            ),
+            ("ai.key = 'hunter2'\nsecurity.secret_keys.keys = {}", list),
+            ("security.secret_keys = ['MIOS_AI_KEY']", list),
         ] {
-            let text = format!("[security.secret_keys]\n{list}\n[ai]\nkey = 'hunter2'");
-            let error = loaded(&text).unwrap_err().to_string();
-            assert!(error.ends_with("is not a list of names"), "{list}: {error}");
+            let error = loaded(text).unwrap_err().to_string();
+            assert!(error.ends_with(refusal), "{text}: {error}");
+            assert!(!error.contains("hunter2"), "{text}: {error}");
         }
-        assert!(loaded("security.secret_keys = ['MIOS_AI_KEY']").is_err());
         for text in ["", "security = 3", "[security.secret_keys]"] {
             assert!(loaded(text).is_ok(), "{text}");
         }
-    }
+        for text in ["[ai]\nx = nan", "[ai]\nx = [2020-01-01]"] {
+            assert!(rows(&loaded(text).unwrap()).is_err(), "{text}");
+        }
+        let data = loaded("verbs = 'x'\nrouting = ''").unwrap();
+        assert!(section(&data, "verbs").is_err());
+        assert!(section(&data, "routing").unwrap().is_empty());
 
-    #[test]
-    fn whole_numbers_are_read_as_int_does() {
-        let read = |value: Value| whole(Some(&value)).ok();
+        // Whole numbers are read as int() does.
         assert_eq!(whole(None).unwrap(), 0);
-        assert_eq!(read(7.into()), Some(7));
-        assert_eq!(read((-2.9).into()), Some(-2));
-        assert_eq!(read(true.into()), Some(1));
-        assert_eq!(read(" 5 ".into()), Some(5));
-        for bad in ["x".into(), f64::NAN.into(), Value::from(3_000_000_000_i64)] {
-            assert_eq!(read(bad), None);
+        for (value, expected) in [
+            (Value::from(7), Some(7)),
+            (Value::from(-2.9), Some(-2)),
+            (Value::from(true), Some(1)),
+            (Value::from(" 5 "), Some(5)),
+            (Value::from("x"), None),
+            (Value::from(f64::NAN), None),
+            (Value::from(3_000_000_000_i64), None),
+        ] {
+            assert_eq!(whole(Some(&value)).ok(), expected, "{value}");
         }
     }
 
@@ -640,15 +643,5 @@ mod tests {
             .user("mios");
         let error = sign_in(server).err().unwrap().to_string();
         assert_eq!(error, "the server gave no answer in time");
-    }
-
-    #[test]
-    fn values_json_cannot_hold_and_malformed_tables_are_refused() {
-        for text in ["[ai]\nx = nan", "[ai]\nx = [2020-01-01]"] {
-            assert!(rows(&loaded(text).unwrap()).is_err(), "{text}");
-        }
-        let data = loaded("verbs = 'x'\nrouting = ''").unwrap();
-        assert!(section(&data, "verbs").is_err());
-        assert!(section(&data, "routing").unwrap().is_empty());
     }
 }

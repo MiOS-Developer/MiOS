@@ -632,92 +632,123 @@ fn sidecar(root: &Path) -> BTreeSet<String> {
 mod tests {
     use super::*;
 
-    const UNIT: &str = "etc/systemd/system/a.service";
+    const TYPE: &str = r"[templates.unit]
+match = '^etc/systemd/system/[^/]+\.service$'
+dest_dir = 'etc/systemd/system/'
+required_markers = ['[Unit]', '[Install]']
+required_ordered = ['[Unit]', '[Install]']
+";
     const GOOD: &str =
         "# AI-hint: sample unit\n[Unit]\nDescription=a\n[Install]\nWantedBy=multi-user.target\n";
 
     fn config(text: &str) -> Outcome<Vec<Template>> {
-        templates(&text.parse()?)
-    }
-
-    fn unit(extra: &str) -> Outcome<Vec<Template>> {
-        config(&format!(
-            "[templates.unit]\nmatch = '^etc/systemd/system/[^/]+\\.service$'\n\
-             required_markers = ['[Unit]', '[Install]']\nrequired_ordered = ['[Unit]', '[Install]']\n{extra}"
-        ))
-    }
-
-    fn verdict(template: &Template, body: &str) -> Option<String> {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        fs::write(file.path(), body).unwrap();
-        problem(file.path(), UNIT, template, &Tagger::new().unwrap(), false)
+        let merged: Value = text.parse()?;
+        exclusions(&merged)?;
+        templates(&merged)
     }
 
     #[test]
-    fn files_get_the_verdicts_python_gave() {
-        let types = unit("").unwrap();
-        for (body, want) in [
-            (GOOD.to_owned(), None),
-            (
-                GOOD.split_once('\n').unwrap().1.to_owned(),
-                Some("Missing AI-hint header (required by unit)"),
-            ),
-            (
-                GOOD.replace("[Install]", ""),
-                Some("Missing required body marker '[Install]' (required by unit)"),
-            ),
-            (
-                "# AI-hint: x\n[Install]\n[Unit]\n".to_owned(),
-                Some("Out-of-order or missing required ordered marker '[Install]' (required by unit)"),
-            ),
-        ] {
-            assert_eq!(verdict(&types[0], &body).as_deref(), want, "{body}");
+    fn files_and_settings_are_judged_by_their_template() {
+        let exempt = |row: &str| format!("{TYPE}[templates.unit.install_exemptions]\n{row}");
+        let ruled = exempt("'a.service' = 'Ruling Q7: off'");
+        let script =
+            format!("{TYPE}[template_script_rules]\nshebang_lf = ['unit']\nexec_bit = ['unit']");
+        let no_install = GOOD.replace("[Install]", "");
+        let no_hint = GOOD.split_once('\n').unwrap().1;
+        #[rustfmt::skip]
+        let files = [
+            (TYPE, GOOD, ""),
+            (TYPE, no_hint, "Missing AI-hint header (required by unit)"),
+            (TYPE, no_install.as_str(), "Missing required body marker '[Install]' (required by unit)"),
+            (TYPE, "# AI-hint: x\n[Install]\n[Unit]\n",
+                "Out-of-order or missing required ordered marker '[Install]' (required by unit)"),
+            (ruled.as_str(), "# AI-hint: x, Ruling Q7\n[Unit]\n", ""),
+            (ruled.as_str(), "# AI-hint: x\n[Unit]\n",
+                "Install exemption cites Ruling Q7, but the unit does not (required by unit)"),
+            (ruled.as_str(), GOOD,
+                "Stale install exemption: the unit has '[Install]'; drop it from [templates.unit].install_exemptions"),
+            (script.as_str(), "# AI-hint: x\n", "Missing first-line shebang (required by unit)"),
+            (script.as_str(), "#!/bin/sh\r\n# AI-hint: x\r\n",
+                "CR or CRLF line ending; scripts must be LF-only (required by unit)"),
+            (script.as_str(), "#!/bin/sh\n# AI-hint: x\n", "Missing executable bit (required by unit)"),
+        ];
+        let tagger = Tagger::new().unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for (settings, body, want) in files {
+            let types = config(settings).unwrap();
+            fs::write(file.path(), body).unwrap();
+            let rel = "etc/systemd/system/a.service";
+            let got = problem(file.path(), rel, &types[0], &tagger, false);
+            let want = (!want.is_empty()).then_some(want);
+            assert_eq!(got.as_deref(), want, "{settings}\n{body}");
+        }
+
+        let no_ruling = exempt("'a.service' = 'because'");
+        let not_governed = exempt("'a.timer' = 'Ruling Q7: off'");
+        let no_type = format!("{TYPE}[template_script_rules]\nexec_bit = ['nope']");
+        #[rustfmt::skip]
+        let refused = [
+            (no_ruling.as_str(), "[templates.unit].install_exemptions 'a.service' must give its reason as \
+                \"Ruling <id>: ...\" -- an exemption without a ruling is a silent skip"),
+            (not_governed.as_str(), "[templates.unit].install_exemptions 'a.timer' resolves to \
+                etc/systemd/system/a.timer, which the template does not govern"),
+            (no_type.as_str(), "[template_script_rules].exec_bit names 'nope', which is not a [templates.*] type"),
+            ("[templates.a]\nmatch = 'x'\nrequired_markers = 'y'",
+                "[templates.a].required_markers must be a list of strings"),
+            ("[templates.a]\nmatch = 1", "[templates.a].match must be a string"),
+            ("[ai_tag]\nmax_unconforming = 0", "[templates] section in mios.toml is missing or empty"),
+            ("template_exclude = 'x'", "[template_exclude] must be a table"),
+            ("[template_exclude]\nglobs = ['']", "[template_exclude].globs must be a list of non-empty strings"),
+        ];
+        for (settings, want) in refused {
+            let why = config(settings).err().map(|why| why.to_string());
+            assert_eq!(why.as_deref(), Some(want), "{settings}");
         }
     }
 
     #[test]
-    fn an_install_exemption_needs_its_ruling_cited_and_still_true() {
-        let row = "dest_dir = 'etc/systemd/system/'\n[templates.unit.install_exemptions]\n";
-        let types = unit(&format!("{row}'a.service' = 'Ruling Q7: off'")).unwrap();
-        assert_eq!(
-            verdict(&types[0], "# AI-hint: x, Ruling Q7\n[Unit]\n"),
-            None
-        );
-        assert!(verdict(&types[0], "# AI-hint: x\n[Unit]\n")
-            .unwrap()
-            .contains("cites Ruling Q7"));
-        assert!(verdict(&types[0], GOOD)
-            .unwrap()
-            .starts_with("Stale install exemption"));
-        assert!(unit(&format!("{row}'a.service' = 'because'")).is_err());
-        assert!(unit(&format!("{row}'a.timer' = 'Ruling Q7: off'")).is_err());
-    }
+    fn options_globs_and_hints_read_as_in_python() {
+        // An option is never taken as a value; a negative number is one.
+        let no_value = Some("argument --root: expected one argument");
+        let unknown = Some("unrecognized arguments: --bogus");
+        for (line, help, bad, ceiling) in [
+            ("--root -h", false, no_value, None),
+            ("--bogus -h", true, unknown, None),
+            ("--root --max-unconforming 3", false, no_value, None),
+            ("--max-unconforming -1", false, None, Some(-1)),
+        ] {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            let cli = parse(&args, "/");
+            let got = (cli.help, cli.bad.as_deref(), cli.ceiling);
+            assert_eq!(got, (help, bad, ceiling), "{line}");
+        }
 
-    #[test]
-    fn an_option_is_never_taken_as_a_value() {
-        let parsed = |args: &[&str]| {
-            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            parse(&args, "/")
-        };
-        let cli = parsed(&["--root", "-h"]);
-        assert!(!cli.help && cli.bad.is_some());
-        assert!(parsed(&["--bogus", "-h"]).help);
-        assert!(parsed(&["--root", "--max-unconforming", "3"]).bad.is_some());
-        assert_eq!(parsed(&["--max-unconforming", "-1"]).ceiling, Some(-1));
-    }
+        let globs = "[template_exclude]\nglobs = ['target/', 'tools/*/tests/*/*', 'a/b/']";
+        let set = exclusions(&globs.parse().unwrap()).unwrap();
+        for path in ["a/target/b.rs", "target/b.rs", "tools/x/y/tests/a/b.sh"] {
+            assert!(set.is_match(path), "{path}");
+        }
+        // "a/b/" is no single directory name, so it matches nothing.
+        for path in [
+            "a/target",
+            "a/mytarget/b.rs",
+            "tools/x/tests/a.sh",
+            "a/b/c.sh",
+        ] {
+            assert!(!set.is_match(path), "{path}");
+        }
 
-    #[test]
-    fn scripts_need_a_shebang_line_feeds_and_the_exec_bit() {
-        let types =
-            unit("[template_script_rules]\nshebang_lf = ['unit']\nexec_bit = ['unit']").unwrap();
-        let says = |body: &str| verdict(&types[0], body).unwrap();
-        assert!(says("# AI-hint: x\n").starts_with("Missing first-line shebang"));
-        assert!(says("#!/bin/sh\r\n# AI-hint: x\r\n").starts_with("CR or CRLF"));
-        assert!(says("#!/bin/sh\n# AI-hint: x\n").starts_with("Missing executable bit"));
-        assert!(unit("[template_script_rules]\nexec_bit = ['nope']").is_err());
-        assert!(config("[templates.a]\nmatch = 'x'\nrequired_markers = 'y'").is_err());
-        assert!(config("[templates.a]\nmatch = 1").is_err());
-        assert!(config("[ai_tag]\nmax_unconforming = 0").is_err());
+        let tagger = Tagger::new().unwrap();
+        let late = format!("{}# AI-hint: late", "\n".repeat(40));
+        for (head, want) in [
+            ("<!-- AI-hint:  -->\n     wrapped text -->\n", true),
+            ("x\n// ai-hint: y", true),
+            ("# AI-hint: \n# AI-related: y\n#   late", false),
+            ("<!-- AI-hint: -->\ntext", false),
+            (late.as_str(), false),
+        ] {
+            assert_eq!(tagger.has_hint(head), want, "{head}");
+        }
     }
 
     #[test]
@@ -783,7 +814,9 @@ mod tests {
     }
 
     const SSOT: &str = "usr/share/mios/mios.toml";
+
     const TOOL: &str = "usr/libexec/mios/mios-demo.py";
+
     const SCRIPT: &str = "#!/usr/bin/env python3\n# AI-hint: demo tool.\nprint(1)\n";
 
     fn checkout() -> PathBuf {

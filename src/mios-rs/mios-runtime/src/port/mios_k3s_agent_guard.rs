@@ -592,6 +592,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     const NODE: &str = "100.90.1.7";
     const JOIN: &str = "100.91.1.8";
@@ -602,6 +603,278 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, text).unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn ssot(agents: &str, role: &str) -> toml::Value {
+        format!("[k3s]\nagents=[{agents}]\nmachines=[\"a\",\"wsl-agent\"]\n[k3s.cluster]\n{role}\nflannel_iface=\"wsl-mirrored-node-ip\"\n")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn config_text_is_read_and_units_are_rendered_exactly() {
+        let accepted: [(&str, &[(&str, &str)]); 4] = [
+            (
+                "---\n# c\n'server': 'https://u:p@100.91.1.8:1/x'  # c\nnode-name: a\nv: -5\nnode-name: wsl-agent # hi\nx: |\n  node-name: zz\ny: [\n  \"b\"\n]\nz:\n- node-name: b\n",
+                &[("server", "https://u:p@100.91.1.8:1/x"), ("v", "-5"), ("node-name", "wsl-agent")],
+            ),
+            ("\u{feff}# c\n---\na: b\n...\n# end\n", &[("a", "b")]),
+            ("\n--- # c\n  a: b\n  n:\n    - c\n", &[("a", "b")]),
+            ("{\"a\": \"b\", \"n\": [1]}", &[("a", "b")]),
+        ];
+        for (text, want) in accepted {
+            let rows = scalars(text).unwrap();
+            let rows: Vec<_> = rows.iter().map(|(key, value)| (&**key, &**value)).collect();
+            assert_eq!(rows, want, "{text}");
+        }
+        for text in [
+            "a: b\n---\nc: d",
+            "---\n---\na: b",
+            "  a: b\nc: d",
+            "a: b\n...\nc: d",
+            "}{",
+            "a: b: c",
+            "a: &x 1",
+            "a: b\n  c",
+            "a: \"b",
+            "- a",
+        ] {
+            assert!(scalars(text).is_err(), "{text}");
+        }
+        assert_eq!(https_host("https://u:p@100.91.1.8:1/x"), Some(JOIN));
+        assert_eq!(https_host("http://100.91.1.8"), None);
+
+        assert_eq!(render_service(false), SERVICE);
+        let mirrored = render_service(true);
+        assert!(mirrored.contains(&format!("\nExecStart={GUARD} --start\n")));
+        assert!(!mirrored.contains("ExecStart=/usr/bin/k3s agent"));
+    }
+
+    #[test]
+    fn a_native_agent_is_kept_only_while_everything_about_it_is_proven() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // A declared, joined and opted-in agent whose unit is not installed yet.
+        for (path, text, mode) in [
+            (CONFIG, BASE, 0o600),
+            ("/etc/mios/secrets/k3s.env", "K3S_TOKEN=x\n", 0o600),
+            ("/etc/rancher/node/password", "p\n", 0o600),
+            ("/proc/4242/comm", "k3s-agent\n", 0o644),
+            ("/usr/bin/systemctl", "#!/bin/sh\necho 4242\n", 0o755),
+            (PROJECTOR_DROPIN, PROJECTOR_CONDITION, 0o644),
+        ] {
+            put(root, path, text, mode);
+        }
+        let (unit, guard) = (under(root, UNIT), under(root, GUARD));
+        fs::create_dir_all(guard.parent().unwrap()).unwrap();
+        symlink(std::env::current_exe().unwrap(), &guard).unwrap();
+
+        let nic = format!(
+            r#"{{"ifname":"eth2","flags":["UP"],"addr_info":[{{"family":"inet","local":"{NODE}","prefixlen":32}}]}}"#
+        );
+        let preferred = format!(r#"[{{"dev":"eth2","prefsrc":"{NODE}","flags":[]}}]"#);
+        let forced = format!(r#"[{{"dev":"eth2","from":"{NODE}"}}]"#);
+        let find = |join: &str| {
+            mirrored_flannel_iface(root, Some(NODE), join).map_err(|error| error.to_string())
+        };
+        // Each row replaces one answer: network mode, links, preferred route or forced route.
+        // The good row comes last, so the later cases run on a working network.
+        for (slot, answer, want) in [
+            (0, "nat".to_owned(), Err("not active")),
+            (1, "[]".to_owned(), Err("found 0")),
+            (1, format!("[{nic},{nic}]"), Err("found 2")),
+            (1, format!("[{}]", nic.replace(":32", ":24")), Err("a /32")),
+            (
+                1,
+                format!("[{}]", nic.replace(r#""UP""#, "")),
+                Err("not UP"),
+            ),
+            (
+                2,
+                preferred.replace("[]", r#"["linkdown"]"#),
+                Err("linkdown"),
+            ),
+            (3, forced.replace("eth2", "eth0"), Err("does not use")),
+            (2, "[]".to_owned(), Err("could not parse")),
+            (1, format!("[{{}},{nic}]"), Ok("eth2")),
+        ] {
+            let mut answers = [
+                "mirrored".to_owned(),
+                format!("[{nic}]"),
+                preferred.clone(),
+                forced.clone(),
+            ];
+            answers[slot] = answer;
+            let [mode, links, preferred, forced] = answers;
+            put(
+                root,
+                "/usr/bin/wslinfo",
+                &format!("#!/bin/sh\necho {mode}\n"),
+                0o755,
+            );
+            let ip = format!("#!/bin/sh\ncase \"$*\" in *address*) echo '{links}';; *from*) echo '{forced}';; *) echo '{preferred}';; esac\n");
+            put(root, "/usr/sbin/ip", &ip, 0o755);
+            match want {
+                Ok(iface) => assert_eq!(find(JOIN).unwrap(), iface),
+                Err(reason) => {
+                    let error = find(JOIN).unwrap_err();
+                    assert!(error.contains(reason), "{reason}: {error}");
+                }
+            }
+        }
+        for join in ["", "join.example.test", "10.0.1.2", NODE] {
+            assert!(find(join).is_err(), "{join}");
+        }
+
+        let status = |ssot: &toml::Value| allow_role_projection(root, Ok(ssot.clone())).0;
+        let other = "[k3s.cluster]\nflannel_iface=\"tailscale0\"\n"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            allow_role_projection(Path::new("/nonexistent"), Ok(other)),
+            (0, String::new())
+        );
+        let declared = ssot("\"wsl-agent\"", "");
+        if fs::metadata(root).unwrap().uid() != 0 {
+            assert!(check_agent(root, &declared).is_err());
+            assert!(install(root, &declared).is_err());
+            put(root, UNIT, SERVICE, 0o644);
+            assert_eq!(status(&declared), 255);
+            return;
+        }
+
+        let agent = |ssot: &toml::Value| check_agent(root, ssot).map_err(|error| error.to_string());
+        let proven: Result<_, String> = Ok((Some(NODE.to_owned()), JOIN.to_owned()));
+        for (agents, role, want) in [
+            ("\"wsl-agent\"", "", proven.clone()),
+            ("\"wsl-agent\"", "role=\"\"", proven),
+            (
+                "",
+                "",
+                Err("node is not a declared native agent".to_owned()),
+            ),
+            (
+                "\"wsl-agent\"",
+                "role=\"agent\"",
+                Err("a cluster role is already projected by another unit".to_owned()),
+            ),
+        ] {
+            assert_eq!(agent(&ssot(agents, role)), want, "[{agents}] {role}");
+        }
+        assert_eq!(status(&declared), 255, "no installed unit");
+        put(root, "/etc/rancher/k3s/config.yaml.d/a.yaml", "", 0o644);
+        assert_eq!(
+            agent(&declared).unwrap_err(),
+            "review additional K3s config before preserving the native role"
+        );
+        fs::remove_dir_all(under(root, "/etc/rancher/k3s/config.yaml.d")).unwrap();
+        put(root, CONFIG, BASE, 0o620);
+        assert_eq!(
+            operate(root, Ok(declared.clone()), "").unwrap_err(),
+            "Native K3s agent precondition failed (native agent state is unavailable or unsafe)\n"
+        );
+        put(root, CONFIG, BASE, 0o600);
+
+        for _ in 0..2 {
+            install(root, &declared).unwrap();
+            assert_eq!(fs::read_to_string(&unit).unwrap(), render_service(true));
+            let info = fs::metadata(&unit).unwrap();
+            assert_eq!((info.mode() & 0o7777, info.nlink()), (0o644, 1));
+        }
+
+        let bus = format!(
+            "#!/bin/sh\nfor last; do :; done\ncat {}/bus/$last\n",
+            root.display()
+        );
+        put(root, "/usr/bin/busctl", &bus, 0o755);
+        let command =
+            |argv: Value, ignored: bool| json!([argv[0], argv, ignored, 0, 0, 0, 0, 0, 0, 0]);
+        let modprobe = |module: &str| command(json!(["/sbin/modprobe", module]), true);
+        let exec = "a(sasbttttuii)";
+        // Property, its type, the proven value and a wrong one.
+        let properties = [
+            (
+                "mios-k3s.service",
+                "o",
+                json!(["/org/freedesktop/systemd1/unit/a_2eb"]),
+                json!(["/org/freedesktop/systemd1/unit/a-b"]),
+            ),
+            (
+                "FragmentPath",
+                "s",
+                json!(UNIT),
+                json!("/run/systemd/system/mios-k3s.service"),
+            ),
+            ("NeedDaemonReload", "b", json!(false), json!(true)),
+            (
+                "DropInPaths",
+                "as",
+                json!([]),
+                json!(["/run/systemd/system/mios-k3s.service.d/a.conf"]),
+            ),
+            (
+                "ExecCondition",
+                exec,
+                json!([command(json!([GUARD]), false)]),
+                json!([command(json!([GUARD]), true)]),
+            ),
+            (
+                "ExecStart",
+                exec,
+                json!([command(json!([GUARD, "--start"]), false)]),
+                json!([command(json!(["/usr/bin/k3s", "agent"]), false)]),
+            ),
+            (
+                "ExecStartPre",
+                exec,
+                json!([modprobe("br_netfilter"), modprobe("overlay")]),
+                json!([modprobe("br_netfilter")]),
+            ),
+            (
+                "ExecStartPost",
+                exec,
+                json!([]),
+                json!([modprobe("overlay")]),
+            ),
+        ];
+        let answer = |name: &str, kind: &str, data: &Value| {
+            let reply = json!({"type": kind, "data": data}).to_string();
+            put(root, &format!("/bus/{name}"), &reply, 0o644);
+        };
+        for (name, kind, good, _) in &properties {
+            answer(name, kind, good);
+        }
+        assert_eq!(status(&declared), 1);
+        for (name, kind, good, wrong) in &properties {
+            answer(name, kind, wrong);
+            assert_eq!(status(&declared), 255, "{name}");
+            answer(name, "x", good);
+            assert_eq!(status(&declared), 255, "{name} type");
+            answer(name, kind, good);
+        }
+        for (path, text, mode, want) in [
+            (UNIT, SERVICE, 0o664, 255),
+            (UNIT, SERVICE, 0o644, 1),
+            (PROJECTOR_DROPIN, "[Service]\n", 0o644, 255),
+        ] {
+            put(root, path, text, mode);
+            assert_eq!(status(&declared), want, "{path} {mode:o}");
+        }
+
+        // A masked unit is a local policy and stays.
+        fs::remove_file(&unit).unwrap();
+        symlink("/dev/null", &unit).unwrap();
+        assert!(install(root, &declared).is_err());
+        assert!(unit.is_symlink());
+        fs::remove_file(&unit).unwrap();
+        put(root, "/proc/4242/comm", "k3s-server\n", 0o644);
+        assert!(install(root, &declared).is_err());
+        put(root, "/proc/4242/comm", "k3s-agent\n", 0o644);
+        // Another program at the guard's path is not this process.
+        fs::remove_file(&guard).unwrap();
+        put(root, GUARD, "#!/bin/sh\n", 0o755);
+        assert!(install(root, &declared).is_err());
+        assert!(!unit.exists());
     }
 
     fn answers(root: &Path, mode: &str, links: &str, preferred: &str, forced: &str) {
@@ -744,75 +1017,6 @@ mod tests {
     }
 
     #[test]
-    fn the_config_reader_takes_plain_yaml_and_refuses_the_rest() {
-        let text = "---\n# c\n'server': 'https://u:p@100.91.1.8:1/x'  # c\nnode-name: a\nv: -5\nnode-name: wsl-agent # hi\nx: |\n  node-name: zz\ny: [\n  \"b\"\n]\nz:\n- node-name: b\n";
-        assert_eq!(
-            scalars(text).unwrap(),
-            [
-                ("server".to_owned(), "https://u:p@100.91.1.8:1/x".to_owned()),
-                ("v".to_owned(), "-5".to_owned()),
-                ("node-name".to_owned(), "wsl-agent".to_owned())
-            ]
-        );
-        assert_eq!(https_host("https://u:p@100.91.1.8:1/x"), Some(JOIN));
-        assert_eq!(https_host("http://100.91.1.8"), None);
-        for text in [
-            "\u{feff}# c\n---\na: b\n...\n# end\n",
-            "\n--- # c\n  a: b\n  n:\n    - c\n",
-            "{\"a\": \"b\", \"n\": [1]}",
-        ] {
-            assert_eq!(scalars(text).unwrap(), [("a".to_owned(), "b".to_owned())]);
-        }
-        for text in [
-            "a: b\n---\nc: d",
-            "---\n---\na: b",
-            "  a: b\nc: d",
-            "a: b\n...\nc: d",
-        ] {
-            assert!(scalars(text).is_err(), "{text}");
-        }
-        for line in ["}{", "a: b: c", "a: &x 1", "a: b\n  c", "a: \"b", "- a"] {
-            assert!(scalars(line).is_err(), "{line}");
-        }
-    }
-
-    #[test]
-    fn an_undeclared_or_unsafe_agent_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        put(root, CONFIG, BASE, 0o600);
-        put(root, "/etc/mios/secrets/k3s.env", "K3S_TOKEN=x\n", 0o600);
-        put(root, "/etc/rancher/node/password", "p\n", 0o600);
-        let ssot = |agents: &str, role: &str| -> toml::Value {
-            format!("[k3s]\nagents=[{agents}]\nmachines=[\"a\",\"wsl-agent\"]\n[k3s.cluster]\nrole=\"{role}\"\nflannel_iface=\"wsl-mirrored-node-ip\"\n")
-                .parse()
-                .unwrap()
-        };
-        let declared = ssot("\"wsl-agent\"", "");
-        if fs::metadata(root).unwrap().uid() != 0 {
-            assert!(check_agent(root, &declared).is_err());
-            return;
-        }
-        assert_eq!(
-            check_agent(root, &declared).unwrap(),
-            (Some(NODE.to_owned()), JOIN.to_owned())
-        );
-        assert!(check_agent(root, &ssot("", "")).is_err());
-        assert!(check_agent(root, &ssot("\"wsl-agent\"", "agent")).is_err());
-        // Opted in, but with no installed unit to prove it.
-        assert_eq!(allow_role_projection(root, Ok(declared.clone())).0, 255);
-        put(root, "/etc/rancher/k3s/config.yaml.d/a.yaml", "", 0o644);
-        assert!(check_agent(root, &declared).is_err());
-        fs::remove_dir_all(under(root, "/etc/rancher/k3s/config.yaml.d")).unwrap();
-        put(root, CONFIG, BASE, 0o620);
-        let line = operate(root, Ok(declared), "").unwrap_err();
-        assert_eq!(
-            line,
-            "Native K3s agent precondition failed (native agent state is unavailable or unsafe)\n"
-        );
-    }
-
-    #[test]
     fn only_an_opted_in_unit_starts_through_the_guard() {
         assert_eq!(render_service(false), SERVICE);
         let mirrored = render_service(true);
@@ -926,37 +1130,6 @@ mod tests {
         "[k3s]\nagents=[\"wsl-agent\"]\nmachines=[\"wsl-agent\"]\n[k3s.cluster]\nflannel_iface=\"wsl-mirrored-node-ip\"\n"
             .parse()
             .unwrap()
-    }
-
-    #[test]
-    fn install_writes_the_unit_once_and_never_replaces_a_local_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let ssot = native_host(root);
-        let unit = under(root, UNIT);
-        if fs::metadata(root).unwrap().uid() != 0 {
-            assert!(install(root, &ssot).is_err());
-            return;
-        }
-        for _ in 0..2 {
-            install(root, &ssot).unwrap();
-            assert_eq!(fs::read_to_string(&unit).unwrap(), render_service(true));
-            let info = fs::metadata(&unit).unwrap();
-            assert_eq!((info.mode() & 0o7777, info.nlink()), (0o644, 1));
-        }
-        fs::remove_file(&unit).unwrap();
-        std::os::unix::fs::symlink("/dev/null", &unit).unwrap();
-        assert!(install(root, &ssot).is_err());
-        assert!(unit.is_symlink());
-        fs::remove_file(&unit).unwrap();
-        put(root, "/proc/4242/comm", "k3s-server\n", 0o644);
-        assert!(install(root, &ssot).is_err());
-        put(root, "/proc/4242/comm", "k3s-agent\n", 0o644);
-        // Another program at the guard's path is not this process.
-        fs::remove_file(under(root, GUARD)).unwrap();
-        put(root, GUARD, "#!/bin/sh\n", 0o755);
-        assert!(install(root, &ssot).is_err());
-        assert!(!unit.exists());
     }
 
     #[test]

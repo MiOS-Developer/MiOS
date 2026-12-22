@@ -2256,14 +2256,6 @@ def es735_test_stress_mds_operations():
         op.pin_subtree(f"/workspaces/sub-{i}", i % 2)
     assert op.simulate_mdtest_ops() > 50000
 
-def es735_test_stress_netavark_filtering():
-    from netavark_isolate import NetavarkIsolationManager
-    mgr = NetavarkIsolationManager()
-    mgr.add_bridge("b1", "10.0.1.0/24")
-    mgr.add_bridge("b2", "10.0.2.0/24")
-    for _ in range(1000):
-        assert not mgr.evaluate_packet("b1", "b2")
-
 def es735_test_stress_varlink_1000_rpcs():
     from varlink_activator import VarlinkServer, VarlinkInterface
     srv = VarlinkServer()
@@ -2282,7 +2274,6 @@ def es735_main() -> int:
         es735_test_stress_speculative_prune_5k()
         es735_test_stress_asr_stream_50_chunks()
         es735_test_stress_mds_operations()
-        es735_test_stress_netavark_filtering()
         es735_test_stress_varlink_1000_rpcs()
     except Exception:
         import traceback

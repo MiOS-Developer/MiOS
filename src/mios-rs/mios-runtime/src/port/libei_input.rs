@@ -437,94 +437,9 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn args(line: &[&str]) -> Result<Args, String> {
-        parse(&line.iter().map(|a| a.to_string()).collect::<Vec<_>>())
-    }
-
     #[test]
-    fn coordinates_land_where_the_python_put_them() {
-        let two = Json::parse(
-            r#"[{"id":0,"width":2560,"height":1440,"x":0,"y":0,"scale":1.25},
-                {"id":1,"width":1920,"height":1080,"x":2048,"y":-100,"scale":0,"focused":true}]"#,
-        )
-        .unwrap();
-        let none = Json::List(Vec::new());
-        assert_eq!(physical(500.0, 500.0, 0, &two).unwrap(), (1024, 576));
-        assert_eq!(physical(333.3, 1.0, 1, &two).unwrap(), (2688, -99));
-        assert_eq!(physical(10.0, 10.0, 9, &two).unwrap(), (2067, -89));
-        assert_eq!(physical(1000.0, 0.5, 0, &none).unwrap(), (1920, 1));
-        let truthy = Json::parse(r#"[{"x":1},{"x":7,"focused":{"a":1}}]"#).unwrap();
-        assert_eq!(physical(0.0, 0.0, 0, &truthy).unwrap(), (7, 0));
-        // Halves round to even.
-        let tiny = Json::parse(r#"[{"id":0,"width":1,"height":"3"}]"#).unwrap();
-        assert_eq!(physical(500.0, 500.0, 0, &tiny).unwrap(), (0, 2));
-    }
-
-    #[test]
-    fn unusable_monitors_and_coordinates_are_refused() {
-        for bad in [
-            "5",
-            "null",
-            "[5]",
-            r#"{"a":1}"#,
-            r#"[{"id":0,"scale":null}]"#,
-            r#"[{"id":0,"height":"abc"}]"#,
-        ] {
-            let monitors = Json::parse(bad).unwrap();
-            assert!(physical(500.0, 500.0, 0, &monitors).is_err(), "{bad}");
-        }
-        assert!(physical(f64::NAN, 1.0, 0, &Json::List(Vec::new())).is_err());
-        let far = args(&["--mouse-action", "click", "--x", "1001", "--y", "5"]).unwrap();
-        assert_eq!(
-            mouse(&far, "left", false).unwrap_err().to_string(),
-            "Coordinates out of bounds: (1001.0, 5.0). Expected range [0, 1000]."
-        );
-        let far = args(&["--mouse-action", "click", "--x", "1e16", "--y", "NaN"]).unwrap();
-        assert_eq!(
-            mouse(&far, "left", false).unwrap_err().to_string(),
-            "Coordinates out of bounds: (1e+16, nan). Expected range [0, 1000]."
-        );
-    }
-
-    #[test]
-    fn actions_reach_wlrctl_as_moves_and_clicks() {
-        for (action, button, want) in [
-            ("move", "right", (1, None)),
-            ("click", "right", (1, Some("right"))),
-            ("click", "BTN_RIGHT", (1, Some("left"))),
-            ("double_click", "middle", (2, Some("middle"))),
-            ("triple_click", "left", (3, Some("left"))),
-            ("right_click", "left", (1, Some("right"))),
-            ("middle_click", "left", (1, Some("middle"))),
-            ("scroll", "left", (0, None)),
-        ] {
-            assert_eq!(strokes(action, button), want, "{action} {button}");
-        }
-    }
-
-    #[test]
-    fn reports_match_the_python() {
-        assert_eq!(
-            click(-5.0, f64::NAN, "BTN_RIGHT", false).dumps(false, true),
-            r#"{"status": "success", "action": "click", "button": "BTN_RIGHT", "coordinates": {"x": 0, "y": 1079}}"#
-        );
-        assert_eq!(
-            click(0.5, 0.5, "BTN_LEFT", true).dumps(false, true),
-            r#"{"status": "dry_run", "action": "click", "button": "BTN_LEFT", "coordinates": {"x": 960, "y": 540}, "display": {"width": 1920, "height": 1080}, "ripple_animated": true}"#
-        );
-        assert_eq!(
-            typed("h\u{e9}y", true).dumps(false, true),
-            r#"{"status": "dry_run", "action": "type", "text_length": 3, "keystrokes_count": 3}"#
-        );
-        let half = args(&["--mouse", "bogus", "--x", "1"]).unwrap();
-        assert_eq!(
-            mouse(&half, "BTN_LEFT", false).unwrap().dumps(false, true),
-            r#"{"status": "ok", "action": "bogus", "normalized_x": 1.0, "normalized_y": null, "physical_x": 0, "physical_y": 0, "button": "BTN_LEFT", "protocol": "wlr-virtual-pointer-unstable-v1"}"#
-        );
-    }
-
-    #[test]
-    fn arguments_are_read_as_argparse_reads_them() {
+    fn arguments_become_pixels_strokes_and_reports() {
+        let args = |line: &[&str]| parse(&line.iter().map(|a| a.to_string()).collect::<Vec<_>>());
         assert_eq!(
             args(&["--click", "-1e3", "5"]).unwrap().click,
             Some((-1e3, 5.0))
@@ -562,7 +477,76 @@ mod tests {
                 "argument --display-id: invalid int value: '1.5'",
             ),
         ] {
-            assert_eq!(args(line).err().as_deref(), Some(error));
+            assert_eq!(args(line).err().as_deref(), Some(error), "{line:?}");
+        }
+
+        let two = r#"[{"id":0,"width":2560,"height":1440,"x":0,"y":0,"scale":1.25},
+            {"id":1,"width":1920,"height":1080,"x":2048,"y":-100,"scale":0,"focused":true}]"#;
+        let truthy = r#"[{"x":1},{"x":7,"focused":{"a":1}}]"#;
+        // Halves round to even.
+        let tiny = r#"[{"id":0,"width":1,"height":"3"}]"#;
+        for (monitors, x, y, display, want) in [
+            (two, 500.0, 500.0, 0, Some((1024, 576))),
+            (two, 333.3, 1.0, 1, Some((2688, -99))),
+            (two, 10.0, 10.0, 9, Some((2067, -89))),
+            ("[]", 1000.0, 0.5, 0, Some((1920, 1))),
+            (truthy, 0.0, 0.0, 0, Some((7, 0))),
+            (tiny, 500.0, 500.0, 0, Some((0, 2))),
+            ("5", 500.0, 500.0, 0, None),
+            ("null", 500.0, 500.0, 0, None),
+            ("[5]", 500.0, 500.0, 0, None),
+            (r#"{"a":1}"#, 500.0, 500.0, 0, None),
+            (r#"[{"id":0,"scale":null}]"#, 500.0, 500.0, 0, None),
+            (r#"[{"id":0,"height":"abc"}]"#, 500.0, 500.0, 0, None),
+            ("[]", f64::NAN, 1.0, 0, None),
+        ] {
+            let got = physical(x, y, display, &Json::parse(monitors).unwrap());
+            assert_eq!(got.ok(), want, "({x}, {y}) on {display} of {monitors}");
+        }
+
+        for (action, button, want) in [
+            ("move", "right", (1, None)),
+            ("click", "right", (1, Some("right"))),
+            ("click", "BTN_RIGHT", (1, Some("left"))),
+            ("double_click", "middle", (2, Some("middle"))),
+            ("triple_click", "left", (3, Some("left"))),
+            ("right_click", "left", (1, Some("right"))),
+            ("middle_click", "left", (1, Some("middle"))),
+            ("scroll", "left", (0, None)),
+        ] {
+            assert_eq!(strokes(action, button), want, "{action} {button}");
+        }
+
+        let moused = |line: &[&str]| mouse(&args(line).unwrap(), "BTN_LEFT", false);
+        for (report, want) in [
+            (
+                Ok(click(-5.0, f64::NAN, "BTN_RIGHT", false)),
+                r#"{"status": "success", "action": "click", "button": "BTN_RIGHT", "coordinates": {"x": 0, "y": 1079}}"#,
+            ),
+            (
+                Ok(click(0.5, 0.5, "BTN_LEFT", true)),
+                r#"{"status": "dry_run", "action": "click", "button": "BTN_LEFT", "coordinates": {"x": 960, "y": 540}, "display": {"width": 1920, "height": 1080}, "ripple_animated": true}"#,
+            ),
+            (
+                Ok(typed("h\u{e9}y", true)),
+                r#"{"status": "dry_run", "action": "type", "text_length": 3, "keystrokes_count": 3}"#,
+            ),
+            (
+                moused(&["--mouse", "bogus", "--x", "1"]),
+                r#"{"status": "ok", "action": "bogus", "normalized_x": 1.0, "normalized_y": null, "physical_x": 0, "physical_y": 0, "button": "BTN_LEFT", "protocol": "wlr-virtual-pointer-unstable-v1"}"#,
+            ),
+            (
+                moused(&["--mouse-action", "click", "--x", "1001", "--y", "5"]),
+                "Coordinates out of bounds: (1001.0, 5.0). Expected range [0, 1000].",
+            ),
+            (
+                moused(&["--mouse-action", "click", "--x", "1e16", "--y", "NaN"]),
+                "Coordinates out of bounds: (1e+16, nan). Expected range [0, 1000].",
+            ),
+        ] {
+            // A report starts with a brace and no error does.
+            let got = report.map_or_else(|e| e.to_string(), |r| r.dumps(false, true));
+            assert_eq!(got, want);
         }
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided compiled launcher checks with private document-portal buses/runtime dirs: mount recovery, concurrent coalescing, disabled recovery, sandbox errors, timeouts and invalid desktop IDs. Never restart the operator's portal.
 # AI-related: tools/native/mios-gen/src/app_preflight.rs, tests/test-document-portal-isolation.py, usr/share/mios/quickshell/AppLaunch.qml
-# AI-functions: LauncherHealth, BrokerEnvironmentTests, DesktopDispatchTests
+# AI-functions: LauncherHealth, Broker, BrokerEnvironmentTests, DesktopDispatchTests
 
 import json
 import os
@@ -112,155 +112,144 @@ subprocess.run(['gdbus','call','--session','--dest','org.freedesktop.portal.Docu
 
 
 
+class Broker:
+    """The real mios-launcher-daemon on a private socket, with its own runtime directory and session manager."""
+    GUI_KEYS=("DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","PULSE_SERVER","HYPRLAND_INSTANCE_SIGNATURE","XDG_CURRENT_DESKTOP","XDG_SESSION_TYPE","XDG_DATA_DIRS")
+
+    def __init__(self,case,env,manager):
+        import grp
+        folder=tempfile.TemporaryDirectory(prefix="mios-broker-");case.addCleanup(folder.cleanup)
+        base=Path(folder.name);self.path=base/"broker.sock"
+        self.manager=base/"manager.env";self.manager.write_text(manager)
+        stub=base/"bin/systemctl";stub.parent.mkdir()
+        stub.write_text('#!/bin/sh\n[ "$*" = "--user show-environment" ] || exit 9\ncat '+str(self.manager)+'\n');stub.chmod(0o755)
+        config=base/"mios.toml";config.write_text("[desktop.launch]\nprobe_timeout_ms = 5000\n")
+        env=dict(env,PATH=str(stub.parent)+os.pathsep+env["PATH"],MIOS_VENDOR_TOML=str(config),MIOS_HOST_TOML=str(base/"absent"),MIOS_USER_TOML=str(base/"absent"),
+            MIOS_LAUNCHER_SOCK=str(self.path),MIOS_LAUNCHER_LOG_DIR=str(base/"log"),MIOS_LAUNCHER_GROUP=grp.getgrgid(os.getgid()).gr_name)
+        # The environment is built from scratch, so carry over where miosd.sh finds the build.
+        env.update({key:os.environ[key] for key in ("MIOS_MIOSD_BIN","MIOS_NATIVE_BIN_DIR") if key in os.environ})
+        log=base/"broker.log"
+        # -p: the wrapper itself must not run the BASH_ENV file that a case plants for the broker.
+        with log.open("w") as out:
+            self.process=subprocess.Popen(["/bin/bash","-p",str(ROOT/"tools/lib/miosd.sh"),"mios-launcher-daemon"],
+                env=env,stdin=subprocess.DEVNULL,stdout=out,stderr=out)
+        case.addCleanup(self.stop)
+        deadline=time.monotonic()+20
+        while "listening on" not in log.read_text():
+            code=self.process.poll()
+            if code==127:case.skipTest(log.read_text().strip())
+            if code is not None or time.monotonic()>deadline:case.fail("broker did not start: "+log.read_text())
+            time.sleep(.01)
+
+    def stop(self):
+        self.process.terminate();self.process.wait(timeout=5)
+
+    def ask(self,line):
+        import socket
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+            client.settimeout(12);client.connect(str(self.path));client.sendall((line+"\n").encode())
+            response=bytearray()
+            while chunk:=client.recv(4096):response.extend(chunk)
+        return response.decode()
+
+    def capture(self,command):return json.loads(self.ask("CAPTURE_JSON: "+command))
+
+    def environment(self):
+        """What a captured command receives, and the session the broker says it ran in."""
+        import shlex
+        record=self.capture(shlex.join([sys.executable,"-c","import json,os; print(json.dumps(dict(os.environ)))"]))
+        if record["exit_code"]:raise AssertionError(record)
+        return json.loads(record["stdout"]),record["operator_context"]
+
+
 class BrokerEnvironmentTests(unittest.TestCase):
+    """The daemon over its socket. Ownership by another user is covered by its own Rust tests."""
     def setUp(self):
-        import importlib.machinery,importlib.util,socket
-        path=Path(os.environ.get('MIOS_BROKER_TEST_ROOT',str(ROOT)))/"usr/libexec/mios/mios-launcher-daemon"
-        loader=importlib.machinery.SourceFileLoader("mios_launcher_fixture",str(path))
-        spec=importlib.util.spec_from_loader(loader.name,loader)
-        self.module=importlib.util.module_from_spec(spec);loader.exec_module(self.module)
-        self.temp=tempfile.TemporaryDirectory(prefix="mios-broker-context-")
+        import pwd,socket
+        self.temp=tempfile.TemporaryDirectory(prefix="mios-broker-context-");self.addCleanup(self.temp.cleanup)
         self.runtime=Path(self.temp.name)/"runtime";self.runtime.mkdir(mode=0o700)
         self.signature="current-fixture";self.folder=self.runtime/"hypr"/self.signature;self.folder.mkdir(parents=True)
         self.control=self.folder/".socket.sock";self.display=self.runtime/"wayland-test"
         self.control_server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.control_server.bind(str(self.control));self.control_server.listen(8)
         self.display_server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.display_server.bind(str(self.display))
-        self.base={"HOME":"/operator","XDG_RUNTIME_DIR":str(self.runtime),"HYPRLAND_INSTANCE_SIGNATURE":"stale","WAYLAND_DISPLAY":"stale","BROKER_SETTING":"keep"}
+        self.addCleanup(lambda:(self.control_server.close(),self.display_server.close()))
+        self.home=pwd.getpwuid(os.getuid()).pw_dir;self.marker=Path(self.temp.name)/"must-not-run"
+        startup=Path(self.temp.name)/"unexpected-startup.sh";startup.write_text("printf UNEXPECTED_STARTUP; exit 97\n")
         self.manager="XDG_CURRENT_DESKTOP=Hyprland\nHYPRLAND_INSTANCE_SIGNATURE=current-fixture\nWAYLAND_DISPLAY=wayland-test\nDISPLAY=:91\nPRIVATE_SESSION_VALUE=must-not-import\nLD_PRELOAD=must-not-import\nHOME=/must-not-import\n"
+        self.broker=Broker(self,{"HOME":"/not-the-account-home","PATH":os.defpath,"XDG_RUNTIME_DIR":str(self.runtime),
+            "HYPRLAND_INSTANCE_SIGNATURE":"stale","WAYLAND_DISPLAY":"stale","BROKER_SETTING":"keep",
+            "BASH_ENV":str(startup),"WSL_INTEROP":"/private/fixture-interop"},self.manager)
 
-    def tearDown(self):
-        self.control_server.close();self.display_server.close();self.temp.cleanup()
-
-    def refresh(self,text=None,uid=None):
-        return self.module._refresh_gui_environment(self.base,self.manager if text is None else text,self.runtime,os.getuid() if uid is None else uid,.2)
+    def assert_app_refused(self,reason=""):
+        reply=self.broker.ask("touch "+str(self.marker))
+        self.assertTrue(reply.startswith("ERROR: Operator session unavailable: "+reason),reply)
+        self.assertFalse(self.marker.exists())
 
     def test_refresh_uses_only_gui_allowlist_and_live_owned_sockets(self):
-        result=self.refresh()
-        self.assertEqual(result["HOME"],"/operator")
+        result,target=self.broker.environment()
+        self.assertEqual(result["HOME"],self.home)
         self.assertEqual(result["HYPRLAND_INSTANCE_SIGNATURE"],self.signature)
         self.assertEqual(result["WAYLAND_DISPLAY"],"wayland-test")
         self.assertEqual(result["BROKER_SETTING"],"keep")
         self.assertNotIn("PRIVATE_SESSION_VALUE",result);self.assertNotIn("LD_PRELOAD",result)
-        self.assertEqual(self.base["HYPRLAND_INSTANCE_SIGNATURE"],"stale","refresh must not mutate shared broker environment")
-        target=self.module._execution_context(result)
         self.assertEqual(target,{"id":str(self.control.resolve()),"platform":"linux","session_id":self.signature,"backend":"hyprland"})
 
     def test_removed_manager_values_do_not_retain_stale_compositor_identity(self):
-        result=self.refresh("XDG_CURRENT_DESKTOP=GNOME\nDISPLAY=:91\n")
+        self.broker.environment()
+        self.broker.manager.write_text("XDG_CURRENT_DESKTOP=GNOME\nDISPLAY=:91\n")
+        result,_=self.broker.environment()
+        self.assertEqual((result["XDG_CURRENT_DESKTOP"],result["DISPLAY"]),("GNOME",":91"))
         self.assertNotIn("HYPRLAND_INSTANCE_SIGNATURE",result)
         self.assertNotIn("WAYLAND_DISPLAY",result)
 
     def test_missing_or_escaped_compositor_identity_is_rejected(self):
         for signature in ("../escape","-bad/name",""):
-            text=self.manager.replace("HYPRLAND_INSTANCE_SIGNATURE=current-fixture","HYPRLAND_INSTANCE_SIGNATURE="+signature)
-            with self.assertRaises(RuntimeError):self.refresh(text)
-
-    def test_foreign_runtime_owner_is_rejected(self):
-        with self.assertRaises(RuntimeError):self.refresh(uid=os.getuid()+1)
+            with self.subTest(signature=signature):
+                self.broker.manager.write_text(self.manager.replace("HYPRLAND_INSTANCE_SIGNATURE=current-fixture","HYPRLAND_INSTANCE_SIGNATURE="+signature))
+                self.assert_app_refused("Active compositor signature is unavailable or invalid")
 
     def test_headless_capture_strips_stale_gui_but_graphical_dispatch_still_refuses(self):
-        from unittest import mock
-        from types import SimpleNamespace
-        sys.path.insert(0,str(ROOT/"usr/lib/mios"))
-        import mios_toml
-        stale="XDG_CURRENT_DESKTOP=Hyprland\nWAYLAND_DISPLAY=dead-display\n"
-        with mock.patch.dict(os.environ,{"XDG_RUNTIME_DIR":str(self.runtime)}), \
-             mock.patch.object(mios_toml,"load_merged",return_value={"desktop":{"launch":{"probe_timeout_ms":200}}}), \
-             mock.patch.object(self.module.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=stale)):
-            error=None
-            try:result=self.module._operator_environment(allow_headless=True)
-            except RuntimeError as failure:error=str(failure);result={}
-            self.assertIsNone(error,'captured filesystem verbs must work without a compositor')
-            self.assertFalse(self.module._GUI_SESSION_KEYS.intersection(result))
-            self.assertIsNone(self.module._execution_context(result))
-            with self.assertRaises(RuntimeError):self.module._operator_environment()
-            self.runtime.chmod(0o777)
-            with self.assertRaises(RuntimeError):self.module._operator_environment(allow_headless=True)
-
-    def test_foreign_socket_owner_is_rejected(self):
-        from unittest import mock
-        from types import SimpleNamespace
-        original=Path.lstat
-        control=self.control
-        def metadata(path):
-            found=original(path)
-            return SimpleNamespace(st_mode=found.st_mode,st_uid=os.getuid()+1) if path==control else found
-        with mock.patch.object(Path,"lstat",metadata):
-            with self.assertRaises(RuntimeError):self.refresh()
+        self.broker.manager.write_text("XDG_CURRENT_DESKTOP=Hyprland\nWAYLAND_DISPLAY=dead-display\n")
+        result,context=self.broker.environment()
+        self.assertFalse(set(Broker.GUI_KEYS).intersection(result))
+        self.assertIsNone(context)
+        self.assert_app_refused()
+        self.runtime.chmod(0o777)
+        record=self.broker.capture("touch "+str(self.marker))
+        self.assertEqual((record["exit_code"],record["stdout"]),(1,""))
+        self.assertIn("runtime directory is not private",record["stderr"])
+        self.assertFalse(self.marker.exists())
 
     def test_dead_compositor_socket_and_display_symlink_are_rejected(self):
         import socket
         self.control_server.close()
-        with self.assertRaises(OSError):self.refresh()
+        self.assert_app_refused("Connection refused")
         self.control.unlink()
         self.control_server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);self.control_server.bind(str(self.control));self.control_server.listen(2)
         self.display.unlink();self.display.symlink_to(self.control)
-        with self.assertRaises(RuntimeError):self.refresh()
-
-    def test_private_capture_reports_context_failure_without_executing_request(self):
-        import socket,threading
-        from unittest import mock
-        server,client=socket.socketpair()
-        with mock.patch.object(self.module,"_operator_environment",side_effect=RuntimeError("stale context")), mock.patch.object(self.module.subprocess,"run",side_effect=AssertionError("must not execute")):
-            thread=threading.Thread(target=self.module.handle,args=(server,),daemon=True);thread.start()
-            client.sendall(b"CAPTURE_JSON: printf forbidden\n")
-            response=bytearray()
-            while not response.endswith(b"\n"):
-                chunk=client.recv(4096)
-                if not chunk:break
-                response.extend(chunk)
-            thread.join(timeout=2);client.close()
-        record=json.loads(response);self.assertEqual(record["exit_code"],1)
-        self.assertIn("stale context",record["stderr"]);self.assertEqual(record["stdout"],"")
-
-    def capture_with_validated_environment(self,prefix,command):
-        """Real private sockets and Bash; only user-manager/config reads are mocked."""
-        import socket,threading,pwd
-        from unittest import mock
-        from types import SimpleNamespace
-        sys.path.insert(0,str(ROOT/'usr/lib/mios'))
-        import mios_toml
-        startup=Path(self.temp.name)/'unexpected-startup.sh'
-        startup.write_text('printf UNEXPECTED_STARTUP; exit 97\n')
-        private_home=str(Path(self.temp.name)/'operator-home')
-        environment={**self.base,'PATH':os.defpath,'BASH_ENV':str(startup),
-                     'WSL_INTEROP':'/private/fixture-interop'}
-        real_run=subprocess.run
-        def run(argv,*args,**kwargs):
-            if argv==['systemctl','--user','show-environment']:
-                return SimpleNamespace(returncode=0,stdout=self.manager)
-            return real_run(argv,*args,**kwargs)
-        server,client=socket.socketpair();client.settimeout(12)
-        with mock.patch.dict(os.environ,environment,clear=True), \
-             mock.patch.object(pwd,'getpwuid',return_value=SimpleNamespace(pw_dir=private_home)), \
-             mock.patch.object(mios_toml,'load_merged',return_value={'desktop':{'launch':{'probe_timeout_ms':200}}}), \
-             mock.patch.object(self.module.subprocess,'run',side_effect=run):
-            thread=threading.Thread(target=self.module.handle,args=(server,),daemon=True);thread.start()
-            client.sendall((prefix+command+'\n').encode());response=bytearray()
-            while True:
-                chunk=client.recv(4096)
-                if not chunk:break
-                response.extend(chunk)
-            thread.join(timeout=2);client.close()
-        self.assertFalse(thread.is_alive())
-        return response.decode(),private_home
+        self.assert_app_refused("Active compositor socket is not owned by the operator")
 
     def test_json_capture_uses_validated_environment_without_startup_scripts(self):
-        text,home=self.capture_with_validated_environment('CAPTURE_JSON: ',
-            'printf "%s|%s|%s" "$HYPRLAND_INSTANCE_SIGNATURE" "$WSL_INTEROP" "$HOME"')
-        record=json.loads(text)
+        record=self.broker.capture('printf "%s|%s|%s" "$HYPRLAND_INSTANCE_SIGNATURE" "$WSL_INTEROP" "$HOME"')
         self.assertEqual(record['exit_code'],0,record['stderr'])
-        self.assertEqual(record['stdout'],self.signature+'|/private/fixture-interop|'+home)
+        self.assertEqual(record['stdout'],self.signature+'|/private/fixture-interop|'+self.home)
         self.assertEqual(record['operator_context']['session_id'],self.signature)
 
     def test_legacy_capture_also_preserves_validated_environment(self):
-        text,_=self.capture_with_validated_environment('CAPTURE: ',
-            'printf "%s" "$HYPRLAND_INSTANCE_SIGNATURE"')
+        text=self.broker.ask('CAPTURE: printf "%s" "$HYPRLAND_INSTANCE_SIGNATURE"')
         self.assertEqual(text,self.signature)
 
+    def test_commands_run_in_a_shell_that_reads_no_login_profile(self):
+        probe='shopt login_shell; printf "%s" "${BASH_ENV-unset}"'
+        self.assertEqual(self.broker.ask('CAPTURE: '+probe).split(),['login_shell','off','unset'])
+        done=Path(self.temp.name)/'dispatched'
+        self.assertEqual(self.broker.ask('{ '+probe+'; } > '+str(done)+'.part; mv '+str(done)+'.part '+str(done)),'OK\n')
+        deadline=time.monotonic()+10
+        while not done.exists() and time.monotonic()<deadline:time.sleep(.01)
+        self.assertEqual(done.read_text().split(),['login_shell','off','unset'])
+
     def test_json_capture_retains_real_command_exit_status(self):
-        text,_=self.capture_with_validated_environment('CAPTURE_JSON: ','printf fixture; exit 7')
-        record=json.loads(text)
+        record=self.broker.capture('printf fixture; exit 7')
         self.assertEqual(record['stdout'],'fixture')
         self.assertEqual(record['exit_code'],7)
 
@@ -469,8 +458,10 @@ class NativeDesktopDispatchTests(unittest.TestCase):
                 except TimeoutError:continue
                 except OSError:break
                 with connection:
-                    connection.recv(1024)
-                    connection.sendall(b'{"version":"private-receipt-fixture"}')
+                    try:
+                        connection.recv(1024)
+                        connection.sendall(b'{"version":"private-receipt-fixture"}')
+                    except OSError:pass  # The broker only checks that the socket is live, then hangs up.
         self.thread=threading.Thread(target=serve,daemon=True);self.thread.start()
         self.target={"id":str(self.control),"platform":"linux","session_id":"receipt-fixture","backend":"hyprland"}
         self.env["MIOS_DESKTOP_DISPATCH_TARGET"]=json.dumps(self.target)
@@ -543,32 +534,18 @@ os.execv(command[0],command)
         self.assertNotIn("must-not-reach-app",json.dumps(scope))
 
     def test_actual_broker_capture_returns_native_receipt_while_app_remains_alive(self):
-        import importlib.machinery,importlib.util,socket,threading,shlex
-        from unittest import mock
-        loader=importlib.machinery.SourceFileLoader("mios_native_broker",str(ROOT/"usr/libexec/mios/mios-launcher-daemon"))
-        spec=importlib.util.spec_from_loader(loader.name,loader)
-        module=importlib.util.module_from_spec(spec);loader.exec_module(module)
-        # This private shell avoids loading an installed host login profile. The
-        # real broker framing, capture subprocess and native scope child all run.
-        self.program("bash","import os,sys; os.execv('/bin/bash',['/bin/bash','--noprofile','--norc','-c',sys.argv[-1]])")
-        server,client=socket.socketpair();client.settimeout(4)
-        command=shlex.join([BINARY,"desktop-dispatch","--root",str(self.root),"--",str(self.desktop),"from broker"])
-        with mock.patch.object(module,"_operator_environment",return_value=dict(self.env)):
-            thread=threading.Thread(target=module.handle,args=(server,),daemon=True);thread.start()
-            client.sendall(("CAPTURE_JSON: "+command+"\n").encode())
-            response=bytearray()
-            while not response.endswith(b"\n"):
-                response.extend(client.recv(4096))
-            thread.join(timeout=2)
-        client.close();server.close()
-        envelope=json.loads(response)
+        import shlex
+        manager="XDG_CURRENT_DESKTOP=Hyprland\nHYPRLAND_INSTANCE_SIGNATURE=receipt-fixture\nWAYLAND_DISPLAY=wayland-private\n"
+        broker=Broker(self,dict(self.env,XDG_RUNTIME_DIR=str(self.runtime)),manager)
+        # The dispatcher reads the layers under --root, not the files that configure this broker.
+        clean=["env","-u","MIOS_VENDOR_TOML","-u","MIOS_HOST_TOML","-u","MIOS_USER_TOML"]
+        envelope=broker.capture(shlex.join([*clean,BINARY,"desktop-dispatch","--root",str(self.root),"--",str(self.desktop),"from broker"]))
         self.assertEqual(envelope["exit_code"],0,envelope["stderr"])
         receipt=json.loads(envelope["stdout"])
         self.pid=receipt["pid"]
         self.assertEqual(receipt["execution_target"],self.target)
         self.assertEqual(envelope["operator_context"],self.target)
         self.assertTrue(Path("/proc",str(self.pid)).exists())
-        self.assertFalse(thread.is_alive())
 
     def test_failed_actual_exec_is_not_reported_as_success(self):
         self.desktop.write_text("[Desktop Entry]\nType=Application\nName=Missing\nExec=/mios-no-such-fixture-executable\n")
@@ -949,28 +926,18 @@ class WslHeadlessIsolationTest(unittest.TestCase):
             return state_env.read_text(encoding="utf-8"), calls.read_text(encoding="utf-8")
 
     def test_launcher_daemon_stays_on_wslg_while_headless_wsl_desktop_is_active(self):
-        import importlib.machinery
-        import importlib.util
-
         manager_text, call_log = self._run_startup_hook(headless=True)
         self.assertNotIn("dbus ", call_log)
         self.assertIn("MIOS_REMOTE_WAYLAND_DISPLAY=wayland-9", manager_text)
         self.assertIn("MIOS_REMOTE_HYPRLAND_INSTANCE_SIGNATURE=headless-vkms", manager_text)
-        spec = importlib.util.spec_from_loader(
-            "mios_launcher_wslg_test",
-            importlib.machinery.SourceFileLoader(
-                "mios_launcher_wslg_test", str(ROOT / "usr/libexec/mios/mios-launcher-daemon")
-            ),
-        )
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
         with tempfile.TemporaryDirectory() as rt:
             os.chmod(rt, 0o700)
-            refreshed = mod._refresh_gui_environment({"XDG_RUNTIME_DIR": rt}, manager_text, rt, os.getuid(), 1.0)
+            broker = Broker(self, {"PATH": os.defpath, "XDG_RUNTIME_DIR": rt}, manager_text)
+            refreshed, context = broker.environment()
             self.assertEqual(refreshed.get("WAYLAND_DISPLAY"), "wayland-0")
             self.assertEqual(refreshed.get("DISPLAY"), ":0")
             self.assertNotIn("HYPRLAND_INSTANCE_SIGNATURE", refreshed)
-            self.assertIsNone(mod._execution_context(refreshed))
+            self.assertIsNone(context)
 
     def test_normal_blade_session_still_imports_display_into_user_manager(self):
         manager_text, call_log = self._run_startup_hook(headless=False)

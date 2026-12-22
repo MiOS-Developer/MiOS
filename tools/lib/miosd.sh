@@ -12,7 +12,7 @@ for bin in "${MIOS_MIOSD_BIN:-}" "${native:+$native/miosd}" \
     # An older miosd does not know every tool, so ask before using it.
     [[ -n "$bin" && -x "$bin" ]] && grep -qxF -- "$1" <("$bin" run 2>/dev/null) || continue
     # Under this checkout's own link name, so a tool that looks for its tree finds this one and not miosd's.
-    link="$(find "$root"/usr/{bin,libexec,lib/mios} -name "$1" -type l -print -quit)"
+    link="$(find "$root"/usr/{bin,libexec,lib/mios} -name "$1" -type l -print -quit 2>/dev/null || true)"
     [[ -n "$link" ]] || exec "$bin" run "$@"
     shift
     exec -a "$link" "$bin" "$@"

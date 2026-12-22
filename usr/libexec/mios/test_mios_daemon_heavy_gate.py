@@ -1,128 +1,84 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone unit test proving mios-daemon never enables or starts the gated heavy lane: it only reads SSOT [ai].heavy_engine (a declared [containers.mios-llm-heavy.engine.*] name) and logs a hint.
+# AI-hint: Runs mios-daemon with stub commands to prove it never enables or starts the gated heavy lane: it only reads SSOT [ai].heavy_engine (a declared [containers.mios-llm-heavy.engine.*] name) and logs a hint.
 # AI-doc: usr/share/doc/mios/manual/mios.md
-"""Unit test: mios-daemon ensure_gpu_heavy_lane is SSOT-gated and hint-only."""
-
-import ctypes
-import importlib.machinery
-import importlib.util
+"""The daemon's heavy-lane hint at start-up follows the settings and changes nothing."""
 import os
-import sys
-import types
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_fails = 0
-
-
-def check(name, cond, detail=""):
-    global _fails
-    if not cond:
-        _fails += 1
-    print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
-
-
-def _load(fname):
-    _orig_cdll = ctypes.CDLL
-
-    def _cdll(name=None, *a, **k):
-        try:
-            return _orig_cdll(name, *a, **k)
-        except OSError:
-            return types.SimpleNamespace(
-                inotify_init1=lambda *_: -1,
-                inotify_add_watch=lambda *_: -1)
-    ctypes.CDLL = _cdll
-    try:
-        loader = importlib.machinery.SourceFileLoader(
-            "tool_" + fname.replace("-", "_"), os.path.join(_HERE, fname))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-    finally:
-        ctypes.CDLL = _orig_cdll
-    return mod
+ROOT = Path(__file__).resolve().parents[3]
+DAEMON = ["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-daemon"]
+ENGINES = ("auto", "llamacpp", "llamacpp-vulkan", "vllm", "sglang")
+DECLARED = "[containers.mios-llm-heavy.engine]\nselect = 'ai.heavy_engine'\n" + "".join(
+    f"[containers.mios-llm-heavy.engine.{name}.Container]\n" for name in ENGINES)
+PROBE = "nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits"
+ASK = "systemctl is-enabled --quiet mios-llm-heavy.service"
 
 
-class _Run:
-    """Fake subprocess.run: records argv, answers nvidia-smi and is-enabled."""
+class HeavyLane(unittest.TestCase):
+    def start(self, settings, vram=24576, enabled=False):
+        """Start and stop the daemon on `settings`; the commands it ran, and whether it gave the hint."""
+        with tempfile.TemporaryDirectory() as made:
+            work = Path(made)
+            (work / "bin").mkdir()
+            for name, action in (("nvidia-smi", f"echo {vram}"), ("journalctl", "exit 0"),
+                                 ("systemctl", f"exit {0 if enabled else 1}")):
+                stub = work / "bin" / name
+                log = "" if name == "journalctl" else f'echo "{name} $*" >> {work}/calls\n'
+                stub.write_text(f"#!/bin/sh\n{log}{action}\n")
+                stub.chmod(0o755)
+            (work / "calls").touch()
+            (work / "mios.toml").write_text(settings)
+            before = set(work.rglob("*"))
+            env = {"PATH": f"{work}/bin:/usr/bin:/bin", "HOME": made, "MIOS_TOML": f"{work}/mios.toml",
+                   "MIOS_HOST_TOML": f"{work}/none", "MIOS_USER_TOML": f"{work}/none",
+                   "MIOS_DAEMON_STATE_DIR": f"{work}/state", "MIOS_DAEMON_CRON_TOML": f"{work}/none",
+                   "MIOS_DAEMON_AGENT_PORT": "0",
+                   **{k: v for k, v in os.environ.items() if k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}}
+            daemon = subprocess.Popen(DAEMON, env=env, stderr=subprocess.PIPE, text=True)
+            said = []
+            try:
+                for line in daemon.stderr:
+                    said.append(line)
+                    if "starting:" in line:
+                        break
+                else:
+                    if daemon.wait() == 127:
+                        self.skipTest("".join(said).strip())
+                    self.fail("the daemon did not start: " + "".join(said))
+                calls = (work / "calls").read_text().splitlines()
+            finally:
+                daemon.terminate()
+                daemon.communicate(timeout=20)
+            made_files = {str(p.relative_to(work)) for p in set(work.rglob("*")) - before}
+            self.assertLessEqual(made_files, {"state", "state/state.json"})
+        return calls, any("mios-llm-heavy.service is not enabled" in line for line in said)
 
-    def __init__(self, vram_mib=24576, unit_enabled=False):
-        self.calls = []
-        self.vram_mib = vram_mib
-        self.unit_enabled = unit_enabled
+    def test_no_selected_engine_probes_nothing(self):
+        for name, settings in (
+            ("empty engine", "[ai]\nheavy_engine = ''\n" + DECLARED),
+            ("no [ai] table", DECLARED),
+            ("undeclared engine", "[ai]\nheavy_engine = 'tensorrt'\n" + DECLARED),
+            ("no engine tables", "[ai]\nheavy_engine = 'vllm'\n"),
+            ("unreadable settings", "[ai\nheavy_engine = 'auto'\n" + DECLARED),
+            ("only an engine's own enable", "[ai.vllm]\nenable = true\n[ai.sglang]\nenable = true\n" + DECLARED),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.start(settings), ([], False))
 
-    def __call__(self, argv, *a, **k):
-        self.calls.append(list(argv))
-        if argv[0] == "nvidia-smi":
-            return types.SimpleNamespace(returncode=0, stdout=f"{self.vram_mib}\n", stderr="")
-        if argv[:2] == ["systemctl", "is-enabled"]:
-            return types.SimpleNamespace(returncode=0 if self.unit_enabled else 1, stdout="", stderr="")
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    def test_a_selected_engine_only_gets_a_hint(self):
+        for engine in ENGINES:
+            for enabled in (False, True):
+                with self.subTest(engine, enabled=enabled):
+                    settings = f"[ai]\nheavy_engine = '{engine}'\n" + DECLARED
+                    self.assertEqual(self.start(settings, enabled=enabled), ([PROBE, ASK], not enabled))
 
-
-def _run_with(mod, ssot, run):
-    mod.mios_toml.load_merged = (lambda *a, **k: ssot) if not isinstance(ssot, Exception) \
-        else (lambda *a, **k: (_ for _ in ()).throw(ssot))
-    mod.subprocess.run = run
-    mod.ensure_gpu_heavy_lane()
-    return run.calls
-
-
-def _mutating(calls):
-    return [c for c in calls if c[:1] == ["systemctl"] and c[1:2] != ["is-enabled"]]
-
-
-def main() -> int:
-    mod = _load("mios-daemon")
-    orig_load, orig_run = mod.mios_toml.load_merged, mod.subprocess.run
-    try:
-        engines = {"containers": {"mios-llm-heavy": {"engine": {
-            "select": "ai.heavy_engine",
-            **{e: {"Container": {}} for e in ("auto", "llamacpp", "llamacpp-vulkan", "vllm", "sglang")}}}}}
-
-        def ssot(engine):
-            return {**engines, "ai": {"heavy_engine": engine}}
-
-        calls = _run_with(mod, ssot(""), _Run())
-        check("empty [ai].heavy_engine: nothing probed or started", calls == [], repr(calls))
-
-        calls = _run_with(mod, engines, _Run())
-        check("no [ai] table: treated as off", calls == [], repr(calls))
-
-        calls = _run_with(mod, ssot("tensorrt"), _Run())
-        check("undeclared engine name: treated as off", calls == [], repr(calls))
-
-        calls = _run_with(mod, {"ai": {"heavy_engine": "vllm"}}, _Run())
-        check("no declared engine tables: treated as off", calls == [], repr(calls))
-
-        calls = _run_with(mod, RuntimeError("unreadable"), _Run())
-        check("unreadable SSOT: treated as off", calls == [], repr(calls))
-
-        calls = _run_with(mod, ssot("auto"), _Run(unit_enabled=False))
-        check("vendor default auto selects an engine: probes GPU and unit state", calls[:1] == [["nvidia-smi",
-              "--query-gpu=memory.total", "--format=csv,noheader,nounits"]], repr(calls))
-        check("auto: never enables or starts the unit", _mutating(calls) == [], repr(calls))
-
-        for engine in ("llamacpp", "llamacpp-vulkan", "vllm", "sglang"):
-            calls = _run_with(mod, ssot(engine), _Run(unit_enabled=True))
-            check(f"{engine} selected: still hint-only", calls and _mutating(calls) == [], repr(calls))
-
-        calls = _run_with(mod, ssot("auto"), _Run(vram_mib=4096))
-        check("small GPU: no unit query", all(c[0] != "systemctl" for c in calls), repr(calls))
-    finally:
-        mod.mios_toml.load_merged, mod.subprocess.run = orig_load, orig_run
-
-    src = open(os.path.join(_HERE, "mios-daemon"), encoding="utf-8").read()
-    body = src.split("def ensure_gpu_heavy_lane", 1)[1].split("\ndef ", 1)[0]
-    check("the gate reads [ai].heavy_engine, not the intent-only [ai.vllm|sglang].enable",
-          '"heavy_engine"' in src.split("def _heavy_engine_selected", 1)[1].split("\ndef ", 1)[0]
-          and '"enable"' not in src.split("def _heavy_engine_selected", 1)[1].split("\ndef ", 1)[0])
-    check("no enable --now argv in ensure_gpu_heavy_lane", '"enable", "--now"' not in body)
-    check("no placeholder model config written", "config.json" not in body and "write_text" not in body)
-
-    print(f"\n{'OK' if _fails == 0 else 'FAILED'}: {_fails} failure(s)")
-    return 1 if _fails else 0
+    def test_a_small_gpu_gets_no_unit_query(self):
+        settings = "[ai]\nheavy_engine = 'auto'\n" + DECLARED
+        self.assertEqual(self.start(settings, vram=4096), ([PROBE], False))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main()

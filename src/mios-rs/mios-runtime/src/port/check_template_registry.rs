@@ -336,18 +336,26 @@ fn materialize_main(_: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn tree(ssot: &str) -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
-        let share = root.path().join("usr/share/mios");
-        fs::create_dir_all(share.join("templates")).unwrap();
-        fs::write(share.join("mios.toml"), ssot).unwrap();
-        root
-    }
-
     #[test]
-    fn every_registry_fault_is_named_in_the_order_python_names_it() {
-        let root = tree(
-            r#"
+    fn the_registry_is_checked_against_the_templates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, folder) = (dir.path(), dir.path().join(TEMPLATES));
+        let ssot = folder.with_file_name("mios.toml");
+        fs::create_dir_all(&folder).unwrap();
+        let clean = "[template_registry]\ncomment_styles = ['hash']\n";
+        for (text, flag, below, status) in [
+            (clean, "--root", "", 0),
+            (clean, "--bogus", "", 2),
+            (clean, "--root", "absent", 1),
+            ("[templates]\n", "--root", "", 1),
+            ("[templates\n", "--root", "", 1),
+        ] {
+            fs::write(&ssot, text).unwrap();
+            let args = [flag, root.join(below).to_str().unwrap()].map(String::from);
+            assert_eq!(check(&args), status, "{text:?} {flag} {below}");
+        }
+
+        let faulty = r#"
 [template_registry]
 comment_styles = ["hash", "md"]
 non_template_entries = ["skip"]
@@ -367,9 +375,8 @@ required_ordered = "x"
 match = 'x$|^y$'
 [templates.dangling]
 required_markers = [1]
-"#,
-        );
-        let folder = root.path().join(TEMPLATES);
+"#;
+        fs::write(&ssot, faulty).unwrap();
         for name in ["pam", "extra"] {
             fs::create_dir(folder.join(name)).unwrap();
         }
@@ -378,7 +385,7 @@ required_markers = [1]
         }
         std::os::unix::fs::symlink("nowhere", folder.join("dangling")).unwrap();
         assert_eq!(
-            lint(root.path()).unwrap(),
+            lint(root).unwrap(),
             [
                 "[templates.dangling] match missing or not a string",
                 "[templates.dangling] required_markers must be a list of strings",
@@ -393,45 +400,6 @@ required_markers = [1]
                 "usr/share/mios/templates/extra has no [templates.extra] registry entry",
             ]
         );
-    }
-
-    #[test]
-    fn a_registry_that_cannot_be_read_fails() {
-        let status =
-            |root: &Path, flag: &str| check(&[flag.to_owned(), root.to_str().unwrap().to_owned()]);
-        let clean = tree("[template_registry]\ncomment_styles = ['hash']\n");
-        assert_eq!(status(clean.path(), "--root"), 0);
-        assert_eq!(status(clean.path(), "--bogus"), 2);
-        assert_eq!(status(&clean.path().join("absent"), "--root"), 1);
-        assert_eq!(status(tree("[templates]\n").path(), "--root"), 1);
-        assert_eq!(status(tree("[templates\n").path(), "--root"), 1);
-    }
-
-    #[test]
-    fn a_server_that_accepts_and_says_nothing_is_given_up() {
-        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = silent.local_addr().unwrap().port();
-        let url = format!("postgresql://a:b@127.0.0.1:{port}/mios");
-        let error = connect(&url, Duration::from_millis(50)).err().unwrap();
-        assert_eq!(error.to_string(), "the server gave no answer in time");
-    }
-
-    #[test]
-    fn toml_path_names_the_ssot_before_mios_toml() {
-        let named = |toml_path: Option<&str>, mios_toml: Option<&str>| {
-            named_ssot(|name| {
-                match name {
-                    "TOML_PATH" => toml_path,
-                    "MIOS_TOML" => mios_toml,
-                    _ => None,
-                }
-                .map(Into::into)
-            })
-        };
-        assert_eq!(named(Some("/a"), Some("/b")), Some("/a".into()));
-        assert_eq!(named(Some(""), Some("/b")), Some("/b".into()));
-        assert_eq!(named(None, Some("/b")), Some("/b".into()));
-        assert_eq!(named(None, None), None);
     }
 
     fn answer(sql: &str) -> Outcome<Vec<String>> {
@@ -451,7 +419,29 @@ required_markers = [1]
     }
 
     #[test]
-    fn the_files_are_the_ones_python_writes() {
+    fn the_build_catalog_is_written_from_the_database() {
+        for (toml_path, mios_toml, expected) in [
+            (Some("/a"), Some("/b"), Some("/a")),
+            (Some(""), Some("/b"), Some("/b")),
+            (None, Some("/b"), Some("/b")),
+            (None, None, None),
+        ] {
+            let env = |name: &str| match name {
+                "TOML_PATH" => toml_path.map(OsString::from),
+                "MIOS_TOML" => mios_toml.map(OsString::from),
+                _ => None,
+            };
+            let expected = expected.map(OsString::from);
+            assert_eq!(named_ssot(env), expected, "{toml_path:?} {mios_toml:?}");
+        }
+
+        // A server that accepts and says nothing is given up.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let url = format!("postgresql://a:b@127.0.0.1:{port}/mios");
+        let error = connect(&url, Duration::from_millis(50)).err().unwrap();
+        assert_eq!(error.to_string(), "the server gave no answer in time");
+
         let root = tempfile::tempdir().unwrap();
         let ctx = root.path().join("ctx");
         fs::create_dir(&ctx).unwrap();

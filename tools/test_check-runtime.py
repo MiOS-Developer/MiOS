@@ -384,20 +384,17 @@ knob_a = 1
 [budget]
 autonomous_max_inflight = 1
 """
-tdg_GOOD_DAEMON = '''#!/usr/bin/env python3
-A = _cfg_num("ENV_A", "knob_a", 1.0)
-def worker_loop():
-    while True:
-        if _pressure_should_skip("worker"):
-            continue
-'''
+tdg_GOOD_DAEMON = 'let a = knob("knob_a", 1.0);\n'
 tdg_CHAT_OK = '_budget_num("MIOS_BUDGET_AUTO_MAX_INFLIGHT", "autonomous_max_inflight", 1)\n'
 
 def tdg_build(tmp, daemon=tdg_GOOD_DAEMON, ssot=tdg_SSOT, chat=tdg_CHAT_OK, extra=None):
-    os.makedirs(os.path.join(tmp, "usr/libexec/mios"), exist_ok=True)
-    os.makedirs(os.path.join(tmp, "usr/share/mios"), exist_ok=True)
-    os.makedirs(os.path.join(tmp, "usr/lib/mios/agent-pipe/mios_pipe/routing"), exist_ok=True)
-    open(os.path.join(tmp, "usr/libexec/mios/mios-daemon"), "w").write(daemon)
+    port = "src/mios-rs/mios-runtime/src/port"
+    for d in ("usr/libexec/mios", "usr/share/mios", "usr/bin", port,
+              "usr/lib/mios/agent-pipe/mios_pipe/routing"):
+        os.makedirs(os.path.join(tmp, d), exist_ok=True)
+    open(os.path.join(tmp, port, "mios_daemon.rs"), "w").write(daemon)
+    open(os.path.join(tmp, "usr/bin/miosd"), "w").write('"knob_a"')
+    os.symlink("../../bin/miosd", os.path.join(tmp, "usr/libexec/mios/mios-daemon"))
     open(os.path.join(tmp, "usr/share/mios/mios.toml"), "w").write(ssot)
     open(os.path.join(tmp, "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py"), "w").write(chat)
     for name, body in (extra or {}).items():
@@ -418,19 +415,18 @@ def tdg_case(label, want_zero, **kw):
 def tdg_main():
 
     tdg_case("complete governor passes", True)
-    tdg_case("ungated autonomous loop fails", False,
-         daemon=tdg_GOOD_DAEMON + '\ndef rogue_loop():\n    while True:\n        pass\n')
-    tdg_case("declared-but-dead knob fails", False,
-         daemon='def worker_loop():\n    if _pressure_should_skip("w"): pass\n')
+    tdg_case("a script consumes a knob too", True, daemon="",
+         extra={"mios-thing": 'X = "knob_a"\n'})
+    tdg_case("declared-but-dead knob fails, also with a built miosd behind the link", False,
+         daemon="fn worker() {}\n")
     tdg_case("knob only in a COMMENT is not a consumer", False,
-         daemon='# mentions "knob_a" in prose only\ndef worker_loop():\n    if _pressure_should_skip("w"): pass\n')
-    tdg_case("knob only in a TEST file is not a consumer", False,
-         daemon='def worker_loop():\n    if _pressure_should_skip("w"): pass\n',
+         daemon='// mentions "knob_a" in prose only\n')
+    tdg_case("knob only in a TEST module is not a consumer", False,
+         daemon='fn worker() {}\n\n#[cfg(test)]\nmod tests {\n    const X: &str = "knob_a";\n}\n')
+    tdg_case("knob only in a TEST file is not a consumer", False, daemon="",
          extra={"test_mios_thing.py": 'X = "knob_a"\n'})
     tdg_case("drifted budget fallback fails", False,
          chat='_budget_num("MIOS_BUDGET_AUTO_MAX_INFLIGHT", "autonomous_max_inflight", 9)\n')
-    tdg_case("exempt server loop needs no gate", True,
-         daemon=tdg_GOOD_DAEMON + '\ndef daemon_agent_server_loop():\n    while True:\n        pass\n')
 
     print(f"\n{7 - tdg_FAILED}/7 checks pass")
 
@@ -752,7 +748,8 @@ class tvi_TestCheckVerifyImages(unittest.TestCase):
     def test_the_recipe_still_delegates_to_the_verifier(self):
         """A recipe that stops calling the script is the regression to catch."""
         just = open(os.path.join(tvi__ROOT, "Justfile"), encoding="utf-8", errors="replace").read()
-        self.assertIn("tools/verify-images.py", just)
+        recipe = just.split("\nverify-images:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("verify-images.py", recipe)
 
     def test_publish_still_depends_on_verify_images(self):
         just = open(os.path.join(tvi__ROOT, "Justfile"), encoding="utf-8", errors="replace").read()

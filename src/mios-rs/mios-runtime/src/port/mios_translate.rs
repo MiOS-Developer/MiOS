@@ -1231,102 +1231,128 @@ pub fn translate(request: &Json) -> Result<Json, String> {
 mod tests {
     use super::*;
 
-    /// The events and Responses items of a request, or the refusal.
-    fn told(request: &str) -> Res<String> {
-        let done = translate(&Json::parse(request).unwrap())?;
-        let part = |key| done.get(key).unwrap().dumps(false, false);
-        Ok(format!("{}\n{}", part("events"), part("responses_items")))
+    fn ask(request: &str) -> Res<Json> {
+        translate(&Json::parse(request).unwrap())
+    }
+
+    /// The status, or the state inside it, of every row under `key` that has one.
+    fn states(done: &Json, key: &str) -> Vec<String> {
+        let Some(Json::List(rows)) = done.get(key) else {
+            panic!("no {key}")
+        };
+        let state = |row: &Json| {
+            let status = row.get("status")?;
+            Some(text_of(status.get("state").unwrap_or(status)))
+        };
+        rows.iter().filter_map(state).collect()
     }
 
     #[test]
-    fn streamed_tool_calls_join_and_answer_as_python_did() {
-        let request = r#"{"source":"auto","frames":[
+    fn agent_frames_translate_to_events_and_only_proof_delivers() {
+        let streamed = ask(r#"{"source":"auto","frames":[
             {"object":"chat.completion.chunk","choices":[{"delta":{"content":["it's",null,1.0]}}]},
             {"object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"transfer_to_bob","arguments":"{\"b\""}}]}}]},
-            {"object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"é\",\"a\":[1,2.50]}"}}]},"finish_reason":"tool_calls"}]}]}"#;
-        assert_eq!(
-            told(request).unwrap(),
-            r#"[{"kind": "text", "role": "assistant", "text": "[\"it's\", None, 1.0]"}, {"kind": "tool_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": {"b": "é", "a": [1, 2.5]}, "handoff_agent": "bob"}, {"kind": "terminal", "status": "unverified", "text": "", "error": null}]
-[{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "[\"it's\", None, 1.0]"}]}, {"type": "function_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": "{\"b\": \"é\", \"a\": [1, 2.5]}"}]"#
-        );
-    }
-
-    #[test]
-    fn only_proven_success_is_delivered() {
-        let status = |evidence: &str, denied: &str| {
-            let request = format!(
-                r#"{{"source":"agy","frames":[{{"event":"result","result":{{"status":"SUCCESS","response":"ok"{denied}}}}}]{evidence}}}"#
-            );
-            let done = translate(&Json::parse(&request).unwrap()).unwrap();
-            let Some(Json::List(events)) = done.get("events") else {
-                panic!("no events")
-            };
-            assert!(
-                is(events[0].get("text"), "ok"),
-                "the answer comes before the end"
-            );
-            text_of(events[1].get("status").unwrap())
-        };
-        let proof = r#","evidence":{"diff_bytes":9,"positive":true,"negative":true,"tree_restored":true,"exit_code":0}"#;
-        assert_eq!(status(proof, ""), "delivered");
-        assert_eq!(status(proof, r#","denied_actions":["rm"]"#), "refused");
-        assert_eq!(status("", ""), "unverified");
-        for (from, to, verdict) in [
-            (":9", ":0", "vacuous"),
-            (":9", ":true", "gate_failed"),
-            ("\"negative\":true", "\"negative\":false", "gate_failed"),
+            {"object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"é\",\"a\":[1,2.50]}"}}]},"finish_reason":"tool_calls"}]}]}"#)
+        .unwrap();
+        for (key, expected) in [
             (
-                "\"tree_restored\":true",
-                "\"tree_restored\":false",
-                "control_invalid",
+                "events",
+                r#"[{"kind": "text", "role": "assistant", "text": "[\"it's\", None, 1.0]"}, {"kind": "tool_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": {"b": "é", "a": [1, 2.5]}, "handoff_agent": "bob"}, {"kind": "terminal", "status": "unverified", "text": "", "error": null}]"#,
             ),
-            ("\"exit_code\":0", "\"exit_code\":1", "errored"),
-            ("\"exit_code\":0", "\"timed_out\":true", "timed_out"),
+            (
+                "responses_items",
+                r#"[{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "[\"it's\", None, 1.0]"}]}, {"type": "function_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": "{\"b\": \"é\", \"a\": [1, 2.5]}"}]"#,
+            ),
         ] {
-            assert_eq!(status(&proof.replace(from, to), ""), verdict);
+            assert_eq!(
+                streamed.get(key).unwrap().dumps(false, false),
+                expected,
+                "{key}"
+            );
         }
-    }
 
-    #[test]
-    fn remote_tasks_carry_state_and_proof_across() {
-        let request = r#"{"source":"a2a","context_id":"ctx","frames":[
+        // Each edit of a fully proven request, and the status it ends with.
+        let agy = r#"{"source":"agy","frames":[{"event":"result","result":{"status":"SUCCESS","response":"ok"}}],"evidence":PROOF}"#;
+        let mcp = r#"{"source":"mcp_tasks","frames":[{"taskId":"t","status":"completed","metadata":{"gate_evidence":PROOF}}]}"#;
+        let proof = r#"{"diff_bytes":9,"positive":true,"negative":true,"tree_restored":true,"exit_code":0}"#;
+        for (request, text, end, edits) in [
+            (
+                agy,
+                "ok",
+                1,
+                &[
+                    ("", "", "delivered"),
+                    (r#""ok""#, r#""ok","denied_actions":["rm"]"#, "refused"),
+                    (r#","evidence":PROOF"#, "", "unverified"),
+                    (":9", ":0", "vacuous"),
+                    (":9", ":true", "gate_failed"),
+                    (r#""negative":true"#, r#""negative":false"#, "gate_failed"),
+                    (
+                        r#""tree_restored":true"#,
+                        r#""tree_restored":false"#,
+                        "control_invalid",
+                    ),
+                    (r#""exit_code":0"#, r#""exit_code":1"#, "errored"),
+                    (r#""exit_code":0"#, r#""timed_out":true"#, "timed_out"),
+                ][..],
+            ),
+            (
+                mcp,
+                "",
+                0,
+                &[
+                    ("", "", "delivered"),
+                    (r#""diff_bytes":9,"#, "", "unverified"),
+                    (r#""positive":true,"#, "", "unverified"),
+                    (r#""negative":true,"#, "", "unverified"),
+                    (r#""tree_restored":true,"#, "", "unverified"),
+                    (r#","exit_code":0"#, "", "unverified"),
+                    (":0", r#":0,"timed_out":true"#, "unverified"),
+                ],
+            ),
+        ] {
+            for (from, to, status) in edits {
+                let request = request
+                    .replace(from, to)
+                    .replace("PROOF", &proof.replace(from, to));
+                let done = ask(&request).unwrap();
+                assert_eq!(states(&done, "events"), [*status], "{request}");
+                let Some(Json::List(events)) = done.get("events") else {
+                    panic!("no events")
+                };
+                assert!(
+                    is(events[0].get("text"), text),
+                    "the answer comes first: {request}"
+                );
+                assert!(is(events[end].get("status"), status), "{request}");
+            }
+        }
+
+        let tasks = ask(r#"{"source":"a2a","context_id":"ctx","frames":[
             {"id":"t1","contextId":"c","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"artifactId":"a","parts":[
                 {"data":{"gate_evidence":{"diff_bytes":9,"positive":true,"negative":true,"tree_restored":true,"exit_code":0}}},{"text":"done"}]}]},
             {"id":"t2","status":{"state":"TASK_STATE_COMPLETED"}},
-            {"id":"t3","receipt":{"status":"received"}}]}"#;
-        let done = translate(&Json::parse(request).unwrap()).unwrap();
-        let list = |key: &str| match done.get(key) {
-            Some(Json::List(rows)) => rows.clone(),
-            _ => panic!("no {key}"),
-        };
-        let states = |rows: Vec<Json>| {
-            let state = |row: &Json| {
-                let status = row.get("status")?;
-                Some(text_of(status.get("state").unwrap_or(status)))
-            };
-            rows.iter().filter_map(state).collect::<Vec<_>>()
-        };
-        assert_eq!(
-            states(list("events")),
-            ["delivered", "unverified", "queued"]
-        );
-        assert_eq!(
-            states(list("a2a_items")),
-            [
-                "TASK_STATE_COMPLETED",
-                "TASK_STATE_INPUT_REQUIRED",
-                "TASK_STATE_SUBMITTED"
-            ]
-        );
-        assert_eq!(states(list("mcp_tasks")), ["completed", "input_required"]);
-        let attributes = done.get("otel_attributes").unwrap().dumps(false, true);
+            {"id":"t3","receipt":{"status":"received"}}]}"#)
+        .unwrap();
+        for (key, expected) in [
+            ("events", &["delivered", "unverified", "queued"][..]),
+            (
+                "a2a_items",
+                &[
+                    "TASK_STATE_COMPLETED",
+                    "TASK_STATE_INPUT_REQUIRED",
+                    "TASK_STATE_SUBMITTED",
+                ],
+            ),
+            ("mcp_tasks", &["completed", "input_required"]),
+        ] {
+            assert_eq!(states(&tasks, key), expected, "{key}");
+        }
+        let attributes = tasks.get("otel_attributes").unwrap().dumps(false, true);
         assert_eq!(attributes, r#"{"gen_ai.conversation.id": "c"}"#);
-    }
 
-    #[test]
-    fn refusals_say_why_without_the_value() {
         for (request, reason) in [
-            (r#"[]"#, "INVALID TRANSLATE REQUEST"),
+            ("[]", "INVALID TRANSLATE REQUEST"),
             (
                 r#"{"source":"agy"}"#,
                 "INVALID TRANSLATE REQUEST: frames must be a list",
@@ -1349,53 +1375,27 @@ mod tests {
                 "RECEIPT INVARIANT VIOLATION: MCP tasks has no submitted/queued state",
             ),
         ] {
-            assert_eq!(told(request).unwrap_err(), reason);
+            assert_eq!(ask(request).unwrap_err(), reason, "{request}");
         }
     }
 
     #[test]
-    fn completed_mcp_tasks_need_every_proof() {
-        let whole = r#"{"diff_bytes":9,"positive":true,"negative":true,"tree_restored":true,"exit_code":0}"#;
-        let told = |proof: &str| {
-            told(&format!(
-                r#"{{"source":"mcp_tasks","frames":[{{"taskId":"t","status":"completed","metadata":{{"gate_evidence":{proof}}}}}]}}"#
-            ))
-            .unwrap()
-        };
-        assert!(told(whole).contains(r#""status": "delivered""#));
-        for part in [
-            "\"diff_bytes\":9,",
-            "\"positive\":true,",
-            "\"negative\":true,",
-            "\"tree_restored\":true,",
-            ",\"exit_code\":0",
+    fn text_keeps_every_digit_and_loses_escape_sequences() {
+        for (text, expected) in [
+            (
+                r#"{"a": [1806369481.8904634, -1.8673664456680439, 0.0072180000000000005, 7], "b": "x\"1.50\\", "c": 1e-7}"#,
+                r#"{"a": [1806369481.8904634, -1.8673664456680439, 0.0072180000000000005, 7], "b": "x\"1.50\\", "c": 1e-07}"#,
+            ),
+            (
+                r#"{"k":1.5,"k":2.5,"z":[-0,-0.0,3.5]}"#,
+                r#"{"k": 2.5, "z": [0, -0.0, 3.5]}"#,
+            ),
         ] {
-            assert!(
-                told(&whole.replace(part, "")).contains(r#""status": "unverified""#),
-                "{part}"
-            );
+            assert_eq!(parse(text).unwrap().dumps(false, false), expected);
         }
-        assert!(told(&whole.replace(":0", r#":0,"timed_out":true"#)).contains("unverified"));
-    }
-
-    #[test]
-    fn numbers_keep_every_digit() {
-        let text = r#"{"a": [1806369481.8904634, -1.8673664456680439, 0.0072180000000000005, 7], "b": "x\"1.50\\", "c": 1e-7}"#;
-        assert_eq!(
-            parse(text).unwrap().dumps(false, false),
-            text.replace("1e-7", "1e-07")
-        );
-        assert_eq!(
-            parse(r#"{"k":1.5,"k":2.5,"z":[-0,-0.0,3.5]}"#)
-                .unwrap()
-                .dumps(false, false),
-            r#"{"k": 2.5, "z": [0, -0.0, 3.5]}"#
-        );
-        assert!(parse("[01.5]").is_err() && parse("[1.]").is_err());
-    }
-
-    #[test]
-    fn escape_sequences_leave_the_text() {
+        for text in ["[01.5]", "[1.]"] {
+            assert!(parse(text).is_err(), "{text}");
+        }
         let raw = "\x1b[1;32mok\x1b[0m\r\n\x1b]0;title\x07end\x1b(B";
         assert_eq!(strip_ansi(raw).unwrap(), "ok\r\n0;title\x07end\x1b(B");
     }
