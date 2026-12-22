@@ -529,65 +529,69 @@ mod tests {
     }
 
     #[test]
-    fn terminal_rows_are_the_ones_the_python_lists() {
+    fn rows_bounds_and_answers_are_the_ones_the_python_gives() {
         let clis = obj! { "tools" => arr![obj! { "name" => "b" }, obj! { "name" => "a" }] };
-        assert_eq!(
-            ledger::digest(&Json::List(terminal_rows(&clis).unwrap())),
-            "2ab3376ae22a7922677a0cb76f49bdf9c8ee23eff792f3905f42333813060a84"
-        );
-    }
-
-    #[test]
-    fn a_bad_observation_bound_does_not_stop_the_server() {
-        let bounds = |refresh: Json, max: Json| {
-            observation_bounds(&obj! { "mcp" => obj! { "agents" => obj! {
-                "observation" => obj! { "refresh_s" => refresh }, "max_state_bytes" => max,
-            } } })
-        };
-        assert_eq!(bounds(Json::Int(2), Json::Int(9)), Ok((Some(2), 9)));
-        for bad in [Json::Int(0), Json::Float(1.5), "x".to_json()] {
-            assert_eq!(bounds(bad, Json::Int(-1)), Ok((None, 0)));
-        }
-        assert!(observation_bounds(&obj! {}).is_err());
-    }
-
-    #[test]
-    fn a_terminal_row_gains_the_session_argument() {
         let bare = obj! { "name" => "t", "inputSchema" => obj! { "type" => "object" } };
-        assert_eq!(
-            with_session(bare).dumps(false, true),
-            r#"{"name": "t", "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}}}}"#
-        );
         let held = obj! { "inputSchema" => obj! {
             "properties" => obj! { "slot" => obj! {} }, "required" => arr!["slot"],
         } };
-        assert_eq!(
-            with_session(held).dumps(false, true),
-            r#"{"inputSchema": {"properties": {"slot": {}, "session": {"type": "string"}}, "required": ["slot"]}}"#
-        );
-    }
-
-    #[test]
-    fn answers_carry_the_text_the_python_writes() {
-        assert_eq!(
-            told(obj! { "status" => "failed", "output" => "é" }, true).dumps(false, false),
-            r#"{"content": [{"type": "text", "text": "{\"status\": \"failed\", \"output\": \"\\u00e9\"}"}], "isError": true, "structuredContent": {"status": "failed", "output": "é"}}"#
-        );
-    }
-
-    #[test]
-    fn remote_control_needs_the_user_the_gateway_named() {
-        let denied =
-            r#"{"content": [{"type": "text", "text": "remote control denied"}], "isError": true}"#;
+        let failed = obj! { "status" => "failed", "output" => "é" };
         let unnamed = HttpInfo {
             control_user: Some(String::new()),
             ..Default::default()
         };
-        for http in [None, Some(HttpInfo::default()), Some(unnamed)] {
-            let reply = app(false).call_tool(&ctx(http), "x", obj! {}).unwrap();
-            assert_eq!(reply.dumps(false, false), denied);
+        let control = |http| {
+            let reply = app(false).call_tool(&ctx(http), "x", obj! {});
+            reply.unwrap().dumps(false, false)
+        };
+        let denied =
+            r#"{"content": [{"type": "text", "text": "remote control denied"}], "isError": true}"#;
+        for (name, got, want) in [
+            (
+                "terminal rows",
+                ledger::digest(&Json::List(terminal_rows(&clis).unwrap())),
+                "2ab3376ae22a7922677a0cb76f49bdf9c8ee23eff792f3905f42333813060a84",
+            ),
+            (
+                "session argument, bare",
+                with_session(bare).dumps(false, true),
+                r#"{"name": "t", "inputSchema": {"type": "object", "properties": {"session": {"type": "string"}}}}"#,
+            ),
+            (
+                "session argument, held",
+                with_session(held).dumps(false, true),
+                r#"{"inputSchema": {"properties": {"slot": {}, "session": {"type": "string"}}, "required": ["slot"]}}"#,
+            ),
+            (
+                "answer",
+                told(failed, true).dumps(false, false),
+                r#"{"content": [{"type": "text", "text": "{\"status\": \"failed\", \"output\": \"\\u00e9\"}"}], "isError": true, "structuredContent": {"status": "failed", "output": "é"}}"#,
+            ),
+            ("control, no gateway", control(None), denied),
+            (
+                "control, no user",
+                control(Some(HttpInfo::default())),
+                denied,
+            ),
+            ("control, empty user", control(Some(unnamed)), denied),
+        ] {
+            assert_eq!(got, want, "{name}");
         }
         assert!(!app(false).has_resources());
+
+        for (refresh, max, want) in [
+            (Json::Int(2), 9, (Some(2), 9)),
+            (Json::Int(0), -1, (None, 0)),
+            (Json::Float(1.5), -1, (None, 0)),
+            ("x".to_json(), -1, (None, 0)),
+        ] {
+            let name = format!("{refresh:?}");
+            let cfg = obj! { "mcp" => obj! { "agents" => obj! {
+                "observation" => obj! { "refresh_s" => refresh }, "max_state_bytes" => Json::Int(max),
+            } } };
+            assert_eq!(observation_bounds(&cfg), Ok(want), "{name}");
+        }
+        assert!(observation_bounds(&obj! {}).is_err());
     }
 
     /// A federation member that never answers a call and keeps the reason it was cancelled for.
@@ -646,6 +650,7 @@ done"#;
         assert_eq!(member.get("failures"), Some(&Json::Int(0)));
         app.close();
     }
+
     #[test]
     fn a_cancelled_call_ends() {
         let top = tempfile::Builder::new().prefix("sv").tempdir().unwrap();
@@ -654,12 +659,9 @@ done"#;
         } else {
             "amd64"
         };
-        let bundle = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../usr/share/mios/vendored/bin.tar"
-        );
+        let share = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../usr/share/mios");
         let script = format!(
-            "mkdir run; tar xOf {bundle} tmux-mcp/tmux-mcp_linux_{arch}.tar.gz | tar xz tmux-mcp
+            "mkdir run; tar xOf {share}/vendored/bin.tar tmux-mcp/tmux-mcp_linux_{arch}.tar.gz | tar xz tmux-mcp
              printf '%s\n' '#!/bin/sh' 'for d; do :; done; : > \"$d/tmux.conf\"' > mios-gen; chmod +x mios-gen
              exec \"$0\" --ignored --exact --nocapture front::server::tests::cancelled_call"
         );
@@ -696,11 +698,7 @@ done"#;
         ] {
             child.env_remove(name);
         }
-        let vendor = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../usr/share/mios/mios.toml"
-        );
-        child.env("MIOS_TOML", vendor);
+        child.env("MIOS_TOML", format!("{share}/mios.toml"));
         child.env("LC_ALL", "C.UTF-8").env("MIOS_AI_MODEL", "m");
         child.env("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1");
         let done = capture(child, None, std::time::Duration::from_secs(90)).unwrap();
