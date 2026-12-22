@@ -23,15 +23,22 @@ pub struct App {
     parts: Mutex<HashMap<TypeId, Slot>>,
 }
 
+/// The environment of this process, as far as it is text.
+pub fn process_env() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+}
+
 impl App {
     /// The running server: the process environment and the merged configuration.
     pub fn from_process() -> Arc<App> {
+        // An empty MIOS_* variable counts as unset, as mios_pipe/__init__.py has it.
+        App::with_env(process_env().filter(|(k, v)| !(v.is_empty() && k.starts_with("MIOS_"))))
+    }
+
+    /// The layered mios.toml as exactly this environment places it.
+    pub fn with_env(env: impl Iterator<Item = (String, String)>) -> Arc<App> {
         Arc::new(App {
-            env: std::env::vars_os()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-                // An empty MIOS_* variable counts as unset, as mios_pipe/__init__.py has it.
-                .filter(|(k, v)| !(v.is_empty() && k.starts_with("MIOS_")))
-                .collect(),
+            env: env.collect(),
             toml: None,
             parts: Mutex::default(),
         })
