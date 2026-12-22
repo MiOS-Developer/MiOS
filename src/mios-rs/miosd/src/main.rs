@@ -2219,10 +2219,12 @@ async fn main() {
             }
             // render|capture are ported natively (task 2014); the remaining
             // verbs still go through the engine facade (task 2009).
-            if !*dry_run && matches!(verb.as_str(), "render" | "capture") {
+            if !*dry_run && matches!(verb.as_str(), "render" | "capture" | "check") {
                 let root = std::path::Path::new(root);
                 let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-                let code = if verb == "render" {
+                let code = if verb == "check" {
+                    miosd::dotfiles::check::check(root, names, &mut out, &mut err)
+                } else if verb == "render" {
                     miosd::dotfiles::project::render(root, names, &mut out, &mut err)
                 } else {
                     miosd::dotfiles::project::capture(root, names, &mut out, &mut err)
