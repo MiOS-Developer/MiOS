@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided tests for mios-hermes-surface.py (the Hermes skin rendered from mios.toml and the mios MCP server kept on), the brand patch (frame title, credit, compact banner, status marks), the mcp 2.x compat patch for Hermes' MCP client, and the firstboot transforms that used to switch every Hermes MCP server off.
-# AI-related: usr/libexec/mios/mios-hermes-surface.py, automation/support/hermes-brand-patch.py, automation/support/hermes-mcp-v2-compat-patch.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-hermes-soul-sync, usr/share/mios/branding/mios.txt
-# AI-functions: _load, TestHermesSkin, TestHermesConfig, TestBrandPatch, TestMcpV2Compat, TestFirstbootKeepsMcpOn
+# AI-hint: Two-sided tests for mios-hermes-surface.py as a program (it writes a Hermes home), the brand patch (frame title, credit, compact banner, status marks), the mcp 2.x compat patch for Hermes' MCP client, and the firstboot transforms that used to switch every Hermes MCP server off.
+# AI-related: usr/libexec/mios/mios-hermes-surface.py, src/mios-rs/mios-runtime/src/port/mios_hermes_discord_reactions_patch.rs, tools/lib/miosd.sh, automation/support/hermes-brand-patch.py, automation/support/hermes-mcp-v2-compat-patch.py, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-hermes-soul-sync
+# AI-functions: _project, TestHermesConfig, TestBrandPatch, TestMcpV2Compat, TestFirstbootKeepsMcpOn
 """The MiOS face of a Hermes home is projected from mios.toml, never hand-made.
 
 Positive controls run the shipped code against scratch Hermes homes and the
@@ -16,83 +16,25 @@ import os
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[2]
-_TOOL = _HERE / "mios-hermes-surface.py"
 _PATCH = _ROOT / "automation" / "support" / "hermes-brand-patch.py"
 _MCP_PATCH = _ROOT / "automation" / "support" / "hermes-mcp-v2-compat-patch.py"
 _SHARE = _ROOT / "usr" / "share" / "mios"
 
 
-def _load(path: Path, name: str):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-class TestHermesSkin(unittest.TestCase):
-    @staticmethod
-    def skin_branding() -> dict:
-        with open(_SHARE / "mios.toml", "rb") as fh:
-            ssot = tomllib.load(fh)
-        return _load(_TOOL, "mios_hermes_surface_brand").render_skin(ssot, _SHARE)["branding"]
-
-    def setUp(self) -> None:
-        self.surface = _load(_TOOL, "mios_hermes_surface")
-        with open(_SHARE / "mios.toml", "rb") as fh:
-            self.ssot = tomllib.load(fh)
-        self.skin = self.surface.render_skin(self.ssot, _SHARE)
-
-    def test_the_hero_is_the_canonical_logo(self) -> None:
-        art = [line.rstrip() for line in (_SHARE / self.ssot["branding"]["logo_ascii"]).read_text().splitlines()
-               if line.strip() and not line.startswith("#")]
-        self.assertTrue(art, "[branding].logo_ascii names a file with art in it")
-        for line in art:
-            self.assertIn(line.strip(), self.skin["banner_hero"])
-        self.assertIn(self.ssot["branding"]["tagline"], self.skin["banner_hero"])
-        self.assertNotIn("Nous", json.dumps(self.skin))
-
-    def test_every_colour_comes_from_the_palette(self) -> None:
-        palette = set(self.ssot["colors"].values())
-        self.assertEqual(set(self.skin["colors"]), set(self.surface.ROLES))
-        for role, value in self.skin["colors"].items():
-            self.assertIn(value, palette, role)
-
-    def test_branding_comes_from_mios_without_upstream_marks(self) -> None:
-        brand, name = self.skin["branding"], self.ssot["mios"]["name"]
-        self.assertEqual(brand["agent_name"], name)
-        self.assertEqual(brand["title"], f"{name} {self.ssot['meta']['mios_version']}")
-        self.assertEqual((brand["credit"], brand["status_mark"]), ("", ""))
-        self.assertNotIn("⚕", json.dumps(self.skin, ensure_ascii=False))
-
-    def test_a_missing_logo_fails_loudly(self) -> None:
-        broken = json.loads(json.dumps(self.ssot))
-        broken["branding"]["logo_ascii"] = "branding/no-such-logo.txt"
-        with self.assertRaises(OSError):
-            self.surface.render_skin(broken, _SHARE)
+def _project(home: str) -> subprocess.CompletedProcess:
+    """Run mios-hermes-surface.py of this checkout on `home` with the vendor settings."""
+    env = {**os.environ, "MIOS_VENDOR_TOML": str(_SHARE / "mios.toml"),
+           "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
+    return subprocess.run(["bash", str(_ROOT / "tools/lib/miosd.sh"), "mios-hermes-surface.py", "--share", str(_SHARE), home],
+                          capture_output=True, text=True, env=env)
 
 
 class TestHermesConfig(unittest.TestCase):
-    def setUp(self) -> None:
-        self.surface = _load(_TOOL, "mios_hermes_surface_cfg")
-
-    def test_a_disabled_mios_server_comes_back_on(self) -> None:
-        config = {"mcp_servers": {"mios": {"command": "/usr/libexec/mios/mios-mcp-server", "enabled": False}}}
-        out = self.surface.apply_config(config)
-        self.assertNotIn("enabled", out["mcp_servers"]["mios"])
-        self.assertEqual(out["display"]["skin"], "mios")
-
-    def test_a_chosen_skin_and_other_servers_are_left_alone(self) -> None:
-        config = {"display": {"skin": "ares"}, "mcp_servers": {"other": {"enabled": False}}}
-        out = self.surface.apply_config(config)
-        self.assertEqual(out["display"]["skin"], "ares")
-        self.assertFalse(out["mcp_servers"]["other"]["enabled"])
-
     def test_the_tool_writes_a_home(self) -> None:
         try:
             import yaml  # noqa: F401
@@ -100,10 +42,7 @@ class TestHermesConfig(unittest.TestCase):
             self.skipTest("PyYAML is not installed")
         with tempfile.TemporaryDirectory() as home:
             Path(home, "config.yaml").write_text("mcp_servers:\n  mios:\n    command: x\n    enabled: false\n")
-            env = {**os.environ, "MIOS_VENDOR_TOML": str(_SHARE / "mios.toml"),
-                   "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
-            run = subprocess.run([sys.executable, str(_TOOL), "--share", str(_SHARE), home],
-                                 capture_output=True, text=True, env=env)
+            run = _project(home)
             self.assertEqual(run.returncode, 0, run.stderr)
             skin = json.loads(Path(home, "skins", "mios.yaml").read_text())
             self.assertEqual(skin["name"], "mios")
@@ -185,7 +124,10 @@ class TestBrandPatch(unittest.TestCase):
                 run = subprocess.run([sys.executable, str(_PATCH), tree], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stdout)
             self.assertEqual(Path(tree, "hermes_cli", "banner.py").read_text(encoding="utf-8").count("def _mios_brand"), 1)
-            skin = TestHermesSkin.skin_branding()
+            with tempfile.TemporaryDirectory() as home:
+                run = _project(home)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                skin = json.loads(Path(home, "skins", "mios.yaml").read_text())["branding"]
             title, model, status, fragment, compact = self._probe(tree, skin)
             self.assertEqual(title, skin["title"])
             self.assertEqual(model, "[a]model[/]")

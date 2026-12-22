@@ -22,13 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(test))]
-const BRIEF: &str = "/usr/share/mios/ai/worker-startup.md";
-#[cfg(test)]
-const BRIEF: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../usr/share/mios/ai/worker-startup.md"
-);
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
 const POLICY_LIMIT: u64 = 2 * 1024 * 1024;
 /// What a head session leaves in the environment and its worker must not inherit.
@@ -607,6 +600,10 @@ mod tests {
         let words: Vec<String> = words.map(|w| w.as_str().unwrap().into()).collect();
         let result = match words[0].as_str() {
             "boot" => bootstrap(&words[1..]),
+            "cli" => run_cli(
+                words[1..].to_vec(),
+                env("BOOT_HELD").as_deref() == Some("1"),
+            ),
             _ => Ok(entry::main(&words)),
         };
         std::process::exit(result.unwrap_or_else(|error| {
@@ -621,6 +618,7 @@ mod tests {
 case $1 in
 --hold-version) echo 1; exit;;
 --hold) cat <&$2 >$BOOT_DIR/plan; eval "exec $2<&-"
+    [ -z "$BOOT_DIRTY" ] || echo x >$BOOT_DIR/wt/dirty
     # The launch itself projects the client files into HOME.
     MIOS_HELD_LAUNCH=$BOOT_HELD HOME=$BOOT_DIR BOOT_ARGS=$BOOT_CLI "$BOOT_EXE" front::boot::tests::probe --exact --ignored
     echo "$? $$" >$BOOT_DIR/status
@@ -645,7 +643,7 @@ esac
 
     /// Bootstrap one worker, its receipt changed by EDIT, in a pane of a private tmux server:
     /// (its folder, the receipt afterwards, what it told its stderr).
-    fn launched(edit: Json, held_launch: bool) -> (tempfile::TempDir, Json, String) {
+    fn launched(mut edit: Json, held_launch: bool) -> (tempfile::TempDir, Json, String) {
         let held = tempfile::tempdir().unwrap();
         let dir = held.path().canonicalize().unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -662,6 +660,8 @@ esac
         script(&dir.join("bin/mios-gen"), "#!/bin/sh\n");
         std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &exe).unwrap();
         script(&dir.join("bin/mios-ai-config"), "#!/bin/sh\ncat\n");
+        let agy = "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\nexit 5\n";
+        script(&dir.join("cli/native/agy"), agy);
         let overlay = format!(
             "[agent_cli]\nlinux_prefix=\"{0}/cli\"\n[mcp.agents]\nbinary=\"{0}/relay\"\n\
              [keybindings]\nsocket_name=\"mios-human\"\n",
@@ -692,7 +692,12 @@ esac
                 server.env_remove(key);
             }
         }
-        let cli = arr!["--launch-agent", "codex", "go"];
+        let dirty = edit.take("dirty").map_or("", |_| "1");
+        let cli = match edit.s("agent") {
+            // Its folder is trusted by the session settings this one already has.
+            "agy" => arr!["cli", at("cli/native/agy"), "--settings", "{}", "-i", "go"],
+            _ => arr!["--launch-agent", "codex", "go"],
+        };
         let tags = PANE_TAGS.map(|tag| format!("#{{{tag}}}")).join("|");
         server
             .args(["-S", &socket, "-f", "/dev/null", "new-session", "-d"])
@@ -704,6 +709,7 @@ esac
             .env("BOOT_CLI", cli.dumps(false, true))
             .env("BOOT_HELD", if held_launch { "1" } else { "" })
             .env("BOOT_TAGS", tags)
+            .env("BOOT_DIRTY", dirty)
             .env("MIOS_VENDOR_TOML", vendor)
             .env("MIOS_HOST_TOML", at("host.toml"))
             .env("MIOS_USER_TOML", at("none"))
@@ -805,6 +811,29 @@ esac
         assert_eq!(mode & 0o777, 0o600);
         assert!(!canonical(&row).contains(token) && !plan.list("argv").is_empty());
         assert_eq!(plan.list("after").len(), 3);
+        // The CLI gets its own words and then the one prompt.
+        let argv = plan.list("argv").iter().filter_map(Json::as_str);
+        let argv: Vec<&str> = argv.collect();
+        let brief = fs::read_to_string(BRIEF).unwrap();
+        let [.., disable, daemon, prompt] = &argv[..] else {
+            panic!("{argv:?}")
+        };
+        assert_eq!([*disable, *daemon], ["--disable", "daemon_auto_start"]);
+        assert_eq!(*prompt, worker_prompt(&row, &brief));
+
+        // A folder that changed, or settings of its own, stop the CLI before it runs.
+        let agy = obj! { "agent" => "agy", "prompt_template" => arr!["-i", "{prompt}"] };
+        for (edit, blocker) in [
+            (obj! { "dirty" => 1 }, "folder_trust_dirty_worktree"),
+            (agy, "folder_trust_conflicting_settings"),
+        ] {
+            let (dir, row, _) = launched(edit, true);
+            let status = fs::read_to_string(dir.path().join("status")).unwrap();
+            assert_eq!(status.split(' ').next(), Some("2"), "{blocker}");
+            let seen = ["state", "blocker", "folder_trust"].map(|key| row.s(key));
+            assert_eq!(seen, ["blocked", blocker, "blocked"]);
+            assert!(!dir.path().join("cli.out").exists(), "{blocker}");
+        }
         assert_eq!(read("calls").matches("unregister").count(), 0);
 
         let (mode, damaged) = ("unsupported_worker_execution", "worker_startup_unverified");

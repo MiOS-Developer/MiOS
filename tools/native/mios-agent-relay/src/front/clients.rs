@@ -863,5 +863,6 @@ mod tests {
         assert_eq!(names(&bin), "tool");
         drop_shadowing_cli(&row("other", "npm"), &local).unwrap();
         assert!(!local.join("bin/tool").is_symlink() && local.join("bin/other").is_symlink());
+        assert!(local.join(payload).is_file());
     }
 }
