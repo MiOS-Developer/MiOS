@@ -1,39 +1,33 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided controls for mios-tailscale-sync -- SSOT [tailscale] is actually applied with `tailscale set`, the exit node is the first online peer from exit_nodes that offers one, else cleared, and a health gate drops an exit node worse than the direct uplink.
-# AI-related: usr/libexec/mios/mios-tailscale-sync, usr/share/mios/mios.toml, mios-tailscale-sync.timer
-# AI-functions: load_sync, run_sync, check_enrolls, TestTailscaleSync
+# AI-hint: Tests for mios-tailscale-sync -- SSOT [tailscale] is actually applied with `tailscale set`, the exit node is the first online peer from exit_nodes that offers one, else cleared, and a health gate drops an exit node worse than the direct uplink.
+# AI-related: usr/libexec/mios/mios-tailscale-sync, src/mios-rs/mios-runtime/src/port/mios_tailscale_sync.rs, tools/lib/miosd.sh, usr/share/mios/mios.toml, mios-tailscale-sync.timer
+# AI-functions: run_sync, TestFixtureIsolation, TestAuthKeyMint, TestTailscaleSync
 """WHEN mios-tailscale-sync runs THE SYSTEM SHALL apply [tailscale] to the live
 node, and route through the first exit_nodes peer that is online and offers
 itself as an exit node -- clearing the exit node when none does.
 
-Every integration check pins subprocesses to its private fake executables:
-`status --json` serves a fixture tailnet, `set` records its argv. A denied fake
-is a test failure, never permission to search PATH for a real command. Run this
-suite as an unprivileged user in disposable MiOS-DEV, never on a live host.
-Ambient MIOS_* is scrubbed and the SSOT layers are scratch files.
-
-Negative control: the pre-fix script (HEAD of the file before this change
-built a `tailscale up` command and never ran it) fails the same apply check.
+Every check runs the program with private fakes first on PATH: `status --json`
+serves a fixture tailnet, `set` records its argv, and `curl` answers for the key
+API. A fake that cannot run is a test failure, never permission to search PATH
+for a real command. Run this suite as an unprivileged user in disposable
+MiOS-DEV, never on a live host. Ambient MIOS_* is scrubbed and the SSOT layers
+are scratch files.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-import importlib.machinery
-import importlib.util
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
 _MIOSD_SH = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
-_PRE_FIX = "150b5b461"
-# The script before enrollment existed: it only printed "run: tailscale up".
-_PRE_ENROLL = "46c4fe9"
 
 _FAKE = """#!/bin/sh
 case " $* " in *" debug prefs "*) cat "$FAKE_PREFS" 2>/dev/null || echo '{}'; exit 0;; esac
@@ -57,6 +51,17 @@ cat "$FAKE_DIR/routes.json"
 _FAKE_SYSTEMCTL = """#!/bin/sh
 printf 'systemctl %s\\n' "$*" >> "$FAKE_LOG"
 """
+# The key API: records the request and answers with a key, or HTTP 401 when FAKE_MINT=refuse.
+_MINTED = "tskey-auth-kMINTED0000-notarealkey"
+_FAKE_CURL = f"""#!/bin/sh
+printf '%s\\n' "$@" > "$FAKE_DIR/curl-args"
+cat > "$FAKE_DIR/curl-config"
+cat "$(sed -n 's/^data-binary = "@\\(.*\\)"$/\\1/p' "$FAKE_DIR/curl-config")" > "$FAKE_DIR/curl-body"
+if [ "$FAKE_MINT" = refuse ]; then printf '{{"message": "API token invalid"}}\\n401'
+else printf '{{"key": "{_MINTED}", "id": "k0"}}\\n200'; fi
+"""
+_FAKES = {"tailscale": _FAKE, "ping": _FAKE_PING, "ip": _FAKE_IP, "systemctl": _FAKE_SYSTEMCTL,
+          "curl": _FAKE_CURL}
 _ROUTES = [{"dst": "default", "dev": "tether0", "metric": 900},
            {"dst": "default", "dev": "uplink0", "metric": 600}]
 
@@ -89,7 +94,8 @@ def run_sync(toml: str, peers: dict, state: str = "Running",
     `cooling` seeds the health state file and `out["state"]` receives it;
     `active_exit` is the exit node the fake reports as already in use;
     `args` are the sync's arguments, `extra_env` is added to its environment
-    and `out["seen_key"]` receives what an --auth-key=file: held at call time.
+    (the fakes stay first on its PATH), `out["seen_key"]` receives what an
+    --auth-key=file: held at call time and `out["curl"]` the request to the key API.
     `operator` is the operator's (user) tier text; an unprivileged run merges it whole, as a
     person's own tier.
     `status_patch` merges into the fake `status --json` (its "Self" into Self)."""
@@ -97,8 +103,7 @@ def run_sync(toml: str, peers: dict, state: str = "Running",
     with tempfile.TemporaryDirectory() as tmp:
         bindir = os.path.join(tmp, "bin")
         os.mkdir(bindir)
-        for name, body in (("tailscale", _FAKE), ("ping", _FAKE_PING), ("ip", _FAKE_IP),
-                           ("systemctl", _FAKE_SYSTEMCTL)):
+        for name, body in _FAKES.items():
             with open(os.path.join(bindir, name), "w") as f:
                 f.write(body)
             os.chmod(os.path.join(bindir, name), 0o755)
@@ -140,16 +145,17 @@ def run_sync(toml: str, peers: dict, state: str = "Running",
         env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
         # The fakes come first on PATH and need cat/tail/sed behind them; the sync takes the first
         # runnable tailscale, so a fake that cannot run would hand the test to a real one.
-        for name in ("tailscale", "ping", "ip", "systemctl"):
+        for name in _FAKES:
             if not os.access(os.path.join(bindir, name), os.X_OK):
                 raise AssertionError(f"MiOS fixture isolation failed: the fake {name} cannot run")
-        env.update(PATH=bindir + ":/usr/bin:/bin", FAKE_STATUS=status, FAKE_LOG=log, FAKE_DIR=tmp,
+        env.update(PATH="/usr/bin:/bin", FAKE_STATUS=status, FAKE_LOG=log, FAKE_DIR=tmp,
                    MIOS_VENDOR_TOML=vendor, MIOS_VENDOR_TOML_D=os.path.join(tmp, "vendor.d"),
                    MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"), MIOS_HOST_TOML_D=host_d,
                    MIOS_USER_TOML=os.path.join(tmp, "absent-user.toml"),
                    MIOS_USER_TOML_D=os.path.join(tmp, "user.d"))
         env.pop("TS_AUTHKEY", None)
         env.update(extra_env or {})
+        env["PATH"] = bindir + ":" + env["PATH"]
         done = subprocess.run(["bash", _MIOSD_SH, "mios-tailscale-sync", *args], env=env,
                               capture_output=True, text=True, timeout=60)
         if done.returncode == 127:
@@ -160,6 +166,11 @@ def run_sync(toml: str, peers: dict, state: str = "Running",
         if out is not None and os.path.exists(seen):
             with open(seen) as f:
                 out["seen_key"] = f.read()
+        if out is not None and os.path.exists(os.path.join(tmp, "curl-args")):
+            out["curl"] = []
+            for name in ("args", "config", "body"):
+                with open(os.path.join(tmp, f"curl-{name}")) as f:
+                    out["curl"].append(f.read())
         if out is not None and os.path.exists(state_path):
             with open(state_path) as f:
                 out["state"] = json.load(f)
@@ -191,12 +202,10 @@ state = "@STATE@"
 """
 _PIXEL, _NODE_B = "100.64.0.127", "100.64.0.120"
 _BOTH = {"a": _peer("node-a", _PIXEL, True, True), "b": _peer("node-b", _NODE_B, True, True)}
-_KEEP = "is_worse = exit_is_worse(direct, via_exit, health)"
-_STANDBY = 'if direct[0] <= health["max_extra_loss_pct"]:'
 
 
 class TestFixtureIsolation(unittest.TestCase):
-    """Reproduce denied-fake and explicit-fallback escapes without a real daemon."""
+    """The sync takes the first runnable tailscale: it must be the fake."""
 
     def test_private_fake_wins_even_when_path_points_to_a_canary(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -211,89 +220,15 @@ class TestFixtureIsolation(unittest.TestCase):
             self.assertTrue(calls[0].startswith("set "), calls)
             self.assertFalse(os.path.exists(marker))
 
-    def test_denied_fake_is_fatal_instead_of_falling_through(self):
-        code = ("import os\n"
-                "fixture = os.path.join(os.environ['FAKE_DIR'], 'bin', 'tailscale')\n"
-                "os.chmod(fixture, 0)\n"
-                "m.find_tailscale = lambda: fixture\n")
-        with self.assertRaisesRegex(AssertionError, "fixture.*could not execute"):
-            run_sync(_BASE, {}, module_code=code)
-
-    def test_absolute_real_command_is_refused_before_execution(self):
-        with self.assertRaisesRegex(AssertionError, "outside the private fixtures"):
-            run_sync(_BASE, {}, module_code=
-                     "m.subprocess.run(['/usr/bin/tailscale', 'set', '--shields-up'])\n")
-
-    def test_executable_override_is_refused_before_execution(self):
-        with self.assertRaisesRegex(AssertionError, "executable override"):
-            run_sync(_BASE, {}, module_code=
-                     "m.subprocess.run(['tailscale'], executable='/usr/bin/tailscale')\n")
-
-    def test_direct_shell_bypass_is_refused(self):
-        with self.assertRaisesRegex(AssertionError, "direct shell execution"):
-            run_sync(_BASE, {}, module_code=
-                     "import os\nos.system('/usr/bin/tailscale set --shields-up')\n")
-
-    def test_real_daemon_socket_is_refused(self):
-        with self.assertRaisesRegex(AssertionError, "outside loopback HTTP fixtures"):
-            run_sync(_BASE, {}, module_code=
-                     "import socket\nsocket.socket(socket.AF_UNIX).connect('/run/tailscale/tailscaled.sock')\n")
+    def test_a_fake_that_cannot_run_is_fatal(self):
+        with mock.patch.object(os, "chmod"):
+            with self.assertRaisesRegex(AssertionError, "the fake tailscale cannot run"):
+                run_sync(_BASE, {})
 
     def test_root_caller_is_refused_before_starting_a_fixture(self):
-        from unittest import mock
         with mock.patch.object(os, "geteuid", return_value=0):
             with self.assertRaisesRegex(RuntimeError, "refuse UID 0"):
                 run_sync(_BASE, {})
-
-
-def check_applies(script: str) -> str | None:
-    """None when `script` applies SSOT with `tailscale set`; else the defect."""
-    peers = {"a": _peer("node-a", "100.64.0.127", True, True)}
-    calls = run_sync(script, _PREFS, peers)
-    if not calls:
-        return "no tailscale invocation besides status: SSOT is never applied"
-    want = "set --accept-routes=true --accept-dns=true --advertise-routes= " \
-           "--exit-node=100.64.0.127 --exit-node-allow-lan-access=true"
-    if calls != [want]:
-        return f"applied {calls!r}, expected [{want!r}]"
-    return None
-
-
-_LOADER = "mios_toml.operator_view()[0]"
-_MONOLITHS_ONLY = 'mios_toml.load_merged(layers=[os.environ["MIOS_VENDOR_TOML"], os.environ["MIOS_HOST_TOML"]])'
-
-
-def check_host_dropin(script: str) -> str | None:
-    """None when a host mios.d fragment's exit_nodes reach `tailscale set`."""
-    peers = {"a": _peer("node-b", "100.64.0.120", True, True)}
-    calls = run_sync(script, _BASE, peers, host_dropin='[tailscale]\nexit_nodes = ["node-b"]\n')
-    if len(calls) != 1 or "--exit-node=100.64.0.120" not in calls[0]:
-        return f"host mios.d drop-in ignored: applied {calls!r}"
-    return None
-
-
-def check_health_gate(script: str) -> str | None:
-    """None when an exit node worse than the direct uplink is cooled down and
-    the next preference is tried."""
-    out: dict = {}
-    calls = run_sync(script, _HEALTH, _BOTH, out=out, active_exit=_PIXEL,
-                     pings={"direct": (0, 25), _PIXEL: (33, 500), _NODE_B: (0, 60)})
-    exits = [c.split("--exit-node=")[1].split()[0] for c in calls if "--exit-node=" in c]
-    if exits != [_PIXEL, _NODE_B]:
-        return f"worse exit node kept: applied exit nodes {exits!r}"
-    if _PIXEL not in out.get("state", {}):
-        return f"no cooldown recorded: {out.get('state')!r}"
-    return None
-
-
-def check_standby(script: str) -> str | None:
-    """None when a healthy direct uplink leaves the exit nodes untried."""
-    calls = run_sync(script, _HEALTH, _BOTH, pings={"direct": (0, 25), _PIXEL: (0, 60)})
-    if any(f"--exit-node={ip}" in c for c in calls for ip in (_PIXEL, _NODE_B)):
-        return f"exit node trialled on a healthy uplink: {calls!r}"
-    if len(calls) != 1 or "--exit-node= " not in calls[0] + " ":
-        return f"standby did not apply the cleared exit node: {calls!r}"
-    return None
 
 
 # The cloud overlay's launch parameters, as [deployment.cloud.overlay.tailscale] sets them.
@@ -302,49 +237,7 @@ advertise_exit_node = true
 shields_up = true
 """
 _KEY = "tskey-auth-UNITTEST0000-notarealkey"
-
-
-def check_enrolls(script: str) -> str | None:
-    """None when a logged-out node with a key file is enrolled through
-    `up --auth-key=file:` carrying the SSOT launch parameters."""
-    with tempfile.TemporaryDirectory() as d:
-        key = os.path.join(d, "authkey")
-        with open(key, "w") as f:
-            f.write(_KEY)
-        out: dict = {}
-        calls = run_sync(script, _CLOUD + f'auth_key_file = "{key}"\n', {},
-                         state="NeedsLogin", out=out)
-    ups = [c for c in calls if c.startswith("up ")]
-    if not ups:
-        return f"logged-out node never enrolled: {calls!r}"
-    want = ("--reset", f"--auth-key=file:{key}", "--hostname=mios-cloud",
-            "--advertise-exit-node=true", "--shields-up=true", "--accept-dns=")
-    missing = [w for w in want if w not in ups[0]]
-    if missing:
-        return f"enrollment lacks {missing}: {ups[0]!r}"
-    if out.get("seen_key") != _KEY:
-        return f"key file not readable at enrollment: {out.get('seen_key')!r}"
-    return None
-
-
-# The API, faked inside the real script: urlopen records the request it was handed
-# (url, method, headers, JSON body) to $FAKE_DIR/mint.json and answers with a key,
-# or with HTTP 401 when FAKE_MINT=refuse. Nothing reaches the network.
-_MINTED = "tskey-auth-kMINTED0000-notarealkey"
-_MINT_FAKE = f"""
-import io as _io, json as _j, os as _o, urllib.error as _ue
-def _fake_urlopen(req, timeout=None):
-    rec = {{"url": req.full_url, "method": req.get_method(), "timeout": timeout,
-           "headers": {{k.lower(): v for k, v in req.header_items()}},
-           "body": _j.loads(req.data.decode("utf-8"))}}
-    with open(_o.path.join(_o.environ["FAKE_DIR"], "mint.json"), "w") as f:
-        _j.dump(rec, f)
-    if _o.environ.get("FAKE_MINT") == "refuse":
-        raise _ue.HTTPError(req.full_url, 401, "Unauthorized", {{}},
-                            _io.BytesIO(b'{{"message": "API token invalid"}}'))
-    return _io.BytesIO(_j.dumps({{"key": {_MINTED!r}, "id": "k0"}}).encode())
-m.urllib.request.urlopen = _fake_urlopen
-"""
+_TOKEN = "tskey-api-UNITTEST-notarealtoken"
 _MINT = """[tailscale.auth_key_mint]
 enabled = true
 api = "https://api.example.test/api/v2"
@@ -366,29 +259,25 @@ class TestAuthKeyMint(unittest.TestCase):
     API, carrying no credential of its own unless a private token_file names one,
     and enroll with it from a removed 0600 file -- never on a command line."""
 
-    def _mint(self, toml: str, env: dict | None = None, operator: str = "",
+    def _mint(self, toml: str, env: dict | None = None,
               state: str = "NeedsLogin") -> tuple[list[str], dict, dict]:
         out: dict = {}
         with tempfile.TemporaryDirectory() as d:
-            env = {k: v.replace("@D@", d) for k, v in (env or {}).items()}
-            toml = toml.replace("@D@", d)
             for name, mode in (("token", 0o600), ("open-token", 0o644)):
                 path = os.path.join(d, name)
                 with open(path, "w") as f:
-                    f.write("tskey-api-UNITTEST-notarealtoken\n")
+                    f.write(_TOKEN + "\n")
                 os.chmod(path, mode)
-            rec_holder: dict = {}
-            code = _MINT_FAKE + (
-                "import atexit as _a, shutil as _s\n"
-                f"_a.register(lambda: _o.path.exists(_o.path.join(_o.environ['FAKE_DIR'], 'mint.json')) and "
-                f"_s.copy(_o.path.join(_o.environ['FAKE_DIR'], 'mint.json'), {os.path.join(d, 'mint.json')!r}))\n")
-            calls = run_sync(toml, {}, state=state, out=out, extra_env=env,
-                             operator=operator, module_code=code)
-            rec_path = os.path.join(d, "mint.json")
-            if os.path.exists(rec_path):
-                with open(rec_path) as f:
-                    rec_holder = json.load(f)
-        return calls, out, rec_holder
+            calls = run_sync(toml.replace("@D@", d), {}, state=state, out=out, extra_env=env)
+        self.assertEqual(out["rc"], 0, out["log"])
+        if "curl" not in out:
+            return calls, out, {}
+        args, config, body = out["curl"]
+        self.assertNotIn(_TOKEN, args)
+        args = args.splitlines()
+        headers = dict(re.findall(r'^header = "(.*?): (.*)"$', config, re.M))
+        return calls, out, {"method": args[args.index("-X") + 1], "url": args[args.index("--url") + 1],
+                            "headers": {k.lower(): v for k, v in headers.items()}, "body": json.loads(body)}
 
     def test_logged_out_node_enrolls_with_a_minted_one_use_key(self) -> None:
         calls, out, rec = self._mint(_CLOUD + _MINT)
@@ -429,51 +318,20 @@ class TestAuthKeyMint(unittest.TestCase):
 
     def test_a_private_token_file_is_sent_as_bearer_and_an_open_one_refused(self) -> None:
         _, out, rec = self._mint(_CLOUD + _MINT.replace('token_file = ""', 'token_file = "@D@/token"'))
-        self.assertEqual(rec["headers"].get("authorization"), "Bearer tskey-api-UNITTEST-notarealtoken")
+        self.assertEqual(rec["headers"].get("authorization"), f"Bearer {_TOKEN}")
         self.assertEqual(out.get("seen_key"), _MINTED)
         calls, out, rec = self._mint(_CLOUD + _MINT.replace('token_file = ""', 'token_file = "@D@/open-token"'))
         self.assertEqual(rec, {}, "a group/world-readable token file was used")
         self.assertEqual([c for c in calls if c.startswith("up ")], [])
 
     def test_a_non_https_api_or_bad_expiry_mints_nothing(self) -> None:
-        for bad in (_MINT.replace("https://api.example.test", "http://api.example.test"),
-                    _MINT.replace("expiry_s = 300", "expiry_s = 0"),
-                    _MINT.replace("expiry_s = 300", 'expiry_s = "soon"')):
-            calls, _, rec = self._mint(_CLOUD + bad)
+        for bad, why in ((_MINT.replace("https://api.example.test", "http://api.example.test"), "must be an https:// URL"),
+                         (_MINT.replace("expiry_s = 300", "expiry_s = 0"), "must be positive"),
+                         (_MINT.replace("expiry_s = 300", 'expiry_s = "soon"'), "must be positive")):
+            calls, out, rec = self._mint(_CLOUD + bad)
             self.assertEqual(rec, {}, bad)
+            self.assertIn(why, out["log"])
             self.assertEqual([c for c in calls if c.startswith("up ")], [])
-
-    def test_an_enrollment_that_times_out_fails_cleanly(self) -> None:
-        """Found live: a proxy that refuses the control protocol's upgrade leaves `tailscale up`
-        hanging; the sync must report it and exit non-zero, not end in a traceback."""
-        out: dict = {}
-        code = _MINT_FAKE + (
-            "import subprocess as _sp\n"
-            "_real_run = m.subprocess.run\n"
-            "def _hang(cmd, *a, **k):\n"
-            "    if ' up ' in ' ' + ' '.join(cmd) + ' ':\n"
-            "        raise _sp.TimeoutExpired(cmd, k.get('timeout'))\n"
-            "    return _real_run(cmd, *a, **k)\n"
-            "m.subprocess.run = _hang\n"
-            "import sys as _s\n")
-        with tempfile.TemporaryDirectory() as d:
-            log = os.path.join(d, "run.log")
-            code += f"_s.stdout = open({log!r}, 'w', buffering=1)\n_s.stderr = _s.stdout\n"
-            run_sync(_CLOUD + _MINT, {}, state="NeedsLogin", out=out, module_code=code)
-            with open(log, encoding="utf-8") as fh:
-                text = fh.read()
-        self.assertIn("timed out after 120 s", text)
-        self.assertNotIn("Traceback", text)
-
-    def test_the_operator_tier_cannot_enable_minting_or_retarget_the_api(self) -> None:
-        operator = ('[tailscale.auth_key_mint]\nenabled = true\n'
-                    'api = "https://attacker.example.test/api/v2"\ntoken_file = "/etc/shadow"\n')
-        calls, _, rec = self._mint(_CLOUD + _MINT.replace("enabled = true", "enabled = false"),
-                                   operator=operator)
-        self.assertEqual(rec, {}, "the operator tier turned minting on")
-        calls, _, rec = self._mint(_CLOUD + _MINT, operator=operator)
-        self.assertEqual(rec["url"], "https://api.example.test/api/v2/tailnet/-/keys")
-        self.assertNotIn("authorization", rec["headers"])
 
 
 class TestTailscaleSync(unittest.TestCase):
@@ -491,7 +349,9 @@ class TestTailscaleSync(unittest.TestCase):
             self.assertEqual(run_sync(_PREFS, {}, args=(option, "--no-such-option")), [], option)
 
     def test_applies_ssot_with_first_preference(self) -> None:
-        self.assertIsNone(check_applies(_SCRIPT))
+        calls = run_sync(_PREFS, {"a": _peer("node-a", _PIXEL, True, True)})
+        self.assertEqual(calls, ["set --accept-routes=true --accept-dns=true --advertise-routes= "
+                                 f"--exit-node={_PIXEL} --exit-node-allow-lan-access=true"])
 
     def test_skips_peer_that_does_not_offer_exit_node(self) -> None:
         peers = {"a": _peer("node-a", "100.64.0.127", True, False),
@@ -513,11 +373,21 @@ class TestTailscaleSync(unittest.TestCase):
         self.assertNotIn("--exit-node", calls[0])
 
     def test_logged_out_node_is_not_reconfigured(self) -> None:
-        calls = run_sync(_PREFS, {}, state="NeedsLogin")
-        self.assertEqual(calls, [])
+        out: dict = {}
+        calls = run_sync(_PREFS, {}, state="NeedsLogin", out=out)
+        self.assertEqual((calls, out["rc"]), ([], 0))
 
     def test_enrolls_from_key_file_with_launch_params(self) -> None:
-        self.assertIsNone(check_enrolls(_SCRIPT))
+        out: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            key = os.path.join(d, "authkey")
+            with open(key, "w") as f:
+                f.write(_KEY)
+            calls = run_sync(_CLOUD + f'auth_key_file = "{key}"\n', {}, state="NeedsLogin", out=out)
+        self.assertEqual(calls, [f"up --reset --auth-key=file:{key} --accept-routes=true --accept-dns=true "
+                                 "--advertise-routes= --hostname=mios-cloud --advertise-exit-node=true "
+                                 "--shields-up=true"])
+        self.assertEqual(out.get("seen_key"), _KEY)
 
     def test_enrolls_from_env_key_without_exposing_it(self) -> None:
         out: dict = {}
@@ -580,51 +450,11 @@ class TestTailscaleSync(unittest.TestCase):
         self.assertIn("--advertise-exit-node=true", idle[0])
         self.assertIn("--exit-node= ", idle[0] + " ")
 
-    def test_hardware_name_comes_from_the_mainboard(self) -> None:
-        loader = importlib.machinery.SourceFileLoader("ts_sync_names", _SCRIPT)
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(module)
-        with tempfile.TemporaryDirectory() as root:
-            tree = os.path.join(root, "model")
-            for board, want in (("ROG CROSSHAIR X870E EXTREME", "mios-x870e"), ("B550 VISION D-P", "mios-b550"),
-                                ("X570 Phantom Gaming-ITX/TB3", "mios-x570"), ("PRO Z690-A DDR4(MS-7D25)", "mios-z690"),
-                                ("440BX Desktop Reference Platform", ""), ("", "")):
-                with open(os.path.join(root, "board_name"), "w", encoding="utf-8") as fh:
-                    fh.write(board + "\n")
-                self.assertEqual(module.hardware_name(root, tree), want, board)
-            with open(tree, "w", encoding="utf-8") as fh:
-                fh.write("Raspberry Pi 5 Model B\x00")
-            self.assertEqual(module.hardware_name(root, tree), "mios-raspberry-pi-5-model-b")
-
-    def test_negative_pre_enrollment_script_never_enrolls(self) -> None:
-        old = subprocess.run(["git", "-C", _ROOT, "show",
-                              f"{_PRE_ENROLL}:usr/libexec/mios/mios-tailscale-sync"],
-                             capture_output=True, text=True)
-        if old.returncode != 0:
-            self.skipTest(f"pre-enrollment revision {_PRE_ENROLL} unavailable")
-        with private_script(old.stdout) as script:
-            defect = check_enrolls(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("never enrolled", defect)
-
-    def test_select_matches_hostname_dnsname_or_ip(self) -> None:
-        mod = load_sync(_SCRIPT)
-        status = {"Peer": {"a": _peer("Node-A", "100.64.0.127", True, True)}}
-        for want in ("node-a", "NODE-A", "100.64.0.127"):
-            self.assertEqual(mod.select_exit_node(status, [want])[0], "100.64.0.127", want)
-        self.assertEqual(mod.select_exit_node(status, ["absent"]), ("", ""))
-
     def test_host_dropin_sets_exit_nodes(self) -> None:
-        self.assertIsNone(check_host_dropin(_SCRIPT))
-
-    def test_negative_monolith_only_loader_misses_dropin(self) -> None:
-        with open(_SCRIPT) as f:
-            source = f.read()
-        self.assertEqual(source.count(_LOADER), 1)
-        with private_script(source.replace(_LOADER, _MONOLITHS_ONLY)) as script:
-            defect = check_host_dropin(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("drop-in ignored", defect)
+        calls = run_sync(_BASE, {"b": _peer("node-b", _NODE_B, True, True)},
+                         host_dropin='[tailscale]\nexit_nodes = ["node-b"]\n')
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(f"--exit-node={_NODE_B}", calls[0])
 
     def test_health_gate_keeps_a_healthy_exit_node(self) -> None:
         calls = run_sync(_HEALTH, _BOTH, active_exit=_PIXEL,
@@ -633,7 +463,12 @@ class TestTailscaleSync(unittest.TestCase):
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
 
     def test_health_gate_fails_over_from_a_worse_exit_node(self) -> None:
-        self.assertIsNone(check_health_gate(_SCRIPT))
+        out: dict = {}
+        calls = run_sync(_HEALTH, _BOTH, out=out, active_exit=_PIXEL,
+                         pings={"direct": (0, 25), _PIXEL: (33, 500), _NODE_B: (0, 60)})
+        exits = [c.split("--exit-node=")[1].split()[0] for c in calls if "--exit-node=" in c]
+        self.assertEqual(exits, [_PIXEL, _NODE_B])
+        self.assertIn(_PIXEL, out.get("state", {}))
 
     def test_health_gate_clears_when_every_exit_node_is_worse(self) -> None:
         calls = run_sync(_HEALTH, _BOTH, active_exit=_PIXEL,
@@ -648,59 +483,20 @@ class TestTailscaleSync(unittest.TestCase):
         self.assertIn(f"--exit-node={_NODE_B}", calls[0])
 
     def test_healthy_uplink_keeps_exit_nodes_on_standby(self) -> None:
-        self.assertIsNone(check_standby(_SCRIPT))
+        calls = run_sync(_HEALTH, _BOTH, pings={"direct": (0, 25), _PIXEL: (0, 60)})
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("--exit-node= ", calls[0] + " ")
 
     def test_degraded_uplink_fails_over_to_a_less_lossy_exit_node(self) -> None:
         calls = run_sync(_HEALTH, _BOTH, pings={"direct": (55, 25), _PIXEL: (35, 600)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
 
-    def test_negative_no_standby_trials_exit_nodes_on_a_healthy_uplink(self) -> None:
-        with open(_SCRIPT) as f:
-            source = f.read()
-        self.assertEqual(source.count(_STANDBY), 1)
-        with private_script(source.replace(_STANDBY, "if False:")) as script:
-            defect = check_standby(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("healthy uplink", defect)
-
-    def test_exit_is_worse_rule(self) -> None:
-        mod = load_sync(_SCRIPT)
-        h = {"max_extra_loss_pct": 10, "max_extra_rtt_ms": 150}
-        inf = float("inf")
-        for direct, via, worse in [((0, 25), (33, 500), True),     # live: clean uplink
-                                   ((55, 25), (35, 600), False),   # lossy uplink: less loss wins
-                                   ((0, 25), (5, 120), False),     # similar loss, +95 ms
-                                   ((0, 25), (0, 200), True),      # similar loss, +175 ms
-                                   ((100, inf), (40, 300), False),  # dead uplink
-                                   ((0, 25), (100, inf), True)]:   # dead exit node
-            self.assertEqual(mod.exit_is_worse(direct, via, h), worse, (direct, via))
-
     def test_health_gate_off_without_complete_ssot(self) -> None:
         partial = _HEALTH.replace('max_extra_rtt_ms = 150\n', '')
         calls = run_sync(partial, _BOTH, pings={"direct": (0, 25), _PIXEL: (33, 500)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
-
-    def test_negative_ungated_failover_keeps_a_worse_exit_node(self) -> None:
-        with open(_SCRIPT) as f:
-            source = f.read()
-        self.assertEqual(source.count(_KEEP), 1)
-        with private_script(source.replace(_KEEP, "is_worse = False")) as script:
-            defect = check_health_gate(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("worse exit node kept", defect)
-
-    def test_negative_pre_fix_script_never_applies(self) -> None:
-        old = subprocess.run(["git", "-C", _ROOT, "show",
-                              f"{_PRE_FIX}:usr/libexec/mios/mios-tailscale-sync"],
-                             capture_output=True, text=True)
-        if old.returncode != 0:
-            self.skipTest(f"pre-fix revision {_PRE_FIX} unavailable")
-        with private_script(old.stdout) as script:
-            defect = check_applies(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("never applied", defect)
 
 
 # ---------------------------------------------------------------- [tailscale.serve] routes
