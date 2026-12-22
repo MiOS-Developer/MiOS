@@ -1107,12 +1107,15 @@ async fn whole_answer(
     let mut message = match guarded_complete(app, &advised, &names, chat_id).await {
         Ok(message) => message,
         Err(why) => {
-            drop(others);
             crate::warning!("tools-council (json) failed ({why}) -> stock client-tools");
-            if tc_failed_records(&body["messages"]).is_empty() {
-                return client_tools_complete(app, &advised, false, chat_id, model).await;
-            }
-            return Json(client_tools_wrap(&guard_notice(), chat_id, model, None)).into_response();
+            let answer = if tc_failed_records(&body["messages"]).is_empty() {
+                client_tools_complete(app, &advised, false, chat_id, model).await
+            } else {
+                Json(client_tools_wrap(&guard_notice(), chat_id, model, None)).into_response()
+            };
+            // The lanes think on until the answer is there.
+            drop(others);
+            return answer;
         }
     };
     let _ = answered.send(true);
