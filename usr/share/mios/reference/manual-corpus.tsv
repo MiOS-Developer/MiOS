@@ -21150,7 +21150,9 @@ tests/test-tmux-os.py			1	6	258ec27c7fe9	STAY	local-scoped		0				0
 tests/test-tmux-os.py			2	38	25ef3aca0a10	STAY	midsize-why		0				0
 tests/test-tmux-os.py			1	8	3055897b8d32	STAY	local-scoped		0				0
 tests/test-tmux-os.py			2	24	3eadacece49e	STAY	local-scoped		0				0
+tests/test-tmux-os.py			1	16	3fc9a86a4d13	STAY	inline-scoped		0				0
 tests/test-tmux-os.py			2	22	45c47fa6dfd3	STAY	local-scoped		0				0
+tests/test-tmux-os.py			1	17	49e43c6c84d2	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	11	4b8c69fc611c	STAY	local-scoped		0				0
 tests/test-tmux-os.py			2	17	4c186c7a5d9f	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	13	4ff58c1e9d33	STAY	local-scoped		0				0
@@ -21169,12 +21171,15 @@ tests/test-tmux-os.py			1	11	909e67686dc9	STAY	local-scoped		0				0
 tests/test-tmux-os.py			4	72	933f3d531fdb	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tests.md	mios-src:933f3d531fdb	72	0
 tests/test-tmux-os.py			1	14	93cf93bb953c	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	11	959da759f7a3	STAY	local-scoped		0				0
+tests/test-tmux-os.py			1	6	9b3ff1fe7f56	STAY	inline-scoped		0				0
 tests/test-tmux-os.py			1	13	9e819ef64da5	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	5	a01d0b05fdd1	STAY	inline-scoped		0				0
 tests/test-tmux-os.py			1	16	a07c0409700a	STAY	local-scoped		0				0
 tests/test-tmux-os.py			2	27	a1b70ba34290	STAY	midsize-why		0				0
 tests/test-tmux-os.py			1	16	a2cb5df5d4c5	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	18	ade05a808632	STAY	local-scoped		0				0
+tests/test-tmux-os.py			2	33	b0e5ffe88ca6	STAY	midsize-why		0				0
+tests/test-tmux-os.py			1	17	b3fa08224f15	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	18	b4469c837501	STAY	local-scoped		0				0
 tests/test-tmux-os.py			2	26	b5c8570f7c56	STAY	midsize-why		0				0
 tests/test-tmux-os.py			1	16	bbe1a946c08b	STAY	local-scoped		0				0
@@ -21184,8 +21189,10 @@ tests/test-tmux-os.py			1	14	c19d5a34143e	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	9	cb3747284ef7	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	17	cea1491c7410	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	13	cfb2c1f1cebf	STAY	inline-scoped		0				0
+tests/test-tmux-os.py			1	12	d30c6b3af0a3	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	14	db4656bc9393	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	6	dbed6d45de96	STAY	inline-scoped		0				0
+tests/test-tmux-os.py			1	17	e0cf8a973eca	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	12	e94b189c5944	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	11	eec8ff16f1f3	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	12	eefb71c8e175	STAY	local-scoped		0				0
@@ -21198,6 +21205,7 @@ tests/test-tmux-os.py			1	16	f713bc51a903	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	13	f746c4c6c1c1	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	16	f86bf872cd33	STAY	local-scoped		0				0
 tests/test-tmux-os.py			1	17	fcc4f21e9110	STAY	local-scoped		0				0
+tests/test-tmux-os.py			1	16	fe0ee01edf46	STAY	local-scoped		0				0
 tests/test-tmux-os.py			2	30	fef9de300724	STAY	midsize-why		0				0
 tests/test-tmux-os.py			3	52	ff45a6b3d3b9	STAY	ai-header		0				0
 tests/test-tmux-workspace-hook-storm.py			1	18	196e99337702	STAY	local-scoped		0				0
@@ -45278,6 +45286,7 @@ usr/libexec/mios/mios-tailscale-sync			1	12	fbf4da19f5ec	STAY	local-scoped		0			
 usr/libexec/mios/mios-tailscale-sync			1	13	fd1abce089df	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			2	25	fd46f86c1cb3	STAY	local-scoped		0				0
 usr/libexec/mios/mios-tailscale-sync			1	18	fd8e02962142	STAY	local-scoped		0				0
+usr/libexec/mios/mios-terminal			3	56	0208dedd6396	STAY	midsize-why		0				0
 usr/libexec/mios/mios-terminal			3	26	03a5089758f0	STAY	midsize-why		0				0
 usr/libexec/mios/mios-terminal			3	31	03cce392bf61	MIGRATE	midsize-narrative		0				0
 usr/libexec/mios/mios-terminal			2	30	0a7a82a38ade	STAY	midsize-why		0				0
