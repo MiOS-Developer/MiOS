@@ -7749,7 +7749,7 @@ dnf_package = "openssh-clients"
 config_dropin = "/etc/ssh/ssh_config.d/50-mios-user-ca.conf"
 [deployment.cloud.gce]
 project = ""
-instance = "mios"
+instance = "mios-gce"
 zone = "us-central1-a"
 machine_type = "n2-standard-8"
 boot_disk_gb = 250
@@ -7769,7 +7769,7 @@ dropin = "/etc/mios/mios.d/55-cloud-gce.toml"
 nm_mac_dropin = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
 [deployment.cloud.gce.overlay.tailscale]
 mode = "kernel"
-hostname = "mios-cloud-gce"
+hostname = "mios-gce"
 accept_dns = true
 advertise_exit_node = false
 shields_up = false
