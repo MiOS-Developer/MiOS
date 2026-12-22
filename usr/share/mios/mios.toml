@@ -14746,6 +14746,7 @@ pkgs = [
     "xdg-desktop-portal-gnome",
     "xdg-desktop-portal-gtk",
     "xdg-desktop-portal-hyprland",   # ScreenCast/Screenshot on Hyprland (OBS, browsers, RDP capture); portals.conf puts it first
+    "alsa-ucm",                   # Hardware capture-port and channel maps, including the USB DualSense mic
     "pipewire-alsa",
     "pipewire-pulseaudio",
     "wireplumber",
@@ -14782,6 +14783,7 @@ pkgs = [
     "xdg-desktop-portal-gnome",
     "xdg-desktop-portal-gtk",
     "xdg-desktop-portal-hyprland",   # ScreenCast/Screenshot on Hyprland (OBS, browsers, RDP capture); portals.conf puts it first
+    "alsa-ucm",                   # Hardware capture-port and channel maps, including the USB DualSense mic
     "pipewire-alsa",
     "pipewire-pulseaudio",
     "wireplumber",
