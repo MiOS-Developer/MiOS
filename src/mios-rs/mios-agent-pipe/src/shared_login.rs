@@ -404,9 +404,10 @@ pub(crate) mod fake {
         out
     }
 
-    fn table(rows: &[Value]) -> Vec<u8> {
+    /// The description of the rows, and the rows.
+    fn table(rows: &[Value]) -> (Vec<u8>, Vec<u8>) {
         let Some(first) = rows.first().and_then(Value::as_object) else {
-            return message(b'n', b"");
+            return (message(b'n', b""), Vec::new());
         };
         let count = (first.len() as u16).to_be_bytes();
         let mut head = count.to_vec();
@@ -416,7 +417,8 @@ pub(crate) mod fake {
             head.extend(if value.is_number() { 20u32 } else { 25 }.to_be_bytes());
             head.extend([255, 255, 255, 255, 255, 255, 0, 1]);
         }
-        let mut out = message(b'T', &head);
+        let head = message(b'T', &head);
+        let mut out = Vec::new();
         for row in rows {
             let mut cells = count.to_vec();
             for value in row.as_object().unwrap().values() {
@@ -433,7 +435,7 @@ pub(crate) mod fake {
             }
             out.extend(message(b'D', &cells));
         }
-        out
+        (head, out)
     }
 
     async fn serve(
@@ -453,6 +455,7 @@ pub(crate) mod fake {
         let hello = [message(b'R', &[0; 4]), ready.clone()].concat();
         socket.write_all(&hello).await.ok()?;
         let mut last = String::new();
+        let mut kinds = Vec::new();
         loop {
             let kind = socket.read_u8().await.ok()?;
             let size = socket.read_u32().await.ok()?;
@@ -465,18 +468,35 @@ pub(crate) mod fake {
                     socket.write_all(&ready).await.ok()?;
                     continue;
                 }
-                _ => continue,
+                step => {
+                    let (head, all) = table(&rows(&last));
+                    let answer = match step {
+                        // A statement also tells the types of its parameters; a portal does not.
+                        b'D' if body[0] == b'S' => [message(b't', &kinds), head].concat(),
+                        b'D' => head,
+                        b'B' => message(b'2', b""),
+                        b'C' => message(b'3', b""),
+                        b'E' => [all, message(b'C', b"OK\0")].concat(),
+                        _ => continue,
+                    };
+                    socket.write_all(&answer).await.ok()?;
+                    continue;
+                }
             };
             let sql = String::from_utf8(sql?.to_vec()).ok()?;
             held(&asked).push(sql.clone());
             if does == Does::HaveEnded {
                 return None;
             }
-            let mut answer = Vec::new();
             if kind == b'P' {
-                answer = [message(b'1', b""), message(b'2', b""), table(&rows(&sql))].concat();
+                let types = body.iter().enumerate().filter(|(_, b)| **b == 0).nth(1)?.0;
+                kinds = body[types + 1..].to_vec();
                 last = sql;
-            } else if sql == SAVE && does == Does::CannotSave {
+                socket.write_all(&message(b'1', b"")).await.ok()?;
+                continue;
+            }
+            let mut answer = Vec::new();
+            if sql == SAVE && does == Does::CannotSave {
                 let refusal = b"SERROR\0VERROR\0C25006\0Mread-only\0\0";
                 let refusal = [message(b'E', refusal), ready.clone()].concat();
                 socket.write_all(&refusal).await.ok()?;
@@ -496,9 +516,7 @@ pub(crate) mod fake {
                 }
             }
             answer.extend(message(b'C', b"OK\0"));
-            if kind == b'Q' {
-                answer.extend(&ready);
-            }
+            answer.extend(&ready);
             socket.write_all(&answer).await.ok()?;
         }
     }
