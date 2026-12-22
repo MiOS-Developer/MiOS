@@ -1,6 +1,12 @@
 // AI-hint: Severity-gated verdict over an OpenSCAP results file (ARF or XCCDF). Counts rule-result/result=fail entries at/above the gate (high>medium>low; "any" = every fail); severity comes from the rule-result's own @severity else the referenced Rule@severity. Namespace-agnostic (local tag names). Mirrors the retired python gate exactly.
 // AI-related: ../../../usr/libexec/mios/mios-oscap-gate, ../../../automation/86-oscap-compliance.sh
 //! Pure evaluation logic; the CLI lives in `main.rs`.
+// main.rs names this crate by its public name in both builds.
+extern crate self as mios_oscap_gate;
+/// The program itself, for the binary that hosts it ([build.native.folded]).
+#[path = "main.rs"]
+pub mod cli;
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::collections::HashMap;

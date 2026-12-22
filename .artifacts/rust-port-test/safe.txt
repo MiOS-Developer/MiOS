@@ -1,0 +1,32 @@
+# TOOL and arguments beside.py takes; none of these changes the machine. "S n" = services, run side by side for n seconds.
+S 60 mios-thermald daemon --dry-run --interval 1.0 --sysfs-root {root}
+S 60 powerd.py --daemon --dry-run --state-file {dir}/state.json
+S 60 --set MIOS_POWER_DIR={dir} mios-power-sampler
+S 60 --set MIOS_CRON_STATE_DIR={dir} --set MIOS_CRON_RULES={dir}/none.toml --set MIOS_CRON_USER_RULES={dir}/none.toml mios-cron-director
+S 60 --set MIOS_ARBITER_HOST=127.0.0.1 --set MIOS_ARBITER_PORT=1897{n} mios-policy-arbiter
+S 60 --set MIOS_GAMEMODE_CMD=/bin/true mios-gamemode-watch
+R mios-thermald status --json
+R powerd.py --status --json --state-file {dir}/state.json
+R mios-log-streamer --once --mock-db --mock-embeddings --cursor-file {dir}/cursor --since "10 minutes ago" --json
+R self_heal.py --status --json
+R container_gc.py --plan --json
+R mios-hardware-profile --json
+R mios-system-status
+R mios-cdi-gen --dry-run --json --output-dir {dir}
+R mios-shell-session list
+R mios-pstore --dry-run --json --archive-dir {dir}
+R mios-tmpfs-spill --dry-run
+R mios-usbguard --status
+R mios-gen-role-system --dry-run --out {dir}
+R mios-settings-names
+R mios-registry list
+R mios-os-recipe list
+R mios-app-search --json firefox
+R mios-tool-search --json weather
+R mios-sys-env get --json
+R mios-models list
+R mios-registry-config check
+R mios-nanokvm-render --help
+R mios-subuid-alloc --check
+R mios-wol-proxy --help
+R mios-core-sched status

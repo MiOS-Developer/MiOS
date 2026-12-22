@@ -7,6 +7,10 @@ version.workspace = true
 edition.workspace = true
 description = "Validate, render and edit the canonical MiOS task list (tasks.jsonl)"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
 regex.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

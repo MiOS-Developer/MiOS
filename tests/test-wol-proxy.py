@@ -5,57 +5,53 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import stat
-import subprocess
 import socket
+import subprocess
 import sys
-import tempfile
-import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
-from importlib.machinery import SourceFileLoader
-import importlib.util
-
-
-def _load_source(loader):
-    """Execute a SourceFileLoader's file as a module: Python 3.15 removed load_module()."""
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[loader.name] = module
-    loader.exec_module(module)
-    return module
-
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
-_LIBEXEC_DIR = os.path.join(_ROOT, "usr", "libexec", "mios")
-_TOOL = os.path.join(_LIBEXEC_DIR, "mios-wol-proxy")
+_LINK = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-wol-proxy")
+_TOOL = [os.path.join(_ROOT, "tools", "lib", "miosd.sh"), "mios-wol-proxy"]
 _SERVICE = os.path.join(_ROOT, "usr", "lib", "systemd", "system", "mios-wol-proxy.service")
 
-# Dynamically import mios-wol-proxy
-wol_proxy_mod = _load_source(SourceFileLoader("mios_wol_proxy", _TOOL))
-build_magic_packet = wol_proxy_mod.build_magic_packet
-verify_packet = wol_proxy_mod.verify_packet
-parse_mac = wol_proxy_mod.parse_mac
-parse_secureon = wol_proxy_mod.parse_secureon
-validate_interface = wol_proxy_mod.validate_interface
-validate_destination_ip = wol_proxy_mod.validate_destination_ip
-SecurityError = wol_proxy_mod.SecurityError
-WolProxyServer = wol_proxy_mod.WolProxyServer
-WolProxyRequestHandler = wol_proxy_mod.WolProxyRequestHandler
+
+def _verify(mac, secureon):
+    """The exit code and the JSON result of verify-packet."""
+    res = subprocess.run(
+        [*_TOOL, "verify-packet", f"--target-mac={mac}", f"--secureon={secureon}", "--json"],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode, json.loads(res.stdout)
+
+
+def _dry_run(**options):
+    """The exit code and the JSON result of an authenticated dry-run wake with these extra options."""
+    extra = [f"--{name.replace('_', '-')}={value}" for name, value in options.items()]
+    res = subprocess.run(
+        [*_TOOL, "wake", "--target-mac", "00:11:22:33:44:55", "--secureon", "secret", *extra, "--dry-run", "--json"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "MIOS_WOL_AUTH_TOKEN": "any-token"},
+    )
+    return res.returncode, json.loads(res.stdout)
 
 
 def setUpModule():
-    """The daemon tests talk to an in-process server on 127.0.0.1; a sandbox
+    """The daemon tests talk to a server on 127.0.0.1; a sandbox
     that refuses loopback sockets skips them instead of failing them."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.bind(("127.0.0.1", 0))
     except OSError as exc:
         raise unittest.SkipTest(f"loopback sockets unavailable: {exc}") from exc
+    probe = subprocess.run([*_TOOL, "--help"], capture_output=True, text=True)
+    if probe.returncode == 127:
+        raise unittest.SkipTest(probe.stderr.strip())
 
 
 class TestWolProxy(unittest.TestCase):
@@ -63,8 +59,9 @@ class TestWolProxy(unittest.TestCase):
 
     def test_tool_and_service_files_exist_and_executable(self):
         """Validates that tool and systemd unit exist, have executable permissions and proper sandboxing."""
-        self.assertTrue(os.path.isfile(_TOOL), f"Missing executable tool: {_TOOL}")
-        self.assertTrue(os.access(_TOOL, os.X_OK), f"Tool is not executable: {_TOOL}")
+        self.assertEqual(os.readlink(_LINK), "../../bin/miosd")
+        res = subprocess.run([*_TOOL, "--help"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
         self.assertTrue(os.path.isfile(_SERVICE), f"Missing systemd service unit: {_SERVICE}")
         with open(_SERVICE, "r", encoding="utf-8") as f:
@@ -88,7 +85,9 @@ class TestWolProxy(unittest.TestCase):
         # Test 1: Hex SecureON
         mac_str = "12:34:56:78:9A:BC"
         sec_hex = "01:02:03:04:05:06"
-        packet = build_magic_packet(mac_str, sec_hex)
+        code, verif = _verify(mac_str, sec_hex)
+        self.assertEqual(code, 0, verif)
+        packet = bytes.fromhex(verif["packet_hex"])
 
         self.assertEqual(len(packet), 108, f"Magic packet must be 108 bytes, got {len(packet)}")
         self.assertEqual(packet[:6], b"\xff" * 6, "Header must be exactly 6 bytes of 0xFF")
@@ -99,8 +98,7 @@ class TestWolProxy(unittest.TestCase):
         sec_expected = bytes.fromhex("010203040506")
         self.assertEqual(packet[102:108], sec_expected, "Tail must contain exactly 6 bytes of SecureON payload")
 
-        # Verify using verify_packet function
-        verif = verify_packet(packet, expected_mac=mac_expected, expected_sec=sec_expected)
+        # The fields that describe the packet
         self.assertEqual(verif["status"], "valid")
         self.assertEqual(verif["packet_length"], 108)
         self.assertEqual(verif["target_mac"], "12:34:56:78:9a:bc")
@@ -108,7 +106,9 @@ class TestWolProxy(unittest.TestCase):
 
         # Test 2: ASCII SecureON
         sec_ascii = "secret"
-        packet_ascii = build_magic_packet(mac_str, sec_ascii)
+        code, verif = _verify(mac_str, sec_ascii)
+        self.assertEqual(code, 0, verif)
+        packet_ascii = bytes.fromhex(verif["packet_hex"])
         self.assertEqual(len(packet_ascii), 108)
         self.assertEqual(packet_ascii[:6], b"\xff" * 6)
         self.assertEqual(packet_ascii[6:102], mac_expected * 16)
@@ -117,22 +117,24 @@ class TestWolProxy(unittest.TestCase):
     def test_secureon_password_validation(self):
         """Enforces that SecureON password must be exactly 6 bytes (12 hex digits or 6 ASCII chars)."""
         # Valid cases
-        self.assertEqual(parse_secureon("secret"), b"secret")
-        self.assertEqual(parse_secureon("11:22:33:44:55:66"), bytes.fromhex("112233445566"))
-        self.assertEqual(parse_secureon("112233445566"), bytes.fromhex("112233445566"))
-        self.assertEqual(parse_secureon("0x112233445566"), bytes.fromhex("112233445566"))
+        for given, expected in [
+            ("secret", b"secret".hex()),
+            ("11:22:33:44:55:66", "112233445566"),
+            ("112233445566", "112233445566"),
+            ("0x112233445566", "112233445566"),
+        ]:
+            code, data = _verify("00:11:22:33:44:55", given)
+            self.assertEqual((code, data.get("secureon_hex")), (0, expected), given)
 
-        # Invalid cases (too short, too long, invalid hex)
-        with self.assertRaises(ValueError):
-            parse_secureon("short")  # 5 chars
-        with self.assertRaises(ValueError):
-            parse_secureon("toolong!")  # 8 chars
-        with self.assertRaises(ValueError):
-            parse_secureon("11:22:33:44:55")  # 10 hex digits
+        # Invalid cases (too short, too long, 10 hex digits)
+        for given in ["short", "toolong!", "11:22:33:44:55"]:
+            code, data = _verify("00:11:22:33:44:55", given)
+            self.assertNotEqual(code, 0, given)
+            self.assertIn("SecureON password must be exactly 6 bytes", data.get("error", ""))
 
         # CLI validation of bad SecureON
         res = subprocess.run(
-            [_TOOL, "verify-packet", "--target-mac", "00:11:22:33:44:55", "--secureon", "bad", "--json"],
+            [*_TOOL, "verify-packet", "--target-mac", "00:11:22:33:44:55", "--secureon", "bad", "--json"],
             capture_output=True,
             text=True,
         )
@@ -146,7 +148,7 @@ class TestWolProxy(unittest.TestCase):
         # 1. Unauthenticated call (no auth token provided, no env)
         clean_env = {k: v for k, v in os.environ.items() if k != "MIOS_WOL_AUTH_TOKEN"}
         res = subprocess.run(
-            [_TOOL, "wake", "--target-mac", "00:11:22:33:44:55", "--secureon", "secret", "--dry-run", "--json"],
+            [*_TOOL, "wake", "--target-mac", "00:11:22:33:44:55", "--secureon", "secret", "--dry-run", "--json"],
             capture_output=True,
             text=True,
             env=clean_env,
@@ -161,7 +163,7 @@ class TestWolProxy(unittest.TestCase):
         auth_env["MIOS_WOL_AUTH_TOKEN"] = "mesh-cluster-secret-key"
         res = subprocess.run(
             [
-                _TOOL,
+                *_TOOL,
                 "wake",
                 "--target-mac",
                 "00:11:22:33:44:55",
@@ -183,7 +185,7 @@ class TestWolProxy(unittest.TestCase):
         # 3. Valid auth token succeeds
         res = subprocess.run(
             [
-                _TOOL,
+                *_TOOL,
                 "wake",
                 "--target-mac",
                 "00:11:22:33:44:55",
@@ -207,16 +209,22 @@ class TestWolProxy(unittest.TestCase):
     def test_daemon_authentication_and_rpc(self):
         """Verifies that the daemon requires Bearer token authentication and processes authenticated RPCs."""
         auth_token = "daemon-secret-test-token"
-        server = WolProxyServer(("127.0.0.1", 0), WolProxyRequestHandler, auth_token=auth_token)
-        port = server.server_address[1]
-
-        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
-        server_thread.start()
-        time.sleep(0.05)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = subprocess.Popen(
+            [*_TOOL, "daemon", "--port", str(port), "--auth-token", auth_token],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
 
         base_url = f"http://127.0.0.1:{port}"
 
         try:
+            # Printed once the daemon listens.
+            self.assertIn("Daemon running on", server.stdout.readline())
+
             # 1. Health check is unauthenticated
             req = urllib.request.Request(f"{base_url}/health")
             with urllib.request.urlopen(req) as response:
@@ -270,81 +278,40 @@ class TestWolProxy(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 403)
 
         finally:
-            server.shutdown()
-            server.server_close()
+            server.terminate()
+            server.wait(timeout=10)
+            server.stdout.close()
 
     def test_security_invariant_untrusted_interface_and_ip(self):
         """Prohibits emission across public/untrusted interfaces and public internet IPs."""
         # Untrusted interface prefixes
         for bad_iface in ["wan0", "public", "untrusted-eth", "internet", "ppp0"]:
-            with self.assertRaises(SecurityError):
-                validate_interface(bad_iface)
+            code, data = _dry_run(interface=bad_iface)
+            self.assertNotEqual(code, 0, bad_iface)
+            self.assertIn("Security invariant violation", data.get("error", ""))
 
         # Allowed interfaces
         for good_iface in ["eth0", "enp3s0", "lo", "mesh0", "wg0", "br0", "lan0"]:
-            validate_interface(good_iface)  # Must not raise
+            code, data = _dry_run(interface=good_iface)
+            self.assertEqual((code, data.get("status")), (0, "dry-run"), data)
 
         # Public internet IPs prohibited
         for public_ip in ["8.8.8.8", "1.1.1.1", "142.250.190.46"]:
-            with self.assertRaises(SecurityError):
-                validate_destination_ip(public_ip)
+            code, data = _dry_run(broadcast_ip=public_ip)
+            self.assertNotEqual(code, 0, public_ip)
+            self.assertIn("Security invariant violation", data.get("error", ""))
 
         # Private / loopback / LAN broadcast IPs permitted
         for valid_ip in ["255.255.255.255", "192.168.1.255", "10.0.0.255", "127.0.0.1", "172.16.0.255"]:
-            validate_destination_ip(valid_ip)  # Must not raise
-
-        # CLI rejection of untrusted interface
-        res = subprocess.run(
-            [
-                _TOOL,
-                "wake",
-                "--target-mac",
-                "00:11:22:33:44:55",
-                "--secureon",
-                "secret",
-                "--interface",
-                "wan0",
-                "--auth-token",
-                "any-token",
-                "--dry-run",
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertNotEqual(res.returncode, 0)
-        data = json.loads(res.stdout)
-        self.assertIn("Security invariant violation", data.get("error", ""))
-
-        # CLI rejection of public IP
-        res = subprocess.run(
-            [
-                _TOOL,
-                "wake",
-                "--target-mac",
-                "00:11:22:33:44:55",
-                "--secureon",
-                "secret",
-                "--broadcast-ip",
-                "8.8.8.8",
-                "--auth-token",
-                "any-token",
-                "--dry-run",
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertNotEqual(res.returncode, 0)
-        data = json.loads(res.stdout)
-        self.assertIn("Security invariant violation", data.get("error", ""))
+            code, data = _dry_run(broadcast_ip=valid_ip)
+            self.assertEqual((code, data.get("status")), (0, "dry-run"), data)
 
     def test_dry_run_and_json_output(self):
         """Validates dry-run execution and structured JSON output formatting."""
         # 1. verify-packet --json
         res = subprocess.run(
             [
-                _TOOL,
+                *_TOOL,
                 "verify-packet",
                 "--target-mac",
                 "AA:BB:CC:DD:EE:FF",
@@ -367,7 +334,7 @@ class TestWolProxy(unittest.TestCase):
         # 2. wake --dry-run --json
         res = subprocess.run(
             [
-                _TOOL,
+                *_TOOL,
                 "wake",
                 "--target-mac",
                 "AA:BB:CC:DD:EE:FF",

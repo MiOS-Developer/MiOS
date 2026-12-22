@@ -10,13 +10,15 @@ mios-resolver = { path = "../../../tools/native/mios-resolver" }
 base64 = "0.22"
 bcrypt = "0.17"
 chrono.workspace = true
+ed25519-dalek = "2.1"
 hmac = "0.12"
 libc.workspace = true
 # No TLS here: `support::http` sends https through curl, so the static musl binary carries no C crypto.
 postgres = { version = "0.19", features = ["with-serde_json-1", "with-chrono-0_4"] }
 regex.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# Object keys keep their order, as in Python, whichever program links this crate.
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
 tempfile.workspace = true
 tiny_http = "0.12"

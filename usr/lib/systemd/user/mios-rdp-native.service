@@ -2,6 +2,7 @@
 Description=MiOS native RDP server (IronRDP, EGFX AVC420 H.264 via Cisco OpenH264)
 Documentation=file:///usr/libexec/mios/mios-rdp
 ConditionPathExists=/usr/libexec/mios/rdp-native/mios-rdp-server
+ConditionUser=!@system
 StartLimitIntervalSec=120
 StartLimitBurst=5
 OnFailure=mios-rdp-native-failed.service

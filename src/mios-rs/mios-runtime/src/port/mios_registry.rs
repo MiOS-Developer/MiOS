@@ -1,6 +1,6 @@
 // AI-hint: The local package registry (list, verify, generate), agent-written durable memory, and the scheduled research runner.
 // AI-related: usr/libexec/mios/mios-registry, usr/libexec/mios/mios-remember, usr/libexec/mios/mios-scheduled-research
-use crate::support::{http, run, standard_flags, Finished, Json, Outcome, Reply};
+use crate::support::{http, run, standard_flags, Json, Outcome, Reply};
 use serde_json::json;
 use std::{
     collections::BTreeSet,
@@ -8,7 +8,6 @@ use std::{
     hash::{BuildHasher, RandomState},
     io::Write,
     path::{Path, PathBuf},
-    sync::mpsc,
     time::Duration,
 };
 
@@ -45,41 +44,10 @@ fn line<'a>(rows: impl IntoIterator<Item = (&'a str, Json)>) -> String {
     dict(rows).dumps(false, true)
 }
 
-/// Run a command for at most `limit` and a second, even when something it started keeps its output open.
-fn call(argv: &[&str], input: Option<&str>, limit: Duration) -> std::io::Result<Finished> {
-    let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-    let input = input.map(str::to_owned);
-    let (done, wait) = mpsc::channel();
-    std::thread::spawn(move || {
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let input = input.as_deref().map(str::as_bytes);
-        let _ = done.send(run(&argv, input, Some(limit)));
-    });
-    // `run` has killed the command by then; only a pipe held by its children can still block it.
-    wait.recv_timeout(limit + Duration::from_secs(1))
-        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
-}
-
-/// POST one JSON request. The shared client also sends plain http through the https and catch-all
-/// proxies; memories and prompts for a local lane must not go there, so those are set aside meanwhile.
+/// POST one JSON request.
 fn post(url: &str, body: &serde_json::Value, limit: Duration) -> Outcome<Reply> {
-    let names: &[&str] = if url.starts_with("https://") {
-        &[]
-    } else {
-        &["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy"]
-    };
-    let held: Vec<_> = names.iter().map(|name| (name, env::var_os(name))).collect();
-    for name in names {
-        env::remove_var(name);
-    }
     let kind = [("Content-Type", "application/json")];
-    let reply = http("POST", url, &kind, Some(body.to_string().as_bytes()), limit);
-    for (name, value) in held {
-        if let Some(value) = value {
-            env::set_var(name, value);
-        }
-    }
-    reply
+    http("POST", url, &kind, Some(body.to_string().as_bytes()), limit)
 }
 
 type Parsed = (Vec<Option<String>>, Vec<String>);
@@ -385,7 +353,9 @@ impl Registry {
             return Ok(0);
         }
         if !self.file().is_file() {
-            eprintln!("[mios-registry] FAIL: flag on but registry.json absent (run: mios-registry generate)");
+            eprintln!(
+                "[mios-registry] FAIL: flag on but registry.json absent (run: mios-registry generate)"
+            );
             return Ok(1);
         }
         let committed = Json::parse(&read(&self.file())?)?;
@@ -474,7 +444,11 @@ fn remember_main(args: &[String]) -> i32 {
 /// Values travel to the database as bound parameters on mios-db's stdin, never inside the SQL.
 fn query(db: &str, envelope: serde_json::Value) -> (bool, String) {
     let input = envelope.to_string();
-    match call(&[db, "--pg-json"], Some(&input), CHILD_LIMIT) {
+    match run(
+        &[db, "--pg-json"],
+        Some(input.as_bytes()),
+        Some(CHILD_LIMIT),
+    ) {
         Ok(done) if !done.timed_out => (
             done.code == 0,
             String::from_utf8_lossy(&done.stdout).trim().to_owned(),
@@ -748,7 +722,7 @@ fn research(args: &[String], url: &str, sender: &str) -> (i32, String) {
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M");
     let post = format!("\u{1F4C5} Scheduled research — {rule} — {stamp}\n\n{answer}");
     let post: String = post.chars().take(1990).collect();
-    let (posted, detail) = match call(&[sender, &post], None, CHILD_LIMIT) {
+    let (posted, detail) = match run(&[sender, &post], None, Some(CHILD_LIMIT)) {
         Ok(done) if done.timed_out => (false, format!("{sender} timed out")),
         Ok(done) => {
             let said = if done.stdout.is_empty() {
@@ -875,7 +849,7 @@ mod tests {
         );
         assert_eq!(
             sent().get("statements").unwrap().dumps(false, true),
-            r#"[{"params": ["k", "global"], "sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL"}, {"params": ["x'); DROP TABLE t;--", "global", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"], "sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)"}]"#
+            r#"[{"sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL", "params": ["k", "global"]}, {"sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)", "params": ["x'); DROP TABLE t;--", "global", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"]}]"#
         );
         // Without an embedding the memory is still stored.
         let down = server(500, "{}");
@@ -886,7 +860,7 @@ mod tests {
         );
         assert_eq!(
             sent().dumps(false, true),
-            r#"{"params": ["new", "k"], "sql": "UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;"}"#
+            r#"{"sql": "UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;", "params": ["new", "k"]}"#
         );
         let list = args(&["list", "--scope", "global", "--limit", "5"]);
         assert_eq!(
@@ -895,16 +869,30 @@ mod tests {
         );
         assert_eq!(
             sent().dumps(false, true),
-            r#"{"params": ["global"], "sql": "SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;"}"#
+            r#"{"sql": "SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;", "params": ["global"]}"#
         );
     }
 
     #[test]
-    fn a_grandchild_holding_the_output_does_not_outlast_the_limit() {
-        let started = std::time::Instant::now();
-        let held = ["sh", "-c", "sleep 6 & sleep 6"];
-        assert!(call(&held, None, Duration::from_millis(50)).is_err());
-        assert!(started.elapsed() < Duration::from_secs(4));
+    fn the_agents_login_may_do_what_memory_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let body = format!("cat >> {0}; echo >> {0}; echo '[1]'", log.display());
+        let db = script(dir.path(), &body);
+        for words in [
+            &["add", "x"][..],
+            &["list"],
+            &["update", "--key", "k", "n"],
+            &["forget", "--key", "k"],
+        ] {
+            assert_eq!(remember(&args(words), &db, "http://127.0.0.1:1").0, 0);
+        }
+        let sent = fs::read_to_string(&log).unwrap();
+        let used = ["DELETE", "INSERT", "SELECT", "UPDATE"];
+        assert_eq!(
+            crate::port::mios_backup_pgvector::allowed("mios_agents", &sent),
+            used.map(|verb| format!("{verb} agent_memory"))
+        );
     }
 
     #[test]

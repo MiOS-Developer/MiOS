@@ -31,7 +31,7 @@ if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
     os.setuid(65534)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PIPE = ROOT / "usr/lib/mios/agent-pipe"
-LOGIN_DB = ROOT / "usr/libexec/mios/db/mios-login-db.py"       # makes the files a real machine has, from mios.toml
+LOGIN_DB = [str(ROOT / "tools/lib/miosd.sh"), "mios-login-db.py"]       # makes the files a real machine has, from mios.toml
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="shared-login-"))
 NAMES = ("a", "b", "c")
 AI = "ai.tail0000.ts.net/mcp"        # a service is its address, with its path
@@ -114,7 +114,7 @@ class Server:
         self.dir.mkdir()
         with socket.create_server(("127.0.0.1", 0)) as s:
             self.port = s.getsockname()[1]
-        run(sys.executable, LOGIN_DB, "certificate", self.dir, name)
+        run(*LOGIN_DB, "certificate", self.dir, name)
         Server.all[name] = self
 
     def link(self, other):
@@ -301,7 +301,7 @@ def portal_process(servers, without):
 
 def start_machines(confirmed):
     """a is in charge; b and c hold copies, and b confirms its saves."""
-    run(sys.executable, LOGIN_DB, "files", TMP)
+    run(*LOGIN_DB, "files", TMP)
     a, b, c = (Server(name) for name in NAMES)
     (TMP / "machines").write_text("".join((s.dir / "crt").read_text() for s in (a, b, c)))
     cables.update({(x.name, y.name): Cable(y.port) for x in (a, b, c) for y in (a, b, c) if x is not y})
@@ -313,7 +313,7 @@ def start_machines(confirmed):
     for name in NAMES:
         a.psql(f"CREATE ROLE {name} LOGIN REPLICATION IN ROLE portal")
     owner, anna = (run("openssl", "passwd", "-6", f"{name}'s password") for name in ("owner", "anna"))
-    a.psql(run(sys.executable, LOGIN_DB, "first-account", input=owner))
+    a.psql(run(*LOGIN_DB, "first-account", input=owner))
     a.psql("UPDATE account SET name = 'owner' WHERE uid = 1000;"
            f"INSERT INTO account (name, uid, password_hash, meta) VALUES ('anna', 2001, '{anna}', '{{\"services\": [\"portal\", \"ai\"]}}')")
     for copy in (b, c):
@@ -547,6 +547,10 @@ def main():
         return portal_process(*sys.argv[2:])
     if not shutil.which("initdb"):
         print("NOT RUN: there is no PostgreSQL server here. Use tests/fixtures/with-postgres.sh")
+        return 77
+    built = subprocess.run([*LOGIN_DB, "first-account"], input="", capture_output=True, text=True)
+    if built.returncode == 127:
+        print(f"NOT RUN: {built.stderr.strip()}")
         return 77
     if sys.argv[1:2] == ["without"]:
         for protection in sys.argv[2:] or WITHOUT:

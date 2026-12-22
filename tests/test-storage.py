@@ -10,8 +10,10 @@ from __future__ import annotations
 """Automated tests for WS-DURA remote delta backup synchronization (task_352 / task_2585)."""
 
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -536,6 +538,45 @@ class br_TestBackupRemote(unittest.TestCase):
         )
         self.assertTrue(ok, f"Verification failed: {msg}")
 
+    def test_only_a_delivered_snapshot_is_recorded_as_sent(self):
+        path = lambda name: os.path.join(self.test_dir, name)
+        for name in ("src", "records"):
+            os.makedirs(path(name))
+        with open(path("src/a"), "wb") as f:
+            f.write(b"must reach the target")
+        chunk = br_backup_remote.hash_bytes(b"must reach the target") + ".chunk.zst"
+
+        def run(*options, dest="target"):
+            argv = ["mios-backup-remote", "--source", path("src"), "--manifest-dir", path("records"),
+                    "--dest", path(dest), "--json", *options]
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+                code = br_backup_remote.main()
+            return code, json.loads(out.getvalue())
+
+        # What earlier versions left behind after a dry run: a record of chunks never sent.
+        stale = path("records/manifest_stale.json")
+        with open(stale, "w") as f:
+            json.dump(br_backup_remote.create_snapshot_manifest(path("src")), f)
+
+        code, report = run("--dry-run", "--retention-count", "1")
+        self.assertEqual((code, report["new_chunks_count"]), (0, 1))
+        with open(path("blocked"), "w"):
+            pass
+        code, report = run(dest="blocked/target")
+        self.assertEqual((code, report["status"]), (1, "failed"))
+        with mock.patch.object(br_backup_remote, "verify_remote_manifest", return_value=(False, "bad")):
+            self.assertEqual(run("--verify")[0], 1)
+        self.assertEqual(os.listdir(path("records")), ["manifest_stale.json"])
+
+        code, report = run("--verify")
+        self.assertEqual((code, report["new_chunks_count"]), (0, 1))
+        self.assertTrue(os.path.isfile(path("target/" + chunk)))
+        self.assertEqual(run("--verify")[1]["new_chunks_count"], 0)
+        # Another target has none of it.
+        self.assertEqual(run("--verify", dest="second")[1]["new_chunks_count"], 1)
+        self.assertTrue(os.path.isfile(path("second/" + chunk)))
+
     def test_prune_old_manifests(self):
         manifest_dir = os.path.join(self.test_dir, "manifests")
         os.makedirs(manifest_dir, exist_ok=True)
@@ -1042,6 +1083,59 @@ class cgl_TestContainerGCManager(unittest.TestCase):
 
         self.assertEqual(count, 2)
         self.assertAlmostEqual(reclaimed_mb, 192.5, places=1)
+
+    def _real_run(self, podman_ps, **changes):
+        """Prune with a fake podman and skopeo; returns the image IDs removed."""
+        units = self.root/"units"
+        (units/"web.container.d").mkdir(parents=True, exist_ok=True)
+        (units/"idle.container").write_text("[Container]\nImage=quay.io/a/stopped:1\n")
+        (units/"web.container.d/10.conf").write_text("[Container]\nImage = quay.io/a/dropin:1\n")
+        def row(name, *names, registry="quay.io"):
+            return {"Id": name, "Names": list(names), "Created": 1, "Size": 1, "RepoDigests": [f"{registry}/a/{name}@sha256:1"]}
+        images = [row("free", "quay.io/a/free:1"), row("running", "quay.io/a/running:1"),
+                  row("stopped", "quay.io/a/stopped:1"), row("dropin", "quay.io/a/dropin:1"),
+                  row("local", "localhost/tool:latest", registry="localhost"),
+                  row("aliased", "quay.io/a/aliased:1", "localhost/alias:1"),
+                  row("built", "quay.io/a/built:1"), {"Id": "nodigest", "Names": ["quay.io/a/n:1"]}]
+        removed = []
+        def run(cmd, **_):
+            if cmd[:2] == ["podman", "images"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(images), "")
+            if cmd[:2] == ["podman", "ps"]:
+                self.assertIn("--all", cmd)
+                if podman_ps is None:
+                    raise subprocess.CalledProcessError(125, cmd)
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(podman_ps), "")
+            if cmd[0] == "skopeo":
+                if changes.get("offline") or "/built@" in cmd[-1]:
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0, "{}", "")
+            self.assertEqual(cmd[:2], ["podman", "rmi"])
+            self.assertFalse({"-f", "--force"} & set(cmd))
+            removed.append(cmd[-1])
+        gc = cgl_container_gc.ContainerGCManager
+        real = gc.unit_images
+        with patch.object(cgl_container_gc.subprocess, "run", run), \
+                patch.object(gc, "get_storage_usage_pct", lambda self: 99.0), \
+                patch.object(gc, "unit_images", staticmethod(lambda: real((str(units),)))):
+            mgr = gc()
+            mgr.execute_prune(mgr.plan_prune())
+        return removed
+
+    def test_only_an_unused_image_a_registry_holds_is_removed(self):
+        self.assertEqual(self._real_run([{"ImageID": "running"}]), ["free"])
+
+    def test_nothing_is_removed_when_use_or_registry_cannot_be_checked(self):
+        self.assertEqual(self._real_run(None), [])
+        self.assertEqual(self._real_run([], offline=True), [])
+
+    def test_the_weekly_cleanup_removes_only_old_untagged_images(self):
+        import tomllib
+        with open(os.path.join(_cgl_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            command = tomllib.load(fh)["units"]["mios-podman-gc.service"]["Service"]["ExecStart"].split()
+        self.assertEqual(command[1:4], ["image", "prune", "-f"])
+        self.assertIn("until=168h", command)
+        self.assertFalse({"-a", "--all", "system"} & set(command))
 
     def test_cli_execution_scan_mock(self):
         test_args = ["container_gc.py", "--scan", "--mock", "--json"]

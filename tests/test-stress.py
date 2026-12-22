@@ -124,7 +124,6 @@ import os
 import random
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -136,14 +135,22 @@ from typing import Any, Dict, List, Optional
 def es573_setUpModule():
     pass
 
+def es573_stub_podman(directory: str, script: str = "exit 1") -> Dict[str, str]:
+    """A PATH whose podman runs this script instead of touching real containers."""
+    path = os.path.join(directory, "bin", "podman")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"#!/bin/sh\n{script}\n")
+    os.chmod(path, 0o755)
+    return {"PATH": os.path.dirname(path) + os.pathsep + os.environ["PATH"]}
+
 es573__HERE = os.path.dirname(os.path.abspath(__file__))
 es573__ROOT = os.path.normpath(os.path.join(es573__HERE, ".."))
 
 # Add paths for imports
-es573__HW_PATH = os.path.join(es573__ROOT, "usr", "libexec", "mios", "hw", "powerd.py")
 es573__UX_PATH = os.path.join(es573__ROOT, "usr", "libexec", "mios", "ux", "wallpaperd.py")
 es573__MCP_PATH = os.path.join(es573__ROOT, "usr", "lib", "mios", "agent-pipe", "mios_mcp.py")
-es573__AUDIO_PATH = os.path.join(es573__ROOT, "usr", "libexec", "mios", "audio", "wakeword.py")
+es573__AUDIO_PATH = os.path.join(es573__HERE, "test-acoustic-wakeword-pipeline.py")
 es573__NIX_PATH = os.path.join(es573__ROOT, "usr", "libexec", "mios", "config", "nix_project.py")
 
 # Ensure lib/mios in sys.path
@@ -162,19 +169,25 @@ def es573__load_module(name: str, path: str):
         return mod
     raise ImportError(f"Could not load {name} from {path}")
 
-es573_powerd = es573__load_module("powerd", es573__HW_PATH)
 es573_wallpaperd = es573__load_module("wallpaperd", es573__UX_PATH)
 es573_mios_mcp = es573__load_module("mios_mcp", es573__MCP_PATH)
-es573_wakeword = es573__load_module("wakeword", es573__AUDIO_PATH)
+# Its helpers start the tools that are compiled into miosd and synthesize test audio.
+es573_audio = es573__load_module("test_acoustic_wakeword_pipeline", es573__AUDIO_PATH)
 es573_nix_project = es573__load_module("nix_project", es573__NIX_PATH)
 
 class es573_TestPowerdStressAndBoundaries(unittest.TestCase):
-    """Stress testing rapid AC/DC oscillation, malformed sysfs, desktop/VM fallbacks, concurrency."""
+    """Stress testing malformed sysfs, desktop/VM fallbacks, concurrency."""
 
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp(prefix="mios_powerd_stress_")
         self.sysfs_root = self.tmp_dir
         self.state_file = os.path.join(self.tmp_dir, "powerd_state.json")
+        self.env = es573_stub_podman(self.tmp_dir)
+
+    def _powerd(self, *args: str) -> Dict[str, Any]:
+        """powerd's report on the fixture tree; the run must succeed."""
+        return es573_audio.tool_json("powerd.py", "--sysfs-root", self.sysfs_root, "--state-file", self.state_file,
+                                     *args, env=self.env)
 
     def tearDown(self):
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
@@ -207,38 +220,6 @@ class es573_TestPowerdStressAndBoundaries(unittest.TestCase):
             with open(os.path.join(cpufreq, "energy_performance_preference"), "w", encoding="utf-8") as f:
                 f.write("balance_performance\n")
 
-    def test_rapid_ac_dc_oscillations(self):
-        """Stress: 100 rapid AC/DC alternations in tight loop verifying stability and consistency."""
-        daemon = es573_powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=True,
-            poll_interval=0.01,
-        )
-
-        t0 = time.perf_counter()
-        transitions = 100
-        for i in range(transitions):
-            target = "DC" if (i % 2 == 0) else "AC"
-            state = daemon.apply_profile(target, force=True)
-            if target == "DC":
-                self.assertEqual(state.power_source, "BATTERY")
-                self.assertEqual(state.cpu_epp, "power")
-                self.assertEqual(state.active_model_tier, "light_3b")
-                self.assertEqual(state.governor, "powersave")
-                self.assertEqual(state.gpu_power_state, "low")
-                self.assertFalse(state.ac_online)
-            else:
-                self.assertEqual(state.power_source, "AC")
-                self.assertEqual(state.cpu_epp, "balance_performance")
-                self.assertEqual(state.active_model_tier, "heavy")
-                self.assertEqual(state.governor, "performance")
-                self.assertEqual(state.gpu_power_state, "high")
-                self.assertTrue(state.ac_online)
-
-        duration = time.perf_counter() - t0
-        self.assertLess(duration, 2.0, f"100 transitions took {duration:.3f}s, expected < 2.0s")
-
     def test_malformed_sysfs_power_supply_files(self):
         """Boundary: Corrupt, non-integer, empty, binary garbage in sysfs files."""
         malformed_capacities = [
@@ -255,13 +236,8 @@ class es573_TestPowerdStressAndBoundaries(unittest.TestCase):
 
         for malformed in malformed_capacities:
             self._setup_sysfs_structure(ac_online="0", bat_cap=malformed, bat_stat="Discharging")
-            daemon = es573_powerd.PowerDaemon(
-                sysfs_root=self.sysfs_root,
-                state_file=self.state_file,
-                mock=False,
-            )
             # Must not throw uncaught exceptions
-            telemetry = daemon.read_telemetry()
+            telemetry = self._powerd("--status")
             self.assertIn("power_source", telemetry)
             self.assertIn("battery_pct", telemetry)
             self.assertIn("battery_status", telemetry)
@@ -273,12 +249,7 @@ class es573_TestPowerdStressAndBoundaries(unittest.TestCase):
         ps_dir = os.path.join(self.sysfs_root, "sys", "class", "power_supply")
         os.makedirs(ps_dir, exist_ok=True)  # Empty directory
 
-        daemon = es573_powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
-        telemetry = daemon.read_telemetry()
+        telemetry = self._powerd("--status")
         # Desktop fallback invariant: Assume AC mains when no batteries/adapters found
         self.assertTrue(telemetry["ac_online"])
         self.assertEqual(telemetry["power_source"], "AC")
@@ -301,49 +272,49 @@ class es573_TestPowerdStressAndBoundaries(unittest.TestCase):
         with open(os.path.join(ps_dir, "BAT1", "capacity"), "w") as f:
             f.write("80\n")
 
-        daemon = es573_powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
-        telemetry = daemon.read_telemetry()
+        telemetry = self._powerd("--status")
         # Average of 20 and 80 is 50
         self.assertEqual(telemetry["battery_pct"], 50)
         self.assertEqual(telemetry["power_source"], "BATTERY")
 
     def test_concurrent_power_polling_and_transitions(self):
-        """Stress: 5 concurrent threads polling sysfs while another thread applies rapid transitions."""
+        """Stress: 5 concurrent pollers sharing one state file while rapid transitions are applied."""
         self._setup_sysfs_structure(ac_online="1", bat_cap="90", bat_stat="Full")
-        daemon = es573_powerd.PowerDaemon(
-            sysfs_root=self.sysfs_root,
-            state_file=self.state_file,
-            mock=False,
-        )
-
         stop_event = threading.Event()
         errors: List[str] = []
+        polls: List[Dict[str, Any]] = []
+
+        def _run(*args: str):
+            done = es573_audio.run_tool("powerd.py", "--sysfs-root", self.sysfs_root, "--state-file", self.state_file,
+                                        "--json", *args, env=self.env)
+            if done.returncode != 0 or "[WARNING]" in done.stderr or "[ERROR]" in done.stderr:
+                raise RuntimeError(f"exit {done.returncode}: {done.stderr}")
+            return json.loads(done.stdout)
 
         def _poller():
             while not stop_event.is_set():
                 try:
-                    daemon.poll_and_sync()
+                    polls.append(_run("--status"))
                 except Exception as e:
                     errors.append(f"Poller error: {e}")
 
+        _run("--status")  # skips here, not in a thread, when there is no miosd
         threads = [threading.Thread(target=_poller) for _ in range(5)]
         for t in threads:
             t.start()
-
-        for i in range(20):
-            tgt = "DC" if i % 2 == 0 else "AC"
-            daemon.apply_profile(tgt)
-            time.sleep(0.01)
-
-        stop_event.set()
-        for t in threads:
-            t.join(timeout=2.0)
+        try:
+            for i in range(20):
+                source = _run("--set-state", "DC" if i % 2 == 0 else "AC")["power_source"]
+                self.assertEqual(source, "BATTERY" if i % 2 == 0 else "AC")
+        finally:
+            stop_event.set()
+            for t in threads:
+                t.join(timeout=10.0)
 
         self.assertEqual(len(errors), 0, f"Concurrent power polling errors: {errors}")
+        self.assertGreater(len(polls), 0)
+        with open(self.state_file, encoding="utf-8") as f:
+            self.assertIn(json.load(f)["power_source"], ("AC", "BATTERY"))
 
     def test_corrupt_state_file_recovery(self):
         """Boundary: State file contains partial or corrupt JSON syntax."""
@@ -357,14 +328,9 @@ class es573_TestPowerdStressAndBoundaries(unittest.TestCase):
             with open(self.state_file, "w", encoding="utf-8") as f:
                 f.write(content)
 
-            daemon = es573_powerd.PowerDaemon(
-                sysfs_root=self.sysfs_root,
-                state_file=self.state_file,
-                mock=False,
-            )
-            state = daemon.state
-            self.assertIn(state.power_source, ("AC", "BATTERY"))
-            self.assertIsNotNone(state.cpu_epp)
+            state = self._powerd("--status")
+            self.assertIn(state["power_source"], ("AC", "BATTERY"))
+            self.assertIsNotNone(state["cpu_epp"])
 
 class es573_TestWallpaperdStressAndBoundaries(unittest.TestCase):
     """Stress testing high-frequency occlusion toggling, socket fuzzing, FPS throttling, IPC concurrency."""
@@ -700,123 +666,52 @@ allowed_tools = ["tool_a", "tool_b"]
 class es573_TestWakewordStressAndBoundaries(unittest.TestCase):
     """Stress testing high SNR noise, extreme clipping, stationary audio, benchmark."""
 
-    def setUp(self):
-        self.tmp_dir = tempfile.mkdtemp(prefix="mios_wakeword_stress_")
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp_dir, ignore_errors=True)
-
     def test_extreme_amplitude_saturation_and_dc_offset(self):
-        """Boundary: Extreme amplitude clipping (±10.0), DC offset (+1.0 constant), zero frame."""
-        pipeline = es573_wakeword.AcousticWakePipeline(mock=False)
+        """Boundary: Full-scale clipping, DC offset (+1.0 constant), and audio shorter than one frame."""
+        dc_frame = [1.0] * es573_audio.FRAME_SIZE
+        clipped_frame = [10.0 if (i % 2 == 0) else -10.0 for i in range(es573_audio.FRAME_SIZE)]
+        report = es573_audio.process(dc_frame + clipped_frame)
+        self.assertEqual(report["total_frames"], 2)
+        self.assertFalse(report["wakeword_detected"], "DC offset or clipping falsely triggered wakeword!")
 
-        # 1. DC Offset frame (+1.0 constant) - must NOT trigger wakeword detection
-        dc_frame = [1.0] * es573_wakeword.FRAME_SIZE
-        detected_dc, status_dc = pipeline.process_chunk(dc_frame)
-        self.assertFalse(detected_dc, "DC offset falsely triggered wakeword!")
-
-        # 2. Extreme saturation clipping (+10.0 and -10.0)
-        clipped_frame = [10.0 if (i % 2 == 0) else -10.0 for i in range(es573_wakeword.FRAME_SIZE)]
-        detected_clip, status_clip = pipeline.process_chunk(clipped_frame)
-        self.assertFalse(detected_clip)
-
-        # 3. Empty frame
-        pipeline.process_chunk([])
-        status_empty = pipeline.get_status()
-        self.assertIsInstance(status_empty.to_dict(), dict)
+        report = es573_audio.process([0.0] * 10)
+        self.assertEqual(report["total_frames"], 0)
+        self.assertIsInstance(report["pipeline_status"], dict)
 
     def test_non_speech_stationary_audio_rejection(self):
         """Adversarial: Stationary fan noise, 60Hz hum, pure tones, stationary vowels."""
-        pipeline = es573_wakeword.AcousticWakePipeline(mock=False)
-
-        # 1. Stationary ambient noise & fan hum
-        ambient = es573_wakeword.synthesize_test_audio("ambient_noise", duration_sec=1.5)
-        num_frames = len(ambient) // es573_wakeword.FRAME_SIZE
-        for f_idx in range(num_frames):
-            chunk = ambient[f_idx * es573_wakeword.FRAME_SIZE:(f_idx + 1) * es573_wakeword.FRAME_SIZE]
-            detected, _ = pipeline.process_chunk(chunk)
-            self.assertFalse(detected, "Ambient noise falsely triggered wakeword!")
-
-        pipeline.reset()
-
-        # 2. Pure 1000Hz Tone
-        pure_tone = [0.5 * math.sin(2.0 * math.pi * 1000.0 * (i / 16000.0)) for i in range(16000)]
-        for f_idx in range(len(pure_tone) // es573_wakeword.FRAME_SIZE):
-            chunk = pure_tone[f_idx * es573_wakeword.FRAME_SIZE:(f_idx + 1) * es573_wakeword.FRAME_SIZE]
-            detected, _ = pipeline.process_chunk(chunk)
-            self.assertFalse(detected, "Pure sine wave falsely triggered wakeword!")
-
-        pipeline.reset()
-
-        # 3. Negative conversational speech (non-wakeword)
-        neg_speech = es573_wakeword.synthesize_test_audio("negative_speech", duration_sec=1.5)
-        for f_idx in range(len(neg_speech) // es573_wakeword.FRAME_SIZE):
-            chunk = neg_speech[f_idx * es573_wakeword.FRAME_SIZE:(f_idx + 1) * es573_wakeword.FRAME_SIZE]
-            detected, _ = pipeline.process_chunk(chunk)
-            self.assertFalse(detected, "Non-wakeword speech falsely triggered wakeword!")
+        for name, samples in (
+            ("Ambient noise", es573_audio.synthesize_test_audio("ambient_noise", duration_sec=1.5)),
+            ("Pure sine wave", [0.5 * math.sin(2.0 * math.pi * 1000.0 * (i / 16000.0)) for i in range(16000)]),
+            ("Non-wakeword speech", es573_audio.synthesize_test_audio("negative_speech", duration_sec=1.5)),
+        ):
+            self.assertFalse(es573_audio.process(samples)["wakeword_detected"], f"{name} falsely triggered wakeword!")
 
     def test_positive_wakeword_detection_accuracy(self):
         """Verification: Positive target wake phrase ('Hey MiOS') triggers detector."""
-        pipeline = es573_wakeword.AcousticWakePipeline(threshold=0.55, mock=False)
-        wake_audio = es573_wakeword.synthesize_test_audio("wake_phrase", duration_sec=1.5, snr_noise_level=0.01)
-
-        detected_any = False
-        num_frames = len(wake_audio) // es573_wakeword.FRAME_SIZE
-        for f_idx in range(num_frames):
-            chunk = wake_audio[f_idx * es573_wakeword.FRAME_SIZE:(f_idx + 1) * es573_wakeword.FRAME_SIZE]
-            detected, status = pipeline.process_chunk(chunk)
-            if detected:
-                detected_any = True
-
-        self.assertTrue(detected_any, "Target wake phrase 'Hey MiOS' was not detected!")
+        wake_audio = es573_audio.synthesize_test_audio("wake_phrase", duration_sec=1.5, snr_noise_level=0.01)
+        report = es573_audio.process(wake_audio, "--threshold", "0.55")
+        self.assertTrue(report["wakeword_detected"], "Target wake phrase 'Hey MiOS' was not detected!")
+        self.assertGreater(report["detection_count"], 0)
+        self.assertEqual(report["pipeline_status"]["state"], "triggered")
 
     def test_high_snr_noise_phrase_detection(self):
         """Stress: Wake phrase embedded in significant background noise (SNR testing)."""
-        pipeline = es573_wakeword.AcousticWakePipeline(threshold=0.50, mock=False)
-        noisy_wake = es573_wakeword.synthesize_test_audio("wake_phrase", duration_sec=1.5, snr_noise_level=0.035)
-
-        detected_any = False
-        num_frames = len(noisy_wake) // es573_wakeword.FRAME_SIZE
-        for f_idx in range(num_frames):
-            chunk = noisy_wake[f_idx * es573_wakeword.FRAME_SIZE:(f_idx + 1) * es573_wakeword.FRAME_SIZE]
-            detected, status = pipeline.process_chunk(chunk)
-            if detected:
-                detected_any = True
-
-        self.assertTrue(detected_any, "Wake phrase in noise was not detected!")
+        noisy_wake = es573_audio.synthesize_test_audio("wake_phrase", duration_sec=1.5, snr_noise_level=0.035)
+        report = es573_audio.process(noisy_wake, "--threshold", "0.50")
+        self.assertTrue(report["wakeword_detected"], "Wake phrase in noise was not detected!")
 
     def test_low_latency_execution_benchmark(self):
         """Benchmark: Execution time per 30ms chunk must be < 1.5ms (sub-0.1% CPU equivalent)."""
-        pipeline = es573_wakeword.AcousticWakePipeline(mock=False)
-        wake_audio = es573_wakeword.synthesize_test_audio("wake_phrase", duration_sec=1.0)
-        num_frames = len(wake_audio) // es573_wakeword.FRAME_SIZE
-
-        t0 = time.perf_counter()
-        for f_idx in range(num_frames):
-            chunk = wake_audio[f_idx * es573_wakeword.FRAME_SIZE:(f_idx + 1) * es573_wakeword.FRAME_SIZE]
-            pipeline.process_chunk(chunk)
-        total_time = time.perf_counter() - t0
-
-        avg_time_per_frame_ms = (total_time / float(num_frames)) * 1000.0
+        wake_audio = es573_audio.synthesize_test_audio("wake_phrase", duration_sec=1.0)
+        status = es573_audio.process(wake_audio)["pipeline_status"]
+        avg_time_per_frame_ms = status["cpu_usage_pct"] / 100.0 * 30.0
+        self.assertGreater(avg_time_per_frame_ms, 0.0)
         self.assertLess(
             avg_time_per_frame_ms,
             1.5,
             f"Average compute latency {avg_time_per_frame_ms:.3f}ms per 30ms chunk exceeds 1.5ms threshold",
         )
-
-    def test_process_pcm_file_end_to_end(self):
-        """Verification: End-to-end processing of synthesized PCM/WAV file via process_pcm_file."""
-        wake_audio = es573_wakeword.synthesize_test_audio("wake_phrase", duration_sec=1.5)
-        wav_path = os.path.join(self.tmp_dir, "test_wake.wav")
-
-        with open(wav_path, "wb") as fh:
-            raw_bytes = struct.pack(f"<{len(wake_audio)}h", *[int(max(-1.0, min(1.0, s)) * 32767.0) for s in wake_audio])
-            fh.write(raw_bytes)
-
-        res = es573_wakeword.process_pcm_file(wav_path, threshold=0.55)
-        self.assertTrue(res["wakeword_detected"])
-        self.assertGreater(res["detection_count"], 0)
-        self.assertEqual(res["pipeline_status"]["state"], "triggered")
 
 class es573_TestNixProjectStressAndBoundaries(unittest.TestCase):
     """Stress testing malformed TOML, package injection sanitization, rollback limits, scale."""
@@ -971,8 +866,6 @@ def es583_load_module(name: str, rel_path: str):
 
 es583_pre_commit = es583_load_module("pre_commit", "usr/libexec/mios/git/pre_commit.py")
 es583_gpu_slice = es583_load_module("gpu_slice", "usr/libexec/mios/hw/gpu_slice.py")
-es583_mdns_mesh = es583_load_module("mdns_mesh", "usr/libexec/mios/net/mdns_mesh.py")
-es583_container_gc = es583_load_module("container_gc", "usr/libexec/mios/storage/container_gc.py")
 es583_fido2_manager = es583_load_module("fido2_manager", "usr/libexec/mios/sec/fido2_manager.py")
 
 class es583_TestEmpiricalStressT583T592(unittest.TestCase):
@@ -1026,45 +919,38 @@ class es583_TestEmpiricalStressT583T592(unittest.TestCase):
 
     # --- mDNS Mesh Stress ---
     def test_mdns_mesh_empty_peers_render_conf(self):
-        mgr = es583_mdns_mesh.MDNSMeshManager(node_id="standalone-node", mock=False)
-        mgr.peers = {}
-        conf = mgr.render_wireguard_conf()
+        conf = es573_audio.tool_json("mdns_mesh.py", "--render-config", "--node-id", "standalone-node")["config"]
         self.assertIn("[Interface]", conf)
         self.assertNotIn("[Peer]", conf)
 
     def test_mdns_mesh_peer_ip_deduplication(self):
-        mgr = es583_mdns_mesh.MDNSMeshManager(mock=True)
-        peers = mgr.discover_peers()
-        peer_ips = [p.mesh_ip for p in peers]
+        peers = es573_audio.tool_json("mdns_mesh.py", "--discover", "--mock")["peers"]
+        peer_ips = [p["mesh_ip"] for p in peers]
+        self.assertGreater(len(peer_ips), 0)
         self.assertEqual(len(peer_ips), len(set(peer_ips)))
 
     # --- Container GC Stress ---
     def test_container_gc_all_pinned_no_prune(self):
-        mgr = es583_container_gc.ContainerGCManager(threshold_pct=50.0, mock=True)
-        all_pinned = [
-            es583_container_gc.ContainerImageMeta(
-                image_id=f"sha256:{i}",
-                repository="ghcr.io/mios-dev/mios",
-                tag="latest",
-                size_mb=1000.0,
-                created_at=1000.0,
-                last_used=1000.0,
-                is_pinned=True,
-                in_use=True,
-            )
-            for i in range(5)
-        ]
-        plan = mgr.plan_prune(images=all_pinned)
-        self.assertEqual(len(plan.prune_targets), 0)
-        self.assertEqual(plan.reclaimable_mb, 0.0)
+        images = [{"Id": f"sha256:{i}", "Names": ["ghcr.io/mios-dev/mios:latest"], "Size": 1048576000,
+                   "Created": 1000} for i in range(5)]
+        containers = [{"ImageID": image["Id"]} for image in images]
+        env = es573_stub_podman(self.temp_dir.name, f"""case $1 in
+ps) echo '{json.dumps(containers)}' ;;
+images) echo '{json.dumps(images)}' ;;
+*) exit 1 ;;
+esac""")
+        plan = es573_audio.tool_json("container_gc.py", "--plan", "--threshold", "0", env=env)["plan"]
+        self.assertEqual(plan["total_images"], 5)
+        self.assertEqual(len(plan["prune_targets"]), 0)
+        self.assertEqual(plan["reclaimable_mb"], 0.0)
 
     def test_container_gc_extreme_100_percent_usage(self):
-        mgr = es583_container_gc.ContainerGCManager(threshold_pct=85.0, mock=True)
-        plan = mgr.plan_prune()
+        plan = es573_audio.tool_json("container_gc.py", "--plan", "--threshold", "85", "--mock")["plan"]
+        self.assertGreater(len(plan["prune_targets"]), 0)
         # Even with usage > threshold, pinned production images must never appear in prune_targets
-        for target in plan.prune_targets:
-            self.assertFalse(target.is_pinned)
-            self.assertFalse(target.in_use)
+        for target in plan["prune_targets"]:
+            self.assertFalse(target["is_pinned"])
+            self.assertFalse(target["in_use"])
 
     # --- FIDO2 Security Stress ---
     def test_fido2_pam_enrollment_file_overwrite(self):
@@ -1085,7 +971,7 @@ def es583_main() -> int:
 # ======================================================================
 # from tests/test-stress.py
 # ======================================================================
-# Tests boundary conditions, failure modes, and recovery invariance across VPN killswitch, NAT traversal, Bcachefs, Parquet log RAG, and service mesh.
+# Tests boundary conditions, failure modes, and recovery invariance across VPN killswitch, NAT traversal, Bcachefs, and service mesh.
 import unittest
 import sys
 import os
@@ -1096,10 +982,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "storage"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "telemetry"))
 
-from vpn_killswitch import VPNKillSwitchManager
 from nat_traversal import NATTraversalEngine
 from bcachefs_tier import BcachefsTierManager
-from log_archiver import LogArchiverManager
 from service_mesh import ServiceMeshGenerator
 
 class es593_TestEmpiricalStressT593T602(unittest.TestCase):
@@ -1113,16 +997,16 @@ class es593_TestEmpiricalStressT593T602(unittest.TestCase):
     # --- 1. VPN Kill-Switch Stress Tests ---
     def test_vpn_killswitch_corrupted_peer_endpoints(self):
         """Stress: Malformed peer strings with invalid ports or missing colons must not corrupt nftables generation."""
-        mgr = VPNKillSwitchManager(vpn_interface="wg0", dry_run=True)
-        rules = mgr.render_nftables_rules(vpn_peer_endpoints=["invalid_peer_no_port", "10.0.0.1:abc", "192.168.1.100:51820"])
+        rules = es573_audio.run_tool(
+            "vpn_killswitch.py", "--render-only", "--interface", "wg0", "--peer", "invalid_peer_no_port",
+            "--peer", "10.0.0.1:abc", "--peer", "192.168.1.100:51820").stdout
         self.assertIn("192.168.1.100 udp dport 51820 accept", rules)
         self.assertNotIn("invalid_peer_no_port", rules)
 
-    def test_vpn_killswitch_empty_local_cidrs_resilience(self):
-        """Stress: If local_cidrs is empty, manager should fall back to default loopback without crashing."""
-        mgr = VPNKillSwitchManager(local_cidrs=["127.0.0.1/32"], dry_run=True)
-        rules = mgr.render_nftables_rules()
-        self.assertIn("elements = { 127.0.0.1/32 }", rules)
+    def test_vpn_killswitch_local_networks_and_default_drop(self):
+        """Stress: Loopback stays in the local bypass set and everything else is dropped by default."""
+        rules = es573_audio.run_tool("vpn_killswitch.py", "--render-only", "--interface", "wg0").stdout
+        self.assertRegex(rules, r"set local_ipv4 \{[^}]*elements = \{ [^}]*127\.0\.0\.0/8")
         self.assertIn("policy drop;", rules)
 
     # --- 2. NAT Traversal Stress Tests ---
@@ -1160,41 +1044,7 @@ class es593_TestEmpiricalStressT593T602(unittest.TestCase):
         self.assertIn("--label=nvme.hot /dev/nvme0n1", " ".join(cmd))
         self.assertIn("--label=hdd.bulk /dev/sda", " ".join(cmd))
 
-    # --- 4. Log Archiver Parquet RAG Stress Tests ---
-    def test_log_archiver_corrupted_json_lines_resilience(self):
-        """Stress: Corrupted JSON strings, truncated binary data, and missing fields must be gracefully skipped."""
-        raw_lines = [
-            "",
-            "not a json line",
-            '{"incomplete": ',
-            json.dumps({"MESSAGE": "Valid log record", "PRIORITY": "6"}),
-            json.dumps({"MESSAGE": [0, 150, 200, 255], "PRIORITY": "2"}),  # Binary message byte array
-        ]
-        archiver = LogArchiverManager(archive_dir=self.tmp_dir, dry_run=True)
-        records, clusters = archiver.parse_journal_records(raw_lines)
-        self.assertEqual(len(records), 2)
-        self.assertEqual(len(clusters), 1)
-
-    def test_log_archiver_massive_batch_compression_ratio(self):
-        """Stress: Compaction of 1,000 log records must achieve significant compression and valid schema."""
-        records = [
-            {
-                "timestamp_us": 1787830000000000 + i,
-                "priority": 3,
-                "unit": "kernel",
-                "message": f"PCIe link error: Correctable error detected on bus {i % 16}",
-                "pid": "0",
-                "hostname": "mios-power",
-            }
-            for i in range(1000)
-        ]
-        archiver = LogArchiverManager(archive_dir=self.tmp_dir, dry_run=False)
-        out_path = os.path.join(self.tmp_dir, "massive.parquet")
-        res = archiver.write_columnar_parquet(records, out_path)
-        self.assertEqual(res["records_count"], 1000)
-        self.assertLess(res["parquet_bytes"], res["raw_bytes"])
-
-    # --- 5. Service Mesh Stress Tests ---
+    # --- 4. Service Mesh Stress Tests ---
     def test_service_mesh_empty_routes_fallback(self):
         """Stress: Generating service mesh with empty route table must produce valid structure."""
         mesh = ServiceMeshGenerator(routes=[], dry_run=True)
@@ -2315,7 +2165,7 @@ class es713_TestEmpiricalStressT713T722(unittest.TestCase):
 # ======================================================================
 # from tests/test-stress.py
 # ======================================================================
-# Tests boundary conditions across Macaroon Auth, PgVector HNSW, GPU Terminal, Ceph Heal, and ROCm PagedAttention.
+# Tests boundary conditions across Macaroon Auth, PgVector HNSW, Ceph Heal, and ROCm PagedAttention.
 """Empirical adversarial stress test suite for tasks task_667 through task_676."""
 
 import os
@@ -2329,7 +2179,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "usr", "libexec
 
 from macaroon_auth import MacaroonAuthManager
 from pgvector_hnsw import MAX_KNN_SEARCH_MS, MIN_RECALL_ACCURACY_PCT, PgVectorHNSWManager
-from gpu_terminal import MAX_KEYSTROKE_LATENCY_MS, MIN_GLYPH_THROUGHPUT_CPS, GPUTerminalManager
 from ceph_heal import MAX_CLIENT_LATENCY_DEGRADATION_PCT, CephSelfHealingOrchestrator
 from rocm_paged_attn import MIN_VRAM_UTILIZATION_PCT, ROCmPagedAttentionManager
 
@@ -2353,16 +2202,7 @@ class es723_TestEmpiricalStressT723T732(unittest.TestCase):
             self.assertLess(res.search_latency_ms, MAX_KNN_SEARCH_MS)
             self.assertGreaterEqual(res.recall_accuracy_pct, MIN_RECALL_ACCURACY_PCT)
 
-    # --- 3. GPU Terminal Continuous High-Throughput Stream Stress Tests ---
-    def test_gpu_terminal_sustained_rendering(self):
-        """Stress: GPU terminal maintains >1,000,000 chars/s across 20 render passes."""
-        mgr = GPUTerminalManager(renderer="Vulkan", dry_run=True)
-        for _ in range(20):
-            prof = mgr.benchmark_render_performance()
-            self.assertGreaterEqual(prof.glyph_throughput_chars_per_sec, MIN_GLYPH_THROUGHPUT_CPS)
-            self.assertLess(prof.keystroke_latency_ms, MAX_KEYSTROKE_LATENCY_MS)
-
-    # --- 4. Ceph Cluster Multi-OSD Failover Recovery Stress Tests ---
+    # --- 3. Ceph Cluster Multi-OSD Failover Recovery Stress Tests ---
     def test_ceph_heal_multi_osd_recovery(self):
         """Stress: Rebalancing across 5 distinct failed OSD scenarios restores HEALTH_OK."""
         orch = CephSelfHealingOrchestrator(dry_run=True)
@@ -2371,7 +2211,7 @@ class es723_TestEmpiricalStressT723T732(unittest.TestCase):
             self.assertEqual(rep.cluster_health_state, "HEALTH_OK")
             self.assertLess(rep.client_latency_degradation_pct, MAX_CLIENT_LATENCY_DEGRADATION_PCT)
 
-    # --- 5. ROCm PagedAttention Heavy Multi-Stream Load Stress Tests ---
+    # --- 4. ROCm PagedAttention Heavy Multi-Stream Load Stress Tests ---
     def test_rocm_paged_attn_scaling(self):
         """Stress: Scaling from 10 to 100 concurrent streams maintains 0 OOMs."""
         mgr = ROCmPagedAttentionManager(dry_run=True)

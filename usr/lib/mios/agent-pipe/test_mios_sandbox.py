@@ -711,15 +711,17 @@ def t_program_shape():
     # The classic bypass: an arch mismatch that ALLOWS. It must land on DENY.
     n = len(nrs)
     _check_seccomp("prog: an arch MISMATCH falls through to the deny tail, not allow",
-          ins[1][2] == n + 1, f"jf={ins[1][2]} n={n}")
+          1 + 1 + ins[1][2] == len(ins) - 1, f"jf={ins[1][2]} n={n}")
     _check_seccomp("prog: then it loads the syscall number", ins[2] == (0x20, 0, 0, 0))
+    _check_seccomp("prog: x32 call numbers jump to the deny tail",
+          ins[3] == (0x35, len(ins) - 5, 0, 0x40000000), str(ins[3]))
     _check_seccomp("prog: one compare per denied syscall",
-          len(ins) == 3 + n + 2, f"{len(ins)} vs {3 + n + 2}")
+          len(ins) == 4 + n + 2, f"{len(ins)} vs {4 + n + 2}")
     _check_seccomp("prog: the allow return is second to last", ins[-2] == (0x06, 0, 0, S.RET_ALLOW))
     _check_seccomp("prog: the tail returns EPERM by default",
           ins[-1] == (0x06, 0, 0, 0x00050000 | 1), str(ins[-1]))
     _check_seccomp("prog: every compare jumps to the deny tail",
-          all(ins[3 + i][1] == n - i for i in range(n)))
+          all(ins[4 + i][1] == n - i for i in range(n)))
 
     killed = _insns(S.build_filter("x86_64", nrs, action="kill"))
     _check_seccomp("prog: action=kill returns KILL_PROCESS",
@@ -732,7 +734,7 @@ def t_refusals():
         ("an unsupported architecture", lambda: S.build_filter("riscv64", [1])),
         ("a filter that denies nothing", lambda: S.build_filter("x86_64", [])),
         ("more denied syscalls than the jump range", lambda: S.build_filter(
-            "x86_64", list(range(300)))),
+            "x86_64", list(range(253)))),
         ("a denylist for an unknown arch", lambda: S.resolve_denylist("riscv64")),
         ("audit_arch for an unknown arch", lambda: S.audit_arch("riscv64")),
     ):

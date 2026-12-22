@@ -8,6 +8,8 @@ EnvironmentFile=%h/.config/mios/workspace-peer.env
 ExecStart=/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}
 Restart=on-failure
 RestartSec=15
+RestartSteps=6
+RestartMaxDelaySec=10min
 UMask=0077
 
 [Install]

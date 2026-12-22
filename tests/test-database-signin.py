@@ -18,6 +18,10 @@ NEEDS = ["usr/share/mios/mios.toml", "usr/lib/mios/mios_toml.py", "usr/lib/mios/
 sys.path.insert(0, str(ROOT / "usr/lib/mios"))
 import mios_db_login  # noqa: E402
 
+MIOSD = ROOT / "tools/lib/miosd.sh"
+# The accounts of a machine with MiOS, which the machine that runs this test need not have.
+PASSWD = "root:x:0:0:root:/root:/bin/bash\nmios-pgvector:x:826:826::/:/sbin/nologin\nmios-ai:x:850:850::/:/sbin/nologin\n{operator}:x:1000:1000::/home:/bin/bash\n"
+GETENT = '#!/bin/sh\nshift 2\nfor name; do grep "^$name:" "$(dirname "$0")/passwd"; done\n'
 failed = []
 
 
@@ -26,17 +30,32 @@ def check(name, ok, detail=""):
     failed.extend([] if ok else [name])
 
 
+def stub(path, text):
+    path.write_text(text)
+    path.chmod(0o755)
+    return str(path)
+
+
+def ported(*command, **env):
+    """Runs a tool that is compiled into miosd, with only this environment."""
+    env = {k: os.environ[k] for k in ("PATH", "MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR") if k in os.environ} | env
+    return subprocess.run(["bash", MIOSD, *command], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60)
+
+
 def made(root, host="", **env):
     """The files this installation makes, without the random password."""
     out = pathlib.Path(tempfile.mkdtemp())
     (out / "socket").mkdir()
     (out / "host.toml").write_text(host)
-    env = {"PATH": os.environ["PATH"], "HOME": str(out), "MIOS_TOML": str(root / NEEDS[0]), "MIOS_HOST_TOML": str(out / "host.toml"), **env}
-    done = subprocess.run([sys.executable, root / NEEDS[3], out], capture_output=True, text=True, env=env)
+    (out / "bin").mkdir()
+    (out / "bin/passwd").write_text(PASSWD.format(operator=tomllib.loads((ROOT / NEEDS[0]).read_text())["identity"]["username"]))
+    stub(out / "bin/getent", GETENT)
+    done = ported("mios-db-signin.py", str(out), **{"PATH": f"{out / 'bin'}:{os.environ['PATH']}", "HOME": str(out),
+                  "MIOS_TOML": str(root / NEEDS[0]), "MIOS_HOST_TOML": str(out / "host.toml"), **env})
     found = {f.name: f.read_text() for f in sorted(out.iterdir()) if f.is_file() and f.name != "host.toml"}
     secret = found.pop("first.env", "") and (out / "first.env").stat().st_mode & 0o777
     shutil.rmtree(out)
-    return found if found and done.returncode == 0 and secret == 0o600 else f"{done.stderr} {secret:o}"
+    return found if found and done.returncode == 0 and secret == 0o600 else f"{done.stderr} {secret}"
 
 
 def installations(tmp):
@@ -44,10 +63,9 @@ def installations(tmp):
     check("every file it needs is in the repository, which is all an overlay gets", set(tracked) == set(NEEDS), tracked)
 
     def copy(kind, change=lambda data: data):
-        for name in NEEDS:
-            to = tmp / kind / name
-            to.parent.mkdir(parents=True, exist_ok=True)
-            to.write_bytes(change((ROOT / name).read_bytes()))
+        to = tmp / kind / NEEDS[0]      # the program itself is the same binary everywhere
+        to.parent.mkdir(parents=True)
+        to.write_bytes(change((ROOT / NEEDS[0]).read_bytes()))
         return tmp / kind
     kinds = {
         "image": made(copy("image"), container="oci"),
@@ -63,7 +81,7 @@ def installations(tmp):
                          ("Containerfile", "automation/01-system-files-overlay.sh")):
         check(f"{script} still brings all of usr/", text in (ROOT / script).read_text(), text)
     unit = (ROOT / "usr/share/containers/systemd/mios-pgvector.container").read_text()
-    check("the server's unit makes and uses them", "ExecStartPre=/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector" in unit and
+    check("the server's unit makes and uses them", "ExecStartPre=/usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector" in unit and
           "hba_file=/run/mios-pgvector/pg_hba.conf" in unit and "ident_file=/run/mios-pgvector/pg_ident.conf" in unit)
     check("no unit has a database password", not re.search(r"POSTGRES\w*_PASSWORD=", "".join(f.read_text() for f in (ROOT / "usr/share/containers/systemd").glob("*.container"))))
     return kinds["image"]
@@ -108,30 +126,56 @@ def logins():
           "postgresql://a:@%2Frun%2Fmios-pgvector%2Fsocket:8600/mios")
 
 
-def rights():
-    """The tables in each program's own source must be in its rights."""
+def statements(tmp):
+    """What the tools in miosd send to the database, by role, and the tables they are known to use. mios-kg, mios-remember,
+    mios-daemon and mios-suggestion-refresh have no setting for the program they send it with; their module tests check them."""
+    log, note = tmp / "log", tmp / "note.txt"
+    note.write_text("a note")
+    query = stub(tmp / "query", f"#!/bin/sh\n{{ echo \"$@\"; cat; }} >> '{log}'\n")
+    (tmp / "bin").mkdir()
+    stub(tmp / "bin/mios-env-probe", "#!/bin/sh\necho '{}'\n")
+    env = {"PATH": f"{tmp / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp), "MIOS_PG_QUERY_BIN": query, "MIOS_DIRECTORY_LOOKUP_DB": query,
+           "MIOS_SUMMARIZE_BIN": "/bin/true", "MIOS_VERB_EMBED_URL": "http://127.0.0.1:9/", "MIOS_PASSPORT_KEY_DIR": str(tmp / "keys")}
+    for role, known, commands in (
+        ("mios_agents", {("SELECT", "directory_entry"), ("DELETE", "knowledge"), ("INSERT", "knowledge")},
+         [["mios-directory-lookup", "note"], ["mios-ingest", "--file", str(note)]]),
+        ("mios_passport", {("SELECT", "agent_keypair"), ("INSERT", "agent_keypair"), ("UPDATE", "agent_keypair")},
+         [["mios-passport", "provision", "--agent", "hermes"], ["mios-passport", "list"]]),
+        ("mios_sys_env", {("SELECT", "sys_env"), ("INSERT", "sys_env")}, [["mios-sys-env", "refresh"], ["mios-sys-env", "get"]]),
+    ):
+        log.write_text("")
+        errors = "".join(ported(*command, **env).stderr for command in commands)
+        yield role, log.read_text(), known, errors
+
+
+def rights(sent):
+    """The tables in each program's own source, or in what it sends, must be in its rights."""
     roles = tomllib.loads((ROOT / NEEDS[0]).read_text())["pgvector"]["signin"]["roles"]
     schema = (ROOT / "usr/share/mios/postgres/schema-init.sql").read_text()
     tables = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+) ", schema))
     tool = "usr/libexec/mios/mios-"
     source = {
         "mios_agent_pipe": [str(p.relative_to(ROOT)) for p in sorted((ROOT / "usr/lib/mios/agent-pipe").rglob("*.py")) if "test_" not in p.name],
-        "mios_agents": [tool + n for n in ("remember", "kg", "knowledge-search", "viking", "directory-lookup", "ingest", "skills")],
-        "mios_daemon": [tool + "daemon"], "mios_skills": [tool + "skills"], "mios_passport": [tool + "passport"],
-        "mios_suggestions": [tool + "suggestion-refresh"], "mios_sys_env": [tool + "sys-env"], "mios_operator": [tool + "login-account"],
-        "mios_people": ["usr/lib/mios/mios_people.py"],
+        "mios_agents": [tool + n for n in ("knowledge-search", "viking", "skills")],
+        "mios_skills": [tool + "skills"], "mios_operator": [tool + "login-account"], "mios_people": ["usr/lib/mios/mios_people.py"],
     }
 
     def has(role):
         found = {(verb.strip().split(" ")[0], table) for text in roles.get(role, {}).get("may", []) for verbs, _, names in [text.partition(" ON ")]
                  for verb in re.sub(r"\([^)]*\)", "", verbs).split(",") for table in names.split(", ")}
         return found.union(*(has(group) for group in roles.get(role, {}).get("in", [])))
+
+    def uses(text):
+        found = {("SELECT", t) for t in re.findall(r"\b(?:FROM|JOIN)\s+(\w+)", text)}
+        found |= {(verb.split()[0], t) for verb, t in re.findall(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)", text)}
+        return {u for u in found if u[1] in tables}
     for role, files in source.items():
-        text = "\n".join((ROOT / f).read_text() for f in files)
-        uses = {("SELECT", t) for t in re.findall(r"\b(?:FROM|JOIN)\s+(\w+)", text)}
-        uses |= {(verb.split()[0], t) for verb, t in re.findall(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)", text)}
-        missing = sorted(u for u in uses if u[1] in tables and u not in has(role))
+        missing = sorted(uses("\n".join((ROOT / f).read_text() for f in files)) - has(role))
         check(f"{role} may do what its program does", not missing, missing)
+    for role, text, known, errors in sent:
+        check(f"{role}: the program sends its statements", known <= uses(text), f"{text} {errors}")
+        missing = sorted(uses(text) - has(role))
+        check(f"{role} may do what its program sends", not missing, missing)
     units = {service: ROOT / "usr/lib/systemd/system" / service for role in roles.values() for service in role.get("services", [])}
     hidden = [service for service, unit in units.items() if unit.exists() and re.search(
         r"^(PrivateUsers=(yes|true)|DynamicUser=(yes|true)|RestrictAddressFamilies=(?!.*AF_UNIX).+)$", unit.read_text(), re.M)]
@@ -147,9 +191,13 @@ def rights():
 
 def main():
     tmp = pathlib.Path(tempfile.mkdtemp())
-    steps(tmp, installations(tmp))
+    built = ported("mios-db-signin.py")
+    if built.returncode == 127:
+        print(f"[SKIP] the files and what the tools in miosd send -- {built.stderr.strip()}")
+    else:
+        steps(tmp, installations(tmp))
     logins()
-    rights()
+    rights([] if built.returncode == 127 else statements(tmp))
     shutil.rmtree(tmp)
     print(f"{len(failed)} failed")
     return bool(failed)

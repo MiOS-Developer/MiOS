@@ -390,7 +390,7 @@ PYEOF
         fi
         pat="${1:-}"; [[ -z "$pat" ]] && { echo "Mios-window $sub: missing <title-pattern>" >&2; exit 64; }
         hwnd="$(_resolve_hwnd "$pat")" || exit 1
-        _rect="$(mios-pc-control screen-layout 2>/dev/null | python3 "$SCRIPT_DIR/mios_window_region.py" "$sub")" \
+        _rect="$(mios-pc-control screen-layout 2>/dev/null | "$SCRIPT_DIR/mios_window_region.py" "$sub")" \
             || { echo "Mios-window $sub: could not resolve region geometry from screen-layout" >&2; exit 1; }
         read -r _rx _ry _rw _rh <<<"$_rect"
         [[ -z "${_rw:-}" || -z "${_rh:-}" ]] && { echo "Mios-window $sub: empty region rectangle" >&2; exit 1; }

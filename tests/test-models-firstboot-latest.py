@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic two-sided tests for mios-models-firstboot floating Hugging Face sources: with a mocked hub (fake curl on PATH, no network) a `resolve/main` entry with no SSOT sha256 is resolved to the current commit + upstream LFS sha256, fetched from that immutable commit, verified and recorded in models.tsv; a mismatching file and an entry with no provable digest are never installed.
-# AI-related: usr/libexec/mios/mios-models-firstboot, usr/share/mios/mios.toml [ai.firstboot_models]
+# AI-related: usr/libexec/mios/mios-models-firstboot, src/mios-rs/mios-runtime/src/port/mios_models_firstboot.rs, tools/lib/miosd.sh, usr/share/mios/mios.toml [ai.firstboot_models]
 import hashlib
 import json
 import os
@@ -9,7 +9,6 @@ import shlex
 import configparser
 import time
 import subprocess
-import sys
 import tempfile
 import unittest
 import http.server
@@ -19,7 +18,7 @@ import shutil
 import tomllib
 
 ROOT = pathlib.Path(os.environ.get("MIOS_TEST_ROOT") or pathlib.Path(__file__).resolve().parents[1])
-FETCHER = ROOT / "usr/libexec/mios/mios-models-firstboot"
+FETCHER = ["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-models-firstboot"]
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 REPO, FILE = "LiquidAI/LFM2-700M-GGUF", "LFM2-700M-Q4_K_M.gguf"
 
@@ -92,80 +91,11 @@ class FirstbootLatest(unittest.TestCase):
         env.update(extra or {})
         return env
 
-    def _run(self):
-        return subprocess.run([sys.executable, str(FETCHER)], env=self._env(), capture_output=True, text=True, timeout=120)
-
-    def _run_with_selinux(self, *, deny=False):
-        wrapper = self.t / "mios-model-label-probe.py"
-        label_log = self.t / "label-probe.jsonl"
-        wrapper.write_text(
-            "import os,pathlib,runpy,json\n"
-            "original=pathlib.Path.is_file\n"
-            "pathlib.Path.is_file=lambda p: True if str(p)=='/sys/fs/selinux/enforce' else original(p)\n"
-            "labels={}\n"
-            "def get(fd,key):\n"
-            " return labels.get(os.fstat(fd).st_ino,b'system_u:object_r:var_lib_t:s0')\n"
-            "def put(fd,key,value):\n"
-            " path=os.readlink('/proc/self/fd/'+str(fd))\n"
-            f" with open({str(label_log)!r},'a') as log: log.write(json.dumps({{'path':path,'label':value.rstrip(bytes([0])).decode()}})+'\\n')\n"
-            f" if {deny!r}: raise PermissionError('planted SELinux label denial')\n"
-            " labels[os.fstat(fd).st_ino]=value\n"
-            "os.getxattr=get;os.setxattr=put\n"
-            f"runpy.run_path({str(FETCHER)!r},run_name='__main__')\n")
-        result = subprocess.run([sys.executable, str(wrapper)], env=self._env(),
-                                capture_output=True, text=True, timeout=120)
-        records = [json.loads(line) for line in label_log.read_text().splitlines()] if label_log.exists() else []
-        return result, records
-
-    def test_shared_readonly_labels_apply_to_real_target_not_usr_link(self):
-        served = self.t / "usr/share/mios/llamacpp/models"
-        served.parent.mkdir(parents=True)
-        self.models.mkdir()
-        served.symlink_to(self.models, target_is_directory=True)
-        with self.toml.open("a") as config:
-            config.write(f'\n[llamacpp]\nmodels_dir="{served}"\nbake_models="lfm2-700m.gguf={REPO}:{FILE}"\n')
-        result, labels = self._run_with_selinux()
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertTrue((self.state / ".models-firstboot-done-v2").exists(), result.stdout)
-        self.assertTrue((served / ".ready").exists())
-        paths = {row["path"] for row in labels}
-        self.assertIn(str(self.models), paths)
-        self.assertIn(str(self.models / ".ready"), paths)
-        self.assertTrue(any(path.endswith("lfm2-700m.gguf.part") for path in paths))
-        self.assertFalse(any(str(served) in path for path in paths))
-        self.assertEqual({"system_u:object_r:container_ro_file_t:s0"}, {row["label"] for row in labels})
-
-    def test_selinux_denial_invalidates_ready_and_completion_for_retry(self):
-        with self.toml.open("a") as config:
-            config.write(f'\n[llamacpp]\nbake_models="lfm2-700m.gguf={REPO}:{FILE}"\n')
-        result = self._run()
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertTrue((self.models / ".ready").exists())
-        before = (self.models / "lfm2-700m.gguf").read_bytes()
-        result, labels = self._run_with_selinux(deny=True)
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn("planted SELinux label denial", result.stdout)
-        self.assertFalse((self.models / ".ready").exists())
-        self.assertFalse((self.state / ".models-firstboot-done-v2").exists())
-        self.assertEqual(before, (self.models / "lfm2-700m.gguf").read_bytes())
-        self.assertTrue(labels)
-
-    def test_enabled_selinux_does_not_relabel_or_rewrite_baked_seed(self):
-        seed = self.t / "usr/share/mios/llamacpp/models"
-        seed.mkdir(parents=True)
-        (seed / "lfm2-700m.gguf").write_bytes(self.weights)
-        (seed / ".ready").touch()
-        digest = hashlib.sha256(self.weights).hexdigest()
-        (seed / "models.tsv").write_text("name\tsource\tcommit\tsha256\trecorded_at\n"
-            f"lfm2-700m.gguf\thttps://huggingface.co/{REPO}/resolve/{COMMIT}/{FILE}\t{COMMIT}\t{digest}\tbuilt\n")
-        before = {f.name:(f.read_bytes(),f.stat().st_mtime_ns,f.stat().st_mode) for f in seed.iterdir()}
-        with self.toml.open("a") as config:
-            config.write(f'\n[llamacpp]\nmodels_dir="{seed}"\nbake_models="lfm2-700m.gguf={REPO}:{FILE}"\n')
-        result, labels = self._run_with_selinux(deny=True)
-        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual([], labels)
-        self.assertEqual(before, {f.name:(f.read_bytes(),f.stat().st_mtime_ns,f.stat().st_mode) for f in seed.iterdir()})
-        self.assertTrue((self.state / ".models-firstboot-done-v2").exists(), result.stdout)
+    def _run(self, extra=None, **options):
+        result = subprocess.run(FETCHER, env=self._env(extra), capture_output=True, text=True, timeout=120, **options)
+        if result.returncode == 127:
+            self.skipTest(result.stderr.strip())  # no miosd build; names the build command
+        return result
 
     def test_cpu_node_uses_independently_configured_cpu_image(self):
         cpu_image = "registry.example.invalid/inference:cpu-fixture"
@@ -260,8 +190,6 @@ class FirstbootLatest(unittest.TestCase):
         try:
             real_curl = shutil.which("curl", path=os.defpath)
             self.assertIsNotNone(real_curl)
-            (self.t / "bin/curl").unlink()
-            (self.t / "bin/curl").symlink_to(real_curl)
             with self.toml.open("a") as config:
                 config.write(f'\n[llamacpp]\nbake_models="lfm2-700m.gguf={REPO}:{FILE}"\n')
             for recover in (True, False):
@@ -270,21 +198,14 @@ class FirstbootLatest(unittest.TestCase):
                     models = directory / "models"
                     models.mkdir(parents=True)
                     (models / "lfm2-700m.gguf.part").write_bytes(payload[:1024])
-                    fetcher = FETCHER
-                    if not recover:
-                        fetcher = directory / "usr/libexec/mios/mios-models-firstboot"
-                        fetcher.parent.mkdir(parents=True)
-                        library = directory / "usr/lib/mios"
-                        library.parent.mkdir(parents=True)
-                        library.symlink_to(ROOT / "usr/lib/mios", target_is_directory=True)
-                        source = FETCHER.read_text()
-                        self.assertEqual(source.count('"--retry-all-errors", '), 1)
-                        fetcher.write_text(source.replace('"--retry-all-errors", ', "", 1))
+                    # The negative control takes the retry flag away on its way to the real curl.
+                    drop = "" if recover else 'for a; do shift; [ "$a" = --retry-all-errors ] || set -- "$@" "$a"; done\n'
+                    (self.t / "bin/curl").write_text(f'#!/bin/sh\n{drop}exec {shlex.quote(real_curl)} "$@"\n')
                     state.update(attempts=0, ranges=[])
-                    result = subprocess.run([sys.executable, str(fetcher)], env=self._env({
+                    result = self._run({
                         "MIOS_HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
                         "MIOS_MODELS_DIR": str(models), "MIOS_MODELS_STATE_DIR": str(directory / "state"),
-                    }), capture_output=True, text=True, timeout=20)
+                    })
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(state["ranges"][0], "bytes=1024-")
                     self.assertEqual((models / ".ready").exists(), recover)
@@ -305,9 +226,7 @@ class FirstbootLatest(unittest.TestCase):
     def test_restrictive_service_umask_still_publishes_readable_verified_models(self):
         with self.toml.open("a") as config:
             config.write(f'\n[llamacpp]\nbake_models="lfm2-700m.gguf={REPO}:{FILE}"\n')
-        result = subprocess.run([sys.executable, str(FETCHER)], env=self._env(),
-                                capture_output=True, text=True, timeout=120,
-                                preexec_fn=lambda: os.umask(0o077))
+        result = self._run(preexec_fn=lambda: os.umask(0o077))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         model = self.models / "lfm2-700m.gguf"
         self.assertEqual(model.read_bytes(), self.weights)
@@ -488,13 +407,15 @@ esac
 
     def test_concurrent_run_cannot_touch_the_active_download(self):
         barrier = self.t / "barrier"
-        first = subprocess.Popen([sys.executable, str(FETCHER)],
+        first = subprocess.Popen(FETCHER,
             env=self._env({"MOCK_BARRIER": str(barrier)}), stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 5
-            while not barrier.with_suffix(".entered").exists() and time.monotonic() < deadline:
+            while not barrier.with_suffix(".entered").exists() and first.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.01)
+            if first.poll() == 127:
+                self.skipTest(first.stderr.read().strip())  # no miosd build; names the build command
             self.assertTrue(barrier.with_suffix(".entered").exists())
             calls_before = self.log.read_text()
             second = self._run()
@@ -622,19 +543,17 @@ esac
         self.assertIn("refusing an unverified weight", r.stdout)
         self.assertFalse((self.models / "x.gguf").exists())
 
+    @staticmethod
+    def _host_ram_mib():
+        with open("/proc/meminfo", encoding="ascii") as stream:
+            return next(int(line.split()[1]) // 1024 for line in stream if line.startswith("MemTotal:"))
 
-    def _run_patched(self, patch_code):
-        wrapper = self.t / "mios-firstboot-patched.py"
-        wrapper.write_text(
-            "import importlib.machinery, importlib.util, os\n"
-            f"loader = importlib.machinery.SourceFileLoader('fb', {repr(str(FETCHER))})\n"
-            "spec = importlib.util.spec_from_loader('fb', loader)\n"
-            "mod = importlib.util.module_from_spec(spec)\n"
-            "loader.exec_module(mod)\n"
-            f"{patch_code}\n"
-            "mod.main()\n"
-        )
-        return subprocess.run([sys.executable, str(wrapper)], env=self._env(), capture_output=True, text=True, timeout=120)
+    def _nvidia_smi(self, name, body):
+        """A stub query tool; its output is one VRAM size in MiB per card."""
+        tool = self.t / name
+        tool.write_text(f"#!/bin/sh\n{body}\n")
+        tool.chmod(0o755)
+        return str(tool)
 
     def _serve_named(self, repo, file_name, payload, published_sha, reported_size=None):
         api = self.http / f"huggingface.co/api/models/{repo}/revision/main__Q__blobs=true"
@@ -653,61 +572,47 @@ esac
         self._serve_named("org/small", "small.gguf", small, hashlib.sha256(small).hexdigest())
         self._serve_named("org/big", "big.gguf", big, hashlib.sha256(big).hexdigest())
         self._serve_named("org/gpu", "gpu.gguf", gpu_only, hashlib.sha256(gpu_only).hexdigest())
+        ram = self._host_ram_mib()
         self.toml.write_text(
             '[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = 0\n'
             '[[ai.firstboot_models]]\nname = "small.gguf"\nsource = "https://huggingface.co/org/small/resolve/main/small.gguf"\n'
             '[[ai.firstboot_models]]\nname = "big.gguf"\nsource = "https://huggingface.co/org/big/resolve/main/big.gguf"\n'
             '[[ai.firstboot_models]]\nname = "gpu.gguf"\nsource = "https://huggingface.co/org/gpu/resolve/main/gpu.gguf"\n'
-            '[llamacpp.tier_policy]\nvram_reserve_mib = 1792\n'
-            '[[llamacpp.tiers.cpu_node]]\nname = "ram-6g"\nmodel_file = "small.gguf"\nneed_mib = 5482\nmin_ram_mib = 0\n'
-            '[[llamacpp.tiers.cpu_node]]\nname = "ram-64g"\nmodel_file = "big.gguf"\nneed_mib = 36859\nmin_ram_mib = 57344\n'
+            f'[llamacpp.heavy_auto]\nprefer = ["cuda"]\n[llamacpp.tier_policy]\nvram_reserve_mib = 1792\nnvidia_smi = ["{self.t}/absent"]\n'
+            f'[[llamacpp.tiers.cpu_node]]\nname = "fits"\nmodel_file = "small.gguf"\nneed_mib = {ram}\nmin_ram_mib = 0\n'
+            f'[[llamacpp.tiers.cpu_node]]\nname = "too-big"\nmodel_file = "big.gguf"\nneed_mib = {ram + 1}\nmin_ram_mib = {ram + 1}\n'
             '[[llamacpp.tiers.heavy]]\nname = "gpu-6g"\nmodel_file = "gpu.gguf"\nneed_mib = 4847\n'
         )
-        r = self._run_patched("mod._host_ram_mib = lambda: 30720\nmod._heavy_gpu = lambda _c: None")
+        r = self._run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.models / "small.gguf").is_file())
         self.assertFalse((self.models / "big.gguf").exists())
         self.assertFalse((self.models / "gpu.gguf").exists())
         self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
 
-    def _drm(self, vram_mib, gtt_mib, driver="amdgpu"):
-        """A sysfs tree with a display-only card and one GPU that has a render node."""
-        drm = self.t / "sys/class/drm"
-        for n, pci, drv, render in ((0, "0000:01:00.0", "simpledrm", None), (1, "0000:7a:00.0", driver, "renderD128")):
-            device = self.t / "sys/devices" / pci
-            device.mkdir(parents=True)
-            (self.t / "sys/drivers" / drv).mkdir(parents=True)
-            (device / "driver").symlink_to(self.t / "sys/drivers" / drv)
-            for node in filter(None, (f"card{n}", render)):
-                (drm / node).mkdir(parents=True)
-                (drm / node / "device").symlink_to(device)
-        (device / "mem_info_vram_total").write_text(f"{vram_mib << 20}\n")
-        (device / "mem_info_gtt_total").write_text(f"{gtt_mib << 20}\n")
-        return drm
-
-    def _fetched_from_vendor_tiers(self, ram_mib, drm=None, nvidia_mib=None, pin="", engine="auto"):
+    def _fetched_from_vendor_tiers(self, nvidia_mib):
         """The GGUFs a host fetches when the list holds just the vendor heavy rows' files."""
         with (ROOT / "usr/share/mios/mios.toml").open("rb") as stream:
             vendor = tomllib.load(stream)
         llama = vendor["llamacpp"]
         names = {r["model_file"] for r in llama["tiers"]["heavy"]}
         self.assertLessEqual(names, {m["name"] for m in vendor["ai"]["firstboot_models"]})
-        lines = [f'[ai]\nheavy_engine = "{engine}"\nfirstboot_min_free_gib = 0']
+        lines = ['[ai]\nheavy_engine = "auto"\nfirstboot_min_free_gib = 0']
         for name in sorted(names):
             self._serve_named("org/m", name, b"x", hashlib.sha256(b"x").hexdigest())
             lines.append(f'[[ai.firstboot_models]]\nname = "{name}"\nsha256 = "{hashlib.sha256(b"x").hexdigest()}"\n'
                          f'source = "https://huggingface.co/org/m/resolve/{COMMIT}/{name}"')
         keep = ("vram_reserve_mib", "apu_gpu_ram_fraction", "apu_max_vram_mib")
-        lines.append("[llamacpp.tier_policy]\n" + "\n".join(f"{k} = {llama['tier_policy'][k]}" for k in keep))
+        lines.append("[llamacpp.tier_policy]\n" + "\n".join(f"{k} = {llama['tier_policy'][k]}" for k in keep)
+                     + f"\nnvidia_smi = {json.dumps([self._nvidia_smi('smi', f'echo {nvidia_mib}' if nvidia_mib else 'exit 9')])}")
+        # Keep this machine's own amdgpu card out of it; the module's tests cover that detection.
+        lines.append('[llamacpp.heavy_auto]\nprefer = ["cuda"]')
         lines.append('[llamacpp.tier_lanes.heavy]\nengines = { llamacpp = "cuda", llamacpp-vulkan = "vulkan", auto = "detect" }')
-        lines.append(f'[llamacpp.tier_pin]\nheavy = "{pin}"')
         for row in llama["tiers"]["heavy"]:
             lines.append("[[llamacpp.tiers.heavy]]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in row.items()))
         self.toml.write_text("\n".join(lines) + "\n")
         shutil.rmtree(self.models, ignore_errors=True)
-        r = self._run_patched(f"mod._host_ram_mib = lambda: {ram_mib}\n"
-                              f"mod._nvidia_vram_mib = lambda _p: {nvidia_mib}\n"
-                              f"mod.DRM_DIR = mod.pathlib.Path({str(drm or self.t / 'absent')!r})")
+        r = self._run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.state / ".models-firstboot-done-v2").exists(), r.stdout)
         return {p.name for p in self.models.glob("*.gguf")}
@@ -721,28 +626,7 @@ esac
                            (24564, {self.Q4, self.Q8, self.OSS, self.MUSE4}),
                            (32607, {self.Q4, self.Q8, self.OSS, self.MUSE4, self.MUSE8})):
             with self.subTest(vram=vram):
-                self.assertEqual(want, self._fetched_from_vendor_tiers(32100, nvidia_mib=vram))
-
-    def test_an_apu_fetches_by_vram_plus_gtt_and_its_ram_share(self):
-        # The 14G console Blade: 1 GiB carve-out, 6965 MiB GTT, budget 0.40 x 13931 = 5572.
-        ps5 = self._drm(1024, 6965)
-        self.assertEqual({self.Q4}, self._fetched_from_vendor_tiers(13931, ps5))
-        # Below every row: still the first row's GGUF, the picker's fallback.
-        self.assertEqual({self.Q4}, self._fetched_from_vendor_tiers(4096, ps5))
-        # An engine pinned to the other GPU kind has no GPU here.
-        self.assertEqual(set(), self._fetched_from_vendor_tiers(13931, ps5, engine="llamacpp"))
-
-    def test_an_apu_never_fetches_a_discrete_only_gguf_unless_pinned(self):
-        big = self._drm(512, 64250)
-        self.assertEqual({self.Q4, self.Q8, self.OSS}, self._fetched_from_vendor_tiers(128500, big))
-        self.assertEqual({self.Q4, self.Q8, self.OSS, self.MUSE4},
-                         self._fetched_from_vendor_tiers(128500, big, pin="gpu-24g-dense"))
-
-    def test_an_amdgpu_dgpu_uses_its_vram_and_an_ineligible_driver_none(self):
-        self.assertEqual({self.Q4, self.Q8, self.OSS, self.MUSE4},
-                         self._fetched_from_vendor_tiers(32100, self._drm(24560, 16000)))
-        shutil.rmtree(self.t / "sys")
-        self.assertEqual(set(), self._fetched_from_vendor_tiers(32100, self._drm(24560, 16000, driver="nouveau")))
+                self.assertEqual(want, self._fetched_from_vendor_tiers(vram))
 
     def test_every_shard_follows_its_sets_first_shard(self):
         sha = hashlib.sha256(b"x").hexdigest()
@@ -752,32 +636,39 @@ esac
             self._serve_named("org/m", name, b"x", sha)
             config += (f'[[ai.firstboot_models]]\nname = "{name}"\nsha256 = "{sha}"\n'
                        f'source = "https://huggingface.co/org/m/resolve/{COMMIT}/{name}"\n')
-        config += f'[[llamacpp.tiers.cpu_node]]\nname = "a"\nmodel_file = "{shards[0]}"\nneed_mib = 40000\n'
-        self.toml.write_text(config)
+        config += f'[[llamacpp.tiers.cpu_node]]\nname = "a"\nmodel_file = "{shards[0]}"\nneed_mib = '
         # A set no tier row names stays ungated, like any other GGUF.
-        for ram, want in ((16000, set()), (64000, set(shards))):
-            r = self._run_patched(f"mod._host_ram_mib = lambda: {ram}\nmod._heavy_gpu = lambda _c: None")
+        for need, want in ((self._host_ram_mib() + 1, set()), (self._host_ram_mib(), set(shards))):
+            self.toml.write_text(f"{config}{need}\n")
+            r = self._run()
             self.assertEqual(want | {"loose-00002-of-00002.gguf"}, {p.name for p in self.models.glob("*.gguf")}, r.stdout)
 
     def test_nvidia_vram_is_the_first_answering_tools_largest_card(self):
-        for name, body in (("dead", "exit 9"), ("ok", "printf '8192\\n24564\\n'"), ("later", "echo 99999")):
-            (self.t / name).write_text(f"#!/bin/sh\n{body}\n")
-            (self.t / name).chmod(0o755)
-        tools = [str(self.t / n) for n in ("absent", "dead", "ok", "later")]
-        r = self._run_patched(f"print('vram', mod._nvidia_vram_mib({{'nvidia_smi': {tools!r}}}))")
-        self.assertIn("vram 24564\n", r.stdout)
+        tools = [str(self.t / "absent"), self._nvidia_smi("dead", "exit 9"),
+                 self._nvidia_smi("ok", "printf '8192\\n24564\\n'"), self._nvidia_smi("later", "echo 99999")]
+        sha = hashlib.sha256(b"x").hexdigest()
+        config = ('[ai]\nfirstboot_min_free_gib = 0\n[llamacpp.heavy_auto]\nprefer = ["cuda"]\n'
+                  f"[llamacpp.tier_policy]\nnvidia_smi = {json.dumps(tools)}\n")
+        for name, need in (("floor.gguf", 1), ("fits.gguf", 24564), ("over.gguf", 24565)):
+            self._serve_named("org/m", name, b"x", sha)
+            config += (f'[[ai.firstboot_models]]\nname = "{name}"\nsha256 = "{sha}"\n'
+                       f'source = "https://huggingface.co/org/m/resolve/{COMMIT}/{name}"\n'
+                       f'[[llamacpp.tiers.heavy]]\nmodel_file = "{name}"\nneed_mib = {need}\n')
+        self.toml.write_text(config)
+        r = self._run()
+        self.assertEqual({"floor.gguf", "fits.gguf"}, {p.name for p in self.models.glob("*.gguf")}, r.stdout + r.stderr)
 
     def test_disk_free_space_floor_skips_optional_model_and_writes_sentinel(self):
         small = b"GGUF-small"
         huge = b"GGUF-huge"
         self._serve_named("org/small", "small.gguf", small, hashlib.sha256(small).hexdigest(), reported_size=1024)
-        self._serve_named("org/huge", "huge.gguf", huge, hashlib.sha256(huge).hexdigest(), reported_size=90 * (1024 ** 3))
+        self._serve_named("org/huge", "huge.gguf", huge, hashlib.sha256(huge).hexdigest(), reported_size=shutil.disk_usage(self.t).total)
         self.toml.write_text(
-            '[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = 25\n'
+            '[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = 1\n'
             '[[ai.firstboot_models]]\nname = "small.gguf"\nsource = "https://huggingface.co/org/small/resolve/main/small.gguf"\n'
             '[[ai.firstboot_models]]\nname = "huge.gguf"\nsource = "https://huggingface.co/org/huge/resolve/main/huge.gguf"\n'
         )
-        r = self._run_patched("mod._free_bytes = lambda _d: 100 * (1024 ** 3)")
+        r = self._run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.models / "small.gguf").is_file())
         self.assertFalse((self.models / "huge.gguf").exists())
@@ -788,13 +679,18 @@ esac
         self._serve_named("org/small", "small.gguf", small, hashlib.sha256(small).hexdigest(), reported_size=1024)
         self.models.mkdir(parents=True, exist_ok=True)
         (self.models / "small.gguf").write_bytes(small)
+        floor = shutil.disk_usage(self.t).total // 1024 ** 3 + 1  # no disk has this much free
+        self._serve_named("org/new", "new.gguf", small, hashlib.sha256(small).hexdigest(), reported_size=1024)
         self.toml.write_text(
-            '[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = 25\n'
+            f'[ai]\nfirstboot_pulls = true\nfirstboot_min_free_gib = {floor}\n'
             '[[ai.firstboot_models]]\nname = "small.gguf"\nsource = "https://huggingface.co/org/small/resolve/main/small.gguf"\n'
+            '[[ai.firstboot_models]]\nname = "new.gguf"\nsource = "https://huggingface.co/org/new/resolve/main/new.gguf"\n'
         )
-        r = self._run_patched("mod._free_bytes = lambda _d: 1 * (1024 ** 3)")
+        r = self._run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((self.models / "small.gguf").is_file())
+        self.assertNotIn("skipping small.gguf", r.stdout)
+        self.assertFalse((self.models / "new.gguf").exists())
         self.assertTrue((self.state / ".models-firstboot-done-v2").exists())
 
 

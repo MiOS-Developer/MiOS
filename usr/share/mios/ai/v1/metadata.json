@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5754,
-  "total_metadata_entries": 4369,
-  "total_hints": 4363,
-  "total_functions_indexed": 3569,
-  "total_related_links": 9690,
+  "total_files_scanned": 5759,
+  "total_metadata_entries": 4372,
+  "total_hints": 4366,
+  "total_functions_indexed": 3573,
+  "total_related_links": 9700,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -17998,6 +17998,24 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-agent-relay/src/hold.rs",
+      "hint": "The waiting half of an agent launch. The Python launcher prepares a launch, then execs this process in its place (same PID, so pane and receipt witnesses stay valid), which starts the child, waits, records the exit and releases the worker's relay identity. Replaces a 100 MB interpreter that only blocked in wait().",
+      "related": [
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/lib/mios/mios_worker_launch.py",
+        "tools/native/mios-agent-relay/src/main.rs"
+      ],
+      "functions": [
+        "main",
+        "hold",
+        "settle_worker",
+        "wait_code"
+      ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-agent-relay/src/main.rs",
       "hint": "Transactional caller-owned agent mailboxes with leases, idempotent sends and recipient receipts.",
       "related": [
@@ -20486,6 +20504,19 @@
         "host_service_env",
         "seat_pad_name_matches"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-inputd/src/osk.rs",
+      "hint": "`mios-inputd osk serve`: the MiOS glass keyboard's link to the focused text field. It holds the session's",
+      "related": [
+        "usr/share/mios/quickshell/OskBridge.qml",
+        "usr/share/mios/quickshell/Sidebar.qml",
+        "src/runtime.rs (PadRoute)"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -34169,7 +34200,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-podman-gc.service",
-      "hint": "Systemd unit that executes a forced Podman system prune to reclaim disk space from unused images and containers, specifically targeting WSL and non-containerized environments.",
+      "hint": "Weekly removal of untagged leftover images older than a week. Tagged images, containers and networks are never touched.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -35546,7 +35577,7 @@
     },
     {
       "path": "usr/lib/systemd/system/uupd.service.d/50-mios-session-bus.conf",
-      "hint": "Give updater subprocesses a private session bus.",
+      "hint": "Give updater subprocesses a private session bus. An image installed from local storage has",
       "related": [],
       "functions": [],
       "doc": null,
@@ -54179,6 +54210,20 @@
       "related": [
         "usr/share/mios/quickshell/Config.qml",
         "usr/share/mios/quickshell/NotifModel.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/OskBridge.qml",
+      "hint": "The glass keyboard's link to the focused text field: runs `mios-inputd osk serve`, which holds the seat's",
+      "related": [
+        "tools/native/mios-inputd/src/osk.rs",
+        "usr/share/mios/quickshell/Sidebar.qml",
+        "VirtualKeyboard.qml",
+        "Config.qml"
       ],
       "functions": [],
       "doc": null,

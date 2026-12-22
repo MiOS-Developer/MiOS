@@ -31,9 +31,8 @@ BIN="$MIOS_DESKTOP_PORTAL_GECKO_BINARY"
 DEST="${_INCOMING_DEST:-$MIOS_DESKTOP_PORTAL_GECKO_INSTALL_DIR}"
 # One implementation of the stage (sentinel fill, lane mozconfig, branding icons) for the builder
 # and this phase; it needs the product tree, the SSOT and python3-pillow, and fails without them.
-TREE_TOOL="${SCRIPT_DIR}/../usr/libexec/mios/mios-portal-tree"
-[ -f "$TREE_TOOL" ] || TREE_TOOL=/usr/libexec/mios/mios-portal-tree
-[ -f "$TREE_TOOL" ] || { mios_err "mios-portal-tree is missing; the artifact cannot be verified"; exit 1; }
+TREE_TOOL=/usr/libexec/mios/mios-portal-tree
+[ -x "$TREE_TOOL" ] || { mios_err "mios-portal-tree is missing; the artifact cannot be verified"; exit 1; }
 
 # DEST guard: never allow unconstrained or root deletions
 [ -n "${DEST:-}" ] || { mios_err "DEST is empty"; exit 1; }
@@ -113,12 +112,12 @@ TARBALL="${RUN}/${PKG}"
 
 # The artifact's stage must equal the stage of the CURRENT product tree, and its install overlay
 # the staged install/ (bidirectional; no Pillow, no tree or no stage.json -> fail).
-python3 -I "$TREE_TOOL" verify-stage --stage "${RUN}/stage.json" --overlay "${RUN}/install-overlay" \
+"$TREE_TOOL" verify-stage --stage "${RUN}/stage.json" --overlay "${RUN}/install-overlay" \
     || { mios_err "Stage hash check failed: ${RUN} was not built from the current src/mios-portal"; exit 1; }
 
 ROOT_OWNED=()
 [ "$(id -u)" -ne 0 ] || ROOT_OWNED=(--root-owned)
-_verify_install() { python3 -I "$TREE_TOOL" verify-install --run "$RUN" --dest "$DEST" --binary "$BIN" "${ROOT_OWNED[@]}"; }
+_verify_install() { "$TREE_TOOL" verify-install --run "$RUN" --dest "$DEST" --binary "$BIN" "${ROOT_OWNED[@]}"; }
 # Replacing an identical tree would only make an open browser ask for a restart.
 if [ "${MIOS_LIVE_APPLY:-0}" = 1 ] && [ -d "$DEST" ] && _verify_install >/dev/null 2>&1; then
     mios_ok "${NAME} ${VERSION} is already installed in ${DEST}"

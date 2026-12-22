@@ -6,6 +6,10 @@ version.workspace = true
 edition.workspace = true
 description = "Fast native enforcement gate for the NO-HARDCODE law (Law 7)"
 
+# The same program as a library, so its host binary ([build.native.folded]) can run it.
+[lib]
+path = "src/main.rs"
+
 [dependencies]
 regex.workspace = true
 toml.workspace = true
