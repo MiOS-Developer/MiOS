@@ -14003,6 +14003,11 @@ rust_builder   = "docker.io/library/rust:slim"
 # The publisher follows the repository owner. The pull ref above stays on
 # the released target until the new tag is published and operator-key verified.
 name           = "ghcr.io/mios-developer/mios"
+# Repositories whose `tag` is published and operator-key verified. `ref` and the
+# devcontainer FROM default must name one of them (tools/ci-suites.py
+# image_release_violations). Add a new `name` here only after an anonymous pull of
+# name:tag succeeds and its signature verifies; only then may `ref` move to it.
+released       = ["ghcr.io/mios-developer/mios"]
 tag            = "latest"
 local_tag      = "localhost/mios:latest"
 dev_local_tag  = "localhost/mios-devcontainer:latest"
