@@ -8,7 +8,18 @@ Each section is the body of one former per-task test file, moved here without
 edits and wrapped in a function so its helpers and constants keep their names.
 """
 from __future__ import annotations
+import os
+import subprocess
 import unittest
+
+
+def _tool(name, *args, **options):
+    """Run a tool that is built into miosd; skip the calling case when there is no build."""
+    launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools/lib/miosd.sh")
+    done = subprocess.run([launcher, name, *map(str, args)], capture_output=True, text=True, timeout=60, **options)
+    if done.returncode == 127:
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
 
 
 def _adopt(tag, classes):
@@ -238,6 +249,18 @@ def _section_task_1694():
             self.toml(built='[]')
             self.assertEqual(run_gate(self.root).returncode, 1)
 
+        def test_link_to_a_declared_built_binary_resolves_and_other_links_do_not(self):
+            self.unit("a.service", "ExecStart=/usr/libexec/mios/a")
+            link = os.path.join(self.root, "usr/libexec/mios/a")
+            for target, built, code in (("../../bin/miosd", '["miosd"]', 0), ("../../bin/miosd", "[]", 1),
+                                        ("../../bin/other", '["miosd"]', 1), ("miosd", '["miosd"]', 1)):
+                with self.subTest(target=target, built=built):
+                    os.symlink(target, link)
+                    self.toml(built=built)
+                    r = run_gate(self.root)
+                    os.remove(link)
+                    self.assertEqual(r.returncode, code, r.stdout)
+
         def test_missing_built_list_and_empty_subject_fail(self):
             self.tool("a")
             self.unit("a.service", "ExecStart=/usr/libexec/mios/a")
@@ -375,25 +398,12 @@ def _section_task_1736():
     SANCTIONED = "#!/usr/bin/env python3"
 
 
-    def first_line(rel):
-        with open(os.path.join(ROOT, rel), "rb") as f:
-            return f.readline().decode().rstrip("\r\n")
-
-
     def run_check(root):
         env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root)
         return subprocess.run(["bash", GATE, CHECK], env=env, capture_output=True, text=True)
 
 
     class ShebangTests(unittest.TestCase):
-        def test_two_tools_use_sanctioned_shebang(self):
-            for t in ("mios-cdp-fetch", "mios-smart-resize"):
-                self.assertEqual(first_line("usr/libexec/mios/" + t), SANCTIONED)
-
-        def test_no_venv_interpreter_in_the_two_shebangs(self):
-            for t in ("mios-cdp-fetch", "mios-smart-resize"):
-                self.assertNotIn(".venv", first_line("usr/libexec/mios/" + t))
-
         def _scratch(self, shebang):
             tmp = tempfile.TemporaryDirectory()
             self.addCleanup(tmp.cleanup)
@@ -532,7 +542,10 @@ def _section_task_1772():
     import asyncio
     import json
     import os
+    import pathlib
+    import shutil
     import sys
+    import tempfile
     import unittest
     from unittest import mock
 
@@ -586,9 +599,8 @@ def _section_task_1772():
 
     class NoDynamicExec(unittest.TestCase):
         def test_clean_modules(self):
-            for p in (os.path.join(AP, "mios_codemode.py"),
-                      os.path.join(ROOT, "usr/libexec/mios/mios-coderun-codemode")):
-                self.assertEqual(cm.find_dynamic_exec(open(p).read()), [], p)
+            p = os.path.join(AP, "mios_codemode.py")
+            self.assertEqual(cm.find_dynamic_exec(open(p).read()), [], p)
 
         def test_planted_violation_detected(self):
             self.assertEqual(cm.find_dynamic_exec("x = eval(code)\n"), [(1, "eval")])
@@ -622,8 +634,75 @@ def _section_task_1772():
             self.assertIn("refusing", why)
 
 
+    class Runner(unittest.TestCase):
+        """mios-coderun-codemode with a stand-in podman that records its calls and runs nothing."""
+
+        def setUp(self):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            self.dir = pathlib.Path(tmp.name)
+            self.podman = self.dir / "podman"
+            self.podman.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "with open(os.environ['PODMAN_LOG'], 'a') as log:\n"
+                "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "print(os.environ['PODMAN_RUNNING'] if sys.argv[1] == 'container' else 'from the sandbox')\n")
+            self.podman.chmod(0o755)
+            self.log = self.dir / "log"
+            self.work = self.dir / "work"
+            self.marker = self.dir / "ran-on-the-host"
+
+        def run_code(self, session, lang, code, podman=None, running="true", settings="enable = true",
+                     required="true"):
+            toml = self.dir / "mios.toml"
+            toml.write_text(f"[code_mode]\n{settings}\n[migration]\ncodemode_require_sandbox = {required}\n")
+            env = dict(os.environ, HOME=str(self.dir), MIOS_TOML=str(toml), PODMAN_LOG=str(self.log),
+                       PODMAN_RUNNING=running, MIOS_PODMAN_BIN=podman or str(self.podman),
+                       MIOS_CODERUN_SESSION_BIN="mios-no-such-session",
+                       MIOS_CODEMODE_WORKSPACE_ROOT=str(self.work), MIOS_CODERUN_INIT="/usr/local/bin/exec-init")
+            done = _tool("mios-coderun-codemode", "--session", session, "--lang", lang, input=code, env=env)
+            self.assertFalse(self.marker.exists(), "the snippet ran outside the sandbox")
+            calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+            return done.returncode, json.loads(done.stdout), [call for call in calls if call[0] != "container"]
+
+        def test_the_snippet_only_runs_in_its_sandbox_container(self):
+            for session in ("cm-abc", "host", f"x; touch {self.marker}", f"$(touch {self.marker})", "../../other"):
+                for lang, code, tail in (
+                        ("bash", f"touch {self.marker}\n", ["bash", "/work/snippet.sh"]),
+                        ("python", f"open({str(self.marker)!r}, 'w')\n", ["python3", "/work/snippet.py"])):
+                    with self.subTest(session=session, lang=lang):
+                        self.log.unlink(missing_ok=True)
+                        rc, reply, execs = self.run_code(session, lang, code)
+                        sid = cm.session_id(session)
+                        self.assertEqual((rc, reply["ok"], reply["sandboxed"], reply["stdout"]),
+                                         (0, True, True, "from the sandbox\n"))
+                        self.assertEqual(execs, [cm.sandbox_exec_argv(
+                            f"mios-coderun-sandbox-{sid}", lang, tail[1], init="/usr/local/bin/exec-init")[1:]])
+                        self.assertEqual(execs[0][-2:], tail)
+                        self.assertEqual((self.work / sid / tail[1].rpartition("/")[2]).read_text(), code)
+
+        def test_no_running_container_is_a_refusal(self):
+            rc, reply, execs = self.run_code("s", "bash", f"touch {self.marker}\n", running="false")
+            self.assertEqual((rc, reply["ok"], execs), (126, False, []))
+            self.assertIn("refusing unsandboxed run", reply["error"])
+
+        def test_no_podman_is_a_refusal_with_the_gate_on_or_off(self):
+            for required, reason in (("true", "refusing to run model code"), ("false", "podman sandbox unavailable")):
+                with self.subTest(required=required):
+                    rc, reply, execs = self.run_code("s", "bash", f"touch {self.marker}\n", required=required,
+                                                     podman="mios-no-such-podman")
+                    self.assertEqual((rc, reply["ok"], execs), (126, False, []))
+                    self.assertIn(reason, reply["error"])
+                    self.assertFalse(self.work.exists())
+
+        def test_nothing_runs_until_code_mode_is_enabled(self):
+            rc, reply, execs = self.run_code("s", "bash", f"touch {self.marker}\n", settings="enable = false")
+            self.assertEqual((rc, reply["ok"], execs), (0, False, []))
+            self.assertIn("code_mode disabled", reply["error"])
+
+
     class Migration(unittest.TestCase):
-        RUNNER = os.path.join(ROOT, "usr/libexec/mios/mios-coderun-codemode")
         NEW = os.path.join(AP, "mios_pipe/routing/codemode.py")
 
         def test_logic_lives_in_mios_pipe_and_shim_reexports(self):
@@ -632,21 +711,28 @@ def _section_task_1772():
             self.assertIs(cm.sandbox_gate, new.sandbox_gate)
             self.assertNotIn("def sandbox_gate", open(os.path.join(AP, "mios_codemode.py")).read())
 
-        def test_runner_has_no_unwrapped_exec_path(self):
-            src = open(self.RUNNER).read()
-            self.assertIn("cm.sandbox_exec_argv(", src)
-            self.assertIn("cm.sandbox_gate(", src)
-            self.assertNotIn("cm.podman_exec_argv(", src)
-
-        def test_runner_and_module_lint_clean_planted_flagged(self):
-            for f in (self.NEW, self.RUNNER):
-                self.assertEqual(cm.find_dynamic_exec(open(f).read()), [], f)
+        def test_module_lint_clean_planted_flagged(self):
+            self.assertEqual(cm.find_dynamic_exec(open(self.NEW).read()), [], self.NEW)
             self.assertEqual(cm.find_dynamic_exec("x = eval(code)\n")[0][1], "eval")
 
         def test_drift_check_registered_and_runs_lint(self):
             sh = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
             self.assertEqual(sh.count("check_codemode_no_dynamic_exec"), 3)  # call, def, violation prefix
             self.assertIn("find_dynamic_exec", sh)
+
+        def test_drift_check_passes_here_and_names_a_planted_eval(self):
+            gate = [os.path.join(ROOT, "automation/98-drift-checks.sh"), "check_codemode_no_dynamic_exec"]
+            done = subprocess.run(["bash", *gate], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            with tempfile.TemporaryDirectory() as root:
+                package = pathlib.Path(root, os.path.relpath(AP, ROOT))
+                shutil.copytree(AP, package, ignore=shutil.ignore_patterns("__pycache__"))
+                with open(package / "mios_pipe/routing/codemode.py", "a") as source:
+                    source.write("\ndef planted(x):\n    return eval(x)\n")
+                done = subprocess.run(["bash", *gate], env=dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root),
+                                      capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertRegex(done.stdout + done.stderr, r"codemode\.py:\d+ eval\(\)")
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_1772", _section_task_1772())
 
@@ -2231,7 +2317,7 @@ standard library, no database and no network.
         """The mios-db-export CLI, run as a real process on fixture rows."""
 
         def test_cli_present(self):
-            self.assertTrue(CLI.is_file(), f"CLI missing: {CLI}")
+            self.assertEqual(CLI.resolve(), (REPO / "usr/bin/miosd").resolve())
 
         def setUp(self):
             import tempfile
@@ -2244,9 +2330,7 @@ standard library, no database and no network.
             self.fixture.write_text(json.dumps(self.rows))
 
         def run_cli(self, *args):
-            import subprocess, sys
-            return subprocess.run([sys.executable, str(CLI), *map(str, args)],
-                                  capture_output=True, text=True, timeout=60)
+            return _tool("mios-db-export", *args)
 
         def export(self):
             r = self.run_cli("export", "--out", self.out, "--fixture", self.fixture)
@@ -2299,6 +2383,18 @@ standard library, no database and no network.
             self.fixture.write_text('{"not": "a list"}')
             r = self.run_cli("check", "--file", self.out, "--fixture", self.fixture)
             self.assertEqual(r.returncode, 2)
+
+        def test_gate_passes_in_sync_and_reports_an_edited_export(self):
+            self.export()
+            env = dict(os.environ, MIOS_DB_EXPORT_FIXTURE=str(self.fixture), MIOS_DB_EXPORT_FILE=str(self.out))
+            gate = ["bash", str(DRIFT_SH), "check_db_ssot_export"]
+            r = subprocess.run(gate, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("in sync", r.stdout)
+            self.out.write_text(self.out.read_text().replace('"mios"', '"edited"'))
+            r = subprocess.run(gate, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("DRIFT divergent", r.stdout + r.stderr)
 
 
     class TestDriftHook(unittest.TestCase):

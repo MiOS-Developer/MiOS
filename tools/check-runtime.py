@@ -1113,7 +1113,9 @@ def es_check(root: str, built: set) -> tuple:
                 target = m.group(3)
                 sub = target[len("/usr/libexec/mios/"):]
                 full = os.path.join(root, target.lstrip("/"))
-                if sub in built:
+                # A tool compiled into miosd is a tracked link to usr/bin/miosd, which only the image build fills.
+                linked = os.path.relpath(os.path.realpath(full), os.path.join(os.path.realpath(root), "usr/bin"))
+                if sub in built or (os.path.islink(full) and linked in built):
                     continue
                 if not os.path.exists(full):
                     bad.append("%s:%d %s=%s dangling (no %s and not in [unit_projection].built_libexec)" % (rel, num, m.group(1), target, target.lstrip("/")))
