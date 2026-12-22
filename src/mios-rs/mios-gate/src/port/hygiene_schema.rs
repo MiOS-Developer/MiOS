@@ -1,10 +1,9 @@
 // AI-hint: Two hygiene checks: every Rust crate has a test that asserts something or is registered as untested, and every SQL table in schema-init.sql has a declared consumer or is registered as unconsumed.
 // AI-related: src/mios-rs/mios-gate/src/port/support.rs, usr/share/mios/mios.toml, usr/share/mios/postgres/schema-init.sql
-use super::support::{at, ssot, text_lossy, Check};
+use super::support::{at, is_tracked, ssot, text_lossy, Check};
 use regex::{escape, Regex};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const CHECKS: &[super::Named] = &[
     ("rust-test-coverage", |ctx| {
@@ -198,26 +197,6 @@ fn rust_test_coverage(root: &Path) -> Result<Check, String> {
     ))
 }
 
-/// Whether git's index carries `rel`, which survives the worktree copy going away.
-fn is_tracked(root: &Path, rel: &str) -> Result<bool, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "--", rel])
-        .output()
-        .map_err(|e| format!("git could not be run in {}: {e}", root.display()))?;
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(format!(
-            "git ls-files failed in {} (exit {}): {}",
-            root.display(),
-            out.status.code().unwrap_or(-1),
-            if why.is_empty() { "no message" } else { &why }
-        ));
-    }
-    Ok(!out.stdout.trim_ascii().is_empty())
-}
-
 /// None when `rel` is a tracked code file addressing `table` in SQL position (under any schema
 /// qualifier) or as a quoted name; else the reason it does not count.
 fn not_a_consumer(root: &Path, rel: &str, table: &str) -> Result<Option<&'static str>, String> {
@@ -345,148 +324,277 @@ fn schema_consumers(root: &Path) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        for (rel, body) in files {
-            let path = tmp.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        }
-        for args in [&["init", "-q"][..], &["add", "-A"]] {
-            let git = Command::new("git")
-                .arg("-C")
-                .arg(tmp.path())
-                .args(args)
-                .status();
-            assert!(git.unwrap().success());
-        }
-        tmp
-    }
-
-    const TOML: &str = "usr/share/mios/mios.toml";
-    const TESTED: &str = "#[test]\nfn t() { assert_eq!(f(\")\"), 1); }\n";
+    use super::super::support::{
+        fixture::{verify, Do, Do::*, Row},
+        SSOT,
+    };
+    use super::{CHECKS, SCHEMA};
 
     #[test]
-    fn a_crate_asserting_only_literals_counts_as_untested() {
-        let tmp = tree(&[
-            (TOML, "[rust]\nmax_untested_crates = 0\n[rust.untested_crates]\n\"tools/native/b\" = \"tiny\"\n"),
-            ("src/mios-rs/a/Cargo.toml", ""),
-            ("src/mios-rs/a/src/lib.rs", "#[test]\nfn t() { assert!(true, \"f(x)\"); }\n"),
-            ("tools/native/b/Cargo.toml", ""),
-            ("tools/native/b/src/target/lib.rs", TESTED),
-        ]);
-        assert_eq!(
-            rust_test_coverage(tmp.path()).unwrap().findings,
-            [
-                "src/mios-rs/a ships 2 source line(s) and not one test; cargo test reports ok for it regardless",
-                "tools/native/b is registered as untested but now has tests -- remove the entry and lower the ceiling",
-                "untested crates 1 > ceiling 0",
-            ]
+    fn untested_crates_and_dead_tables_are_named() {
+        const TESTED: &str = "#[test]\nfn t() { assert_eq!(f(\")\"), 1); }\n";
+        const CRATES: &str = "rust-test-coverage";
+        const TABLES: &str = "schema-consumers";
+        const ONE_CRATE: &[Do] = &[
+            Write("src/mios-rs/a/Cargo.toml", ""),
+            Write("src/mios-rs/a/src/lib.rs", "pub fn dummy() {}\n"),
+            Write("tools/native/x", ""),
+        ];
+        const PLANNED: Do = Write(
+            SSOT,
+            "[schema]\nunconsumed = [{ table = \"ghost\", reason = \"planned\" }]\n",
         );
-    }
-
-    #[test]
-    fn tested_and_registered_crates_are_clean() {
-        let tmp = tree(&[
-            (TOML, "[rust]\nmax_untested_crates = 1\n[rust.untested_crates]\n\"tools/native/b\" = \"tiny\"\n"),
-            ("src/mios-rs/a/Cargo.toml", ""),
-            ("src/mios-rs/a/tests/t.rs", TESTED),
-            ("tools/native/b/Cargo.toml", ""),
-        ]);
-        let check = rust_test_coverage(tmp.path()).unwrap();
-        assert!(check.findings.is_empty(), "{check:?}");
-        assert_eq!(
-            check.summary,
-            "2 crate(s); 1 untested and registered (ceiling 1)"
-        );
-    }
-
-    #[test]
-    fn a_missing_workspace_reason_or_ceiling_is_named() {
-        let tmp = tree(&[
-            (TOML, "[rust.untested_crates]\n\"src/mios-rs/a\" = \" \"\n"),
-            ("src/mios-rs/a/Cargo.toml", ""),
-        ]);
-        assert_eq!(
-            rust_test_coverage(tmp.path()).unwrap().findings,
-            [
-                "workspace tools/native is missing -- the gate has nothing to inspect",
-                "src/mios-rs/a is registered as untested with no reason",
-                "[rust] has no max_untested_crates -- an absent ceiling is a broken ratchet, not an open one",
-            ]
-        );
-        std::fs::remove_file(tmp.path().join("src/mios-rs/a/Cargo.toml")).unwrap();
-        assert_eq!(
-            rust_test_coverage(tmp.path()).unwrap().findings,
-            ["no crate was inspected -- an empty scan reports the same green as a clean one"]
-        );
-    }
-
-    #[test]
-    fn a_source_that_cannot_be_read_is_not_a_verdict() {
-        let tmp = tree(&[
-            (TOML, "[rust]\nmax_untested_crates = 0\n"),
-            ("src/mios-rs/a/Cargo.toml", ""),
-            ("tools/native/x", ""),
-        ]);
-        std::fs::create_dir(tmp.path().join("src/mios-rs/a/src")).unwrap();
-        std::os::unix::fs::symlink("gone", tmp.path().join("src/mios-rs/a/src/lib.rs")).unwrap();
-        assert!(rust_test_coverage(tmp.path()).is_err());
-    }
-
-    #[test]
-    fn dead_misdeclared_and_stale_tables_are_named() {
-        let tmp = tree(&[
-            (TOML, "[schema]\nunconsumed = [{ table = \"live\" }, { table = \"gone\" }]\n"),
+        const GHOST: Do = Write(SCHEMA, "CREATE TABLE IF NOT EXISTS ghost (id bigint);\n");
+        const GHOST_IS_DEAD: &str = "ghost has no reader and no writer declared -- add a `-- consumer: ghost <file>` line to schema-init.sql, drop it, or record it in [schema].unconsumed with a reason";
+        const LIVE: &[Do] = &[
+            Write(SSOT, "[schema]\nunconsumed = [{ table = \"planned\" }]\n"),
+            Write(SCHEMA, "CREATE TABLE live (id int);\nCREATE TABLE \"planned\" (id int);\n-- consumer: live a.py\n"),
+            Write("a.py", "t = \"live\"\n"),
+        ];
+        // Both dead tables collide with text elsewhere: a common word in prose and in the SQL of an
+        // undeclared file, and a nonsense name in a comment.
+        const COLLIDING: &str = "CREATE SCHEMA IF NOT EXISTS x;\nCREATE TABLE IF NOT EXISTS x.live_t (id int);\nCREATE TABLE IF NOT EXISTS items (id int);\nCREATE TABLE IF NOT EXISTS zqxvk9 (id int);\n-- consumer: x.live_t usr/libexec/reader.py\n";
+        const READER: Do = Write("usr/libexec/reader.py", "# list items from the queue; zqxvk9 is only in a comment\nq = \"SELECT c.id FROM x.users u JOIN x.live_t c ON c.id = u.id\"\nother = \"SELECT * FROM items_view; UPDATE items SET id = 1\"\n");
+        const BOTH: Do = Write(SSOT, "[schema]\nunconsumed = [{ table = \"items\", reason = \"t\" }, { table = \"zqxvk9\", reason = \"t\" }]\n");
+        const REFUSED: Do = Write(".git", "broken");
+        let with_ghost = format!("{COLLIDING}-- consumer: ghost usr/libexec/reader.py\n");
+        let rows: &[Row] = &[
             (
-                SCHEMA,
-                "CREATE TABLE IF NOT EXISTS live (id int);\ncreate table s.word (id int);\nCREATE TABLE dead (id int);\nCREATE TABLE echo (id int);\n\
-                 -- consumer: live lib/a.py\n-- consumer: s.word lib/a.py\n-- consumer: echo lib/gen.sh\n-- consumer: other lib/a.py\n\
-                 -- consumer: echo lib/none.py\n-- consumer: echo lib/a.md\n",
+                "literals alone, a marker alone and an assertion alone prove nothing",
+                CRATES,
+                &[&[
+                    Write(SSOT, "[rust]\nmax_untested_crates = 0\n[rust.untested_crates]\n\"tools/native/b\" = \"tiny\"\n"),
+                    Write("src/mios-rs/a/Cargo.toml", ""),
+                    Write("src/mios-rs/a/src/lib.rs", "#[test]\nfn t() { assert!(true, 'x', \"f(x)\" // why\n); }\n"),
+                    Write("src/mios-rs/c/Cargo.toml", ""),
+                    Write("src/mios-rs/c/src/lib.rs", "#[test]\nfn t() {}\n"),
+                    Write("src/mios-rs/d/Cargo.toml", ""),
+                    Write("src/mios-rs/d/src/lib.rs", "fn t() { assert!(x); }\n"),
+                    Write("tools/native/b/Cargo.toml", ""),
+                    Write("tools/native/b/src/target/lib.rs", TESTED),
+                ]],
+                &[],
+                &[
+                    "src/mios-rs/a ships 3 source line(s) and not one test; cargo test reports ok for it regardless",
+                    "src/mios-rs/c ships 2 source line(s) and not one test; cargo test reports ok for it regardless",
+                    "src/mios-rs/d ships 1 source line(s) and not one test; cargo test reports ok for it regardless",
+                    "tools/native/b is registered as untested but now has tests -- remove the entry and lower the ceiling",
+                    "untested crates 3 > ceiling 0",
+                ],
             ),
-            ("lib/a.py", "word = 1\nq = 'select * from public.live'\n"),
-            ("lib/a.md", "'echo'\n"),
-            ("lib/gen.sh", "# GENERATED IN FULL from usr/share/mios/mios.toml\nT='echo'\n"),
-        ]);
-        assert_eq!(
-            schema_consumers(tmp.path()).unwrap().findings,
-            [
-                "consumer manifest: lib/a.py for s.word does not address the table in a SQL keyword position or as a quoted name",
-                "consumer manifest: lib/gen.sh for echo is generated from mios.toml, so it only echoes the SSOT",
-                "consumer manifest names other, which schema-init.sql does not declare",
-                "consumer manifest: lib/none.py for echo is not tracked",
-                "consumer manifest: lib/a.md for echo is a doc/config/schema surface, which mentions a table without consuming it",
-                "live is in [schema].unconsumed but now HAS a consumer -- remove its entry; the register only shrinks",
-                "dead has no reader and no writer declared -- add a `-- consumer: dead <file>` line to schema-init.sql, drop it, or record it in [schema].unconsumed with a reason",
-                "[schema].unconsumed names gone, which schema-init.sql no longer declares -- drop the entry",
-            ]
-        );
-    }
-
-    #[test]
-    fn consumed_and_registered_tables_are_clean_until_the_schema_is_deleted() {
-        let tmp = tree(&[
-            (TOML, "[schema]\nunconsumed = [{ table = \"planned\" }]\n"),
             (
-                SCHEMA,
-                "CREATE TABLE live (id int);\nCREATE TABLE planned (id int);\n-- consumer: live a.py\n",
+                "every kind of test, and a registered crate",
+                CRATES,
+                &[&[
+                    Write(SSOT, "[rust]\nmax_untested_crates = 1\n[rust.untested_crates]\n\"tools/native/b\" = \"tiny\"\n"),
+                    Write("src/mios-rs/a/Cargo.toml", ""),
+                    Write("src/mios-rs/a/tests/t.rs", TESTED),
+                    Write("src/mios-rs/c/Cargo.toml", ""),
+                    Write("src/mios-rs/c/src/lib.rs", "#[tokio::test]\nasync fn t() { assert_ne!(f(), 1); }\n"),
+                    Write("src/mios-rs/d/Cargo.toml", ""),
+                    Write("src/mios-rs/d/benches/b.rs", "#[rstest]\nfn t() { assert_matches!(f(), 1); }\n"),
+                    Write("src/mios-rs/notes.md", ""),
+                    Write("tools/native/b/Cargo.toml", ""),
+                ]],
+                &[],
+                &["clean: 4 crate(s); 1 untested and registered (ceiling 1)"],
             ),
-            ("a.py", "t = \"live\"\n"),
-        ]);
-        let check = schema_consumers(tmp.path()).unwrap();
-        assert!(check.findings.is_empty(), "{check:?}");
-        assert_eq!(
-            check.summary,
-            "every schema table has a consumer (tables=2 registered-unconsumed=1)"
-        );
-        std::fs::remove_file(tmp.path().join(SCHEMA)).unwrap();
-        assert_eq!(
-            schema_consumers(tmp.path()).unwrap().findings,
-            ["usr/share/mios/postgres/schema-init.sql is tracked but declares no CREATE TABLE -- the gate's whole subject is missing, which is not a pass"]
-        );
-        std::fs::write(tmp.path().join(TOML), "schema = 1\n").unwrap();
-        assert!(schema_consumers(tmp.path()).is_err());
+            (
+                "a registered crate above the ceiling",
+                CRATES,
+                &[ONE_CRATE, &[Write(SSOT, "[rust]\nmax_untested_crates = 0\nuntested_crates = { \"src/mios-rs/a\" = \"tiny\" }\n")]],
+                &[],
+                &["untested crates 1 > ceiling 0"],
+            ),
+            (
+                "no reason, no ceiling, no second workspace",
+                CRATES,
+                &[&[
+                    Write(SSOT, "[rust.untested_crates]\n\"src/mios-rs/a\" = \" \"\n"),
+                    Write("src/mios-rs/a/Cargo.toml", ""),
+                ]],
+                &[],
+                &[
+                    "workspace tools/native is missing -- the gate has nothing to inspect",
+                    "src/mios-rs/a is registered as untested with no reason",
+                    "[rust] has no max_untested_crates -- an absent ceiling is a broken ratchet, not an open one",
+                ],
+            ),
+            (
+                "no crate at all",
+                CRATES,
+                &[&[Write(SSOT, ""), Write("src/mios-rs/a/src/lib.rs", TESTED)]],
+                &[],
+                &["no crate was inspected -- an empty scan reports the same green as a clean one"],
+            ),
+            (
+                "a source that cannot be read",
+                CRATES,
+                &[ONE_CRATE, &[Write(SSOT, "[rust]\nmax_untested_crates = 9\n"), Link("src/mios-rs/a/src/lib.rs", "gone")]],
+                &[],
+                &["cannot run: <root>/src/mios-rs/a/src/lib.rs: No such file or directory (os error 2)"],
+            ),
+            (
+                "a register that is not a table",
+                CRATES,
+                &[ONE_CRATE, &[Write(SSOT, "[rust]\nuntested_crates = 1\n")]],
+                &[],
+                &["cannot run: [rust].untested_crates is not a table"],
+            ),
+            (
+                "a ceiling that is not a number",
+                CRATES,
+                &[ONE_CRATE, &[Write(SSOT, "[rust]\nmax_untested_crates = \"9\"\n")]],
+                &[],
+                &["cannot run: [rust].max_untested_crates is not an integer"],
+            ),
+            (
+                "no mios.toml for the crates",
+                CRATES,
+                &[ONE_CRATE],
+                &[],
+                &["cannot run: <root>/usr/share/mios/mios.toml: No such file or directory (os error 2)"],
+            ),
+            (
+                "dead, misdeclared and stale tables",
+                TABLES,
+                &[&[
+                    Write(SSOT, "[schema]\nunconsumed = [{ table = \"live\" }, { table = \"gone\" }]\n"),
+                    Write(
+                        SCHEMA,
+                        "CREATE TABLE IF NOT EXISTS live (id int);\ncreate table s.word (id int);\nCREATE TABLE dead (id int);\nCREATE TABLE echo (id int);\n\
+                         -- consumer: live lib/a.py\n-- consumer: s.word lib/a.py\n-- consumer: echo lib/gen.sh\n-- consumer: other lib/a.py\n\
+                         -- consumer: echo lib/none.py\n-- consumer: echo lib/a.md\n-- consumer: echo lib/unread.py\n\
+                         -- consumer: echo usr/share/doc/a.py\n-- consumer: echo usr/share/mios/postgres/schema-init.sql\n",
+                    ),
+                    Write("lib/a.py", "word = 1\nq = 'select * from public.live'\n"),
+                    Write("lib/a.md", "'echo'\n"),
+                    Write("lib/gen.sh", "# GENERATED IN FULL from usr/share/mios/mios.toml\nT='echo'\n"),
+                    Write("lib/unread.py", "'echo'\n"),
+                    Write("usr/share/doc/a.py", "'echo'\n"),
+                ]],
+                &[Remove("lib/unread.py")],
+                &[
+                    "consumer manifest: lib/a.py for s.word does not address the table in a SQL keyword position or as a quoted name",
+                    "consumer manifest: lib/gen.sh for echo is generated from mios.toml, so it only echoes the SSOT",
+                    "consumer manifest names other, which schema-init.sql does not declare",
+                    "consumer manifest: lib/none.py for echo is not tracked",
+                    "consumer manifest: lib/a.md for echo is a doc/config/schema surface, which mentions a table without consuming it",
+                    "consumer manifest: lib/unread.py for echo cannot be read",
+                    "consumer manifest: usr/share/doc/a.py for echo is a doc/config/schema surface, which mentions a table without consuming it",
+                    "consumer manifest: usr/share/mios/postgres/schema-init.sql for echo is a doc/config/schema surface, which mentions a table without consuming it",
+                    "live is in [schema].unconsumed but now HAS a consumer -- remove its entry; the register only shrinks",
+                    "dead has no reader and no writer declared -- add a `-- consumer: dead <file>` line to schema-init.sql, drop it, or record it in [schema].unconsumed with a reason",
+                    "[schema].unconsumed names gone, which schema-init.sql no longer declares -- drop the entry",
+                ],
+            ),
+            (
+                "a consumed and a registered table",
+                TABLES,
+                &[LIVE],
+                &[],
+                &["clean: every schema table has a consumer (tables=2 registered-unconsumed=1)"],
+            ),
+            (
+                "names used elsewhere do not make a table live",
+                TABLES,
+                &[&[Write(SSOT, "[schema]\nunconsumed = []\n"), Write(SCHEMA, COLLIDING), READER]],
+                &[],
+                &["items has no reader and no writer declared*", "zqxvk9 has no reader and no writer declared*"],
+            ),
+            (
+                "those tables once registered",
+                TABLES,
+                &[&[BOTH, Write(SCHEMA, COLLIDING), READER]],
+                &[],
+                &["clean: every schema table has a consumer (tables=3 registered-unconsumed=2)"],
+            ),
+            (
+                "a declared consumer that never names its table",
+                TABLES,
+                &[&[BOTH, Write(SCHEMA, COLLIDING), Write("usr/libexec/reader.py", "print('nothing here')\n")]],
+                &[],
+                &["consumer manifest: usr/libexec/reader.py for x.live_t does not address the table in a SQL keyword position or as a quoted name"],
+            ),
+            (
+                "a consumer of a table that is not declared",
+                TABLES,
+                &[&[BOTH, Write(SCHEMA, &with_ghost), READER]],
+                &[],
+                &["consumer manifest names ghost, which schema-init.sql does not declare"],
+            ),
+            (
+                "a mention in a document or in mios.toml is no consumer",
+                TABLES,
+                &[&[
+                    Write(SSOT, "# policy mentions ghost\n[schema]\nunconsumed = [{ table = \"\" }, { reason = \"ghost\" }]\n"),
+                    GHOST,
+                    Write("usr/share/doc/mios/notes.md", "the ghost table is planned\n"),
+                ]],
+                &[],
+                &[GHOST_IS_DEAD],
+            ),
+            (
+                "a projection that echoes the register leaves the table registered",
+                TABLES,
+                &[&[
+                    PLANNED,
+                    GHOST,
+                    Write("automation/lib/globals.sh", "# AI-hint: GENERATED IN FULL from usr/share/mios/mios.toml\nMIOS_SCHEMA_UNCONSUMED_0_TABLE='ghost'\n"),
+                ]],
+                &[],
+                &["clean: every schema table has a consumer (tables=1 registered-unconsumed=1)"],
+            ),
+            (
+                "the tracked schema is gone",
+                TABLES,
+                &[LIVE],
+                &[Remove(SCHEMA)],
+                &["usr/share/mios/postgres/schema-init.sql is tracked but declares no CREATE TABLE -- the gate's whole subject is missing, which is not a pass"],
+            ),
+            (
+                "a checkout that never had the schema",
+                TABLES,
+                &[LIVE],
+                &[Remove(SCHEMA), Git(&["rm", "-q", "--cached", SCHEMA])],
+                &["clean: schema-init.sql declares no tables (partial checkout)"],
+            ),
+            (
+                "git refuses to say whether a consumer is tracked",
+                TABLES,
+                &[LIVE],
+                &[REFUSED],
+                &["cannot run: cannot verify consumer manifest: git ls-files failed in <root> (exit 128): fatal: invalid gitfile format: <root>/.git"],
+            ),
+            (
+                "git refuses to say whether the schema is tracked",
+                TABLES,
+                &[LIVE],
+                &[Remove(SCHEMA), REFUSED],
+                &["cannot run: cannot tell whether usr/share/mios/postgres/schema-init.sql is tracked: git ls-files failed in <root> (exit 128): fatal: invalid gitfile format: <root>/.git"],
+            ),
+            (
+                "[schema] is not a table",
+                TABLES,
+                &[LIVE, &[Write(SSOT, "schema = 1\n")]],
+                &[],
+                &["cannot run: [schema] is not a table"],
+            ),
+            (
+                "a register that is not a list",
+                TABLES,
+                &[LIVE, &[Write(SSOT, "[schema]\nunconsumed = 1\n")]],
+                &[],
+                &["cannot run: [schema].unconsumed is not an array"],
+            ),
+            (
+                "a registered name that is not a string",
+                TABLES,
+                &[LIVE, &[Write(SSOT, "[schema]\nunconsumed = [{ table = 1 }]\n")]],
+                &[],
+                &["cannot run: [schema].unconsumed has a table name that is not a string"],
+            ),
+        ];
+        verify(CHECKS, rows);
     }
 }

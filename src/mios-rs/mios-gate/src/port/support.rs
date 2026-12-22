@@ -116,13 +116,13 @@ pub fn strings(value: &toml::Value, dotted: &str) -> Vec<String> {
         .collect()
 }
 
-/// Tracked paths under `root`; a git error or an empty listing is an error, never a clean scan.
-pub fn tracked(root: &Path, pathspec: &[&str]) -> Result<Vec<String>, String> {
+/// What `git ls-files` prints for `args`.
+fn ls_files(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-files", "-z", "--"])
-        .args(pathspec)
+        .arg("ls-files")
+        .args(args)
         .output()
         .map_err(|e| format!("git could not be run in {}: {e}", root.display()))?;
     if !out.status.success() {
@@ -134,7 +134,18 @@ pub fn tracked(root: &Path, pathspec: &[&str]) -> Result<Vec<String>, String> {
             if why.is_empty() { "no message" } else { &why }
         ));
     }
-    let paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
+    Ok(out.stdout)
+}
+
+/// Whether git's index holds `rel`, which outlasts the worktree copy.
+pub fn is_tracked(root: &Path, rel: &str) -> Result<bool, String> {
+    Ok(!ls_files(root, &["--", rel])?.trim_ascii().is_empty())
+}
+
+/// Tracked paths under `root`; a git error or an empty listing is an error, never a clean scan.
+pub fn tracked(root: &Path, pathspec: &[&str]) -> Result<Vec<String>, String> {
+    let listing = ls_files(root, &[&["-z", "--"], pathspec].concat())?;
+    let paths: Vec<String> = String::from_utf8_lossy(&listing)
         .split('\0')
         .filter(|p| !p.is_empty())
         .map(str::to_owned)
@@ -232,26 +243,7 @@ pub fn present(root: &Path, path: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     let rel = under(path, root);
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "--", &rel])
-        .output()
-        .map_err(|e| {
-            format!(
-                "cannot tell whether {rel} is tracked: git could not be run in {}: {e}",
-                root.display()
-            )
-        })?;
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(format!(
-            "cannot tell whether {rel} is tracked: git ls-files exit {}: {}",
-            out.status.code().unwrap_or(-1),
-            if why.is_empty() { "no message" } else { &why }
-        ));
-    }
-    if out.stdout.iter().all(u8::is_ascii_whitespace) {
+    if !is_tracked(root, &rel).map_err(|e| format!("cannot tell whether {rel} is tracked: {e}"))? {
         return Ok(false);
     }
     Err(format!(
@@ -267,13 +259,29 @@ pub struct Walk<'a> {
 }
 
 /// Every file below `start` in sorted top-down order, not entering WALK_SKIP_DIRS, nested git
-/// repositories or symlinked directories. Unreadable directories are passed over.
+/// repositories or symlinked directories; an error naming every directory that cannot be listed.
+pub fn try_walk(start: &Path, how: Walk) -> Result<Vec<PathBuf>, String> {
+    let (files, unlisted) = walk_tree(start, how);
+    if unlisted.is_empty() {
+        Ok(files)
+    } else {
+        Err(unlisted.join("; "))
+    }
+}
+
+/// `try_walk` passing over the directories that cannot be listed.
 pub fn walk(start: &Path, how: Walk) -> Vec<PathBuf> {
-    fn go(dir: &Path, top: bool, how: Walk, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+    walk_tree(start, how).0
+}
+
+/// The files below `start`, and why each directory that could not be listed was not.
+fn walk_tree(start: &Path, how: Walk) -> (Vec<PathBuf>, Vec<String>) {
+    fn go(dir: &Path, top: bool, how: Walk, out: &mut (Vec<PathBuf>, Vec<String>)) {
+        let listed = std::fs::read_dir(dir).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+        let mut entries = match listed {
+            Ok(entries) => entries,
+            Err(e) => return out.1.push(format!("{}: {e}", dir.display())),
         };
-        let mut entries: Vec<_> = entries.flatten().collect();
         entries.sort_by_key(std::fs::DirEntry::file_name);
         if !top && entries.iter().any(|e| e.file_name() == ".git") {
             return;
@@ -283,7 +291,7 @@ pub fn walk(start: &Path, how: Walk) -> Vec<PathBuf> {
             let path = entry.path();
             // A link to a directory is a directory to os.walk, which then does not follow it.
             if !path.is_dir() {
-                out.push(path);
+                out.0.push(path);
             } else if !path.is_symlink() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
@@ -299,7 +307,7 @@ pub fn walk(start: &Path, how: Walk) -> Vec<PathBuf> {
             go(&sub, false, how, out);
         }
     }
-    let mut out = Vec::new();
+    let mut out = Default::default();
     go(start, true, how, &mut out);
     out
 }
@@ -395,83 +403,362 @@ pub fn repr(value: &toml::Value) -> String {
     }
 }
 
+/// Planted trees, and tables of the outcome wanted from a check on each.
+#[cfg(test)]
+pub mod fixture {
+    use super::*;
+    use crate::port::Named;
+    use std::fs;
+
+    /// One change to a planted tree. `<root>` in a link's target is the tree's own path.
+    #[derive(Clone, Copy)]
+    pub enum Do<'a> {
+        Write(&'a str, &'a str),
+        Bytes(&'a str, &'a [u8]),
+        Link(&'a str, &'a str),
+        Remove(&'a str),
+        Git(&'a [&'a str]),
+    }
+    use Do::*;
+
+    impl Do<'_> {
+        fn apply(&self, root: &Path) {
+            let (Write(rel, _) | Bytes(rel, _) | Link(rel, _) | Remove(rel)) = self else {
+                let Git(args) = self else { return };
+                return git(root, args);
+            };
+            let path = root.join(rel);
+            if fs::remove_file(&path).is_err() {
+                let _ = fs::remove_dir_all(&path);
+            }
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match self {
+                Write(_, body) => fs::write(path, body).unwrap(),
+                Bytes(_, body) => fs::write(path, body).unwrap(),
+                Link(_, to) => {
+                    let to = to.replace("<root>", root.to_str().unwrap());
+                    std::os::unix::fs::symlink(to, path).unwrap();
+                }
+                Remove(_) | Git(_) => {}
+            }
+        }
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let out = Command::new("git").arg("-C").arg(root).args(args).output();
+        assert!(out.unwrap().status.success(), "git {args:?}");
+    }
+
+    /// A checkout tracking `tree`, with `after` applied on top of the index.
+    pub fn planted(tree: &[&[Do]], after: &[Do]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        git(tmp.path(), &["init", "-q"]);
+        for step in tree.iter().copied().flatten() {
+            step.apply(tmp.path());
+        }
+        git(tmp.path(), &["add", "-A"]);
+        for step in after {
+            step.apply(tmp.path());
+        }
+        tmp
+    }
+
+    /// Everything a check says of `root`, written `<root>`: its notes and findings, then why it
+    /// could not run, or its summary when it is clean.
+    pub fn outcome(checks: &[Named], name: &str, root: &Path) -> Vec<String> {
+        let check = checks.iter().find(|c| c.0 == name).unwrap().1;
+        let check = check(&Ctx {
+            root: root.to_owned(),
+            args: Vec::new(),
+        });
+        let clean = check.findings.is_empty().then_some(check.summary);
+        let mut told = check.notes;
+        told.extend(check.findings);
+        told.extend(match check.cannot_run {
+            Some(why) => Some(format!("cannot run: {why}")),
+            None => clean.map(|summary| format!("clean: {summary}")),
+        });
+        let root = root.to_str().unwrap();
+        told.iter().map(|s| s.replace(root, "<root>")).collect()
+    }
+
+    /// Why row `name` fails, if it does. A wanted line ending in `*` is a prefix.
+    pub fn differs(name: &str, got: &[String], want: &[&str]) -> Option<String> {
+        let same = got.len() == want.len()
+            && got
+                .iter()
+                .zip(want)
+                .all(|(g, w)| match w.strip_suffix('*') {
+                    Some(prefix) => g.starts_with(prefix),
+                    None => g == w,
+                });
+        (!same).then(|| format!("[{name}]\n  got  {got:#?}\n  want {want:#?}"))
+    }
+
+    pub fn none_differ(failed: Vec<String>) {
+        let count = failed.len();
+        assert!(count == 0, "{count} row(s) differ:\n{}", failed.join("\n"));
+    }
+
+    /// The row's name, its check, the tree git tracks, the changes on top, the outcome wanted.
+    pub type Row<'a> = (
+        &'a str,
+        &'a str,
+        &'a [&'a [Do<'a>]],
+        &'a [Do<'a>],
+        &'a [&'a str],
+    );
+
+    /// Runs every row, then fails naming each whose outcome is not the one wanted.
+    pub fn verify(checks: &[Named], rows: &[Row]) {
+        let failed = rows.iter().filter_map(|(name, check, tree, after, want)| {
+            let tmp = planted(tree, after);
+            let name = format!("{check}: {name}");
+            differs(&name, &outcome(checks, check, tmp.path()), want)
+        });
+        none_differ(failed.collect());
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fixture::{differs, none_differ, planted, Do, Do::*};
     use super::*;
 
-    #[test]
-    fn a_walk_skips_nested_repositories_and_tool_directories() {
-        let tmp = tempfile::tempdir().unwrap();
-        for file in [
-            "b.txt",
-            "a/x.py",
-            "a/target/y.py",
-            "repo/.git/HEAD",
-            "repo/z.py",
-            ".git/HEAD",
-        ] {
-            let path = tmp.path().join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "").unwrap();
-        }
-        let seen: Vec<_> = walk(tmp.path(), Walk::default())
-            .iter()
-            .map(|p| under(p, tmp.path()))
-            .collect();
-        assert_eq!(seen, ["b.txt", "a/x.py"]);
+    fn listing(found: Vec<PathBuf>, root: &Path) -> String {
+        let found: Vec<_> = found.iter().map(|p| under(p, root)).collect();
+        found.join(" ")
     }
 
-    #[test]
-    fn a_tree_without_git_is_an_error_to_enumerate_and_a_skip_for_presence() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(tracked_modes(tmp.path()).is_err());
-        assert_eq!(present(tmp.path(), &tmp.path().join("gone")), Ok(false));
+    fn shown<T: std::fmt::Debug>(answer: Result<T, String>) -> String {
+        answer.map_or_else(|why| why, |found| format!("{found:?}"))
     }
 
-    #[cfg(unix)]
+    type Ask = fn(&Path) -> String;
+    /// The row's name, the tree git tracks, the changes on top, what is asked, the answer wanted.
+    type Asked<'a> = (&'a str, &'a [Do<'a>], &'a [Do<'a>], Ask, &'a str);
+
     #[test]
-    fn a_dangling_link_counts_only_for_a_name_miosd_answers_to() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (bin, port) = (
-            tmp.path().join("usr/libexec/mios"),
-            tmp.path().join("src/mios-rs/mios-runtime/src/port"),
-        );
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(&port).unwrap();
-        std::fs::write(port.join("a.rs"), "&[(\"known\", main)]").unwrap();
-        std::fs::write(port.join("b.rs"), "const NAME: &str = \"named\";").unwrap();
-        let there = |name: &str, to: &str| {
-            let link = bin.join(name);
-            std::os::unix::fs::symlink(to, &link).unwrap();
-            tool_present(tmp.path(), &link)
+    fn helpers_answer_from_the_tree_or_say_why_not() {
+        const REFUSED: Do = Write(".git", "broken");
+        const TOOLS: &[Do] = &[
+            Write(
+                "src/mios-rs/mios-runtime/src/port/a.rs",
+                "&[(\"known\", main)]",
+            ),
+            Write(
+                "src/mios-rs/mios-runtime/src/port/b.rs",
+                "const NAME: &str = \"named\";",
+            ),
+            Write("bin/own", ""),
+            Link("bin/known", "../../bin/miosd"),
+            Link("bin/named", "../../bin/miosd"),
+            Link("bin/unknown", "../../bin/miosd"),
+        ];
+        let tools: Ask = |root| {
+            let names = ["own", "known", "named", "unknown", "absent"];
+            let there = names.map(|n| tool_present(root, &root.join("bin").join(n)));
+            format!("{there:?}")
         };
-        assert!(there("known", "../../bin/miosd"));
-        assert!(there("named", "../../bin/miosd"));
-        assert!(!there("unknown", "../../bin/miosd"));
-        std::fs::remove_file(bin.join("known")).unwrap();
-        assert!(!there("known", "../../bin/other"));
-        assert!(!tool_present(tmp.path(), &bin.join("absent")));
-    }
-
-    #[test]
-    fn a_byte_order_mark_is_not_toml() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("x.toml");
-        std::fs::write(&path, "\u{feff}a = 1\n").unwrap();
-        assert!(toml_file(&path).is_err());
-    }
-
-    #[test]
-    fn repr_reads_as_python_prints_it() {
-        let v: toml::Value = "a = [1, 2.0, true, \"it's\"]"
-            .parse::<toml::Table>()
-            .unwrap()
-            .into();
-        assert_eq!(repr(&v), "{'a': [1, 2.0, True, \"it's\"]}");
-        let odd = "caf\u{e9}\u{a0}\u{200b}\u{e0b0}\u{f0001}\u{1f600}\u{1f}";
-        assert_eq!(
-            repr_str(odd),
-            "'caf\u{e9}\\xa0\\u200b\\ue0b0\\U000f0001\u{1f600}\\x1f'"
-        );
+        let subject: Ask = |root| shown(present(root, &root.join("a.txt")));
+        let toml: Ask = |root| shown(toml_file(&root.join("a.txt")));
+        const NESTED: &[Do] = &[
+            Write("b.txt", ""),
+            Write("a/x.py", ""),
+            Write("a/target/y.py", ""),
+            Write("a/vendored/tool/y.py", ""),
+            Write("repo/.git/HEAD", ""),
+            Write("repo/z.py", ""),
+            Write(".cargo/registry/y.py", ""),
+            Write(".devloop/scratch/y.py", ""),
+            Write(".conf/c.py", ""),
+            Write("extra/e.py", ""),
+            Link("linked", "a"),
+            Link("dangling", "gone"),
+        ];
+        const ONE: &[Do] = &[Write("a.txt", "a = 1\n")];
+        let rows: &[Asked] = &[
+            (
+                "a walk skips tool directories, nested repositories and linked directories",
+                NESTED,
+                &[],
+                |root| listing(walk(root, Walk::default()), root),
+                "b.txt dangling .conf/c.py a/x.py extra/e.py",
+            ),
+            (
+                "a walk also skips what the caller names",
+                NESTED,
+                &[],
+                |root| {
+                    let how = Walk {
+                        extra_skip: &["extra"],
+                        skip_dotfiles: true,
+                    };
+                    try_walk(root, how).map_or_else(|why| why, |found| listing(found, root))
+                },
+                "b.txt dangling a/x.py",
+            ),
+            (
+                "a directory that cannot be listed fails a complete walk",
+                ONE,
+                &[],
+                |root| shown(try_walk(&root.join("a.txt"), Walk::default())),
+                "<root>/a.txt: Not a directory (os error 20)",
+            ),
+            (
+                "a directory that cannot be listed is passed over by the other",
+                ONE,
+                &[],
+                |root| listing(walk(&root.join("a.txt"), Walk::default()), root),
+                "",
+            ),
+            (
+                "tracked paths under a pathspec",
+                &[Write("keep.py", ""), Write("skip.txt", "")],
+                &[Write("untracked.py", "")],
+                |root| shown(tracked(root, &["*.py"])),
+                "[\"keep.py\"]",
+            ),
+            (
+                "a checkout with nothing tracked",
+                &[],
+                &[],
+                |root| shown(tracked(root, &[])),
+                "git ls-files listed no tracked file in <root>, so nothing would be scanned and the result would be clean for the wrong reason",
+            ),
+            (
+                "a pathspec nothing matches",
+                ONE,
+                &[],
+                |root| shown(tracked(root, &["*.py", "*.sh"])),
+                "git ls-files listed no tracked file in <root> for *.py *.sh, so nothing would be scanned and the result would be clean for the wrong reason",
+            ),
+            (
+                "tracked paths without a checkout",
+                ONE,
+                &[Remove(".git")],
+                |root| shown(tracked(root, &[])),
+                "git ls-files failed in <root> (exit 128): fatal: not a git repository*",
+            ),
+            (
+                "tracked paths when git refuses",
+                ONE,
+                &[REFUSED],
+                |root| shown(tracked(root, &[])),
+                "git ls-files failed in <root> (exit 128): fatal: invalid gitfile format: <root>/.git",
+            ),
+            (
+                "the mode of each tracked node",
+                &[Write("a.txt", ""), Link("b", "a.txt")],
+                &[],
+                |root| shown(tracked_modes(root)),
+                "{\"a.txt\": \"100644\", \"b\": \"120000\"}",
+            ),
+            (
+                "modes with nothing tracked",
+                &[],
+                &[],
+                |root| shown(tracked_modes(root)),
+                "git listed no tracked nodes",
+            ),
+            (
+                "modes without a checkout",
+                ONE,
+                &[Remove(".git")],
+                |root| shown(tracked_modes(root)),
+                "tracked node root is not a Git checkout",
+            ),
+            (
+                "modes when git refuses",
+                ONE,
+                &[REFUSED],
+                |root| shown(tracked_modes(root)),
+                "git cannot enumerate tracked node modes: fatal: invalid gitfile format*",
+            ),
+            ("a subject that is there", ONE, &[], subject, "true"),
+            (
+                "a subject this checkout never had",
+                &[],
+                &[],
+                subject,
+                "false",
+            ),
+            (
+                "a tree that is no checkout",
+                ONE,
+                &[Remove(".git"), Remove("a.txt")],
+                subject,
+                "false",
+            ),
+            (
+                "a tracked subject gone from the worktree",
+                ONE,
+                &[Remove("a.txt")],
+                subject,
+                "a.txt is tracked but missing from the worktree -- the subject of this check is gone, which is not a pass",
+            ),
+            (
+                "a missing subject when git refuses",
+                ONE,
+                &[Remove("a.txt"), REFUSED],
+                subject,
+                "cannot tell whether a.txt is tracked: git ls-files failed in <root> (exit 128): fatal: invalid gitfile format: <root>/.git",
+            ),
+            (
+                "a dangling link counts only for a name miosd answers to",
+                TOOLS,
+                &[],
+                tools,
+                "[true, true, true, false, false]",
+            ),
+            (
+                "a dangling link to another program does not count",
+                TOOLS,
+                &[Link("bin/known", "../../bin/other")],
+                tools,
+                "[true, false, true, false, false]",
+            ),
+            (
+                "TOML",
+                ONE,
+                &[],
+                toml,
+                "Table({\"a\": Integer(1)})",
+            ),
+            (
+                "a byte-order mark is not TOML",
+                &[Write("a.txt", "\u{feff}a = 1\n")],
+                &[],
+                toml,
+                "<root>/a.txt: starts with a byte-order mark",
+            ),
+            (
+                "bytes that are not text",
+                &[Bytes("a.txt", b"a = \"\xff\"")],
+                &[],
+                toml,
+                "<root>/a.txt: invalid utf-8 sequence*",
+            ),
+            (
+                "a value as Python prints it",
+                &[Write("a.txt", "a = [1, 2.0, true, \"it's\"]")],
+                &[],
+                |root| shown(toml_file(&root.join("a.txt")).map(|v| repr(&v))),
+                "\"{'a': [1, 2.0, True, \\\"it's\\\"]}\"",
+            ),
+            (
+                "a string as Python prints it",
+                &[],
+                &[],
+                |_| repr_str("caf\u{e9}\u{a0}\u{200b}\u{e0b0}\u{f0001}\u{1f600}\u{1f}"),
+                "'caf\u{e9}\\xa0\\u200b\\ue0b0\\U000f0001\u{1f600}\\x1f'",
+            ),
+        ];
+        let failed = rows.iter().filter_map(|(name, tree, after, ask, want)| {
+            let tmp = planted(&[tree], after);
+            let got = ask(tmp.path()).replace(tmp.path().to_str().unwrap(), "<root>");
+            differs(name, &[got], &[want])
+        });
+        none_differ(failed.collect());
     }
 }
