@@ -1,6 +1,5 @@
 // AI-hint: Shared helpers for the mios-gate checks ported from Python: check outcome, tree enumeration, SSOT reads and Python-compatible repr.
 // AI-related: src/mios-rs/mios-gate/src/port/mod.rs, tools/mios_tracked.py
-#![allow(dead_code)] // Each check uses the part it needs.
 use crate::Report;
 use std::collections::BTreeMap;
 use std::io;

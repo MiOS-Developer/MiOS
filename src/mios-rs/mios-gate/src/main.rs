@@ -191,7 +191,7 @@ fn main() -> ExitCode {
             "--allow-tree-only" => allow_tree_only = true,
             "--census" => census = true,
             "-h" | "--help" => {
-                print!("{USAGE}also: {}\n", port::names().join(", "));
+                println!("{USAGE}also: {}", port::names().join(", "));
                 return ExitCode::from(EXIT_CLEAN);
             }
             other if check.is_none() && !other.starts_with('-') => {

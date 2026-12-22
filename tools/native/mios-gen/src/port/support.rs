@@ -1,6 +1,5 @@
 // AI-hint: Shared helpers for generators ported from Python: root lookup, file reads, atomic writes, and the --check comparison.
 // AI-related: tools/native/mios-gen/src/port/mod.rs
-#![allow(dead_code)] // Each generator uses the part it needs.
 use std::path::{Path, PathBuf};
 
 /// The checkout to work on: MIOS_DRIFT_ROOT or MIOS_ROOT, else the nearest directory above the
