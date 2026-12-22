@@ -399,7 +399,11 @@ fn selinux_enabled() -> bool {
 
 /// Bind with the socket labelled for the broker, so containers need no access to unconfined peers.
 /// `attr` is this thread's procfs attribute directory.
-fn bind_labelled(attr: &Path, path: &Path) -> Outcome<UnixListener> {
+fn bind_labelled(
+    attr: &Path,
+    path: &Path,
+    bind: impl FnOnce(&Path) -> io::Result<UnixListener>,
+) -> Outcome<UnixListener> {
     let context = |name: &str| fs::read_to_string(attr.join(name));
     let (current, previous) = context("current")
         .and_then(|current| Ok((current, context("sockcreate")?)))
@@ -411,7 +415,7 @@ fn bind_labelled(attr: &Path, path: &Path) -> Outcome<UnixListener> {
     let select = |context: &str| fs::write(attr.join("sockcreate"), context);
     select(&format!("{user}:object_r:{SOCKET_TYPE}:s0"))
         .map_err(|e| format!("cannot select the coderun broker socket SELinux type: {e}"))?;
-    let bound = UnixListener::bind(path);
+    let bound = bind(path);
     // A zero-length write never reaches the kernel; a newline is what clears the attribute.
     if let Err(error) = select(if previous.is_empty() { "\n" } else { &previous }) {
         if bound.is_ok() {
@@ -467,7 +471,9 @@ fn serve(session: &str) -> Outcome<()> {
     let _ = fs::remove_file(&socket);
     let interrupt = interrupts()?;
     let listener = if selinux_enabled() {
-        bind_labelled(Path::new("/proc/thread-self/attr"), &socket)?
+        bind_labelled(Path::new("/proc/thread-self/attr"), &socket, |path| {
+            UnixListener::bind(path)
+        })?
     } else {
         UnixListener::bind(&socket)?
     };
@@ -600,6 +606,8 @@ mod tests {
 
     #[test]
     fn a_child_is_bounded_in_output_and_time() {
+        // SAFETY: no handler is installed. A shell starts background jobs with SIGINT ignored, and children inherit that.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
         let long = Duration::from_secs(20);
         let Ended::Exited(code, [out, err]) =
             sh("yes | head -c 300000; echo e >&2; exit 3", long, 4)
@@ -619,26 +627,69 @@ mod tests {
         assert!(matches!(ended, Ended::TimedOut) && began.elapsed() < Duration::from_secs(3));
     }
 
+    const CONTEXT: &str = "unconfined_u:unconfined_r:unconfined_t:s0\0";
+
     #[test]
     fn the_socket_is_labelled_and_the_context_restored() {
         let dir = tempfile::tempdir().unwrap();
         let (attr, socket) = (dir.path(), dir.path().join("s"));
-        fs::write(attr.join("sockcreate"), "").unwrap();
-        assert!(bind_labelled(attr, &socket).is_err() && !socket.exists());
-        fs::write(
-            attr.join("current"),
-            "unconfined_u:unconfined_r:unconfined_t:s0\0",
-        )
+        let create = attr.join("sockcreate");
+        let now = || fs::read_to_string(&create).unwrap();
+        fs::write(&create, "").unwrap();
+        let unread = bind_labelled(attr, &socket, |_| panic!("bound without a context"));
+        assert!(unread.is_err());
+        fs::write(attr.join("current"), CONTEXT).unwrap();
+        let label = "unconfined_u:object_r:mios_coderun_broker_socket_t:s0";
+        bind_labelled(attr, &socket, |path| {
+            assert_eq!(now(), label);
+            UnixListener::bind(path)
+        })
         .unwrap();
-        bind_labelled(attr, &socket).unwrap();
-        assert_eq!(fs::read_to_string(attr.join("sockcreate")).unwrap(), "\n");
+        assert_eq!(now(), "\n");
         // A failed bind restores the context too.
-        fs::write(attr.join("sockcreate"), "previous").unwrap();
-        assert!(bind_labelled(attr, &socket).is_err());
-        assert_eq!(
-            fs::read_to_string(attr.join("sockcreate")).unwrap(),
-            "previous"
-        );
+        fs::write(&create, "previous").unwrap();
+        let failed = bind_labelled(attr, &socket, |path| {
+            assert_eq!(now(), label);
+            UnixListener::bind(path)
+        });
+        assert!(failed.is_err());
+        assert_eq!(now(), "previous");
+    }
+
+    #[test]
+    fn a_missing_policy_type_stops_the_broker_before_it_has_a_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let attr = dir.path();
+        fs::write(attr.join("current"), CONTEXT).unwrap();
+        // Readable, but every write fails, as for a type the policy does not know.
+        std::os::unix::fs::symlink("/proc/version", attr.join("sockcreate")).unwrap();
+        let refused = bind_labelled(attr, &attr.join("s"), |_| panic!("bound unlabelled"));
+        let why = refused.unwrap_err().to_string();
+        assert!(why.starts_with("cannot select the coderun broker"), "{why}");
+    }
+
+    #[test]
+    fn a_context_that_cannot_be_restored_closes_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let (attr, socket) = (dir.path(), dir.path().join("s"));
+        fs::write(attr.join("current"), CONTEXT).unwrap();
+        fs::write(attr.join("sockcreate"), "").unwrap();
+        let mut peer = None;
+        let refused = bind_labelled(attr, &socket, |path| {
+            let listener = UnixListener::bind(path)?;
+            peer = Some(UnixStream::connect(path)?);
+            fs::remove_file(attr.join("sockcreate"))?;
+            fs::create_dir(attr.join("sockcreate"))?;
+            Ok(listener)
+        });
+        let why = refused.unwrap_err().to_string();
+        assert!(why.starts_with("cannot restore the caller"), "{why}");
+        assert!(!socket.exists());
+        // A queued peer is dropped once the listener is closed; until then its read would time out.
+        let mut peer = peer.unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let ended = peer.read(&mut [0]);
+        assert!(!matches!(&ended, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
     }
 
     #[test]
