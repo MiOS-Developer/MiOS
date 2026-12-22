@@ -32,7 +32,7 @@ mios-service-core = { path = "../mios-service-core" }
 mios-unit-gen = { path = "../mios-unit-gen" }
 
 # The programs built into this one ([build.native.folded]).
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 mios-ai-config = { path = "../mios-ai-config" }
 mios-bake-plan = { path = "../mios-bake-plan" }
 mios-render-quadlets = { path = "../mios-render-quadlets" }

@@ -2510,7 +2510,9 @@ dependencies = [
 name = "mios-launch"
 version = "0.3.0"
 dependencies = [
+ "mios-resolver",
  "mios-service-core",
+ "mios-wallpaperd",
  "serde_json",
  "windows-sys 0.61.2",
 ]

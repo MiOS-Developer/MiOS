@@ -2495,13 +2495,14 @@ expose_bin = true
 compat_dirs = []
 
 # Host program -> programs built into it. On Linux each folded name ships as a link to its host at every
-# path its category lists, and the host runs the program it was started as. Windows still builds them apart.
+# path its category lists, and the host runs the program it was started as. On Windows it is a hard link
+# NAME.exe beside its host.
 [build.native.folded]
 miosd = [
   "mios-browser", "mios-compositor-exec", "mios-diagnostics", "mios-displays", "mios-edge-status",
   "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-mcp-runner", "mios-mok", "mios-open-terminal-shell",
   "mios-pip-gravity", "mios-probe", "mios-resolver", "mios-security-enroll", "mios-shot", "mios-ssh-ca",
-  "mios-task", "mios-toml-get",
+  "mios-task", "mios-toml-get", "mios-wallpaperd",
 ]
 mios-gate = [
   "mios-aiplane-lint", "mios-ascii-sweep", "mios-comment-lex", "mios-drift-runner", "mios-hardcode-lint",
@@ -2512,6 +2513,11 @@ mios-gen = [
   "generate-names-registry", "mios-ai-config", "mios-bake-plan", "mios-render-quadlets",
   "mios-template-compile", "mios-unit-gen",
 ]
+
+# Windows only, and first there: the programs it alone has, and those another host carries on it.
+[build.native.folded_windows]
+mios-launch = ["mios-wallpaperd"]
+miosd = ["mios-pc-control"]
 
 # Named routes remain one static executable, with public and FHS compatibility links.
 [build.native.aliases.mios-build-status]

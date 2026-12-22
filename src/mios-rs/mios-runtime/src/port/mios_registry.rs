@@ -847,7 +847,7 @@ mod tests {
         );
         assert_eq!(
             sent().get("statements").unwrap().dumps(false, true),
-            r#"[{"params": ["k", "global"], "sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL"}, {"params": ["x'); DROP TABLE t;--", "global", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"], "sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)"}]"#
+            r#"[{"sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL", "params": ["k", "global"]}, {"sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)", "params": ["x'); DROP TABLE t;--", "global", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"]}]"#
         );
         // Without an embedding the memory is still stored.
         let down = server(500, "{}");

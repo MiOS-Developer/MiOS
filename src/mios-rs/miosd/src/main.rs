@@ -15,7 +15,7 @@ mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod env;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod folded;
 mod summary;
 mod drift;
@@ -2126,7 +2126,7 @@ fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
         return code;
     }
