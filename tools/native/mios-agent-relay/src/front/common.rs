@@ -517,6 +517,19 @@ pub fn server_command() -> (String, String) {
     )
 }
 
+/// Probes inference and renders provider settings.
+pub const AI_CONFIG: &str = "/usr/bin/mios-ai-config";
+/// The native program beside this server, else the INSTALLED one.
+pub fn native_helper(installed: &str) -> PathBuf {
+    let name = installed.rsplit('/').next().unwrap_or(installed);
+    let beside = Path::new(&server_command().1).with_file_name(name);
+    if beside.is_file() {
+        beside
+    } else {
+        installed.into()
+    }
+}
+
 /// `subprocess.run(cmd, input=…, capture_output=True, timeout=…)` for a command with its own env or cwd.
 /// Without `input`, stdin stays as the caller set it.
 pub fn capture(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Res<Finished> {
@@ -626,6 +639,17 @@ pub fn unported() -> ! {
     unimplemented!("this part of the front door is not ported yet")
 }
 
+/// DOTTED in the mios.toml of this checkout.
+#[cfg(test)]
+pub fn vendor(dotted: &str) -> Json {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../usr/share/mios/mios.toml"
+    );
+    let data: toml::Value = std::fs::read_to_string(file).unwrap().parse().unwrap();
+    need(&from_toml(&data), dotted).unwrap().clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,13 +678,16 @@ mod tests {
     #[test]
     fn a_command_that_holds_its_output_ends_at_the_timeout() {
         // The second leaves a process behind that keeps the pipe open.
-        for (script, ms) in [("exec sleep 9", 40), ("sleep 5 & echo done", 300)] {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", script]);
+        for (argv, ms) in [
+            (&["sleep", "9"][..], 40),
+            (&["sh", "-c", "sleep 5 & echo done"], 300),
+        ] {
+            let mut cmd = Command::new(argv[0]);
+            cmd.args(&argv[1..]);
             let start = Instant::now();
             let end = capture(cmd, None, Duration::from_millis(ms));
             let timed_out = matches!(end, Err(Fail::Timeout(_)));
-            assert!(timed_out && start.elapsed().as_secs() < 3, "{script}");
+            assert!(timed_out && start.elapsed().as_secs() < 3, "{argv:?}");
         }
     }
 }

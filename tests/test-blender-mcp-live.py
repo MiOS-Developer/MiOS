@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: LIVE opt-in test (MIOS_LIVE_NESTED=1) of the caller's Blender Lab MCP inside an owned nested MiOS PiP session: the installed Blender GUI runs as a Wayland client of the nested compositor with its add-on bridge on a private loopback port, and the actual mios-mcp-server federates [mcp.servers.blender] for MCP round trips (scene summary, in-process Wayland/session facts, window screenshot); the round-trip session lists from the cached catalog and starts blmcp on its first call. Negative controls: before Blender starts and after it exits the same tool returns a connection error. Primary compositor: read-only queries only.
-# AI-related: tests/test-blender-mcp-real.py, usr/lib/mios/mios_mcp_federation.py, usr/libexec/mios/mios-mcp-server, usr/share/doc/mios/blender-mcp.md, tools/native/mios-gen/src/nested_session.rs
+# AI-related: tests/test-blender-mcp-real.py, usr/lib/mios/mios_mcp_federation.py, tools/native/mios-agent-relay/src/front/federation.rs, usr/share/doc/mios/blender-mcp.md, tools/native/mios-gen/src/nested_session.rs
 
 import asyncio
 import atexit

@@ -807,6 +807,7 @@ fn release_workspace_slot(bridge: &Bridge, slot: &Json) -> Res<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     const START: &str = r##"( case "$TMUX_PANE" in %*) ;; *) exit 69;; esac; [ "$(tmux display-message -p -t "$TMUX_PANE" '#{pane_id}')" = "$TMUX_PANE" ] || exit 69; trap "##;
     const CLEAR: &str = r#"'for _mios_opt in @mios-agent-kind @mios-agent-role @mios-agent-state @mios-workspace-task-id @mios-workspace-task-tag @mios-workspace-task-title; do tmux set-option -pqu -t "$TMUX_PANE" "$_mios_opt" || :; done' EXIT; "#;
@@ -876,7 +877,93 @@ mod tests {
         }
         assert!(refusal(&odd, r#"{"agent":"a","task":"x","branch":"b"}"#).contains("unclosed"));
 
-        let plan = plan(&args(r#"{"agent":"plain","task":"x"}"#), &cli).unwrap();
+        // The shipped catalogue: a cloud row starts by its own name, not by its template's program.
+        let cli = vendor("agent_cli");
+        for (call, words) in [
+            (
+                r#"{"agent":"claude","task":"run unit tests"}"#,
+                "claude -p 'run unit tests' )",
+            ),
+            (
+                r#"{"agent":"codex","task":"run build"}"#,
+                "codex exec 'run build' )",
+            ),
+            (
+                r#"{"agent":"gemini","task":"summarize logs"}"#,
+                "gemini -p 'summarize logs' -o json --approval-mode default )",
+            ),
+            (
+                r#"{"agent":"agy","task":"audit gates"}"#,
+                "agy -p 'audit gates' --output-format json )",
+            ),
+            (
+                r#"{"agent":"claude","task":"--version"}"#,
+                "claude --version )",
+            ),
+            (r#"{"agent":"codex","task":"-v"}"#, "codex -v )"),
+            (
+                r#"{"agent":"claude-cloud","task":"analyze repo","branch":"cloud/analysis"}"#,
+                "claude-cloud --cloud 'analyze repo' )",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"fix bug","branch":"cloud/bugfix","env_id":"prod-env"}"#,
+                "codex-cloud cloud exec --env prod-env 'fix bug' )",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task","branch":"cloud/purpose-123"}"#,
+                "codex-cloud cloud exec --env ${CODEX_ENV_ID:-default} 'do task' )",
+            ),
+            (
+                r#"{"agent":"jules","task":"refactor module","branch":"cloud/refactor","repo":"org/repo"}"#,
+                "jules remote new --repo org/repo --session 'refactor module' )",
+            ),
+            (
+                r#"{"agent":"jules","task":"refactor","branch":"cloud/safe","repo":"evil/repo; rm -rf /"}"#,
+                "jules remote new --repo 'evil/repo; rm -rf /' --session refactor )",
+            ),
+            (
+                r#"{"agent":"gh-agent-task","task":"deploy check","branch":"cloud/deploy","base":"main","repo":"org/repo"}"#,
+                "gh-agent-task agent-task create 'deploy check' -b main -R org/repo )",
+            ),
+        ] {
+            let given = args(call);
+            let command = plan(&given, &cli)
+                .unwrap()
+                .command(1, "/usr/bin/mios agent", None);
+            assert!(
+                command.ends_with(&format!(" && /usr/bin/mios agent {words}")),
+                "{command}"
+            );
+            let branch = given.s("branch");
+            let named = format!("export GIT_BRANCH={branch} MIOS_BRANCH={branch} ");
+            assert_eq!(command.contains(&named), !branch.is_empty(), "{command}");
+        }
+        for (call, text) in [
+            (
+                r#"{"agent":"nonexistent-bot","task":"do work"}"#,
+                "not in the SSOT CLI catalog",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task","branch":"main"}"#,
+                "requires an isolated branch matching",
+            ),
+            (
+                r#"{"agent":"claude-cloud","task":"do task","branch":"feat/my-feature"}"#,
+                "requires an isolated branch matching",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task","branch":"cloud/"}"#,
+                "requires an isolated branch matching",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task"}"#,
+                "requires an isolated branch matching",
+            ),
+        ] {
+            assert!(refusal(&cli, call).contains(text), "{call}");
+        }
+
+        let plan = plan(&args(r#"{"agent":"claude","task":"x"}"#), &cli).unwrap();
         for (data, status, key, text) in [
             (
                 r#"{"exitCode":0,"output":"\u001b[31mred\u001b[0m\u001b]0;t\u0007"}"#,
@@ -954,6 +1041,61 @@ mod tests {
         assert_eq!(live.rows().len(), 1);
         let row = obj! { "slot" => 2, "paneId" => "%3", "size" => "80x24", "empty" => true };
         assert_eq!(reserved, [row]);
+    }
+
+    /// Only an owned, clean folder that the caller's CLI trusts gets a plan. HOME belongs to the
+    /// process, so this runs again in a child of its own.
+    #[test]
+    fn a_worktree_needs_the_trust_of_its_cli() {
+        if let Some(repo) = env("NESTED_TEST_REPO") {
+            let cli = vendor("agent_cli");
+            let link = format!("{repo}-link");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            let dirt = format!("{repo}/dirty.txt");
+            for (agent, folder, dirty, trusted) in [
+                ("codex", &repo, false, true),
+                ("opencode", &repo, false, true),
+                ("agy", &repo, false, false),
+                ("vibe", &repo, false, false),
+                ("opencode", &link, false, false),
+                ("opencode", &repo, true, false),
+                ("codex", &repo, true, false),
+            ] {
+                if dirty {
+                    std::fs::write(&dirt, "x").unwrap();
+                }
+                let call = obj! { "agent" => agent, "task" => "run", "worktree" => folder.clone() };
+                let row = format!("{agent} {folder} dirty={dirty}");
+                match plan(&call, &cli) {
+                    Ok(plan) => {
+                        let command = plan.command(1, "/usr/bin/mios agent", None);
+                        let enters = command.contains(&format!("cd {folder} && "));
+                        assert!(trusted && enters, "{row}: {command}");
+                    }
+                    Err(error) => {
+                        let told = error.to_string().starts_with("folder_trust_unverified: ");
+                        assert!(!trusted && told, "{row}: {error}");
+                    }
+                }
+            }
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        let (home, repo) = (base.join("home"), base.join("repo"));
+        let mut made = Command::new("sh");
+        made.args(["-c", r#"set -e; umask 022; mkdir "$2"; git init -q "$2"
+git -C "$2" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m base
+umask 077; mkdir -p "$1/.codex"; printf '[projects."%s"]\ntrust_level = "trusted"\n' "$2" > "$1/.codex/config.toml""#, "sh"]);
+        assert!(made.arg(&home).arg(&repo).status().unwrap().success());
+        let own = "front::nested::tests::a_worktree_needs_the_trust_of_its_cli";
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", own])
+            .envs([("HOME", &home), ("NESTED_TEST_REPO", &repo)])
+            .output()
+            .unwrap();
+        let told = text(&done.stdout);
+        assert!(done.status.success() && told.contains("1 passed"), "{told}");
     }
 
     #[test]

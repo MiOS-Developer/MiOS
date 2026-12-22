@@ -739,6 +739,23 @@ mod tests {
         left.sort();
         assert_eq!(names(directory), left);
 
+        // What a killed publisher left under this pid would stop a file named by the pid, not ours.
+        let stale = format!(".agents-{}.{}.tmp", uid(), std::process::id());
+        fs::write(directory.join(&stale), "partial").unwrap();
+        let taken = fs::File::create_new(directory.join(&stale)).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(
+            publish_frame(&frame, directory).unwrap(),
+            directory.join(&left[0])
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join(&left[0])).unwrap(),
+            expected
+        );
+        left.push(stale);
+        left.sort();
+        assert_eq!(names(directory), left);
+
         let missing = publish_frame(&frame, &directory.join("absent")).unwrap_err();
         assert_eq!(reason(&missing), "No such file or directory");
         assert_eq!(
