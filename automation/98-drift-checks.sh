@@ -2340,6 +2340,17 @@ check_version_ssot() {
         _violation "version SSOT: mios.toml [meta].mios_version is empty/unparseable"
         return
     fi
+    # task_2059: the Rust port covers VERSION, Containerfiles, os-release and Cargo manifests; the bash body below is the fallback.
+    local _vc_bin="" _vc_rust=0
+    if grep -qE '^use_rust_version_check[[:space:]]*=[[:space:]]*true' "$toml" 2>/dev/null; then
+        _vc_bin="$(native_bin mios-version-check "${MIOS_VERSION_CHECK_BIN:-}")" || _vc_bin=""
+        if [[ -n "$_vc_bin" ]]; then
+            _vc_rust=1
+            bad+="$(MIOS_DRIFT_ROOT="$ROOT" "$_vc_bin" 2>&1 >/dev/null | grep -E '^    ' || true)"
+            [[ -n "$bad" ]] && bad+=$'\n'
+        fi
+    fi
+    if (( ! _vc_rust )); then
     [[ "$vfile" != "$ssot" ]] && bad+="    VERSION file = [$vfile], expected [$ssot]"$'\n'
 
     local _cf _cv
@@ -2376,6 +2387,7 @@ check_version_ssot() {
     fi
 
     bad+="$(_cargo_manifest_version_drift "$ROOT" "$ssot")"
+    fi
 
     # Ported to the native gate (ADR-0021), beside doc_refs. No python fallback:
     # certifying a program other than the one that runs is itself the defect.
