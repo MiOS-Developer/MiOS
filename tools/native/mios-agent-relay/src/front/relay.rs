@@ -509,6 +509,7 @@ mod tests {
             ("a/b", "file", "service", Ok(at("service/a/b"))),
             // These exist but nobody can write there, like a hardened unit's view of the caller's home.
             ("proc/sys", "/", "file", Ok("/proc/sys".into())),
+            ("proc/sys", "/", "/proc/self/root", Ok("/proc/sys".into())),
             ("proc/sys", "/", "service", Ok(at("service/proc/sys"))),
         ] {
             let row = format!("{relative} in {state} or {service}");

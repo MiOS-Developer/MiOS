@@ -16,7 +16,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
 _SSOT_PATH = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
 _DEVCONTAINER_PATH = os.path.join(_ROOT, ".devcontainer", "devcontainer.json")
-_USR_BIN_MIOS = os.path.join(_ROOT, "usr", "bin", "mios")
+_NATIVE = os.path.join(_ROOT, "tools", "lib", "native.sh")
 _MIOS_RS_DIR = os.path.join(_ROOT, "src", "mios-rs")
 
 
@@ -29,6 +29,7 @@ def _find_miosd_binary() -> str:
             raise AssertionError(f"MIOS_MIOSD_BIN={override} is not an executable miosd")
         return override
     candidates = [
+        os.path.join(os.environ.get("MIOS_NATIVE_BIN_DIR", ""), "miosd"),
         os.path.join(_MIOS_RS_DIR, "target", "debug", "miosd.exe"),
         os.path.join(_MIOS_RS_DIR, "target", "debug", "miosd"),
         os.path.join(_ROOT, "usr", "libexec", "mios", "miosd"),
@@ -495,14 +496,23 @@ class TestRdeEngine(unittest.TestCase):
         self.assertIn("--dry-run", res.stdout)
 
     def test_cli_verb_dispatch_registration(self):
-        """Positive Control: Verify usr/bin/mios registers 'rde' in KNOWN_VERBS."""
-        self.assertTrue(os.path.isfile(_USR_BIN_MIOS))
-        with open(_USR_BIN_MIOS, "r", encoding="utf-8") as f:
-            script_text = f.read()
+        """Positive Control: Verify `mios rde` lists itself and runs `miosd rde`."""
+        installed = os.path.join(self.temp_dir, "usr/libexec/mios")
+        os.makedirs(installed)
+        os.symlink(os.path.abspath(self.miosd_bin), os.path.join(installed, "miosd"))
+        env = {**os.environ, "MIOS_ROOT": self.temp_dir}
+        env.pop("MIOS_DRIFT_ROOT", None)
 
-        self.assertIn('"rde"', script_text)
-        self.assertIn('["/usr/libexec/mios/miosd", "rde"]', script_text)
-        self.assertIn("mios rde", script_text)
+        def run(*argv):
+            return subprocess.run(argv, capture_output=True, text=True, env=env)
+
+        mios = ("bash", _NATIVE, "mios-agent-relay", "run", "mios")
+        listed = run(*mios, "help")
+        self.assertIn("mios rde", listed.stdout + listed.stderr)
+        audit = ("rde", "--root", _ROOT, "audit", "--json")
+        direct, through = run(self.miosd_bin, *audit), run(*mios, *audit)
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        self.assertEqual((through.returncode, through.stdout), (0, direct.stdout), through.stderr)
 
     # -------------------------------------------------------------------------
     # NEGATIVE CONTROLS (Gating & Taint Prevention)
