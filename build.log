@@ -1,8 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:23:50Z ===
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-keepalive.service' → '/usr/lib/systemd/system/mios-wsl-keepalive.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-bootc-switch.service' → '/usr/lib/systemd/system/mios-bootc-switch.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-gpu-status.service' → '/usr/lib/systemd/system/mios-gpu-status.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-edge-vm-tuning.service' → '/usr/lib/systemd/system/mios-edge-vm-tuning.service'.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:24:35Z ===
 Created symlink '/etc/systemd/system/multi-user.target.wants/hermes-worker.path' → '/usr/lib/systemd/system/hermes-worker.path'.
 Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ttyd-bash.service' → '/usr/lib/systemd/system/mios-ttyd-bash.service'.
 Created symlink '/etc/systemd/system/timers.target.wants/mios-userdb-render.timer' → '/usr/lib/systemd/system/mios-userdb-render.timer'.
@@ -299,3 +295,7 @@ Nothing to do.
 [99-postcheck] Validate sysusers.d login users have fixed UIDs
 [99-postcheck] OK All login-shell sysusers entries have fixed UIDs
 [99-postcheck] Validate sysusers.d UID:GID resolves to a created group
+[99-postcheck] OK All u-line GIDs resolve via cross-file g-lines or /etc/group
+[99-postcheck] Validate tmpfiles.d uses /run
+[99-postcheck] OK Tmpfiles.d entries use canonical /run paths
+[99-postcheck] Validate MiOS systemd unit syntax
