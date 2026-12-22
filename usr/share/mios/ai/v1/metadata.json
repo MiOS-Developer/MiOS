@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5763,
-  "total_metadata_entries": 4376,
-  "total_hints": 4370,
+  "total_files_scanned": 5764,
+  "total_metadata_entries": 4377,
+  "total_hints": 4371,
   "total_functions_indexed": 3565,
-  "total_related_links": 9717,
+  "total_related_links": 9723,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -37043,7 +37043,7 @@
         "setUp",
         "tearDown",
         "test_rechunk_roundtrip",
-        "test_signed_rechunk",
+        "test_only_the_private_key_can_sign",
         "TestRechunkDelta"
       ],
       "doc": null,
@@ -41091,9 +41091,10 @@
     },
     {
       "path": "usr/libexec/mios/mios-oci-delta-apply",
-      "hint": "stub",
+      "hint": "Rebuilds an OCI layout from the previous one and a delta bundle, and only from a bundle whose manifest carries a valid Ed25519 signature: the manifest pins every block by hash, so the signature covers the whole image. Exits 1 and writes nothing to import on any mismatch.",
       "related": [
-        "stub"
+        "usr/libexec/mios/build/mios-rechunk",
+        "usr/libexec/mios/mios-oci-delta-service.sh"
       ],
       "functions": [],
       "doc": null,
@@ -41102,8 +41103,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-oci-delta-service.sh",
-      "hint": "GAP-5 (task_50) edge distribution wrapper",
-      "related": [],
+      "hint": "Applies a signed image delta bundle and stages the rebuilt image with bootc. Off unless [converge.image].rechunk_enable is true; without the public key ([converge.image].delta_public_key) it refuses before it downloads anything.",
+      "related": [
+        "usr/libexec/mios/mios-oci-delta-apply",
+        "usr/lib/systemd/system/mios-oci-delta-apply.service"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -53726,6 +53730,19 @@
         "automation/01-system-files-overlay.sh",
         "automation/99-postcheck.sh",
         "TASKS.jsonl task_3413",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/remote-gateway-multiarch-tags.xml.md",
+      "hint": "Primary-source prompt for whether the remote-desktop gateway images MiOS",
+      "related": [
+        "usr/share/mios/mios.toml [image.sidecars] guacamole guacd [build.bake] core list",
+        "automation/lib/globals.sh MIOS_GUACAMOLE_IMAGE MIOS_GUACD_IMAGE MIOS_BUILD_BAKE_CORE",
         ".prompts/README.md"
       ],
       "functions": [],

@@ -1373,6 +1373,8 @@ _mios_input MIOS_CONVERGE_GATEWAY_QUEUE_MAXSIZE MIOS_CONV_GATEWAY_QUEUE_MAXSIZE 
 : "${MIOS_CONVERGE_GATEWAY_QUEUE_MAXSIZE:=64}"
 _mios_input MIOS_CONVERGE_GATEWAY_WORKER_CONCURRENCY MIOS_CONV_GATEWAY_WORKER_CONCURRENCY || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_CONVERGE_GATEWAY_WORKER_CONCURRENCY:=4}"
+_mios_input MIOS_CONVERGE_IMAGE_DELTA_PUBLIC_KEY MIOS_CONV_IMAGE_DELTA_PUBLIC_KEY || { return 1 2>/dev/null || exit 1; }
+: "${MIOS_CONVERGE_IMAGE_DELTA_PUBLIC_KEY:=/etc/mios/keys/image-delta.pub}"
 _mios_input MIOS_CONVERGE_IMAGE_DISTROLESS_BASE MIOS_CONV_IMAGE_DISTROLESS_BASE || { return 1 2>/dev/null || exit 1; }
 : "${MIOS_CONVERGE_IMAGE_DISTROLESS_BASE:=localhost/mios-base:latest}"
 _mios_input MIOS_CONVERGE_IMAGE_DISTROLESS_ENABLE MIOS_CONV_IMAGE_DISTROLESS_ENABLE || { return 1 2>/dev/null || exit 1; }
@@ -1407,6 +1409,7 @@ _mios_input MIOS_CONVERGE_MEMORY_SQLITE_VEC_ENABLE MIOS_CONV_MEMORY_SQLITE_VEC_E
 [ -n "${MIOS_CONV_GATEWAY_MODE+x}" ] || MIOS_CONV_GATEWAY_MODE="${MIOS_CONVERGE_GATEWAY_MODE:-}"
 [ -n "${MIOS_CONV_GATEWAY_QUEUE_MAXSIZE+x}" ] || MIOS_CONV_GATEWAY_QUEUE_MAXSIZE="${MIOS_CONVERGE_GATEWAY_QUEUE_MAXSIZE:-}"
 [ -n "${MIOS_CONV_GATEWAY_WORKER_CONCURRENCY+x}" ] || MIOS_CONV_GATEWAY_WORKER_CONCURRENCY="${MIOS_CONVERGE_GATEWAY_WORKER_CONCURRENCY:-}"
+[ -n "${MIOS_CONV_IMAGE_DELTA_PUBLIC_KEY+x}" ] || MIOS_CONV_IMAGE_DELTA_PUBLIC_KEY="${MIOS_CONVERGE_IMAGE_DELTA_PUBLIC_KEY:-}"
 [ -n "${MIOS_CONV_IMAGE_DISTROLESS_BASE+x}" ] || MIOS_CONV_IMAGE_DISTROLESS_BASE="${MIOS_CONVERGE_IMAGE_DISTROLESS_BASE:-}"
 [ -n "${MIOS_CONV_IMAGE_DISTROLESS_ENABLE+x}" ] || MIOS_CONV_IMAGE_DISTROLESS_ENABLE="${MIOS_CONVERGE_IMAGE_DISTROLESS_ENABLE:-}"
 [ -n "${MIOS_CONV_IMAGE_MCP_POOL_ENABLE+x}" ] || MIOS_CONV_IMAGE_MCP_POOL_ENABLE="${MIOS_CONVERGE_IMAGE_MCP_POOL_ENABLE:-}"
@@ -1597,6 +1600,7 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 [ -n "${MIOS_DEPLOYMENT_CLOUD_GCE_IMAGE_REF_PATTERN+x}" ] || MIOS_DEPLOYMENT_CLOUD_GCE_IMAGE_REF_PATTERN='^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_INSTANCE:=mios-gce}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_MACHINE_TYPE:=n2-standard-8}"
+: "${MIOS_DEPLOYMENT_CLOUD_GCE_MASK_EXTRA:=fapolicyd.service}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_NM_MAC_DROPIN:=/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_NODE_AUTH_KEY_FILE:=/etc/mios/secrets/tailscale-authkey}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_ACCEPT_DNS:=true}"
@@ -1605,6 +1609,7 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_HOSTNAME:=mios-gce}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_MODE:=kernel}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_SHIELDS_UP:=false}"
+: "${MIOS_DEPLOYMENT_CLOUD_GCE_PROFILE:=edge}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_REBASE_STAMP:=/etc/mios-cloud/rebased}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_SSH_USER:=core}"
 : "${MIOS_DEPLOYMENT_CLOUD_GCE_ZONE:=us-central1-a}"
@@ -3311,6 +3316,8 @@ is *also* a local, self-hosted, agentic AI operating system.
 : "${MIOS_EDGE_ANDROID_TETHER_PREFIX_LEN:=30}"
 : "${MIOS_EDGE_ANDROID_TETHER_PROTOCOL_PREFERENCE:=ncm,rndis}"
 : "${MIOS_EDGE_ANDROID_TETHER_RNDIS_PRODUCT_IDS:=18d1:4ee3,18d1:4ee4}"
+: "${MIOS_EDGE_MASKED:=mios-ai-pod.service,mios-agents.service,mios-agent-pipe.socket,mios-agent-pipe.service,mios-mcp.service,mios-mcp-gateway.service,mios-policy-arbiter.service,mios-hermes-tail.service,mios-hermes-firstboot.service,hermes-worker-firstboot.service,mios-primary-inference-proof.service,mios-primary-inference-proof.timer,mios-whisper.service,mios-piper.service,mios-models-firstboot.service,mios-models-firstboot.timer,mios-ai-firstboot.service,mios-embed-backfill.timer,mios-skills-miner.timer,mios-doc-distill.timer,mios-aios-refresh.service,mios-suggestion-refresh.timer,mios-agent-share.service,mios-cron-director.service,miosd.service,mios-pgvector.service,mios-pgvector-copy.timer,mios-pgvector-optimize.timer,mios-pgvector-backup.timer,mios-backup-pgvector.timer,mios-webtools-pod.service,mios-webtools-redis.service,mios-webtools-crawl4ai.service,mios-webtools-firecrawl-api.service,mios-webtools-firecrawl-worker.service,mios-webtools-firstboot.service,mios-guacd.service,mios-guacamole.service,mios-rdp-firewall.service,mios-vnc-firewall.service,mios-stream-firewall.service,mios-sunshine-login.timer,mios-compositor.service,mios-sync-theme.service,mios-console-theme.service,mios-dashboard-issue.service,mios-dashboard-issue.timer,mios-adguard.service,mios-adguard-firstboot.service,mios-registry.service,mios-registry-config.service,mios-forge.service,mios-forge-firstboot.service,mios-forgejo-runner-firstboot.service,mios-git-root-init.service,mios-pxe-hub.service,mios-headscale.service,mios-headscale-firstboot.service,mios-otelcol.service,mios-micro-image.service,mios-sys-env-refresh.service,mios-sys-env-refresh.timer,pmcd.service,pmlogger.service,pmie.service,pmproxy.service,pmlogger_farm.service,pmie_farm.service,sysstat.service,sysstat-collect.timer,sysstat-summary.timer,sysstat-rotate.timer,plocate-updatedb.timer}"
+: "${MIOS_EDGE_MASKED_VM:=usbguard.service,mios-usb-approvals.timer,mios-vfio-setup.service,mios-sriov-init.service,mios-gpu-detect.service,mios-gpu-roles.service,mios-gpu-status.service,mios-cdi-detect.service,mios-thermald.service,mios-luks-enroll.service,mios-luks-rotate.timer,mios-mok-enroll.service,mios-module-signing-cert.service,rasdaemon.service,lm_sensors.service,mios-ras-check.timer,raid-check.timer,mios-libvirtd-setup.service,ublue-os-libvirt-workarounds.service,virtqemud.service,virtqemud.socket,virtnetworkd.service,virtnetworkd.socket,virtnodedevd.service,virtnodedevd.socket,virtnwfilterd.service,virtnwfilterd.socket,virtsecretd.service,virtsecretd.socket,virtstoraged.service,virtstoraged.socket,virtinterfaced.service,virtinterfaced.socket,virtproxyd.service,virtproxyd.socket,virtlogd.service,virtlogd.socket,virtlockd.service,virtlockd.socket,iscsid.service,iscsid.socket,iscsiuio.socket,multipathd.service,multipathd.socket,mios-cephfs-quota.timer,mios-ceph-snap.timer}"
 : "${MIOS_EDITIONS_MIOS_AUTOUNATTEND_DEBLOAT_PROFILE:=minimal}"
 : "${MIOS_EDITIONS_MIOS_AUTOUNATTEND_POSTURE:=B}"
 : "${MIOS_EDITIONS_MIOS_AUTOUNATTEND_UUP_ARCH:=amd64}"

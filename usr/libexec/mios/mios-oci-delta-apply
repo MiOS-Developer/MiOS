@@ -1,101 +1,96 @@
 #!/usr/bin/env python3
-# AI-hint: stub
-# AI-related: stub
-import os
-import sys
+# AI-hint: Rebuilds an OCI layout from the previous one and a delta bundle, and only from a bundle whose manifest carries a valid Ed25519 signature: the manifest pins every block by hash, so the signature covers the whole image. Exits 1 and writes nothing to import on any mismatch.
+# AI-related: usr/libexec/mios/build/mios-rechunk, usr/libexec/mios/mios-oci-delta-service.sh
+import argparse
 import hashlib
 import json
-import tarfile
-import tempfile
+import os
 import subprocess
-import argparse
+import sys
+import tarfile
 
 BLOCK_SIZE = 1024 * 1024  # 1MB
 
-def hash_block(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
-def apply_delta(old_dir: str, new_dir: str, in_tar: str, pub_key: str = None):
-    print(f"Extracting delta bundle {in_tar}...")
-    
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with tarfile.open(in_tar, "r") as tar:
-            tar.extractall(tmpdir)
-            
-        manifest_path = os.path.join(tmpdir, "manifest.json")
-        sig_path = os.path.join(tmpdir, "signature.sha256")
-        
-        if pub_key:
-            if not os.path.exists(sig_path):
-                print("ERROR: Missing signature.sha256 in delta bundle, but verification is required.", file=sys.stderr)
-                sys.exit(1)
-            with open(manifest_path, "rb") as mf:
-                content = mf.read()
-            with open(sig_path, "r") as sf:
-                expected_sig = sf.read().strip()
-                
-            actual_sig = hashlib.sha256(content + pub_key.encode()).hexdigest()
-            if actual_sig != expected_sig:
-                print(f"ERROR: Signature mismatch! Tampering detected. Expected {expected_sig}, got {actual_sig}", file=sys.stderr)
-                sys.exit(1)
-            print("Signature verified against trusted chain.")
+class Refused(Exception):
+    """The bundle must not be applied."""
 
-        with open(manifest_path, "r") as mf:
-            manifest = json.load(mf)
-            
-        print("Reconstructing new OCI layout...")
-        os.makedirs(new_dir, exist_ok=True)
-        
-        for relpath, file_info in manifest["files"].items():
-            dest_path = os.path.join(new_dir, relpath)
-            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-            
-            with open(dest_path, "wb") as out_f:
-                for block in file_info["blocks"]:
-                    if block["type"] == "copy":
-                        src_path = os.path.join(old_dir, block["source"])
-                        with open(src_path, "rb") as in_f:
-                            in_f.seek(block["index"] * BLOCK_SIZE)
-                            data = in_f.read(BLOCK_SIZE)
-                            if "sha256" in block:
-                                if hash_block(data) != block["sha256"]:
-                                    print(f"ERROR: Block hash mismatch for copy operation in {relpath}", file=sys.stderr)
-                                    sys.exit(1)
-                            out_f.write(data)
-                    elif block["type"] == "data":
-                        data_file = os.path.join(tmpdir, "data", block["file"])
-                        
-                        try:
-                            data = subprocess.run(
-                                ["zstd", "-d", "-c", "--quiet", data_file],
-                                capture_output=True,
-                                check=True
-                            ).stdout
-                        except FileNotFoundError:
-                            with open(data_file, "rb") as in_f:
-                                data = in_f.read()
-                        
-                        if "sha256" in block:
-                            if hash_block(data) != block["sha256"]:
-                                print(f"ERROR: Block hash mismatch for data operation in {relpath}", file=sys.stderr)
-                                sys.exit(1)
-                        out_f.write(data)
-                        
-            actual_size = os.path.getsize(dest_path)
-            if actual_size != file_info["size"]:
-                print(f"WARNING: File {relpath} size mismatch. Expected {file_info['size']}, got {actual_size}", file=sys.stderr)
-                
-    print(f"Successfully reconstructed OCI layout at {new_dir}")
 
-def main():
-    parser = argparse.ArgumentParser(description="Apply a block-level delta to an OCI directory")
+def _member(tar: tarfile.TarFile, name: str) -> bytes:
+    try:
+        fh = tar.extractfile(name)
+    except KeyError:
+        fh = None
+    if fh is None:
+        raise Refused(f"the bundle has no {name}")
+    return fh.read()
+
+
+def _verified_manifest(tar: tarfile.TarFile, key_path: str) -> dict:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    with open(key_path, "rb") as fh:
+        key = load_pem_public_key(fh.read())
+    if not isinstance(key, Ed25519PublicKey):
+        raise Refused(f"{key_path} is not an Ed25519 public key")
+    manifest = _member(tar, "manifest.json")
+    try:
+        key.verify(_member(tar, "signature.ed25519"), manifest)
+    except InvalidSignature:
+        raise Refused("the signature does not match the manifest") from None
+    return json.loads(manifest)
+
+
+def _inside(base: str, rel: str) -> str:
+    if not rel or os.path.isabs(rel) or ".." in rel.split("/"):
+        raise Refused(f"unsafe path in the manifest: {rel!r}")
+    return os.path.join(base, rel)
+
+
+def _block(tar: tarfile.TarFile, old_dir: str, block: dict) -> bytes:
+    if block["type"] == "copy":
+        with open(_inside(old_dir, block["source"]), "rb") as fh:
+            fh.seek(block["index"] * BLOCK_SIZE)
+            data = fh.read(BLOCK_SIZE)
+    else:
+        data = _member(tar, "data/" + block["file"])
+        if data[:4] == b"\x28\xb5\x2f\xfd":  # zstd frame; a builder without zstd stores plain blocks
+            data = subprocess.run(["zstd", "-d", "-c", "--quiet"], input=data,
+                                  capture_output=True, check=True).stdout
+    if hashlib.sha256(data).hexdigest() != block["sha256"]:
+        raise Refused("a block does not match its hash")
+    return data
+
+
+def apply_delta(old_dir: str, new_dir: str, in_tar: str, key_path: str) -> None:
+    with tarfile.open(in_tar, "r:") as tar:
+        manifest = _verified_manifest(tar, key_path)
+        for rel, info in manifest["files"].items():
+            dest = _inside(new_dir, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as out:
+                for block in info["blocks"]:
+                    out.write(_block(tar, old_dir, block))
+            if os.path.getsize(dest) != info["size"]:
+                raise Refused(f"{rel} has the wrong size")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Apply a signed block-level delta to an OCI directory")
     parser.add_argument("old_dir", help="Previous OCI directory")
     parser.add_argument("new_dir", help="Output New OCI directory")
     parser.add_argument("in_tar", help="Input delta tar file")
-    parser.add_argument("--key", help="Public key for SEC-03 signature verification", default=None)
+    parser.add_argument("--key", required=True, help="Ed25519 public key file (PEM) the bundle must be signed with")
     args = parser.parse_args()
-    
-    apply_delta(args.old_dir, args.new_dir, args.in_tar, args.key)
+    try:
+        apply_delta(args.old_dir, args.new_dir, args.in_tar, args.key)
+    except (Refused, OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as exc:
+        print(f"mios-oci-delta-apply: refused: {exc}", file=sys.stderr)
+        return 1
+    print(f"Rebuilt the OCI layout at {args.new_dir}")
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

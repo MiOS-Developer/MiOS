@@ -22658,6 +22658,7 @@ distroless_enable      = false    # true = agent-pipe built from distroless base
 distroless_base        = "localhost/mios-base:latest" # native tmux/MCP is mandatory even in the compact agent image
 rechunk_enable         = false    # true = apply rechunk in CI post-build step
 rechunk_format_version = 1
+delta_public_key       = "/etc/mios/keys/image-delta.pub"  # Ed25519 PEM; mios-oci-delta-apply refuses a bundle it did not sign
 mcp_pool_enable        = false    # true = unified MCPClientPool in GatewayWorker
 # ============================================================================
 # [networks.*] -- auto-generated from static units

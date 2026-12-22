@@ -5275,6 +5275,8 @@ deployment.cloud.tailnet.dnf_repo  MIOS_DEPLOYMENT_CLOUD_TAILNET_DNF_REPO
 deployment.cloud.ssh.apt_package  MIOS_DEPLOYMENT_CLOUD_SSH_APT_PACKAGE
 deployment.cloud.ssh.dnf_package  MIOS_DEPLOYMENT_CLOUD_SSH_DNF_PACKAGE
 deployment.cloud.ssh.config_dropin  MIOS_DEPLOYMENT_CLOUD_SSH_CONFIG_DROPIN
+edge.masked  MIOS_EDGE_MASKED
+edge.masked_vm  MIOS_EDGE_MASKED_VM
 deployment.cloud.gce.project  MIOS_DEPLOYMENT_CLOUD_GCE_PROJECT
 deployment.cloud.gce.instance  MIOS_DEPLOYMENT_CLOUD_GCE_INSTANCE
 deployment.cloud.gce.zone  MIOS_DEPLOYMENT_CLOUD_GCE_ZONE
@@ -5294,6 +5296,8 @@ deployment.cloud.gce.rebase_stamp  MIOS_DEPLOYMENT_CLOUD_GCE_REBASE_STAMP
 deployment.cloud.gce.image_ref_pattern  MIOS_DEPLOYMENT_CLOUD_GCE_IMAGE_REF_PATTERN
 deployment.cloud.gce.dropin  MIOS_DEPLOYMENT_CLOUD_GCE_DROPIN
 deployment.cloud.gce.nm_mac_dropin  MIOS_DEPLOYMENT_CLOUD_GCE_NM_MAC_DROPIN
+deployment.cloud.gce.profile  MIOS_DEPLOYMENT_CLOUD_GCE_PROFILE
+deployment.cloud.gce.mask_extra  MIOS_DEPLOYMENT_CLOUD_GCE_MASK_EXTRA
 deployment.cloud.gce.overlay.tailscale.mode  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_MODE
 deployment.cloud.gce.overlay.tailscale.hostname  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_HOSTNAME
 deployment.cloud.gce.overlay.tailscale.accept_dns  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_ACCEPT_DNS
@@ -15120,6 +15124,7 @@ converge.image.distroless_enable  MIOS_CONVERGE_IMAGE_DISTROLESS_ENABLE  MIOS_CO
 converge.image.distroless_base  MIOS_CONVERGE_IMAGE_DISTROLESS_BASE  MIOS_CONV_IMAGE_DISTROLESS_BASE
 converge.image.rechunk_enable  MIOS_CONVERGE_IMAGE_RECHUNK_ENABLE  MIOS_CONV_IMAGE_RECHUNK_ENABLE
 converge.image.rechunk_format_version  MIOS_CONVERGE_IMAGE_RECHUNK_FORMAT_VERSION  MIOS_CONV_IMAGE_RECHUNK_FORMAT_VERSION
+converge.image.delta_public_key  MIOS_CONVERGE_IMAGE_DELTA_PUBLIC_KEY  MIOS_CONV_IMAGE_DELTA_PUBLIC_KEY
 converge.image.mcp_pool_enable  MIOS_CONVERGE_IMAGE_MCP_POOL_ENABLE  MIOS_CONV_IMAGE_MCP_POOL_ENABLE
 networks.mios.Unit.Description  MIOS_NETWORKS_MIOS_UNIT_DESCRIPTION
 networks.mios.Network.Gateway  MIOS_NETWORKS_MIOS_NETWORK_GATEWAY
