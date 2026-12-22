@@ -1090,9 +1090,14 @@ pub fn install_native(source_root: &Path, target_root: &Path) -> Res<()> {
         let (from, to) = (source.join(relative), target.join(relative));
         // A program under another name is a link, which may lead nowhere in a source tree: the
         // target gets the same link, beside the program it names.
-        if let Some(names) = fs::read_link(&from).ok().filter(|names| names.is_relative()) {
+        if let Some(names) = fs::read_link(&from)
+            .ok()
+            .filter(|names| names.is_relative())
+        {
             make_dir(to.parent())?;
-            if fs::read_link(&to).ok().as_ref() != Some(&names) && realpath(&from)? != realpath(&to)? {
+            if fs::read_link(&to).ok().as_ref() != Some(&names)
+                && realpath(&from)? != realpath(&to)?
+            {
                 let temporary = to.with_extension("new");
                 let _ = fs::remove_file(&temporary);
                 near(&temporary, std::os::unix::fs::symlink(&names, &temporary))?;
