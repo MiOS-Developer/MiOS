@@ -11,9 +11,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder, File, OpenOptions},
-    io::Write,
+    io::{pipe, PipeReader, Read, Write},
     net::Ipv4Addr,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
@@ -31,8 +34,10 @@ const NUMBERS: [(&str, f64, f64, bool); 6] = [
     ("max_restarts", 1.0, 100.0, true),
 ];
 const BACKOFF_CAP_S: f64 = 3600.0;
-/// How long close() waits for a member that is still starting.
+/// How long close() waits for a member that is still starting or stopping.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// How long a member that close() terminates while it starts has before it is killed.
+const TERM_WAIT: Duration = Duration::from_secs(2);
 /// What a member inherits besides its declared env table; everything else stays in this process.
 const INHERITED: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"];
 
@@ -49,8 +54,8 @@ struct Policy {
     log_directory: String,
 }
 
-fn policy(merged: &Json) -> Res<Policy> {
-    let table = match merged.at("mcp.federation") {
+fn policy(table: Option<&Json>) -> Res<Policy> {
+    let table = match table {
         Some(table @ Json::Dict(_)) => table,
         _ => return fail("[mcp.federation] is missing from the SSOT"),
     };
@@ -102,14 +107,17 @@ fn policy(merged: &Json) -> Res<Policy> {
     })
 }
 
-/// The [mcp.servers] tables of these layer files, in order. A broken layer declares nothing.
-fn servers(paths: &[PathBuf]) -> toml::Table {
+/// These layer files merged in order. A layer that is broken or not readable by this account counts as empty.
+fn merge(paths: &[PathBuf]) -> toml::Value {
     let mut merged = toml::Value::Table(toml::Table::new());
     for path in paths {
         if let Ok(layer) = layers::merge_layer_files(&[path]) {
             deep_merge(&mut merged, layer);
         }
     }
+    merged
+}
+fn servers(merged: &toml::Value) -> toml::Table {
     let table = merged.get("mcp").and_then(|mcp| mcp.get("servers"));
     table
         .and_then(toml::Value::as_table)
@@ -163,6 +171,8 @@ fn spec(id: &str, cfg: &toml::Table) -> Res<Spec> {
     for (key, value) in declared.ok_or("env must be a table of scalar values")? {
         let text = match value {
             toml::Value::String(text) => text.clone(),
+            toml::Value::Float(number) if number.is_infinite() => number.to_string(),
+            toml::Value::Float(number) if number.is_nan() => "nan".into(),
             toml::Value::Integer(_) | toml::Value::Float(_) | toml::Value::Boolean(_) => {
                 from_toml(value).dumps(false, true)
             }
@@ -203,7 +213,7 @@ fn spec(id: &str, cfg: &toml::Table) -> Res<Spec> {
 }
 
 /// The runnable caller-owned servers, and a status row for every declaration that does not run.
-fn caller_servers(system: &[PathBuf], caller: &[PathBuf]) -> (Vec<Spec>, Vec<Json>) {
+fn caller_servers(system: &toml::Value, caller: &toml::Value) -> (Vec<Spec>, Vec<Json>) {
     let owned = servers(system);
     let declared: BTreeMap<_, _> = servers(caller).into_iter().collect();
     let (mut specs, mut rows) = (Vec::new(), Vec::new());
@@ -279,6 +289,8 @@ struct State {
     tools: Tools,
     cached: Option<Tools>,
     client: Option<Arc<Client>>,
+    /// Gives the pid of the child being started, once.
+    starting: Option<PipeReader>,
     started: Option<Instant>,
     last_used: Option<Instant>,
     inflight: usize,
@@ -365,10 +377,33 @@ impl Member {
         }
     }
     fn close(&self) {
-        lock(&self.state).closed = true;
-        let end = Instant::now() + CLOSE_WAIT;
+        let starting = {
+            let mut state = lock(&self.state);
+            state.closed = true;
+            state.starting.take()
+        };
+        // A start only ends once its child answers or exits, so the child is ended here.
+        let mut raw = [0; 4];
+        let group = starting
+            .and_then(|mut pid| pid.read_exact(&mut raw).ok())
+            .map(|()| i32::from_ne_bytes(raw));
+        let signal = |signal| {
+            let own = |pid: &i32| {
+                proc_stat((*pid).into()).is_ok_and(|p| p.1 == i64::from(std::process::id()))
+            };
+            if let Some(group) = group.filter(own) {
+                // SAFETY: kill has no memory preconditions; the group is that of this process's own child.
+                unsafe { libc::kill(-group, signal) };
+            }
+        };
+        signal(libc::SIGTERM);
+        let (start, mut killed) = (Instant::now(), false);
         let mut gate = self.gate.try_lock();
-        while gate.is_err() && Instant::now() < end {
+        while gate.is_err() && start.elapsed() < CLOSE_WAIT {
+            if !killed && start.elapsed() >= TERM_WAIT {
+                signal(libc::SIGKILL);
+                killed = true;
+            }
             thread::sleep(Duration::from_millis(10));
             gate = self.gate.try_lock();
         }
@@ -453,14 +488,25 @@ impl Federation {
     }
     /// The caller's federation, or None when it is off or nothing is runnable. A bad declaration is named on stderr.
     pub fn from_ssot() -> Res<Option<Arc<Federation>>> {
-        let policy = policy(&*config()?)?;
+        let (vendor, vendor_d, host, host_d, mut user, mut user_d) =
+            layers::resolve_tier_dirs(None);
+        if user.as_os_str().is_empty() {
+            // An empty MIOS_USER_TOML means the default, never mios.d in the current directory.
+            let own = env("XDG_CONFIG_HOME").map_or_else(|| home().join(".config"), Into::into);
+            user = own.join("mios/mios.toml");
+            user_d = env("MIOS_USER_TOML_D").map_or_else(|| own.join("mios/mios.d"), Into::into);
+        }
+        let tier = |file, dir: &Path| [vec![file], layers::fragments(dir)].concat();
+        let system = merge(&[tier(vendor, &vendor_d), tier(host, &host_d)].concat());
+        let caller = merge(&tier(user, &user_d));
+        let mut merged = system.clone();
+        deep_merge(&mut merged, caller.clone());
+        let table = merged.get("mcp").and_then(|mcp| mcp.get("federation"));
+        let policy = policy(table.map(from_toml).as_ref())?;
         if !policy.enabled {
             return Ok(None);
         }
-        let (vendor, vendor_d, host, host_d, user, user_d) = layers::resolve_tier_dirs(None);
-        let tier = |file, dir: &Path| [vec![file], layers::fragments(dir)].concat();
-        let system = [tier(vendor, &vendor_d), tier(host, &host_d)].concat();
-        let (specs, skipped) = caller_servers(&system, &tier(user, &user_d));
+        let (specs, skipped) = caller_servers(&system, &caller);
         for row in skipped.iter().filter(|r| r.s("status") == "config-error") {
             eprintln!(
                 "[mios-mcp] federation skipped {}: {}",
@@ -522,6 +568,7 @@ impl Federation {
         }
         let outcome = self.start(member);
         let mut state = lock(&member.state);
+        state.starting = None;
         match outcome {
             Ok((client, tools)) if !state.closed => {
                 let info = client.server_info();
@@ -541,6 +588,7 @@ impl Federation {
                 drop(state);
                 client.close();
             }
+            Err(_) if state.closed => state.status = "stopped",
             Err(error) => {
                 state.failures += 1;
                 (state.status, state.error) = match error {
@@ -579,6 +627,10 @@ impl Federation {
             })?;
         }
         let spec = &member.spec;
+        // The rest of such a name would become part of the value.
+        if spec.env.keys().any(|name| name.contains('=')) {
+            return fail("illegal environment variable name");
+        }
         let mut cmd = Command::new(&spec.command);
         cmd.args(&spec.args)
             .env_clear()
@@ -591,6 +643,16 @@ impl Federation {
             .stderr(private(&member.log_path)?);
         if let Some(cwd) = &spec.cwd {
             cmd.current_dir(cwd);
+        }
+        let (pid, mut named) = pipe()?;
+        // SAFETY: between fork and exec this only writes four bytes to a pipe, which is async-signal-safe.
+        unsafe { cmd.pre_exec(move || named.write_all(&std::process::id().to_ne_bytes())) };
+        {
+            let mut state = lock(&member.state);
+            if state.closed {
+                return fail("not running");
+            }
+            state.starting = Some(pid);
         }
         let left = || end.saturating_duration_since(Instant::now());
         let client = Client::connect(cmd, left())?;
@@ -799,8 +861,9 @@ pub fn discover_tailnet_upstreams(port: u16, status_json: Option<&str>) -> Vec<J
 mod tests {
     use super::*;
 
-    /// Each start appends its pid to $MARK. CRASH, HANG: how it fails to start.
+    /// Each start appends its pid to $MARK. CRASH, HANG: how it fails to start. STUBBORN: it ignores SIGTERM.
     const SERVER: &str = r#"#!/bin/bash
+[ "$STUBBORN" = 1 ] && trap '' TERM
 [ -n "$MARK" ] && echo $$ >> "$MARK"
 [ "$CRASH" = 1 ] && exit 3
 say() { printf '%s\n' "$1"; }
@@ -827,7 +890,7 @@ done
         }
     }
     fn read(table: Json) -> Res<Policy> {
-        policy(&obj! { "mcp" => obj! { "federation" => table } })
+        policy(Some(&table))
     }
     /// A federation of the test server, its state in DIR.
     fn federation(dir: &Path, change: Json, env: &str) -> Arc<Federation> {
@@ -841,7 +904,7 @@ done
             "[mcp.servers.one]\ncommand = \"/bin/bash\"\nargs = [{program:?}]\nnamespace = \"fx_\"\nlabel = \"Fix\"\n[mcp.servers.one.env]\nMARK = {mark:?}\n{env}\n"
         );
         fs::write(&caller, text).unwrap();
-        let (specs, rows) = caller_servers(&[], &[caller]);
+        let (specs, rows) = caller_servers(&merge(&[]), &merge(&[caller]));
         assert_eq!((specs.len(), rows.len()), (1, 0));
         let policy = read(table().with(&change)).unwrap();
         Arc::new(Federation::new(policy, specs, rows, &dir.join("state")))
@@ -905,7 +968,7 @@ done
             assert_eq!(refused.to_string(), format!("[mcp.federation].{text}"));
         }
         assert_eq!(
-            policy(&obj! {}).err().unwrap().to_string(),
+            policy(None).err().unwrap().to_string(),
             "[mcp.federation] is missing from the SSOT"
         );
     }
@@ -924,7 +987,7 @@ done
             "caller.toml",
             r#"[mcp.servers]
 shared = { enabled = true, command = "/bin/true" }
-a-b = { command = "/bin/true", label = "", env = { a = true, b = 1.0, c = 1e20, d = 3 } }
+a-b = { command = "/bin/true", label = "", env = { a = true, b = 1.0, c = 1e20, d = 3, e = -inf, f = nan } }
 "bad id" = { command = "/bin/true" }
 c1 = { transport = "http" }
 c2 = { transport = 3 }
@@ -939,7 +1002,7 @@ d = 1
 e = { enabled = "yes" }
 "#,
         );
-        let (specs, rows) = caller_servers(&[broken, system], &[caller]);
+        let (specs, rows) = caller_servers(&merge(&[broken, system]), &merge(&[caller]));
         let said: Vec<String> = rows
             .iter()
             .map(|row| format!("{} {} {}", row.s("id"), row.s("status"), row.s("error")))
@@ -970,7 +1033,7 @@ e = { enabled = "yes" }
             ("a_b_", "a-b")
         );
         let env: Vec<&str> = spec.env.values().map(String::as_str).collect();
-        assert_eq!(env, ["true", "1.0", "1e+20", "3"]);
+        assert_eq!(env, ["true", "1.0", "1e+20", "3", "-inf", "nan"]);
     }
 
     #[test]
@@ -1095,6 +1158,14 @@ e = { enabled = "yes" }
             ("Connection closed", "none")
         );
 
+        let unnamed = federation(dir.path(), obj! {}, "\"PATH=/x\" = 1");
+        unnamed.tool_rows(&none, false);
+        assert_eq!(
+            first(&unnamed).s("error"),
+            "illegal environment variable name"
+        );
+        assert_eq!(starts(dir.path()), 3);
+
         let slow = federation(dir.path(), obj! { "restart_backoff_s" => 60 }, "CRASH = 1");
         slow.tool_rows(&none, false);
         slow.tool_rows(&none, true);
@@ -1152,19 +1223,29 @@ e = { enabled = "yes" }
     }
 
     #[test]
-    fn close_does_not_leave_a_server_that_was_starting() {
-        let dir = tempfile::tempdir().unwrap();
-        let door = federation(dir.path(), obj! { "startup_timeout_s" => 2 }, "HANG = 1");
-        door.start_background();
-        let end = Instant::now() + Duration::from_secs(20);
-        while starts(dir.path()) == 0 && Instant::now() < end {
-            thread::sleep(Duration::from_millis(10));
+    fn close_ends_a_server_that_is_still_starting() {
+        for (env, least) in [("HANG = 1", 0), ("HANG = 1\nSTUBBORN = 1", 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let door = federation(dir.path(), obj! { "startup_timeout_s" => 60 }, env);
+            door.start_background();
+            let end = Instant::now() + Duration::from_secs(20);
+            while starts(dir.path()) == 0 && Instant::now() < end {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let start = Instant::now();
+            door.close();
+            let took = start.elapsed();
+            assert!(
+                took >= Duration::from_secs(least) && took < CLOSE_WAIT,
+                "{took:?}"
+            );
+            let pid = fs::read_to_string(dir.path().join("mark")).unwrap();
+            assert!(proc_stat(pid.trim().parse().unwrap()).is_err());
+            let row = first(&door);
+            assert_eq!((row.s("status"), row.int("failures")), ("stopped", Some(0)));
+            door.tool_rows(&BTreeSet::new(), true);
+            assert_eq!(starts(dir.path()), 1);
         }
-        door.close();
-        let pid = fs::read_to_string(dir.path().join("mark")).unwrap();
-        assert!(proc_stat(pid.trim().parse().unwrap()).is_err());
-        door.tool_rows(&BTreeSet::new(), true);
-        assert_eq!(starts(dir.path()), 1);
     }
 
     #[test]
