@@ -48,6 +48,7 @@ mod nested_devices;
 mod nested_headless;
 mod nested_session;
 mod pod_quadlets;
+mod port;
 mod pyfmt;
 mod remote_desktop;
 mod render;
@@ -1824,6 +1825,10 @@ fn main() -> ExitCode {
     #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
         return code;
+    }
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(tool) = args.first().and_then(|name| port::tool(name)) {
+        return ExitCode::from(u8::try_from(tool.1(&args[1..])).unwrap_or(1));
     }
     let cli = Cli::parse();
     let (subcommand, target, result) = match cli.command {
