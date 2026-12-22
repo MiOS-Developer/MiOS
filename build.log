@@ -1,4 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:30:47Z ===
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:31:33Z ===
  udisks2-btrfs                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 603.3 KiB
    replacing udisks2-btrfs                 x86_64 0:2.11.2-1.fc45                         fedora            594.9 KiB
  udisks2-iscsi                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 615.6 KiB
