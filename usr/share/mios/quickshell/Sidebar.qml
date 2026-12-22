@@ -32,7 +32,8 @@ QS.Scope {
     property QtObject theme: Theme {}
     property QtObject reveal: null
     readonly property var dockWindow: dock
-    readonly property var phoneRect: dock.lampGeometry.phone_rect || [root.monX, root.monY, 48, 48]
+    // The phone preview opens from the dock's next free slot (no phone tile is drawn).
+    readonly property var phoneRect: dock.lampGeometry.phone_rect || dock.lampGeometry.minimized_slot || [root.monX, root.monY, 48, 48]
 
     property bool showDrawer: shellState.drawerOpen && (!shellState.drawerScreen || shellState.drawerScreen === screen.name)
     property bool paneDrawer: theme.drawerFullPane   // drawer target size: full pane vs fraction
@@ -407,7 +408,11 @@ QS.Scope {
 
         // ---- Magic-lamp geometry publication (contract (a): global layout coordinates) ------------------------------
         function buildTileDescriptors() {
+            // The same tiles, in the same order, as the Row draws (drawer, keyboard seat, apps, minimized windows): an
+            // undrawn tile here shifted every published icon rect by half a tile, so previews, menus and the minimize
+            // animation opened 28 px beside their icon.
             const list = [{ kind: "drawer", scale: 1 }]
+            if (dock.keyboardSeat) list.push({ kind: "keyboard", scale: 1 })
             const apps = dock.dockApps || []
             for (let i = 0; i < apps.length; i++) {
                 const e = apps[i]
@@ -443,7 +448,6 @@ QS.Scope {
                     scale: 1
                 })
             }
-            list.push({kind: "phone", scale: 1})
             return list
         }
 
@@ -765,9 +769,13 @@ QS.Scope {
                                 onContainsMouseChanged: {
                                     if (containsMouse) {
                                         dock.hoveredAppIndex = appTile.index
-                                        root.tilePreviewHold = true
+                                        // Only a tile that can show a preview holds one open: sliding onto an app with no
+                                        // window lets the previous app's preview close.
+                                        root.tilePreviewHold = appTile.allWindows.length > 0
                                         if (appTile.allWindows.length > 0 && !DockLamp.reorderMode && !dock.expanded) {
                                             hoverPreviewTimer.restart()
+                                        } else {
+                                            dockPopups.scheduleHidePreview()
                                         }
                                     } else {
                                         if (dock.hoveredAppIndex === appTile.index) dock.hoveredAppIndex = -1

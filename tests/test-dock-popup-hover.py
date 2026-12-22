@@ -96,7 +96,8 @@ class StableTiles(unittest.TestCase):
             head = self.src[start:self.src.index("GlassSurface", start)]
             self.assertNotRegex(head, r"\bscale:", f"{repeater}: the tile itself must not scale")
             self.assertRegex(self.src[start:start + 4000], rf"Image \{{[^}}]*scale:\s*{mouse}\.containsMouse")
-        lamp = self.src[self.src.index("kind: \"icon\""):self.src.index("kind: \"phone\"")]
+        start = self.src.index("function buildTileDescriptors")
+        lamp = self.src[start:self.src.index("return list", start)]
         self.assertNotIn("hoverMagScale", lamp, "the published lamp rects must not follow hover")
         self.assertRegex(self.src, r"hoverMagScale:\s*DockConfig\.hoverScale")
 
@@ -104,6 +105,60 @@ class StableTiles(unittest.TestCase):
         planted = "id: appTile\n width: 1\n scale: tileMouse.containsMouse ? 1.15 : 1\n GlassSurface {"
         head = planted[:planted.index("GlassSurface")]
         self.assertRegex(head, r"\bscale:")
+
+
+class LampMatchesDrawnRow(unittest.TestCase):
+    """Every published lamp rect must belong to a tile the dock draws, or popups open beside their icon."""
+
+    def setUp(self):
+        self.src = strip((QS / "Sidebar.qml").read_text(encoding="utf-8"))
+        start = self.src.index("function buildTileDescriptors")
+        self.lamp = self.src[start:self.src.index("return list", start)]
+
+    @staticmethod
+    def kinds(body):
+        return re.findall(r'kind:\s*"(\w+)"', body)
+
+    def test_descriptors_are_the_drawn_tiles_in_order(self):
+        self.assertEqual(self.kinds(self.lamp), ["drawer", "keyboard", "icon", "minimized"])
+        self.assertRegex(self.lamp, r'if \(dock\.keyboardSeat\) list\.push\(\{ kind: "keyboard"')
+
+    def test_planted_phantom_tile_is_detected(self):
+        planted = self.lamp + 'list.push({kind: "phone", scale: 1})\n'
+        self.assertNotEqual(self.kinds(planted), ["drawer", "keyboard", "icon", "minimized"])
+
+    def test_phone_preview_falls_back_to_the_free_slot(self):
+        self.assertRegex(self.src, r"phoneRect:\s*dock\.lampGeometry\.phone_rect \|\| dock\.lampGeometry\.minimized_slot")
+
+
+class WindowlessTileReleasesPreview(unittest.TestCase):
+    def setUp(self):
+        src = strip((QS / "Sidebar.qml").read_text(encoding="utf-8"))
+        start = src.index("dock.hoveredAppIndex = appTile.index")
+        self.enter = src[start:start + 700]
+
+    def test_hold_only_when_the_tile_has_windows(self):
+        self.assertRegex(self.enter, r"root\.tilePreviewHold = appTile\.allWindows\.length > 0")
+        self.assertIn("dockPopups.scheduleHidePreview()", self.enter)
+
+    def test_planted_unconditional_hold_is_detected(self):
+        planted = self.enter.replace("appTile.allWindows.length > 0\n", "true\n", 1)
+        self.assertNotRegex(planted, r"root\.tilePreviewHold = appTile\.allWindows\.length > 0")
+
+
+class SysmonLabelsFit(unittest.TestCase):
+    def setUp(self):
+        self.src = strip((QS / "SysmonDetails.qml").read_text(encoding="utf-8"))
+
+    def test_label_column_fits_the_longest_label_with_a_gap(self):
+        body = self.src[self.src.index("property real labelWidth"):self.src.index("TextMetrics { id: cell")]
+        self.assertIn("for (const r of rows)", body)
+        self.assertNotIn("labelCell", self.src, "measuring inside the binding is a binding loop")
+        self.assertIn("+ Glass.inset", body)
+        self.assertIn("rightPadding: Glass.inset", self.src)
+
+    def test_planted_fixed_column_is_detected(self):
+        self.assertNotIn("for (const r of rows)", "readonly property real labelWidth: 12 * cell.advanceWidth / 10")
 
 
 if __name__ == "__main__":
