@@ -146,6 +146,7 @@ pub fn build_metadata(
 }
 
 /// (verdict, reason, claims); the verdict is None when the metadata has no delegation block.
+/// A true verdict means the claims name the agent whose key signed them.
 pub fn verify(
     app: &Arc<App>,
     metadata: Option<&Value>,
@@ -172,6 +173,9 @@ pub fn verify(
         return (Some(false), "unsigned".into(), claims);
     };
     let (ok, reason) = passport_verify(app, passport, Some((TABLE, &claims)));
+    if ok && claims["agent"] != passport["agent"] {
+        return (Some(false), "agent_mismatch".into(), claims);
+    }
     (Some(ok), reason, claims)
 }
 
@@ -230,14 +234,19 @@ pub fn passport_load_priv(app: &Arc<App>) -> Option<SigningKey> {
         .clone()
 }
 
-/// The id of this service's current key; `<agent>-v1` until a rotation writes one.
+/// The id of this service's current key.
 pub fn passport_kid(app: &Arc<App>) -> String {
-    let keys = app.part::<PassportKeys>();
-    keys.key_file(&keys.agent_name, "kid")
+    agent_kid(app, &app.part::<PassportKeys>().agent_name)
+}
+
+/// The id on file for an agent's current key; `<agent>-v1` until a rotation writes one.
+pub fn agent_kid(app: &Arc<App>, agent: &str) -> String {
+    app.part::<PassportKeys>()
+        .key_file(agent, "kid")
         .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|kid| kid.trim().to_owned())
         .filter(|kid| !kid.is_empty())
-        .unwrap_or_else(|| format!("{}-v1", keys.agent_name))
+        .unwrap_or_else(|| format!("{agent}-v1"))
 }
 
 /// An agent's public key; an invalid name has none, and only keys that were found are remembered.

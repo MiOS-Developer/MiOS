@@ -466,7 +466,9 @@ verified attached client; detached assignments continue to use explicit panes.
 
 ## Global dock input and controller pointer
 
-A clean double Guide opens the local dock; the interval and action are
+A single Guide tap opens the local dock on the desktop and in the room; a
+clean double Guide turns 3D mode (the Hypr3D room) on or off from every
+graphical context, a captured app included. The interval and action are
 `controller.guide_double_press_ms` and `guide_double_press_action`. Single
 Guide actions wait for that interval, while holds and Guide chords cancel the
 pending tap. The dock action remains available on Super+Space and

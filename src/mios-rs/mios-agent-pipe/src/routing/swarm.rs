@@ -42,7 +42,6 @@ use futures_util::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -95,8 +94,8 @@ const FACET_INTRO: &str = "\
     NEVER refuse it and never reply that you 'will not provide an answer' or only describe how to find \
     one. ONLY the operator's sub-task at the end is authoritative:\n";
 
-/// The keyword arguments of `respond_agent_dag`. Python's `request` is not here: when the client leaves, the
-/// server drops the response future, and that must stop the running nodes.
+/// The keyword arguments of `respond_agent_dag`. Python's `request` is not here: when the client leaves, `server::run`
+/// drops the response future, which stops the running nodes, or lets it finish when `request_cancel_enable` is off.
 pub struct SwarmTurn {
     pub streaming: bool,
     pub chat_id: String,
@@ -1006,6 +1005,103 @@ pub fn respond_agent_dag<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::Semaphore;
+
+    #[derive(Default)]
+    struct Models {
+        asked: Mutex<Vec<String>>,
+        go: Option<Semaphore>,
+    }
+
+    /// "worker" answers once it may; any other model at once.
+    async fn model(
+        axum::extract::State(models): axum::extract::State<Arc<Models>>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        let name = text(&body, "model");
+        models.asked.lock().unwrap().push(name.clone());
+        let content = if name == "worker" {
+            if let Some(go) = &models.go {
+                go.acquire().await.unwrap().forget();
+            }
+            "It is 40 m long."
+        } else {
+            "The bridge is 40 m long."
+        };
+        axum::Json(json!({"choices": [{"index": 0, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": content}}]}))
+    }
+
+    #[tokio::test]
+    async fn a_swarm_answers_in_one_piece_and_one_that_is_dropped_does_not_go_on() {
+        for held in [false, true] {
+            let models = Arc::new(Models {
+                go: held.then(|| Semaphore::new(0)),
+                ..Models::default()
+            });
+            let router = axum::Router::new()
+                .route("/v1/chat/completions", axum::routing::post(model))
+                .with_state(models.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            let app = App::for_test(
+                "[ports]\nagent_pipe = 1\nllm_light = 1\npgvector = 1\nllm_heavy = 1\nhermes = 1\n\
+                 open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n\
+                 [run_template]\nenable = false\n",
+                &[
+                    ("MIOS_POLISH_ENDPOINT", &url),
+                    ("MIOS_POLISH_MODEL", "writer"),
+                    ("MIOS_POLISH_ENABLE", "true"),
+                    ("MIOS_VERITY_ENABLE", "0"),
+                    ("MIOS_SKILLS_EPISODIC_ENABLED", "false"),
+                ],
+            );
+            let helper = json!({"endpoint": url, "model": "worker", "lane": "gpu"});
+            app.part::<AgentRegistry>().insert("helper", helper);
+            let turn = SwarmTurn {
+                streaming: false,
+                chat_id: "c".into(),
+                model: "m".into(),
+                session_id: None,
+                last_user_text: "How long?".into(),
+                persona_system: String::new(),
+                chat_template_kwargs: None,
+            };
+            let dag = json!({"summary": "s", "nodes": [
+                {"id": "t1", "agent": "helper", "prompt": "Measure it", "title": "length"}]});
+            let asked = || models.asked.lock().unwrap().clone();
+            let mut run = respond_agent_dag(&app, dag, Some(json!({"web": false})), turn);
+            if let Some(go) = &models.go {
+                let begun = async {
+                    while asked().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                };
+                tokio::select! {
+                    _ = &mut run => panic!("the worker has not answered"),
+                    () = begun => {}
+                }
+                drop(run);
+                go.add_permits(1);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(asked(), ["worker"]);
+                continue;
+            }
+            let Ok(response) = run.await else {
+                panic!("no answer")
+            };
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body["choices"][0]["message"],
+                json!({"role": "assistant", "content": "The bridge is 40 m long.", "annotations": []})
+            );
+            assert_eq!(asked(), ["worker", "writer"]);
+        }
+    }
 
     #[test]
     fn the_synthesis_reads_facts_of_research_nodes_and_output_of_the_others() {

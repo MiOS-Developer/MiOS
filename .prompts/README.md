@@ -46,6 +46,7 @@ in the prompt:
 - FOSS/image:
   - [`logically-bound-image-lifecycle.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/image/logically-bound-image-lifecycle.xml.md)
   - [`chunked-oci-rechunk-recipe.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/image/chunked-oci-rechunk-recipe.xml.md)
+  - [`remote-gateway-multiarch-tags.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/image/remote-gateway-multiarch-tags.xml.md)
 - FOSS/model:
   - [`model-swap-proxy-lifecycle.xml.md`](../usr/share/mios/prompts/upstream-researched-patterns/foss/model/model-swap-proxy-lifecycle.xml.md)
 - FOSS/datastore:

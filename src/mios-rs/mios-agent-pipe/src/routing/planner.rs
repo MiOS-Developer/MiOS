@@ -414,11 +414,12 @@ fn check_nodes(
     })
 }
 
-/// The ids a node waits for; those of a plain string are its characters.
+/// The ids a node waits for; those of a plain string are its characters, and those of a table its keys.
 pub(super) fn node_deps(node: &Value) -> Vec<Value> {
     match &node["deps"] {
         Value::Array(ids) => ids.clone(),
         Value::String(text) => text.chars().map(|c| json!(c.to_string())).collect(),
+        Value::Object(rows) => rows.keys().map(|id| json!(id)).collect(),
         _ => Vec::new(),
     }
 }
@@ -477,6 +478,15 @@ mod tests {
             (
                 json!([{"id": "a"}, {"id": "b", "deps": "a"}]),
                 json!([["a"], ["b"]]),
+            ),
+            // A text is its characters, so "n1" waits for nothing here and "ab" for both.
+            (
+                json!([{"id": "n1"}, {"id": "n2", "deps": "n1"}]),
+                json!([["n1", "n2"]]),
+            ),
+            (
+                json!([{"id": "c", "deps": "ab"}, {"id": "a"}, {"id": "b", "deps": {"a": 1}}]),
+                json!([["a"], ["b"], ["c"]]),
             ),
             (
                 json!([{"id": "a"}, {"id": "a", "deps": ["b"]}, {"id": "b"}]),
@@ -560,7 +570,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs the verb catalog, the lane resolver, the model client and the dispatch command"]
     async fn a_request_is_planned_by_the_model_and_a_short_one_is_not() {
         use axum::{extract::State, routing::post, Router};
         use std::sync::Mutex;

@@ -290,7 +290,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs access::authn::probe_auth_headers"]
     async fn only_an_endpoint_that_lists_its_models_is_live() {
         use axum::{http::StatusCode, response::Redirect, routing::get, Router};
         let router = Router::new()
