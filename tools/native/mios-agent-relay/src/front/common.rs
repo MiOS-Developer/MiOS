@@ -278,7 +278,9 @@ const KEPT: [&str; 9] = [
     "network",
     "passport",
     "ports",
+    "shared_login",
     "terminal",
+    "workspace",
 ];
 static CONFIG: Mutex<Option<Arc<Json>>> = Mutex::new(None);
 

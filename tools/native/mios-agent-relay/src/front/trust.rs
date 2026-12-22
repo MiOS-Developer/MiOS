@@ -189,8 +189,7 @@ pub fn configured_checkouts(data: &Json, home: &str) -> Vec<PathBuf> {
     let Ok((_, bases, _)) = worktree_settings(data, Path::new(home)) else {
         return Vec::new();
     };
-    // `config()` does not keep [workspace].
-    let read = || Some(from_toml(support::config().ok()?.get("workspace")?));
+    let read = || config().ok()?.get("workspace").cloned();
     let workspace = data.get("workspace").cloned().or_else(read);
     let primary = workspace.and_then(|ws| {
         let part = |key| ws.get(key).and_then(Json::as_str);

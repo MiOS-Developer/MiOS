@@ -409,30 +409,10 @@ pub fn handoff_goal_verified(row: &Json, evidence: &Json) -> bool {
         && intent.s("state") == "verified"
 }
 
-/// The sections `common::config` does not keep, from every layer; read again only when it is.
-fn sections() -> Res<Arc<Json>> {
-    static HELD: Mutex<Option<(Arc<Json>, Arc<Json>)>> = Mutex::new(None);
-    let config = config()?;
-    let mut held = lock(&HELD);
-    if let Some((from, data)) = &*held {
-        if Arc::ptr_eq(from, &config) {
-            return Ok(data.clone());
-        }
-    }
-    let merged = support::config()?;
-    let data = Arc::new(Json::Dict(
-        ["mcp", "shared_login", "workspace"]
-            .iter()
-            .filter_map(|name| Some((name.to_string(), from_toml(merged.get(name)?))))
-            .collect(),
-    ));
-    *held = Some((config, data.clone()));
-    Ok(data)
-}
 /// The authenticated head's primary checkout, shared by its worktrees:
 /// the first configured checkout that has the head worktree's Git common dir.
 pub fn fleet_registry(ctx: &Json) -> Res<PathBuf> {
-    registry_in(ctx, &*sections()?, &account_home())
+    registry_in(ctx, &*config()?, &account_home())
 }
 fn registry_in(ctx: &Json, data: &Json, home: &Path) -> Res<PathBuf> {
     let common = worktree_identity(word(ctx, "head_worktree")?)?.1;
@@ -942,7 +922,7 @@ fn start_run(ctx: &Json, args: &Json, path: &Path) -> Res<Json> {
     if field(&manifest, "run_id")? != get(args, "run_id") {
         return blocked("fleet_manifest_mismatch");
     }
-    let node = fleet_identity(ctx, &manifest, &*sections()?)?.0;
+    let node = fleet_identity(ctx, &manifest, &*config()?)?.0;
     fleet_plan(&manifest, &node)?;
     let revision = fleet_revision(ctx, word(&manifest, "release")?)?;
     let catalog = agent_cli_config()?;
