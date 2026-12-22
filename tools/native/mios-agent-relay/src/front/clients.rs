@@ -2,7 +2,7 @@
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{common::*, install};
 use crate::{arr, obj};
-use mios_runtime::support::Json;
+use mios_runtime::support::{Finished, Json};
 use regex::{Captures, Regex};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -90,7 +90,7 @@ fn project_clients(
             env.put("OPENAI_API_BASE", endpoint);
             env.put("OPENAI_API_KEY", "sk-mios-local");
         }
-        save(&path, prior.as_deref(), &dump(&data))?;
+        save(&path, prior.as_deref(), &dump(&data)?)?;
     }
 
     // This client uses mcp.servers rather than the mcpServers map.
@@ -103,14 +103,14 @@ fn project_clients(
             .clone()
             .with(&obj! { "type" => "stdio", "enabled" => true }),
     );
-    save(&path, prior.as_deref(), &dump(&data))?;
+    save(&path, prior.as_deref(), &dump(&data)?)?;
 
     // Detect the installed dialect rather than rewriting an existing v1 user's configuration as v2.
     let opencode = Path::new(text_at(cli, "linux_prefix")?).join("npm/bin/opencode");
     let v2 = opencode.exists() && {
         let mut cmd = Command::new(opencode);
         cmd.arg("--version");
-        let version = capture(cmd, None, Duration::from_secs(10))?;
+        let version = answer(cmd, None, 10)?;
         version.code == 0 && install::is_opencode_v2_banner(&text(&version.stdout))
     };
     let path = home.join(".config/opencode/opencode.json");
@@ -134,12 +134,12 @@ fn project_clients(
         .env("MIOS_AI_GATEWAY_MODEL", model);
     let projected = checked(
         cmd,
-        Some(dump(&data).as_bytes()),
+        Some(dump(&data)?.as_bytes()),
         10,
         "Native local OpenCode projection failed",
     )?;
     let projected = parse(Path::new(ai_config), &projected)?;
-    save(&path, prior.as_deref(), &dump(&projected))?;
+    save(&path, prior.as_deref(), &dump(&projected)?)?;
 
     let path = home.join(".codex/config.toml");
     let prior = read_text(&path)?;
@@ -208,9 +208,26 @@ fn regex(pattern: &str) -> Res<Regex> {
     Regex::new(pattern).map_err(|error| Fail::Other(error.to_string()))
 }
 
+/// `capture`, also bounded when the command left a child that holds its output open, and
+/// naming the program when it cannot start.
+fn answer(cmd: Command, input: Option<&[u8]>, seconds: u64) -> Res<Finished> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    let input = input.map(<[u8]>::to_vec);
+    let limit = Duration::from_secs(seconds);
+    let (send, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(capture(cmd, input.as_deref(), limit));
+    });
+    match done.recv_timeout(limit + Duration::from_secs(1)) {
+        Ok(Err(Fail::Other(error))) => fail(format!("{name}: {error}")),
+        Ok(done) => done,
+        Err(_) => Err(Fail::Timeout(format!("{name} timed out"))),
+    }
+}
+
 /// The output of a projection command, or "WHAT: its error text".
 fn checked(cmd: Command, input: Option<&[u8]>, seconds: u64, what: &str) -> Res<String> {
-    let done = capture(cmd, input, Duration::from_secs(seconds))?;
+    let done = answer(cmd, input, seconds)?;
     if done.code != 0 {
         return fail(format!("{what}: {}", text(&done.stderr).trim()));
     }
@@ -229,6 +246,8 @@ fn read_text(path: &Path) -> Res<Option<String>> {
         Ok(text) if text.contains('\r') => Ok(Some(text.replace("\r\n", "\n").replace('\r', "\n"))),
         Ok(text) => Ok(Some(text)),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        // A link that leads only to itself holds no text either; the save replaces it.
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Ok(None),
         Err(e) => fail(format!("{}: {e}", path.display())),
     }
 }
@@ -260,8 +279,36 @@ fn parse_or_fresh(path: &Path, text: Option<&str>) -> Res<Json> {
 /// Clients cut history text inside an emoji and write the half as a lone `\ud83d` escape,
 /// which a Rust string cannot hold. It rides as a private-use character from here on.
 const HELD: u32 = 0x10_F000;
+/// Numbers `Json` cannot hold (long integers, NaN, infinities), or would round in their last
+/// digit (decimals), ride as text after this character.
+const NUMBER: &str = "\u{10F800}";
+
+fn hold_numbers(text: &str) -> Res<String> {
+    let number = regex(concat!(
+        r#""(?s:[^"\\]|\\.)*"|"#,
+        r"(-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?|-?Infinity|NaN)(\s*:)?"
+    ))?;
+    let held = number.replace_all(text, |found: &Captures| {
+        let whole = || found[0].to_owned();
+        let Some(token) = found.get(1).filter(|_| found.get(4).is_none()) else {
+            return whole();
+        };
+        let token = token.as_str();
+        let real = found.get(2).or(found.get(3)).is_some();
+        match token.parse::<f64>() {
+            Ok(value) if real => {
+                format!("\"{NUMBER}{}\"", Json::Float(value).dumps(false, true))
+            }
+            _ if token == "-0" => "0".into(),
+            _ if token.parse::<i64>().is_ok() => whole(),
+            _ => format!("\"{NUMBER}{token}\""),
+        }
+    });
+    Ok(held.into_owned())
+}
 
 fn parse(path: &Path, text: &str) -> Res<Json> {
+    let text = &hold_numbers(text)?;
     let held = || {
         let text = escapes(text, |high, low| {
             let lone = low.is_none() && (0xD800..0xE000).contains(&high);
@@ -282,18 +329,19 @@ fn parse(path: &Path, text: &str) -> Res<Json> {
 }
 
 /// `json.dumps(data, indent=2, sort_keys=True) + "\n"`
-fn dump(data: &Json) -> String {
+fn dump(data: &Json) -> Res<String> {
     let text = data.pretty(2, true, true) + "\n";
     if !text.contains("\\udbf") {
-        return text;
+        return Ok(text);
     }
-    let restored = escapes(&text, |high, low| {
+    let number = regex(r#""\\udbfe\\udc00([-+.0-9e]+|-?Infinity|NaN)""#)?;
+    let text = number.replace_all(&text, "$1");
+    escapes(&text, |high, low| {
         let full = 0x1_0000 + ((high & 0x3FF) << 10) + (low? & 0x3FF);
         (HELD..HELD + 0x800)
             .contains(&full)
             .then(|| format!("\\u{:04x}", 0xD800 + full - HELD))
-    });
-    restored.unwrap_or(text)
+    })
 }
 
 /// Rewrite the `\uXXXX` escapes of JSON text: a surrogate pair arrives as (high, Some(low)).
@@ -311,6 +359,10 @@ fn escapes(text: &str, rewrite: impl Fn(u32, Option<u32>) -> Option<String>) -> 
             .unwrap_or_else(|| found[0].to_owned())
     });
     Ok(changed.into_owned())
+}
+
+fn near<T>(path: &Path, result: std::io::Result<T>) -> Res<T> {
+    result.map_err(|error| Fail::Other(format!("{}: {error}", path.display())))
 }
 
 fn save(path: &Path, prior: Option<&str>, text: &str) -> Res<()> {
@@ -340,7 +392,7 @@ fn write_atomic(path: &Path, text: &str, mode: Option<u32>) -> Res<()> {
         file.persist(path)?;
         fs::File::open(parent)?.sync_all()
     };
-    put().map_err(|error| Fail::Other(format!("{}: {error}", path.display())))
+    near(path, put())
 }
 
 /// `Path.resolve()`: the real path of what exists, and the rest as written.
@@ -422,7 +474,7 @@ fn project_agent_skills(
 
     let mut wanted: BTreeMap<OsString, PathBuf> = BTreeMap::new();
     for tree in &trees {
-        for skill in fs::read_dir(tree)? {
+        for skill in near(tree, fs::read_dir(tree))? {
             let skill = skill?;
             if skill.path().join("SKILL.md").is_file() {
                 wanted
@@ -437,11 +489,11 @@ fn project_agent_skills(
         if target.is_symlink() {
             continue;
         }
-        fs::create_dir_all(&target)?;
-        for link in fs::read_dir(&target)? {
+        near(&target, fs::create_dir_all(&target))?;
+        for link in near(&target, fs::read_dir(&target))? {
             let link = link?;
             if !wanted.contains_key(&link.file_name()) && owned(&link.path()) {
-                fs::remove_file(link.path())?;
+                near(&link.path(), fs::remove_file(link.path()))?;
             }
         }
         for (name, source) in &wanted {
@@ -453,9 +505,9 @@ fn project_agent_skills(
                 if !owned(&link) {
                     continue;
                 }
-                fs::remove_file(&link)?;
+                near(&link, fs::remove_file(&link))?;
             }
-            symlink(source, &link)?;
+            near(&link, symlink(source, &link))?;
         }
     }
     Ok(())
@@ -516,7 +568,7 @@ fn drop_shadowing_cli(row: &Json, local: &Path) -> Res<()> {
         .join("lib/node_modules")
         .join(row.get("package").and_then(Json::as_str).unwrap_or(name));
     if entry.is_symlink() && resolve(&entry, LINKS).starts_with(resolve(&package, LINKS)) {
-        fs::remove_file(entry)?;
+        near(&entry, fs::remove_file(&entry))?;
     }
     Ok(())
 }
@@ -576,6 +628,8 @@ mod tests {
         );
         fs::set_permissions(home.join(".claude.json"), fs::Permissions::from_mode(0o600)).unwrap();
         put(&home.join(".gemini/settings.json"), "  \n");
+        fs::create_dir(home.join(".cursor")).unwrap();
+        symlink("mcp.json", home.join(".cursor/mcp.json")).unwrap();
         put(
             &home.join(".config/opencode/opencode.json"),
             r#"{"mcp":{"mios-control":{"old":1},"u":{"type":"local"}},"provider":{"p":{}}}"#,
@@ -642,6 +696,26 @@ mod tests {
     }
 
     #[test]
+    fn a_clients_numbers_are_kept_to_the_last_digit() {
+        let path = Path::new("f");
+        let text = r#"{"a":[18446744073709551615,-123456789012345678901234567890,NaN,-Infinity,1e999,-0,-0.0,9223372036854775807,123456789.123456789,1E22],"s":"\\\"NaN 99999999999999999999"}"#;
+        let shown: String = dump(&parse(path, text).unwrap()).unwrap();
+        assert_eq!(
+            shown.split_whitespace().collect::<Vec<_>>().join(" "),
+            r#"{ "a": [ 18446744073709551615, -123456789012345678901234567890, NaN, -Infinity, Infinity, 0, -0.0, 9223372036854775807, 123456789.12345679, 1e+22 ], "s": "\\\"NaN 99999999999999999999" }"#
+        );
+        for bad in [
+            "{99999999999999999999:1}",
+            "{NaN : 1}",
+            "[-NaN]",
+            "[0099999999999999999999]",
+            "[99999999999999999999.]",
+        ] {
+            assert!(parse(path, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_newer_client_gets_its_own_server_table() {
         let base = tempfile::tempdir().unwrap();
         let (base, path) = (
@@ -687,6 +761,18 @@ mod tests {
             fail("Native local OpenCode projection failed: no")
         );
         assert!(!base.join("home/.config").exists());
+    }
+
+    #[test]
+    fn a_helper_that_is_missing_or_leaves_its_output_open_is_named() {
+        let error = checked(Command::new("/nx/gen"), None, 1, "x").unwrap_err();
+        assert!(error.to_string().starts_with("/nx/gen: "), "{error}");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 6 & exit 0"]);
+        assert_eq!(
+            checked(cmd, None, 0, "x"),
+            Err(Fail::Timeout("sh timed out".into()))
+        );
     }
 
     #[test]
