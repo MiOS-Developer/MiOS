@@ -1,148 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:11:02Z ===
-cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
-CC_x86_64-unknown-linux-gnu = None
-cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
-CC_x86_64_unknown_linux_gnu = None
-cargo:rerun-if-env-changed=HOST_CC
-HOST_CC = None
-cargo:rerun-if-env-changed=CC
-CC = None
-cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
-cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
-CRATE_CC_NO_DEFAULTS = None
-cargo:rerun-if-env-changed=CFLAGS
-CFLAGS = None
-cargo:rerun-if-env-changed=HOST_CFLAGS
-HOST_CFLAGS = None
-cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
-CFLAGS_x86_64_unknown_linux_gnu = None
-cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
-CFLAGS_x86_64-unknown-linux-gnu = None
-[55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
-f1144707056234b580d8a4e2660615f8d1df25e9430e4c4acb70c446ad2efeea
-ckpt
-CKPT-OK
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_AUDIT_CONTROL: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_AUDIT_READ: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_AUDIT_WRITE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_BLOCK_SUSPEND: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_BPF: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_CHECKPOINT_RESTORE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_CHOWN: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_DAC_OVERRIDE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_DAC_READ_SEARCH: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_FOWNER: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_FSETID: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_IPC_LOCK: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_IPC_OWNER: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_KILL: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_LEASE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_LINUX_IMMUTABLE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_MAC_ADMIN: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_MAC_OVERRIDE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_MKNOD: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_NET_ADMIN: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_NET_BIND_SERVICE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_NET_BROADCAST: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_NET_RAW: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_PERFMON: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SETFCAP: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SETGID: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SETPCAP: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SETUID: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYSLOG: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_ADMIN: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_BOOT: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_CHROOT: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_MODULE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_NICE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_PACCT: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_PTRACE: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_RAWIO: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_TIME: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_SYS_TTY_CONFIG: operation not permitted"
-time="2026-12-22T03:10:20Z" level=warning msg="can't raise ambient capability CAP_WAKE_ALARM: operation not permitted"
-[ctx] .git -> /tmp/build
-Removed 31 files, 10 directories (total of 212 MiB). 0 errors occurred.
-[packages.sh] Installing 'base' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:06:17 ago on 2026-12-22 03:04:14.
-Repositories loaded.
-Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
-Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
-Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
-Package "python3.12-3.12.16-2.fc45.x86_64" is already installed.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "ripgrep-15.2.0-1.fc45.x86_64" is already installed.
-Package "curl-8.21.0-13.fc45.x86_64" is already installed.
-Package "tar-2:1.35-10.fc45.x86_64" is already installed.
-Package "gzip-1.14-4.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "bash-5.3.15-2.fc45.x86_64" is already installed.
-Package "coreutils-9.11-6.fc45.x86_64" is already installed.
-Package "python3.13-3.13.18-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
-Package "oh-my-posh-30.5.0-1.fc45.x86_64" is already installed.
-Package "btop-1.4.7-2.fc45.x86_64" is already installed.
-Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
-Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
-Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
-Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
-Package "policycoreutils-python-utils-3.11-2.fc45.noarch" is already installed.
-Package "selinux-policy-targeted-45.34-1.fc45.noarch" is already installed.
-Package "firewalld-2.5.2-1.fc45.noarch" is already installed.
-Package "audit-4.2.2-2.fc45.x86_64" is already installed.
-Package "fapolicyd-2.0.2-1.fc45.x86_64" is already installed.
-Package "usbguard-1.1.4-7.fc45.x86_64" is already installed.
-Package "man-db-2.13.1-4.fc45.x86_64" is already installed.
-
-Nothing to do.
-[packages.sh] Installing 'self-build' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:06:22 ago on 2026-12-22 03:04:14.
-Repositories loaded.
-Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
-Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
-Package "gcc-c++-16.2.1-3.fc45.x86_64" is already installed.
-Package "cpp-16.2.1-3.fc45.x86_64" is already installed.
-Package "cmake-4.3.0-7.fc45.x86_64" is already installed.
-Package "cmake-filesystem-4.3.0-7.fc45.x86_64" is already installed.
-Package "golang-1.27.5-2.fc45.x86_64" is already installed.
-Package "golang-bin-1.27.5-2.fc45.x86_64" is already installed.
-Package "selinux-policy-devel-45.34-1.fc45.noarch" is already installed.
-Package "binutils-2.47-1.fc45.x86_64" is already installed.
-Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
-Package "rust-1.100.1-1.fc45.x86_64" is already installed.
-Package "cargo-1.100.1-1.fc45.x86_64" is already installed.
-Package "rustup-1.29.3-1.fc45.x86_64" is already installed.
-Package "clippy-1.100.1-1.fc45.x86_64" is already installed.
-Package "rustfmt-1.100.1-1.fc45.x86_64" is already installed.
-Package "glibc-devel-2.44-3.fc45.x86_64" is already installed.
-Package "musl-devel-1.2.6-2.fc45.x86_64" is already installed.
-Package "musl-gcc-1.2.6-2.fc45.x86_64" is already installed.
-Package "musl-libc-static-1.2.6-2.fc45.x86_64" is already installed.
-Package "ninja-build-1.13.2-6.fc45.x86_64" is already installed.
-Package "python3-3.15.3-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
-Package "openssl-devel-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libffi-devel-3.5.2-3.fc45.x86_64" is already installed.
-Package "mingw64-gcc-16.2.1-3.fc45.x86_64" is already installed.
-Package "mingw64-crt-14.0.0-3.fc45.noarch" is already installed.
-Package "mingw64-headers-14.0.0-2.fc45.noarch" is already installed.
-Package "clang-23.1.8-2.fc45.x86_64" is already installed.
-Package "lld-23.1.8-2.fc45.x86_64" is already installed.
-Package "rpm-sign-6.1.0-1.fc45.x86_64" is already installed.
-Package "createrepo_c-1.2.6-1.fc45.x86_64" is already installed.
-Package "gnupg2-2.4.9-18.fc45.x86_64" is already installed.
-Package "buildah-2:1.46.1-1.fc45.x86_64" is already installed.
-Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
-Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
-Package "ostree-2026.4-1.fc45.x86_64" is already installed.
-Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:12:33Z ===
 Package "bootupd-0.3.2-1.fc45.x86_64" is already installed.
 Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
 Package "crun-1.31-1.fc45.x86_64" is already installed.
@@ -299,3 +155,147 @@ CFLAGS_x86_64-unknown-linux-gnu = None
 [mios-gen sync] 38/41 [ai.surface]
 [mios-gen sync] 39/41 [ai.metadata]
 [mios-gen sync] 40/41 [corpus.ledger]
+[mios-gen sync] 41/41 [skills.archive]
+[mios-gen sync] completed 41 declared stages
+[01-system-files-overlay] STEP Rootfs-native overlay
+[01-system-files-overlay] OK Staged /usr/share/mios/VERSION -> $
+[01-system-files-overlay] OK Staged /usr/share/pixmaps/mios.png and /usr/share/icons/hicolor/256x256/apps/mios.png
+[01-system-files-overlay] Stage 1: overlay usr
+[01-system-files-overlay] Stage 3: overlay etc
+[01-system-files-overlay] OK Stage 3a: force-installed /etc/wsl.conf
+[01-system-files-overlay] OK Stage 3a: force-installed /usr/lib/wsl.conf reference
+[01-system-files-overlay] Stage 5b: deploy .dotfiles to /usr/share/mios/dotfiles and /etc/skel
+[01-system-files-overlay] STEP Normalize systemd file permissions
+[01-system-files-overlay] STEP Normalize udev/tmpfiles/sysusers/modprobe permissions
+[miosd] LBI: bound bootc-image-builder.image (/usr/share/containers/systemd/bootc-image-builder.image)
+[miosd] LBI: bound mios-adguard.container (/usr/share/containers/systemd/mios-adguard.container)
+[miosd] LBI: bound mios-agent-bridge.container (/usr/share/containers/systemd/mios-agent-bridge.container)
+[miosd] LBI: bound mios-cpu-node.container (/usr/share/containers/systemd/mios-cpu-node.container)
+[miosd] LBI: bound mios-enforcer.container (/usr/share/containers/systemd/mios-enforcer.container)
+[miosd] LBI: bound mios-forge.container (/usr/share/containers/systemd/mios-forge.container)
+[miosd] LBI: bound mios-forgejo-runner.container (/usr/share/containers/systemd/mios-forgejo-runner.container)
+[miosd] LBI: bound mios-guacamole.container (/usr/share/containers/systemd/mios-guacamole.container)
+[miosd] LBI: bound mios-guacd.container (/usr/share/containers/systemd/mios-guacd.container)
+[miosd] LBI: bound mios-headscale.container (/usr/share/containers/systemd/mios-headscale.container)
+[miosd] LBI: bound mios-k3s.container (/usr/share/containers/systemd/mios-k3s.container)
+[miosd] LBI: bound mios-llm-heavy.container (/usr/share/containers/systemd/mios-llm-heavy.container)
+[miosd] LBI: bound mios-llm-heavy.image (/usr/share/containers/systemd/mios-llm-heavy.image)
+[miosd] LBI: bound mios-llm-igpu.container (/usr/share/containers/systemd/mios-llm-igpu.container)
+[miosd] LBI: bound mios-llm-light.container (/usr/share/containers/systemd/mios-llm-light.container)
+[miosd] LBI: bound mios-llm-worker@.container (/usr/share/containers/systemd/mios-llm-worker@.container)
+[miosd] LBI: bound mios-login-db.container (/usr/share/containers/systemd/mios-login-db.container)
+[miosd] LBI: bound mios-login-vote.container (/usr/share/containers/systemd/mios-login-vote.container)
+[miosd] LBI: mios-micro.image (firstboot tier -- web-pulled at first boot, not bound)
+[miosd] LBI: bound mios-node-container.container (/usr/share/containers/systemd/mios-node-container.container)
+[miosd] LBI: bound mios-open-webui.container (/usr/share/containers/systemd/mios-open-webui.container)
+[miosd] LBI: bound mios-otelcol.container (/usr/share/containers/systemd/mios-otelcol.container)
+[miosd] LBI: bound mios-pgvector.container (/usr/share/containers/systemd/mios-pgvector.container)
+[miosd] LBI: bound mios-piper.container (/usr/share/containers/systemd/mios-piper.container)
+[miosd] LBI: bound mios-pxe-hub.container (/usr/share/containers/systemd/mios-pxe-hub.container)
+[miosd] LBI: bound mios-radosgw.container (/usr/share/containers/systemd/mios-radosgw.container)
+[miosd] LBI: bound mios-searxng.container (/usr/share/containers/systemd/mios-searxng.container)
+[miosd] LBI: mios-webtools-crawl4ai.container (firstboot tier -- web-pulled at first boot, not bound)
+[miosd] LBI: mios-webtools-firecrawl-api.container (firstboot tier -- web-pulled at first boot, not bound)
+[miosd] LBI: mios-webtools-firecrawl-worker.container (firstboot tier -- web-pulled at first boot, not bound)
+[miosd] LBI: bound mios-webtools-redis.container (/usr/share/containers/systemd/mios-webtools-redis.container)
+[miosd] LBI: bound mios-whisper.container (/usr/share/containers/systemd/mios-whisper.container)
+[miosd] LBI: mios-coderun-sandbox@.container (firstboot tier -- web-pulled at first boot, not bound)
+[miosd] LBI: mios-ide.container (firstboot tier -- web-pulled at first boot, not bound)
+[miosd] LBI: mios-microvm-krun@.container (firstboot tier -- web-pulled at first boot, not bound)
+[miosd] LBI: bound mios-sunshine.container (/usr/share/containers/systemd/users/mios-sunshine.container)
+[miosd] LBI: stripped git-tracking .gitkeep
+[01-system-files-overlay] OK LBI binding completed via miosd
+[01-system-files-overlay] STEP Pathing compatibility symlinks
+[01-system-files-overlay] OK Path: created /home -> /var/home symlink
+[01-system-files-overlay] Set executable bit on /usr/libexec/mios/*
+[01-system-files-overlay] STEP Relabel overlaid files
+[01-system-files-overlay] OK Overlay complete
+[packages.sh] Installing 'mcp' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:07:16 ago on 2026-12-22 03:04:14.
+Repositories loaded.
+Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
+Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
+Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
+Package "python3.12-3.12.16-2.fc45.x86_64" is already installed.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
+Package "ripgrep-15.2.0-1.fc45.x86_64" is already installed.
+Package "curl-8.21.0-13.fc45.x86_64" is already installed.
+Package "tar-2:1.35-10.fc45.x86_64" is already installed.
+Package "gzip-1.14-4.fc45.x86_64" is already installed.
+Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
+Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
+Package "tmux-3.8-2.fc45.x86_64" is already installed.
+Package "bash-5.3.15-2.fc45.x86_64" is already installed.
+Package "coreutils-9.11-6.fc45.x86_64" is already installed.
+Package "python3.13-3.13.18-1.fc45.x86_64" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
+Package "oh-my-posh-30.5.0-1.fc45.x86_64" is already installed.
+Package "btop-1.4.7-2.fc45.x86_64" is already installed.
+Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
+Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
+Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
+Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
+
+Nothing to do.
+Looking in links: /tmp/build/usr/share/mios/vendored/wheels
+Requirement already satisfied: mcp in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (2.1.1)
+Requirement already satisfied: uvicorn in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (0.52.4)
+Requirement already satisfied: openai in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (2.54.0)
+Requirement already satisfied: anyio>=4.9 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (4.14.2)
+Requirement already satisfied: httpx2>=2.5.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (2.12.0)
+Requirement already satisfied: jsonschema>=4.20.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (4.26.0)
+Requirement already satisfied: mcp-types==2.1.1 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (2.1.1)
+Requirement already satisfied: opentelemetry-api>=1.28.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (1.46.2)
+Requirement already satisfied: pydantic>=2.12.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (2.13.4)
+Requirement already satisfied: pyjwt>=2.10.1 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pyjwt[crypto]>=2.10.1->mcp) (2.15.1)
+Requirement already satisfied: python-multipart>=0.0.9 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (0.0.32)
+Requirement already satisfied: sse-starlette>=3.0.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (3.4.8)
+Requirement already satisfied: starlette>=0.27 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (1.6.0)
+Requirement already satisfied: typing-extensions>=4.13.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (4.16.0)
+Requirement already satisfied: typing-inspection>=0.4.1 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (0.4.4)
+Requirement already satisfied: click>=7.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from uvicorn) (8.4.2)
+Requirement already satisfied: h11>=0.8 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from uvicorn) (0.16.0)
+Requirement already satisfied: distro<2,>=1.7.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (1.9.0)
+Requirement already satisfied: httpx<1,>=0.23.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (0.28.1)
+Requirement already satisfied: jiter<1,>=0.10.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (0.16.0)
+Requirement already satisfied: sniffio in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (1.3.1)
+Requirement already satisfied: tqdm>4 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (4.70.0)
+Requirement already satisfied: idna>=2.8 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from anyio>=4.9->mcp) (3.19)
+Requirement already satisfied: certifi in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx<1,>=0.23.0->openai) (2026.7.22)
+Requirement already satisfied: httpcore==1.* in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx<1,>=0.23.0->openai) (1.0.9)
+Requirement already satisfied: annotated-types>=0.6.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pydantic>=2.12.0->mcp) (0.8.0)
+Requirement already satisfied: pydantic-core==2.46.4 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pydantic>=2.12.0->mcp) (2.46.4)
+Requirement already satisfied: httpcore2==2.12.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx2>=2.5.0->mcp) (2.12.0)
+Requirement already satisfied: truststore>=0.10 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx2>=2.5.0->mcp) (0.10.4)
+Requirement already satisfied: attrs>=22.2.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (26.1.0)
+Requirement already satisfied: jsonschema-specifications>=2023.03.6 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (2025.9.1)
+Requirement already satisfied: referencing>=0.28.4 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (0.37.0)
+Requirement already satisfied: rpds-py>=0.25.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (2026.6.3)
+Requirement already satisfied: cryptography>=3.4.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pyjwt[crypto]>=2.10.1->mcp) (50.0.1)
+Requirement already satisfied: cffi>=2.0.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from cryptography>=3.4.0->pyjwt[crypto]>=2.10.1->mcp) (2.1.1)
+Requirement already satisfied: pycparser in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from cffi>=2.0.0->cryptography>=3.4.0->pyjwt[crypto]>=2.10.1->mcp) (3.0)
+Installed native MiOS-MCP + tmux-mcp in /
+[2026-12-22 03:11:57] ==> Version: mios = 0.3.0
+[2026-12-22 03:11:58] ==> Version: base-image = ghcr.io/ublue-os/ucore-hci:stable-nvidia
+[2026-12-22 03:11:59] ==> Version: kernel = 7.3.9-300.fc45.x86_64
+[PLAN] 0/21   0% [........................] total 00:00:00 stage 00:00:00
+  MiOS build execution plan
+  Stages: PASS 0 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 21
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[BUILD] MiOS 0.3.0 | base ghcr.io/ublue-os/ucore-hci:stable-nvidia | started 2026-12-22T03:12:01Z | log /tmp/mios-build.log | receipt /tmp/mios-build-progress.qEux0Y/state.json
+[RUN] 0/21   0% [........................] total 00:00:01 stage 00:00:00
+  02-materialize-build-ctx.sh
+  Stages: PASS 0 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 21
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[PASS] 1/21   4% [=.......................] total 00:00:15 stage 00:00:14
+  02-materialize-build-ctx.sh
+  Stages: PASS 1 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 20
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 1/21   4% [=.......................] total 00:00:16 stage 00:00:00
+  05-repos.sh
+  Stages: PASS 1 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 20
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[05-repos] Remove ephemeral packit COPR repos
+[05-repos] Elevate base repos to priority 98
