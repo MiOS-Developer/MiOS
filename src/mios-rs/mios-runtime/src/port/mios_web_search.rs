@@ -631,76 +631,82 @@ fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn args(line: &[&str]) -> Result<Option<Args>, String> {
-        let line: Vec<_> = line.iter().map(|a| a.to_string()).collect();
+    /// Parses a command line whose arguments are separated by `|`.
+    fn args(line: &str) -> Result<Option<Args>, String> {
+        let line: Vec<_> = line.split('|').map(str::to_owned).collect();
         parse_args(&line, 1, 4)
     }
 
     #[test]
-    fn model_written_queries_parse_as_argparse_reads_them() {
+    fn queries_are_parsed_expanded_and_dated() {
+        // As argparse reads what a model writes; None is refused.
         for (line, query) in [
-            (&["-n", "3", "-5 deg"][..], "-5 deg"),
-            (&["-n3", "-5", "a"], "-5 a"),
-            (&["--news today"], "--news today"),
-            (&["--news", "--", "-foo", "-n"], "-foo -n"),
+            ("-n|3|-5 deg", Some("-5 deg")),
+            ("-n3|-5|a", Some("-5 a")),
+            ("--news today", Some("--news today")),
+            ("--news|--|-foo|-n", Some("-foo -n")),
+            ("a|-n|3|b", None),
+            ("--time|1|a", None),
+            ("--bogus|a", None),
+            ("--time-range|decade|a", None),
+            ("--limit|--news|a", None),
+            ("--news", None),
         ] {
-            assert_eq!(args(line).unwrap().unwrap().query, query);
+            let read = args(line).ok().map(|parsed| parsed.unwrap().query);
+            assert_eq!(read.as_deref(), query, "{line}");
         }
-        let short = args(&["--fan=2", "--max", "7", "-n0", "--news", "a"]);
-        let short = short.unwrap().unwrap();
+        let short = args("--fan=2|--max|7|-n0|--news|a").unwrap().unwrap();
         assert_eq!((short.fanout, short.workers, short.limit), (2, 7, 1));
         assert_eq!(short.category, "news");
-        for line in [
-            &["a", "-n", "3", "b"][..],
-            &["--time", "1", "a"],
-            &["--bogus", "a"],
-            &["--time-range", "decade", "a"],
-            &["--limit", "--news", "a"],
-            &["--news"],
+
+        assert_eq!(words("太陽 a_b é1"), ["太", "陽", "a", "b", "é1"]);
+        let stop = clean("the,best,find,please".split(','));
+        let brief = "solar panels cost";
+        let long = "please find the best solar panels cost in ontario";
+        let prices = "solar panel prices Ontario";
+        let shout = "SOLAR PANELS COST";
+        let cjk = "太陽 solar panel";
+        let offered = [prices, "x", "banana bread recipe", shout, cjk];
+        for (query, extra, k, kept) in [
+            (brief, &offered[..], 9, &[brief, prices, cjk][..]),
+            (long, &offered, 2, &[prices, shout]),
+            (long, &["x"], 2, &[long]),
         ] {
-            assert!(args(line).is_err(), "{line:?}");
+            let given = extra.iter().map(|q| q.to_string()).collect();
+            let screened = screen(query, given, k, &stop).unwrap();
+            assert_eq!(screened, kept, "{query} {extra:?}");
+        }
+
+        for (query, category, asked, range) in [
+            ("latest news", "", "", "year"),
+            ("latest 2019 car", "", "", ""),
+            ("latest", "news", "", ""),
+            ("currently", "", "", ""),
+            ("latest", "", "day", "day"),
+        ] {
+            let got = recency(query, category, asked);
+            assert_eq!(got, range, "{query:?} {category:?} {asked:?}");
         }
     }
 
     #[test]
-    fn expansions_are_screened_and_long_requests_give_way() {
-        let stop = clean("the,best,find,please".split(','));
-        let extra = |list: &[&str]| list.iter().map(|q| q.to_string()).collect();
-        let offered = [
-            "solar panel prices Ontario",
-            "x",
-            "banana bread recipe",
-            "SOLAR PANELS COST",
-            "太陽 solar panel",
-        ];
-        assert_eq!(
-            screen("solar panels cost", extra(&offered), 9, &stop).unwrap(),
-            [
-                "solar panels cost",
-                "solar panel prices Ontario",
-                "太陽 solar panel"
-            ]
-        );
-        let long = "please find the best solar panels cost in ontario";
-        assert_eq!(
-            screen(long, extra(&offered), 2, &stop).unwrap(),
-            ["solar panel prices Ontario", "SOLAR PANELS COST"]
-        );
-        assert_eq!(screen(long, extra(&["x"]), 2, &stop).unwrap(), [long]);
-        assert_eq!(words("太陽 a_b é1"), ["太", "陽", "a", "b", "é1"]);
-    }
+    fn layers_merge_and_replies_are_filtered_and_fused() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [
+            ("vendor", "[search]\nanchor_stopwords = [\"a\"]"),
+            ("host", "bad = = toml"),
+            ("user", "[urls]\nsearxng = \"http://x\""),
+        ]
+        .map(|(name, body)| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        });
+        let merged = merge(&paths).unwrap();
+        assert!(at(&merged, "search.anchor_stopwords").is_some());
+        let url = at(&merged, "urls.searxng").unwrap();
+        assert_eq!(url.as_str(), Some("http://x"));
 
-    #[test]
-    fn only_undated_general_queries_are_limited_to_the_last_year() {
-        assert_eq!(recency("latest news", "", ""), "year");
-        assert_eq!(recency("latest 2019 car", "", ""), "");
-        assert_eq!(recency("latest", "news", ""), "");
-        assert_eq!(recency("currently", "", ""), "");
-        assert_eq!(recency("latest", "", "day"), "day");
-    }
-
-    #[test]
-    fn a_reply_is_filtered_deduplicated_and_fused() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
@@ -717,7 +723,7 @@ mod tests {
             server.recv().unwrap().respond(failing).unwrap();
             asked
         });
-        let asked = args(&["--news", "é+/~ b"]).unwrap().unwrap();
+        let asked = args("--news|é+/~ b").unwrap().unwrap();
         let found = search(&base, &asked.query, &asked).unwrap();
         let error = search(&base, "q", &asked).err().unwrap();
         assert_eq!(error.to_string(), "HTTP Error 500");
@@ -738,26 +744,5 @@ mod tests {
         let fused = fuse(vec![found, other], 1, 60);
         assert_eq!(text(&fused.results[0], "url"), "http://u@[::1]:8/z");
         assert_eq!((fused.results.len(), fused.answers.len()), (1, 2));
-    }
-
-    #[test]
-    fn a_broken_layer_is_skipped_and_the_others_still_merge() {
-        let dir = tempfile::tempdir().unwrap();
-        let layer = |name: &str, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, body).unwrap();
-            path
-        };
-        let paths = [
-            layer("vendor", "[search]\nanchor_stopwords = [\"a\"]"),
-            layer("host", "bad = = toml"),
-            layer("user", "[urls]\nsearxng = \"http://x\""),
-        ];
-        let merged = merge(&paths).unwrap();
-        assert!(at(&merged, "search.anchor_stopwords").is_some());
-        assert_eq!(
-            at(&merged, "urls.searxng").unwrap().as_str(),
-            Some("http://x")
-        );
     }
 }

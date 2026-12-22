@@ -3,8 +3,12 @@
 """Offline unit tests for ``mios_verbcatalog`` (no network, no DB)."""
 
 import os
-import tempfile
+import sys
+import tomllib
 import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # mios_toml
 
 import mios_verbcatalog as VC
 
@@ -16,6 +20,7 @@ desc = "Open an application by name"
 tier = "common"
 permission = "write"
 model_name = "launch_application"
+sandbox_profile = "workspace"
 hidden_aliases = ["open_application", "start_app"]
 [verbs.open_app.params.name]
 type = "string"
@@ -26,6 +31,7 @@ aliases = ["query", "title", "app", "target", "program", "path", "file", "binary
 section = "Memory"
 sig = "query"
 desc = "Recall a stored fact"
+sensitive = true
 tier = "common"
 permission = "read"
 [verbs.recall.params.query]
@@ -49,23 +55,18 @@ permission = "read"
 class VerbCatalogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.NamedTemporaryFile(
-            "w", suffix=".toml", delete=False, encoding="utf-8")
-        cls._tmp.write(SYNTH_TOML)
-        cls._tmp.close()
-        os.environ["MIOS_TOML"] = cls._tmp.name
-        VC.configure(CATALOG_FAIL_MODE="warn")
+        VC.configure(CATALOG_FAIL_MODE="warn")  # loads the package, which reads the real ports
+        # That caches the real mios.toml, so pointing MIOS_TOML at a synthetic
+        # file would be ignored: hand the loader the data.
+        import mios_toml
+        patcher = mock.patch.object(
+            mios_toml, "load_merged", side_effect=lambda *_a: tomllib.loads(SYNTH_TOML))
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
         VC._DB_UNREACHABLE = True
         cls.cat = VC._load_verb_catalog()
         cls.model_map = VC._build_model_name_map(cls.cat)
         VC.configure(_VERB_CATALOG=cls.cat, _MODEL_NAME_TO_VERB=cls.model_map)
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            os.unlink(cls._tmp.name)
-        except OSError:
-            pass
 
     def test_load_parses_only_agent_verbs(self):
         self.assertIn("open_app", self.cat)
@@ -75,6 +76,27 @@ class VerbCatalogTest(unittest.TestCase):
         self.assertEqual(self.cat["open_app"]["model_name"], "launch_application")
         self.assertEqual(
             self.cat["open_app"]["hidden_aliases"], ["open_application", "start_app"])
+
+    def test_protection_marks_are_loaded(self):
+        self.assertIs(self.cat["recall"]["sensitive"], True)
+        self.assertEqual(self.cat["open_app"]["sandbox_profile"], "workspace")
+        self.assertNotIn("sensitive", self.cat["open_app"])
+        self.assertNotIn("sandbox_profile", self.cat["recall"])
+        # The database copy of a verb has no column for them.
+        stored = VC._with_policy({"recall": {"cmd": "x"}, "only_in_db": {}}, self.cat)
+        self.assertEqual(stored, {"recall": {"cmd": "x", "sensitive": True}, "only_in_db": {}})
+
+    def test_shipped_marks_reach_the_catalog(self):
+        toml = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../share/mios/mios.toml")
+        with open(toml, "rb") as fh:
+            declared = tomllib.load(fh)["verbs"]
+        import mios_toml
+        with mock.patch.object(mios_toml, "load_merged", return_value={"verbs": declared}):
+            loaded = VC._load_verb_catalog()
+        for field in ("sensitive", "sandbox_profile"):
+            want = {n: v[field] for n, v in declared.items() if isinstance(v, dict) and v.get(field)}
+            self.assertGreater(len(want), 5)
+            self.assertEqual({n: v[field] for n, v in loaded.items() if v.get(field)}, want)
 
     def test_verb_to_openai_projection(self):
         tool = VC._verb_to_openai_tool("open_app", self.cat["open_app"])
@@ -167,7 +189,7 @@ class VerbCatalogTest(unittest.TestCase):
 # Consolidated from test_mios_build_catalog.py (task_1006)
 # ==============================================================================
 # AI-hint: Unit and regression test suite for mios_build_catalog functionality.
-# AI-functions: setUpModule, test_seeding_and_materializing, test_materialization, mock_open_impl, write_impl, TestMiosBuildCatalog
+# AI-functions: test_seeding_and_materializing, test_materialization, mock_open_impl, write_impl, TestMiosBuildCatalog
 
 import unittest
 from unittest.mock import patch, AsyncMock, MagicMock, mock_open
@@ -177,20 +199,21 @@ import sys
 
 sys.path.insert(0, "/mnt/c/MiOS/usr/libexec/mios")
 
-def setUpModule():
-    try:
-        import psycopg
-    except ImportError:
-        raise unittest.SkipTest("no live pgvector -- integration test")
-    port = os.environ.get("MIOS_PORTS_PGVECTOR", "8600")
-    dsn = f"postgresql://mios:mios@localhost:{port}/mios"
-    try:
-        with psycopg.connect(dsn, connect_timeout=1):
-            pass
-    except Exception:
-        raise unittest.SkipTest("no live pgvector -- integration test")
-
 class TestMiosBuildCatalog(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import psycopg
+        except ImportError:
+            raise unittest.SkipTest("no live pgvector -- integration test")
+        port = os.environ.get("MIOS_PORTS_PGVECTOR", "8600")
+        dsn = f"postgresql://mios:mios@localhost:{port}/mios"
+        try:
+            with psycopg.connect(dsn, connect_timeout=1):
+                pass
+        except Exception:
+            raise unittest.SkipTest("no live pgvector -- integration test")
 
     def setUp(self):
         # Folded suites share one interpreter: these parser fakes must not

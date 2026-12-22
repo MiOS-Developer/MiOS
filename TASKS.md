@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1813 |
+| pending | 1821 |
 | in_progress | 82 |
 | completed | 1933 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3873 |
+| total | 3881 |
 
 48 record(s) carry at least one override.
 
@@ -3499,6 +3499,19 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_171` GVLM-01: activate the staged grounding VLM and add the `cu_act`/`cu_verify` verbs -- completed · P1 · size M
 - `task_1061` Make the AI plane degrade-open QUIETLY: rate-limit the embed-failure log and give every AI unit a restart policy -- completed · P1 · size M
 - `task_1063` Make `mios-ai-firstboot` honor its sentinel so it stops re-provisioning on every boot -- completed · P1 · size M
+
+## WS-RUSTFEW
+
+### No epic
+
+- `task_3874` Fold agent-pipe's Rust tests into one or two per module -- pending · P1 · size L
+- `task_3875` Merge agent-pipe's modules by area with the same addresses -- pending · P1 · size XL · depends_on task_3874
+- `task_3876` Keep one copy of each shared Rust helper -- pending · P1 · size L
+- `task_3877` Fold 57 Rust crates into the 12 kept programs and a few shared libraries -- pending · P1 · size XL · depends_on task_3876
+- `task_3878` Fold the tests of the other Rust programs into one or two per module -- pending · P2 · size XL
+- `task_3879` Replace the 946 single-task test scripts with module-based suites -- pending · P2 · size XL · depends_on task_3878
+- `task_3880` Run all repo checks as one table in mios-gate -- pending · P2 · size L
+- `task_3881` Read mios.toml at most once per command -- pending · P2 · size M
 
 ## WS-SBOM
 

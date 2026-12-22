@@ -451,31 +451,17 @@ mod tests {
 
     #[test]
     fn from_test_sec() {
-        // Blanks around an id are cut, and a name nobody has gets the first login user's ids.
-        for (who, uid) in [
+        for (user, uid) in [
+            ("1000", 1000),
+            ("0", 0),
             ("  65534  ", 65534),
             ("root", 0),
             ("", 1000),
             ("!@#$%^", 1000),
         ] {
-            assert_eq!(account(who).unwrap().1, uid, "{who:?}");
+            assert_eq!(account(user).unwrap().1, uid, "{user:?}");
         }
-        let words = |line: &str| -> Vec<String> { line.split(' ').map(Into::into).collect() };
-        let shipped = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../usr/share/mios/mios.toml"
-        );
-        let cfg = settings(&[shipped.into()]);
-        let home = Home::new("0", &cfg).unwrap();
-        for value in [&home.fs_name, &home.tenant] {
-            assert!(!value.is_empty());
-        }
-        assert!(text_setting(&cfg, "subvolume_mode", "0700").is_ok());
-        assert_eq!((act(&[], &cfg), act(&words("bogus"), &cfg)), (0, 0));
-        let on = toml::toml! { enable = true };
-        assert_eq!(act(&[], &on), 1);
-        for line in ["validate", "create 0", "delete", "bogus 0"] {
-            assert_eq!(act(&words(line), &on), 1, "{line}");
-        }
+        assert_eq!(account("root").unwrap().0, "root");
+        assert!(!account("1000").unwrap().0.is_empty());
     }
 }

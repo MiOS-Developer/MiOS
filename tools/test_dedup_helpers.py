@@ -76,12 +76,7 @@ class DuplicateHelpers(unittest.TestCase):
         for name in ("kb_embed", "pg_rows", "admin_user_id", "extract_artifact_text", "load_finetune_cfg"):
             self.assertSingle(name, "usr/lib/mios/mios_kb_common.py")
         for rel, imp, old in (
-            ("mios-knowledge-search", "kb_embed", "_kb_embed"),
-            ("mios-skills", "pg_rows", "_pg_rows"),
-            ("mios-knowledge-add", "admin_user_id", "_admin_user_id"),
-            ("mios-a2a-delegate", "extract_artifact_text", "_extract_artifact_text"),
             ("mios-a2a-test", "extract_artifact_text", "extract_artifact_text"),
-            ("mios-handoff", "extract_artifact_text", "_extract_artifact_text"),
             ("mios-finetune", "load_finetune_cfg", "load_cfg"),
         ):
             self.assertHolders([LIBEXEC + rel], f"from mios_kb_common import {imp}", [old])

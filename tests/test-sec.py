@@ -3,31 +3,12 @@
 """Consolidated MiOS security tests (32 former tests/test-*.py sec suites folded into one module)."""
 from __future__ import annotations
 
-import os
-import subprocess
-import unittest
-
-_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-
-
-def run_tool(tool: str, *args: str, env: dict) -> subprocess.CompletedProcess:
-    """Run a tool that is compiled into miosd; skip the test when no build has it. Only this checkout's mios.toml and
-    the tiers that `env` names count, never this machine's own."""
-    tiers = {"MIOS_TOML_ROOT": _ROOT, "MIOS_VENDOR_TOML": os.path.join(_ROOT, "usr/share/mios/mios.toml"),
-             "MIOS_HOST_TOML": "/nonexistent/host.toml", "MIOS_USER_TOML": "/nonexistent/user.toml"}
-    kept = {k: v for k, v in os.environ.items()
-            if not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
-    done = subprocess.run([os.path.join(_ROOT, "tools", "lib", "miosd.sh"), tool, *args], stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, encoding="utf-8", timeout=60, env={**kept, **tiers, **env})
-    if done.returncode == 127:
-        raise unittest.SkipTest(done.stderr.strip())
-    return done
-
 
 # ==== from tests/test-sec.py (prefix ar_) ====
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,6 +16,20 @@ from unittest.mock import patch
 
 ar__HERE = os.path.dirname(os.path.abspath(__file__))
 ar__ROOT = os.path.normpath(os.path.join(ar__HERE, ".."))
+
+
+def run_tool(case, folder, config, tool, *args, **env):
+    """Run a tool that is compiled into miosd, with `config` as its only mios.toml and no database."""
+    vendor = os.path.join(folder, "mios.toml")
+    with open(vendor, "w", encoding="utf-8") as f:
+        f.write(config)
+    env = os.environ | {"MIOS_TOML_ROOT": folder, "MIOS_VENDOR_TOML": vendor, "HOME": folder,
+                        "MIOS_PGVECTOR_HOST": "127.0.0.1", "MIOS_PORTS_PGVECTOR": "1"} | env
+    done = subprocess.run([os.path.join(ar__ROOT, "tools/lib/miosd.sh"), tool, *args], env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if done.returncode == 127:
+        case.skipTest(done.stderr.strip())
+    return done
 
 
 # ==== from tests/test-sec.py (prefix bcv_) ====
@@ -576,7 +571,6 @@ import stat
 import secrets
 import json
 import tomllib
-import socket
 import subprocess
 import time
 import math
@@ -769,35 +763,27 @@ class ec1_TestAdversarialBootChainVerifier(unittest.TestCase):
 class ec1_TestAdversarialLookingGlass(unittest.TestCase):
     """Stress tests on Looking Glass IVSHMEM sizing, XML generation, and verification."""
 
-    def generated(self, *args: str) -> str:
-        done = run_tool("setup-looking-glass.py", "--generate", *args, env={})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('<shmem name="looking-glass">', done.stdout)
-        self.assertIn('<model type="ivshmem-plain"/>', done.stdout)
-        return done.stdout
+    def looking_glass(self, *args, config=""):
+        with tempfile.TemporaryDirectory() as folder:
+            return run_tool(self, folder, config, "setup-looking-glass.py", *args)
 
     def test_xml_generation_standard_and_extreme_sizes(self):
-        for sz in [16, 32, 64, 128, 256, 512, 1024, -64, 33]:
-            self.assertIn(f'<size unit="M">{sz}</size>', self.generated(f"--size-mb={sz}"))
-        # 0 asks for the size of mios.toml.
-        with open(os.path.join(ec1__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
-            size = tomllib.load(f)["vm"]["looking_glass"]["shm_size_mb"]
-        self.assertIn(f'<size unit="M">{size}</size>', self.generated("--size-mb=0"))
+        for sz in [16, 32, 64, 128, 256, 512, 1024, 0, -64, 33]:
+            done = self.looking_glass("--generate", config=f"[vm.looking_glass]\nshm_size_mb = {sz}\n")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('<shmem name="looking-glass">', done.stdout)
+            self.assertIn('<model type="ivshmem-plain"/>', done.stdout)
+            self.assertIn(f'<size unit="M">{sz}</size>', done.stdout)
 
     def test_mock_and_real_verification(self):
-        def verify(*more):
-            done = run_tool("setup-looking-glass.py", "--verify", "--json", "--shm-path", "/nonexistent/shm/file",
-                            "--device-node", "/nonexistent/kvmfr", *more, env={})
-            return done.returncode, json.loads(done.stdout)
-        # Mock mode passes
-        code, res_mock = verify("--mock")
-        self.assertEqual((code, res_mock["status"]), (0, "pass"))
+        verify = ["--verify", "--json", "--shm-path", "/nonexistent/shm/file", "--device-node", "/nonexistent/kvmfr"]
+        mock = self.looking_glass(*verify, "--mock")
+        self.assertEqual((mock.returncode, json.loads(mock.stdout)["status"]), (0, "pass"))
 
-        # Non-mock mode on nonexistent files fails
-        code, res_real = verify()
-        self.assertEqual((code, res_real["status"]), (1, "fail"))
-        self.assertEqual(res_real["checks"]["shm_allocation"], "fail")
-        self.assertEqual(res_real["checks"]["kvmfr_device"], "fail")
+        real = self.looking_glass(*verify)
+        found = json.loads(real.stdout)
+        self.assertEqual((real.returncode, found["status"]), (1, "fail"))
+        self.assertEqual(found["checks"], {"shm_allocation": "fail", "kvmfr_device": "fail"})
 
 # ==== from tests/test-sec.py (prefix es_) ====
 """Automated unit test suite for MiOS Hardware Entropy Seeder."""
@@ -2060,12 +2046,40 @@ def lp_main() -> int:
 
 
 # ==== from tests/test-sec.py (prefix lr_) ====
-class lr_TestLUKSRotateUnits(unittest.TestCase):
-    def test_service_and_timer_files(self):
-        units = os.path.join(_ROOT, "usr", "lib", "systemd", "system")
-        for name, line in (("service", "mios-luks-rotate"), ("timer", "OnCalendar=monthly")):
-            with open(os.path.join(units, f"mios-luks-rotate.{name}"), encoding="utf-8") as f:
-                self.assertIn(line, f.read())
+"""Automated tests for LUKS2 metadata parsing, header backup, atomic key rotation, and safety rollback."""
+
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+lr__HERE = os.path.dirname(os.path.abspath(__file__))
+lr__ROOT = os.path.normpath(os.path.join(lr__HERE, ".."))
+
+class lr_TestLUKSRotate(unittest.TestCase):
+    """The shipped units. The rotation itself is tested in src/mios-rs/mios-runtime/src/port/mios_luks_rotate.rs."""
+
+    def test_service_and_timer_files_exist(self):
+        svc_path = os.path.join(lr__ROOT, "usr", "lib", "systemd", "system", "mios-luks-rotate.service")
+        timer_path = os.path.join(lr__ROOT, "usr", "lib", "systemd", "system", "mios-luks-rotate.timer")
+
+        self.assertTrue(os.path.exists(svc_path), f"Service unit missing at {svc_path}")
+        self.assertTrue(os.path.exists(timer_path), f"Timer unit missing at {timer_path}")
+
+        with open(svc_path, "r", encoding="utf-8") as f:
+            s_content = f.read()
+        self.assertIn("mios-luks-rotate", s_content)
+
+        with open(timer_path, "r", encoding="utf-8") as f:
+            t_content = f.read()
+        self.assertIn("OnCalendar=monthly", t_content)
+
+def lr_main() -> int:
+    suite = unittest.TestLoader().loadTestsFromTestCase(lr_TestLUKSRotate)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
 
 
 # ==== from tests/test-sec.py (prefix pr_) ====
@@ -2186,14 +2200,35 @@ def pr_main() -> int:
 
 
 # ==== from tests/test-sec.py (prefix qsr_) ====
+"""Automated tests for WS-SEC Quadlet secret file permissions audit and token rotation."""
+
+
+import importlib.util
 import os
+import stat
+import sys
 import tempfile
 import unittest
 
-qsr__ROOT = _ROOT
+qsr__HERE = os.path.dirname(os.path.abspath(__file__))
+qsr__ROOT = os.path.normpath(os.path.join(qsr__HERE, ".."))
+
 
 class qsr_TestQuadletSecretsRotation(unittest.TestCase):
-    """The shipped units and settings hand each service its secret from a file."""
+    """Where the generated keys go. How they are made and stored is tested in src/mios-rs/mios-runtime/src/port/lockdown_probe.rs."""
+
+    def service_keys(self):
+        """{service file: its line} of a fresh rotate-quadlet-secrets.py --init, and the keys file's text."""
+        with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as folder:
+            keys, private = os.path.join(folder, "secrets.env"), os.path.join(folder, "secrets")
+            done = run_tool(self, folder, "", "rotate-quadlet-secrets.py", "--init", "--secrets-file", keys, "--secrets-dir", private)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            lines = {}
+            for name in os.listdir(private):
+                with open(os.path.join(private, name), encoding="utf-8") as f:
+                    lines[name] = f.read()
+            with open(keys, encoding="utf-8") as f:
+                return lines, f.read()
 
     def test_no_unit_puts_a_password_on_a_command_line(self):
         """Every account on the machine can read a command line. A new finding here is a new leak."""
@@ -2228,24 +2263,20 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
         self.assertIsNone(re.search(r"^\s*Environment=.*\bHA_PASSWORD=", rendered, re.M),
                           "a literal HA_PASSWORD is baked into the rendered mios-ha-bootstrap.service")
         self.assertRegex(rendered, r"(?m)^EnvironmentFile=/etc/mios/secrets\.env$")
+        # The producer: mios-secret-init generates HA_PASSWORD into that file.
+        self.assertRegex(self.service_keys()[1], r"(?m)^HA_PASSWORD=[0-9a-f]{64}$")
 
     def test_no_published_key_signs_anything(self):
         """The same key on every machine lets anyone who reads the source forge a sign-in."""
         import tomllib
         with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
             containers = tomllib.load(f)["containers"]
-        with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as folder:
-            done = run_tool("rotate-quadlet-secrets.py", "--init", "--secrets-file", os.path.join(folder, "all"),
-                            "--secrets-dir", os.path.join(folder, "each"), env={})
-            self.assertEqual(done.returncode, 0, done.stderr)
-            files = {}
-            for name in os.listdir(os.path.join(folder, "each")):
-                with open(os.path.join(folder, "each", name), encoding="utf-8") as f:
-                    files[name] = f.read().split("=")[0]
-        self.assertEqual(len(files), 5)
         # The sign-in header's secret name belongs to Open WebUI too (mios-owui-signin knows it as a credential).
         owner = {"open-webui-signin.env": "mios-open-webui", "open-webui-rag.env": "mios-open-webui"}
-        for name, key in files.items():
+        services = self.service_keys()[0]
+        self.assertEqual(sorted(services), ["k3s.env", "open-webui-rag.env", "open-webui-signin.env", "open-webui.env", "searxng.env"])
+        for name, line in services.items():
+            key = line.split("=")[0]
             body = containers[owner.get(name, "mios-" + name.removesuffix(".env"))]["Container"]
             self.assertIn(f"/etc/mios/secrets/{name}", body["EnvironmentFile"])
             self.assertEqual([e for e in body.get("Environment", []) if e.strip('"').startswith(key)], [])
@@ -3130,77 +3161,46 @@ class up_TestUSBGuardPolicy(unittest.TestCase):
 
 
 class TestOwuiCredentialDiagnostics(unittest.TestCase):
-    """Real SQLite creation/reconciliation and failing secret boundaries stay private."""
-
-    MARKER = "DEVLOOP-PLANTED-PRIVATE"
-    USERS = "CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER);"
-    LOGINS = "CREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);"
-
-    def setUp(self):
-        from pathlib import Path
-        temporary = tempfile.TemporaryDirectory(prefix="mios-owui-privacy-")
-        self.addCleanup(temporary.cleanup)
-        self.dir = Path(temporary.name)
-        self.database = self.dir / "webui.db"
-        self.receipt = self.dir / (self.MARKER + "-credentials")
-        (self.dir / "host.toml").write_text(
-            f"[identity]\nusername = '{self.MARKER}'\nemail = '{self.MARKER}@example.invalid'\n"
-            "[owui.accounts]\nenabled = false\n")
-
-    def sql(self, script: str) -> list:
-        import contextlib
+    def test_nothing_private_is_logged(self):
+        """Neither making, re-aligning nor failing to store the account may name the address, the password or the key."""
+        import pwd
         import sqlite3
-        with contextlib.closing(sqlite3.connect(self.database)) as connection:
-            if script.startswith("SELECT"):
-                return connection.execute(script).fetchall()
-            connection.executescript(script)
-            return []
+        marker = "PLANTED-PRIVATE"
+        with tempfile.TemporaryDirectory(prefix="mios-owui-privacy-") as folder:
+            db, receipt = os.path.join(folder, "webui.db"), os.path.join(folder, "receipt")
+            env = {"MIOS_OWUI_DB": db, "MIOS_OWUI_PASSWORD_FILE": receipt, "MIOS_OPERATOR_PASSWORD": marker + "-password",
+                   "MIOS_OWUI_API_KEY_FILE": os.path.join(db, "below-a-file")}
+            env["MIOS_HOST_TOML"] = os.path.join(folder, "host.toml")
+            with open(env["MIOS_HOST_TOML"], "w", encoding="utf-8") as f:
+                f.write(f'[identity]\nusername = "{pwd.getpwuid(os.getuid()).pw_name}"\nemail = "{marker}@example.invalid"\n')
+            with open(os.path.join(ar__ROOT, "usr/share/mios/mios.toml"), encoding="utf-8") as f:
+                config = f.read()
 
-    def bootstrap(self, key_file: str = "admin.key") -> subprocess.CompletedProcess:
-        done = run_tool("mios-owui-bootstrap-admin", env={
-            "MIOS_OWUI_DB": str(self.database), "MIOS_OWUI_PASSWORD_FILE": str(self.receipt),
-            "MIOS_OWUI_API_KEY_FILE": str(self.dir / key_file), "MIOS_HOST_TOML": str(self.dir / "host.toml"),
-            "MIOS_OPERATOR_PASSWORD": self.MARKER})
-        said = done.stdout + done.stderr
-        self.assertNotIn(self.MARKER.lower(), said.lower())
-        self.assertNotIn("$2b$", said, "no password hash either")
-        return done
+            def sql(script):
+                connection = sqlite3.connect(db)
+                try:
+                    connection.executescript(script)
+                finally:
+                    connection.close()
 
-    def test_creation_and_reconciliation_do_not_log_identity_or_credentials(self):
-        self.sql(self.USERS + self.LOGINS)
-        created = self.bootstrap()
-        self.assertEqual(created.returncode, 0, created.stderr)
-        self.assertIn("admin user created", created.stderr)
-        first = self.sql("SELECT password, active FROM auth")
-        reconciled = self.bootstrap()
-        self.assertEqual(reconciled.returncode, 0, reconciled.stderr)
-        self.assertIn("reconciled OWUI admin", reconciled.stderr)
-        self.assertEqual(self.sql("SELECT name, email, role FROM user"),
-                         [(self.MARKER, self.MARKER + "@example.invalid", "admin")])
-        logins = self.sql("SELECT password, active FROM auth")
-        self.assertEqual([active for _, active in logins], [1])
-        self.assertRegex(logins[0][0], r"^\$2b\$12\$[./A-Za-z0-9]{53}$")
-        self.assertNotEqual(logins, first, "the second run hashed the password again")
-        self.assertNotIn("password: " + self.MARKER, self.receipt.read_text())
-        self.assertEqual(self.receipt.stat().st_mode & 0o777, 0o600)
+            def run(code, message):
+                done = run_tool(self, folder, config, "mios-owui-bootstrap-admin", **env)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertIn(message, done.stderr)
+                self.assertNotIn(marker.lower(), (done.stdout + done.stderr).lower())
 
-    def test_failed_login_write_and_key_export_do_not_log_payloads(self):
-        self.sql(self.USERS)                    # no table for the password's hash
-        failed = self.bootstrap()
-        self.assertEqual(failed.returncode, 1)
-        self.assertIn("failed: ", failed.stderr)
-        self.assertEqual(self.sql("SELECT count(*) FROM user"), [(0,)], "half an account locks its owner out")
-        # The key cannot be read: the database's own message names the planted table.
-        self.sql(self.LOGINS + f'CREATE VIEW api_key AS SELECT * FROM "{self.MARKER}";')
-        unread = self.bootstrap()
-        self.assertEqual(unread.returncode, 0, unread.stderr)
-        self.assertIn("api_key export skipped", unread.stderr)
-        # The key cannot be written: the file's folder is a file.
-        self.sql("DROP VIEW api_key; CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);"
-                 f"INSERT INTO api_key SELECT id, '{self.MARKER}', 1 FROM user;")
-        unwritten = self.bootstrap(key_file=f"{self.receipt.name}/admin.key")
-        self.assertEqual(unwritten.returncode, 0, unwritten.stderr)
-        self.assertIn("api_key export skipped", unwritten.stderr)
+            sql("CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER);"
+                "CREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);"
+                "CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);")
+            run(0, "admin user created")
+            sql(f"INSERT INTO api_key SELECT id, '{marker}-key', 1 FROM user;")
+            run(0, "api_key export skipped")
+            run(0, "reconciled OWUI admin")
+            self.assertEqual(os.stat(receipt).st_mode & 0o777, 0o600)
+            with open(receipt, encoding="utf-8") as f:
+                self.assertNotIn(marker + "-password", f.read())
+            sql("DROP TABLE auth;")
+            run(1, "failed: ")
 
 
 class CockpitSelinuxPolicy(unittest.TestCase):

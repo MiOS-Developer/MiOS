@@ -556,18 +556,20 @@ mod tests {
     use super::*;
     use std::{
         net::{TcpListener, TcpStream},
+        os::unix::fs::PermissionsExt,
         sync::mpsc,
     };
-
-    const PEER: &str = "127.0.0.1:41000";
-    const HERE: &str = "127.0.0.1:8770";
 
     fn point(text: &str) -> SocketAddr {
         text.parse().unwrap()
     }
 
     #[test]
-    fn the_kernel_names_the_account_of_a_live_socket_only() {
+    fn the_kernel_names_only_the_account_that_holds_this_very_socket() {
+        const V4: [&str; 2] = ["127.0.0.1:41000", "127.0.0.1:8770"];
+        const V6: [&str; 2] = ["[::1]:41000", "[::1]:8770"];
+        let ends = V4.map(point);
+
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
         let (accepted, peer) = server.accept().unwrap();
@@ -576,91 +578,87 @@ mod tests {
         let me = unsafe { libc::geteuid() };
         assert_eq!(owner(peer, here).unwrap().0, me);
         drop(client);
-        assert_eq!(owner(peer, here), None);
+        assert_eq!(owner(peer, here), None, "closed");
         for elsewhere in ["127.0.0.1:1", "100.101.102.103:40000", "[::1]:5"] {
-            assert_eq!(owner(point(elsewhere), point(HERE)), None);
+            assert_eq!(owner(point(elsewhere), ends[1]), None, "{elsewhere}");
         }
-        assert_eq!(
-            counted_as(Some(point("127.0.0.1:1")), here, "x"),
-            "127.0.0.1"
-        );
-        assert_eq!(counted_as(None, here, "x"), "unknown");
-    }
-
-    #[test]
-    fn only_a_complete_matching_reply_names_an_owner() {
-        let wanted = socket_id(point(PEER), point(HERE));
-        let mut reply = Vec::new();
-        reply.extend(100u32.to_ne_bytes());
-        reply.extend(20u16.to_ne_bytes());
-        reply.extend(0u16.to_ne_bytes());
-        reply.extend([1u32, 0].map(u32::to_ne_bytes).concat());
-        reply.extend([2, 1, 0, 0]);
-        reply.extend(&wanted);
-        reply.extend([0u32, 0, 0, 1007, 12345].map(u32::to_ne_bytes).concat());
-        reply.extend([12u16, 21].map(u16::to_ne_bytes).concat());
-        reply.extend(77u64.to_ne_bytes());
-        assert_eq!(read_diag(&reply, 2, &wanted), Some((1007, 77)));
-        assert_eq!(read_diag(&reply[..20], 2, &wanted), None);
-        // another length, sequence, port, no inode, an attribute without a size
-        for (at, value) in [(0, 101), (8, 2), (20, 9), (84, 0), (88, 0)] {
-            let mut wrong = reply.clone();
-            wrong[at..at + 4].copy_from_slice(&u32::to_ne_bytes(value));
-            assert_eq!(read_diag(&wrong, 2, &wanted), None, "at {at}");
+        for (peer, counted) in [("127.0.0.1:1", "127.0.0.1"), ("", "unknown")] {
+            assert_eq!(counted_as(peer.parse().ok(), here, "x"), counted);
         }
-    }
 
-    #[test]
-    fn the_table_names_one_exact_socket_and_never_root() {
-        let row = |peer: &str, here: &str, uid: &str, inode: &str| {
-            let (peer, here) = (proc_endpoint(point(peer)), proc_endpoint(point(here)));
-            format!("0: {peer} {here} 01 0:0 00:0 0 {uid} 0 {inode}\n")
+        let wanted = socket_id(ends[0], ends[1]);
+        let shorts = |words: [u16; 2]| words.map(u16::to_ne_bytes).concat();
+        let reply = [
+            100u32.to_ne_bytes().to_vec(),
+            shorts([20, 0]),
+            [1u32, 0].map(u32::to_ne_bytes).concat(),
+            vec![2, 1, 0, 0],
+            wanted.clone(),
+            [0u32, 0, 0, 1007, 12345].map(u32::to_ne_bytes).concat(),
+            shorts([12, 21]),
+            77u64.to_ne_bytes().to_vec(),
+        ]
+        .concat();
+        let with = |at: usize, value: u32| {
+            let mut reply = reply.clone();
+            reply[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+            reply
         };
-        let ask = |peer: &str, here: &str, rows: &str| {
-            let table = format!("sl local_address rem_address inode\n{rows}");
-            proc_owner(table.as_bytes(), point(peer), point(here))
-        };
+        for (case, reply, owner) in [
+            ("whole", reply.clone(), Some((1007, 77))),
+            ("cut short", reply[..20].to_vec(), None),
+            ("another length", with(0, 101), None),
+            ("another sequence", with(8, 2), None),
+            ("another port", with(20, 9), None),
+            ("no inode", with(84, 0), None),
+            ("an attribute without a size", with(88, 0), None),
+        ] {
+            assert_eq!(read_diag(&reply, 2, &wanted), owner, "{case}");
+        }
+
         #[cfg(target_endian = "little")]
         assert_eq!(proc_endpoint(point("127.0.0.1:42429")), "0100007F:A5BD");
-        let good = row(PEER, HERE, "1007", "12345");
-        assert_eq!(ask(PEER, HERE, &good), Some((1007, 0)));
-        let (peer6, here6) = ("[::1]:41000", "[::1]:8770");
-        let good6 = row(peer6, here6, "1007", "12345");
-        assert_eq!(ask(peer6, here6, &good6), Some((1007, 0)));
-        for rows in [
-            row(PEER, HERE, "0", "12345"),
-            row(PEER, HERE, "1007", "0"),
-            row(HERE, PEER, "1007", "12345"),
-            row("127.0.0.2:41000", HERE, "1007", "12345"),
-            row(PEER, "127.0.0.1:8771", "1007", "12345"),
-            good.repeat(2),
-            good.replace("0100007F", "not-hex!"),
-            format!("{good}truncated\n"),
+        let row = |ends: [&str; 2], uid: u32, inode: u32| {
+            let [peer, here] = ends.map(|end| proc_endpoint(point(end)));
+            format!("0: {peer} {here} 01 0:0 00:0 0 {uid} 0 {inode}\n")
+        };
+        let good = row(V4, 1007, 12345);
+        let [peer, here] = V4;
+        let (elsewhere, next) = (["127.0.0.2:41000", here], [peer, "127.0.0.1:8771"]);
+        for (case, asked, rows, owner) in [
+            ("IPv4", V4, good.clone(), Some((1007, 0))),
+            ("IPv6", V6, row(V6, 1007, 12345), Some((1007, 0))),
+            ("root", V4, row(V4, 0, 12345), None),
+            ("no inode", V4, row(V4, 1007, 0), None),
+            ("the other end", V4, row([here, peer], 1007, 12345), None),
+            ("another address", V4, row(elsewhere, 1007, 12345), None),
+            ("another port", V4, row(next, 1007, 12345), None),
+            ("twice", V4, good.repeat(2), None),
+            ("not hex", V4, good.replace("0100007F", "not-hex!"), None),
+            ("truncated", V4, format!("{good}truncated\n"), None),
         ] {
-            assert_eq!(ask(PEER, HERE, &rows), None, "{rows}");
+            let table = format!("sl local_address rem_address inode\n{rows}");
+            let [peer, here] = asked.map(point);
+            assert_eq!(proc_owner(table.as_bytes(), peer, here), owner, "{case}");
         }
-        assert_eq!(proc_owner(good.as_bytes(), point(PEER), point(HERE)), None);
-    }
-
-    /// Accounts 1 and 2 have a group of their own name; which is `bin` and which `daemon` differs per distribution.
-    fn rules(extra: &str) -> Policy {
-        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
-        let text = format!(
-            "network.loopback = \"127.0.0.1\"\n[accounts]\nkeep = [\"{second}\"]\n[security.local_callers]\n\
-             accounts = [\"root\", \"830\"]\ngroup = \"{first}\"\nforwarders = [\"/\"]\n\
-             front_ends = [\"root\", \"830\"]\n{extra}"
-        );
-        read_policy(&toml::from_str(&text).unwrap()).unwrap()
+        assert_eq!(proc_owner(good.as_bytes(), ends[0], ends[1]), None);
     }
 
     #[test]
-    fn a_broken_host_file_leaves_the_shipped_rules() {
+    fn the_rules_the_portal_and_the_database_decide_who_may_use_the_tools() {
         let folder = tempfile::tempdir().unwrap();
-        let [broken, own] = ["mios.toml", "own.toml"].map(|name| folder.path().join(name));
-        fs::write(&broken, "[security.local_callers]\naccounts = [\"x\"\n").unwrap();
-        let text =
-            "[security.local_callers]\ngroup = \"staff\"\n[colors]\nbg = \"\"\n[ports]\nx = 0\n";
-        fs::write(&own, text).unwrap();
+        let file = |name: &str, text: &str| {
+            let path = folder.path().join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+
+        // A broken host file leaves the shipped rules.
+        let broken = file("mios.toml", "[security.local_callers]\naccounts = [\"x\"\n");
+        let own = file(
+            "own.toml",
+            "[security.local_callers]\ngroup = \"staff\"\n[colors]\nbg = \"\"\n[ports]\nx = 0\n",
+        );
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
         let shipped = PathBuf::from(format!("{root}/usr/share/mios/mios.toml"));
         let policy = load_policy(&[shipped, broken.clone(), own]).unwrap();
@@ -668,43 +666,52 @@ mod tests {
         assert!(policy.keep.contains(&"mios-editor".into()));
         assert_eq!(policy.group, "staff");
         assert!(load_policy(&[broken]).is_err());
-    }
 
-    #[test]
-    fn accounts_groups_and_the_portal_decide() {
+        // Accounts 1 and 2 have a group of their own name; which is `bin` and which `daemon` differs per distribution.
+        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
+        let rules = |keep: &str, group: &str, extra: &str| {
+            let text = format!(
+                "network.loopback = \"127.0.0.1\"\n[accounts]\nkeep = [\"{keep}\"]\n[security.local_callers]\n\
+                 accounts = [\"root\", \"830\"]\ngroup = \"{group}\"\nforwarders = [\"/\"]\n\
+                 front_ends = [\"root\", \"830\"]\n{extra}"
+            );
+            read_policy(&toml::from_str(&text).unwrap()).unwrap()
+        };
+        let alone = "[ports]\nagent_pipe = 1\n[shared_login.machines]\n";
+        assert_eq!(rules(&second, &first, alone).portal, None);
+        for (setting, wait) in [
+            ("", PORTAL_WAIT),
+            ("portal_wait_s = 0\n", Duration::ZERO),
+            ("portal_wait_s = 2.5\n", Duration::from_millis(2500)),
+        ] {
+            let policy = rules(&second, &first, &format!("{setting}{alone}"));
+            assert_eq!(policy.portal_wait, wait, "{setting:?}");
+        }
         let portal = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = portal.server_addr().to_ip().unwrap().port();
-        let alone = rules("[ports]\nagent_pipe = 1\n[shared_login.machines]\n");
-        assert_eq!(alone.portal, None);
         let asking = format!("[ports]\nagent_pipe = {port}\n[shared_login.machines]\na = \"b\"\n");
-        let shared = rules(&asking);
+        let shared = rules(&second, &first, &asking);
+        let kept = rules(&first, &first, &asking);
+        let outside = rules(&second, &second, &asking);
         let relay = fs::metadata("/sys/fs/cgroup").unwrap().ino();
-        let ask = |caller| judge(&shared, caller, u32::MAX, Duration::ZERO);
-        assert_eq!(ask((0, relay)), Ok(false));
-        assert_eq!(ask((0, relay + 99)), Ok(true));
-        assert_eq!(ask((830, 0)), Ok(true));
-        assert_eq!(ask((2, 0)), Ok(false), "a kept login");
-        assert_eq!(ask((4242, 0)), Ok(false), "no such account");
-        assert_eq!(
-            judge(&shared, (4242, 0), 4242, Duration::ZERO),
-            Ok(true),
-            "this program's own account"
-        );
-        // Account 1 has the group. In `keep` nobody is asked about it; without the group neither.
-        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
-        for (keep, group) in [(&first, &first), (&second, &second)] {
-            let (keep, group) = (vec![keep.clone()], group.clone());
-            let refused = Policy {
-                keep,
-                group,
-                ..rules(&asking)
-            };
-            assert_eq!(judge(&refused, (1, 0), u32::MAX, Duration::ZERO), Ok(false));
+        for (case, policy, caller, own, may) in [
+            ("a forwarder", &shared, (0, relay), u32::MAX, false),
+            ("root itself", &shared, (0, relay + 99), u32::MAX, true),
+            ("a listed account", &shared, (830, 0), u32::MAX, true),
+            ("a kept login", &shared, (2, 0), u32::MAX, false),
+            ("no such account", &shared, (4242, 0), u32::MAX, false),
+            ("this program's account", &shared, (4242, 0), 4242, true),
+            ("kept, in the group", &kept, (1, 0), u32::MAX, false),
+            ("not in the group", &outside, (1, 0), u32::MAX, false),
+        ] {
+            let answer = judge(policy, caller, own, Duration::ZERO);
+            assert_eq!(answer, Ok(may), "{case}");
         }
-        assert!(
-            is_front_end(&shared, 0) && is_front_end(&shared, 830) && !is_front_end(&shared, 1)
-        );
-        // So the Portal is asked: yes, no, an error, no answer.
+        for (uid, front_end) in [(0, true), (830, true), (1, false)] {
+            assert_eq!(is_front_end(&shared, uid), front_end, "{uid}");
+        }
+
+        // Account 1 has the group, so the Portal is asked: yes, no, an error, no answer.
         let worker = std::thread::spawn(move || {
             for (status, body) in [(200, "true"), (200, "false"), (503, "true")] {
                 let request = portal.recv().unwrap();
@@ -714,88 +721,62 @@ mod tests {
                 request.respond(answer).unwrap();
             }
         });
-        let answers = [(); 3].map(|()| ask((1, 0)));
+        let ask = || judge(&shared, (1, 0), u32::MAX, Duration::ZERO);
+        let answers = [(); 3].map(|()| ask());
         worker.join().unwrap();
         assert_eq!(answers, [Ok(true), Ok(false), Err(Refusal::Database)]);
         // The first silence is final without a wait, and it was the Portal that was silent, not PostgreSQL.
-        assert_eq!(ask((1, 0)), Err(Refusal::Portal));
-        assert!(Refusal::Portal
-            .body()
-            .contains("the MiOS Portal does not answer"));
+        assert_eq!(ask(), Err(Refusal::Portal));
+        let body = Refusal::Portal.body();
+        assert!(body.contains("the MiOS Portal does not answer"), "{body}");
         assert_eq!(Refusal::Portal.status(), 503);
-    }
 
-    #[test]
-    fn a_restarting_portal_gets_portal_wait_s() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // A Portal that comes back within the wait still decides; one that stays away is given up on in time.
+        let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = unused.local_addr().unwrap();
+        drop(unused);
         let back = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(900));
             let portal = tiny_http::Server::http(port).unwrap();
             let answer = tiny_http::Response::from_string(r#"{"admin": true}"#);
             portal.recv().unwrap().respond(answer).unwrap();
         });
-        let url = format!("http://{port}");
-        assert_eq!(ask_portal(&url, 1, Duration::from_secs(5)), Ok(true));
+        let ask = |wait| ask_portal(&format!("http://{port}"), 1, Duration::from_secs(wait));
+        assert_eq!(ask(5), Ok(true), "restarted");
         back.join().unwrap();
         let began = Instant::now();
-        assert_eq!(
-            ask_portal(&url, 1, Duration::from_secs(1)),
-            Err(Refusal::Portal)
-        );
+        assert_eq!(ask(1), Err(Refusal::Portal), "stays away");
         assert!((500..1500).contains(&began.elapsed().as_millis()));
-        let set = |text: &str| {
-            rules(&format!(
-                "portal_wait_s = {text}\n[ports]\nagent_pipe = 1\n[shared_login.machines]\n"
-            ))
-            .portal_wait
-        };
-        assert_eq!(
-            [set("0"), set("2.5")],
-            [Duration::ZERO, Duration::from_millis(2500)]
-        );
-        assert_eq!(
-            rules("[ports]\nagent_pipe = 1\n[shared_login.machines]\n").portal_wait,
-            PORTAL_WAIT
-        );
-    }
 
-    #[test]
-    fn the_database_answers_by_rows_and_exit_status() {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("query");
-        let path = program.to_str().unwrap();
-        let script = "#!/bin/sh\ncase $1 in *' 7 AND '*) echo 1;; *' 8 AND '*) ;; *' 9 AND '*) echo 1; exit 1;; *) exec sleep 9;; esac\n";
-        fs::write(&program, script).unwrap();
+        let program = file("query", "#!/bin/sh\ncase $1 in *' 7 AND '*) echo 1;; *' 8 AND '*) ;; *' 9 AND '*) echo 1; exit 1;; *) exec sleep 9;; esac\n");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        let says = [7, 8, 9, 10].map(|uid| ask_database(path, uid));
-        assert_eq!(says, [Some(true), Some(false), None, None]);
-        assert_eq!(ask_database("/none", 7), None);
-    }
-
-    #[test]
-    fn a_session_stays_with_its_account() {
-        let seal = Seal::new().unwrap();
-        let sealed = seal.close("s.1", &["1000"]);
-        assert_eq!(seal.open(&sealed, &["1000"]).as_deref(), Some("s.1"));
-        for (sealed, whose) in [
-            (sealed.as_str(), vec!["1001"]),
-            (&sealed, vec!["1000", ""]),
-            (&sealed[..sealed.len() - 1], vec!["1000"]),
-            ("s.1", vec!["1000"]),
-            ("s1", vec!["1000"]),
+        let program = program.to_str().unwrap();
+        for (case, program, uid, answer) in [
+            ("a row", program, 7, Some(true)),
+            ("no row", program, 8, Some(false)),
+            ("a failure", program, 9, None),
+            ("silence", program, 10, None),
+            ("no program", "/none", 7, None),
         ] {
-            assert_eq!(seal.open(sealed, &whose), None);
+            assert_eq!(ask_database(program, uid), answer, "{case}");
         }
-        assert_eq!(Seal::new().unwrap().open(&sealed, &["1000"]), None);
-        assert_eq!(admit(&seal, None, None), Err(Refusal::Account));
-    }
 
-    #[test]
-    fn a_busy_stream_ends_soon_after_the_permission_does() {
+        let [seal, other] = [(); 2].map(|()| Seal::new().unwrap());
+        let sealed = seal.close("s.1", &["1000"]);
+        for (case, seal, sealed, whose, session) in [
+            ("theirs", &seal, &*sealed, &["1000"][..], Some("s.1")),
+            ("another account", &seal, &sealed, &["1001"], None),
+            ("one part more", &seal, &sealed, &["1000", ""], None),
+            ("cut", &seal, &sealed[..sealed.len() - 1], &["1000"], None),
+            ("no seal", &seal, "s.1", &["1000"], None),
+            ("no dot", &seal, "s1", &["1000"], None),
+            ("another process", &other, &sealed, &["1000"], None),
+        ] {
+            assert_eq!(seal.open(sealed, whose).as_deref(), session, "{case}");
+        }
+        assert_eq!(admit(&seal, None, None), Err(Refusal::Account));
+
+        // A busy stream ends soon after the permission does.
         let (send, stream) = mpsc::channel();
         std::thread::spawn(move || {
             while send.send(()).is_ok() {
@@ -811,6 +792,16 @@ mod tests {
         assert_eq!(end, Some(RecvTimeoutError::Timeout));
         assert!((RECHECK * 2..RECHECK * 2 + ANSWER).contains(&began.elapsed()));
         assert_eq!(asked, 2);
+    }
+
+    fn rules(extra: &str) -> Policy {
+        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
+        let text = format!(
+            "network.loopback = \"127.0.0.1\"\n[accounts]\nkeep = [\"{second}\"]\n[security.local_callers]\n\
+             accounts = [\"root\", \"830\"]\ngroup = \"{first}\"\nforwarders = [\"/\"]\n\
+             front_ends = [\"root\", \"830\"]\n{extra}"
+        );
+        read_policy(&toml::from_str(&text).unwrap()).unwrap()
     }
 
     #[test]

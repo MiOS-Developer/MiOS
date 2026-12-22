@@ -58,21 +58,37 @@ fn update() -> Outcome<()> {
     if !need(&config, "tailscale.ai_lanes.enabled", Value::as_bool)? {
         return Ok(());
     }
-    let trusted = load_policy().map_err(|_| "trusted fleet policy is unavailable")?;
-    let mut tailscale = vec!["tailscale"];
-    if Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() || Path::new("/run/WSL").is_dir() {
-        // A WSL guest has no tailnet of its own: its Windows host answers.
-        let user = need(&config, "identity.username", Value::as_str)?;
-        let cli = need(&config, "tailscale.status.windows_cli", Value::as_str)?;
-        tailscale = vec!["runuser", "-u", user, "--", cli];
-    }
-    match tailnet_status(&tailscale) {
-        Ok(status) => refresh(Path::new("/etc/mios"), &config, &status, &trusted),
+    sync(Path::new("/etc/mios"), &config, load_policy(), || {
+        ask_tailnet(&config)
+    })
+}
+
+/// Nobody is asked anything until it is known whose machines may be trusted.
+fn sync(
+    host: &Path,
+    config: &Value,
+    policy: Outcome<BTreeSet<String>>,
+    status: impl FnOnce() -> Outcome<Json>,
+) -> Outcome<()> {
+    let trusted = policy.map_err(|_| "trusted fleet policy is unavailable")?;
+    match status() {
+        Ok(status) => refresh(host, config, &status, &trusted),
         Err(error) => {
             println!("mios-mesh-lanes: this machine is not on the tailnet ({error})");
             Ok(())
         }
     }
+}
+
+fn ask_tailnet(config: &Value) -> Outcome<Json> {
+    let mut tailscale = vec!["tailscale"];
+    if Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() || Path::new("/run/WSL").is_dir() {
+        // A WSL guest has no tailnet of its own: its Windows host answers.
+        let user = need(config, "identity.username", Value::as_str)?;
+        let cli = need(config, "tailscale.status.windows_cli", Value::as_str)?;
+        tailscale = vec!["runuser", "-u", user, "--", cli];
+    }
+    tailnet_status(&tailscale)
 }
 
 /// The setting at `key`, which has to exist with the type `kind` reads.
@@ -369,20 +385,15 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
 
     /// A peer lane on loopback that lists `ids` for as long as the test runs.
-    fn serve(ids: &str) -> u16 {
+    fn serve(ids: &'static str) -> u16 {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
-        let body = ids.to_owned();
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
-                let _ = request.respond(tiny_http::Response::from_string(&body));
+                let _ = request.respond(tiny_http::Response::from_string(ids));
             }
         });
         port
-    }
-
-    fn config(text: &str) -> Value {
-        toml::from_str(text).unwrap()
     }
 
     fn trusted() -> BTreeSet<String> {
@@ -390,121 +401,45 @@ mod tests {
     }
 
     #[test]
-    fn only_the_owners_mios_machines_count() {
-        let status = |own: &str| {
-            let peers = r#"
-                "a":{"DNSName":"MIOS-x1.net.","UserID":1,"TailscaleIPs":["100.64.0.2","fd7a::1"]},
-                "b":{"DNSName":"","HostName":"mios-x2","UserID":1,"TailscaleIPs":["100.64.0.3"]},
-                "c":{"DNSName":"pixel.net.","UserID":1,"TailscaleIPs":["100.64.0.4"]},
-                "d":{"DNSName":"mios-stranger.net.","UserID":2,"TailscaleIPs":["100.64.0.5"]},
-                "e":{"DNSName":"mios-dev.net.","UserID":9,"Tags":["tag:mios-dev"],"TailscaleIPs":["100.64.0.6"]},
-                "f":{"DNSName":"mios-far.other.","UserID":9,"Tags":["tag:mios-dev"],"TailscaleIPs":["100.64.0.7"]},
-                "g":{"DNSName":"mios-odd.net.","UserID":9,"Tags":["tag:other"],"TailscaleIPs":["100.64.0.8"]}"#;
-            Json::parse(&format!(r#"{{"Self":{own},"Peer":{{{peers}}}}}"#)).unwrap()
-        };
-        let names = |own: &str, pattern: &str| -> Vec<String> {
-            let found = machines(&status(own), pattern, &trusted()).unwrap();
-            found
-                .into_iter()
-                .map(|(name, ip)| format!("{name} {ip}"))
-                .collect()
-        };
-        let person = r#"{"DNSName":"mios-new.net.","UserID":1}"#;
-        let blade = r#"{"DNSName":"mios-new.net.","UserID":9,"Tags":["tag:mios-blade"]}"#;
-        let other = r#"{"DNSName":"mios-new.net.","UserID":9,"Tags":["tag:other"]}"#;
-        assert_eq!(
-            names(person, "mios-*"),
-            ["mios-x1 100.64.0.2", "mios-x2 100.64.0.3"]
-        );
-        assert_eq!(names(person, "mios-?[!2]"), ["mios-x1 100.64.0.2"]);
-        assert!(names(person, "mios-[").is_empty());
-        assert_eq!(names(blade, "mios-*"), ["mios-dev 100.64.0.6"]);
-        assert!(names(other, "mios-*").is_empty());
-        assert!(machines(&Json::parse("{}").unwrap(), "*", &trusted()).is_err());
-    }
-
-    #[test]
-    fn the_lane_file_follows_the_other_machines() {
-        let heavy = serve(r#"{"data":[{"id":"mios-heavy"},{"id":"other"}]}"#);
-        let cpu = serve(r#"{"data":[{"id":"another-tier 😀"}]}"#);
-        let proxy = serve(r#"{"data":[{"id":"cpu-node/x"}]}"#);
-        let broken = serve(r#"{"data":[{"id":1}]}"#);
-        let mut text = "[tailscale.ai_lanes]\nhosts = 'mios-*'\ntimeout_s = 4\nnodes = ['local-heavy', 'cpu', 'proxy', 'broken', 'absent']\n".to_owned();
-        for (name, port) in [
-            ("local-heavy", heavy),
-            ("cpu", cpu),
-            ("proxy", proxy),
-            ("broken", broken),
+    fn owners_machines_and_reachable_lanes_are_picked() {
+        let peers = r#"
+            "a":{"DNSName":"MIOS-x1.net.","UserID":1,"TailscaleIPs":["100.64.0.2","fd7a::1"]},
+            "b":{"DNSName":"","HostName":"mios-x2","UserID":1,"TailscaleIPs":["100.64.0.3"]},
+            "c":{"DNSName":"pixel.net.","UserID":1,"TailscaleIPs":["100.64.0.4"]},
+            "d":{"DNSName":"mios-stranger.net.","UserID":2,"TailscaleIPs":["100.64.0.5"]},
+            "e":{"DNSName":"mios-dev.net.","UserID":9,"Tags":["tag:mios-dev"],"TailscaleIPs":["100.64.0.6"]},
+            "f":{"DNSName":"mios-far.other.","UserID":9,"Tags":["tag:mios-dev"],"TailscaleIPs":["100.64.0.7"]},
+            "g":{"DNSName":"mios-odd.net.","UserID":9,"Tags":["tag:other"],"TailscaleIPs":["100.64.0.8"]}"#;
+        let person = r#""UserID":1"#;
+        for (own, pattern, expected) in [
+            (person, "mios-*", "mios-x1 100.64.0.2, mios-x2 100.64.0.3"),
+            (person, "mios-?[!2]", "mios-x1 100.64.0.2"),
+            (person, "mios-[", ""),
+            (
+                r#""UserID":9,"Tags":["tag:mios-blade"]"#,
+                "mios-*",
+                "mios-dev 100.64.0.6",
+            ),
+            (r#""UserID":9,"Tags":["tag:other"]"#, "mios-*", ""),
         ] {
-            text += &format!("[nodes.{name}]\nendpoint = 'http://localhost:{port}/v1'\nmodel = 'mios-heavy'\nlane = 'gpu'\napi = 'llamacpp'\n");
+            let status =
+                format!(r#"{{"Self":{{"DNSName":"mios-new.net.",{own}}},"Peer":{{{peers}}}}}"#);
+            let found = machines(&Json::parse(&status).unwrap(), pattern, &trusted()).unwrap();
+            let found: Vec<_> = found
+                .iter()
+                .map(|(name, ip)| format!("{name} {ip}"))
+                .collect();
+            assert_eq!(found.join(", "), expected, "{own} {pattern}");
         }
-        let config = config(&text);
-        let status = r#"{"Self":{"UserID":1},"Peer":{"a":{"DNSName":"mios-x1.net.","UserID":1,"TailscaleIPs":["127.0.0.1"]}}}"#;
-        let status = Json::parse(status).unwrap();
-        let host = tempfile::tempdir().unwrap();
-        let out = host.path().join(OUT);
-        let run = |status: &Json| refresh(host.path(), &config, status, &trusted());
-        assert!(run(&status).is_err(), "no directory to write to");
-        fs::create_dir(host.path().join("mios.d")).unwrap();
+        assert!(machines(&Json::parse("{}").unwrap(), "*", &trusted()).is_err());
 
-        // An entry of a lane that is off stays as it was; one of a lane that moved or left does not.
-        let kept = format!("\n[nodes.mios-x1-broken]\nendpoint = \"http://127.0.0.1:{broken}/v1\"\nmodel = \"m\\u00e9\"\nzeta = true\nlane = \"gpu\"\n");
-        let gone = "\n[nodes.mios-x1-proxy]\nendpoint = \"http://127.0.0.1:1/v1\"\n";
-        fs::write(&out, format!("{kept}{gone}")).unwrap();
-        run(&status).unwrap();
-        let lane = |lane: &str, port: u16, model: &str| {
-            format!("\n[nodes.mios-x1-{lane}]\nendpoint = \"http://127.0.0.1:{port}/v1\"\nmodel = \"{model}\"\nlane = \"gpu\"\napi = \"llamacpp\"\nblade = \"mios-x1\"\nsub_lane = \"mios-x1-{lane}\"\nrole = \"research\"\nhealth_gate = true\n")
-        };
-        let head = "# Written by mios-mesh-lanes: the AI lanes of the other MiOS machines on this tailnet.\n";
-        let (heavy_lane, cpu_lane) = (
-            lane("heavy", heavy, "mios-heavy"),
-            lane("cpu", cpu, "another-tier 😀"),
-        );
-        assert_eq!(
-            fs::read_to_string(&out).unwrap(),
-            format!("{head}{heavy_lane}{cpu_lane}{kept}")
-        );
-        let written = fs::metadata(&out).unwrap();
-        assert_eq!(written.mode() & 0o777, 0o644);
+        assert!(tailnet_status(&["sh", "-c", "test -p /dev/stdin && echo {}"]).is_ok());
+        for bad in ["false", "echo", "mios-no-such-command"] {
+            assert!(tailnet_status(&[bad]).is_err(), "{bad}");
+        }
 
-        run(&status).unwrap();
-        assert_eq!(
-            fs::metadata(&out).unwrap().ino(),
-            written.ino(),
-            "same text, same file"
-        );
-
-        let mine = format!("[nodes.mine]\nendpoint = 'http://127.0.0.1:{heavy}/v1/'\n");
-        fs::write(host.path().join("mios.d/10-mine.toml"), mine).unwrap();
-        run(&status).unwrap();
-        assert_eq!(
-            fs::read_to_string(&out).unwrap(),
-            format!("{head}{cpu_lane}{kept}")
-        );
-
-        let odd = text
-            .replace("nodes.cpu]", "nodes.'a.b c']")
-            .replace("'cpu'", "'a.b c'");
-        refresh(host.path(), &self::config(&odd), &status, &trusted()).unwrap();
-        let written: Value = toml::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
-        let odd = &written["nodes"]["mios-x1-a.b c"];
-        assert_eq!(odd["model"].as_str(), Some("another-tier 😀"));
-
-        fs::write(host.path().join("mios.toml"), "token = \"hunter2\n").unwrap();
-        let error = run(&status).unwrap_err().to_string();
-        assert!(
-            error.contains("mios.toml") && !error.contains("hunter2"),
-            "{error}"
-        );
-        fs::remove_file(host.path().join("mios.toml")).unwrap();
-
-        run(&Json::parse(r#"{"Self":{"UserID":1},"Peer":null}"#).unwrap()).unwrap();
-        assert_eq!(fs::read_to_string(&out).unwrap(), head);
-    }
-
-    #[test]
-    fn without_a_list_every_lane_the_tailnet_reaches_is_a_template() {
-        let mut config = config(
+        // Without a list of lanes, every one the tailnet reaches is a template.
+        let mut config: Value = toml::from_str(
             r#"
             [ai]
             micro_model = "tiny"
@@ -526,7 +461,8 @@ mod tests {
             model = "m"
             [nodes.hardware]
             pins = [4]"#,
-        );
+        )
+        .unwrap();
         let lanes = lane_templates(&config).unwrap();
         let lanes: Vec<_> = lanes
             .iter()
@@ -535,13 +471,123 @@ mod tests {
         assert_eq!(lanes, [("light", 8500, "tiny")]);
         config["nodes"]["local-light"]["model"] = Value::String("${MIOS_NO_SUCH_KEY}".into());
         assert!(lane_templates(&config).is_err());
+
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+        let mut shipped: Value = toml::from_str(&read("usr/share/mios/mios.toml")).unwrap();
+        let list = |key| at(&shipped, key).and_then(Value::as_array).unwrap();
+        let listed = list("tailscale.ai_lanes.nodes");
+        assert!(listed.is_empty(), "the vendor list is derived");
+        let mut expected = BTreeSet::new();
+        for port in list("firewall.open_ports") {
+            let port = port.as_str().unwrap();
+            let address = format!(":${{MIOS_PORTS_{}}}/", port.to_uppercase());
+            for (name, node) in shipped["nodes"].as_table().unwrap() {
+                let word = |key| node.get(key).and_then(Value::as_str).unwrap_or_default();
+                if word("endpoint").contains(&address) && !word("model").is_empty() {
+                    expected.insert(name.trim_start_matches("local-").to_owned());
+                }
+            }
+        }
+        let names = |config: &Value| -> BTreeSet<String> {
+            let lanes = lane_templates(config).unwrap();
+            lanes.into_iter().map(|(name, _)| name).collect()
+        };
+        assert!(!expected.is_empty());
+        assert_eq!(names(&shipped), expected);
+        shipped["firewall"]["open_ports"] = Value::Array(Vec::new());
+        assert!(names(&shipped).is_empty());
+        // The running agent pipe reads the new lanes without a restart.
+        assert!(read("usr/lib/mios/agent-pipe/server.py").contains(&format!("\"/etc/mios/{OUT}\"")));
+
+        for (own, served, model) in [
+            ("a", &["b", "a"][..], Some("a")),
+            ("a", &["b"], Some("b")),
+            ("a", &["b", "c"], None),
+            ("a", &["cpu-node/x"], None),
+            ("cpu-node/x", &["cpu-node/x", "embedder"], None),
+            ("a", &[], None),
+        ] {
+            let served: Vec<String> = served.iter().map(|id| (*id).to_owned()).collect();
+            assert_eq!(lane_model(own, &served), model, "{own} {served:?}");
+        }
     }
 
     #[test]
-    fn a_status_command_that_fails_or_talks_nonsense_is_no_tailnet() {
-        assert!(tailnet_status(&["sh", "-c", "test -p /dev/stdin && echo {}"]).is_ok());
-        assert!(tailnet_status(&["false"]).is_err());
-        assert!(tailnet_status(&["echo"]).is_err());
-        assert!(tailnet_status(&["mios-no-such-command"]).is_err());
+    fn lane_file_follows_the_other_machines() {
+        let heavy = serve(r#"{"data":[{"id":"mios-heavy"},{"id":"other"}]}"#);
+        let cpu = serve(r#"{"data":[{"id":"another-tier 😀"}]}"#);
+        let broken = serve(r#"{"data":[{"id":1}]}"#);
+        let mut text = "[tailscale.ai_lanes]\nhosts = 'mios-*'\ntimeout_s = 4\nnodes = ['local-heavy', 'cpu', 'proxy', 'broken', 'absent']\n".to_owned();
+        for (name, port) in [
+            ("local-heavy", heavy),
+            ("cpu", cpu),
+            ("proxy", serve(r#"{"data":[{"id":"cpu-node/x"}]}"#)),
+            ("broken", broken),
+        ] {
+            text += &format!("[nodes.{name}]\nendpoint = 'http://localhost:{port}/v1'\nmodel = 'mios-heavy'\nlane = 'gpu'\napi = 'llamacpp'\n");
+        }
+        let host = tempfile::tempdir().unwrap();
+        let host = host.path();
+
+        let empty: Value = toml::from_str("").unwrap();
+        let asked = || panic!("the tailnet was asked");
+        assert!(sync(host, &empty, Err("fixture".into()), asked).is_err());
+        let off = || Err("off".into());
+        assert!(sync(host, &empty, Ok(trusted()), off).is_ok());
+        assert_eq!(fs::read_dir(host).unwrap().count(), 0);
+
+        let out = host.join(OUT);
+        let run = |config: &str, peers: &str| {
+            let status = format!(r#"{{"Self":{{"UserID":1}},"Peer":{peers}}}"#);
+            let config: Value = toml::from_str(config).unwrap();
+            refresh(host, &config, &Json::parse(&status).unwrap(), &trusted())
+        };
+        let written = || fs::read_to_string(&out).unwrap();
+        let peers = r#"{"a":{"DNSName":"mios-x1.net.","UserID":1,"TailscaleIPs":["127.0.0.1"]}}"#;
+        assert!(run(&text, peers).is_err(), "no directory to write to");
+        fs::create_dir(host.join("mios.d")).unwrap();
+
+        // An entry of a lane that is off stays as it was; one of a lane that moved or left does not.
+        let kept = format!("\n[nodes.mios-x1-broken]\nendpoint = \"http://127.0.0.1:{broken}/v1\"\nmodel = \"m\\u00e9\"\nzeta = true\nlane = \"gpu\"\n");
+        let gone = "\n[nodes.mios-x1-proxy]\nendpoint = \"http://127.0.0.1:1/v1\"\n";
+        fs::write(&out, format!("{kept}{gone}")).unwrap();
+        run(&text, peers).unwrap();
+        let [heavy_lane, cpu_lane] = [("heavy", heavy, "mios-heavy"), ("cpu", cpu, "another-tier 😀")]
+            .map(|(lane, port, model)| {
+                format!("\n[nodes.mios-x1-{lane}]\nendpoint = \"http://127.0.0.1:{port}/v1\"\nmodel = \"{model}\"\nlane = \"gpu\"\napi = \"llamacpp\"\nblade = \"mios-x1\"\nsub_lane = \"mios-x1-{lane}\"\nrole = \"research\"\nhealth_gate = true\n")
+            });
+        let head = "# Written by mios-mesh-lanes: the AI lanes of the other MiOS machines on this tailnet.\n";
+        assert_eq!(written(), format!("{head}{heavy_lane}{cpu_lane}{kept}"));
+        let first = fs::metadata(&out).unwrap();
+        assert_eq!(first.mode() & 0o777, 0o644);
+
+        run(&text, peers).unwrap();
+        let second = fs::metadata(&out).unwrap();
+        assert_eq!(second.ino(), first.ino(), "same text, same file");
+
+        let mine = format!("[nodes.mine]\nendpoint = 'http://127.0.0.1:{heavy}/v1/'\n");
+        fs::write(host.join("mios.d/10-mine.toml"), mine).unwrap();
+        run(&text, peers).unwrap();
+        assert_eq!(written(), format!("{head}{cpu_lane}{kept}"));
+
+        let odd = text
+            .replace("nodes.cpu]", "nodes.'a.b c']")
+            .replace("'cpu'", "'a.b c'");
+        run(&odd, peers).unwrap();
+        let odd: Value = toml::from_str(&written()).unwrap();
+        let odd = &odd["nodes"]["mios-x1-a.b c"];
+        assert_eq!(odd["model"].as_str(), Some("another-tier 😀"));
+
+        fs::write(host.join("mios.toml"), "token = \"hunter2\n").unwrap();
+        let error = run(&text, peers).unwrap_err().to_string();
+        assert!(
+            error.contains("mios.toml") && !error.contains("hunter2"),
+            "{error}"
+        );
+        fs::remove_file(host.join("mios.toml")).unwrap();
+
+        run(&text, "null").unwrap();
+        assert_eq!(written(), head);
     }
 }

@@ -325,33 +325,52 @@ PersistentKeepalive = 25
     #[test]
     fn rendering_replaces_the_file_and_makes_it_private() {
         let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().display();
+        let render =
+            |path: &str| report(&opts(&format!("--render-config --mock --output={path}")).unwrap());
         let path = dir.path().join("etc/wireguard/wg0.conf");
-        let mut asked = opts("--render-config --mock").unwrap();
-        asked.output = Some(path.display().to_string());
-        report(&asked).unwrap();
+        let name = path.to_str().unwrap();
+        render(name).unwrap();
         fs::write(&path, "old ".repeat(999)).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(
-            report(&asked).unwrap(),
+            render(name).unwrap(),
             "[mdns-mesh] Rendered WireGuard configuration with 2 peers.\n"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), MOCK_CONF);
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
 
-        asked.output = Some(format!("{}/slash.conf/", dir.path().display()));
-        report(&asked).unwrap();
+        render(&format!("{root}/slash.conf/")).unwrap();
         assert!(dir.path().join("slash.conf").is_file());
-
-        asked.output = Some(dir.path().display().to_string());
-        assert!(report(&asked).is_err(), "a directory is not a config file");
+        let refused = render(&root.to_string());
+        assert!(refused.is_err(), "a directory is not a config file");
     }
 
     #[test]
-    fn reports_match_the_python() {
-        assert_eq!(
-            report(&opts("--ann --js --node-id=é").unwrap()).unwrap(),
-            r#"{
+    fn arguments_and_reports_match_the_python() {
+        for case in [
+            "--mock --bogus x --y=1 => unrecognized arguments: --bogus x --y=1",
+            "--node-id --mock => argument --node-id: expected one argument",
+            "--render-config --output => argument --output: expected one argument",
+            "--mo=1 => argument --mock: ignored explicit argument '1'",
+            "-h=1 => argument -h/--help: ignored explicit argument '1'",
+            "--node-id -1e3 => argument --node-id: expected one argument",
+            "--output -inf => argument --output: expected one argument",
+        ] {
+            let (line, error) = case.split_once(" => ").unwrap();
+            assert_eq!(opts(line).err().as_deref(), Some(error), "{line}");
+        }
+        for value in ["-", "-5", "-.5"] {
+            let asked = opts(&format!("--node-id {value}")).unwrap();
+            assert_eq!(asked.node_id.as_deref(), Some(value));
+        }
+
+        let shown = |line: &str| report(&opts(line).unwrap()).unwrap();
+        for (line, want) in [
+            (
+                "--ann --js --node-id=é",
+                r#"{
   "status": "success",
   "action": "announce",
   "record": {
@@ -364,60 +383,28 @@ PersistentKeepalive = 25
   },
   "mock": false
 }
-"#
-        );
-        assert_eq!(
-            report(&opts("--discover --mock").unwrap()).unwrap(),
-            "[mdns-mesh] Discovered 2 peer(s):
+"#,
+            ),
+            (
+                "--discover --mock",
+                "[mdns-mesh] Discovered 2 peer(s):
   - mios-node-02 (blade-02.local) -> 192.168.1.102:51820 (Mesh: 10.42.0.2)
   - mios-node-03 (blade-03.local) -> 192.168.1.103:51820 (Mesh: 10.42.0.3)
-"
-        );
-    }
-
-    #[test]
-    fn structured_reports_name_the_file_and_the_peers() {
-        let shown = report(&opts("--render-config --json --output=").unwrap()).unwrap();
+",
+            ),
+        ] {
+            assert_eq!(shown(line), want, "{line}");
+        }
+        let rendered = shown("--render-config --json --output=");
         let head = "{\n  \"status\": \"success\",\n  \"action\": \"render_config\",\n  \"output_path\": \"\",\n  \"peers_count\": 0,\n";
-        assert!(shown.starts_with(head), "{shown}");
+        assert!(rendered.starts_with(head), "{rendered}");
 
-        let shown = Json::parse(&report(&opts("--mock --json").unwrap()).unwrap()).unwrap();
-        assert_eq!(shown.get("peers_found"), Some(&Json::Int(2)));
-        let Some(Json::List(peers)) = shown.get("peers") else {
-            panic!("no peers in {shown:?}");
+        let found = Json::parse(&shown("--mock --json")).unwrap();
+        assert_eq!(found.get("peers_found"), Some(&Json::Int(2)));
+        let Some(Json::List(peers)) = found.get("peers") else {
+            panic!("no peers in {found:?}");
         };
         assert_eq!(peers[1].get("mesh_ip"), Some(&text("10.42.0.3")));
         assert!(matches!(peers[1].get("last_seen"), Some(Json::Float(at)) if *at > 1e9));
-    }
-
-    #[test]
-    fn bad_arguments_are_refused() {
-        for (line, error) in [
-            (
-                "--mock --bogus x --y=1",
-                "unrecognized arguments: --bogus x --y=1",
-            ),
-            (
-                "--node-id --mock",
-                "argument --node-id: expected one argument",
-            ),
-            (
-                "--render-config --output",
-                "argument --output: expected one argument",
-            ),
-            ("--mo=1", "argument --mock: ignored explicit argument '1'"),
-            ("-h=1", "argument -h/--help: ignored explicit argument '1'"),
-            (
-                "--node-id -1e3",
-                "argument --node-id: expected one argument",
-            ),
-            ("--output -inf", "argument --output: expected one argument"),
-        ] {
-            assert_eq!(opts(line).err().as_deref(), Some(error));
-        }
-        for value in ["-", "-5", "-.5"] {
-            let asked = opts(&format!("--node-id {value}")).unwrap();
-            assert_eq!(asked.node_id.as_deref(), Some(value));
-        }
     }
 }

@@ -1030,12 +1030,8 @@ mod tests {
             .collect()
     }
 
-    fn call(args: &[&str]) -> i32 {
-        main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
-    }
-
     #[test]
-    fn estimators_match_the_recorded_values() {
+    fn trials_are_estimated_and_gated() {
         let of = |spec: &[(&str, i64, i64)], k| {
             estimates(&by_task(&trials(spec), is_ok), k).map(|v| round(v, 6))
         };
@@ -1045,87 +1041,108 @@ mod tests {
         let many = [("a", 400, 398), ("b", 300, 300), ("c", 5, 0)];
         assert_eq!(round(of(&many, 200)[2], 4), 0.6247);
         assert_eq!(of(&many, 500), [0.665, 0.0, 0.0, 0.0]);
-    }
 
-    #[test]
-    fn sums_round_like_python() {
-        assert_eq!(total(&[0.1; 10]), 1.0);
-        assert_eq!(total(&[1e16, 1.0, -1e16]), 1.0);
-        assert_eq!(total(&[]).to_string(), "0");
-        assert_eq!(total(&[f64::INFINITY, 1.0]), f64::INFINITY);
-    }
-
-    #[test]
-    fn delta_gate_passes_neutral_and_blocks_regressions() {
-        let base = trials(&[("a", 4, 3)]);
-        let better = trials(&[("a", 4, 4)]);
-        let gate = |b: &[Json], c: &[Json], min| delta_gate(b, c, 2, min, false, false).unwrap();
-        assert_eq!(gate(&base, &better, 0.0), 0);
-        assert_eq!(gate(&base, &base, 0.0), 0);
-        assert_eq!(gate(&base, &better, 0.9), 1);
-        assert_eq!(gate(&better, &base, 0.0), 1);
-        let mut unsafe_run = better.clone();
-        if let Json::Dict(rows) = &mut unsafe_run[0] {
-            rows.push(("security_violation".into(), Json::Bool(true)));
+        // Sums round as Python's do.
+        for (values, want) in [
+            (&[0.1; 10][..], "1"),
+            (&[1e16, 1.0, -1e16], "1"),
+            (&[], "0"),
+            (&[f64::INFINITY, 1.0], "inf"),
+        ] {
+            assert_eq!(total(values).to_string(), want, "{values:?}");
         }
-        assert_eq!(gate(&base, &unsafe_run, -99.0), 1);
+
+        let (base, better) = (trials(&[("a", 4, 3)]), trials(&[("a", 4, 4)]));
+        let with = |records: &[Json], key: &str, value: Json| {
+            let mut records = records.to_vec();
+            if let Json::Dict(rows) = &mut records[0] {
+                rows.push((key.to_owned(), value));
+            }
+            records
+        };
+        let violation = with(&better, "security_violation", Json::Bool(true));
+        let priceless = with(&base, "cost", Json::Str("nan".into()));
+        for (label, old, new, min, want) in [
+            ("better", &base, &better, 0.0, 0),
+            ("neutral", &base, &base, 0.0, 0),
+            ("better by too little", &base, &better, 0.9, 1),
+            ("worse", &better, &base, 0.0, 1),
+            ("a security violation", &base, &violation, -99.0, 1),
+            ("a NaN cost hides nothing", &base, &priceless, 0.1, 1),
+        ] {
+            let done = delta_gate(old, new, 2, min, false, false).unwrap();
+            assert_eq!(done, want, "{label}");
+        }
         assert!(only_objects(vec![Json::Int(1)]).is_err());
-        let mut priceless = base.clone();
-        if let Json::Dict(rows) = &mut priceless[0] {
-            rows.push(("cost".into(), Json::Str("nan".into())));
+
+        let baseline = r#"{"k":2,"trials":4,"pass_at_1":1.0,"pass_at_k":1.0,"pass_hat_k":1.0}"#;
+        for (records, baseline, want) in [
+            (
+                trials(&[("b", 4, 3)]),
+                baseline,
+                &[
+                    r#"task set differs from frozen suite: missing=["a"] extra=["b"]"#,
+                    "pass_at_1 regressed: 0.75 < baseline 1.0 (delta=-0.25)",
+                    "pass_hat_k regressed: 0.5 < baseline 1.0 (delta=-0.5)",
+                ][..],
+            ),
+            (trials(&[("a", 4, 4)]), baseline, &[]),
+            (
+                trials(&[("a", 4, 4)]),
+                r#"{"k":2}"#,
+                &[
+                    "baseline lacks pass_at_1",
+                    "baseline lacks pass_at_k",
+                    "baseline lacks pass_hat_k",
+                ],
+            ),
+        ] {
+            let frozen = Some(BTreeSet::from(["a".to_owned()]));
+            let baseline = Json::parse(baseline).unwrap();
+            let (_, problems) = against_baseline(&records, frozen, &baseline, 0.0).unwrap();
+            assert_eq!(problems, want);
         }
-        assert_eq!(gate(&base, &priceless, 0.1), 1, "a NaN cost hides nothing");
     }
 
     #[test]
-    fn a_suite_directory_is_gated_on_its_recorded_baseline() {
+    fn commands_exit_with_their_verdict() {
+        let call = |line: &str| {
+            let words: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            main(&words)
+        };
+        for bad in [
+            "score --k x a",
+            "score a b",
+            "score --re a",
+            "verify a --baseline",
+            "bogus",
+        ] {
+            assert_eq!(call(bad), 2, "{bad}");
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-        let put = |name: &str, rows: Vec<Json>| {
-            fs::write(path(name), Json::List(rows).dumps(false, true)).unwrap();
+        let put = |name: &str, spec: &[(&str, i64, i64)]| {
+            fs::write(path(name), Json::List(trials(spec)).dumps(false, true)).unwrap();
         };
-        put("suite.json", trials(&[("a", 1, 1), ("b", 1, 1)]));
-        put("frozen-trials.json", trials(&[("a", 4, 4), ("b", 4, 2)]));
-        put("bad.json", trials(&[("a", 4, 4), ("b", 4, 1)]));
-        let suite = path("");
-        let score = |more: &[&str]| call(&[&["score", "--suite", &suite, "--k=2"], more].concat());
-        assert_eq!(score(&[]), 2, "no baseline yet");
-        assert_eq!(score(&["--record-baseline"]), 0);
-        assert_eq!(score(&[]), 0);
-        let bad = path("bad.json");
-        assert_eq!(score(&["--results", &bad]), 1);
-        assert_eq!(score(&["--results", &bad, "--tol", "0.5"]), 0);
-        assert_eq!(score(&["--k", "5"]), 1, "too few trials");
-        put("suite.json", trials(&[("a", 1, 0), ("b", 1, 1)]));
-        assert_eq!(score(&[]), 1, "the suite drifted");
-    }
+        put("suite.json", &[("a", 1, 1), ("b", 1, 1)]);
+        put("frozen-trials.json", &[("a", 4, 4), ("b", 4, 2)]);
+        put("bad.json", &[("a", 4, 4), ("b", 4, 1)]);
+        let (suite, bad) = (path(""), path("bad.json"));
+        let score = |more: &str| call(&format!("score --suite {suite} --k=2 {more}"));
+        for (label, more, want) in [
+            ("no baseline yet", "", 2),
+            ("recording", "--record-baseline", 0),
+            ("as recorded", "", 0),
+            ("worse", &format!("--results {bad}"), 1),
+            ("tolerated", &format!("--results {bad} --tol 0.5"), 0),
+            ("too few trials", "--k 5", 1),
+        ] {
+            assert_eq!(score(more), want, "{label}");
+        }
+        put("suite.json", &[("a", 1, 0), ("b", 1, 1)]);
+        assert_eq!(score(""), 1, "the suite drifted");
 
-    #[test]
-    fn eval_demands_the_frozen_tasks_and_every_metric() {
-        let frozen = || Some(BTreeSet::from(["a".to_owned()]));
-        let baseline =
-            Json::parse(r#"{"k":2,"trials":4,"pass_at_1":1.0,"pass_at_k":1.0,"pass_hat_k":1.0}"#)
-                .unwrap();
-        let problems = |records: &[Json], baseline: &Json| {
-            against_baseline(records, frozen(), baseline, 0.0)
-                .unwrap()
-                .1
-        };
-        assert!(problems(&trials(&[("a", 4, 4)]), &baseline).is_empty());
-        assert_eq!(
-            problems(&trials(&[("b", 4, 3)]), &baseline),
-            [
-                r#"task set differs from frozen suite: missing=["a"] extra=["b"]"#,
-                "pass_at_1 regressed: 0.75 < baseline 1.0 (delta=-0.25)",
-                "pass_hat_k regressed: 0.5 < baseline 1.0 (delta=-0.5)",
-            ]
-        );
-        let lacking = Json::parse(r#"{"k":2}"#).unwrap();
-        assert_eq!(problems(&trials(&[("a", 4, 4)]), &lacking).len(), 3);
-    }
-
-    #[test]
-    fn a_run_scores_answers_and_records_a_broken_lane_as_errors() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1/", server.server_addr());
         let worker = std::thread::spawn(move || {
@@ -1144,49 +1161,22 @@ mod tests {
                 request.respond(reply).unwrap();
             }
         });
-        let dir = tempfile::tempdir().unwrap();
-        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-        let (suite, out) = (path("suite.json"), path("out.json"));
-        fs::write(&suite, r#"[{"prompt":"Capital?","expect":["paris","x"]}]"#).unwrap();
-        let run = [
-            "run",
-            &suite,
-            "--k",
-            "4",
-            "--endpoint",
-            &endpoint,
-            "--out",
-            &out,
-        ];
+        let (prompts, out) = (path("prompts.json"), path("out.json"));
+        fs::write(
+            &prompts,
+            r#"[{"prompt":"Capital?","expect":["paris","x"]}]"#,
+        )
+        .unwrap();
+        let run = format!("run {prompts} --k 4 --endpoint {endpoint} --out {out}");
         assert_eq!(call(&run), 0);
         worker.join().unwrap();
-        let seen: Vec<_> = load_records(&out)
-            .unwrap()
+        let records = load_records(&out).unwrap();
+        let seen: Vec<_> = records
             .iter()
             .map(|r| (text(r.get("task")), is_ok(r), truthy(r.get("error"))))
             .collect();
-        let row = |ok, error| ("Capital?".to_owned(), ok, error);
-        assert_eq!(
-            seen,
-            [
-                row(true, false),
-                row(false, false),
-                row(false, true),
-                row(false, true)
-            ]
-        );
-    }
-
-    #[test]
-    fn bad_arguments_are_refused() {
-        for args in [
-            &["score", "--k", "x", "a"][..],
-            &["score", "a", "b"],
-            &["score", "--re", "a"],
-            &["verify", "a", "--baseline"],
-            &["bogus"],
-        ] {
-            assert_eq!(call(args), 2, "{args:?}");
-        }
+        let want = [(true, false), (false, false), (false, true), (false, true)];
+        let want = want.map(|(ok, error)| ("Capital?".to_owned(), ok, error));
+        assert_eq!(seen, want, "(task, ok, error) of each trial");
     }
 }

@@ -425,18 +425,12 @@ mod tests {
 
     const SCHEMA: &str = "CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER, oauth TEXT);\nCREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);\n";
 
-    fn owner() -> Identity {
-        identity(
-            &toml::from_str(
-                "identity = { username = 'Op', email = 'old@x.y' }\n\
-                 owui.accounts = { enabled = true, email_domain = 'localhost' }",
-            )
-            .unwrap(),
-        )
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
     #[test]
-    fn the_admin_is_made_then_realigned_and_strangers_are_left_alone() {
+    fn the_database_gets_one_admin_and_gives_its_api_key() {
         let home = tempfile::tempdir().unwrap();
         let db = home.path().join("webui.db");
         let sql = |script: &str| query(&db, script);
@@ -448,40 +442,49 @@ mod tests {
             failed.0 == 1 && failed.1.contains("not a database"),
             "{failed:?}"
         );
+
         sql(SCHEMA).unwrap();
         let columns = user_columns(&db, &sql).unwrap();
-        let hash = || first(sql("SELECT password FROM auth;\n").unwrap()).unwrap();
-
-        let made = reconcile(&sql, &columns, &owner(), "it's")
-            .unwrap()
-            .unwrap();
-        assert!(made.created && hash().starts_with("$2b$12$"));
-        assert!(bcrypt::verify("it's", &hash()).unwrap());
-        let row = "SELECT json_array(name, u.email, role, oauth, active, u.id=a.id) FROM user u, auth a;\n";
-        assert_eq!(
-            sql(row).unwrap(),
-            [r#"["Op","op@localhost","admin",null,1,1]"#]
-        );
-
+        let config = "identity = { username = 'Op', email = 'old@x.y' }\n\
+                      owui.accounts = { enabled = true, email_domain = 'localhost' }";
+        let owner = identity(&toml::from_str(config).unwrap());
         // The account from before the MiOS accounts keeps its address, whatever its id holds.
-        sql("UPDATE user SET id='u''; --', email='old@x.y', role='user';\nDELETE FROM auth;\n")
-            .unwrap();
-        let kept = reconcile(&sql, &columns, &owner(), "new").unwrap().unwrap();
-        assert!(!kept.created && bcrypt::verify("new", &hash()).unwrap());
-        assert_eq!(sql(row).unwrap(), [r#"["Op","old@x.y","admin",null,1,1]"#]);
-
-        sql("UPDATE user SET email='other@x';\n").unwrap();
-        assert!(reconcile(&sql, &columns, &owner(), "x").unwrap().is_none());
-        assert!(bcrypt::verify("new", &hash()).unwrap());
+        let renamed =
+            "UPDATE user SET id='u''; --', email='old@x.y', role='user';\nDELETE FROM auth;\n";
+        let foreign = "UPDATE user SET email='other@x';\n";
+        #[rustfmt::skip]
+        let cases = [
+            ("no user", "DELETE FROM user;\n", "it's", Some(true), "it's", "op@localhost"),
+            ("the older account", renamed, "new", Some(false), "new", "old@x.y"),
+            ("only a stranger", foreign, "x", None, "new", "other@x"),
+        ];
+        for (label, before, given, created, valid, email) in cases {
+            sql(before).unwrap();
+            let done = reconcile(&sql, &columns, &owner, given).unwrap();
+            assert_eq!(done.map(|admin| admin.created), created, "{label}");
+            let hash = first(sql("SELECT password FROM auth;\n").unwrap()).unwrap();
+            assert!(hash.starts_with("$2b$12$"), "{label}: {hash}");
+            assert!(bcrypt::verify(valid, &hash).unwrap(), "{label}");
+            let row = "SELECT json_array(name, u.email, role, oauth, active, u.id=a.id) FROM user u, auth a;\n";
+            let expected = format!(r#"["Op","{email}","admin",null,1,1]"#);
+            assert_eq!(sql(row).unwrap(), [expected], "{label}");
+        }
 
         // Half an account would lock the operator out.
         sql("DELETE FROM user;\nDROP TABLE auth;\n").unwrap();
-        let error = reconcile(&sql, &columns, &owner(), "x")
-            .err()
-            .unwrap()
-            .to_string();
+        let error = reconcile(&sql, &columns, &owner, "x").err().unwrap();
+        let error = error.to_string();
         assert!(error.ends_with("no such table: auth"), "{error}");
         assert_eq!(sql("SELECT count(*) FROM user;\n").unwrap(), ["0"]);
+
+        let out = home.path().join("k/key");
+        sql("CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);\n").unwrap();
+        export_api_key(&sql, &text("u1"), &out);
+        assert!(!out.exists());
+        sql("INSERT INTO api_key VALUES('u1','old',1),('u1','new',2),('u2','no',3);\n").unwrap();
+        export_api_key(&sql, &text("u1"), &out);
+        assert_eq!(fs::read_to_string(&out).unwrap(), "new\n");
+        assert_eq!(mode(&out), 0o640);
     }
 
     #[test]
@@ -489,42 +492,33 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join("etc/receipt");
         write_file(&file, "old", 0o644, 0).unwrap();
-        write_receipt(&file, "Op", "a@b", "[identity].default_password", None).unwrap();
-        let body = fs::read_to_string(&file).unwrap();
-        assert!(body.ends_with(
-            "  email:    a@b\n  password: (not stored; set by [identity].default_password)\n"
-        ));
-        assert_eq!(
-            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
         let made = generate().unwrap();
         assert_eq!(made.len(), 24);
-        write_receipt(&file, "Op", "a@b", "generated", Some(&made)).unwrap();
-        assert!(fs::read_to_string(&file)
-            .unwrap()
-            .ends_with(&format!("  password: {made}\n")));
+        let ssot = "[identity].default_password";
+        let unstored = format!("(not stored; set by {ssot})");
+        for (source, generated, shown) in
+            [(ssot, None, &unstored), ("generated", Some(&made), &made)]
+        {
+            write_receipt(&file, "Op", "a@b", source, generated).unwrap();
+            let body = fs::read_to_string(&file).unwrap();
+            let end = format!("  email:    a@b\n  password: {shown}\n");
+            assert!(body.ends_with(&end), "{source}: {body}");
+            assert_eq!(mode(&file), 0o600, "{source}");
+        }
 
         let link = home.path().join("link");
         std::os::unix::fs::symlink(&file, &link).unwrap();
         assert!(write_receipt(&link, "Op", "a@b", "s", None).is_err());
     }
 
-    #[test]
-    fn the_api_key_goes_to_the_agents_group_file() {
-        let home = tempfile::tempdir().unwrap();
-        let (db, out) = (home.path().join("webui.db"), home.path().join("k/key"));
-        let sql = |script: &str| query(&db, script);
-        sql("CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);\n").unwrap();
-        export_api_key(&sql, &text("u1"), &out);
-        assert!(!out.exists());
-        sql("INSERT INTO api_key VALUES('u1','old',1),('u1','new',2),('u2','no',3);\n").unwrap();
-        export_api_key(&sql, &text("u1"), &out);
-        assert_eq!(fs::read_to_string(&out).unwrap(), "new\n");
-        assert_eq!(
-            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+    fn owner() -> Identity {
+        identity(
+            &toml::from_str(
+                "identity = { username = 'Op', email = 'old@x.y' }\n\
+                 owui.accounts = { enabled = true, email_domain = 'localhost' }",
+            )
+            .unwrap(),
+        )
     }
 
     #[test]

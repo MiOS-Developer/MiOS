@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCAN = ("usr/libexec/mios", "usr/lib/mios", "automation", "tools")
 SKIP_DIRS = {"__pycache__", "target", "node_modules"}
 
-PY_COPIES = {            # helper name -> the scripts that used to define their own and are still Python
+PY_COPIES = {            # helper name -> the scripts that used to define their own
     "_extract_artifact_text": ["usr/libexec/mios/mios-a2a-test"],
     "load_cfg": ["usr/libexec/mios/mios-finetune", "usr/libexec/mios/mios-finetune-dataset"],
     "su_port_keys": ["tools/check-runtime.py"],

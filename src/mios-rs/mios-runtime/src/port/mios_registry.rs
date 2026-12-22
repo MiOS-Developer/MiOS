@@ -747,17 +747,9 @@ fn research(args: &[String], url: &str, sender: &str) -> (i32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| word.to_string()).collect()
-    }
-
-    fn script(dir: &Path, body: &str) -> String {
-        let path = dir.join("stub");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path.display().to_string()
     }
 
     /// A loopback server that answers every request with one body and status.
@@ -828,140 +820,135 @@ mod tests {
     }
 
     #[test]
-    fn memory_values_are_bound_and_never_part_of_the_sql() {
+    fn memory_and_research_send_what_they_should_and_report_failures() {
         let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let db = script(
-            dir.path(),
-            &format!("cat > {}; echo '[1, 1]'", log.display()),
-        );
-        let sent = || Json::parse(&fs::read_to_string(&log).unwrap()).unwrap();
-        let up = server(200, r#"{"data":[{"embedding":[0.5,-1,1e-7,0.12345650]}]}"#);
-        let evil = "Please remember that x'); DROP TABLE t;--";
-        let add = args(&["add", evil, "--key", "k"]);
-        assert_eq!(
-            remember(&add, &db, &up),
-            (
-                0,
-                r#"{"ok": true, "op": "add", "key": "k", "scope": "global", "stored": true}"#
-                    .into()
-            )
-        );
-        assert_eq!(
-            sent().get("statements").unwrap().dumps(false, true),
-            r#"[{"sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL", "params": ["k", "global"]}, {"sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)", "params": ["x'); DROP TABLE t;--", "global", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"]}]"#
-        );
-        // Without an embedding the memory is still stored.
-        let down = server(500, "{}");
-        let update = args(&["update", "--key", "k", "new"]);
-        assert_eq!(
-            remember(&update, &db, &down).1,
-            r#"{"ok": true, "op": "update", "key": "k", "updated": 2, "matched": true}"#
-        );
-        assert_eq!(
-            sent().dumps(false, true),
-            r#"{"sql": "UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;", "params": ["new", "k"]}"#
-        );
-        let list = args(&["list", "--scope", "global", "--limit", "5"]);
-        assert_eq!(
-            remember(&list, &db, &down).1,
-            r#"{"ok": true, "count": 2, "memories": [1, 1]}"#
-        );
-        assert_eq!(
-            sent().dumps(false, true),
-            r#"{"sql": "SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;", "params": ["global"]}"#
-        );
-    }
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        // Stands in for mios-db and for the sender. Written by a child: a parallel test's fork cannot then
+        // hold it open and make exec fail as busy.
+        let (stub, log) = (path("stub"), path("stub.log"));
+        let body = r#"#!/bin/sh
+case "$1" in
+--pg-json) cat >> "$0.log"; echo >> "$0.log"; echo '[1, 1]';;
+*) printf %s "$1" > "$0.post"; echo ' no token ' >&2; exit 3;;
+esac
+"#;
+        let write = ["sh", "-c", "cat > \"$0\" && chmod 755 \"$0\"", &stub];
+        assert_eq!(run(&write, Some(body.as_bytes()), None).unwrap().code, 0);
 
-    #[test]
-    fn the_agents_login_may_do_what_memory_does() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let body = format!("cat >> {0}; echo >> {0}; echo '[1]'", log.display());
-        let db = script(dir.path(), &body);
+        let up = server(200, r#"{"data":[{"embedding":[0.5,-1,1e-7,0.12345650]}]}"#);
+        let down = server(500, "{}");
+        let gone = "http://127.0.0.1:1";
+        let evil = "Please remember that x'); DROP TABLE t;--";
+        let scope = "global'; delete from person; --";
+        // Values are bound, never part of the SQL, and a missing embedding does not stop a write.
+        for (words, endpoint, line, sent) in [
+            (
+                &["add", evil, "--key", "k", "--scope", scope][..],
+                up.as_str(),
+                r#"{"ok": true, "op": "add", "key": "k", "scope": "global'; delete from person; --", "stored": true}"#,
+                &[
+                    r#"{"statements":[{"sql":"UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL","params":["k","global'; delete from person; --"]},{"sql":"INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)","params":["x'); DROP TABLE t;--","global'; delete from person; --","k","agent","[0.500000,-1.000000,0.000000,0.123456]","nomic-embed-text","nomic-768-v1"]}]}"#,
+                ][..],
+            ),
+            (
+                &["update", "--key", "k", "new"],
+                &down,
+                r#"{"ok": true, "op": "update", "key": "k", "updated": 2, "matched": true}"#,
+                &[
+                    r#"{"sql":"SELECT coalesce(json_agg(1),'[]') FROM agent_memory WHERE mem_key = $1;","params":["k"]}"#,
+                    r#"{"sql":"UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;","params":["new","k"]}"#,
+                ],
+            ),
+            (
+                &["list", "--scope", "global", "--limit", "5"],
+                gone,
+                r#"{"ok": true, "count": 2, "memories": [1, 1]}"#,
+                &[
+                    r#"{"sql":"SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;","params":["global"]}"#,
+                ],
+            ),
+            (
+                &["forget", "--key", "k"],
+                gone,
+                r#"{"ok": true, "op": "forget", "key": "k"}"#,
+                &[r#"{"sql":"DELETE FROM agent_memory WHERE mem_key = $1;","params":["k"]}"#],
+            ),
+        ] {
+            let _ = fs::remove_file(&log);
+            let done = remember(&args(words), &stub, endpoint);
+            assert_eq!(done, (0, line.to_string()), "{words:?}");
+            let logged = fs::read_to_string(&log).unwrap();
+            assert_eq!(logged.lines().collect::<Vec<_>>(), sent, "{words:?}");
+        }
+        for (words, code, line) in [
+            (
+                &["list"][..],
+                0,
+                r#"{"ok": true, "count": 0, "memories": []}"#,
+            ),
+            (
+                &["update", "--key", "k", "n"],
+                1,
+                r#"{"ok": false, "op": "update", "key": "k", "updated": 0, "matched": false, "error": "no_such_key"}"#,
+            ),
+            (
+                &["add", "-x y", "--key", "-3"],
+                1,
+                r#"{"ok": false, "op": "add", "key": "-3", "scope": "global", "stored": false}"#,
+            ),
+            (
+                &["add", "fyi:"],
+                2,
+                r#"{"ok": false, "error": "empty fact"}"#,
+            ),
+            (&["add", "-x"], 2, ""),
+            (&["add", "x", "--s", "q"], 2, ""),
+            (&["add", "x", "--key", "-z"], 2, ""),
+            (&["list", "--limit", "abc"], 2, ""),
+            (&["forget"], 2, ""),
+            (&["nope"], 2, ""),
+        ] {
+            let done = remember(&args(words), "/nonexistent", gone);
+            assert_eq!(done, (code, line.to_string()), "{words:?}");
+        }
+        // A log of its own, so that the INSERT below can only be the one without an embedding.
+        let _ = fs::remove_file(&log);
         for words in [
             &["add", "x"][..],
             &["list"],
             &["update", "--key", "k", "n"],
             &["forget", "--key", "k"],
         ] {
-            assert_eq!(remember(&args(words), &db, "http://127.0.0.1:1").0, 0);
+            assert_eq!(remember(&args(words), &stub, gone).0, 0, "{words:?}");
         }
-        let sent = fs::read_to_string(&log).unwrap();
-        let used = ["DELETE", "INSERT", "SELECT", "UPDATE"];
+        let used = fs::read_to_string(&log).unwrap();
         assert_eq!(
-            crate::port::mios_backup_pgvector::allowed("mios_agents", &sent),
-            used.map(|verb| format!("{verb} agent_memory"))
+            crate::port::mios_backup_pgvector::allowed("mios_agents", &used),
+            ["DELETE", "INSERT", "SELECT", "UPDATE"].map(|verb| format!("{verb} agent_memory"))
         );
-    }
 
-    #[test]
-    fn memory_failures_are_reported() {
-        let run = |words: &[&str]| remember(&args(words), "/nonexistent", "http://127.0.0.1:1");
-        assert_eq!(
-            run(&["list"]).1,
-            r#"{"ok": true, "count": 0, "memories": []}"#
-        );
-        assert_eq!(
-            run(&["update", "--key", "k", "n"]),
+        let rule = path("r");
+        fs::write(path("r.txt"), " study \n").unwrap();
+        for (status, body, rest) in [
             (
-                1,
-                r#"{"ok": false, "op": "update", "key": "k", "updated": 0, "matched": false, "error": "no_such_key"}"#.into()
-            )
-        );
-        assert_eq!(run(&["add", "-x y", "--key", "-3"]).0, 1);
-        assert_eq!(run(&["add", "fyi:"]).0, 2);
-        for refused in [
-            &["add", "-x"][..],
-            &["add", "x", "--s", "q"],
-            &["add", "x", "--key", "-z"],
-            &["list", "--limit", "abc"],
-            &["forget"],
-            &["nope"],
-        ] {
-            assert_eq!(run(refused), (2, String::new()), "{refused:?}");
-        }
-    }
-
-    #[test]
-    fn research_posts_the_answer_or_says_why_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let rule = dir.path().join("r").display().to_string();
-        fs::write(dir.path().join("r.txt"), " study \n").unwrap();
-        let post = dir.path().join("post");
-        let sender = script(
-            dir.path(),
-            &format!(
-                "printf %s \"$1\" > {}; echo ' no token ' >&2; exit 3",
-                post.display()
+                200,
+                r#"{"choices":[{"message":{"content":" caf\u00e9 "}}]}"#,
+                r#""answer_chars": 4, "discord": "no token""#,
             ),
-        );
-        let ask = ["--rule", rule.as_str()];
-        let up = server(
-            200,
-            r#"{"choices":[{"message":{"content":" caf\u00e9 "}}]}"#,
-        );
-        assert_eq!(
-            research(&args(&ask), &up, &sender),
             (
-                1,
-                format!(
-                    r#"{{"success": false, "rule": "{rule}", "answer_chars": 4, "discord": "no token"}}"#
-                )
-            )
-        );
-        let post = fs::read_to_string(post).unwrap();
+                200,
+                r#"{"choices":[{"message":{"content":null}}]}"#,
+                r#""error": "pipe call failed: the answer's content is not text""#,
+            ),
+            (200, r#"{"choices":[]}"#, r#""error": "empty answer""#),
+            (500, "", r#""error": "pipe call failed: HTTP Error 500""#),
+        ] {
+            let done = research(&args(&["--rule", &rule]), &server(status, body), &stub);
+            let line = format!(r#"{{"success": false, "rule": "{rule}", {rest}}}"#);
+            assert_eq!(done, (1, line), "{rest}");
+        }
+        let post = fs::read_to_string(path("stub.post")).unwrap();
         assert!(post.starts_with(&format!("\u{1F4C5} Scheduled research — {rule} — ")));
         assert!(post.ends_with("\n\ncafé"));
-        let null = server(200, r#"{"choices":[{"message":{"content":null}}]}"#);
-        let empty = server(200, r#"{"choices":[]}"#);
-        for (url, why) in [
-            (null, "pipe call failed: the answer's content is not text"),
-            (empty, "empty answer"),
-            (server(500, ""), "pipe call failed: HTTP Error 500"),
-        ] {
-            let failed = format!(r#"{{"success": false, "rule": "{rule}", "error": "{why}"}}"#);
-            assert_eq!(research(&args(&ask), &url, &sender), (1, failed));
-        }
     }
 }

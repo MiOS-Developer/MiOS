@@ -162,6 +162,48 @@ pub struct ControllerConfig {
     /// buttons (the HAT folds into BTN_DPAD_*) drive the keyboard instead of the desktop.
     #[serde(default)]
     pub osk: OskConfig,
+    /// [keybindings.global.controller.touchpad]: the controller's own touchpad while Guide is held (touchpad.rs).
+    #[serde(default)]
+    pub touchpad: TouchpadConfig,
+}
+/// [keybindings.global.controller.touchpad]. The desktop reads a controller's touchpad like any touchpad and the
+/// bridge never grabs it, except while Guide is held: then it replays it on `mios-vctl-touchpad-<eventN>` with
+/// `extra_fingers` more fingers, so a 2-touch pad fires the 3- and 4-finger gestures. Lenient on purpose (no
+/// deny_unknown_fields): a key added later must not make an older binary refuse the whole configuration.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct TouchpadConfig {
+    pub guide_mirror: bool,
+    /// Fingers added to the real ones while Guide is held (1..=3; the virtual touchpad has 5 slots).
+    pub extra_fingers: usize,
+    /// How far apart the added fingers sit, in millimetres.
+    pub finger_spacing_mm: u32,
+    /// The touchpad's width when its driver reports no resolution (hid-playstation), in millimetres.
+    pub width_mm: u32,
+}
+impl Default for TouchpadConfig {
+    fn default() -> Self {
+        Self {
+            guide_mirror: false,
+            extra_fingers: 2,
+            finger_spacing_mm: 10,
+            width_mm: 52,
+        }
+    }
+}
+impl TouchpadConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=3).contains(&self.extra_fingers) {
+            return Err("controller.touchpad.extra_fingers must be 1..=3".into());
+        }
+        if !(4..=30).contains(&self.finger_spacing_mm) {
+            return Err("controller.touchpad.finger_spacing_mm must be 4..=30".into());
+        }
+        if !(20..=200).contains(&self.width_mm) {
+            return Err("controller.touchpad.width_mm must be 20..=200".into());
+        }
+        Ok(())
+    }
 }
 /// [keybindings.global.controller.osk]. `mios-inputd osk serve` (the glass keyboard's input-method link) answers on
 /// `socket` whether a button press belongs to the keyboard right now; no answer within `request_timeout_ms` (or no
@@ -1029,6 +1071,7 @@ impl GlobalConfig {
         }
         self.vm.validate()?;
         self.controller.osk.validate()?;
+        self.controller.touchpad.validate()?;
         let c = &self.controller;
         let tag_ok = |t: &str| {
             !t.is_empty()
@@ -1778,6 +1821,33 @@ BTN_TR2 = [250, 90]
         v["keybindings"]["global"]["controller"]
             .as_table_mut()
             .unwrap()
+    }
+    /// [keybindings.global.controller.touchpad]: the shipped table turns the Guide touchpad mirror on (Kabu, Dec 22:
+    /// controller touch inputs get multi-touch gestures globally), a value outside its range refuses the file, and an
+    /// older mios.toml with no table keeps the mirror off.
+    #[test]
+    fn the_shipped_touchpad_mirror_loads_and_a_bad_finger_count_is_refused() {
+        let (g, _) = vendor_with(|_| {}).unwrap();
+        assert!(g.controller.touchpad.guide_mirror);
+        assert_eq!(g.controller.touchpad.extra_fingers, 2);
+        assert_eq!(g.controller.touchpad.finger_spacing_mm, 10);
+        assert_eq!(g.controller.touchpad.width_mm, 52);
+        let (g, _) = vendor_with(|v| {
+            controller(v).remove("touchpad");
+        })
+        .unwrap();
+        assert_eq!(g.controller.touchpad, TouchpadConfig::default());
+        assert!(!g.controller.touchpad.guide_mirror);
+        for (key, bad) in [("extra_fingers", 0), ("extra_fingers", 4), ("finger_spacing_mm", 2), ("width_mm", 10)] {
+            let e = vendor_with(|v| {
+                controller(v)["touchpad"]
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(key.into(), toml::Value::Integer(bad));
+            })
+            .unwrap_err();
+            assert!(e.contains(key), "{key}={bad}: {e}");
+        }
     }
     /// `map --text` (the tmux:keymap popup) states the ownership gestures the router applies: the shipped L3+R3
     /// attach/detach and Select+Start zoom, and neither once a tier turns them off. It used to infer them from

@@ -794,7 +794,11 @@ fn local(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, fs, os::unix::fs::symlink};
+    use std::os::unix::fs::symlink;
+    use std::{
+        cell::{Cell, RefCell},
+        fs,
+    };
 
     fn rules(changes: &str) -> Outcome<Option<Policy>> {
         let mut data: toml::Value = toml::from_str(
@@ -816,14 +820,24 @@ catalog = ["fixture"]"#,
         policy(&data)
     }
 
-    /// A tree root accepts as a source: not below a directory anyone can write.
-    fn tree() -> (tempfile::TempDir, PathBuf) {
+    fn root() -> bool {
         // SAFETY: geteuid has no preconditions.
-        let root = unsafe { libc::geteuid() } == 0;
-        let home = if root {
-            "/root".into()
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// Every directory above a source must stay as it is, so the tests that read one take turns.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// A tree root accepts as a source, not below a directory anyone can write, after `script` ran in it.
+    /// Others get it beside this test program, because /tmp changes all the time.
+    fn tree(script: &str) -> tempfile::TempDir {
+        let home = if root() {
+            PathBuf::from("/root")
         } else {
-            std::env::temp_dir()
+            std::env::current_exe().unwrap().with_file_name("")
         };
         let dir = tempfile::tempdir_in(home).unwrap();
         let folder = dir.path().join("canonical/fixture");
@@ -835,100 +849,273 @@ catalog = ["fixture"]"#,
         )
         .unwrap();
         fs::write(folder.join("references/a.md"), "é\"\u{7f}\n").unwrap();
+        change(dir.path(), script);
+        dir
+    }
+
+    /// Runs `script` in a tree, with the skill's folder as $f.
+    fn change(tree: &Path, script: &str) {
+        let script = format!("set -e; cd \"$0\"; f=canonical/fixture; {script}");
+        let argv = ["sh", "-c", &script, tree.to_str().unwrap()];
+        let done = crate::support::run(&argv, None, None).unwrap();
+        assert_eq!(done.code, 0, "{script}");
+    }
+
+    #[test]
+    fn only_a_safe_source_and_policy_make_a_package() {
+        let _turn = alone();
+        let policy = rules("").unwrap().unwrap();
+        let sound = tree("");
+        let made = packages(&policy, sound.path()).unwrap();
+        // What the Python exported.
+        assert_eq!(
+            Json::List(made).dumps(false, true),
+            r#"[{"id": "mios-fixture", "name": "MiOS: fixture", "description": "One long descriptio\u2026", "files": [{"path": "SKILL.md", "content": "---\nname: \"fixture\"\ndescription: >-\n  One  long\n  description \u00e9, folded\nx: y\n---\nbody\n"}, {"path": "references/a.md", "content": "\u00e9\"\u007f\n"}], "is_active": true, "meta": {"i18n": null, "tags": ["mios-canonical-skill", "mios-source:fixture", "mios-package-sha256:19265a0441ae15d26c3f5fb1d719f3683cd64ac5d8a3f23a9ce6bb06262012d1", "mios-description-sha256:af505cdcc9e26d35e96723a6548be2884c8a51e38c44867a926c7b809a6941f9"]}}]"#
+        );
+        for (script, why) in [
+            ("ln -s SKILL.md $f/l", "a link"),
+            ("ln $f/SKILL.md $f/l", "singly"),
+            ("mkfifo $f/p", "non-regular"),
+            ("chmod 664 $f/SKILL.md", "root-owned"),
+            ("chmod 757 .", "root-owned"),
+            ("chown 1000 $f/SKILL.md", "root-owned"),
+            ("ln -s ../$f other/fixture", "ambiguous"),
+            ("rm -r $f", "missing"),
+            ("mv $f moved; ln -s ../moved $f", "not a real directory"),
+            ("printf %0201d 0 > $f/big", "file too large"),
+            ("printf %0200d 0 > $f/big", "package too large"),
+            (
+                r"printf -- '---\nname: b\ndescription: d\n---' > $f/SKILL.md",
+                "mismatch",
+            ),
+        ] {
+            // Only root is held to root-owned sources, and only root can chown.
+            if why == "root-owned" && !root() {
+                continue;
+            }
+            let error = packages(&policy, tree(script).path()).unwrap_err();
+            assert!(error.to_string().contains(why), "{script}: {error}");
+        }
+        // A source replaced while it is read.
+        let folder = sound.path().join("canonical/fixture");
+        let file = Pinned::open(folder.join("SKILL.md"), false).unwrap();
+        let held = Pinned::open(folder, true).unwrap();
+        file.unchanged().unwrap();
+        change(
+            sound.path(),
+            "rm $f/SKILL.md; ln -s /etc/hostname $f/SKILL.md",
+        );
+        assert!(file.unchanged().is_err() && held.unchanged().is_err());
+
+        assert_eq!(
+            frontmatter("---\r\ndescription: 'operator''s skill'\r\nname: f\r\n---").unwrap(),
+            ("f".into(), "operator's skill".into())
+        );
+        for text in [
+            "body only",
+            "---\nname: f\n---",
+            "---\nname: f\nname: g\ndescription: d\n---",
+            "---\nname: f\ndescription: 'd\n---",
+            "---\nname: f\ndescription:\n---",
+        ] {
+            assert!(frontmatter(text).is_err(), "{text}");
+        }
+        assert!(rules("managed = false\ncatalog = 1").unwrap().is_none());
+        for change in [
+            "managed = \"true\"",
+            "catalog = [\"../escape\"]",
+            "catalog = [\"a\", \"a\"]",
+            "source_dirs = [\"/path/../escape\"]",
+            "source_dirs = [\"relative\"]",
+            "id_prefix = \"bad/\"",
+            "summary_characters = true",
+            "max_files = 0",
+        ] {
+            assert!(rules(change).is_err(), "{change}");
+        }
+        for (url, here) in [
+            ("http://localhost:8200/", true),
+            ("http://[::1]:1", true),
+            ("https://localhost", false),
+            ("http://a@localhost", false),
+            ("http://localhost.evil:1", false),
+            ("http://h/?q", false),
+        ] {
+            assert_eq!(local(url), here, "{url}");
+        }
+    }
+
+    fn skill(name: &str, body: &str) -> Json {
+        let policy = rules("").unwrap().unwrap();
+        let head = format!("---\nname: {name}\ndescription: d\n---\n{body}");
+        described(&policy, name, BTreeMap::from([("SKILL.md".into(), head)])).unwrap()
+    }
+
+    enum Fault {
+        None,
+        NoRevision,
+        LostAnswer,
+        /// Somebody else writes this skill just before the listing with this number.
+        Drift(usize, Json),
+    }
+
+    /// Open WebUI holding `held`; returns the outcome of an apply and the bodies it was sent.
+    fn applied(held: Vec<Json>, wanted: &[Json], fault: Fault) -> (Outcome<Json>, Vec<Json>) {
+        let (held, sent) = (RefCell::new(held), RefCell::new(Vec::new()));
+        let grants = RefCell::new(Json::List(vec![text("reader")]));
+        let listings = Cell::new(0);
+        let write = |skill: &Json| {
+            let mut held = held.borrow_mut();
+            match (held.iter_mut().find(|row| same(row, skill, "id")), skill) {
+                (Some(row), Json::Dict(changes)) => {
+                    for (key, value) in changes {
+                        *row = with(row, [(key.as_str(), value.clone())]);
+                    }
+                }
+                _ => held.push(skill.clone()),
+            }
+        };
+        let api = |path: &str, payload: Option<&Json>| -> Outcome<Json> {
+            if let Some(payload) = payload {
+                sent.borrow_mut().push(payload.clone());
+                if matches!(fault, Fault::LostAnswer) {
+                    return Err("lost answer".into());
+                }
+                if let Some(given) = payload.get("access_grants") {
+                    *grants.borrow_mut() = given.clone();
+                }
+                write(payload);
+                return Ok(Json::Null);
+            }
+            if path != EXPORT {
+                let revision = match fault {
+                    Fault::NoRevision => "",
+                    _ => "v1",
+                };
+                return Ok(dict([
+                    ("user_id", text("owner")),
+                    ("version_id", text(revision)),
+                    ("access_grants", grants.borrow().clone()),
+                ]));
+            }
+            match &fault {
+                Fault::Drift(listing, skill) if *listing == listings.get() => write(skill),
+                _ => {}
+            }
+            listings.set(listings.get() + 1);
+            Ok(Json::List(held.borrow().clone()))
+        };
+        let session = dict([("id", text("owner"))]);
+        let outcome = converge(&api, &session, wanted, true);
+        (outcome, sent.into_inner())
+    }
+
+    #[test]
+    fn an_apply_refreshes_its_own_skills_and_stops_at_anybody_elses() {
+        let _turn = alone();
+        let idle = with(&skill("one", "old"), [("is_active", Json::Bool(false))]);
+        let wanted = [
+            skill("one", "new"),
+            skill("two", "same"),
+            skill("three", "x"),
+        ];
+        let mut labels: Vec<Json> = tags(&idle).unwrap().into_iter().map(text).collect();
+        labels.push(text("operator-label"));
+        let meta = dict([("tags", Json::List(labels)), ("i18n", text("mine"))]);
+        let held = vec![with(&idle, [("meta", meta)]), wanted[1].clone()];
+        let (outcome, sent) = applied(held, &wanted, Fault::None);
+        let done = outcome.unwrap().dumps(false, true);
+        assert!(done.contains(r#""actions": [{"id": "mios-one", "action": "update"}, {"id": "mios-two", "action": "unchanged"}, {"id": "mios-three", "action": "create"}]"#), "{done}");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].get("expected_version_id"), Some(&text("v1")));
+        assert!(sent[0].get("is_active").is_none() && sent[0].get("access_grants").is_none());
+        let meta = sent[0].get("meta").unwrap();
+        assert_eq!(meta.get("i18n"), Some(&text("mine")));
+        assert!(tags(&sent[0]).unwrap().contains(&"operator-label"));
+        assert_eq!(sent[1].get("access_grants"), Some(&Json::List(vec![])));
+
+        let wanted = [skill("one", "new"), skill("two", "new")];
+        let old = skill("two", "old");
+        let edited = |key: &str, value: Json| vec![with(&old, [(key, value)])];
+        let theirs = skill("three", "theirs");
+        let collision = "operator-owned or edited skill collision: mios-two";
+        for (case, held, fault, writes, why) in [
+            (
+                "description edited",
+                edited("description", text("edited")),
+                Fault::None,
+                0,
+                collision,
+            ),
+            (
+                "renamed",
+                edited("name", text("Mine")),
+                Fault::None,
+                0,
+                collision,
+            ),
+            (
+                "name taken",
+                edited("id", text("mine")),
+                Fault::None,
+                0,
+                "operator skill name collision: mios-two",
+            ),
+            (
+                "tags gone",
+                edited("meta", Json::Null),
+                Fault::None,
+                0,
+                collision,
+            ),
+            (
+                "no revision",
+                vec![old.clone()],
+                Fault::NoRevision,
+                0,
+                "managed skill revision unavailable: mios-two",
+            ),
+            // The write is not repeated.
+            ("lost write", vec![], Fault::LostAnswer, 1, "lost answer"),
+            (
+                "a skill added before the write",
+                vec![idle.clone()],
+                Fault::Drift(1, theirs.clone()),
+                0,
+                "skill set changed after preflight; no next write",
+            ),
+            (
+                "a skill added after the write",
+                vec![idle.clone()],
+                Fault::Drift(2, theirs),
+                1,
+                "unrelated skill changed; stop without retry",
+            ),
+            (
+                "activated after the write",
+                vec![idle],
+                Fault::Drift(2, wanted[0].clone()),
+                1,
+                "skill owner/grants/activation changed; stop",
+            ),
+        ] {
+            let (outcome, sent) = applied(held, &wanted, fault);
+            assert_eq!(outcome.unwrap_err().to_string(), why, "{case}");
+            assert_eq!(sent.len(), writes, "{case}");
+        }
+    }
+
+    fn folders() -> (tempfile::TempDir, PathBuf) {
+        let dir = tree("");
+        let folder = dir.path().join("canonical/fixture");
         (dir, folder)
     }
 
     #[test]
-    fn a_package_is_what_the_python_exported() {
-        let (dir, _) = tree();
-        let policy = rules("").unwrap().unwrap();
-        let made = packages(&policy, dir.path()).unwrap();
-        assert_eq!(Json::List(made).dumps(false, true), PYTHON_EXPORT);
-    }
-
-    const PYTHON_EXPORT: &str = r#"[{"id": "mios-fixture", "name": "MiOS: fixture", "description": "One long descriptio\u2026", "files": [{"path": "SKILL.md", "content": "---\nname: \"fixture\"\ndescription: >-\n  One  long\n  description \u00e9, folded\nx: y\n---\nbody\n"}, {"path": "references/a.md", "content": "\u00e9\"\u007f\n"}], "is_active": true, "meta": {"i18n": null, "tags": ["mios-canonical-skill", "mios-source:fixture", "mios-package-sha256:19265a0441ae15d26c3f5fb1d719f3683cd64ac5d8a3f23a9ce6bb06262012d1", "mios-description-sha256:af505cdcc9e26d35e96723a6548be2884c8a51e38c44867a926c7b809a6941f9"]}}]"#;
-
-    #[test]
-    fn an_unsafe_source_is_refused() {
-        let policy = rules("").unwrap().unwrap();
-        let refused = |spoil: &dyn Fn(&Path, &Path), why: &str| {
-            let (dir, folder) = tree();
-            spoil(dir.path(), &folder);
-            let error = packages(&policy, dir.path()).unwrap_err().to_string();
-            assert!(error.contains(why), "{error}");
-        };
-        let link = |from: &Path, to: &Path| symlink(from, to).unwrap();
-        refused(&|_, f| link(&f.join("SKILL.md"), &f.join("l")), "a link");
-        refused(
-            &|_, f| fs::hard_link(f.join("SKILL.md"), f.join("l")).unwrap(),
-            "singly",
-        );
-        refused(
-            &|_, f| {
-                assert!(
-                    crate::support::run(&["mkfifo", f.join("p").to_str().unwrap()], None, None)
-                        .unwrap()
-                        .code
-                        == 0
-                )
-            },
-            "non-regular",
-        );
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
-            use std::os::unix::fs::{chown, PermissionsExt};
-            let mode = |bits| fs::Permissions::from_mode(bits);
-            refused(
-                &|_, f| fs::set_permissions(f.join("SKILL.md"), mode(0o664)).unwrap(),
-                "root-owned",
-            );
-            refused(
-                &|d, _| fs::set_permissions(d, mode(0o757)).unwrap(),
-                "root-owned",
-            );
-            refused(
-                &|_, f| chown(f.join("SKILL.md"), Some(1000), None).unwrap(),
-                "root-owned",
-            );
-        }
-        refused(&|d, f| link(f, &d.join("other/fixture")), "ambiguous");
-        refused(&|_, f| fs::remove_dir_all(f).unwrap(), "missing");
-        refused(
-            &|d, f| {
-                fs::rename(f, d.join("moved")).unwrap();
-                link(&d.join("moved"), f);
-            },
-            "not a real directory",
-        );
-        refused(
-            &|_, f| fs::write(f.join("big"), [b'x'; 201]).unwrap(),
-            "file too large",
-        );
-        refused(
-            &|_, f| fs::write(f.join("big"), [b'x'; 200]).unwrap(),
-            "package too large",
-        );
-        refused(
-            &|_, f| fs::write(f.join("SKILL.md"), "---\nname: b\ndescription: d\n---").unwrap(),
-            "mismatch",
-        );
-    }
-
-    #[test]
-    fn a_source_replaced_while_it_is_read_is_refused() {
-        let (_dir, folder) = tree();
-        let file = Pinned::open(folder.join("SKILL.md"), false).unwrap();
-        let held = Pinned::open(folder.clone(), true).unwrap();
-        file.unchanged().unwrap();
-        fs::remove_file(folder.join("SKILL.md")).unwrap();
-        symlink("/etc/hostname", folder.join("SKILL.md")).unwrap();
-        assert!(file.unchanged().is_err() && held.unchanged().is_err());
-    }
-
-    #[test]
     fn a_source_swapped_before_it_is_opened_is_refused_without_blocking() {
+        let _turn = alone();
         let swapped = |directory: bool, swap: &dyn Fn(&Path, &Path)| {
-            let (dir, folder) = tree();
+            let (dir, folder) = folders();
             let outside = dir.path().join("outside");
             fs::create_dir(&outside).unwrap();
             fs::write(outside.join("SKILL.md"), "secret").unwrap();
@@ -958,7 +1145,8 @@ catalog = ["fixture"]"#,
 
     #[test]
     fn a_folder_swapped_after_it_is_opened_never_leads_elsewhere() {
-        let (dir, folder) = tree();
+        let _turn = alone();
+        let (dir, folder) = folders();
         let outside = dir.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("SKILL.md"), "secret").unwrap();
@@ -972,8 +1160,9 @@ catalog = ["fixture"]"#,
 
     #[test]
     fn a_growing_file_is_read_only_to_its_limit() {
+        let _turn = alone();
         use std::io::Seek;
-        let (_dir, folder) = tree();
+        let (_dir, folder) = folders();
         let path = folder.join("references/a.md");
         let mut source = Pinned::open(path.clone(), false).unwrap();
         assert_eq!(source.content(128).unwrap(), fs::read(&path).unwrap());
@@ -986,190 +1175,8 @@ catalog = ["fixture"]"#,
     }
 
     #[test]
-    fn frontmatter_and_policy_refuse_what_they_cannot_read() {
-        let read = |text: &str| frontmatter(text).ok();
-        assert_eq!(
-            read("---\r\ndescription: 'operator''s skill'\r\nname: f\r\n---"),
-            Some(("f".into(), "operator's skill".into()))
-        );
-        for text in [
-            "body only",
-            "---\nname: f\n---",
-            "---\nname: f\nname: g\ndescription: d\n---",
-            "---\nname: f\ndescription: 'd\n---",
-            "---\nname: f\ndescription:\n---",
-        ] {
-            assert_eq!(read(text), None, "{text}");
-        }
-        assert!(rules("managed = false\ncatalog = 1").unwrap().is_none());
-        for change in [
-            "managed = \"true\"",
-            "catalog = [\"../escape\"]",
-            "catalog = [\"a\", \"a\"]",
-            "source_dirs = [\"/path/../escape\"]",
-            "source_dirs = [\"relative\"]",
-            "id_prefix = \"bad/\"",
-            "summary_characters = true",
-            "max_files = 0",
-        ] {
-            assert!(rules(change).is_err(), "{change}");
-        }
-        assert!(local("http://localhost:8200/") && local("http://[::1]:1"));
-        for url in [
-            "https://localhost",
-            "http://a@localhost",
-            "http://localhost.evil:1",
-            "http://h/?q",
-        ] {
-            assert!(!local(url), "{url}");
-        }
-    }
-
-    fn skill(name: &str, body: &str) -> Json {
-        let policy = rules("").unwrap().unwrap();
-        let head = format!("---\nname: {name}\ndescription: d\n---\n{body}");
-        described(&policy, name, BTreeMap::from([("SKILL.md".into(), head)])).unwrap()
-    }
-
-    /// Open WebUI with `rows`; returns the outcome of an apply and the bodies it was sent.
-    fn applied(
-        rows: Vec<Json>,
-        version: &str,
-        wanted: &[Json],
-        fails: bool,
-    ) -> (Outcome<Json>, Vec<Json>) {
-        let (rows, sent) = (RefCell::new(rows), RefCell::new(Vec::new()));
-        let grants = RefCell::new(Json::List(vec![text("reader")]));
-        let api = |path: &str, payload: Option<&Json>| -> Outcome<Json> {
-            let Some(payload) = payload else {
-                return Ok(if path == EXPORT {
-                    Json::List(rows.borrow().clone())
-                } else {
-                    let grants = grants.borrow().clone();
-                    dict([
-                        ("user_id", text("owner")),
-                        ("version_id", text(version)),
-                        ("access_grants", grants),
-                    ])
-                });
-            };
-            sent.borrow_mut().push(payload.clone());
-            if fails {
-                return Err("lost answer".into());
-            }
-            let mut rows = rows.borrow_mut();
-            match rows.iter_mut().find(|row| same(row, payload, "id")) {
-                Some(row) => {
-                    let new = ["description", "files", "meta"]
-                        .map(|key| (key, payload.get(key).unwrap().clone()));
-                    *row = with(row, new);
-                }
-                None => {
-                    *grants.borrow_mut() = payload.get("access_grants").unwrap().clone();
-                    rows.push(payload.clone());
-                }
-            }
-            Ok(Json::Null)
-        };
-        let session = dict([("id", text("owner"))]);
-        let outcome = converge(&api, &session, wanted, true);
-        (outcome, sent.into_inner())
-    }
-
-    #[test]
-    fn it_creates_refreshes_and_leaves_alone() {
-        let wanted = [
-            skill("one", "new"),
-            skill("two", "same"),
-            skill("three", "x"),
-        ];
-        let label = text("operator-label");
-        let old = skill("one", "old");
-        let mut tags = rows(old.get("meta").unwrap().get("tags").unwrap())
-            .unwrap()
-            .to_vec();
-        tags.push(label.clone());
-        let meta = dict([("tags", Json::List(tags)), ("i18n", text("mine"))]);
-        let old = with(&old, [("meta", meta), ("is_active", Json::Bool(false))]);
-        let (outcome, sent) = applied(vec![old, wanted[1].clone()], "v1", &wanted, false);
-        let done = outcome.unwrap().dumps(false, true);
-        assert!(done.contains(r#""actions": [{"id": "mios-one", "action": "update"}, {"id": "mios-two", "action": "unchanged"}, {"id": "mios-three", "action": "create"}]"#), "{done}");
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0].get("expected_version_id"), Some(&text("v1")));
-        assert!(sent[0].get("is_active").is_none() && sent[0].get("access_grants").is_none());
-        let meta = sent[0].get("meta").unwrap();
-        assert_eq!(meta.get("i18n"), Some(&text("mine")));
-        assert!(rows(meta.get("tags").unwrap()).unwrap().contains(&label));
-        assert_eq!(sent[1].get("access_grants"), Some(&Json::List(vec![])));
-    }
-
-    #[test]
-    fn an_operators_skill_stops_the_whole_set_and_a_lost_write_is_not_repeated() {
-        let wanted = [skill("one", "new"), skill("two", "new")];
-        let old = skill("two", "old");
-        for (row, version) in [
-            (with(&old, [("description", text("edited"))]), "v1"),
-            (with(&old, [("name", text("Mine"))]), "v1"),
-            (with(&old, [("id", text("mine"))]), "v1"),
-            (with(&old, [("meta", Json::Null)]), "v1"),
-            (old, ""),
-        ] {
-            let (outcome, sent) = applied(vec![row], version, &wanted, false);
-            assert!(outcome.is_err() && sent.is_empty());
-        }
-        let (outcome, sent) = applied(vec![], "", &wanted, true);
-        assert!(outcome.is_err());
-        assert_eq!(sent.len(), 1);
-    }
-
-    #[test]
-    fn somebody_elses_change_stops_it() {
-        let wanted = [skill("one", "new")];
-        let old = with(&skill("one", "old"), [("is_active", Json::Bool(false))]);
-        let theirs = [skill("two", "theirs")];
-        // How often the skills were listed before the change, and how many writes went out by then.
-        for (after, writes) in [(1, 0), (2, 1)] {
-            for activation in [false, true] {
-                if activation && writes == 0 {
-                    continue;
-                }
-                let (lists, sent) = (RefCell::new(0), RefCell::new(None::<Json>));
-                let api = |path: &str, payload: Option<&Json>| -> Outcome<Json> {
-                    if let Some(payload) = payload {
-                        assert!(sent.replace(Some(payload.clone())).is_none());
-                        return Ok(Json::Null);
-                    }
-                    if path != EXPORT {
-                        return Ok(dict([
-                            ("user_id", text("owner")),
-                            ("version_id", text("v1")),
-                        ]));
-                    }
-                    let changed = *lists.borrow() >= after;
-                    *lists.borrow_mut() += 1;
-                    let mut row = old.clone();
-                    if let Some(sent) = &*sent.borrow() {
-                        row = with(
-                            &row,
-                            ["files", "meta"].map(|key| (key, sent.get(key).unwrap().clone())),
-                        );
-                    }
-                    if changed && activation {
-                        row = with(&row, [("is_active", Json::Bool(true))]);
-                    }
-                    let others = theirs.iter().filter(|_| changed && !activation).cloned();
-                    Ok(Json::List([row].into_iter().chain(others).collect()))
-                };
-                let session = dict([("id", text("owner"))]);
-                let error = converge(&api, &session, &wanted, true).unwrap_err();
-                assert!(error.to_string().contains("changed"), "{error}");
-                assert_eq!(usize::from(sent.borrow().is_some()), writes);
-            }
-        }
-    }
-
-    #[test]
     fn from_test_owui_canonical_skills() {
+        let _turn = alone();
         // What is read and what is refused.
         let literal = "---\nname: f\ndescription: |\n  one\n  two\n---";
         assert_eq!(
@@ -1181,7 +1188,7 @@ catalog = ["fixture"]"#,
         for dirs in ["\"/canonical\"", "[]", "[\"/a\", \"/a\"]"] {
             assert!(rules(&format!("source_dirs = {dirs}")).is_err(), "{dirs}");
         }
-        let (dir, folder) = tree();
+        let (dir, folder) = folders();
         let gone = rules("source_dirs = [\"/other\", \"/gone\"]")
             .unwrap()
             .unwrap();
@@ -1227,7 +1234,7 @@ catalog = ["fixture"]"#,
         for (row, owner) in [(&old, "someone-else"), (&edited, "owner")] {
             assert!(plan(Some(row), owner).unwrap_err().contains("mios-one"));
         }
-        let (made, sent) = applied(vec![], "", &wanted, false);
+        let (made, sent) = applied(vec![], &wanted, Fault::NoRevision);
         assert!(made.is_ok());
         assert_eq!(
             sent,
@@ -1235,7 +1242,7 @@ catalog = ["fixture"]"#,
         );
 
         // It signs in once, where and as whom the configuration says; unmanaged it contacts nobody.
-        let (dir, _) = tree();
+        let (dir, _) = folders();
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let data = |managed: bool| {
             toml::from_str(&format!(

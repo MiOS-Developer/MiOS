@@ -994,11 +994,11 @@ mod tests {
     const SECRET: &str = "X-MiOS-Signin-cdcd";
     const SIGNIN: &str = "POST /api/v1/auths/signin HTTP/1.1";
 
-    /// Open WebUI, the Portal and its tailnet listener on one address; every head but the session's questions is kept.
+    /// Open WebUI and the Portal on one address; every head but the session's questions is kept.
     struct Bench {
         door: Door,
         seen: Receiver<(Message, String)>,
-        _folder: tempfile::TempDir,
+        folder: tempfile::TempDir,
     }
 
     fn stand_in(socket: TcpStream) -> Option<(Message, String)> {
@@ -1038,7 +1038,7 @@ mod tests {
         Some((request, latin(&body)))
     }
 
-    fn bench(header: &str, tailnet: bool) -> Bench {
+    fn bench() -> Bench {
         let folder = tempfile::tempdir().unwrap();
         // SAFETY: getuid only returns a number.
         let uid = unsafe { libc::getuid() };
@@ -1062,18 +1062,14 @@ mod tests {
         });
         let door = Door {
             cfg: serde_json::from_value(cfg).unwrap(),
-            header: header.into(),
+            header: SECRET.into(),
             owui: address.clone(),
-            portal: address.clone(),
-            tailnet_portal: tailnet.then_some(address),
+            portal: address,
+            tailnet_portal: None,
             owner: mios_callers::owner,
-            logins: folder.path().join("none").to_str().unwrap().into(),
+            logins: folder.path().join("logins").to_str().unwrap().into(),
         };
-        Bench {
-            door,
-            seen,
-            _folder: folder,
-        }
+        Bench { door, seen, folder }
     }
 
     impl Bench {
@@ -1092,24 +1088,22 @@ mod tests {
             latin(&answer)
         }
 
-        fn ask(&self, start: &str, headers: &str) -> String {
-            let body = if start.starts_with("POST") {
-                "Content-Length: 2\r\n\r\n{}"
-            } else {
-                "\r\n"
-            };
-            self.raw(&format!("{start}\r\nConnection: close\r\n{headers}{body}"))
+        /// The answer to a request that passes, and the head and body the other side got.
+        fn passes(&self, request: &str) -> (String, Message, String) {
+            let answer = self.raw(request);
+            assert_eq!(status(&answer), "200", "{request}");
+            let (sent, body) = self.seen.recv_timeout(ANSWER).unwrap();
+            (answer, sent, body)
         }
 
-        fn signin(&self, headers: &str) -> String {
-            self.ask(
-                SIGNIN,
-                &format!("Host: localhost:8200\r\nOrigin: http://localhost:8200\r\n{headers}"),
-            )
-        }
-
-        fn sent(&self) -> Message {
-            self.seen.recv_timeout(ANSWER).unwrap().0
+        /// Each request gets this status and this end of the answer, and goes no further.
+        fn refuses(&self, rows: &[(String, &str, &str)]) {
+            for (request, code, end) in rows {
+                let answer = self.raw(request);
+                assert_eq!(status(&answer), *code, "{request}");
+                assert!(answer.ends_with(*end), "{request}{answer}");
+                assert!(self.seen.try_recv().is_err(), "{request}");
+            }
         }
     }
 
@@ -1117,107 +1111,288 @@ mod tests {
         answer.get(9..12).unwrap_or(answer)
     }
 
-    #[test]
-    fn only_mios_names_who_signs_in() {
-        let bench = bench(SECRET, false);
-        let forged = format!("{SECRET}: root\r\nX-MiOS-Signin-guess: root\r\n");
-        let refused = bench.signin(&forged);
-        assert_eq!(status(&refused), "401");
-        assert!(refused.ends_with(
-            r#"{"detail":"Sign in to the MiOS Portal first, then open Open WebUI again."}"#
-        ));
-        let good = "Host: a\r\nCookie: mios_portal=good\r\n";
-        for origin in ["https://evil", "null", "http://a:8200"] {
-            let refused = bench.ask(SIGNIN, &format!("{good}Origin: {origin}\r\n"));
-            assert!(
-                refused.ends_with(r#"{"detail":"Only Open WebUI's own page may sign in."}"#),
-                "{refused}"
-            );
-        }
-        assert_eq!(
-            status(&bench.ask(SIGNIN, &format!("{good}Sec-Fetch-Site: cross-site\r\n"))),
-            "403"
-        );
-        assert!(bench.seen.try_recv().is_err());
+    /// A request that ends its connection.
+    fn last(start: &str, headers: &str) -> String {
+        let body = if start.starts_with("POST") {
+            "Content-Length: 2\r\n\r\n{}"
+        } else {
+            "\r\n"
+        };
+        format!("{start}\r\nConnection: close\r\n{headers}{body}")
+    }
 
-        let cookie = "Cookie: __Host-mios_portal=good; ; token=old\r\n";
-        assert_eq!(status(&bench.signin(&format!("{forged}{cookie}"))), "200");
-        let sent = bench.sent();
-        let names: Vec<_> = sent
-            .headers
-            .iter()
-            .filter(|row| row.0.starts_with(PREFIX))
-            .collect();
-        assert_eq!(
-            names,
-            [&(SECRET.to_lowercase(), "ana@localhost".to_owned())]
-        );
-        assert_eq!(sent.get("cookie"), Some("token=old"));
-        bench.ask("GET /api HTTP/1.1", &format!("Host: a\r\n{forged}{cookie}"));
-        assert!(!bench
-            .sent()
-            .headers
-            .iter()
-            .any(|row| row.0.starts_with(PREFIX)));
+    /// This program's uid and the folder of the control group the kernel names for its sockets.
+    fn own_group() -> Option<(u32, String)> {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (peer, here) = (client.local_addr().unwrap(), client.peer_addr().unwrap());
+        let (uid, group) = mios_callers::owner(peer, here).filter(|owner| owner.1 > 0)?;
+        let own = fs::read_to_string("/proc/self/cgroup").unwrap();
+        let own = own.lines().find_map(|line| line.strip_prefix("0::"));
+        let mut places = ["", "/unified"]
+            .map(|at| format!("/sys/fs/cgroup{at}{}", own.unwrap()))
+            .into_iter();
+        let held = |place: &String| fs::metadata(place).is_ok_and(|found| found.ino() == group);
+        Some((uid, places.find(held)?))
     }
 
     #[test]
-    fn the_kernel_names_a_persons_own_login_only() {
-        let mut bench = bench(SECRET, false);
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
-        let here = client.peer_addr().unwrap();
-        // Without a control group in the kernel's answer nobody is named, and there is nothing to sign in here.
-        let Some((uid, group @ 1..)) = mios_callers::owner(client.local_addr().unwrap(), here)
-        else {
-            return;
+    fn names_origins_and_logins() {
+        let names = ["localhost".to_owned()];
+        for (host, local) in [
+            ("localhost:8200", true),
+            ("LOCALHOST.", true),
+            ("127.0.0.1", true),
+            ("[::1]:8200", true),
+            ("[fe80::1%eth0]", true),
+            ("", false),
+            (".", false),
+            ("evil.example:8200", false),
+            ("localhost@evil", false),
+            ("evil#localhost", false),
+            ("[x]", false),
+            ("127.1", false),
+            ("::1", false),
+        ] {
+            assert_eq!(local_name(host, &names), local, "{host}");
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = root.path().join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::metadata(folder).unwrap().ino()
         };
+        let scope = folder("user-1000.slice/user@1000.service/app.slice/x.scope");
+        for (label, uid, group, own) in [
+            ("a program of the login", 1000, scope, true),
+            ("the login itself", 1000, folder("user-1000.slice"), true),
+            (
+                "a service",
+                1000,
+                folder("system.slice/forge.service"),
+                false,
+            ),
+            ("another person", 1001, scope, false),
+            ("no group", 1000, 0, false),
+        ] {
+            let root = root.path().to_str().unwrap();
+            assert_eq!(in_own_login(root, uid, group), own, "{label}");
+        }
+
+        // As the Python sent it on.
         assert_eq!(
-            status(&bench.signin("")),
-            "401",
-            "no login of the person's holds this program"
+            quoted("/a%2Fb%23c?n=x%26y&q='[]{}|"),
+            "/a%2Fb%23c?n=x%26y&q='%5B%5D%7B%7D%7C"
         );
-        // This test's own control group stands for the person's login.
-        let own = fs::read_to_string("/proc/self/cgroup").unwrap();
-        let own = own
-            .lines()
-            .find_map(|line| line.strip_prefix("0::"))
-            .unwrap()
-            .to_owned();
-        let mut places = ["", "/unified"]
-            .map(|at| format!("/sys/fs/cgroup{at}{own}"))
-            .into_iter();
-        let held = |place: &String| fs::metadata(place).is_ok_and(|found| found.ino() == group);
-        let Some(own) = places.find(held) else {
+    }
+
+    #[test]
+    fn relays_and_signs_in_only_whom_mios_names() {
+        let mut bench = bench();
+        let signin = |headers: &str| {
+            let own = "Host: localhost:8200\r\nOrigin: http://localhost:8200\r\n";
+            last(SIGNIN, &format!("{own}{headers}"))
+        };
+        let from = |header: &str| {
+            let good = "Host: a\r\nCookie: mios_portal=good\r\n";
+            last(SIGNIN, &format!("{good}{header}\r\n"))
+        };
+        let post = "POST /x HTTP/1.1\r\nHost: a\r\n";
+        let forged = format!("{SECRET}: root\r\nX-MiOS-Signin-guess: root\r\n");
+        let nobody =
+            r#"{"detail":"Sign in to the MiOS Portal first, then open Open WebUI again."}"#;
+        let foreign = r#"{"detail":"Only Open WebUI's own page may sign in."}"#;
+        let unclear = "\r\n\r\nInvalid HTTP request received.";
+        bench.refuses(&[
+            // The kernel names this program's uid, but no login of the person's holds the program.
+            (signin(""), "401", nobody),
+            (signin(&forged), "401", nobody),
+            (from("Origin: https://evil"), "403", foreign),
+            (from("Origin: null"), "403", foreign),
+            (from("Origin: http://a:8200"), "403", foreign),
+            (from("Sec-Fetch-Site: cross-site"), "403", foreign),
+            ("hello\r\n\r\n".into(), "400", unclear),
+            ("GET /x HTTP/1.1\r\n\r\n".into(), "400", unclear),
+            (
+                "GET http://a/x HTTP/1.1\r\nHost: a\r\n\r\n".into(),
+                "400",
+                unclear,
+            ),
+            (format!("{post}Host: b\r\n\r\n"), "400", unclear),
+            (format!("{post}Content-Length: +2\r\n\r\n"), "400", unclear),
+            (
+                format!("{post}Transfer-Encoding: gzip\r\n\r\n"),
+                "400",
+                unclear,
+            ),
+            (format!("{post}{SECRET} : root\r\n\r\n"), "400", unclear),
+        ]);
+
+        // Only the sign-in carries the secret header, with the name MiOS knows.
+        let secret = SECRET.to_lowercase();
+        let headers = format!("{forged}Cookie: __Host-mios_portal=good; ; token=old\r\n");
+        let api = last("GET /api HTTP/1.1", &format!("Host: a\r\n{headers}"));
+        let ana = (secret.clone(), "ana@localhost".to_owned());
+        for (request, named) in [(signin(&headers), vec![ana]), (api, vec![])] {
+            let (_, mut sent, _) = bench.passes(&request);
+            assert_eq!(sent.get("cookie"), Some("token=old"), "{request}");
+            sent.headers.retain(|row| row.0.starts_with(PREFIX));
+            assert_eq!(sent.headers, named, "{request}");
+        }
+
+        // A browser another person used signs in again. The mark is what the Python made, so one stays signed in over
+        // the change.
+        let page = |mark: &str| {
+            let cookie =
+                format!("Cookie: a={{\"b\"}}; mios_owui_person={mark}; mios_portal=good\r\n");
+            let headers = format!("Host: a\r\nAccept: text/html\r\n{cookie}");
+            bench.passes(&last("GET / HTTP/1.1", &headers)).0
+        };
+        let mark = "4ce0b46f225d25790d3583beead6bd82";
+        let cleared = format!(
+            "HTTP/1.1 200 OK\r\nserver: s\r\nset-cookie: token=t\r\nset-cookie: b=2\r\nclear-site-data: \"storage\"\r\n\
+             set-cookie: token=; Max-Age=0; Path=/; SameSite=Lax\r\n\
+             set-cookie: mios_owui_person={mark}; Path=/; HttpOnly; SameSite=Lax\r\n\
+             transfer-encoding: chunked\r\nconnection: close\r\n\r\n2\r\nok\r\n0\r\n\r\n"
+        );
+        assert_eq!(page("4ce0"), cleared);
+        assert!(!page(mark).contains("clear-site-data"));
+
+        // A kept connection serves again.
+        let both = "Content-Length: 9\r\nTransfer-Encoding: chunked\r\n\r\n2;x\r\nab\r\n1\r\nc\r\n0\r\nT: 1\r\n\r\n";
+        let second = "GET /y HTTP/1.0\r\nX: \u{e9}\r\n\r\n";
+        let (answers, sent, body) = bench.passes(&format!("{post}{both}{second}"));
+        assert_eq!(answers.matches("HTTP/1.1 200 OK").count(), 2, "{answers}");
+        assert!(answers.ends_with("connection: close\r\n\r\nok"));
+        assert_eq!((sent.get("content-length"), body.as_str()), (None, "abc"));
+        let (sent, _) = bench.seen.recv_timeout(ANSWER).unwrap();
+        let bytes = Some("\u{c3}\u{a9}");
+        assert_eq!(sent.get("x"), bytes, "the bytes the client sent");
+
+        // A stream ends with its reader, and a websocket passes both ways.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        std::thread::scope(|scope| {
+            let door = &bench.door;
+            let open = |request: &str| {
+                let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+                let socket = server.accept().unwrap().0;
+                scope.spawn(|| door.serve(socket));
+                client.write_all(request.as_bytes()).unwrap();
+                BufReader::new(client)
+            };
+            let mut client = open("GET /sse HTTP/1.1\r\nHost: a\r\n\r\n");
+            while line(&mut client).unwrap() != "data" {}
+            drop(client);
+            let (sent, _) = bench.seen.recv_timeout(ANSWER).unwrap();
+            assert!(sent.start.contains("/sse"), "Open WebUI saw the end");
+
+            let mut client = open(&format!(
+                "GET /ws/ HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n{SECRET}: root\r\n\r\nab"
+            ));
+            let answer = receive(&mut client, Left::ToClose).unwrap();
+            assert_eq!(answer.start, "HTTP/1.1 101 Switching Protocols");
+            assert_eq!(
+                (answer.get("sec-websocket-accept"), answer.get("server")),
+                (Some("k"), None)
+            );
+            client.get_ref().write_all(b"cd").unwrap();
+            let mut rest = String::new();
+            client.read_to_string(&mut rest).unwrap();
+            assert_eq!(rest, "hello");
+            let (sent, bytes) = bench.seen.recv_timeout(ANSWER).unwrap();
+            assert_eq!(bytes, "abcd");
+            assert!(sent.get(&secret).is_none());
+        });
+
+        let running = std::mem::replace(&mut bench.door.owui, "127.0.0.1:1".into());
+        bench.refuses(&[(
+            last("GET /x HTTP/1.1", "Host: a\r\n"),
+            "502",
+            r#"{"detail":"Open WebUI is not running on this machine."}"#,
+        )]);
+        bench.door.owui = running;
+
+        // On the tailnet nothing passes without the Portal.
+        bench.door.header.clear();
+        bench.door.tailnet_portal = Some(bench.door.portal.clone());
+        let unknown = r#"{"detail":"Sign in to the MiOS Portal first."}"#;
+        let local = "Host: localhost\r\n";
+        bench.refuses(&[
+            (
+                last("GET / HTTP/1.1", &format!("{local}Accept: text/html\r\n")),
+                "303",
+                "HTTP/1.1 303 See Other\r\ncache-control: no-store\r\nlocation: /login\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            ),
+            (last("GET /api HTTP/1.1", local), "401", unknown),
+            (last("GET /login/../api HTTP/1.1", local), "401", unknown),
+            (
+                format!("GET /ws/ HTTP/1.1\r\n{local}Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n"),
+                "403",
+                "\r\n\r\n",
+            ),
+        ]);
+        let device = "Host: ow.ts\r\nCookie: __Host-mios_device=d; token=t\r\nX-Forwarded-For: 100.64.0.9\r\n";
+        let (_, sent, _) = bench.passes(&last("POST /portal/device HTTP/1.1", device));
+        for (name, value) in [
+            ("host", "ow.ts"),
+            ("cookie", "__Host-mios_device=d; token=t"),
+            ("x-forwarded-for", "100.64.0.9"),
+        ] {
+            assert_eq!(sent.get(name), Some(value), "{name}");
+        }
+        let known = "Host: ow.ts\r\nCookie: mios_portal=good\r\n";
+        bench.passes(&last("GET /api HTTP/1.1", known));
+        bench.door.header = SECRET.into();
+        bench.door.tailnet_portal = None;
+
+        // Last, because it needs a kernel that names control groups. This test's own one stands for the person's login.
+        let Some((uid, own)) = own_group() else {
             eprintln!("skipped: the kernel names no control group here");
             return;
         };
-        let logins = bench._folder.path().join("logins");
+        let logins = bench.folder.path().join("logins");
         fs::create_dir(&logins).unwrap();
         std::os::unix::fs::symlink(own, logins.join(format!("user-{uid}.slice"))).unwrap();
-        bench.door.logins = logins.to_str().unwrap().into();
-        assert_eq!(status(&bench.signin("")), "200");
-        assert_eq!(
-            bench.sent().get(&SECRET.to_lowercase()),
-            Some("user@localhost")
-        );
+        let (_, sent, _) = bench.passes(&signin(""));
+        assert_eq!(sent.get(&secret), Some("user@localhost"));
         let rebound = "Host: evil.example\r\nOrigin: http://evil.example\r\n";
-        assert_eq!(status(&bench.ask(SIGNIN, rebound)), "401");
+        bench.refuses(&[(last(SIGNIN, rebound), "401", nobody)]);
+        // On the tailnet the kernel names nobody.
         bench.door.tailnet_portal = Some("127.0.0.1:1".into());
-        assert_eq!(
-            status(&bench.signin("")),
-            "401",
-            "on the tailnet the kernel names nobody"
-        );
+        bench.refuses(&[(signin(""), "401", unknown)]);
+    }
+
+    /// The bench with this secret header, and with the Portal's tailnet listener if asked.
+    fn bench_with(header: &str, tailnet: bool) -> Bench {
+        let mut bench = bench();
+        bench.door.header = header.into();
+        bench.door.tailnet_portal = tailnet.then(|| bench.door.portal.clone());
+        bench
+    }
+
+    impl Bench {
+        fn ask(&self, start: &str, headers: &str) -> String {
+            self.raw(&last(start, headers))
+        }
+
+        fn signin(&self, headers: &str) -> String {
+            let page = "Host: localhost:8200\r\nOrigin: http://localhost:8200\r\n";
+            self.ask(SIGNIN, &format!("{page}{headers}"))
+        }
+
+        fn sent(&self) -> Message {
+            self.seen.recv_timeout(ANSWER).unwrap().0
+        }
     }
 
     #[test]
     fn whom_the_kernel_names_signs_in_only_as_a_known_person() {
-        let mut bench = bench(SECRET, false);
-        let own = bench._folder.path().join("user-1000.slice");
+        let mut bench = bench_with(SECRET, false);
+        let own = bench.folder.path().join("user-1000.slice");
         // The kernel's answer is given: the socket is in the group whose number the login's folder has.
         std::os::unix::fs::symlink("/", &own).unwrap();
-        bench.door.logins = bench._folder.path().to_str().unwrap().into();
+        bench.door.logins = bench.folder.path().to_str().unwrap().into();
         bench.door.owner = |_, _| Some((1000, fs::metadata("/").unwrap().ino()));
         let people = |bench: &Bench, uid: &str| {
             let row = json!({ uid: "user@localhost" });
@@ -1264,191 +1439,13 @@ mod tests {
     }
 
     #[test]
-    fn names_origins_and_logins() {
-        let names = ["localhost".to_owned()];
-        for host in [
-            "localhost:8200",
-            "LOCALHOST.",
-            "127.0.0.1",
-            "[::1]:8200",
-            "[fe80::1%eth0]",
-        ] {
-            assert!(local_name(host, &names), "{host}");
-        }
-        for host in [
-            "",
-            ".",
-            "evil.example:8200",
-            "localhost@evil",
-            "evil#localhost",
-            "[x]",
-            "127.1",
-            "::1",
-        ] {
-            assert!(!local_name(host, &names), "{host}");
-        }
-        let root = tempfile::tempdir().unwrap();
-        let folder = |name: &str| {
-            let folder = root.path().join(name);
-            fs::create_dir_all(&folder).unwrap();
-            fs::metadata(folder).unwrap().ino()
-        };
-        let own = folder("user-1000.slice/user@1000.service/app.slice/x.scope");
-        let (slice, service) = (
-            folder("user-1000.slice"),
-            folder("system.slice/forge.service"),
-        );
-        let within = |uid, group| in_own_login(root.path().to_str().unwrap(), uid, group);
-        assert!(within(1000, own) && within(1000, slice));
-        assert!(!within(1000, service) && !within(1001, own) && !within(1000, 0));
-        // As the Python sent it on.
-        assert_eq!(
-            quoted("/a%2Fb%23c?n=x%26y&q='[]{}|"),
-            "/a%2Fb%23c?n=x%26y&q='%5B%5D%7B%7D%7C"
-        );
-    }
-
-    /// The mark is what the Python made, so a browser stays signed in over the change.
-    #[test]
-    fn a_browser_used_by_another_person_signs_in_again() {
-        let bench = bench(SECRET, false);
-        let page = |mark: &str| {
-            let cookie =
-                format!("Cookie: a={{\"b\"}}; mios_owui_person={mark}; mios_portal=good\r\n");
-            bench.ask(
-                "GET / HTTP/1.1",
-                &format!("Host: a\r\nAccept: text/html\r\n{cookie}"),
-            )
-        };
-        let mark = "4ce0b46f225d25790d3583beead6bd82";
-        let other = page("4ce0");
-        let cleared = format!(
-            "HTTP/1.1 200 OK\r\nserver: s\r\nset-cookie: token=t\r\nset-cookie: b=2\r\nclear-site-data: \"storage\"\r\n\
-             set-cookie: token=; Max-Age=0; Path=/; SameSite=Lax\r\n\
-             set-cookie: mios_owui_person={mark}; Path=/; HttpOnly; SameSite=Lax\r\n\
-             transfer-encoding: chunked\r\nconnection: close\r\n\r\n2\r\nok\r\n0\r\n\r\n"
-        );
-        assert_eq!(other, cleared);
-        assert!(!page(mark).contains("clear-site-data"));
-    }
-
-    #[test]
-    fn on_the_tailnet_nothing_passes_without_the_portal() {
-        let bench = bench("", true);
-        let page = bench.ask("GET / HTTP/1.1", "Host: localhost\r\nAccept: text/html\r\n");
-        assert!(
-            page.starts_with("HTTP/1.1 303 See Other\r\n") && page.contains("location: /login\r\n")
-        );
-        let closed = "Connection: close\r\n";
-        let websocket = "Connection: Upgrade\r\nUpgrade: websocket\r\n";
-        for (path, extra, code) in [
-            ("/api", closed, "401"),
-            ("/login/../api", closed, "401"),
-            ("/ws/", websocket, "403"),
-        ] {
-            let answer = bench.raw(&format!(
-                "GET {path} HTTP/1.1\r\nHost: localhost\r\n{extra}\r\n"
-            ));
-            assert_eq!(status(&answer), code, "{path}");
-        }
-        assert!(bench.seen.try_recv().is_err());
-        let device = "Host: ow.ts\r\nCookie: __Host-mios_device=d; token=t\r\nX-Forwarded-For: 100.64.0.9\r\n";
-        assert_eq!(
-            status(&bench.ask("POST /portal/device HTTP/1.1", device)),
-            "200"
-        );
-        let sent = bench.sent();
-        assert_eq!(sent.get("host"), Some("ow.ts"));
-        assert_eq!(sent.get("cookie"), Some("__Host-mios_device=d; token=t"));
-        assert_eq!(sent.get("x-forwarded-for"), Some("100.64.0.9"));
-        let known = "Host: ow.ts\r\nCookie: mios_portal=good\r\n";
-        assert_eq!(status(&bench.ask("GET /api HTTP/1.1", known)), "200");
-    }
-
-    #[test]
-    fn unclear_framing_is_refused_and_a_kept_connection_serves_again() {
-        let bench = bench(SECRET, false);
-        let post = "POST /x HTTP/1.1\r\nHost: a\r\n";
-        for request in [
-            "hello\r\n\r\n".into(),
-            "GET /x HTTP/1.1\r\n\r\n".into(),
-            "GET http://a/x HTTP/1.1\r\nHost: a\r\n\r\n".into(),
-            format!("{post}Host: b\r\n\r\n"),
-            format!("{post}Content-Length: +2\r\n\r\n"),
-            format!("{post}Transfer-Encoding: gzip\r\n\r\n"),
-            format!("{post}{SECRET} : root\r\n\r\n"),
-        ] {
-            let answer = bench.raw(&request);
-            assert_eq!(status(&answer), "400", "{request}");
-            assert!(answer.ends_with("\r\n\r\nInvalid HTTP request received."));
-        }
-        let both = "Content-Length: 9\r\nTransfer-Encoding: chunked\r\n\r\n2;x\r\nab\r\n1\r\nc\r\n0\r\nT: 1\r\n\r\n";
-        let last = "GET /y HTTP/1.0\r\nX: \u{e9}\r\n\r\n";
-        let answers = bench.raw(&format!("{post}{both}{last}"));
-        assert_eq!(answers.matches("HTTP/1.1 200 OK").count(), 2, "{answers}");
-        assert!(answers.ends_with("connection: close\r\n\r\nok"));
-        let (first, body) = bench.seen.recv_timeout(ANSWER).unwrap();
-        assert_eq!((first.get("content-length"), body.as_str()), (None, "abc"));
-        assert_eq!(
-            bench.sent().get("x"),
-            Some("\u{c3}\u{a9}"),
-            "the bytes the client sent"
-        );
-        let mut down = bench;
-        down.door.owui = "127.0.0.1:1".into();
-        let answer = down.ask("GET /x HTTP/1.1", "Host: a\r\n");
-        assert!(answer.ends_with(r#"{"detail":"Open WebUI is not running on this machine."}"#));
-        assert_eq!(status(&answer), "502");
-    }
-
-    #[test]
-    fn a_stream_ends_with_its_reader_and_a_websocket_passes_both_ways() {
-        let bench = bench(SECRET, false);
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        std::thread::scope(|scope| {
-            let door = &bench.door;
-            let open = |request: &str| {
-                let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
-                let socket = server.accept().unwrap().0;
-                scope.spawn(|| door.serve(socket));
-                client.write_all(request.as_bytes()).unwrap();
-                BufReader::new(client)
-            };
-            let mut client = open("GET /sse HTTP/1.1\r\nHost: a\r\n\r\n");
-            while line(&mut client).unwrap() != "data" {}
-            drop(client);
-            assert!(
-                bench.sent().start.contains("/sse"),
-                "Open WebUI saw the end"
-            );
-
-            let mut client = open(&format!(
-                "GET /ws/ HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n{SECRET}: root\r\n\r\nab"
-            ));
-            let answer = receive(&mut client, Left::ToClose).unwrap();
-            assert_eq!(answer.start, "HTTP/1.1 101 Switching Protocols");
-            assert_eq!(
-                (answer.get("sec-websocket-accept"), answer.get("server")),
-                (Some("k"), None)
-            );
-            client.get_ref().write_all(b"cd").unwrap();
-            let mut rest = String::new();
-            client.read_to_string(&mut rest).unwrap();
-            assert_eq!(rest, "hello");
-            let (sent, bytes) = bench.seen.recv_timeout(ANSWER).unwrap();
-            assert_eq!(bytes, "abcd");
-            assert!(sent.get(&SECRET.to_lowercase()).is_none());
-        });
-    }
-
-    #[test]
     fn from_test_owui_signin() {
         let named = |sent: &Message| sent.headers.iter().any(|row| row.0.starts_with(PREFIX));
         let known =
             "Host: ow.ts\r\nOrigin: http://ow.ts\r\nCookie: __Host-mios_portal=good; token=t\r\n";
 
         // An ordinary request passes on as the client wrote it, and nobody asks the Portal.
-        let mut local = bench(SECRET, false);
+        let mut local = bench_with(SECRET, false);
         let portal = TcpListener::bind("127.0.0.1:0").unwrap();
         portal.set_nonblocking(true).unwrap();
         local.door.portal = portal.local_addr().unwrap().to_string();
@@ -1460,12 +1457,12 @@ mod tests {
         assert!(portal.accept().is_err());
 
         // Without the secret header a password sign-in still reaches Open WebUI.
-        let plain = bench("", false);
+        let plain = bench_with("", false);
         let answer = plain.signin("X-MiOS-Signin-guess: root\r\n");
         assert_eq!((status(&answer), named(&plain.sent())), ("200", false));
 
         // On the tailnet a Portal session signs its person in, at the sign-in only.
-        let mut tailnet = bench(SECRET, true);
+        let mut tailnet = bench_with(SECRET, true);
         assert_eq!(status(&tailnet.ask(SIGNIN, known)), "200");
         let sent = tailnet.sent();
         assert_eq!(sent.get(&SECRET.to_lowercase()), Some("ana@localhost"));
@@ -1503,7 +1500,7 @@ mod tests {
             backup_dir = ""
             backups = 1"#
         );
-        let folder = tailnet._folder.path();
+        let folder = tailnet.folder.path();
         let line = format!("WEBUI_AUTH_TRUSTED_EMAIL_HEADER={SECRET}\n");
         fs::write(folder.join("open-webui-signin"), line).unwrap();
         let data = toml::from_str(&data).unwrap();

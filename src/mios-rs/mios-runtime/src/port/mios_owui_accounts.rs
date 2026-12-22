@@ -251,26 +251,26 @@ fn validate(data: &toml::Value) -> Report {
 }
 
 fn people_pass(data: &toml::Value, check: bool) -> Outcome<Report> {
+    let database = || people::Database::portal(data);
+    people_pass_on(data, check, people::this_machine, database)
+}
+
+/// One pass for the machine and the login database that are given; neither is asked for when nobody can be known.
+fn people_pass_on(
+    data: &toml::Value,
+    check: bool,
+    machine: impl FnOnce() -> String,
+    database: impl FnOnce() -> Outcome<people::Database>,
+) -> Outcome<Report> {
     let only = |line: &str, status| Ok((vec![line.to_owned()], status));
     let cfg = match people::settings(data) {
         Ok(cfg) => cfg,
         Err(why) => return only(&format!("{why}: nothing changes"), 6),
     };
-    let database = people::Database::portal(data)?;
-    people_follow(data, &cfg, check, &people::this_machine(), &database)
-}
-
-fn people_follow(
-    data: &toml::Value,
-    cfg: &people::Settings,
-    check: bool,
-    machine: &str,
-    database: &people::Database,
-) -> Outcome<Report> {
-    let only = |line: &str, status| Ok((vec![line.to_owned()], status));
-    let (declared, mut refused) = people::declared(data, cfg);
+    let (declared, mut refused) = people::declared(data, &cfg);
     let enabled = declared.iter().filter(|person| person.enabled);
-    let (here, unknown) = people::for_machine(enabled, machine);
+    let (here, unknown) = people::for_machine(enabled, &machine());
+    let database = database()?;
     if database.is_copy() {
         return only(
             "This machine holds a copy of the shared login database: the machine in charge writes the people",
@@ -284,12 +284,12 @@ fn people_follow(
         );
     };
     refused.extend(unknown);
-    let (steps, not_placed) = people::plan(&here, &rows, cfg, &refused);
+    let (steps, not_placed) = people::plan(&here, &rows, &cfg, &refused);
     refused.extend(not_placed);
     let mut lines: Vec<_> = refusals(&refused).collect();
     let status = if refused.is_empty() { 0 } else { 5 };
     if check {
-        lines.extend(people::others(&rows, cfg, &declared).iter().map(|name| {
+        lines.extend(people::others(&rows, &cfg, &declared).iter().map(|name| {
             format!("left as it is: {name} (in the login database, not declared in mios.toml and not made from it)")
         }));
         lines.extend(
@@ -299,7 +299,7 @@ fn people_follow(
         );
         return Ok((or_nothing(lines), status));
     }
-    if let Err(why) = database.write(people::statements(&steps, cfg)) {
+    if let Err(why) = database.write(people::statements(&steps, &cfg)) {
         lines.push(format!(
             "the login database refused the change ({why}): nothing was saved"
         ));
@@ -578,8 +578,31 @@ mod tests {
         Json::parse(text).unwrap()
     }
 
+    /// The settings of a server that keeps what is written to it, unless `deaf`.
+    fn websearch(web: &str, deaf: bool) -> (Outcome<Vec<String>>, Vec<String>) {
+        let mut stored = json(&format!(r#"{{"TOP_K": 7, "web": {web}, "z": 1.5}}"#));
+        let (url, log) = serve(move |asked, body| {
+            if asked.ends_with("/update") && !deaf {
+                let Json::Dict(change) = json(body).get("web").unwrap().clone() else {
+                    panic!("{body}")
+                };
+                let Json::Dict(rows) = &mut stored else {
+                    unreachable!()
+                };
+                if let Json::Dict(web) = &mut rows[1].1 {
+                    web.retain(|row| !change.iter().any(|new| new.0 == row.0));
+                    web.splice(0..0, change);
+                }
+            }
+            stored.dumps(false, true)
+        });
+        let done = apply_websearch(&url, "t", || Ok("http://s/search?q=<query>".into()));
+        let log = log.lock().unwrap().clone();
+        (done, log)
+    }
+
     #[test]
-    fn a_pass_reports_and_changes_what_the_python_did() {
+    fn a_served_open_webui_follows_the_ssot() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path().to_str().unwrap();
         let database = format!("{dir}/webui.db");
@@ -626,20 +649,16 @@ mod tests {
             backups = 2"#
         );
         let cfg = accounts::settings(&data.parse::<toml::Table>().unwrap().into()).unwrap();
-        let ana = || accounts::Person {
-            name: "ana".into(),
-            uid: 1001,
-            is_admin: false,
+        let person = |name: &str, uid, is_admin| accounts::Person {
+            name: name.into(),
+            uid,
+            is_admin,
         };
-        let owner = || accounts::Person {
-            name: "user".into(),
-            uid: 1000,
-            is_admin: true,
-        };
+        let people = || vec![person("ana", 1001, false), person("user", 1000, true)];
         let pass =
-            |cfg: &_, check| accounts_pass(cfg, check, |_| (vec![ana(), owner()], true)).unwrap();
+            |cfg: &_, check, people: Vec<_>| accounts_pass(cfg, check, |_| (people, true)).unwrap();
 
-        assert_eq!(pass(&cfg, false).1, 3, "no sign-in header yet");
+        assert_eq!(pass(&cfg, false, people()).1, 3, "no sign-in header yet");
         assert!(!Path::new(&cfg.people_map).exists());
         fs::write(
             &cfg.signin_secret,
@@ -651,21 +670,21 @@ mod tests {
             "create ana@localhost (user)",
             "give Old@localhost the role pending",
         ];
-        let (lines, status) = pass(&cfg, true);
         assert_eq!(
-            (lines, status),
+            pass(&cfg, true, people()),
             (steps.map(|s| format!("would {s}")).to_vec(), 0)
         );
         assert_eq!(log.lock().unwrap().len(), 1, "--check only signs in");
         assert!(!Path::new(&cfg.backup_dir).exists());
 
-        let (lines, status) = pass(&cfg, false);
+        let (lines, status) = pass(&cfg, false, people());
         assert_eq!(status, 5);
         assert!(lines[0].starts_with("copied Open WebUI's database to "));
-        assert_eq!(lines[1..3], steps[..2]);
         assert_eq!(
-            lines[3..],
+            lines[1..],
             [
+                steps[0],
+                steps[1],
                 "Open WebUI refused to give Old@localhost the role pending: 403",
                 "set DEFAULT_USER_ROLE = pending"
             ]
@@ -677,14 +696,101 @@ mod tests {
             url: "http://127.0.0.1:9".into(),
             ..cfg
         };
-        let (lines, status) = accounts_pass(&down, false, |_| (vec![owner()], true)).unwrap();
+        let (lines, status) = pass(&down, false, people().split_off(1));
         assert_eq!(status, 3);
         assert!(lines[0].ends_with(": nothing changes until it answers"));
         assert_eq!(accounts::read_people_map(&down.people_map).len(), 1);
+
+        let unset = r#"{"ENABLE_WEB_SEARCH": false, "WEB_SEARCH_ENGINE": "", "WEB_SEARCH_RESULT_COUNT": 3,
+            "WEB_SEARCH_CONCURRENT_REQUESTS": 0, "WEB_SEARCH_TRUST_ENV": null,
+            "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL": false}"#;
+        let own = unset
+            .replace(
+                "false, \"WEB_SEARCH_ENGINE\": \"\"",
+                "true, \"WEB_SEARCH_ENGINE\": \"mine\"",
+            )
+            .replace("null", "false");
+        let update = r#"POST /api/v1/retrieval/config/update {"web": {"ENABLE_WEB_SEARCH": true, "SEARXNG_QUERY_URL": "http://s/search?q=<query>", "WEB_SEARCH_ENGINE": "searxng", "WEB_SEARCH_TRUST_ENV": true}}"#;
+        let set = "ENABLE_WEB_SEARCH, SEARXNG_QUERY_URL, WEB_SEARCH_ENGINE, WEB_SEARCH_TRUST_ENV";
+        let deaf = "error: web search update verification failed";
+        let odd = "error: unsupported retrieval config response";
+        for (label, web, is_deaf, expected, sent) in [
+            ("unset", unset, false, set, 1),
+            ("a server that keeps nothing", unset, true, deaf, 1),
+            ("the operator's own engine", &own, false, "", 0),
+            ("no settings", "[]", false, odd, 0),
+        ] {
+            let (done, log) = websearch(web, is_deaf);
+            let done = done.map_or_else(|why| format!("error: {why}"), |set| set.join(", "));
+            assert_eq!(done, expected, "{label}");
+            assert_eq!(log, vec![update; sent], "{label}");
+        }
+        let (url, _) = serve(|_, _| "null".into());
+        let refused = request(&url, "/x", "t", None).unwrap_err();
+        assert_eq!(refused.to_string(), "HTTP 403");
+
+        let database = &format!("{dir}/suggestions.db");
+        let sql = |statement: &str| sqlite(database, statement).unwrap();
+        let clear = || clear_suggestions(database).unwrap();
+        assert!(clear().0.contains("not present yet"));
+        sql("CREATE TABLE config (id INTEGER PRIMARY KEY, data JSON, updated_at DATETIME)");
+        assert_eq!(clear(), ("no config row yet -- nothing to clear".into(), 0));
+        let stored =
+            r#"{"version":0,"ui":{"é":"ü","prompt_suggestions":[{"a":1},{"b":2}],"z":1.50}}"#;
+        sql(&format!(
+            "INSERT INTO config VALUES (1, '{stored}', 'before')"
+        ));
+        let (line, status) = clear();
+        assert!(status == 0 && line.starts_with("cleared 2 hardcoded prompt_suggestion(s); "));
+        assert_eq!(
+            sql("SELECT data FROM config").trim(),
+            stored.replace(r#"{"a":1},{"b":2}"#, "")
+        );
+        let stamp = sql("SELECT updated_at FROM config");
+        assert!(
+            chrono::NaiveDateTime::parse_from_str(stamp.trim(), "%Y-%m-%dT%H:%M:%S%.6f").is_ok()
+        );
+        for (statement, code, said) in [
+            ("SELECT 1", 0, "no stale prompt_suggestions present"),
+            (
+                "UPDATE config SET data = '{nope'",
+                1,
+                "existing config JSON",
+            ),
+            (
+                "ALTER TABLE config RENAME COLUMN data TO value",
+                0,
+                "config schema likely changed",
+            ),
+        ] {
+            sql(statement);
+            let (line, status) = clear();
+            assert_eq!(status, code, "{statement}");
+            assert!(line.starts_with(said), "{statement}: {line}");
+        }
+        sql("DROP TABLE config");
+        assert!(clear_suggestions(database).is_err());
+
+        let shell = "Error: in prepare, no such column: data\n  SELECT CASE WHEN json_valid(data) THEN\n                         error here ---^\n";
+        let module = "Traceback (most recent call last):\n  File \"<string>\", line 2\nsqlite3.OperationalError: no such column: id\n";
+        assert_eq!(
+            [shell, module, ""].map(sqlite_reason),
+            [
+                "Error: in prepare, no such column: data",
+                "sqlite3.OperationalError: no such column: id",
+                "no message"
+            ]
+        );
     }
 
     #[test]
-    fn declared_people_are_listed_and_a_refused_one_is_named() {
+    fn the_login_database_follows_the_declared_people() {
+        const OWNER: &str = r#"{"name":"user","kind":"user","uid":1000,"is_admin":true,"enabled":true,"meta":null},
+            {"name":"hermes","kind":"service","uid":null,"enabled":true,"meta":null},
+            {"name":"mios-cli-1a2b3c","kind":"user","uid":null,"enabled":true,"meta":null}"#;
+        const KABU: &str = r#"{"name":"kabu","kind":"user","uid":null,"is_admin":true,"enabled":true,"meta":null}"#;
+        const ANNA: &str = r#"{"name":"anna","kind":"user","uid":2001,"enabled":true,"meta":{"services":["portal"]}}"#;
+        const GABOO: &str = r#"{"name":"gaboo","kind":"user","uid":2000,"enabled":true,"meta":{"source":"mios.toml"}}"#;
         let data = |text: &str| toml::Value::Table(text.parse().unwrap());
         let config = r#"
             identity.username = "user"
@@ -707,125 +813,112 @@ mod tests {
                 "refused [users.carl]: groups wheel make an administrator: that needs admin = true",
             ]
         );
-        assert_eq!(
-            validate(&data(config)),
-            (
-                vec!["mios.toml declares no person besides the owner".into()],
-                0
-            )
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
         );
+        let vendor = data(&fs::read_to_string(vendor).unwrap());
+        // The vendor file with a host tier that declares these people.
+        let with_people = |declared: &[(&str, i64)]| {
+            let mut all = vendor.clone();
+            let users = all.as_table_mut().unwrap().entry("users");
+            let users = users.or_insert_with(|| toml::Table::new().into());
+            for (name, uid) in declared {
+                let person = data(&format!(
+                    "display = 'Gaboo'\nuid = {uid}\nmachines = ['*']\nos = ['linux', 'windows']"
+                ));
+                users.as_table_mut().unwrap().insert((*name).into(), person);
+            }
+            all
+        };
+        let nobody = with_people(&[]);
+        let none = "mios.toml declares no person besides the owner";
+        for (label, declared) in [("small file", &data(config)), ("vendor file", &nobody)] {
+            assert_eq!(validate(declared), (vec![none.into()], 0), "{label}");
+        }
+        let gaboo = with_people(&[("gaboo", 2000)]);
+        let (lines, status) = validate(&gaboo);
+        assert_eq!((lines.len(), status), (1, 0));
+        assert!(lines[0].starts_with("gaboo: uid 2000, not an administrator, machines *, "));
         let (lines, status) = people_pass(&data(users), false).unwrap();
         assert_eq!(status, 6);
         assert!(lines[0].ends_with("mios.toml cannot say who the people are: nothing changes"));
-    }
 
-    /// The settings of a server that keeps what is written to it, unless `deaf`.
-    fn websearch(web: &str, deaf: bool) -> (Outcome<Vec<String>>, Vec<String>) {
-        let mut stored = json(&format!(r#"{{"TOP_K": 7, "web": {web}, "z": 1.5}}"#));
-        let (url, log) = serve(move |asked, body| {
-            if asked.ends_with("/update") && !deaf {
-                let Json::Dict(change) = json(body).get("web").unwrap().clone() else {
-                    panic!("{body}")
-                };
-                let Json::Dict(rows) = &mut stored else {
-                    unreachable!()
-                };
-                if let Json::Dict(web) = &mut rows[1].1 {
-                    web.retain(|row| !change.iter().any(|new| new.0 == row.0));
-                    web.splice(0..0, change);
-                }
-            }
-            stored.dumps(false, true)
-        });
-        let done = apply_websearch(&url, "t", || Ok("http://s/search?q=<query>".into()));
-        let log = log.lock().unwrap().clone();
-        (done, log)
-    }
-
-    #[test]
-    fn web_search_is_filled_in_around_the_operators_own_settings() {
-        let unset = r#"{"ENABLE_WEB_SEARCH": false, "WEB_SEARCH_ENGINE": "", "WEB_SEARCH_RESULT_COUNT": 3,
-            "WEB_SEARCH_CONCURRENT_REQUESTS": 0, "WEB_SEARCH_TRUST_ENV": null,
-            "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL": false}"#;
-        let (done, log) = websearch(unset, false);
-        let set = [
-            "ENABLE_WEB_SEARCH",
-            "SEARXNG_QUERY_URL",
-            "WEB_SEARCH_ENGINE",
-            "WEB_SEARCH_TRUST_ENV",
-        ];
-        assert_eq!(done.unwrap(), set);
-        assert_eq!(
-            log,
-            [
-                r#"POST /api/v1/retrieval/config/update {"web": {"ENABLE_WEB_SEARCH": true, "SEARXNG_QUERY_URL": "http://s/search?q=<query>", "WEB_SEARCH_ENGINE": "searxng", "WEB_SEARCH_TRUST_ENV": true}}"#
-            ]
-        );
-        let why = websearch(unset, true).0.unwrap_err().to_string();
-        assert_eq!(why, "web search update verification failed");
-
-        let own = unset.replace(
-            "false, \"WEB_SEARCH_ENGINE\": \"\"",
-            "true, \"WEB_SEARCH_ENGINE\": \"mine\"",
-        );
-        let (done, log) = websearch(&own.replace("null", "false"), false);
-        assert!(done.unwrap().is_empty() && log.is_empty());
-
-        let (done, log) = websearch("[]", false);
-        assert!(done.is_err() && log.is_empty());
-        let (url, _) = serve(|_, _| "null".into());
-        let refused = request(&url, "/x", "t", None).unwrap_err();
-        assert_eq!(refused.to_string(), "HTTP 403");
-    }
-
-    #[test]
-    fn only_the_stored_suggestions_are_cleared() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("webui.db");
-        let database = path.to_str().unwrap();
-        let clear = || clear_suggestions(database).unwrap();
-        assert!(clear().0.contains("not present yet"));
-        let sql = |statement: &str| sqlite(database, statement).unwrap();
-        sql("CREATE TABLE config (id INTEGER PRIMARY KEY, data JSON, updated_at DATETIME)");
-        assert_eq!(clear(), ("no config row yet -- nothing to clear".into(), 0));
-        let data =
-            r#"{"version":0,"ui":{"é":"ü","prompt_suggestions":[{"a":1},{"b":2}],"z":1.50}}"#;
-        sql(&format!(
-            "INSERT INTO config VALUES (1, '{data}', 'before')"
-        ));
-        let (line, status) = clear();
-        assert!(status == 0 && line.starts_with("cleared 2 hardcoded prompt_suggestion(s); "));
-        assert_eq!(
-            sql("SELECT data FROM config").trim(),
-            data.replace(r#"{"a":1},{"b":2}"#, "")
-        );
-        let stamp = sql("SELECT updated_at FROM config");
-        assert!(
-            chrono::NaiveDateTime::parse_from_str(stamp.trim(), "%Y-%m-%dT%H:%M:%S%.6f").is_ok()
-        );
-        assert!(clear().0.starts_with("no stale prompt_suggestions present"));
-
-        sql("UPDATE config SET data = '{nope'");
-        assert_eq!(clear().1, 1);
-        sql("ALTER TABLE config RENAME COLUMN data TO value");
-        assert!(clear().0.starts_with("config schema likely changed"));
-        sql("DROP TABLE config");
-        assert!(clear_suggestions(database).is_err());
-    }
-
-    #[test]
-    fn the_reason_is_found_in_what_either_sqlite_says() {
-        let shell = "Error: in prepare, no such column: data\n  SELECT CASE WHEN json_valid(data) THEN\n                         error here ---^\n";
-        assert_eq!(
-            sqlite_reason(shell),
-            "Error: in prepare, no such column: data"
-        );
-        let module = "Traceback (most recent call last):\n  File \"<string>\", line 2\nsqlite3.OperationalError: no such column: id\n";
-        assert_eq!(
-            sqlite_reason(module),
-            "sqlite3.OperationalError: no such column: id"
-        );
-        assert_eq!(sqlite_reason(""), "no message");
+        let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        // Answers with `answer`, or fails without it, and keeps what it is told to write.
+        let query = "case $1 in --exec-json) cat >>\"$0.written\"; echo >>\"$0.written\";; *) cat \"$0.answer\";; esac";
+        fs::write(path("query"), query).unwrap();
+        let one_refused = with_people(&[("gaboo", 2000), ("anna", 1000)]);
+        let mut no_schema = gaboo.clone();
+        no_schema["accounts"]
+            .as_table_mut()
+            .unwrap()
+            .remove("people");
+        let owner = format!("[{OWNER}]");
+        let older = format!("[{OWNER}, {KABU}, {ANNA}]");
+        let known = format!("[{OWNER}, {GABOO}]");
+        let owner = owner.as_str();
+        let silent = "The login database does not answer or does not know the owner yet";
+        let copy = "This machine holds a copy of the shared login database";
+        let schema = "[accounts.people] has no ";
+        let add = "add gaboo (uid 2000, not an administrator";
+        let would = format!("would {add}");
+        let left = ["anna", "kabu"].map(|name| format!("left as it is: {name} (in the login database, not declared in mios.toml and not made from it)"));
+        let left = left.join("\n");
+        let refused = "refused [users.anna]: uid 1000 is the owner's\nadd gaboo (uid 2000";
+        // (case, mios.toml, --check, answer, status, how each line starts, steps saved)
+        for (case, data, check, answer, want, starts, saved) in [
+            ("check", &gaboo, true, Some(owner), 0, &*would, 0),
+            ("pass", &gaboo, false, Some(owner), 0, add, 1),
+            ("no answer", &gaboo, false, None, 4, silent, 0),
+            ("no owner yet", &gaboo, false, Some("[]"), 4, silent, 0),
+            ("a copy", &gaboo, false, Some("t"), 0, copy, 0),
+            (
+                "older vendor file",
+                &no_schema,
+                false,
+                Some(&*known),
+                6,
+                schema,
+                0,
+            ),
+            (
+                "one refused",
+                &one_refused,
+                false,
+                Some(owner),
+                5,
+                refused,
+                1,
+            ),
+            ("rows of others", &nobody, true, Some(&*older), 0, &*left, 0),
+            (
+                "rows of others stay",
+                &nobody,
+                false,
+                Some(&*older),
+                0,
+                "Nothing to change",
+                0,
+            ),
+        ] {
+            let _ = fs::remove_file(path("query.written"));
+            let _ = fs::remove_file(path("query.answer"));
+            if let Some(answer) = answer {
+                fs::write(path("query.answer"), answer).unwrap();
+            }
+            let database = || Ok(people::Database(vec!["sh".into(), path("query")]));
+            let (lines, status) = people_pass_on(data, check, || "m".into(), database).unwrap();
+            assert_eq!(status, want, "{case}: {lines:?}");
+            assert_eq!(lines.len(), starts.lines().count(), "{case}: {lines:?}");
+            for (line, start) in lines.iter().zip(starts.lines()) {
+                assert!(line.starts_with(start), "{case}: {line}");
+            }
+            let written = fs::read_to_string(path("query.written")).unwrap_or_default();
+            assert_eq!(written.lines().count(), usize::from(saved > 0), "{case}");
+            assert_eq!(written.matches("\"sql\"").count(), saved, "{case}");
+        }
     }
 
     fn shipped() -> toml::Value {
@@ -904,7 +997,6 @@ mod tests {
         let script = r#"cd "${0%/*}"; case "$*" in --exec-json) cat > sent;; *recovery*) cat copy;; *) cat rows;; esac"#;
         fs::write(file("query"), script).unwrap();
         let query = file("query").to_str().unwrap().to_owned();
-        let database = people::Database(vec!["sh".into(), query]);
         // (lines, status, whether anything was sent); `rows` come after the owner, a service and a chat's row.
         let pass = |users: &str, rows: &str, check, machine: &str| {
             let _ = fs::remove_file(file("sent"));
@@ -915,8 +1007,9 @@ mod tests {
             );
             fs::write(file("rows"), all).unwrap();
             let data = with(users);
-            let cfg = people::settings(&data).unwrap();
-            let (lines, status) = people_follow(&data, &cfg, check, machine, &database).unwrap();
+            let database = || Ok(people::Database(vec!["sh".into(), query.clone()]));
+            let (lines, status) =
+                people_pass_on(&data, check, || machine.into(), database).unwrap();
             (lines.join("\n"), status, file("sent").exists())
         };
         let gaboo = "gaboo = { uid = 2000, display = 'Gaboo', os = ['linux', 'windows'] }";

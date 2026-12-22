@@ -365,7 +365,20 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
-    fn cron_expressions_match_as_before() {
+    fn rules_are_read_from_both_files_and_matched_to_the_minute() {
+        // A broken file is passed over.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a", "broken", "absent", "b"].map(|name| dir.path().join(name));
+        let first = "[[rule]]\nname = ' x '\ncron = '* * * * *'\ndo = 'true'\ngate = true\n\
+             [[rule]]\nname = 'no command'\ncron = '* * * * *'\n";
+        let last = "[[rule]]\nname = 7\ncron = '1 * * * *'\ndo = 'id'\n";
+        for (name, text) in [("a", first), ("broken", "[[rule]\n"), ("b", last)] {
+            fs::write(dir.path().join(name), text).unwrap();
+        }
+        let rules = load_rules(&paths);
+        let seen: Vec<_> = rules.iter().map(|r| (&*r.name, &*r.gate)).collect();
+        assert_eq!(seen, [("x", "true"), ("7", "")]);
+
         // Sunday.
         let now = Local.with_ymd_and_hms(2026, 3, 1, 14, 30, 9).unwrap();
         for (cron, want) in [
@@ -387,88 +400,64 @@ mod tests {
     }
 
     #[test]
-    fn rules_come_from_both_files_and_a_broken_one_is_passed_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = ["a", "broken", "absent", "b"].map(|name| dir.path().join(name));
-        fs::write(
-            &paths[0],
-            "[[rule]]\nname = ' x '\ncron = '* * * * *'\ndo = 'true'\ngate = true\n\
-             [[rule]]\nname = 'no command'\ncron = '* * * * *'\n",
-        )
-        .unwrap();
-        fs::write(&paths[1], "[[rule]\n").unwrap();
-        fs::write(
-            &paths[3],
-            "[[rule]]\nname = 7\ncron = '1 * * * *'\ndo = 'id'\n",
-        )
-        .unwrap();
-        let rules = load_rules(&paths);
-        let seen: Vec<_> = rules.iter().map(|r| (&*r.name, &*r.gate)).collect();
-        assert_eq!(seen, [("x", "true"), ("7", "")]);
-    }
-
-    #[test]
-    fn a_gate_opens_only_on_a_yes() {
+    fn a_rule_fires_only_on_a_yes_and_never_over_its_last_run() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let mut gate = Gate {
             endpoint: format!("http://{}/", server.server_addr()),
             model: "m".into(),
             timeout: 5.0,
         };
-        let replies = [
-            (200, r#"{"choices":[{"message":{"content":" Yes."}}]}"#),
-            (200, r#"{"choices":[{"message":{"content":"no"}}]}"#),
-            (200, r#"{"choices":[]}"#),
-            (200, "not json"),
-            (404, r#"{"choices":[{"message":{"content":"yes"}}]}"#),
+        let says = |text: &str| format!(r#"{{"choices":[{{"message":{{"content":"{text}"}}}}]}}"#);
+        let rows = [
+            (200, says(" Yes."), Some(true)),
+            (200, says("no"), Some(false)),
+            (200, r#"{"choices":[]}"#.to_owned(), Some(false)),
+            (200, "not json".to_owned(), None),
+            (404, says("yes"), None),
         ];
+        let replies = rows.clone();
         let worker = std::thread::spawn(move || {
-            for (status, body) in replies {
+            for (status, body, _) in replies {
                 let request = server.recv().unwrap();
                 assert_eq!(request.url(), "/v1/chat/completions");
                 let reply = tiny_http::Response::from_string(body).with_status_code(status);
                 request.respond(reply).unwrap();
             }
         });
-        let answers: Vec<_> = replies.iter().map(|_| ask(&gate, "ok?").ok()).collect();
+        for (status, body, want) in rows {
+            assert_eq!(ask(&gate, "ok?").ok(), want, "{status} {body}");
+        }
         worker.join().unwrap();
-        assert_eq!(answers, [Some(true), Some(false), Some(false), None, None]);
         gate.timeout = -1.0;
         assert!(ask(&gate, "ok?").is_err());
         assert!(!passes(&gate, "ok?") && passes(&gate, ""));
-    }
 
-    #[test]
-    fn a_rule_runs_again_only_after_its_last_run_ended() {
         let dir = tempfile::tempdir().unwrap();
-        let ran = dir.path().join("ran");
+        let (ran, hold) = (dir.path().join("ran"), dir.path().join("hold"));
+        let made = Command::new("mkfifo").arg(&hold).status().unwrap();
+        assert!(made.success());
         let rule = Rule {
             name: "r".into(),
             cron: String::new(),
             command: format!(
-                "echo x >> '{}'; read -r _ < '{}/hold'",
+                "echo x >> '{}'; read -r _ < '{}'",
                 ran.display(),
-                dir.path().display()
+                hold.display()
             ),
             gate: String::new(),
         };
-        let hold = dir.path().join("hold");
-        assert!(Command::new("mkfifo")
-            .arg(&hold)
-            .status()
-            .unwrap()
-            .success());
         let mut running = HashMap::new();
-        fire(&rule, &mut running, &[]);
-        let first = running["r"].id();
-        fire(&rule, &mut running, &[]);
-        assert_eq!(running["r"].id(), first);
-        fs::write(&hold, "go\n").unwrap();
-        running.get_mut("r").unwrap().wait().unwrap();
-        fire(&rule, &mut running, &[]);
-        assert_ne!(running["r"].id(), first);
-        fs::write(&hold, "go\n").unwrap();
-        running.get_mut("r").unwrap().wait().unwrap();
+        let mut last = None;
+        for _ in 0..2 {
+            fire(&rule, &mut running, &[]);
+            let run = running["r"].id();
+            assert_ne!(Some(run), last);
+            fire(&rule, &mut running, &[]);
+            assert_eq!(running["r"].id(), run);
+            fs::write(&hold, "go\n").unwrap();
+            running.get_mut("r").unwrap().wait().unwrap();
+            last = Some(run);
+        }
         assert_eq!(fs::read_to_string(&ran).unwrap(), "x\nx\n");
     }
 }

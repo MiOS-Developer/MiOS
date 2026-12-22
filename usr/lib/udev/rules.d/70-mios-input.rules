@@ -1,5 +1,5 @@
-# AI-hint: Classify the native input bridge outputs: the virtual pointer and keyboard stay visible, the virtual pads are hidden from libinput.
-# AI-related: tools/native/mios-inputd/src/linux.rs, keybindings.global.controller
+# AI-hint: Classify the native input bridge outputs: the virtual pointer, keyboard and Guide touchpad mirror stay visible, the virtual pads are hidden from libinput; controller touchpads get uaccess for mios-inputd.
+# AI-related: tools/native/mios-inputd/src/linux.rs, tools/native/mios-inputd/src/touchpad.rs, keybindings.global.controller
 ACTION!="add|change", GOTO="mios_input_end"
 SUBSYSTEM!="input", GOTO="mios_input_end"
 KERNEL!="event*", GOTO="mios_input_end"
@@ -7,6 +7,11 @@ ATTRS{name}=="mios-vctl-pointer", ENV{ID_INPUT_MOUSE}="1", TAG+="uaccess", GOTO=
 # C-07: the nav projection's virtual keyboard is a real keyboard for the compositor (pinned to the US layout there) and
 # the kernel console. It must match before the catch-all, which hides the virtual pads from libinput.
 ATTRS{name}=="mios-vctl-keyboard", ENV{ID_INPUT_KEYBOARD}="1", ENV{ID_INPUT_KEY}="1", TAG+="uaccess", GOTO="mios_input_end"
+# A controller's Guide touchpad mirror ([keybindings.global.controller.touchpad]) is a touchpad for libinput, unlike the
+# virtual pads: it must match before the catch-all.
+ATTRS{name}=="mios-vctl-touchpad-*", ENV{ID_INPUT_TOUCHPAD}="1", ENV{ID_INPUT_MOUSE}="", TAG+="uaccess", GOTO="mios_input_end"
+# The controller's own touchpad node: mios-inputd (the desktop user) reads it while Guide is held, as it reads the pad.
+ENV{ID_INPUT_TOUCHPAD}=="1", DRIVERS=="playstation|sony", TAG+="uaccess", GOTO="mios_input_end"
 # I4: private test pads and fixture-named agent pads (mios-input-fixture-*) are for MiOS fixture bridges only: no
 # udev consumer (libinput, SDL apps, a game launcher's desktop controller mapping) may treat one as a controller.
 ATTRS{name}=="mios-input-fixture-*", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT}="", ENV{LIBINPUT_IGNORE_DEVICE}="1", GOTO="mios_input_end"

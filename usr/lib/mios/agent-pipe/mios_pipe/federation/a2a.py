@@ -409,7 +409,9 @@ def _a2a_verify_principal(in_msg: dict) -> "tuple[Optional[bool], str, dict]":
     if verdict and isinstance(claims, dict):
         try:
             crl = _load_crl()
-            for _pid in (claims.get("principal"), claims.get("agent")):
+            # The kid on file, not the envelope's: nothing signs that one.
+            for _pid in (claims.get("principal"), claims.get("agent"),
+                         _a2a_pp._passport_kid(str(claims.get("agent") or ""))):
                 if _pid and crl.is_revoked(str(_pid)):
                     return (False, f"revoked principal: {_pid}", claims)
         except Exception:  # noqa: BLE001 -- degrade-open: a CRL bug never blocks

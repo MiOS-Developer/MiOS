@@ -295,7 +295,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Write, os::unix::fs::PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     const INDEX: &[u8] = br#"{"a":1}"#;
     const INDEX_DIGEST: &str =
@@ -314,14 +314,8 @@ mod tests {
         out
     }
 
-    fn digest_of(bytes: &[u8]) -> Outcome<String> {
-        let mut file = tempfile::NamedTempFile::new()?;
-        file.write_all(bytes)?;
-        media_digest(file.path())
-    }
-
     #[test]
-    fn an_archive_is_named_by_its_last_index() {
+    fn media_is_named_by_its_last_index_or_its_bytes() {
         let tar = [
             member("index.json", b'0', "3", b"old"),
             member("blobs", b'5', "0", b""),
@@ -331,25 +325,31 @@ mod tests {
             vec![0; 1024],
         ]
         .concat();
-        assert_eq!(digest_of(&tar).unwrap(), INDEX_DIGEST);
         let packed = support::run(&["gzip", "-c"], Some(&tar), None)
             .unwrap()
             .stdout;
-        assert_eq!(digest_of(&packed).unwrap(), INDEX_DIGEST);
-        assert!(digest_of(&packed[..packed.len() - 9]).is_err());
-        assert!(digest_of(&tar[..512 * 6]).is_err());
         let cut = member("index.json", b'0', "1000", &[1; 100]);
-        assert!(digest_of(&cut[..612]).is_err());
-    }
-
-    #[test]
-    fn other_files_are_named_by_their_bytes() {
         let other = member("./index.json", b'0', "7", INDEX);
-        for bytes in [&b""[..], b"old", &[0; 2048], &other] {
-            assert_eq!(digest_of(bytes).unwrap(), sha256(bytes).unwrap());
+        let index = || Some(INDEX_DIGEST.to_owned());
+        let whole = |bytes: &[u8]| Some(sha256(bytes).unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(media_digest(dir.path()).is_err(), "directory without index");
+        let media = dir.path().join("media");
+        for (label, bytes, expected) in [
+            ("archive", &tar[..], index()),
+            ("gzip archive", &packed[..], index()),
+            ("cut gzip", &packed[..packed.len() - 9], None),
+            ("archive cut in a member", &tar[..512 * 6], None),
+            ("archive cut in its index", &cut[..612], None),
+            ("empty file", b"", whole(b"")),
+            ("plain file", b"old", whole(b"old")),
+            ("zeros", &[0; 2048], whole(&[0; 2048])),
+            ("tar without index", &other[..], whole(&other)),
+        ] {
+            fs::write(&media, bytes).unwrap();
+            assert_eq!(media_digest(&media).ok(), expected, "{label}");
         }
-        let empty = tempfile::tempdir().unwrap();
-        assert!(media_digest(empty.path()).is_err());
     }
 
     #[test]
@@ -361,39 +361,35 @@ mod tests {
             let (report, code) = verify(&kept, &bootc);
             (report.dumps(false, true), code)
         };
-        let boots = |digest: &str| {
-            let status =
-                format!(r#"{{"status":{{"booted":{{"image":{{"imageDigest":{digest}}}}}}}}}"#);
-            fs::write(at("status"), status).unwrap();
-        };
         assert_eq!(
             check(),
             (r#"{"ok": false, "error": "no install record"}"#.into(), 2)
         );
         fs::write(at("index.json"), INDEX).unwrap();
         assert_eq!(record(&at(""), &kept).unwrap(), INDEX_DIGEST);
-        let unknown = (
-            format!(
-                r#"{{"ok": false, "error": "running digest unavailable", "recorded": "{INDEX_DIGEST}"}}"#
-            ),
-            2,
+        let unknown = format!(
+            r#"{{"ok": false, "error": "running digest unavailable", "recorded": "{INDEX_DIGEST}"}}"#
         );
-        assert_eq!(check(), unknown);
+        assert_eq!(check(), (unknown.clone(), 2), "no bootc");
+
         fs::write(&bootc, format!("#!/bin/sh\ncat {}\nexit 4\n", at("status"))).unwrap();
         fs::set_permissions(&bootc, fs::Permissions::from_mode(0o755)).unwrap();
-        boots("null");
-        assert_eq!(check(), unknown);
-        boots(&format!("\"{INDEX_DIGEST}\""));
-        assert_eq!(
-            check(),
+        let known = |ok: bool, running: &str| {
+            format!(r#"{{"ok": {ok}, "recorded": "{INDEX_DIGEST}", "running": "{running}"}}"#)
+        };
+        for (digest, report, code) in [
+            ("null", unknown, 2),
             (
-                format!(
-                    r#"{{"ok": true, "recorded": "{INDEX_DIGEST}", "running": "{INDEX_DIGEST}"}}"#
-                ),
-                0
-            )
-        );
-        boots("\"sha256:other\"");
-        assert_eq!(check().1, 1);
+                &*format!("\"{INDEX_DIGEST}\""),
+                known(true, INDEX_DIGEST),
+                0,
+            ),
+            ("\"sha256:other\"", known(false, "sha256:other"), 1),
+        ] {
+            let status =
+                format!(r#"{{"status":{{"booted":{{"image":{{"imageDigest":{digest}}}}}}}}}"#);
+            fs::write(at("status"), status).unwrap();
+            assert_eq!(check(), (report, code), "{digest}");
+        }
     }
 }

@@ -17,7 +17,11 @@ def load_cases():
 def run_case(case, root=ROOT):
     with tempfile.TemporaryDirectory(prefix="mios-char-") as home:
         env = {"PATH": "/usr/bin:/bin", "HOME": home, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
-        p = subprocess.run([sys.executable, "-E", "-s"] + case["argv"], cwd=root, env=env,
+        path = case["argv"][0]
+        # A link to miosd has no program behind it in a source checkout.
+        start = (["tools/lib/miosd.sh", os.path.basename(path)] if os.path.islink(os.path.join(root, path))
+                 else [sys.executable, "-E", "-s", path])
+        p = subprocess.run(start + case["argv"][1:], cwd=root, env=env,
                            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     norm = lambda s: s.replace(root, "[CWD]").replace(home, "[HOME]")
     return {"id": case["id"], "argv": case["argv"], "rc": p.returncode,

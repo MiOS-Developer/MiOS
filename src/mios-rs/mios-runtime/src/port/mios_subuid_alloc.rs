@@ -554,12 +554,10 @@ fn content(reply: &serde_json::Value) -> Option<&str> {
 mod tests {
     use super::*;
 
-    fn words(line: &str) -> Vec<String> {
-        line.split_whitespace().map(str::to_owned).collect()
-    }
-
     #[test]
-    fn options_follow_argparse() {
+    fn ranges_are_allocated_and_checked() {
+        let words =
+            |line: &str| -> Vec<String> { line.split_whitespace().map(str::to_owned).collect() };
         let parse = |args: &[String]| {
             options(
                 ALLOC_HELP,
@@ -568,15 +566,20 @@ mod tests {
                 args,
             )
         };
-        let found = parse(&words("--us bob --uid=7 --che")).unwrap();
-        assert_eq!(
-            (found["--user"].as_str(), found["--uid"].as_str()),
-            ("bob", "7")
-        );
-        assert!(found.contains_key("--check"));
-        assert_eq!(parse(&words("--uid -5")).unwrap()["--uid"], "-5");
-        let dash_list = ["--user".to_owned(), "- a list".to_owned()];
-        assert_eq!(parse(&dash_list).unwrap()["--user"], "- a list");
+        for (args, want) in [
+            (
+                words("--us bob --uid=7 --che"),
+                &[("--user", "bob"), ("--uid", "7"), ("--check", "")][..],
+            ),
+            (words("--uid -5"), &[("--uid", "-5")]),
+            (
+                vec!["--user".to_owned(), "- a list".to_owned()],
+                &[("--user", "- a list")],
+            ),
+        ] {
+            let want: Options = want.iter().map(|&(k, v)| (k, v.to_owned())).collect();
+            assert_eq!(parse(&args), Ok(want), "{args:?}");
+        }
         for bad in [
             "--user",
             "--user --check",
@@ -587,10 +590,8 @@ mod tests {
         ] {
             assert_eq!(parse(&words(bad)), Err(2), "{bad}");
         }
-    }
 
-    #[test]
-    fn shared_uids_take_the_next_block_and_mios_is_always_there() {
+        // Accounts that share a UID take the next block, and mios is always there.
         let passwd = "root:x:0:0::/:/bin/sh\nubuntu:x:1000:1000::/h:/bin/sh\nz:x:1002:1::/:/s\n\
                       nobody:x:65534:1::/:/s\n";
         assert_eq!(
@@ -606,10 +607,7 @@ mod tests {
             "UID 999 below regular user threshold 1000"
         );
         assert!(range_base(i64::MAX).is_err());
-    }
 
-    #[test]
-    fn range_files_are_read_rewritten_and_checked() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new/subuid").display().to_string();
         assert!(read_ranges(&path).unwrap().is_empty());
@@ -627,8 +625,9 @@ mod tests {
             "foo:100000:65536\nold:200000:1\nroot:1:5\n"
         );
         fs::write(&path, "a:100000:65536\nb:165535:65536\n").unwrap();
-        let check = |more: &str| subuid_alloc(&words(&format!("--check --subuid {path} {more}")));
-        assert_eq!(check("--subgid /nonexistent"), 1);
+        let check = format!("--check --subuid {path} --subgid /nonexistent");
+        assert_eq!(subuid_alloc(&words(&check)), 1);
+        // A file that cannot be read is left alone.
         fs::write(&path, b"\xff:1:2\n").unwrap();
         let sync = format!("--sync --subuid {path} --subgid {path}.g");
         assert_eq!(subuid_alloc(&words(&sync)), 1);
@@ -637,30 +636,23 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_of_the_wrong_shape_is_not_an_empty_summary() {
+    fn a_lane_reply_is_read_and_a_failed_one_retried() {
         let message = |content| json!({"choices": [{"message": {"content": content}}]});
-        assert_eq!(content(&message(json!("a"))), Some("a"));
-        for blank in [
-            json!({}),
-            json!({"choices": []}),
-            json!({"choices": [{}]}),
-            message(json!(null)),
+        for (reply, want) in [
+            (message(json!("a")), Some("a")),
+            (json!({}), Some("")),
+            (json!({"choices": []}), Some("")),
+            (json!({"choices": [{}]}), Some("")),
+            (message(json!(null)), Some("")),
+            (json!([]), None),
+            (json!({"choices": {"a": 1}}), None),
+            (json!({"choices": ["x"]}), None),
+            (json!({"choices": [{"message": "x"}]}), None),
+            (message(json!([{"type": "text", "text": "x"}])), None),
         ] {
-            assert_eq!(content(&blank), Some(""), "{blank}");
+            assert_eq!(content(&reply), want, "{reply}");
         }
-        for bad in [
-            json!([]),
-            json!({"choices": {"a": 1}}),
-            json!({"choices": ["x"]}),
-            json!({"choices": [{"message": "x"}]}),
-            message(json!([{"type": "text", "text": "x"}])),
-        ] {
-            assert_eq!(content(&bad), None, "{bad}");
-        }
-    }
 
-    #[test]
-    fn a_failed_completion_is_retried_and_thinking_is_dropped() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let lane = Lane {
             endpoint: format!("http://{}/v1/", server.server_addr()),
@@ -669,24 +661,20 @@ mod tests {
         };
         let worker = std::thread::spawn(move || {
             let reply = r#"{"choices":[{"message":{"content":"<think>a</think>\n One. "}}]}"#;
-            let mut asked = Vec::new();
-            for (status, text) in [(500, "no"), (200, reply)] {
+            [(500, "no"), (200, reply)].map(|(status, text)| {
                 let mut request = server.recv().unwrap();
                 let mut body = String::new();
                 request.as_reader().read_to_string(&mut body).unwrap();
-                asked.push((request.url().to_owned(), Json::parse(&body).unwrap()));
+                let asked = (request.url().to_owned(), Json::parse(&body).unwrap());
                 let answer = tiny_http::Response::from_string(text).with_status_code(status);
                 request.respond(answer).unwrap();
-            }
-            asked
+                asked
+            })
         });
         assert_eq!(lane.chat("sum", "doc").unwrap(), "One.");
-        let asked = worker.join().unwrap();
-        assert_eq!(asked[0], asked[1]);
-        assert_eq!(asked[0].0, "/v1/chat/completions");
-        assert_eq!(
-            asked[0].1.get("model").and_then(Json::as_str),
-            Some("small")
-        );
+        let [first, second] = worker.join().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.0, "/v1/chat/completions");
+        assert_eq!(first.1.get("model").and_then(Json::as_str), Some("small"));
     }
 }
