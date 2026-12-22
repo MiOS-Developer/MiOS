@@ -1,80 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:39:49Z ===
- udisks2-btrfs                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 603.3 KiB
-   replacing udisks2-btrfs                 x86_64 0:2.11.2-1.fc45                         fedora            594.9 KiB
- udisks2-iscsi                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 615.6 KiB
-   replacing udisks2-iscsi                 x86_64 0:2.11.2-1.fc45                         fedora            607.2 KiB
- udisks2-lvm2                              x86_64 0:2.12.0-1.fc45                         fedora-45-updates 664.6 KiB
-   replacing udisks2-lvm2                  x86_64 0:2.11.2-1.fc45                         fedora            656.0 KiB
- vim-data                                  noarch 2:9.2.1514-1.fc45                       fedora-45-updates  10.2 KiB
-   replacing vim-data                      noarch 2:9.2.1302-3.fc45                       <unknown>          10.2 KiB
- vim-minimal                               x86_64 2:9.2.1514-1.fc45                       fedora-45-updates   1.8 MiB
-   replacing vim-minimal                   x86_64 2:9.2.1302-3.fc45                       <unknown>           1.8 MiB
- which                                     x86_64 0:2.26-1.fc45                           fedora-45-updates  83.4 KiB
-   replacing which                         x86_64 0:2.25-2.fc45                           <unknown>          83.6 KiB
-
-Transaction Summary:
- Upgrading:         63 packages
- Replacing:         63 packages
-
-Total size of inbound packages is 94 MiB. Need to download 94 MiB.
-After this operation, 635 KiB extra will be used (install 339 MiB, remove 338 MiB).
-[ 1/63] clevis-systemd-0:25-1.fc45.x86_ 100% |  92.5 KiB/s |  10.0 KiB |  00m00s
-[ 2/63] dbus-1:1.16.6-1.fc45.x86_64     100% |  76.4 KiB/s |   7.9 KiB |  00m00s
-[ 3/63] clevis-dracut-0:25-1.fc45.x86_6 100% | 100.1 KiB/s |  14.7 KiB |  00m00s
-[ 4/63] clevis-luks-0:25-1.fc45.x86_64  100% | 212.5 KiB/s |  35.9 KiB |  00m00s
-[ 5/63] clevis-0:25-1.fc45.x86_64       100% | 259.6 KiB/s |  59.7 KiB |  00m00s
-[ 6/63] dbus-common-1:1.16.6-1.fc45.noa 100% | 108.5 KiB/s |  14.7 KiB |  00m00s
-[ 7/63] curl-0:8.21.0-13.fc45.x86_64    100% | 941.0 KiB/s | 245.6 KiB |  00m00s
-[ 8/63] dbus-libs-1:1.16.6-1.fc45.x86_6 100% | 645.6 KiB/s | 156.2 KiB |  00m00s
-[ 9/63] bind-utils-32:9.18.51^git202611 100% | 623.8 KiB/s | 233.3 KiB |  00m00s
-[10/63] gettext-envsubst-0:1.0-6.fc45.x 100% | 256.7 KiB/s |  38.8 KiB |  00m00s
-[11/63] gettext-runtime-0:1.0-6.fc45.x8 100% |   2.4 MiB/s | 179.8 KiB |  00m00s
-[12/63] expat-0:2.11.0-1.fc45.x86_64    100% | 650.4 KiB/s | 145.7 KiB |  00m00s
-[13/63] bind-libs-32:9.18.51^git2026110 100% |   2.5 MiB/s |   1.3 MiB |  00m01s
-[14/63] ca-certificates-0:2026.2.94_v10 100% |   1.7 MiB/s | 954.1 KiB |  00m01s
-[15/63] grub2-pc-1:2.12-84.fc45.x86_64  100% | 370.8 KiB/s |  18.5 KiB |  00m00s
-[16/63] device-mapper-persistent-data-0 100% |   2.5 MiB/s |   1.1 MiB |  00m00s
-[17/63] grub2-common-1:2.12-84.fc45.noa 100% |   6.3 MiB/s |   1.0 MiB |  00m00s
-[18/63] dnsmasq-0:2.93-4.fc45.x86_64    100% | 888.2 KiB/s | 390.8 KiB |  00m00s
-[19/63] grub2-pc-modules-1:2.12-84.fc45 100% |   8.7 MiB/s |   1.1 MiB |  00m00s
-[20/63] gpgme-0:2.3.1-1.fc45.x86_64     100% | 889.2 KiB/s | 233.9 KiB |  00m00s
-[21/63] grub2-tools-1:2.12-84.fc45.x86_ 100% |  15.5 MiB/s |   1.8 MiB |  00m00s
-[22/63] irqbalance-2:1.9.5-4.fc45.x86_6 100% |   1.3 MiB/s |  68.8 KiB |  00m00s
-[23/63] hwdata-0:0.414-1.fc45.noarch    100% |  15.1 MiB/s |   1.7 MiB |  00m00s
-[24/63] gettext-libs-0:1.0-6.fc45.x86_6 100% |   2.1 MiB/s | 829.5 KiB |  00m00s
-[25/63] libcap-ng-0:1.0-1.fc45.x86_64   100% | 777.4 KiB/s |  35.8 KiB |  00m00s
-[26/63] libcap-ng-python3-0:1.0-1.fc45. 100% | 725.9 KiB/s |  37.0 KiB |  00m00s
-[27/63] libcurl-0:8.21.0-13.fc45.x86_64 100% |   7.4 MiB/s | 484.2 KiB |  00m00s
-[28/63] libpcap-14:1.11.1-1.fc45.x86_64 100% |   4.0 MiB/s | 199.3 KiB |  00m00s
-[29/63] libtextstyle-0:1.0-6.fc45.x86_6 100% |   1.8 MiB/s |  96.5 KiB |  00m00s
-[30/63] ipcalc-0:1.2.1-1.fc45.x86_64    100% | 286.9 KiB/s |  60.0 KiB |  00m00s
-[31/63] libudisks2-0:2.12.0-1.fc45.x86_ 100% |   4.5 MiB/s | 220.4 KiB |  00m00s
-[32/63] libtsm-0:4.8.1-1.fc45.x86_64    100% | 874.6 KiB/s |  50.7 KiB |  00m00s
-[33/63] grub2-efi-x64-1:2.12-84.fc45.x8 100% |   5.4 MiB/s |   2.1 MiB |  00m00s
-[34/63] makedumpfile-0:1.8.0-1.fc45.x86 100% |   5.3 MiB/s | 321.8 KiB |  00m00s
-[35/63] docker-cli-0:29.10.2-1.fc45.x86 100% |  13.1 MiB/s |   8.7 MiB |  00m01s
-[36/63] moby-filesystem-0:29.10.2-1.fc4 100% | 370.8 KiB/s |  18.5 KiB |  00m00s
-[37/63] nspr-0:4.41.0-2.fc45.x86_64     100% |   2.7 MiB/s | 145.4 KiB |  00m00s
-[38/63] nss-softokn-0:3.135.0-1.fc45.x8 100% |   6.8 MiB/s | 454.1 KiB |  00m00s
-[39/63] nss-sysinit-0:3.135.0-1.fc45.x8 100% | 429.7 KiB/s |  21.1 KiB |  00m00s
-[40/63] nss-util-0:3.135.0-1.fc45.x86_6 100% |   1.7 MiB/s |  91.9 KiB |  00m00s
-[41/63] grub2-tools-minimal-1:2.12-84.f 100% |   2.0 MiB/s | 702.1 KiB |  00m00s
-[42/63] passt-selinux-0:0^20261204.ga39 100% | 650.1 KiB/s |  30.6 KiB |  00m00s
-[43/63] passt-0:0^20261204.ga39d958-1.f 100% |   5.7 MiB/s | 352.8 KiB |  00m00s
-[44/63] publicsuffix-list-dafsa-0:20261 100% |   1.2 MiB/s |  62.8 KiB |  00m00s
-[45/63] libpathrs-0:0.2.7-1.fc45.x86_64 100% | 981.7 KiB/s | 278.8 KiB |  00m00s
-[46/63] kmscon-0:10.1.3-3.fc45.x86_64   100% |   3.6 MiB/s |   1.3 MiB |  00m00s
-[47/63] containerd-0:2.4.3-1.fc45.x86_6 100% |  25.5 MiB/s |  27.6 MiB |  00m01s
-[48/63] shadow-utils-subid-2:4.20.5-1.f 100% | 406.1 KiB/s |  30.9 KiB |  00m00s
-[49/63] shadow-utils-2:4.20.5-1.fc45.x8 100% |  15.0 MiB/s |   1.4 MiB |  00m00s
-[50/63] runc-2:1.6.1-1.fc45.x86_64      100% |  27.2 MiB/s |   2.9 MiB |  00m00s
-[51/63] udisks2-btrfs-0:2.12.0-1.fc45.x 100% |   3.8 MiB/s | 210.5 KiB |  00m00s
-[52/63] udisks2-iscsi-0:2.12.0-1.fc45.x 100% |   3.8 MiB/s | 212.9 KiB |  00m00s
-[53/63] udisks2-lvm2-0:2.12.0-1.fc45.x8 100% |   4.4 MiB/s | 228.9 KiB |  00m00s
-[54/63] nss-0:3.135.0-1.fc45.x86_64     100% |   2.3 MiB/s | 769.7 KiB |  00m00s
-[55/63] vim-data-2:9.2.1514-1.fc45.noar 100% | 353.0 KiB/s |  17.6 KiB |  00m00s
-[56/63] which-0:2.26-1.fc45.x86_64      100% | 937.0 KiB/s |  42.2 KiB |  00m00s
-[57/63] nss-softokn-freebl-0:3.135.0-1. 100% |   1.2 MiB/s | 391.3 KiB |  00m00s
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:41:19Z ===
 [58/63] vim-minimal-2:9.2.1514-1.fc45.x 100% |  12.7 MiB/s | 899.5 KiB |  00m00s
 [59/63] rpm-sequoia-0:1.10.3-2.fc45.x86 100% |   2.2 MiB/s | 946.9 KiB |  00m00s
 [60/63] udisks2-0:2.12.0-1.fc45.x86_64  100% |   1.8 MiB/s | 591.3 KiB |  00m00s
@@ -299,3 +223,79 @@ Running transaction
 >>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
 >>> 
 [ 64/128] Upgrading dbus-common-1:1.16. 100% |  11.3 KiB/s |  13.6 KiB |  00m01s
+[ 65/128] Upgrading ca-certificates-0:2 100% |  26.0 KiB/s |   2.4 MiB |  01m36s
+[ 66/128] Removing nss-0:3.134.0-1.fc45 100% |   6.2 KiB/s |  19.0   B |  00m00s
+[ 67/128] Removing nss-softokn-0:3.134. 100% |  66.0   B/s |  26.0   B |  00m00s
+[ 68/128] Removing kmscon-0:10.1.2-1.fc 100% |  48.0   B/s |  19.0   B |  00m00s
+[ 69/128] Removing bind-utils-32:9.18.5 100% |  62.0   B/s |  79.0   B |  00m01s
+>>> [RPM] file /usr/share/man/man8/tsig-keygen-9.8.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man8/ddns-confgen-9.8.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/nsupdate-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/nslookup-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/nsec3hash-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/named-nzd2nzf-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/named-compilezone-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/named-checkzone-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/host-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/dnstap-read-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/dig-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/delv-9.1.gz: remove failed: No such file or directory
+>>> [RPM] file /usr/share/man/man1/arpaname-9.1.gz: remove failed: No such file or directory
+[ 70/128] Removing grub2-pc-1:2.12-83.f 100% | 214.0   B/s |   3.0   B |  00m00s
+[ 71/128] Removing grub2-efi-x64-1:2.12 100% |   1.1 KiB/s |  17.0   B |  00m00s
+[ 72/128] Removing grub2-pc-modules-1:2 100% |  74.5 KiB/s | 305.0   B |  00m00s
+[ 73/128] Removing clevis-dracut-0:24-1 100% |  17.6 KiB/s |  18.0   B |  00m00s
+[ 74/128] Removing clevis-systemd-0:24- 100% | 214.0   B/s |   3.0   B |  00m00s
+[ 75/128] Removing clevis-luks-0:24-1.f 100% |   1.3 KiB/s |  18.0   B |  00m00s
+[ 76/128] Removing publicsuffix-list-da 100% |   3.9 KiB/s |   4.0   B |  00m00s
+[ 77/128] Removing hwdata-0:0.413-1.fc4 100% |  27.0   B/s |  11.0   B |  00m00s
+[ 78/128] Removing dbus-common-1:1.16.4 100% |  38.0   B/s |  16.0   B |  00m00s
+[ 79/128] Removing ca-certificates-0:20 100% |  23.1 KiB/s | 640.0   B |  00m00s
+[ 80/128] Removing nss-sysinit-0:3.134. 100% |  18.0   B/s |   7.0   B |  00m00s
+[ 81/128] Removing moby-engine-0:29.9.3 100% | 600.0   B/s | 909.0   B |  00m02s
+[ 82/128] Removing grub2-tools-1:2.12-8 100% |  66.0   B/s |  78.0   B |  00m01s
+[ 83/128] Removing grub2-tools-minimal- 100% |   1.0 KiB/s |  26.0   B |  00m00s
+[ 84/128] Removing gettext-runtime-0:1. 100% |   4.3 KiB/s |  66.0   B |  00m00s
+[ 85/128] Removing gettext-libs-0:1.0-4 100% |   4.6 KiB/s |  14.0   B |  00m00s
+[ 86/128] Removing nss-softokn-freebl-0 100% |   6.8 KiB/s |  14.0   B |  00m00s
+[ 87/128] Removing nss-util-0:3.134.0-1 100% |   5.9 KiB/s |   6.0   B |  00m00s
+[ 88/128] Removing udisks2-lvm2-0:2.11. 100% |   2.4 KiB/s |   5.0   B |  00m00s
+[ 89/128] Removing udisks2-iscsi-0:2.11 100% |   2.4 KiB/s |   5.0   B |  00m00s
+[ 90/128] Removing udisks2-btrfs-0:2.11 100% |  11.0   B/s |   5.0   B |  00m00s
+[ 91/128] Removing udisks2-0:2.11.2-1.f 100% |  88.0   B/s | 108.0   B |  00m01s
+[ 92/128] Removing libcap-ng-python3-0: 100% |  21.0   B/s |   9.0   B |  00m00s
+[ 93/128] Removing dnsmasq-0:2.93-2.fc4 100% |  13.0   B/s |  23.0   B |  00m02s
+[ 94/128] Removing containerd-0:2.4.2-1 100% | 459.0   B/s | 517.0   B |  00m01s
+[ 95/128] Removing runc-2:1.5.3-1.fc45. 100% |   4.4 KiB/s | 132.0   B |  00m00s
+[ 96/128] Removing docker-cli-0:29.9.3- 100% |  17.9 KiB/s | 494.0   B |  00m00s
+[ 97/128] Removing clevis-0:24-1.fc45.x 100% |   1.1 KiB/s |  29.0   B |  00m00s
+[ 98/128] Removing curl-0:8.21.0-9.fc45 100% | 720.0   B/s |  18.0   B |  00m00s
+[ 99/128] Removing vim-minimal-2:9.2.13 100% | 625.0   B/s |  15.0   B |  00m00s
+[100/128] Removing toolbox-0:0.3-7.fc45 100% |   1.2 KiB/s |  30.0   B |  00m00s
+[101/128] Removing passt-0:0^20261002.g 100% |  73.0   B/s |  30.0   B |  00m00s
+[102/128] Removing irqbalance-2:1.9.5-3 100% |  13.0   B/s |  15.0   B |  00m01s
+[103/128] Removing passt-selinux-0:0^20 100% |  11.0   B/s |   5.0   B |  00m00s
+[104/128] Removing vim-data-2:9.2.1302- 100% |   6.8 KiB/s |   7.0   B |  00m00s
+[105/128] Removing moby-filesystem-0:29 100% |  86.0   B/s |   2.0   B |  00m00s
+[106/128] Removing dbus-1:1.16.4-2.fc45 100% |  97.7 KiB/s | 100.0   B |  00m00s
+[107/128] Removing grub2-common-1:2.12- 100% |  27.8 KiB/s |  57.0   B |  00m00s
+[108/128] Removing libcap-ng-0:0.9.6-1. 100% | 800.0   B/s |  12.0   B |  00m00s
+[109/128] Removing shadow-utils-subid-2 100% | 600.0   B/s |   9.0   B |  00m00s
+[110/128] Removing libcurl-0:8.21.0-9.f 100% |   3.4 KiB/s |   7.0   B |  00m00s
+[111/128] Removing libpathrs-0:0.2.6-1. 100% |   7.8 KiB/s |  16.0   B |  00m00s
+[112/128] Removing dbus-libs-1:1.16.4-2 100% |   6.8 KiB/s |   7.0   B |  00m00s
+[113/128] Removing libudisks2-0:2.11.2- 100% |   5.9 KiB/s |   6.0   B |  00m00s
+[114/128] Removing nspr-0:4.41.0-1.fc45 100% |   5.9 KiB/s |  12.0   B |  00m00s
+[115/128] Removing libtextstyle-0:1.0-4 100% | 357.0   B/s |   5.0   B |  00m00s
+[116/128] Removing gettext-envsubst-0:1 100% | 692.0   B/s |   9.0   B |  00m00s
+[117/128] Removing bind-libs-32:9.18.51 100% |   7.5 KiB/s |  23.0   B |  00m00s
+[118/128] Removing libtsm-0:4.8.0-1.fc4 100% | 571.0   B/s |   8.0   B |  00m00s
+[119/128] Removing which-0:2.25-2.fc45. 100% | 600.0   B/s |  15.0   B |  00m00s
+[120/128] Removing sudo-0:1.9.17-18.p2. 100% |   5.6 KiB/s | 167.0   B |  00m00s
+[121/128] Removing shadow-utils-2:4.20. 100% |  24.2 KiB/s | 421.0   B |  00m00s
+[122/128] Removing rpm-sequoia-0:1.10.3 100% | 750.0   B/s |   9.0   B |  00m00s
+[123/128] Removing makedumpfile-0:1.7.9 100% |   2.1 KiB/s |  28.0   B |  00m00s
+[124/128] Removing libpcap-14:1.10.7-1. 100% |   1.1 KiB/s |  14.0   B |  00m00s
+[125/128] Removing ipcalc-0:1.2.0-4.fc4 100% | 409.0   B/s |   9.0   B |  00m00s
+[126/128] Removing gpgme-0:2.0.1-6.fc45 100% | 909.0   B/s |  20.0   B |  00m00s
+[127/128] Removing expat-0:2.9.0-1.fc45 100% | 636.0   B/s |  14.0   B |  00m00s
