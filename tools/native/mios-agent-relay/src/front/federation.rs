@@ -922,62 +922,37 @@ done
     fn first(federation: &Federation) -> Json {
         federation.status().list("servers")[0].clone()
     }
+    fn list(federation: &Federation, live: bool) -> usize {
+        federation.tool_rows(&BTreeSet::new(), live).len()
+    }
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().mode() & 0o777
     }
 
     #[test]
-    fn policy_refusals_match_python() {
+    fn declarations_and_peers_are_read_as_in_python() {
         assert!(read(table()).is_ok());
-        for (key, value, text) in [
-            ("enabled", arr![1], "enabled must be true or false"),
-            (
-                "tailnet_discover",
-                Json::Int(1),
-                "tailnet_discover must be true or false",
-            ),
-            (
-                "startup_timeout_s",
-                Json::Bool(true),
-                "startup_timeout_s must be a number",
-            ),
-            (
-                "startup_timeout_s",
-                Json::Int(0),
-                "startup_timeout_s must be within 1..600",
-            ),
-            (
-                "max_restarts",
-                Json::Float(2.5),
-                "max_restarts must be a number",
-            ),
-            (
-                "idle_stop_s",
-                Json::Int(-1),
-                "idle_stop_s must be within 0..86400",
-            ),
-            (
-                "log_directory",
-                "a/../b".to_json(),
-                "log_directory must be a relative path under $XDG_STATE_HOME",
-            ),
-            (
-                "log_directory",
-                "/abs".to_json(),
-                "log_directory must be a relative path under $XDG_STATE_HOME",
-            ),
+        let relative = "must be a relative path under $XDG_STATE_HOME";
+        for (line, text) in [
+            ("enabled = [1]", "must be true or false"),
+            ("tailnet_discover = 1", "must be true or false"),
+            ("startup_timeout_s = true", "must be a number"),
+            ("startup_timeout_s = 0", "must be within 1..600"),
+            ("max_restarts = 2.5", "must be a number"),
+            ("idle_stop_s = -1", "must be within 0..86400"),
+            ("log_directory = 'a/../b'", relative),
+            ("log_directory = '/abs'", relative),
         ] {
-            let refused = read(table().with(&obj! { key => value })).err().unwrap();
-            assert_eq!(refused.to_string(), format!("[mcp.federation].{text}"));
+            let change = from_toml(&toml::from_str(line).unwrap());
+            let refused = read(table().with(&change)).err().unwrap().to_string();
+            let key = line.split(' ').next().unwrap();
+            assert_eq!(refused, format!("[mcp.federation].{key} {text}"), "{line}");
         }
         assert_eq!(
             policy(None).err().unwrap().to_string(),
             "[mcp.federation] is missing from the SSOT"
         );
-    }
 
-    #[test]
-    fn declarations_are_owned_and_checked_as_in_python() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str, text: &str| {
             let path = dir.path().join(name);
@@ -1037,10 +1012,8 @@ e = { enabled = "yes" }
         );
         let env: Vec<&str> = spec.env.values().map(String::as_str).collect();
         assert_eq!(env, ["true", "1.0", "1e+20", "3", "-inf", "nan"]);
-    }
 
-    #[test]
-    fn the_cache_key_is_the_one_python_writes() {
+        // The cache key is the one Python writes.
         let spec = Spec {
             id: "a".into(),
             allowed_tools: vec!["z".into(), "b".into()],
@@ -1057,9 +1030,42 @@ e = { enabled = "yes" }
             fingerprint(&spec),
             "b3cc3849750fe3c3ff30543409cbc639b56ac18d8db1cd0878704e351fb11c95"
         );
+
+        let status = r#"{"Peer":{
+            "1":{"HostName":"mios-blade-01.x","Online":true,"TailscaleIPs":["fd7a::1"," 100.64.0.124 "]},
+            "2":{"HostName":"dup","Online":true,"TailscaleIPs":["100.64.0.124"]},
+            "3":{"DNSName":"9-é.ts.net.","Online":true,"TailscaleIPs":["100.127.0.1"]},
+            "4":{"HostName":"off","Online":false,"TailscaleIPs":["100.64.0.9"]},
+            "5":{"HostName":"--","Online":true,"TailscaleIPs":["127.0.0.1","192.168.1.5","169.254.169.254",7,"100.64.0.8"]}}}"#;
+        let found = Json::List(discover_tailnet_upstreams(8770, Some(status)));
+        assert_eq!(
+            found.dumps(false, true),
+            r#"[{"id": "mios_blade_01", "name": "mios_blade_01", "ip": "100.64.0.124", "url": "http://100.64.0.124:8770/mcp", "namespace": "remote__mios_blade_01__"}, {"id": "blade_9", "name": "blade_9", "ip": "100.127.0.1", "url": "http://100.127.0.1:8770/mcp", "namespace": "remote__blade_9__"}, {"id": "blade", "name": "blade", "ip": "100.64.0.8", "url": "http://100.64.0.8:8770/mcp", "namespace": "remote__blade__"}]"#
+        );
+        for text in ["", "[]", "{", r#"{"Peer":[1]}"#] {
+            assert!(
+                discover_tailnet_upstreams(1, Some(text)).is_empty(),
+                "{text}"
+            );
+        }
     }
 
     #[test]
+    fn live_servers_are_started_called_and_ended() {
+        let scenarios: [fn(); 5] = [
+            tools_are_namespaced_called_and_listed_again_without_a_start,
+            failed_calls_end_the_server_until_it_gives_up,
+            failed_starts_are_bounded_and_back_off,
+            an_idle_server_stops_once_and_the_next_call_starts_another,
+            close_ends_a_server_that_is_still_starting,
+        ];
+        thread::scope(|scope| {
+            for scenario in scenarios {
+                scope.spawn(scenario);
+            }
+        });
+    }
+
     fn tools_are_namespaced_called_and_listed_again_without_a_start() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
@@ -1103,98 +1109,97 @@ e = { enabled = "yes" }
         assert_eq!(starts(dir), 2);
         next.close();
 
-        let changed = federation(dir, obj! {}, "SECRET = \"other\"");
-        assert!(!changed.members[0].listed());
-        let uncached = federation(
-            dir,
-            obj! { "catalog_cache" => false },
-            "SECRET = \"s3cr3t\"",
-        );
-        assert!(!uncached.members[0].listed());
+        for (change, env) in [
+            (obj! {}, "SECRET = \"other\""),
+            (obj! { "catalog_cache" => false }, "SECRET = \"s3cr3t\""),
+        ] {
+            assert!(!federation(dir, change, env).members[0].listed(), "{env}");
+        }
     }
 
-    #[test]
     fn failed_calls_end_the_server_until_it_gives_up() {
         let dir = tempfile::tempdir().unwrap();
         let door = federation(dir.path(), obj! {}, "");
-        door.tool_rows(&BTreeSet::new(), false);
+        list(&door, false);
         assert_eq!(say(&door, "fx_err"), "Fix MCP call failed: bad");
         assert_eq!(
             first(&door).dumps(false, true),
             r#"{"id": "one", "label": "Fix", "status": "failed", "namespace": "fx_", "tools_count": 7, "catalog": "cached", "spawns": 1, "failures": 1, "error": "bad", "serverInfo": {"name": "s", "version": "1"}}"#
         );
         // A good call clears the count.
-        say(&door, "fx_pid");
+        assert!(say(&door, "fx_pid").parse::<i64>().is_ok());
         assert_eq!(first(&door).int("failures"), Some(0));
-        assert_eq!(
-            say(&door, "fx_slow"),
-            "Fix MCP call failed: Request 'tools/call' timed out"
-        );
-        for _ in 0..2 {
-            assert_eq!(
-                say(&door, "fx_exit"),
-                "Fix MCP call failed: Connection closed"
-            );
+        for (name, failures, text) in [
+            ("fx_slow", 1, "call failed: Request 'tools/call' timed out"),
+            ("fx_exit", 2, "call failed: Connection closed"),
+            ("fx_exit", 3, "call failed: Connection closed"),
+            ("fx_pid", 3, "server is gave-up: Connection closed"),
+        ] {
+            let refused = door.call(name, &obj! {}, &AtomicBool::new(false));
+            let said = refused.list("content")[0].s("text");
+            assert_eq!(said, format!("Fix MCP {text}"), "{name}");
+            assert!(refused.is_true("isError"), "{name}");
+            assert_eq!(first(&door).int("failures"), Some(failures), "{name}");
         }
-        let refused = door.call("fx_pid", &obj! {}, &AtomicBool::new(false));
-        assert!(refused.is_true("isError"));
-        assert_eq!(
-            refused.list("content")[0].s("text"),
-            "Fix MCP server is gave-up: Connection closed"
-        );
         assert_eq!(starts(dir.path()), 4);
         door.close();
     }
 
-    #[test]
     fn failed_starts_are_bounded_and_back_off() {
         let dir = tempfile::tempdir().unwrap();
-        let none = BTreeSet::new();
-        let door = federation(dir.path(), obj! {}, "CRASH = 1");
-        for _ in 0..6 {
-            assert!(door.tool_rows(&none, false).is_empty());
+        let slow = obj! { "restart_backoff_s" => 60 };
+        // BEFORE: how often the rows above it started a server.
+        for (before, change, env, listings, want) in [
+            (
+                0,
+                obj! {},
+                "CRASH = 1",
+                &[false; 6][..],
+                "gave-up 3 none Connection closed",
+            ),
+            (
+                3,
+                obj! {},
+                "\"PATH=/x\" = 1",
+                &[false],
+                "failed 1 none illegal environment variable name",
+            ),
+            (
+                3,
+                slow.clone(),
+                "CRASH = 1",
+                &[false, true],
+                "failed 1 none Connection closed",
+            ),
+            (
+                4,
+                obj! { "startup_timeout_s" => 1 },
+                "HANG = 1",
+                &[false],
+                "startup-timeout 1 none no initialize/tools/list within 1s",
+            ),
+        ] {
+            assert_eq!(starts(dir.path()), before, "before {env} {want}");
+            let door = federation(dir.path(), change, env);
+            for live in listings {
+                assert_eq!(list(&door, *live), 0, "{env} {want}");
+            }
+            let row = first(&door);
+            let said = ["status", "catalog", "error"].map(|key| row.s(key));
+            let failures = row.int("failures").unwrap();
+            assert_eq!(
+                format!("{} {failures} {} {}", said[0], said[1], said[2]),
+                want,
+                "{env}"
+            );
         }
-        let row = first(&door);
-        assert_eq!((starts(dir.path()), row.s("status")), (3, "gave-up"));
-        assert_eq!(
-            (row.s("error"), row.s("catalog")),
-            ("Connection closed", "none")
-        );
-
-        let unnamed = federation(dir.path(), obj! {}, "\"PATH=/x\" = 1");
-        unnamed.tool_rows(&none, false);
-        assert_eq!(
-            first(&unnamed).s("error"),
-            "illegal environment variable name"
-        );
-        assert_eq!(starts(dir.path()), 3);
-
-        let slow = federation(dir.path(), obj! { "restart_backoff_s" => 60 }, "CRASH = 1");
-        slow.tool_rows(&none, false);
-        slow.tool_rows(&none, true);
-        assert_eq!(
-            (starts(dir.path()), first(&slow).s("status")),
-            (4, "failed")
-        );
+        let slow = federation(dir.path(), slow, "");
         assert_eq!(
             [0, 1, 3, 40].map(|n| slow.backoff_s(n)),
             [0.0, 60.0, 240.0, 3600.0]
         );
-
-        let hung = federation(dir.path(), obj! { "startup_timeout_s" => 1 }, "HANG = 1");
-        hung.tool_rows(&none, false);
-        let row = first(&hung);
-        assert_eq!(
-            (row.s("status"), row.s("error"), row.int("failures")),
-            (
-                "startup-timeout",
-                "no initialize/tools/list within 1s",
-                Some(1)
-            )
-        );
     }
 
-    #[test]
     fn an_idle_server_stops_once_and_the_next_call_starts_another() {
         let dir = tempfile::tempdir().unwrap();
         let door = federation(
@@ -1202,7 +1207,7 @@ e = { enabled = "yes" }
             obj! { "idle_stop_s" => 1, "call_timeout_s" => 3 },
             "",
         );
-        door.tool_rows(&BTreeSet::new(), false);
+        list(&door, false);
         let pid: i64 = say(&door, "fx_pid").parse().unwrap();
         // A call longer than the idle limit is not idle time: it ends by its own timeout.
         assert!(say(&door, "fx_slow").ends_with("timed out"));
@@ -1225,7 +1230,6 @@ e = { enabled = "yes" }
         door.close();
     }
 
-    #[test]
     fn close_ends_a_server_that_is_still_starting() {
         for (env, least) in [("HANG = 1", 0), ("HANG = 1\nSTUBBORN = 1", 2)] {
             let dir = tempfile::tempdir().unwrap();
@@ -1246,26 +1250,8 @@ e = { enabled = "yes" }
             assert!(proc_stat(pid.trim().parse().unwrap()).is_err());
             let row = first(&door);
             assert_eq!((row.s("status"), row.int("failures")), ("stopped", Some(0)));
-            door.tool_rows(&BTreeSet::new(), true);
+            list(&door, true);
             assert_eq!(starts(dir.path()), 1);
-        }
-    }
-
-    #[test]
-    fn only_online_tailnet_peers_are_gateways() {
-        let status = r#"{"Peer":{
-            "1":{"HostName":"mios-blade-01.x","Online":true,"TailscaleIPs":["fd7a::1"," 100.64.0.124 "]},
-            "2":{"HostName":"dup","Online":true,"TailscaleIPs":["100.64.0.124"]},
-            "3":{"DNSName":"9-é.ts.net.","Online":true,"TailscaleIPs":["100.127.0.1"]},
-            "4":{"HostName":"off","Online":false,"TailscaleIPs":["100.64.0.9"]},
-            "5":{"HostName":"--","Online":true,"TailscaleIPs":["127.0.0.1","192.168.1.5","169.254.169.254",7,"100.64.0.8"]}}}"#;
-        let found = Json::List(discover_tailnet_upstreams(8770, Some(status)));
-        assert_eq!(
-            found.dumps(false, true),
-            r#"[{"id": "mios_blade_01", "name": "mios_blade_01", "ip": "100.64.0.124", "url": "http://100.64.0.124:8770/mcp", "namespace": "remote__mios_blade_01__"}, {"id": "blade_9", "name": "blade_9", "ip": "100.127.0.1", "url": "http://100.127.0.1:8770/mcp", "namespace": "remote__blade_9__"}, {"id": "blade", "name": "blade", "ip": "100.64.0.8", "url": "http://100.64.0.8:8770/mcp", "namespace": "remote__blade__"}]"#
-        );
-        for text in ["", "[]", "{", r#"{"Peer":[1]}"#] {
-            assert!(discover_tailnet_upstreams(1, Some(text)).is_empty());
         }
     }
 }
