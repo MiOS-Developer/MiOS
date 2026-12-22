@@ -1,8 +1,11 @@
 // AI-hint: Deploy plane, BIB installer, and partition-label checks for miosd drift runner.
 // AI-related: config/artifacts/, usr/share/mios/ventoy/mios-kickstart.cfg, tools/install.sh
 
-use super::{Check, DriftCtx, Verdict};
+use super::{audit, Check, DriftCtx, Verdict};
+use regex::Regex;
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 
 pub struct InstallerRolesCheck;
 impl Check for InstallerRolesCheck {
@@ -10,38 +13,78 @@ impl Check for InstallerRolesCheck {
         "check_installer_family_roles"
     }
     fn describe(&self) -> &'static str {
-        "Assert installer roles match artifact configuration SSOT"
+        "Assert every installer script declares a unique role marker"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        let scripts = [
-            "tools/install.sh",
-            "automation/install.sh",
-            "automation/install-fhs.sh",
-        ];
-        let mut found = 0;
-        let mut missing_role = Vec::new();
-        for s in scripts {
-            let p = ctx.root.join(s);
-            if p.exists() {
-                found += 1;
-                if let Ok(content) = std::fs::read_to_string(&p) {
-                    if !content.contains("# MIOS_INSTALLER_ROLE=") {
-                        missing_role.push(s);
-                    }
+        audit::verdict(installer_roles(ctx))
+    }
+}
+
+const INSTALLER_FAMILY: [&str; 3] = [
+    "tools/install.sh",
+    "automation/install.sh",
+    "automation/install-fhs.sh",
+];
+
+/// The subjects are the declared family plus every tracked script that already
+/// carries the marker, so a new installer is covered the day it lands.
+fn installer_roles(ctx: &DriftCtx) -> audit::Audit {
+    let marker = Regex::new(r"(?m)^# MIOS_INSTALLER_ROLE=([A-Za-z0-9_-]+)")
+        .map_err(|e| format!("installer role pattern: {e}"))?;
+    let tracked = if ctx.root.join(".git").exists() {
+        audit::tracked(ctx)?
+    } else {
+        Vec::new()
+    };
+    let others = tracked
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.ends_with(".sh") && !INSTALLER_FAMILY.contains(path));
+    let mut roles: BTreeMap<String, &str> = BTreeMap::new();
+    let (mut subjects, mut errors) = (0, Vec::new());
+    for path in INSTALLER_FAMILY.into_iter().chain(others) {
+        let family = INSTALLER_FAMILY.contains(&path);
+        let role = match fs::read(ctx.root.join(path)) {
+            Ok(bytes) => marker
+                .captures(&String::from_utf8_lossy(&bytes))
+                .map(|found| found[1].to_owned()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if family && tracked.iter().any(|name| name == path) {
+                    subjects += 1;
+                    errors.push(format!(
+                        "{path}: tracked installer is absent from the worktree"
+                    ));
+                }
+                continue;
+            }
+            Err(e) => {
+                subjects += 1;
+                errors.push(format!("{path}: {e}"));
+                continue;
+            }
+        };
+        if family || role.is_some() {
+            subjects += 1;
+        }
+        match role {
+            None if family => {
+                errors.push(format!(
+                    "{path}: missing # MIOS_INSTALLER_ROLE header marker"
+                ));
+            }
+            None => {}
+            Some(role) => {
+                if let Some(first) = roles.get(&role) {
+                    errors.push(format!(
+                        "{path}: duplicate # MIOS_INSTALLER_ROLE={role}, already declared by {first}"
+                    ));
+                } else {
+                    roles.insert(role, path);
                 }
             }
         }
-        if !missing_role.is_empty() {
-            return Verdict::Fail(format!(
-                "Installer script(s) missing role header: {:?}",
-                missing_role
-            ));
-        }
-        if found == 0 {
-            return Verdict::Fail("No installer scripts found".to_string());
-        }
-        Verdict::Pass("Installer family role markers verified unique".to_string())
     }
+    audit::finish(subjects, errors, "unique installer role markers")
 }
 
 pub struct OfflineInstallCheck;
@@ -53,30 +96,33 @@ impl Check for OfflineInstallCheck {
         "Assert offline installation invariant holds without network access"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        let install_sh = ctx.root.join("tools/install.sh");
-        if !install_sh.exists() {
-            return Verdict::Fail("tools/install.sh is absent".to_string());
+        audit::verdict(offline_install(ctx))
+    }
+}
+
+fn offline_install(ctx: &DriftCtx) -> audit::Audit {
+    let network = Regex::new(r"https?://|git clone|podman pull|skopeo copy docker://")
+        .map_err(|e| format!("network pull pattern: {e}"))?;
+    let (mut subjects, mut errors) = (0, Vec::new());
+    for path in [OCI_ARCHIVE_CONSUMER, OCI_KICKSTART] {
+        let code = oci_code(&audit::read(&ctx.root, path)?);
+        subjects += 1;
+        if path == OCI_ARCHIVE_CONSUMER && !code.contains("oci-archive:") {
+            errors.push(format!(
+                "{path}: executable code names no oci-archive: install source"
+            ));
         }
-        match std::fs::read_to_string(&install_sh) {
-            Ok(content) => {
-                let code: String = content
-                    .lines()
-                    .map(|l| l.split('#').next().unwrap_or(""))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !code.contains("oci-archive:") {
-                    return Verdict::Fail(
-                        "tools/install.sh executable code missing oci-archive transport/source"
-                            .to_string(),
-                    );
-                }
-                Verdict::Pass(
-                    "Offline install invariant verified clean against executable code".to_string(),
-                )
+        for (index, line) in code.lines().enumerate() {
+            if let Some(pull) = network.find(line) {
+                errors.push(format!(
+                    "{path}:{}: network pull in an offline installer: {}",
+                    index + 1,
+                    pull.as_str()
+                ));
             }
-            Err(e) => Verdict::Fail(format!("Failed to read tools/install.sh: {}", e)),
         }
     }
+    audit::finish(subjects, errors, "offline install without a network pull")
 }
 
 pub struct BIBConfigCheck;
@@ -88,116 +134,82 @@ impl Check for BIBConfigCheck {
         "Assert BIB configuration matches single-config policy"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        // task_982. This used to stat the Justfile and return Pass("BIB single
-        // config invariant verified") without opening it. Ported from the bash
-        // twin: every config/artifacts/*.toml must parse, and every recipe that
-        // invokes bootc-image-builder must mount EXACTLY ONE /config.toml --
-        // two mounts and the second silently wins.
-        let justfile = ctx.root.join("Justfile");
-        let content = match fs::read_to_string(&justfile) {
-            Ok(c) => c,
-            Err(e) => return Verdict::Fail(format!("Justfile unreadable: {e}")),
-        };
+        audit::verdict(bib_config(ctx))
+    }
+}
 
-        let mut bad: Vec<String> = Vec::new();
-        let artifacts = ctx.root.join("config/artifacts");
-        let mut toml_seen = 0usize;
-        if let Ok(rd) = fs::read_dir(&artifacts) {
-            let mut paths: Vec<_> = rd
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().map(|x| x == "toml").unwrap_or(false))
-                .collect();
-            paths.sort();
-            for p in paths {
-                toml_seen += 1;
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                match fs::read_to_string(&p) {
-                    Ok(t) => {
-                        if t.parse::<toml::Value>().is_err() {
-                            bad.push(format!("invalid TOML syntax in {name}"));
-                        }
-                    }
-                    Err(e) => bad.push(format!("{name} unreadable: {e}")),
+/// Every config/artifacts/*.toml parses, and every recipe that invokes the image
+/// builder mounts exactly one /config: with two, the second silently wins.
+fn bib_config(ctx: &DriftCtx) -> audit::Audit {
+    let config_mount = Regex::new(r"-v\s+\S+:/config\.(?:toml|json)")
+        .map_err(|e| format!("config mount pattern: {e}"))?;
+    let content = audit::read(&ctx.root, "Justfile")?;
+    let mut bad: Vec<String> = Vec::new();
+
+    let mut names = Vec::new();
+    let listing = fs::read_dir(ctx.root.join("config/artifacts"))
+        .map_err(|e| format!("config/artifacts: {e}"))?;
+    for entry in listing {
+        let entry = entry.map_err(|e| format!("config/artifacts: {e}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".toml") {
+            names.push(name);
+        }
+    }
+    names.sort();
+    for name in &names {
+        match fs::read_to_string(ctx.root.join("config/artifacts").join(name)) {
+            Ok(text) => {
+                if text.parse::<toml::Value>().is_err() {
+                    bad.push(format!("invalid TOML syntax in {name}"));
                 }
             }
+            Err(e) => bad.push(format!("{name} unreadable: {e}")),
         }
-        if toml_seen == 0 {
-            bad.push(
-                "config/artifacts holds no *.toml recipes -- nothing was compared".to_string(),
-            );
-        }
+    }
+    if names.is_empty() {
+        bad.push("config/artifacts holds no *.toml recipes -- nothing was compared".to_string());
+    }
 
-        // Recipes start at column 0 as `name:`; everything indented under one
-        // belongs to it.
-        let mut recipe = String::new();
-        let mut body = String::new();
-        let mut bib_recipes = 0usize;
-        let check_recipe = |name: &str, body: &str, bad: &mut Vec<String>, n: &mut usize| {
-            if name.is_empty() {
-                return;
-            }
-            if !(body.contains("{{BIB}}") || body.contains("bootc-image-builder")) {
-                return;
-            }
-            *n += 1;
-            let mounts = body
-                .split("-v ")
-                .skip(1)
-                .filter(|seg| {
-                    let head = seg.split_whitespace().next().unwrap_or("");
-                    // `-v ./config/artifacts/bib.toml:/config.toml:ro` -- the
-                    // mount carries flags, so match the target anywhere in the
-                    // token rather than at its end.
-                    head.contains(":/config.toml") || head.contains(":/config.json")
-                })
-                .count();
-            if mounts != 1 {
-                bad.push(format!(
-                    "recipe '{name}' mounts {mounts} /config.toml, must be exactly 1"
-                ));
-            }
-        };
-        for line in content.lines() {
-            let is_header = !line.starts_with(char::is_whitespace)
-                && !line.starts_with('#')
-                && line.contains(':')
-                && line
-                    .split(':')
-                    .next()
-                    .map(|h| {
-                        !h.is_empty()
-                            && h.chars()
-                                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-                    })
-                    .unwrap_or(false);
-            if is_header {
-                check_recipe(&recipe, &body, &mut bad, &mut bib_recipes);
-                recipe = line.split(':').next().unwrap_or("").to_string();
-                body.clear();
-            } else {
-                body.push_str(line);
-                body.push('\n');
-            }
+    // A recipe starts at column 0 as `name [parameters]:` and ends at the next
+    // line there, whatever that is; an assignment (`:=`) is not one.
+    let header = Regex::new(r"^@?([A-Za-z0-9_-]+)(?:\s[^:]*)?:(?:[^=]|$)")
+        .map_err(|e| format!("recipe pattern: {e}"))?;
+    let mut recipes: Vec<(String, String)> = Vec::new();
+    let mut inside = false;
+    for line in content.lines() {
+        if let Some(found) = header.captures(line) {
+            recipes.push((found[1].to_owned(), String::new()));
+            inside = true;
+        } else if line.starts_with(|c: char| !c.is_whitespace()) {
+            inside = false;
+        } else if let Some((_, body)) = recipes.last_mut().filter(|_| inside) {
+            body.push_str(line);
+            body.push('\n');
         }
-        check_recipe(&recipe, &body, &mut bad, &mut bib_recipes);
-        if bib_recipes == 0 {
-            bad.push(
-                "no Justfile recipe invokes bootc-image-builder -- nothing was compared"
-                    .to_string(),
-            );
+    }
+    if recipes.is_empty() {
+        bad.push("Justfile holds no recipe -- nothing was compared".to_string());
+    }
+    let total = recipes.len();
+    recipes.retain(|(_, body)| body.contains("{{BIB}}") || body.contains("bootc-image-builder"));
+    for (name, body) in &recipes {
+        let mounts = config_mount.find_iter(body).count();
+        if mounts != 1 {
+            bad.push(format!(
+                "recipe '{name}' mounts {mounts} /config.toml, must be exactly 1"
+            ));
         }
+    }
 
-        if bad.is_empty() {
-            Verdict::Pass(format!(
-                "{bib_recipes} BIB recipe(s) mount exactly one /config.toml; {toml_seen} artifact recipe(s) parse"
-            ))
-        } else {
-            Verdict::Fail(bad.join("; "))
-        }
+    if bad.is_empty() {
+        Ok(format!(
+            "{} of {total} Justfile recipe(s) run the image builder, each with exactly one /config.toml; {} artifact recipe(s) parse",
+            recipes.len(),
+            names.len()
+        ))
+    } else {
+        Err(bad.join("; "))
     }
 }
 
@@ -210,11 +222,7 @@ impl Check for DeployPlaneCheck {
         "Assert deploy plane artifacts and scripts match SSOT"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        // task_982. This used to stat two files and return Pass("Deploy plane
-        // verified"). Stating that a file EXISTS is not verifying what is in
-        // it. Ported from the bash twin's content assertions -- and unlike the
-        // twin, an absent subject FAILS here rather than printing a WARNING and
-        // carrying on, because these are tracked deliverables.
+        // Every subject is a tracked deliverable, so an absent one fails.
         let mut bad: Vec<String> = Vec::new();
 
         let fedora = fedora_release_ssot(ctx);
@@ -246,7 +254,7 @@ impl Check for DeployPlaneCheck {
             Err(e) => bad.push(format!("mios-kickstart.cfg unreadable: {e}")),
         }
 
-        let oci_path = ctx.root.join("usr/share/mios/ventoy/mios-oci-install.ks");
+        let oci_path = ctx.root.join(OCI_KICKSTART);
         if let Err(e) = fs::read_to_string(&oci_path) {
             bad.push(format!("mios-oci-install.ks unreadable: {e}"));
         }
@@ -350,6 +358,8 @@ pub struct OCIArchivePathCheck;
 
 /// The consumer of the offline OCI archive; it reads MiOS-Data first, then the legacy tar.
 const OCI_ARCHIVE_CONSUMER: &str = "tools/install.sh";
+/// The kickstart that runs the consumer from the install medium.
+const OCI_KICKSTART: &str = "usr/share/mios/ventoy/mios-oci-install.ks";
 /// Everything that writes the offline OCI archive.
 const OCI_ARCHIVE_PRODUCERS: [&str; 3] = [
     "usr/libexec/mios/mios-stage-oci-archive",
@@ -359,10 +369,12 @@ const OCI_ARCHIVE_PRODUCERS: [&str; 3] = [
 
 /// Executable code only: drops whole-line and trailing `#` comments, and the
 /// `[field.data_partition].image_archive` message notation, which is not a key read.
+/// Line numbers are kept.
 fn oci_code(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
         if line.trim_start().starts_with('#') {
+            out.push('\n');
             continue;
         }
         let mut code = line;
@@ -380,13 +392,13 @@ fn oci_code(text: &str) -> String {
 }
 
 fn reads_image_archive(code: &str) -> bool {
-    regex::Regex::new(r"(^|[^A-Za-z0-9_])image_archive([^A-Za-z0-9_]|$)")
+    Regex::new(r"(^|[^A-Za-z0-9_])image_archive([^A-Za-z0-9_]|$)")
         .map(|re| code.lines().any(|l| re.is_match(l)))
         .unwrap_or(false)
 }
 
 fn legacy_tar_literal(code: &str) -> Option<String> {
-    regex::Regex::new(r"/mnt/mios-repo(/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]+\.tar")
+    Regex::new(r"/mnt/mios-repo(/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]+\.tar")
         .ok()?
         .find(code)
         .map(|m| m.as_str().to_string())
@@ -469,15 +481,15 @@ impl Check for Win11VMTemplateCheck {
         "Assert Win11 VM libvirt XML template validity"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        super::audit::verdict(win11_template(ctx))
+        audit::verdict(win11_template(ctx))
     }
 }
 
 const WIN11_TEMPLATE: &str = "tools/win11-secureboot-template.xml";
 
-fn win11_template(ctx: &DriftCtx) -> super::audit::Audit {
-    let doc = super::audit::ssot(ctx)?;
-    let text = super::audit::read(&ctx.root, WIN11_TEMPLATE)?;
+fn win11_template(ctx: &DriftCtx) -> audit::Audit {
+    let doc = audit::ssot(ctx)?;
+    let text = audit::read(&ctx.root, WIN11_TEMPLATE)?;
     let children = xml::root_children(&text)
         .map_err(|e| format!("{WIN11_TEMPLATE} is not well-formed XML: {e}"))?;
     let mut errors = Vec::new();
@@ -485,7 +497,7 @@ fn win11_template(ctx: &DriftCtx) -> super::audit::Audit {
         ("memory", "Memory", "memory_kib"),
         ("vcpu", "vCPUs", "vcpus"),
     ] {
-        let want = super::audit::at(&doc, &format!("vm.win11.{key}"))?;
+        let want = audit::at(&doc, &format!("vm.win11.{key}"))?;
         let want = match want.as_str() {
             Some(text) => text.to_owned(),
             None => want.to_string(),
@@ -501,7 +513,7 @@ fn win11_template(ctx: &DriftCtx) -> super::audit::Audit {
             )),
         }
     }
-    super::audit::finish(
+    audit::finish(
         2,
         errors,
         "Win11 VM template values projected from [vm.win11]",
@@ -779,229 +791,378 @@ mod xml {
 
 #[cfg(test)]
 mod tests {
+    use super::super::security::fixture::*;
     use super::*;
-    use std::path::Path;
 
-    fn write(root: &Path, path: &str, text: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().ok_or("no parent")?)?;
-        fs::write(path, text)?;
-        Ok(())
+    const TOML: &str = "usr/share/mios/mios.toml";
+    const KICKSTART: &str = "usr/share/mios/ventoy/mios-kickstart.cfg";
+    const VENTOY: &str = "usr/share/mios/ventoy/ventoy.json";
+    const STAGER: &str = OCI_ARCHIVE_PRODUCERS[0];
+    const JUSTFILE: &str = "Justfile";
+    const ISO: &str = "config/artifacts/iso.toml";
+
+    /// One tree on which all six checks pass.
+    fn clean() -> Vec<Edit> {
+        vec![
+            put(TOML, "[versions]\nfedora = \"45\"\n[desktop.x.builder]\nbase_image = \"registry.fedoraproject.org/fedora:{fedora_release}\"\n[field.data_partition]\nlabel = \"MiOS-Data\"\nimage_archive = \"images/mios-latest.tar\"\n[vm.win11]\nmemory_kib = 2048\nvcpus = 4\n"),
+            // The consumer may still fall back to the legacy archive.
+            put(OCI_ARCHIVE_CONSUMER, "#!/bin/bash\n# MIOS_INSTALLER_ROLE=disk\n# docs: https://example.org\nLEGACY_ARCHIVE=\"/mnt/mios-repo/mios-latest.tar\"\nrel=\"$(ssot_field_data image_archive)\"\nbootc install --source-imgref \"oci-archive:$rel\"\n"),
+            put("automation/install.sh", "#!/bin/bash\n# MIOS_INSTALLER_ROLE=build\n"),
+            put("automation/install-fhs.sh", "#!/bin/bash\n# MIOS_INSTALLER_ROLE=overlay\n"),
+            put(STAGER, "# writes MiOS-Data/<image_archive>\nARCHIVE_REL=\"$(ssot_field_data image_archive)\"\nDEST_TAR=\"$DATA_MP/$ARCHIVE_REL\"\n"),
+            put(OCI_ARCHIVE_PRODUCERS[1], "rel=\"$(mios_field_toml_value field.data_partition.image_archive \"$@\")\"\n"),
+            put(OCI_ARCHIVE_PRODUCERS[2], "$rel = Get-MiosFieldTomlValue -Section 'field.data_partition' -Key 'image_archive'\n"),
+            put(KICKSTART, "export MIOS_FHS_TOTAL_ROOT_MERGE=1\nBOOTSTRAP_REPO=x\nMIOS_REPO=y\n# Fedora-Server-45 DVD\n"),
+            put(OCI_KICKSTART, "# oci\nbash /mnt/tools/install.sh\n"),
+            put(VENTOY, r#"{"auto_install":[{"image":"/Live_Operating_Systems/MiOS.iso","template":"/ventoy/mios-oci-install.ks"},{"image":"/Fedora-Server.iso","template":"/ventoy/mios-kickstart.cfg"}]}"#),
+            put(JUSTFILE, "iso: build\n    podman run -v ./config/artifacts/iso.toml:/config.toml:ro {{BIB}}\n\n# names bootc-image-builder\nBIB := \"quay.io/x/bootc-image-builder:latest\"\n\nbuild:\n    podman build .\n"),
+            put(ISO, "[customizations]\n"),
+            put(WIN11_TEMPLATE, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- t -->\n<domain type='kvm'>\n  <cpu><vcpu>9</vcpu></cpu>\n  <memory unit=\"KiB\"> 20<!-- c -->48 </memory>\n  <vcpu>&#52;</vcpu>\n</domain>\n"),
+        ]
     }
 
-    const TOML: &str = "[field.data_partition]\nlabel = \"MiOS-Data\"\nimage_archive = \"images/mios-latest.tar\"\n";
-    const CONSUMER: &str = "LEGACY_ARCHIVE=\"/mnt/mios-repo/mios-latest.tar\"\nrel=\"$(ssot_field_data image_archive)\"\n";
-    const STAGER: &str = "# writes MiOS-Data/<image_archive>\nARCHIVE_REL=\"$(ssot_field_data image_archive)\"\nDEST_TAR=\"$DATA_MP/$ARCHIVE_REL\"\n";
-    const COMMON_SH: &str =
-        "rel=\"$(mios_field_toml_value field.data_partition.image_archive \"$@\")\"\n";
-    const COMMON_PS1: &str =
-        "$rel = Get-MiosFieldTomlValue -Section 'field.data_partition' -Key 'image_archive'\n";
-
-    fn fixture(root: &Path, stager: &str) -> Result<(), Box<dyn std::error::Error>> {
-        write(root, "usr/share/mios/mios.toml", TOML)?;
-        write(root, OCI_ARCHIVE_CONSUMER, CONSUMER)?;
-        write(root, OCI_ARCHIVE_PRODUCERS[0], stager)?;
-        write(root, OCI_ARCHIVE_PRODUCERS[1], COMMON_SH)?;
-        write(root, OCI_ARCHIVE_PRODUCERS[2], COMMON_PS1)?;
-        Ok(())
-    }
-
-    fn verdict(root: &Path) -> Verdict {
-        OCIArchivePathCheck.run(&DriftCtx::new(root.into(), false))
-    }
-
-    #[test]
-    fn oci_archive_ssot_resolution_passes() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        fixture(temp.path(), STAGER)?;
-        assert!(matches!(verdict(temp.path()), Verdict::Pass(_)));
-        Ok(())
-    }
-
-    #[test]
-    fn oci_archive_literal_producer_fails_naming_it() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        // The key survives only in a comment and an error message; the write is literal.
-        let stager = "# reads [field.data_partition].image_archive\necho \"[field.data_partition].image_archive unset\"\nDEST_TAR=\"/mnt/mios-repo/mios-latest.tar\"\n";
-        fixture(temp.path(), stager)?;
-        match verdict(temp.path()) {
-            Verdict::Fail(msg) => {
-                assert!(
-                    msg.contains("mios-stage-oci-archive does not read"),
-                    "{msg}"
-                );
-                assert!(msg.contains("/mnt/mios-repo/mios-latest.tar"), "{msg}");
-                assert!(
-                    !msg.contains("tools/install.sh"),
-                    "consumer legacy fallback is allowed: {msg}"
-                );
-            }
-            other => panic!("expected Fail, got {other:?}"),
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn oci_archive_missing_key_or_subject_fails() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        fixture(temp.path(), STAGER)?;
-        write(
-            temp.path(),
-            "usr/share/mios/mios.toml",
-            "[field.data_partition]\nlabel = \"MiOS-Data\"\n",
-        )?;
-        assert!(
-            matches!(verdict(temp.path()), Verdict::Fail(m) if m.contains("missing from usr/share/mios/mios.toml"))
-        );
-        fixture(temp.path(), STAGER)?;
-        fs::remove_file(temp.path().join(OCI_ARCHIVE_PRODUCERS[1]))?;
-        assert!(
-            matches!(verdict(temp.path()), Verdict::Fail(m) if m.contains("installation/mios-common.sh"))
-        );
-        Ok(())
-    }
-
-    const DP_TOML: &str = "[versions]\nfedora = \"45\"\n[desktop.x.builder]\nbase_image = \"registry.fedoraproject.org/fedora:{fedora_release}\"\n";
-    const DP_KS: &str = "export MIOS_FHS_TOTAL_ROOT_MERGE=1\nBOOTSTRAP_REPO=x\nMIOS_REPO=y\n# Fedora-Server-45 DVD\n";
-    const DP_VJ: &str = r#"{"auto_install":[{"image":"/Live_Operating_Systems/MiOS.iso","template":"/ventoy/mios-oci-install.ks"},{"image":"/Fedora-Server.iso","template":"/ventoy/mios-kickstart.cfg"}]}"#;
-
-    fn deploy_fixture(
-        root: &Path,
-        toml: &str,
-        ks: &str,
-        vj: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        write(root, "usr/share/mios/mios.toml", toml)?;
-        write(root, "usr/share/mios/ventoy/mios-kickstart.cfg", ks)?;
-        write(root, "usr/share/mios/ventoy/mios-oci-install.ks", "# oci\n")?;
-        write(root, "usr/share/mios/ventoy/ventoy.json", vj)?;
-        Ok(())
-    }
-
-    fn deploy_verdict(root: &Path) -> Verdict {
-        DeployPlaneCheck.run(&DriftCtx::new(root.into(), false))
-    }
-
-    #[test]
-    fn deploy_plane_templated_base_image_passes() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        deploy_fixture(temp.path(), DP_TOML, DP_KS, DP_VJ)?;
-        match deploy_verdict(temp.path()) {
-            Verdict::Pass(_) => Ok(()),
-            other => panic!("expected Pass, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn deploy_plane_release_mismatch_fails_naming_it() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        deploy_fixture(
-            temp.path(),
-            &DP_TOML.replace("\"45\"", "\"46\""),
-            DP_KS,
-            DP_VJ,
-        )?;
-        match deploy_verdict(temp.path()) {
-            Verdict::Fail(m) => assert!(
-                m.contains(
-                    "mios-kickstart.cfg: Fedora-Server-45 does not match [versions].fedora = 46"
-                ),
-                "{m}"
-            ),
-            other => panic!("expected Fail, got {other:?}"),
-        }
-        deploy_fixture(
-            temp.path(),
-            &DP_TOML.replace("\"45\"", "\"{fedora_release}\""),
-            DP_KS,
-            DP_VJ,
-        )?;
-        assert!(
-            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("[versions].fedora is missing"))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn deploy_plane_inert_ventoy_key_fails() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        deploy_fixture(
-            temp.path(),
-            DP_TOML,
-            DP_KS,
-            &DP_VJ.replace("auto_install", "kickstart"),
-        )?;
-        assert!(
-            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("no \"auto_install\" plugin list"))
-        );
-        deploy_fixture(
-            temp.path(),
-            DP_TOML,
-            DP_KS,
-            &DP_VJ.replace("mios-oci-install.ks", "x.ks"),
-        )?;
-        assert!(
-            matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("does not bind MiOS.iso to mios-oci-install.ks"))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn win11_template_projects_the_ssot() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let root = temp.path();
-        let run = |toml: &str, xml: &str| -> Result<Verdict, Box<dyn std::error::Error>> {
-            write(root, "usr/share/mios/mios.toml", toml)?;
-            write(root, WIN11_TEMPLATE, xml)?;
-            Ok(Win11VMTemplateCheck.run(&DriftCtx::new(root.into(), false)))
+    fn installer_rows() -> Vec<Row> {
+        let check: &'static dyn Check = &InstallerRolesCheck;
+        let unique = |n: usize| {
+            pass(format!(
+                "unique installer role markers: {n} subject(s) examined"
+            ))
         };
-        let toml = "[vm.win11]\nmemory_kib = 2048\nvcpus = 4\n";
-        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- t -->\n<domain type='kvm'>\n  <cpu><vcpu>9</vcpu></cpu>\n  <memory unit=\"KiB\"> 20<!-- c -->48 </memory>\n  <vcpu>&#52;</vcpu>\n</domain>\n";
-        let clean = run(toml, xml)?;
-        assert!(matches!(clean, Verdict::Pass(_)), "{clean:?}");
-        let drifted = run("[vm.win11]\nmemory_kib = 1\nvcpus = 2\n", xml)?;
-        assert_eq!(
-            drifted,
-            Verdict::Fail("Memory in template (2048) does not match [vm.win11].memory_kib SSOT (1)\nvCPUs in template (4) does not match [vm.win11].vcpus SSOT (2)".into())
-        );
-        for (toml, xml, want) in [
-            (
-                toml,
-                format!("{xml}<x>unclosed"),
-                "tools/win11-secureboot-template.xml is not well-formed XML: line 8: junk",
+        let fhs = "automation/install-fhs.sh";
+        let (marker, plain) = ("# MIOS_INSTALLER_ROLE=overlay\n", "#!/bin/bash\n");
+        let missing = format!("{fhs}: missing # MIOS_INSTALLER_ROLE header marker");
+        vec![
+            row("each role once", check, vec![], unique(3)),
+            row("each role once in a checkout", check, vec![Edit::Git], unique(3)),
+            row("marker missing", check, vec![put(fhs, plain)], fail(missing.clone())),
+            row("marker only inside a line", check, vec![put(fhs, format!("echo {marker}"))], fail(missing.clone())),
+            row("marker without a role", check, vec![swap(fhs, "=overlay", "=")], fail(missing)),
+            row(
+                "two installers claim one role",
+                check,
+                vec![swap(fhs, "=overlay", "=disk")],
+                fail(format!("{fhs}: duplicate # MIOS_INSTALLER_ROLE=disk, already declared by tools/install.sh")),
             ),
-            (toml, xml.replace("<vcpu>&#52;</vcpu>", ""), "has no <vcpu>"),
-            (
-                "[vm.win11]\nvcpus = 4\n",
-                xml.into(),
-                "vm.win11.memory_kib is missing",
+            row(
+                "a new tracked installer is a subject",
+                check,
+                vec![put("field/new.sh", format!("{plain}{marker}")), put("field/other.sh", plain), Edit::Git],
+                fail(format!("field/new.sh: duplicate # MIOS_INSTALLER_ROLE=overlay, already declared by {fhs}")),
             ),
-            ("[vm", xml.into(), "mios.toml:"),
+            row(
+                "a new tracked installer with its own role",
+                check,
+                vec![put("field/new.sh", "# MIOS_INSTALLER_ROLE=new\n"), Edit::Git],
+                unique(4),
+            ),
+            row(
+                "a tracked installer deleted",
+                check,
+                vec![Edit::Git, gone(fhs)],
+                fail(format!("{fhs}: tracked installer is absent from the worktree")),
+            ),
+            row(
+                "every tracked installer deleted",
+                check,
+                vec![Edit::Git, gone("automation"), gone(OCI_ARCHIVE_CONSUMER)],
+                fail(INSTALLER_FAMILY.map(|p| format!("{p}: tracked installer is absent from the worktree")).join("\n")),
+            ),
+            row("an installer this tree never had", check, vec![gone(fhs)], unique(2)),
+            row(
+                "an installer that cannot be read",
+                check,
+                vec![gone(fhs), put(format!("{fhs}/x"), "")],
+                fail(format!("{fhs}: Is a directory (os error 21)")),
+            ),
+            row(
+                "no installer at all",
+                check,
+                vec![gone("automation"), gone(OCI_ARCHIVE_CONSUMER)],
+                fail("unique installer role markers: no subjects examined"),
+            ),
+        ]
+    }
+
+    fn offline_rows() -> Vec<Row> {
+        let check: &'static dyn Check = &OfflineInstallCheck;
+        let network = |path: &str, line: usize, pull: &str| {
+            fail(format!(
+                "{path}:{line}: network pull in an offline installer: {pull}"
+            ))
+        };
+        let mut rows = vec![
+            row(
+                "archive install, and a URL in a comment",
+                check,
+                vec![],
+                pass("offline install without a network pull: 2 subject(s) examined"),
+            ),
+            row(
+                "archive source only in a comment",
+                check,
+                vec![swap(
+                    OCI_ARCHIVE_CONSUMER,
+                    "\"oci-archive:$rel\"",
+                    "\"$rel\"  # oci-archive:",
+                )],
+                fail(format!(
+                    "{OCI_ARCHIVE_CONSUMER}: executable code names no oci-archive: install source"
+                )),
+            ),
+            row(
+                "installer absent",
+                check,
+                vec![gone(OCI_ARCHIVE_CONSUMER)],
+                fail(format!("{OCI_ARCHIVE_CONSUMER}: {ABSENT}")),
+            ),
+            row(
+                "kickstart absent",
+                check,
+                vec![gone(OCI_KICKSTART)],
+                fail(format!("{OCI_KICKSTART}: {ABSENT}")),
+            ),
+        ];
+        for pull in [
+            "http://",
+            "https://",
+            "git clone",
+            "podman pull",
+            "skopeo copy docker://",
         ] {
-            let verdict = run(toml, &xml)?;
-            assert!(
-                matches!(verdict, Verdict::Fail(ref t) if t.contains(want)),
-                "{want}: {verdict:?}"
-            );
+            rows.push(row(
+                format!("installer runs {pull}"),
+                check,
+                vec![swap(
+                    OCI_ARCHIVE_CONSUMER,
+                    "LEGACY_ARCHIVE=",
+                    format!("{pull}x/y\nLEGACY_ARCHIVE="),
+                )],
+                network(OCI_ARCHIVE_CONSUMER, 4, pull),
+            ));
+            rows.push(row(
+                format!("kickstart runs {pull}"),
+                check,
+                vec![swap(
+                    OCI_KICKSTART,
+                    "bash /mnt",
+                    format!("{pull}x/y; bash /mnt"),
+                )],
+                network(OCI_KICKSTART, 2, pull),
+            ));
         }
-        fs::remove_file(root.join(WIN11_TEMPLATE))?;
-        assert!(matches!(
-            Win11VMTemplateCheck.run(&DriftCtx::new(root.into(), false)),
-            Verdict::Fail(_)
-        ));
-        Ok(())
+        rows
+    }
+
+    fn bib_rows() -> Vec<Row> {
+        let check: &'static dyn Check = &BIBConfigCheck;
+        let single = |bib: usize, total: usize, parsed: usize| {
+            pass(format!("{bib} of {total} Justfile recipe(s) run the image builder, each with exactly one /config.toml; {parsed} artifact recipe(s) parse"))
+        };
+        let mounts = |name: &str, n: usize| {
+            format!("recipe '{name}' mounts {n} /config.toml, must be exactly 1")
+        };
+        let recipe = |name: &str, flags: &str| {
+            format!("{name}:\n    podman run {flags} bootc-image-builder\n")
+        };
+        vec![
+            row("one mount", check, vec![], single(1, 2, 1)),
+            row("a second mount wins silently", check, vec![swap(JUSTFILE, " {{BIB}}", " -v\t./c2.toml:/config.toml {{BIB}}")], fail(mounts("iso", 2))),
+            row("a TOML and a JSON mount", check, vec![swap(JUSTFILE, " {{BIB}}", " -v ./c.json:/config.json:ro {{BIB}}")], fail(mounts("iso", 2))),
+            row("one JSON mount", check, vec![swap(JUSTFILE, "/config.toml:ro", "/config.json:ro")], single(1, 2, 1)),
+            row(
+                "every bad recipe and every bad artifact is named",
+                check,
+                vec![
+                    put(JUSTFILE, recipe("a", "-v x:/config.toml -v y:/config.toml") + &recipe("b", "-v x:/output")),
+                    put("config/artifacts/bib.toml", "= broken"),
+                    put("config/artifacts/raw.toml", b"\xff"),
+                ],
+                fail(format!("invalid TOML syntax in bib.toml; raw.toml unreadable: stream did not contain valid UTF-8; {}; {}", mounts("a", 2), mounts("b", 0))),
+            ),
+            row(
+                "recipes with parameters are judged on their own",
+                check,
+                vec![put(JUSTFILE, recipe("a", "-v x:/config.toml") + &recipe("@b size='1'", "-v x:/config.toml") + &recipe("c size='1' *rest", ""))],
+                fail(mounts("c", 0)),
+            ),
+            row(
+                "a setting's indented lines belong to no recipe",
+                check,
+                vec![put(JUSTFILE, "build:\n    podman build .\n\nBIB := (\n    \"bootc-image-builder\"\n)\n")],
+                single(0, 1, 1),
+            ),
+            row("no recipe runs the builder", check, vec![swap(JUSTFILE, "{{BIB}}", "x")], single(0, 2, 1)),
+            row("a Justfile without recipes", check, vec![put(JUSTFILE, "")], fail("Justfile holds no recipe -- nothing was compared")),
+            row("Justfile absent", check, vec![gone(JUSTFILE)], fail(format!("Justfile: {ABSENT}"))),
+            row(
+                "no artifact recipes",
+                check,
+                vec![gone(ISO), put("config/artifacts/README.md", "")],
+                fail("config/artifacts holds no *.toml recipes -- nothing was compared"),
+            ),
+            row("artifact directory absent", check, vec![gone("config")], fail(format!("config/artifacts: {ABSENT}"))),
+        ]
+    }
+
+    fn deploy_plane_rows() -> Vec<Row> {
+        let check: &'static dyn Check = &DeployPlaneCheck;
+        let wired = || {
+            pass("Deploy plane: kickstart exports, OCI install script, ventoy.json auto_install bindings and Fedora release all wired")
+        };
+        let unversioned =
+            || fail("mios.toml [versions].fedora is missing or not a Fedora release number");
+        let no_plugin =
+            || fail("ventoy.json: no \"auto_install\" plugin list (Ventoy ignores any other key)");
+        let unbound = |iso: &str, template: &str| {
+            fail(format!(
+                "ventoy.json: auto_install does not bind {iso} to {template}"
+            ))
+        };
+        let no_repo = || fail("mios-kickstart.cfg: no BOOTSTRAP_REPO / MIOS_REPO offline override");
+        let entry = |image: &str, template: &str| {
+            swap(
+                VENTOY,
+                "[{",
+                format!("[{{\"image\":\"/{image}\",\"template\":\"/ventoy/{template}\"}},{{"),
+            )
+        };
+        vec![
+            row("a templated base image", check, vec![], wired()),
+            row(
+                "kickstart names another release",
+                check,
+                vec![swap(TOML, "\"45\"", "\"46\"")],
+                fail("mios-kickstart.cfg: Fedora-Server-45 does not match [versions].fedora = 46"),
+            ),
+            row(
+                "ventoy.json names another release twice",
+                check,
+                vec![entry("Fedora-Server-44.iso", "a.cfg"), entry("Fedora-Server-44-x.iso", "a.cfg")],
+                fail("ventoy.json: Fedora-Server-44 does not match [versions].fedora = 45"),
+            ),
+            row("the release is itself a placeholder", check, vec![swap(TOML, "\"45\"", "\"{fedora_release}\"")], unversioned()),
+            row("the release is absent", check, vec![swap(TOML, "fedora = \"45\"\n", "")], unversioned()),
+            row("the SSOT is absent", check, vec![gone(TOML)], unversioned()),
+            row("an inert plugin key", check, vec![swap(VENTOY, "auto_install", "kickstart")], no_plugin()),
+            row("a misspelt plugin key", check, vec![swap(VENTOY, "auto_install", "autoinstall")], no_plugin()),
+            row("ventoy.json is not an object", check, vec![put(VENTOY, "[]")], no_plugin()),
+            row("the image installer's template is swapped", check, vec![swap(VENTOY, "mios-oci-install.ks", "x.ks")], unbound("MiOS.iso", "mios-oci-install.ks")),
+            row("the server installer's template is swapped", check, vec![swap(VENTOY, "mios-kickstart.cfg", "other.cfg")], unbound("Fedora-Server.iso", "mios-kickstart.cfg")),
+            row("one right binding among several is enough", check, vec![entry("Fedora-Server.iso", "other.cfg")], wired()),
+            row("ventoy.json does not parse", check, vec![swap(VENTOY, "]}", "]}{")], Want::Says(vec!["ventoy.json: unparseable: "])),
+            row(
+                "no root merge export",
+                check,
+                vec![swap(KICKSTART, "MIOS_FHS_TOTAL_ROOT_MERGE=1", "")],
+                fail("mios-kickstart.cfg: no MIOS_FHS_TOTAL_ROOT_MERGE=1 export"),
+            ),
+            row("no bootstrap repository override", check, vec![swap(KICKSTART, "BOOTSTRAP_REPO", "")], no_repo()),
+            row("no system repository override", check, vec![swap(KICKSTART, "MIOS_REPO", "")], no_repo()),
+            row(
+                "every deploy file absent",
+                check,
+                vec![gone("usr/share/mios/ventoy")],
+                fail(format!("mios-kickstart.cfg unreadable: {ABSENT}; mios-oci-install.ks unreadable: {ABSENT}; ventoy.json unreadable: {ABSENT}")),
+            ),
+        ]
+    }
+
+    fn oci_archive_rows() -> Vec<Row> {
+        let check: &'static dyn Check = &OCIArchivePathCheck;
+        let no_key = || {
+            fail("[field.data_partition].image_archive is missing from usr/share/mios/mios.toml")
+        };
+        let unread = |path: &str| {
+            format!("{path} does not read [field.data_partition].image_archive in executable code")
+        };
+        let mut rows = vec![
+            row("resolved through the SSOT", check, vec![], pass("oci-archive producers and consumer resolve [field.data_partition].image_archive")),
+            row(
+                // The key survives only in a comment and an error message.
+                "a producer writes the literal archive",
+                check,
+                vec![put(STAGER, "# reads [field.data_partition].image_archive\necho \"[field.data_partition].image_archive unset\"\nARCHIVE_REL=x  # was image_archive\nDEST_TAR=\"/mnt/mios-repo/mios-latest.tar\"\n")],
+                fail(format!("{}; producer {STAGER} writes the literal archive path /mnt/mios-repo/mios-latest.tar instead of MiOS-Data/<[field.data_partition].image_archive>", unread(STAGER))),
+            ),
+            row(
+                "the consumer reads another key",
+                check,
+                vec![swap(OCI_ARCHIVE_CONSUMER, "image_archive", "image_archives")],
+                fail(unread(OCI_ARCHIVE_CONSUMER)),
+            ),
+            row("the key absent", check, vec![swap(TOML, "image_archive = \"images/mios-latest.tar\"\n", "")], no_key()),
+            row("the key empty", check, vec![swap(TOML, "images/mios-latest.tar", " ")], no_key()),
+            row("the SSOT absent", check, vec![gone(TOML)], fail(format!("{TOML} unreadable: {ABSENT}"))),
+            row("the SSOT does not parse", check, vec![put(TOML, "[field")], Want::Says(vec!["usr/share/mios/mios.toml does not parse: "])),
+        ];
+        for path in OCI_ARCHIVE_PRODUCERS
+            .into_iter()
+            .chain([OCI_ARCHIVE_CONSUMER])
+        {
+            rows.push(row(
+                format!("{path} absent"),
+                check,
+                vec![gone(path)],
+                fail(format!("oci-archive subject {path} unreadable ({ABSENT}) -- a tracked deliverable is missing, so this check cannot run")),
+            ));
+        }
+        rows
+    }
+
+    fn win11_rows() -> Vec<Row> {
+        let check: &'static dyn Check = &Win11VMTemplateCheck;
+        let projected =
+            || pass("Win11 VM template values projected from [vm.win11]: 2 subject(s) examined");
+        let malformed = |why: &str| fail(format!("{WIN11_TEMPLATE} is not well-formed XML: {why}"));
+        vec![
+            row("values match", check, vec![], projected()),
+            row("a value the SSOT holds as text", check, vec![swap(TOML, "= 2048", "= \"2048\"")], projected()),
+            row(
+                "both values drift",
+                check,
+                vec![swap(TOML, "= 2048", "= 1"), swap(TOML, "vcpus = 4", "vcpus = 2")],
+                fail("Memory in template (2048) does not match [vm.win11].memory_kib SSOT (1)\nvCPUs in template (4) does not match [vm.win11].vcpus SSOT (2)"),
+            ),
+            row("junk after the document", check, vec![swap(WIN11_TEMPLATE, "</domain>\n", "</domain>\n<x>unclosed")], malformed("line 8: junk after the document element")),
+            row("an element never closed", check, vec![swap(WIN11_TEMPLATE, "</domain>\n", "")], malformed("line 7: <domain> is never closed")),
+            row(
+                "no vcpu element of its own",
+                check,
+                vec![swap(WIN11_TEMPLATE, "<vcpu>&#52;</vcpu>", "")],
+                fail(format!("{WIN11_TEMPLATE} has no <vcpu>, so [vm.win11].vcpus (4) is not projected")),
+            ),
+            row(
+                "an empty element",
+                check,
+                vec![swap(WIN11_TEMPLATE, "<vcpu>&#52;</vcpu>", "<vcpu/>")],
+                fail("vCPUs in template () does not match [vm.win11].vcpus SSOT (4)"),
+            ),
+            row("an SSOT key absent", check, vec![swap(TOML, "memory_kib = 2048\n", "")], fail("SSOT vm.win11.memory_kib is missing")),
+            row("the SSOT does not parse", check, vec![put(TOML, "[vm")], Want::Says(vec!["mios.toml: "])),
+            row("the SSOT absent", check, vec![gone(TOML)], fail(format!("{TOML}: {ABSENT}"))),
+            row("the template absent", check, vec![gone(WIN11_TEMPLATE)], fail(format!("{WIN11_TEMPLATE}: {ABSENT}"))),
+        ]
+    }
+
+    #[test]
+    fn deploy_checks_report_exactly_the_planted_drift() {
+        let mut rows = installer_rows();
+        rows.extend(offline_rows());
+        rows.extend(bib_rows());
+        rows.extend(deploy_plane_rows());
+        rows.extend(oci_archive_rows());
+        rows.extend(win11_rows());
+        judge(&clean(), &rows);
     }
 
     #[test]
     fn xml_accepts_well_formed_and_refuses_each_kind_of_damage() {
-        for good in [
+        let good = [
             "<a/>",
             "\u{feff}<?xml version='1.0'?><?pi x?><a b='>' c=\"'\"><![CDATA[<&]]>&lt;&#x41;</a >\n<!-- end -->",
             "<p:a xmlns:p='u' p:b='1' b='2' xml:lang='en'><p:c/></p:a>",
-        ] {
-            assert!(xml::root_children(good).is_ok(), "{good}");
-        }
-        for bad in [
+        ];
+        let bad = [
             "",
             "text",
             "<a>",
@@ -1013,6 +1174,7 @@ mod tests {
             "<a b/>",
             "<a b='1'c='2'/>",
             "<a b='1' b='2'/>",
+            "<a xmlns:p='u' xmlns:p='v'/>",
             "<a b='<'/>",
             "<a>&nbsp;</a>",
             "<a>& b</a>",
@@ -1032,8 +1194,17 @@ mod tests {
             "<?xml encoding='UTF-8'?><a/>",
             "<a>\u{1}</a>",
             "<!-- <a/>",
-        ] {
-            assert!(xml::root_children(bad).is_err(), "{bad}");
-        }
+        ];
+        let accepted = good
+            .iter()
+            .map(|text| (*text, xml::root_children(text).map(drop)));
+        let refused = bad.iter().map(|text| {
+            let result = match xml::root_children(text) {
+                Ok(_) => Err("damaged, but accepted".to_owned()),
+                Err(_) => Ok(()),
+            };
+            (*text, result)
+        });
+        report(accepted.chain(refused));
     }
 }
