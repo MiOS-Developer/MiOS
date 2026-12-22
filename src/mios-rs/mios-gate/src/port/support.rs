@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub const SSOT: &str = "usr/share/mios/mios.toml";
 
@@ -295,6 +296,15 @@ pub fn port_keys(ssot: &toml::Value) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// Python's `str.isprintable()` for one character other than the space.
+fn printable(c: char) -> bool {
+    static HIDDEN: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let hidden = HIDDEN.get_or_init(|| regex::Regex::new(r"[\p{C}\p{Z}]").ok());
+    hidden
+        .as_ref()
+        .is_some_and(|h| !h.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
 /// Python's `repr(str)`.
 pub fn repr_str(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') {
@@ -313,8 +323,14 @@ pub fn repr_str(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
+            c if !c.is_ascii() || c.is_ascii_control() => {
+                let code = c as u32;
+                match (printable(c), code) {
+                    (true, _) => out.push(c),
+                    (_, 0..=0xff) => out.push_str(&format!("\\x{code:02x}")),
+                    (_, 0x100..=0xffff) => out.push_str(&format!("\\u{code:04x}")),
+                    _ => out.push_str(&format!("\\U{code:08x}")),
+                }
             }
             c => out.push(c),
         }
@@ -402,5 +418,10 @@ mod tests {
             .unwrap()
             .into();
         assert_eq!(repr(&v), "{'a': [1, 2.0, True, \"it's\"]}");
+        let odd = "caf\u{e9}\u{a0}\u{200b}\u{e0b0}\u{f0001}\u{1f600}\u{1f}";
+        assert_eq!(
+            repr_str(odd),
+            "'caf\u{e9}\\xa0\\u200b\\ue0b0\\U000f0001\u{1f600}\\x1f'"
+        );
     }
 }
