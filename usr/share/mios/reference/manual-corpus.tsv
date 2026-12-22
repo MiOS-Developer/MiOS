@@ -27664,7 +27664,6 @@ tools/native/mios-inputd/src/nested.rs			1	21	ff4146062ee5	STAY	local-scoped		0	
 tools/native/mios-inputd/src/osk.rs			1	19	0a8ce9375a5a	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			2	18	0b62247c7830	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	6	109082916b40	STAY	local-scoped		0				0
-tools/native/mios-inputd/src/osk.rs			1	16	119e8f7b281c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	11	13c22f4ab4dc	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			3	49	1a5d14792919	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/osk.rs			2	30	1d650341066e	STAY	midsize-why		0				0
@@ -27686,13 +27685,11 @@ tools/native/mios-inputd/src/osk.rs			1	7	51d964bba3d3	STAY	inline-scoped		0				
 tools/native/mios-inputd/src/osk.rs			1	21	520b32ecb3ee	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	9	52fe6612acd6	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			2	37	562ae09d151f	STAY	midsize-why		0				0
-tools/native/mios-inputd/src/osk.rs			2	25	5acfb2b7ab13	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	11	5ba08283912c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	7	5c0133c33f74	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	18	6086ab5db9b4	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	5	642e49700069	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	18	68dfc8197957	STAY	local-scoped		0				0
-tools/native/mios-inputd/src/osk.rs			1	11	6d6350f5628d	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	17	6d66b7cc285e	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	16	74b8eedcb2c6	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	8	767f375a9d75	STAY	local-scoped		0				0
@@ -27703,7 +27700,6 @@ tools/native/mios-inputd/src/osk.rs			1	4	8176f735158c	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			4	62	82d59cedb489	MIGRATE	narrative-history		0				0
 tools/native/mios-inputd/src/osk.rs			1	17	90b7cb95106d	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			7	98	9b48066a5a6f	MIGRATE_HEADER	overlong-hint		0				0
-tools/native/mios-inputd/src/osk.rs			7	135	9e6f9f6035da	MIGRATE	narrative-rationale		0				0
 tools/native/mios-inputd/src/osk.rs			1	6	9e8c2dcedc6f	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	10	a08f4aaa9a20	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	10	a237677520ba	STAY	local-scoped		0				0
@@ -27717,7 +27713,6 @@ tools/native/mios-inputd/src/osk.rs			1	16	b7729161c3a6	STAY	local-scoped		0				
 tools/native/mios-inputd/src/osk.rs			2	37	b85e428e2817	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/osk.rs			1	15	b8cbe47ce617	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	12	ba5a4a2f44d6	STAY	local-scoped		0				0
-tools/native/mios-inputd/src/osk.rs			2	30	bb2bc99e2f37	STAY	midsize-why		0				0
 tools/native/mios-inputd/src/osk.rs			1	6	bb7c45506cc5	STAY	local-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	9	bc1276826441	STAY	inline-scoped		0				0
 tools/native/mios-inputd/src/osk.rs			1	15	bc300f80fb44	STAY	local-scoped		0				0
