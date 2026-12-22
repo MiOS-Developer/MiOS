@@ -260,7 +260,14 @@ fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
 /// `json.loads(text)`, with Python's error text. What a `Value` cannot hold changes: NaN and infinities become null, a
 /// lone surrogate U+FFFD.
 pub fn loads(text: &str) -> Result<Value, String> {
-    let value = Json::parse(text).map_err(|e| e.to_string())?;
+    let value = match Json::parse_exact(text) {
+        Ok(value) => value,
+        Err(_) => match serde_json::from_str(text) {
+            // `Json` has no whole number above i64::MAX.
+            Ok(value) => return Ok(value),
+            Err(_) => Json::parse(text).map_err(|e| e.to_string())?,
+        },
+    };
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 
@@ -327,6 +334,7 @@ mod tests {
     fn a_body_is_read_as_python_reads_it() {
         for (body, value) in [
             (&b"\xef\xbb\xbf{\"a\": -0}"[..], json!({"a": 0})),
+            (b"12345678901234567890", json!(12345678901234567890u64)),
             (b"\xff\xfe[\x001\0]\0", json!([1])),
             (b"\0[\x001\0]", json!([1])),
             (b"[\0\0\0]\0\0\0", json!([])),

@@ -56,7 +56,7 @@ impl CrlStore {
 }
 
 fn read_document(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    py::loads(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// The current list, read again when the file changed; without a readable file, the last one or an empty one.
@@ -224,6 +224,8 @@ mod tests {
         assert!(load_crl(&app).is_revoked("a"));
         assert_eq!(crl_persist_revoke(&app, &ids(&["b"])).unwrap(), 1);
         assert!(load_crl(&app).is_revoked("b") && !load_crl(&app).is_revoked("a"));
+        std::fs::write(&path, r#"{"revoked": ["c"], "made": NaN}"#).unwrap();
+        assert!(load_crl(&app_at(&path)).is_revoked("c"));
     }
 
     #[test]
