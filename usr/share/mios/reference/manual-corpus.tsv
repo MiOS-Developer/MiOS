@@ -11771,9 +11771,11 @@ tests/test-blade-port-wiring.py			1	12	a2bfda70c6c7	STAY	local-scoped		0				0
 tests/test-blade-port-wiring.py			4	106	a465d8523eef	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-blade-port-wiring.py			1	11	a9cf0065ef6a	STAY	local-scoped		0				0
 tests/test-blade-port-wiring.py			2	20	ac345d29fbb2	STAY	local-scoped		0				0
+tests/test-blade-port-wiring.py			4	46	bfb97e6dd336	STAY	midsize-why		0				0
 tests/test-blade-port-wiring.py			1	13	d447a401a8a5	STAY	local-scoped		0				0
 tests/test-blade-port-wiring.py			1	11	d79e3474f5a9	STAY	local-scoped		0				0
 tests/test-blade-port-wiring.py			1	12	d8d686f47bf4	STAY	local-scoped		0				0
+tests/test-blade-port-wiring.py			1	6	f12198473536	STAY	local-scoped		0				0
 tests/test-blade-port-wiring.py			1	5	fc1999f42949	STAY	inline-scoped		0				0
 tests/test-blade-port-wiring.py			2	26	fe115ce229ef	MIGRATE	fat-inline-narrative	note	0				0
 tests/test-blade-reachability.sh			3	42	1117548b250f	STAY	midsize-why		0				0
@@ -14138,6 +14140,7 @@ tests/test-hypr3d-room-input.py			1	12	1bccb95d35ae	STAY	local-scoped		0				0
 tests/test-hypr3d-room-input.py			4	63	259e3945620e	MIGRATE	narrative-rationale		0				0
 tests/test-hypr3d-room-input.py			1	17	3644f07b96d7	STAY	local-scoped		0				0
 tests/test-hypr3d-room-input.py			2	32	54ab7a588436	STAY	midsize-why		0				0
+tests/test-hypr3d-room-input.py			1	19	6abe4020cb49	STAY	local-scoped		0				0
 tests/test-hypr3d-room-input.py			1	10	8e920ee4ac3e	STAY	local-scoped		0				0
 tests/test-hypr3d-room-input.py			6	70	c468d2340aad	STAY	ai-header		0				0
 tests/test-hypr3d-room-input.py			1	15	d43671721c13	STAY	local-scoped		0				0
@@ -14552,6 +14555,7 @@ tests/test-inputd-nav.py			2	34	3fdbd1453bad	MIGRATE	fat-inline-narrative	note	0
 tests/test-inputd-nav.py			1	17	4d0dac4d82c5	STAY	local-scoped		0				0
 tests/test-inputd-nav.py			1	10	620dfbe2fac7	STAY	local-scoped		0				0
 tests/test-inputd-nav.py			1	18	7e5e9686ffd4	STAY	local-scoped		0				0
+tests/test-inputd-nav.py			1	20	85313cf9c41f	STAY	local-scoped		0				0
 tests/test-inputd-nav.py			4	62	8fa46cd7c6e2	MIGRATE	narrative-rationale		0				0
 tests/test-inputd-nav.py			1	15	9107ed5283bd	STAY	local-scoped		0				0
 tests/test-inputd-nav.py			1	14	9a882a9cc94b	STAY	local-scoped		0				0
@@ -39169,6 +39173,7 @@ usr/lib/systemd/system/k3s-agent.service			3	52	c6d4defd72a0	STAY	ai-header		0		
 usr/lib/systemd/system/k3s-agent.service			2	16	caa23073a3a0	STAY	local-scoped		0				0
 usr/lib/systemd/system/k3s-agent.service			1	11	d31918e01c68	STAY	local-scoped		0				0
 usr/lib/systemd/system/k3s.service			2	26	0f37de0307a1	STAY	ai-header		0				0
+usr/lib/systemd/system/k3s.service			4	54	1fa6f462dca8	STAY	midsize-why		0				0
 usr/lib/systemd/system/k3s.service			2	20	7fbd4920cecf	STAY	local-scoped		0				0
 usr/lib/systemd/system/k3s.service			1	8	b04d6f881f78	STAY	local-scoped		0				0
 usr/lib/systemd/system/k3s.service			4	30	b23cd1306ea2	STAY	midsize-why		0				0
@@ -51119,6 +51124,7 @@ usr/share/mios/mios.toml			11	144	65c427266e5b	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			1	31	65d2e18d7120	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	4	65d741b191de	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	9	65e97e4d9de9	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			2	32	65f09a695dc3	MIGRATE	fat-inline-narrative	note	0				0
 usr/share/mios/mios.toml			3	55	65f91c03894a	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	12	66266f64c407	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	664e4a67fb65	STAY	inline-scoped		0				0
@@ -52559,6 +52565,7 @@ usr/share/mios/mios.toml			1	31	a25311b432c1	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	a25751d7af3c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	a257884bd79c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	22	a26976742a7b	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	57	a2b7597e2c03	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	10	a2bc5283b909	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			5	47	a2c2c561e2a5	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	9	a2d1242f3a44	STAY	inline-scoped		0				0
