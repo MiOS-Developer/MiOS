@@ -16,6 +16,7 @@ use std::{
 pub const TOOLS: &[crate::Tool] = &[("mios-suggestion-refresh", main)];
 
 const PG_QUERY: &str = "/usr/libexec/mios/mios-pg-query";
+const REPAIR: &str = "/usr/libexec/mios/mios-owui-apply-system-prompt";
 const CATALOG: [&str; 2] = ["/usr/share/mios/mios.toml", "/etc/mios/mios.toml"];
 const BASELINE: [&str; 8] = [
     "Show me the dashboard",
@@ -136,18 +137,19 @@ fn row_is_current(rows: &[Json]) -> bool {
 
 /// Open WebUI refuses every message while its stored row for the MiOS model is missing or names a
 /// provider id an update has changed, and first boot repairs that row only once.
-fn repair_model_row(db: &str, model_id: &str) -> Outcome<()> {
+fn repair_model_row(
+    rows: impl FnOnce(&str) -> Outcome<Vec<Json>>,
+    model_id: &str,
+    program: &str,
+) -> Outcome<()> {
     let id = model_id.replace('\'', "''");
     let sql = format!("SELECT base_model_id FROM model WHERE id = '{id}'");
-    let rows = webui(db, &sql)?;
+    let rows = rows(&sql)?;
     if model_id.is_empty() || row_is_current(&rows) {
         return Ok(());
     }
     let done = run(
-        &[
-            "/usr/libexec/mios/mios-owui-apply-system-prompt",
-            "--identity-only",
-        ],
+        &[program, "--identity-only"],
         None,
         Some(Duration::from_secs(300)),
     )?;
@@ -379,7 +381,8 @@ fn refresh(num: i64, dry_run: bool, limit: Duration) -> i32 {
     let doc = readable_config();
     let db = var("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db");
     if !dry_run {
-        if let Err(e) = repair_model_row(&db, &text_at(&doc, "owui.model_id")) {
+        let rows = |sql: &str| webui(&db, sql);
+        if let Err(e) = repair_model_row(rows, &text_at(&doc, "owui.model_id"), REPAIR) {
             eprintln!("  model row not repaired: {e}");
         }
     }
@@ -674,5 +677,36 @@ mod tests {
             seen[2],
             r#"/api/v1/configs/suggestions Bearer k {"suggestions":[{"title":["Open maps",""],"content":"Open maps"}]}"#
         );
+    }
+
+    #[test]
+    fn from_test_owui_tool_visibility() {
+        use std::os::unix::fs::PermissionsExt;
+        const QUERY: &str = "import json, sqlite3, sys
+db = sqlite3.connect(':memory:')
+db.executescript(sys.argv[1])
+print(json.dumps([{'base_model_id': row[0]} for row in db.execute(sys.argv[2])]))";
+        for (rows, repairs) in [
+            ("('m','MiOS AI')", "1 --identity-only\n"),
+            ("('MiOS AI',NULL)", "1 --identity-only\n"),
+            ("('m',NULL), ('other','MiOS AI')", ""),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("repair");
+            std::fs::write(&program, "#!/bin/sh\necho \"$#\" \"$@\" >>\"$0.ran\"\n").unwrap();
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+            let tables =
+                format!("CREATE TABLE model(id, base_model_id); INSERT INTO model VALUES {rows};");
+            let query = |sql: &str| {
+                let done = run(&["python3", "-I", "-c", QUERY, &tables, sql], None, None)?;
+                match Json::parse(&String::from_utf8(done.stdout)?)? {
+                    Json::List(rows) => Ok(rows),
+                    _ => Err("no rows".into()),
+                }
+            };
+            repair_model_row(query, "m", program.to_str().unwrap()).unwrap();
+            let ran = std::fs::read_to_string(dir.path().join("repair.ran"));
+            assert_eq!(ran.unwrap_or_default(), repairs, "{rows}");
+        }
     }
 }

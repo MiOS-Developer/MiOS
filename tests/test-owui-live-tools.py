@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic tests for the Open WebUI live tool fixes: the agent-pipe dispatch client, structured desktop dispatch, Windows launch resolution and app listing.
-# AI-related: usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-apps
+# AI-related: usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-apps, usr/libexec/mios/mios-owui-install-pipe, usr/share/mios/mios.toml
 """Unit tests for MiOS Open WebUI live tool fixes:
 - the agent-pipe /v1/dispatch client of both Open WebUI tools (mios_verbs.py and
   mios_computer_use.py): the signed-in person and chat, refusals, timeouts
 - list_windows / screen_layout dispatch & unwrapping
 - mios-apps syntax, JSONL escaping, and --category filtering
+- the shipped settings and first-boot steps that put MiOS AI within reach
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -2052,6 +2054,58 @@ class WindowsFindAndGuiDispatchTests(unittest.TestCase):
                 [ln for ln in r_fail.stdout.splitlines() if ln.startswith("  flatpak: ")],
                 [],
             )
+
+
+class ShippedSetupTests(unittest.TestCase):
+    """What a person at the machine opens, and what first boot installs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.config = tomllib.loads((REPO / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
+        cls.web_ui = dict(row.strip('"').split("=", 1)
+                          for row in cls.config["containers"]["mios-open-webui"]["Container"]["Environment"])
+
+    def test_mios_ai_has_a_pinned_launcher_that_opens_the_chat(self):
+        launchers = self.config["desktop"]["launchers"]
+        chat = [name for name, entry in launchers.items() if entry["title"] == "MiOS AI"]
+        self.assertEqual([launchers[name]["port_key"] for name in chat], ["open_webui"])
+        self.assertIn(chat[0], self.config["theme"]["shell"]["dock_pinned"])
+        # GET /v1 on the Hermes gateway is a bare 404.
+        self.assertEqual([name for name, entry in launchers.items()
+                          if str(entry.get("path", "")).rstrip("/").endswith("/v1")], [])
+
+    def test_the_web_ui_uses_the_local_endpoint_for_chat_and_speech(self):
+        base = self.web_ui["OPENAI_API_BASE_URL"]
+        self.assertIn("${MIOS_PORTS_AGENT_PIPE", base)
+        self.assertTrue(base.endswith("/v1"))
+        self.assertEqual(self.web_ui.get("AUDIO_STT_ENGINE"), "openai")
+        self.assertEqual(self.web_ui.get("AUDIO_STT_OPENAI_API_BASE_URL"), base)
+        self.assertEqual(self.web_ui.get("ENABLE_OLLAMA_API"), "false")
+        self.assertIn("OLLAMA_BASE_URL", self.web_ui)   # the operator's address stays editable while it is off
+
+    def test_the_terminal_coding_assistant_reaches_the_local_models(self):
+        for path in ("usr/share/mios/opencode/opencode.json", "etc/mios/opencode/opencode.json"):
+            with self.subTest(path=path):
+                address = json.loads((REPO / path).read_text(encoding="utf-8"))["provider"]["local"]["options"]["baseURL"]
+                self.assertEqual(address, f"http://localhost:{self.config['ports']['llm_light']}/v1")
+
+    def test_compatibility_installer_delegates_and_firstboot_retains_native_tools(self):
+        script = (REPO / "usr/libexec/mios/mios-owui-install-pipe").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as td:
+            stub, projected = Path(td) / "canonical-helper", Path(td) / "compat-installer"
+            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 7\n', encoding="utf-8")
+            stub.chmod(0o755)
+            projected.write_text(script.replace("/usr/libexec/mios/mios-owui-apply-system-prompt", str(stub)),
+                                 encoding="utf-8")
+            run = subprocess.run(["bash", str(projected), "--identity-plan"], capture_output=True, text=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout.strip()), (7, "--identity-plan"), run.stderr)
+        self.assertNotIn("api_key", script)
+        self.assertNotIn("sqlite3", script)
+        firstboot = (REPO / "usr/libexec/mios/mios-hermes-firstboot").read_text(encoding="utf-8")
+        self.assertLess(firstboot.index("if [[ -x /usr/libexec/mios/mios-owui-bootstrap-admin"),
+                        firstboot.index("if [[ -x /usr/libexec/mios/mios-owui-install-pipe"))
+        for name in ("mios-owui-install-tools", "mios-owui-install-computer-use"):
+            self.assertIn(name, firstboot)
 
 
 class M4bLiveToolFixTests(unittest.TestCase):

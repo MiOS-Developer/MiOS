@@ -292,14 +292,18 @@ def gateway_url(stack: Stack, **extra) -> subprocess.CompletedProcess:
     return run_py(code, stack.env(**extra))
 
 
-def web_search_cli(stack: Stack, **extra) -> subprocess.CompletedProcess:
-    """mios-web-search, compiled into miosd; a checkout without a build skips."""
-    r = run(["bash", _MIOSD_SH, "mios-web-search", "-n", "1", "--timeout", "5", "probe"], stack.env(**extra))
+def run_miosd(stack: Stack, *args: str, **extra) -> subprocess.CompletedProcess:
+    """A tool compiled into miosd; a checkout without a build skips."""
+    r = run(["bash", _MIOSD_SH, *args], stack.env(**extra))
     if r.returncode == 127:
         if _REQUIRE_TOOLS:
             raise AssertionError(r.stderr)
         raise unittest.SkipTest(r.stderr.strip())
     return r
+
+
+def web_search_cli(stack: Stack, **extra) -> subprocess.CompletedProcess:
+    return run_miosd(stack, "mios-web-search", "-n", "1", "--timeout", "5", "probe", **extra)
 
 
 def web_search_url(stack: Stack, port: int, **extra) -> str:
@@ -326,13 +330,41 @@ def portal_port(stack: Stack, **extra) -> subprocess.CompletedProcess:
 
 
 def owui_query(stack: Stack, **extra) -> tuple[subprocess.CompletedProcess, str | None]:
-    # Endpoint projection is independent of OWUI's private database layout.
-    # Authenticated API application has dedicated tests beside the helper.
-    helper = os.path.join(_LIBEXEC, "mios-owui-apply-websearch")
-    code = f"import json,runpy; m=runpy.run_path({helper!r}); print(json.dumps(m['searxng_query_url']()))"
-    r = run_py(code, stack.env(**extra))
-    url = json.loads(r.stdout) if r.returncode == 0 else None
-    return r, url
+    """The SearXNG address that mios-owui-apply-websearch gives a loopback Open WebUI. The module's own
+    tests check the rest of its authenticated API."""
+    web = {"ENABLE_WEB_SEARCH": False, "WEB_SEARCH_ENGINE": "", "SEARXNG_QUERY_URL": ""}
+
+    class OpenWebUi(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 -- stdlib hook name
+            sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            signin = self.path == "/api/v1/auths/signin"
+            allowed = self.headers.get("Authorization") == (None if signin else "Bearer t")
+            if allowed and self.path == "/api/v1/retrieval/config/update":
+                web.update(json.loads(sent)["web"])
+            body = json.dumps({"token": "t", "role": "admin"} if signin else {"web": web}).encode()
+            self.send_response(200 if allowed else 403)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET  # noqa: N815 -- stdlib hook name
+
+        def log_message(self, *_args):
+            pass
+
+    # The sign-in is a fixture of this helper: a drop-in keeps the case's own layers as they are.
+    with open(os.path.join(stack.tmp, "host.d", "owui.toml"), "w", encoding="utf-8") as fh:
+        fh.write('[identity]\nemail = "operator@example.invalid"\ndefault_password = "fixture-password"\n'
+                 '[owui.accounts]\nsignin_secret = "/nonexistent/open-webui-signin.env"\n')
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OpenWebUi)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        r = run_miosd(stack, "mios-owui-apply-websearch",
+                      MIOS_URLS_OPEN_WEBUI=f"http://127.0.0.1:{server.server_port}", **extra)
+    finally:
+        server.shutdown()
+        server.server_close()
+    return r, web["SEARXNG_QUERY_URL"] or None
 
 
 def show_image(stack: Stack, env_file: str) -> subprocess.CompletedProcess:
@@ -1871,7 +1903,7 @@ class TestScanner(Base):
         paths = set(scanned_paths(_ROOT))
         for rel in ("usr/share/mios/mios.toml", "usr/lib/mios/gateway-agent/tool_registry.py",
                     "src/mios-rs/mios-runtime/src/port/mios_web_search.rs", "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-                    "usr/libexec/mios/mios-owui-apply-websearch", "usr/libexec/mios/mios-show-image",
+                    "src/mios-rs/mios-runtime/src/port/mios_owui_accounts.rs", "usr/libexec/mios/mios-show-image",
                     "usr/libexec/mios/mios-launch", "usr/libexec/mios/mios-apps",
                     "usr/lib/systemd/system/hermes-worker.service",
                     "usr/lib/systemd/system/mios-firewall-ports.service",
@@ -1998,8 +2030,8 @@ class TestScanner(Base):
              'searxng_url               = "http://mios-searxng:8080"', "stale-hostname"),
             ("usr/share/mios/hermes/config.yaml", "    provider: searxng\n",
              "    provider: searxng\n    base_url: http://mios-searxng:8080\n", "stale-hostname"),
-            ("usr/libexec/mios/mios-owui-apply-websearch", 'endpoint.rstrip("/") + "/search?q=<query>"',
-             '"http://host.containers.internal:8800/search?q=<query>"', "bridge-route"),
+            ("usr/libexec/mios/mios-show-image", 'PROBE_LIST="${MIOS_URLS_SEARXNG%/}"',
+             'PROBE_LIST="http://host.containers.internal:8800"  # searxng', "bridge-route"),
             ("automation/72-hermes-agent.sh", "(the local self-hosted instance at SEARXNG_URL, port key searxng)",
              "(local self-hosted instance at mios-searxng:8888)", "stale-hostname"),
         ):

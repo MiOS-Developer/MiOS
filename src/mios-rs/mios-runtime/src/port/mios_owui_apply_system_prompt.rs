@@ -119,22 +119,23 @@ fn main(args: &[String]) -> i32 {
 }
 
 fn workspace(prompt: PathBuf, write: bool) -> Res<String> {
-    let model_id = setting("MIOS_OWUI_MODEL_ID")?;
-    ensure(
-        !model_id.contains(char::is_whitespace),
-        "workspace model ID contains whitespace",
-    )?;
-    let wanted = Workspace {
-        display: setting("MIOS_OWUI_DISPLAY_NAME")?,
-        legacy_id: setting("MIOS_AI_AGENT_MODEL")?,
-        endpoint: setting("MIOS_AI_ENDPOINT")?,
-        db: env::var("MIOS_OWUI_DB").unwrap_or_else(|_| DB.into()),
-        pipe: PIPE.into(),
-        shipped: &SHIPPED_PIPES,
-        model_id,
-        prompt,
-    };
+    let wanted = Workspace::from(setting, prompt)?;
     wanted.seed(&OpenWebUi::sign_in(true)?, write)
+}
+
+/// The operator's own session at `base`.
+fn password_session(base: String, data: &toml::Value) -> Outcome<(String, Json)> {
+    let password = surface_password("owui", data)?.value;
+    if password.is_empty() || password == RANDOM_OPT_IN {
+        return Err(wrong("existing Open WebUI credential unavailable").into());
+    }
+    let email = at(data, "identity.email").and_then(toml::Value::as_str);
+    let email = email.ok_or_else(|| wrong("identity.email is not set"))?;
+    let form = dict([("email", string(email)), ("password", Json::Str(password))]);
+    let token = String::new();
+    let session = OpenWebUi { base, token };
+    let answer = session.request("/api/v1/auths/signin", Some(&form))?;
+    Ok((session.base, answer))
 }
 
 struct OpenWebUi {
@@ -146,19 +147,7 @@ impl OpenWebUi {
     /// Both commands need a session; only the workspace one insists that it is an administrator's.
     fn sign_in(as_admin: bool) -> Res<Self> {
         let with_password = || -> Outcome<(String, Json)> {
-            let base = setting("MIOS_URLS_OPEN_WEBUI")?;
-            let data = operator_load()?.data;
-            let password = surface_password("owui", &data)?.value;
-            if password.is_empty() || password == RANDOM_OPT_IN {
-                return Err(wrong("existing Open WebUI credential unavailable").into());
-            }
-            let email = at(&data, "identity.email").and_then(toml::Value::as_str);
-            let email = email.ok_or_else(|| wrong("identity.email is not set"))?;
-            let form = dict([("email", string(email)), ("password", Json::Str(password))]);
-            let token = String::new();
-            let session = OpenWebUi { base, token };
-            let answer = session.request("/api/v1/auths/signin", Some(&form))?;
-            Ok((session.base, answer))
+            password_session(setting("MIOS_URLS_OPEN_WEBUI")?, &operator_load()?.data)
         };
         let (base, session) = admin_session(with_password).map_err(|error| {
             let ours = error.downcast::<Wrong>().map(|why| *why);
@@ -272,6 +261,24 @@ struct Plan {
 }
 
 impl Workspace {
+    fn from(setting: impl Fn(&str) -> Res<String>, prompt: PathBuf) -> Res<Self> {
+        let model_id = setting("MIOS_OWUI_MODEL_ID")?;
+        ensure(
+            !model_id.contains(char::is_whitespace),
+            "workspace model ID contains whitespace",
+        )?;
+        Ok(Workspace {
+            display: setting("MIOS_OWUI_DISPLAY_NAME")?,
+            legacy_id: setting("MIOS_AI_AGENT_MODEL")?,
+            endpoint: setting("MIOS_AI_ENDPOINT")?,
+            db: env::var("MIOS_OWUI_DB").unwrap_or_else(|_| DB.into()),
+            pipe: PIPE.into(),
+            shipped: &SHIPPED_PIPES,
+            model_id,
+            prompt,
+        })
+    }
+
     /// Makes the workspace model and its aliases what they should be, or only reports what that would change.
     fn seed(&self, ui: &OpenWebUi, write: bool) -> Res<String> {
         ui.verify_provider(&self.model_id, &self.endpoint)?;
@@ -598,8 +605,9 @@ fn guard(rows: &str) -> String {
     format!("SELECT json(CASE WHEN EXISTS(SELECT 1 {rows}) THEN '1' ELSE 'x' END);\n")
 }
 
+const NAME: &str = "mios-owui-apply-system-prompt";
+
 fn tool_visibility(args: &[&str]) -> i32 {
-    const NAME: &str = "mios-owui-apply-system-prompt";
     let usage = format!("usage: {NAME} --tool-visibility-only [-h] [--dry-run]");
     if args.iter().any(|arg| ["-h", "--help"].contains(arg)) {
         println!("{usage}\n\nApply the explicit native tool visibility policy\n\n  --dry-run  read and report the exact config delta without applying it");
@@ -611,12 +619,7 @@ fn tool_visibility(args: &[&str]) -> i32 {
     }
     let apply = || -> Res<String> {
         let ssot = config().map_err(|_| wrong("mios.toml cannot be read"))?;
-        match Policy::from(&ssot)? {
-            None => Ok(format!(
-                "[{NAME}:tool-visibility] policy unmanaged; existing settings preserved"
-            )),
-            Some(policy) => policy.apply(&OpenWebUi::sign_in(false)?, !args.is_empty()),
-        }
+        apply_policy(&ssot, || OpenWebUi::sign_in(false), !args.is_empty())
     };
     match apply() {
         Ok(done) => println!("{done}"),
@@ -626,6 +629,20 @@ fn tool_visibility(args: &[&str]) -> i32 {
         }
     }
     0
+}
+
+/// Signs in only for a policy that is valid and managed.
+fn apply_policy(
+    ssot: &toml::Value,
+    sign_in: impl FnOnce() -> Res<OpenWebUi>,
+    dry_run: bool,
+) -> Res<String> {
+    match Policy::from(ssot)? {
+        None => Ok(format!(
+            "[{NAME}:tool-visibility] policy unmanaged; existing settings preserved"
+        )),
+        Some(policy) => policy.apply(&sign_in()?, dry_run),
+    }
 }
 
 /// [owui.tool_search], with the names the MiOS tool catalogue adds to those that stay loaded.
@@ -1134,5 +1151,263 @@ mod tests {
         assert_eq!(apply(false), format!(r#"{{"dry_run": false, {changes}"#));
         assert_eq!(apply(false), r#"{"dry_run": false, "changes": {}}"#);
         assert_eq!(fake.state().chat[0].1, Json::Bool(true));
+    }
+
+    /// Gives these replies in turn, then only errors, and keeps every request's path and body. A request without the
+    /// session, or a sign-in with one, is refused.
+    fn scripted(replies: &[(u16, &str)]) -> (OpenWebUi, Arc<Mutex<Vec<String>>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&log);
+        let replies: Vec<_> = replies.iter().map(|r| (r.0, r.1.to_owned())).collect();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let seen = format!("{} {body}", request.url());
+                kept.lock().unwrap().push(seen.trim_end().into());
+                let bearer =
+                    |h: &tiny_http::Header| h.field.equiv("Authorization") && h.value == "Bearer t";
+                let signed = request.headers().iter().any(bearer);
+                let (code, text) = replies
+                    .next()
+                    .filter(|_| signed != request.url().ends_with("/signin"))
+                    .unwrap_or((500, "private body".into()));
+                let reply = tiny_http::Response::from_string(text).with_status_code(code);
+                let _ = request.respond(reply);
+            }
+        });
+        let token = "t".into();
+        (OpenWebUi { base, token }, log)
+    }
+
+    const CHAT: &str = "/api/v1/configs/namespace/chat";
+
+    #[test]
+    fn from_test_owui_tool_visibility() {
+        let read = |text: &str| toml::from_str::<toml::Value>(text).unwrap();
+        let policy = |rows: &str| read(&format!("[owui.tool_search]\nmanaged = true\n{rows}"));
+        let nobody = || panic!("it signed in");
+        let done = apply_policy(&read(""), nobody, false).unwrap();
+        assert!(done.contains("policy unmanaged"), "{done}");
+        for managed in ["'false'", "0", "[]"] {
+            let ssot = read(&format!("[owui.tool_search]\nmanaged = {managed}"));
+            assert!(apply_policy(&ssot, nobody, false).is_err(), "{managed}");
+        }
+        for bad in [
+            "enabled = 'false'",
+            "native_tools_direct = 'false'",
+            "defer_builtin_tools = 'false'",
+            "always_loaded = '*'",
+            "always_loaded = [false]",
+            "defer_threshold = true",
+            "defer_threshold = '0'",
+            "defer_threshold = 1.5",
+            "[owui.verbs_tool]\nowned_elsewhere = 'read_file'",
+            "[owui.verbs_tool]\nowned_elsewhere = ['']",
+            "[owui.verbs_tool]\nowned_elsewhere = [1]",
+        ] {
+            assert!(apply_policy(&policy(bad), nobody, false).is_err(), "{bad}");
+        }
+
+        let names = r#"{"specs": [{"name": "native_future"}, {"name": "status"}]}"#;
+        let dry = |rows: &str, replies: &[(u16, &str)]| {
+            let (ui, log) = scripted(replies);
+            let done = apply_policy(&policy(rows), || Ok(ui), true).unwrap();
+            let changes = json(&done).get("changes").unwrap().dumps(false, true);
+            let log = log.lock().unwrap().clone();
+            (changes.replace("chat.tool_search.", ""), log)
+        };
+        assert_eq!(
+            dry(
+                "defer_builtin_tools = false\nalways_loaded = ['memory_*', 'native_future', 'memory_*']",
+                &[(200, "{}"), (200, names)]
+            ),
+            (
+                r#"{"enable": true, "defer_builtin_tools": false, "defer_threshold": 400, "always_loaded": ["memory_*", "native_future", "status"]}"#.into(),
+                vec![CHAT.into(), "/api/v1/tools/id/mios_verbs".into()]
+            )
+        );
+        assert_eq!(
+            dry(
+                "native_tools_direct = false\nenabled = false\nalways_loaded = ['list_memories']",
+                &[(200, "{}")]
+            ),
+            (
+                r#"{"enable": false, "defer_builtin_tools": true, "defer_threshold": 400, "always_loaded": ["list_memories"]}"#.into(),
+                vec![CHAT.into()]
+            )
+        );
+        // An answer of an unknown shape stops it before the import, and other drift is reported after it.
+        let on = r#"{"chat.tool_permissions.enable": true}"#;
+        let off = r#"{"chat.tool_permissions.enable": false}"#;
+        for replies in [
+            &[(200, "[]")][..],
+            &[(200, r#"{"private_key": "x"}"#)],
+            &[(200, "{}"), (200, "{}")],
+            &[(200, "{}"), (200, r#"{"specs": []}"#)],
+            &[(200, "{}"), (200, r#"{"specs": [{}]}"#)],
+            &[(200, on), (200, names), (200, "{}"), (200, off)],
+        ] {
+            let (ui, log) = scripted(replies);
+            assert!(apply_policy(&policy(""), || Ok(ui), false).is_err());
+            let log = log.lock().unwrap();
+            assert_eq!(log.len(), replies.len(), "{log:?}");
+            let imports = log.iter().filter(|asked| asked.contains("/import"));
+            assert_eq!(imports.count(), replies.len() / 4);
+        }
+
+        let (ui, log) = scripted(&[(200, r#"{"token": "t"}"#), (401, "private body")]);
+        let login = |password: &str| {
+            let data = format!("identity = {{ email = 'me@x', default_password = '{password}' }}");
+            password_session(ui.base.clone(), &read(&data)).map_err(|why| why.to_string())
+        };
+        assert_eq!(text(&login("own").unwrap().1, "token"), "t");
+        assert_eq!(login("own").unwrap_err(), "HTTP 401");
+        assert!(login(RANDOM_OPT_IN).is_err());
+        let sent = r#"/api/v1/auths/signin {"email": "me@x", "password": "own"}"#;
+        assert_eq!(*log.lock().unwrap(), [sent, sent]);
+
+        // The shipped settings keep loaded what a host's own list once had to name.
+        let shipped = |path: &str| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+            fs::read_to_string(root.join(path)).unwrap()
+        };
+        let mut vendor = read(&shipped("usr/share/mios/mios.toml"));
+        let source = shipped("usr/share/mios/owui/tools/mios_verbs.py");
+        let specs = crate::port::mios_owui_install_tools::derive_specs(&vendor, &source).0;
+        let specs = dict([("specs", Json::List(specs))]).dumps(false, true);
+        for connected in [true, false] {
+            vendor["owui"]["native_mcp"]["enabled"] = connected.into();
+            let (ui, _) = scripted(&[(200, "{}"), (200, &specs)]);
+            let done = json(&apply_policy(&vendor, || Ok(ui), true).unwrap());
+            let Some(Json::Dict(changes)) = done.get("changes") else {
+                panic!("{done:?}")
+            };
+            let values: Vec<_> = changes.iter().map(|row| &row.1).collect();
+            let [Json::Bool(true), Json::Bool(true), Json::Int(0), Json::List(loaded)] = values[..]
+            else {
+                panic!("{changes:?}")
+            };
+            let loaded: Vec<_> = loaded.iter().filter_map(Json::as_str).collect();
+            let unique: std::collections::HashSet<_> = loaded.iter().collect();
+            assert_eq!(unique.len(), loaded.len());
+            #[rustfmt::skip]
+            let wanted = [
+                "search_memories", "list_memory_paths", "read_memory_path", "list_memories", "update_memory",
+                "add_memory", "replace_memory_content", "delete_memory", "run_command", "list_files", "read_file",
+                "write_file", "cu_window_list", "cu_screenshot", "cu_type", "windows_desktop_type_text",
+                "windows_desktop_press_key", "open_app", "create_file", "mios_native_mios_tmux_session_open",
+                "mios_native_mios_tmux_execute_command", "mios_native_mios_tmux_session_close",
+                "mios_native_mios_tmux_capture_pane",
+            ];
+            for name in wanted {
+                let native = name.starts_with("mios_native_");
+                assert_eq!(loaded.contains(&name), connected || !native, "{name}");
+            }
+            let native = loaded.iter().any(|name| name.starts_with("mios_native_"));
+            assert_eq!(native, connected);
+        }
+
+        let mut fake = Fake::new();
+        for done in [
+            "workspace model created; legacy row preserved",
+            "workspace model already configured",
+        ] {
+            assert_eq!(fake.wanted.seed(&fake.ui, true).unwrap(), done);
+        }
+        let made = fake.state().models[0].1.clone();
+        assert_eq!(made.get("base_model_id"), Some(&Json::Null));
+        let can = made.get("meta").and_then(|meta| meta.get("capabilities"));
+        for name in CAPABILITIES {
+            assert_eq!(can.unwrap().get(name), Some(&Json::Bool(true)), "{name}");
+        }
+        fake.legacy();
+        let before = fake.rows();
+        let theirs = json(r#"{"id": "mios-ai", "base_model_id": "private-model"}"#);
+        put(&mut fake.state().models, "mios-ai", theirs);
+        let why = fake.wanted.seed(&fake.ui, true).unwrap_err().0;
+        assert_eq!(why, "canonical workspace belongs to another preset route");
+        fake.wanted.endpoint = "https://other.example/v1".into();
+        let why = fake.wanted.seed(&fake.ui, true).unwrap_err().0;
+        assert_eq!(why, "canonical model belongs to another provider");
+        assert_eq!((fake.state().posts.len(), fake.rows()), (1, before));
+    }
+
+    #[test]
+    fn from_test_mios_owui_websearch() {
+        let named = |_: &str| Ok("invalid id".into());
+        let why = Workspace::from(named, PathBuf::new())
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(why.0, "workspace model ID contains whitespace");
+
+        let model = |id: &str, base: &str, active: bool| {
+            json(&format!(
+                r#"{{"id": "{id}", "name": "MiOS AI", "base_model_id": {base}, "is_active": {active}, "access_grants": [{{"principal_id": "owner"}}],
+                "params": {{"system": "Private prompt", "temperature": 0.25}}, "meta": {{"custom": 17, "description": "{DESCRIPTION}", "hidden": true, "toolIds": ["custom-tool"],
+                "knowledge": [{{"id": "private-collection"}}], "capabilities": {{"vision": false, "image_generation": true}}, "defaultFeatureIds": ["custom-feature", "image_generation"]}}}}"#
+            ))
+        };
+        // The workspace takes over the legacy row's fields, or keeps its own, and is visible; the legacy row hides
+        // only behind an active workspace.
+        for (id, base, active) in [
+            ("MiOS AI", "null", true),
+            ("MiOS AI", "null", false),
+            ("mios-ai", "\"MiOS AI\"", false),
+        ] {
+            let fake = Fake::new();
+            fake.legacy();
+            fake.row("mios-ai", "NULL", "{}");
+            let stamp = "ALTER TABLE model ADD COLUMN updated_at DEFAULT 123;\n";
+            fake.wanted.sql(stamp, "rw").unwrap();
+            put(&mut fake.state().models, id, model(id, base, active));
+            fake.wanted.seed(&fake.ui, true).unwrap();
+            let mut wanted = model("mios-ai", "null", active);
+            let meta = entry(&mut wanted, "meta").unwrap();
+            *entry(meta, "hidden").unwrap() = Json::Bool(false);
+            *entry(meta, "capabilities").unwrap() =
+                json(r#"{"vision": false, "image_generation": false}"#);
+            *entry(meta, "defaultFeatureIds").unwrap() = json(r#"["custom-feature"]"#);
+            let made = fake.state().models.last().unwrap().1.clone();
+            assert!(same(&made, &wanted), "{made:?}");
+            let legacy = "SELECT json_array(base_model_id,params,is_active,updated_at,coalesce(json_extract(meta,'$.hidden'),0)) FROM model WHERE id='MiOS AI';\n";
+            let hidden = u8::from(active);
+            assert_eq!(
+                fake.wanted.sql(legacy, "ro").unwrap(),
+                [format!(r#"["mios-ai","{{\"t\": 1}}",1,123,{hidden}]"#)]
+            );
+            // Switched off for this workspace, it stays off when images become available.
+            fake.state().images = true;
+            let done = fake.wanted.seed(&fake.ui, true).unwrap();
+            assert_eq!(done, "workspace model already configured");
+        }
+
+        let provider = r#"{"OPENAI_API_BASE_URLS": ["http://localhost:9/v1"]}"#;
+        let served = r#"{"data": [{"id": "mios-ai", "urlIdx": 0}]}"#;
+        let none = (404, "");
+        let start = [(200, provider), (200, served)];
+        let create = [none, none, (200, "{}"), none];
+        for (replies, why) in [
+            (&[(403, "private body")][..], "HTTP 403"),
+            (
+                &[&create[..], &[(403, "private body")]].concat(),
+                "HTTP 403",
+            ),
+            (
+                &[&create[..], &[(200, "{}"), none]].concat(),
+                "workspace model update verification failed",
+            ),
+        ] {
+            let fake = Fake::new();
+            fake.legacy();
+            let before = fake.rows();
+            let (ui, log) = scripted(&[&start[..], replies].concat());
+            assert_eq!(fake.wanted.seed(&ui, true).unwrap_err().0, why);
+            assert_eq!(log.lock().unwrap().len(), 2 + replies.len());
+            assert_eq!(fake.rows(), before, "the legacy rows stay visible");
+        }
     }
 }

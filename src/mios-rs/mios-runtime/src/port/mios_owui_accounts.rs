@@ -335,8 +335,13 @@ fn setting(name: &str) -> Outcome<String> {
 
 fn password_sign_in() -> Outcome<(String, Json)> {
     let base = setting("MIOS_URLS_OPEN_WEBUI")?;
+    let operator = mios_credentials::operator_load().ok();
+    password_session(base, operator.map(|operator| operator.data))
+}
+
+fn password_session(base: String, data: Option<toml::Value>) -> Outcome<(String, Json)> {
     let login = || {
-        let data = mios_credentials::operator_load().ok()?.data;
+        let data = data?;
         let login = mios_credentials::surface_password("owui", &data).ok()?;
         let email = at(&data, "identity.email")?.as_str()?.to_owned();
         Some((email, login.value))
@@ -810,5 +815,46 @@ mod tests {
             "sqlite3.OperationalError: no such column: id"
         );
         assert_eq!(sqlite_reason(""), "no message");
+    }
+
+    #[test]
+    fn from_test_mios_owui_websearch() {
+        let own = r#"{"ENABLE_WEB_SEARCH": true, "WEB_SEARCH_ENGINE": "searxng", "SEARXNG_QUERY_URL": "http://own/search",
+            "WEB_SEARCH_RESULT_COUNT": 3, "WEB_SEARCH_CONCURRENT_REQUESTS": 0, "WEB_SEARCH_TRUST_ENV": true,
+            "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL": false}"#;
+        let (done, log) = websearch(own, false);
+        assert!(done.unwrap().is_empty() && log.is_empty());
+        let (done, log) = websearch(&own.replacen("true", "false", 1), false);
+        assert_eq!(done.unwrap(), ["ENABLE_WEB_SEARCH"]);
+        let update = "POST /api/v1/retrieval/config/update";
+        assert_eq!(
+            log,
+            [format!(
+                r#"{update} {{"web": {{"ENABLE_WEB_SEARCH": true}}}}"#
+            )]
+        );
+
+        // Without an address in mios.toml none is guessed.
+        let (url, log) = serve(|asked, _| match asked {
+            "GET /api/v1/retrieval/config" => r#"{"web": {}}"#.into(),
+            _ => "null".into(),
+        });
+        assert!(apply_websearch(&url, "t", || Err("no address".into())).is_err());
+        assert!(log.lock().unwrap().is_empty());
+        let refused = apply_websearch(&url, "t", || Ok("http://s".into()));
+        assert_eq!(refused.unwrap_err().to_string(), "HTTP 403");
+
+        let login = |url: &str, password: &str| {
+            let data = format!("identity = {{ email = 'me@x', default_password = '{password}' }}");
+            password_session(url.into(), Some(toml::from_str(&data).unwrap()))
+        };
+        let refused = login(&url, "own").unwrap_err();
+        assert_eq!(refused.to_string(), "HTTP 403");
+        let (url, log) = serve(|_, _| r#"{"token": "t"}"#.into());
+        let (base, session) = login(&url, "own").unwrap();
+        assert_eq!((base, session), (url.clone(), json(r#"{"token": "t"}"#)));
+        assert!(login(&url, mios_credentials::RANDOM_OPT_IN).is_err());
+        let sent = r#"POST /api/v1/auths/signin {"email": "me@x", "password": "own"}"#;
+        assert_eq!(*log.lock().unwrap(), [sent]);
     }
 }
