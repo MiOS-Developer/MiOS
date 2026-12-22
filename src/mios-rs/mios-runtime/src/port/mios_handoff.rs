@@ -671,4 +671,22 @@ mod tests {
             ["https://hs.example.test", "127.0.0.1:1"]
         );
     }
+
+    #[test]
+    fn from_test_task_3583_headscale_server_url_listen() {
+        // The shipped table leaves the two addresses out, and no other key repeats their parts.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Value = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let port = at(&shipped, "ports.headscale").unwrap().to_string();
+        let domain = at(&shipped, "metal.mesh.headscale_domain").unwrap();
+        let table = at(&shipped, "headscale").unwrap().as_table().unwrap();
+        for (key, value) in table {
+            let value = value.to_string();
+            assert!(!["server_url", "listen_addr"].contains(&key.as_str()));
+            assert!(!value.contains(&port) && !value.contains(domain.as_str().unwrap()));
+        }
+    }
 }

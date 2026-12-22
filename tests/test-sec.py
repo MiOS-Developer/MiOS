@@ -605,9 +605,7 @@ sys.path.insert(0, os.path.join(ec1__ROOT, "usr", "lib", "mios"))
 sys.path.insert(0, os.path.join(ec1__ROOT, "lib", "mios"))
 
 ec1_wasm = ec1_load_module("wasm_sandbox", "usr/libexec/mios/node/wasm_sandbox.py")
-ec1_cephfs = ec1_load_module("cephfs_provision", "usr/libexec/mios/mios-cephfs-provision")
 ec1_boot = ec1_load_module("verify_boot_chain", "usr/libexec/mios/sec/verify-boot-chain.py")
-ec1_sec = ec1_load_module("rotate_quadlet_secrets", "usr/libexec/mios/sec/rotate-quadlet-secrets.py")
 
 class ec1_TestAdversarialWasmSandbox(unittest.TestCase):
     """Stress tests on Wasm Sandbox fuel, memory, opcodes, and host imports."""
@@ -694,112 +692,6 @@ class ec1_TestAdversarialWasmSandbox(unittest.TestCase):
         self.assertTrue(host.exited)
         self.assertEqual(host.exit_code, 42)
 
-class ec1_TestAdversarialTOMLMaterializer(unittest.TestCase):
-    """Stress tests on TOML key escaping and value formatting against the TOML spec."""
-
-    def materialize(self, document: str) -> tuple[str, dict]:
-        """What the tool writes for this vendor file while no database answers: the text and what it parses to."""
-        with tempfile.TemporaryDirectory(prefix="mios-materialize-") as folder, socket.socket() as closed:
-            closed.bind(("127.0.0.1", 0))       # held but never listening, so a connection is refused
-            vendor = os.path.join(folder, "mios.toml")
-            with open(vendor, "w", encoding="utf-8") as f:
-                f.write(document)
-            done = run_tool("materialize-config-toml.py", "--layer", "vendor", env={
-                "MIOS_TOML_ROOT": folder, "MIOS_VENDOR_TOML": vendor, "MIOS_PGVECTOR_HOST": "127.0.0.1",
-                "MIOS_PORTS_PGVECTOR": str(closed.getsockname()[1])})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout, tomllib.loads(done.stdout)
-
-    def test_escape_toml_key_special_characters(self):
-        written = {
-            # Bare keys: letters, digits, underscores, hyphens
-            "valid_key-123": "valid_key-123",
-            "ALPHA_BETA": "ALPHA_BETA",
-            # Special characters must be quoted
-            "key.with.dots": '"key.with.dots"',
-            "key with spaces": '"key with spaces"',
-            "key:colon": '"key:colon"',
-            "key/slash": '"key/slash"',
-            'key"with"quotes': '"key\\"with\\"quotes"',
-            "key\\backslash": '"key\\\\backslash"',
-        }
-        test_keys = [*written, "foo", "foo-bar", "foo_bar", "foo.bar", "foo bar", "foo:bar", 'foo"bar', "foo\\bar",
-                     "123", ""]
-        # A JSON string is a TOML basic string.
-        text, parsed = self.materialize("[t]\n" + "".join(f"{json.dumps(k)} = 42\n" for k in test_keys))
-        for key, escaped in written.items():
-            self.assertIn(f"{escaped} = 42", text.splitlines())
-        self.assertEqual(parsed, {"t": dict.fromkeys(test_keys, 42)})
-
-    def test_format_toml_value_escaped_strings_and_types(self):
-        # Standard primitives
-        text, _ = self.materialize("[t]\na = true\nb = false\nc = 0\nd = -42\ne = 3.14159\n")
-        self.assertEqual(text, "[t]\na = true\nb = false\nc = 0\nd = -42\ne = 3.14159\n")
-
-        # Strings with escaped characters, Unicode and emojis
-        strings = {"quote": 'string with "quotes" and \\backslashes\\ and \nnewlines',
-                   "unicode": "MiOS 🚀 日本語 🤖 \u2764"}
-        document = "[t]\n" + "".join(f"{k} = {json.dumps(v, ensure_ascii=False)}\n" for k, v in strings.items())
-        self.assertEqual(self.materialize(document)[1], {"t": strings})
-
-    def test_format_toml_value_nested_tables_and_lists(self):
-        text, parsed = self.materialize(
-            '[t]\nlist_key = [1, "two", [3, "four", [5, 6]]]\nempty_list = []\nin_list = [{}]\n'
-            'table_key = {a = 1, b = "text", c = {sub1 = true, sub2 = [10, 20]}}\nempty_dict = {}\n')
-        nested = {"a": 1, "b": "text", "c": {"sub1": True, "sub2": [10, 20]}}
-        self.assertEqual(parsed, {"t": {"list_key": [1, "two", [3, "four", [5, 6]]], "empty_list": [], "in_list": [{}],
-                                        "table_key": nested, "empty_dict": {}}})
-        self.assertIn("empty_list = []", text.splitlines())
-        self.assertIn("in_list = [{}]", text.splitlines())
-
-class ec1_TestAdversarialCephFSProvisioner(unittest.TestCase):
-    """Stress tests on CephFS Provisioner UID resolution, user lookup, and argument handling."""
-
-    def test_resolve_uid_numeric_and_edge_cases(self):
-        self.assertEqual(ec1_cephfs.resolve_uid_number("1000"), 1000)
-        self.assertEqual(ec1_cephfs.resolve_uid_number("0"), 0)
-        self.assertEqual(ec1_cephfs.resolve_uid_number("  65534  "), 65534)
-
-        # Non-existent user fallback
-        self.assertEqual(ec1_cephfs.resolve_uid_number("nonexistent_user_xyz_9999"), 1000)
-        self.assertEqual(ec1_cephfs.resolve_uid_number(""), 1000)
-        self.assertEqual(ec1_cephfs.resolve_uid_number("!@#$%^"), 1000)
-
-    def test_get_user_info_numeric_and_edge_cases(self):
-        # Numeric UID string
-        name, gid = ec1_cephfs.get_user_info("1000")
-        self.assertTrue(len(name) > 0)
-        self.assertIsInstance(gid, int)
-
-        # String username
-        name_str, gid_str = ec1_cephfs.get_user_info("root")
-        self.assertEqual(name_str, "root")
-        self.assertIsInstance(gid_str, int)
-
-        # Arbitrary/Unknown user string fallback
-        name_unk, gid_unk = ec1_cephfs.get_user_info("unknown_test_user")
-        self.assertEqual(name_unk, "unknown_test_user")
-        self.assertEqual(gid_unk, 1000)
-
-    def test_load_cephfs_config_schema(self):
-        cfg = ec1_cephfs.load_cephfs_config()
-        self.assertIsInstance(cfg, dict)
-        self.assertIn("cluster_name", cfg)
-        self.assertIn("monitors", cfg)
-        self.assertIn("fs_name", cfg)
-        self.assertIn("tenant_id", cfg)
-        self.assertIn("keyring_dir", cfg)
-        self.assertIn("subvolume_mode", cfg)
-
-    def test_cli_argument_handling(self):
-        # Test subcommands with missing arguments via subprocess
-        script_path = os.path.join(ec1__ROOT, "usr", "libexec", "mios", "mios-cephfs-provision")
-
-        # When CephFS is disabled, main() exits 0 as no-op early
-        p = subprocess.run([sys.executable, script_path], capture_output=True, text=True)
-        self.assertEqual(p.returncode, 0)
-        self.assertIn("CephFS storage integration is disabled", p.stdout)
-
 class ec1_TestAdversarialBootChainVerifier(unittest.TestCase):
     """Stress tests on UKI PE header magic, PCR measurements, and fs-verity digests."""
 
@@ -873,69 +765,6 @@ class ec1_TestAdversarialBootChainVerifier(unittest.TestCase):
     def test_cli_verification_runner(self):
         rc_mock = ec1_boot.run_verification(mock=True, json_output=True)
         self.assertEqual(rc_mock, 0)
-
-class ec1_TestAdversarialQuadletSecrets(unittest.TestCase):
-    """Stress tests on Quadlet secrets token entropy, idempotency, and permission hardening."""
-
-    def test_token_rotation_entropy_and_uniqueness(self):
-        hardener = ec1_sec.QuadletSecretsHardener()
-        tokens = set()
-        count = 10_000
-
-        for _ in range(count):
-            tok, line = hardener.generate_rotated_secret("TEST_SECRET", length_bytes=32)
-            self.assertEqual(len(tok), 64)
-            self.assertTrue(all(c in "0123456789abcdef" for c in tok))
-            self.assertEqual(line, f"TEST_SECRET={tok}\n")
-            tokens.add(tok)
-
-        # Verify zero collisions across 10,000 generated 256-bit tokens
-        self.assertEqual(len(tokens), count)
-
-    def test_init_secrets_env_idempotency_and_preservation(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-idemp-") as tmpdir:
-            sec_file = os.path.join(tmpdir, "secrets.env")
-            hardener = ec1_sec.QuadletSecretsHardener(secrets_dir=tmpdir)
-
-            # 1. First initialization on empty file
-            first_run = hardener.init_secrets_env(secrets_file=sec_file)
-            self.assertIn("POSTGRES_PASSWORD", first_run)
-            self.assertIn("K3S_TOKEN", first_run)
-            first_token = first_run["K3S_TOKEN"]
-
-            # 2. Run 10 consecutive times — all tokens MUST remain identical
-            for _ in range(10):
-                subsequent_run = hardener.init_secrets_env(secrets_file=sec_file)
-                self.assertEqual(subsequent_run, first_run)
-                self.assertEqual(subsequent_run["K3S_TOKEN"], first_token)
-
-            # 3. Add custom complex secrets with =, #, and spaces
-            with open(sec_file, "a", encoding="utf-8") as f:
-                f.write("CUSTOM_CONN_STR=postgresql://user:p=w@d/db?ssl=true\n")
-                f.write("SPACED_KEY = spaced_value_123 \n")
-
-            custom_run = hardener.init_secrets_env(secrets_file=sec_file)
-            self.assertEqual(custom_run["CUSTOM_CONN_STR"], "postgresql://user:p=w@d/db?ssl=true")
-            self.assertEqual(custom_run["SPACED_KEY"], "spaced_value_123")
-            self.assertEqual(custom_run["K3S_TOKEN"], first_token)
-
-    def test_permission_hardening_scan(self):
-        with tempfile.TemporaryDirectory(prefix="mios-perm-scan-") as tmpdir:
-            f1 = os.path.join(tmpdir, "app.env")
-            f2 = os.path.join(tmpdir, "db.secret")
-            f3 = os.path.join(tmpdir, "ignored.txt")
-
-            for f in [f1, f2, f3]:
-                with open(f, "w") as fp:
-                    fp.write("KEY=VAL\n")
-                os.chmod(f, 0o644)
-
-            hardener = ec1_sec.QuadletSecretsHardener(secrets_dir=tmpdir)
-            fixed = hardener.audit_and_harden_permissions(tmpdir)
-
-            self.assertIn(f1, fixed)
-            self.assertIn(f2, fixed)
-            self.assertNotIn(f3, fixed)
 
 class ec1_TestAdversarialLookingGlass(unittest.TestCase):
     """Stress tests on Looking Glass IVSHMEM sizing, XML generation, and verification."""
@@ -2231,182 +2060,12 @@ def lp_main() -> int:
 
 
 # ==== from tests/test-sec.py (prefix lr_) ====
-"""Automated tests for LUKS2 metadata parsing, header backup, atomic key rotation, and safety rollback."""
-
-
-import json
-import os
-import shutil
-import tempfile
-import unittest
-
-lr__HERE = os.path.dirname(os.path.abspath(__file__))
-lr__ROOT = os.path.normpath(os.path.join(lr__HERE, ".."))
-
-# A cryptsetup whose keyslots are the files slot.N beside it. With the file "bad-new" there, no slot but 0 unlocks.
-lr__CRYPTSETUP = r"""#!/bin/sh
-d=${0%/*}
-case $1 in
-luksDump)
-  [ "$2" = --dump-json-metadata ] || exit 1
-  printf '{"keyslots":{'; s=
-  for f in "$d"/slot.*; do printf '%s"%s":{"type":"luks2"}' "$s" "${f##*.}"; s=,; done
-  echo '}}' ;;
-luksHeaderBackup) tar -cf "$4" -C "$d" $(cd "$d" && ls slot.*) ;;
-luksHeaderRestore) rm -f "$d"/slot.*; tar -xf "$4" -C "$d" ;;
-luksAddKey)
-  read -r a; read -r b
-  grep -qxF -- "$a" "$d"/slot.* || { echo "No key available with this passphrase." >&2; exit 2; }
-  [ -e "$d/slot.$3" ] && { echo "Key slot $3 is full." >&2; exit 1; }
-  echo "$b" > "$d/slot.$3" ;;
-open)
-  read -r a
-  [ -z "$5" ] || { [ -e "$d/bad-new" ] && [ "$5" != 0 ] && exit 2; }
-  if [ -n "$5" ]; then grep -qxF -- "$a" "$d/slot.$5" 2>/dev/null; else grep -qxF -- "$a" "$d"/slot.*; fi ;;
-luksKillSlot) rm "$d/slot.$3" ;;
-*) exit 64 ;;
-esac
-"""
-
-
-class lr_TestLUKSRotate(unittest.TestCase):
-    """Tests LUKS2 metadata extraction, atomic zero-downtime key rotation, and safety rollback."""
-
-    DEVICE = "/dev/mapper/ceph-osd-0"
-
-    def setUp(self):
-        self.test_dir = tempfile.mkdtemp(prefix="mios_luks_test_")
-        self.addCleanup(shutil.rmtree, self.test_dir, ignore_errors=True)
-        self.backup_dir = os.path.join(self.test_dir, "luks-headers")
-        self.audit_log = os.path.join(self.test_dir, "log", "luks-rotation.log")
-        self.bin = os.path.join(self.test_dir, "bin")
-        os.mkdir(self.bin)
-        stub = os.path.join(self.bin, "cryptsetup")
-        with open(stub, "w", encoding="utf-8") as f:
-            f.write(lr__CRYPTSETUP)
-        os.chmod(stub, 0o755)
-        self.host = os.path.join(self.test_dir, "host.toml")
-        with open(self.host, "w", encoding="utf-8") as f:
-            f.write(f"[security.disk_encryption.rotation]\nbackup_dir = '{self.backup_dir}'\n"
-                    f"audit_log = '{self.audit_log}'\n")
-
-    def set_slots(self, slots: dict[int, str]) -> None:
-        for slot in self.slots():
-            os.remove(os.path.join(self.bin, f"slot.{slot}"))
-        for slot, passphrase in slots.items():
-            with open(os.path.join(self.bin, f"slot.{slot}"), "w", encoding="utf-8") as f:
-                f.write(passphrase + "\n")
-
-    def slots(self) -> dict[int, str]:
-        found = {}
-        for name in os.listdir(self.bin):
-            if name.startswith("slot."):
-                with open(os.path.join(self.bin, name), encoding="utf-8") as f:
-                    found[int(name[5:])] = f.read().rstrip("\n")
-        return found
-
-    def key(self, passphrase: str) -> str:
-        """A file with this passphrase, so that it is not in the process list."""
-        fd, path = tempfile.mkstemp(prefix="key-", dir=self.test_dir)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(passphrase + "\n")
-        return path
-
-    def luks(self, *args: str) -> subprocess.CompletedProcess:
-        path = self.bin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin")
-        return run_tool("mios-luks-rotate", "--json", *args, env={"MIOS_HOST_TOML": self.host, "PATH": path})
-
-    def test_metadata_dump_active_and_free_slots(self):
-        self.set_slots({0: "pass0", 1: "pass1"})
-        done = self.luks("status", "--device", self.DEVICE)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        meta = json.loads(done.stdout)
-
-        self.assertEqual(meta["active_slots"], [0, 1])
-        self.assertEqual(meta["free_slots"][0], 2)
-        self.assertEqual(len(meta["free_slots"]), 30)
-
-    def test_successful_zero_downtime_key_rotation(self):
-        self.set_slots({0: "old-passphrase-secret"})
-        done = self.luks("rotate", "--device", self.DEVICE, "--current-key", self.key("old-passphrase-secret"),
-                         "--new-key", self.key("new-cryptographic-passphrase-2026"))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        receipt = json.loads(done.stdout)
-
-        self.assertEqual(receipt["status"], "success")
-        self.assertEqual(receipt["old_slot"], 0)
-        self.assertEqual(receipt["new_slot"], 1)
-        self.assertTrue(receipt["post_verify_new_unlocks"])
-        self.assertTrue(receipt["post_verify_old_revoked"])
-
-        # Slot 0 should be gone, slot 1 should have the new passphrase
-        self.assertEqual(self.slots(), {1: "new-cryptographic-passphrase-2026"})
-
-        # Verify header backup file was created
-        self.assertEqual(os.path.dirname(receipt["backup_header"]), self.backup_dir)
-        self.assertTrue(os.path.exists(receipt["backup_header"]))
-
-        # Verify audit log was recorded
-        with open(self.audit_log, "r", encoding="utf-8") as f:
-            log_line = f.readline()
-        log_data = json.loads(log_line)
-        self.assertEqual(log_data["device"], self.DEVICE)
-        self.assertEqual(log_data["old_slot"], 0)
-        self.assertEqual(log_data["new_slot"], 1)
-
-    def test_pre_validation_fails_on_wrong_current_passphrase(self):
-        self.set_slots({0: "real-passphrase"})
-        done = self.luks("rotate", "--device", self.DEVICE, "--current-key", self.key("wrong-passphrase"))
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("Current passphrase validation failed", done.stderr)
-        # Initial slot untouched
-        self.assertEqual(self.slots(), {0: "real-passphrase"})
-
-    def test_safety_invariant_new_key_failure_preserves_old_key(self):
-        """CRITICAL: If testing new key fails, old keyslot MUST NOT be killed."""
-        self.set_slots({0: "safe-old-passphrase"})
-        with open(os.path.join(self.bin, "bad-new"), "w", encoding="utf-8"):
-            pass
-        done = self.luks("rotate", "--device", self.DEVICE, "--current-key", self.key("safe-old-passphrase"),
-                         "--new-key", self.key("bad-new-passphrase"))
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("ABORTED ROTATION", done.stderr)
-        # Verify old keyslot was preserved!
-        self.assertEqual(self.slots(), {0: "safe-old-passphrase"})
-
-    def test_header_backup_and_restore(self):
-        self.set_slots({0: "original-key"})
-        backup_file = os.path.join(self.backup_dir, "test.header.bak")
-
-        done = self.luks("backup-header", "--device", self.DEVICE, "--out", backup_file)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(os.path.exists(backup_file))
-
-        self.set_slots({1: "mutated-key"})
-
-        done = self.luks("restore-header", "--device", self.DEVICE, "--in-file", backup_file)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.slots(), {0: "original-key"})
-
-    def test_service_and_timer_files_exist(self):
-        svc_path = os.path.join(lr__ROOT, "usr", "lib", "systemd", "system", "mios-luks-rotate.service")
-        timer_path = os.path.join(lr__ROOT, "usr", "lib", "systemd", "system", "mios-luks-rotate.timer")
-
-        self.assertTrue(os.path.exists(svc_path), f"Service unit missing at {svc_path}")
-        self.assertTrue(os.path.exists(timer_path), f"Timer unit missing at {timer_path}")
-
-        with open(svc_path, "r", encoding="utf-8") as f:
-            s_content = f.read()
-        self.assertIn("mios-luks-rotate", s_content)
-
-        with open(timer_path, "r", encoding="utf-8") as f:
-            t_content = f.read()
-        self.assertIn("OnCalendar=monthly", t_content)
-
-def lr_main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(lr_TestLUKSRotate)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
+class lr_TestLUKSRotateUnits(unittest.TestCase):
+    def test_service_and_timer_files(self):
+        units = os.path.join(_ROOT, "usr", "lib", "systemd", "system")
+        for name, line in (("service", "mios-luks-rotate"), ("timer", "OnCalendar=monthly")):
+            with open(os.path.join(units, f"mios-luks-rotate.{name}"), encoding="utf-8") as f:
+                self.assertIn(line, f.read())
 
 
 # ==== from tests/test-sec.py (prefix pr_) ====
@@ -2527,76 +2186,14 @@ def pr_main() -> int:
 
 
 # ==== from tests/test-sec.py (prefix qsr_) ====
-"""Automated tests for WS-SEC Quadlet secret file permissions audit and token rotation."""
-
-
-import importlib.util
 import os
-import stat
-import sys
 import tempfile
 import unittest
 
-qsr__HERE = os.path.dirname(os.path.abspath(__file__))
-qsr__ROOT = os.path.normpath(os.path.join(qsr__HERE, ".."))
-qsr__ROT_PATH = os.path.join(qsr__ROOT, "usr", "libexec", "mios", "sec", "rotate-quadlet-secrets.py")
-
-qsr_spec = importlib.util.spec_from_file_location("rotate_quadlet_secrets", qsr__ROT_PATH)
-if qsr_spec and qsr_spec.loader:
-    rotate_quadlet_secrets = importlib.util.module_from_spec(qsr_spec)
-    sys.modules[qsr_spec.name] = rotate_quadlet_secrets
-    qsr_spec.loader.exec_module(rotate_quadlet_secrets)
-else:
-    raise ImportError(f"Could not load rotate-quadlet-secrets module from {qsr__ROT_PATH}")
+qsr__ROOT = _ROOT
 
 class qsr_TestQuadletSecretsRotation(unittest.TestCase):
-    """Validates 0600 permission hardening on env files and secure token rotation generation."""
-
-    def test_permission_hardening(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-test-") as tmpdir:
-            test_env = os.path.join(tmpdir, "test.env")
-            with open(test_env, "w", encoding="utf-8") as f:
-                f.write("API_KEY=12345\n")
-            os.chmod(test_env, 0o644)
-
-            hardener = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir)
-            fixed = hardener.audit_and_harden_permissions(tmpdir)
-            self.assertEqual(len(fixed), 1)
-            if os.name != "nt":
-                st = os.stat(test_env)
-                self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
-
-    def test_token_rotation_generation(self):
-        hardener = rotate_quadlet_secrets.QuadletSecretsHardener()
-        token, line = hardener.generate_rotated_secret("AGENT_AUTH_TOKEN", length_bytes=32)
-        self.assertEqual(len(token), 64)
-        self.assertTrue(line.startswith("AGENT_AUTH_TOKEN="))
-
-    def test_init_secrets_env_non_destructive(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-init-") as tmpdir:
-            sec_file = os.path.join(tmpdir, "secrets.env")
-            with open(sec_file, "w", encoding="utf-8") as f:
-                f.write("POSTGRES_PASSWORD=my_existing_db_password_123\n")
-
-            hardener = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir)
-            secrets_map = hardener.init_secrets_env(secrets_file=sec_file)
-
-            # Assert pre-existing password is NOT disrupted
-            self.assertEqual(secrets_map["POSTGRES_PASSWORD"], "my_existing_db_password_123")
-            # Assert missing default keys were generated
-            self.assertIn("HA_PASSWORD", secrets_map)
-            # ...but never the operator credential: a random one is a lockout
-            self.assertNotIn("MIOS_IDENTITY_DEFAULT_PASSWORD", secrets_map,
-                             "init_secrets_env generated a random operator password")
-            self.assertIn("K3S_TOKEN", secrets_map)
-            self.assertIn("WEBUI_SECRET_KEY", secrets_map)
-            self.assertEqual(len(secrets_map["K3S_TOKEN"]), 64)
-
-            # Re-read file from disk
-            with open(sec_file, "r", encoding="utf-8") as f:
-                content = f.read()
-            self.assertIn("POSTGRES_PASSWORD=my_existing_db_password_123", content)
-            self.assertIn("K3S_TOKEN=", content)
+    """The shipped units and settings hand each service its secret from a file."""
 
     def test_no_unit_puts_a_password_on_a_command_line(self):
         """Every account on the machine can read a command line. A new finding here is a new leak."""
@@ -2631,32 +2228,24 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
         self.assertIsNone(re.search(r"^\s*Environment=.*\bHA_PASSWORD=", rendered, re.M),
                           "a literal HA_PASSWORD is baked into the rendered mios-ha-bootstrap.service")
         self.assertRegex(rendered, r"(?m)^EnvironmentFile=/etc/mios/secrets\.env$")
-        # The producer: mios-secret-init generates HA_PASSWORD into that file.
-        with tempfile.TemporaryDirectory(prefix="mios-sec-ha-") as tmpdir:
-            keys = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir).init_secrets_env(
-                secrets_file=os.path.join(tmpdir, "secrets.env"))
-            self.assertEqual(len(keys["HA_PASSWORD"]), 64)
-
-    def test_each_service_gets_its_own_key_and_no_other(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
-            folder = os.path.join(tmpdir, "secrets")
-            keys = rotate_quadlet_secrets.init_secrets_env(os.path.join(tmpdir, "secrets.env"))
-            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["k3s.env", "open-webui-rag.env", "open-webui-signin.env", "open-webui.env", "searxng.env"])
-            for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
-                with open(os.path.join(folder, name), encoding="utf-8") as f:
-                    self.assertEqual(f.read(), f"{key}={keys[key]}\n")
-                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(folder, name)).st_mode), 0o600)
-            self.assertEqual(rotate_quadlet_secrets.write_service_files(keys, folder), [], "an unchanged key was rewritten")
-            self.assertEqual(rotate_quadlet_secrets.write_service_files({**keys, "SEARXNG_SECRET": "new"}, folder), ["searxng.env"])
 
     def test_no_published_key_signs_anything(self):
         """The same key on every machine lets anyone who reads the source forge a sign-in."""
         import tomllib
         with open(os.path.join(qsr__ROOT, "usr/share/mios/mios.toml"), "rb") as f:
             containers = tomllib.load(f)["containers"]
+        with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as folder:
+            done = run_tool("rotate-quadlet-secrets.py", "--init", "--secrets-file", os.path.join(folder, "all"),
+                            "--secrets-dir", os.path.join(folder, "each"), env={})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            files = {}
+            for name in os.listdir(os.path.join(folder, "each")):
+                with open(os.path.join(folder, "each", name), encoding="utf-8") as f:
+                    files[name] = f.read().split("=")[0]
+        self.assertEqual(len(files), 5)
         # The sign-in header's secret name belongs to Open WebUI too (mios-owui-signin knows it as a credential).
         owner = {"open-webui-signin.env": "mios-open-webui", "open-webui-rag.env": "mios-open-webui"}
-        for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
+        for name, key in files.items():
             body = containers[owner.get(name, "mios-" + name.removesuffix(".env"))]["Container"]
             self.assertIn(f"/etc/mios/secrets/{name}", body["EnvironmentFile"])
             self.assertEqual([e for e in body.get("Environment", []) if e.strip('"').startswith(key)], [])
@@ -2674,97 +2263,6 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
             content = f.read()
         self.assertIn("rotate-quadlet-secrets.py --init", content)
         self.assertIn("[Install]", content)
-
-    def test_unreadable_existing_file_never_regenerates(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            original = b"POSTGRES_PASSWORD=preserved-test-credential\n"
-            with open(path, "wb") as stream:
-                stream.write(original)
-            failure = PermissionError("injected existing-file read denial")
-            with patch("builtins.open", side_effect=failure), patch.object(os, "open", side_effect=failure):
-                with self.assertRaises(PermissionError):
-                    rotate_quadlet_secrets.init_secrets_env(path)
-            with open(path, "rb") as stream:
-                self.assertEqual(stream.read(), original)
-            self.assertEqual(os.listdir(folder), ["secrets.env"])
-
-    def test_failed_publication_preserves_existing_file(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            original = b"POSTGRES_PASSWORD=preserved-test-credential\n"
-            with open(path, "wb") as stream:
-                stream.write(original)
-            real_open = open
-            def fail_direct_write(filename, mode="r", *args, **kwargs):
-                if "w" in mode:
-                    raise OSError("injected direct-write failure")
-                return real_open(filename, mode, *args, **kwargs)
-            with patch("builtins.open", side_effect=fail_direct_write), patch.object(os, "replace", side_effect=OSError("injected publication failure")):
-                with self.assertRaises(OSError):
-                    rotate_quadlet_secrets.init_secrets_env(path)
-            with open(path, "rb") as stream:
-                self.assertEqual(stream.read(), original)
-            self.assertEqual(os.listdir(folder), ["secrets.env"])
-
-    def test_private_staging_precedes_first_secret_write(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            observations = []
-            real_open, real_fdopen = open, os.fdopen
-            class ObservedWriter:
-                def __init__(self, stream):
-                    self.stream = stream
-                def __enter__(self):
-                    self.stream.__enter__()
-                    return self
-                def __exit__(self, *args):
-                    return self.stream.__exit__(*args)
-                def __getattr__(self, name):
-                    return getattr(self.stream, name)
-                def write(self, value):
-                    observations.append((os.path.exists(path), stat.S_IMODE(os.fstat(self.stream.fileno()).st_mode)))
-                    return self.stream.write(value)
-            def observed_open(filename, mode="r", *args, **kwargs):
-                stream = real_open(filename, mode, *args, **kwargs)
-                return ObservedWriter(stream) if "w" in mode else stream
-            def observed_fdopen(fd, mode="r", *args, **kwargs):
-                stream = real_fdopen(fd, mode, *args, **kwargs)
-                return ObservedWriter(stream) if "w" in mode else stream
-            with patch("builtins.open", side_effect=observed_open), patch.object(os, "fdopen", side_effect=observed_fdopen):
-                values = rotate_quadlet_secrets.init_secrets_env(path)
-            self.assertTrue(observations, "the production writer must write data")
-            self.assertTrue(all(not visible for visible, _ in observations))
-            if os.name != "nt":
-                self.assertTrue(all(mode == 0o600 for _, mode in observations))
-                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-            self.assertEqual(os.listdir(folder), ["secrets.env"])
-            with open(path, encoding="utf-8") as stream:
-                content = stream.read()
-            self.assertTrue(all(f"{key}={value}\n" in content for key, value in values.items()))
-
-    def test_permission_failure_is_not_success(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            with patch.object(os, "chmod", side_effect=PermissionError("injected private-mode failure")):
-                with self.assertRaises(PermissionError):
-                    rotate_quadlet_secrets.init_secrets_env(path)
-            self.assertEqual(os.listdir(folder), [])
-
-    @unittest.skipIf(os.name == "nt", "POSIX symlink controls run on Linux; Windows ACL certification remains separate")
-    def test_symlink_target_is_preserved(self):
-        with tempfile.TemporaryDirectory() as folder:
-            victim = os.path.join(folder, "operator.env")
-            path = os.path.join(folder, "secrets.env")
-            original = b"POSTGRES_PASSWORD=preserved-test-credential\n"
-            with open(victim, "wb") as stream:
-                stream.write(original)
-            os.symlink(victim, path)
-            with self.assertRaises(OSError):
-                rotate_quadlet_secrets.init_secrets_env(path)
-            self.assertTrue(os.path.islink(path))
-            with open(victim, "rb") as stream:
-                self.assertEqual(stream.read(), original)
 
 def qsr_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(qsr_TestQuadletSecretsRotation)

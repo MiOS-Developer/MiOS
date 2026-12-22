@@ -322,8 +322,11 @@ fn main(args: &[String]) -> i32 {
     let vendor = std::env::var_os("MIOS_TOML").unwrap_or("/usr/share/mios/mios.toml".into());
     let mut layers = vec![vendor.into(), "/etc/mios/mios.toml".into()];
     layers.extend(std::env::home_dir().map(|home| home.join(".config/mios/mios.toml")));
-    let cfg = settings(&layers);
-    if !enabled(&cfg) {
+    act(args, &settings(&layers))
+}
+
+fn act(args: &[String], cfg: &toml::Table) -> i32 {
+    if !enabled(cfg) {
         say!("CephFS storage integration is disabled in mios.toml -- exiting as no-op.");
         return 0;
     }
@@ -333,14 +336,14 @@ fn main(args: &[String]) -> i32 {
             warn!("Usage: {NAME} [validate <uid> | create <uid> <gid> | delete <uid>]");
             return 1;
         }
-        ["validate", who, ..] => Home::new(who, &cfg).and_then(|home| home.validate(&cfg)),
-        ["create", who, gid, ..] => Home::new(who, &cfg).and_then(|mut home| {
+        ["validate", who, ..] => Home::new(who, cfg).and_then(|home| home.validate(cfg)),
+        ["create", who, gid, ..] => Home::new(who, cfg).and_then(|mut home| {
             if digits(gid.trim()) {
                 home.gid = gid.trim().parse()?;
             }
-            home.create(&cfg)
+            home.create(cfg)
         }),
-        ["delete", who, ..] => Home::new(who, &cfg).and_then(|home| home.delete()),
+        ["delete", who, ..] => Home::new(who, cfg).and_then(|home| home.delete()),
         ["create", ..] => {
             warn!("Error: 'create' subcommand requires <uid> and <gid>");
             return 1;
@@ -444,5 +447,35 @@ mod tests {
             home.event("create", "provisioned"),
             r#"{"sql": "INSERT INTO event (source, kind, severity, summary, payload) VALUES ($1, $2, $3, $4, $5::jsonb)", "params": ["cephfs", "storage_provision", "info", "CephFS subvolume and keyring provisioned for user ubuntu (UID=1000)", "{\"uid\": 1000, \"gid\": 1000, \"action\": \"create\", \"tenant_id\": \"t\\u00e9n\"}"]}"#
         );
+    }
+
+    #[test]
+    fn from_test_sec() {
+        // Blanks around an id are cut, and a name nobody has gets the first login user's ids.
+        for (who, uid) in [
+            ("  65534  ", 65534),
+            ("root", 0),
+            ("", 1000),
+            ("!@#$%^", 1000),
+        ] {
+            assert_eq!(account(who).unwrap().1, uid, "{who:?}");
+        }
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(Into::into).collect() };
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let cfg = settings(&[shipped.into()]);
+        let home = Home::new("0", &cfg).unwrap();
+        for value in [&home.fs_name, &home.tenant] {
+            assert!(!value.is_empty());
+        }
+        assert!(text_setting(&cfg, "subvolume_mode", "0700").is_ok());
+        assert_eq!((act(&[], &cfg), act(&words("bogus"), &cfg)), (0, 0));
+        let on = toml::toml! { enable = true };
+        assert_eq!(act(&[], &on), 1);
+        for line in ["validate", "create 0", "delete", "bogus 0"] {
+            assert_eq!(act(&words(line), &on), 1, "{line}");
+        }
     }
 }
