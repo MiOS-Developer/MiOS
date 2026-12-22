@@ -1,15 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:31:24Z ===
-  * `bin` target `mios-pip-gravity`
-warning: `mios-pip-gravity` (manifest) generated 1 warning
-warning: /build/tools/native/mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_fanctl`
-  * `bin` target `mios-fanctl`
-warning: `mios-fanctl` (manifest) generated 1 warning
-    Checking mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
-    Checking mios-config v0.3.0 (/build/src/mios-rs/mios-config)
-    Checking miosd v0.3.0 (/build/src/mios-rs/miosd)
-    Finished `release` profile [optimized] target(s) in 34.70s
-[native-build] build miosd (cli)
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:32:10Z ===
 warning: /build/tools/native/mios-browser/Cargo.toml: file `/build/tools/native/mios-browser/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_browser`
   * `bin` target `mios-browser`
@@ -299,3 +288,14 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling mios-wallpaperd v0.3.0 (/build/tools/native/mios-wallpaperd)
    Compiling mios-config v0.3.0 (/build/src/mios-rs/mios-config)
    Compiling mios-task v0.3.0 (/build/tools/native/mios-task)
+   Compiling mios-edge-status v0.3.0 (/build/tools/native/mios-edge-status)
+   Compiling mios-pip-gravity v0.3.0 (/build/tools/native/mios-pip-gravity)
+   Compiling mios-toml-get v0.3.0 (/build/tools/native/mios-toml-get)
+   Compiling mios-browser v0.3.0 (/build/tools/native/mios-browser)
+   Compiling mios-probe v0.3.0 (/build/src/mios-rs/mios-probe)
+   Compiling mios-flatpaks v0.3.0 (/build/tools/native/mios-flatpaks)
+   Compiling mios-displays v0.3.0 (/build/tools/native/mios-displays)
+   Compiling mios-flatpak v0.3.0 (/build/tools/native/mios-flatpak)
+   Compiling mios-diagnostics v0.3.0 (/build/tools/native/mios-diagnostics)
+   Compiling mios-mcp-runner v0.3.0 (/build/tools/native/mios-mcp-runner)
+   Compiling miosd v0.3.0 (/build/src/mios-rs/miosd)
