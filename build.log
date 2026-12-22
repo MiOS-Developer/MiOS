@@ -1,149 +1,83 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:02:01Z ===
-[ 24/190] Installing cmake-rpm-macros-0 100% |   4.4 MiB/s |   9.0 KiB |  00m00s
-[ 25/190] Installing libgit2_1.9-0:1.9. 100% | 200.0 MiB/s |   1.4 MiB |  00m00s
-[ 26/190] Installing python3-yarl-0:1.2 100% | 121.5 MiB/s | 622.0 KiB |  00m00s
-[ 27/190] Installing python3-aiosignal- 100% |  13.7 MiB/s |  28.0 KiB |  00m00s
-[ 28/190] Installing python3-jsonschema 100% |  13.5 MiB/s |  55.5 KiB |  00m00s
-[ 29/190] Installing cpp-0:16.2.1-3.fc4 100% | 145.8 MiB/s |  42.6 MiB |  00m00s
-[ 30/190] Installing createrepo_c-libs- 100% |  53.7 MiB/s | 274.7 KiB |  00m00s
-[ 31/190] Installing elfutils-debuginfo 100% |   2.1 MiB/s |  82.2 KiB |  00m00s
-[ 32/190] Installing binutils-0:2.47-1. 100% |  27.7 MiB/s |  28.4 MiB |  00m01s
-[ 33/190] Installing unzip-0:6.0-71.fc4 100% |  11.8 MiB/s | 445.3 KiB |  00m00s
-[ 34/190] Installing zip-0:3.0-46.fc45. 100% |  23.5 MiB/s | 698.0 KiB |  00m00s
-[ 35/190] Installing jsoncpp-0:1.9.6-3. 100% |  56.1 MiB/s | 287.1 KiB |  00m00s
-[ 36/190] Installing rhash-0:1.4.5-5.fc 100% |  11.3 MiB/s | 360.1 KiB |  00m00s
-[ 37/190] Installing m4-0:1.4.21-3.fc45 100% |  23.4 MiB/s | 887.6 KiB |  00m00s
-[ 38/190] Installing ed-0:1.22.6-1.fc45 100% |   5.5 MiB/s | 153.2 KiB |  00m00s
-[ 39/190] Installing libimagequant-0:4. 100% |  55.4 MiB/s | 680.5 KiB |  00m00s
-[ 40/190] Installing libraqm-0:0.10.1-5 100% |  10.9 MiB/s |  33.6 KiB |  00m00s
-[ 41/190] Installing python3-pydantic-c 100% | 279.3 MiB/s |   5.3 MiB |  00m00s
-[ 42/190] Installing python3-libdnf5-0: 100% | 224.4 MiB/s |  10.3 MiB |  00m00s
-[ 43/190] Installing policycoreutils-de 100% |  10.8 MiB/s | 344.3 KiB |  00m00s
-[ 44/190] Installing selinux-policy-dev 100% |  44.7 MiB/s |  23.4 MiB |  00m01s
-[ 45/190] Installing dwz-0:0.17-3.fc45. 100% |  12.4 MiB/s | 292.5 KiB |  00m00s
-[ 46/190] Installing add-determinism-0: 100% |  74.4 MiB/s |   2.2 MiB |  00m00s
-[ 47/190] Installing linkdupes-0:0.7.3- 100% |  29.4 MiB/s | 783.5 KiB |  00m00s
-[ 48/190] Installing build-reproducibil 100% | 757.8 KiB/s |   1.5 KiB |  00m00s
-[ 49/190] Upgrading llvm-filesystem-0:2 100% | 531.2 KiB/s |   1.1 KiB |  00m00s
-[ 50/190] Upgrading llvm-libs-0:23.1.8- 100% | 371.0 MiB/s | 146.2 MiB |  00m00s
-[ 51/190] Installing lld-libs-0:23.1.8- 100% | 224.1 MiB/s |   6.3 MiB |  00m00s
-[ 52/190] Installing clang-resource-fil 100% |   5.4 MiB/s |  16.7 KiB |  00m00s
-[ 53/190] Installing clang-libs-0:23.1. 100% | 331.1 MiB/s | 110.6 MiB |  00m00s
-[ 54/190] Installing qt6-srpm-macros-0: 100% | 365.2 KiB/s | 748.0   B |  00m00s
-[ 55/190] Installing pyproject-srpm-mac 100% |   2.3 MiB/s |   4.6 KiB |  00m00s
-[ 56/190] Installing meson-srpm-macros- 100% |   1.9 MiB/s |   1.9 KiB |  00m00s
-[ 57/190] Installing erlang-srpm-macros 100% |   1.3 MiB/s |   2.6 KiB |  00m00s
-[ 58/190] Installing cmake-srpm-macros- 100% | 785.2 KiB/s | 804.0   B |  00m00s
-[ 59/190] Installing annobin-docs-0:13. 100% |  49.2 MiB/s | 100.8 KiB |  00m00s
-[ 60/190] Installing zig-srpm-macros-0: 100% |   1.8 MiB/s |   1.9 KiB |  00m00s
-[ 61/190] Installing tree-sitter-srpm-m 100% |   4.7 MiB/s |   9.6 KiB |  00m00s
-[ 62/190] Installing rust-srpm-macros-0 100% |   6.2 MiB/s |   6.4 KiB |  00m00s
-[ 63/190] Installing qt5-srpm-macros-0: 100% | 757.8 KiB/s | 776.0   B |  00m00s
-[ 64/190] Installing perl-srpm-macros-0 100% |   1.1 MiB/s |   1.1 KiB |  00m00s
-[ 65/190] Installing package-notes-srpm 100% |   2.0 MiB/s |   2.1 KiB |  00m00s
-[ 66/190] Installing openblas-srpm-macr 100% | 382.8 KiB/s | 392.0   B |  00m00s
-[ 67/190] Installing ocaml-srpm-macros- 100% |   1.0 MiB/s |   2.1 KiB |  00m00s
-[ 68/190] Installing lua-srpm-macros-0: 100% |   1.9 MiB/s |   1.9 KiB |  00m00s
-[ 69/190] Installing kernel-srpm-macros 100% |   2.3 MiB/s |   2.3 KiB |  00m00s
-[ 70/190] Installing java-srpm-macros-0 100% |   1.1 MiB/s |   1.1 KiB |  00m00s
-[ 71/190] Installing gnome-srpm-macros- 100% |   4.0 MiB/s |   4.1 KiB |  00m00s
-[ 72/190] Installing gnat-srpm-macros-0 100% |   1.2 MiB/s |   1.3 KiB |  00m00s
-[ 73/190] Installing ghc-srpm-macros-0: 100% |   1.0 MiB/s |   1.0 KiB |  00m00s
-[ 74/190] Installing gap-srpm-macros-0: 100% |   2.6 MiB/s |   2.7 KiB |  00m00s
-[ 75/190] Installing fpc-srpm-macros-0: 100% | 410.2 KiB/s | 420.0   B |  00m00s
-[ 76/190] Installing filesystem-srpm-ma 100% |  38.0 MiB/s |  38.9 KiB |  00m00s
-[ 77/190] Installing efi-srpm-macros-0: 100% |  20.2 MiB/s |  41.3 KiB |  00m00s
-[ 78/190] Installing ansible-srpm-macro 100% |  35.4 MiB/s |  36.2 KiB |  00m00s
-[ 79/190] Installing gpgverify-0:2.2-5. 100% |   4.6 MiB/s |   9.4 KiB |  00m00s
-[ 80/190] Installing emacs-filesystem-1 100% | 793.0 KiB/s | 812.0   B |  00m00s
-[ 81/190] Installing cmake-0:4.3.0-7.fc 100% | 220.8 MiB/s |  40.4 MiB |  00m00s
-[ 82/190] Installing cmake-data-0:4.3.0 100% |  44.8 MiB/s |  10.1 MiB |  00m00s
-[ 83/190] Installing kernel-headers-0:7 100% |  98.9 MiB/s |   7.2 MiB |  00m00s
-[ 84/190] Installing glibc-devel-0:2.44 100% |  42.0 MiB/s |   2.4 MiB |  00m00s
-[ 85/190] Installing libxcrypt-devel-0: 100% |   1.5 MiB/s |  33.3 KiB |  00m00s
-[ 86/190] Installing gcc-0:16.2.1-3.fc4 100% | 280.7 MiB/s | 121.8 MiB |  00m00s
-[ 87/190] Installing rust-0:1.100.1-1.f 100% | 252.4 MiB/s |  97.4 MiB |  00m00s
-[ 88/190] Installing rust-std-static-0: 100% | 397.7 MiB/s | 176.2 MiB |  00m00s
-[ 89/190] Installing cargo-0:1.100.1-1. 100% | 202.1 MiB/s |  23.4 MiB |  00m00s
-[ 90/190] Installing gcc-c++-0:16.2.1-3 100% | 249.0 MiB/s |  46.8 MiB |  00m00s
-[ 91/190] Installing annobin-plugin-gcc 100% | 115.7 MiB/s | 711.1 KiB |  00m00s
-[ 92/190] Installing gcc-plugin-annobin 100% |  11.5 MiB/s |  58.7 KiB |  00m00s
-[ 93/190] Installing redhat-rpm-config- 100% |  55.9 KiB/s | 190.4 KiB |  00m03s
-[ 94/190] Installing forge-srpm-macros- 100% |  13.1 MiB/s |  40.3 KiB |  00m00s
-[ 95/190] Installing fonts-srpm-macros- 100% |  27.8 MiB/s |  57.0 KiB |  00m00s
-[ 96/190] Installing go-srpm-macros-0:3 100% |  30.8 MiB/s |  63.0 KiB |  00m00s
-[ 97/190] Installing R-srpm-macros-0:1. 100% |   2.1 MiB/s |   4.4 KiB |  00m00s
-[ 98/190] Installing python-srpm-macros 100% |  25.9 MiB/s |  53.1 KiB |  00m00s
-[ 99/190] Installing mingw-filesystem-b 100% |   9.2 MiB/s |  37.9 KiB |  00m00s
-[100/190] Installing mingw64-filesystem 100% |   1.7 MiB/s | 216.4 KiB |  00m00s
-[101/190] Installing mingw64-crt-0:14.0 100% | 518.3 MiB/s | 136.8 MiB |  00m00s
-[102/190] Installing mingw64-winpthread 100% |  42.4 MiB/s | 347.3 KiB |  00m00s
-[103/190] Installing mingw64-headers-0: 100% | 348.0 MiB/s |  91.5 MiB |  00m00s
-[104/190] Installing mingw64-libgcc-0:1 100% | 238.1 MiB/s |   1.4 MiB |  00m00s
-[105/190] Installing mingw64-winpthread 100% | 145.6 MiB/s | 298.1 KiB |  00m00s
-[106/190] Installing mingw64-binutils-0 100% | 234.7 MiB/s |  20.0 MiB |  00m00s
-[107/190] Installing mingw64-cpp-0:16.2 100% | 267.4 MiB/s |  43.9 MiB |  00m00s
-[108/190] Installing golang-src-0:1.27. 100% | 179.0 MiB/s |  92.0 MiB |  00m01s
-[109/190] Installing python3-typing-ins 100% |  24.4 MiB/s |  99.9 KiB |  00m00s
-[110/190] Installing python3-annotated- 100% |  42.5 MiB/s |  86.9 KiB |  00m00s
-[111/190] Installing python3-aiohappyey 100% |  30.5 MiB/s |  93.8 KiB |  00m00s
-[112/190] Installing python3-olefile-0: 100% | 114.2 MiB/s | 350.7 KiB |  00m00s
-[113/190] Installing musl-filesystem-0: 100% | 531.2 KiB/s | 544.0   B |  00m00s
-[114/190] Installing musl-libc-0:1.2.6- 100% | 104.1 MiB/s | 852.7 KiB |  00m00s
-[115/190] Installing musl-devel-0:1.2.6 100% |  44.2 MiB/s | 634.1 KiB |  00m00s
-[116/190] Installing go-filesystem-0:3. 100% | 382.8 KiB/s | 392.0   B |  00m00s
-[117/190] Installing golang-bin-0:1.27. 100% | 151.5 MiB/s |  88.6 MiB |  00m01s
-[118/190] Installing golang-0:1.27.5-2. 100% | 429.0 MiB/s |  10.3 MiB |  00m00s
-[119/190] Installing python3-pluggy-0:1 100% |  54.3 MiB/s | 222.4 KiB |  00m00s
-[120/190] Installing python3-packaging- 100% | 144.5 MiB/s |   1.0 MiB |  00m00s
-[121/190] Installing python3-iniconfig- 100% |  10.5 MiB/s |  54.0 KiB |  00m00s
-[122/190] Installing python3-pytest-0:9 100% | 218.2 MiB/s |  24.4 MiB |  00m00s
-[123/190] Installing musl-gcc-0:1.2.6-2 100% | 359.7 KiB/s |   7.9 KiB |  00m00s
-[124/190] Installing musl-libc-static-0 100% | 419.6 MiB/s |  10.9 MiB |  00m00s
-[125/190] Installing python3-pillow-0:1 100% | 169.7 MiB/s |   4.6 MiB |  00m00s
-[126/190] Installing python3-aiohttp-0: 100% | 173.2 MiB/s |   4.5 MiB |  00m00s
-[127/190] Installing python3-pydantic-0 100% | 183.2 MiB/s |   5.3 MiB |  00m00s
-[128/190] Installing mingw64-gcc-0:16.2 100% | 301.5 MiB/s | 116.1 MiB |  00m00s
-[129/190] Installing clang-0:23.1.8-2.f 100% | 320.0 MiB/s |  66.6 MiB |  00m00s
-[130/190] Installing clippy-0:1.100.1-1 100% | 195.9 MiB/s |  12.3 MiB |  00m00s
-[131/190] Installing rustfmt-0:1.100.1- 100% | 134.9 MiB/s |   5.7 MiB |  00m00s
-[132/190] Installing lld-0:23.1.8-2.fc4 100% | 105.2 KiB/s |  45.6 KiB |  00m00s
-[133/190] Installing patch-0:2.8.1-1.fc 100% |   7.7 MiB/s | 228.2 KiB |  00m00s
-[134/190] Installing createrepo_c-0:1.2 100% |   6.0 MiB/s | 198.1 KiB |  00m00s
-[135/190] Installing python3-jsonschema 100% |  29.0 MiB/s | 948.6 KiB |  00m00s
-[136/190] Installing python3-cryptograp 100% | 173.3 MiB/s |   7.1 MiB |  00m00s
-[137/190] Installing rustup-0:1.29.3-1. 100% | 146.0 MiB/s |   9.8 MiB |  00m00s
-[138/190] Installing openssl-devel-1:4. 100% |   6.5 MiB/s |   5.7 MiB |  00m01s
-[139/190] Upgrading openssl-1:4.0.4-1.f 100% |  20.4 MiB/s |   2.0 MiB |  00m00s
-[140/190] Installing rpm-sign-0:6.1.0-1 100% | 938.4 KiB/s |  19.7 KiB |  00m00s
-[141/190] Installing git-lfs-0:3.7.1-6. 100% |  10.6 MiB/s |  14.1 MiB |  00m01s
->>> Running %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
->>> Finished %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
->>> Scriptlet output:
->>> Git LFS initialized.
->>> 
-[142/190] Installing yq-0:4.53.3-2.fc45 100% | 177.8 MiB/s |  13.9 MiB |  00m00s
-[143/190] Installing ShellCheck-0:0.11. 100% | 306.6 MiB/s |  22.4 MiB |  00m00s
-[144/190] Installing buildah-2:1.46.1-1 100% | 247.5 MiB/s |  33.4 MiB |  00m00s
-[145/190] Installing gh-0:2.104.0-1.fc4 100% | 200.5 MiB/s |  40.1 MiB |  00m00s
-[146/190] Installing just-0:1.59.0-1.fc 100% | 141.3 MiB/s |   5.8 MiB |  00m00s
-[147/190] Installing libffi-devel-0:3.5 100% |   8.7 MiB/s |  35.6 KiB |  00m00s
-[148/190] Installing python3-devel-0:3. 100% |  52.0 MiB/s |   2.5 MiB |  00m00s
-[149/190] Installing python3-pyflakes-0 100% | 873.7 KiB/s | 368.7 KiB |  00m00s
-[150/190] Removing selinux-policy-0:45. 100% |  45.0   B/s |  18.0   B |  00m00s
-[151/190] Removing llvm-libs-0:23.1.6-1 100% |   1.4 KiB/s |  25.0   B |  00m00s
-[152/190] Removing openssl-1:4.0.3-1.fc 100% |  31.5 KiB/s | 516.0   B |  00m00s
-[153/190] Removing llvm-filesystem-0:23 100% |   2.3 KiB/s |   7.0   B |  00m00s
-[154/190] Removing selinux-policy-targe 100% |   4.4 KiB/s |   1.7 KiB |  00m00s
-[155/190] Removing openssl-libs-1:4.0.3 100% |   1.2 KiB/s |  23.0   B |  00m00s
-[156/190] Removing glibc-0:2.44-2.fc45. 100% | 746.0   B/s | 103.0   B |  00m00s
-[157/190] Removing glibc-minimal-langpa 100% |   3.1 KiB/s | 100.0   B |  00m00s
-[158/190] Removing glibc-gconv-extra-0: 100% |   3.5 KiB/s | 630.0   B |  00m00s
-[159/190] Removing glibc-common-0:2.44- 100% |   1.0   B/s |  52.0   B |  00m28s
-Complete!
-[packages.sh] Installing 'mcp' packages
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:02:46Z ===
+To get started you need Cargo's bin directory (/usr/lib/mios/cargo/bin) in your
+PATH
+environment variable. This has not been done automatically.
+
+To configure your current shell, you need to source
+the corresponding env file under /usr/lib/mios/cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "/usr/lib/mios/cargo/env" # For sh/ash/dash/pdksh
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+[55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
+f1144707056234b580d8a4e2660615f8d1df25e9430e4c4acb70c446ad2efeea
+ckpt
+CKPT-OK
+aeec02091332eca35af07e43166549c129448ea74b146a9387b0bf8c11a05291
+mios-test-working-container
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_AUDIT_CONTROL: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_AUDIT_READ: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_AUDIT_WRITE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_BLOCK_SUSPEND: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_BPF: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_CHECKPOINT_RESTORE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_CHOWN: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_DAC_OVERRIDE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_DAC_READ_SEARCH: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_FOWNER: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_FSETID: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_IPC_LOCK: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_IPC_OWNER: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_KILL: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_LEASE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_LINUX_IMMUTABLE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_MAC_ADMIN: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_MAC_OVERRIDE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_MKNOD: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_NET_ADMIN: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_NET_BIND_SERVICE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_NET_BROADCAST: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_NET_RAW: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_PERFMON: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SETFCAP: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SETGID: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SETPCAP: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SETUID: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYSLOG: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_ADMIN: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_BOOT: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_CHROOT: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_MODULE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_NICE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_PACCT: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_PTRACE: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_RAWIO: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_TIME: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_SYS_TTY_CONFIG: operation not permitted"
+time="2026-12-22T03:02:08Z" level=warning msg="can't raise ambient capability CAP_WAKE_ALARM: operation not permitted"
+[ctx] .git -> /tmp/build
+Removed 31 files, 10 directories (total of 212 MiB). 0 errors occurred.
+[packages.sh] Installing 'base' packages
 Updating and loading repositories:
-Last metadata expiration check: 0:02:10 ago on 2026-12-22 02:23:38.
+Last metadata expiration check: 0:09:29 ago on 2026-12-22 02:52:51.
 Repositories loaded.
 Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
 Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
@@ -151,7 +85,7 @@ Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
 Package "python3.12-3.12.16-2.fc45.x86_64" is already installed.
 Package "git-2.56.1-1.fc45.x86_64" is already installed.
 Package "ripgrep-15.2.0-1.fc45.x86_64" is already installed.
-Package "curl-8.21.0-9.fc45.x86_64" is already installed.
+Package "curl-8.21.0-13.fc45.x86_64" is already installed.
 Package "tar-2:1.35-10.fc45.x86_64" is already installed.
 Package "gzip-1.14-4.fc45.x86_64" is already installed.
 Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
@@ -168,6 +102,108 @@ Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
 Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
 Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
 Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
+Package "policycoreutils-python-utils-3.11-2.fc45.noarch" is already installed.
+Package "selinux-policy-targeted-45.34-1.fc45.noarch" is already installed.
+Package "firewalld-2.5.2-1.fc45.noarch" is already installed.
+Package "audit-4.2.2-2.fc45.x86_64" is already installed.
+Package "fapolicyd-2.0.2-1.fc45.x86_64" is already installed.
+Package "usbguard-1.1.4-7.fc45.x86_64" is already installed.
+Package "man-db-2.13.1-4.fc45.x86_64" is already installed.
+
+Nothing to do.
+[packages.sh] Installing 'self-build' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:09:33 ago on 2026-12-22 02:52:51.
+Repositories loaded.
+Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
+Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
+Package "gcc-c++-16.2.1-3.fc45.x86_64" is already installed.
+Package "cpp-16.2.1-3.fc45.x86_64" is already installed.
+Package "cmake-4.3.0-7.fc45.x86_64" is already installed.
+Package "cmake-filesystem-4.3.0-7.fc45.x86_64" is already installed.
+Package "golang-1.27.5-2.fc45.x86_64" is already installed.
+Package "golang-bin-1.27.5-2.fc45.x86_64" is already installed.
+Package "selinux-policy-devel-45.34-1.fc45.noarch" is already installed.
+Package "binutils-2.47-1.fc45.x86_64" is already installed.
+Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
+Package "rust-1.100.1-1.fc45.x86_64" is already installed.
+Package "cargo-1.100.1-1.fc45.x86_64" is already installed.
+Package "rustup-1.29.3-1.fc45.x86_64" is already installed.
+Package "clippy-1.100.1-1.fc45.x86_64" is already installed.
+Package "rustfmt-1.100.1-1.fc45.x86_64" is already installed.
+Package "glibc-devel-2.44-3.fc45.x86_64" is already installed.
+Package "musl-devel-1.2.6-2.fc45.x86_64" is already installed.
+Package "musl-gcc-1.2.6-2.fc45.x86_64" is already installed.
+Package "musl-libc-static-1.2.6-2.fc45.x86_64" is already installed.
+Package "ninja-build-1.13.2-6.fc45.x86_64" is already installed.
+Package "python3-3.15.3-1.fc45.x86_64" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
+Package "openssl-devel-1:4.0.4-1.fc45.x86_64" is already installed.
+Package "libffi-devel-3.5.2-3.fc45.x86_64" is already installed.
+Package "mingw64-gcc-16.2.1-3.fc45.x86_64" is already installed.
+Package "mingw64-crt-14.0.0-3.fc45.noarch" is already installed.
+Package "mingw64-headers-14.0.0-2.fc45.noarch" is already installed.
+Package "clang-23.1.8-2.fc45.x86_64" is already installed.
+Package "lld-23.1.8-2.fc45.x86_64" is already installed.
+Package "rpm-sign-6.1.0-1.fc45.x86_64" is already installed.
+Package "createrepo_c-1.2.6-1.fc45.x86_64" is already installed.
+Package "gnupg2-2.4.9-18.fc45.x86_64" is already installed.
+Package "buildah-2:1.46.1-1.fc45.x86_64" is already installed.
+Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
+Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
+Package "ostree-2026.4-1.fc45.x86_64" is already installed.
+Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
+Package "bootupd-0.3.2-1.fc45.x86_64" is already installed.
+Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
+Package "crun-1.31-1.fc45.x86_64" is already installed.
+Package "netavark-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "aardvark-dns-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "slirp4netns-1.3.1-5.fc45.x86_64" is already installed.
+Package "passt-0^20261204.ga39d958-1.fc45.x86_64" is already installed.
+Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
+Package "shadow-utils-2:4.20.5-1.fc45.x86_64" is already installed.
+Package "util-linux-2.42.4-1.fc45.x86_64" is already installed.
+Package "procps-ng-4.0.6-2.fc45.x86_64" is already installed.
+Package "sudo-1.9.17-19.p2.fc45.x86_64" is already installed.
+Package "coreutils-9.11-6.fc45.x86_64" is already installed.
+Package "bash-5.3.15-2.fc45.x86_64" is already installed.
+Package "dnf5-5.4.10.0-1.fc45.x86_64" is already installed.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
+Package "git-lfs-3.7.1-6.fc45.x86_64" is already installed.
+Package "gh-2.104.0-1.fc45.x86_64" is already installed.
+Package "curl-8.21.0-13.fc45.x86_64" is already installed.
+Package "ca-certificates-2026.2.94_v10.0.405-1.fc45.noarch" is already installed.
+Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
+Package "findutils-1:4.11.0-2.fc45.x86_64" is already installed.
+Package "grep-3.12-4.fc45.x86_64" is already installed.
+Package "sed-4.10-2.fc45.x86_64" is already installed.
+Package "gawk-5.4.1-1.fc45.x86_64" is already installed.
+Package "diffutils-3.12-6.fc45.x86_64" is already installed.
+Package "patch-2.8.1-1.fc45.x86_64" is already installed.
+Package "tar-2:1.35-10.fc45.x86_64" is already installed.
+Package "gzip-1.14-4.fc45.x86_64" is already installed.
+Package "bzip2-1.0.8-24.fc45.x86_64" is already installed.
+Package "xz-1:5.8.3-2.fc45.x86_64" is already installed.
+Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
+Package "unzip-6.0-71.fc45.x86_64" is already installed.
+Package "zip-3.0-46.fc45.x86_64" is already installed.
+Package "cpio-2.15-10.fc45.x86_64" is already installed.
+Package "jq-1.8.2-5.fc45.x86_64" is already installed.
+Package "yq-4.53.3-2.fc45.x86_64" is already installed.
+Package "qemu-img-2:11.1.3-1.fc45.x86_64" is already installed.
+Package "squashfs-tools-4.7.4-2.fc45.x86_64" is already installed.
+Package "attr-2.6.0-2.fc45.x86_64" is already installed.
+Package "just-1.59.0-1.fc45.x86_64" is already installed.
+Package "python3-pillow-12.3.0-8.fc45.x86_64" is already installed.
+Package "ShellCheck-0.11.0-5.fc45.x86_64" is already installed.
+Package "python3-pytest-9.1.1-1.fc45.noarch" is already installed.
+Package "python3-jsonschema-4.26.0-10.fc45.noarch" is already installed.
+Package "python3-pyyaml-6.0.3-6.fc45.x86_64" is already installed.
+Package "python3-pyflakes-3.1.0-11.fc45.noarch" is already installed.
+Package "python3-cryptography-50.0.0-1.fc45.x86_64" is already installed.
+Package "python3-aiohttp-3.14.3-7.fc45.x86_64" is already installed.
+Package "python3-pydantic-2.13.5-4.fc45.noarch" is already installed.
 
 Nothing to do.
 warn: It looks like you have an existing installation of Rust at:
@@ -181,14 +217,20 @@ warn: or pass `-y` to ignore all ignorable checks, then follow the instructions 
 warn: <https://rust-lang.github.io/rustup/installation/already-installed-rust.html>
 error: cannot install while Rust is installed
 warn: continuing (because the -y flag is set and the error is ignorable)
+warn: it looks like you have an existing rustup settings file at:
+warn: /usr/lib/mios/rustup/settings.toml
 info: profile set to minimal
 info: default host tuple is x86_64-unknown-linux-gnu
+warn: Updating existing toolchain, profile choice will be ignored
 info: syncing channel updates for stable-x86_64-unknown-linux-gnu
 info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
-info: downloading 7 components
+info: component clippy is up to date
+info: component llvm-tools is up to date
+info: component rust-std for target x86_64-unknown-linux-musl is up to date
+info: component rustfmt is up to date
 info: default toolchain set to stable-x86_64-unknown-linux-gnu
 
-  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+  stable-x86_64-unknown-linux-gnu unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
 
 
 Rust is installed now. Great!
@@ -222,80 +264,38 @@ CFLAGS_x86_64_unknown_linux_gnu = None
 cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
 CFLAGS_x86_64-unknown-linux-gnu = None
 [55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
-f1144707056234b580d8a4e2660615f8d1df25e9430e4c4acb70c446ad2efeea
-ckpt
-CKPT-OK
-cd9d271c3de5a74e092a7880f1e80fcb1d945b68f97f98054e503c4746ce9457
-mios-test-working-container
-error running container: from /usr/bin/runc creating container for [/usr/sbin/sh -c rm -rf /tmp/build; set +x; set -e; \
-    unset MIOS_USER_PASSWORD_HASH MIOS_PASSWORD_HASH; \
-    install -d -m 0755 /tmp/build; \
-    cp -a /ctx/automation /ctx/usr /ctx/etc /ctx/VERSION /ctx/config /ctx/tests /ctx/tools /ctx/Justfile /ctx/.dotfiles /ctx/src /ctx/artifacts /tmp/build/; \
-    if [ -d /ctx/.git ]; then \
-        cp -a /ctx/.git /tmp/build/.git 2>/dev/null && echo "[ctx] .git -> /tmp/build" \
-            || echo "[ctx] WARN: .git copy failed"; \
-    else \
-        echo "[ctx] WARN: /ctx/.git absent"; \
-    fi; \
-    cp -f /ctx/MiOS.md /ctx/AGENTS.md /ctx/CLAUDE.md /ctx/GEMINI.md /; \
-    chmod 0644 /MiOS.md /AGENTS.md /CLAUDE.md /GEMINI.md; \
-    find /tmp/build -type f \
-        \( -name "*.sh" -o -name "*.toml" -o -name "*.conf" \
-           -o -name "*.yaml" -o -name "*.yml" -o -name "*.json" \
-           -o -name "*.md"  -o -name "*.service" -o -name "*.socket" \
-           -o -name "*.timer" -o -name "*.target" -o -name "*.preset" \
-           -o -name "*.container" -o -name "*.image" -o -name "*.kube" \
-           -o -name "*.volume" -o -name "*.repo" -o -name "*.policy" \
-           -o -name "*.rules" \) \
-        -exec sed -i 's/\r$//' {} +; \
-    export MIOS_TOML=/tmp/build/usr/share/mios/mios.toml; \
-    export MIOS_VENDOR_TOML=/tmp/build/usr/share/mios/mios.toml; \
-    bash /tmp/build/automation/lib/packages.sh >/dev/null 2>&1 || true; \
-    source /tmp/build/automation/lib/packages.sh; \
-    ${DNF_BIN:-dnf5} clean metadata 2>/dev/null || ${DNF_BIN:-dnf} clean metadata 2>/dev/null || true; \
-    install_packages_strict base; \
-    install_packages_strict self-build; \
-    bash /tmp/build/automation/55-native-build.sh --toolchain; \
-    git -C /tmp/build ls-files --deleted -z | git -C /tmp/build checkout-index -z --stdin; \
-    if [[ -n "${MIOS_DESKTOP_FLATPAKS}" ]]; then \
-        echo "${MIOS_DESKTOP_FLATPAKS}" | tr "," "\n" > /tmp/build/usr/share/mios/flatpak-list; \
-    fi; \
-    _res="$(command -v mios-resolver || echo /usr/libexec/mios/mios-resolver)"; \
-    eval "$("$_res" --root /tmp/build --emit=shell \
-        | grep -E '^export MIOS_(IDENTITY_USERNAME|IDENTITY_HOSTNAME|AI_MODEL|AI_EMBED_MODEL)=' | sed 's/^export /_ssot_/')"; \
-    for _v in MIOS_IDENTITY_USERNAME MIOS_IDENTITY_HOSTNAME MIOS_AI_MODEL MIOS_AI_EMBED_MODEL; do \
-        _s="_ssot_${_v}"; \
-        [ -n "${!_v:-}" ] || { [ -n "${!_s:-}" ] || { echo "[build] ERROR: ${_v} is not resolved by the SSOT" >&2; exit 1; }; printf -v "$_v" '%s' "${!_s}"; }; \
-        echo "[build] ${_v}=${!_v}"; \
-    done; \
-    export MIOS_IDENTITY_USERNAME MIOS_IDENTITY_HOSTNAME MIOS_AI_MODEL MIOS_AI_EMBED_MODEL MIOS_PROFILES_DEFAULT MIOS_BAKE_BOUND_IMAGES; \
-    echo "[build] MIOS_BAKE_BOUND_IMAGES=${MIOS_BAKE_BOUND_IMAGES}"; \
-    mios-gen sync --root /tmp/build; \
-    CTX=/tmp/build bash /tmp/build/automation/01-system-files-overlay.sh; \
-    install_packages_strict mcp; \
-    python3.13 /tmp/build/usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
-    chmod +x /tmp/build/automation/build.sh /tmp/build/automation/*.sh 2>/dev/null || true; \
-    chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
-    CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \
-    /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
-    rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
-    bash /.devcontainer/setup-devcontainer.sh --render-shims; \
-    /usr/bin/miosd harden --refresh-trust; \
-    git -c safe.directory=/ctx -C /ctx rev-parse --verify 'HEAD^{commit}' > /usr/share/mios/source-revision; \
-    if git -c safe.directory=/ctx -C /ctx diff --quiet --no-ext-diff HEAD -- \
-        automation/ usr/ etc/ config/artifacts/ tools/ tests/test-hypr3d-crt.py src/ VERSION .dotfiles/ \
-        Justfile Containerfile .containerignore MiOS.md AGENTS.md CLAUDE.md GEMINI.md; then \
-        printf '%s\n' clean > /usr/share/mios/source-state; \
-    else \
-        _source_status=$?; [ "$_source_status" -eq 1 ] || exit "$_source_status"; \
-        printf '%s\n' dirty > /usr/share/mios/source-state; \
-    fi; \
-    chmod 0644 /usr/share/mios/source-revision /usr/share/mios/source-state; \
-    dnf clean all; \
-    rm -rf /tmp/build; \
-    find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf {} +; \
-    find /var -mindepth 1 -maxdepth 1 ! -name tmp ! -name cache -exec rm -rf {} +; \
-    find /run -mindepth 1 -maxdepth 1 ! -name "secrets" -exec rm -rf {} + 2>/dev/null || true]: time="2026-12-22T03:01:17Z" level=error msg="runc create failed: unable to start container process: error during container init: unable to apply caps: can't apply capabilities: operation not permitted"
-: exit status 1
-Error: while running runtime: exit status 1
-EXIT 1
+[build] MIOS_IDENTITY_USERNAME=user
+[build] MIOS_IDENTITY_HOSTNAME=user
+[build] MIOS_AI_MODEL=granite4.1:8b
+[build] MIOS_AI_EMBED_MODEL=nomic-embed-text
+[build] MIOS_BAKE_BOUND_IMAGES=0
+[mios-gen sync] 1/41 [index.untracked]
+[mios-gen sync] registered intent-to-add: usr/share/mios/flatpak-list
+[mios-gen sync] 2/41 [metrics.ceiling]
+[mios-gen sync] 3/41 [ports.projection]
+[mios-gen sync] 4/41 [globals.projection]
+[mios-gen sync] 5/41 [agent-interaction.projection]
+[mios-gen sync] 6/41 [ide-agents.catalog]
+[mios-gen sync] 7/41 [host-tuning.projection]
+[mios-gen sync] 8/41 [flatpak-overrides.projection]
+[mios-gen sync] 9/41 [hyprland.projection]
+[mios-gen sync] 10/41 [desktop.projection]
+[mios-gen sync] 11/41 [manpages.projection]
+[mios-gen sync] 12/41 [dotfiles.projection]
+[mios-gen sync] 13/41 [portal.projection]
+[mios-gen sync] 14/41 [wsl.reference]
+[mios-gen sync] 15/41 [llamacpp.light-tiers]
+[mios-gen sync] 16/41 [k3s.workloads]
+[mios-gen sync] 17/41 [k3s.tailscale-frontdoors]
+[mios-gen sync] 18/41 [udev.usb-storage]
+[mios-gen sync] 19/41 [firewalld.streaming]
+[mios-gen sync] 20/41 [chrony.projection]
+[mios-gen sync] 21/41 [nut.projection]
+[mios-gen sync] 22/41 [quadlets.projection]
+[mios-gen sync] 23/41 [names.registry]
+[mios-gen sync] 24/41 [topology.matrix]
+[mios-gen sync] 25/41 [atlas.projection]
+[mios-gen sync] 26/41 [indexes.projection]
+[mios-gen sync] 27/41 [boundaries.manifest]
+[mios-gen sync] 28/41 [workspace.manifest]
+[mios-gen sync] 29/41 [deployment.projection]
