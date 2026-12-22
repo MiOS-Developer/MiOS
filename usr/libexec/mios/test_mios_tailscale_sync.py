@@ -1543,6 +1543,7 @@ _PUBLIC_ROUTES = {
     "/portal/logout": "drops the cookie and redirects to /login",
     "/sw.js": "the login page's service worker",
     "/.well-known/oauth-authorization-server": "where a program finds the sign-in",
+    "/portal/second-step": "the code page between the password and the session (auth.SIGN_IN_PATHS)",
     "/portal/register": "stores nothing", "/portal/authorize": "asks for the login itself",
     "/portal/token": "needs a single-use code of a signed-in person",
     "/portal/icon.svg": "PWA asset", "/portal/icon-192.png": "PWA asset",

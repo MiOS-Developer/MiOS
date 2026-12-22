@@ -18414,7 +18414,8 @@ auth_probe_paths = [
   "/mios.html", "/portal/terminal/0", "/portal/search",
   "/portal/proxy/0", "/portal/proxy/0/0", "/portal/session",
   "/portal/home.json", "/portal/home.js", "/portal/home/desktops", "/portal/home/stats", "/portal/home/wallpaper", "/portal/classic", "/portal/device", "/portal/devices",
-  "/portal/desktop",
+  "/portal/desktop", "/portal/second-factor", "/portal/sign-in/second-factor",
+  "/portal/approvals", "/portal/approvals/answer", "/portal/approvals/connected", "/portal/approvals/open", "/portal/approvals/wait",
   "ws:/v1/events/ws", "ws:/portal/term/0", "ws:/portal/proxy/0/0",
 ]
 
