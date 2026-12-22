@@ -911,6 +911,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_person_may_come_before_the_database_is_closed_and_without_a_password() {
+        let person = Person {
+            name: "gaboo".into(),
+            uid: 2050,
+            linux: true,
+            ..Person::default()
+        };
+        let changes = |settings: &str| -> Vec<Change> {
+            let steps = plan(std::slice::from_ref(&person), &machine(), &rules(settings));
+            let own = steps.into_iter().filter(|step| step.name == "gaboo");
+            own.filter_map(|step| step.change).collect()
+        };
+        let create = || [Change::Create(2050, String::new())];
+        assert_eq!(changes("[pgvector.signin]\nclosed = true"), create());
+        assert_eq!(
+            changes("[accounts.people]\nlogins_before_database_closed = true"),
+            create()
+        );
+        assert_eq!(
+            changes("[accounts.people]\nlogins_before_database_closed = false"),
+            []
+        );
+    }
+
+    #[test]
     fn portals_run_for_people_with_a_login_only() {
         let active = ["carl", "old", "user"].map(str::to_owned).into();
         let steps = portal_plan(&everyone(), &machine().logins, &active, &rules(ON));
