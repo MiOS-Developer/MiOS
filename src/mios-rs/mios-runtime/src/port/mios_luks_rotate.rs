@@ -661,6 +661,18 @@ esac
     }
 
     #[test]
+    fn a_device_without_a_free_slot_is_left_alone() {
+        let (dir, engine, _) = lab();
+        for slot in 1..SLOTS {
+            fs::write(dir.path().join(format!("slot.{slot}")), "other\n").unwrap();
+        }
+        let why = engine.rotate("/dev/a", "old", None).err().unwrap();
+        assert!(why.to_string().starts_with("No available free keyslots"));
+        let calls = fs::read_to_string(dir.path().join("argv")).unwrap();
+        assert!(!calls.contains("luksAddKey") && !calls.contains("luksKillSlot"));
+    }
+
+    #[test]
     fn an_unwritable_keyfile_or_malformed_entry_stops_the_rotation_first() {
         let (dir, engine, mut devices) = lab();
         let key = dir.path().join("key");
