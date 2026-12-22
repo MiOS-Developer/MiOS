@@ -281,6 +281,27 @@ fn sweep_orphan_bridges(base: &Path) -> usize {
     swept
 }
 
+/// Whether a private terminal has to be given a UTF-8 character type, as Python gives itself one: the
+/// caller's locale names none or is not installed. LC_ALL would override it, so then it stays.
+fn wants_utf8_ctype() -> bool {
+    if env("LC_ALL").is_some() {
+        return false;
+    }
+    let named = env("LC_CTYPE").or_else(|| env("LANG")).unwrap_or_default();
+    let named = named.to_ascii_uppercase();
+    if !named.contains("UTF-8") && !named.contains("UTF8") {
+        return true;
+    }
+    // SAFETY: "" is a valid C string and the locale object is freed here without being used.
+    unsafe {
+        let locale = libc::newlocale(libc::LC_CTYPE_MASK, c"".as_ptr(), std::ptr::null_mut());
+        if !locale.is_null() {
+            libc::freelocale(locale);
+        }
+        locale.is_null()
+    }
+}
+
 /// Upstream's child on the private server, or attached to a desktop pane through `pane`.
 fn connect(config: &Json, vars: &[(String, String)], pane: Option<(&str, &str)>) -> Res<Client> {
     let mut cmd = Command::new(binary(config));
@@ -623,6 +644,9 @@ impl Bridge {
             ("OPENAI_API_BASE", &endpoint),
         ] {
             vars.insert(key.into(), value.into());
+        }
+        if wants_utf8_ctype() {
+            vars.insert("LC_CTYPE".into(), "C.UTF-8".into());
         }
         Ok(vars.into_iter().collect())
     }
@@ -1366,7 +1390,9 @@ mod tests {
         }
         child
             .env("MIOS_PLANTED_SECRET", "planted")
-            .env("LC_ALL", "C.UTF-8");
+            .env("LANG", "C")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE");
         let done = capture(child, None, Duration::from_secs(90)).unwrap();
         assert_eq!(done.code, 0, "{}{}", text(&done.stdout), text(&done.stderr));
         assert!(text(&done.stdout).contains("1 passed"));
@@ -1400,6 +1426,10 @@ mod tests {
             r#"{"slot": 1, "created": true, "output": "A", "exitCode": 0, "timedOut": false}"#
         );
         assert_eq!(good.get("isError"), Some(&Json::Bool(false)));
+        // Without a UTF-8 character type upstream would not find its own pane again.
+        let again = Bridge::payload(&run_in(1, "echo $LC_CTYPE"));
+        assert_eq!(again.get("created"), Some(&Json::Bool(false)));
+        assert_eq!(again.s("output"), "C.UTF-8");
         let bad = run_in(1, "printf bad; exit 23 # why");
         assert_eq!(bad.get("isError"), Some(&Json::Bool(true)));
         assert_eq!(Bridge::payload(&bad).int("exitCode"), Some(23));
