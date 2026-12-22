@@ -1115,4 +1115,50 @@ k = 1
         let expected = "[b]\nk = 1\n\n[b.x]\nk = 1\n\n[a]\nk = 2\n\n[settings_page]\nfixed = [\"b.x\", \"b.y\"]\n";
         assert!(start("").1.ends_with(expected), "{}", start("").1);
     }
+
+    #[test]
+    fn from_test_sec() {
+        for (key, written) in [
+            ("valid_key-123", "valid_key-123"),
+            ("ALPHA_BETA", "ALPHA_BETA"),
+            ("123", "123"),
+            ("", r#""""#),
+            ("key.with.dots", r#""key.with.dots""#),
+            ("key with spaces", r#""key with spaces""#),
+            ("key:colon", r#""key:colon""#),
+            ("key/slash", r#""key/slash""#),
+            (r#"key"with"quotes"#, r#""key\"with\"quotes""#),
+            (r"key\backslash", r#""key\\backslash""#),
+        ] {
+            assert_eq!(key_text(key), written);
+            let read = parse(&format!("{written} = 42\n")).unwrap();
+            assert_eq!(read, Table::from_iter([(key.to_owned(), json!(42))]));
+        }
+        for (value, written) in [
+            (json!(true), "true"),
+            (json!(false), "false"),
+            (json!(0), "0"),
+            (json!(-42), "-42"),
+            (json!(3.14159), "3.14159"),
+            (json!([]), "[]"),
+            (json!({}), "{}"),
+            (json!([{}]), "[{}]"),
+            (
+                json!([1, "two", [3, "four", [5, 6]]]),
+                r#"[1, "two", [3, "four", [5, 6]]]"#,
+            ),
+            (
+                json!({"c": {"on": true, "l": [10, 20]}, "a": "text"}),
+                r#"{a = "text", c = {l = [10, 20], on = true}}"#,
+            ),
+            (json!("\"q\" \\b\\ \n"), r#""\"q\" \\b\\ \n""#),
+            (
+                json!("MiOS 🚀 日本語 \u{2764}"),
+                "\"MiOS 🚀 日本語 \u{2764}\"",
+            ),
+        ] {
+            assert_eq!(value_text(&value).unwrap(), written);
+            assert_eq!(parse(&format!("v = {written}\n")).unwrap()["v"], value);
+        }
+    }
 }

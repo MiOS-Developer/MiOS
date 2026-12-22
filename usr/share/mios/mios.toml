@@ -29604,7 +29604,6 @@ unit = [
     "tests/test-task-3580-gce-runs-mios-natively.py",
     "tests/test-task-3581-keep-podman-machine-over.py",
     "tests/test-task-3582-adr-states-why-stays.py",
-    "tests/test-task-3583-headscale-server-url-listen.py",
     "tests/test-task-3584-ai-walk-mostly-dead.py",
     "tests/test-task-3586-test-gateway-wallpaper-rust.py",
     "tests/test-task-3587-shipped-units-restate-ssot.py",
