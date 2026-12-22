@@ -2,7 +2,9 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_schema.py, src/mios-rs/mios-agent-pipe/src/transport/mcp_gateway.rs, src/mios-rs/mios-agent-pipe/src/routing/vision.rs
 use crate::{
     app::{App, Part},
-    http, py,
+    http,
+    kernel::config::toml_section,
+    py,
 };
 use futures_util::{Stream, StreamExt};
 use llguidance::{
@@ -608,6 +610,7 @@ pub struct ClientToolProjection {
 impl ClientToolProjection {
     /// May be slow for a large request, so call it in `spawn_blocking`.
     pub fn new(app: &Arc<App>, body: &Value) -> Result<Self, ClientToolSchemaError> {
+        let mut limits = GrammarLimits::of(app);
         let mut catalog = Catalog::default();
         let mut groups = HashSet::new();
         let mut flat = Vec::new();
@@ -619,7 +622,9 @@ impl ClientToolProjection {
                 return refuse("each tool must be an object");
             }
             if tool["type"] != "namespace" {
-                flat.push(catalog.declare(tool, None, || format!("tools[{index}].type"))?);
+                flat.push(
+                    catalog.declare(tool, None, &mut limits, || format!("tools[{index}].type"))?,
+                );
                 continue;
             }
             let Some(namespace) = tool["name"].as_str().filter(|name| {
@@ -634,9 +639,12 @@ impl ClientToolProjection {
                 .filter(|text| py::truthy(text))
                 .map_or_else(|| namespace.to_string(), py::str);
             for (at, child) in children.iter().enumerate() {
-                flat.push(catalog.declare(child, Some((namespace, &context)), || {
-                    format!("tools[{index}].tools[{at}].type")
-                })?);
+                flat.push(catalog.declare(
+                    child,
+                    Some((namespace, &context)),
+                    &mut limits,
+                    || format!("tools[{index}].tools[{at}].type"),
+                )?);
             }
         }
         let mut body = body.clone();
@@ -734,6 +742,7 @@ impl Catalog {
         &mut self,
         tool: &Value,
         space: Option<(&str, &str)>,
+        limits: &mut GrammarLimits,
         at: impl FnOnce() -> String,
     ) -> Result<Value, ClientToolSchemaError> {
         let Some(kind) = Kind::of(&tool["type"]) else {
@@ -795,7 +804,7 @@ impl Catalog {
         let mut grammar = None;
         if kind == Kind::Custom {
             let format = &definition["format"];
-            grammar = custom_grammar(format)?;
+            grammar = custom_grammar(format, limits)?;
             if py::truthy(format) {
                 description += "\nThe input must satisfy this custom format: ";
                 description += &py::dumps_utf8(format);
@@ -1013,6 +1022,27 @@ fn engine_alias(namespace: Option<&str>, name: &str) -> String {
     format!("mios_tool_{stem}_{}", py::head(&digest, 32))
 }
 
+/// What the custom grammars of one request may cost.
+struct GrammarLimits {
+    /// UTF-8 bytes their definitions may still take together.
+    bytes_left: usize,
+    /// Work the engine may put into one grammar's lexer: building it, then matching all inputs.
+    lexer_fuel: u64,
+}
+
+impl GrammarLimits {
+    fn of(app: &App) -> Self {
+        let table = toml_section(app, "agent_pipe");
+        // Only a positive integer counts; anything else leaves the default.
+        let limit = |key: &str, default| table[key].as_u64().filter(|n| *n > 0).unwrap_or(default);
+        Self {
+            bytes_left: usize::try_from(limit("client_grammar_max_bytes", 16384))
+                .unwrap_or(usize::MAX),
+            lexer_fuel: limit("client_grammar_lexer_fuel", 20000),
+        }
+    }
+}
+
 /// A compiled lark or regex grammar, waiting at its start.
 struct Grammar {
     matcher: Matcher,
@@ -1021,7 +1051,7 @@ struct Grammar {
 
 impl Grammar {
     /// None when the definition is invalid or exceeds the parser's limits.
-    fn new(syntax: &str, definition: &str) -> Option<Self> {
+    fn new(syntax: &str, definition: &str, lexer_fuel: u64) -> Option<Self> {
         // The crate recurses along chains of definitions and through the groups of each.
         let group = |c: &char| matches!(c, '(' | '[');
         let levels: usize = definition
@@ -1047,7 +1077,10 @@ impl Grammar {
             let tokens: TokEnv = Arc::new(ApproximateTokEnv::new(trie));
             let mut factory =
                 ParserFactory::new(&tokens, InferenceCapabilities::default(), &[]).ok()?;
-            factory.quiet().limits_mut().verbose_errors = false;
+            let limits = factory.quiet().limits_mut();
+            limits.verbose_errors = false;
+            limits.initial_lexer_fuel = lexer_fuel;
+            limits.step_lexer_fuel = lexer_fuel;
             let matcher = Matcher::new(factory.create_parser(grammar));
             (!matcher.is_error()).then_some(matcher)
         })?;
@@ -1072,7 +1105,10 @@ const GROUP_NESTING: usize = 30;
 const GRAMMAR_LEVEL_STACK: usize = 32 << 10;
 
 /// The grammar a custom tool's format declares; None for plain text.
-fn custom_grammar(format: &Value) -> Result<Option<Grammar>, ClientToolSchemaError> {
+fn custom_grammar(
+    format: &Value,
+    limits: &mut GrammarLimits,
+) -> Result<Option<Grammar>, ClientToolSchemaError> {
     let fields = match format {
         Value::Null => return Ok(None),
         Value::Object(fields) => fields,
@@ -1098,7 +1134,11 @@ fn custom_grammar(format: &Value) -> Result<Option<Grammar>, ClientToolSchemaErr
     {
         return refuse("custom grammar requires a supported syntax and nonempty definition");
     }
-    match Grammar::new(syntax, definition) {
+    let Some(left) = limits.bytes_left.checked_sub(definition.len()) else {
+        return refuse("custom grammars exceed the size limit");
+    };
+    limits.bytes_left = left;
+    match Grammar::new(syntax, definition, limits.lexer_fuel) {
         None => refuse("custom grammar is invalid, unsupported or exceeds parser limits"),
         grammar => Ok(grammar),
     }
@@ -1754,12 +1794,13 @@ mod tests {
         body
     }
 
+    const FUEL: u64 = 20000;
     const LINES: &str = "start: line+ X\nline: /[é雪]+/ \"\\n\"\nX: \"x\"i";
 
     #[test]
     fn custom_input_must_match_its_grammar() {
         let accepts = |syntax: &str, definition: &str, input: &str| {
-            Grammar::new(syntax, definition).map(|grammar| grammar.accepts(input))
+            Grammar::new(syntax, definition, FUEL).map(|grammar| grammar.accepts(input))
         };
         for (syntax, definition, input, expected) in [
             ("lark", LINES, "é\n雪\nX", Some(true)),
@@ -1813,18 +1854,24 @@ mod tests {
 
     #[test]
     fn a_hostile_grammar_cannot_take_the_process_down() {
-        // Each terminal nests in the one before it; the crate follows them recursively.
+        // Each terminal nests in the one before it; the crate follows them recursively. This one
+        // exceeds the default limits, but an operator may raise them.
         let chain: String = (0..5000)
             .map(|n| format!("T{n}: \"a\" | T{}\n", n + 1))
             .collect();
-        let chain = Grammar::new("lark", &format!("start: T0\n{chain}T5000: \"b\"")).unwrap();
+        let chain = Grammar::new(
+            "lark",
+            &format!("start: T0\n{chain}T5000: \"b\""),
+            1_000_000,
+        )
+        .unwrap();
         assert!(chain.accepts("b") && !chain.accepts("ab"));
 
         let nested = |depth| format!("start: {}\"a\"{}", "(".repeat(depth), ")".repeat(depth));
-        assert!(Grammar::new("lark", &nested(20)).is_some());
-        assert!(Grammar::new("lark", &nested(60)).is_none());
+        assert!(Grammar::new("lark", &nested(20), FUEL).is_some());
+        assert!(Grammar::new("lark", &nested(60), FUEL).is_none());
 
-        let mut broken = Grammar::new("regex", "a").unwrap();
+        let mut broken = Grammar::new("regex", "a", FUEL).unwrap();
         let mut copy = broken.matcher.clone();
         assert!(broken.accepts("a"));
         // Panics inside the crate, which leaves the shared lexer unusable.
@@ -1833,6 +1880,49 @@ mod tests {
         broken.matcher = copy;
         assert!(!broken.accepts("a"));
         assert_eq!(on_stack(LEAST_STACK, || -> Option<()> { panic!() }), None);
+    }
+
+    #[test]
+    fn custom_grammars_are_bounded_per_request() {
+        let regex = |definitions: &[&str]| {
+            let tools = definitions.iter().enumerate().map(|(n, definition)| {
+                json!({"type": "custom", "name": format!("t{n}"),
+                    "format": {"type": "grammar", "syntax": "regex", "definition": definition}})
+            });
+            json!({ "tools": tools.collect::<Vec<_>>() })
+        };
+        let answer = |toml: &str, definitions: &[&str]| {
+            ClientToolProjection::new(&App::for_test(toml, &[]), &regex(definitions))
+                .err()
+                .map(|why| why.message)
+        };
+        let too_large = Some("custom grammars exceed the size limit".to_string());
+        let too_costly =
+            Some("custom grammar is invalid, unsupported or exceeds parser limits".to_string());
+
+        let bytes = "[agent_pipe]\nclient_grammar_max_bytes = 6";
+        assert_eq!(answer(bytes, &["é", "雪", "a"]), None);
+        assert_eq!(answer(bytes, &["é", "雪", "ab"]), too_large);
+        let half = "a".repeat(8192);
+        for unset in ["0", "-1", "true", "\"6\"", "6.0"] {
+            let unset = format!("[agent_pipe]\nclient_grammar_max_bytes = {unset}");
+            assert_eq!(answer(&unset, &[&half, &half]), None);
+            assert_eq!(answer(&unset, &[&half, &half, "a"]), too_large);
+        }
+
+        let fuel = "[agent_pipe]\nclient_grammar_lexer_fuel = 5000";
+        assert_eq!(answer(fuel, &[r"\w{1,2000}"]), too_costly);
+        assert_eq!(answer("", &[r"\w{1,2000}"]), None);
+        for hostile in [r"\w*".repeat(5461), "a?".repeat(8192)] {
+            assert_eq!(answer("", &[&hostile]), too_costly);
+        }
+
+        let list: Vec<String> = (0..1800).map(|n| format!("w{:x}", n * 7919)).collect();
+        let list = list.join("|");
+        assert!(list.len() > 11000);
+        assert_eq!(answer("", &[&list]), None);
+        let list = Grammar::new("regex", &list, FUEL).unwrap();
+        assert!(list.accepts("w0") && list.accepts("wd96189") && !list.accepts("wd9618"));
     }
 
     async fn restored(
