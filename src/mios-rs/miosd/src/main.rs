@@ -2148,6 +2148,14 @@ async fn main() {
             .get(1)
             .map(|s| s.as_str())
             .unwrap_or("/usr/share/mios/mios.toml");
+        // Additive: span diagnostics (line + help) go to stderr; stdout and the
+        // exit code stay the validator report's. An unreadable file falls through
+        // to validate_file's own report.
+        if let Ok(source) = std::fs::read_to_string(path) {
+            for d in mios_config::diagnostics::diagnose_str(path, &source) {
+                eprintln!("{:?}", miette::Report::new(d));
+            }
+        }
         let report = mios_config::MiosValidator::validate_file(path);
         println!("{}", report.format_human());
         std::process::exit(if report.is_valid { 0 } else { 1 });
