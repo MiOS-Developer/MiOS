@@ -592,7 +592,6 @@ async fn the_dashboard_shows_what_answers() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of portal_person and portal_term"]
 async fn a_terminal_that_does_not_run_closes_the_websocket_as_an_error() {
     use futures_util::StreamExt;
     let app = app(&[
