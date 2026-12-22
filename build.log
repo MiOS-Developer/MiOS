@@ -1,301 +1,301 @@
-=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:04:21Z ===
-  * `bin` target `mios-ascii-sweep`
-warning: `mios-ascii-sweep` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ssot-lint/Cargo.toml: file `/build/tools/native/mios-ssot-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ssot_lint`
-  * `bin` target `mios-ssot-lint`
-warning: `mios-ssot-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-hardcode-lint/Cargo.toml: file `/build/tools/native/mios-hardcode-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_hardcode_lint`
-  * `bin` target `mios-hardcode-lint`
-warning: `mios-hardcode-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-template-conform/Cargo.toml: file `/build/tools/native/mios-template-conform/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_template_conform`
-  * `bin` target `mios-template-conform`
-warning: `mios-template-conform` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toolchain-pin/Cargo.toml: file `/build/tools/native/mios-toolchain-pin/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toolchain_pin`
-  * `bin` target `mios-toolchain-pin`
-warning: `mios-toolchain-pin` (manifest) generated 1 warning
-warning: /build/tools/native/mios-unit-sandbox-lint/Cargo.toml: file `/build/tools/native/mios-unit-sandbox-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_unit_sandbox_lint`
-  * `bin` target `mios-unit-sandbox-lint`
-warning: `mios-unit-sandbox-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-version-check/Cargo.toml: file `/build/tools/native/mios-version-check/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_version_check`
-  * `bin` target `mios-version-check`
-warning: `mios-version-check` (manifest) generated 1 warning
-warning: /build/tools/native/mios-edge-status/Cargo.toml: file `/build/tools/native/mios-edge-status/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_edge_status`
-  * `bin` target `mios-edge-status`
-warning: `mios-edge-status` (manifest) generated 1 warning
-warning: /build/tools/native/mios-comment-lex/Cargo.toml: file `/build/tools/native/mios-comment-lex/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_comment_lex`
-  * `bin` target `mios-comment-lex`
-warning: `mios-comment-lex` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpaks/Cargo.toml: file `/build/tools/native/mios-flatpaks/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpaks`
-  * `bin` target `mios-flatpaks`
-warning: `mios-flatpaks` (manifest) generated 1 warning
-warning: /build/tools/native/mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_size_ceiling`
-  * `bin` target `mios-size-ceiling`
-warning: `mios-size-ceiling` (manifest) generated 1 warning
-warning: /build/tools/native/mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_task`
-  * `bin` target `mios-task`
-warning: `mios-task` (manifest) generated 1 warning
-warning: /build/tools/native/mios-displays/Cargo.toml: file `/build/tools/native/mios-displays/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_displays`
-  * `bin` target `mios-displays`
-warning: `mios-displays` (manifest) generated 1 warning
-warning: /build/tools/native/mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
+=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:05:51Z ===
+   |
+23 ~ toml = { workspace = true }
+24 + [lints]
+25 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+23 ~ toml = { workspace = true }
+24 + [lints]
+   |
+warning: `mios-displays` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-controls/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+28 ~ tempfile = { workspace = true }
+29 + [lints]
+30 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+28 ~ tempfile = { workspace = true }
+29 + [lints]
+   |
+warning: `mios-controls` (manifest) generated 1 warning
+warning: mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_wallpaperd`
   * `bin` target `mios-wallpaperd`
-warning: `mios-wallpaperd` (manifest) generated 1 warning
-warning: /build/tools/native/mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-wallpaperd/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+39 ~ # cargo-manifests): [profile.release.package] here would be silently ignored.
+40 + [lints]
+41 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+39 ~ # cargo-manifests): [profile.release.package] here would be silently ignored.
+40 + [lints]
+   |
+warning: `mios-wallpaperd` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-gen/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+47 ~ mios-inputd = { path = "../mios-inputd" }
+48 + [lints]
+49 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+47 ~ mios-inputd = { path = "../mios-inputd" }
+48 + [lints]
+   |
+warning: `mios-gen` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-oscap-gate/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+11 ~ 
+12 + [lints]
+13 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+11 ~ 
+12 + [lints]
+   |
+warning: `mios-oscap-gate` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-pc-control/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+26 ~ serde_json.workspace = true
+27 + [lints]
+28 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+26 ~ serde_json.workspace = true
+27 + [lints]
+   |
+warning: `mios-pc-control` (manifest) generated 1 warning
+warning: mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_mcp_runner`
   * `bin` target `mios-mcp-runner`
-warning: `mios-mcp-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpak`
-  * `bin` target `mios-flatpak`
-warning: `mios-flatpak` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toml_get`
-  * `bin` target `mios-toml-get`
-warning: `mios-toml-get` (manifest) generated 1 warning
-warning: /build/tools/native/mios-pip-gravity/Cargo.toml: file `/build/tools/native/mios-pip-gravity/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_pip_gravity`
-  * `bin` target `mios-pip-gravity`
-warning: `mios-pip-gravity` (manifest) generated 1 warning
-warning: /build/tools/native/mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_fanctl`
-  * `bin` target `mios-fanctl`
-warning: `mios-fanctl` (manifest) generated 1 warning
-   Compiling mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
-   Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
-   Compiling mios-gate v0.3.0 (/build/src/mios-rs/mios-gate)
-    Finished `release` profile [optimized] target(s) in 1m 07s
-[native-build] verified installed /out/usr/bin/mios-gate
-[native-build] clippy miosd (cli)
-warning: /build/tools/native/mios-browser/Cargo.toml: file `/build/tools/native/mios-browser/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_browser`
-  * `bin` target `mios-browser`
-warning: `mios-browser` (manifest) generated 1 warning
-warning: /build/tools/native/mios-shot/Cargo.toml: file `/build/tools/native/mios-shot/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_shot`
-  * `bin` target `mios-shot`
-warning: `mios-shot` (manifest) generated 1 warning
-warning: /build/tools/native/mios-drift-runner/Cargo.toml: file `/build/tools/native/mios-drift-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_drift_runner`
-  * `bin` target `mios-drift-runner`
-warning: `mios-drift-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-aiplane-lint/Cargo.toml: file `/build/tools/native/mios-aiplane-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_aiplane_lint`
-  * `bin` target `mios-aiplane-lint`
-warning: `mios-aiplane-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ascii-sweep/Cargo.toml: file `/build/tools/native/mios-ascii-sweep/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ascii_sweep`
-  * `bin` target `mios-ascii-sweep`
-warning: `mios-ascii-sweep` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ssot-lint/Cargo.toml: file `/build/tools/native/mios-ssot-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ssot_lint`
-  * `bin` target `mios-ssot-lint`
-warning: `mios-ssot-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-hardcode-lint/Cargo.toml: file `/build/tools/native/mios-hardcode-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_hardcode_lint`
-  * `bin` target `mios-hardcode-lint`
-warning: `mios-hardcode-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-template-conform/Cargo.toml: file `/build/tools/native/mios-template-conform/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_template_conform`
-  * `bin` target `mios-template-conform`
-warning: `mios-template-conform` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toolchain-pin/Cargo.toml: file `/build/tools/native/mios-toolchain-pin/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toolchain_pin`
-  * `bin` target `mios-toolchain-pin`
-warning: `mios-toolchain-pin` (manifest) generated 1 warning
-warning: /build/tools/native/mios-unit-sandbox-lint/Cargo.toml: file `/build/tools/native/mios-unit-sandbox-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_unit_sandbox_lint`
-  * `bin` target `mios-unit-sandbox-lint`
-warning: `mios-unit-sandbox-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-version-check/Cargo.toml: file `/build/tools/native/mios-version-check/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_version_check`
-  * `bin` target `mios-version-check`
-warning: `mios-version-check` (manifest) generated 1 warning
-warning: /build/tools/native/mios-edge-status/Cargo.toml: file `/build/tools/native/mios-edge-status/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_edge_status`
-  * `bin` target `mios-edge-status`
-warning: `mios-edge-status` (manifest) generated 1 warning
-warning: /build/tools/native/mios-comment-lex/Cargo.toml: file `/build/tools/native/mios-comment-lex/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_comment_lex`
-  * `bin` target `mios-comment-lex`
-warning: `mios-comment-lex` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpaks/Cargo.toml: file `/build/tools/native/mios-flatpaks/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpaks`
-  * `bin` target `mios-flatpaks`
-warning: `mios-flatpaks` (manifest) generated 1 warning
-warning: /build/tools/native/mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-mcp-runner/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+13 ~ [dependencies]
+14 + [lints]
+15 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+13 ~ [dependencies]
+14 + [lints]
+   |
+warning: `mios-mcp-runner` (manifest) generated 2 warnings
+warning: mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_size_ceiling`
   * `bin` target `mios-size-ceiling`
-warning: `mios-size-ceiling` (manifest) generated 1 warning
-warning: /build/tools/native/mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_task`
-  * `bin` target `mios-task`
-warning: `mios-task` (manifest) generated 1 warning
-warning: /build/tools/native/mios-displays/Cargo.toml: file `/build/tools/native/mios-displays/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_displays`
-  * `bin` target `mios-displays`
-warning: `mios-displays` (manifest) generated 1 warning
-warning: /build/tools/native/mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_wallpaperd`
-  * `bin` target `mios-wallpaperd`
-warning: `mios-wallpaperd` (manifest) generated 1 warning
-warning: /build/tools/native/mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_mcp_runner`
-  * `bin` target `mios-mcp-runner`
-warning: `mios-mcp-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-size-ceiling/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+16 ~ miette.workspace = true
+17 + [lints]
+18 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+16 ~ miette.workspace = true
+17 + [lints]
+   |
+warning: `mios-size-ceiling` (manifest) generated 2 warnings
+warning: mios-bake-plan/Cargo.toml: file `/build/tools/native/mios-bake-plan/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_bake_plan`
+  * `bin` target `mios-bake-plan`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-bake-plan/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+18 ~ walkdir.workspace = true
+19 + [lints]
+20 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+18 ~ walkdir.workspace = true
+19 + [lints]
+   |
+warning: `mios-bake-plan` (manifest) generated 2 warnings
+warning: mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_flatpak`
   * `bin` target `mios-flatpak`
-warning: `mios-flatpak` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-flatpak/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+15 ~ toml = { workspace = true }
+16 + [lints]
+17 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+15 ~ toml = { workspace = true }
+16 + [lints]
+   |
+warning: `mios-flatpak` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-ssh-ca/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+16 ~ toml.workspace = true
+17 + [lints]
+18 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+16 ~ toml.workspace = true
+17 + [lints]
+   |
+warning: `mios-ssh-ca` (manifest) generated 1 warning
+warning: mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_task`
+  * `bin` target `mios-task`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-task/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+18 ~ toml.workspace = true
+19 + [lints]
+20 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+18 ~ toml.workspace = true
+19 + [lints]
+   |
+warning: `mios-task` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-input-wire/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+13 ~ path = "src/lib.rs"
+14 + [lints]
+15 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+13 ~ path = "src/lib.rs"
+14 + [lints]
+   |
+warning: `mios-input-wire` (manifest) generated 1 warning
+warning: mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_toml_get`
   * `bin` target `mios-toml-get`
-warning: `mios-toml-get` (manifest) generated 1 warning
-warning: /build/tools/native/mios-pip-gravity/Cargo.toml: file `/build/tools/native/mios-pip-gravity/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_pip_gravity`
-  * `bin` target `mios-pip-gravity`
-warning: `mios-pip-gravity` (manifest) generated 1 warning
-warning: /build/tools/native/mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-toml-get/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ toml = { workspace = true }
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ toml = { workspace = true }
+18 + [lints]
+   |
+warning: `mios-toml-get` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> xtask/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+10 ~ toml.workspace = true
+11 + [lints]
+12 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+10 ~ toml.workspace = true
+11 + [lints]
+   |
+warning: `xtask` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-inputd/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+32 ~ tempfile.workspace = true
+33 + [lints]
+34 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+32 ~ tempfile.workspace = true
+33 + [lints]
+   |
+warning: `mios-inputd` (manifest) generated 1 warning
+warning: mios-render-quadlets/Cargo.toml: file `/build/tools/native/mios-render-quadlets/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_render_quadlets`
+  * `bin` target `mios-render-quadlets`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-render-quadlets/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+21 ~ insta = "1.48"
+22 + [lints]
+23 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+21 ~ insta = "1.48"
+22 + [lints]
+   |
+warning: `mios-render-quadlets` (manifest) generated 2 warnings
+warning: mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_fanctl`
   * `bin` target `mios-fanctl`
-warning: `mios-fanctl` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-fanctl/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+24 ~ toml = { workspace = true }
+25 + [lints]
+26 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+24 ~ toml = { workspace = true }
+25 + [lints]
+   |
+warning: `mios-fanctl` (manifest) generated 2 warnings
     Checking mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
     Checking mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
-    Checking mios-toml-get v0.3.0 (/build/tools/native/mios-toml-get)
-    Checking mios-build v0.3.0 (/build/src/mios-rs/mios-build)
-    Checking mios-browser v0.3.0 (/build/tools/native/mios-browser)
+    Checking mios-ai-config v0.3.0 (/build/tools/native/mios-ai-config)
+    Checking mios-bake-plan v0.3.0 (/build/tools/native/mios-bake-plan)
+    Checking mios-render-quadlets v0.3.0 (/build/tools/native/mios-render-quadlets)
     Checking mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
-    Checking mios-config v0.3.0 (/build/src/mios-rs/mios-config)
-    Checking mios-probe v0.3.0 (/build/src/mios-rs/mios-probe)
-    Checking mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
-    Checking mios-ssh-ca v0.3.0 (/build/tools/native/mios-ssh-ca)
-    Checking mios-wallpaperd v0.3.0 (/build/tools/native/mios-wallpaperd)
-    Checking mios-flatpaks v0.3.0 (/build/tools/native/mios-flatpaks)
-    Checking mios-pip-gravity v0.3.0 (/build/tools/native/mios-pip-gravity)
-    Checking mios-shot v0.3.0 (/build/tools/native/mios-shot)
-    Checking mios-displays v0.3.0 (/build/tools/native/mios-displays)
-    Checking mios-flatpak v0.3.0 (/build/tools/native/mios-flatpak)
-    Checking miosd v0.3.0 (/build/src/mios-rs/miosd)
-    Finished `release` profile [optimized] target(s) in 38.33s
-[native-build] build miosd (cli)
-warning: /build/tools/native/mios-browser/Cargo.toml: file `/build/tools/native/mios-browser/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_browser`
-  * `bin` target `mios-browser`
-warning: `mios-browser` (manifest) generated 1 warning
-warning: /build/tools/native/mios-shot/Cargo.toml: file `/build/tools/native/mios-shot/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_shot`
-  * `bin` target `mios-shot`
-warning: `mios-shot` (manifest) generated 1 warning
-warning: /build/tools/native/mios-drift-runner/Cargo.toml: file `/build/tools/native/mios-drift-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_drift_runner`
-  * `bin` target `mios-drift-runner`
-warning: `mios-drift-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-aiplane-lint/Cargo.toml: file `/build/tools/native/mios-aiplane-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_aiplane_lint`
-  * `bin` target `mios-aiplane-lint`
-warning: `mios-aiplane-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ascii-sweep/Cargo.toml: file `/build/tools/native/mios-ascii-sweep/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ascii_sweep`
-  * `bin` target `mios-ascii-sweep`
-warning: `mios-ascii-sweep` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ssot-lint/Cargo.toml: file `/build/tools/native/mios-ssot-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ssot_lint`
-  * `bin` target `mios-ssot-lint`
-warning: `mios-ssot-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-hardcode-lint/Cargo.toml: file `/build/tools/native/mios-hardcode-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_hardcode_lint`
-  * `bin` target `mios-hardcode-lint`
-warning: `mios-hardcode-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-template-conform/Cargo.toml: file `/build/tools/native/mios-template-conform/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_template_conform`
-  * `bin` target `mios-template-conform`
-warning: `mios-template-conform` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toolchain-pin/Cargo.toml: file `/build/tools/native/mios-toolchain-pin/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toolchain_pin`
-  * `bin` target `mios-toolchain-pin`
-warning: `mios-toolchain-pin` (manifest) generated 1 warning
-warning: /build/tools/native/mios-unit-sandbox-lint/Cargo.toml: file `/build/tools/native/mios-unit-sandbox-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_unit_sandbox_lint`
-  * `bin` target `mios-unit-sandbox-lint`
-warning: `mios-unit-sandbox-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-version-check/Cargo.toml: file `/build/tools/native/mios-version-check/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_version_check`
-  * `bin` target `mios-version-check`
-warning: `mios-version-check` (manifest) generated 1 warning
-warning: /build/tools/native/mios-edge-status/Cargo.toml: file `/build/tools/native/mios-edge-status/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_edge_status`
-  * `bin` target `mios-edge-status`
-warning: `mios-edge-status` (manifest) generated 1 warning
-warning: /build/tools/native/mios-comment-lex/Cargo.toml: file `/build/tools/native/mios-comment-lex/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_comment_lex`
-  * `bin` target `mios-comment-lex`
-warning: `mios-comment-lex` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpaks/Cargo.toml: file `/build/tools/native/mios-flatpaks/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpaks`
-  * `bin` target `mios-flatpaks`
-warning: `mios-flatpaks` (manifest) generated 1 warning
-warning: /build/tools/native/mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_size_ceiling`
-  * `bin` target `mios-size-ceiling`
-warning: `mios-size-ceiling` (manifest) generated 1 warning
-warning: /build/tools/native/mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_task`
-  * `bin` target `mios-task`
-warning: `mios-task` (manifest) generated 1 warning
-warning: /build/tools/native/mios-displays/Cargo.toml: file `/build/tools/native/mios-displays/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_displays`
-  * `bin` target `mios-displays`
-warning: `mios-displays` (manifest) generated 1 warning
-warning: /build/tools/native/mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_wallpaperd`
-  * `bin` target `mios-wallpaperd`
-warning: `mios-wallpaperd` (manifest) generated 1 warning
-warning: /build/tools/native/mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_mcp_runner`
-  * `bin` target `mios-mcp-runner`
-warning: `mios-mcp-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpak`
-  * `bin` target `mios-flatpak`
-warning: `mios-flatpak` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toml_get`
-  * `bin` target `mios-toml-get`
-warning: `mios-toml-get` (manifest) generated 1 warning
-warning: /build/tools/native/mios-pip-gravity/Cargo.toml: file `/build/tools/native/mios-pip-gravity/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_pip_gravity`
-  * `bin` target `mios-pip-gravity`
-warning: `mios-pip-gravity` (manifest) generated 1 warning
-warning: /build/tools/native/mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_fanctl`
-  * `bin` target `mios-fanctl`
-warning: `mios-fanctl` (manifest) generated 1 warning
-   Compiling mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
-   Compiling mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
-   Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
-   Compiling mios-ssh-ca v0.3.0 (/build/tools/native/mios-ssh-ca)
-   Compiling mios-wallpaperd v0.3.0 (/build/tools/native/mios-wallpaperd)
-   Compiling mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
-   Compiling mios-flatpaks v0.3.0 (/build/tools/native/mios-flatpaks)
-   Compiling mios-pip-gravity v0.3.0 (/build/tools/native/mios-pip-gravity)
-   Compiling mios-shot v0.3.0 (/build/tools/native/mios-shot)
-   Compiling mios-displays v0.3.0 (/build/tools/native/mios-displays)
-   Compiling mios-flatpak v0.3.0 (/build/tools/native/mios-flatpak)
-   Compiling mios-toml-get v0.3.0 (/build/tools/native/mios-toml-get)
-   Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
-   Compiling mios-browser v0.3.0 (/build/tools/native/mios-browser)
-   Compiling mios-config v0.3.0 (/build/src/mios-rs/mios-config)
-   Compiling mios-probe v0.3.0 (/build/src/mios-rs/mios-probe)
-   Compiling miosd v0.3.0 (/build/src/mios-rs/miosd)
+    Checking mios-gen v0.3.0 (/build/tools/native/mios-gen)
