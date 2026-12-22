@@ -127,7 +127,7 @@ fn include_rare(query: &[(String, String)]) -> Result<bool, Box<Response>> {
 
 /// An integer as the Python service's query parser reads it: single underscores between digits and a zero
 /// fraction are allowed. A value too large for i64 saturates.
-fn query_int(text: &str) -> Option<i64> {
+pub(crate) fn query_int(text: &str) -> Option<i64> {
     let text = text.trim();
     let (negative, text) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),

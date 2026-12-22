@@ -15,6 +15,7 @@ use axum::{
     extract::Request,
     http::{
         header::{self, HeaderMap, HeaderName, HeaderValue},
+        request::Parts,
         Method, StatusCode, Uri, Version,
     },
     middleware::{self, Next},
@@ -171,6 +172,10 @@ fn socket_for(session: &Value, cfg: &Value) -> Option<PathBuf> {
         .filter(|path| path.exists())
 }
 
+/// The address as the browser sent it, on a request whose path `server::run` has decoded.
+#[derive(Clone, Debug)]
+pub struct SentAs(pub Uri);
+
 /// Hands a request, HTTP or websocket, to the service on a unix socket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forward {
@@ -196,7 +201,13 @@ impl Forward {
     }
 
     /// The service's reply, and the task that drives the connection to it.
-    async fn ask(&self, uri: &Uri, method: Method, mut headers: HeaderMap, body: Body) -> Reply {
+    async fn ask(
+        &self,
+        request: &Parts,
+        method: Method,
+        mut headers: HeaderMap,
+        body: Body,
+    ) -> Reply {
         let socket = timeout(FORWARD_LIMIT, UnixStream::connect(&self.path))
             .await
             .map_err(|_| "timed out connecting".to_owned())?
@@ -210,7 +221,11 @@ impl Forward {
             let _ = connection.with_upgrades().await;
         });
         headers.insert(header::HOST, HeaderValue::from_static("person-portal"));
-        let target = uri.path_and_query().map_or("/", |target| target.as_str());
+        let sent = request
+            .extensions
+            .get()
+            .map_or(&request.uri, |SentAs(uri)| uri);
+        let target = sent.path_and_query().map_or("/", |target| target.as_str());
         let mut request = Request::new(body);
         *request.method_mut() = method;
         *request.uri_mut() = target.parse().map_err(|_| "bad path".to_owned())?;
@@ -222,7 +237,8 @@ impl Forward {
     async fn http(&self, request: Request) -> Response {
         let (parts, body) = request.into_parts();
         let headers = forward_headers(&parts.headers, &auth::scope(&parts).scheme);
-        let Ok((reply, driver)) = self.ask(&parts.uri, parts.method, headers, body).await else {
+        let Ok((reply, driver)) = self.ask(&parts, parts.method.clone(), headers, body).await
+        else {
             return unavailable(&parts.headers, &self.what);
         };
         let (mut head, body) = reply.into_parts();
@@ -255,7 +271,7 @@ impl Forward {
         }
         upgrade_headers(&mut headers);
         let opened = timeout(WEBSOCKET_LIMIT, async {
-            let ask = self.ask(&parts.uri, Method::GET, headers, Body::empty());
+            let ask = self.ask(&parts, Method::GET, headers, Body::empty());
             let (mut reply, _driver) = ask.await?;
             if reply.status() != StatusCode::SWITCHING_PROTOCOLS {
                 return Err(format!("the service answered {}", reply.status()));
@@ -904,7 +920,13 @@ mod tests {
             path,
             what: "the IDE".into(),
         };
-        let front = Router::new().fallback(move |request: Request| forward.call(request));
+        let front = Router::new().fallback(move |mut request: Request| {
+            if request.uri().path() == "/decoded" {
+                let sent = SentAs(Uri::from_static("/echo?a%2Fb"));
+                request.extensions_mut().insert(sent);
+            }
+            forward.call(request)
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
         tokio::spawn(async move { axum::serve(listener, front).await });
@@ -925,6 +947,9 @@ mod tests {
         assert!(seen.starts_with("PUT /echo?a=%20b&c 3145728 "), "{seen}");
         assert!(seen.contains(r#""host": "person-portal""#), "{seen}");
         assert!(!seen.contains("SECRET"), "{seen}");
+        let decoded = crate::http::get(format!("http://{at}/decoded"));
+        let seen = decoded.send().await.unwrap().text().await.unwrap();
+        assert!(seen.starts_with("GET /echo?a%2Fb 0 "), "{seen}");
 
         serving.abort();
         std::fs::remove_file(dir.path().join("s.sock")).unwrap();

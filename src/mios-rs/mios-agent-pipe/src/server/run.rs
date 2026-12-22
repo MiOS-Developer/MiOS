@@ -26,7 +26,7 @@ use crate::{
         planner,
         portal::{self, Portal, PortalServices},
         portal_app, portal_glass, portal_home,
-        portal_person::{self, PeerGuard},
+        portal_person::{self, PeerGuard, SentAs},
         portal_proxy::{quote, unquote},
         refine,
         routing::RoutingDomains,
@@ -592,6 +592,7 @@ async fn not_found(known: Router, request: Request) -> Response {
     let query = parts
         .uri
         .query()
+        .filter(|query| !query.is_empty())
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
     let host = parts.headers.get(header::HOST);
@@ -609,7 +610,7 @@ async fn not_found(known: Router, request: Request) -> Response {
         // A unix socket has no address.
         (None, None) => String::new(),
     };
-    let location = format!("{place}{other}{query}");
+    let location = quote(&format!("{place}{other}{query}"), ":/%#?=@[]!$&'()*+,;");
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -785,13 +786,13 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     if !wire.is_websocket() {
         return;
     }
-    let code = tokio::select! {
+    let (code, reason) = tokio::select! {
         _ = &mut gone => return,
-        _ = is_cut.wait_for(|cut| *cut) => 1008u16,
-        _ = halted.wait_for(|stop| *stop) => 1012,
-        () = wire.silent(serving.options.ping) => 1011,
+        _ = is_cut.wait_for(|cut| *cut) => (1008u16, ""),
+        _ = halted.wait_for(|stop| *stop) => (1012, ""),
+        () = wire.silent(serving.options.ping) => (1011, "keepalive ping timeout"),
     };
-    wire.close(code).await;
+    wire.close(code, reason).await;
     // The handler sees its connection end and finishes.
     let _ = gone.await;
 }
@@ -833,7 +834,8 @@ async fn answer(
     }
     let mut request = request.map(Body::new);
     if let Some(uri) = plain_path(request.uri()) {
-        *request.uri_mut() = uri;
+        let sent = std::mem::replace(request.uri_mut(), uri);
+        request.extensions_mut().insert(SentAs(sent));
     }
     if websocket {
         scope.scheme = "ws".into();
@@ -855,18 +857,18 @@ async fn answer(
             .flatten()
             .and_then(Result::ok)
     };
-    let Some(Ok(mut response)) = answered else {
+    let Some(Ok(response)) = answered else {
         crate::error!("a request handler failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         wire.upgraded();
     } else if websocket && response.status() == StatusCode::FORBIDDEN {
-        let kind = HeaderValue::from_static("text/plain");
-        response
-            .headers_mut()
-            .entry(header::CONTENT_TYPE)
-            .or_insert(kind);
+        let headers = [
+            (header::CONTENT_TYPE, "text/plain"),
+            (header::CONNECTION, "close"),
+        ];
+        return (StatusCode::FORBIDDEN, headers).into_response();
     }
     response
 }
@@ -999,6 +1001,22 @@ mod tests {
                 307,
                 "location",
                 "https://localhost/portal/dock-pins?a=1",
+                "",
+            ),
+            (
+                "GET",
+                "/health/?q=a|%20^",
+                307,
+                "location",
+                "https://localhost/health?q=a%7C%20%5E",
+                "",
+            ),
+            (
+                "GET",
+                "/health/?",
+                307,
+                "location",
+                "https://localhost/health",
                 "",
             ),
             (
@@ -1468,7 +1486,11 @@ mod tests {
         let router = Router::new()
             .route(
                 "/at/{*path}",
-                get(|uri: Uri| async move { uri.to_string() }),
+                get(|request: Request| async move {
+                    let sent = request.extensions().get();
+                    let sent = sent.map(|SentAs(uri)| format!(" sent {uri}"));
+                    format!("{}{}", request.uri(), sent.unwrap_or_default())
+                }),
             )
             .route("/who", get(who))
             .route("/size", post(size))
@@ -1493,7 +1515,10 @@ mod tests {
 
         let tcp = || TcpStream::connect(running.address);
         for (path, seen) in [
-            ("/at%2Fa%20%e9/%252e?%2F", "/at/a%20%EF%BF%BD/%252e?%2F"),
+            (
+                "/at%2Fa%20%e9/%252e?%2F",
+                "/at/a%20%EF%BF%BD/%252e?%2F sent /at%2Fa%20%e9/%252e?%2F",
+            ),
             ("/at/a`b?q=\"c\"<%0a", "/at/a%60b?q=%22c%22%3C%0a"),
             ("/at/\u{e9}", "Invalid HTTP request received."),
         ] {
@@ -1590,6 +1615,13 @@ mod tests {
             let expected = format!("HTTP/1.1 {status}");
             assert_eq!(answer, expected.as_bytes(), "{method} {headers}");
         }
+        // A refused one ends its connection: this reads to the end of it.
+        let stream = TcpStream::connect(running.address).await.unwrap();
+        let text = format!("GET /nope HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
+        let answer = exchange(stream, &text).await;
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        assert!(answer.contains("connection: close\r\n"), "{answer}");
+        assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
         running.stop().await;
     }
 
@@ -1751,7 +1783,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(bytes.ends_with(&[0x88, 2, 0x03, 0xf3]), "{bytes:?}");
+        let end = b"\x88\x18\x03\xf3keepalive ping timeout";
+        assert!(bytes.ends_with(end), "{bytes:?}");
         assert!(began.elapsed() >= 4 * every);
         running.stop().await;
     }

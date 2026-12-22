@@ -240,6 +240,11 @@ async fn a_parameter_that_is_no_number_is_refused_as_fastapi_does() {
         r#"{"detail":[{"type":"int_parsing","loc":["path","port"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"abc"}]}"#
     );
     assert_eq!(ask(&app, "/login?e=", &[], "").await.status(), 422);
+    // A number as pydantic reads it, which is then no terminal.
+    for port in ["8_310.0", "99999999999999999999"] {
+        let page = ask(&app, &format!("/portal/terminal/{port}"), &[], "").await;
+        assert_eq!(place(&page), (303, "/login"), "{port}");
+    }
     let page = ask(&app, "/portal/term/9305", &[], "").await;
     assert_eq!(page.status(), 404); // the terminal is a websocket only
     assert_eq!(text(page).await, r#"{"detail":"Not Found"}"#);
@@ -623,7 +628,7 @@ async fn a_terminal_that_does_not_run_closes_the_websocket_as_an_error() {
         ("MIOS_PORTAL_REQUIRE_LOGIN", "0"),
         ("MIOS_PORTS_TTYD_BASH", "9305"),
     ]);
-    let url = format!("ws://{}/portal/term/9305", serve(&app).await);
+    let url = format!("ws://{}/portal/term/9_305.0", serve(&app).await);
     let mut request = url.into_client_request().unwrap();
     let protocol = HeaderValue::from_static("tty");
     request
