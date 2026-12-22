@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import fcntl
 import functools
-import importlib.machinery
-import importlib.util
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -30,16 +29,7 @@ sys.path.insert(0, os.path.join(_ROOT, "usr", "libexec", "mios", "storage"))
 from bcachefs_tier import BcachefsTierManager
 from ceph_mds import CephMDSOperator
 
-# Dynamic loader for mios-cephfs-provision (extensionless executable script)
-_PROV_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-cephfs-provision")
-loader = importlib.machinery.SourceFileLoader("cephfs_provision", _PROV_PATH)
-spec = importlib.util.spec_from_loader("cephfs_provision", loader)
-if spec and spec.loader:
-    cephfs_provision = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = cephfs_provision
-    spec.loader.exec_module(cephfs_provision)
-else:
-    raise ImportError(f"Could not load mios-cephfs-provision module from {_PROV_PATH}")
+_MIOSD = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 
 
 # ============================================================================
@@ -165,28 +155,66 @@ class TestCephMDSActiveActive(unittest.TestCase):
 class TestCephFSProvision(unittest.TestCase):
     """Validates CephFS configuration defaults, user info parsing, and keyring paths."""
 
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.keyrings = os.path.join(self.tmp, "keyring.d")
+        self.calls = os.path.join(self.tmp, "calls")
+        stub = os.path.join(self.tmp, "bin", "ceph")
+        os.makedirs(os.path.dirname(stub))
+        # The key is refused, so a run ends before it owns a file or logs an event.
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n[ "$1" != auth ]\n')
+        os.chmod(stub, 0o755)
+        # The user's layer wins, so only the settings below differ from the built-in defaults.
+        layer = os.path.join(self.tmp, ".config", "mios", "mios.toml")
+        os.makedirs(os.path.dirname(layer))
+        with open(layer, "w", encoding="utf-8") as f:
+            f.write(f'[storage.cephfs]\nenable = true\nkeyring_dir = "{self.keyrings}"\n')
+
+    def provision(self, *args):
+        env = {**os.environ, "HOME": self.tmp, "CALLS": self.calls,
+               "MIOS_TOML": os.path.join(self.tmp, "no-vendor.toml"),
+               "PATH": os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"]}
+        result = subprocess.run(["bash", _MIOSD, "mios-cephfs-provision", *args],
+                                env=env, capture_output=True, text=True)
+        if result.returncode == 127:
+            self.skipTest(result.stderr.strip())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(self.calls, encoding="utf-8") as f:
+            return result.stdout, f.read().splitlines()
+
+    def assertValidates(self, who, name, uid, gid):
+        """An existing home is found under the user's ids, and nothing is created."""
+        os.makedirs(self.keyrings)
+        with open(os.path.join(self.keyrings, f"client.{uid}"), "w", encoding="utf-8"):
+            pass
+        out, calls = self.provision("validate", who)
+        self.assertIn(f"Validating storage for user {name} (UID={uid}, GID={gid})\n", out)
+        self.assertEqual(calls, [f"fs subvolume info cephfs {uid}-home --group_name mios-users"])
+
     def test_cephfs_config_defaults(self):
-        cfg = cephfs_provision.load_cephfs_config()
-        self.assertIn("cluster_name", cfg)
-        self.assertIn("fs_name", cfg)
-        self.assertIn("tenant_id", cfg)
-        self.assertEqual(cfg["subvolume_mode"], "0700")
+        _, calls = self.provision("create", "1000", "1000")
+        self.assertEqual(calls[:2], [
+            "fs subvolumegroup create cephfs mios-users",
+            "fs subvolume create cephfs 1000-home --group_name mios-users --uid 1000 --gid 1000 --mode 0700"])
+        self.assertIn("path=/tenants/mios/users/1000", calls[2])
 
-    def test_user_info_lookup(self):
-        username, gid = cephfs_provision.get_user_info("1000")
-        self.assertTrue(len(username) > 0)
-        self.assertIsInstance(gid, int)
+    def test_user_lookup_by_uid(self):
+        try:
+            user = pwd.getpwuid(1000)
+            name, gid = user.pw_name, user.pw_gid
+        except KeyError:
+            name, gid = "user_1000", 1000
+        self.assertValidates("1000", name, 1000, gid)
 
-    def test_user_info_lookup_string_username(self):
-        username, gid = cephfs_provision.get_user_info("mios")
-        self.assertTrue(len(username) > 0)
-        self.assertIsInstance(gid, int)
-
-    def test_resolve_uid_number(self):
-        uid_num = cephfs_provision.resolve_uid_number("1000")
-        self.assertEqual(uid_num, 1000)
-        uid_str = cephfs_provision.resolve_uid_number("mios")
-        self.assertIsInstance(uid_str, int)
+    def test_user_lookup_by_name(self):
+        try:
+            user = pwd.getpwnam("mios")
+            uid, gid = user.pw_uid, user.pw_gid
+        except KeyError:
+            uid = gid = 1000
+        self.assertValidates("mios", "mios", uid, gid)
 
     def test_pam_auth_file_exists(self):
         pam_path = os.path.join(_ROOT, "usr", "lib", "pam.d", "mios-cephfs-auth")

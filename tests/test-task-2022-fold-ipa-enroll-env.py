@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # AI-hint: Gate for task 2022: etc/mios/ipa-enroll.env is a [dotfiles.registry.ipa-enroll] surface; the engine renders it byte-identically from [identity.ipa] and flags drift.
-# AI-related: usr/share/mios/mios.toml, usr/share/mios/theme/templates/ipa-enroll.env.tmpl, usr/libexec/mios/mios-dotfiles-render, etc/mios/ipa-enroll.env
+# AI-related: usr/share/mios/mios.toml, usr/share/mios/theme/templates/ipa-enroll.env.tmpl, tools/lib/miosd.sh, usr/libexec/mios/mios-dotfiles-render, etc/mios/ipa-enroll.env
 # AI-functions: engine, scratch_tree, TestIpaEnrollRegistry
-import os, re, shutil, subprocess, sys, tempfile, unittest
+import os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINE = ROOT / "usr/libexec/mios/mios-dotfiles-render"
+ENGINE = (str(ROOT / "tools/lib/miosd.sh"), "mios-dotfiles-render")
 FILES = ("usr/share/mios/mios.toml", "usr/share/mios/theme/templates/ipa-enroll.env.tmpl", "etc/mios/ipa-enroll.env")
 
 
@@ -26,9 +26,11 @@ def engine(root, *args):
                MIOS_THEME_ROOT=str(root), MIOS_VENDOR_TOML=str(root / "usr/share/mios/mios.toml"),
                MIOS_VENDOR_TOML_D=str(root / "none.d"), MIOS_HOST_TOML=str(root / "no-host.toml"),
                MIOS_USER_TOML=str(root / "no-user.toml"), MIOS_HOST_TOML_D=str(root / "no-host.d"),
-               MIOS_USER_TOML_D=str(root / "no-user.d"), HOME=str(root / "home"),
-               PYTHONPATH=str(ENGINE.parents[2] / "lib/mios"))
-    return subprocess.run([sys.executable, str(ENGINE), *args], env=env, capture_output=True, text=True)
+               MIOS_USER_TOML_D=str(root / "no-user.d"), HOME=str(root / "home"))
+    r = subprocess.run([*ENGINE, *args], env=env, capture_output=True, text=True)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())  # no miosd build; the message names the build command
+    return r
 
 
 class TestIpaEnrollRegistry(unittest.TestCase):

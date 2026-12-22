@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
 # AI-hint: Task 2008 golden master: records the CURRENT observable output of mios-dotfiles-render {render,check,diff,capture} over every registry surface, pinned to a scratch MIOS_THEME_ROOT, and requires the Rust trycmd/insta replay suite to exist
-# AI-related: usr/libexec/mios/mios-dotfiles-render, usr/share/mios/theme/templates, src/mios-rs/miosd/tests/dotfiles_golden.rs
+# AI-related: tools/lib/miosd.sh, src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs, usr/share/mios/theme/templates, src/mios-rs/miosd/tests/dotfiles_golden.rs
 """Task 2008. Run: python3 tests/test-task-2008-capture-golden-master-trycmd.py [--record]
 
-The Python engine is the oracle a port is measured against. This file pins its
-output (sha256 per surface artifact, per verb transcript) against the committed
+GOLDEN was recorded from the Python engine that the Rust one replaced. This file pins
+the engine's output (sha256 per surface artifact, per verb transcript) against the committed
 mios.toml; `--record` prints a fresh GOLDEN table after an intended change.
 The Rust replay half (trycmd .toml cases + insta .snap files under
 src/mios-rs/miosd/tests/) must exist too: test_rust_replay_suite_exists.
 """
 import hashlib
-import importlib.machinery
-import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-TOOL_REL = "usr/libexec/mios/mios-dotfiles-render"
+TOOL = ["bash", os.path.join(REPO, "tools/lib/miosd.sh"), "mios-dotfiles-render"]
 
 # Recorded from the unchanged engine + committed mios.toml (see --record).
 GOLDEN = {
@@ -318,7 +317,8 @@ def _sha(text):
 
 
 def _env(root, home):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")
+           or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}  # where miosd.sh looks for a build
     env.update({
         "MIOS_THEME_ROOT": root, "MIOS_TOML_ROOT": root,
         "MIOS_VENDOR_TOML": os.path.join(root, "usr/share/mios/mios.toml"),
@@ -326,11 +326,7 @@ def _env(root, home):
         "MIOS_HOST_TOML": "/nonexistent.toml", "MIOS_HOST_TOML_D": "/nonexistent.d",
         "MIOS_USER_TOML": "/nonexistent.toml", "MIOS_USER_TOML_D": "/nonexistent.d",
         "MIOS_BOOTSTRAP_ROOT": os.path.join(root, "no-bootstrap"),
-        "HOME": home, "USERPROFILE": home, "LC_ALL": "C", "PYTHONHASHSEED": "0",
-        # The engine imports mios_cli (usr/libexec/mios) before it adds usr/lib/mios to
-        # sys.path, so the scratch root names both; -s (not -I) keeps PYTHONPATH honoured.
-        "PYTHONPATH": os.pathsep.join(os.path.join(root, d) for d in ("usr/libexec/mios", "usr/lib/mios")),
-        "PYTHONNOUSERSITE": "1",
+        "HOME": home, "USERPROFILE": home, "LC_ALL": "C",
         # The theme bridge shells out to mios-gen for keymap rows: pin it absent so the
         # recording does not depend on whether this host has the generator installed.
         "MIOS_GEN": "/nonexistent-golden-mios-gen",
@@ -339,28 +335,26 @@ def _env(root, home):
 
 
 def _registry(root):
-    """{name: (template, artifact, kind)} read through the engine itself."""
-    code = ("import os,importlib.machinery as m,importlib.util as u\n"
-            "l=m.SourceFileLoader('r',%r);s=u.spec_from_loader('r',l);x=u.module_from_spec(s);l.exec_module(x)\n"
-            "import json;print(json.dumps({n:[v.template,x._committed_path(v),v.kind,"
-            "(v.fixture.base if v.fixture else None)] for n,v in x.SURFACES.items()}))\n"
-            % os.path.join(root, TOOL_REL))
-    out = subprocess.run([sys.executable, "-s", "-c", code], env=_env(root, root), check=True,
-                         capture_output=True, text=True).stdout
-    return json.loads(out)
+    """{name: (template, artifact, kind)}: a merge surface's artifact is its expected fixture."""
+    with open(os.path.join(root, "usr/share/mios/mios.toml"), "rb") as fh:
+        rows = tomllib.load(fh)["dotfiles"]["registry"]
+    out = {}
+    for name, row in rows.items():
+        if isinstance(row, dict):
+            kind = row.get("kind", "template")
+            merge = kind not in ("template", "mode-select")
+            out[name] = (row["template"], row["fixture"]["expected"] if merge else row["target"], kind)
+    return out
 
 
 def build_root(tmp):
     """A MIOS_THEME_ROOT holding only what the engine reads/writes."""
     root = os.path.join(tmp, "root")
-    for rel in (TOOL_REL, "usr/libexec/mios/mios_cli.py", "usr/lib/mios/mios_toml.py",
-                "usr/lib/mios/mios_theme_bridge.py", "usr/lib/mios/mios_people.py",
-                "usr/lib/mios/mios_db_login.py", "usr/lib/mios/mios_db_config.py",
-                "usr/share/mios/reference/alias-derivation.tsv", "usr/share/mios/mios.toml"):
+    for rel in ("usr/share/mios/reference/alias-derivation.tsv", "usr/share/mios/mios.toml"):
         os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
         shutil.copy2(os.path.join(REPO, rel), os.path.join(root, rel))
     shutil.copytree(os.path.join(REPO, "usr/share/mios/theme"), os.path.join(root, "usr/share/mios/theme"))
-    for name, (tmpl, art, kind, base) in _registry(root).items():
+    for name, (tmpl, art, kind) in _registry(root).items():
         src = os.path.join(REPO, art)
         if os.path.isfile(src):
             os.makedirs(os.path.dirname(os.path.join(root, art)), exist_ok=True)
@@ -369,8 +363,9 @@ def build_root(tmp):
 
 
 def run(root, home, *args):
-    p = subprocess.run([sys.executable, "-s", os.path.join(root, TOOL_REL), *args], env=_env(root, home),
-                       capture_output=True, text=True, cwd=root)
+    p = subprocess.run([*TOOL, *args], env=_env(root, home), capture_output=True, text=True, cwd=root)
+    if p.returncode == 127:  # no miosd is built; the message names the build command
+        raise unittest.SkipTest(p.stderr.strip())
     norm = lambda s: s.replace(root, "$ROOT").replace(home, "$HOME")
     return p.returncode, norm(p.stdout), norm(p.stderr)
 
@@ -391,7 +386,7 @@ def observe(tmp):
     obs["diff:rc"], obs["diff:stdout"], obs["diff:stderr"] = rc, _sha(out), _sha(err)
     rc, out, err = run(root, home, "render")
     obs["render:rc"], obs["render:stdout"], obs["render:stderr"] = rc, _sha(out), _sha(err)
-    for name, (tmpl, art, kind, base) in sorted(reg.items()):
+    for name, (tmpl, art, kind) in sorted(reg.items()):
         p = os.path.join(root, art)
         obs[f"artifact:{name}"] = _sha(open(p, "rb").read()) if os.path.isfile(p) else None
     rc, out, err = run(root, home, "check")  # after render: the projection is self-consistent
@@ -403,19 +398,43 @@ def observe(tmp):
     return obs
 
 
-class GoldenMaster(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="mios-golden-")
-        cls.obs = observe(cls.tmp)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+class Recorded(unittest.TestCase):
+    """What needs no engine run, so it is checked without a build too."""
 
     def test_golden_table_recorded(self):
         self.assertTrue(GOLDEN, "GOLDEN is empty: run with --record and paste the table")
         self.assertGreaterEqual(len([k for k in GOLDEN if k.startswith("artifact:")]), 30)
+
+    def test_rust_replay_suite_exists(self):
+        base = os.path.join(REPO, "src/mios-rs/miosd/tests")
+        self.assertTrue(os.path.isfile(os.path.join(base, "dotfiles_golden.rs")),
+                        "src/mios-rs/miosd/tests/dotfiles_golden.rs (trycmd + insta replay) is missing")
+        snaps = os.path.join(base, "snapshots")
+        n = len([f for f in os.listdir(snaps) if f.endswith(".snap")]) if os.path.isdir(snaps) else 0
+        self.assertGreaterEqual(n, 30, f"only {n} insta .snap files under {snaps}")
+        cases = os.path.join(base, "cmd")
+        c = len([f for f in os.listdir(cases) if f.endswith(".trycmd")]) if os.path.isdir(cases) else 0
+        self.assertGreaterEqual(c, 4, f"only {c} .trycmd cases under {cases}")
+        with open(os.path.join(base, "dotfiles_golden.rs")) as fh:
+            rs = fh.read()
+        for needle in ("insta::assert_snapshot", "trycmd::TestCases", "MIOS_THEME_ROOT"):
+            self.assertIn(needle, rs)
+        with open(os.path.join(REPO, "src/mios-rs/miosd/Cargo.toml")) as fh:
+            cargo = fh.read()
+        dev = cargo.split("[dev-dependencies]", 1)[-1]
+        self.assertIn("insta", dev)
+        self.assertIn("trycmd", dev)
+        for f in os.listdir(snaps):  # every snapshot is non-empty text from a real artifact
+            if f.endswith(".snap"):
+                self.assertGreater(os.path.getsize(os.path.join(snaps, f)), 80, f)
+
+
+class GoldenMaster(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="mios-golden-")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+        cls.obs = observe(cls.tmp)
 
     def test_output_matches_golden(self):
         self.assertEqual(sorted(self.obs), sorted(GOLDEN))
@@ -441,7 +460,7 @@ class GoldenMaster(unittest.TestCase):
             home = os.path.join(tmp, "h")
             os.makedirs(home)
             self.assertEqual(run(root, home, "render")[0], 0)
-            changed = [n for n, (t, a, k, b) in _registry(root).items()
+            changed = [n for n, (t, a, k) in _registry(root).items()
                        if os.path.isfile(os.path.join(root, a))
                        and _sha(open(os.path.join(root, a), "rb").read()) != GOLDEN.get(f"artifact:{n}")]
             self.assertTrue(changed, "a palette edit must change at least one rendered artifact")
@@ -467,29 +486,6 @@ class GoldenMaster(unittest.TestCase):
             self.assertEqual(run(root, home, "frobnicate")[0], 2)
             self.assertEqual(run(root, home, "capture", "no-such-surface")[0], 2)
             self.assertEqual(run(root, home, "render", "zz*")[0], 2)
-
-    def test_rust_replay_suite_exists(self):
-        base = os.path.join(REPO, "src/mios-rs/miosd/tests")
-        self.assertTrue(os.path.isfile(os.path.join(base, "dotfiles_golden.rs")),
-                        "src/mios-rs/miosd/tests/dotfiles_golden.rs (trycmd + insta replay) is missing")
-        snaps = os.path.join(base, "snapshots")
-        n = len([f for f in os.listdir(snaps) if f.endswith(".snap")]) if os.path.isdir(snaps) else 0
-        self.assertGreaterEqual(n, 30, f"only {n} insta .snap files under {snaps}")
-        cases = os.path.join(base, "cmd")
-        c = len([f for f in os.listdir(cases) if f.endswith(".trycmd")]) if os.path.isdir(cases) else 0
-        self.assertGreaterEqual(c, 4, f"only {c} .trycmd cases under {cases}")
-        with open(os.path.join(base, "dotfiles_golden.rs")) as fh:
-            rs = fh.read()
-        for needle in ("insta::assert_snapshot", "trycmd::TestCases", "MIOS_THEME_ROOT"):
-            self.assertIn(needle, rs)
-        with open(os.path.join(REPO, "src/mios-rs/miosd/Cargo.toml")) as fh:
-            cargo = fh.read()
-        dev = cargo.split("[dev-dependencies]", 1)[-1]
-        self.assertIn("insta", dev)
-        self.assertIn("trycmd", dev)
-        for f in os.listdir(snaps):  # every snapshot is non-empty text from a real artifact
-            if f.endswith(".snap"):
-                self.assertGreater(os.path.getsize(os.path.join(snaps, f)), 80, f)
 
 
 if __name__ == "__main__":

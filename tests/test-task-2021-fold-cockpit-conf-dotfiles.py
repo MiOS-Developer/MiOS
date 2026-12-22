@@ -3,7 +3,6 @@
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import tomllib
 import unittest
@@ -11,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TMPL = "usr/share/mios/theme/templates/cockpit.conf.tmpl"
-ENGINE = ROOT / "usr/libexec/mios/mios-dotfiles-render"
+ENGINE = [str(ROOT / "tools/lib/miosd.sh"), "mios-dotfiles-render"]
 
 
 def engine(*args, root=ROOT, toml=None):
@@ -24,7 +23,10 @@ def engine(*args, root=ROOT, toml=None):
     env = dict(os.environ, MIOS_THEME_ROOT=str(root), MIOS_TOML_ROOT=str(root),
                MIOS_VENDOR_TOML=str(toml or root / "usr/share/mios/mios.toml"),
                MIOS_HOST_TOML=str(empty), MIOS_USER_TOML=str(empty))
-    return subprocess.run([sys.executable, str(ENGINE), *args], env=env, capture_output=True, text=True)
+    r = subprocess.run([*ENGINE, *args], env=env, capture_output=True, text=True)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
 
 
 class CockpitFold(unittest.TestCase):

@@ -315,7 +315,8 @@ struct Render {
     hex: Regex,
     vendor: OnceCell<Value>,
     exports: OnceCell<BTreeMap<String, String>>,
-    bridge: OnceCell<Json>,
+    /// theme.json, and why it has no keymap rows.
+    bridge: OnceCell<(Json, Option<String>)>,
 }
 
 impl Render {
@@ -583,7 +584,13 @@ impl Render {
         if self.bridge.get().is_none() {
             let _ = self.bridge.set(bridge(&self.merged)?);
         }
-        let whole = self.bridge.get().unwrap_or(&Json::Null);
+        let Some((whole, no_keymap)) = self.bridge.get() else {
+            return fatal!(1, "token @MIOS:bridge.{name}@ has no value");
+        };
+        // Said for every token, as each surface that uses one lacks the rows.
+        if let Some(why) = no_keymap {
+            let _ = writeln!(std::io::stderr(), "[mios-sync-theme] WARNING: {why}");
+        }
         let shell = || need_number(&self.merged, "theme.shell.outline_opacity_pct");
         let value = match name {
             "json" => return Ok(whole.pretty(2, true, true)),
@@ -1052,7 +1059,7 @@ impl Render {
 }
 
 /// theme.json: what the shell, the stylesheets and the search box read of the settings.
-fn bridge(merged: &Value) -> Res<Json> {
+fn bridge(merged: &Value) -> Res<(Json, Option<String>)> {
     let (theme, desktop) = (need(merged, "theme")?, need(merged, "desktop")?);
     let (shell, hypr) = (need(theme, "shell")?, need(desktop, "hyprland")?);
     let palette = palette::resolve(merged);
@@ -1154,6 +1161,10 @@ fn bridge(merged: &Value) -> Res<Json> {
     let Some(terminal) = terminal else {
         return fatal!(1, "mios.toml keybindings.actions has no terminal action");
     };
+    let (keymap, no_keymap) = match keymap_overlay(merged) {
+        Ok(rows) => (rows, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
     let or = |key: &str, other: Json| at(theme, key).map_or(other, json);
     out.extend(
         [
@@ -1180,7 +1191,7 @@ fn bridge(merged: &Value) -> Res<Json> {
             ("topbar", json(need(desktop, "topbar")?)),
             ("design", Json::Dict(design.clone())),
             ("hyprbars", Json::Dict(titles)),
-            ("keymap", Json::List(keymap_overlay(merged))),
+            ("keymap", Json::List(keymap)),
             ("search_actions", Json::List(actions)),
             ("workspace_count", json(need(hypr, "workspace_count")?)),
             ("launcher", json(need(hypr, "launcher")?)),
@@ -1193,12 +1204,12 @@ fn bridge(merged: &Value) -> Res<Json> {
         ]
         .map(|(name, value)| (name.to_owned(), value)),
     );
-    Ok(Json::Dict(out))
+    Ok((Json::Dict(out), no_keymap))
 }
 
-/// The rows of the Super+Escape overlay, none when the generator fails. For root only the environment may name
+/// The rows of the Super+Escape overlay, or why the generator gave none. For root only the environment may name
 /// the generator, since a person's own settings must not choose what root runs.
-fn keymap_overlay(merged: &Value) -> Vec<Json> {
+fn keymap_overlay(merged: &Value) -> Result<Vec<Json>, String> {
     // SAFETY: geteuid takes nothing and cannot fail.
     let root = unsafe { libc::geteuid() } == 0;
     let own = text_of(merged, "desktop.controls.mios_gen").filter(|_| !root);
@@ -1209,8 +1220,16 @@ fn keymap_overlay(merged: &Value) -> Vec<Json> {
         }
         let input = json(merged).dumps(false, true);
         let argv = [program.as_str(), "keymap-overlay", "--from-json", "-"];
-        let done = run(&argv, Some(input.as_bytes()), Some(Duration::from_secs(30)))
-            .map_err(|e| format!("keymap-overlay: {e}"))?;
+        let done = run(&argv, Some(input.as_bytes()), Some(Duration::from_secs(30))).map_err(
+            |e| match e.raw_os_error() {
+                Some(code) => {
+                    let said = e.to_string();
+                    let said = said.trim_end_matches(&format!(" (os error {code})"));
+                    format!("keymap-overlay: [Errno {code}] {said}: '{program}'")
+                }
+                None => format!("keymap-overlay: {e}"),
+            },
+        )?;
         let is_row = |row: &Json| row.get("keys").is_some() && row.get("label").is_some();
         match Json::parse(&String::from_utf8_lossy(&done.stdout)) {
             Ok(Json::List(rows)) if done.code == 0 && rows.iter().all(is_row) => Ok(rows),
@@ -1222,13 +1241,7 @@ fn keymap_overlay(merged: &Value) -> Vec<Json> {
             }
         }
     };
-    rows().unwrap_or_else(|why| {
-        let _ = writeln!(
-            std::io::stderr(),
-            "[mios-sync-theme] WARNING: {program} {why}"
-        );
-        Vec::new()
-    })
+    rows().map_err(|why| format!("{program} {why}"))
 }
 
 /// Marks a number beyond 64 bits while it is text.

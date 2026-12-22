@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Task 3566: .wslconfig is a dotfiles projection of [wsl2] (registry surface `wslconfig`)."""
-import configparser, os, subprocess, sys, tempfile, unittest, shutil
+import configparser, os, subprocess, tempfile, unittest, shutil
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOL = os.path.join(ROOT, "usr/libexec/mios/mios-dotfiles-render")
+TOOL = (os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-dotfiles-render")
 TARGET = "usr/share/mios/wsl/wslconfig"
 
 
@@ -12,7 +12,10 @@ def run(root, *args):
                MIOS_HOST_TOML="/nonexistent.toml", MIOS_USER_TOML="/nonexistent.toml",
                MIOS_VENDOR_TOML=os.path.join(root, "usr/share/mios/mios.toml"),
                MIOS_VENDOR_TOML_D=os.path.join(root, "usr/lib/mios/mios.d"))
-    return subprocess.run([sys.executable, "-I", TOOL, *args], env=env, capture_output=True, text=True)
+    r = subprocess.run([*TOOL, *args], env=env, capture_output=True, text=True)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())  # no miosd build; the message names the build command
+    return r
 
 
 def parse(text):

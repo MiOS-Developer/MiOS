@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-# AI-hint: Gate for the Rust json-merge kind (dotfiles/json_merge.rs): compiled standalone, it matches the python reference and the committed fixtures, keeps foreign schemes, and refuses an unparseable base with exit 2.
+# AI-hint: Gate for the Rust json-merge kind (dotfiles/json_merge.rs): compiled standalone, it matches what mios-dotfiles-render writes and the committed fixtures, keeps foreign schemes, and refuses an unparseable base with exit 2.
 # AI-related: src/mios-rs/miosd/src/dotfiles/json_merge.rs, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/theme/fixtures/windows-terminal-settings.base.json
-# AI-functions: build, run_merge, python_reference, TestJsonMergeRust
-import importlib.machinery, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, unittest
+# AI-functions: build, run_merge, rendered, TestJsonMergeRust
+import functools, json, os, re, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MERGE_RS = ROOT / "src/mios-rs/miosd/src/dotfiles/json_merge.rs"
-RENDER = ROOT / "usr/libexec/mios/mios-dotfiles-render"
 FIX = ROOT / "usr/share/mios/theme/fixtures"
+BASES = {"vscode-colors": "vscode-settings", "windows-terminal": "windows-terminal-settings"}
 
 
 def _pick_rustc():
@@ -58,27 +58,31 @@ def run_merge(owned, base):
                           capture_output=True, text=True, encoding="utf-8")
 
 
-def python_reference():
-    """The retired-path python reference module and the real rendered owned subtrees."""
-    if str(RENDER.parent) not in sys.path:
-        sys.path.insert(0, str(RENDER.parent))  # the renderer imports its sibling mios_cli scaffold
-    loader = importlib.machinery.SourceFileLoader("dfr_ref", str(RENDER))
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("dfr_ref", loader))
-    loader.exec_module(mod)
-    return mod
+@functools.cache
+def rendered():
+    """Per surface, from mios-dotfiles-render on a copy of the tree: the owned subtree, the base and the merged file."""
+    with tempfile.TemporaryDirectory(prefix="mios-json-merge-tree-") as d:
+        shutil.copytree(ROOT / "usr/share/mios/theme", Path(d, "usr/share/mios/theme"))
+        settings = (ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8")
+        for name in BASES:
+            # The same template as a whole-file surface is the owned subtree before the merge.
+            template = re.search(rf'(?m)^\[dotfiles\.registry\.{name}\]\ntemplate = "(.+)"$', settings).group(1)
+            settings += f'\n[dotfiles.registry.owned-{name}]\ntemplate = "{template}"\ntarget = "owned-{name}"\n'
+        Path(d, "usr/share/mios/mios.toml").write_text(settings, encoding="utf-8")
 
+        def render(name):
+            out = Path(d, "out-" + name)
+            p = subprocess.run([str(ROOT / "tools/lib/miosd.sh"), "mios-dotfiles-render", "render", name, "--out", str(out)],
+                               env={**os.environ, "MIOS_THEME_ROOT": d, "MIOS_TOML_ROOT": d},
+                               capture_output=True, text=True)
+            if p.returncode == 127:
+                raise unittest.SkipTest(p.stderr.strip())
+            if p.returncode:
+                raise AssertionError(p.stderr)
+            return out.read_text(encoding="utf-8")
 
-def owned_subtrees(mod):
-    cap = {}
-    orig = mod._json_merge
-    mod._json_merge = lambda o, b: (cap.__setitem__("o", o), cap.__setitem__("b", b), orig(o, b))[2]
-    merged = mod.mios_toml.load_merged(mod.mios_toml.layer_paths())
-    out = {}
-    for name in ("vscode-colors", "windows-terminal"):
-        mod._derive_json_merge(mod.SURFACES[name], merged)
-        out[name] = (cap["o"], cap["b"])
-    mod._json_merge = orig
-    return out
+        return {name: (render("owned-" + name), (FIX / f"{base}.base.json").read_text(encoding="utf-8"), render(name))
+                for name, base in BASES.items()}
 
 
 def colorless(s):
@@ -91,27 +95,24 @@ class TestJsonMergeRust(unittest.TestCase):
         if not MERGE_RS.is_file():
             raise AssertionError(f"{MERGE_RS.relative_to(ROOT)} is missing")
         build()
-        os.environ["MIOS_THEME_ROOT"] = str(ROOT)
-        cls.py = python_reference()
-        cls.subtrees = owned_subtrees(cls.py)
 
-    def test_matches_python_reference_byte_for_byte(self):
-        for name, (owned, base) in self.subtrees.items():
+    def test_matches_the_renderer_byte_for_byte(self):
+        for name, (owned, base, merged) in rendered().items():
             r = run_merge(owned, base)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(r.stdout, self.py._json_merge(owned, base), name)
+            self.assertEqual(r.stdout, merged, name)
 
     def test_matches_committed_expected_modulo_palette(self):
         # The committed expected files lag the live palette (pre-existing drift), so
         # colours are masked; structure, key order, indent and foreign keys must match.
-        for name, fixture in (("vscode-colors", "vscode-settings"), ("windows-terminal", "windows-terminal-settings")):
-            owned, base = self.subtrees[name]
+        for name, fixture in BASES.items():
+            owned, base, _ = rendered()[name]
             r = run_merge(owned, base)
             expected = (FIX / f"{fixture}.expected.json").read_text(encoding="utf-8")
             self.assertEqual(colorless(r.stdout), colorless(expected), name)
 
     def test_foreign_scheme_and_url_survive(self):
-        r = run_merge(*self.subtrees["windows-terminal"])
+        r = run_merge(*rendered()["windows-terminal"][:2])
         doc = json.loads(r.stdout)
         names = [s["name"] for s in doc["schemes"]]
         self.assertIn("Campbell", names)

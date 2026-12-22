@@ -2,13 +2,15 @@
 """Determinism gate (task 2042): the dotfiles projection is a pure function of the SSOT.
 
 Runs `mios-dotfiles-render render` once per [[determinism.matrix]] row (TZ, LANG, hash
-seed) in fresh scratch roots and byte-compares every rendered tree; a static rule forbids
-clock, locale and ambient-env reads on the derive path except the apply-only backup
-stamp. The matrix and rule parameters come from mios.toml [determinism]."""
+seed) in fresh scratch roots and byte-compares every rendered tree. The renderer is
+compiled into miosd, so ambient environment and date reads are looked for in what it
+renders; a static rule forbids clock, locale and ambient-env reads in the Python derive
+sources except the backup stamp. The matrix and rule parameters come from mios.toml
+[determinism]."""
 import ast
-import importlib.machinery
-import importlib.util
+import datetime
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +20,10 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as _fh:
-    CFG = tomllib.load(_fh).get("determinism")
+    SSOT = tomllib.load(_fh)
+CFG = SSOT.get("determinism")
+MIOSD = os.path.join(ROOT, "tools/lib/miosd.sh")
+TOOL = os.path.basename(CFG["render_tool"]) if CFG else ""
 
 CLOCK_ATTRS = {"now", "utcnow", "today", "time", "time_ns", "monotonic", "perf_counter",
                "localtime", "gmtime", "strftime", "ctime", "asctime", "tzset"}
@@ -34,58 +39,75 @@ def _tree(root, rels):
     return out
 
 
-def _surface_paths():
-    """(template, committed artifact) rel paths of every registered surface, read from the tool."""
-    os.environ["MIOS_THEME_ROOT"] = ROOT
-    sys.path.insert(0, os.path.join(ROOT, os.path.dirname(CFG["render_tool"])))
-    ld = importlib.machinery.SourceFileLoader("_dfr", os.path.join(ROOT, CFG["render_tool"]))
-    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("_dfr", ld))
-    ld.exec_module(mod)
-    return sorted({p for su in mod.SURFACES.values() for p in (su.template, mod._committed_path(su))})
+def _surfaces():
+    """(templates, committed artifacts) rel paths of every registered surface: a merge surface
+    commits its expected fixture, any other its target."""
+    rows = [cfg for cfg in SSOT["dotfiles"]["registry"].values() if isinstance(cfg, dict)]
+    arts = {cfg["target"] if cfg.get("kind", "template") in ("template", "mode-select")
+            else cfg["fixture"]["expected"] for cfg in rows}
+    return sorted({cfg["template"] for cfg in rows}), sorted(arts)
 
 
-def make_scratch(base, name, surfaces, tool_src=None):
-    """A private copy of just what the renderer reads, so render never touches the worktree."""
+def make_scratch(base, name, templates, artifacts):
+    """A private copy of just what the renderer reads, without the committed artifacts except one that
+    is its own template, so render never touches the worktree."""
     dst = os.path.join(base, name)
-    files = [CFG["render_tool"], "usr/share/mios/mios.toml", "usr/share/mios/reference/alias-derivation.tsv"] + surfaces
-    if os.path.isfile(os.path.join(ROOT, "usr/libexec/mios/mios_cli.py")):
-        files.append("usr/libexec/mios/mios_cli.py")  # shared CLI scaffold the renderer imports
-    for fn in os.listdir(os.path.join(ROOT, "usr/lib/mios")):
-        if fn.endswith(".py"):
-            files.append("usr/lib/mios/" + fn)
-    for rel in files:
+    for d in ("usr/lib/mios/mios.d", "usr/share/mios/theme"):  # SSOT fragments + fixtures
+        if os.path.isdir(os.path.join(ROOT, d)):
+            shutil.copytree(os.path.join(ROOT, d), os.path.join(dst, d), dirs_exist_ok=True)
+    for rel in ["usr/share/mios/mios.toml"] + templates:
         src = os.path.join(ROOT, rel)
         if os.path.isfile(src):
             os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
             shutil.copy2(src, os.path.join(dst, rel))
-    for d in ("usr/lib/mios/mios.d", "usr/share/mios/theme"):  # SSOT fragments + fixtures
-        if os.path.isdir(os.path.join(ROOT, d)):
-            shutil.copytree(os.path.join(ROOT, d), os.path.join(dst, d), dirs_exist_ok=True)
-    if tool_src is not None:
-        with open(os.path.join(dst, CFG["render_tool"]), "w") as fh:
-            fh.write(tool_src)
+    for rel in set(artifacts) - set(templates):
+        if os.path.isfile(os.path.join(dst, rel)):
+            os.unlink(os.path.join(dst, rel))
     return dst
 
 
-def run_render(scratch, row):
+def run_render(scratch, row, leak=None, ambient=None):
+    """Render into `scratch`; `leak` is Python run after it in the same environment, standing in
+    for a renderer with that defect."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": scratch, "TZ": row["tz"],
            "LANG": row["lang"], "LC_ALL": row["lang"], "PYTHONHASHSEED": row["hash_seed"],
-           "MIOS_THEME_ROOT": scratch, "MIOS_TOML_ROOT": scratch, "MIOS_RESOLVER_NATIVE": "0",
+           "MIOS_THEME_ROOT": scratch, "MIOS_TOML_ROOT": scratch,
            "MIOS_HOST_TOML": "/nonexistent.toml", "MIOS_USER_TOML": "/nonexistent.toml"}
-    return subprocess.run([sys.executable, os.path.join(scratch, CFG["render_tool"]), "render"],
-                          env=env, capture_output=True, text=True, cwd=scratch, timeout=600)
+    env.update({k: os.environ[k] for k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR") if k in os.environ})
+    env.update(ambient or {})
+    r = subprocess.run([MIOSD, TOOL, "render"], env=env, capture_output=True, text=True,
+                       encoding="utf-8", cwd=scratch, timeout=600)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    if r.returncode == 0 and leak is not None:
+        subprocess.run([sys.executable, "-c", leak], env=env, cwd=scratch, check=True, timeout=60)
+    return r
 
 
-def render_matrix(base, surfaces, tool_src=None, rows=None):
+def render_matrix(base, surfaces, leak=None, rows=None, ambient=None):
     """Render once per matrix row; return {row-label: {rel: bytes}}."""
+    templates, artifacts = surfaces
     out = {}
     for i, row in enumerate(rows or CFG["matrix"]):
-        sc = make_scratch(base, f"r{i}", surfaces, tool_src)
-        r = run_render(sc, row)
+        sc = make_scratch(base, f"r{i}", templates, artifacts)
+        r = run_render(sc, row, leak, ambient)
         if r.returncode != 0:
             raise AssertionError(f"render failed under {row}: {r.stderr[-400:]}")
-        out[f"{row['tz']}|{row['lang']}|{row['hash_seed']}"] = _tree(sc, surfaces)
+        tree = _tree(sc, artifacts + [LEAK])
+        said = set(re.findall(r"^\[.*?\] rendered \S+ -> (.+)$", r.stdout, re.M))
+        for what, got in (("rendered", said), ("compared", set(tree) - {LEAK})):
+            if got != set(artifacts):
+                raise AssertionError(f"{what} files are not the registered ones: {sorted(got ^ set(artifacts))}")
+        out[f"{row['tz']}|{row['lang']}|{row['hash_seed']}"] = tree
     return out
+
+
+def date_stamps(tree, sources, days):
+    """Artifacts naming one of `days` in a form that no source file has: a render date."""
+    forms = {d.strftime(f).encode() for d in days
+             for f in ("%Y-%m-%d", "%Y%m%d", "%Y/%m/%d", "%d %b %Y", "%b %d %Y")}
+    forms = {f for f in forms if not any(f in src for src in sources)}
+    return sorted(rel for rel, data in tree.items() if any(f in data for f in forms))
 
 
 def differing(trees):
@@ -149,7 +171,18 @@ def static_violations(src, name="<src>"):
 
 
 LEAK = "usr/share/mios/zz-leak.txt"
-NEEDLE = "def cmd_render(names, out_path=None):\n"
+SET_LEAK = f"open('{LEAK}', 'w').write(','.join({{'alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'}}))\n"
+CLOCK_LEAK = ("import datetime, os\n"
+              f"open('{LEAK}', 'w').write(datetime.datetime.now().strftime('%H:%M:%S.%f %Z') + os.environ.get('TZ', ''))\n")
+DATE_LEAK = ("import datetime\n"
+             f"open('{LEAK}', 'w').write(datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'))\n")
+ENV_LEAK = f"import os\nopen('{LEAK}', 'w').write(os.environ.get('USER', ''))\n"
+# What a session usually sets and a derive must not read.
+AMBIENT = {name: f"/ambient-{name.lower()}" for name in (
+    "USER", "LOGNAME", "USERNAME", "HOSTNAME", "SHELL", "EDITOR", "VISUAL", "PAGER", "BROWSER", "TERM",
+    "COLORTERM", "NO_COLOR", "COLUMNS", "LINES", "LANGUAGE", "DISPLAY", "WAYLAND_DISPLAY", "USERPROFILE",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP",
+    "SOURCE_DATE_EPOCH")}
 
 
 class DeterminismGate(unittest.TestCase):
@@ -157,7 +190,7 @@ class DeterminismGate(unittest.TestCase):
     def setUpClass(cls):
         assert CFG is not None, "mios.toml has no [determinism] table"
         cls.tmp = tempfile.mkdtemp(prefix="mios-det-", dir=os.environ.get("MIOS_TEST_SCRATCH") or None)
-        cls.surfaces = _surface_paths()
+        cls.surfaces = _surfaces()
 
     @classmethod
     def tearDownClass(cls):
@@ -168,12 +201,6 @@ class DeterminismGate(unittest.TestCase):
         os.makedirs(d)
         return d
 
-    def tool_src(self):
-        with open(os.path.join(ROOT, CFG["render_tool"])) as fh:
-            src = fh.read()
-        self.assertIn(NEEDLE, src)
-        return src
-
     def test_matrix_is_varied(self):
         rows = CFG["matrix"]
         self.assertGreaterEqual(len(rows), 3)
@@ -183,7 +210,18 @@ class DeterminismGate(unittest.TestCase):
     def test_render_is_byte_identical_across_env(self):
         trees = render_matrix(self.sub("real"), self.surfaces)
         self.assertEqual(differing(trees), [])
-        self.assertTrue(any(trees[next(iter(trees))].values()), "render produced nothing to compare")
+        tree = trees[next(iter(trees))]
+        self.assertTrue(any(tree.values()), "render produced nothing to compare")
+        self.assertNotIn(LEAK, tree)
+
+    def test_unrendered_surface_is_caught(self):
+        """Negative: a registered surface that the tool skips fails the run by name."""
+        templates, artifacts = self.surfaces
+        cfg = SSOT["dotfiles"]["registry"]["prepare-root"]
+        self.assertEqual(cfg["template"], cfg["target"])  # the surface that is its own template
+        kept = [t for t in templates if t != cfg["template"]]
+        with self.assertRaisesRegex(AssertionError, "rendered files are not .*" + re.escape(cfg["target"])):
+            render_matrix(self.sub("skipped"), (kept, artifacts), rows=CFG["matrix"][:1])
 
     def test_rendering_twice_in_one_env_is_identical(self):
         row = CFG["matrix"][0]
@@ -191,27 +229,51 @@ class DeterminismGate(unittest.TestCase):
         b = render_matrix(self.sub("twice-b"), self.surfaces, rows=[row])
         self.assertEqual(list(a.values()), list(b.values()))
 
+    def _ambient(self, name, leak=None):
+        row = CFG["matrix"][0]
+        (quiet,) = render_matrix(self.sub(name + "-quiet"), self.surfaces, leak, [row]).values()
+        (noisy,) = render_matrix(self.sub(name + "-noisy"), self.surfaces, leak, [row], AMBIENT).values()
+        return differing({"quiet": quiet, "noisy": noisy})
+
+    def test_ambient_environment_does_not_reach_an_artifact(self):
+        allowed = tuple(CFG["env_allowed_prefixes"]) + tuple(CFG["env_allowed_names"])
+        self.assertEqual([k for k in AMBIENT if k.startswith(allowed)], [])
+        self.assertEqual(self._ambient("env"), [])
+        self.assertEqual(self._ambient("env-leak", ENV_LEAK), [LEAK])
+
+    def _dated(self, name, leak=None):
+        def days():
+            now = datetime.datetime.now(datetime.timezone.utc)
+            return {(now + datetime.timedelta(hours=h)).date() for h in (-12, 0, 14)}
+        before = days()
+        (tree,) = render_matrix(self.sub(name), self.surfaces, leak, CFG["matrix"][:1]).values()
+        return tree, before | days()
+
+    def test_no_artifact_carries_the_render_date(self):
+        sources = [repr(SSOT).encode(), *_tree(ROOT, self.surfaces[0]).values()]
+        tree, days = self._dated("date")
+        self.assertEqual(date_stamps(tree, sources, days), [])
+        tree, days = self._dated("date-leak", DATE_LEAK)
+        self.assertIn(LEAK, date_stamps(tree, [], days))
+
     def test_injected_set_iteration_is_caught(self):
         """Negative: a derive that emits set order must differ across hash seeds."""
-        src = self.tool_src()
-        bad = src.replace(NEEDLE, NEEDLE + "    _leak = ','.join({'alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'})\n"
-                          f"    _write_atomic(os.path.join(ROOT, '{LEAK}'), _leak)\n", 1)
-        trees = render_matrix(self.sub("inj-set"), list(self.surfaces) + [LEAK], tool_src=bad)
+        trees = render_matrix(self.sub("inj-set"), self.surfaces, SET_LEAK)
         self.assertEqual(differing(trees), [LEAK])
 
     def test_injected_clock_and_tz_are_caught(self):
         """Negative: a clock/TZ read leaks into the artifact, and the static rule names it."""
-        bad = self.tool_src().replace(
-            NEEDLE, NEEDLE + f"    _write_atomic(os.path.join(ROOT, '{LEAK}'), "
-            "datetime.datetime.now().strftime('%H:%M:%S.%f %Z') + os.environ.get('TZ', ''))\n", 1)
-        trees = render_matrix(self.sub("inj-clock"), list(self.surfaces) + [LEAK], tool_src=bad)
+        trees = render_matrix(self.sub("inj-clock"), self.surfaces, CLOCK_LEAK)
         self.assertEqual(differing(trees), [LEAK])
-        found = static_violations(bad, "tool")
+        found = static_violations(CLOCK_LEAK, "tool")
         self.assertTrue(any("clock read" in v for v in found), found)
         self.assertTrue(any("'TZ'" in v for v in found), found)
 
     def test_static_rule_clean_on_real_derive_path(self):
         for rel in CFG["derive_sources"]:
+            if os.path.islink(os.path.join(ROOT, rel)):  # compiled into miosd: the render cases cover it
+                self.assertEqual(rel, CFG["render_tool"])
+                continue
             with open(os.path.join(ROOT, rel)) as fh:
                 self.assertEqual(static_violations(fh.read(), rel), [], rel)
 

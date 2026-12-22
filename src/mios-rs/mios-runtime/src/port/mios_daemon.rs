@@ -2784,11 +2784,26 @@ mod tests {
         let used = ["DELETE", "INSERT", "SELECT"].map(|verb| format!("{verb} directory_entry"));
         assert_eq!(allowed(&envelope), used);
         assert!(envelope.contains("VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7) ON CONFLICT (path) DO UPDATE SET parent=EXCLUDED.parent, basename="), "{envelope}");
+        // With no excludes, nothing is left out.
+        let mut walk = Walk {
+            label: "lab",
+            max_depth: 0,
+            excludes: vec![],
+            summary: 8,
+            room: 100,
+            rows: vec![],
+        };
+        walk.visit(&top, 0);
+        let mut names: Vec<_> = walk.rows.iter().filter_map(|row| row[2].clone()).collect();
+        names.sort();
+        assert_eq!(names, ["a.md", "lnk", "sub", "x.pyc"]);
     }
 
     #[test]
     fn globs_match_as_fnmatch_does() {
         for (name, glob, expected) in [
+            ("a.pyc", "*.pyc", true),
+            ("a.py", "*.pyc", false),
             ("a]", "[]a]]", true),
             ("b", "[!a-c]", false),
             ("d", "[!a-c]", true),
@@ -2822,6 +2837,9 @@ mod tests {
             (r#"{"claim":1,"target":"电子表格"}"#, Ok(Some("电子表格"))),
             (r#"{"claim":true,"target":"X"}"#, Ok(None)),
             (r#"{"claim":false}"#, Ok(None)),
+            (r#"{"app": "firefox"}"#, Ok(None)),
+            ("{}", Ok(None)),
+            ("", Err(())),
             ("junk", Err(())),
             ("{bad}", Err(())),
         ] {
@@ -2928,6 +2946,37 @@ mod tests {
             (&daemon.wake).write(&[0]).is_ok(),
             "one wake-up is enough for a burst"
         );
+    }
+
+    #[test]
+    fn a_launch_claim_is_judged_only_for_a_message_with_text_and_a_detector() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut daemon = daemon(dir.path());
+        daemon.set.owui_db = dir.path().join("webui.db");
+        fs::write(&daemon.set.owui_db, "").unwrap();
+        let chat = r#"{"messages":[{"role":"user","content":"open it"},{"role":"assistant","content":"   "},{"role":"assistant","content":"I opened Firefox for you"}]}"#;
+        let make = [
+            "CREATE TABLE chat(id TEXT, chat TEXT, updated_at INTEGER);",
+            &format!(
+                "INSERT INTO chat VALUES('c', '{chat}', {});",
+                epoch() as i64
+            ),
+        ];
+        sqlite(&daemon.set.owui_db, &make).unwrap();
+        // One reply for one judged message: the blank one never reaches the model.
+        let (url, model) = model(vec![r#"{"claim":true,"target":"Firefox"}"#]);
+        daemon.set.endpoint = url;
+        daemon.set.claim_model = false;
+        assert!(daemon.launch_claims().is_empty());
+        daemon.set.claim_model = true;
+        let claims = daemon.launch_claims();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(text(&claims[0], "app"), "Firefox");
+        assert_eq!(text(&claims[0], "user_prompt"), "open it");
+        let asked = model.join().unwrap()[0].dumps(false, true);
+        assert!(asked.contains("I opened Firefox for you"), "{asked}");
+        daemon.set.endpoint = "http://127.0.0.1:9/v1".into();
+        assert!(daemon.launch_claims().is_empty());
     }
 
     #[test]
