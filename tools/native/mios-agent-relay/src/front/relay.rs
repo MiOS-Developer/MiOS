@@ -7,6 +7,7 @@ use std::{
     collections::BTreeSet,
     path::{Component, Path, PathBuf},
     process::Command,
+    sync::mpsc,
     time::Duration,
 };
 
@@ -21,7 +22,7 @@ pub fn agent_relay_directory() -> Res<PathBuf> {
     choose_directory(
         need(&data, "mcp.agents.state_directory")?
             .as_str()
-            .unwrap_or_default(),
+            .ok_or("[mcp.agents].state_directory must be a string")?,
         &env("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from),
         Path::new(
             env("MIOS_MCP_STATE_DIR")
@@ -234,11 +235,11 @@ pub fn agent_relay_call(name: &str, arguments: &Json) -> Res<Json> {
     }
     match action {
         "observe" => request = agent_observation_request()?,
-        "register" => prepare_registration(&mut request, &agent_cli_config()?)?,
+        "register" => prepare_registration(&mut request, agent_cli_config)?,
         "send" if !request.has("message_id") => request.put("message_id", token_hex(16)?),
         _ => {}
     }
-    let (ok, mut reply) = exchange(cfg, &agent_relay_directory()?, &request)?;
+    let (ok, mut reply) = exchange(cfg, &agent_relay_directory()?, &request, RELAY_WAIT)?;
     if !ok {
         return fail(match reply.s("error") {
             "" => "agent relay failed",
@@ -247,12 +248,18 @@ pub fn agent_relay_call(name: &str, arguments: &Json) -> Res<Json> {
     }
     let mut result = reply.take("result").ok_or("agent relay failed")?;
     if action == "register" {
+        if !matches!(result, Json::Dict(_)) {
+            return fail("agent relay failed");
+        }
         result.put("token", request.s("token"));
     }
     Ok(result)
 }
 
 fn check_arguments(name: &str, operation: &Operation, arguments: &Json) -> Res<()> {
+    if !matches!(arguments, Json::Dict(_)) {
+        return fail("Agent relay arguments must be an object");
+    }
     let mut missing = operation.2.to_vec();
     missing.retain(|key| !arguments.has(key));
     missing.sort_unstable();
@@ -286,11 +293,12 @@ fn check_arguments(name: &str, operation: &Operation, arguments: &Json) -> Res<(
     Ok(())
 }
 
-fn prepare_registration(request: &mut Json, clis: &Json) -> Res<()> {
+fn prepare_registration(request: &mut Json, clis: impl FnOnce() -> Res<Json>) -> Res<()> {
     let (role, kind) = (request.s("role"), request.s("kind"));
     if !matches!(role, "" | "head" | "worker" | "operator") {
         return fail("Agent role must be head, worker, or operator");
     }
+    let clis = clis()?;
     if (role, kind) != ("operator", "operator")
         && !clis.list("tools").iter().any(|row| row.s("name") == kind)
     {
@@ -307,16 +315,27 @@ fn prepare_registration(request: &mut Json, clis: &Json) -> Res<()> {
     Ok(())
 }
 
+const RELAY_WAIT: Duration = Duration::from_secs(15);
 /// One request to the native relay on its stdin: (accepted, reply).
-fn exchange(cfg: &Json, state: &Path, request: &Json) -> Res<(bool, Json)> {
-    let mut relay = Command::new(need(cfg, "binary")?.as_str().unwrap_or_default());
+fn exchange(cfg: &Json, state: &Path, request: &Json, limit: Duration) -> Res<(bool, Json)> {
+    let binary = cfg
+        .get("binary")
+        .and_then(Json::as_str)
+        .ok_or("[mcp.agents].binary must be a command")?;
+    let mut relay = Command::new(binary);
     relay.arg("--state").arg(state);
-    let done = capture(
-        relay,
-        Some(request.dumps(false, true).as_bytes()),
-        Duration::from_secs(15),
-    )?;
-    let reply = Json::parse(&text(&done.stdout))?;
+    let input = request.dumps(false, true);
+    // capture() waits for its pipes to close after the relay exits; a process the relay left behind can hold them open.
+    let (tell, answer) = mpsc::channel();
+    std::thread::spawn(move || tell.send(capture(relay, Some(input.as_bytes()), limit)));
+    let done = answer
+        .recv_timeout(limit + Duration::from_millis(250))
+        .map_err(|_| Fail::Timeout(format!("{binary} timed out")))?
+        .map_err(|error| match error {
+            Fail::Other(told) => Fail::Other(format!("{binary}: {told}")),
+            other => other,
+        })?;
+    let reply = Json::parse(std::str::from_utf8(&done.stdout).map_err(|error| error.to_string())?)?;
     Ok((
         done.code == 0 && reply.get("ok").is_some_and(Json::truthy),
         reply,
@@ -373,7 +392,7 @@ pub fn agent_control_call(action: &str, fields: Json) -> Res<Json> {
     let data = config()?;
     let cfg = need(&data, "mcp.agents")?;
     let request = fields.with(&obj! { "action" => action, "config" => cfg });
-    let (ok, mut reply) = exchange(cfg, &agent_relay_directory()?, &request)?;
+    let (ok, mut reply) = exchange(cfg, &agent_relay_directory()?, &request, RELAY_WAIT)?;
     if !ok {
         return fail("remote control backend unavailable");
     }
@@ -412,6 +431,12 @@ mod tests {
             "Observation scope must be local or global"
         );
         assert_eq!(refusal("observe", obj! {}), "");
+        for arguments in [Json::Null, arr!["agent_id"]] {
+            assert_eq!(
+                refusal("list", arguments),
+                "Agent relay arguments must be an object"
+            );
+        }
     }
 
     #[test]
@@ -419,7 +444,7 @@ mod tests {
         let clis = obj! { "tools" => arr![obj! { "name" => "cli-a" }] };
         let try_with = |fields: Json| {
             let mut request = fields;
-            prepare_registration(&mut request, &clis).map(|()| request)
+            prepare_registration(&mut request, || Ok(clis.clone())).map(|()| request)
         };
         let row = try_with(obj! { "kind" => "cli-a" }).unwrap();
         assert!(is_hex(row.s("token")));
@@ -440,6 +465,11 @@ mod tests {
         assert_eq!(
             try_with(obj! { "kind" => "operator" }),
             fail("Agent kind is not in the SSOT CLI catalog")
+        );
+        // The role is judged before the catalog is read.
+        assert_eq!(
+            prepare_registration(&mut obj! { "role" => "root" }, || fail("no catalog")),
+            fail("Agent role must be head, worker, or operator")
         );
     }
 
@@ -478,7 +508,7 @@ mod tests {
     fn the_request_reaches_the_relay_on_stdin_only() {
         let root = tempfile::tempdir().unwrap();
         let stub = root.path().join("relay");
-        let run = |body: &str| {
+        let run_for = |body: &str, limit| {
             // A subshell writes it, so no other test's fork holds the script open for writing.
             let script = format!("#!/bin/sh\nread -r request\n{body}\n");
             let made = Command::new("sh")
@@ -493,8 +523,10 @@ mod tests {
                 &obj! { "binary" => stub.to_str().unwrap() },
                 Path::new("/s"),
                 &obj! { "token" => "é" },
+                limit,
             )
         };
+        let run = |body| run_for(body, RELAY_WAIT);
         assert_eq!(
             run(r#"printf '{"ok":true,"result":{"args":"%s","sent":%s}}' "$*" "$request""#),
             Ok((
@@ -511,12 +543,20 @@ mod tests {
             Ok(false)
         );
         assert!(run("echo broken").is_err());
-        assert!(exchange(
-            &obj! { "binary" => "/nonexistent" },
-            Path::new("/s"),
-            &obj! {}
-        )
-        .is_err());
+        assert!(run(r#"printf '{"ok":true,"result":"\377"}'"#).is_err());
+        let broken = |cfg| exchange(&cfg, Path::new("/s"), &obj! {}, RELAY_WAIT).unwrap_err();
+        assert!(broken(obj! { "binary" => "/nonexistent" })
+            .to_string()
+            .starts_with("/nonexistent: "));
+        assert_eq!(
+            broken(obj! { "binary" => 5 }).to_string(),
+            "[mcp.agents].binary must be a command"
+        );
+        // The relay answered and left, but its child still holds the pipe.
+        assert!(matches!(
+            run_for(r#"sleep 4 & echo '{"ok":true}'"#, Duration::from_secs(1)),
+            Err(Fail::Timeout(_))
+        ));
     }
 
     #[test]
