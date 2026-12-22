@@ -94,15 +94,15 @@ fn dirname(p: &str) -> &str {
 }
 
 fn edge_value_ok(v: &str) -> bool {
-    let token = Regex::new(r"@MIOS:[a-z0-9_.-]+@(?:px)?").unwrap();
-    let glue = Regex::new(r"!important|calc\(-1 \*|\)|\s").unwrap();
+    let token = Regex::new(r"@MIOS:[a-z0-9_.-]+@(?:px)?").expect("static token regex");
+    let glue = Regex::new(r"!important|calc\(-1 \*|\)|\s").expect("static glue regex");
     token.is_match(v) && glue.replace_all(&token.replace_all(v, ""), "").is_empty()
 }
 
 fn edge_scoped(surface: &Surface, ep: &EdgeProp, props: &Regex, scope: &Regex, tmpl: &str) -> Vec<String> {
-    let comments = Regex::new(r"(?s)/\*.*?\*/").unwrap();
-    let rule = Regex::new(r"([^{}]+)\{([^{}]*)\}").unwrap();
-    let full = Regex::new(&format!("^(?:{})$", props.as_str())).unwrap();
+    let comments = Regex::new(r"(?s)/\*.*?\*/").expect("static comment regex");
+    let rule = Regex::new(r"([^{}]+)\{([^{}]*)\}").expect("static rule regex");
+    let full = Regex::new(&format!("^(?:{})$", props.as_str())).expect("property alternation regex");
     let (mut drift, mut seen) = (Vec::new(), false);
     for m in rule.captures_iter(&comments.replace_all(tmpl, "")) {
         let sels: Vec<&str> = m[1].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
