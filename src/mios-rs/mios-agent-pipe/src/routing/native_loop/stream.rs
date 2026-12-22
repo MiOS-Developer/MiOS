@@ -147,8 +147,11 @@ fn queue() -> (Live, mpsc::Receiver<Value>, Late) {
         progress: {
             let late = late.clone();
             Arc::new(move |value| {
-                if let Err(mpsc::error::TrySendError::Full(value)) = queue.try_send(value) {
-                    let mut late = late.lock().unwrap_or_else(PoisonError::into_inner);
+                // One step under the lock, and nothing passes what already waits: the reader is on another thread.
+                let mut late = late.lock().unwrap_or_else(PoisonError::into_inner);
+                if !late.is_empty() {
+                    late.push(value);
+                } else if let Err(mpsc::error::TrySendError::Full(value)) = queue.try_send(value) {
                     late.push(value);
                 }
             })
@@ -319,4 +322,21 @@ pub(super) fn local_state(app: &Arc<App>, turn: NativeTurn) -> TextStream {
             frames.out.send(String::from_utf8_lossy(&piece)).await;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn progress_keeps_its_order_when_the_reader_empties_the_queue_in_between() {
+        let (live, mut events, late) = queue();
+        (live.send)(json!("a word")).await;
+        (live.progress)(json!("output"));
+        assert_eq!(events.recv().await, Some(json!("a word")));
+        // The reader has not looked at the second list yet.
+        (live.progress)(json!("reflecting"));
+        assert!(events.try_recv().is_err());
+        assert_eq!(*late.lock().unwrap(), [json!("output"), json!("reflecting")]);
+    }
 }
