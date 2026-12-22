@@ -437,6 +437,51 @@ class TestRender(unittest.TestCase):
         self.assertIn("tls-san+:", lines)
         self.assertNotIn("tls-san:", lines)
 
+    TIMINGS = {"etcd_heartbeat_ms": 500, "etcd_election_ms": 5000,
+               "lease_duration_s": 60, "lease_renew_s": 40, "lease_retry_s": 10}
+
+    def test_server_gets_tailnet_timings(self):
+        text = P.render({"role": "server", "server_url": "https://h:8450", "token_file": "/x", **self.TIMINGS})
+        lines = text.splitlines()
+        self.assertIn("etcd-arg+:", lines)
+        self.assertIn('  - "heartbeat-interval=500"', lines)
+        self.assertIn('  - "election-timeout=5000"', lines)
+        for component in ("kube-controller-manager-arg+:", "kube-scheduler-arg+:",
+                          "kube-cloud-controller-manager-arg+:"):
+            self.assertIn(component, lines)
+        self.assertEqual(3, lines.count('  - "leader-elect-lease-duration=60s"'))
+        self.assertEqual(3, lines.count('  - "leader-elect-renew-deadline=40s"'))
+        self.assertEqual(3, lines.count('  - "leader-elect-retry-period=10s"'))
+        self.assertNotIn("etcd-arg:", lines)
+
+    def test_agent_never_gets_server_timings(self):
+        text = P.render({"role": "agent", "server_url": "https://h:8450", "token_file": "/x", **self.TIMINGS})
+        for flag in ("etcd-arg", "leader-elect", "kube-"):
+            self.assertNotIn(flag, text)
+
+    def test_unset_timings_keep_k3s_defaults(self):
+        text = P.render({"role": "server-init", "token_file": "/x"})
+        self.assertNotIn("etcd-arg", text)
+        self.assertNotIn("leader-elect", text)
+
+    def test_bad_timings_refused(self):
+        base = {"role": "server-init", "token_file": "/x"}
+        for bad in ({"etcd_heartbeat_ms": 500},                                  # election missing
+                    {"etcd_heartbeat_ms": 500, "etcd_election_ms": 1000},        # < 5x heartbeat
+                    {"etcd_heartbeat_ms": -1, "etcd_election_ms": 5000},
+                    {"lease_duration_s": 60, "lease_renew_s": 60, "lease_retry_s": 10},
+                    {"lease_duration_s": 60, "lease_renew_s": 40}):
+            with self.assertRaises(P.ConfigError, msg=bad):
+                P.render({**base, **bad})
+
+    def test_vendor_timings_are_valid(self):
+        import tomllib
+        with open(os.path.join(ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            section = tomllib.load(fh)["k3s"]["cluster"]
+        text = P.render({**section, "role": "server-init"})
+        self.assertIn("etcd-arg+:", text)
+        self.assertIn("kube-controller-manager-arg+:", text)
+
     def test_server_join(self):
         text = P.render(
             {

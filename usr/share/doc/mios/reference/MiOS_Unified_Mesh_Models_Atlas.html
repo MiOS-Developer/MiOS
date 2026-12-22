@@ -1335,6 +1335,11 @@ window.MIOS_SSOT = {
         "flannel_iface": "tailscale0",
         "tls_san": [],
         "etcd_snapshot_retention": 14,
+        "etcd_heartbeat_ms": 500,
+        "etcd_election_ms": 5000,
+        "lease_duration_s": 60,
+        "lease_renew_s": 40,
+        "lease_retry_s": 10,
         "storage_classes": [
           "nvme",
           "ssd",

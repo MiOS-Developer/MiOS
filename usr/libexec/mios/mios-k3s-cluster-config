@@ -229,7 +229,36 @@ def render(section, node_ip=""):
         raise ConfigError("[k3s.cluster].etcd_snapshot_retention must be a non-negative integer")
     if etcd_snap:
         lines.append(f"etcd-snapshot-retention: {etcd_snap}")
+
+    # etcd and leader-election timings for voters on a tailnet: etcd's 100 ms heartbeat /
+    # 1 s election and the 15 s controller leases are LAN values, and one slow fsync or a
+    # DERP-relayed hop then costs the leader and restarts k3s on every voter at once.
+    beat, elect = _ms(section, "etcd_heartbeat_ms"), _ms(section, "etcd_election_ms")
+    if beat or elect:
+        if not (beat and elect) or elect < 5 * beat:
+            raise ConfigError("[k3s.cluster].etcd_election_ms must be set with etcd_heartbeat_ms "
+                              "and be at least 5x it (etcd's own rule)")
+        lines.append("etcd-arg+:")
+        lines.append(f"  - {_q(f'heartbeat-interval={beat}')}")
+        lines.append(f"  - {_q(f'election-timeout={elect}')}")
+    lease, renew, retry = (_ms(section, k) for k in ("lease_duration_s", "lease_renew_s", "lease_retry_s"))
+    if lease or renew or retry:
+        if not (lease and renew and retry) or not lease > renew > retry:
+            raise ConfigError("[k3s.cluster].lease_duration_s > lease_renew_s > lease_retry_s, all set")
+        flags = [f"leader-elect-lease-duration={lease}s", f"leader-elect-renew-deadline={renew}s",
+                 f"leader-elect-retry-period={retry}s"]
+        for component in ("kube-controller-manager-arg+", "kube-scheduler-arg+", "kube-cloud-controller-manager-arg+"):
+            lines.append(f"{component}:")
+            lines.extend(f"  - {_q(f)}" for f in flags)
     return "\n".join(lines) + "\n"
+
+
+def _ms(section, key):
+    """A positive integer timing from [k3s.cluster], or 0 when unset."""
+    value = section.get(key, 0)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"[k3s.cluster].{key} must be a non-negative integer")
+    return value
 
 
 def ensure_token(path, role):
