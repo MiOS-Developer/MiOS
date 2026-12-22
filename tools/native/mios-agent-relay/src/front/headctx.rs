@@ -448,13 +448,7 @@ mod tests {
         assert!(done.status.success(), "{cmd:?}: {}", text(&done.stderr));
         text(&done.stdout).trim_end().to_owned()
     }
-    const PROBE: [&str; 5] = [
-        "front::headctx::tests::probe",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-        "--quiet",
-    ];
+    const PROBE: &str = "front::headctx::tests::probe --exact --ignored --nocapture --quiet";
 
     /// A private tmux server with a head pane %0 and a worker pane %1, and a stub workspace adapter.
     struct Desk {
@@ -477,14 +471,14 @@ mod tests {
             for dir in ["state/worker-launches", "repo/sub", "cli/npm/bin"] {
                 fs::create_dir_all(desk.path(dir)).unwrap();
             }
-            let private = fs::Permissions::from_mode(0o700);
-            fs::set_permissions(desk.path("state/worker-launches"), private.clone()).unwrap();
             let relay = desk.path("relay");
             let body = format!("#!/bin/sh\ncat >/dev/null\ncat {}\n", desk.path("receipt"));
             fs::write(&relay, body).unwrap();
-            fs::set_permissions(&relay, private.clone()).unwrap();
             fs::write(desk.path("cli/npm/bin/tool"), "").unwrap();
-            fs::set_permissions(desk.path("cli/npm/bin/tool"), private).unwrap();
+            for private in ["state/worker-launches", "relay", "cli/npm/bin/tool"] {
+                let mode = fs::Permissions::from_mode(0o700);
+                fs::set_permissions(desk.path(private), mode).unwrap();
+            }
             let toml = format!(
                 r#"
                 [keybindings]
@@ -551,10 +545,8 @@ mod tests {
             self.asked.set(self.asked.get() + 1);
             let out = self.path(&format!("out{}", self.asked.get()));
             let exe = std::env::current_exe().unwrap();
-            let mut words = vec!["env".to_owned()];
-            for name in ["MIOS_WORKER_LAUNCH_ID", "MIOS_AGENT_ROLE", "MIOS_TOML_ROOT"] {
-                words.extend(["-u".into(), name.into()]);
-            }
+            let clean = "env -u MIOS_WORKER_LAUNCH_ID -u MIOS_AGENT_ROLE -u MIOS_TOML_ROOT";
+            let mut words: Vec<String> = clean.split(' ').map(String::from).collect();
             let root = self.path("");
             words.extend([
                 format!("HOME={root}"),
@@ -567,17 +559,13 @@ mod tests {
                 format!("HEADCTX_OUT={out}"),
                 exe.to_string_lossy().into_owned(),
             ]);
-            words.extend(PROBE.map(String::from));
+            words.extend(PROBE.split(' ').map(String::from));
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let Some(pane) = pane else {
+                let vars = ask.get("env").into_iter().flat_map(Json::rows);
                 run(Command::new(words[0])
                     .args(&words[1..])
-                    .envs(
-                        ask.get("env")
-                            .into_iter()
-                            .flat_map(Json::rows)
-                            .map(|(k, v)| (k, v.as_str().unwrap())),
-                    )
+                    .envs(vars.map(|(key, value)| (key, value.as_str().unwrap())))
                     .current_dir(self.path(dir)));
                 return strict_json(&fs::read_to_string(out).unwrap()).unwrap();
             };
@@ -747,29 +735,27 @@ mod tests {
             ("@9", "ops", false),
         ] {
             let pane = obj! { "window" => window, "session" => session };
-            let allowed = worker_window_allowed(&pane, &row).unwrap();
-            assert_eq!(allowed, want, "{window} {session}");
+            assert_eq!(worker_window_allowed(&pane, &row), Ok(want), "{pane:?}");
         }
 
         let keys =
             |keys: Json| obj! { "interactive_auth" => "env-only", "required_credentials" => keys };
-        let bad = || blocked("invalid_provider_auth_policy");
+        let bad = "invalid_provider_auth_policy";
+        let odd = "unsupported_provider_auth_policy";
         for (row, want) in [
-            (keys(arr!["PATH"]), Ok("unverified".into())),
+            (keys(arr!["PATH"]), Ok("unverified")),
             (
                 keys(arr!["PATH", "HEADCTX_NEVER_SET"]),
-                Ok("login_required".into()),
+                Ok("login_required"),
             ),
-            (keys(arr![]), bad()),
-            (keys(arr!["path"]), bad()),
-            (keys(arr![1]), bad()),
-            (keys(Json::Null), bad()),
-            (obj! {}, Ok("unverified".into())),
-            (
-                obj! { "interactive_auth" => None::<bool> },
-                blocked("unsupported_provider_auth_policy"),
-            ),
+            (keys(arr![]), Err(bad)),
+            (keys(arr!["path"]), Err(bad)),
+            (keys(arr![1]), Err(bad)),
+            (keys(Json::Null), Err(bad)),
+            (obj! {}, Ok("unverified")),
+            (obj! { "interactive_auth" => None::<bool> }, Err(odd)),
         ] {
+            let want = want.map(str::to_owned).or_else(blocked);
             assert_eq!(provider_preflight(&row), want, "{row:?}");
         }
 
