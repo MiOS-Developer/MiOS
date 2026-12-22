@@ -1,7 +1,8 @@
 // AI-hint: Streamable HTTP for the MCP server on loopback, with server card, registry, health and signed-in remote agent control.
 // AI-related: usr/libexec/mios/mios-mcp-server
-//! Each connection has at most one worker, which answers its requests in order. A session keeps no thread: it ends
-//! by DELETE or, once idle for IDLE, when the next session request comes.
+//! Each connection has a thread of its own, which reads it and answers its requests in order. There are only so many:
+//! a new connection then takes the place of the one that has waited longest without a request. A session keeps no
+//! thread: it ends by DELETE or, once idle for IDLE, when the next session request comes.
 use super::{
     catalog,
     common::*,
@@ -17,9 +18,11 @@ use signal_hook::{
     iterator::Signals,
 };
 use std::{
-    collections::{HashMap, VecDeque},
-    io::{Cursor, Read, Write},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
+    collections::HashMap,
+    io::{ErrorKind, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    ops::Range,
+    os::fd::AsRawFd,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -28,16 +31,21 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tiny_http::{Header, Method, Response, Server, StatusCode};
+use ureq::http::{Method, StatusCode};
 
 const BODY_LIMIT: usize = 4 << 20;
-/// tiny_http makes a buffer of this size to skip a body nobody reads; a larger claim could end the process.
-const SKIP_LIMIT: usize = 1 << 30;
-const MAX_WORKERS: usize = 256;
+/// The most that is kept of a request before its body, of the size of a chunk, or of a trailer.
+const HEAD_LIMIT: usize = 64 << 10;
+const READ: usize = 16 << 10;
+/// As many connections at once; fewer where this process may open few files, as one needs several at times.
+const MAX_OPEN: usize = 512;
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// So long a new client has to send its first request before others go first.
+const FIRST: Duration = Duration::from_secs(2);
+const OUT_OF_FILES: Duration = Duration::from_millis(50);
 const MAX_SESSIONS: usize = 10_000;
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const PING: Duration = Duration::from_secs(15);
-const NUDGE: Duration = Duration::from_millis(100);
 const PORTAL_ANSWER: Duration = Duration::from_secs(10);
 const AGENTS: &str = "/mcp/agents";
 const SESSION: &str = "mcp-session-id";
@@ -46,6 +54,7 @@ const PARAM: &str = "Mcp-Param-";
 const LOCAL: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 const HEADER_MISMATCH: i64 = -32020;
 const CANCELLED: i64 = -32800;
+const UNREADABLE: &str = "Invalid HTTP request received.";
 
 struct Reply {
     status: u16,
@@ -88,6 +97,7 @@ fn invalid(status: u16, message: &str) -> Reply {
     rpc_refusal(status, &Json::Null, proto::INVALID_REQUEST, message)
 }
 
+#[derive(Default)]
 struct Headers(Vec<(String, String)>);
 impl Headers {
     fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
@@ -97,12 +107,6 @@ impl Headers {
     fn get(&self, name: &str) -> Option<&str> {
         let found = self.0.iter().find(|row| row.0 == name)?;
         Some(&found.1)
-    }
-    /// Whether nothing is wrong with the length of the body: with another number the next request starts elsewhere.
-    fn plain_length(&self) -> bool {
-        let first = self.get("content-length").unwrap_or("0");
-        let number = !first.is_empty() && first.bytes().all(|digit| digit.is_ascii_digit());
-        number && first.len() <= 20 && self.all("content-length").all(|other| other == first)
     }
     /// Whether the client takes JSON, and whether it takes an event stream.
     fn accepts(&self) -> (bool, bool) {
@@ -118,6 +122,473 @@ impl Headers {
     }
 }
 
+/// Bytes that are no HTTP request.
+#[derive(Debug, PartialEq)]
+struct Bad;
+
+/// What a client sends before the body.
+struct Head {
+    method: Method,
+    target: String,
+    headers: Headers,
+    /// From before HTTP/1.1: chunks mean nothing to this client, and one answer ends the connection.
+    old: bool,
+    close: bool,
+    /// The body only comes once the client is told to go on.
+    waits: bool,
+}
+impl Head {
+    /// The same requests are good, and the same are not, as for h11, which read them for the Python server.
+    fn parse(lines: &[Vec<u8>]) -> Option<(Head, Left)> {
+        let (first, lines) = lines.split_first()?;
+        let mut words = first.split(|b| *b == b' ');
+        let (method, target) = (words.next()?, words.next()?);
+        let &[major @ b'0'..=b'9', b'.', minor @ b'0'..=b'9'] =
+            words.next()?.strip_prefix(b"HTTP/")?
+        else {
+            return None;
+        };
+        let good = !target.is_empty() && target.iter().all(u8::is_ascii_graphic);
+        if !good || words.next().is_some() {
+            return None;
+        }
+        let mut whole: Vec<Vec<u8>> = Vec::new();
+        for line in lines {
+            if line.starts_with(b" ") || line.starts_with(b"\t") {
+                let folded = whole.last_mut()?;
+                folded.push(b' ');
+                folded.extend(unpadded(line));
+            } else {
+                whole.push(line.clone());
+            }
+        }
+        let mut headers = Headers::default();
+        for line in &whole {
+            let (name, value) = header(line)?;
+            let value = match name.as_str() {
+                "content-length" => {
+                    let mut sizes = value.split(',').map(str::trim);
+                    let size = sizes.next()?;
+                    let number = !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit());
+                    let before = headers.get(&name);
+                    if !number
+                        || size.len() > 20
+                        || sizes.any(|other| other != size)
+                        || before.is_some_and(|before| before != size)
+                    {
+                        return None;
+                    }
+                    if before.is_some() {
+                        continue;
+                    }
+                    size.to_owned()
+                }
+                "transfer-encoding" => {
+                    let again = headers.get(&name).is_some();
+                    if again || !value.eq_ignore_ascii_case("chunked") {
+                        return None;
+                    }
+                    value
+                }
+                _ => value,
+            };
+            headers.0.push((name, value));
+        }
+        let hosts = headers.all("host").count();
+        if hosts > 1 || hosts == 0 && (major, minor) == (b'1', b'1') {
+            return None;
+        }
+        let left = if headers.get("transfer-encoding").is_some() {
+            Left::Size
+        } else {
+            let size = headers.get("content-length").unwrap_or("0");
+            Left::Bytes(size.parse().unwrap_or(u64::MAX))
+        };
+        let says = |name: &str, word: &str| {
+            let mut words = headers.all(name).flat_map(|value| value.split(','));
+            words.any(|given| given.trim().eq_ignore_ascii_case(word))
+        };
+        let old = (major, minor) < (b'1', b'1');
+        let (close, waits) = (says("connection", "close"), says("expect", "100-continue"));
+        let head = Head {
+            method: Method::from_bytes(method).ok()?,
+            target: latin(target),
+            old,
+            close: old || close,
+            waits: waits && !old,
+            headers,
+        };
+        Some((head, left))
+    }
+}
+fn latin(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| char::from(*byte)).collect()
+}
+/// LINE without the spaces and tabs around it.
+fn unpadded(mut line: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] | [rest @ .., b' ' | b'\t'] = line {
+        line = rest;
+    }
+    line
+}
+/// The name in lower case and the value of one header.
+fn header(line: &[u8]) -> Option<(String, String)> {
+    let colon = line.iter().position(|byte| *byte == b':')?;
+    let (name, value) = (&line[..colon], unpadded(&line[colon + 1..]));
+    let token = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
+    let good = !name.is_empty() && name.iter().all(token);
+    let good = good && !value.iter().any(|b| b"\0\n\r\x0b\x0c".contains(b));
+    good.then(|| (latin(name).to_ascii_lowercase(), latin(value)))
+}
+
+/// What is still to come of a body.
+#[derive(Clone, Copy)]
+enum Left {
+    Bytes(u64),
+    /// The line with the size of the next chunk.
+    Size,
+    Chunk(u64),
+    /// The end of the line after a chunk.
+    Foot,
+    Trailer,
+}
+#[derive(Debug, PartialEq)]
+enum Step {
+    Data(Range<usize>),
+    /// Nothing without more input.
+    More,
+    End,
+}
+
+/// What a client has sent and nobody has used yet.
+struct Input {
+    data: Vec<u8>,
+    at: usize,
+    /// How much of the rest holds no end of what is looked for.
+    seen: usize,
+    left: Left,
+}
+impl Input {
+    fn new() -> Input {
+        Input {
+            data: Vec::new(),
+            at: 0,
+            seen: 0,
+            left: Left::Bytes(0),
+        }
+    }
+    fn rest(&self) -> &[u8] {
+        &self.data[self.at..]
+    }
+    fn take(&mut self, count: usize) -> Range<usize> {
+        let taken = self.at..self.at + count;
+        (self.at, self.seen) = (taken.end, 0);
+        taken
+    }
+    fn fill(&mut self, mut from: impl Read) -> std::io::Result<usize> {
+        self.data.drain(..self.at);
+        self.at = 0;
+        let held = self.data.len();
+        self.data.resize(held + READ, 0);
+        let read = from.read(&mut self.data[held..]);
+        self.data.truncate(held + read.as_ref().unwrap_or(&0));
+        read
+    }
+    /// The rest holds no end up to SEEN.
+    fn unfinished(&mut self, seen: usize) -> Result<(), Bad> {
+        self.seen = seen;
+        if self.rest().len() > HEAD_LIMIT {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+    /// The lines before the next empty one.
+    fn lines(&mut self) -> Result<Option<Vec<Vec<u8>>>, Bad> {
+        let rest = self.rest();
+        for empty in [&b"\n"[..], b"\r\n"] {
+            if rest.starts_with(empty) {
+                self.take(empty.len());
+                return Ok(Some(Vec::new()));
+            }
+        }
+        let end = (self.seen..rest.len()).find_map(|at| match rest[at..] {
+            [b'\n', b'\n', ..] => Some(at + 2),
+            [b'\n', b'\r', b'\n', ..] => Some(at + 3),
+            _ => None,
+        });
+        let Some(end) = end else {
+            self.unfinished(rest.len().saturating_sub(2))?;
+            return Ok(None);
+        };
+        let taken = self.take(end);
+        let lines = self.data[taken].split(|b| *b == b'\n');
+        let lines = lines.map(|line| line.strip_suffix(b"\r").unwrap_or(line).to_vec());
+        let mut lines: Vec<_> = lines.collect();
+        lines.truncate(lines.len() - 2);
+        Ok(Some(lines))
+    }
+    /// The next request, once all of it before its body is here.
+    fn head(&mut self) -> Result<Option<Head>, Bad> {
+        let Some(lines) = self.lines()? else {
+            // No request starts like this, so there is nothing to wait for.
+            let odd = self.rest().first().is_some_and(|byte| *byte < b'!');
+            return if odd { Err(Bad) } else { Ok(None) };
+        };
+        let (head, left) = Head::parse(&lines).ok_or(Bad)?;
+        self.left = left;
+        Ok(Some(head))
+    }
+    /// The next piece of the body.
+    fn step(&mut self) -> Result<Step, Bad> {
+        loop {
+            let rest = self.rest();
+            match self.left {
+                Left::Bytes(0) => return Ok(Step::End),
+                Left::Bytes(_) | Left::Chunk(_) if rest.is_empty() => return Ok(Step::More),
+                Left::Bytes(left) | Left::Chunk(left) => {
+                    let size = rest.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                    let more = left - size as u64;
+                    self.left = match self.left {
+                        Left::Bytes(_) => Left::Bytes(more),
+                        _ if more > 0 => Left::Chunk(more),
+                        _ => Left::Foot,
+                    };
+                    return Ok(Step::Data(self.take(size)));
+                }
+                Left::Foot => {
+                    if !b"\r\n".starts_with(&rest[..rest.len().min(2)]) {
+                        return Err(Bad);
+                    }
+                    if rest.len() < 2 {
+                        return Ok(Step::More);
+                    }
+                    self.take(2);
+                    self.left = Left::Size;
+                }
+                Left::Size => {
+                    let end = (self.seen..rest.len()).find(|at| rest[*at..].starts_with(b"\r\n"));
+                    let Some(end) = end else {
+                        self.unfinished(rest.len().saturating_sub(1))?;
+                        return Ok(Step::More);
+                    };
+                    let digits = rest.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+                    let (size, more) = (latin(&rest[..digits]), &rest[digits..end]);
+                    // What follows a semicolon means nothing here.
+                    let good = more.starts_with(b";") && !more.contains(&b'\n');
+                    if !(1..=20).contains(&digits) || !(good || unpadded(more).is_empty()) {
+                        return Err(Bad);
+                    }
+                    self.take(end + 2);
+                    self.left = match size.trim_start_matches('0') {
+                        "" => Left::Trailer,
+                        size => Left::Chunk(u64::from_str_radix(size, 16).unwrap_or(u64::MAX)),
+                    };
+                }
+                Left::Trailer => {
+                    let Some(lines) = self.lines()? else {
+                        return Ok(Step::More);
+                    };
+                    let folded = |line: &[u8]| line.starts_with(b" ") || line.starts_with(b"\t");
+                    let good = |(at, line): (usize, &Vec<u8>)| {
+                        header(line).is_some() || at > 0 && folded(line)
+                    };
+                    if !lines.iter().enumerate().all(good) {
+                        return Err(Bad);
+                    }
+                    self.left = Left::Bytes(0);
+                }
+            }
+        }
+    }
+}
+
+/// Whether the caller may still wait, asked again after every RECHECK.
+struct Watch<'a> {
+    since: Instant,
+    allowed: &'a dyn Fn() -> bool,
+}
+impl Watch<'_> {
+    fn new(allowed: &dyn Fn() -> bool) -> Watch<'_> {
+        Watch {
+            since: Instant::now(),
+            allowed,
+        }
+    }
+    fn goes_on(&mut self) -> bool {
+        if self.since.elapsed() < RECHECK {
+            return true;
+        }
+        let allowed = (self.allowed)();
+        self.since = Instant::now();
+        allowed
+    }
+}
+
+/// The server's end of a connection.
+struct Conn<'a> {
+    stream: &'a TcpStream,
+    peer: SocketAddr,
+    input: Input,
+    /// The next answer is the last one.
+    last: bool,
+    /// The client is from before HTTP/1.1.
+    old: bool,
+    /// The answer to HEAD has no body.
+    bare: bool,
+}
+impl<'a> Conn<'a> {
+    fn new(stream: &'a TcpStream, peer: SocketAddr) -> Conn<'a> {
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(RECHECK));
+        Conn {
+            stream,
+            peer,
+            input: Input::new(),
+            last: false,
+            old: false,
+            bare: false,
+        }
+    }
+    /// Wait for more input: false when none comes any more, or none in TIME.
+    fn fill(&mut self, time: Option<Duration>) -> bool {
+        let _ = self.stream.set_read_timeout(time);
+        loop {
+            match self.input.fill(self.stream) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                read => return read.is_ok_and(|size| size > 0),
+            }
+        }
+    }
+    fn write(&self, mut bytes: &[u8], watch: &mut Watch) -> bool {
+        while !bytes.is_empty() {
+            let mut stream = self.stream;
+            match stream.write(bytes) {
+                Ok(size) => bytes = &bytes[size..],
+                Err(error) if stalled(&error) => {}
+                Err(_) => return false,
+            }
+            if !bytes.is_empty() && !watch.goes_on() {
+                return false;
+            }
+        }
+        true
+    }
+    /// Send REPLY; whether the connection goes on.
+    fn send(&self, reply: Reply, watch: &mut Watch) -> bool {
+        let status = StatusCode::from_u16(reply.status).ok();
+        let reason = status.and_then(|status| status.canonical_reason());
+        let mut text = format!(
+            "HTTP/1.1 {} {}\r\n",
+            reply.status,
+            reason.unwrap_or_default()
+        );
+        for (name, value) in &reply.headers {
+            text += &format!("{name}: {value}\r\n");
+        }
+        if self.last {
+            text += "connection: close\r\n";
+        }
+        text += &format!(
+            "date: {}\r\ncontent-length: {}\r\n\r\n",
+            http_date(now() as i64),
+            reply.body.len()
+        );
+        // A header holds one byte for each character, as it came in.
+        let mut bytes: Vec<u8> = text
+            .chars()
+            .map(|c| u8::try_from(c).unwrap_or(b'?'))
+            .collect();
+        if !self.bare {
+            bytes.extend(reply.body.as_bytes());
+        }
+        self.write(&bytes, watch) && !self.last
+    }
+    /// The body. None instead of a refusal when the client is gone.
+    fn body(&mut self, waits: bool, watch: &mut Watch) -> Result<Vec<u8>, Option<Reply>> {
+        let too_large = || Err(Some(Reply::new(413, "Request body too large")));
+        match self.input.left {
+            Left::Bytes(0) => return Ok(Vec::new()),
+            Left::Bytes(size) if size > BODY_LIMIT as u64 => return too_large(),
+            _ if waits && !self.write(b"HTTP/1.1 100 Continue\r\n\r\n", watch) => {
+                return Err(None);
+            }
+            _ => {}
+        }
+        let _ = self.stream.set_read_timeout(Some(RECHECK));
+        let mut body = Vec::new();
+        loop {
+            match self.input.step() {
+                Ok(Step::End) => return Ok(body),
+                Ok(Step::Data(piece)) if body.len() + piece.len() > BODY_LIMIT => {
+                    return too_large();
+                }
+                Ok(Step::Data(piece)) => body.extend(&self.input.data[piece]),
+                Ok(Step::More) => match self.input.fill(self.stream) {
+                    Ok(0) => return Err(None),
+                    Err(error) if !stalled(&error) => return Err(None),
+                    _ => {}
+                },
+                Err(Bad) => {
+                    self.last = true;
+                    return Err(Some(Reply::text(400, UNREADABLE)));
+                }
+            }
+            if !watch.goes_on() {
+                return Err(Some(Reply::refused(401)));
+            }
+        }
+    }
+    /// Pass over what nobody has read of the body; whether another request can follow.
+    fn skip(&mut self) -> bool {
+        loop {
+            match self.input.step() {
+                Ok(Step::End) => return true,
+                Ok(Step::Data(_)) => {}
+                Ok(Step::More) if self.fill(Some(KEEP_ALIVE)) => {}
+                _ => return false,
+            }
+        }
+    }
+}
+fn stalled(error: &std::io::Error) -> bool {
+    use ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    [Interrupted, TimedOut, WouldBlock].contains(&error.kind())
+}
+fn http_date(seconds: i64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (mut day, second) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));
+    let name = DAYS[day.rem_euclid(7) as usize];
+    let leap = |year: i64| year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let (mut year, mut month) = (1970, 0);
+    while day >= 365 + i64::from(leap(year)) {
+        day -= 365 + i64::from(leap(year));
+        year += 1;
+    }
+    loop {
+        let days = match month {
+            1 => 28 + i64::from(leap(year)),
+            3 | 5 | 8 | 10 => 30,
+            _ => 31,
+        };
+        if day < days || month == 11 {
+            break;
+        }
+        day -= days;
+        month += 1;
+    }
+    format!(
+        "{name}, {:02} {} {year} {:02}:{:02}:{:02} GMT",
+        day + 1,
+        MONTHS[month],
+        second / 3600,
+        second / 60 % 60,
+        second % 60
+    )
+}
+
 /// One admitted request.
 struct Call<'a> {
     method: &'a Method,
@@ -125,7 +596,6 @@ struct Call<'a> {
     http: HttpInfo,
     peer: SocketAddr,
     caller: Caller,
-    since: Instant,
 }
 impl Call<'_> {
     fn still_allowed(&self) -> bool {
@@ -197,28 +667,53 @@ fn single(era: Era) -> Arc<Session> {
     Session::new(era, Box::new(|_| {}))
 }
 
-/// The connections with a worker, and what each has sent since.
+#[derive(PartialEq)]
+enum State {
+    Waiting,
+    Busy,
+    Ended,
+}
+/// An open connection.
+struct Line {
+    stream: Arc<TcpStream>,
+    state: State,
+    since: Instant,
+    /// Whether no request has come yet.
+    new: bool,
+    /// Whether the last request came from an account that may use the tools.
+    admitted: bool,
+}
 #[derive(Default)]
 struct Lines {
-    open: HashMap<SocketAddr, Line>,
-    /// How many of them count against MAX_WORKERS.
-    counted: usize,
+    open: HashMap<u64, Line>,
+    next: u64,
     hurry: bool,
 }
-#[derive(Default)]
-struct Line {
-    waiting: VecDeque<tiny_http::Request>,
-    counted: bool,
-}
 impl Lines {
-    /// Have the line of PEER count, or not. An account that may not use the tools never counts, so it
-    /// cannot keep the others out by a body that it does not send or an answer that it does not read.
-    fn count(&mut self, peer: &SocketAddr, counted: bool) {
-        let Some(line) = self.open.get_mut(peer) else {
-            return;
-        };
-        self.counted = self.counted + usize::from(counted) - usize::from(line.counted);
-        line.counted = counted;
+    /// End a connection that waits for a request: one that never sent a good one, else the one that has waited longest
+    /// for its next, else one that is about to send its first.
+    fn make_room(&mut self) {
+        if self.open.values().any(|line| line.state == State::Ended) {
+            return; // its place is free in a moment
+        }
+        let waiting = self.open.values_mut();
+        let waiting = waiting.filter(|line| line.state == State::Waiting);
+        if let Some(line) = waiting.min_by_key(|line| (line.worth(), line.since)) {
+            line.end();
+        }
+    }
+}
+impl Line {
+    fn worth(&self) -> u8 {
+        match self {
+            line if line.admitted => 1,
+            line if line.new && line.since.elapsed() < FIRST => 2,
+            _ => 0,
+        }
+    }
+    fn end(&mut self) {
+        self.state = State::Ended;
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -228,6 +723,8 @@ struct Front {
     /// host:port as the operator named it.
     name: String,
     here: SocketAddr,
+    /// How many connections may be open at once.
+    limit: usize,
     /// On loopback a page of another site must not reach the server by a name of its own.
     guarded: bool,
     /// The file that says which Portal signs people in for this machine.
@@ -253,12 +750,13 @@ pub fn serve_http(
     let settings = need(&*config()?, "mcp.gateway")?.s("settings").to_owned();
     let mut signals = Signals::new([SIGTERM, SIGINT])?;
     let closer = signals.handle();
-    let server = Arc::new(Server::http((host, port))?);
+    let listener = Arc::new(TcpListener::bind((host, port))?);
     let front = Arc::new(Front {
         handler,
         control,
         name: format!("{host}:{port}"),
-        here: server.server_addr().to_ip().ok_or("no TCP address")?,
+        here: listener.local_addr()?,
+        limit: (open_files() / 4).clamp(16, MAX_OPEN),
         guarded: ["127.0.0.1", "localhost", "::1"].contains(&host),
         settings,
         seal: Seal::new()?,
@@ -267,118 +765,169 @@ pub fn serve_http(
         changed: Condvar::new(),
         stopping: AtomicBool::new(false),
     });
-    let (waker, stopped) = (server.clone(), front.clone());
+    let (waker, stopped) = (listener.clone(), front.clone());
     std::thread::Builder::new().spawn(move || {
         for signal in signals.forever() {
             // A second Ctrl-C does not wait for running calls.
             let again = stopped.stopping.swap(true, SeqCst);
             lock(&stopped.lines).hurry |= again && signal == SIGINT;
             stopped.changed.notify_all();
-            waker.unblock();
+            // SAFETY: the descriptor belongs to `waker`. Nothing else ends an accept that waits.
+            unsafe { libc::shutdown(waker.as_raw_fd(), libc::SHUT_RDWR) };
         }
     })?;
-    let served = front.accept(&server);
-    front.stopping.store(true, SeqCst);
+    front.accept(&listener);
     for live in lock(&front.sessions).values() {
         *lock(&live.stream) = None;
     }
-    // Leaving with the signal thread's handle on the server closes the listener.
+    for line in lock(&front.lines).open.values_mut() {
+        if line.state == State::Waiting {
+            line.end();
+        }
+    }
+    // Leaving with the signal thread's handle closes the listener.
     closer.close();
-    drop(server);
+    drop(listener);
     let open = |lines: &mut Lines| !lines.open.is_empty() && !lines.hurry;
     drop(front.changed.wait_while(lock(&front.lines), open));
-    served
+    Ok(())
+}
+
+fn open_files() -> usize {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit fills the structure and keeps no pointer to it.
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+    limit.rlim_cur.try_into().unwrap_or(usize::MAX)
 }
 
 impl Front {
-    fn accept(self: &Arc<Self>, server: &Server) -> Res<()> {
-        loop {
-            let request = match server.recv() {
-                Ok(request) => request,
-                Err(_) if self.stopping.load(SeqCst) => return Ok(()),
-                Err(error) => return Err(error.into()),
-            };
-            let Some(peer) = request.remote_addr().copied() else {
-                continue;
-            };
-            let full =
-                |lines: &mut Lines| lines.counted >= MAX_WORKERS && !lines.open.contains_key(&peer);
-            let mut lines = self
-                .changed
-                .wait_while(lock(&self.lines), full)
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(line) = lines.open.get_mut(&peer) {
-                line.waiting.push_back(request);
-                continue;
-            }
-            lines.open.insert(peer, Line::default());
-            lines.count(&peer, true);
-            drop(lines);
-            let front = self.clone();
-            let work = move || front.work(peer, request);
-            if std::thread::Builder::new().spawn(work).is_err() {
-                let mut lines = lock(&self.lines);
-                lines.count(&peer, false);
-                lines.open.remove(&peer);
+    /// Take new connections until this server stops. Whatever goes wrong with one, the next may be good.
+    fn accept(self: &Arc<Self>, listener: &TcpListener) {
+        let mut told = false;
+        while self.room() {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    told = false;
+                    self.start(stream, peer);
+                }
+                Err(_) if self.stopping.load(SeqCst) => return,
+                Err(error) if error.kind() == ErrorKind::ConnectionAborted => {}
+                Err(error) => {
+                    if !told {
+                        eprintln!("[mios-mcp] cannot take a connection now: {error}");
+                    }
+                    told = true;
+                    lock(&self.lines).make_room();
+                    std::thread::sleep(OUT_OF_FILES);
+                }
             }
         }
     }
 
-    /// Answer the requests of one connection until it has no more waiting.
-    fn work(&self, peer: SocketAddr, mut request: tiny_http::Request) {
-        loop {
-            self.nudge();
-            let _ = catch_unwind(AssertUnwindSafe(|| self.serve(peer, request)));
-            let mut lines = lock(&self.lines);
-            let line = lines.open.get_mut(&peer);
-            let Some(next) = line.and_then(|line| line.waiting.pop_front()) else {
-                lines.count(&peer, false);
-                lines.open.remove(&peer);
-                return self.changed.notify_all();
-            };
-            request = next;
-        }
-    }
-
-    /// tiny_http gives a new connection to a thread that it takes for idle, and when several come at once some of them
-    /// wait there until another connection ends. One that ends at once sets one of those free.
-    fn nudge(&self) {
-        let mut here = self.here;
-        if here.ip().is_unspecified() {
-            here.set_ip(match here {
-                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
-                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
-            });
-        }
-        let _ = TcpStream::connect_timeout(&here, NUDGE);
-    }
-
-    /// Whether PEER's line counts against MAX_WORKERS from now on; it waits for a place when there is none.
-    fn count(&self, peer: &SocketAddr, counted: bool) {
+    /// Wait until another connection may be open; false once the server stops.
+    fn room(&self) -> bool {
         let mut lines = lock(&self.lines);
-        while counted
-            && lines.counted >= MAX_WORKERS
-            && lines.open.get(peer).is_some_and(|line| !line.counted)
-        {
+        while !self.stopping.load(SeqCst) {
+            if lines.open.len() < self.limit {
+                return true;
+            }
+            lines.make_room();
             let woken = self.changed.wait(lines);
             lines = woken.unwrap_or_else(PoisonError::into_inner);
         }
-        lines.count(peer, counted);
-        self.changed.notify_all();
+        false
     }
 
-    fn serve(&self, peer: SocketAddr, mut request: tiny_http::Request) {
-        let row = |h: &Header| {
-            let name = h.field.as_str().as_str().to_ascii_lowercase();
-            (name, h.value.as_str().trim().to_owned())
+    fn start(self: &Arc<Self>, stream: TcpStream, peer: SocketAddr) {
+        let stream = Arc::new(stream);
+        let mut lines = lock(&self.lines);
+        lines.next += 1;
+        let id = lines.next;
+        let line = Line {
+            stream: stream.clone(),
+            state: State::Waiting,
+            since: Instant::now(),
+            new: true,
+            admitted: false,
         };
-        let headers = Headers(request.headers().iter().map(row).collect());
-        let hosts = headers.all("host").count();
-        if !headers.plain_length() || hosts > 1 || hosts == 0 && *request.http_version() > (1, 0) {
-            let reply = Reply::text(400, "Invalid HTTP request received.");
-            return send(request, reply);
+        lines.open.insert(id, line);
+        drop(lines);
+        let front = self.clone();
+        let work = move || {
+            let served = catch_unwind(AssertUnwindSafe(|| front.work(id, &stream, peer)));
+            if served.is_err() {
+                let mut conn = Conn::new(&stream, peer);
+                conn.last = true;
+                let reply = Reply::text(500, "Internal Server Error");
+                conn.send(reply, &mut Watch::new(&|| false));
+            }
+            drop(stream);
+            lock(&front.lines).open.remove(&id);
+            front.changed.notify_all();
+        };
+        if std::thread::Builder::new().spawn(work).is_err() {
+            let mut lines = lock(&self.lines);
+            lines.open.remove(&id);
+            lines.make_room();
         }
-        let caller = self.owner(peer);
+    }
+
+    /// Say what connection ID does now; false when it must end.
+    fn becomes(&self, id: u64, state: State) -> bool {
+        let mut lines = lock(&self.lines);
+        let Some(line) = lines.open.get_mut(&id) else {
+            return false;
+        };
+        let ended = line.state == State::Ended;
+        if ended || state == State::Waiting && self.stopping.load(SeqCst) {
+            return false;
+        }
+        (line.state, line.since) = (state, Instant::now());
+        drop(lines);
+        self.changed.notify_all();
+        true
+    }
+
+    /// Answer the requests of one connection until it ends.
+    fn work(&self, id: u64, stream: &TcpStream, peer: SocketAddr) {
+        let mut conn = Conn::new(stream, peer);
+        let mut patience = None; // a new client may take its time, and until then it is the first to go
+        loop {
+            let head = loop {
+                match conn.input.head() {
+                    Ok(Some(head)) => break head,
+                    Ok(None) => {}
+                    Err(Bad) => {
+                        conn.last = true;
+                        conn.send(Reply::text(400, UNREADABLE), &mut Watch::new(&|| false));
+                        return;
+                    }
+                }
+                let begun = !conn.input.rest().is_empty();
+                if !conn.fill(patience.filter(|_| !begun)) {
+                    return;
+                }
+            };
+            (conn.last, conn.old) = (head.close, head.old);
+            conn.bare = head.method == Method::HEAD;
+            if !(self.becomes(id, State::Busy)
+                && self.serve(id, &mut conn, head)
+                && self.becomes(id, State::Waiting)
+                && conn.skip())
+            {
+                return;
+            }
+            patience = Some(KEEP_ALIVE);
+        }
+    }
+
+    /// Answer one request; whether the connection goes on.
+    fn serve(&self, id: u64, conn: &mut Conn, mut head: Head) -> bool {
+        let headers = std::mem::take(&mut head.headers);
+        let caller = self.owner(conn.peer);
         let mut admitted = callers::admit(&self.seal, caller, headers.get(SESSION));
         let foreign = |(uid, _): Caller| {
             let mut more = headers.all(SESSION).skip(1);
@@ -387,65 +936,57 @@ impl Front {
         if admitted.is_ok() && caller.is_some_and(foreign) {
             admitted = Err(404);
         }
+        if let Some(line) = lock(&self.lines).open.get_mut(&id) {
+            line.new = false;
+            line.admitted = !matches!(admitted, Err(401 | 503));
+        }
         let (caller, session) = match (caller, admitted) {
-            (Some(caller), Ok(session)) => {
-                self.count(&peer, true);
-                (caller, session)
-            }
+            (Some(caller), Ok(session)) => (caller, session),
             (_, refused) => {
-                self.count(&peer, false);
-                send(request, Reply::refused(refused.err().unwrap_or(401)));
-                if caller.is_none() {
-                    // The client is gone, and whatever it still had waiting would only be looked up in vain.
-                    let mut lines = lock(&self.lines);
-                    let line = lines.open.get_mut(&peer);
-                    let left = line.map(|line| std::mem::take(&mut line.waiting));
-                    drop(lines);
-                    drop(left);
-                }
-                return;
+                let reply = Reply::refused(refused.err().unwrap_or(401));
+                let sent = conn.send(reply, &mut Watch::new(&|| false));
+                // Without an owner the client is gone, and more of its requests would only be looked up in vain.
+                return sent && caller.is_some();
             }
         };
         let http = HttpInfo {
             without: headers.all(WITHOUT).last().unwrap_or_default().to_owned(),
             control_user: None,
         };
-        let method = request.method().clone();
         let mut call = Call {
-            method: &method,
+            method: &head.method,
             headers,
             http,
-            peer,
+            peer: conn.peer,
             caller,
-            since: Instant::now(),
         };
-        let url = request.url().to_owned();
-        let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+        let url = &head.target;
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let allowed = || callers::may_use_tools(caller) == Some(true);
+        let mut watch = Watch::new(&allowed);
         if path.trim_end_matches('/') == AGENTS {
             match self.signed_in(&call.headers) {
                 Ok(user) => call.http.control_user = Some(user),
-                Err(refused) => return send(request, refused),
+                Err(refused) => return conn.send(refused, &mut watch),
             }
         }
         if path != "/mcp" && path != AGENTS {
             let reply = self.page(&call, path, query);
-            return send(request, reply);
+            return conn.send(reply, &mut watch);
         }
-        let body = match read_body(&mut request) {
+        let body = match conn.body(head.waits, &mut watch) {
             Ok(body) => body,
-            Err(refused) => return send(request, refused),
+            Err(Some(refused)) => return conn.send(refused, &mut watch),
+            Err(None) => return false, // the client is gone
         };
-        if call.since.elapsed() >= RECHECK && !call.still_allowed() {
-            return send(request, Reply::refused(401));
-        }
         let modern = |version: &str| !proto::HANDSHAKE.contains(&version);
         let version = call.headers.get(VERSION);
         let reply = if version.is_some_and(modern) {
             let handler = [&self.handler, &self.control][usize::from(path == AGENTS)];
             self.modern(&call, handler, &body)
         } else if path == AGENTS {
-            self.guard(&call).unwrap_or_else(|| match method {
-                Method::Post => {
+            self.guard(&call).unwrap_or_else(|| match *call.method {
+                Method::POST => {
                     self.post(&call, &self.control, &single(Era::Stateless), None, &body)
                 }
                 _ => invalid(405, "Method Not Allowed").with("allow", "POST"),
@@ -454,13 +995,13 @@ impl Front {
             match self.session(&call, session, &body) {
                 Ok(reply) => reply,
                 Err((id, live)) => {
-                    self.stream(&call, request, &id, &live);
+                    let goes_on = self.stream(&call, conn, &id, &live);
                     *lock(&live.idle_since) = Instant::now();
-                    return;
+                    return goes_on;
                 }
             }
         };
-        send(request, reply);
+        conn.send(reply, &mut watch)
     }
 
     /// Everything that is not an MCP endpoint.
@@ -481,7 +1022,7 @@ impl Front {
             }
             return Reply::text(404, "Not Found");
         };
-        if !matches!(call.method, Method::Get | Method::Head) {
+        if !matches!(*call.method, Method::GET | Method::HEAD) {
             return Reply::text(405, "Method Not Allowed").with("allow", "GET, HEAD");
         }
         let body = if page < 2 {
@@ -543,7 +1084,7 @@ impl Front {
     fn guard(&self, call: &Call) -> Option<Reply> {
         let headers = &call.headers;
         let kind = headers.get("content-type").unwrap_or_default();
-        if *call.method == Method::Post && !kind.to_lowercase().starts_with("application/json") {
+        if *call.method == Method::POST && !kind.to_lowercase().starts_with("application/json") {
             return Some(Reply::new(400, "Invalid Content-Type header"));
         }
         if !self.guarded {
@@ -602,13 +1143,13 @@ impl Front {
             return Ok(refused);
         }
         let missing = || invalid(400, "Bad Request: Missing session ID");
-        let reply = match call.method {
-            Method::Post => self.post(call, &self.handler, &live.wire, Some((&live, known)), body),
-            Method::Get if !call.headers.accepts().1 => {
+        let reply = match *call.method {
+            Method::POST => self.post(call, &self.handler, &live.wire, Some((&live, known)), body),
+            Method::GET if !call.headers.accepts().1 => {
                 invalid(406, "Not Acceptable: Client must accept text/event-stream")
             }
-            Method::Get | Method::Delete if !known => missing(),
-            Method::Get => {
+            Method::GET | Method::DELETE if !known => missing(),
+            Method::GET => {
                 // No event has an id, so nothing can be sent again.
                 if call
                     .headers
@@ -619,11 +1160,17 @@ impl Front {
                 }
                 let open = |stream: &Stream| self.owner(stream.peer) == Some(stream.caller);
                 if !lock(&live.stream).as_ref().is_some_and(open) {
+                    let sessions = lock(&self.sessions);
+                    let streams = sessions.values().filter(|l| lock(&l.stream).is_some());
+                    // A stream keeps its connection, and requests must still find a place.
+                    if streams.count() >= self.limit / 2 {
+                        return Ok(Reply::text(503, "Too many open event streams"));
+                    }
                     return Err((id, live));
                 }
                 invalid(409, "Conflict: Only one SSE stream is allowed per session")
             }
-            Method::Delete => {
+            Method::DELETE => {
                 lock(&self.sessions).remove(&id);
                 live.end();
                 Reply::json(200, "")
@@ -753,47 +1300,53 @@ impl Front {
         WhileAllowed::new(|| call.still_allowed()).next(receive)
     }
 
-    /// Send a session's own messages to its client until either ends.
-    fn stream(&self, call: &Call, request: tiny_http::Request, id: &str, live: &Live) {
+    /// Send a session's own messages to its client until either ends; whether the connection goes on.
+    fn stream(&self, call: &Call, conn: &Conn, id: &str, live: &Live) -> bool {
         let (send, messages) = channel();
         *lock(&live.stream) = Some(Stream {
             peer: call.peer,
             caller: call.caller,
             send,
         });
-        let mut out = request.into_writer();
+        let allowed = || self.owner(call.peer) == Some(call.caller) && call.still_allowed();
+        let mut watch = Watch::new(&allowed);
+        let end = if conn.last { "close" } else { "keep-alive" };
         let head = format!(
-            "HTTP/1.1 200 OK\r\ncache-control: no-cache, no-transform\r\nconnection: keep-alive\r\n\
+            "HTTP/1.1 200 OK\r\ncache-control: no-cache, no-transform\r\nconnection: {end}\r\n\
              content-type: text/event-stream\r\n{SESSION}: {}\r\nx-accel-buffering: no\r\n\
-             transfer-encoding: chunked\r\n\r\n",
-            self.sealed(call, id)
+             date: {}\r\n",
+            self.sealed(call, id),
+            http_date(now() as i64)
         );
-        let mut write = |text: &str| out.write_all(text.as_bytes()).and_then(|()| out.flush());
-        let chunk = |event: &str| format!("{:x}\r\n{event}\r\n", event.len());
-        let (mut good, mut pinged) = (write(&head).is_ok(), Instant::now());
+        let chunk = |event: &str| match conn.old {
+            true => event.to_owned(),
+            false => format!("{:x}\r\n{event}\r\n", event.len()),
+        };
+        let coding = ["transfer-encoding: chunked\r\n", ""][usize::from(conn.old)];
+        let mut good = conn.write(format!("{head}{coding}\r\n").as_bytes(), &mut watch);
+        let mut pinged = Instant::now();
         while good && !self.stopping.load(SeqCst) {
-            good = match messages.recv_timeout(RECHECK) {
+            let event = match messages.recv_timeout(RECHECK) {
                 Ok(message) => {
                     let data = message.compact(false, false);
-                    write(&chunk(&format!("event: message\r\ndata: {data}\r\n\r\n"))).is_ok()
+                    format!("event: message\r\ndata: {data}\r\n\r\n")
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => {
-                    let due = pinged.elapsed() >= PING;
-                    if due {
-                        pinged = Instant::now();
-                    }
-                    self.owner(call.peer) == Some(call.caller)
-                        && call.still_allowed()
-                        && (!due || write(&chunk(": ping\r\n\r\n")).is_ok())
+                Err(RecvTimeoutError::Timeout) if pinged.elapsed() >= PING => {
+                    pinged = Instant::now();
+                    ": ping\r\n\r\n".to_owned()
                 }
+                Err(RecvTimeoutError::Timeout) => String::new(),
             };
+            let sent = event.is_empty() || conn.write(chunk(&event).as_bytes(), &mut watch);
+            good = sent && watch.goes_on();
         }
-        let _ = write("0\r\n\r\n");
+        let ended = conn.old || good && conn.write(b"0\r\n\r\n", &mut watch);
         let mut stream = lock(&live.stream);
         if stream.as_ref().is_some_and(|open| open.peer == call.peer) {
             *stream = None;
         }
+        ended && !conn.last
     }
 
     /// A request that brings its whole context: no session, and the headers must repeat what the body says.
@@ -801,7 +1354,7 @@ impl Front {
         if let Some(refused) = self.guard(call) {
             return refused;
         }
-        if *call.method != Method::Post {
+        if *call.method != Method::POST {
             return Reply::new(405, "").with("allow", "POST");
         }
         let (json, stream) = call.headers.accepts();
@@ -916,56 +1469,6 @@ impl Front {
             Some(schema) => mirrored(schema, arguments, &call.headers),
             None => Ok(()),
         }
-    }
-}
-
-/// Send REPLY. tiny_http then reads what is left of the body.
-fn send(request: tiny_http::Request, reply: Reply) {
-    let length = reply.body.len();
-    let header = |(name, value): &(&str, String)| Header::from_bytes(*name, value.as_str()).ok();
-    let response = Response::new(
-        StatusCode(reply.status),
-        reply.headers.iter().filter_map(header).collect(),
-        Cursor::new(reply.body),
-        Some(length),
-        None,
-    )
-    .with_chunked_threshold(usize::MAX);
-    if request.body_length().is_some_and(|size| size > SKIP_LIMIT) {
-        // Only this way does the answer go out before the body is dropped, and it must never be.
-        return std::mem::forget(request.upgrade("close", response));
-    }
-    let _ = request.respond(response);
-}
-
-fn read_body(request: &mut tiny_http::Request) -> Result<Vec<u8>, Reply> {
-    let too_large = || Err(Reply::new(413, "Request body too large"));
-    let declared = request.body_length();
-    let has = |name| request.headers().iter().any(|h| h.field.equiv(name));
-    let unread = declared.is_none() && has("Content-Length") && !has("Transfer-Encoding");
-    if unread || declared.is_some_and(|size| size > BODY_LIMIT) {
-        return too_large();
-    }
-    // After "Connection: upgrade" the reader goes on past the body, to the end of the connection.
-    let upgrade = request.headers().iter().any(|h| {
-        h.field.equiv("Connection") && h.value.as_str().to_ascii_lowercase().contains("upgrade")
-    });
-    let limit = match declared {
-        Some(size) => size as u64,
-        None if upgrade && has("Transfer-Encoding") => {
-            return Err(Reply::text(411, "Invalid HTTP request received."));
-        }
-        None if upgrade => return Ok(Vec::new()),
-        None => BODY_LIMIT as u64 + 1,
-    };
-    let mut body = Vec::new();
-    let read = request.as_reader().take(limit).read_to_end(&mut body);
-    if body.len() > BODY_LIMIT {
-        return too_large();
-    }
-    match read {
-        Ok(size) if declared.is_none_or(|declared| declared == size) => Ok(body),
-        _ => Err(Reply::new(400, "")), // the client is gone
     }
 }
 
@@ -1191,6 +1694,7 @@ fn mirrored(schema: &Json, arguments: &Json, headers: &Headers) -> Result<(), Rp
 mod tests {
     use super::*;
     use crate::arr;
+    use tiny_http::{Response, Server};
 
     struct Echo(&'static str);
     impl Handler for Echo {
@@ -1241,6 +1745,7 @@ mod tests {
             control: Arc::new(Echo("agent")),
             name: "127.0.0.1:9".into(),
             here: "127.0.0.1:9".parse().unwrap(),
+            limit: 16,
             guarded: true,
             settings: String::new(),
             seal: Seal::new().unwrap(),
@@ -1262,7 +1767,6 @@ mod tests {
             http: HttpInfo::default(),
             peer: "127.0.0.1:8".parse().unwrap(),
             caller: (7, 0),
-            since: Instant::now(),
         }
     }
     fn ask(
@@ -1282,7 +1786,7 @@ mod tests {
         let body = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{capabilities},"clientInfo":{{"name":"t","version":"1"}}}}}}"#
         );
-        let reply = front.session(&call(&Method::Post, &[]), None, body.as_bytes());
+        let reply = front.session(&call(&Method::POST, &[]), None, body.as_bytes());
         let reply = reply.ok().unwrap();
         assert_eq!(reply.status, 200, "{}", reply.body);
         let sealed = &reply.headers.iter().find(|row| row.0 == SESSION).unwrap().1;
@@ -1305,18 +1809,18 @@ mod tests {
         let body = "Body must be a single JSON-RPC message";
         let stream = [("accept", "text/*")];
         for (method, more, text, status, answer) in [
-            (Method::Post, &[][..], ping, 400, missing.clone()),
-            (Method::Get, &stream, "", 400, missing.clone()),
-            (Method::Delete, &[], "", 400, missing),
+            (Method::POST, &[][..], ping, 400, missing.clone()),
+            (Method::GET, &stream, "", 400, missing.clone()),
+            (Method::DELETE, &[], "", 400, missing),
             (
-                Method::Put,
+                Method::PUT,
                 &[],
                 "",
                 405,
                 error("null", -32600, "Method Not Allowed"),
             ),
             (
-                Method::Get,
+                Method::GET,
                 &[],
                 "",
                 406,
@@ -1327,7 +1831,7 @@ mod tests {
                 ),
             ),
             (
-                Method::Post,
+                Method::POST,
                 &[("accept", "text/html")],
                 "{",
                 406,
@@ -1338,7 +1842,7 @@ mod tests {
                 ),
             ),
             (
-                Method::Post,
+                Method::POST,
                 &[("content-type", "Application/JSON")],
                 "{",
                 415,
@@ -1349,15 +1853,15 @@ mod tests {
                 ),
             ),
             (
-                Method::Post,
+                Method::POST,
                 &[],
                 "{",
                 400,
                 error("null", -32700, "Parse error"),
             ),
-            (Method::Post, &[], "[]", 400, error("null", -32600, body)),
+            (Method::POST, &[], "[]", 400, error("null", -32600, body)),
             (
-                Method::Post,
+                Method::POST,
                 &[],
                 r#"{"jsonrpc":"1.0","id":9,"method":"initialize"}"#,
                 400,
@@ -1377,21 +1881,21 @@ mod tests {
         let id = open(&front, "{}");
         let id = Some(id.as_str());
         assert_eq!(
-            ask(&front, Method::Post, id, &[], ping),
+            ask(&front, Method::POST, id, &[], ping),
             (200, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#.into())
         );
         let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         assert_eq!(
-            ask(&front, Method::Post, id, &[], note),
+            ask(&front, Method::POST, id, &[], note),
             (202, String::new())
         );
-        assert_eq!(ask(&front, Method::Get, id, &stream, "").0, 0);
+        assert_eq!(ask(&front, Method::GET, id, &stream, "").0, 0);
         assert_eq!(
-            ask(&front, Method::Delete, id, &[], ""),
+            ask(&front, Method::DELETE, id, &[], ""),
             (200, String::new())
         );
         assert_eq!(
-            ask(&front, Method::Post, id, &[], ping),
+            ask(&front, Method::POST, id, &[], ping),
             (404, error("null", -32600, "Session not found"))
         );
     }
@@ -1408,9 +1912,25 @@ mod tests {
             *lock(&live.idle_since) = long_ago;
         }
         let ping = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
-        assert_eq!(ask(&front, Method::Post, Some(&idle), &[], ping).0, 404);
-        assert_eq!(ask(&front, Method::Post, Some(&used), &[], ping).0, 200);
+        assert_eq!(ask(&front, Method::POST, Some(&idle), &[], ping).0, 404);
+        assert_eq!(ask(&front, Method::POST, Some(&used), &[], ping).0, 200);
         drop(held);
+    }
+
+    #[test]
+    fn streams_leave_places_for_requests() {
+        let front = front();
+        let id = open(&front, "{}");
+        for at in 0..=front.limit / 2 {
+            let asked = ask(&front, Method::GET, Some(&id), &[("accept", "*/*")], "").0;
+            assert_eq!(asked, [0, 503][usize::from(at == front.limit / 2)]);
+            let other = open(&front, "{}");
+            *lock(&lock(&front.sessions)[&other].stream) = Some(Stream {
+                peer: front.here,
+                caller: (7, 0),
+                send: channel().0,
+            });
+        }
     }
 
     #[test]
@@ -1421,7 +1941,7 @@ mod tests {
         let run = |end: &dyn Fn()| {
             std::thread::scope(|scope| {
                 let start = Instant::now();
-                let asked = scope.spawn(|| ask(&front, Method::Post, Some(&id), &[], slow));
+                let asked = scope.spawn(|| ask(&front, Method::POST, Some(&id), &[], slow));
                 while lock(&front.sessions)[&id]
                     .waiting
                     .lock()
@@ -1439,7 +1959,7 @@ mod tests {
         let cancel =
             r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#;
         let (status, body) = run(&|| {
-            ask(&front, Method::Post, Some(&id), &[], cancel);
+            ask(&front, Method::POST, Some(&id), &[], cancel);
         });
         assert_eq!(status, 200);
         assert!(
@@ -1448,13 +1968,13 @@ mod tests {
         );
         // A question nobody can see is not waited for, and the tool does not run.
         let gate = slow.replace("echo", "gate");
-        let refused = ask(&front, Method::Post, Some(&id), &[], &gate).1;
+        let refused = ask(&front, Method::POST, Some(&id), &[], &gate).1;
         assert!(
             refused.contains("elicitation failed: no event stream is open"),
             "{refused}"
         );
         let ended = run(&|| {
-            ask(&front, Method::Delete, Some(&id), &[], "");
+            ask(&front, Method::DELETE, Some(&id), &[], "");
         });
         assert_eq!(
             ended,
@@ -1498,7 +2018,7 @@ mod tests {
             ),
         ] {
             let refused = front
-                .guard(&call(&Method::Post, more))
+                .guard(&call(&Method::POST, more))
                 .map(|reply| reply.status);
             assert_eq!(refused, refusal, "{more:?}");
         }
@@ -1509,7 +2029,7 @@ mod tests {
         let front = front();
         let version = (VERSION, "2026-07-28");
         let run = |more: &[(&str, &str)], body: &str| {
-            let reply = front.modern(&call(&Method::Post, more), &front.handler, body.as_bytes());
+            let reply = front.modern(&call(&Method::POST, more), &front.handler, body.as_bytes());
             let answer = Json::parse(&reply.body).unwrap_or(Json::Null);
             let code = answer.at("error.code").and_then(Json::number);
             (reply.status, code.map(|code| code as i64))
@@ -1639,135 +2159,245 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_claimed_body_size_cannot_end_the_server() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let address = server.server_addr().to_ip().unwrap();
-        for size in ["4194305", "1000000000000000000", "99999999999999999999999"] {
-            let mut client = TcpStream::connect(address).unwrap();
-            write!(
-                client,
-                "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\nab"
-            )
-            .unwrap();
-            let mut request = server.recv().unwrap();
-            let refused = read_body(&mut request).unwrap_err();
-            let sent = std::thread::spawn(move || send(request, refused));
-            let mut head = [0; 12];
-            client.read_exact(&mut head).unwrap();
-            assert_eq!(&head, b"HTTP/1.1 413");
-            drop(client);
-            sent.join().unwrap();
-        }
+    fn input(bytes: &[u8]) -> Input {
+        let mut input = Input::new();
+        input.data = bytes.to_vec();
+        input
     }
 
     #[test]
-    fn a_body_ends_where_its_length_says_even_with_an_upgrade_offer() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let address = server.server_addr().to_ip().unwrap();
-        for (length, body) in [
-            ("Content-Length: 5", Ok(b"hello".to_vec())),
-            ("X: y", Ok(Vec::new())),
-            ("Transfer-Encoding: chunked", Err(411)),
+    fn the_same_requests_are_good_as_for_the_python_server() {
+        const LENGTHS: &str = "Content-Length: 7\r\nContent-Length: 7";
+        for (first, headers, good) in [
+            ("GET / HTTP/1.1", "Host: x", true),
+            ("GET / HTTP/1.1", "", false),
+            ("GET / HTTP/1.0", "X: y", true),
+            ("GET / HTTP/1.1", "Host: x\r\nHost: x", false),
+            ("GET  / HTTP/1.1", "Host: x", false),
+            ("GET / HTTP/1.1 ", "Host: x", false),
+            ("GET / http/1.1", "Host: x", false),
+            ("GET / HTTP/1.10", "Host: x", false),
+            ("GET /\u{e9} HTTP/1.1", "Host: x", false),
+            ("G(T / HTTP/1.1", "Host: x", false),
+            ("GET / HTTP/1.1", "Host : x", false),
+            ("GET / HTTP/1.1", "Host: x\r\nnothing", false),
+            ("GET / HTTP/1.1", "Host: x\r\nX: a\0b", false),
+            ("GET / HTTP/1.1", " Host: x", false),
+            ("GET / HTTP/1.1", "Host: x\r\nExpect: foo", true),
+            (
+                "GET / HTTP/1.1",
+                "Host: x\r\nTransfer-Encoding: gzip",
+                false,
+            ),
+            (
+                "GET / HTTP/1.1",
+                "Host: x\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+                false,
+            ),
+            ("GET / HTTP/1.0", LENGTHS, true),
+            ("GET / HTTP/1.0", "Content-Length: 7, 7", true),
+            ("GET / HTTP/1.0", "Content-Length: 7, 8", false),
+            ("GET / HTTP/1.0", "Content-Length: +7", false),
+            ("GET / HTTP/1.0", "Content-Length:", false),
+            (
+                "GET / HTTP/1.0",
+                "Content-Length: 99999999999999999999",
+                true,
+            ),
+            (
+                "GET / HTTP/1.0",
+                "Content-Length: 999999999999999999999",
+                false,
+            ),
         ] {
-            let mut client = TcpStream::connect(address).unwrap();
-            let head = "POST /mcp HTTP/1.1\r\nHost: x\r\nConnection: Upgrade, HTTP2-Settings";
-            write!(client, "{head}\r\n{length}\r\n\r\nhello").unwrap();
-            // The client keeps its end open, so a read past the body would wait for it.
-            let mut request = server.recv().unwrap();
-            let (sent, read) = channel();
-            let reader = std::thread::spawn(move || {
-                let _ = sent.send(read_body(&mut request).map_err(|refused| refused.status));
-            });
-            let read = read.recv_timeout(Duration::from_secs(5));
-            assert_eq!(read, Ok(body), "{length}");
-            drop(client);
-            reader.join().unwrap();
+            let end = if headers.is_empty() { "" } else { "\r\n" };
+            let text = format!("{first}\r\n{headers}{end}\r\n");
+            for text in [text.clone(), text.replace("\r\n", "\n")] {
+                let head = input(text.as_bytes()).head();
+                assert_eq!(head.is_ok_and(|head| head.is_some()), good, "{text:?}");
+            }
         }
+        let folded = b"POST /a HTTP/1.1\nHost: x\nX: a\n \t b \nY: \xe9\nConnection: x, Close\nExpect: 100-Continue\n\n";
+        let head = input(folded).head().unwrap().unwrap();
+        assert_eq!(head.headers.get("x"), Some("a b"));
+        assert_eq!(head.headers.get("y"), Some("\u{e9}"));
+        assert!(head.close && head.waits && !head.old);
+        assert!(input(b"\x16\x03\x01").head().is_err(), "not worth waiting");
+        assert!(input(b"\r\nGET / HTTP/1.1\r\n").head().is_err());
+        assert!(input(&[b'a'; HEAD_LIMIT])
+            .head()
+            .is_ok_and(|head| head.is_none()));
+        assert!(input(&[b'a'; HEAD_LIMIT + 1]).head().is_err());
     }
 
     #[test]
-    fn connections_that_come_at_once_are_all_answered() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let mut front = front();
-        Arc::get_mut(&mut front).unwrap().here = server.server_addr().to_ip().unwrap();
-        for _ in 0..3 {
-            let clients: Vec<TcpStream> = (0..12)
-                .map(|_| {
-                    let mut client = TcpStream::connect(front.here).unwrap();
-                    write!(client, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
-                    client
-                })
-                .collect();
-            for at in 0..clients.len() {
-                let request = server.recv_timeout(Duration::from_secs(5)).unwrap();
-                front.nudge();
-                send(
-                    request.unwrap_or_else(|| panic!("connection {at} waits")),
-                    Reply::new(204, ""),
-                );
+    fn a_body_ends_where_it_says() {
+        let chunked = "Transfer-Encoding: chunked";
+        for (headers, sent, body) in [
+            ("X: y", "", Some("")),
+            ("Content-Length: 5", "hello", Some("hello")),
+            // An offer to upgrade changes nothing.
+            (
+                "Connection: Upgrade\r\nContent-Length: 5",
+                "hello",
+                Some("hello"),
+            ),
+            (
+                chunked,
+                "5;a=b\r\nhello\r\n03 \r\nyou\r\n0\r\nT: x\r\n\r\n",
+                Some("helloyou"),
+            ),
+            (chunked, "0\r\n\r\n", Some("")),
+            (chunked, "5\r\nhelloX\r\n", None),
+            (chunked, "\r\n", None),
+            (chunked, "-1\r\n", None),
+            (chunked, "000000000000000000001\r\n", None),
+            (chunked, "0\r\nno header\r\n\r\n", None),
+        ] {
+            let text = format!("POST / HTTP/1.1\r\nHost: x\r\n{headers}\r\n\r\n{sent}NEXT");
+            // It may come in one piece or byte by byte.
+            for size in [text.len(), 1] {
+                let mut input = Input::new();
+                let mut left = text.as_bytes();
+                let mut read = |input: &mut Input| {
+                    assert!(input.fill(left.by_ref().take(size as u64)).unwrap() > 0)
+                };
+                while input.head().unwrap().is_none() {
+                    read(&mut input);
+                }
+                let mut got = Vec::new();
+                let whole = loop {
+                    match input.step() {
+                        Ok(Step::More) => read(&mut input),
+                        Ok(Step::Data(piece)) => got.extend(&input.data[piece]),
+                        Ok(Step::End) => break Some(String::from_utf8(got).unwrap()),
+                        Err(Bad) => break None,
+                    }
+                };
+                assert_eq!(whole.as_deref(), body, "{sent:?}");
+                if whole.is_some() {
+                    let rest = [input.rest(), left].concat();
+                    assert_eq!(rest, b"NEXT", "{sent:?}");
+                }
             }
         }
     }
 
     #[test]
-    fn only_admitted_lines_count_against_the_limit() {
-        let front = front();
-        let peer = |port| SocketAddr::from(([127, 0, 0, 1], port));
-        for port in 1..=MAX_WORKERS as u16 + 1 {
-            lock(&front.lines).open.insert(peer(port), Line::default());
-        }
-        for port in 1..=MAX_WORKERS as u16 {
-            front.count(&peer(port), true);
-            front.count(&peer(port), true);
-        }
-        assert_eq!(lock(&front.lines).counted, MAX_WORKERS);
-        std::thread::scope(|scope| {
-            let waiting = scope.spawn(|| front.count(&peer(MAX_WORKERS as u16 + 1), true));
-            std::thread::sleep(Duration::from_millis(50));
-            assert!(!waiting.is_finished(), "there is no place left");
-            front.count(&peer(1), false); // refused
-            waiting.join().unwrap();
-        });
-        assert_eq!(lock(&front.lines).counted, MAX_WORKERS);
-    }
-
-    #[test]
-    fn nothing_is_done_for_a_client_that_is_gone() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let mut front = front();
-        Arc::get_mut(&mut front).unwrap().here = server.server_addr().to_ip().unwrap();
-        let mut client = TcpStream::connect(front.here).unwrap();
-        let ask = "GET /health HTTP/1.1\r\nHost: x\r\n\r\n";
-        client.write_all(ask.repeat(20).as_bytes()).unwrap();
-        let mut sent: VecDeque<_> = (0..20).map(|_| server.recv().unwrap()).collect();
-        let peer = client.local_addr().unwrap();
-        drop(client);
-        let first = sent.pop_front().unwrap();
-        let (waiting, counted) = (sent, false);
-        let line = Line { waiting, counted };
-        lock(&front.lines).open.insert(peer, line);
-        front.serve(peer, first);
-        assert!(lock(&front.lines).open[&peer].waiting.is_empty());
-    }
-
-    #[test]
-    fn a_length_is_one_plain_number() {
-        for (given, good) in [
-            (&[][..], true),
-            (&["7"], true),
-            (&["7", "7"], true),
-            (&["7", "8"], false),
-            (&["+7"], false),
-            (&["-7"], false),
-            (&[""], false),
-            (&["99999999999999999999"], true),
-            (&["999999999999999999999"], false),
+    fn a_date_is_written_as_http_wants_it() {
+        for (seconds, text) in [
+            (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (784_111_777, "Sun, 06 Nov 1994 08:49:37 GMT"),
+            (951_782_400, "Tue, 29 Feb 2000 00:00:00 GMT"),
+            (1_798_761_599, "Thu, 31 Dec 2026 23:59:59 GMT"),
         ] {
-            let rows = given
-                .iter()
-                .map(|value| ("content-length".into(), (*value).into()));
-            assert_eq!(Headers(rows.collect()).plain_length(), good, "{given:?}");
+            assert_eq!(http_date(seconds), text);
+        }
+    }
+
+    /// A server at work with room for 16 connections. Whom it admits depends on this machine, but it answers.
+    fn serving() -> (Arc<Front>, Arc<TcpListener>) {
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        let mut front = front();
+        Arc::get_mut(&mut front).unwrap().here = listener.local_addr().unwrap();
+        let (server, taken) = (front.clone(), listener.clone());
+        std::thread::spawn(move || server.accept(&taken));
+        (front, listener)
+    }
+    fn client(front: &Front, text: &str) -> TcpStream {
+        let mut client = TcpStream::connect(front.here).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client.write_all(text.as_bytes()).unwrap();
+        client
+    }
+    fn answered(mut client: &TcpStream) -> bool {
+        let mut start = [0; 9];
+        client.read_exact(&mut start).is_ok() && &start == b"HTTP/1.1 "
+    }
+    const GET: &str = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+
+    #[test]
+    fn clients_that_only_wait_cannot_keep_others_out() {
+        let (front, _listener) = serving();
+        let idle: Vec<_> = (0..40)
+            .map(|at| client(&front, ["", "GET /"][at % 2]))
+            .collect();
+        for _ in 0..40 {
+            assert!(answered(&client(&front, GET)));
+        }
+        assert!(lock(&front.lines).open.len() <= 16);
+        let ended = |mut idle: &TcpStream| idle.read(&mut [0; 9]).is_ok_and(|size| size == 0);
+        assert!(ended(&idle[0]), "the first one made room");
+    }
+
+    #[test]
+    fn the_least_worth_connection_makes_room() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut lines = Lines::default();
+        let old = Instant::now()
+            .checked_sub(Duration::from_millis(500))
+            .unwrap();
+        for (id, (state, since, new, admitted)) in [
+            (State::Busy, old, false, true),
+            (State::Waiting, Instant::now(), true, false),
+            (State::Waiting, old, true, false),
+            (State::Waiting, Instant::now(), false, true),
+            (State::Waiting, old, false, true),
+            (State::Waiting, Instant::now(), false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = Line {
+                stream: Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap()),
+                state,
+                since,
+                new,
+                admitted,
+            };
+            lines.open.insert(id as u64, line);
+        }
+        for gone in [5, 4, 3, 2, 1] {
+            lines.make_room();
+            lines.make_room(); // no second one while the first is on its way
+            let ended = lines.open.iter().filter(|row| row.1.state == State::Ended);
+            assert_eq!(ended.map(|row| *row.0).collect::<Vec<_>>(), [gone]);
+            lines.open.remove(&gone);
+        }
+        lines.make_room();
+        assert!(lines.open[&0].state == State::Busy, "work is not ended");
+    }
+
+    #[test]
+    fn a_claimed_body_that_never_comes_keeps_nothing() {
+        let (front, _listener) = serving();
+        for size in ["5000000000", "99999999999999999999"] {
+            let text = GET.replace("\r\n\r\n", &format!("\r\nContent-Length: {size}\r\n\r\nab"));
+            for _ in 0..20 {
+                assert!(answered(&client(&front, &text)));
+            }
+        }
+        let start = Instant::now();
+        while !lock(&front.lines).open.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_client_that_reads_no_answer_is_not_read_either() {
+        let (front, _listener) = serving();
+        let client = client(&front, "");
+        client
+            .set_write_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let (many, mut sent) = (GET.repeat(1000), 0);
+        let mut to = &client;
+        while let Ok(size) = to.write(many.as_bytes()) {
+            sent += size;
+            assert!(sent < 64 << 20, "all of it was taken");
         }
     }
 
@@ -1779,7 +2409,7 @@ mod tests {
         Arc::get_mut(&mut front).unwrap().settings = settings.path().display().to_string();
         let refusal = |given: &[(&str, &str)]| {
             let reply = front
-                .signed_in(&call(&Method::Post, given).headers)
+                .signed_in(&call(&Method::POST, given).headers)
                 .unwrap_err();
             let bearer = reply
                 .headers
