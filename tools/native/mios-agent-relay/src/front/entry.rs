@@ -617,29 +617,22 @@ fn serve_http(words: &[&str], app: &Arc<server::App>) -> Res<()> {
 mod tests {
     use super::*;
 
-    fn words(line: &str) -> Vec<String> {
-        line.split_whitespace().map(str::to_owned).collect()
-    }
-
     #[test]
-    fn a_wrong_command_line_is_refused_before_any_work() {
+    fn command_lines_statuses_marks_and_ports_are_judged() {
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(str::to_owned).collect() };
         for (line, status) in [
-            ("--help", 0),
-            ("--install-native", 2),
-            ("--install-native --root", 2),
-            ("--install-native --source-root --root /x", 2),
-            ("--install-native --source-root /x --rot /x", 2),
-            ("--install-native -h", 0),
+            ("--help", Ok(0)),
+            ("--install-native", Ok(2)),
+            ("--install-native --root", Ok(2)),
+            ("--install-native --source-root --root /x", Ok(2)),
+            ("--install-native --source-root /x --rot /x", Ok(2)),
+            ("--install-native -h", Ok(0)),
+            ("--launch-agent", fail("Usage: mios agent NAME [ARGS...]")),
         ] {
-            assert_eq!(run(&words(line)), Ok(status), "{line}");
+            assert_eq!(run(&words(line)), status, "{line}");
         }
-        let usage = "Usage: mios agent NAME [ARGS...]";
-        assert_eq!(run(&words("--launch-agent")), fail(usage));
         assert_eq!(main(&words("--launch-agent")), 1);
-    }
 
-    #[test]
-    fn registry_answers_end_with_the_status_a_head_reads() {
         let row = obj! { "launch_id" => "a" };
         let refused = obj! { "blocker" => "task_not_ready" };
         for (stage, result, status) in [
@@ -650,12 +643,10 @@ mod tests {
             ("worker_next", fail("no store"), Ok(2)),
             ("", fail("no store"), fail("no store")),
         ] {
-            assert_eq!(registry(stage, result), status);
+            let row = format!("{stage} {result:?}");
+            assert_eq!(registry(stage, result), status, "{row}");
         }
-    }
 
-    #[test]
-    fn a_nested_launch_leaves_the_pane_to_its_agent() {
         for (marks, wrapper, id, owned) in [
             ("|", false, None, true),
             ("worker|abc", false, None, false),
@@ -667,18 +658,25 @@ mod tests {
         ] {
             assert_eq!(owns_tags(marks, wrapper, id), owned, "{marks} {id:?}");
         }
-    }
 
-    #[test]
-    fn the_last_named_port_wins_over_the_environment_and_the_ssot() {
-        let data = obj! { "ports" => obj! { "mcp" => 8765 } };
-        let line = ["--port", "1", "--http", "--port=2", "--portal=9"];
-        assert_eq!(http_port(&line, Some("3".into()), &data), Ok(2));
-        assert_eq!(http_port(&["--port="], Some(" 3 ".into()), &data), Ok(3));
-        assert_eq!(http_port(&["--port"], None, &data), Ok(8765));
+        // The last named port wins over the environment, and that over the SSOT.
+        let ssot = obj! { "ports" => obj! { "mcp" => 8765 } };
+        let range = "invalid HTTP port: \"65536\"";
+        for (line, named, port) in [
+            ("--port 1 --http --port=2 --portal=9", Some("3"), Ok(2)),
+            ("--port=", Some(" 3 "), Ok(3)),
+            ("--port", None, Ok(8765)),
+            ("--port 65536", None, fail(range)),
+        ] {
+            let named = named.map(str::to_owned);
+            assert_eq!(
+                http_port(&line.split(' ').collect::<Vec<_>>(), named, &ssot),
+                port,
+                "{line}"
+            );
+        }
         let missing = fail("[ports].mcp is missing or invalid");
         assert_eq!(http_port(&[], None, &obj! {}), missing);
-        assert!(http_port(&["--port", "65536"], None, &data).is_err());
         let scopes = ["--scope", "a,b", "--scope=c", "--scope"];
         assert_eq!(values(&scopes, "--scope").collect::<Vec<_>>(), ["a,b", "c"]);
     }
@@ -686,43 +684,37 @@ mod tests {
     #[test]
     fn the_payload_file_is_found_or_named_with_its_repair() {
         let dir = tempfile::tempdir().unwrap();
-        let file = |path: &str, mode: u32| {
-            let file = dir.path().join(path);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, "").unwrap();
-            std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
-            file.to_str().unwrap().to_owned()
-        };
-        let cfg = obj! { "linux_prefix" => dir.path().to_str().unwrap() };
+        let root = dir.path().to_str().unwrap();
         let npm = obj! { "kind" => "npm" };
-        assert_eq!(
-            program("codex", &cfg, &npm, false).unwrap_err().to_string(),
-            "codex is not installed; run sudo mios agents --install"
-        );
-        for prefix in [
-            obj! {},
-            obj! { "linux_prefix" => "" },
-            obj! { "linux_prefix" => "." },
-        ] {
-            assert!(
-                program("codex", &prefix, &npm, false).is_err(),
-                "{prefix:?}"
-            );
-        }
-        let vendor = file("npm/bin/codex", 0o600);
-        assert_eq!(
-            program("codex", &cfg, &npm, false).unwrap_err().to_string(),
-            format!("{vendor} is not executable by this user (mode 600); an update ran as root: sudo chmod 0755 {vendor}")
-        );
-        file("npm/bin/codex", 0o755);
-        assert_eq!(program("codex", &cfg, &npm, false), Ok(vendor.clone()));
         let cloud = obj! { "kind" => "cloud", "launch_template" => "no-such-cli {task}" };
-        assert_eq!(program("codex-cloud", &cfg, &cloud, true), Ok(vendor));
-        let compat = file("compat/codex-cloud/bin/codex.js", 0o755);
-        assert_eq!(program("codex-cloud", &cfg, &cloud, true), Ok(compat));
-        assert_eq!(
-            program("absent-cloud", &cfg, &cloud, true),
-            fail("absent-cloud cloud CLI is not installed or not found on PATH")
-        );
+        let under = |prefix: &str| obj! { "linux_prefix" => prefix };
+        for cfg in [obj! {}, under(""), under(".")] {
+            assert!(program("codex", &cfg, &npm, false).is_err(), "{cfg:?}");
+        }
+        let cfg = under(root);
+        let (vendor, compat) = ("npm/bin/codex", "compat/codex-cloud/bin/codex.js");
+        let at = |path: &str| format!("{root}/{path}");
+        let private = format!("{0} is not executable by this user (mode 600); an update ran as root: sudo chmod 0755 {0}", at(vendor));
+        let absent = "codex is not installed; run sudo mios agents --install";
+        let no_cloud = "absent-cloud cloud CLI is not installed or not found on PATH";
+        // Each row adds its file to those of the rows before it.
+        for (made, name, found) in [
+            (None, "codex", fail(absent)),
+            (Some((vendor, 0o600)), "codex", fail(private)),
+            (Some((vendor, 0o755)), "codex", Ok(at(vendor))),
+            (None, "codex-cloud", Ok(at(vendor))),
+            (Some((compat, 0o755)), "codex-cloud", Ok(at(compat))),
+            (None, "absent-cloud", fail(no_cloud)),
+        ] {
+            if let Some((path, mode)) = made {
+                let file = dir.path().join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, "").unwrap();
+                std::fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+            }
+            let hosted = name.ends_with("-cloud");
+            let item = if hosted { &cloud } else { &npm };
+            assert_eq!(program(name, &cfg, item, hosted), found, "{name} {made:?}");
+        }
     }
 }

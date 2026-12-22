@@ -1174,18 +1174,30 @@ mod tests {
         };
         (ledger, row)
     }
+    fn structured(content: Json) -> Json {
+        obj! { "result" => obj! { "structuredContent" => content } }
+    }
+    fn mail(message: Json) -> Json {
+        structured(obj! { "messages" => arr![message] })
+    }
+    fn goal(objective: &str, status: &str) -> Json {
+        obj! { "threadId" => THREAD, "objective" => objective, "status" => status }
+    }
     fn message(id: &str, text: &str) -> Json {
         obj! { "from" => "h", "to" => "w", "status" => "queued", "message_id" => id,
         "message" => text, "created" => 50 }
     }
-    /// Run a worker whose server answers with REPLY(method or tool, params) until that is null.
+    /// Run a worker, its receipt changed by CHANGES, whose server answers with
+    /// REPLY(method or tool, params) until that is null.
     /// Returns the names it was asked for and the last receipt.
     fn drive(
-        root: &Path,
-        ledger: &Ledger,
-        mut row: Json,
+        changes: Json,
         mut reply: impl FnMut(&str, &Json) -> Json + Send + 'static,
     ) -> (Vec<String>, Json) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (ledger, row) = receipt(root);
+        let mut row = row.with(&changes);
         let pipes = [root.join("asked"), root.join("told")];
         assert!(Command::new("mkfifo")
             .args(&pipes)
@@ -1213,22 +1225,13 @@ mod tests {
                     "initialize" => obj! { "result" => obj! {} },
                     "thread/resume" => obj! { "result" => obj! {
                     "thread" => obj! { "id" => THREAD }, "cwd" => "/w" } },
-                    SELF => obj! { "result" => obj! { "structuredContent" => obj! {
+                    SELF => structured(obj! {
                     "launch_id" => "a".repeat(64), "task_id" => "t1", "worker_id" => "w",
-                    "pane" => "%2", "current_task_id" => "t2" } } },
+                    "pane" => "%2", "current_task_id" => "t2" }),
                     "mios_agent_send" => obj! { "result" => obj! {
                     "content" => arr![obj! { "text" => r#"{"status": "queued"}"# }] } },
-                    _ => reply(
-                        name,
-                        val(
-                            params,
-                            if name.starts_with("mios") {
-                                "arguments"
-                            } else {
-                                "input"
-                            },
-                        ),
-                    ),
+                    tool if tool.starts_with("mios") => reply(tool, val(params, "arguments")),
+                    _ => reply(name, val(params, "input")),
                 };
                 if answer == Json::Null {
                     break;
@@ -1251,7 +1254,7 @@ mod tests {
         row.put("cli_pid", child.id());
         ledger.write(&row).unwrap();
         assert_eq!(
-            run(child, row, ledger, Ok(Duration::from_millis(20))),
+            run(child, row, &ledger, Ok(Duration::from_millis(20))),
             Ok(2)
         );
         let last = ledger.get(&"a".repeat(64)).unwrap().unwrap();
@@ -1259,57 +1262,95 @@ mod tests {
     }
 
     #[test]
-    fn only_the_newest_message_of_the_own_head_is_a_goal() {
+    fn goals_come_from_the_newest_head_message_and_failures_are_named() {
         let row = obj! { "worker_id" => "w", "head_id" => "h", "task_id" => "old", "current_task_id" => "new", "handoff_at" => 10 };
         let first = message("a", "/goal new  implement ");
-        let goal = |row: &Json, mail: &[Json]| head_goal(row, &mail.to_json()).unwrap();
-        assert_eq!(
-            goal(&row, std::slice::from_ref(&first)),
-            arr!["a", "new", "implement"]
-        );
-        for (key, value) in [
-            ("from", "peer".to_json()),
-            ("to", "other".to_json()),
-            ("created", 9.to_json()),
-            ("status", "received".to_json()),
-            ("message", "/goal old x".to_json()),
-            ("message", "/goal new  ".to_json()),
-        ] {
-            let mail = first.clone().with(&obj! { key => value });
-            assert_eq!(goal(&row, &[mail]), Json::Null, "{key}");
-        }
         let later = message("b", "pause");
-        assert_eq!(goal(&row, &[first.clone(), later.clone()]), Json::Null);
-        for changed in [obj! { "goal_message_id" => "a" }, obj! { "paused" => true }] {
-            assert_eq!(
-                goal(&row.clone().with(&changed), std::slice::from_ref(&first)),
-                Json::Null
-            );
-        }
-        // A bound dispatch wins over later notes and may be read again, but must be unique.
-        let row = row.with(&obj! { "handoff_message_id" => "a", "goal_message_id" => "a" });
-        assert_eq!(
-            goal(&row, &[first.clone(), later.clone()]),
-            arr!["a", "new", "implement"]
-        );
-        assert_eq!(goal(&row, &[later]), Json::Null);
         let odd = message("a", "/goal new \u{1c} do it \u{1f}\n");
-        assert_eq!(goal(&row, &[odd]), arr!["a", "new", "do it"]);
-        assert_eq!(goal(&row, &[first.clone(), first]), Json::Null);
+        let as_is = obj! {};
+        // A bound dispatch wins over later notes and may be read again, but must be unique.
+        let bound = obj! { "handoff_message_id" => "a", "goal_message_id" => "a" };
+        let read = obj! { "goal_message_id" => "a" };
+        let paused = obj! { "paused" => true };
+        let found = arr!["a", "new", "implement"];
+        let with = |change: Json| vec![first.clone().with(&change)];
+        for (case, changes, mail, expected) in [
+            ("own head", &as_is, with(obj! {}), found.clone()),
+            ("from", &as_is, with(obj! { "from" => "peer" }), Json::Null),
+            ("to", &as_is, with(obj! { "to" => "other" }), Json::Null),
+            ("created", &as_is, with(obj! { "created" => 9 }), Json::Null),
+            (
+                "status",
+                &as_is,
+                with(obj! { "status" => "received" }),
+                Json::Null,
+            ),
+            (
+                "old task",
+                &as_is,
+                with(obj! { "message" => "/goal old x" }),
+                Json::Null,
+            ),
+            (
+                "no text",
+                &as_is,
+                with(obj! { "message" => "/goal new  " }),
+                Json::Null,
+            ),
+            (
+                "later note",
+                &as_is,
+                vec![first.clone(), later.clone()],
+                Json::Null,
+            ),
+            ("already read", &read, with(obj! {}), Json::Null),
+            ("paused", &paused, with(obj! {}), Json::Null),
+            ("bound", &bound, vec![first.clone(), later.clone()], found),
+            ("bound, absent", &bound, vec![later], Json::Null),
+            (
+                "bound, odd space",
+                &bound,
+                vec![odd],
+                arr!["a", "new", "do it"],
+            ),
+            (
+                "bound, twice",
+                &bound,
+                vec![first.clone(), first.clone()],
+                Json::Null,
+            ),
+        ] {
+            let goal = head_goal(&row.clone().with(changes), &mail.to_json()).unwrap();
+            assert_eq!(goal, expected, "{case}");
+        }
+
+        for (failure, name) in [
+            (
+                fs::read("/nonexistent/secret").unwrap_err().into(),
+                "FileNotFoundError",
+            ),
+            (
+                std::io::Error::from_raw_os_error(13).into(),
+                "PermissionError",
+            ),
+            (
+                strict_json("{\"token\"").unwrap_err().into(),
+                "JSONDecodeError",
+            ),
+            ("/home/x is odd".into(), "OSError"),
+        ] {
+            let failure: Fail = failure;
+            assert_eq!(reason(&failure), name, "{name}");
+        }
     }
 
-    #[test]
     fn head_mail_starts_one_turn_and_an_outage_replays_nothing() {
-        let temp = tempfile::tempdir().unwrap();
-        let (ledger, row) = receipt(temp.path());
-        let (mut poll, mut goal) = (0, Json::Null);
-        let (names, last) = drive(temp.path(), &ledger, row, move |name, input| {
-            let note = message("n", "/goal t2 build it");
+        let (mut poll, mut held) = (0, Json::Null);
+        let (names, last) = drive(obj! {}, move |name, input| {
             match name {
-                "thread/goal/get" => return obj! { "result" => obj! { "goal" => goal } },
+                "thread/goal/get" => return obj! { "result" => obj! { "goal" => held } },
                 "thread/goal/set" => {
-                    let objective = goal_objective("t2", "build it");
-                    goal = obj! { "threadId" => THREAD, "objective" => objective, "status" => "active" };
+                    held = goal(&goal_objective("t2", "build it"), "active");
                     return obj! { "result" => obj! {} };
                 }
                 "turn/start" => {
@@ -1323,126 +1364,81 @@ mod tests {
                 _ => poll += 1,
             }
             match poll {
-                1 | 5 => {
-                    obj! { "result" => obj! { "structuredContent" => obj! { "messages" => arr![note] } } }
-                }
+                1 | 5 => mail(message("n", "/goal t2 build it")),
                 2..=4 => obj! { "result" => obj! { "isError" => true } },
                 _ => Json::Null,
             }
         });
-        let read = "mios_agent_receive";
         assert_eq!(
-            names[3..],
-            [
-                "mios_agent_send",
-                read,
-                "turn/start",
-                "thread/goal/get",
-                "thread/goal/set",
-                "thread/goal/get",
-                read,
-                read,
-                read,
-                read,
-                read
-            ]
+            names[3..].join(" "),
+            "mios_agent_send mios_agent_receive turn/start thread/goal/get thread/goal/set thread/goal/get \
+             mios_agent_receive mios_agent_receive mios_agent_receive mios_agent_receive mios_agent_receive"
         );
-        assert_eq!(last.s("native_goal"), "active");
-        assert_eq!(
-            (last.s("goal_message_id"), last.s("goal_task_id")),
-            ("n", "t2")
-        );
-        assert_eq!(
-            (last.s("headless_status"), last.s("blocker")),
-            ("blocked", "headless_server_exited")
-        );
+        for (key, value) in [
+            ("native_goal", "active"),
+            ("goal_message_id", "n"),
+            ("goal_task_id", "t2"),
+            ("headless_status", "blocked"),
+            ("blocker", "headless_server_exited"),
+        ] {
+            assert_eq!(last.s(key), value, "{key}");
+        }
         assert_eq!(last.int("handoff_capable_pid"), last.int("cli_pid"));
         assert!(!last.is_true("mcp_verified"));
     }
 
-    #[test]
     fn an_unanswered_goal_write_is_reconciled_and_never_repeated() {
-        let temp = tempfile::tempdir().unwrap();
-        let (ledger, row) = receipt(temp.path());
-        let row = row.with(&obj! { "handoff_message_id" => "x" });
         let (mut poll, mut wrote) = (0, false);
-        let (names, last) = drive(temp.path(), &ledger, row, move |name, input| {
+        let (names, last) = drive(obj! { "handoff_message_id" => "x" }, move |name, input| {
             match name {
                 "thread/goal/set" => return obj! { "error" => obj! { "code" => -32000 } },
                 "thread/goal/get" => {
-                    let objective = if poll == 3 {
-                        goal_objective("t2", "exact")
-                    } else {
-                        "mine".into()
-                    };
-                    let goal = obj! { "threadId" => THREAD, "objective" => objective, "status" => "complete" };
-                    return obj! { "result" => obj! { "goal" => goal } };
+                    let exact = goal_objective("t2", "exact");
+                    let objective = if poll == 3 { &exact } else { "mine" };
+                    return obj! { "result" => obj! { "goal" => goal(objective, "complete") } };
                 }
                 "mios_agent_ack" => {
                     wrote = true;
-                    let done =
-                        obj! { "status" => "received", "message_id" => val(input, "message_id") };
-                    return obj! { "result" => obj! { "structuredContent" => done } };
+                    let id = val(input, "message_id");
+                    return structured(obj! { "status" => "received", "message_id" => id });
                 }
                 _ => poll += 1,
             }
             if wrote {
                 return Json::Null;
             }
-            let mail = arr![message("x", "/goal t2 exact")];
-            obj! { "result" => obj! { "structuredContent" => obj! { "messages" => mail } } }
+            mail(message("x", "/goal t2 exact"))
         });
-        let (get, read) = ("thread/goal/get", "mios_agent_receive");
         assert_eq!(
-            names[4..],
-            [
-                read,
-                get,
-                "thread/goal/set",
-                read,
-                get,
-                read,
-                get,
-                "mios_agent_ack",
-                read
-            ]
+            names[4..].join(" "),
+            "mios_agent_receive thread/goal/get thread/goal/set mios_agent_receive thread/goal/get \
+             mios_agent_receive thread/goal/get mios_agent_ack mios_agent_receive"
         );
         assert_eq!(val(&last, "goal_dispatch").s("state"), "verified");
-        assert_eq!(
-            (last.s("native_goal"), last.s("goal_message_id")),
-            ("complete", "x")
-        );
+        assert_eq!(last.s("native_goal"), "complete");
+        assert_eq!(last.s("goal_message_id"), "x");
     }
 
-    #[test]
     fn a_paused_goal_and_another_threads_binding_are_left_alone() {
-        let temp = tempfile::tempdir().unwrap();
-        let (ledger, row) = receipt(temp.path());
-        let row = row.with(&obj! { "handoff_message_id" => "x" });
         let mut poll = 0;
-        let (names, last) = drive(temp.path(), &ledger, row.clone(), move |name, _| {
+        let (names, last) = drive(obj! { "handoff_message_id" => "x" }, move |name, _| {
             if name == "thread/goal/get" {
-                let goal =
-                    obj! { "threadId" => THREAD, "objective" => "mine", "status" => "paused" };
-                return obj! { "result" => obj! { "goal" => goal } };
+                return obj! { "result" => obj! { "goal" => goal("mine", "paused") } };
             }
             poll += 1;
-            let mail = arr![message("x", "/goal t2 exact")];
-            let mail = obj! { "structuredContent" => obj! { "messages" => mail } };
-            (poll == 1).then(|| obj! { "result" => mail }).to_json()
+            (poll == 1)
+                .then(|| mail(message("x", "/goal t2 exact")))
+                .to_json()
         });
         assert!(!names.iter().any(|name| name == "thread/goal/set"));
         assert_eq!(last.s("native_goal"), "goal_dispatch_deferred_paused");
         assert_eq!(val(&last, "goal_dispatch").s("state"), "deferred_no_write");
 
-        let temp = tempfile::tempdir().unwrap();
-        let (ledger, _) = receipt(temp.path());
-        let row = row.with(&obj! { "worktree" => "/other" });
-        let (_, last) = drive(temp.path(), &ledger, row, |_, _| Json::Null);
+        let other = obj! { "handoff_message_id" => "x", "worktree" => "/other" };
+        let (_, last) = drive(other, |_, _| Json::Null);
         assert_eq!(last.s("blocker"), "headless_resume_mismatch");
     }
 
-    #[test]
     fn a_request_ends_at_its_deadline_even_with_messages_waiting() {
         let temp = tempfile::tempdir().unwrap();
         let (ledger, row) = receipt(temp.path());
@@ -1460,17 +1456,6 @@ mod tests {
         assert_eq!(answer, blocked("headless_server_timeout"));
     }
 
-    #[test]
-    fn a_failure_is_named_without_its_detail() {
-        let missing = Fail::from(fs::read("/nonexistent/secret").unwrap_err());
-        assert_eq!(reason(&missing), "FileNotFoundError");
-        let denied = Fail::from(std::io::Error::from_raw_os_error(13));
-        assert_eq!(reason(&denied), "PermissionError");
-        let json = Fail::from(strict_json("{\"token\"").unwrap_err());
-        assert_eq!(reason(&json), "JSONDecodeError");
-        assert_eq!(reason(&"/home/x is odd".into()), "OSError");
-    }
-
     /// A repository whose published main is one commit past a detached worker's checkpoint.
     struct Repo {
         _temp: tempfile::TempDir,
@@ -1479,9 +1464,10 @@ mod tests {
         old: String,
         new: String,
     }
-    fn at(path: &Path, args: &[&str]) -> String {
-        let done = git(path, None, args).unwrap();
-        assert_eq!(done.code, 0, "{args:?} {}", text(&done.stderr));
+    /// Run git in PATH with the words of ARGS.
+    fn at(path: &Path, args: &str) -> String {
+        let done = git(path, None, &args.split(' ').collect::<Vec<_>>()).unwrap();
+        assert_eq!(done.code, 0, "{args} {}", text(&done.stderr));
         trimmed(&done.stdout)
     }
     fn repo() -> Repo {
@@ -1489,36 +1475,27 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         let (main, worker) = (root.join("main"), root.join("worker"));
         fs::create_dir(&main).unwrap();
-        at(&main, &["init", "-q", "-b", "main"]);
-        for (key, value) in [
-            ("user.name", "test"),
-            ("user.email", "test@example.com"),
-            ("commit.gpgsign", "false"),
-            ("mios.workspaceAutoUpdate", "true"),
+        for args in [
+            "init -q -b main",
+            "config user.name test",
+            "config user.email test@example.com",
+            "config commit.gpgsign false",
+            "config mios.workspaceAutoUpdate true",
         ] {
-            at(&main, &["config", key, value]);
+            at(&main, args);
         }
         let base = format!("base\n{}old\n", "line\n".repeat(10));
         fs::write(main.join("a"), &base).unwrap();
-        at(&main, &["add", "a"]);
-        at(&main, &["commit", "-qm", "base"]);
-        let old = at(&main, &["rev-parse", "HEAD"]);
-        at(
-            &main,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--detach",
-                worker.to_str().unwrap(),
-            ],
-        );
+        at(&main, "add a");
+        at(&main, "commit -qm base");
+        let old = at(&main, "rev-parse HEAD");
+        at(&main, "worktree add -q --detach ../worker");
         fs::write(main.join("a"), base.replace("old", "published")).unwrap();
         fs::write(main.join("é b"), "new file").unwrap();
-        at(&main, &["add", "-A"]);
-        at(&main, &["commit", "-qm", "release"]);
-        let new = at(&main, &["rev-parse", "HEAD"]);
-        at(&main, &["update-ref", "refs/remotes/origin/main", &new]);
+        at(&main, "add -A");
+        at(&main, "commit -qm release");
+        let new = at(&main, "rev-parse HEAD");
+        at(&main, "update-ref refs/remotes/origin/main HEAD");
         Repo {
             _temp: temp,
             main,
@@ -1531,103 +1508,115 @@ mod tests {
         fn sync(&self, from: &str) -> (&'static str, String) {
             sync_checkpoint(self.worker.to_str().unwrap(), from).unwrap()
         }
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.worker.join(name)).unwrap()
+        }
+        fn write(&self, name: &str, text: &str) {
+            fs::write(self.worker.join(name), text).unwrap();
+        }
         fn edit(&self, from: &str, to: &str) -> String {
-            let path = self.worker.join("a");
-            let changed = fs::read_to_string(&path).unwrap().replace(from, to);
-            fs::write(path, &changed).unwrap();
+            let changed = self.read("a").replace(from, to);
+            self.write("a", &changed);
             changed
+        }
+        /// Create the empty file NAME in the worker's own git directory.
+        fn mark(&self, name: &str) {
+            let private = at(&self.worker, "rev-parse --absolute-git-dir");
+            fs::write(Path::new(&private).join(name), "").unwrap();
         }
     }
 
-    #[test]
     fn an_update_keeps_local_edits_and_private_commits() {
         let repo = repo();
         repo.edit("base", "local");
-        fs::write(repo.worker.join("private"), "keep").unwrap();
-        fs::write(repo.worker.join("é b"), "new file").unwrap();
+        repo.write("private", "keep");
+        repo.write("é b", "new file");
         assert_eq!(repo.sync(&repo.new), ("changed", repo.old.clone()));
         assert_eq!(repo.sync(&repo.old), ("updated", repo.new.clone()));
-        let held = fs::read_to_string(repo.worker.join("a")).unwrap();
+        let held = repo.read("a");
         assert!(held.starts_with("local\n") && held.ends_with("published\n"));
-        assert_eq!(
-            at(&repo.worker, &["status", "--porcelain"]),
-            "M a\n?? private"
-        );
-        assert_ne!(
-            at(&repo.worker, &["for-each-ref", "refs/mios/checkpoints"]),
-            ""
-        );
+        let status = at(&repo.worker, "status --porcelain");
+        assert_eq!(status, "M a\n?? private");
+        let checkpoints = at(&repo.worker, "for-each-ref refs/mios/checkpoints");
+        assert_ne!(checkpoints, "");
         assert_eq!(repo.sync(&repo.new), ("current", repo.new.clone()));
 
         let repo = self::repo();
-        fs::write(repo.worker.join("own"), "own").unwrap();
-        at(&repo.worker, &["add", "own"]);
-        at(&repo.worker, &["commit", "-qm", "own"]);
-        let own = at(&repo.worker, &["rev-parse", "HEAD"]);
+        repo.write("own", "own");
+        at(&repo.worker, "add own");
+        at(&repo.worker, "commit -qm own");
+        let own = at(&repo.worker, "rev-parse HEAD");
         let (status, head) = repo.sync(&own);
         assert_eq!(status, "updated");
-        assert_eq!(
-            at(&repo.worker, &["rev-parse", "HEAD^1", "HEAD^2"]),
-            format!("{own}\n{}", repo.new)
-        );
-        assert_eq!(at(&repo.worker, &["rev-parse", "HEAD"]), head);
-        assert_eq!(at(&repo.worker, &["status", "--porcelain"]), "");
+        let parents = at(&repo.worker, "rev-parse HEAD^1 HEAD^2");
+        assert_eq!(parents, format!("{own}\n{}", repo.new));
+        assert_eq!(at(&repo.worker, "rev-parse HEAD"), head);
+        assert_eq!(at(&repo.worker, "status --porcelain"), "");
     }
 
-    #[test]
     fn a_checkout_that_could_lose_work_is_not_touched() {
         let repo = repo();
         let kept = |status| assert_eq!(repo.sync(&repo.old), (status, repo.old.clone()));
-        fs::write(repo.worker.join("é b"), "mine").unwrap();
+        repo.write("é b", "mine");
         kept("untracked-conflict");
-        assert_eq!(fs::read_to_string(repo.worker.join("é b")).unwrap(), "mine");
+        assert_eq!(repo.read("é b"), "mine");
         fs::remove_file(repo.worker.join("é b")).unwrap();
         let mine = repo.edit("old", "mine");
         kept("edit-conflict");
-        at(&repo.worker, &["add", "a"]);
+        at(&repo.worker, "add a");
         kept("staged");
-        assert_eq!(fs::read_to_string(repo.worker.join("a")).unwrap(), mine);
-        at(&repo.worker, &["reset", "-q"]);
-        at(&repo.worker, &["switch", "-q", "-c", "topic"]);
+        assert_eq!(repo.read("a"), mine);
+        at(&repo.worker, "reset -q");
+        at(&repo.worker, "switch -q -c topic");
         kept("branch");
-        at(&repo.worker, &["switch", "-q", "--detach"]);
-        let private = at(&repo.worker, &["rev-parse", "--absolute-git-dir"]);
-        fs::write(Path::new(&private).join("MERGE_HEAD"), "").unwrap();
+        at(&repo.worker, "switch -q --detach");
+        repo.mark("MERGE_HEAD");
         kept("operation");
-        at(&repo.main, &["config", "mios.workspaceAutoUpdate", "false"]);
+        at(&repo.main, "config mios.workspaceAutoUpdate false");
         kept("disabled");
     }
 
-    #[test]
     fn a_refused_head_move_restores_the_checkout() {
         let repo = repo();
         let mine = repo.edit("base", "local");
-        let private = at(&repo.worker, &["rev-parse", "--absolute-git-dir"]);
-        fs::write(Path::new(&private).join("HEAD.lock"), "").unwrap();
+        repo.mark("HEAD.lock");
         let failed = sync_checkpoint(repo.worker.to_str().unwrap(), &repo.old);
         assert_eq!(failed, fail("CalledProcessError"));
-        assert_eq!(at(&repo.worker, &["rev-parse", "HEAD"]), repo.old);
-        assert_eq!(at(&repo.worker, &["status", "--porcelain"]), "M a");
-        assert_eq!(fs::read_to_string(repo.worker.join("a")).unwrap(), mine);
+        assert_eq!(at(&repo.worker, "rev-parse HEAD"), repo.old);
+        assert_eq!(at(&repo.worker, "status --porcelain"), "M a");
+        assert_eq!(repo.read("a"), mine);
+    }
+
+    fn a_main_published_on_a_newer_base_is_not_unpublished() {
+        let repo = repo();
+        at(&repo.main, &format!("switch -q -c publisher {}", repo.old));
+        at(&repo.main, "commit -q --allow-empty -m peer");
+        at(&repo.main, &format!("cherry-pick {}", repo.new));
+        let published = at(&repo.main, "rev-parse HEAD");
+        at(&repo.main, "revert --no-edit HEAD");
+        at(&repo.main, "update-ref refs/remotes/origin/main HEAD");
+        assert_eq!(repo.sync(&repo.old).0, "unpublished");
+        let publish = format!("update-ref refs/remotes/origin/main {published}");
+        at(&repo.main, &publish);
+        assert_eq!(repo.sync(&repo.old), ("updated", published));
     }
 
     #[test]
-    fn a_main_published_on_a_newer_base_is_not_unpublished() {
-        let repo = repo();
-        at(&repo.main, &["switch", "-q", "-c", "publisher", &repo.old]);
-        at(&repo.main, &["commit", "-q", "--allow-empty", "-m", "peer"]);
-        at(&repo.main, &["cherry-pick", &repo.new]);
-        let published = at(&repo.main, &["rev-parse", "HEAD"]);
-        at(&repo.main, &["revert", "--no-edit", "HEAD"]);
-        at(
-            &repo.main,
-            &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        );
-        assert_eq!(repo.sync(&repo.old).0, "unpublished");
-        at(
-            &repo.main,
-            &["update-ref", "refs/remotes/origin/main", &published],
-        );
-        assert_eq!(repo.sync(&repo.old), ("updated", published));
+    fn workers_get_their_mail_and_checkouts_their_updates() {
+        // Side by side: most of their time is spent waiting.
+        std::thread::scope(|scope| {
+            for scenario in [
+                head_mail_starts_one_turn_and_an_outage_replays_nothing as fn(),
+                an_unanswered_goal_write_is_reconciled_and_never_repeated,
+                a_paused_goal_and_another_threads_binding_are_left_alone,
+                a_request_ends_at_its_deadline_even_with_messages_waiting,
+                an_update_keeps_local_edits_and_private_commits,
+                a_checkout_that_could_lose_work_is_not_touched,
+                a_refused_head_move_restores_the_checkout,
+                a_main_published_on_a_newer_base_is_not_unpublished,
+            ] {
+                scope.spawn(scenario);
+            }
+        });
     }
 }

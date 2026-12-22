@@ -720,10 +720,13 @@ esac"#;
                 fs::create_dir(root.path().join(name)).unwrap();
             }
             for repo in ["lane", "head"] {
-                let line = format!("git -C {dir}/{repo} -c init.defaultBranch=main init -q");
-                output(&line.split(' ').collect::<Vec<_>>(), Duration::from_secs(9)).unwrap();
-                let line = format!("git -C {dir}/{repo} -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init");
-                output(&line.split(' ').collect::<Vec<_>>(), Duration::from_secs(9)).unwrap();
+                for git in [
+                    "-c init.defaultBranch=main init -q",
+                    "-c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init",
+                ] {
+                    let line = format!("git -C {dir}/{repo} {git}");
+                    output(&line.split(' ').collect::<Vec<_>>(), Duration::from_secs(9)).unwrap();
+                }
             }
             fs::write(root.path().join("lane.log"), "x\n").unwrap();
             std::os::unix::fs::symlink("lane.log", root.path().join("link.log")).unwrap();
@@ -746,17 +749,8 @@ esac"#;
             let fleet = Fleet { root, lane };
             let mut server = Command::new("tmux");
             server.args(["-f", "/dev/null", "-S", &fleet.file("mios-human")]);
-            server.args([
-                "new-session",
-                "-d",
-                "-s",
-                "ops",
-                "-x",
-                "160",
-                "-y",
-                "48",
-                "sleep 300",
-            ]);
+            server.args("new-session -d -s ops -x 160 -y 48".split(' '));
+            server.arg("sleep 300");
             server
                 .current_dir(fleet.root.path().join("head"))
                 .env_clear()
@@ -770,14 +764,16 @@ esac"#;
                     ("MIOS_USER_TOML", fleet.file("none.toml")),
                     ("ADOPT_OUT", fleet.file("out")),
                 ]);
-            assert_eq!(
-                capture(server, None, Duration::from_secs(9)).unwrap().code,
-                0
-            );
-            fleet.tmux("set-option -g remain-on-exit off");
-            fleet.tmux("set-option -p -t %0 remain-on-exit on");
-            fleet.tmux("set-option -p -t %0 @mios-workspace-head %0");
-            fleet.tmux("set-option -p -t %0 @mios-agent-role head");
+            let made = capture(server, None, Duration::from_secs(9)).unwrap();
+            assert_eq!(made.code, 0);
+            for option in [
+                "-g remain-on-exit off",
+                "-p -t %0 remain-on-exit on",
+                "-p -t %0 @mios-workspace-head %0",
+                "-p -t %0 @mios-agent-role head",
+            ] {
+                fleet.tmux(&format!("set-option {option}"));
+            }
             fleet
         }
         fn file(&self, name: &str) -> String {
@@ -790,22 +786,11 @@ esac"#;
         /// What the head answers to `what` for each of these arguments.
         fn ask(&self, what: &str, each: &[Json]) -> Vec<Json> {
             let _ = fs::remove_file(self.file("out"));
-            let ask = format!(
-                "ADOPT_ASK={}",
-                obj! { "do" => what, "each" => each }.dumps(false, true)
-            );
+            let ask = obj! { "do" => what, "each" => each }.dumps(false, true);
+            let ask = format!("ADOPT_ASK={ask}");
             let (dir, probe) = (self.file("head"), self.file("probe"));
-            let argv = [
-                "respawn-pane",
-                "-k",
-                "-t",
-                "%0",
-                "-c",
-                &dir,
-                "-e",
-                &ask,
-                &probe,
-            ];
+            let mut argv: Vec<&str> = "respawn-pane -k -t %0 -c".split(' ').collect();
+            argv.extend([&*dir, "-e", &ask, &probe]);
             tmux(&self.file("mios-human"), &argv).unwrap();
             let text = until(
                 || fs::read_to_string(self.file("out")).ok(),
@@ -861,9 +846,91 @@ esac"#;
         }
     }
 
+    fn stop(launch: &str, change: Json) -> Json {
+        obj! { "request_id" => "stop-1", "launch_id" => launch, "generation" => "g1", "head_token" => "t".repeat(32) }
+            .with(&change)
+    }
+
     #[test]
-    fn an_adopted_lane_is_shown_until_its_tile_is_released() {
+    fn a_refused_lane_opens_nothing_and_an_adopted_one_is_shown_until_released() {
         let mut fleet = Fleet::new();
+        let file = |name: &str| fleet.file(name);
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let mut at = ["head", "lane/sub"].map(|dir| sleeper(&file(dir)));
+        let [in_head, in_sub] = [0, 1].map(|n| at[n].id().to_string());
+        let server = fleet.tmux("display-message -p -t %0 #{pid}");
+        let blocked = |cases: &[(&str, &[Json])]| {
+            let asked = cases.iter().flat_map(|(_, all)| all.iter());
+            let asked: Vec<_> = asked.map(|row| fleet.lane_args(row.clone())).collect();
+            let codes = cases
+                .iter()
+                .flat_map(|(code, all)| all.iter().map(move |row| (code, row)));
+            let answers = fleet.ask("adopt", &asked);
+            assert_eq!(answers.len(), asked.len());
+            for ((code, change), answer) in codes.zip(answers) {
+                assert_eq!(answer, code.to_json(), "{change:?}");
+            }
+        };
+        blocked(&[
+            (
+                "invalid_adopt_arguments",
+                &[
+                    obj! { "pid" => "12x" },
+                    obj! { "pid" => 12 },
+                    obj! { "extra" => "x" },
+                    obj! { "caption" => "a\u{1b}[2Jb" },
+                    obj! { "caption" => " " },
+                    obj! { "model" => "a b" },
+                    obj! { "worktree" => "lane" },
+                ],
+            ),
+            (
+                "adopt_pid_not_running",
+                &[obj! { "pid" => gone.id().to_string() }],
+            ),
+            ("adopt_cwd_mismatch", &[obj! { "pid" => &in_head }]),
+            (
+                "worktree_root_required",
+                &[obj! { "pid" => &in_sub, "worktree" => file("lane/sub") }],
+            ),
+            (
+                "adopt_worktree_is_head",
+                &[obj! { "pid" => &in_head, "worktree" => file("head") }],
+            ),
+            (
+                "adopt_log_missing",
+                &[obj! { "log_path" => file("none.log") }],
+            ),
+            (
+                "adopt_log_unverified",
+                &[obj! { "log_path" => file("lane.log/") }],
+            ),
+            (
+                "adopt_log_not_regular",
+                &["dir.log", "link.log"].map(|name| obj! { "log_path" => file(name) }),
+            ),
+            (
+                "adopt_log_not_canonical",
+                &[format!("/{}", file("lane.log")), file("lane/../lane.log")]
+                    .map(|path| obj! { "log_path" => path }),
+            ),
+            ("adopt_pid_is_head", &[obj! { "pid" => server }]),
+        ]);
+        // A viewer another account could rewrite is refused like a missing one.
+        let viewer = |mode| fs::set_permissions(file("viewer"), fs::Permissions::from_mode(mode));
+        viewer(0o775).unwrap();
+        blocked(&[("lane_viewer_not_installed", &[obj! {}])]);
+        viewer(0o755).unwrap();
+        assert_eq!(fleet.tmux("list-panes -a -F #{pane_id}"), "%0");
+        let receipts = fs::read_dir(file("state/worker-launches")).unwrap();
+        let mut receipts = receipts.map(|entry| entry.unwrap().path());
+        assert!(!receipts.any(|path| path.extension().is_some_and(|kind| kind == "json")));
+        for child in &mut at {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+
         let adopted = fleet.ask("adopt", &[fleet.lane_args(obj! {})]).remove(0);
         assert_eq!(
             (adopted.is_true("adopted"), adopted.is_true("counted")),
@@ -882,7 +949,7 @@ esac"#;
             "lane-7 · local-14b · A x lane · viewer|1|codex"
         );
 
-        let other = sleeper(&fleet.file("lane"));
+        let mut other = sleeper(&fleet.file("lane"));
         let again = fleet.ask(
             "adopt",
             &[
@@ -903,9 +970,9 @@ esac"#;
             ]
         );
         assert_eq!(fleet.ask("budget", &[Json::Null]), [Json::Int(5)]);
-        let stop = |id: &str| obj! { "request_id" => id, "launch_id" => launch, "generation" => "g1", "head_token" => "t".repeat(32) };
+        let release = |id: &str| stop(&launch, obj! { "request_id" => id });
         assert_eq!(
-            fleet.ask("stop", &[stop("release-1")]),
+            fleet.ask("stop", &[release("release-1")]),
             ["adopted_lane_running".to_json()]
         );
 
@@ -940,113 +1007,13 @@ esac"#;
             Some(-15)
         );
         assert_eq!(fleet.tmux("list-panes -a -F #{pane_id}"), "%0");
-        let repeat = fleet.ask(
-            "stop",
-            &[
-                stop(&format!("release-{}", &launch[..40])),
-                stop("release-1"),
-            ],
-        );
+        let first = release(&format!("release-{}", &launch[..40]));
+        let repeat = fleet.ask("stop", &[first, release("release-1")]);
         assert!(repeat[0].is_true("duplicate") && !repeat[0].has("layout_status"));
         assert_eq!(repeat[1], "stop_already_recorded".to_json());
-        let mut other = other;
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
         other.wait().unwrap();
-    }
-
-    #[test]
-    fn each_adoption_refusal_is_named_and_opens_nothing() {
-        let fleet = Fleet::new();
-        let mut gone = Command::new("true").spawn().unwrap();
-        gone.wait().unwrap();
-        let mut at = ["head", "lane/sub"].map(|dir| sleeper(&fleet.file(dir)));
-        let [in_head, in_sub] = [0, 1].map(|n| at[n].id().to_string());
-        let mut cases = vec![
-            (obj! { "pid" => "12x" }, "invalid_adopt_arguments"),
-            (obj! { "pid" => 12 }, "invalid_adopt_arguments"),
-            (obj! { "extra" => "x" }, "invalid_adopt_arguments"),
-            (
-                obj! { "caption" => "a\u{1b}[2Jb" },
-                "invalid_adopt_arguments",
-            ),
-            (obj! { "caption" => " " }, "invalid_adopt_arguments"),
-            (obj! { "model" => "a b" }, "invalid_adopt_arguments"),
-            (obj! { "worktree" => "lane" }, "invalid_adopt_arguments"),
-            (
-                obj! { "pid" => gone.id().to_string() },
-                "adopt_pid_not_running",
-            ),
-            (obj! { "pid" => &in_head }, "adopt_cwd_mismatch"),
-            (
-                obj! { "pid" => &in_sub, "worktree" => fleet.file("lane/sub") },
-                "worktree_root_required",
-            ),
-            (
-                obj! { "pid" => &in_head, "worktree" => fleet.file("head") },
-                "adopt_worktree_is_head",
-            ),
-            (
-                obj! { "log_path" => fleet.file("none.log") },
-                "adopt_log_missing",
-            ),
-            (
-                obj! { "log_path" => fleet.file("lane.log/") },
-                "adopt_log_unverified",
-            ),
-            (
-                obj! { "log_path" => fleet.file("dir.log") },
-                "adopt_log_not_regular",
-            ),
-            (
-                obj! { "log_path" => fleet.file("link.log") },
-                "adopt_log_not_regular",
-            ),
-            (
-                obj! { "log_path" => format!("/{}", fleet.file("lane.log")) },
-                "adopt_log_not_canonical",
-            ),
-            (
-                obj! { "log_path" => fleet.file("lane/../lane.log") },
-                "adopt_log_not_canonical",
-            ),
-            (
-                obj! { "pid" => fleet.tmux("display-message -p -t %0 #{pid}") },
-                "adopt_pid_is_head",
-            ),
-        ];
-        let blocked = |cases: &[(Json, &str)]| {
-            let asked: Vec<_> = cases
-                .iter()
-                .map(|case| fleet.lane_args(case.0.clone()))
-                .collect();
-            let expected: Vec<_> = cases.iter().map(|case| case.1.to_json()).collect();
-            assert_eq!(fleet.ask("adopt", &asked), expected);
-        };
-        blocked(&cases);
-        // A viewer another account could rewrite is refused like a missing one.
-        fs::set_permissions(fleet.file("viewer"), fs::Permissions::from_mode(0o775)).unwrap();
-        cases = vec![(obj! {}, "lane_viewer_not_installed")];
-        blocked(&cases);
-        assert_eq!(fleet.tmux("list-panes -a -F #{pane_id}"), "%0");
-        assert_eq!(
-            fs::read_dir(fleet.file("state/worker-launches"))
-                .unwrap()
-                .filter(|entry| {
-                    entry
-                        .as_ref()
-                        .unwrap()
-                        .path()
-                        .extension()
-                        .is_some_and(|kind| kind == "json")
-                })
-                .count(),
-            0
-        );
-        for child in &mut at {
-            child.kill().unwrap();
-            child.wait().unwrap();
-        }
     }
 
     #[test]
@@ -1060,29 +1027,22 @@ esac"#;
             &obj! { "launch_id" => launch, "adopted" => false, "state" => "cli_started",
             "cli_pid" => row.get("viewer_pid"), "cli_start" => row.get("viewer_start") },
         );
-        let stop = |change: Json| {
-            obj! { "request_id" => "stop-1", "launch_id" => launch, "generation" => "g1", "head_token" => "t".repeat(32) }.with(&change)
-        };
-        let one = |change: Json| fleet.ask("stop", &[stop(change)]).remove(0);
+        let one = |change: Json| fleet.ask("stop", &[stop(&launch, change)]).remove(0);
         fleet.ledger().write(&row).unwrap();
-        assert_eq!(
-            fleet.ask(
-                "stop",
-                &[
-                    stop(obj! { "head_token" => "short" }),
-                    stop(obj! { "generation" => "old" }),
-                    stop(obj! { "launch_id" => "b".repeat(64) }),
-                    stop(obj! {}),
-                ]
-            ),
-            [
+        for (change, code) in [
+            (
+                obj! { "head_token" => "short" },
                 "invalid_worker_stop_arguments",
-                "stale_generation",
+            ),
+            (obj! { "generation" => "old" }, "stale_generation"),
+            (
+                obj! { "launch_id" => "b".repeat(64) },
                 "receipt_not_in_workspace",
-                "worker_binding_unverified"
-            ]
-            .map(|code| code.to_json())
-        );
+            ),
+            (obj! {}, "worker_binding_unverified"),
+        ] {
+            assert_eq!(one(change), code.to_json(), "{code}");
+        }
         for tag in ["worker-launch-id", "mcp-owner"] {
             fleet.tmux(&format!("set-option -p -t %1 @mios-{tag} {launch}"));
         }
@@ -1097,13 +1057,8 @@ esac"#;
         let stopped = one(obj! {});
         assert_eq!(stopped.s("state"), "signal_requested", "{stopped:?}");
         fleet.receipt(made.s("launch_id"), "state", "exited");
-        let again = one(obj! {}).dumps(true, true);
-        assert_eq!(
-            again,
-            stopped
-                .with(&obj! { "duplicate" => true })
-                .dumps(true, true)
-        );
+        let duplicate = stopped.with(&obj! { "duplicate" => true });
+        assert_eq!(one(obj! {}).dumps(true, true), duplicate.dumps(true, true));
         assert_eq!(
             one(obj! { "request_id" => "stop-2" }),
             "stop_already_recorded".to_json()
@@ -1120,21 +1075,14 @@ esac"#;
         let open = obj! { "action" => "launch-worker", "launch_id" => launch, "directory" => fleet.file("lane") };
         let mut relay = Command::new(fleet.file("relay"));
         relay.arg("--workspace");
-        capture(
-            relay,
-            Some(open.dumps(false, true).as_bytes()),
-            Duration::from_secs(9),
-        )
-        .unwrap();
+        let open = open.dumps(false, true);
+        capture(relay, Some(open.as_bytes()), Duration::from_secs(9)).unwrap();
         assert_eq!(
             fleet.receipt(&launch, "state", "blocked").s("blocker"),
             "viewer_contract_changed"
         );
-        let told = || {
-            fs::read_to_string(fleet.file("tile.err"))
-                .ok()
-                .filter(|text| !text.is_empty())
-        };
+        let told = || fs::read_to_string(fleet.file("tile.err")).ok();
+        let told = || told().filter(|text| !text.is_empty());
         assert_eq!(
             until(told, || "no error text".into()),
             "[mios-viewer] viewer_contract_changed\n"

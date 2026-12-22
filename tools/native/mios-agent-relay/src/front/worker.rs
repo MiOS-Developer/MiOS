@@ -434,7 +434,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rows_are_the_python_rows() {
+    fn rows_match_python_and_broken_tables_are_refused() {
         let rows = tool_rows();
         let names: Vec<_> = rows.iter().map(|row| row.s("name")).collect();
         assert!(names.len() == TOOL_NAMES.len() && names.iter().all(|n| TOOL_NAMES.contains(n)));
@@ -448,10 +448,7 @@ mod tests {
                 .collect::<String>(),
             "f96a9e720b6ae5a19cfc2e1375d5170f841d03e1db51722b83a1e25b48a01719"
         );
-    }
 
-    #[test]
-    fn broken_tables_and_listings_are_refused() {
         assert_eq!(tools(&obj! { "tools" => [1, 2] }).map(<[_]>::len), Ok(2));
         for table in [obj! {}, obj! { "tools" => "codex" }] {
             assert!(matches!(tools(&table), Err(Fail::Other(_))));

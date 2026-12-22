@@ -1011,7 +1011,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn reports_read_as_the_python_libraries_drew_them() {
+    fn reports_prompts_and_defaults() {
         let data = strict_json(
             r#"{"status":"healthy","on":true,"note":"x: y","n":"0","v":"0.3.0","none":null,
             "layers":["SELinux","TPM2","Cosign"],"disk":[{"mount":"/","deep":[1.5,[]]}],
@@ -1037,10 +1037,19 @@ mod tests {
 │ immutable_root  │ True                │
 └─────────────────┴─────────────────────┘"
         );
-    }
-
-    #[test]
-    fn only_a_clear_prompt_opens_an_app() {
+        let wide = "1234567890 ".repeat(9);
+        let data = obj! { "a  b  c" => "x", wide.trim_end() => wide.trim_end() };
+        for width in [20, 40, 41, 60] {
+            let text = table(&data, "T", width, false);
+            assert!(text.lines().all(|line| length(line) == width), "{text}");
+        }
+        // Both columns are too wide, so they share the room; the first takes the odd cell.
+        assert!(table(&data, "T", 40, false).contains(&format!(
+            "┏{}┳{}┓",
+            "━".repeat(19),
+            "━".repeat(18)
+        )));
+        assert_eq!(wrap("a  ba  b", 5), ["a  ba", "b"]);
         let routing = obj! {
             "launch_triggers" => arr!["open", "Launch", "run"],
             "launch_filler_phrases" => arr!["for me please", "on my desktop", "for me", "please", "now"],
@@ -1065,17 +1074,41 @@ mod tests {
         ] {
             assert_eq!(launch_target(prompt, &routing).as_deref(), app, "{prompt}");
         }
-        assert!(launch_followup("Epiphany DIDN'T launch for me", &routing));
-        assert!(!launch_followup("hello there", &routing));
-        assert!(!launch_followup(
-            &format!("{} try again", "x".repeat(161)),
-            &routing
-        ));
         assert_eq!(launch_target("open x", &Json::Null), None);
+        let long = format!("{} try again", "x".repeat(161));
+        for (prompt, expected) in [
+            ("Epiphany DIDN'T launch for me", true),
+            ("hello there", false),
+            (long.as_str(), false),
+        ] {
+            assert_eq!(launch_followup(prompt, &routing), expected, "{prompt}");
+        }
+        let names = BTreeMap::from(
+            [
+                ("MIOS_URLS_SEARXNG", "http://localhost:1"),
+                ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
+                ("MIOS_PORTS_FIRECRAWL", "2"),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        assert_eq!(
+            hermes_environment(&names, |name| name == "SEARXNG_URL"),
+            BTreeMap::from([("FIRECRAWL_API_URL", "http://127.0.0.1:2".to_string())])
+        );
+        assert_eq!(tree("/opt/x/usr/bin/mios"), tree("/opt/x/usr/bin/other"));
     }
 
     #[test]
-    fn a_tick_extends_live_leases_and_keeps_the_registry_private() {
+    fn files_and_programs() {
+        // The layers come from the environment, so a child process reads them.
+        if env("MIOS_USER_TOML").is_some_and(|path| path.ends_with("broken-layer.toml")) {
+            assert_eq!(
+                support::at(&settings(), "migration.use_native_vfio")
+                    .and_then(toml::Value::as_bool),
+                Some(true)
+            );
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state.json");
         assert_eq!(refresh_leases(dir.path(), 1000), Ok((0, vec![])));
@@ -1102,23 +1135,15 @@ mod tests {
             r#"{"agents":{"a":{"expires":999}},"messages":null}"#,
         ] {
             std::fs::write(&state, text).unwrap();
-            assert!(refresh_leases(dir.path(), 1000).is_err());
+            assert!(refresh_leases(dir.path(), 1000).is_err(), "{text}");
             assert_eq!(std::fs::read_to_string(&state).unwrap(), text);
         }
-    }
 
-    #[test]
-    fn the_cron_rule_is_added_once() {
-        let dir = tempfile::tempdir().unwrap();
         let rules = dir.path().join("mios/cron-rules.toml");
         install_cron(&rules).unwrap();
         install_cron(&rules).unwrap();
         assert_eq!(std::fs::read_to_string(&rules).unwrap(), CRON_RULE);
-    }
 
-    #[test]
-    fn plugins_come_in_search_order_and_the_first_name_wins() {
-        let dir = tempfile::tempdir().unwrap();
         let dirs = ["one", "two", "absent"].map(|name| dir.path().join(name));
         for (at, name, text) in [
             (0, "mios-greet", "#!/bin/sh\n# Description:  greets \n"),
@@ -1143,73 +1168,20 @@ mod tests {
                 ("zap", "external plugin subcommand", false)
             ]
         );
-    }
 
-    #[test]
-    fn web_tool_defaults_never_replace_the_callers_values() {
-        let names = BTreeMap::from(
-            [
-                ("MIOS_URLS_SEARXNG", "http://localhost:1"),
-                ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
-                ("MIOS_PORTS_FIRECRAWL", "2"),
-            ]
-            .map(|(key, value)| (key.to_string(), value.to_string())),
-        );
-        assert_eq!(
-            hermes_environment(&names, |name| name == "SEARXNG_URL"),
-            BTreeMap::from([("FIRECRAWL_API_URL", "http://127.0.0.1:2".to_string())])
-        );
-    }
-
-    #[test]
-    fn a_broken_layer_leaves_the_others() {
-        // The layers come from the environment, so a child process reads them.
-        if env("MIOS_USER_TOML").is_none_or(|path| !path.ends_with("broken-layer.toml")) {
-            let dir = tempfile::tempdir().unwrap();
-            let [vendor, broken] = ["vendor.toml", "broken-layer.toml"].map(|n| dir.path().join(n));
-            std::fs::write(&vendor, "[migration]\nuse_native_vfio = true\n").unwrap();
-            std::fs::write(&broken, "[migration\n").unwrap();
-            let done = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "front::verbs::tests::a_broken_layer_leaves_the_others",
-                ])
-                .env("MIOS_VENDOR_TOML", vendor)
-                .env("MIOS_HOST_TOML", dir.path().join("absent"))
-                .env("MIOS_USER_TOML", broken)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "{}", text(&done.stdout));
-            return;
-        }
-        assert_eq!(
-            support::at(&settings(), "migration.use_native_vfio").and_then(toml::Value::as_bool),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn a_table_keeps_to_its_width() {
-        let wide = "1234567890 ".repeat(9);
-        let data = obj! { "a  b  c" => "x", wide.trim_end() => wide.trim_end() };
-        for width in [20, 40, 41, 60] {
-            let text = table(&data, "T", width, false);
-            assert!(text.lines().all(|line| length(line) == width), "{text}");
-        }
-        // Both columns are too wide, so they share the room; the first takes the odd cell.
-        assert!(table(&data, "T", 40, false).contains(&format!(
-            "┏{}┳{}┓",
-            "━".repeat(19),
-            "━".repeat(18)
-        )));
-        assert_eq!(wrap("a  ba  b", 5), ["a  ba", "b"]);
-    }
-
-    #[test]
-    fn a_verb_without_its_program_is_unavailable() {
-        let dir = tempfile::tempdir().unwrap();
         let row = ["/usr/libexec/mios/no-such-program"];
         assert_eq!(run_verb("blade", &row, &[], dir.path()), 127);
-        assert_eq!(tree("/opt/x/usr/bin/mios"), tree("/opt/x/usr/bin/other"));
+
+        let [vendor, broken] = ["vendor.toml", "broken-layer.toml"].map(|n| dir.path().join(n));
+        std::fs::write(&vendor, "[migration]\nuse_native_vfio = true\n").unwrap();
+        std::fs::write(&broken, "[migration\n").unwrap();
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "front::verbs::tests::files_and_programs"])
+            .env("MIOS_VENDOR_TOML", vendor)
+            .env("MIOS_HOST_TOML", dir.path().join("absent"))
+            .env("MIOS_USER_TOML", broken)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", text(&done.stdout));
     }
 }

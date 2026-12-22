@@ -448,13 +448,7 @@ mod tests {
         assert!(done.status.success(), "{cmd:?}: {}", text(&done.stderr));
         text(&done.stdout).trim_end().to_owned()
     }
-    const PROBE: [&str; 5] = [
-        "front::headctx::tests::probe",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-        "--quiet",
-    ];
+    const PROBE: &str = "front::headctx::tests::probe --exact --ignored --nocapture --quiet";
 
     /// A private tmux server with a head pane %0 and a worker pane %1, and a stub workspace adapter.
     struct Desk {
@@ -477,14 +471,14 @@ mod tests {
             for dir in ["state/worker-launches", "repo/sub", "cli/npm/bin"] {
                 fs::create_dir_all(desk.path(dir)).unwrap();
             }
-            let private = fs::Permissions::from_mode(0o700);
-            fs::set_permissions(desk.path("state/worker-launches"), private.clone()).unwrap();
             let relay = desk.path("relay");
             let body = format!("#!/bin/sh\ncat >/dev/null\ncat {}\n", desk.path("receipt"));
             fs::write(&relay, body).unwrap();
-            fs::set_permissions(&relay, private.clone()).unwrap();
             fs::write(desk.path("cli/npm/bin/tool"), "").unwrap();
-            fs::set_permissions(desk.path("cli/npm/bin/tool"), private).unwrap();
+            for private in ["state/worker-launches", "relay", "cli/npm/bin/tool"] {
+                let mode = fs::Permissions::from_mode(0o700);
+                fs::set_permissions(desk.path(private), mode).unwrap();
+            }
             let toml = format!(
                 r#"
                 [keybindings]
@@ -526,11 +520,13 @@ mod tests {
             let receipt = obj! { "ok" => true, "result" => result };
             fs::write(self.path("receipt"), receipt.dumps(false, true)).unwrap();
         }
-        /// mios.toml without the lines that hold WORD.
-        fn drop_setting(&self, word: &str) {
+        /// Runs CHECK while mios.toml lacks the lines that hold WORD.
+        fn without(&self, word: &str, check: impl FnOnce()) {
             let toml = fs::read_to_string(self.path("mios.toml")).unwrap();
             let kept: Vec<&str> = toml.lines().filter(|line| !line.contains(word)).collect();
             fs::write(self.path("mios.toml"), kept.join("\n")).unwrap();
+            check();
+            fs::write(self.path("mios.toml"), toml).unwrap();
         }
         fn tmux_command(&self) -> Command {
             let mut cmd = Command::new("tmux");
@@ -549,10 +545,8 @@ mod tests {
             self.asked.set(self.asked.get() + 1);
             let out = self.path(&format!("out{}", self.asked.get()));
             let exe = std::env::current_exe().unwrap();
-            let mut words = vec!["env".to_owned()];
-            for name in ["MIOS_WORKER_LAUNCH_ID", "MIOS_AGENT_ROLE", "MIOS_TOML_ROOT"] {
-                words.extend(["-u".into(), name.into()]);
-            }
+            let clean = "env -u MIOS_WORKER_LAUNCH_ID -u MIOS_AGENT_ROLE -u MIOS_TOML_ROOT";
+            let mut words: Vec<String> = clean.split(' ').map(String::from).collect();
             let root = self.path("");
             words.extend([
                 format!("HOME={root}"),
@@ -565,17 +559,13 @@ mod tests {
                 format!("HEADCTX_OUT={out}"),
                 exe.to_string_lossy().into_owned(),
             ]);
-            words.extend(PROBE.map(String::from));
+            words.extend(PROBE.split(' ').map(String::from));
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let Some(pane) = pane else {
+                let vars = ask.get("env").into_iter().flat_map(Json::rows);
                 run(Command::new(words[0])
                     .args(&words[1..])
-                    .envs(
-                        ask.get("env")
-                            .into_iter()
-                            .flat_map(Json::rows)
-                            .map(|(k, v)| (k, v.as_str().unwrap())),
-                    )
+                    .envs(vars.map(|(key, value)| (key, value.as_str().unwrap())))
                     .current_dir(self.path(dir)));
                 return strict_json(&fs::read_to_string(out).unwrap()).unwrap();
             };
@@ -600,54 +590,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_head_is_its_tagged_pane_in_a_managed_window_and_an_owned_repository() {
-        let desk = Desk::new();
-        let head = |dir: &str, strict: bool| {
-            let ask = obj! { "do" => "head", "strict" => strict };
-            desk.ask(Some("%0"), dir, ask, |_| ())
-        };
-        assert_eq!(head("repo", true).s("blocked"), "not_workspace_head");
-        desk.tag("%0", "@mios-workspace-head", "%0");
-        desk.tag("%0", "@mios-agent-role", "head");
-        desk.receipt("AB-cdef0123456", true);
-        let answer = head("repo", true);
-        let ctx = answer.get("ok").unwrap();
-        assert!(
-            ctx.s("head_id").starts_with("head-") && ctx.s("head_id").ends_with("-abcdef01"),
-            "{ctx:?}"
-        );
-        assert_eq!(ctx.s("head_worktree"), desk.path("repo"));
-        assert_eq!(
-            (ctx.s("window"), ctx.s("session"), ctx.s("generation")),
-            ("@0", "ops", "AB-cdef0123456")
-        );
-        assert_eq!(
-            head("repo/sub", true).s("blocked"),
-            "worktree_root_required"
-        );
-        let loose = head("repo/sub", false);
-        let ctx = loose.get("ok").unwrap();
-        assert_eq!(ctx.get("head_worktree"), Some(&Json::Null));
-        assert_eq!(ctx.s("worktree_blocker"), "worktree_root_required");
-        let ask = obj! { "do" => "head", "strict" => true, "from" => "repo" };
-        let own = desk.ask(Some("%0"), "repo/sub", ask, |_| ());
-        assert_eq!(own.get("ok").unwrap().s("head_worktree"), desk.path("repo"));
-
-        // The pane's address alone is no binding: this process is not in it.
-        let pid = desk.tmux(&["display-message", "-p", "#{pid}"]);
-        let env =
-            obj! { "TMUX" => format!("{},{pid},0", desk.path("mios-human")), "TMUX_PANE" => "%0" };
-        let outside = obj! { "do" => "head", "strict" => true, "env" => env };
-        let outside = desk.ask(None, "repo", outside, |_| ());
-        assert_eq!(outside.s("blocked"), "pane_process_not_owned");
-        desk.receipt("g1", false);
-        assert_eq!(head("repo", true).s("blocked"), "wrong_workspace");
-    }
-
-    #[test]
-    fn a_worker_needs_its_receipt_tags_and_first_process() {
-        let desk = Desk::new();
+    fn worker(desk: &Desk) {
         let launch = "a".repeat(64);
         let store = Ledger::new(Path::new(&desk.path("state/worker-launches")), 4).unwrap();
         let row = obj! {
@@ -661,11 +604,11 @@ mod tests {
                 store.write(&row.clone().with(&own).with(&change)).unwrap();
             })
         };
-        assert_eq!(find(obj! {}).get("ok"), Some(&Json::Null));
         let witness = |launch: &str, row: &Json| {
             let ask = obj! { "do" => "witness", "launch" => launch, "row" => row };
             desk.ask(Some("%1"), "repo", ask, |_| ())
         };
+        assert_eq!(find(obj! {}).get("ok"), Some(&Json::Null));
         // Tags that never arrive end the wait.
         let untagged = witness(&launch, &row);
         assert_eq!(untagged.s("blocked"), "worker_binding_unverified");
@@ -681,7 +624,7 @@ mod tests {
             (obj! { "window" => "@5" }, "worker_binding_changed"),
             (obj! { "state" => "exited" }, "worker_not_active"),
         ] {
-            assert_eq!(find(change).s("blocked"), code);
+            assert_eq!(find(change.clone()).s("blocked"), code, "{change:?}");
         }
 
         let answer = witness(&launch, &row);
@@ -697,53 +640,126 @@ mod tests {
         for key in ["generation", "session"] {
             let mut row = row.clone();
             row.take(key);
-            assert_eq!(
-                witness(&launch, &row).s("error"),
-                format!("'{key}' is missing")
-            );
+            let error = format!("'{key}' is missing");
+            assert_eq!(witness(&launch, &row).s("error"), error);
         }
         // Without its policy the pane cannot be read, which does not make it an ordinary terminal.
-        desk.drop_setting("socket_name");
-        assert!(find(obj! {}).s("error").contains("keybindings"));
+        desk.without("socket_name", || {
+            assert!(find(obj! {}).s("error").contains("keybindings"));
+        });
     }
 
-    #[test]
-    fn a_missing_program_or_declared_key_is_named() {
-        let desk = Desk::new();
-        let ask = |what: &str, row: Json| {
-            let ask = obj! { "do" => what, "row" => row };
+    fn head(desk: &Desk) {
+        let head = |dir: &str, strict: bool, from: &str| {
+            let ask = obj! { "do" => "head", "strict" => strict, "from" => from };
+            desk.ask(Some("%0"), dir, ask, |_| ())
+        };
+        desk.receipt("g1", true);
+        assert_eq!(head("repo", true, "").s("blocked"), "not_workspace_head");
+        desk.tag("%0", "@mios-workspace-head", "%0");
+        desk.tag("%0", "@mios-agent-role", "head");
+        desk.receipt("AB-cdef0123456", true);
+        let answer = head("repo", true, "");
+        let ctx = answer.get("ok").unwrap();
+        let id = ctx.s("head_id");
+        assert!(
+            id.starts_with("head-") && id.ends_with("-abcdef01"),
+            "{ctx:?}"
+        );
+        assert_eq!(
+            ["head_worktree", "window", "session", "generation"].map(|key| ctx.s(key)),
+            [&desk.path("repo"), "@0", "ops", "AB-cdef0123456"]
+        );
+        let below = head("repo/sub", true, "");
+        assert_eq!(below.s("blocked"), "worktree_root_required");
+        let loose = head("repo/sub", false, "");
+        let ctx = loose.get("ok").unwrap();
+        assert_eq!(ctx.get("head_worktree"), Some(&Json::Null));
+        assert_eq!(ctx.s("worktree_blocker"), "worktree_root_required");
+        let own = head("repo/sub", true, "repo");
+        assert_eq!(own.get("ok").unwrap().s("head_worktree"), desk.path("repo"));
+
+        // The pane's address alone is no binding: this process is not in it.
+        let pid = desk.tmux(&["display-message", "-p", "#{pid}"]);
+        let env =
+            obj! { "TMUX" => format!("{},{pid},0", desk.path("mios-human")), "TMUX_PANE" => "%0" };
+        let outside = obj! { "do" => "head", "strict" => true, "env" => env };
+        let outside = desk.ask(None, "repo", outside, |_| ());
+        assert_eq!(outside.s("blocked"), "pane_process_not_owned");
+        desk.receipt("g1", false);
+        assert_eq!(head("repo", true, "").s("blocked"), "wrong_workspace");
+    }
+
+    fn program(desk: &Desk) {
+        let tool = |row: Json| {
+            let ask = obj! { "do" => "executable", "row" => row };
             desk.ask(None, "cli", ask, |_| ())
         };
-        let tool = ask("executable", obj! { "kind" => "npm", "name" => "tool" });
-        assert_eq!(tool.s("ok"), desk.path("cli/npm/bin/tool"));
-        let tool = ask("executable", obj! { "kind" => "native", "name" => "tool" });
-        assert_eq!(tool.s("blocked"), "harness_not_installed");
-        assert!(ask("executable", obj! { "name" => "tool" }).has("error"));
+        let npm = obj! { "kind" => "npm", "name" => "tool" };
+        assert_eq!(tool(npm.clone()).s("ok"), desk.path("cli/npm/bin/tool"));
+        let native = tool(obj! { "kind" => "native", "name" => "tool" });
+        assert_eq!(native.s("blocked"), "harness_not_installed");
+        assert!(tool(obj! { "name" => "tool" }).has("error"));
         // npm/bin/tool also exists beneath the current directory.
-        desk.drop_setting("linux_prefix");
-        let tool = ask("executable", obj! { "kind" => "npm", "name" => "tool" });
-        assert_eq!(tool.s("error"), "'linux_prefix' is missing");
-
-        let keys = |keys: Json| {
-            provider_preflight(
-                &obj! { "interactive_auth" => "env-only", "required_credentials" => keys },
-            )
-        };
-        assert_eq!(keys(arr!["PATH"]), Ok("unverified".into()));
-        let missing = keys(arr!["PATH", "HEADCTX_NEVER_SET"]);
-        assert_eq!(missing, Ok("login_required".into()));
-        for bad in [arr![], arr!["path"], arr![1], Json::Null] {
-            assert_eq!(keys(bad), blocked("invalid_provider_auth_policy"));
-        }
-        assert_eq!(provider_preflight(&obj! {}), Ok("unverified".into()));
-        assert_eq!(
-            provider_preflight(&obj! { "interactive_auth" => None::<bool> }),
-            blocked("unsupported_provider_auth_policy")
-        );
+        desk.without("linux_prefix", || {
+            assert_eq!(tool(npm).s("error"), "'linux_prefix' is missing");
+        });
     }
 
     #[test]
-    fn a_fleet_slot_is_a_live_matching_receipt() {
+    fn panes_and_programs_are_proved_live() {
+        let desk = Desk::new();
+        worker(&desk);
+        head(&desk);
+        program(&desk);
+    }
+
+    #[test]
+    fn receipts_identities_and_policies_are_judged_by_their_fields() {
+        let launch = "ab".repeat(32);
+        let plain = format!("startup-{}", "ab".repeat(24));
+        let hashed = "startup-390929a33b2051f392df41e2dd8c92e121dc2f91069db205";
+        for (got, want) in [
+            (startup_message_id(&launch, "g", false), plain.as_str()),
+            (startup_message_id(&launch, "g", true), hashed),
+            (generation_head_id("h", "A-1!b23456789"), "h-a1b23456"),
+            (generation_head_id("h", "--"), "h"),
+        ] {
+            assert_eq!(got, want);
+        }
+        let row = obj! { "window" => "@1", "head_pane" => "%3" };
+        for (window, session, want) in [
+            ("@1", "ops", true),
+            ("@9", "mios-workspace-3", true),
+            ("@9", "mios-workspace-4", false),
+            ("@9", "ops", false),
+        ] {
+            let pane = obj! { "window" => window, "session" => session };
+            assert_eq!(worker_window_allowed(&pane, &row), Ok(want), "{pane:?}");
+        }
+
+        let keys =
+            |keys: Json| obj! { "interactive_auth" => "env-only", "required_credentials" => keys };
+        let bad = "invalid_provider_auth_policy";
+        let odd = "unsupported_provider_auth_policy";
+        for (row, want) in [
+            (keys(arr!["PATH"]), Ok("unverified")),
+            (
+                keys(arr!["PATH", "HEADCTX_NEVER_SET"]),
+                Ok("login_required"),
+            ),
+            (keys(arr![]), Err(bad)),
+            (keys(arr!["path"]), Err(bad)),
+            (keys(arr![1]), Err(bad)),
+            (keys(Json::Null), Err(bad)),
+            (obj! {}, Ok("unverified")),
+            (obj! { "interactive_auth" => None::<bool> }, Err(odd)),
+        ] {
+            let want = want.map(str::to_owned).or_else(blocked);
+            assert_eq!(provider_preflight(&row), want, "{row:?}");
+        }
+
+        // A fleet slot is a live, matching receipt.
         let root = tempfile::tempdir().unwrap();
         let store = Ledger::new(&root.path().join("l"), 5).unwrap();
         let mut child = Command::new("sleep").arg("60").spawn().unwrap();
@@ -752,7 +768,7 @@ mod tests {
         let ui = obj! { "socket" => "/s", "session" => "main", "window" => "@1", "pane" => "%1" };
         let info = obj! { "owner" => id, "isAlive" => true, "workerHead" => "%1", "slot" => "2", "pid" => me.to_string(), "size" => "40x10" };
         let start = ledger::process_identity(me).unwrap().1;
-        let mut row = obj! {
+        let row = obj! {
             "launch_id" => id, "generation" => "g", "state" => "cli_started", "pane" => "%2", "head_pane" => "%1",
             "socket" => "/s", "session" => "main", "window" => "@1", "bootstrap_pid" => me, "bootstrap_start" => start,
             "cli_pid" => lane, "agent" => "tool", "task_id" => "task", "worker_id" => "worker",
@@ -763,34 +779,32 @@ mod tests {
                 .unwrap()
                 .map(|slot| slot.dumps(false, true).replace(&me.to_string(), "PID"))
         };
-        let common = r#"{"slot": 2, "paneId": "%2", "pid": "PID", "size": "40x10", "dynamic": true, "isAlive": true, "busy": true, "agentKind": "tool", "workerId": "worker", "taskId": "task", "source": "#;
-        assert_eq!(slot(&row, &info, "g"), Some(format!("{common}\"fleet\"}}")));
-        assert_eq!(slot(&row, &info, "new"), None);
-        for change in [
-            obj! { "owner" => "b".repeat(64) },
-            obj! { "isAlive" => false },
-            obj! { "pid" => "8" },
-            obj! { "workerHead" => "%3" },
-            obj! { "slot" => "" },
-        ] {
-            assert_eq!(slot(&row, &info.clone().with(&change), "g"), None);
-        }
-        for change in [
-            obj! { "bootstrap_start" => 1 },
-            obj! { "cli_pid" => 1 },
-            obj! { "adopted" => true },
-        ] {
-            assert_eq!(slot(&row.clone().with(&change), &info, "g"), None);
-        }
-
-        row = row.with(&obj! {
+        let mut viewing = row.clone().with(&obj! {
             "state" => "viewing", "adopted" => true, "viewer_pid" => lane, "lane_pid" => lane,
             "lane_start" => lane_identity(lane).unwrap(), "caption" => "cap",
         });
+        let common = r#"{"slot": 2, "paneId": "%2", "pid": "PID", "size": "40x10", "dynamic": true, "isAlive": true, "busy": true, "agentKind": "tool", "workerId": "worker", "taskId": "task", "source": "#;
         let tail = r#""adopted", "viewer": true, "counted": false, "laneState": "running", "caption": "cap"}"#;
-        assert_eq!(slot(&row, &info, "g"), Some(format!("{common}{tail}")));
-        row.put("lane_start", 1);
-        let ended = slot(&row, &info, "g").unwrap();
+        for (row, want) in [(&row, "\"fleet\"}"), (&viewing, tail)] {
+            assert_eq!(slot(row, &info, "g"), Some(format!("{common}{want}")));
+        }
+        for (own, seen, generation) in [
+            (obj! {}, obj! {}, "new"),
+            (obj! {}, obj! { "owner" => "b".repeat(64) }, "g"),
+            (obj! {}, obj! { "isAlive" => false }, "g"),
+            (obj! {}, obj! { "pid" => "8" }, "g"),
+            (obj! {}, obj! { "workerHead" => "%3" }, "g"),
+            (obj! {}, obj! { "slot" => "" }, "g"),
+            (obj! { "bootstrap_start" => 1 }, obj! {}, "g"),
+            (obj! { "cli_pid" => 1 }, obj! {}, "g"),
+            (obj! { "adopted" => true }, obj! {}, "g"),
+        ] {
+            let (row, info) = (row.clone().with(&own), info.clone().with(&seen));
+            let got = slot(&row, &info, generation);
+            assert_eq!(got, None, "{own:?} {seen:?} {generation}");
+        }
+        viewing.put("lane_start", 1);
+        let ended = slot(&viewing, &info, "g").unwrap();
         assert!(ended.contains(r#""busy": false"#) && ended.contains(r#""finished""#));
 
         // A zombie and a freed number are both "not running".
@@ -801,27 +815,6 @@ mod tests {
         assert_eq!(lane_identity(lane), blocked("adopt_pid_not_running"));
         child.wait().unwrap();
         assert_eq!(lane_identity(4_194_305), blocked("adopt_pid_not_running"));
-        assert!(!lane_running(&row) && !lane_running(&obj! {}));
-    }
-
-    #[test]
-    fn identities_and_window_rules_match_python() {
-        let launch = "ab".repeat(32);
-        assert_eq!(
-            startup_message_id(&launch, "g", false),
-            format!("startup-{}", "ab".repeat(24))
-        );
-        assert_eq!(
-            startup_message_id(&launch, "g", true),
-            "startup-390929a33b2051f392df41e2dd8c92e121dc2f91069db205"
-        );
-        assert_eq!(generation_head_id("h", "A-1!b23456789"), "h-a1b23456");
-        assert_eq!(generation_head_id("h", "--"), "h");
-        let row = obj! { "window" => "@1", "head_pane" => "%3" };
-        let allowed = |window: &str, session: &str| {
-            worker_window_allowed(&obj! { "window" => window, "session" => session }, &row).unwrap()
-        };
-        assert!(allowed("@1", "ops") && allowed("@9", "mios-workspace-3"));
-        assert!(!allowed("@9", "mios-workspace-4") && !allowed("@9", "ops"));
+        assert!(!lane_running(&viewing) && !lane_running(&obj! {}));
     }
 }

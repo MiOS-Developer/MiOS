@@ -654,10 +654,22 @@ pub fn clear_mios_openai_override(endpoint: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{arr, obj};
+    use crate::obj;
 
-    fn words(list: &[&str]) -> Vec<String> {
-        list.iter().map(|w| w.to_string()).collect()
+    /// The words of a list written with "|" between them.
+    fn words(list: &str) -> Vec<String> {
+        let words = list.split('|').filter(|word| !word.is_empty());
+        words.map(String::from).collect()
+    }
+    fn rows(table: &str) -> Vec<Vec<Json>> {
+        let Json::List(rows) = strict_json(table).unwrap() else {
+            panic!("not a list")
+        };
+        let cells = |row| match row {
+            Json::List(cells) => cells,
+            _ => panic!("not a row"),
+        };
+        rows.into_iter().map(cells).collect()
     }
     fn head(path: &Path) -> Json {
         obj! {
@@ -705,22 +717,28 @@ mod tests {
 ["agy", true, ["-v", "x"], ["-v", "x"]]
 ]"#;
 
+    /// [key of the head's table, value, why it is refused]
+    const REFUSED: &str = r#"[
+["prompt_file", ["x"], "prompt_file must be an absolute path"],
+["relay_id_prefix", "Bad x", "relay_id_prefix is invalid"],
+["prompt_args", {"agy": "{prompt}"}, "prompt_args.agy must be a list of strings"],
+["prompt_args", ["-i"], "prompt_args must be a table"],
+["launch_args", ["--x"], "launch_args must be a table"],
+["launch_args", {"agy": ["{prompt}"]}, "launch_args.agy must be a list of strings without {prompt}"]
+]"#;
+
     #[test]
-    fn launches_match_the_python() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("brief.md");
-        std::fs::write(&path, " BRIEF\r\n").unwrap();
-        let Json::List(rows) = strict_json(LAUNCHES).unwrap() else {
-            panic!("not a list")
+    fn launches_match_the_python_and_a_bad_head_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let stray = root.path().join("head.md");
+        std::fs::write(&stray, " BRIEF\r\n").unwrap();
+        let launch = |name: &str, args: &[String], head: &Json, is_head| {
+            prepare_agent_launch_argv(name, &Json::Null, args, head, is_head)
         };
-        for row in rows {
-            let Json::List(row) = row else {
-                panic!("not a row")
-            };
+        for row in rows(LAUNCHES) {
             let (name, is_head) = (row[0].as_str().unwrap(), row[1].truthy());
             let args = strings(&row[2]).unwrap();
-            let (argv, env) =
-                prepare_agent_launch_argv(name, &Json::Null, &args, &head(&path), is_head).unwrap();
+            let (argv, env) = launch(name, &args, &head(&stray), is_head).unwrap();
             assert_eq!(argv, strings(&row[3]).unwrap(), "{name} {args:?}");
             let keys: Vec<&str> = env.iter().map(|(key, _)| key.as_str()).collect();
             let all = [
@@ -730,171 +748,124 @@ mod tests {
                 "MIOS_HEAD_ROLE",
                 "MIOS_WORKSPACE_HEAD_SKILL",
             ];
-            assert_eq!(keys, if is_head { &all[..] } else { &[] });
+            let want = if is_head { &all[..] } else { &[] };
+            assert_eq!(keys, want, "{name} {args:?}");
         }
-    }
 
-    #[test]
-    fn the_shared_contract_is_filled_in_or_refused() {
-        let root = tempfile::tempdir().unwrap();
+        // The shared contract is filled in from MiOS.md, which the first row does not have.
         let dir = root.path().join("usr/share/mios/ai");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("head.md");
-        let load = |path: &Path| load_head_brief(&head(path)).map_err(|e| e.to_string());
         std::fs::write(&path, "A <!-- mios:shared-workspace -->").unwrap();
-        assert_eq!(load(&path), Ok(Some("A".into())));
+        let load = |path: &Path| load_head_brief(&head(path)).map_err(|e| e.to_string());
         for (identity, want) in [
-            ("x<S> shared\n<E>y", Ok(Some("A shared".into()))),
+            ("", Ok("A")),
+            ("x<S> shared\n<E>y", Ok("A shared")),
             (
                 "<S><S>a<E>",
-                Err("Invalid shared MiOS workspace contract markers".into()),
+                Err("Invalid shared MiOS workspace contract markers"),
             ),
-            (
-                "<S> <E>",
-                Err("Empty shared MiOS workspace contract".into()),
-            ),
+            ("<S> <E>", Err("Empty shared MiOS workspace contract")),
         ] {
-            let text = identity
-                .replace("<S>", "<!-- mios:shared-workspace:start -->")
-                .replace("<E>", "<!-- mios:shared-workspace:end -->");
-            std::fs::write(root.path().join("MiOS.md"), text).unwrap();
-            assert_eq!(load(&path), want);
+            if !identity.is_empty() {
+                let text = identity
+                    .replace("<S>", "<!-- mios:shared-workspace:start -->")
+                    .replace("<E>", "<!-- mios:shared-workspace:end -->");
+                std::fs::write(root.path().join("MiOS.md"), text).unwrap();
+            }
+            let want = want.map(|brief| Some(brief.into())).map_err(String::from);
+            assert_eq!(load(&path), want, "{identity}");
         }
-        let stray = root.path().join("head.md");
         std::fs::copy(&path, &stray).unwrap();
-        assert!(load(&stray)
-            .unwrap_err()
-            .contains("canonical MiOS prompt directory"));
+        let why = load(&stray).unwrap_err();
+        assert!(why.contains("canonical MiOS prompt directory"), "{why}");
         std::fs::write(&stray, b"\xff").unwrap();
-        assert!(load(&stray).is_err());
-    }
+        assert!(load(&stray).is_err(), "not UTF-8");
 
-    #[test]
-    fn a_missing_brief_leaves_the_environment_and_bad_configuration_is_refused() {
+        // Without a brief the environment is still set.
         let gone = head(Path::new("/nonexistent/brief.md"));
         let (args, env) = head_brief_args("claude", &gone, &[]).unwrap();
         assert!(args.is_empty() && env[0] == ("MIOS_AGENT_ROLE".into(), "head".into()));
-        let fix = words(&["fix", "it"]);
-        let (argv, _) = prepare_agent_launch_argv("agy", &Json::Null, &fix, &gone, true).unwrap();
-        assert_eq!(argv, ["-i", "fix it"]);
-        for (key, value, want) in [
-            (
-                "prompt_file",
-                arr!["x"],
-                "prompt_file must be an absolute path",
-            ),
-            (
-                "relay_id_prefix",
-                "Bad x".to_json(),
-                "relay_id_prefix is invalid",
-            ),
-            (
-                "prompt_args",
-                obj! { "agy" => "{prompt}" },
-                "prompt_args.agy must be a list of strings",
-            ),
-            ("prompt_args", arr!["-i"], "prompt_args must be a table"),
-            ("launch_args", arr!["--x"], "launch_args must be a table"),
-            (
-                "launch_args",
-                obj! { "agy" => ["{prompt}"] },
-                "launch_args.agy must be a list of strings without {prompt}",
-            ),
-        ] {
+        let fix = words("fix|it");
+        assert_eq!(
+            launch("agy", &fix, &gone, true).unwrap().0,
+            ["-i", "fix it"]
+        );
+        for row in rows(REFUSED) {
+            let (key, want) = (row[0].as_str().unwrap(), row[2].as_str().unwrap());
             let mut bad = gone.clone();
-            bad.put(key, value);
-            let error = prepare_agent_launch_argv("agy", &Json::Null, &[], &bad, true).unwrap_err();
-            assert_eq!(error.to_string(), format!("{HEAD}.{want}"));
+            bad.put(key, row[1].clone());
+            let why = launch("agy", &[], &bad, true).unwrap_err().to_string();
+            assert_eq!(why, format!("{HEAD}.{want}"), "{key}");
         }
         let mut odd = gone.clone();
         odd.put("role", true);
         let (_, env) = head_brief_args("", &odd, &fix).unwrap();
         assert!(env.contains(&("MIOS_HEAD_ROLE".into(), "True".into())));
         odd.put("prompt_file", "/x\0y");
-        assert!(prepare_agent_launch_argv("agy", &Json::Null, &fix, &odd, true).is_err());
+        assert!(launch("agy", &fix, &odd, true).is_err(), "NUL in the path");
     }
 
+    /// Runs again in a child of its own for the last part, which changes the process environment.
     #[test]
-    fn headless_and_inspection_calls_are_recognised() {
-        for (name, args, headless, inspection) in [
-            ("agy", &["--add-dir", "-p", "-px"][..], true, false),
-            ("codex", &["-p", "work", "exec"], true, false),
-            ("codex", &["fix", "exec"], false, false),
-            ("opencode", &["-p", "x"], false, false),
-            ("codex", &["-v", "x"], false, false),
-            ("agy", &["-v", "x"], false, true),
-            ("other", &["-p", "--help"], false, true),
-        ] {
-            let args = words(args);
-            assert_eq!(
-                is_headless_invocation(name, &args),
-                headless,
-                "{name} {args:?}"
-            );
-            assert_eq!(
-                is_inspection_args(name, &args),
-                inspection,
-                "{name} {args:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn mios_is_chosen_only_by_model_provider_or_configuration() {
-        let mios = r#"model_provider="mios""#;
-        for (args, configured, backend, added) in [
-            (
-                &["-m", "mios-ai", "hi"][..],
-                None,
-                "local",
-                &["-c", mios][..],
-            ),
-            (
-                &["-cmodel=\"def\"", "-c", "model_provider=x"],
-                Some("mios"),
-                "native",
-                &[],
-            ),
-            (&["hi"], Some("mios"), "local", &[]),
-            (&["--oss"], Some("mios"), "native", &[]),
-            (&["--", "-m", "def"], None, "native", &[]),
-            (&["--config=model_provider = 'mios'"], None, "local", &[]),
-        ] {
-            let (chose, argv) =
-                codex_launch_policy("codex", &words(args), configured, "def").unwrap();
-            assert_eq!(
-                (chose.as_str(), argv),
-                (backend, words(&[added, args].concat()))
-            );
-        }
-        assert!(codex_launch_policy("agy", &[], None, "def").is_err());
-        let cloud = |args| interactive_cloud_args("codex-cloud", &words(args), &words(&["H"]));
-        assert_eq!(cloud(&["-V"]), ["-V"]);
-        assert_eq!(cloud(&["cloud", "x"]), ["cloud", "x"]);
-        assert_eq!(cloud(&[]), ["cloud"]);
-        assert_eq!(
-            interactive_cloud_args("c", &words(&["a"]), &words(&["H"])),
-            ["a", "H"]
-        );
-    }
-
-    /// Runs in a child of this test, since it changes the process environment.
-    #[test]
-    fn only_an_inherited_mios_route_is_dropped() {
+    fn arguments_choose_the_mode_and_the_route() {
         if env("ARGV_TEST_CHILD").is_some() {
             clear_mios_openai_override("http://127.0.0.1:1/v1");
             assert_eq!(env("OPENAI_BASE_URL"), None);
-            assert_eq!(
-                env("OPENAI_API_BASE").as_deref(),
-                Some("http://127.0.0.1:2/v1")
-            );
+            let other = env("OPENAI_API_BASE");
+            assert_eq!(other.as_deref(), Some("http://127.0.0.1:2/v1"));
             return;
         }
+        for (name, args, headless, inspection) in [
+            ("agy", "--add-dir|-p|-px", true, false),
+            ("codex", "-p|work|exec", true, false),
+            ("codex", "fix|exec", false, false),
+            ("opencode", "-p|x", false, false),
+            ("codex", "-v|x", false, false),
+            ("agy", "-v|x", false, true),
+            ("other", "-p|--help", false, true),
+        ] {
+            let list = words(args);
+            let found = (
+                is_headless_invocation(name, &list),
+                is_inspection_args(name, &list),
+            );
+            assert_eq!(found, (headless, inspection), "{name} {args}");
+        }
+        let mios = r#"-c|model_provider="mios"|"#;
+        for (args, configured, backend, added) in [
+            ("-m|mios-ai|hi", None, "local", mios),
+            (
+                r#"-cmodel="def"|-c|model_provider=x"#,
+                Some("mios"),
+                "native",
+                "",
+            ),
+            ("hi", Some("mios"), "local", ""),
+            ("--oss", Some("mios"), "native", ""),
+            ("--|-m|def", None, "native", ""),
+            ("--config=model_provider = 'mios'", None, "local", ""),
+        ] {
+            let (chose, argv) =
+                codex_launch_policy("codex", &words(args), configured, "def").unwrap();
+            let want = words(&format!("{added}{args}"));
+            assert_eq!((chose.as_str(), argv), (backend, want), "{args}");
+        }
+        assert!(codex_launch_policy("agy", &[], None, "def").is_err());
+        for (name, args, want) in [
+            ("codex-cloud", "-V", "-V"),
+            ("codex-cloud", "cloud|x", "cloud|x"),
+            ("codex-cloud", "", "cloud"),
+            ("c", "a", "a|H"),
+        ] {
+            let argv = interactive_cloud_args(name, &words(args), &words("H"));
+            assert_eq!(argv, words(want), "{name} {args}");
+        }
+
+        // Only an inherited MiOS route is dropped.
+        let own = "front::argv::tests::arguments_choose_the_mode_and_the_route";
         let done = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "front::argv::tests::only_an_inherited_mios_route_is_dropped",
-            ])
+            .args(["--exact", own])
             .env("ARGV_TEST_CHILD", "1")
             .env("OPENAI_BASE_URL", "http://127.0.0.1:1/v1/")
             .env("OPENAI_API_BASE", "http://127.0.0.1:2/v1")

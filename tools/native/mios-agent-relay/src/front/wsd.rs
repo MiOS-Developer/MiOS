@@ -2709,11 +2709,67 @@ mod tests {
         }
     }
 
-    /// Screen; idle, notify urgent, notify after 119 s, stalled, empty input, own draft; blocker; typed text.
+    const RELAY: &str = r##"[{"agents": {"h": {}, "w": {}, "x": {}, "y": {}, "z": {}}, "messages": [{"from": "h", "to": "w", "created": 10, "status": "received", "message_id": "m10"}, {"from": "w", "to": "h", "created": 20, "status": "received", "message_id": "m20"}, {"from": "h", "to": "x", "created": 1000, "status": "received", "message_id": "m1000"}, {"from": "x", "to": "h", "created": 1004, "status": "received", "message_id": "m1004"}, {"from": "x", "to": "h", "created": 1003, "status": "queued", "message_id": "m1003"}, {"from": "h", "to": "y", "created": 30, "status": "queued", "message_id": "m30", "message": "/goal t4 [Ship it] now"}, {"from": "y", "to": "h", "created": 40, "status": "received", "message_id": "startup-1"}, {"from": "h", "to": "z", "created": 990, "status": "received", "message_id": "m990"}]}, [[{"id": "t5"}, {"id": "t6"}, {"id": "t7"}, {"id": "gone"}], {"t1": {"id": "t1", "number": 1, "status": "done", "owner": "w", "verification_evidence": "ok"}, "t2": {"id": "t2", "number": 2, "status": "pending", "owner": "x"}, "t3": {"id": "t3", "number": 3, "status": "done", "owner": "x"}, "t4": {"id": "t4", "number": 4, "status": "pending", "owner": "y", "title": "Task title"}, "t5": {"id": "t5", "number": 5, "status": "pending", "owner": null, "priority": "P1", "size": "S", "title": "private"}, "t6": {"id": "t6", "number": 6, "status": "pending", "owner": "x"}, "t7": {"id": "t7", "number": "n", "status": "pending"}}]]"##;
+    const SNAPSHOT: &str = r##"{"head": "h", "sampled": 1200, "expires": 1500, "waiting": [{"pane": "%3", "worker_id": "w", "launch_id": "L1", "from_task_id": "t1", "report_id": "m20", "acknowledged": true, "waiting_since": 20, "checkout": "current"}, {"pane": "%10", "worker_id": "x", "launch_id": "L2", "from_task_id": "t3", "report_id": "m1004", "acknowledged": true, "waiting_since": 1003, "checkout": null}], "completed": [["w", "t1", "L1"]], "checks": [["%3", "refill-review"], ["%3", "15m-verify-delivery"], ["%10", "refill-review"], ["%2", "15m-receipt-pending"], ["%2", "15m-no-report"]], "claims": {"x": {"pane": "%10", "launch": "t2", "claims": [{"id": "t6", "number": 6, "status": "pending", "eligible": true}]}}, "candidates": [{"id": "t5", "number": 5, "priority": "P1", "size": "S", "workstream": null}, {"id": "t7", "number": "n", "priority": null, "size": null, "workstream": null}]}"##;
+    const HINT: &str = r##"["rotation:e65f7064ccc9de6786130a251d531628d93a090caa46d78403e6b436a6bcea6f", " Roadmap shortlist 5. Recheck --worker-next, review and release before --worker-refill and MCP /goal."]"##;
+    fn team() -> Vec<Worker> {
+        let headless = "headless-waiting";
+        let (mut w, mut x) = (
+            worker("w", "%3", headless, "t1"),
+            worker("x", "%10", headless, "t2"),
+        );
+        let mut y = worker("y", "%2", "codex", "t4");
+        (w.launch, w.activity, w.checkout) = (Some("L1".into()), "done", Some("current".to_json()));
+        (x.launch, x.activity) = (Some("L2".into()), "blocked");
+        (x.current, x.changed) = (Some("t3".into()), 5.0);
+        (y.launch, y.activity, y.brief) = (Some("L4".into()), "running", "[Edge fix] do it".into());
+        vec![w, x, y, worker("z", "%11", "stub", "t9")]
+    }
+    /// Bytes from a hex text where `xx*N ` repeats one byte.
+    fn unpack(text: &str) -> Vec<u8> {
+        let (mut bytes, mut rest) = (Vec::new(), text);
+        while !rest.is_empty() {
+            let byte = u8::from_str_radix(&rest[..2], 16).unwrap();
+            rest = &rest[2..];
+            let mut count = 1;
+            if let Some(tail) = rest.strip_prefix('*') {
+                let (times, after) = tail.split_once(' ').unwrap();
+                (count, rest) = (times.parse().unwrap(), after);
+            }
+            bytes.resize(bytes.len() + count, byte);
+        }
+        bytes
+    }
+    /// Made by SQLite: 512-byte pages, one 700-byte body, and seven more rows only in the log.
+    const QUEUE: &str = "53514c69746520666f726d61742033000200020200402020000000020000000300*11 010000000400*11 0100*35 02002e9d980d00000001014a00014a00*220 813301071725250182297461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420696e7465676572207072696d617279206b65792c20626f647920746578742064656661756c742027612c2862272c202d2d206e6f74652c20780a207468726561645f696420746578742c20757064617465645f61745f6d7320696e74656765722c207072696d6172795f782074657874290d00000001012b00012b00*289 854a0107008b050f050078*199 0000000300*4 78*501 68018bcfe56be8";
+    const LOG: &str = "377f0682002de21800000200*4 01385e34ab00dda3a580ff614bdf7d15f00000000100*4 385e34ab00dda3a59ab7af778a4e2d9c53514c69746520666f726d61742033000200020200402020000000020000000700*11 010000000400*11 0100*35 02002e9d980d00000001014a00014a00*220 813301071725250182297461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420696e7465676572207072696d617279206b65792c20626f647920746578742064656661756c742027612c2862272c202d2d206e6f74652c20780a207468726561645f696420746578742c20757064617465645f61745f6d7320696e74656765722c207072696d6172795f782074657874290000000200*4 385e34ab00dda3a5861e9af8a5eb805e050000000301f100*4 0701fb01f601f100*69 8151020700831d0f010079*200 6f02854a0107008b050f050078*188 0000000606000000050400000004020000000400*4 385e34ab00dda3a5b5981b92238637be0d00000002005700012b005700*75 8151020700831d0f010079*200 6f02854a0107008b050f050078*199 000000030000000500*4 385e34ab00dda3a5e1e984e55d00baa10d00000002005800012c005800*76 8151040700831d0f010079*200 6f048151030700831d0f010079*200 6f030000000600*4 385e34ab00dda3a554eb9f4095fb2a410d00000002005800012c005800*76 8151060700831d0f010079*200 6f068151050700831d0f010079*200 6f050000000700000007385e34ab00dda3a5be35e53aaf28ec880d00000001012c00012c00*290 8151070700831d0f010079*200 6f070000000700000007385e34ab00dda3a58bae68409e884c770d00000002011b00012c011b00*271 0f0906000f0f050f6e68018bcfe573b87a8151070700831d0f010079*200 6f07";
     #[test]
-    fn screens_are_judged_as_before() {
-        let (_dir, service) = service();
+    fn policies_screens_captions_reviews_and_queues_are_judged() {
+        let (dir, service) = service();
+        let interval = "invalid workspace dispatch intervals";
+        let place = "invalid workspace socket or relay directory";
+        let wake = "invalid [mcp.tmux.workspace.dispatch] wake policy";
+        let feed = "invalid [mcp.tmux.workspace.feed].idle_prompt or dispatch.busy_markers";
+        #[rustfmt::skip]
+        let policies = [
+            (r#""poll_s": 5"#, r#""poll_s": 0"#, interval),
+            (r#""deliverable_s": 900"#, r#""deliverable_s": 300"#, interval),
+            (r#""relay""#, r#""../relay""#, place),
+            (r#""relay""#, r#"".""#, place),
+            ("Read your", "Read\u{202e} your", wake),
+            (r#""type""#, r#""shell""#, wake),
+            ("{panes}", "", wake),
+            (r#""would you like""#, r#""""#, feed),
+        ];
+        for (from, to, error) in policies {
+            let data = DATA.replace(from, to);
+            assert_ne!(data, DATA, "{from}");
+            let refused = Service::new(&strict_json(&data).unwrap(), Path::new("/x"));
+            assert_eq!(refused.err().unwrap().to_string(), error, "{from} -> {to}");
+        }
+
         let bit = |held: bool| if held { '1' } else { '0' };
+        // Screen; idle, notify urgent, notify after 119 s, stalled, empty input, own draft; blocker; typed text.
         #[rustfmt::skip]
         let cases = [
             ("› Ask Codex to do anything", "111000", "", "› Ask Codex to do anything"),
@@ -2763,59 +2819,38 @@ mod tests {
                 "{raw:?}"
             );
         }
-        assert!(service.wake_typed("a\n│ > Read your inbox. │", "Read your inbox."));
-        assert!(!service.wake_typed("> Read your inbox. x", "Read your inbox."));
-        assert!(!service.wake_typed("> Read your inbox.\n> ", "Read your inbox."));
-    }
-    #[test]
-    fn captions_hold_no_credential_and_no_filler() {
-        let (_dir, service) = service();
-        for (title, number, name) in [
-            (
-                "Recovery review of #12  Fix the Portal login",
-                Some(3),
-                "Review",
-            ),
-            ("M12-3: task_9: Add tokenless mode", Some(4), "Worker"),
-            ("P1 Keep MiOS", Some(7), "Task 7"),
-            ("Tune portal navigation bar", Some(0), "Tune portal naviga"),
-            ("supercalifragilisticexpialidocious x", Some(1), "Worker"),
-            ("", None, "Worker"),
-            ("a-b Edge_node 9z go", Some(2), "a-b Edge node"),
-            ("Rotate the API token now", None, "Worker"),
+        for (screen, typed) in [
+            ("a\n│ > Read your inbox. │", true),
+            ("> Read your inbox. x", false),
+            ("> Read your inbox.\n> ", false),
         ] {
-            let number = number.map(Json::Int);
+            assert_eq!(
+                service.wake_typed(screen, "Read your inbox."),
+                typed,
+                "{screen:?}"
+            );
+        }
+
+        #[rustfmt::skip]
+        let captions = [
+            ("Recovery review of #12  Fix the Portal login", Some(Json::Int(3)), "Review"),
+            ("M12-3: task_9: Add tokenless mode", Some(Json::Int(4)), "Worker"),
+            ("P1 Keep MiOS", Some(Json::Int(7)), "Task 7"),
+            ("Tune portal navigation bar", Some(Json::Int(0)), "Tune portal naviga"),
+            ("supercalifragilisticexpialidocious x", Some(Json::Int(1)), "Worker"),
+            ("", None, "Worker"),
+            ("a-b Edge_node 9z go", Some(Json::Int(2)), "a-b Edge node"),
+            ("Rotate the API token now", None, "Worker"),
+            ("Keep MiOS", Some("R7".to_json()), "Task R7"),
+        ];
+        for (title, number, name) in captions {
             assert_eq!(
                 service.task_caption(title, number.as_ref()),
                 name,
                 "{title}"
             );
         }
-        assert_eq!(
-            service.task_caption("Keep MiOS", Some(&"R7".to_json())),
-            "Task R7"
-        );
-    }
 
-    const RELAY: &str = r##"[{"agents": {"h": {}, "w": {}, "x": {}, "y": {}, "z": {}}, "messages": [{"from": "h", "to": "w", "created": 10, "status": "received", "message_id": "m10"}, {"from": "w", "to": "h", "created": 20, "status": "received", "message_id": "m20"}, {"from": "h", "to": "x", "created": 1000, "status": "received", "message_id": "m1000"}, {"from": "x", "to": "h", "created": 1004, "status": "received", "message_id": "m1004"}, {"from": "x", "to": "h", "created": 1003, "status": "queued", "message_id": "m1003"}, {"from": "h", "to": "y", "created": 30, "status": "queued", "message_id": "m30", "message": "/goal t4 [Ship it] now"}, {"from": "y", "to": "h", "created": 40, "status": "received", "message_id": "startup-1"}, {"from": "h", "to": "z", "created": 990, "status": "received", "message_id": "m990"}]}, [[{"id": "t5"}, {"id": "t6"}, {"id": "t7"}, {"id": "gone"}], {"t1": {"id": "t1", "number": 1, "status": "done", "owner": "w", "verification_evidence": "ok"}, "t2": {"id": "t2", "number": 2, "status": "pending", "owner": "x"}, "t3": {"id": "t3", "number": 3, "status": "done", "owner": "x"}, "t4": {"id": "t4", "number": 4, "status": "pending", "owner": "y", "title": "Task title"}, "t5": {"id": "t5", "number": 5, "status": "pending", "owner": null, "priority": "P1", "size": "S", "title": "private"}, "t6": {"id": "t6", "number": 6, "status": "pending", "owner": "x"}, "t7": {"id": "t7", "number": "n", "status": "pending"}}]]"##;
-    const SNAPSHOT: &str = r##"{"head": "h", "sampled": 1200, "expires": 1500, "waiting": [{"pane": "%3", "worker_id": "w", "launch_id": "L1", "from_task_id": "t1", "report_id": "m20", "acknowledged": true, "waiting_since": 20, "checkout": "current"}, {"pane": "%10", "worker_id": "x", "launch_id": "L2", "from_task_id": "t3", "report_id": "m1004", "acknowledged": true, "waiting_since": 1003, "checkout": null}], "completed": [["w", "t1", "L1"]], "checks": [["%3", "refill-review"], ["%3", "15m-verify-delivery"], ["%10", "refill-review"], ["%2", "15m-receipt-pending"], ["%2", "15m-no-report"]], "claims": {"x": {"pane": "%10", "launch": "t2", "claims": [{"id": "t6", "number": 6, "status": "pending", "eligible": true}]}}, "candidates": [{"id": "t5", "number": 5, "priority": "P1", "size": "S", "workstream": null}, {"id": "t7", "number": "n", "priority": null, "size": null, "workstream": null}]}"##;
-    const HINT: &str = r##"["rotation:e65f7064ccc9de6786130a251d531628d93a090caa46d78403e6b436a6bcea6f", " Roadmap shortlist 5. Recheck --worker-next, review and release before --worker-refill and MCP /goal."]"##;
-    fn team() -> Vec<Worker> {
-        let headless = "headless-waiting";
-        let (mut w, mut x) = (
-            worker("w", "%3", headless, "t1"),
-            worker("x", "%10", headless, "t2"),
-        );
-        let mut y = worker("y", "%2", "codex", "t4");
-        (w.launch, w.activity, w.checkout) = (Some("L1".into()), "done", Some("current".to_json()));
-        (x.launch, x.activity) = (Some("L2".into()), "blocked");
-        (x.current, x.changed) = (Some("t3".into()), 5.0);
-        (y.launch, y.activity, y.brief) = (Some("L4".into()), "running", "[Edge fix] do it".into());
-        vec![w, x, y, worker("z", "%11", "stub", "t9")]
-    }
-    #[test]
-    fn a_review_sample_and_its_prompts_match() {
-        let (_dir, service) = service();
         let (data, team) = (strict_json(RELAY).unwrap(), team());
         let [state, rows] = [0, 1].map(|at| match &data {
             Json::List(parts) => parts[at].clone(),
@@ -2852,32 +2887,10 @@ mod tests {
         ];
         let checks = checks.map(|text| (String::new(), text.to_owned()));
         assert_eq!(compact_checks(&checks), "Review idle %1,%2. %3 5m-receipt-pending. 2 waiting for head. completion review. %9 15m-verify-delivery. Check oldest ID with recipient. Never replay or ack for peers. Verify tested output or blocker.");
-    }
 
-    /// Bytes from a hex text where `xx*N ` repeats one byte.
-    fn unpack(text: &str) -> Vec<u8> {
-        let (mut bytes, mut rest) = (Vec::new(), text);
-        while !rest.is_empty() {
-            let byte = u8::from_str_radix(&rest[..2], 16).unwrap();
-            rest = &rest[2..];
-            let mut count = 1;
-            if let Some(tail) = rest.strip_prefix('*') {
-                let (times, after) = tail.split_once(' ').unwrap();
-                (count, rest) = (times.parse().unwrap(), after);
-            }
-            bytes.resize(bytes.len() + count, byte);
-        }
-        bytes
-    }
-    /// Made by SQLite: 512-byte pages, one 700-byte body, and seven more rows only in the log.
-    const QUEUE: &str = "53514c69746520666f726d61742033000200020200402020000000020000000300*11 010000000400*11 0100*35 02002e9d980d00000001014a00014a00*220 813301071725250182297461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420696e7465676572207072696d617279206b65792c20626f647920746578742064656661756c742027612c2862272c202d2d206e6f74652c20780a207468726561645f696420746578742c20757064617465645f61745f6d7320696e74656765722c207072696d6172795f782074657874290d00000001012b00012b00*289 854a0107008b050f050078*199 0000000300*4 78*501 68018bcfe56be8";
-    const LOG: &str = "377f0682002de21800000200*4 01385e34ab00dda3a580ff614bdf7d15f00000000100*4 385e34ab00dda3a59ab7af778a4e2d9c53514c69746520666f726d61742033000200020200402020000000020000000700*11 010000000400*11 0100*35 02002e9d980d00000001014a00014a00*220 813301071725250182297461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420696e7465676572207072696d617279206b65792c20626f647920746578742064656661756c742027612c2862272c202d2d206e6f74652c20780a207468726561645f696420746578742c20757064617465645f61745f6d7320696e74656765722c207072696d6172795f782074657874290000000200*4 385e34ab00dda3a5861e9af8a5eb805e050000000301f100*4 0701fb01f601f100*69 8151020700831d0f010079*200 6f02854a0107008b050f050078*188 0000000606000000050400000004020000000400*4 385e34ab00dda3a5b5981b92238637be0d00000002005700012b005700*75 8151020700831d0f010079*200 6f02854a0107008b050f050078*199 000000030000000500*4 385e34ab00dda3a5e1e984e55d00baa10d00000002005800012c005800*76 8151040700831d0f010079*200 6f048151030700831d0f010079*200 6f030000000600*4 385e34ab00dda3a554eb9f4095fb2a410d00000002005800012c005800*76 8151060700831d0f010079*200 6f068151050700831d0f010079*200 6f050000000700000007385e34ab00dda3a5be35e53aaf28ec880d00000001012c00012c00*290 8151070700831d0f010079*200 6f070000000700000007385e34ab00dda3a58bae68409e884c770d00000002011b00012c011b00*271 0f0906000f0f050f6e68018bcfe573b87a8151070700831d0f010079*200 6f07";
-    #[test]
-    fn the_clients_queue_is_read_through_its_log() {
         let sql = "create table q(a text default ',(', /* b, */ [B] int, -- c,\n c int)";
         assert_eq!(column_index(sql, "b"), Some(1));
         assert_eq!(column_index(sql, "c"), Some(2));
-        let (dir, _service) = service();
         let busy = |thread, before| queued_in(dir.path(), thread, before).unwrap();
         assert!(!busy("h", None));
         let path = dir.path().join("queue_1.sqlite");
@@ -2910,6 +2923,10 @@ mod tests {
             fs::remove_file(dir.path().join("queue_1.sqlite-wal")).ok();
             assert!(!busy("h", None), "{size}");
         }
+
+        // The shared fixture's relay directory is open to others.
+        let refused = service.run(true, false).unwrap_err().to_string();
+        assert_eq!(refused, "private relay directory required");
     }
 
     /// A private tmux server with the head in %0; dropping it ends the server.
@@ -3021,33 +3038,35 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         }
     }
 
-    #[test]
     fn only_an_idle_empty_pane_of_this_head_is_typed_into() {
         let mut desk = Desk::new();
-        let team = [
-            desk.client("idle", "%1", ["ready", "", ""]),
-            desk.client("ghost", "%2", ["ready", "", "ghost"]),
-            desk.client("busy", "%3", ["esc to interrupt", "", ""]),
-            desk.client("draft", "%4", ["ready", "operator text", ""]),
-            desk.client("foreign", "%5", ["ready", "", ""]),
-            desk.client("scroll", "%6", ["ready", "", ""]),
+        // Client; status line, typed text, mode; why it is skipped, if it is.
+        let cases = [
+            ("idle", ["ready", "", ""], ""),
+            ("ghost", ["ready", "", "ghost"], ""),
+            ("busy", ["esc to interrupt", "", ""], "busy"),
+            ("draft", ["ready", "operator text", ""], "input-not-empty"),
+            ("foreign", ["ready", "", ""], "not-owned"),
+            ("scroll", ["ready", "", ""], "mode"),
         ];
+        let mut team = Vec::new();
+        for (at, (id, shape, _)) in cases.into_iter().enumerate() {
+            team.push(desk.client(id, &format!("%{}", at + 1), shape));
+        }
         desk.tag("%5", &[("@mios-workspace-worker", "%99")]);
         desk.service.tm(&["copy-mode", "-t", "%6"]).unwrap();
-        let mail = ["idle", "ghost", "busy", "draft", "foreign", "scroll"].map(|id| ("h", id));
+        let mail = cases.map(|(id, ..)| ("h", id));
+        let (skipped, woken) = cases
+            .into_iter()
+            .partition::<Vec<_>, _>(|case| !case.2.is_empty());
         desk.serve(&team, &mail, 1000);
-        for id in ["idle", "ghost"] {
+        for (id, ..) in woken {
             assert_eq!(desk.log(id, 1), ["Read your inbox."], "{id}");
             assert_eq!(desk.rows(id), ["wake-attempt", "wake-submitted"], "{id}");
         }
         // A skipped pane is journalled once per reason, not on every pass.
         desk.serve(&team, &mail, 1005);
-        for (id, reason) in [
-            ("busy", "busy"),
-            ("draft", "input-not-empty"),
-            ("foreign", "not-owned"),
-            ("scroll", "mode"),
-        ] {
+        for (id, _, reason) in skipped {
             assert_eq!(desk.rows(id), [format!("wake-skipped {reason}")], "{id}");
             assert!(!desk.dir.path().join(id).exists(), "{id}");
         }
@@ -3055,32 +3074,21 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    #[test]
     fn unanswered_wakes_stop_and_the_head_is_told_once_even_after_a_restart() {
         let mut desk = Desk::new();
         let team = [desk.client("deaf", "%1", ["ready", "", ""])];
         let mail = [("h", "deaf")];
         let mark = |desk: &Desk| {
-            let ask = [
-                "show-options",
-                "-pqv",
-                "-t",
-                "%1",
-                "@mios-workspace-undeliverable",
-            ];
+            let ask = "show-options -pqv -t %1 @mios-workspace-undeliverable";
+            let ask: Vec<_> = ask.split(' ').collect();
             desk.service.tm(&ask).unwrap().trim().to_owned()
         };
         for now in [1000, 1050, 1120, 1240] {
             desk.serve(&team, &mail, now);
         }
         assert_eq!(desk.log("deaf", 2), ["Read your inbox."; 2]);
-        let told = [
-            "wake-attempt",
-            "wake-submitted",
-            "wake-attempt",
-            "wake-submitted",
-            "undeliverable unanswered",
-        ];
+        let wake = ["wake-attempt", "wake-submitted"];
+        let told = [&wake[..], &wake, &["undeliverable unanswered"]].concat();
         assert_eq!(desk.rows("deaf"), told);
         assert_eq!(mark(&desk), "unanswered");
         assert!(desk.service.head_alive());
@@ -3103,7 +3111,6 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         assert_eq!(mark(&desk), "");
     }
 
-    #[test]
     fn captions_follow_the_assignment_and_only_in_bound_panes() {
         let desk = Desk::new();
         for pane in ["%1", "%2", "%3"] {
@@ -3114,15 +3121,10 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             w.slot.pane = pane.into();
         }
         let own = format!("{}:My name", cut(&sha("L1:t1"), 20));
-        desk.tag(
-            "%1",
-            &[
-                ("@mios-worker-launch-id", "L1"),
-                ("@mios-task-caption", &own),
-            ],
-        );
-        desk.tag("%2", &[("@mios-worker-launch-id", "other")]);
-        desk.tag("%3", &[("@mios-worker-launch-id", "L4")]);
+        desk.tag("%1", &[("@mios-task-caption", &own)]);
+        for (pane, launch) in [("%1", "L1"), ("%2", "other"), ("%3", "L4")] {
+            desk.tag(pane, &[("@mios-worker-launch-id", launch)]);
+        }
         let rows = strict_json(
             r#"[[], {"t4": {"id": "t4", "number": 4, "owner": "y", "title": "Task title"}}]"#,
         )
@@ -3137,93 +3139,28 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
                 .unwrap();
             rows.lines().map(str::to_owned).collect::<Vec<_>>()
         };
-        let before = names(&desk)[2].clone();
-        desk.service
-            .sync_titles("%0", "h", &team, &registry, &goal)
-            .unwrap();
-        let shown = names(&desk);
-        assert_eq!(shown[0], format!("{HEAD_TITLE}|waiting|{HEAD_TITLE}|"));
-        assert_eq!(shown[1], "My name|done|My name|My name");
-        assert_eq!(shown[2], before);
-        assert_eq!(shown[3], "Ship it|running|Ship it|Ship it");
+        let sync = |team: &[Worker], goal: &[Json]| {
+            let done = desk.service.sync_titles("%0", "h", team, &registry, goal);
+            done.unwrap();
+            names(&desk)
+        };
+        let shown = [
+            format!("{HEAD_TITLE}|waiting|{HEAD_TITLE}|"),
+            "My name|done|My name|My name".into(),
+            names(&desk)[2].clone(),
+            "Ship it|running|Ship it|Ship it".into(),
+        ];
+        assert_eq!(sync(&team, &goal), shown);
         // Without a goal the launch brief names it, and a handoff takes the task's title.
-        desk.service
-            .sync_titles("%0", "h", &team, &registry, &[])
-            .unwrap();
-        assert!(names(&desk)[3].starts_with("Edge fix|"));
+        assert!(sync(&team, &[])[3].starts_with("Edge fix|"));
         team[2].current = Some("task_4".into());
-        desk.service
-            .sync_titles("%0", "h", &team, &registry, &[])
-            .unwrap();
-        assert!(names(&desk)[3].starts_with("Task title|"));
+        assert!(sync(&team, &[])[3].starts_with("Task title|"));
         assert!(desk.service.head_alive());
         desk.service.tm(&["kill-server"]).unwrap();
         assert!(!desk.service.head_alive());
     }
 
-    #[test]
-    fn a_policy_that_cannot_hold_is_refused() {
-        for (from, to, text) in [
-            (
-                r#""poll_s": 5"#,
-                r#""poll_s": 0"#,
-                "invalid workspace dispatch intervals",
-            ),
-            (
-                r#""deliverable_s": 900"#,
-                r#""deliverable_s": 300"#,
-                "invalid workspace dispatch intervals",
-            ),
-            (
-                r#""relay""#,
-                r#""../relay""#,
-                "invalid workspace socket or relay directory",
-            ),
-            (
-                r#""relay""#,
-                r#"".""#,
-                "invalid workspace socket or relay directory",
-            ),
-            (
-                "Read your",
-                "Read\u{202e} your",
-                "invalid [mcp.tmux.workspace.dispatch] wake policy",
-            ),
-            (
-                r#""type""#,
-                r#""shell""#,
-                "invalid [mcp.tmux.workspace.dispatch] wake policy",
-            ),
-            (
-                "{panes}",
-                "",
-                "invalid [mcp.tmux.workspace.dispatch] wake policy",
-            ),
-            (
-                r#""would you like""#,
-                r#""""#,
-                "invalid [mcp.tmux.workspace.feed].idle_prompt or dispatch.busy_markers",
-            ),
-        ] {
-            assert_ne!(DATA.replace(from, to), DATA);
-            let data = strict_json(&DATA.replace(from, to)).unwrap();
-            let refused = Service::new(&data, Path::new("/x")).err().unwrap();
-            assert_eq!(refused.to_string(), text);
-        }
-        let (dir, service) = service();
-        assert_eq!(
-            service.run(true, false).unwrap_err().to_string(),
-            "private relay directory required"
-        );
-        drop(dir);
-    }
-
-    #[test]
     fn a_self_started_service_keeps_every_message_in_its_private_log() {
-        if env("MIOS_WSD_CHILD").is_some() {
-            assert_eq!(main(&[NAME.into(), "--self-exit".into()]), 1);
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let toml = dir.path().join("mios.toml");
         let vendor = concat!(
@@ -3231,17 +3168,6 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             "/../../../usr/share/mios/mios.toml"
         );
         fs::write(&toml, "[mcp.agents]\nstate_directory = \"a/relay\"\n").unwrap();
-        let start = || {
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "--nocapture", "front::wsd::tests::a_self_started_service_keeps_every_message_in_its_private_log"])
-                .env("MIOS_WSD_CHILD", "1")
-                .env("XDG_STATE_HOME", dir.path())
-                .env("MIOS_VENDOR_TOML", vendor)
-                .env("MIOS_HOST_TOML", dir.path().join("absent"))
-                .env("MIOS_USER_TOML", &toml)
-                .output()
-                .unwrap()
-        };
         let state = dir.path().join("a/relay");
         DirBuilder::new()
             .mode(0o700)
@@ -3249,12 +3175,34 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             .create(&state)
             .unwrap();
         fs::write(state.join("workspace-delivery.jsonl"), "{\"at\"").unwrap();
-        let done = start();
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture", LIVE])
+            .env("MIOS_WSD_CHILD", "1")
+            .env("XDG_STATE_HOME", dir.path())
+            .env("MIOS_VENDOR_TOML", vendor)
+            .env("MIOS_HOST_TOML", dir.path().join("absent"))
+            .env("MIOS_USER_TOML", &toml)
+            .output()
+            .unwrap();
         let log = state.join("workspace-delivery.log");
         let said = fs::read_to_string(&log).unwrap();
         assert!(done.status.success(), "{said}{}", text(&done.stderr));
         assert!(said.contains(&format!("{NAME}: delivery journal unreadable: ")));
         assert!(!text(&done.stderr).contains("journal"));
         assert_eq!(fs::metadata(&log).unwrap().mode() & 0o777, 0o600);
+    }
+
+    const LIVE: &str = "front::wsd::tests::a_live_service_wakes_names_and_logs";
+    /// Starts itself again, by name and with MIOS_WSD_CHILD, as the service with its own environment.
+    #[test]
+    fn a_live_service_wakes_names_and_logs() {
+        if env("MIOS_WSD_CHILD").is_some() {
+            assert_eq!(main(&[NAME.into(), "--self-exit".into()]), 1);
+            return;
+        }
+        only_an_idle_empty_pane_of_this_head_is_typed_into();
+        unanswered_wakes_stop_and_the_head_is_told_once_even_after_a_restart();
+        captions_follow_the_assignment_and_only_in_bound_panes();
+        a_self_started_service_keeps_every_message_in_its_private_log();
     }
 }
