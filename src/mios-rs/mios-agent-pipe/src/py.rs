@@ -177,11 +177,32 @@ fn ordered(value: &Value) -> Json {
 
 /// `json.dumps(value)`: ", " and ": " separators, non-ASCII escaped.
 pub fn dumps(value: &Value) -> String {
-    ordered(value).dumps(false, true)
+    text_of(value, true)
 }
 /// `json.dumps(value, ensure_ascii=False)`
 pub fn dumps_utf8(value: &Value) -> String {
-    ordered(value).dumps(false, false)
+    text_of(value, false)
+}
+/// Kept apart from `Json`, whose integers stop at i64::MAX.
+fn text_of(value: &Value, ascii: bool) -> String {
+    match value {
+        Value::Number(n) if n.as_i64().is_none() && n.is_u64() => n.to_string(),
+        Value::Array(rows) => {
+            let rows: Vec<_> = rows.iter().map(|row| text_of(row, ascii)).collect();
+            format!("[{}]", rows.join(", "))
+        }
+        Value::Object(rows) => {
+            let pair = |(key, row): (&String, &Value)| {
+                let key = Json::Str(key.clone()).dumps(false, ascii);
+                format!("{key}: {}", text_of(row, ascii))
+            };
+            format!(
+                "{{{}}}",
+                rows.iter().map(pair).collect::<Vec<_>>().join(", ")
+            )
+        }
+        leaf => ordered(leaf).dumps(false, ascii),
+    }
 }
 /// Every other json.dumps form: `py::json(value).compact(sort, ascii)`, `.dumps(sort, ascii)`, `.pretty(indent, sort, ascii)`.
 pub fn json(value: &Value) -> Json {
@@ -252,6 +273,10 @@ mod tests {
         assert_eq!(
             dumps(&v),
             r#"{"b": [1, 2.0, null, true], "a": "it's\n", "q": "\u00e9"}"#
+        );
+        assert_eq!(
+            dumps(&json!([12345678901234567890u64, {}, [], {"é": -1}])),
+            r#"[12345678901234567890, {}, [], {"\u00e9": -1}]"#
         );
         assert_eq!(
             (head("éab", 2), tail("éab", 2), tail("a", 5)),
