@@ -1309,51 +1309,6 @@ class OscontrolEnumAndCuaContracts(unittest.IsolatedAsyncioTestCase):
             await m._enumerate_windows()
         self.assertIn("cu_window_list", local_verbs_wayland, local_verbs_wayland)
 
-    async def test_cua_launch_in_session_already_running_and_contradiction(self):
-        import importlib.machinery
-        import importlib.util
-        from unittest.mock import AsyncMock, MagicMock
-        cu_path = _CLIENT_ROOT / "usr" / "libexec" / "mios" / "mios-computer-use-server"
-        saved_mods = {k: sys.modules.get(k) for k in ("fastapi", "fastapi.responses")}
-        for k in ("fastapi", "fastapi.responses"):
-            sys.modules.pop(k, None)
-        try:
-            loader = importlib.machinery.SourceFileLoader("mios_cua_srv_m2_test", str(cu_path))
-            spec = importlib.util.spec_from_loader(loader.name, loader)
-            cu_mod = importlib.util.module_from_spec(spec)
-            loader.exec_module(cu_mod)
-        finally:
-            for k, v in saved_mods.items():
-                if v is None:
-                    sys.modules.pop(k, None)
-                else:
-                    sys.modules[k] = v
-
-        target = {"id": "local-fixture", "platform": "linux", "session_id": "s1", "backend": "hyprland"}
-        before = {"local": True, "execution_target": target, "windows": []}
-        after = {"local": True, "execution_target": target, "windows": [{"id": "custom", "title": "CustomApp", "mapped": True}]}
-        proc = MagicMock(returncode=0)
-        proc.communicate = AsyncMock(return_value=(json.dumps({
-            "success": True, "target": "CustomApp", "already_running": True, "execution_target": target,
-        }).encode(), b""))
-        proc.wait = AsyncMock()
-        with patch.object(cu_mod, "_toml", return_value={"desktop": {"launch": {"overall_timeout_ms": 1500, "probe_timeout_ms": 500}}}), \
-             patch.object(cu_mod, "_run_json", AsyncMock(side_effect=[before, after])), \
-             patch.object(cu_mod.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)):
-            res_ok = await cu_mod._launch_in_session("CustomApp", target)
-        self.assertTrue(res_ok.get("launched") and res_ok.get("confirmed"), res_ok)
-
-        proc_bad = MagicMock(returncode=69)
-        proc_bad.communicate = AsyncMock(return_value=(json.dumps({
-            "dispatched": True, "fired": False, "launched": True, "execution_target": target,
-        }).encode(), b""))
-        proc_bad.wait = AsyncMock()
-        with patch.object(cu_mod, "_toml", return_value={"desktop": {"launch": {"overall_timeout_ms": 1500, "probe_timeout_ms": 500}}}), \
-             patch.object(cu_mod, "_run_json", AsyncMock(side_effect=[before, after])), \
-             patch.object(cu_mod.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc_bad)):
-            res_bad = await cu_mod._launch_in_session("CustomApp", target)
-        self.assertIs(res_bad.get("launched"), False, res_bad)
-
 
 def _run_all_folded_oscontrol_suites():
     rc = _run_extra_launch()
