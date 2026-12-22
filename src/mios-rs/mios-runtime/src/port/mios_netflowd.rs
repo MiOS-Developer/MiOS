@@ -7,6 +7,7 @@ use crate::{
     },
     support::{at, config, run, standard_flags, Json, Outcome},
 };
+use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -29,7 +30,7 @@ fn say(text: &str) {
 }
 
 const BLOCK_SIZE: u64 = 1024 * 1024;
-const DELTA_USAGE: &str = "usage: mios-oci-delta-apply [-h] [--key KEY] old_dir new_dir in_tar";
+const DELTA_USAGE: &str = "usage: mios-oci-delta-apply [-h] --key KEY old_dir new_dir in_tar";
 const DELTA_HELP: &str = "
 Apply a block-level delta to an OCI directory
 
@@ -40,7 +41,7 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
-  --key KEY   Public key for SEC-03 signature verification";
+  --key KEY   PEM file with the Ed25519 public key the bundle must be signed with";
 
 #[derive(serde::Deserialize)]
 struct Manifest {
@@ -59,19 +60,12 @@ enum Block {
     Copy {
         source: PathBuf,
         index: u64,
-        #[serde(default, deserialize_with = "given")]
-        sha256: Option<String>,
+        sha256: String,
     },
     Data {
         file: PathBuf,
-        #[serde(default, deserialize_with = "given")]
-        sha256: Option<String>,
+        sha256: String,
     },
-}
-
-/// A sum that is there has to be one: a null is refused, never read as "nothing to check".
-fn given<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
-    serde::Deserialize::deserialize(from).map(Some)
 }
 
 fn hex(digest: Sha256) -> String {
@@ -129,7 +123,42 @@ fn unpacked(path: &Path) -> Outcome<Vec<u8>> {
     }
 }
 
-fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outcome<()> {
+/// What comes before the 32 key bytes in an Ed25519 SubjectPublicKeyInfo.
+const SPKI: [u8; 12] = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0];
+
+fn public_key(path: &str) -> Outcome<ed25519_dalek::VerifyingKey> {
+    let text = fs::read_to_string(path).map_err(|e| format!("public key {path}: {e}"))?;
+    let bytes: Option<[u8; 32]> = (|| {
+        let body = text
+            .trim()
+            .strip_prefix("-----BEGIN PUBLIC KEY-----")?
+            .strip_suffix("-----END PUBLIC KEY-----")?;
+        let body: String = body.split_whitespace().collect();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .ok()?;
+        der.strip_prefix(&SPKI)?.try_into().ok()
+    })();
+    bytes
+        .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok())
+        .ok_or_else(|| format!("{path} is not a PEM Ed25519 public key").into())
+}
+
+fn check_signature(manifest: &[u8], signature: &Path, key: &str) -> Outcome<()> {
+    let key = public_key(key)?;
+    let signature = match fs::read(signature) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err("the delta bundle is not signed: it holds no signature.ed25519".into())
+        }
+        read => read.map_err(|e| format!("signature.ed25519: {e}"))?,
+    };
+    let signature = ed25519_dalek::Signature::from_slice(&signature)
+        .map_err(|_| "signature.ed25519 is not a raw 64-byte signature")?;
+    key.verify_strict(manifest, &signature)
+        .map_err(|_| "the signature does not match manifest.json and this public key".into())
+}
+
+fn apply_delta(old: &Path, new: &Path, bundle: &str, key: &str) -> Outcome<()> {
     say(&format!("Extracting delta bundle {bundle}..."));
     let work = tempfile::tempdir()?;
     let status = Command::new("tar")
@@ -145,27 +174,21 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
 
     let mut text = Vec::new();
     open(&work.path().join("manifest.json"))?.read_to_end(&mut text)?;
-    if let Some(key) = key {
-        let Ok(expected) = fs::read_to_string(work.path().join("signature.sha256")) else {
-            return Err(
-                "Missing signature.sha256 in delta bundle, but verification is required.".into(),
-            );
-        };
-        let (expected, actual) = (
-            expected.trim(),
-            hex(Sha256::new().chain_update(&text).chain_update(key)),
-        );
-        if actual != expected {
-            return Err(format!(
-                "Signature mismatch! Tampering detected. Expected {expected}, got {actual}"
-            )
-            .into());
-        }
-        say("Signature verified against trusted chain.");
-    }
+    check_signature(&text, &work.path().join("signature.ed25519"), key)?;
+    say("The signature matches the public key.");
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|e| format!("manifest.json: {e}"))?;
 
+    // Every path is checked before the first byte is written.
+    for (name, file) in &manifest.files {
+        inside(new, name)?;
+        for block in &file.blocks {
+            match block {
+                Block::Copy { source, .. } => inside(old, source)?,
+                Block::Data { file, .. } => inside(work.path(), file)?,
+            };
+        }
+    }
     say("Reconstructing new OCI layout...");
     fs::create_dir_all(new)?;
     for (name, file) in &manifest.files {
@@ -192,10 +215,7 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
                     "data",
                 ),
             };
-            if sha256
-                .as_ref()
-                .is_some_and(|sum| *sum != hex(Sha256::new().chain_update(&bytes)))
-            {
+            if *sha256 != hex(Sha256::new().chain_update(&bytes)) {
                 return Err(format!(
                     "Block hash mismatch for {operation} operation in {}",
                     name.display()
@@ -206,11 +226,12 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
             size += bytes.len() as u64;
         }
         if size != file.size {
-            eprintln!(
-                "WARNING: File {} size mismatch. Expected {}, got {size}",
+            return Err(format!(
+                "File {} size mismatch. Expected {}, got {size}",
                 name.display(),
                 file.size
-            );
+            )
+            .into());
         }
     }
     say(&format!(
@@ -221,7 +242,7 @@ fn apply_delta(old: &Path, new: &Path, bundle: &str, key: Option<&str>) -> Outco
 }
 
 /// The three paths and the key. As argparse does, a word that starts with "-" and has no space is an option.
-fn delta_arguments(args: &[String]) -> Result<(Vec<&str>, Option<&str>), String> {
+fn delta_arguments(args: &[String]) -> Result<(Vec<&str>, &str), String> {
     let option = |word: &str| word.len() > 1 && word.starts_with('-') && !word.contains(' ');
     let (mut paths, mut key, mut unknown) = (Vec::new(), None, Vec::new());
     let mut words = args.iter().map(String::as_str);
@@ -238,10 +259,14 @@ fn delta_arguments(args: &[String]) -> Result<(Vec<&str>, Option<&str>), String>
         }
     }
     let wanted = ["old_dir", "new_dir", "in_tar"];
-    if paths.len() < wanted.len() {
-        let missing = wanted[paths.len()..].join(", ");
-        return Err(format!("the following arguments are required: {missing}"));
+    let mut missing = wanted[paths.len().min(wanted.len())..].to_vec();
+    if key.is_none() {
+        missing.push("--key");
     }
+    let (Some(key), true) = (key, missing.is_empty()) else {
+        let missing = missing.join(", ");
+        return Err(format!("the following arguments are required: {missing}"));
+    };
     unknown.extend(paths.drain(wanted.len()..));
     if !unknown.is_empty() {
         return Err(format!("unrecognized arguments: {}", unknown.join(" ")));
@@ -265,8 +290,6 @@ fn delta_main(args: &[String]) -> i32 {
             return 2;
         }
     };
-    // An empty key asks for no verification.
-    let key = key.filter(|key| !key.is_empty());
     match apply_delta(Path::new(paths[0]), Path::new(paths[1]), paths[2], key) {
         Ok(()) => 0,
         Err(e) => {
@@ -682,29 +705,42 @@ mod tests {
         assert_ne!(echo, 0);
     }
 
-    /// Packs `manifest` with one raw data block "hi\n" and, unless None, a signature file.
-    fn bundle(folder: &Path, manifest: &str, signature: Option<&str>) -> String {
+    fn pack(folder: &Path) -> String {
+        let tar = folder.join("d.tar").to_string_lossy().into_owned();
+        let args = ["-cf", &tar, "-C"].map(str::to_owned);
+        let mut pack = Command::new("tar");
+        pack.args(args).arg(folder.join("bundle")).arg(".");
+        assert!(pack.status().unwrap().success());
+        tar
+    }
+
+    /// Packs `manifest` with one raw data block "hi\n" and, unless None, a signature.
+    fn bundle(folder: &Path, manifest: &str, signature: Option<&[u8]>) -> String {
         let from = folder.join("bundle");
         let _ = fs::remove_dir_all(&from);
         fs::create_dir_all(from.join("data")).unwrap();
         fs::write(from.join("manifest.json"), manifest).unwrap();
         fs::write(from.join("data/d0"), "hi\n").unwrap();
-        if let Some(text) = signature {
-            fs::write(from.join("signature.sha256"), text).unwrap();
+        if let Some(bytes) = signature {
+            fs::write(from.join("signature.ed25519"), bytes).unwrap();
         }
-        let tar = folder.join("d.tar").to_string_lossy().into_owned();
-        assert!(Command::new("tar")
-            .args(["-cf", &tar, "-C"])
-            .arg(from)
-            .arg(".")
-            .status()
-            .unwrap()
-            .success());
-        tar
+        pack(folder)
+    }
+
+    /// Writes the public half of a fixed test key as PEM; returns its path and the private half.
+    fn key_pair(folder: &Path, seed: u8) -> (String, ed25519_dalek::SigningKey) {
+        let private = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let der = [&SPKI[..], private.verifying_key().as_bytes()].concat();
+        let body = base64::engine::general_purpose::STANDARD.encode(der);
+        let path = folder.join(format!("{seed}.pub"));
+        let pem = format!("-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----\n");
+        fs::write(&path, pem).unwrap();
+        (path.to_string_lossy().into_owned(), private)
     }
 
     #[test]
-    fn a_delta_is_rebuilt_only_from_blocks_that_match() {
+    fn a_delta_is_rebuilt_only_when_signed_and_whole() {
+        use ed25519_dalek::Signer;
         let folder = tempfile::tempdir().unwrap();
         let (old, new) = (folder.path().join("old"), folder.path().join("new"));
         fs::create_dir_all(old.join("a")).unwrap();
@@ -717,69 +753,134 @@ mod tests {
                 r#"{{"files":{{"{name}":{{"size":4,"blocks":[{{"type":"copy","source":"{source}","index":1,"sha256":"{sum}"}}]}}}}}}"#
             )
         };
-        let apply = |tar: &str, key| apply_delta(&old, &new, tar, key).map_err(|e| e.to_string());
+        let (key, private) = key_pair(folder.path(), 1);
+        let (other, _) = key_pair(folder.path(), 2);
+        let apply = |tar: &str, key: &str| {
+            let _ = fs::remove_dir_all(&new);
+            apply_delta(&old, &new, tar, key).map_err(|e| e.to_string())
+        };
+        let refused = |tar: &str, key: &str, why: &str| {
+            let said = apply(tar, key).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        };
+        let signed = |text: &str| {
+            let signature = private.sign(text.as_bytes()).to_bytes();
+            bundle(folder.path(), text, Some(&signature))
+        };
 
         let good = manifest("b/y", "a/x", &sum);
-        let signature = hex(Sha256::new().chain_update(&good).chain_update("K"));
-        let tar = bundle(folder.path(), &good, Some(&format!("{signature}\n")));
-        apply(&tar, Some("K")).unwrap();
+        apply(&signed(&good), &key).unwrap();
         assert_eq!(fs::read(new.join("b/y")).unwrap(), b"tail");
-        assert!(apply(&tar, Some("other"))
-            .unwrap_err()
-            .starts_with("Signature mismatch!"));
-        assert!(apply(&bundle(folder.path(), &good, None), Some("K"))
-            .unwrap_err()
-            .starts_with("Missing signature"));
 
-        let wrong = bundle(folder.path(), &manifest("b/y", "a/x", "00"), None);
-        assert_eq!(
-            apply(&wrong, None).unwrap_err(),
-            "Block hash mismatch for copy operation in b/y"
-        );
-        let null = good.replace(&format!("\"{sum}\""), "null");
-        assert!(apply(&bundle(folder.path(), &null, None), None)
-            .unwrap_err()
-            .starts_with("manifest.json: "));
-        for (name, source) in [("../out", "a/x"), ("/out", "a/x"), ("b/y", "../old/a/x")] {
-            let tar = bundle(folder.path(), &manifest(name, source, &sum), None);
-            assert!(apply(&tar, None)
-                .unwrap_err()
-                .contains("outside its directory"));
+        let tar = signed(&good);
+        refused(&tar, &other, "does not match");
+        refused(&tar, "/nonexistent.pub", "/nonexistent.pub");
+        refused(&tar, "", "public key");
+        let private_file = folder.path().join("wrong.pem");
+        fs::write(&private_file, "-----BEGIN PRIVATE KEY-----\nAAAA\n").unwrap();
+        refused(&tar, private_file.to_str().unwrap(), "not a PEM Ed25519");
+        let signature = private.sign(good.as_bytes()).to_bytes();
+        for (text, signature, why) in [
+            (good.as_str(), None, "not signed"),
+            (good.as_str(), Some(&signature[..63]), "64-byte"),
+            // One byte more than what was signed.
+            (&format!("{good}\n"), Some(&signature[..]), "does not match"),
+        ] {
+            refused(&bundle(folder.path(), text, signature), &key, why);
+            assert!(!new.exists());
         }
+
+        refused(
+            &signed(&manifest("b/y", "a/x", "00")),
+            &key,
+            "Block hash mismatch for copy operation in b/y",
+        );
+        let no_sum = good.replace(&format!(",\"sha256\":\"{sum}\""), "");
+        assert_ne!(no_sum, good);
+        refused(&signed(&no_sum), &key, "missing field `sha256`");
+        refused(
+            &signed(&good.replace("\"size\":4", "\"size\":5")),
+            &key,
+            "size mismatch. Expected 5, got 4",
+        );
+        for (name, source) in [
+            ("../out", "a/x"),
+            ("/out", "a/x"),
+            ("", "a/x"),
+            ("b/y", "../old/a/x"),
+            ("b/y", "/etc/passwd"),
+            ("b/y", ""),
+        ] {
+            refused(
+                &signed(&manifest(name, source, &sum)),
+                &key,
+                "outside its directory",
+            );
+            assert!(!new.exists());
+        }
+        signed(&good);
         std::os::unix::fs::symlink("d0", folder.path().join("bundle/data/link")).unwrap();
-        let from = folder.path().join("bundle");
-        assert!(Command::new("tar")
-            .args(["-cf", &tar, "-C"])
-            .arg(from)
-            .arg(".")
-            .status()
-            .unwrap()
-            .success());
-        assert!(apply(&tar, None).unwrap_err().contains("link"));
-        assert!(apply("/nonexistent.tar", None).is_err());
+        refused(&pack(folder.path()), &key, "link");
+        assert!(apply("/nonexistent.tar", &key).is_err());
+    }
+
+    #[test]
+    fn keys_and_signatures_of_openssl_are_accepted() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
+        let (private, public, signature) = (path("k.pem"), path("k.pub"), path("sig"));
+        let manifest = r#"{"files":{}}"#;
+        fs::write(path("m"), manifest).unwrap();
+        for args in [
+            &["genpkey", "-algorithm", "ed25519", "-out", &private][..],
+            &["pkey", "-in", &private, "-pubout", "-out", &public],
+            &[
+                "pkeyutl",
+                "-sign",
+                "-inkey",
+                &private,
+                "-rawin",
+                "-in",
+                &path("m"),
+                "-out",
+                &signature,
+            ],
+        ] {
+            assert!(Command::new("openssl")
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let signature = Path::new(&signature);
+        check_signature(manifest.as_bytes(), signature, &public).unwrap();
+        assert!(check_signature(b"{}", signature, &public).is_err());
     }
 
     #[test]
     fn arguments_are_read_as_argparse_reads_them() {
         let read = |line: &[&str]| {
             let args: Vec<_> = line.iter().map(|word| word.to_string()).collect();
-            delta_arguments(&args).map(|(paths, key)| (paths.join(" "), key.map(str::to_owned)))
+            delta_arguments(&args).map(|(paths, key)| (paths.join(" "), key.to_owned()))
         };
-        let key = |text: &str| Ok(("a b c".to_owned(), Some(text.to_owned())));
-        assert_eq!(read(&["a", "b", "c"]), Ok(("a b c".into(), None)));
+        let key = |text: &str| Ok(("a b c".to_owned(), text.to_owned()));
         assert_eq!(read(&["--key=-k", "a", "b", "c"]), key("-k"));
-        assert_eq!(
-            read(&["a", "b", "c", "--key", "-----BEGIN PUBLIC KEY-----\n"]),
-            key("-----BEGIN PUBLIC KEY-----\n")
-        );
+        assert_eq!(read(&["a", "b", "c", "--key", "/k.pub"]), key("/k.pub"));
         for (line, why) in [
             (
                 &["a", "b"][..],
-                "the following arguments are required: in_tar",
+                "the following arguments are required: in_tar, --key",
             ),
-            (&["a", "b", "c", "d"], "unrecognized arguments: d"),
             (
-                &["a", "b", "c", "--key", "-----BEGIN", "PUBLIC"],
+                &["a", "b", "c"],
+                "the following arguments are required: --key",
+            ),
+            (
+                &["--key=k", "a", "b", "c", "d"],
+                "unrecognized arguments: d",
+            ),
+            (
+                &["a", "b", "c", "--key", "-k"],
                 "argument --key: expected one argument",
             ),
         ] {
