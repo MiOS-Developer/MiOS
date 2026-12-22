@@ -1,7 +1,13 @@
 // AI-hint: Posts one Discord channel message or DM with an honest JSON result, and refreshes the CDI specs when an eGPU or accelerator is plugged or unplugged.
 // AI-related: /etc/mios/hermes/discord.env, usr/lib/udev/rules.d/99-mios-egpu.rules, usr/libexec/mios/mios-cdi-gen, usr/libexec/mios/mios-scheduled-research
 use crate::support::{http, quiet_pipe, Json, Outcome};
-use std::{ffi::CString, io::Write, path::Path, process::Command, time::Duration};
+use std::{
+    ffi::CString,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 pub const TOOLS: &[crate::Tool] = &[
     ("mios-discord-send", discord_send),
@@ -396,6 +402,7 @@ fn hotplug(
     devpath: &str,
     sys: &Path,
     cdi_gen: &Path,
+    run: &[&str],
     dry_run: bool,
 ) -> Outcome<Json> {
     let device = sys.join(devpath.trim_start_matches('/'));
@@ -410,7 +417,7 @@ fn hotplug(
     let mut result = Json::Null;
     if executable(cdi_gen) {
         let mode = if dry_run { "--dry-run" } else { "--json" };
-        let done = Command::new(cdi_gen).arg(mode).output()?;
+        let done = Command::new(cdi_gen).args(run).arg(mode).output()?;
         refreshed = done.status.success();
         result = if refreshed {
             let out = String::from_utf8_lossy(&done.stdout);
@@ -428,6 +435,19 @@ fn hotplug(
         ("cdi_result", result),
         ("dry_run", Json::Bool(dry_run)),
     ]))
+}
+
+/// The generator beside `program`, the installed one, or the copy in this binary (`miosd run`, in a checkout).
+/// A bare program name never means the current directory.
+fn generator(program: &str, installed: &str) -> (PathBuf, &'static [&'static str]) {
+    let beside = Path::new(program).with_file_name("mios-cdi-gen");
+    if program.contains('/') && beside.is_file() {
+        return (beside, &[]);
+    }
+    match std::env::current_exe() {
+        Ok(own) if !Path::new(installed).is_file() => (own, &["run", "mios-cdi-gen"]),
+        _ => (installed.into(), &[]),
+    }
 }
 
 fn egpu_hotplug(args: &[String]) -> i32 {
@@ -462,19 +482,14 @@ fn egpu_hotplug(args: &[String]) -> i32 {
         .filter(|path| !path.is_empty())
         .unwrap_or("/devices/pci0000:00/0000:00:01.0/0000:01:00.0");
 
-    // The generator beside this program, so a checkout uses its own; a bare name never means the current directory.
     let program = std::env::args().next().unwrap_or_default();
-    let beside = Path::new(&program).with_file_name("mios-cdi-gen");
-    let cdi_gen = if program.contains('/') && beside.is_file() {
-        beside
-    } else {
-        "/usr/libexec/mios/mios-cdi-gen".into()
-    };
+    let (cdi_gen, run) = generator(&program, "/usr/libexec/mios/mios-cdi-gen");
     let result = match hotplug(
         action,
         devpath,
         Path::new("/sys"),
         &cdi_gen,
+        run,
         args.last("--dry-run").is_some(),
     ) {
         Ok(result) => result,
@@ -653,7 +668,7 @@ mod tests {
         fs::write(device.join("driver_probe"), "").unwrap();
         let cdi_gen = root.path().join("cdi");
         let go = |action, dry_run| {
-            hotplug(action, "/devices/gpu", root.path(), &cdi_gen, dry_run).unwrap()
+            hotplug(action, "/devices/gpu", root.path(), &cdi_gen, &[], dry_run).unwrap()
         };
         assert_eq!(
             go("add", true).get("cdi_triggered"),
@@ -672,5 +687,21 @@ mod tests {
         assert_eq!(done.get("cdi_result"), Some(&text("cdi_gen_error: ")));
         fs::set_permissions(&cdi_gen, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(go("remove", false).get("cdi_result"), Some(&Json::Null));
+    }
+
+    #[test]
+    fn a_checkout_without_an_installed_generator_runs_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let beside = dir.path().join("mios-cdi-gen");
+        let program = dir.path().join("mios-egpu-hotplug").display().to_string();
+        let own = (
+            std::env::current_exe().unwrap(),
+            &["run", "mios-cdi-gen"][..],
+        );
+        assert_eq!(generator(&program, "/no/such/tool"), own);
+        assert_eq!(generator("mios-egpu-hotplug", "/no/such/tool"), own);
+        assert_eq!(generator(&program, "/bin/sh"), ("/bin/sh".into(), &[][..]));
+        fs::write(&beside, "").unwrap();
+        assert_eq!(generator(&program, "/bin/sh"), (beside, &[][..]));
     }
 }

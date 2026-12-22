@@ -543,6 +543,7 @@ mod tests {
         fs::rename(home.list(), &target).unwrap();
         std::os::unix::fs::symlink(&target, home.list()).unwrap();
         assert!(home.repair(active).is_err());
+        assert!(home.list().is_symlink());
         let user = target.metadata().unwrap().uid();
         assert!(read_regular(&target, user).is_ok());
         assert!(read_regular(&target, user + 1).is_err());
