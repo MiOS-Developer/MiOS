@@ -791,6 +791,7 @@ mod tests {
             ("worker", obj! { "paused" => true }),
             ("agent", obj! { "expires" => 100 }),
             ("agent", obj! { "closed" => true }),
+            ("agent", obj! { "paused" => true }),
             ("agent", obj! { "parent_agent_id" => "x" }),
         ] {
             let (worker, agent) = (
@@ -895,11 +896,23 @@ mod tests {
         );
         assert!(head[2].at("inputSchema.properties.token").is_none());
         assert_eq!((&head[1], &head[5]), (&tool(SELF), &tool("other")));
+        let bounds = ["online_only", "limit"].map(|key| {
+            let schema = head[3].at(&format!("inputSchema.properties.{key}"));
+            schema.unwrap().dumps(false, true)
+        });
+        assert_eq!(
+            bounds,
+            [
+                r#"{"type": "string", "enum": ["true", "false"]}"#,
+                r#"{"type": "string", "pattern": "^[1-9][0-9]{0,2}$"}"#
+            ]
+        );
         assert_eq!(
             head[7].at("inputSchema.properties.prepare.items.required"),
             Some(&arr!["worker", "task", "objective", "id", "action"])
         );
         assert_eq!(HEAD_ONLY_TOOLS, [head[6].s("name"), head[7].s("name")]);
+        assert_eq!(worker_rows(vec![tool(ADOPT)]), Ok(vec![]));
         let worker = worker_rows(rows()).unwrap();
         let names: Vec<_> = worker.iter().map(|row| row.s("name")).collect();
         assert_eq!(names, [SELF, "mios_agent_ack", "mios_agent_list", "other"]);

@@ -15,17 +15,6 @@ use std::{
     time::Duration,
 };
 
-/// Programs a launch runs; tests put stand-ins on PATH.
-pub const GENERATOR: &str = if cfg!(test) {
-    "mios-gen"
-} else {
-    "/usr/libexec/mios/mios-gen"
-};
-pub const AI_CONFIG: &str = if cfg!(test) {
-    "mios-ai-config"
-} else {
-    "/usr/bin/mios-ai-config"
-};
 const SERVER: &str = "/usr/libexec/mios/mios-mcp-server";
 const OWNED: &str = "mios-control";
 const MCP_ENV_VARS: &str = r#"env_vars = ["MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE", "TMUX", "TMUX_PANE", "MIOS_AGENT_RELAY_STATE", "MIOS_WORKER_LAUNCH_ID", "MIOS_AGENT_ROLE", "MIOS_AI_ENDPOINT", "MIOS_AI_MODEL"]"#;
@@ -45,8 +34,8 @@ pub fn project_agent_clients(home: Option<&Path>) -> Res<()> {
         &cli,
         &named("MIOS_AI_ENDPOINT", "MIOS_AI_ENDPOINT")?,
         &named("MIOS_AI_GATEWAY_MODEL", "MIOS_AI_AGENT_MODEL")?,
-        GENERATOR,
-        AI_CONFIG,
+        &native_helper("/usr/libexec/mios/mios-gen"),
+        &native_helper(AI_CONFIG),
     )?;
     // Skills are an aid; never block the agent's launch.
     if let Err(error) = project_agent_skills(&home, cli.get("skills"), &exports) {
@@ -60,8 +49,8 @@ fn project_clients(
     cli: &Json,
     endpoint: &str,
     model: &str,
-    generator: &str,
-    ai_config: &str,
+    generator: &Path,
+    ai_config: &Path,
 ) -> Res<()> {
     let interaction = || {
         let mut cmd = Command::new(generator);
@@ -149,7 +138,7 @@ fn project_clients(
         10,
         "Native local OpenCode projection failed",
     )?;
-    let projected = parse(Path::new(ai_config), &projected)?;
+    let projected = parse(ai_config, &projected)?;
     save(&path, prior.as_deref(), &dump(&projected)?)?;
 
     let path = home.join(".codex/config.toml");
@@ -628,8 +617,8 @@ mod tests {
             &cli,
             "http://127.0.0.1:1/v1",
             "m",
-            generator,
-            ai_config,
+            Path::new(generator),
+            Path::new(ai_config),
         )
     }
 
@@ -831,8 +820,12 @@ mod tests {
         ] {
             assert_eq!(names(dir), want, "{}", dir.display());
         }
-        let chosen = agents.join("dev-loop").read_link().unwrap();
-        assert_eq!(chosen, ours.join("dev-loop"));
+        for dir in [&agents, &claude] {
+            for (name, tree) in [("dev-loop", &ours), ("pipeline", &own)] {
+                let chosen = dir.join(name).read_link().unwrap();
+                assert_eq!(chosen, tree.join(name));
+            }
+        }
         assert!(!claude.join("verify").is_symlink());
         fs::remove_dir_all(ours.join("verify")).unwrap();
         project_agent_skills(&home, Some(&cfg), &exports).unwrap();

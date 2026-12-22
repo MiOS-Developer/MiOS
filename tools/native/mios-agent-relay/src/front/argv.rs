@@ -708,6 +708,14 @@ mod tests {
 ["claude", true, ["--remote-control", "/go"], ["--remote-control", "--model", "fable", "--effort", "high", "--append-system-prompt", "BRIEF", "/go"]],
 ["agy", true, ["-i", "fix", "models"], ["-i", "BRIEF\n\nOperator instruction:\nfix", "models"]],
 ["opencode", false, ["/tmp", "/go x"], ["/tmp", "--prompt", "/go x"]],
+["opencode", false, ["/tmp"], ["/tmp"]],
+["opencode", false, ["/go x"], ["--prompt", "/go x"]],
+["opencode", false, ["--model", "x", "/go x"], ["--model", "x", "--prompt", "/go x"]],
+["agy", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
+["gemini", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
+["copilot", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
+["gemini", false, ["--include-directories", "/tmp", "/go x"], ["--include-directories", "/tmp", "-i", "/go x"]],
+["gemini", false, ["--policy", "/tmp", "/go x"], ["--policy", "/tmp", "-i", "/go x"]],
 ["agy", false, ["--model", "x", "fix", "--mode", "y", "it"], ["--model", "x", "-i", "fix it", "--mode", "y"]],
 ["copilot", true, ["--interactive=/go x"], ["--interactive=/go x\n\nBRIEF"]],
 ["copilot", true, ["-i", "fix"], ["-i", "BRIEF\n\nOperator instruction:\nfix"]],
@@ -717,18 +725,69 @@ mod tests {
 ["agy", true, ["-v", "x"], ["-v", "x"]]
 ]"#;
 
+    /// With the shipped head. [CLI, is head, arguments, first words, runs of words that occur once, last words]
+    const SHIPPED: &str = r#"[
+["agy", true, [], ["-i", "BRIEF"], [], []],
+["claude", true, [], [], [["--remote-control"], ["--append-system-prompt", "BRIEF"]], []],
+["codex", true, [], [], [["BRIEF"]], []],
+["gemini", true, [], [], [["BRIEF"]], []],
+["opencode", true, [], [], [["BRIEF"]], []],
+["copilot", true, [], [], [["BRIEF"]], []],
+["agy", true, ["--remote-control"], ["--remote-control", "-i"], [["BRIEF"], ["--remote-control"]], []],
+["claude", true, ["--remote-control"], [], [["BRIEF"], ["--append-system-prompt"], ["--remote-control"]], []],
+["codex", true, ["--model", "o3"], [], [["BRIEF"], ["--model"], ["o3"]], []],
+["gemini", true, ["--model", "pro"], [], [["BRIEF"], ["--model"], ["pro"]], []],
+["opencode", true, ["--model", "local/x"], [], [["BRIEF"], ["--model"], ["local/x"]], []],
+["copilot", true, ["--allow-all"], [], [["BRIEF"], ["--allow-all"]], []],
+["agy", true, ["/go x"], [], [["-i", "/go x\n\nBRIEF"]], []],
+["agy", true, ["-i", "/go x"], [], [["-i", "/go x\n\nBRIEF"]], []],
+["gemini", true, ["/go x"], [], [["-i", "/go x\n\nBRIEF"]], []],
+["gemini", true, ["-i", "/go x"], [], [["-i", "/go x\n\nBRIEF"]], []],
+["copilot", true, ["/go x"], [], [["-i", "/go x\n\nBRIEF"]], []],
+["copilot", true, ["-i", "/go x"], [], [["-i", "/go x\n\nBRIEF"]], []],
+["opencode", true, ["/go x"], [], [["--prompt", "/go x\n\nBRIEF"]], []],
+["opencode", true, ["--prompt", "/go x"], [], [["--prompt", "/go x\n\nBRIEF"]], []],
+["codex", true, ["/go x"], ["--disable", "daemon_auto_start", "/go x\n\nBRIEF"], [], ["/go x\n\nBRIEF"]],
+["codex", true, ["--disable", "daemon_auto_start", "/go x"], ["--disable", "daemon_auto_start", "/go x\n\nBRIEF"], [["--disable"], ["daemon_auto_start"]], []],
+["agy", true, ["Fix plain bug"], ["-i", "BRIEF\n\nOperator instruction:\nFix plain bug"], [], []],
+["claude", true, ["/go x"], [], [["--append-system-prompt", "BRIEF"]], ["/go x"]],
+["claude", true, ["--append-system-prompt", "custom", "/go x"], [], [["--append-system-prompt"], ["--append-system-prompt", "custom"]], ["/go x"]],
+["claude", true, ["--add-dir", "/tmp", "/usr", "--tools", "Read", "Edit", "--remote-control", "/go x"], [], [["--remote-control"], ["--append-system-prompt"]], ["/go x"]],
+["claude", true, ["--remote-control", "my-session", "/go x"], ["--remote-control", "my-session"], [["--remote-control"], ["--append-system-prompt"]], ["/go x"]],
+["claude", true, ["--add-dir", "/tmp", "Fix it"], ["--add-dir", "/tmp"], [["--append-system-prompt"]], ["Fix it"]],
+["gemini", true, ["--include-directories", "/tmp", "/go x"], ["--include-directories", "/tmp", "-i", "/go x\n\nBRIEF"], [], []],
+["gemini", true, ["--policy", "FILE", "/go x"], ["--policy", "FILE", "-i", "/go x\n\nBRIEF"], [], []]
+]"#;
+    /// Launched as given, by a head and by a worker.
+    const UNCHANGED: &str = "agy|--prompt|headless
+agy|-p|headless
+agy|-v
+agy|remote-control
+gemini|--prompt|headless
+copilot|--prompt|headless
+claude|-p|headless
+claude|--help
+opencode|run|task
+codex|exec|task
+agy|--|--help
+agy|--|/go
+codex|-m|x|--|--help";
+
     /// [key of the head's table, value, why it is refused]
     const REFUSED: &str = r#"[
 ["prompt_file", ["x"], "prompt_file must be an absolute path"],
+["prompt_file", "relative.md", "prompt_file must be an absolute path"],
 ["relay_id_prefix", "Bad x", "relay_id_prefix is invalid"],
 ["prompt_args", {"agy": "{prompt}"}, "prompt_args.agy must be a list of strings"],
 ["prompt_args", ["-i"], "prompt_args must be a table"],
 ["launch_args", ["--x"], "launch_args must be a table"],
+["launch_args", {"agy": "--model x"}, "launch_args.agy must be a list of strings without {prompt}"],
 ["launch_args", {"agy": ["{prompt}"]}, "launch_args.agy must be a list of strings without {prompt}"]
 ]"#;
 
     #[test]
     fn launches_match_the_python_and_a_bad_head_is_refused() {
+        the_shipped_head_settings_seed_every_catalogued_cli();
         let root = tempfile::tempdir().unwrap();
         let stray = root.path().join("head.md");
         std::fs::write(&stray, " BRIEF\r\n").unwrap();
@@ -750,6 +809,56 @@ mod tests {
             ];
             let want = if is_head { &all[..] } else { &[] };
             assert_eq!(keys, want, "{name} {args:?}");
+        }
+
+        let prompts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../usr/share/mios/ai");
+        let prompts = std::fs::canonicalize(prompts).unwrap();
+        let file = prompts.join("head-orchestrator.md").display().to_string();
+        let shipped = vendor("mcp.tmux.workspace.head").with(&obj! { "prompt_file" => &file });
+        let brief = load_head_brief(&shipped).unwrap().unwrap();
+        for row in rows(SHIPPED) {
+            let (name, is_head) = (row[0].as_str().unwrap(), row[1].truthy());
+            let list = |list: &Json| -> Vec<String> {
+                let words = strings(list).unwrap().into_iter();
+                words
+                    .map(|w| w.replace("BRIEF", &brief).replace("FILE", &file))
+                    .collect()
+            };
+            let args = list(&row[2]);
+            let (argv, env) = launch(name, &args, &shipped, is_head).unwrap();
+            let marks = ["MIOS_AGENT_ROLE", "MIOS_HEAD_BRIEF_FILE"].map(|key| {
+                env.iter()
+                    .find(|row| row.0 == key)
+                    .map(|row| row.1.as_str())
+            });
+            assert_eq!(marks, [Some("head"), Some(&*file)], "{name} {args:?}");
+            assert!(
+                argv.starts_with(&list(&row[3])),
+                "{name} {args:?}: {argv:?}"
+            );
+            assert!(argv.ends_with(&list(&row[5])), "{name} {args:?}: {argv:?}");
+            let Json::List(runs) = &row[4] else {
+                panic!("not a list")
+            };
+            for run in runs {
+                let run = list(run);
+                let seen = argv
+                    .windows(run.len())
+                    .filter(|words| *words == run)
+                    .count();
+                assert_eq!(seen, 1, "{name} {args:?}: {run:?} in {argv:?}");
+            }
+        }
+        let folder = words("/tmp");
+        let briefed = launch("opencode", &folder, &shipped, true).unwrap().0;
+        assert_eq!(briefed, ["/tmp", "--prompt", &brief]);
+        for row in UNCHANGED.lines() {
+            let (name, args) = row.split_once('|').unwrap();
+            let args = words(args);
+            for is_head in [true, false] {
+                let argv = launch(name, &args, &shipped, is_head).unwrap().0;
+                assert_eq!(argv, args, "{row} {is_head}");
+            }
         }
 
         // The shared contract is filled in from MiOS.md, which the first row does not have.
@@ -806,6 +915,61 @@ mod tests {
         assert!(launch("agy", &fix, &odd, true).is_err(), "NUL in the path");
     }
 
+    /// Any catalogued CLI can be the head, and the shipped settings give each its brief.
+    fn the_shipped_head_settings_seed_every_catalogued_cli() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let vendor = from_toml(&toml::from_str(&text).unwrap());
+        let space = vendor.at("mcp.tmux.workspace").unwrap();
+        let mut head = space.get("head").unwrap().clone();
+        let file = root.join(head.s("prompt_file").trim_start_matches('/'));
+        let brief = std::fs::read_to_string(&file).unwrap().trim().to_owned();
+        head.put("prompt_file", file.display().to_string());
+        assert_eq!(head.s("role"), "orchestrator");
+        let tools = vendor.at("agent_cli").unwrap().list("tools");
+        let seeded = head.get("prompt_args").unwrap();
+        for (name, _) in seeded.rows() {
+            assert!(tools.iter().any(|row| row.s("name") == name), "{name}");
+        }
+        let help = words("--help");
+        for row in tools {
+            let name = row.s("name");
+            let bare = head_brief_args(name, &head, &[]).unwrap();
+            let get = |key: &str| &bare.1.iter().find(|(k, _)| k == key).unwrap().1;
+            assert_eq!(get("MIOS_AGENT_ROLE"), "head", "{name}");
+            assert!(get("MIOS_HEAD_RELAY_ID").starts_with(head.s("relay_id_prefix")));
+            assert_eq!(get("MIOS_HEAD_BRIEF_FILE"), head.s("prompt_file"), "{name}");
+            assert_eq!(bare.0.contains(&brief), seeded.has(name), "{name}");
+            assert_eq!(bare.0.is_empty(), !seeded.has(name), "{name}");
+            let launch = |args: &[String]| prepare_agent_launch_argv(name, row, args, &head, true);
+            assert_eq!(launch(&[]).unwrap(), bare, "{name}");
+            // An explicit `mios agent NAME ARGS` is never rewritten.
+            assert!(head_brief_args(name, &head, &help).unwrap().0.is_empty());
+            assert_eq!(launch(&help).unwrap().0, help, "{name}");
+        }
+        let launch = |args: &[String]| {
+            let (args, _) =
+                prepare_agent_launch_argv("agy", &Json::Null, args, &head, true).unwrap();
+            args
+        };
+        let connected = launch(&words("--remote-control"));
+        assert_eq!(connected, ["--remote-control", "-i", &brief]);
+        let team = launch(&words("/teamwork Fix it"));
+        assert_eq!(team[0], "-i");
+        assert!(team[1].starts_with(&format!("/teamwork Fix it\n\n{brief}")));
+
+        // This head takes its brief as a system prompt and then a first turn; its workers do not.
+        let (args, _) = head_brief_args("claude", &head, &[]).unwrap();
+        let flags = launch_args(&head, "claude").unwrap();
+        assert_eq!(flags[..2], ["--model", "fable"]);
+        let rest = args.strip_prefix(&flags[..]).unwrap();
+        assert_eq!(rest[..2], ["--append-system-prompt", &brief]);
+        assert!(rest.len() == 3 && !rest[2].contains("{prompt}"));
+        let worker = strings(space.at("worker_prompt_args.claude").unwrap()).unwrap();
+        assert_eq!(worker, ["{prompt}"]);
+        assert_ne!(prompt_args(&head, "claude").unwrap(), worker);
+    }
+
     /// Runs again in a child of its own for the last part, which changes the process environment.
     #[test]
     fn arguments_choose_the_mode_and_the_route() {
@@ -814,6 +978,8 @@ mod tests {
             assert_eq!(env("OPENAI_BASE_URL"), None);
             let other = env("OPENAI_API_BASE");
             assert_eq!(other.as_deref(), Some("http://127.0.0.1:2/v1"));
+            let gone = head(Path::new("/nonexistent/brief.md"));
+            head_brief_args("claude", &gone, &[]).unwrap();
             return;
         }
         for (name, args, headless, inspection) in [
@@ -873,5 +1039,10 @@ mod tests {
             .unwrap();
         let text = String::from_utf8_lossy(&done.stdout);
         assert!(done.status.success() && text.contains("1 passed"), "{text}");
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(
+            said.contains("head brief /nonexistent/brief.md unreadable"),
+            "{said}"
+        );
     }
 }

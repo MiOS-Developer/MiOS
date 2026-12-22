@@ -588,7 +588,7 @@ pub fn agent_cli_main(args: &[String]) -> Res<i32> {
                 return fail("Usage: mios agents --update [--yes] [--dry-run]");
             }
             let fixed = ["ide-agents", "update", "--root", "/", "--runtime"];
-            let mut updater = Command::new(clients::GENERATOR);
+            let mut updater = Command::new(native_helper("/usr/libexec/mios/mios-gen"));
             call(updater.args(fixed).args(flags), None)
         }
         ["--install"] => install::install_agent_clis().map(|()| 0),
@@ -736,6 +736,23 @@ mod tests {
             directory.join(&plain)
         );
         let mut left = vec![plain, foreign];
+        left.sort();
+        assert_eq!(names(directory), left);
+
+        // What a killed publisher left under this pid would stop a file named by the pid, not ours.
+        let stale = format!(".agents-{}.{}.tmp", uid(), std::process::id());
+        fs::write(directory.join(&stale), "partial").unwrap();
+        let taken = fs::File::create_new(directory.join(&stale)).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(
+            publish_frame(&frame, directory).unwrap(),
+            directory.join(&left[0])
+        );
+        assert_eq!(
+            fs::read_to_string(directory.join(&left[0])).unwrap(),
+            expected
+        );
+        left.push(stale);
         left.sort();
         assert_eq!(names(directory), left);
 

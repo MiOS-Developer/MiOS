@@ -563,6 +563,19 @@ mod tests {
             std::fs::write(dir.join("mode"), relay).unwrap();
             answers.push(call(name, &args));
         }
+        set_verified_workspace(None);
+        let ctx = headctx::head_context(false).unwrap();
+        let blocker = "worktree_root_required";
+        let loose = obj! { "head_worktree" => Json::Null, "worktree_blocker" => blocker };
+        answers.push(context(&ctx.with(&loose), &obj! {}).unwrap());
+        let untag = "set-option -p -t %0 @mios-agent-role other";
+        let mux = dir.join("mux");
+        tmux(
+            &mux.to_string_lossy(),
+            &untag.split(' ').collect::<Vec<_>>(),
+        )
+        .unwrap();
+        answers.push(call(CONTEXT, &obj! {}));
         std::fs::write(
             dir.join("answers.part"),
             Json::List(answers).dumps(false, true),
@@ -688,6 +701,8 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "invalid_worker_stop_arguments",
                 "receipt_not_in_workspace",
                 "receipt_not_in_workspace",
+                "  false",
+                "not_workspace_head",
             ]
         );
         assert_eq!(
@@ -703,6 +718,16 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "true".into(),
             ]
         );
-        assert!(!answers[3].is_true("witnessed") && answers[3].list("missing_tools").len() == 2);
+        let loose = &answers[answers.len() - 2];
+        assert_eq!(loose.s("worktree_blocker"), "worktree_root_required");
+        for bare in [&answers[3], loose] {
+            for (key, _) in &answers[6].rows()[..8] {
+                assert!(bare.has(key), "{key}");
+            }
+            assert_eq!(bare.get("witnessed"), Some(&Json::Bool(false)));
+            assert_eq!(bare.get("missing_tools"), Some(&HEAD_ONLY_TOOLS.to_json()));
+            let hint = bare.s("hint");
+            assert!(!hint.contains('\n') && HEAD_ONLY_TOOLS.iter().all(|tool| hint.contains(tool)));
+        }
     }
 }

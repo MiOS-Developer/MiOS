@@ -1367,6 +1367,7 @@ mod tests {
             {"headless_status": "running"} | {} | [] | "running"
             {"goal_dispatch_protocol": "zz", "goal_dispatch_pid": 11} | {} | [] | "unsupported_goal_protocol"
             {"native_goal": "goal_dispatch_deferred_blocked"} | {} | [] | "native_goal_blocked"
+            {"native_goal": "blocked"} | {} | [] | "native_goal_blocked"
             {"headless_status": "x"} | {} | [] | "adapter_not_waiting"
             {} | {} | [{"status": "queued"}] | "unread_mail"
             {} | {"expires": 20} | [] | "lease_unavailable""#,
@@ -1384,22 +1385,47 @@ mod tests {
         );
         let id = "dispatch-957ec3bacf957ddeb29a886f9e8863f6dc8bc33d6e7d";
         assert_eq!(handoff_message_id(&row).as_str(), Some(id));
+        for key in DISPATCH_KEYS {
+            let other = row.clone().with(&obj! { key => "changed" });
+            assert_ne!(handoff_message_id(&other).as_str(), Some(id), "{key}");
+        }
         let bind = |row: &Json, change| bind_dispatch_mode(&row.clone().with(&change));
         assert_eq!(
             bind(&row, obj! { "handoff_message_id" => "x" }),
             Ok(row.clone())
         );
         let exact = obj! { "goal_dispatch_protocol" => names::GOAL_DISPATCH_PROTOCOL, "goal_dispatch_pid" => 11 };
+        // The adapter that knows the protocol is another process than the running CLI.
+        let earlier = exact.clone().with(&obj! { "goal_dispatch_pid" => 12 });
+        let earlier = bind(&row, earlier).unwrap();
+        assert!(!earlier.has("handoff_message_id"));
         let bound = bind(&row, exact).unwrap();
         assert_eq!(bound.s("handoff_message_id"), id);
         let other = bind(&bound, obj! { "goal_dispatch_protocol" => "zz" });
         assert_eq!(code(other), "handoff_goal_protocol_unsupported");
         let sent = obj! { "message_id" => id, "from" => "h", "to" => "w", "created" => 10, "status" => "received" };
-        let twice = [sent.clone(), sent];
-        assert!(!handoff_delivery(&row, &twice[..1]).truthy());
-        let evidence = handoff_delivery(&bound, &twice[..1]);
-        assert_eq!(evidence.s("state"), "received");
-        assert_eq!(handoff_delivery(&bound, &twice).s("state"), "unconfirmed");
+        let stale = bound.clone().with(&obj! { "handoff_message_id" => "x" });
+        for row in [&row, &stale] {
+            assert!(!handoff_delivery(row, std::slice::from_ref(&sent)).truthy());
+        }
+        // One message of this dispatch counts, among any others.
+        for [messages, want] in table(
+            r#"
+            [] | unconfirmed
+            [{}] | received
+            [{"status": "queued"}] | queued
+            [{"status": "queued"}, {}] | unconfirmed
+            [{"message_id": "x"}, {"to": "x"}, {"from": "x"}, {"created": 9}] | unconfirmed
+            [{"message_id": "x"}, {}] | received"#,
+        ) {
+            let Json::List(changes) = json(messages) else {
+                panic!("{messages}")
+            };
+            let mail: Vec<Json> = changes.iter().map(|c| sent.clone().with(c)).collect();
+            let want = obj! { "message_id" => id, "state" => want };
+            assert_eq!(handoff_delivery(&bound, &mail), want, "{messages}");
+        }
+        let evidence = handoff_delivery(&bound, &[sent]);
         assert!(!handoff_goal_verified(&bound, &evidence));
         let goal = obj! { "message_id" => id, "task_id" => "new", "thread_id" => "c", "state" => "verified" };
         let bound = bound.with(&obj! { "goal_dispatch" => goal });
@@ -1502,6 +1528,51 @@ mod tests {
         }
     }
 
+    /// Only a launch whose processes, pane and lease are all gone gives its place back.
+    fn retired(dir: &Path) {
+        struct Panes(String);
+        impl Drop for Panes {
+            fn drop(&mut self) {
+                let _ = tmux(&self.0, &["kill-server"]);
+            }
+        }
+        let panes = Panes(dir.join("s").display().to_string());
+        let on = |line: &str| tmux(&panes.0, &line.split(' ').collect::<Vec<_>>()).unwrap();
+        on("-f /dev/null new-session -d sleep 60");
+        let launch = "a".repeat(64);
+        let own = std::process::id();
+        let ctx = obj! { "generation" => "new", "socket" => &panes.0, "ui" => obj! { "socket" => &panes.0 } };
+        let row = obj! {
+            "state" => "cli_started", "generation" => "old", "execution" => "headless", "worker_id" => "w",
+            "launch_id" => &launch, "cli_pid" => 40_000_001, "bootstrap_pid" => 40_000_002, "socket" => &panes.0,
+        };
+        let none = r#"{"agents": {}}"#;
+        let leased = format!(r#"{{"agents": {{"w": {{"expires": {}}}}}}}"#, now() + 300.0);
+        for (change, tag, state, gone) in [
+            (obj! {}, "", none, true),
+            (obj! { "generation" => "new" }, "", none, false),
+            (obj! { "cli_pid" => own }, "", none, false),
+            (obj! { "bootstrap_pid" => own }, "", none, false),
+            (obj! { "cli_pid" => Json::Null }, "", none, false),
+            (obj! { "state" => "dispatching" }, "", none, false),
+            (obj! { "execution" => "interactive" }, "", none, false),
+            (obj! { "socket" => "/other" }, "", none, false),
+            (obj! {}, &launch, none, false),
+            (obj! {}, "", &leased, false),
+            (obj! {}, "", "broken", false),
+        ] {
+            tmux(
+                &panes.0,
+                &["set-option", "-p", "@mios-worker-launch-id", tag],
+            )
+            .unwrap();
+            std::fs::write(dir.join("state.json"), state).unwrap();
+            let found = retired_receipts(&ctx, &[row.clone().with(&change)], dir);
+            let want = BTreeSet::from_iter(gone.then(|| launch.clone()));
+            assert_eq!(found, want, "{change:?} {tag:.4} {state}");
+        }
+    }
+
     /// A run belongs to one head, holds its ledger alone and wakes when stopped.
     fn runs(dir: &Path) {
         let start = |data: &Json| {
@@ -1557,7 +1628,7 @@ mod tests {
 
     #[test]
     fn documents_revisions_and_runs_on_a_live_host() {
-        for scenario in [documents, revisions, runs] {
+        for scenario in [documents, revisions, retired, runs] {
             scenario(tempfile::tempdir().unwrap().path());
         }
     }

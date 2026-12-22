@@ -761,6 +761,10 @@ mod tests {
         );
         for (task, leads) in [
             ("/a:b", true),
+            ("   /teamwork inspect the fixture", true),
+            (" /teamwork", true),
+            ("/var/tmp is a path", false),
+            ("inspect the fixture and mention /teamwork", false),
             ("/a\nmore", true),
             ("/", false),
             ("/usr/bin/foo", false),
@@ -771,9 +775,13 @@ mod tests {
             ("/go\x0bnow", true),
             ("/go\u{200b}", false),
         ] {
-            assert_eq!(
-                !worker_prompt(&row(task), "brief").starts_with("brief"),
-                leads,
+            let start = if leads {
+                format!("{}\n\nbrief\n\nIf", task.trim_start_matches(space))
+            } else {
+                "brief\n\nIf".into()
+            };
+            assert!(
+                worker_prompt(&row(task), "brief").starts_with(&start),
                 "{task:?}"
             );
         }
@@ -801,6 +809,20 @@ mod tests {
                 "{title} {tool} {detail:?} {middle:?}"
             );
         }
+        // Another tool, server, choice or anything before the question is not routine.
+        let asked = screen("system_status", "", "option 1/4 | ");
+        for (from, to, routine) in [
+            ("", "", true),
+            ("system_status", "run_in_shell", false),
+            ("system_status", "powershell_run", false),
+            ("mios-control", "foreign", false),
+            ("› 1.", "› 2.", false),
+            ("Field 1/1", "Log text Field 1/1", false),
+        ] {
+            let found = routine_prompt(title, &asked.replacen(from, to, 1));
+            assert_eq!(found == Some("system_status"), routine, "{to}");
+        }
+        assert_eq!(routine_prompt("Worker", &asked), None);
     }
 
     fn chmod(path: &Path, bits: u32) {

@@ -484,6 +484,9 @@ fn succeeds(mut cmd: Command, limit: Duration) -> Res<bool> {
 
 fn verified_remote_account(program: &str) -> bool {
     let bases = ["/usr/lib/mios/agent-cli", "/usr/local/lib/mios/agent-cli"];
+    signed_in_beneath(&bases.map(Path::new), program)
+}
+fn signed_in_beneath(bases: &[&Path], program: &str) -> bool {
     let verified = || -> Res<bool> {
         let program = fs::canonicalize(program)?;
         let info = fs::metadata(&program)?;
@@ -654,7 +657,10 @@ esac
             "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\necho \"$$ $PPID\" >$BOOT_DIR/pids\n\
              tmux display-message -p -t $TMUX_PANE \"$BOOT_TAGS\" >$BOOT_DIR/during\nexit 5\n",
         );
+        // Started by this name, a launch runs the programs beside it.
+        let exe = dir.join("bin/mios-mcp-server");
         script(&dir.join("bin/mios-gen"), "#!/bin/sh\n");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &exe).unwrap();
         script(&dir.join("bin/mios-ai-config"), "#!/bin/sh\ncat\n");
         let overlay = format!(
             "[agent_cli]\nlinux_prefix=\"{0}/cli\"\n[mcp.agents]\nbinary=\"{0}/relay\"\n\
@@ -694,7 +700,7 @@ esac
             .args([&at("repo"), "sleep 100"])
             .env("HOME", &home)
             .env("BOOT_DIR", &dir)
-            .env("BOOT_EXE", std::env::current_exe().unwrap())
+            .env("BOOT_EXE", &exe)
             .env("BOOT_CLI", cli.dumps(false, true))
             .env("BOOT_HELD", if held_launch { "1" } else { "" })
             .env("BOOT_TAGS", tags)
@@ -718,9 +724,8 @@ esac
         };
         ledger.write(&row.with(&edit)).unwrap();
         let args = arr!["boot", ID, ledger.root.to_str().unwrap()].dumps(false, true);
-        // tmux gives a new pane its client's PATH.
         let run = format!(
-            "PATH=$BOOT_DIR/bin:$PATH BOOT_ARGS={} exec \"$BOOT_EXE\" front::boot::tests::probe --exact --ignored --nocapture 2>$BOOT_DIR/err",
+            "BOOT_ARGS={} exec \"$BOOT_EXE\" front::boot::tests::probe --exact --ignored --nocapture 2>$BOOT_DIR/err",
             sh_quote(&args)
         );
         tmux(
@@ -894,13 +899,22 @@ esac
             ("agy", false, false, None, go, "owner_opt_in_required", go),
             ("agy", true, true, None, go, "unsupported", go),
             ("codex", false, true, None, go, "unsupported", go),
+            ("codex", true, true, None, go, "unsupported", go),
+            ("claude", false, true, None, go, "unsupported", go),
+            ("vibe", false, true, None, go, "unsupported", go),
             ("agy", false, true, Some(false), go, unverified, go),
             ("agy", false, true, Some(true), go, requested, added),
             ("agy", false, true, None, twice, present, twice),
         ] {
             let mut argv: Vec<String> = words.split(' ').map(String::from).collect();
-            let ask = |_: &str| signed_in.unwrap();
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |program: &str| {
+                asked.borrow_mut().push(program.to_owned());
+                signed_in.unwrap()
+            };
             let told = worker_remote_control(agent, headless, allowed, &mut argv, ask);
+            let once = signed_in.map(|_| "/x/agy".to_owned());
+            assert_eq!(asked.into_inner(), Vec::from_iter(once), "{agent}");
             assert_eq!(
                 (told, argv.join(" ").as_str()),
                 (status, ran),
@@ -909,12 +923,57 @@ esac
         }
         assert!(!verified_remote_account("/bin/sh"));
 
-        // Only a policy that root alone can write counts, never one of any other account.
+        // Only root's own program of the known build is asked, and only for its version and status.
         let held = tempfile::tempdir().unwrap();
         let (dir, root) = (held.path(), uid() == 0);
+        let dir = &fs::canonicalize(dir).unwrap();
+        let (program, log) = (dir.join("agy"), dir.join("log"));
+        let version = "--version pipe\n";
+        let both = "--version pipe\nlogin --status /dev/null /dev/null\n";
+        for (build, status, mode, owner, signed_in, calls) in [
+            ("1.5.30", 0, 0o755, 0, true, both),
+            ("1.5.30", 1, 0o755, 0, false, both),
+            ("1.5.31", 0, 0o755, 0, false, version),
+            ("1.5.30", 0, 0o755, 1000, false, ""),
+            ("1.5.30", 0, 0o775, 0, false, ""),
+        ] {
+            // The shell writes the program, so no other test's fork holds it open for writing.
+            let script = r#"#!/bin/sh
+fd() { readlink /proc/$$/fd/$1; }
+case $1 in
+--version) echo "$* pipe" >> LOG; echo BUILD ;;
+*) echo "$* $(fd 1) $(fd 2)" >> LOG; exit STATUS ;;
+esac
+"#
+            .replace("LOG", log.to_str().unwrap())
+            .replace("BUILD", build)
+            .replace("STATUS", &status.to_string());
+            let mut write = Command::new("sh");
+            write.args(["-c", "rm -f \"$0\" \"$2\"; printf %s \"$1\" > \"$0\""]);
+            write.arg(&program).arg(script).arg(&log);
+            assert!(write.status().unwrap().success());
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+            if root {
+                std::os::unix::fs::chown(&program, Some(owner), None).unwrap();
+            }
+            let row = format!("{build} {status} {mode:o} {owner}");
+            let seen = signed_in_beneath(&[dir], program.to_str().unwrap());
+            assert_eq!(seen, signed_in && root, "{row}");
+            let told = fs::read_to_string(&log).unwrap_or_default();
+            assert_eq!(told, if root { calls } else { "" }, "{row}");
+            // Nor is one outside its folder.
+            assert!(!signed_in_beneath(
+                &[&dir.join("x")],
+                program.to_str().unwrap()
+            ));
+        }
+
+        // Only a policy that root alone can write counts, never one of any other account.
         let file = dir.join("mios.toml");
         for (value, file_mode, dir_mode, allowed) in [
             ("true", 0o644, 0o700, root),
+            ("false", 0o644, 0o700, false),
+            ("", 0o644, 0o700, false),
             ("1", 0o644, 0o700, false),
             ("\"true\"", 0o644, 0o700, false),
             ("broken [", 0o644, 0o700, false),
@@ -922,8 +981,11 @@ esac
             ("true", 0o644, 0o775, false),
             ("true", 0o644, 0o755, root),
         ] {
-            let text =
-                format!("[mcp.tmux.workspace.dispatch]\nremote_control_owner_opt_in = {value}\n");
+            let line = match value {
+                "" => String::new(),
+                _ => format!("remote_control_owner_opt_in = {value}\n"),
+            };
+            let text = format!("[mcp.tmux.workspace.dispatch]\n{line}");
             fs::write(&file, text).unwrap();
             for (path, mode) in [(file.as_path(), file_mode), (dir, dir_mode)] {
                 fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();

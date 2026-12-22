@@ -570,6 +570,8 @@ self_start = true
         ] {
             assert_eq!(&desk.context(socket, pane, &[]), want, "{socket} {pane}");
         }
+        let plain = [("LC_ALL", "C"), ("LANG", "C")];
+        assert_eq!(desk.context(socket, "%0", &plain), good);
         assert!(desk.context(socket, "%99", &[]).has("error"));
         let mode = |bits| fs::set_permissions(desk.root.path(), fs::Permissions::from_mode(bits));
         mode(0o750).unwrap();
@@ -611,20 +613,33 @@ self_start = true
         let private = ("MIOS_TMUX_PRIVATE_SOCKET", desk.socket.as_str());
         let ui_socket = ("MIOS_TMUX_UI_SOCKET", desk.socket.as_str());
         let ui_pane = ("MIOS_TMUX_UI_PANE", "%0");
+        let gone = ("MIOS_TMUX_UI_SOCKET", "/nonexistent/mios-invalid");
         for (vars, key, want) in [
             (&[here, pane][..], "session", "ops"),
             (&[here], "", ""),
             (&[forged, pane], "error", FOREIGN),
             (&[here, pane, helper, private], "", ""),
             (&[here, pane, helper], "session", "ops"),
+            (&[here, pane, private], "session", "ops"),
             (&[forged, pane, helper, private], "error", FOREIGN),
             (
                 &[here, pane, helper, private, ui_socket, ui_pane],
                 "session",
                 "ops",
             ),
+            (
+                &[here, pane, helper, private, gone, ui_pane],
+                "error",
+                INVALID,
+            ),
         ] {
             let answer = desk.ask(obj! { "do" => "agent" }, vars);
+            if key == "session" {
+                assert_eq!(
+                    (answer.s("socket"), answer.s("pane")),
+                    (&*desk.socket, "%0")
+                );
+            }
             assert_eq!(answer == Json::Null, key.is_empty(), "{vars:?}");
             assert_eq!(answer.s(key), want, "{vars:?}");
         }
@@ -699,6 +714,20 @@ self_start = true
             fs::read_to_string(desk.file("ready")).unwrap().trim(),
             format!("--self-exit {pid} {pid}")
         );
+        // No systemctl at all is no manager either.
+        fs::remove_file(desk.file("bin/systemctl")).unwrap();
+        fs::create_dir(desk.file("few")).unwrap();
+        for tool in ["sh", "setsid", "ps", "sleep"] {
+            let found = output(
+                &["sh", "-c", "command -v \"$0\"", tool],
+                Duration::from_secs(5),
+            );
+            std::os::unix::fs::symlink(found.unwrap().trim(), desk.file(&format!("few/{tool}")))
+                .unwrap();
+        }
+        let few = format!("{}:{}", desk.file("bin"), desk.file("few"));
+        assert!(deliver(&[("PATH", &few)]).int("pid").is_some());
+        desk.stub("systemctl", "exit 1");
         let off = "[mcp.tmux.workspace.dispatch]\nself_start = false\n";
         fs::write(desk.file("user.toml"), off).unwrap();
         assert_eq!(deliver(&[]).get("pid"), Some(&Json::Null));

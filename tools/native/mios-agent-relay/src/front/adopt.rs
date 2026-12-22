@@ -91,6 +91,17 @@ fn stop_pane_witness(row: &Json, ctx: &Json) -> Res<()> {
     Ok(())
 }
 
+/// Process `pid`, found by `verify` before and after it is opened, so a reused number is refused.
+fn verified_process(pid: i64, verify: impl Fn() -> Res<()>) -> Res<File> {
+    let process = verify()
+        .and_then(|()| Ok(pidfd_open(pid)?))
+        .map_err(|error| match error {
+            Fail::Blocked(_) => error,
+            _ => Fail::Blocked("pidfd_open_failed".into()),
+        })?;
+    verify()?;
+    Ok(process)
+}
 /// SIGTERM to process `pid`, still the `start`ed child of this receipt's bootstrap. The intent is
 /// recorded before the signal, so an interrupted stop is never replayed. Holds the store lock.
 fn signal_child(
@@ -109,13 +120,7 @@ fn signal_child(
         same.then_some(())
             .ok_or_else(|| Fail::Blocked(unverified.into()))
     };
-    let process = verify()
-        .and_then(|()| Ok(pidfd_open(pid)?))
-        .map_err(|error| match error {
-            Fail::Blocked(_) => error,
-            _ => Fail::Blocked("pidfd_open_failed".into()),
-        })?;
-    verify()?;
+    let process = verified_process(pid, verify)?;
     recheck(row)?;
     let mut stop = obj! { "request_id" => request_id, "state" => "stop_outcome_unknown", "requested_ns" => now_ns() };
     row.put("stop", &stop);
@@ -625,7 +630,11 @@ fn view(ledger: &Ledger, row: &Json, launch_id: &str, claimed: &mut bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Child};
+    use std::{
+        fs,
+        os::unix::{fs::PermissionsExt, process::CommandExt},
+        process::Child,
+    };
 
     /// Runs as the head or a tile in a tmux pane; a head answers in the file ADOPT_OUT names.
     #[test]
@@ -644,8 +653,15 @@ mod tests {
             let answer = match ask.s("do") {
                 "adopt" => adopt(&ctx, args),
                 "stop" => stop_worker(&ctx, args),
-                "slot" => release_adopted_slot(args.int("slot").unwrap()).map(|r| r.to_json()),
-                "budget" => worker_slot_budget(&store, &ctx, 4).map(|n| n.to_json()),
+                "slot" => {
+                    let role = (!args.is_true("unwitnessed")).then(|| "workspace_head".into());
+                    set_verified_workspace(role);
+                    release_adopted_slot(args.int("slot").unwrap()).map(|r| r.to_json())
+                }
+                "budget" => {
+                    let ctx = ctx.clone().with(args);
+                    worker_slot_budget(&store, &ctx, 4).map(|n| n.to_json())
+                }
                 _ => adopted_status(&store, &store.get(args.s("launch_id"))?.unwrap()),
             };
             Ok(match answer {
@@ -689,11 +705,12 @@ poll_s = 30
     /// The native workspace and relay: opens real tiles, tagged as the slot allocator tags them.
     const RELAY: &str = r#"body=$(cat)
 field() { printf '%s' "$body" | sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p"; }
-case "$1 $(field action)" in
+case "$1 $(field action)$(field token)" in
+--state*refused*) echo '{"ok": false, "error": "denied"}' ;;
 --state*) echo "{\"ok\": true, \"result\": {\"agent_id\": \"$(field agent_id)\"}}" ;;
 *launch-context) echo '{"ok": true, "result": {"managed": true, "head": "%0", "window": "@0", "generation": "g1", "visible": true}}' ;;
 *resize) echo '{"ok": true, "result": {"managed": true}}' ;;
-*launch-worker) launch=$(field launch_id)
+*launch-worker) launch=$(field launch_id); printf '%s\n' "$body" >> DIR/opened
 pane=$(tmux -S DIR/mios-human split-window -d -t %0 -P -F '#{pane_id}' -c "$(field directory)" -e ADOPT_TILE="$launch" "exec DIR/probe 2>>DIR/tile.err")
 for tag in worker-launch-id=$launch mcp-owner=$launch workspace-worker=%0 workspace-slot=5; do
 tmux -S DIR/mios-human set-option -p -t "$pane" "@mios-${tag%%=*}" "${tag#*=}"; done
@@ -855,6 +872,19 @@ esac"#;
     fn a_refused_lane_opens_nothing_and_an_adopted_one_is_shown_until_released() {
         let mut fleet = Fleet::new();
         let file = |name: &str| fleet.file(name);
+        // Only root can make another account's process and log; for anyone else root's own will do.
+        let nobody = 65534;
+        let mut foreign = Command::new("sleep");
+        foreign.arg("300").current_dir("/");
+        let (mut foreign, their_log) = if uid() == 0 {
+            fs::write(file("their.log"), "x\n").unwrap();
+            std::os::unix::fs::chown(file("their.log"), Some(nobody), None).unwrap();
+            let child = foreign.uid(nobody).spawn().unwrap();
+            (Some(child), file("their.log"))
+        } else {
+            (None, "/etc/passwd".into())
+        };
+        let theirs = foreign.as_ref().map_or(1, Child::id).to_string();
         let mut gone = Command::new("true").spawn().unwrap();
         gone.wait().unwrap();
         let mut at = ["head", "lane/sub"].map(|dir| sleeper(&file(dir)));
@@ -889,6 +919,8 @@ esac"#;
                 "adopt_pid_not_running",
                 &[obj! { "pid" => gone.id().to_string() }],
             ),
+            ("adopt_pid_not_owned", &[obj! { "pid" => theirs }]),
+            ("adopt_log_not_owned", &[obj! { "log_path" => their_log }]),
             ("adopt_cwd_mismatch", &[obj! { "pid" => &in_head }]),
             (
                 "worktree_root_required",
@@ -922,11 +954,15 @@ esac"#;
         viewer(0o775).unwrap();
         blocked(&[("lane_viewer_not_installed", &[obj! {}])]);
         viewer(0o755).unwrap();
+        fs::rename(file("viewer"), file("away")).unwrap();
+        blocked(&[("lane_viewer_not_installed", &[obj! {}])]);
+        fs::rename(file("away"), file("viewer")).unwrap();
+        assert!(!Path::new(&file("opened")).exists());
         assert_eq!(fleet.tmux("list-panes -a -F #{pane_id}"), "%0");
         let receipts = fs::read_dir(file("state/worker-launches")).unwrap();
         let mut receipts = receipts.map(|entry| entry.unwrap().path());
         assert!(!receipts.any(|path| path.extension().is_some_and(|kind| kind == "json")));
-        for child in &mut at {
+        for child in at.iter_mut().chain(&mut foreign) {
             child.kill().unwrap();
             child.wait().unwrap();
         }
@@ -938,11 +974,23 @@ esac"#;
             "{adopted:?}"
         );
         assert_eq!(adopted.get("duplicate"), Some(&Json::Bool(false)));
+        assert_eq!(
+            (adopted.s("state"), adopted.is_true("viewer")),
+            ("admitted", true)
+        );
+        assert_eq!(
+            (adopted.s("lane_state"), adopted.int("lane_pid")),
+            ("running", Some(fleet.lane.id().into()))
+        );
         let launch = adopted.s("launch_id").to_owned();
         let row = fleet.receipt(&launch, "state", "viewing");
         assert_eq!(
             row.get("viewer_command"),
             Some(&arr![fleet.file("viewer"), fleet.file("lane")])
+        );
+        assert_eq!(
+            ["worker_id", "agent", "log_path"].map(|key| row.s(key)),
+            ["lane-7", "codex", &fleet.file("lane.log")]
         );
         assert_eq!(
             fleet.title(),
@@ -969,12 +1017,46 @@ esac"#;
                 "worker_or_worktree_already_reserved".to_json()
             ]
         );
-        assert_eq!(fleet.ask("budget", &[Json::Null]), [Json::Int(5)]);
+        // One tile, from the lane's worktree and within the viewers' own bound.
+        let opened = fs::read_to_string(fleet.file("opened")).unwrap();
+        let tile = strict_json(opened.trim()).unwrap();
+        assert_eq!(
+            (tile.s("directory"), tile.s("ledger"), tile.int("max_slots")),
+            (
+                &*fleet.file("lane"),
+                &*fleet.file("state/worker-launches"),
+                Some(VIEWER_SLOT_BUDGET)
+            )
+        );
+        // A tile without a receipt and one of another head count for nothing.
+        for tags in [("%0", 6, "c".repeat(64)), ("%9", 5, launch.clone())] {
+            let pane = fleet.tmux("split-window -d -t %0 -P -F #{pane_id} sleep 300");
+            for (tag, value) in [
+                ("workspace-worker", tags.0),
+                ("workspace-slot", &tags.1.to_string()),
+                ("worker-launch-id", &tags.2),
+            ] {
+                fleet.tmux(&format!("set-option -p -t {pane} @mios-{tag} {value}"));
+            }
+        }
+        let nowhere = obj! { "ui" => obj! { "socket" => "/none" } };
+        assert_eq!(
+            fleet.ask("budget", &[obj! {}, nowhere]),
+            [Json::Int(5), Json::Int(4)]
+        );
         let release = |id: &str| stop(&launch, obj! { "request_id" => id });
         assert_eq!(
             fleet.ask("stop", &[release("release-1")]),
             ["adopted_lane_running".to_json()]
         );
+        let status = fleet
+            .ask("status", &[obj! { "launch_id" => launch }])
+            .remove(0);
+        assert_eq!(
+            (status.s("state"), status.s("lane_state")),
+            ("viewing", "running")
+        );
+        assert!(fleet.lane.try_wait().unwrap().is_none());
 
         // The 30 s poll interval never has to pass: the lane's exit itself wakes its viewer.
         let end = Instant::now();
@@ -996,12 +1078,20 @@ esac"#;
             ("viewing", "finished")
         );
 
-        let released = fleet.ask("slot", &[obj! { "slot" => 6 }, obj! { "slot" => 5 }]);
-        assert_eq!(released[0], Json::Null);
+        let slots = [
+            obj! { "slot" => 6 },
+            obj! { "slot" => 5, "unwitnessed" => true },
+            obj! { "slot" => 5 },
+        ];
+        let released = fleet.ask("slot", &slots);
+        assert_eq!(released[..2], [Json::Null, Json::Null]);
         assert_eq!(
-            (released[1].s("state"), released[1].s("layout_status")),
-            ("signal_requested", "managed")
+            ["state", "lane_state", "layout_status"].map(|key| released[2].s(key)),
+            ["signal_requested", "finished", "managed"]
         );
+        for pane in ["%2", "%3"] {
+            fleet.tmux(&format!("kill-pane -t {pane}"));
+        }
         assert_eq!(
             fleet.receipt(&launch, "state", "exited").int("exit_code"),
             Some(-15)
@@ -1012,13 +1102,64 @@ esac"#;
         assert!(repeat[0].is_true("duplicate") && !repeat[0].has("layout_status"));
         assert_eq!(repeat[1], "stop_already_recorded".to_json());
         assert!(other.try_wait().unwrap().is_none());
+        // One worktree is one lane, also after its tile is gone.
+        let late = obj! { "lane_id" => "lane-8", "pid" => other.id().to_string() };
+        assert_eq!(
+            fleet.ask("adopt", &[fleet.lane_args(late)]),
+            ["worker_or_worktree_already_reserved".to_json()]
+        );
         other.kill().unwrap();
         other.wait().unwrap();
     }
 
+    /// What happens between the last check of a process and its signal.
+    fn a_signal_needs_its_process_and_a_recorded_intent() {
+        let root = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(&root.path().join("l"), 5).unwrap();
+        let mut child = sleeper("/");
+        let (pid, me) = (i64::from(child.id()), i64::from(std::process::id()));
+        let start = |pid| process_identity(pid).unwrap().1 as i64;
+        let target = (pid, me, start(pid));
+        let mut row = obj! { "launch_id" => "a".repeat(64), "bootstrap_start" => start(me) };
+
+        // Its number was given to another process while it was opened.
+        let looks = std::cell::Cell::new(0);
+        let reused = verified_process(pid, || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 1 {
+                Ok(())
+            } else {
+                blocked("reused")
+            }
+        });
+        assert_eq!(
+            (reused.err(), looks.get()),
+            (Some(Fail::Blocked("reused".into())), 2)
+        );
+
+        // No signal without a receipt of the intent.
+        let store = ledger.root.clone();
+        let lost = signal_child(&ledger, &mut row, "r", target, "x", |_| {
+            Ok(fs::rename(&store, store.with_extension("gone"))?)
+        });
+        assert!(lost.is_err());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(child.try_wait().unwrap().is_none());
+        fs::rename(store.with_extension("gone"), &store).unwrap();
+
+        // A worker that ended first was not signalled.
+        let ended = signal_child(&ledger, &mut row, "r", target, "x", |_| {
+            child.kill()?;
+            child.wait()?;
+            Ok(())
+        });
+        assert_eq!(ended.unwrap().s("state"), "target_exited_before_signal");
+    }
+
     #[test]
     fn one_owned_worker_is_stopped_once() {
-        let fleet = Fleet::new();
+        a_signal_needs_its_process_and_a_recorded_intent();
+        let mut fleet = Fleet::new();
         let launch = "a".repeat(64);
         let made = fleet.ask("adopt", &[fleet.lane_args(obj! {})]).remove(0);
         let mut row = fleet.receipt(made.s("launch_id"), "state", "viewing");
@@ -1036,6 +1177,10 @@ esac"#;
             ),
             (obj! { "generation" => "old" }, "stale_generation"),
             (
+                obj! { "head_token" => "refused".repeat(5) },
+                "head_relay_auth_required",
+            ),
+            (
                 obj! { "launch_id" => "b".repeat(64) },
                 "receipt_not_in_workspace",
             ),
@@ -1046,13 +1191,22 @@ esac"#;
         for tag in ["worker-launch-id", "mcp-owner"] {
             fleet.tmux(&format!("set-option -p -t %1 @mios-{tag} {launch}"));
         }
-        // A reused PID has another start time.
-        fleet
-            .ledger()
-            .write(&row.clone().with(&obj! { "cli_start" => 1 }))
-            .unwrap();
-        assert_eq!(one(obj! {}), "worker_stop_identity_unverified".to_json());
-        assert!(!fleet.ledger().get(&launch).unwrap().unwrap().has("stop"));
+        // A reused PID has another start time, and an old receipt has none.
+        for start in [Json::Int(1), Json::Null] {
+            let old = row.clone().with(&obj! { "cli_start" => start });
+            fleet.ledger().write(&old).unwrap();
+            assert_eq!(one(obj! {}), "worker_stop_identity_unverified".to_json());
+            assert!(!fleet.ledger().get(&launch).unwrap().unwrap().has("stop"));
+        }
+        // A stop whose outcome was never recorded is not sent again; the signal below finds the worker.
+        let unknown = obj! { "request_id" => "stop-1", "state" => "stop_outcome_unknown" };
+        let pending = row.clone().with(&obj! { "stop" => unknown });
+        fleet.ledger().write(&pending).unwrap();
+        assert_eq!(one(obj! {}).s("state"), "stop_outcome_unknown");
+        assert_eq!(
+            one(obj! { "request_id" => "stop-2" }),
+            "stop_already_recorded".to_json()
+        );
         fleet.ledger().write(&row).unwrap();
         let stopped = one(obj! {});
         assert_eq!(stopped.s("state"), "signal_requested", "{stopped:?}");
@@ -1071,12 +1225,15 @@ esac"#;
             "viewer_command" => ["/bin/sh", &fleet.file("lane")] },
         );
         row.take("pane");
-        fleet.ledger().write(&row).unwrap();
-        let open = obj! { "action" => "launch-worker", "launch_id" => launch, "directory" => fleet.file("lane") };
-        let mut relay = Command::new(fleet.file("relay"));
-        relay.arg("--workspace");
-        let open = open.dumps(false, true);
-        capture(relay, Some(open.as_bytes()), Duration::from_secs(9)).unwrap();
+        let open = |fleet: &Fleet, row: &Json| {
+            fleet.ledger().write(row).unwrap();
+            let open = obj! { "action" => "launch-worker", "launch_id" => row.s("launch_id"), "directory" => fleet.file("lane") };
+            let mut relay = Command::new(fleet.file("relay"));
+            relay.arg("--workspace");
+            let open = open.dumps(false, true);
+            capture(relay, Some(open.as_bytes()), Duration::from_secs(9)).unwrap();
+        };
+        open(&fleet, &row);
         assert_eq!(
             fleet.receipt(&launch, "state", "blocked").s("blocker"),
             "viewer_contract_changed"
@@ -1087,5 +1244,21 @@ esac"#;
             until(told, || "no error text".into()),
             "[mios-viewer] viewer_contract_changed\n"
         );
+
+        // A lane that ended before its tile started is finished at once; the viewer ends by itself.
+        fs::write(fleet.file("viewer"), "#!/bin/sh\nsleep 0.6\n").unwrap();
+        fleet.lane.kill().unwrap();
+        fleet.lane.wait().unwrap();
+        let launch = "d".repeat(64);
+        row = row.with(
+            &obj! { "launch_id" => launch, "viewer_command" => [fleet.file("viewer"), fleet.file("lane")] },
+        );
+        open(&fleet, &row);
+        let ended = fleet.receipt(&launch, "state", "exited");
+        assert_eq!(
+            (ended.int("exit_code"), ended.s("lane_state")),
+            (Some(0), "finished")
+        );
+        assert!(is_pane(ended.s("pane")) && ended.int("viewer_pid") != ended.int("lane_pid"));
     }
 }

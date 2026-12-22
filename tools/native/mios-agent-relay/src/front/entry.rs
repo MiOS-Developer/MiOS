@@ -254,7 +254,7 @@ fn local_inference_problem() -> Res<Option<&'static str>> {
         Json::Int(seconds) if *seconds > 0 => Duration::from_secs(*seconds as u64 + 10),
         _ => return fail("[mcp.tmux].timeout_s must be a positive integer"),
     };
-    let mut probe = Command::new(clients::AI_CONFIG);
+    let mut probe = Command::new(native_helper(AI_CONFIG));
     probe.args(["--root", "/", "--probe-inference"]);
     Ok(match capture(probe, Some(b""), budget) {
         Ok(done) if done.code == 0 => None,
@@ -795,12 +795,14 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"
         );
-        let exe = std::env::current_exe().unwrap();
+        // Started by this name, a launch runs the programs beside it.
+        let exe = at("bin/mios-mcp-server");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &exe).unwrap();
         let tags = names::PANE_TAGS.map(|tag| format!("#{{{tag}}}")).join("|");
         let clean = |mut run: Command| {
             run.env_clear()
                 .current_dir(at("repo"))
-                .env("PATH", format!("{}:{}", at("bin"), env("PATH").unwrap()))
+                .env("PATH", env("PATH").unwrap())
                 .env("HOME", &dir)
                 .env("ENTRY_EXE", &exe)
                 .env("TAGS", &tags)
