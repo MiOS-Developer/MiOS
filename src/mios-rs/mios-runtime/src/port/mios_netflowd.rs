@@ -508,25 +508,44 @@ fn number(data: &toml::Value, key: &str, default: i64) -> Outcome<i64> {
     }
 }
 
-fn owner_pass(check: bool, console: bool) -> Outcome<i32> {
-    let Some(name) = owner_name()? else {
-        say(&format!(
-            "mios-owner-password: no login with UID {OWNER_UID} on this machine"
-        ));
-        return Ok(0);
-    };
-    let data = config()?;
-    let database = at(&data, "accounts.owner_from_database") != Some(&toml::Value::Boolean(false));
-    let wait = number(&data, "accounts.owner_database_wait_s", 90)?;
-    let min_length = match number(&data, "accounts.owner_password_min_length", 8)? {
+/// What a pass reads and writes. The tests put temporary files here.
+struct Place<'a> {
+    shadow: &'a str,
+    lock: &'a str,
+    chpasswd: &'a str,
+    retry: Duration,
+}
+
+/// The hash of a password typed at this terminal, or None when there is none.
+fn ask_here(name: &str, min_length: i64) -> Outcome<Option<String>> {
+    let (input, output) = (std::io::stdin(), std::io::stdout());
+    if !input.is_terminal() || !output.is_terminal() {
+        return Ok(None);
+    }
+    let tty = File::options().read(true).write(true).open("/dev/tty");
+    let tty = tty.or_else(|_| input.as_fd().try_clone_to_owned().map(File::from))?;
+    ask(&tty, name, min_length).map(Some)
+}
+
+/// One pass for the login `name`. `rows` asks the login database, `typed` the person at the console.
+fn owner_pass(
+    (name, data): (&str, &toml::Value),
+    (check, console): (bool, bool),
+    place: &Place,
+    mut rows: impl FnMut() -> Option<Vec<Json>>,
+    typed: impl FnOnce(&str, i64) -> Outcome<Option<String>>,
+) -> Outcome<i32> {
+    let database = at(data, "accounts.owner_from_database") != Some(&toml::Value::Boolean(false));
+    let wait = number(data, "accounts.owner_database_wait_s", 90)?;
+    let min_length = match number(data, "accounts.owner_password_min_length", 8)? {
         0 => 1,
         length => length,
     };
-    let look = || -> Outcome<_> {
-        let field = shadow_field(&name, SHADOW)?;
+    let mut look = || -> Outcome<_> {
+        let field = shadow_field(name, place.shadow)?;
         let asks = database && needs_password(field.as_deref());
-        let rows = asks.then(from_database).flatten();
-        Ok(plan(field.as_deref(), &name, rows.as_deref(), database))
+        let rows = asks.then(&mut rows).flatten();
+        Ok(plan(field.as_deref(), name, rows.as_deref(), database))
     };
     let wait = Duration::from_secs(if console && !check {
         wait.max(0) as u64
@@ -536,7 +555,7 @@ fn owner_pass(check: bool, console: bool) -> Outcome<i32> {
     let (mut verdict, mut why) = look()?;
     let start = Instant::now();
     while verdict == Plan::Wait && start.elapsed() < wait {
-        std::thread::sleep(RETRY);
+        std::thread::sleep(place.retry);
         (verdict, why) = look()?;
     }
     say(&format!("mios-owner-password: {why}"));
@@ -545,17 +564,39 @@ fn owner_pass(check: bool, console: bool) -> Outcome<i32> {
         Plan::Keep => return Ok(0),
         Plan::Take(hash) => hash,
         Plan::Wait => {
-            let (input, output) = (std::io::stdin(), std::io::stdout());
-            let typing = console && input.is_terminal() && output.is_terminal();
-            if !typing || !needs_password(shadow_field(&name, SHADOW)?.as_deref()) {
+            if !console || !needs_password(shadow_field(name, place.shadow)?.as_deref()) {
                 return Ok(EXIT_WAIT);
             }
-            let tty = File::options().read(true).write(true).open("/dev/tty");
-            let tty = tty.or_else(|_| input.as_fd().try_clone_to_owned().map(File::from))?;
-            ask(&tty, &name, min_length)?
+            match typed(name, min_length)? {
+                Some(hash) => hash,
+                None => return Ok(EXIT_WAIT),
+            }
         }
     };
-    Ok(i32::from(!give(&name, &hash, SHADOW, LOCK, "chpasswd")?))
+    let given = give(name, &hash, place.shadow, place.lock, place.chpasswd)?;
+    Ok(i32::from(!given))
+}
+
+fn owner_login(check: bool, console: bool) -> Outcome<i32> {
+    let Some(name) = owner_name()? else {
+        say(&format!(
+            "mios-owner-password: no login with UID {OWNER_UID} on this machine"
+        ));
+        return Ok(0);
+    };
+    let place = Place {
+        shadow: SHADOW,
+        lock: LOCK,
+        chpasswd: "chpasswd",
+        retry: RETRY,
+    };
+    owner_pass(
+        (&name, &config()?),
+        (check, console),
+        &place,
+        from_database,
+        ask_here,
+    )
 }
 
 fn owner_main(args: &[String]) -> i32 {
@@ -563,7 +604,7 @@ fn owner_main(args: &[String]) -> i32 {
         return code;
     }
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
-    owner_pass(has("--check"), has("--console")).unwrap_or_else(|e| {
+    owner_login(has("--check"), has("--console")).unwrap_or_else(|e| {
         eprintln!("mios-owner-password: {e}");
         1
     })
@@ -614,11 +655,13 @@ mod tests {
 
     /// A stand-in for chpasswd that keeps its input, or refuses.
     fn stand_in(folder: &Path, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
-        let path = folder.join("chpasswd");
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_string_lossy().into_owned()
+        let path = |name| folder.join(name).to_string_lossy().into_owned();
+        let (source, program) = (path("source"), path("chpasswd"));
+        fs::write(&source, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Another process writes the program: one that a test forking next to this holds open cannot be executed.
+        let done = run(&["install", "-m", "755", &source, &program], None, None).unwrap();
+        assert_eq!(done.code, 0);
+        program
     }
 
     #[test]
@@ -630,6 +673,7 @@ mod tests {
         let locked = "root:!:1::::::\nkim:!*:20000:0:99999:7:::\n";
         fs::write(&shadow, locked).unwrap();
         assert_eq!(shadow_field("anna", &shadow).unwrap(), None);
+        assert_eq!(shadow_field("kim", &shadow).unwrap().as_deref(), Some("!*"));
         assert!(give("kim", HASH, &shadow, &lock, &chpasswd).unwrap());
         assert_eq!(
             fs::read_to_string(&got).unwrap(),
@@ -652,6 +696,152 @@ mod tests {
         fs::write(&shadow, locked).unwrap();
         let refuses = stand_in(folder.path(), "cat > /dev/null; exit 1");
         assert!(!give("kim", HASH, &shadow, &lock, &refuses).unwrap());
+    }
+
+    /// A first join on temporary files: chpasswd writes the shadow file and counts its runs.
+    struct Join {
+        folder: tempfile::TempDir,
+        chpasswd: String,
+    }
+
+    const TYPED: &str = "$6$typedsal$bbbb";
+
+    impl Join {
+        fn new(field: &str) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let body = "cd \"${0%/*}\"; echo \"$@\" >> runs; IFS=: read -r name hash\n\
+                        echo \"$name:$hash:20000:0:99999:7:::\" > shadow";
+            let chpasswd = stand_in(folder.path(), body);
+            let join = Self { folder, chpasswd };
+            join.set(field);
+            join
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.folder.path().join(name).to_string_lossy().into_owned()
+        }
+
+        fn set(&self, field: &str) {
+            let text = format!("root:!:1::::::\nkim:{field}:20000:0:99999:7:::\n");
+            fs::write(self.path("shadow"), text).unwrap();
+        }
+
+        /// The exit status, the password field afterwards and the arguments chpasswd was run with.
+        fn pass(
+            &self,
+            (check, console): (bool, bool),
+            rows: impl FnMut() -> Option<Vec<Json>>,
+            typed: impl FnOnce() -> Option<String>,
+        ) -> (i32, String, String) {
+            let data = toml::from_str("accounts.owner_database_wait_s = 1").unwrap();
+            let (shadow, lock) = (self.path("shadow"), self.path("lock"));
+            let place = Place {
+                shadow: &shadow,
+                lock: &lock,
+                chpasswd: &self.chpasswd,
+                retry: Duration::from_millis(1),
+            };
+            let typed = |_: &str, _: i64| Ok(typed());
+            let code = owner_pass(("kim", &data), (check, console), &place, rows, typed).unwrap();
+            (
+                code,
+                shadow_field("kim", &shadow).unwrap().unwrap(),
+                fs::read_to_string(self.path("runs")).unwrap_or_default(),
+            )
+        }
+    }
+
+    fn good() -> Option<Vec<Json>> {
+        let row = format!(r#"{{"name":"kim","uid":1000,"password_hash":"{HASH}"}}"#);
+        Some(owner(&row))
+    }
+
+    fn nobody_types() -> Option<String> {
+        panic!("nobody is asked")
+    }
+
+    fn result(code: i32, field: &str, runs: &str) -> (i32, String, String) {
+        (code, field.into(), runs.into())
+    }
+
+    #[test]
+    fn a_pass_gives_the_hash_once_and_otherwise_changes_nothing() {
+        let (once, check) = ((false, false), (true, false));
+        let locked = || Join::new("!*");
+        // The hash is not in the arguments.
+        assert_eq!(
+            locked().pass(once, good, nobody_types),
+            result(0, HASH, "-e\n")
+        );
+        assert_eq!(
+            locked().pass(check, good, nobody_types),
+            result(0, "!*", "")
+        );
+        assert_eq!(
+            Join::new("$6$set$x").pass(once, good, nobody_types),
+            result(0, "$6$set$x", "")
+        );
+        assert_eq!(
+            locked().pass(once, || None, nobody_types),
+            result(EXIT_WAIT, "!*", "")
+        );
+        // The console, but no terminal to type at.
+        assert_eq!(
+            locked().pass((false, true), || None, || None),
+            result(EXIT_WAIT, "!*", "")
+        );
+    }
+
+    #[test]
+    fn a_locked_login_takes_the_database_password_when_the_network_arrives() {
+        let mut answers = [None, None, good()].into_iter();
+        let rows = || answers.next().unwrap();
+        assert_eq!(
+            Join::new("!*").pass((false, true), rows, nobody_types),
+            result(0, HASH, "-e\n")
+        );
+    }
+
+    #[test]
+    fn a_password_set_at_any_moment_of_a_first_join_stays() {
+        let console = (false, true);
+        // During the wait, before the network arrives.
+        let join = Join::new("!*");
+        let mut asked = 0;
+        let rows = || {
+            asked += 1;
+            if asked == 3 {
+                join.set(TYPED);
+            }
+            if asked > 3 {
+                good()
+            } else {
+                None
+            }
+        };
+        assert_eq!(join.pass(console, rows, nobody_types), result(0, TYPED, ""));
+        // Between the answer of the database and the write.
+        let join = Join::new("!*");
+        let rows = || {
+            join.set(TYPED);
+            good()
+        };
+        assert_eq!(
+            join.pass((false, false), rows, nobody_types),
+            result(0, TYPED, "")
+        );
+        // By the timer's pass, while the owner types at the console.
+        let join = Join::new("!*");
+        let typed = || {
+            join.set(HASH);
+            Some(TYPED.to_owned())
+        };
+        assert_eq!(join.pass(console, || None, typed), result(0, HASH, ""));
+        // Nothing else set one: what was typed is given.
+        assert_eq!(
+            Join::new("!*").pass(console, || None, || Some(TYPED.to_owned())),
+            result(0, TYPED, "-e\n")
+        );
     }
 
     #[test]
@@ -818,6 +1008,29 @@ mod tests {
             );
             assert!(!new.exists());
         }
+        // A data block, unpacked as on this machine, then swapped for other bytes after signing.
+        let sum = hex(Sha256::new().chain_update("hi\n"));
+        let data = format!(
+            r#"{{"files":{{"d":{{"size":3,"blocks":[{{"type":"data","file":"d0","sha256":"{sum}"}}]}}}}}}"#
+        );
+        signed(&data);
+        let block = folder.path().join("bundle/data/d0");
+        let store = |bytes: &str| {
+            fs::write(&block, bytes).unwrap();
+            let packed = Command::new("zstd").args(["-c", "-q"]).arg(&block).output();
+            if let Ok(packed) = packed {
+                fs::write(&block, packed.stdout).unwrap();
+            }
+            pack(folder.path())
+        };
+        apply(&store("hi\n"), &key).unwrap();
+        assert_eq!(fs::read(new.join("d")).unwrap(), b"hi\n");
+        refused(
+            &store("ho\n"),
+            &key,
+            "Block hash mismatch for data operation in d",
+        );
+
         signed(&good);
         std::os::unix::fs::symlink("d0", folder.path().join("bundle/data/link")).unwrap();
         refused(&pack(folder.path()), &key, "link");

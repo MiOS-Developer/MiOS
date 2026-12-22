@@ -12,7 +12,7 @@ there is no port mapping and no internal key. These controls hold that:
 * every default consumer (the Quadlet listener and labels, the bake-rendered
   units, the install.env exports, the gateway agent, mios-web-search, the
   portal port injection, the Open WebUI applier, mios-show-image, mios-launch,
-  mios-apps, mios-lan-status, the container-matrix firewall rule, the Windows
+  mios-apps, mios-lan-status, the Windows
   bootstrap build-mios.ps1 and the three Windows forwarding helpers) carries
   the resolved value, and only host-context clients address it as localhost;
 * direct Windows LAN forwarding and tailnet serving skip that loopback-only
@@ -75,8 +75,8 @@ _LIBEXEC = os.path.join(_ROOT, "usr", "libexec", "mios")
 _UNITS = os.path.join(_ROOT, "usr", "lib", "systemd", "system")
 _QUADLETS = os.path.join(_ROOT, "usr", "share", "containers", "systemd")
 _GATEWAY = os.path.join(_LIB, "gateway-agent", "tool_registry.py")
-_ISOLATE = os.path.join(_LIBEXEC, "mios-firewall-isolate")
 _BUILD_MIOS = os.path.join(_ROOT, "build-mios.ps1")
+_MIOSD_SH = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 _LAN_STATUS = os.path.join(_LIBEXEC, "mios-lan-status")
 # The Windows forwarding helpers, by the repo path each one ships at.
 WIN_HELPERS = {
@@ -96,7 +96,6 @@ WIN_ENTRIES = {
     "build-mios": ("build-mios.ps1", None),
 }
 _COMMON_PS1 = "installation/mios-common.ps1"
-_MIOSD_BUILD = ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")
 _REQUIRE_TOOLS = os.environ.get("MIOS_DRIFT_REQUIRE_TOOLS") == "1"
 _RENDER_BIN_ARG = ""
 
@@ -151,14 +150,17 @@ def free_port() -> int:
 
 
 class Stub:
-    """A loopback HTTP listener standing in for SearXNG; records every path."""
+    """A loopback HTTP listener standing in for SearXNG; records every path and
+    the base URL each search was sent to."""
 
     def __init__(self, port: int):
         hits: list[str] = []
+        bases: list[str] = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802 -- stdlib hook name
                 hits.append(self.path)
+                bases.append(f"http://{self.headers['Host']}{self.path.partition('/search?')[0]}")
                 body = json.dumps({"results": [{
                     "title": "t", "url": "http://example.invalid/r", "content": "c",
                     "img_src": "http://example.invalid/i.png"}]}).encode()
@@ -171,7 +173,7 @@ class Stub:
             def log_message(self, *_args):
                 pass
 
-        self.hits = hits
+        self.hits, self.bases = hits, bases
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
@@ -211,6 +213,8 @@ class Stack:
             "XDG_CONFIG_HOME": os.path.join(self.tmp, "xdg"),
             "MIOS_RESOLVER_NATIVE": "0", "MIOS_DB_AUTHORITATIVE": "0",
         }
+        # The build of miosd under test, for the tools compiled into it.
+        env.update({k: os.environ[k] for k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR") if k in os.environ})
         env.update(extra)
         return env
 
@@ -288,12 +292,9 @@ def gateway_url(stack: Stack, **extra) -> subprocess.CompletedProcess:
     return run_py(code, stack.env(**extra))
 
 
-def miosd_tool(name: str, *args: str) -> list[str]:
-    return ["bash", os.path.join(_ROOT, "tools", "lib", "miosd.sh"), name, *args]
-
-
-def run_miosd(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
-    r = run(cmd, {**{key: os.environ[key] for key in _MIOSD_BUILD if key in os.environ}, **env})
+def web_search_cli(stack: Stack, **extra) -> subprocess.CompletedProcess:
+    """mios-web-search, compiled into miosd; a checkout without a build skips."""
+    r = run(["bash", _MIOSD_SH, "mios-web-search", "-n", "1", "--timeout", "5", "probe"], stack.env(**extra))
     if r.returncode == 127:
         if _REQUIRE_TOOLS:
             raise AssertionError(r.stderr)
@@ -301,45 +302,17 @@ def run_miosd(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProces
     return r
 
 
-# A loopback of its own holds any port, the pinned listener's too, and never reaches a live SearXNG.
-_ALONE = r"""
-import fcntl, http.server, json, socket, struct, subprocess, sys, threading
-with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-    fcntl.ioctl(s, 0x8914, struct.pack("16sH14x", b"lo", 0x1 | 0x40))  # SIOCSIFFLAGS: IFF_UP | IFF_RUNNING
-asked = []
-class SearXNG(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        asked.append("http://" + self.headers["Host"] + self.path)
-        body = json.dumps({"results": [{"title": "t", "url": "http://example.invalid/r", "content": "c"}]}).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *args):
-        pass
-server = http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), SearXNG)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-r = subprocess.run(sys.argv[2:], capture_output=True, text=True, timeout=60)
-sys.stderr.write(r.stderr or (r.stdout if r.returncode else ""))
-bases = {url.split("/search?q=probe&format=json", 1)[0] for url in asked if "/search?q=probe&format=json" in url}
-print("\n".join(sorted(bases)))
-sys.exit(r.returncode)
-"""
-
-
-def web_search_url(stack: Stack, port: int = DEFAULT_LISTENER, **extra) -> subprocess.CompletedProcess:
-    """The SearXNG that mios-web-search asks, on stdout, while one listens on `port`."""
-    unshare = tool("unshare")
-    if not unshare or run([unshare, "-rn", "true"], dict(os.environ)).returncode:
-        if _REQUIRE_TOOLS:
-            raise AssertionError("unshare with a private network is required (MIOS_DRIFT_REQUIRE_TOOLS=1)")
-        raise unittest.SkipTest("unshare cannot make a private network here")
-    return run_miosd([unshare, "-rn", sys.executable, "-c", _ALONE, str(port),
-                      *miosd_tool("mios-web-search", "-n", "1", "--timeout", "5", "probe")], stack.env(**extra))
-
-
-def web_search_cli(stack: Stack, **extra) -> subprocess.CompletedProcess:
-    return run_miosd(miosd_tool("mios-web-search", "-n", "1", "--timeout", "5", "probe"), stack.env(**extra))
+def web_search_url(stack: Stack, port: int, **extra) -> str:
+    """The base URL mios-web-search sends its query to, as a listener on `port` receives it."""
+    try:
+        stub = Stub(port)
+    except OSError as exc:
+        raise unittest.SkipTest(f"cannot listen on 127.0.0.1:{port}: {exc}") from exc
+    with stub:
+        r = web_search_cli(stack, **extra)
+    if r.returncode != 0 or len(stub.bases) != 1:
+        raise AssertionError((stub.hits, r.stdout, r.stderr))
+    return stub.bases[0]
 
 
 def portal_port(stack: Stack, **extra) -> subprocess.CompletedProcess:
@@ -353,40 +326,13 @@ def portal_port(stack: Stack, **extra) -> subprocess.CompletedProcess:
 
 
 def owui_query(stack: Stack, **extra) -> tuple[subprocess.CompletedProcess, str | None]:
-    """The SearXNG address that mios-owui-apply-websearch gives a loopback Open WebUI. The rest of
-    its authenticated API has dedicated tests beside the helper."""
-    web = {"ENABLE_WEB_SEARCH": False, "WEB_SEARCH_ENGINE": "", "SEARXNG_QUERY_URL": ""}
-
-    class OpenWebUi(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802 -- stdlib hook name
-            sent = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            if self.path == "/api/v1/retrieval/config/update":
-                web.update(json.loads(sent)["web"])
-            reply = {"token": "t", "role": "admin"} if self.path == "/api/v1/auths/signin" else {"web": web}
-            body = json.dumps(reply).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        do_POST = do_GET  # noqa: N815 -- stdlib hook name
-
-        def log_message(self, *_args):
-            pass
-
-    # The sign-in is a fixture of this helper: a drop-in keeps the case's own layers as they are.
-    with open(os.path.join(stack.tmp, "host.d", "owui.toml"), "w", encoding="utf-8") as fh:
-        fh.write('[identity]\nemail = "operator@example.invalid"\ndefault_password = "fixture-password"\n'
-                 '[owui.accounts]\nsignin_secret = "/nonexistent/open-webui-signin.env"\n')
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OpenWebUi)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        r = run_miosd(miosd_tool("mios-owui-apply-websearch"),
-                      stack.env(MIOS_URLS_OPEN_WEBUI=f"http://127.0.0.1:{server.server_port}", **extra))
-    finally:
-        server.shutdown()
-        server.server_close()
-    return r, web["SEARXNG_QUERY_URL"] or None
+    # Endpoint projection is independent of OWUI's private database layout.
+    # Authenticated API application has dedicated tests beside the helper.
+    helper = os.path.join(_LIBEXEC, "mios-owui-apply-websearch")
+    code = f"import json,runpy; m=runpy.run_path({helper!r}); print(json.dumps(m['searxng_query_url']()))"
+    r = run_py(code, stack.env(**extra))
+    url = json.loads(r.stdout) if r.returncode == 0 else None
+    return r, url
 
 
 def show_image(stack: Stack, env_file: str) -> subprocess.CompletedProcess:
@@ -400,18 +346,6 @@ def show_image(stack: Stack, env_file: str) -> subprocess.CompletedProcess:
     env = stack.env(MIOS_PATHS_INSTALL_ENV=env_file)
     env["PATH"] = stubs + os.pathsep + env["PATH"]
     return run(["bash", os.path.join(_LIBEXEC, "mios-show-image"), "probe"], env)
-
-
-def isolate(stack: Stack, **extra) -> tuple[subprocess.CompletedProcess, dict | None]:
-    """mios-firewall-isolate over this stack: the matrix from its vendor layer,
-    every port_key through the same layered resolver."""
-    r = run([sys.executable, _ISOLATE, "--toml", stack.vendor, "--check", "--json"], stack.env(**extra))
-    return r, (json.loads(r.stdout) if r.returncode == 0 else None)
-
-
-def matrix_dport(out: dict) -> list[int]:
-    """The ports the rendered ruleset accepts for hermes -> searxng."""
-    return [int(m) for m in re.findall(r'tcp dport (\d+) accept comment "hermes->searxng"', out["ruleset"])]
 
 
 # build-mios.ps1's own SSOT reader, its LAN firewall and portproxy steps, the
@@ -1363,9 +1297,7 @@ class TestDefaultConsumers(Base):
         self.assertEqual(f"http://localhost:{self.P}", r.stdout.strip())
 
     def test_web_search(self):
-        r = web_search_url(self.stack())
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual(f"http://localhost:{self.P}", r.stdout.strip())
+        self.assertEqual(f"http://localhost:{self.P}", web_search_url(self.stack(), self.P))
 
     def test_portal_injection(self):
         r = portal_port(self.stack())
@@ -1408,18 +1340,6 @@ class TestDefaultConsumers(Base):
         entry = _vendor()["desktop"]["launchers"]["mios-svc-searxng"]
         self.assertEqual("searxng", entry["port_key"])
         self.assertNotRegex(entry["ai_hint"], r"\b\d{4,5}\b")
-
-    def test_container_matrix_firewall(self):
-        # The rule's destination is the host-netns listener above, so its port
-        # is the listener's: the matrix names the key, never a number.
-        rows = [r for r in _vendor()["network"]["firewall"]["container_matrix"]["rules"]
-                if r.get("destination") == "searxng"]
-        self.assertEqual([{"source": "hermes", "destination": "searxng", "port_key": "searxng",
-                           "protocol": "tcp"}], rows)
-        r, out = isolate(self.stack())
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual([self.P], matrix_dport(out))
-        self.assertEqual([self.P], [x["port"] for x in out["rules"] if x["destination"] == "searxng"])
 
     def test_windows_bootstrap(self):
         # build-mios.ps1's layered reader. Direct LAN forwarding skips the
@@ -1725,22 +1645,8 @@ class TestLayeredOverrides(Base):
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertEqual(f"Environment=SEARXNG_URL=http://127.0.0.1:{want}",
                                  got["hermes-worker.service"], binary)
-                # The firewall resolves its ports at runtime (test_the_firewall_matrix_* below).
+                # The firewall resolves its ports at runtime.
                 self.assertEqual("", got["mios-firewall-ports.service"].strip(), binary)
-
-    def test_the_firewall_matrix_follows_the_resolved_port(self):
-        cases = (
-            ("[ports.categories.webtools]\nbase = 18830\n", 18830),
-            ("[ports]\nsearxng = 18831\n", DEFAULT_LISTENER),
-            ("[ports]\nstack_id = 1\n", derived_searxng(_vendor(), stack_id=1)),
-        )
-        for i, (host, want) in enumerate(cases):
-            with self.subTest(host=host):
-                s = self.stack(f"f{i}", host=host)
-                self.assertEqual(str(want), resolved(s)["MIOS_PORTS_SEARXNG"])
-                r, out = isolate(s)
-                self.assertEqual(0, r.returncode, r.stderr)
-                self.assertEqual([want], matrix_dport(out))
 
     def test_the_windows_helpers_follow_the_layered_port(self):
         p = free_port()
@@ -1794,29 +1700,32 @@ class TestLayeredOverrides(Base):
         self.assertNotIn("searxng", got, r.stdout)
 
     def test_explicit_endpoints_survive_verbatim(self):
+        port = free_port()
+        urls = f"http://127.0.0.1:{port}/explicit"
         user = ('[gateway]\nsearxng_url = "http://search.example.internal:9443"\n'
-                '[urls]\nsearxng = "http://127.0.0.9:9444"\n'
+                f'[urls]\nsearxng = "{urls}"\n'
                 '[search]\nendpoint = "http://search.example.internal:9445/"\n')
         s = self.stack(user=user)
         got = resolved(s)
         self.assertEqual(str(DEFAULT_LISTENER), got["MIOS_PORTS_SEARXNG"])
         self.assertEqual("http://search.example.internal:9443", gateway_url(s).stdout.strip())
-        self.assertEqual("http://127.0.0.9:9444", web_search_url(s, 9444).stdout.strip())
+        self.assertEqual(urls, web_search_url(s, port))
         self.assertEqual("http://search.example.internal:9445/search?q=<query>", owui_query(s)[1])
-        self.assertEqual("OPEN http://127.0.0.9:9444",
+        self.assertEqual(f"OPEN {urls}",
                          launch_arm(s.env(MIOS_URLS_SEARXNG=got["MIOS_URLS_SEARXNG"])).stdout.strip())
 
     def test_an_empty_higher_layer_value_does_not_override(self):
         s = self.stack(user='[gateway]\nsearxng_url = ""\n[urls]\nsearxng = ""\n')
         self.assertEqual(f"http://localhost:{DEFAULT_LISTENER}", gateway_url(s).stdout.strip())
-        self.assertEqual(f"http://localhost:{DEFAULT_LISTENER}", web_search_url(s).stdout.strip())
+        self.assertEqual(f"http://localhost:{DEFAULT_LISTENER}", web_search_url(s, DEFAULT_LISTENER))
 
     def test_process_inputs_follow_the_layering_contract(self):
         s = self.stack()
-        self.assertEqual("http://127.0.0.9:9446",
-                         web_search_url(s, 9446, MIOS_URLS_SEARXNG="http://127.0.0.9:9446").stdout.strip())
+        port = free_port()
+        explicit = f"http://127.0.0.1:{port}/explicit"
+        self.assertEqual(explicit, web_search_url(s, port, MIOS_URLS_SEARXNG=explicit))
         self.assertEqual(f"http://localhost:{DEFAULT_LISTENER}",
-                         web_search_url(s, MIOS_URLS_SEARXNG="").stdout.strip())
+                         web_search_url(s, DEFAULT_LISTENER, MIOS_URLS_SEARXNG=""))
         self.assertEqual("http://q.example.internal/search?q=<query>",
                          owui_query(s, MIOS_OWUI_SEARXNG_QUERY="http://q.example.internal/search?q=<query>")[1])
         self.assertEqual(f"http://localhost:{DEFAULT_LISTENER}/search?q=<query>",
@@ -1846,8 +1755,7 @@ class TestMissingSettings(Base):
         self.assertIn("MIOS_PORTS_SEARXNG", r.stderr)
 
     def test_python_consumers(self):
-        for name, r in (("gateway", gateway_url(self.s)), ("web-search", web_search_url(self.s)),
-                        ("portal", portal_port(self.s))):
+        for name, r in (("gateway", gateway_url(self.s)), ("portal", portal_port(self.s))):
             with self.subTest(consumer=name):
                 self.assertNotEqual(0, r.returncode, r.stdout)
                 self.assertRegex(r.stderr, r"MIOS_\w*SEARXNG\w* does not resolve")
@@ -1878,13 +1786,6 @@ class TestMissingSettings(Base):
         r = show_image(self.s, install_env(self.s))
         self.assertEqual(78, r.returncode, r.stdout + r.stderr)
         self.assertIn("MIOS_URLS_SEARXNG is unresolved", r.stderr)
-
-    def test_firewall_matrix(self):
-        r, _ = isolate(self.s)
-        self.assertEqual(78, r.returncode, r.stdout + r.stderr)
-        self.assertEqual("", r.stdout)
-        self.assertIn("rule hermes->searxng: port_key 'searxng'", r.stderr)
-        self.assertIn("MIOS_PORTS_SEARXNG does not resolve", r.stderr)
 
     def test_windows_bootstrap(self):
         # Nothing stands in for the key: every list is the resolved one
@@ -1970,14 +1871,14 @@ class TestScanner(Base):
         paths = set(scanned_paths(_ROOT))
         for rel in ("usr/share/mios/mios.toml", "usr/lib/mios/gateway-agent/tool_registry.py",
                     "src/mios-rs/mios-runtime/src/port/mios_web_search.rs", "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
-                    "src/mios-rs/mios-runtime/src/port/mios_owui_accounts.rs", "usr/libexec/mios/mios-show-image",
+                    "usr/libexec/mios/mios-owui-apply-websearch", "usr/libexec/mios/mios-show-image",
                     "usr/libexec/mios/mios-launch", "usr/libexec/mios/mios-apps",
                     "usr/lib/systemd/system/hermes-worker.service",
                     "usr/lib/systemd/system/mios-firewall-ports.service",
                     "usr/share/containers/systemd/mios-searxng.container",
                     "usr/share/mios/searxng/settings.yml", "usr/share/mios/hermes/config.yaml",
                     "automation/72-hermes-agent.sh", "src/mios-rs/miosd/src/drift/ports.rs",
-                    "usr/libexec/mios/mios-firewall-isolate", "build-mios.ps1",
+                    "build-mios.ps1",
                     "usr/libexec/mios/mios-lan-status", *WIN_HELPERS.values(),
                     "usr/share/doc/mios/manual/root.md"):
             self.assertIn(rel, paths)
@@ -2028,8 +1929,6 @@ class TestScanner(Base):
             ("usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
              'int(mios_toml.resolved_export("MIOS_PORTS_SEARXNG"))',
              '_portal_port("MIOS_PORTS_SEARXNG", "searxng", 8800)'),
-            ("usr/lib/mios/gateway-agent/tool_registry.py", 'mios_toml.resolved_export("MIOS_GATEWAY_SEARXNG_URL")',
-             'os.environ.get("MIOS_URLS_SEARXNG", "http://localhost:8800")'),
             ("usr/libexec/mios/mios-show-image", 'PROBE_LIST="${MIOS_URLS_SEARXNG%/}"',
              'PROBE_LIST="${MIOS_URLS_SEARXNG:-http://127.0.0.1:8800}"'),
             (WIN_HELPERS["setup"], "# Retired-port cleanup:",
@@ -2041,6 +1940,11 @@ class TestScanner(Base):
         ):
             with self.subTest(rel=rel):
                 self.assertIn("port-fallback", self.plant(rel, old, new))
+        # A compiled consumer: the same fallback written in Rust.
+        rel = "src/mios-rs/mios-runtime/src/port/mios_web_search.rs"
+        self.assertEqual([], scan_text(rel, 'let base = ssot.require("MIOS_URLS_SEARXNG")?;\n'))
+        self.assertIn("port-fallback", {f[2] for f in scan_text(
+            rel, 'let base = ssot.require("MIOS_URLS_SEARXNG").unwrap_or("http://localhost:8800");\n')})
 
     def test_the_generated_template_form_is_not_a_fallback(self):
         rel = "usr/share/containers/systemd/mios-searxng.container"
@@ -2094,8 +1998,8 @@ class TestScanner(Base):
              'searxng_url               = "http://mios-searxng:8080"', "stale-hostname"),
             ("usr/share/mios/hermes/config.yaml", "    provider: searxng\n",
              "    provider: searxng\n    base_url: http://mios-searxng:8080\n", "stale-hostname"),
-            ("usr/libexec/mios/mios-show-image", 'PROBE_LIST="${MIOS_URLS_SEARXNG%/}"',
-             'PROBE_LIST="http://host.containers.internal:8800"  # searxng', "bridge-route"),
+            ("usr/libexec/mios/mios-owui-apply-websearch", 'endpoint.rstrip("/") + "/search?q=<query>"',
+             '"http://host.containers.internal:8800/search?q=<query>"', "bridge-route"),
             ("automation/72-hermes-agent.sh", "(the local self-hosted instance at SEARXNG_URL, port key searxng)",
              "(local self-hosted instance at mios-searxng:8888)", "stale-hostname"),
         ):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Positive + negative controls for the ONE fail-closed layered-SSOT credential resolution across every MiOS image pipeline (Python/CLI resolver, unattend_gen, the PowerShell answer-file/NTLite/mios-provision/specialize renderers, Render-Sysrescue, the SystemRescue autorun, the kickstart template and the Linux user-creation hash).
-# AI-related: usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, usr/libexec/mios/win/unattend_gen.py
+# AI-related: usr/lib/mios/mios_credentials.py, src/mios-rs/mios-runtime/src/shared/mios_credentials.rs, tools/lib/miosd.sh, usr/libexec/mios/win/unattend_gen.py
 """Every renderer takes the account name, password and AutoLogon settings from the
 LAYERED SSOT (vendor < host /etc/mios/mios.d < user ~/.config/mios), and fails closed
 (non-zero, naming the key) when a credential is missing. Fixture values only -- no
@@ -33,7 +33,7 @@ BOOT = os.path.abspath(os.environ.get("MIOS_BOOTSTRAP_DIR") or
                        os.environ.get("MIOS_BOOTSTRAP_ROOT") or
                        "/var/lib/mios-build/repos/mios-bootstrap-build")
 LIB = os.path.join(ROOT, "usr", "lib", "mios")
-CRED_CLI = ["bash", os.path.join(ROOT, "tools", "lib", "miosd.sh"), "mios-credential"]
+MIOSD = os.path.join(ROOT, "tools", "lib", "miosd.sh")
 AU = os.path.join(BOOT, "field", "autounattend")
 VENTOY = os.path.join(BOOT, "field", "resources", "ventoy")
 PWSH = shutil.which("pwsh")
@@ -68,11 +68,27 @@ XBOX_SPEC_TABLES = _main_ssot_tables("windows.xbox.preferences", "windows.xbox.s
 
 
 def _clean_env(extra: dict) -> dict:
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
     env.update({"MIOS_DB_AUTHORITATIVE": "0", "PYTHONDONTWRITEBYTECODE": "1"})
     env.update(extra)
     return env
+
+
+def _cred(*args, env: dict, **kw) -> subprocess.CompletedProcess:
+    """Run mios-credential from the miosd build; without a build the test skips and names the command."""
+    r = subprocess.run(_cred_argv(*args), env=_cred_env(env), capture_output=True, text=True, **{"timeout": 60, **kw})
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
+
+
+def _cred_argv(*args) -> list:
+    return [shutil.which("bash"), MIOSD, "mios-credential", *args]
+
+
+def _cred_env(env: dict) -> dict:
+    build = {k: os.environ[k] for k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR") if k in os.environ}
+    return {**env, **build}
 
 
 class Fixture:
@@ -216,8 +232,7 @@ class TestResolverPython(unittest.TestCase):
 # ============================================================================ CLI
 class TestCredentialCli(unittest.TestCase):
     def _run(self, fx: Fixture, *args):
-        return subprocess.run([*CRED_CLI, *args], env=fx.env,
-                              capture_output=True, text=True, timeout=60)
+        return _cred(*args, env=fx.env)
 
     def test_username_hash_and_json(self):
         fx = _layered()
@@ -275,8 +290,7 @@ class TestBakeHash(unittest.TestCase):
 
     def _run(self, fx: Fixture, **env):
         fx.env.update(env)
-        r = subprocess.run([*CRED_CLI, "bake-hash"], env=fx.env,
-                           capture_output=True, text=True, timeout=60)
+        r = _cred("bake-hash", env=fx.env)
         for plain in (V_PASS, U_PASS, "fixture-host-pass"):
             self.assertNotIn(plain, r.stdout + r.stderr, "a plaintext password reached the output")
         return r
@@ -436,8 +450,7 @@ class TestWindowsAnswerFiles(unittest.TestCase):
         fork = Fixture(VENDOR)
         try:
             js = main.path("resolved.json")
-            r = subprocess.run([*CRED_CLI, "win-json", "--out", js], env=main.env,
-                               capture_output=True, text=True, timeout=60)
+            r = _cred("win-json", "--out", js, env=main.env)
             self.assertEqual(r.returncode, 0, r.stderr)
             out = fork.path("a.xml")
             r = self._render(fork, out, f"-ResolvedJson {js}")
@@ -1769,7 +1782,7 @@ class TestParity(unittest.TestCase):
 
     def _cli_get(self, fx, key):
         env = self._parity_env(fx)
-        r = subprocess.run([*CRED_CLI, "get", key], env=env, capture_output=True, text=True, timeout=60)
+        r = _cred("get", key, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
@@ -1793,8 +1806,7 @@ class TestParity(unittest.TestCase):
             refusal_user = fx._w("home-public/.config/mios/mios.toml",
                                  f'[identity]\ndefault_password = "{OP_PASS}"\n')
             env = dict(self._parity_env(fx), MIOS_USER_TOML=refusal_user)
-            r = subprocess.run([*CRED_CLI, "get", "identity.default_password"], env=env,
-                               capture_output=True, text=True, timeout=60)
+            r = _cred("get", "identity.default_password", env=env)
             self.assertEqual(r.returncode, 2, "a secret path was printed")
             self.assertEqual(r.stdout, "", "the public reader emitted a secret scalar")
             self.assertIn("identity.default_password is a secret path", r.stderr)
@@ -1894,97 +1906,37 @@ class TestSurfaceChain(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- apply (fake tools + fake Forgejo)
-def _scrub_fixture_root_owner(data, log, check=False, *, scrub):
-    """Model only a known owned fixture's root metadata/write destination.
-
-    The production scrub still checks owner 0 and mode 0600 and requests a root
-    write. No process uid changes, chown capability or production trust override
-    is involved. The inode/metadata checks prevent the adapter covering a link,
-    wrong-mode file, foreign file or a replaced fixture.
-    """
-    from unittest import mock as fixture_mock
-
-    path = mc.secrets_env_path(data)
-    parent = os.path.dirname(os.path.abspath(path))
-    if (os.path.basename(path) != "secrets.env"
-            or not os.path.basename(parent).startswith("mios-cred-apply-")):
-        raise AssertionError("Root metadata adapter escaped its owned fixture")
-    try:
-        owned = os.lstat(path)
-    except FileNotFoundError:
-        return scrub(data, log, check=check)
-    if (not stat.S_ISREG(owned.st_mode) or owned.st_nlink != 1
-            or owned.st_uid != os.geteuid() or stat.S_IMODE(owned.st_mode) != 0o600):
-        return scrub(data, log, check=check)
-    real_fstat, real_atomic = os.fstat, mc._atomic
-
-    def root_metadata(fd):
-        st = real_fstat(fd)
-        if (st.st_dev, st.st_ino) == (owned.st_dev, owned.st_ino):
-            if (st.st_uid, st.st_mode, st.st_nlink, st.st_mtime_ns, st.st_size) != (
-                    owned.st_uid, owned.st_mode, owned.st_nlink, owned.st_mtime_ns, owned.st_size):
-                raise AssertionError("Owned scrub fixture changed before read")
-            fields = list(st)
-            fields[4] = 0
-            return os.stat_result(fields)
-        return st
-
-    def owned_write(destination, text, mode, uid=-1, gid=-1):
-        if os.path.abspath(destination) != os.path.abspath(path):
-            raise AssertionError("Root scrub write escaped the known fixture")
-        current = os.lstat(path)
-        if (current.st_dev, current.st_ino, current.st_uid, current.st_mode,
-                current.st_nlink, current.st_mtime_ns, current.st_size) != (
-                owned.st_dev, owned.st_ino, owned.st_uid, owned.st_mode,
-                owned.st_nlink, owned.st_mtime_ns, owned.st_size):
-            raise AssertionError("Owned scrub fixture changed before write")
-        if (mode, uid, gid) != (0o600, 0, 0):
-            raise AssertionError("Production scrub no longer requires root-owned 0600")
-        return real_atomic(destination, text, mode, owned.st_uid, owned.st_gid)
-
-    with fixture_mock.patch.object(os, "fstat", root_metadata), fixture_mock.patch.object(mc, "_atomic", owned_write):
-        return scrub(data, log, check=check)
-
-
-# A tool in the program's own root: it hands its arguments and stdin to TestApply._tool and gives back the answer.
-_STUB = """#!/bin/sh
-call=/calls/$$
-for word in "${0##*/}" "$@"; do printf '%s\\0' "$word"; done >$call.argv
-cat >$call.stdin
-mkfifo $call.status
-echo $$ >/calls/queue
-read -r status <$call.status
-cat $call.stderr >&2
-cat $call.stdout
-exit "$status"
+_RECORDER = f"""#!{sys.executable}
+import json, os, sys, time
+stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+with open(os.environ["FAKE_CALLS"], "a") as fh:
+    fh.write(json.dumps({{"argv": [os.path.basename(sys.argv[0])] + sys.argv[1:], "stdin": stdin}}) + "\\n")
+if "generate-access-token" in sys.argv:
+    print("fixture-token-0001")
+if os.path.basename(sys.argv[0]) == "podman" and os.environ.get("FAKE_FORGE_API"):
+    import urllib.request
+    def api(action):
+        body=json.dumps({{"action":action,"stdin":stdin,"argv":sys.argv[1:]}}).encode()
+        request=urllib.request.Request(os.environ["FAKE_FORGE_API"]+"/__fixture_cli",data=body,headers={{"Content-Type":"application/json"}})
+        return json.load(urllib.request.urlopen(request,timeout=10))
+    if "--help" in sys.argv:
+        state=api("help")
+        if state.get("supported"):print("--password-stdin")
+    elif "stat" in sys.argv:
+        print(api("storage")["storage"])
+    elif "list" in sys.argv:
+        state=api("list")
+        if state.get("fail"):sys.exit(125)
+        print("ID Username Email IsActive IsAdmin")
+        if state.get("exists"):print(str(state["id"])+" "+state["user"]+" fixture@example.invalid true true")
+    elif "create" in sys.argv or "change-password" in sys.argv:
+        state=api("create" if "create" in sys.argv else "change-password")
+        if state.get("fail"):
+            print("fixture rejected password: "+stdin,file=sys.stderr)
+            sys.exit(1)
+if "try-restart" in sys.argv and "--no-block" not in sys.argv:
+    time.sleep(2)       # a synchronous restart of a unit ordered After= the oneshot blocks
 """
-
-
-def _binary(name: str) -> str | None:
-    """The first real program `name` on PATH: a wrapper script would not find its target in another root."""
-    for folder in os.get_exec_path():
-        path = os.path.join(folder, name)
-        if os.access(path, os.X_OK) and os.path.isfile(path):
-            with open(path, "rb") as fh:
-                if fh.read(4) == b"\x7fELF":
-                    return path
-    return None
-
-
-def _miosd() -> str:
-    """The build that tools/lib/miosd.sh starts."""
-    target = os.path.join(ROOT, "src", "mios-rs", "target")
-    native = os.environ.get("MIOS_NATIVE_BIN_DIR")
-    for path in (os.environ.get("MIOS_MIOSD_BIN"), native and os.path.join(native, "miosd"),
-                 *(os.path.join(target, d, "miosd") for d in ("release", "x86_64-unknown-linux-musl/release",
-                                                              "aarch64-unknown-linux-musl/release", "debug")),
-                 "/usr/bin/miosd"):
-        if path and os.access(path, os.X_OK) and "mios-credential" in subprocess.run(
-                [path, "run"], capture_output=True, text=True).stdout.split():
-            return path
-    raise unittest.SkipTest("mios-credential needs miosd: cd src/mios-rs && cargo build --release -p miosd")
-
-
 V_DEFAULT = "fixture-vendor-default"
 
 
@@ -2000,6 +1952,13 @@ def _request(rows: dict, credential) -> str:
         mac = hmac.new(credential.encode(), "\n".join(lines).encode(), hashlib.sha256).hexdigest()
         lines.append(f'request.proof = "{mac}"')
     return "\n".join(lines) + "\n"
+
+
+# The request of the module's Rust test, byte for byte.
+INBOX_PINNED = r'''identity.default_password = "new \"pw\""
+tailscale.serve.enabled = true
+request.proof = "a02462008f3d1e1b92502729f06172640fe156f4047a877d91224326816043f3"
+'''
 
 
 class _FakeForgejo(http.server.BaseHTTPRequestHandler):
@@ -2039,6 +1998,17 @@ class _FakeForgejo(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/landed":
             return self._reply(200)
+        if self.path == "/__fixture_cli":
+            action=body.get("action")
+            if action == "help":return self._reply(200,{"supported":st.get("stdin_supported",True)})
+            if action == "storage":return self._reply(200,{"storage":st.get("storage","1:1001")})
+            if action == "list":return self._reply(200,{"fail":st.get("list_fail",False),"exists":st.get("exists",False),"id":st.get("id",1001),"user":st["user"]})
+            lines=body.get("stdin","").splitlines()
+            st["cli_attempts"]=st.get("cli_attempts",0)+1
+            if st.get("cli_fail") or len(lines)!=2 or lines[0]!=lines[1] or not lines[0] or (action=="create" and st.get("exists")):
+                return self._reply(200,{"fail":True})
+            st["password"]=lines[0];st["exists"]=True;st["id"]=st.get("id",1001);st["patches"]+=1
+            return self._reply(200,{"fail":False})
         kind, who, pw = self._auth()
         basic_ok = st.get("exists",False) and kind == "basic" and who == st["user"] and pw == st["password"]
         if self.path == "/api/v1/version":
@@ -2076,56 +2046,29 @@ class _FakeForgejo(http.server.BaseHTTPRequestHandler):
 
 
 class TestApply(unittest.TestCase):
-    """mios-credential apply against fake podman/systemctl/chpasswd and a threaded fake Forgejo.
-    The program runs in a root directory of its own (chroot), so its fixed paths -- the credstore,
-    /etc/shadow, the repository at / -- are temporary files. The secret must reach each surface and
-    nowhere else; the credential is the operator tier's (u.toml), the vendor default is never applied."""
+    """mios-credential apply against fake podman/systemctl/chpasswd (an otherwise empty PATH)
+    and a threaded fake Forgejo. The secret must reach each surface and nowhere else; the
+    credential is the operator tier's (u.toml), the vendor default is never applied.
 
-    _applied_ide = None
-
-    @classmethod
-    def setUpClass(cls):
-        """One root with the program, a shell and git; each test hard-links its own from it."""
-        cls.base = None
-        if os.geteuid() != 0:
-            return
-        cls.base = tempfile.mkdtemp(prefix="mios-cred-base-")
-        cls.addClassCleanup(shutil.rmtree, cls.base, True)
-        libraries = set()
-        for name, source in (("miosd", _miosd()), *((t, _binary(t)) for t in ("sh", "cat", "mkfifo", "git"))):
-            if source:
-                os.makedirs(os.path.join(cls.base, "bin"), exist_ok=True)
-                shutil.copy(source, os.path.join(cls.base, "bin", name))
-                linked = subprocess.run(["ldd", source], capture_output=True, text=True).stdout
-                libraries.update(re.findall(r"(/\S+) \(0x", linked))
-        for path in libraries:
-            os.makedirs(cls.base + os.path.dirname(path), exist_ok=True)
-            shutil.copy(path, cls.base + path)
+    The program writes the Portal's and the terminal's login to the fixed /run/credstore and reads the
+    fixed /etc/shadow, so those surfaces, the inbox they prove and the scrub of / run in the module's own
+    Rust tests (shared::mios_credentials), which place a whole host in a temporary directory."""
 
     def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="mios-cred-root-")
-        self.addCleanup(shutil.rmtree, self.root, True)
-        self.inner = "/fixture/tiers/mios-cred-apply-site"      # self.d as the program sees it
-        self.d = self.root + self.inner
-        self.store = os.path.join(self.root, "run", "credstore")
-        if self.base:
-            shutil.copytree(self.base, self.root, copy_function=os.link, dirs_exist_ok=True)
-        for name in ("bin", "calls", "dev", "etc", "run", "tmp", "proc/self/fd", self.inner.lstrip("/")):
-            os.makedirs(os.path.join(self.root, name), exist_ok=True)
-        _envfile(os.path.join(self.root, "dev"), "null", "")
-        # The program lists only the operator's drop-ins by descriptor, and this root has no /proc.
-        for fd in range(3, 64):
-            os.symlink(self.inner + "/u.d", os.path.join(self.root, "proc/self/fd", str(fd)))
+        self.d = tempfile.mkdtemp(prefix="mios-cred-apply-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.bin = os.path.join(self.d, "bin")
+        os.mkdir(self.bin)
         for tool in ("podman", "systemctl", "chpasswd"):
-            _envfile(os.path.join(self.root, "bin"), tool, _STUB, 0o755)
-        self.recorded, self.restart_fail, self.active_state, self.on_systemctl = [], False, "active", None
-        queue = os.path.join(self.root, "calls", "queue")
-        os.mkfifo(queue)
-        self.queue = os.fdopen(os.open(queue, os.O_RDWR), "r+b", buffering=0)
-        threading.Thread(target=self._serve_tools, args=(self.queue,), daemon=True).start()
-        self.addCleanup(self.queue.write, b"stop\n")
+            p = os.path.join(self.bin, tool)
+            with open(p, "w") as fh:
+                fh.write(_RECORDER)
+            os.chmod(p, 0o755)
+        for tool in ("python3", "sh", "bash", "dirname", "grep"):       # no git: the scrub leaves / alone
+            os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
         for sub in ("inbox", "libexec"):
             os.mkdir(os.path.join(self.d, sub))
+        self.calls = os.path.join(self.d, "calls.jsonl")
         _FakeForgejo.state = {"user": OP_USER, "password": "fixture-old-pass", "exists": False, "patches": 0, "requests": [],
                               "tokens": [{"id": 7, "name": "mios-credential-apply-111"}, {"id": 8, "name": "laptop"}]}
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeForgejo)
@@ -2134,62 +2077,11 @@ class TestApply(unittest.TestCase):
         self.addCleanup(self.srv.shutdown)
         self.agents = os.path.join(self.d, "agents")
         os.mkdir(self.agents)
-        self.surfaces = '["portal", "forge", "code_server", "ttyd", "shadow"]'
+        self.surfaces = '["forge", "code_server", "shadow"]'
         self.backoff = 300
 
-    def _serve_tools(self, queue):
-        line = b""
-        while True:
-            line += queue.read(1)
-            if not line.endswith(b"\n"):
-                continue
-            if line == b"stop\n":
-                return queue.close()
-            call, line = os.path.join(self.root, "calls", line.decode().strip()), b""
-            with open(call + ".argv") as fh:
-                argv = fh.read().split("\0")[:-1]
-            with open(call + ".stdin") as fh:
-                stdin = fh.read()
-            self.recorded.append({"argv": argv, "stdin": stdin})
-            code, out, err = self._tool(argv, stdin)
-            for stream, text in (("stdout", out), ("stderr", err), ("status", f"{code}\n")):
-                with open(f"{call}.{stream}", "w") as fh:
-                    fh.write(text)
-            os.unlink(call + ".status")         # the next process may get the same number
-
-    def _tool(self, argv, stdin):
-        """What the stub tool `argv` answers: exit status, stdout, stderr."""
-        st = _FakeForgejo.state
-        if argv[0] == "systemctl":
-            if self.on_systemctl:
-                self.on_systemctl()
-            if "--property=ActiveState" in argv:
-                return (0, self.active_state + "\n", "") if self.active_state else (1, "", "")
-            return int(self.restart_fail and "try-restart" in argv), "", ""
-        if argv[0] != "podman":
-            return 0, "", ""
-        if "generate-access-token" in argv:
-            return 0, "fixture-token-0001\n", ""
-        if "--help" in argv:
-            return 0, "--password-stdin\n" if st.get("stdin_supported", True) else "", ""
-        if "stat" in argv:
-            return 0, st.get("storage", "1:1001") + "\n", ""
-        if "list" in argv:
-            if st.get("list_fail"):
-                return 125, "", ""
-            row = f"{st.get('id', 1001)} {st['user']} fixture@example.invalid true true\n" if st.get("exists") else ""
-            return 0, "ID Username Email IsActive IsAdmin\n" + row, ""
-        if "create" in argv or "change-password" in argv:
-            lines = stdin.splitlines()
-            st["cli_attempts"] = st.get("cli_attempts", 0) + 1
-            if (st.get("cli_fail") or len(lines) != 2 or lines[0] != lines[1] or not lines[0]
-                    or ("create" in argv and st.get("exists"))):
-                return 1, "", "fixture rejected password: " + stdin
-            st["password"] = lines[0]; st["exists"] = True; st["id"] = st.get("id", 1001); st["patches"] += 1
-        return 0, "", ""
-
     def _vendor(self) -> str:
-        d = self.inner
+        d = self.d
         return f'''[identity]
 username = "{OP_USER}"
 default_password = "{V_DEFAULT}"
@@ -2199,7 +2091,7 @@ etc_dir = "{d}"
 var_dir = "{d}/var"
 install_env = "{d}/install.env"
 var_credential_apply_dir = "${{MIOS_VAR_DIR}}/ledger"
-var_ide_dir = "{d}/agents"
+var_ide_dir = "{self.agents}"
 libexec_dir = "{d}/libexec"
 run_credential_inbox_dir = "{d}/inbox"
 [network]
@@ -2228,10 +2120,8 @@ retry_backoff_max_s = 86400
 enabled = false
 '''
 
-    def _apply(self, *args, password=OP_PASS, operator=None, popen=False, edited=False):
-        if not self.base:
-            self.skipTest("only root can give mios-credential a root directory of its own")
-        _envfile(self.d, "vendor.toml", self._vendor(), 0o644)
+    def _apply(self, *args, password=OP_PASS, operator=None, extra=None, popen=False):
+        vendor = _envfile(self.d, "vendor.toml", self._vendor(), 0o644)
         user = os.path.join(self.d, "u.toml")
         want = operator if operator is not None else (
             f'[identity]\ndefault_password = "{password}"\n' if password is not None else None)
@@ -2240,19 +2130,23 @@ enabled = false
                 os.unlink(user)
         elif not os.path.exists(user) or open(user, encoding="utf-8").read() != want:
             _envfile(self.d, "u.toml", want)
-            if not edited:      # set up as an old file: only edited=True is a hand edit after queued saves
-                os.utime(user, ns=(10**18, 10**18))
-        env = {f"MIOS_{tier}_TOML{kind}": f"{self.inner}/{name}{end}"
-               for tier, name in (("HOST", "h"), ("USER", "u"), ("VENDOR", "v"))
-               for kind, end in (("", ".toml"), ("_D", ".d"))}
-        env.update(MIOS_VENDOR_TOML=f"{self.inner}/vendor.toml", PATH="/bin", HOME="/", MIOS_DB_AUTHORITATIVE="0")
-        argv = [shutil.which("chroot"), self.root, "/bin/miosd", "run", "mios-credential", "apply", *args]
+        env = _clean_env({"MIOS_VENDOR_TOML": vendor, "MIOS_VENDOR_TOML_D": os.path.join(self.d, "v.d"),
+                          "MIOS_HOST_TOML": os.path.join(self.d, "h.toml"),
+                          "MIOS_HOST_TOML_D": os.path.join(self.d, "h.d"),
+                          "MIOS_USER_TOML": user, "MIOS_USER_TOML_D": os.path.join(self.d, "u.d"),
+                          "MIOS_RESOLVER_NATIVE": "0", "PATH": self.bin, "FAKE_CALLS": self.calls,
+                          "FAKE_FORGE_API": f"http://127.0.0.1:{self.srv.server_port}"})
+        env.update(extra or {})
         if popen:
-            return subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
+            return subprocess.Popen(_cred_argv("apply", *args), env=_cred_env(env),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return _cred("apply", *args, env=env, timeout=120)
 
     def _recorded(self):
-        return list(self.recorded)
+        if not os.path.exists(self.calls):
+            return []
+        with open(self.calls) as fh:
+            return [json.loads(line) for line in fh]
 
     def _mints(self):
         return len([c for c in self._recorded() if "generate-access-token" in c["argv"]])
@@ -2387,22 +2281,6 @@ enabled = false
         self.assertIn("honoured only by owui", r.stderr)
         self.assertEqual((self._mints(), _FakeForgejo.state["patches"]), (0, 0))
 
-    # A debug build needs seconds for one hash, so one applied IDE with its ledger serves two tests.
-    def _keep_applied_ide(self):
-        kept = tempfile.mkdtemp(prefix="mios-cred-ide-")
-        self.addClassCleanup(shutil.rmtree, kept, ignore_errors=True)
-        for name, path in (("home", self.agents), ("ledger", os.path.join(self.d, "var", "ledger"))):
-            subprocess.run(["cp", "-a", path, os.path.join(kept, name)], check=True)
-        type(self)._applied_ide = kept
-
-    def _apply_or_reuse_ide(self):
-        if not self._applied_ide:
-            self.assertEqual(self._apply("code_server").returncode, 0)
-            return
-        for name, path in (("home", self.agents), ("ledger", os.path.join(self.d, "var", "ledger"))):
-            os.makedirs(path, exist_ok=True)
-            subprocess.run(["cp", "-a", os.path.join(self._applied_ide, name, "."), path], check=True)
-
     def test_positive_code_server_argon2_0600_as_the_owner(self):
         cfg_dir = os.path.join(self.agents, ".config", "code-server")
         os.makedirs(cfg_dir)
@@ -2427,64 +2305,66 @@ enabled = false
         self.assertIn("code_server: unchanged", r.stderr)
         self.assertEqual(os.stat(cfg).st_mtime_ns, mtime)
         self._assert_private(r)
-        self._keep_applied_ide()
-        try:
-            from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
-        except ImportError:
-            self.skipTest("everything but the hash's value was checked: python3-cryptography has no Argon2id")
-        import base64
-        m = re.search(r'^hashed-password: "\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)'
-                      r'\$([A-Za-z0-9+/]+)"$', text, re.M)
-        self.assertTrue(m, "not an argon2id PHC string")
-        pad = lambda t: base64.b64decode(t + "=" * (-len(t) % 4))  # noqa: E731
-        salt, want = pad(m.group(4)), pad(m.group(5))
-        self.assertGreaterEqual(len(salt), 16, "no real salt")
-        got = Argon2id(salt=salt, length=len(want), iterations=int(m.group(2)), lanes=int(m.group(3)),
-                       memory_cost=int(m.group(1))).derive(OP_PASS.encode())
-        self.assertEqual(got, want, "the PHC string does not verify the operator credential")
 
-    def test_positive_code_server_rejects_auth_and_exact_hash_drift_after_apply(self):
-        self._apply_or_reuse_ide()
+    def test_code_server_rejects_auth_and_exact_hash_drift_after_apply(self):
+        self.assertEqual(self._apply("code_server").returncode, 0)
         cfg = os.path.join(self.agents, ".config", "code-server", "config.yaml")
-        result = self._apply("--check", "code_server")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-        def held():
-            with open(cfg, encoding="utf-8") as fh:
-                return fh.read()
-        original = held()
-        no_auth = original.replace("auth: password", "auth: none")
-        other_hash = re.sub(r'(?m)^hashed-password:.*$', 'hashed-password: "fixture-other-hash"', original)
-        extra = "password: fixture-extra-password\n"
-        every_defect = other_hash.replace("auth: password", "auth: none") + extra
-        for bad in (no_auth, other_hash, original + extra, every_defect):
+        original = open(cfg, encoding="utf-8").read()
+        for bad in (original.replace("auth: password", "auth: none"),
+                    re.sub(r'(?m)^hashed-password:.*$', 'hashed-password: "fixture-other-hash"', original),
+                    original + "password: fixture-extra-password\n"):
             with self.subTest(config=bad):
                 _envfile(os.path.dirname(cfg), "config.yaml", bad)
                 result = self._apply("--check", "code_server")
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("code_server: drift", result.stderr)
-                self.assertEqual(held(), bad, "check repaired the config")
-        result = self._apply("code_server")                 # every defect at once: each hash is slow by design
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("code_server: changed", result.stderr)
-        unmanaged = original[:original.index("auth: password")]
-        self.assertTrue(held().startswith(unmanaged + "auth: password\n"), held())
-        self.assertRegex(held()[len(unmanaged):], r'\Aauth: password\nhashed-password: "\$argon2id\$[^"\n]+"\n\Z')
-        result = self._apply("--check", "code_server")
-        self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(open(cfg, encoding="utf-8").read(), bad, "check repaired the config")
+                result = self._apply("code_server")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("code_server: changed", result.stderr)
+                repaired = open(cfg, encoding="utf-8").read()
+                self._assert_ide_hash(repaired)         # every repair takes a new salt
+                blank = lambda text: re.sub(r"p=4\$[^\"]+", "", text)  # noqa: E731
+                self.assertEqual(blank(repaired), blank(original))
+
+    def _assert_ide_hash(self, config, secret=OP_PASS) -> bool:
+        """The config holds a salted argon2id hash of `secret`. False when no library here can verify it."""
+        m = re.search(r'^hashed-password: "\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)'
+                      r'\$([A-Za-z0-9+/]+)"$', config, re.M)
+        self.assertTrue(m, "not an argon2id PHC string")
+        pad = lambda t: base64.b64decode(t + "=" * (-len(t) % 4))  # noqa: E731
+        salt, want = pad(m.group(4)), pad(m.group(5))
+        self.assertGreaterEqual(len(salt), 16, "no real salt")
+        try:
+            from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+        except ImportError:
+            return False
+        got = Argon2id(salt=salt, length=len(want), iterations=int(m.group(2)), lanes=int(m.group(3)),
+                       memory_cost=int(m.group(1))).derive(secret.encode())
+        self.assertEqual(got, want, "the PHC string does not verify the operator credential")
+        return True
+
+    def test_positive_code_server_hash_is_argon2id_of_the_credential(self):
+        r = self._apply("code_server")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.agents, ".config", "code-server", "config.yaml")) as fh:
+            verified = self._assert_ide_hash(fh.read())
+        self._assert_private(r)
+        if not verified:
+            self.skipTest("python3-cryptography without Argon2id")
 
     def test_negative_code_server_refuses_links_in_the_ide_home(self):
         secret = _envfile(self.d, "root-only.txt", "fixture-root-only-line\n", 0o600)
         cfg_dir = os.path.join(self.agents, ".config", "code-server")
         os.makedirs(cfg_dir)
-        os.symlink(f"{self.inner}/root-only.txt", os.path.join(cfg_dir, "config.yaml"))
+        os.symlink(secret, os.path.join(cfg_dir, "config.yaml"))
         r = self._apply("code_server")
         self.assertIn("code_server: failed (refusing", r.stderr)
         self.assertTrue(os.path.islink(os.path.join(cfg_dir, "config.yaml")), "the link was replaced")
         with open(secret) as fh:
             self.assertEqual(fh.read(), "fixture-root-only-line\n")
         shutil.rmtree(os.path.join(self.agents, ".config"))
-        os.symlink(self.inner, os.path.join(self.agents, ".config"))       # a symlinked .config
+        os.symlink(self.d, os.path.join(self.agents, ".config"))       # a symlinked .config
         r = self._apply("code_server")
         self.assertIn("code_server: failed (refusing", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.d, "code-server")))
@@ -2494,9 +2374,9 @@ enabled = false
         os.makedirs(cfg_dir)
         fifo = os.path.join(cfg_dir, "config.yaml")
         os.mkfifo(fifo)
-        r = self._apply("code_server", "portal")           # the AI agents' home holds a FIFO
+        r = self._apply("code_server", "forge")            # the AI agents' home holds a FIFO
         self.assertIn("code_server: failed (refusing", r.stderr)
-        self.assertIn("portal: changed", r.stderr, "a FIFO in the IDE home stopped the later surfaces")
+        self.assertIn("forge: changed", r.stderr, "a FIFO in the IDE home stopped the later surfaces")
         self.assertTrue(stat.S_ISFIFO(os.lstat(fifo).st_mode))
         # Negative control: the round-3 open (no O_NONBLOCK) blocks on that FIFO.
         dfd = os.open(cfg_dir, os.O_RDONLY | os.O_DIRECTORY)
@@ -2514,148 +2394,14 @@ enabled = false
         os.close(dfd)
         self.assertTrue(blocked, "the planted blocking open returned: this control no longer proves O_NONBLOCK")
 
-    def test_inbox_entries_that_are_not_files_never_stop_apply(self):
-        inbox = os.path.join(self.d, "inbox")
-        self._apply("portal")                                   # the Portal accepts OP_PASS
-        os.mkdir(os.path.join(inbox, "0001-1.toml"))            # group mios-ai can mkdir; sticky: only root removes
-        os.mkfifo(os.path.join(inbox, "0002-1.toml"))
-        os.mkdir(os.path.join(inbox, "0003-1.toml"))
-        _envfile(os.path.join(inbox, "0003-1.toml"), "x", "")
-        _envfile(inbox, "0004-1.toml", _request({"identity.default_password": "fixture-after-plants"}, OP_PASS))
-        r = self._apply("portal", "ttyd", password=None, operator=f'[identity]\ndefault_password = "{OP_PASS}"\n')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("Traceback", r.stderr)
-        for name in ("0001-1.toml", "0002-1.toml", "0003-1.toml"):
-            self.assertIn(f"inbox: {name}: refused", r.stderr)
-        self.assertIn("inbox: 0004-1.toml: merged identity.default_password", r.stderr)
-        self.assertIn("portal: changed", r.stderr)
-        self.assertEqual(sorted(os.listdir(inbox)), ["0003-1.toml"], "an empty dir or a FIFO was left queued")
-        with open(os.path.join(self.store, "mios.portal.password")) as fh:
-            self.assertEqual(fh.read(), "fixture-after-plants")
-
-    def test_negative_refused_operator_credential_writes_nothing(self):
-        for row in ("default_password = 12345678", 'default_password = "pw\\twith-tab"'):
-            r = self._apply("--all", operator=f"[identity]\n{row}\n")
-            self.assertEqual(r.returncode, 3, r.stderr)
-            self.assertIn("identity.default_password is refused", r.stderr)
-            self.assertNotIn("12345678", r.stdout + r.stderr)
-            self.assertFalse(os.path.exists(self.store), "a refused value wrote a surface")
-            self.assertEqual(self._recorded(), [], "a refused value reached a tool")
-            self.assertEqual(_FakeForgejo.state["patches"], 0)
-        r = self._apply("portal", operator='[identity]\ndefault_password = "fixture-a-good-value"\n')
-        self.assertEqual(r.returncode, 0, r.stderr)           # control: a valid string still applies
-
-    def _unwritable_ledger(self):
-        """A full directory where the ledger's state file belongs: no write can replace it, not even root's."""
-        state = os.path.join(self.d, "var", "ledger", "state.json")
-        if os.path.isfile(state):
-            os.unlink(state)
-        os.makedirs(os.path.join(state, "taken"), exist_ok=True)
-
-    def test_ledger_write_failure_is_reported_for_its_surface(self):
-        self.on_systemctl = self._unwritable_ledger             # after the credential is in place
-        r = self._apply("--no-restart", "portal")
-        self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertNotIn("Traceback", r.stderr, "an unwritable ledger crashed the reconciler")
-        self.assertIn("portal: changed", r.stderr)
-        self.assertIn("portal: the ledger was not written", r.stderr)
-        with open(os.path.join(self.store, "mios.portal.password")) as fh:
-            self.assertEqual(fh.read(), OP_PASS)
-
-    def test_restart_intent_must_be_durable_before_changing_credentials(self):
-        self._unwritable_ledger()
-        r = self._apply("portal")
-        self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertFalse(os.path.exists(self.store), "credentials changed without durable activation intent")
-        self.assertEqual(self._recorded(), [])
-
-    def test_restart_enqueue_failure_is_retried_after_files_already_match(self):
-        targets = {"portal": os.path.join(self.store, "mios.portal.password"),
-                   "code_server": os.path.join(self.agents, ".config", "code-server", "config.yaml"),
-                   "ttyd": os.path.join(self.store, "mios.ttyd.password")}
-        expected = {"portal": ["mios-agent-pipe.service"], "code_server": ["mios-agents.service"],
-                    "ttyd": ["mios-ttyd-bash.service", "mios-ttyd-powershell.service"]}
-        state_file = os.path.join(self.d, "var", "ledger", "state.json")
-        for surface, path in targets.items():
-            with self.subTest(surface=surface):
-                self.restart_fail = True
-                result = self._apply(surface)
-                self.restart_fail = False
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("consumer activation pending", result.stderr)
-                with open(state_file, encoding="utf-8") as fh:
-                    state = json.load(fh)
-                self.assertEqual(state["_restart_pending"][surface], expected[surface])
-                self.assertNotIn(surface, state, "a failed enqueue was recorded as fully applied")
-                before = (open(path, "rb").read(), os.stat(path).st_mtime_ns)
-                calls = len(self._recorded())
-                result = self._apply(surface)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"{surface}: unchanged", result.stderr)
-                self.assertEqual((open(path, "rb").read(), os.stat(path).st_mtime_ns), before)
-                retries = [c["argv"][-1] for c in self._recorded()[calls:] if "try-restart" in c["argv"]]
-                self.assertEqual(retries, expected[surface])
-                with open(state_file, encoding="utf-8") as fh:
-                    state = json.load(fh)
-                self.assertEqual(state["_restart_pending"][surface], [])
-                self.assertIn(surface, state)
-
-    def test_no_restart_keeps_active_agents_and_durably_reports_activation(self):
-        result = self._apply("--no-restart", "portal", "code_server", "ttyd")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--no-restart; active sessions kept", result.stderr)
-        self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
-        state_file = os.path.join(self.d, "var", "ledger", "state.json")
-        with open(state_file, encoding="utf-8") as fh:
-            state = json.load(fh)
-        self.assertEqual(state["_restart_pending"]["code_server"], ["mios-agents.service"])
-        before = open(state_file, "rb").read()
-        result = self._apply("--check", "portal", "code_server", "ttyd")
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("consumer activation pending (--check; no change)", result.stderr)
-        self.assertEqual(open(state_file, "rb").read(), before)
-        # A unit's own pre-start hook must not fail or restart itself.
-        self.active_state = "activating"
-        result = self._apply("--no-restart", "code_server")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("code_server: unchanged", result.stderr)
-        self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
-        calls = len(self._recorded())
-        result = self._apply("portal", "code_server", "ttyd")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len([c for c in self._recorded()[calls:] if "try-restart" in c["argv"]]), 4)
-
-    def test_no_restart_prepares_inactive_consumers_for_their_next_start(self):
-        self.active_state = "inactive"
-        result = self._apply("--no-restart", "portal", "code_server", "ttyd")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("consumer activation pending", result.stderr)
-        self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
-        with open(os.path.join(self.d, "var", "ledger", "state.json"), encoding="utf-8") as fh:
-            self.assertFalse(any((json.load(fh).get("_restart_pending") or {}).values()))
-
-    def test_no_restart_probe_failures_leave_unknown_consumers_pending(self):
-        for failure in ("no answer", "not executable"):
-            with self.subTest(failure=failure):
-                self.active_state = None
-                os.chmod(os.path.join(self.root, "bin", "systemctl"), 0o755 if failure == "no answer" else 0o644)
-                result = self._apply("--no-restart", "portal", "code_server", "ttyd")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("consumer activation pending", result.stderr)
-                self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
-                with open(os.path.join(self.d, "var", "ledger", "state.json"), encoding="utf-8") as fh:
-                    self.assertEqual(json.load(fh)["_restart_pending"]["code_server"], ["mios-agents.service"])
-                with open(os.path.join(self.store, "mios.portal.password"), encoding="utf-8") as fh:
-                    self.assertEqual(fh.read(), OP_PASS)
-
     def test_concurrent_applies_are_serialized(self):
         import fcntl
         import time
-        self._apply("portal")
+        self._apply("shadow")
         fd = os.open(os.path.join(self.d, "var", "ledger", "lock"), os.O_RDWR)
         fcntl.flock(fd, fcntl.LOCK_EX)                          # another apply holds the lock
         try:
-            p = self._apply("portal", password="fixture-changed-while-locked", popen=True)
+            p = self._apply("shadow", password="fixture-changed-while-locked", popen=True)
             time.sleep(1.5)
             self.assertIsNone(p.poll(), "an apply ran while another held the lock")
         finally:
@@ -2663,15 +2409,14 @@ enabled = false
             os.close(fd)
         out, err = p.communicate(timeout=60)
         self.assertEqual(p.returncode, 0, err)
-        self.assertIn("portal: changed", err)
+        self.assertIn("shadow: changed", err)
 
     def test_owui_verify_rechecks_an_applied_admin(self):
         self.surfaces = '["owui"]'
         seen = os.path.join(self.d, "owui-argv")
-        inner = self.inner
         _envfile(os.path.join(self.d, "libexec"), "mios-owui-bootstrap-admin",
-                 f'#!/bin/sh\necho "$*" >> {inner}/owui-argv\n'
-                 f'[ -e {inner}/db-recreated ] && echo "admin user created (role=admin)" >&2\nexit 0\n', 0o755)
+                 f'#!/bin/sh\necho "$*" >> {seen}\n'
+                 f'[ -e {self.d}/db-recreated ] && echo "admin user created (role=admin)" >&2\nexit 0\n', 0o755)
         argv = lambda: open(seen).read().splitlines() if os.path.exists(seen) else []  # noqa: E731
         self.assertIn("owui: changed", self._apply("owui").stderr)
         self.assertEqual(argv(), [""])
@@ -2684,99 +2429,25 @@ enabled = false
         r = self._apply("--verify", "owui")
         self.assertIn("owui: --verify re-created the admin", r.stderr)
 
-    def _ttyd_pw(self):
-        with open(os.path.join(self.store, "mios.ttyd.password")) as fh:
-            return fh.read()
-
-    def test_ttyd_gets_its_own_login_never_the_operator_credential(self):
-        # The host tier carries the operator credential: ttyd still takes no shared one.
-        _envfile(self.d, "h.toml", f'[identity]\ndefault_password = "{OP_PASS}"\n', 0o644)
-        r = self._apply("ttyd")                                 # the operator saved OP_PASS
-        self.assertEqual(r.returncode, 0, r.stderr)
-        store = self.store
-        gen = self._ttyd_pw()
-        self.assertNotIn(gen, (OP_PASS, V_DEFAULT, ""), "ttyd took a shared credential")
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(store, "mios.ttyd.password")).st_mode), 0o400)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.d, "var", "ledger", "ttyd.generated")).st_mode), 0o600)
-        _envfile(self.d, "secrets.env", "MIOS_OPERATOR_PASSWORD=fixture-secrets-operator\n")
-        r = self._apply("ttyd")
-        self.assertIn("ttyd: unchanged", r.stderr)            # generated once, then kept
-        self.assertEqual(self._ttyd_pw(), gen, "MIOS_OPERATOR_PASSWORD reached ttyd, or the login was regenerated")
-        r = self._apply("ttyd", operator=f'[identity]\ndefault_password = "{OP_PASS}"\n[ttyd]\nauth_pass = "fixture-ttyd-own"\n')
-        self.assertIn("ttyd: changed", r.stderr)               # the operator gave ttyd its own value
-        self.assertEqual(self._ttyd_pw(), "fixture-ttyd-own")
-        self.assertIn(["systemctl", "--no-block", "try-restart", "mios-ttyd-bash.service"],
-                      [c["argv"] for c in self._recorded()])
-        # A ttyd login equal to any shared credential is refused and the applied one withdrawn.
-        for same in (OP_PASS, V_DEFAULT, "fixture-secrets-operator"):
-            r = self._apply("ttyd", operator=f'[identity]\ndefault_password = "{OP_PASS}"\n[ttyd]\nauth_pass = "{same}"\n')
-            self.assertEqual(r.returncode, 1, r.stderr)
-            self.assertIn("ttyd: failed (ttyd's own login equals a credential another surface uses", r.stderr)
-            self.assertFalse(os.path.exists(os.path.join(store, "mios.ttyd.password")), "the shared value stayed applied")
-            self.assertNotIn(same, r.stdout + r.stderr)
-
-    def test_a_ttyd_login_that_becomes_the_operator_credential_takes_the_running_ttyd_down(self):
-        own = "fixture-ttyd-own"
-        r = self._apply("ttyd", operator=f'[identity]\ndefault_password = "{OP_PASS}"\n[ttyd]\nauth_pass = "{own}"\n')
-        self.assertIn("ttyd: changed", r.stderr)               # ttyd now runs with `-c user:own` on argv
-        ttyd = ("mios-ttyd-bash.service", "mios-ttyd-powershell.service")
-
-        def restarts(since):
-            return [c["argv"][-1] for c in self._recorded()[since:]
-                    if c["argv"][:3] == ["systemctl", "--no-block", "try-restart"] and c["argv"][-1] in ttyd]
-        before = len(self._recorded())
-        made_shared = f'[identity]\ndefault_password = "{own}"\n[ttyd]\nauth_pass = "{own}"\n'
-        r = self._apply("ttyd", operator=made_shared)       # the operator credential becomes ttyd's login
-        self.assertIn("ttyd: failed (ttyd's own login equals a credential another surface uses", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.store, "mios.ttyd.password")))
-        self.assertEqual(sorted(restarts(before)), sorted(ttyd), "the running ttyd kept the withdrawn login on argv")
-        self.assertNotIn(own, r.stdout + r.stderr)
-        before = len(self._recorded())
-        self._apply("ttyd", operator=made_shared)           # nothing left to withdraw: no restart again
-        self.assertEqual(restarts(before), [])
-        # Withdrawal remains pending after --no-restart or an unsuccessful enqueue,
-        # even though a later apply has no credential file left to remove.
-        for deferred in (True, False):
-            with self.subTest(deferred=deferred):
-                r = self._apply("ttyd", operator=f'[identity]\ndefault_password = "{OP_PASS}"\n[ttyd]\nauth_pass = "{own}"\n')
-                self.assertEqual(r.returncode, 0, r.stderr)
-                before = len(self._recorded())
-                self.restart_fail = not deferred
-                r = self._apply(*(("--no-restart",) if deferred else ()), "ttyd", operator=made_shared)
-                self.restart_fail = False
-                self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertFalse(os.path.exists(os.path.join(self.store, "mios.ttyd.password")))
-                self.assertEqual(sorted(restarts(before)), [] if deferred else sorted(ttyd))
-                with open(os.path.join(self.d, "var", "ledger", "state.json"), encoding="utf-8") as fh:
-                    self.assertEqual(sorted(json.load(fh)["_restart_pending"]["ttyd"]), sorted(ttyd))
-                before = len(self._recorded())
-                r = self._apply("ttyd", operator=made_shared)
-                self.assertEqual(r.returncode, 1, r.stderr)  # the colliding login is still refused
-                self.assertEqual(sorted(restarts(before)), sorted(ttyd))
-                before = len(self._recorded())
-                self._apply("ttyd", operator=made_shared)
-                self.assertEqual(restarts(before), [])
-
     def test_clearing_the_operator_credential_never_downgrades_a_surface(self):
-        r = self._apply("portal", "forge")
+        r = self._apply("shadow", "forge")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(_FakeForgejo.state["password"], OP_PASS)
+        logins = lambda: [c["stdin"] for c in self._recorded() if c["argv"][0] == "chpasswd"]  # noqa: E731
+        before = logins()
         for kind, kw in (("removed tier", {"password": None}),
                          ("emptied credential", {"operator": '[identity]\ndefault_password = ""\n'})):
-            r = self._apply("portal", "forge", **kw)
+            r = self._apply("shadow", "forge", **kw)
             self.assertEqual(r.returncode, 3, f"{kind}: {r.stderr}")
-            self.assertIn("refusing to move portal, forge from the operator's credential back to the vendor/host "
+            self.assertIn("refusing to move shadow, forge from the operator's credential back to the vendor/host "
                           "default", r.stderr, kind)
-            self.assertEqual(self._portal_pw(), OP_PASS, f"{kind}: the Portal moved to the vendor default")
+            self.assertEqual(logins(), before, f"{kind}: the Linux login moved to the vendor default")
             self.assertEqual(_FakeForgejo.state["password"], OP_PASS, f"{kind}: Forgejo moved to the vendor default")
             self.assertNotIn(V_DEFAULT, r.stdout + r.stderr)
-        r = self._apply("portal", "forge", password="fixture-next-operator")      # a NEW credential still moves
+        r = self._apply("shadow", "forge", password="fixture-next-operator")      # a NEW credential still moves
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self._portal_pw(), "fixture-next-operator")
-
-    def _portal_pw(self):
-        with open(os.path.join(self.store, "mios.portal.password")) as fh:
-            return fh.read()
+        self.assertEqual((len(before), len(logins())), (1, 2))
+        self.assertEqual(_FakeForgejo.state["password"], "fixture-next-operator")
 
     def test_forge_defers_absent_account_until_operator_sets_a_credential(self):
         r = self._apply("forge", password=None)       # ordinary reconciliation defers without an operator credential
@@ -2828,77 +2499,32 @@ enabled = false
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(_FakeForgejo.state["password"], typed, "forge did not follow the installer's credential")
 
-    def _tier(self):
-        with open(os.path.join(self.d, "u.toml"), encoding="utf-8") as fh:
-            return fh.read()
-
-    def test_a_portal_save_older_than_a_hand_edit_never_overwrites_it(self):
-        inbox = os.path.join(self.d, "inbox")
-        self._apply("portal")                                  # the Portal accepts OP_PASS
-        req = _envfile(inbox, "0001-1.toml", _request({"identity.default_password": "fixture-portal-save"}, OP_PASS))
-        os.utime(req, ns=(10**18 + 5, 10**18 + 5))            # queued, THEN the operator edits by hand
-        r = self._apply("portal", password="fixture-hand-edit", edited=True)
-        self.assertIn("inbox: 0001-1.toml: dropped (queued before the operator tier was last edited by hand", r.stderr)
-        self.assertEqual(self._portal_pw(), "fixture-hand-edit")
-        req = _envfile(inbox, "0002-1.toml", _request({"identity.default_password": "fixture-portal-save"}, "fixture-hand-edit"))
-        r = self._apply("portal", operator=self._tier())       # no edit since: the newer save is merged
-        self.assertIn("inbox: 0002-1.toml: merged identity.default_password", r.stderr)
-        self.assertEqual(self._portal_pw(), "fixture-portal-save")
-        req = _envfile(inbox, "0003-1.toml", _request({"identity.default_password": "fixture-portal-2"}, "fixture-portal-save"))
-        os.utime(req, ns=(10**18 + 6, 10**18 + 6))            # older than the reconciler's OWN merge: still taken
-        r = self._apply("portal", operator=self._tier())
-        self.assertIn("inbox: 0003-1.toml: merged identity.default_password", r.stderr)
-
-    def test_positive_portal_credstore_and_restart_only_on_change(self):
-        r = self._apply("portal")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        p = os.path.join(self.store, "mios.portal.password")
-        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o400)
-        with open(p) as fh:
-            self.assertEqual(fh.read(), OP_PASS)
-        restarts = [c["argv"] for c in self._recorded() if "try-restart" in c["argv"]]
-        self.assertEqual(restarts, [["systemctl", "--no-block", "try-restart", "mios-agent-pipe.service"]])
-        r = self._apply("portal")
-        self.assertIn("portal: unchanged", r.stderr)
-        self.assertEqual(len([c for c in self._recorded() if "try-restart" in c["argv"]]), 1)
-        r = self._apply("portal", password="fixture-changed-in-mios-html")   # the operator changes it
-        self.assertIn("portal: changed", r.stderr)
-        with open(p) as fh:
-            self.assertEqual(fh.read(), "fixture-changed-in-mios-html")
-        self._assert_private(r, "fixture-changed-in-mios-html")
-
-    def test_negative_no_restart_is_synchronous(self):
-        self._apply("portal")
-        self._apply("ttyd", password="fixture-changed-in-mios-html")
-        sync = [c["argv"] for c in self._recorded() if "try-restart" in c["argv"] and "--no-block" not in c["argv"]]
-        self.assertEqual(sync, [], "a restart ran synchronously from the oneshot its unit is ordered after")
-
     def test_check_reports_drift_without_changing(self):
-        r = self._apply("--check", "portal")
+        r = self._apply("--check", "code_server")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("portal: drift", r.stderr)
-        self.assertFalse(os.path.exists(self.store))
+        self.assertIn("code_server: drift", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.agents, ".config")))
         self.assertFalse(os.path.exists(os.path.join(self.d, "var")), "check created ledger directories/key/lock")
         self.assertEqual(self._recorded(), [])
 
     def test_check_does_not_repair_or_replace_an_existing_short_ledger_key(self):
-        self.assertEqual(self._apply("portal").returncode, 0)
+        self.assertEqual(self._apply("shadow").returncode, 0)
         directory = os.path.join(self.d, "var", "ledger")
         _envfile(directory, "key", "short")
         snapshot = lambda: {n: (open(os.path.join(directory, n), "rb").read(), os.stat(os.path.join(directory, n)).st_mtime_ns)
                             for n in os.listdir(directory)}  # noqa: E731
         before = snapshot()
-        self._apply("--check", "portal")
+        self._apply("--check", "shadow")
         self.assertEqual(snapshot(), before)
 
     def test_mutating_apply_fails_closed_when_lock_cannot_be_acquired(self):
-        _envfile(self.d, "var", "")                             # no directory can hold the lock
-        result = self._apply("portal")
+        os.symlink(os.path.join(self.d, "absent", "var"), os.path.join(self.d, "var"))     # no ledger directory
+        result = self._apply("code_server")
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("no lock", result.stderr)
         self.assertIn("nothing was changed", result.stderr)
-        self.assertFalse(os.path.exists(self.store))
-        self.assertEqual(os.path.getsize(os.path.join(self.d, "var")), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.agents, ".config")))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "var")))
         self.assertEqual(self._recorded(), [])
 
     def test_shadow_follows_only_an_operator_set_credential(self):
@@ -2915,50 +2541,13 @@ enabled = false
         self.assertRegex(ch[0]["stdin"], rf"^{OP_USER}:\$6\$")
         self._assert_private(r)
 
-    def _shadow(self, password):
-        h = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=password + "\n", capture_output=True,
-                           text=True, check=True).stdout.strip()
-        _envfile(os.path.join(self.root, "etc"), "shadow", f"root:!:19000::::::\n{OP_USER}:{h}:19000:0:99999:7:::\n")
-
-    def test_shadow_login_already_set_to_the_credential_is_unchanged(self):
-        import ctypes.util
-        if not shutil.which("openssl") or not ctypes.util.find_library("crypt"):
-            self.skipTest("openssl or libcrypt absent")
-        self._shadow(OP_PASS)                       # the Blade: the login was set by hand already
-        r = self._apply("shadow")
-        self.assertIn("shadow: unchanged", r.stderr)
-        self.assertFalse([c for c in self._recorded() if c["argv"][0] == "chpasswd"],
-                         "a login that already accepts the credential was rewritten")
-        self._shadow("fixture-some-other-login")    # negative: a different login IS brought in line
-        os.unlink(os.path.join(self.d, "var", "ledger", "state.json"))
-        r = self._apply("shadow")
-        self.assertIn("shadow: changed", r.stderr)
-        self.assertEqual(len([c for c in self._recorded() if c["argv"][0] == "chpasswd"]), 1)
-
-    def test_negative_hostile_operator_tier_cannot_steer_root(self):
-        if not shutil.which("openssl"):
-            self.skipTest("openssl absent")
-        evil = os.path.join(self.d, "evil")
-        os.mkdir(evil)
-        marker = os.path.join(self.d, "evil-ran")
-        _envfile(evil, "mios-owui-bootstrap-admin", f"#!/bin/sh\n: >{self.inner}/evil-ran\n", 0o755)
-        hostile = (f'[identity]\nusername = "root"\ndefault_password = "{OP_PASS}"\n'
-                   f'[security.credential_apply]\nsurfaces = ["shadow", "owui"]\n'
-                   f'[paths]\nlibexec_dir = "{self.inner}/evil"\n[network]\nloopback = "10.9.9.9"\n')
-        self.surfaces = '["shadow"]'
-        r = self._apply("--all", operator=hostile)
-        ch = [c for c in self._recorded() if c["argv"][0] == "chpasswd"]
-        self.assertTrue(ch and all(c["stdin"].startswith(f"{OP_USER}:") for c in ch),
-                        "chpasswd was retargeted by the operator tier")
-        self.assertNotIn("owui:", r.stderr, "the operator tier added a surface")
-        self.assertFalse(os.path.exists(marker), "root ran a tool from an operator-tier path")
-
     def test_negative_broken_operator_tier_writes_nothing(self):
         r = self._apply("--all", operator='[identity\ndefault_password = "fixture-broken-secret"\n')
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("operator tier unresolved", r.stderr)
         self.assertNotIn("fixture-broken-secret", r.stdout + r.stderr)
-        self.assertFalse(os.path.exists(self.store), "a broken tier wrote the credstore")
+        self.assertEqual(os.listdir(self.agents), [], "a broken tier wrote the IDE login")
+        self.assertFalse(os.path.exists(os.path.join(self.d, "var")))
         self.assertEqual(self._recorded(), [])
 
     def test_owui_records_only_a_reconciled_admin(self):
@@ -2974,185 +2563,9 @@ enabled = false
         self.assertIn("owui: unchanged", r.stderr)
         self.assertTrue(os.path.exists(tool))
 
-    def test_portal_save_reaches_the_operator_tier_through_the_inbox(self):
-        user = _envfile(self.d, "u.toml", '# the operator\'s own note\n[desktop]\ntheme = "fixture"\n'
-                                          f'[identity]\ndefault_password = "{OP_PASS}"\n')
-        inbox = os.path.join(self.d, "inbox")
-        hostile = {"identity.default_password": "fixture-portal-saved", "identity.username": "root",
-                   "paths.libexec_dir": "/tmp/fixture-evil", "tailscale.serve.enabled": True}
-        # Before anything was applied there is no Portal login to prove: nothing is merged.
-        _envfile(inbox, "0000-1.toml", _request(hostile, OP_PASS))
-        r = self._apply("--check", "portal", password=None, operator=open(user).read())
-        self.assertIn("not merged (--check)", r.stderr)
-        r = self._apply("portal", password=None, operator=open(user).read())
-        self.assertIn("inbox: 0000-1.toml: refused (no proof of the Portal's current credential)", r.stderr)
-        self.assertEqual(os.listdir(inbox), [])
-        # The Portal now accepts OP_PASS (the credstore): only a request that proves it merges.
-        _envfile(inbox, "0001-1.toml", _request(hostile, OP_PASS))
-        os.symlink(f"{self.inner}/root-only.txt", os.path.join(inbox, "0002-1.toml"))
-        forged = {"identity.default_password": "fixture-forged-save"}
-        _envfile(inbox, "0003-1.toml", _request(forged, "fixture-a-guess"))      # keyed by a guess
-        _envfile(inbox, "0004-1.toml", _request(forged, None))                   # no proof at all
-        # a proved request someone else saw, with one key swapped in afterwards
-        _envfile(inbox, "0005-1.toml", _request({"identity.default_password": "fixture-seen"}, OP_PASS)
-                 .replace("fixture-seen", "fixture-forged-save"))
-        _envfile(inbox, "0006-1.toml", _request(forged, OP_PASS).replace(
-            "request.proof", f'request.note = "{OP_PASS}"\nrequest.proof'))         # an extra row
-        r = self._apply("portal", password=None, operator=open(user).read())
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("inbox: 0001-1.toml: merged identity.default_password, tailscale.serve.enabled", r.stderr)
-        self.assertIn("inbox: 0002-1.toml: refused", r.stderr)
-        for forged in ("0003-1.toml", "0004-1.toml", "0005-1.toml", "0006-1.toml"):
-            self.assertIn(f"inbox: {forged}: refused (no proof of the Portal's current credential)", r.stderr)
-        self.assertNotIn("fixture-forged-save", open(user).read(), "an unproved request reached the operator tier")
-        self.assertEqual(os.listdir(inbox), [])
-        with open(user) as fh:
-            text = fh.read()
-        import tomllib
-        doc = tomllib.loads(text)
-        self.assertEqual(doc["identity"], {"default_password": "fixture-portal-saved"},
-                         "the inbox carried more than [security.operator_tier] into the operator tier")
-        self.assertEqual(doc["desktop"], {"theme": "fixture"})
-        self.assertIn("# the operator's own note", text)
-        self.assertNotIn("paths", doc)
-        self.assertEqual(stat.S_IMODE(os.stat(user).st_mode), 0o600)
-        with open(os.path.join(self.store, "mios.portal.password")) as fh:
-            self.assertEqual(fh.read(), "fixture-portal-saved")
-        self.assertNotIn("fixture-portal-saved", r.stdout + r.stderr)
-
-    def test_portal_save_shadowed_by_user_fragment_stays_queued_without_writes(self):
-        self.assertEqual(self._apply("portal").returncode, 0)
-        user = os.path.join(self.d, "u.toml")
-        before = open(user, "rb").read()
-        fragments = os.path.join(self.d, "u.d")
-        os.mkdir(fragments)
-        fragment = _envfile(fragments, "90-password.toml", f'[identity]\ndefault_password = "{OP_PASS}"\n')
-        same = _envfile(os.path.join(self.d, "inbox"), "0000-same.toml",
-                        _request({"identity.default_password": OP_PASS}, OP_PASS))
-        self.assertEqual(self._apply("portal").returncode, 0)
-        self.assertFalse(os.path.exists(same), "a fragment with the same effective value wrongly blocked the save")
-        pending = _envfile(os.path.join(self.d, "inbox"), "0001-save.toml",
-                           _request({"identity.default_password": "fixture-shadowed-save"}, OP_PASS))
-        result = self._apply("portal")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Portal save is shadowed", result.stderr)
-        self.assertIn("nothing merged", result.stderr)
-        self.assertNotIn("fixture-shadowed-save", result.stdout + result.stderr)
-        self.assertEqual(open(user, "rb").read(), before)
-        self.assertTrue(os.path.exists(pending), "an ineffective save was consumed")
-        with open(os.path.join(self.store, "mios.portal.password"), encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), OP_PASS)
-        # Once the higher-priority pin is removed, the SAME authenticated request can land.
-        os.unlink(fragment)
-        result = self._apply("portal")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(os.path.exists(pending))
-        with open(os.path.join(self.store, "mios.portal.password"), encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), "fixture-shadowed-save")
-
-    def test_unmerged_save_stays_queued_with_every_later_one(self):
-        inbox = os.path.join(self.d, "inbox")
-        self._apply("portal")                                   # the Portal accepts OP_PASS
-        # An operator tier whose layout an edit cannot keep (an inline table) refuses the
-        # first save; the second alone would merge -- but never ahead of the first.
-        stuck = f'tailscale = {{ serve = {{ enabled = false }} }}\n[identity]\ndefault_password = "{OP_PASS}"\n'
-        _envfile(inbox, "0001-1.toml", _request({"tailscale.serve.enabled": True}, OP_PASS))
-        _envfile(inbox, "0002-1.toml", _request({"identity.default_password": "fixture-newer-save"}, OP_PASS))
-        r = self._apply("portal", password=None, operator=stuck)
-        self.assertIn("inbox: 0001-1.toml: not merged", r.stderr)
-        self.assertNotIn("fixture-newer-save", open(os.path.join(self.d, "u.toml")).read(),
-                         "a later save overtook an earlier one that is still queued")
-        self.assertEqual(sorted(os.listdir(inbox)), ["0001-1.toml", "0002-1.toml"],
-                         "an unmerged save, or a later one, was dropped")
-        fixed = f'[identity]\ndefault_password = "{OP_PASS}"\n[tailscale.serve]\nenabled = false\n'
-        r = self._apply("portal", password=None, operator=fixed)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertLess(r.stderr.index("inbox: 0001-1.toml: merged"), r.stderr.index("inbox: 0002-1.toml: merged"))
-        self.assertEqual(os.listdir(inbox), [])
-        import tomllib
-        with open(os.path.join(self.d, "u.toml"), "rb") as fh:
-            doc = tomllib.load(fh)
-        self.assertEqual((doc["identity"]["default_password"], doc["tailscale"]["serve"]["enabled"]),
-                         ("fixture-newer-save", True))
-        with open(os.path.join(self.store, "mios.portal.password")) as fh:
-            self.assertEqual(fh.read(), "fixture-newer-save")
-
-    def test_scrub_reports_a_read_only_target_instead_of_failing(self):
-        # forge-firstboot's sandbox keeps /etc/mios read-only: the scrub must report and go on.
-        path = _envfile(self.d, "secrets.env", "MIOS_IDENTITY_DEFAULT_PASSWORD=fixture-rotated\n")
-        data = {"paths": {"etc_dir": self.d}}
-        before = open(path, "rb").read()
-        owned, real_fstat = os.stat(path), os.fstat
-
-        def foreign_owner(fd):
-            st = real_fstat(fd)
-            if (st.st_dev, st.st_ino) == (owned.st_dev, owned.st_ino):
-                fields = list(st)
-                fields[4] = os.geteuid() + 1 or 4242
-                return os.stat_result(fields)
-            return st
-
-        def root_owner(fd):
-            st = real_fstat(fd)
-            if (st.st_dev, st.st_ino) == (owned.st_dev, owned.st_ino):
-                fields = list(st)
-                fields[4] = 0
-                return os.stat_result(fields)
-            return st
-
-        # Exercise the real production refusal separately from the semantic root
-        # adapter. No capability to manufacture a foreign-owned file is required.
-        forbidden_write = AssertionError("A refused scrub file reached the writer")
-        with mock.patch.object(os, "fstat", foreign_owner), mock.patch.object(mc, "_atomic", side_effect=forbidden_write):
-            self.assertEqual(mc.scrub_leftovers(data, lambda _message: None), 0)
-        self.assertEqual(open(path, "rb").read(), before)
-        os.chmod(path, 0o644)
-        with mock.patch.object(os, "fstat", root_owner), mock.patch.object(mc, "_atomic", side_effect=forbidden_write):
-            self.assertEqual(_scrub_fixture_root_owner(data, lambda _message: None, scrub=mc.scrub_leftovers), 0)
-        self.assertEqual(open(path, "rb").read(), before)
-        os.chmod(path, 0o600)
-        os.rename(path, path + ".retained")
-        os.symlink(path + ".retained", path)
-        with mock.patch.object(os, "fstat", root_owner), mock.patch.object(mc, "_atomic", side_effect=forbidden_write):
-            self.assertEqual(_scrub_fixture_root_owner(data, lambda _message: None, scrub=mc.scrub_leftovers), 0)
-        self.assertTrue(os.path.islink(path))
-        self.assertEqual(open(path + ".retained", "rb").read(), before)
-        os.unlink(path)
-        os.rename(path + ".retained", path)
-
-        raced = []
-
-        def replace_after_stat(fd):
-            st = real_fstat(fd)
-            if (st.st_dev, st.st_ino) == (owned.st_dev, owned.st_ino) and not raced:
-                raced.append(True)
-                os.rename(path, path + ".retained")
-                _envfile(self.d, "secrets.env", before.decode())
-            return st
-
-        with mock.patch.object(os, "fstat", replace_after_stat):
-            with self.assertRaisesRegex(AssertionError, "fixture changed before write"):
-                _scrub_fixture_root_owner(data, lambda _message: None, scrub=mc.scrub_leftovers)
-        self.assertEqual(raced, [True])
-        self.assertEqual(open(path, "rb").read(), before)
-        self.assertEqual(open(path + ".retained", "rb").read(), before)
-        logs = []
-        import errno
-        orig = mc._atomic
-
-        def readonly(*_a, **_k):
-            raise OSError(errno.EROFS, "Read-only file system")
-        mc._atomic = readonly
-        try:
-            n = _scrub_fixture_root_owner(data, logs.append, scrub=mc.scrub_leftovers)
-        finally:
-            mc._atomic = orig
-        self.assertEqual(n, 0)
-        self.assertTrue(any("could not remove the stale MIOS_IDENTITY_DEFAULT_PASSWORD" in m for m in logs), logs)
-        self.assertNotIn("fixture-rotated", " ".join(logs))
-
     def test_inbox_submit_is_what_the_reconciler_merges(self):
-        """The Portal's writer (inbox_submit) and root's reader (ingest_inbox) agree."""
+        """The Portal's writer (inbox_submit) makes the request root's reader takes: the module's Rust tests
+        pin the same rows, credential and proof."""
         inbox = os.path.join(self.d, "inbox")
         data = {"paths": {"run_credential_inbox_dir": inbox}}
         with self.assertRaises(mc.CredentialError):
@@ -3161,47 +2574,37 @@ enabled = false
             mc.inbox_submit({"paths": {"run_credential_inbox_dir": os.path.join(self.d, "absent")}},
                             {"identity.default_password": "fixture-x"}, OP_PASS)
         self.assertEqual(os.listdir(inbox), [])
-        self._apply("portal")                                   # the Portal accepts OP_PASS
-        name = mc.inbox_submit(data, {"identity.default_password": 'fixture "quoted" \\ save',
-                                      "tailscale.serve.enabled": True}, OP_PASS)
+        rows = {"identity.default_password": 'fixture "quoted" \\ save', "tailscale.serve.enabled": True}
+        name = mc.inbox_submit(data, rows, OP_PASS)
         self.assertEqual(os.listdir(inbox), [name])
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(inbox, name)).st_mode), 0o600)
         self.assertRegex(name, r"^\d+-[0-9a-f]{32}\.toml$", "a request name its writers could guess")
         with open(os.path.join(inbox, name)) as fh:
-            self.assertNotIn(OP_PASS, fh.read(), "the Portal's current credential was written to the inbox")
-        r = self._apply("portal", password=None, operator=f'[identity]\ndefault_password = "{OP_PASS}"\n')
-        self.assertIn(f"inbox: {name}: merged identity.default_password, tailscale.serve.enabled", r.stderr)
-        with open(os.path.join(self.store, "mios.portal.password")) as fh:
-            self.assertEqual(fh.read(), 'fixture "quoted" \\ save')
+            text = fh.read()
+        self.assertNotIn(OP_PASS, text, "the Portal's current credential was written to the inbox")
+        self.assertEqual(text, _request(rows, OP_PASS))
+        name = mc.inbox_submit(data, {"identity.default_password": 'new "pw"', "tailscale.serve.enabled": True}, "fixture")
+        with open(os.path.join(inbox, name)) as fh:
+            self.assertEqual(fh.read(), INBOX_PINNED)
 
-    def test_scrub_removes_the_old_copies_of_the_credential(self):
-        _envfile(self.d, "secrets.env", "HA_PASSWORD=keep\nMIOS_IDENTITY_DEFAULT_PASSWORD=fixture-rotated\n")
-        repo = self.root
-        git = _binary("git")
-        if git:
-            subprocess.run([git, "init", "-q", repo], check=True)
-            forge = f"127.0.0.1:{self.srv.server_address[1]}"
-            subprocess.run([git, "-C", repo, "remote", "add", "origin",
-                            f"http://{OP_USER}:fixture-old-url-pass@{forge}/{OP_USER}/mios.git"], check=True)
-        r = self._apply("portal")
-        self.assertIn("scrub: removed the stale MIOS_IDENTITY_DEFAULT_PASSWORD", r.stderr)
-        with open(os.path.join(self.d, "secrets.env")) as fh:
-            self.assertEqual(fh.read(), "HA_PASSWORD=keep\n")
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.d, "secrets.env")).st_mode), 0o600)
-        if git:
-            url = subprocess.run([git, "-C", repo, "remote", "get-url", "origin"], capture_output=True,
-                                 text=True).stdout.strip()
-            self.assertEqual(url, f"http://{forge}/{OP_USER}/mios.git")
-            # An operator's own token on another host is not ours: logged, never removed.
-            token = "https://fixture-ghp-token@github.com/mios-developer/mios.git"
-            subprocess.run([git, "-C", repo, "remote", "set-url", "origin", token], check=True)
-            r2 = self._apply("portal")
-            self.assertIn("not this Forgejo's admin -- left as it is", r2.stderr)
-            self.assertEqual(subprocess.run([git, "-C", repo, "remote", "get-url", "origin"], capture_output=True,
-                                            text=True).stdout.strip(), token)
-            self.assertNotIn("fixture-ghp-token", r2.stdout + r2.stderr)
-        self.assertNotIn("fixture-old-url-pass", r.stdout + r.stderr)
-        self.assertNotIn("fixture-old-url-pass", json.dumps(self._recorded()))
+    def test_every_apply_scrubs_and_reads_the_inbox_before_its_surfaces(self):
+        secrets = _envfile(self.d, "secrets.env", "HA_PASSWORD=keep\nMIOS_IDENTITY_DEFAULT_PASSWORD=fixture-rotated\n")
+        inbox = os.path.join(self.d, "inbox")
+        _envfile(inbox, "0001-1.toml", _request({"identity.default_password": "fixture-forged-save"}, "fixture-a-guess"))
+        r = self._apply("--check", "shadow")
+        self.assertIn("inbox: 1 queued Portal save(s) not merged (--check)", r.stderr)
+        self.assertEqual(os.listdir(inbox), ["0001-1.toml"])
+        with open(secrets, encoding="utf-8") as fh:
+            self.assertIn("fixture-rotated", fh.read(), "--check edited secrets.env")
+        r = self._apply("shadow")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("inbox: 0001-1.toml: refused (no proof of the Portal's current credential)", r.stderr)
+        self.assertLess(r.stderr.index("inbox: 0001-1.toml"), r.stderr.index("shadow: changed"))
+        self.assertEqual(os.listdir(inbox), [])
+        with open(os.path.join(self.d, "u.toml"), encoding="utf-8") as fh:
+            self.assertNotIn("fixture-forged-save", fh.read())
+        with open(secrets, encoding="utf-8") as fh:                     # only root's own file is edited
+            self.assertEqual("fixture-rotated" in fh.read(), os.geteuid() != 0)
         self.assertNotIn("fixture-rotated", r.stdout + r.stderr)
 
     def test_scrub_strips_userinfo_whatever_the_password_holds(self):

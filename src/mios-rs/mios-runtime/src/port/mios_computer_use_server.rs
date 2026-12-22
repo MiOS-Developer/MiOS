@@ -3,7 +3,7 @@
 //! One request per connection. Only an account that may use the MiOS tools gets an answer, no web page does, and
 //! [computer_use].auth_token, when set, also guards everything that writes.
 use crate::{
-    shared::mios_callers::{admit, may_use_tools, owner, refusal, Caller, Seal, ANSWER, RECHECK},
+    shared::mios_callers::{admit, may_use_tools, owner, Caller, Refusal, Seal, ANSWER, RECHECK},
     support::{at, config, float_repr, Json, Outcome},
 };
 use base64::Engine;
@@ -676,7 +676,7 @@ enum Reply {
     Json(u16, Json),
     Empty(u16),
     Text(u16, &'static str),
-    Refused(u16),
+    Refused(Refusal),
     NotAllowed(&'static str),
     /// Keep the connection open for messages from the server; this one sends only keepalives.
     Listen,
@@ -1016,7 +1016,7 @@ impl Desk {
             Some(request) => {
                 let who = owner(stream.peer_addr()?, stream.local_addr()?);
                 let reply = match admit(&self.seal, who, request.header("mcp-session-id")) {
-                    Err(status) => Reply::Refused(status),
+                    Err(refusal) => Reply::Refused(refusal),
                     Ok(_) => {
                         return self.admitted(&stream, from, &request, who.unwrap_or_default())
                     }
@@ -1079,7 +1079,7 @@ impl Desk {
             Ok(body)
         };
         let reply = self.answer(&mut call, request, body);
-        match reply.unwrap_or(Reply::Refused(401)) {
+        match reply.unwrap_or(Reply::Refused(Refusal::Account)) {
             Reply::Listen => {
                 start(stream, 200, EVENTS)?;
                 (&*stream).write_all(format!(": {PROG} mcp stream\n\n").as_bytes())?;
@@ -1125,11 +1125,11 @@ impl Desk {
                 extra.push_str(&format!("allow: {allow}\r\n"));
                 (405, r#"{"detail":"Method Not Allowed"}"#.into())
             }
-            Reply::Refused(status) => {
-                if status == 401 {
+            Reply::Refused(refusal) => {
+                if refusal == Refusal::Account {
                     extra.push_str("www-authenticate: Bearer\r\n");
                 }
-                (status, refusal(status).into())
+                (refusal.status(), refusal.body().into())
             }
             Reply::Listen | Reply::Stream(..) => return Ok(()),
         };

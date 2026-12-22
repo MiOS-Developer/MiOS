@@ -29,7 +29,7 @@ RUN --mount=type=bind,from=editor,source=/usr/lib/code-server,target=/run/mios-i
     [ "$pinned" = "${MIOS_CODE_SERVER_VERSION:?}" ] \
         || { echo "[mios-ide] ERROR: the editor stage carries code-server '$pinned', want ${MIOS_CODE_SERVER_VERSION}" >&2; exit 1; }; \
     if [ "$(version /usr/lib/code-server)" = "$pinned" ] && [ -f "$wb" ] \
-       && python3 /usr/libexec/mios/mios-vscode-custom-css verify "$@" >/dev/null 2>&1; then \
+       && /usr/libexec/mios/mios-vscode-custom-css verify "$@" >/dev/null 2>&1; then \
         echo "[mios-ide] the base image bakes code-server ${pinned}, patched and verified: kept"; \
     else \
         echo "[mios-ide] laying the pinned code-server ${pinned} in"; \
@@ -37,10 +37,10 @@ RUN --mount=type=bind,from=editor,source=/usr/lib/code-server,target=/run/mios-i
         cp -a /run/mios-ide-editor /usr/lib/code-server; \
         ln -sfn /usr/lib/code-server/bin/code-server /usr/bin/code-server; \
         test -f "$wb"; \
-        python3 /usr/libexec/mios/mios-vscode-custom-css patch "$@"; \
+        /usr/libexec/mios/mios-vscode-custom-css patch "$@"; \
     fi; \
     test -f "$wb"; \
-    python3 /usr/libexec/mios/mios-vscode-custom-css verify "$@"; \
+    /usr/libexec/mios/mios-vscode-custom-css verify "$@"; \
     /usr/bin/code-server --version >/dev/null
 
 # The account the devcontainer stage made (UID 1000); the Quadlet runs it as the

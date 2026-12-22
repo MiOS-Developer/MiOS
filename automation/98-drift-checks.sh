@@ -224,6 +224,27 @@ _run_deployment_projection() {
     fi
 }
 
+# A check compiled into mios-gate, or with `miosd` as the program its drift-check twin.
+# A name ending in .py is a tool of its own and takes only its own arguments.
+# The programs print findings on stderr; callers here read stdout, so both go there.
+# A program that is not built fails the check: exit 2 is never a pass.
+_native_check() {
+    local prog="$1" name="$2" bin override=""
+    shift 2
+    [[ "$prog" == miosd ]] && override="${MIOS_MIOSD_BIN:-}"
+    if [[ "$prog" == mios-gate ]]; then bin="$(_gate_bin)"; else bin="$(native_bin "$prog" "$override")"; fi || {
+        echo "$prog is not built -- build it in MiOS-DEV: cd src/mios-rs && cargo build --release --bin $prog"
+        return 2
+    }
+    if [[ "$name" == *.py ]]; then
+        MIOS_DRIFT_ROOT="$ROOT" "$bin" "$name" "$@" 2>&1
+    elif [[ "$prog" == miosd ]]; then
+        "$bin" drift-check --root "$ROOT" --only "$name" "$@" 2>&1
+    else
+        MIOS_DRIFT_ROOT="$ROOT" "$bin" "$name" --root "$ROOT" "$@" 2>&1
+    fi
+}
+
 _violations_from() {
     # Folded from 42 copies of this loop.
     local __prefix="$1" __blob="$2" line __n=0
@@ -318,8 +339,7 @@ check_retired_models() {
 }
 
 check_structured() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py structured
+    if _native_check miosd check_structured
     then
         echo "[98-drift-checks]   every [nodes.local-*] localhost lane is served; ai/v1 manifests parse + refs resolve"
     else
@@ -364,8 +384,7 @@ check_module_boundary() {
 }
 
 check_rbac_tiers() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py rbac-tiers
+    if _native_check miosd check_rbac_tiers
     then
         echo "[98-drift-checks]   RBAC max_permission tiers all valid"
     else
@@ -374,8 +393,7 @@ check_rbac_tiers() {
 }
 
 check_agent_schema() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py agent-schema
+    if _native_check mios-gate agent-schema
     then
         echo "[98-drift-checks]   agent-schema contract satisfied"
     else
@@ -384,8 +402,7 @@ check_agent_schema() {
 }
 
 check_ai_manifest() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py ai-manifest
+    if _native_check mios-gate ai-manifest
     then
         echo "[98-drift-checks]   ai/v1 verb-catalog manifest in sync with mios.toml SSOT"
     else
@@ -523,8 +540,7 @@ check_raw_toml_readers() {
 }
 
 check_capability_manifest() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py capability-manifest
+    if _native_check miosd check_capability_manifest
     then
         echo "[98-drift-checks]   ai/v1 capability manifest in sync with mios.toml SSOT"
     else
@@ -800,8 +816,7 @@ check_no_hardcode_version() {
 }
 
 check_unwired_modules() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unwired-modules
+    if _native_check miosd check_unwired_modules
     then
         echo "[98-drift-checks]   no imported-but-dead agent-pipe module"
     else
@@ -810,8 +825,7 @@ check_unwired_modules() {
 }
 
 check_cephfs_ssot() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py cephfs-ssot
+    if _native_check mios-gate cephfs-ssot
     then
         echo "[98-drift-checks]   CephFS SSOT configuration is valid"
     else
@@ -956,9 +970,8 @@ check_hummingbird() {
 }
 
 check_container_ports() {
-    _need_python || return 0
     local out
-    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" container-ports 2>&1)"
+    if out="$(_native_check miosd check_container_ports)"
     then
         echo "[98-drift-checks]   no manual port literals in container definitions"
     else
@@ -1135,8 +1148,7 @@ check_agent_pipe_budgets() {
     fi
 }
 check_no_bare_port_literals() {
-    _need_python || return 0
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py no-bare-port-literals 2>&1)" || {
+    local out; out="$(_native_check miosd check_no_bare_port_literals)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   no bare port literals remain in execution paths"
     echo "[98-drift-checks]   ${out}"
@@ -1315,8 +1327,7 @@ check_userenv_parity() {
 }
 
 check_verb_backends() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py verb-backends
+    if _native_check miosd check_verb_backends
     then
         echo "[98-drift-checks]   every [verbs.*].cmd mios-* backend resolves on disk"
     else
@@ -1330,8 +1341,7 @@ check_globals_ports() {
 }
 
 check_globals_image_parity() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py globals-image-parity
+    if _native_check miosd check_globals_image_parity
     then
         echo "[98-drift-checks]   default image references in globals.{sh,ps1} equal mios.toml [image] SSOT"
     else
@@ -1340,8 +1350,7 @@ check_globals_image_parity() {
 }
 
 check_dag_integrity() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py dag-integrity
+    if _native_check miosd check_dag_integrity
     then
         echo "[98-drift-checks]   DAG-integrity: consumers start after their producers' readiness artifacts exist"
     else
@@ -1376,8 +1385,7 @@ check_config_history() {
     fi
 }
 check_drift_projection() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py drift-projection
+    if _native_check miosd check_drift_projection
     then
         echo "[98-drift-checks]   DB->TOML materialize round-trip is identical: the database alone reproduces mios.toml, the replace is atomic, and --check gates drift"
     else
@@ -1420,8 +1428,7 @@ check_etc_duplicates() {
 }
 
 check_drift_build_catalog() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py drift-build-catalog
+    if _native_check mios-gate drift-build-catalog
     then
         echo "[98-drift-checks]   DB->/ctx materialize round-trip is lossless for build catalog"
     else
@@ -1624,10 +1631,10 @@ check_lint_is_final() {
 
 # --- firstboot scripts degrade open on egress failure (Law 12) ---
 check_firstboot_degrade_open() {
-    _run_py_check check_firstboot_degrade_open "tools/check-runtime.py firstboot-degrade-open"
+    _run_native_check check_firstboot_degrade_open "miosd check_firstboot_degrade_open"
 }
 
-check_exec_start_resolves() { _run_py_check check_exec_start_resolves "tools/check-runtime.py exec-start-resolves"; }
+check_exec_start_resolves() { _run_native_check check_exec_start_resolves "mios-gate exec-start-resolves"; }
 
 check_vendor_urls() {
     local pattern='https?://(api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|api\.cohere\.|api\.mistral\.|api\.cline\.bot|api\.cursor\.com|api\.githubcopilot\.com)'
@@ -1654,8 +1661,7 @@ check_vendor_urls() {
     # ADR-0016 D5: the VENDOR endpoint stays local; only an /etc overlay
     # may point it off-box.
     local ep_out
-    ep_out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py ai-endpoint-local)"
-    if [[ -n "$ep_out" ]]; then
+    if ! ep_out="$(_native_check mios-gate ai-endpoint-local)"; then
         _violation "$ep_out"
     else
         echo "[98-drift-checks]   vendor [ai].endpoint is local"
@@ -1663,9 +1669,8 @@ check_vendor_urls() {
 }
 
 check_ci_workflow_parity() {
-    _need_python || return 0
     local out
-    out="$(python3 "$ROOT/tools/check-ci-workflow-parity.py" "$ROOT" 2>&1)" || _violations_from "check_ci_workflow_parity: " "$out"
+    out="$(_native_check mios-gate check-ci-workflow-parity)" || _violations_from "check_ci_workflow_parity: " "$out"
 }
 
 check_resolver_twin_parity() {
@@ -1926,7 +1931,6 @@ check_template_registry() {
 
 # --- kargs.d managed files match the mios.toml [kargs] projection ---
 check_kargs_projection() {
-    _need_python || return 0
 
     local managed=("01-mios-vfio.toml" "99-mios-kargs.toml")
 
@@ -1948,7 +1952,7 @@ check_kargs_projection() {
         return
     fi
 
-    if ! python3 "$ROOT/automation/validate-kargs.py" "$tmp_dir" >/dev/null 2>&1; then
+    if ! _native_check mios-gate validate-kargs.py "$tmp_dir" >/dev/null 2>&1; then
         rm -rf "$tmp_dir"
         _violation "rendered kargs.d files failed validate-kargs.py schema validation"
         return
@@ -2764,9 +2768,8 @@ check_target_languages() {
 # MiOS-Portal (MP-1/MP-4): [desktop.portal.gecko] spec, src/mios-portal renders only from it,
 # scoped Gecko linkage exception, phase header == [build.phases]; tools/drift-checks.py portal-product.
 check_portal_product() {
-    _need_python || return 0
     local out
-    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" portal-product 2>&1)"; then
+    if out="$(_native_check mios-gate portal-product)"; then
         echo "[98-drift-checks]   MiOS-Portal spec, rendered product tree, scoped Gecko linkage exception and phase header verified"
         echo "[98-drift-checks]   ${out}"
     else
@@ -2777,9 +2780,8 @@ check_portal_product() {
 # Hex-literal-leak (task_2036): no [colors] palette #RRGGBB outside theme templates/fixtures/[security.hex_literal_allowlist].
 # --- forbid unmanaged palette hex literals outside theme sources and allowlists ---
 check_hex_literal_leak() {
-    _need_python || return 0
     local out
-    if out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/drift-checks.py" hex-literal-leak 2>&1)"; then
+    if out="$(_native_check mios-gate hex-literal-leak)"; then
         echo "[98-drift-checks]   ${out}"
     else
         _violations_from "check_hex_literal_leak: " "$out"
@@ -2897,7 +2899,7 @@ check_bake_ref_defaults() {
         return 1
     fi
     if command -v python3 >/dev/null 2>&1; then
-        if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py bake-refs-parity
+        if _native_check mios-gate bake-refs-parity
         then
             echo "[98-drift-checks]   all baker scripts have non-empty defaults matching SSOT bake_refs"
         else
@@ -2923,8 +2925,7 @@ check_roadmap_index() {
 }
 
 check_cli_eval_safety() {
-    _need_python || return 0
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py cli-eval-safety 2>&1)" || {
+    local out; out="$(_native_check miosd check_cli_eval_safety)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   CLI verbs in usr/libexec/mios/ are eval-safe and os.system-free"
     echo "[98-drift-checks]   ${out}"
@@ -3077,23 +3078,12 @@ check_resolver_ssot_refs() {
         _violation "$rel is missing -- a tracked deliverable, so this check cannot run"
         return
     fi
-    _require_python3 || return 0
-    # `2>/dev/null || true` made an empty $res mean EITHER clean OR crashed, and
-    # the clean branch was the one that ran. Keep the status and the stderr.
-    local res rc=0
-    res="$(MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_REL="$rel" python3 tools/drift-checks.py resolver-ssot-refs 2>&1)" || rc=$?
-    if (( rc != 0 )); then
-        printf '%s\n' "$res" >&2
-        _violation "resolver-ssot-refs failed to run (exit $rc), so $rel was never inspected"
-        return
-    fi
-    if [[ -z "$res" ]]; then
+    local res
+    if res="$(_native_check mios-gate resolver-ssot-refs)"; then
         echo "[98-drift-checks]   mios-resolve-latest derives its refs from the SSOT"
     else
-        while IFS= read -r line; do
-            [[ -n "$line" ]] && echo "  [resolver-ssot-drift] hardcoded image ref at $rel:$line" >&2
-        done <<<"$res"
-        _violation "mios-resolve-latest carries a hardcoded registry image ref; derive the set from mios.toml [image.sidecars] through mios_toml instead (a hand-mirrored list drifts and feeds wrong provenance into the SBOM)"
+        printf '%s\n' "$res" >&2
+        _violation "mios-resolve-latest carries a hardcoded registry image ref, or could not be inspected; derive the set from mios.toml [image.sidecars] (a hand-mirrored list drifts and feeds wrong provenance into the SBOM)"
     fi
 }
 
@@ -3133,10 +3123,9 @@ check_nested_podman_caps() {
 }
 
 check_bake_budget() {
-    _need_python || return 0
     local py_res
     local rc=0
-    py_res="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py bake-budget 2>&1)" || rc=$?
+    py_res="$(_native_check miosd check_bake_budget)" || rc=$?
     if [[ $rc -ne 0 ]]; then
         echo "  [bake-budget-drift] $py_res" >&2
         _violation "bake-budget gate failed: $py_res"
@@ -3159,11 +3148,9 @@ check_greenboot() {
     fi
     # The critical set is READ FROM THE SSOT, never restated here: a hardcoded copy
     # agrees with the scripts it checks while both drift away from mios.toml.
-    # Captured stdout only and branched on the text, not the status: a failure
-    # on stderr left an empty blob and no violation recorded at all.
     local gb_out gb_rc=0
-    gb_out="$(MIOS_DRIFT_ROOT="$ROOT" MIOS_DRIFT_GB_DIR="$gb_dir" python3 tools/drift-checks.py greenboot 2>&1)" || gb_rc=$?
-    if [[ -n "$gb_out" || $gb_rc -ne 0 ]]; then
+    gb_out="$(_native_check mios-gate greenboot)" || gb_rc=$?
+    if [[ $gb_rc -ne 0 ]]; then
         _violations_from "" "$gb_out"
         return
     fi
@@ -3274,9 +3261,8 @@ check_router_parity() {
 
     # `local x=$(cmd)` returns the status of `local`, not of cmd, so the
     # scan below was unconditionally treated as passing. Declared separately.
-    local py_res
-    py_res=$(python3 tools/drift-checks.py router-intent-coverage "$corpus_file" "$ROOT")
-    local py_rc=$?
+    local py_res py_rc=0
+    py_res=$(_native_check mios-gate router-intent-coverage "$corpus_file" "$ROOT") || py_rc=$?
 
     if [[ $py_rc -ne 0 ]]; then
         printf '%s\n' "$py_res" >&2
@@ -3288,8 +3274,7 @@ check_router_parity() {
 }
 
 check_council_gate_ssot() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py council-gate-ssot
+    if _native_check miosd check_council_gate_ssot
     then
         echo "[98-drift-checks]   council-gate SSOT parameters defined in mios.toml and consumed by code"
     else
@@ -3298,16 +3283,14 @@ check_council_gate_ssot() {
 }
 
 check_containerfile_pinned_clones() {
-    _need_python || return 0
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py containerfile-pinned-clones 2>&1)" || {
+    local out; out="$(_native_check miosd check_containerfile_pinned_clones)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   all git clone invocations in Containerfiles carry explicit"
     echo "[98-drift-checks]   ${out}"
 }
 
 check_firstboot_tier() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py firstboot-tier
+    if _native_check mios-gate firstboot-tier
     then
         echo "[98-drift-checks]   firstboot tier invariant verified"
     else
@@ -3316,8 +3299,7 @@ check_firstboot_tier() {
 }
 
 check_bound_image_store() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py bound-image-store
+    if _native_check mios-gate bound-image-store
     then
         echo "[98-drift-checks]   bound image store scoped to bound Quadlets"
     else
@@ -3457,8 +3439,7 @@ check_test_hermeticity() {
 }
 
 check_negative_test_coverage() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py negative-test-coverage
+    if _native_check miosd check_negative_test_coverage
     then
         echo "[98-drift-checks]   negative test coverage ratchet verified"
     else
@@ -3588,9 +3569,8 @@ check_replaceme_mount_substitution() {
         return
     fi
 
-    _need_python || return 0
 
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py replaceme-mount-substitution
+    if _native_check mios-gate replaceme-mount-substitution
     then
         echo "[98-drift-checks]   no Justfile BIB recipe mounts a format recipe or a placeholder raw; miosd artifact-build renders credentials"
     else
@@ -3630,9 +3610,8 @@ check_bib_rootfs_label_policy() {
         return
     fi
 
-    _need_python || return 0
 
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py bib-rootfs-label-policy
+    if _native_check mios-gate bib-rootfs-label-policy
     then
         echo "[98-drift-checks]   BIB recipes enforce valid"
     else
@@ -3765,7 +3744,6 @@ check_bib_configs_projection() {
 
 check_repo_partition_label_ssot() {
     # The label is READ from the SSOT, never defaulted.
-    _need_python || return 0
     local ssot="$ROOT/usr/share/mios/mios.toml" ssot_label f
     local install_sh="$ROOT/tools/install.sh"
     local cfg="$ROOT/usr/share/mios/ventoy/mios-kickstart.cfg"
@@ -3776,7 +3754,7 @@ check_repo_partition_label_ssot() {
     for f in "$ssot" "$install_sh" "$cfg" "$oci_ks" "$loopback"; do
         [[ -f "$f" ]] || { _violation "repo partition label consumer is absent: ${f#"$ROOT"/}"; return; }
     done
-    ssot_label="$(python3 "$ROOT/tools/read-ssot-key.py" field.repo_partition.label)" \
+    ssot_label="$(_native_check mios-gate read-ssot-key.py field.repo_partition.label)" \
         || { _violation "[field.repo_partition].label is absent from the SSOT -- the label its consumers track is undefined"; return; }
     local mismatch=""
     grep -q "blkid -L \"$ssot_label\"" "$install_sh" \
@@ -3809,9 +3787,8 @@ check_bib_single_config_invariant() {
         return
     fi
 
-    _need_python || return 0
 
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py bib-config-mount
+    if _native_check mios-gate bib-config-mount
     then
         echo "[98-drift-checks]   BIB recipes enforce single /config.toml mount and valid TOML syntax"
     else
@@ -3853,9 +3830,8 @@ check_win11_vm_template_xml() {
         return
     fi
 
-    _need_python || return 0
 
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py win11-vm-template-xml
+    if _native_check miosd check_win11_vm_template_xml
     then
         echo "[98-drift-checks]   Win11 VM template is well-formed XML and projects SSOT [vm.win11]"
     else
@@ -4101,8 +4077,7 @@ check_renderer_gate_coverage() {
 }
 
 check_smoke_manifest() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py smoke-manifest
+    if _native_check mios-gate smoke-manifest
     then
         echo "[98-drift-checks]   smoke manifest components in mios.toml exist in source tree; every overlay names a real section, phase or profile"
     else
@@ -4124,8 +4099,7 @@ check_negative_coverage() {
 }
 
 check_verb_templates() {
-    _need_python || return 0
-    if python3 "${ROOT}/tools/verb-template-check.py"; then
+    if _native_check miosd check_verb_templates; then
         echo "[98-drift-checks]   verb templates compile and validate against SSOT args"
     else
         _violation "verb templates compilation or placeholder validation failed"
@@ -4272,8 +4246,7 @@ check_law_enforcers() {
 }
 
 check_usr_over_etc() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py usr-over-etc
+    if _native_check miosd check_usr_over_etc
     then
         echo "[98-drift-checks]   Law 1 USR-OVER-ETC verified clean"
     else
@@ -4478,8 +4451,7 @@ check_wsl_conf_reference() {
 }
 
 check_projection_registry() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py projection-registry
+    if _native_check mios-gate projection-registry
     then
         echo "[98-drift-checks]   Law 8 SSOT-PROJECTION registry verified clean"
     else
@@ -4487,9 +4459,32 @@ check_projection_registry() {
     fi
 }
 
+# One check for every generator nothing else compares: each [laws.projection_registry]
+# row carrying `self_check` has its generator's own compare mode run against the tree.
+# The gate names the native tools those rows call; each is resolved here (native_bin)
+# and handed over as name=path. A tool that is not built is a violation, never a pass.
+check_projection_self_checks() {
+    local bin t p tools=""
+    bin="$(_gate_bin)" || bin=""
+    if [[ -z "$bin" ]]; then
+        _violation "mios-gate is not built, so check_projection_self_checks could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
+        return
+    fi
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        if [[ "$t" == mios-gen ]]; then p="$(native_bin "$t" "${MIOS_GEN_BIN:-}")" || continue
+        else p="$(native_bin "$t")" || continue; fi
+        tools+="${tools:+|}$t=$p"
+    done < <("$bin" projection-self-checks --root "$ROOT" --list-tools)
+    if MIOS_PROJECTION_TOOLS="$tools" "$bin" projection-self-checks --root "$ROOT"; then
+        echo "[98-drift-checks]   every self-checked projection equals its generator's rendering"
+    else
+        _violation "a projection differs from its generator's own rendering, or its self-check could not run -- re-run bash tools/sync-generated.sh"
+    fi
+}
+
 check_db_seed_coverage() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py db-seed-coverage
+    if _native_check miosd check_db_seed_coverage
     then
         echo "[98-drift-checks]   DB seed coverage gate verified clean"
     else
@@ -4498,8 +4493,7 @@ check_db_seed_coverage() {
 }
 
 check_verb_stub_backends() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py verb-stub-backends
+    if _native_check mios-gate verb-stub-backends
     then
         echo "[98-drift-checks]   verb stub backends gate verified clean"
     else
@@ -4508,8 +4502,7 @@ check_verb_stub_backends() {
 }
 
 check_account_column_parity() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py account-column-parity
+    if _native_check mios-gate account-column-parity
     then
         echo "[98-drift-checks]   account column parity gate verified clean"
     else
@@ -4527,8 +4520,7 @@ check_v2v_import_ssot() {
         _violation "usr/libexec/mios/mios-v2v-import failed bash -n syntax check"
         return 1
     fi
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py v2v-import-ssot
+    if _native_check mios-gate v2v-import-ssot
     then
         echo "[98-drift-checks]   virt-v2v import wrapper & SSOT parity verified"
     else
@@ -4541,7 +4533,7 @@ check_module_length() {
     echo "[98-drift-checks] shell and script module line counts remain within maintainability limits"
     # Walks the package RECURSIVELY against the [refactor] shrink-only register.
     # The former body used find -maxdepth 1 and saw 9 of 112 modules.
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py module-length 2>&1)" || { _violations_from "check_module_length: " "$out"; return; }
+    local out; out="$(_native_check miosd check_module_length)" || { _violations_from "check_module_length: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -4686,7 +4678,6 @@ check_install_env_parity() {
 check_no_duplicate_value_key() {
     # One value, one name, ratcheted against reference/value-dup-baseline.tsv.
     # A missing resolver or ledger is the WORST state, not a reason to be green.
-    _need_python || return 0
     local snap_tool="${ROOT}/usr/libexec/mios/mios-env-snapshot"
     local baseline="${ROOT}/usr/share/mios/reference/value-dup-baseline.tsv"
     local bump="${MIOS_VALUE_DUP_BASELINE_BUMP:-0}"
@@ -4712,7 +4703,7 @@ check_no_duplicate_value_key() {
     fi
     if MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" MIOS_TOML_ROOT="${ROOT}" \
        MIOS_RESOLVER_BIN="$(native_bin mios-resolver)" MIOS_VALUE_DUP_BASELINE_BUMP="$bump" \
-       python3 tools/drift-checks.py no-duplicate-value-key "$snap_tool" "$baseline"; then
+       _native_check mios-gate no-duplicate-value-key "$snap_tool" "$baseline"; then
         echo "[98-drift-checks]   value-duplication within the recorded ratchet ceiling"
     else
         _violation "check_no_duplicate_value_key: resolved MIOS_* environment drifted from the value-duplication ratchet (usr/share/mios/reference/value-dup-baseline.tsv)"
@@ -4721,8 +4712,7 @@ check_no_duplicate_value_key() {
 
 check_namespace_bijection() {
     # No env name may be reachable from two distinct SSOT paths unless allowlisted.
-    _need_python || return 0
-    if python3 "${ROOT}/tools/namespace-bijection.py" "$ROOT" "${ROOT}/usr/share/mios/mios.toml"; then
+    if _native_check mios-gate namespace-bijection; then
         echo "[98-drift-checks]   namespace derivation is injective (allowlist honoured)"
     else
         _violation "check_namespace_bijection: an env name is derived from more than one SSOT path"
@@ -4804,7 +4794,7 @@ check_value_aliases() {
         return
     fi
     if MIOS_VENDOR_TOML="${ROOT}/usr/share/mios/mios.toml" MIOS_TOML_ROOT="${ROOT}" \
-       MIOS_RESOLVER_BIN="$(native_bin mios-resolver)" python3 tools/drift-checks.py value-aliases "$snap" "$tsv"
+       MIOS_RESOLVER_BIN="$(native_bin mios-resolver)" _native_check mios-gate value-aliases "$snap" "$tsv"
     then
         echo "[98-drift-checks]   value-alias consistency verified"
     else
@@ -5003,6 +4993,18 @@ check_drift_stubs() {
         _violation "a miosd drift Check returns Verdict::Pass without reading the tree, or the unimplemented register is stale -- check_native_twinless runs this suite's Checks in the gate (task_974)"
 }
 
+# --- a security tool nothing starts is listed, and is no completed task ---
+check_unwired_tools() {
+    echo "[98-drift-checks]   every security tool is started by something or listed as not"
+    local bin; bin="$(_gate_bin)" || bin=""
+    if [[ -z "$bin" ]]; then
+        _violation "mios-gate is not built, so check_unwired_tools could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
+        return
+    fi
+    "$bin" unwired-tools --root "$ROOT" || \
+        _violation "a security tool is started by nothing and [security.unwired] does not say so, or a completed task claims one"
+}
+
 # --- every native miosd drift Check with no bash twin in main() runs in this gate ---
 check_native_twinless() {
     # Ruling Q8 keeps source-tree gates out of the bake. A native Check named like
@@ -5069,7 +5071,7 @@ check_negatives_are_effective() {
         return
     fi
 
-    if python3 tools/drift-checks.py negatives-are-effective
+    if _native_check mios-gate negatives-are-effective
     then
         echo "[98-drift-checks]   all negative tests pass structural effectiveness contract"
     else
@@ -5086,7 +5088,7 @@ check_pipefail_grep_lint() {
         return
     fi
 
-    if python3 tools/drift-checks.py pipefail-grep-lint
+    if _native_check mios-gate pipefail-grep-lint
     then
         echo "[98-drift-checks]   no piped greps reading from non-echo/printf commands in negatives harness"
     else
@@ -5096,11 +5098,10 @@ check_pipefail_grep_lint() {
 
 check_skip_list_covered() {
     echo "[98-drift-checks]   checking the agent-pipe skip list lives in the SSOT"
-    _need_python || return 0
     # Declared separately: `local out=$(cmd)` returns the status of `local`, not of
     # cmd, which would make this check unable to fail.
     local out
-    out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py skip-list-covered 2>&1)" \
+    out="$(_native_check mios-gate skip-list-covered)" \
         || { _violations_from "check_skip_list_covered: " "$out"; return; }
     echo "[98-drift-checks]   the skip list is SSOT-owned and no workflow shadows it"
 }
@@ -5205,9 +5206,8 @@ _assert_read_only() {  # $1 = what ran; _RO_BEFORE = the fingerprint taken befor
 
 check_memory_poisoning_scan() {
     echo "[98-drift-checks] memory-poisoning scan enabled in SSOT and active in runtime"
-    _need_python || return 0
     local out
-    out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py memory-poisoning-scan 2>&1)" || {
+    out="$(_native_check mios-gate memory-poisoning-scan)" || {
         _violations_from "check_memory_poisoning_scan: " "$out"; return; }
     echo "[98-drift-checks]   memory-poisoning scan verified"
 }
@@ -5528,6 +5528,7 @@ main() {
     _run_check check_bash_thin_glue_budget
     _run_check check_usr_over_etc
     _run_check check_projection_registry
+    _run_check check_projection_self_checks
     _run_check check_projection_coverage
     _run_check check_projector_coverage
     _run_check check_db_seed_coverage
@@ -5580,6 +5581,7 @@ main() {
     _run_check check_bake_containerfile
     _run_check check_phase_apply_class
     _run_check check_drift_stubs
+    _run_check check_unwired_tools
     _run_check check_negatives_are_effective
     _run_check check_pipefail_grep_lint
     _run_check check_skip_list_covered
@@ -5642,7 +5644,7 @@ check_template_self_conformance() {
         echo "[98-drift-checks]   SKIP: template self-conformance requires python3 (interactive run)" >&2
         return 0
     fi
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py template-self-conformance
+    if _native_check mios-gate template-self-conformance
     then
         echo "[98-drift-checks]   every template scaffolds to a self-conforming output"
     else
@@ -5826,6 +5828,32 @@ check_powershell_parse() {
     else
         _violation "automation/lint-powershell.sh missing"
     fi
+    # PSScriptAnalyzer at Error severity (automation/PSScriptAnalyzerSettings.psd1), switched by
+    # mios.toml [drift].powershell_analyzer. Exit 2 means mios-gate, pwsh or the module is absent:
+    # a named skip, and a violation only under MIOS_DRIFT_REQUIRE_TOOLS=1.
+    local analyzer="${MIOS_DRIFT_POWERSHELL_ANALYZER:-}" rc=0
+    if [[ -z "$analyzer" ]]; then
+        analyzer="$(. "$ROOT/automation/lib/globals.sh" >/dev/null 2>&1
+            printf '%s' "${MIOS_DRIFT_POWERSHELL_ANALYZER:-true}")"
+    fi
+    case "${analyzer,,}" in
+        false|0|no|off)
+            echo "[98-drift-checks]   PSScriptAnalyzer gate disabled ([drift].powershell_analyzer = $analyzer)"
+            return 0 ;;
+    esac
+    if [[ ! -f "$ROOT/automation/lint-ps-analyzer.sh" ]]; then
+        _violation "automation/lint-ps-analyzer.sh missing"
+        return 0
+    fi
+    bash "$ROOT/automation/lint-ps-analyzer.sh" || rc=$?
+    if (( rc == 0 )); then
+        echo "[98-drift-checks]   PSScriptAnalyzer: no Error-severity findings"
+    elif (( rc == 2 )) && [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" != "1" ]]; then
+        echo "[98-drift-checks]   WARNING: PSScriptAnalyzer gate could not run (mios-gate, pwsh or PSScriptAnalyzer absent)" >&2
+        SKIPPED_CHECKS+=("check_powershell_parse: PSScriptAnalyzer (mios-gate, pwsh or PSScriptAnalyzer absent)")
+    else
+        _violation "PSScriptAnalyzer Error-severity check failed (exit $rc) -- run automation/lint-ps-analyzer.sh for the findings"
+    fi
 }
 
 check_ps_redirectors() {
@@ -5952,8 +5980,7 @@ check_unpinned_runtime_fetches() {
 
 # --- no hardcoded secret literals or insecure credential stores found ---
 check_secret_handling() {
-    _need_python || return 0
-    if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py secret-handling
+    if _native_check mios-gate secret-handling
     then
         echo "[98-drift-checks]   secret handling gate verified clean end-to-end"
     else
@@ -5978,11 +6005,7 @@ check_os_update_timer_enabled() {
        || -f "$sys_dir/bootc-fetch-apply-updates.timer" ]]; then
         declared=1 wired=1          # shipped in-tree: nothing further to prove
     else
-        if _need_python; then
-            MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py os-update-timer-enabled && declared=1
-        else
-            declared=1              # cannot read the SSOT here; do not invent a verdict
-        fi
+        _native_check mios-gate os-update-timer-enabled && declared=1
         if [[ -f "$installer" ]] && grep -q 'uupd\.timer\|bootc-fetch-apply-updates\.timer' "$installer"; then
             wired=1
         fi
@@ -6030,7 +6053,7 @@ check_wsl_distro_resolution() {
 # --- no ad-hoc regex/string TOML parsing used where canonical resolver exists ---
 check_adhoc_toml_parsers() {
     echo "[98-drift-checks] no ad-hoc regex/string TOML parsing used where canonical resolver exists"
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py adhoc-toml-parsers)" || {
+    local out; out="$(_native_check mios-gate adhoc-toml-parsers)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   No ad-hoc regex TOML parsers outside the shared resolver"
 }
@@ -6038,7 +6061,7 @@ check_adhoc_toml_parsers() {
 # --- every outbound call rides the pooled httpx client; ad-hoc clients are ratcheted down ---
 check_no_adhoc_httpx_client() {
     echo "[98-drift-checks] no ad-hoc httpx.AsyncClient( outside the pooled factory (per-file ratchet in mios.toml)"
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py no-adhoc-httpx-client)" || {
+    local out; out="$(_native_check mios-gate no-adhoc-httpx-client)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   no per-call httpx.AsyncClient( above its ceiling"
 }
@@ -6053,7 +6076,7 @@ check_install_uninstall_symmetry() {
     # and the SSOT list. It now also reads the installers, so both directions
     # are real -- but only LITERAL artifact names are detectable.
     echo "[98-drift-checks] every [windows.owned_artifacts] entry has an uninstall step, and installers create no artifact the SSOT omits"
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py install-uninstall-symmetry)" || {
+    local out; out="$(_native_check mios-gate install-uninstall-symmetry)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   Uninstall-MiOS.ps1 removes every declared artifact, and no installer creates an undeclared one"
 }
@@ -6065,7 +6088,7 @@ check_install_uninstall_symmetry() {
 # --- PowerShell port fallback defaults equal mios.toml [ports] SSOT ---
 check_ps_port_fallback_ssot() {
     echo "[98-drift-checks] PowerShell port fallback defaults equal mios.toml [ports] SSOT"
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py ps-port-fallback-ssot 2>&1)" || {
+    local out; out="$(_native_check mios-gate ps-port-fallback-ssot)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   PowerShell port fallbacks all match mios.toml [ports]"
 }
@@ -6117,7 +6140,7 @@ print(name.split("/")[1] if name.count("/") >= 1 else "")
 
 check_ps_encoding_and_bom() {
     echo "[98-drift-checks] PowerShell script encoding supports the declared interpreter contract"
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py ps-encoding-and-bom)" || {
+    local out; out="$(_native_check mios-gate ps-encoding-and-bom)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   PowerShell BOMs match content: non-ASCII scripts carry one, ASCII scripts do not"
 }
@@ -6125,24 +6148,18 @@ check_ps_encoding_and_bom() {
 # --- systemd unit security hardening options meet baseline policy ---
 check_unit_security() {
     echo "[98-drift-checks] systemd unit security hardening options meet baseline policy"
-    _need_python || return 0
     local out
-    if ! out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unit-security 2>&1)"; then
+    if ! out="$(_native_check mios-gate unit-security)"; then
         _violations_from "check_unit_security: " "$out"
         return
     fi
-    if [[ -n "$out" ]]; then
-        echo "[98-drift-checks]   NOTE: legacy unconfined units pending migration (roster active)"
-    else
-        echo "[98-drift-checks]   All systemd service security baselines pass"
-    fi
+    echo "[98-drift-checks]   All systemd service security baselines pass"
 }
 
 # --- systemd preset roster declares explicit enable/disable policy for every MiOS unit ---
 check_preset_roster_complete() {
     echo "[98-drift-checks] systemd preset roster declares explicit enable/disable policy for every MiOS unit"
-    _need_python || return 0
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py preset-roster-complete 2>&1)" || {
+    local out; out="$(_native_check mios-gate preset-roster-complete)" || {
         _violations_from "check_preset_roster_complete: " "$out"; return; }
     echo "[98-drift-checks]   systemd preset roster is complete (no orphans, all units declared)"
 }
@@ -6150,8 +6167,7 @@ check_preset_roster_complete() {
 # --- systemd units form complete dependency closure without missing targets ---
 check_unit_dependency_closure() {
     echo "[98-drift-checks] systemd units form complete dependency closure without missing targets"
-    _need_python || return 0
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py unit-dependency-closure)" || {
+    local out; out="$(_native_check mios-gate unit-dependency-closure)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   All systemd unit and Quadlet dependency references resolved cleanly"
 }
@@ -6161,7 +6177,7 @@ check_unit_dependency_closure() {
 check_docs_ratchet() {
     echo "[98-drift-checks] documentation coverage count meets or exceeds established ratchet floor"
     local out bin; bin="$(_gate_bin)" || bin=""
-    out="$(MIOS_DRIFT_ROOT="$ROOT" MIOS_GATE_BIN="$bin" python3 tools/drift-checks.py docs-ratchet)" || {
+    out="$(MIOS_GATE_BIN="$bin" _native_check mios-gate docs-ratchet)" || {
         _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   documentation ratchet holding (narrative + hint + stale-ref ceilings)"
 }
@@ -6170,14 +6186,14 @@ check_docs_ratchet() {
 # --- documentation ratchet ceilings never exceed their recorded floor (shrink-only) ---
 check_docs_ratchet_monotone() {
     echo "[98-drift-checks] documentation ratchet ceilings never exceed their recorded floor (shrink-only)"
-    local out; out="$(MIOS_DRIFT_ROOT="$ROOT" python3 "$ROOT/tools/check-docs.py" ratchet-monotone 2>&1)" || { _violations_from "" "$out"; return; }
+    local out; out="$(_native_check mios-gate ratchet-monotone)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   documentation ratchet ceilings did not rise"
 }
 
 # --- resolver output contains pure configuration without raw generated prose ---
 check_no_generated_prose_in_resolvers() {
     echo "[98-drift-checks] resolver output contains pure configuration without raw generated prose"
-    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 tools/check-docs.py no-generated-prose 2>&1)" || { _violations_from "" "$out"; return; }
+    local out; out="$(_native_check mios-gate no-generated-prose)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -6324,24 +6340,21 @@ check_protected_refs() {
 # --- AGY-TASKS task descriptions conform strictly to task schema contract ---
 check_task_schema() {
     echo "[98-drift-checks] AGY-TASKS task descriptions conform strictly to task schema contract"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-tasks.py schema 2>&1)" || { _violations_from "check_task_schema: " "$out"; return; }
+    local out; out="$(_native_check mios-gate schema)" || { _violations_from "check_task_schema: " "$out"; return; }
     echo "[98-drift-checks]   every AGY task carries Verify/Do-NOT and resolvable deps"
 }
 
 # --- every drift check has a corresponding negative test registered ---
 check_negatives_registered() {
     echo "[98-drift-checks] every drift check has a corresponding negative test registered"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py negatives-registered 2>&1)" || { _violations_from "check_negatives_registered: " "$out"; return; }
+    local out; out="$(_native_check mios-gate negatives-registered)" || { _violations_from "check_negatives_registered: " "$out"; return; }
     echo "[98-drift-checks]   no orphaned negative tests, and the untested-check count is within its ratchet"
 }
 
 # --- a concurrent rewrite must not silently drop a gate registration ---
 check_registrations() {
     echo "[98-drift-checks] every tools/check-* is called and every check_ function is dispatched"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-registrations.py tree 2>&1)" || { _violations_from "check_registrations: " "$out"; return; }
+    local out; out="$(_native_check mios-gate check-registrations)" || { _violations_from "check_registrations: " "$out"; return; }
     echo "[98-drift-checks]   no orphaned check tool and no undispatched check"
 }
 
@@ -6356,40 +6369,35 @@ check_temp_fixture_cleanup() {
 # --- every [variants] entry declares its required fields and names a table, edition, archetype, artifact and doc that exist ---
 check_variant_registry() {
     echo "[98-drift-checks] every [variants] entry declares its required fields and names a table, edition, archetype, artifact and doc that exist"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-ssot.py variant-registry 2>&1)" || { _violations_from "check_variant_registry: " "$out"; return; }
+    local out; out="$(_native_check mios-gate variant-registry)" || { _violations_from "check_variant_registry: " "$out"; return; }
     echo "[98-drift-checks]   every variant names a real table, edition, archetype, artifact and doc"
 }
 
 # --- deployment artifact target formats comply with bootc/BIB spec ---
 check_deploy_formats() {
     echo "[98-drift-checks] deployment artifact target formats comply with bootc/BIB spec"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-ssot.py deploy-formats 2>&1)" || { _violations_from "check_deploy_formats: " "$out"; return; }
+    local out; out="$(_native_check mios-gate deploy-formats)" || { _violations_from "check_deploy_formats: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
 # --- container image verification signatures and digests are valid ---
 check_verify_images() {
     echo "[98-drift-checks] container image verification signatures and digests are valid"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-runtime.py verify-images 2>&1)" || { _violations_from "check_verify_images: " "$out"; return; }
+    local out; out="$(_native_check mios-gate verify-images)" || { _violations_from "check_verify_images: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
 # --- file header comments strictly conform to comment parser syntax ---
 check_header_comment_syntax() {
     echo "[98-drift-checks] file header comments strictly conform to comment parser syntax"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-docs.py header-syntax 2>&1)" || { _violations_from "check_header_comment_syntax: " "$out"; return; }
+    local out; out="$(_native_check mios-gate header-syntax)" || { _violations_from "check_header_comment_syntax: " "$out"; return; }
     echo "[98-drift-checks]   every AI header uses the comment character its format understands"
 }
 
 # --- Rust crate test coverage meets or exceeds minimum threshold ---
 check_rust_test_coverage() {
     echo "[98-drift-checks] Rust crate test coverage meets or exceeds minimum threshold"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py rust-test-coverage 2>&1)" || { _violations_from "check_rust_test_coverage: " "$out"; return; }
+    local out; out="$(_native_check mios-gate rust-test-coverage)" || { _violations_from "check_rust_test_coverage: " "$out"; return; }
     echo "[98-drift-checks]   every Rust crate has a test or is a registered exception"
 }
 
@@ -6404,8 +6412,7 @@ check_manpages() {
 # --- all workflow CI jobs cover the required test matrix without gaps ---
 check_ci_suite_coverage() {
     echo "[98-drift-checks] all workflow CI jobs cover the required test matrix without gaps"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/ci-suites.py --check 2>&1)" || { _violations_from "check_ci_suite_coverage: " "$out"; return; }
+    local out; out="$(_native_check mios-gate ci-suites)" || { _violations_from "check_ci_suite_coverage: " "$out"; return; }
     echo "[98-drift-checks]   every tracked CI suite is registered or exempt"
 }
 
@@ -6447,37 +6454,35 @@ check_no_new_task_tests() {
 # --- every tracked file is present and readable, so no corpus-scanning gate drops one in silence ---
 check_tracked_readable() {
     echo "[98-drift-checks] every tracked file is present and readable, so no corpus-scanning gate drops one in silence"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py tracked-readable 2>&1)" || { _violations_from "check_tracked_readable: " "$out"; return; }
+    local out; out="$(_native_check mios-gate tracked-readable)" || { _violations_from "check_tracked_readable: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
 # --- no transient test fixtures or dump files are committed in git ---
 check_leaked_fixtures() {
     echo "[98-drift-checks] no transient test fixtures or dump files are committed in git"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py leaked-fixtures 2>&1)" || { _violations_from "check_leaked_fixtures: " "$out"; return; }
+    local out; out="$(_native_check mios-gate leaked-fixtures)" || { _violations_from "check_leaked_fixtures: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
 # --- log sanitizer redacts all sensitive fields listed in security schema ---
 check_redact_coverage() {
     echo "[98-drift-checks] log sanitizer redacts all sensitive fields listed in security schema"
-    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 tools/check-docs.py redact-coverage 2>&1)" || { _violations_from "check_redact_coverage: " "$out"; return; }
+    local out; out="$(_native_check mios-gate redact-coverage)" || { _violations_from "check_redact_coverage: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
 # --- daemon governor runtime limits and cgroup constraints are valid ---
 check_daemon_governor() {
     echo "[98-drift-checks] daemon governor runtime limits and cgroup constraints are valid"
-    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 tools/check-runtime.py daemon-governor 2>&1)" || { _violations_from "check_daemon_governor: " "$out"; return; }
+    local out; out="$(_native_check mios-gate daemon-governor)" || { _violations_from "check_daemon_governor: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
 # --- all cross-references and internal links in manual docs resolve ---
 check_manual_links() {
     echo "[98-drift-checks] all cross-references and internal links in manual docs resolve"
-    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 tools/check-docs.py manual-links 2>&1)" || { _violations_from "check_manual_links: " "$out"; return; }
+    local out; out="$(_native_check mios-gate manual-links)" || { _violations_from "check_manual_links: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -6503,7 +6508,15 @@ check_libexec_build_cruft() {
 
 check_schema_consumers() {
     echo "[98-drift-checks] every SQL table declared in schema-init.sql has a reader or a writer, or a registered reason"
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/check-testhygiene.py schema-consumers 2>&1)" || { _violations_from "check_schema_consumers: " "$out"; return; }
+    local out; out="$(_native_check mios-gate schema-consumers)" || { _violations_from "check_schema_consumers: " "$out"; return; }
+    echo "[98-drift-checks]   $out"
+}
+
+_run_native_check() {
+    local name="$1" check="$2" pfx="${3:-$1: }" out
+    echo "[98-drift-checks]   $name"
+    # shellcheck disable=SC2086 # program and check name
+    out="$(_native_check $check)" || { _violations_from "$pfx" "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -6514,19 +6527,19 @@ _run_py_check() {
     echo "[98-drift-checks]   $out"
 }
 
-check_tasks_status_parity() { _run_py_check check_tasks_status_parity "tools/check-tasks.py status-parity"; }
-check_agy_tasks() { _run_py_check check_agy_tasks "tools/check-tasks.py agy"; }
-check_mios_toml_integrity() { _run_py_check check_mios_toml_integrity "tools/check-ssot.py toml-integrity"; }
-check_privileged_quadlets_minimal() { _run_py_check check_privileged_quadlets_minimal "tools/check-runtime.py privileged-quadlets"; }
-check_container_names() { _run_py_check check_container_names "tools/check-runtime.py container-names"; }
-check_doc_metric_derivation() { _run_py_check check_doc_metric_derivation "tools/check-doc-metrics.py"; }
-check_service_urls() { _run_py_check check_service_urls "tools/check-runtime.py service-urls" ""; }
-check_ports_bound() { _run_py_check check_ports_bound "tools/check-ssot.py ports-bound" ""; }
-check_blade_coverage() { _run_py_check check_blade_coverage "tools/check-ssot.py blade-coverage" ""; }
-check_fleet_safety() { _run_py_check check_fleet_safety "tools/check-ssot.py fleet-safety" ""; }
-check_ssot_consumer_keys() { _run_py_check check_ssot_consumer_keys "tools/check-ssot.py consumer-keys" ""; }
+check_tasks_status_parity() { _run_native_check check_tasks_status_parity "mios-gate status-parity"; }
+check_agy_tasks() { _run_native_check check_agy_tasks "mios-gate agy"; }
+check_mios_toml_integrity() { _run_native_check check_mios_toml_integrity "mios-gate toml-integrity"; }
+check_privileged_quadlets_minimal() { _run_native_check check_privileged_quadlets_minimal "mios-gate privileged-quadlets"; }
+check_container_names() { _run_native_check check_container_names "mios-gate container-names"; }
+check_doc_metric_derivation() { _run_native_check check_doc_metric_derivation "mios-gate check-doc-metrics"; }
+check_service_urls() { _run_native_check check_service_urls "mios-gate service-urls" ""; }
+check_ports_bound() { _run_native_check check_ports_bound "mios-gate ports-bound" ""; }
+check_blade_coverage() { _run_native_check check_blade_coverage "mios-gate blade-coverage" ""; }
+check_fleet_safety() { _run_native_check check_fleet_safety "mios-gate fleet-safety" ""; }
+check_ssot_consumer_keys() { _run_native_check check_ssot_consumer_keys "mios-gate consumer-keys" ""; }
 check_spec_coverage() { _run_py_check check_spec_coverage "usr/libexec/mios/win/xbox/spec_coverage.py --check --require-image mios-xbox"; }
-check_unit_projection() { _run_py_check check_unit_projection "tools/check-ssot.py unit-projection" ""; }
+check_unit_projection() { _run_native_check check_unit_projection "mios-gate unit-projection" ""; }
 check_metal_vs_hosted() {
     echo "[98-drift-checks]   check_metal_vs_hosted"
     local bin out; bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
@@ -6539,12 +6552,12 @@ check_mios_atlas() {
     out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" "$bin" atlas --root "$ROOT" --check 2>&1)" || { _violations_from "check_mios_atlas: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
-check_node_pool() { _run_py_check check_node_pool "tools/check-ssot.py node-pool" ""; }
-check_port_fallbacks() { _run_py_check check_port_fallbacks "tools/check-ssot.py port-fallbacks" ""; }
-check_role_ssot() { _run_py_check check_role_ssot "tools/check-ssot.py role-ssot" ""; }
-check_plane_boundary() { _run_py_check check_plane_boundary "tools/check-plane-boundary.py" ""; }
+check_node_pool() { _run_native_check check_node_pool "mios-gate node-pool" ""; }
+check_port_fallbacks() { _run_native_check check_port_fallbacks "mios-gate port-fallbacks" ""; }
+check_role_ssot() { _run_native_check check_role_ssot "mios-gate role-ssot" ""; }
+check_plane_boundary() { _run_native_check check_plane_boundary "mios-gate check-plane-boundary" ""; }
 check_blade_karg() { _run_deployment_projection blade-karg; }
-check_firstboot_provisioners() { _run_py_check check_firstboot_provisioners "tools/check-runtime.py firstboot-provisioners"; }
+check_firstboot_provisioners() { _run_native_check check_firstboot_provisioners "mios-gate firstboot-provisioners"; }
 check_desktop_launchers() {
     echo "[98-drift-checks]   checking desktop launchers match SSOT"
     local bin out; bin="$(native_bin mios-gen)" || { _violation "$_GEN_MISSING"; return; }
@@ -6676,14 +6689,14 @@ check_generator_host_parity() {
 }
 
 check_doc_port_scheme() {
-    _run_py_check check_doc_port_scheme "tools/drift-checks.py doc-port-scheme"
+    _run_native_check check_doc_port_scheme "mios-gate doc-port-scheme"
 }
 
 # ADR-0017 D5 prerequisite: divergence needs per-row provenance to be mergeable.
 # --- blade reconciliation schema conforms to hardware capability specs ---
 check_blade_reconcile_schema() {
     echo "[98-drift-checks] blade reconciliation schema conforms to hardware capability specs"
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py blade-reconcile-schema 2>&1)" || {
+    local out; out="$(_native_check mios-gate blade-reconcile-schema)" || {
         _violations_from "check_blade_reconcile_schema: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
@@ -6691,8 +6704,7 @@ check_blade_reconcile_schema() {
 # Law 15 mirror: mios.toml [bootstrap.sync]. Authority is mios.git.
 # --- check templates resolve the same placeholders and defaults from the system SSOT ---
 check_templates_parity() {
-    _need_python || return 0
-    local out; out="$(python3 "$ROOT/tools/templates-parity.py" --root "$ROOT" 2>&1)" || {
+    local out; out="$(_native_check mios-gate templates-parity.py --root "$ROOT")" || {
         _violations_from "check_templates_parity: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
@@ -6709,7 +6721,7 @@ check_bootstrap_sync() {
 # --- Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap ---
 check_cross_repo_equivalence() {
     echo "[98-drift-checks] Law 15: dotfiles registry, templates and fixtures identical in the sibling mios-bootstrap"
-    local out; out="$(python3 "$ROOT/tools/check-cross-repo-equivalence.py" --root "$ROOT" 2>&1)" || {
+    local out; out="$(_native_check mios-gate check-cross-repo-equivalence.py --root "$ROOT")" || {
         _violations_from "check_cross_repo_equivalence: " "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
@@ -6720,7 +6732,7 @@ check_legibility_ratchet() {
     echo "[98-drift-checks] code legibility and complexity metrics remain within ratchet thresholds"
     # Every line this tool prints goes to stderr, so a breach reached
     # _violations_from empty. Capturing it means re-emitting the table.
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py legibility-ratchet 2>&1
+    local out; out="$(_native_check mios-gate legibility-ratchet
     )" || {
         _violations_from "check_legibility_ratchet: " "$out"; return; }
     if [[ -n "$out" ]]; then
@@ -6746,8 +6758,8 @@ check_grandfather_ceiling() {
 }
 
 # --- the legacy archive holds every dropped file at its last content and mode ---
-check_projector_coverage() { _run_py_check check_projector_coverage "tools/check-projector-coverage.py"; }
-check_legacy_archive() { _run_py_check check_legacy_archive "tools/drift-checks.py legacy-archive"; }
+check_projector_coverage() { _run_native_check check_projector_coverage "mios-gate check-projector-coverage"; }
+check_legacy_archive() { _run_native_check check_legacy_archive "mios-gate legacy-archive"; }
 
 # --- MiOS-Cat's [cat] and [colors] SSOT reads resolve and agree with [field] ---
 check_cat_ssot() {
@@ -6787,8 +6799,7 @@ check_no_blocking_in_async() { _run_py_check check_no_blocking_in_async "tools/c
 
 check_header_integrity() {
     echo "[98-drift-checks] no AI-hint tagger has absorbed a shebang or a MIOS_* build directive from line 1"
-    _need_python || return 0
-    local out; out="$(cd "$ROOT" && MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py header-integrity 2>&1)" || {
+    local out; out="$(_native_check mios-gate header-integrity)" || {
         _violations_from "check_header_integrity: " "$out"; return; }
     echo "[98-drift-checks]   no absorbed shebangs or build directives in file headers"
 }

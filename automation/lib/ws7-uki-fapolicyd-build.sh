@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: bash Builds a verity-rooted Unified Kernel Image (UKI) and configures fapolicyd in permissive mode based on mios.toml flags; use this t...
+# AI-hint: bash Builds a verity-rooted Unified Kernel Image (UKI) when the mios.toml flag asks for it; use this t...
 # AI-doc: usr/share/doc/mios/manual/lib.md
 set -euo pipefail
 
@@ -14,51 +14,6 @@ _ws7_is_true() {
         true|TRUE|True|1|yes|YES|on|ON) return 0 ;;
         *) return 1 ;;
     esac
-}
-
-ws7_install_fapolicyd_observe() {
-    local enable
-    enable="$(mios_toml_scalar security.fapolicyd_observe enable)"
-    enable="${enable:-${MIOS_FAPOLICYD_OBSERVE_ENABLE:-false}}"
-    if ! _ws7_is_true "$enable"; then
-        log "[ws7] fapolicyd observe drop-in disabled"
-        return 0
-    fi
-
-    local src="/usr/lib/fapolicyd/mios-ws7-permissive.conf"
-    if [[ ! -f "$src" ]]; then
-        warn "[ws7] observe drop-in $src missing"
-        return 0
-    fi
-
-    log "[ws7] installing fapolicyd PERMISSIVE/observe config"
-    install -d -m 0755 /etc/fapolicyd
-    if [[ -f /etc/fapolicyd/fapolicyd.conf ]]; then
-        cp -a /etc/fapolicyd/fapolicyd.conf /etc/fapolicyd/fapolicyd.conf.pre-ws7 || true
-    fi
-    install -m 0644 "$src" /etc/fapolicyd/fapolicyd.conf || warn "[ws7] could not install observe conf"
-
-    local rules_src="/usr/lib/fapolicyd/rules.d/80-mios-agent-codegen.rules"
-    if [[ -f "$rules_src" ]]; then
-        local work snap scratch
-        work="$(mios_toml_scalar paths coderun_workspace_root)";   work="${work:-/var/home/mios/coderuns}"
-        snap="$(mios_toml_scalar paths coderun_snapshots_root)";   snap="${snap:-/var/home/mios/.coderun-snapshots}"
-        scratch="$(mios_toml_scalar paths ai_scratch_dir)";        scratch="${scratch:-/var/lib/mios/ai/scratch}"
-        [[ "$work"    == */ ]] || work="${work}/"
-        [[ "$snap"    == */ ]] || snap="${snap}/"
-        [[ "$scratch" == */ ]] || scratch="${scratch}/"
-        local dst="/etc/fapolicyd/rules.d/80-mios-agent-codegen.rules"
-        install -d -m 0755 /etc/fapolicyd/rules.d
-        sed -e "s#^allow perm=execute all : dir=/var/home/mios/coderuns/#allow perm=execute all : dir=${work}#" \
-            -e "s#^allow perm=execute all : dir=/var/home/mios/.coderun-snapshots/#allow perm=execute all : dir=${snap}#" \
-            -e "s#^allow perm=execute all : dir=/var/lib/mios/ai/scratch/#allow perm=execute all : dir=${scratch}#" \
-            "$rules_src" > "$dst" 2>/dev/null \
-            && log "[ws7] rendered codegen carve-out rules -> $dst" \
-            || warn "[ws7] could not render carve-out rules"
-    fi
-
-    log "[ws7] wrote fapolicyd permissive=1 config to /etc/fapolicyd/fapolicyd.conf; fapolicyd logs matches, does not deny"
-    log "[ws7] promotion to enforce is operator-gated"
 }
 
 ws7_build_verity_uki() {
@@ -120,8 +75,7 @@ ws7_build_verity_uki() {
 }
 
 main() {
-    log "[ws7] UKI + fapolicyd hardening build step"
-    ws7_install_fapolicyd_observe || warn "[ws7] fapolicyd observe step degraded"
+    log "[ws7] UKI build step"
     ws7_build_verity_uki        || warn "[ws7] UKI build step degraded"
     log "[ws7] done"
     return 0

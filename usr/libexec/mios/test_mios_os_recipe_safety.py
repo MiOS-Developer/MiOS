@@ -1,72 +1,67 @@
 #!/usr/bin/env python3
-# AI-hint: Characterization and safety tests for mios-os-recipe tokenized argv execution without shell injection.
-# AI-related: usr/libexec/mios/mios-os-recipe, automation/98-drift-checks.sh
-# AI-functions: test_no_shell_true_in_recipe, test_build_argv_metacharacters_inert, test_execution_no_command_injection, main
+# AI-hint: Safety tests for mios-os-recipe: a recipe parameter reaches the command as an argument and never as shell text.
+# AI-related: src/mios-rs/mios-runtime/src/port/mios_os_recipe.rs, tools/lib/miosd.sh, automation/98-drift-checks.sh
+# AI-functions: run_recipe, test_build_argv_metacharacters_inert, test_execution_no_command_injection, main
 
-import importlib.machinery
-import importlib.util
+import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_RECIPE_BIN = os.path.join(_HERE, "mios-os-recipe")
-
-loader = importlib.machinery.SourceFileLoader("mios_os_recipe", _RECIPE_BIN)
-spec = importlib.util.spec_from_loader("mios_os_recipe", loader)
-recipe_mod = importlib.util.module_from_spec(spec)
-loader.exec_module(recipe_mod)
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+_MIOSD_SH = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 
 
 class TestRecipeSafety(unittest.TestCase):
-    def test_no_shell_true_in_recipe_source(self):
-        with open(_RECIPE_BIN, "r", encoding="utf-8") as f:
-            src = f.read()
-        self.assertNotIn("shell=True", src)
+    def run_recipe(self, template: str, key: str, value: str) -> tuple[list[str], dict]:
+        """The argv and the JSON report of a recipe whose one parameter is `key`."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            layer = os.path.join(tmpdir, "mios.toml")
+            with open(layer, "w", encoding="utf-8") as f:
+                f.write(f"[recipes.safety-probe]\nargs = [{json.dumps(key)}]\nlinux = {json.dumps(template)}\n")
+            r = subprocess.run(
+                ["bash", _MIOSD_SH, "mios-os-recipe", "--json", "safety-probe", f"{key}={value}"],
+                env={**os.environ, "MIOS_TOML": layer}, capture_output=True, text=True, timeout=60,
+            )
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        report = json.loads(r.stdout)
+        return shlex.split(report["template"]), report
 
     def test_build_argv_metacharacters_inert(self):
         malicious_input = "; rm -rf /tmp/fake_target; echo pwned"
-        params = {"msg": malicious_input}
-        declared = ["msg"]
 
         # 1. Non-pipeline template
-        template = "echo -n {msg}"
-        argv, display = recipe_mod._build_argv(
-            template, params, declared, windows=False
-        )
-        self.assertEqual(argv[0], "echo")
-        self.assertEqual(argv[1], "-n")
-        self.assertEqual(argv[2], malicious_input)
-        self.assertEqual(len(argv), 3)
+        argv, report = self.run_recipe("echo -n {msg}", "msg", malicious_input)
+        self.assertEqual(argv, ["echo", "-n", malicious_input])
+        self.assertEqual(report["stdout"], malicious_input)
 
         # 2. Pipeline template
-        pipeline_template = "echo {msg} | tr 'a-z' 'A-Z'"
-        argv_pipe, display_pipe = recipe_mod._build_argv(
-            pipeline_template, params, declared, windows=False
+        argv_pipe, report = self.run_recipe(
+            "echo {msg} | tr 'a-z' 'A-Z'", "msg", malicious_input
         )
         self.assertEqual(argv_pipe[0], "/bin/bash")
         self.assertEqual(argv_pipe[1], "-c")
         self.assertIn('"$1"', argv_pipe[2])
         self.assertEqual(argv_pipe[3], "mios-os-recipe")
         self.assertEqual(argv_pipe[4], malicious_input)
+        self.assertEqual(report["stdout"], malicious_input.upper() + "\n")
 
     def test_execution_no_command_injection(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            marker_file = os.path.join(tmpdir, "injected.txt")
-            payload = f"safe_text; touch {marker_file}"
-
-            # Direct test of _build_argv execution
-            argv, _ = recipe_mod._build_argv(
-                "echo -n {data}", {"data": payload}, ["data"], windows=False
-            )
-            r = subprocess.run(argv, shell=False, capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0)
-            self.assertEqual(r.stdout, payload)
-            self.assertFalse(
-                os.path.exists(marker_file), "Command injection succeeded!"
-            )
+        for template in ("echo -n {data}", "echo -n {data} | cat"):
+            with self.subTest(template=template), tempfile.TemporaryDirectory() as tmpdir:
+                marker_file = os.path.join(tmpdir, "injected.txt")
+                payload = f"safe_text; touch {marker_file}"
+                _, report = self.run_recipe(template, "data", payload)
+                self.assertEqual(report["exit_code"], 0)
+                self.assertEqual(report["stdout"], payload)
+                self.assertFalse(
+                    os.path.exists(marker_file), "Command injection succeeded!"
+                )
 
 
 def main() -> int:

@@ -4,7 +4,7 @@
 # 0644 output. Negative cases: no package zone, a subzone only, an interval below the 1 s floor, and the live system
 # keeping energy_uj root-only, with no world-readable udev/tmpfiles rule.
 # AI-related: usr/libexec/mios/mios-power-sampler, usr/lib/systemd/system/mios-power-sampler.service,
-# usr/share/mios/quickshell/Sysmon.qml, usr/libexec/mios/mios-sysmon-line
+# usr/share/mios/quickshell/Sysmon.qml, usr/libexec/mios/mios-sysmon-line, tools/lib/miosd.sh
 import os
 from pathlib import Path
 import stat
@@ -15,7 +15,7 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SAMPLER = os.path.join(ROOT, "usr/libexec/mios/mios-power-sampler")
+SAMPLER = ["bash", os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-power-sampler"]
 
 
 def zone(root, name, idx="intel-rapl:0", energy=1_000_000, rng=262_143_328_850):
@@ -41,7 +41,9 @@ def bump_later(path, value, delay=0.3):
 def run(root, out, interval="1", timeout=10):
     env = dict(os.environ, MIOS_POWER_ROOT=root, MIOS_POWER_DIR=out, MIOS_POWER_INTERVAL_S=interval)
     t0 = time.monotonic()
-    p = subprocess.run([SAMPLER, "--once"], env=env, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run([*SAMPLER, "--once"], env=env, capture_output=True, text=True, timeout=timeout)
+    if p.returncode == 127:
+        raise unittest.SkipTest(p.stderr.strip())  # no miosd build; names the build command
     return p, time.monotonic() - t0
 
 

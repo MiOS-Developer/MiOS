@@ -22,6 +22,7 @@ mod laws;
 mod module_tests;
 mod negative_coverage;
 mod phases;
+mod port;
 mod powershell;
 mod profiles;
 mod projreg;
@@ -35,6 +36,7 @@ mod single_loader;
 mod sigpolicy;
 mod static_linkage;
 mod stubs;
+mod unwired_tools;
 mod version_literals;
 
 #[cfg(any(target_os = "linux", windows))]
@@ -107,13 +109,14 @@ impl Report {
 const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\n\
                      \x20      mios-gate image-equivalence --root DIR --profile P [--ssot FILE] [--allow-tree-only]\n\
                      \x20      mios-gate static-linkage [--root DIR] [--format text|json] [--binary PATH] [--arch ARCH] [--census]\n\
+                     \x20      mios-gate projection-self-checks [--root DIR] [--list-tools]   (tools: MIOS_PROJECTION_TOOLS=name=path|...)\n\
                      checks: artifact, artifact-recipes, build-tool-dispatch, canonical-bools, credential-literals,\n\
                              doc-refs-headers, doc-refs-resolve, doc-ssot-citations, drift-stubs, gate-registry, generator-host-parity,\n\
                              image-equivalence, image-freshness, keybind-collisions, module-test-coverage, native-policy, negative-coverage,\n\
                              no-inert-ssot-tables, phase-ratchet, phase-registry, profile-integrity,\n\
-                             powershell-parse, powershell-analyze, projection-coverage, protected-refs,\n\
+                             powershell-parse, powershell-analyze, projection-coverage, projection-self-checks, protected-refs,\n\
                              ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shared-address-ha, shell-lint,\n\
-                             signature-policy, single-layered-loader, static-linkage, version-literals-ssot\n";
+                             signature-policy, single-layered-loader, static-linkage, unwired-tools, version-literals-ssot\n";
 
 fn main() -> ExitCode {
     #[cfg(any(target_os = "linux", windows))]
@@ -121,7 +124,14 @@ fn main() -> ExitCode {
         return code;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(tool) = args.first().and_then(|name| port::tool(name)) {
+        // An exit status outside 0..=255 cannot come from a tool here; report it as a failure.
+        return ExitCode::from(u8::try_from(tool.1(&args[1..])).unwrap_or(EXIT_VIOLATIONS));
+    }
     let mut check: Option<String> = None;
+    // A check ported from Python, and the operands some of those take.
+    let mut ported: Option<port::Named> = None;
+    let mut operands: Vec<String> = Vec::new();
     let mut root: Option<String> = std::env::var("MIOS_DRIFT_ROOT").ok();
     let mut json = false;
     // image-equivalence only: what it asserts against, and for which profile.
@@ -133,6 +143,8 @@ fn main() -> ExitCode {
     let mut binary: Option<String> = None;
     let mut arch: Option<String> = None;
     let mut census = false;
+    // projection-self-checks only: print the native tools its rows name.
+    let mut list_tools = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -189,12 +201,17 @@ fn main() -> ExitCode {
             }
             "--allow-tree-only" => allow_tree_only = true,
             "--census" => census = true,
+            "--list-tools" => list_tools = true,
             "-h" | "--help" => {
-                print!("{USAGE}");
+                println!("{USAGE}also: {}", port::names().join(", "));
                 return ExitCode::from(EXIT_CLEAN);
             }
             other if check.is_none() && !other.starts_with('-') => {
                 check = Some(other.to_string());
+                ported = port::check(other);
+            }
+            other if ported.is_some() && !other.starts_with("--") => {
+                operands.push(other.to_string());
             }
             other => {
                 eprint!("mios-gate: unrecognised argument {other:?}\n{USAGE}");
@@ -228,6 +245,24 @@ fn main() -> ExitCode {
         eprint!("mios-gate: --binary, --arch and --census belong to static-linkage\n{USAGE}");
         return ExitCode::from(EXIT_CANNOT_RUN);
     }
+    if list_tools {
+        if name != "projection-self-checks" {
+            eprint!("mios-gate: --list-tools belongs to projection-self-checks\n{USAGE}");
+            return ExitCode::from(EXIT_CANNOT_RUN);
+        }
+        return match projreg::self_check_tools(&root) {
+            Ok(tools) => {
+                for t in tools {
+                    println!("{t}");
+                }
+                ExitCode::from(EXIT_CLEAN)
+            }
+            Err(why) => {
+                eprintln!("    [projection-self-checks] {why}");
+                ExitCode::from(EXIT_CANNOT_RUN)
+            }
+        };
+    }
     if census {
         let (text, code) = static_linkage::census(&static_linkage::Options {
             root: root.clone(),
@@ -248,6 +283,7 @@ fn main() -> ExitCode {
         "doc-refs-resolve" => doc_refs::check(&root),
         "doc-ssot-citations" => doc_ssot_citations::check(&root),
         "drift-stubs" => stubs::check(&root),
+        "unwired-tools" => unwired_tools::check(&root),
         "gate-registry" => gate_registry::check(&root),
         "generator-host-parity" => host_parity::check(&root),
         "image-equivalence" => image_equivalence::check(&image_equivalence::Options {
@@ -268,6 +304,7 @@ fn main() -> ExitCode {
         "powershell-analyze" => powershell::check(&root, true),
         "profile-integrity" => profiles::check(&root),
         "projection-coverage" => projreg::check(&root),
+        "projection-self-checks" => projreg::self_checks(&root),
         "protected-refs" => protected_refs::check(&root),
         "ratchet-direction" => ratchet::check(&root),
         "render-coverage" => rendercov::check(&root),
@@ -283,6 +320,16 @@ fn main() -> ExitCode {
             arch,
         }),
         "version-literals-ssot" => version_literals::check(&root),
+        _ if ported.is_some() => {
+            let ctx = port::support::Ctx {
+                root: root.clone(),
+                args: operands,
+            };
+            match ported {
+                Some((name, run)) => run(&ctx).report(name),
+                None => return ExitCode::from(EXIT_CANNOT_RUN),
+            }
+        }
         _ => {
             eprint!("mios-gate: no such check {name:?}\n{USAGE}");
             return ExitCode::from(EXIT_CANNOT_RUN);

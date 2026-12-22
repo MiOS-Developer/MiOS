@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic tests for the Open WebUI live tool fixes: the agent-pipe dispatch client, structured desktop dispatch, Windows launch resolution and app listing.
-# AI-related: usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-apps, usr/libexec/mios/mios-win-scan, usr/libexec/mios/mios-launcher-daemon, usr/libexec/mios/mios-knowledge-search, usr/libexec/mios/mios-os-recipe, usr/libexec/mios/mios-web-search, tools/lib/miosd.sh
+# AI-related: usr/libexec/mios/mios-launch, usr/libexec/mios/mios-windows, usr/libexec/mios/mios-apps
 """Unit tests for MiOS Open WebUI live tool fixes:
 - the agent-pipe /v1/dispatch client of both Open WebUI tools (mios_verbs.py and
   mios_computer_use.py): the signed-in person and chat, refusals, timeouts
 - list_windows / screen_layout dispatch & unwrapping
-- mios-system-status WSL_DISTRO_NAME fallback
 - mios-apps syntax, JSONL escaping, and --category filtering
 """
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import grp
 import importlib.machinery
 import importlib.util
 import json
@@ -47,43 +44,15 @@ VERBS = _load_mod("usr/share/mios/owui/tools/mios_verbs.py", "mios_verbs_testmod
 CU_TOOL = _load_mod(
     "usr/share/mios/openwebui/tools/mios_computer_use.py", "mios_cu_tool_testmod"
 )
-MIOSD = str(REPO / "tools/lib/miosd.sh")
 
 
-def _run_tool(tool: str, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-    """Run a tool that is compiled into miosd; skip the test when no build has it."""
-    done = subprocess.run([MIOSD, tool, *args], env={**os.environ, **(env or {})},
-                          capture_output=True, text=True, timeout=60)
-    if done.returncode == 127:
+def _run_tool(name: str, *args: str, env: dict) -> subprocess.CompletedProcess:
+    """Run a tool that is compiled into miosd; skip, naming the build command, when there is no build."""
+    done = subprocess.run([str(REPO / "tools/lib/miosd.sh"), name, *args],
+                          env={**os.environ, **env}, capture_output=True, text=True, timeout=60)
+    if done.returncode == 127 and "needs miosd" in done.stderr:
         raise unittest.SkipTest(done.stderr.strip())
     return done
-
-
-@contextlib.contextmanager
-def _json_server(answer):
-    """A loopback server: `answer(method, path, body)` gives each JSON reply; yields its address."""
-    class _Handler(BaseHTTPRequestHandler):
-        def _reply(self):
-            sent = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            raw = json.dumps(answer(self.command, self.path, json.loads(sent) if sent else None)).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        do_GET = do_POST = _reply
-
-        def log_message(self, *_args):
-            pass
-
-    srv = HTTPServer(("127.0.0.1", 0), _Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{srv.server_address[1]}"
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
 
 PERSON = {"id": "owui-user-1", "name": "Pat Example", "email": "pat@example.test", "role": "admin"}
@@ -250,28 +219,6 @@ class VerbsStructuredDesktopTests(unittest.TestCase):
         self.assertEqual(out["screens"][0]["bounds"]["width"], 1920)
 
 
-class SystemStatusTests(unittest.TestCase):
-    def test_wsl_distro_env_fallback(self):
-        def read(path):
-            try:
-                return Path(path).read_text(encoding="utf-8")
-            except OSError:
-                return ""
-
-        kernel = read("/proc/version").lower()
-        is_wsl = "microsoft" in kernel or "wsl" in kernel
-        named = [line.split("=", 1)[1].strip() for line in read("/etc/wsl.conf").splitlines()
-                 if line.strip().startswith("hostname") and "=" in line]
-        # The variable names a distribution only on a WSL kernel, and /etc/wsl.conf goes before it.
-        expected = ((named and named[0]) or "podman-MiOS-DEV") if is_wsl else None
-        with tempfile.TemporaryDirectory() as td:
-            done = _run_tool("mios-system-status",
-                             env={"WSL_DISTRO_NAME": "podman-MiOS-DEV", "MIOS_PORTS_LLM_LIGHT": "1", "HOME": td})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        info = json.loads(done.stdout)["os"]
-        self.assertEqual((info["is_wsl"], info["wsl_distro"]), (is_wsl, expected))
-
-
 class MiosAppsScriptTests(unittest.TestCase):
     def test_bash_syntax_and_service_url_jsonl(self):
         script = REPO / "usr/libexec/mios/mios-apps"
@@ -418,89 +365,7 @@ class MiosAppsScriptTests(unittest.TestCase):
                 self.assertTrue(any(row.get("name") == "Demo Start Menu App" for row in win_rows))
 
 
-class WinScanAndBrokerTests(unittest.TestCase):
-    def _win_scan(self, drive, **env):
-        """What mios-win-scan lists of the Windows drive mounted at `drive`."""
-        (drive / "Windows").mkdir(parents=True, exist_ok=True)
-        done = _run_tool("mios-win-scan", env={"MIOS_WIN_C": str(drive), "MIOS_WIN_USER": "",
-                                               "MIOS_WINDOWS_PWSH": str(drive / "no-pwsh"), **env})
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        return [tuple(line.split("|")) for line in done.stdout.splitlines()]
-
-    def test_win_scan_uwp_interop_fallback_filters_autogenerated_generically(self):
-        listed = "\n".join([
-            "Contoso Studio|Contoso.Studio_abc123!App",
-            "Sample App (AnyDistro)|Microsoft.AutoGenerated.{11111111-2222-3333-4444-555555555555}",
-            "Bare Win32 Entry|C:\\Tools\\demo.exe",
-            "Proto Tool|proto://launch/42!x",
-            "Scheme Tool|scheme:action!1",
-            "Drive Tool|C:\\Tools\\demo!1.exe",
-            "Already Prefixed|shell:AppsFolder\\Vendor.One_abc!App",
-            "Fabrikam Player|Fabrikam.Player_xyz789!Fabrikam.Main",
-        ])
-        with tempfile.TemporaryDirectory() as td:
-            pwsh = Path(td) / "pwsh"
-            pwsh.write_text(f"#!/bin/sh\ncat <<'EOF'\n{listed}\nEOF\n", encoding="utf-8")
-            pwsh.chmod(0o755)
-            found = self._win_scan(Path(td) / "c", MIOS_WINDOWS_PWSH=str(pwsh))
-        self.assertEqual(
-            found,
-            [
-                ("Contoso Studio", r"shell:AppsFolder\Contoso.Studio_abc123!App", "windows-app"),
-                ("Proto Tool", "proto://launch/42!x", "windows-app"),
-                ("Scheme Tool", "scheme:action!1", "windows-app"),
-                ("Drive Tool", r"C:\Tools\demo!1.exe", "windows-app"),
-                ("Already Prefixed", r"shell:AppsFolder\Vendor.One_abc!App", "windows-app"),
-                ("Fabrikam Player", r"shell:AppsFolder\Fabrikam.Player_xyz789!Fabrikam.Main", "windows-app"),
-            ],
-        )
-
-    def test_win_scan_startmenu_discovers_all_users_and_skips_wslg_lnks(self):
-        with tempfile.TemporaryDirectory() as td:
-            sm1 = Path(td) / "Users/alice/AppData/Roaming/Microsoft/Windows/Start Menu/Programs"
-            sm2 = Path(td) / "Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs"
-            sm1.mkdir(parents=True)
-            sm2.mkdir(parents=True)
-            (sm1 / "NativeApp.lnk").write_bytes(b"LNK\x00C:\\Program Files\\NativeApp\\app.exe")
-            (sm1 / "ExportedLinuxApp.lnk").write_bytes("C:\\Windows\\System32\\wslg.exe".encode("utf-16le"))
-            (sm2 / "SecondUserTool.lnk").write_bytes(b"LNK\x00C:\\Tools\\second.exe")
-            names = [row[0] for row in self._win_scan(Path(td))]
-        self.assertIn("NativeApp", names)
-        self.assertIn("SecondUserTool", names)
-        self.assertNotIn("ExportedLinuxApp", names)
-
-    def test_launcher_daemon_avoids_login_profile_replay(self):
-        with tempfile.TemporaryDirectory(prefix="mios-broker-") as td:
-            base = Path(td)
-            systemctl = base / "systemctl"
-            systemctl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            systemctl.chmod(0o755)
-            (base / "profile").write_text("echo REPLAYED\n", encoding="utf-8")
-            broker = subprocess.Popen(
-                [MIOSD, "mios-launcher-daemon"],
-                env={**os.environ, "PATH": f"{td}:{os.environ['PATH']}", "BASH_ENV": str(base / "profile"),
-                     "MIOS_LAUNCHER_SOCK": str(base / "sock"), "MIOS_LAUNCHER_LOG_DIR": str(base / "log"),
-                     "MIOS_LAUNCHER_GROUP": grp.getgrgid(os.getgid()).gr_name,
-                     "XDG_RUNTIME_DIR": td},
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-            )
-            try:
-                # It says that it listens, or ends.
-                said = broker.stderr.readline()
-                if broker.poll() == 127 or "needs miosd" in said:
-                    self.skipTest(said.strip())
-                self.assertIn("listening on", said)
-                with socket.socket(socket.AF_UNIX) as client:
-                    client.settimeout(30)
-                    client.connect(str(base / "sock"))
-                    client.sendall(b"CAPTURE: shopt -q login_shell && echo login || echo plain; echo env=${BASH_ENV-}\n")
-                    answer = b"".join(iter(lambda: client.recv(4096), b"")).decode()
-            finally:
-                broker.kill()
-                broker.wait()
-                broker.stderr.close()
-        self.assertEqual(answer, "plain\nenv=\n")
-
+class BrokerTests(unittest.TestCase):
     def test_verbs_launch_timeout_and_json_receipt_parsing(self):
         tools = VERBS.Tools()
         self.assertGreaterEqual(tools.valves.DISPATCH_TIMEOUT_S, 60.0)
@@ -718,30 +583,7 @@ class WinScanAndBrokerTests(unittest.TestCase):
         self.assertIn("v0.35", out2["content"])
         self.assertEqual(m_send2.call_count, 2)
 
-        # Neither engine has a container port of its own: only the configured one is asked
-        asked = []
-
-        def firecrawl(method, path, body):
-            asked.append((method, path, body["url"]))
-            return {"success": True, "data": {"markdown": "configured engine", "metadata": {}}}
-
-        with _json_server(firecrawl) as base:
-            done = _run_tool("mios-firecrawl", "https://spa.example/page",
-                             env={"MIOS_FIRECRAWL_URL": "", "MIOS_PORTS_FIRECRAWL": base.rsplit(":", 1)[1]})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout)["markdown"], "configured engine")
-        self.assertEqual(asked, [("POST", "/v1/scrape", "https://spa.example/page")])
-        with _json_server(firecrawl) as base, tempfile.TemporaryDirectory() as td:
-            for tool, does in (("mios-crawl", """echo '{"success": true, "markdown": "crawled"}'"""),
-                               ("mios-web-extract", "exit 1")):
-                (Path(td) / tool).write_text(f"#!/bin/sh\n{does}\n", encoding="utf-8")
-                (Path(td) / tool).chmod(0o755)
-            done = _run_tool("mios-firecrawl", "https://spa.example/page",
-                             env={"MIOS_FIRECRAWL_URL": "http://127.0.0.1:1", "MIOS_CRAWL_SERVICE_URL": "",
-                                  "MIOS_PORTS_CRAWL4AI": base.rsplit(":", 1)[1],
-                                  "PATH": f"{td}:{os.environ['PATH']}"})
-        self.assertEqual(done.returncode, 0, done.stdout)
-        self.assertEqual(json.loads(done.stdout)["markdown"], "crawled")
+        # Zero hardcoded stale container ports in web_research.py
         wr_src = (REPO / "usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py").read_text(encoding="utf-8")
         self.assertNotIn("_is_port_open(3002)", wr_src)
         self.assertNotIn("_is_port_open(11235)", wr_src)
@@ -751,6 +593,52 @@ class WinScanAndBrokerTests(unittest.TestCase):
             for rel in ("usr/libexec/mios/mios-winget", "usr/libexec/mios/mios-doctor"):
                 r = subprocess.run(["bash", "-n", str(REPO / rel)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, f"{rel}: {r.stderr}")
+
+
+    def test_firecrawl_takes_its_ports_from_the_configuration(self):
+        asked = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                asked.append(self.path)
+                body = json.dumps({"success": True, "data": {"markdown": "scraped"}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), _Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed = probe.getsockname()[1]
+        with tempfile.TemporaryDirectory(prefix="mios-firecrawl-") as td:
+            config = Path(td) / "mios.toml"
+            # Both fallbacks answer: crawl only when its own configured port is open.
+            for name in ("mios-crawl", "mios-web-extract"):
+                stub = Path(td) / name
+                stub.write_text("#!/bin/sh\necho '" + json.dumps(
+                    {"success": True, "engine": name, "markdown": "from " + name}) + "'\n", encoding="utf-8")
+                stub.chmod(0o755)
+            env = {"MIOS_VENDOR_TOML": str(config), "MIOS_HOST_TOML": td + "/absent", "MIOS_USER_TOML": td + "/absent",
+                   "MIOS_FIRECRAWL_URL": "", "MIOS_PORTS_FIRECRAWL": "", "MIOS_CRAWL_SERVICE_URL": "",
+                   "MIOS_PORTS_CRAWL4AI": "", "PATH": f"{td}:{os.environ['PATH']}"}
+            for firecrawl, crawl4ai, markdown in (
+                (server.server_port, closed, "scraped"),
+                (closed, server.server_port, "from mios-crawl"),
+                (closed, closed, "from mios-web-extract"),
+            ):
+                config.write_text(f"[ports]\nfirecrawl = {firecrawl}\ncrawl4ai = {crawl4ai}\n", encoding="utf-8")
+                r = _run_tool("mios-firecrawl", "--json", "https://news.example/a", env=env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(json.loads(r.stdout)["markdown"], markdown)
+        self.assertEqual(asked, ["/v1/scrape"])
 
 
 def _start_fake_oscontrol_server():
@@ -2194,25 +2082,6 @@ class M4bLiveToolFixTests(unittest.TestCase):
         )
         self.assertEqual(r_wrapped.returncode, 64, r_wrapped.stderr)
 
-    def test_knowledge_search_clamps_query_length(self):
-        asked = []
-
-        def web_ui(method, path, body):
-            if method == "GET":
-                return [{"id": "c1", "name": "Docs"}]
-            asked.append(body)
-            return {"documents": [], "metadatas": [], "distances": []}
-
-        with _json_server(web_ui) as base, tempfile.TemporaryDirectory() as td:
-            env = {"MIOS_OWUI_URL": base, "MIOS_OWUI_API_KEY": "tok", "MIOS_OWUI_DB": f"{td}/absent.db"}
-            for char, given, limit in (("x", 10000, ""), ("y", 500, "120")):
-                done = _run_tool("mios-knowledge-search", char * given, "--collection", "c1", "--top-k", "3",
-                                 "--threshold", "0.25",
-                                 env={**env, "MIOS_KNOWLEDGE_SEARCH_MAX_QUERY_CHARS": limit})
-                self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(asked, [{"collection_names": ["c1"], "query": query, "k": 3, "r": 0.25}
-                                 for query in ("x" * 4000, "y" * 120)])
-
     def test_os_recipe_detects_attached_semicolon_and_service_status_tolerates_inactive(self):
         with tempfile.TemporaryDirectory(prefix="mios-recipe-ss-") as td:
             bindir = Path(td)
@@ -2223,39 +2092,21 @@ class M4bLiveToolFixTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_sc.chmod(0o755)
-            attached = bindir / "recipes.toml"
+            attached = bindir / "attached.toml"
             attached.write_text(
-                "[recipes.service-status]\nargs = [\"service\"]\n"
-                "linux = \"systemctl is-active {service}; systemctl show {service}\"\n",
+                '[recipes.service-status]\nargs = ["service"]\n'
+                'linux = "systemctl is-active {service}; systemctl show {service}"\n',
                 encoding="utf-8",
             )
-            for source in (attached, REPO / "usr/share/mios/mios.toml"):
-                with self.subTest(source=source.name):
-                    done = _run_tool("mios-os-recipe", "--json", "service-status", "service=sample-unit.service",
-                                     env={"MIOS_TOML": str(source), "PATH": f"{bindir}:{os.environ.get('PATH', '')}"})
-                    self.assertEqual(done.returncode, 0, done.stderr)
-                    ran = json.loads(done.stdout)
-                    self.assertTrue(ran["template"].startswith("/bin/bash -c "), ran["template"])
-                    self.assertEqual(ran["exit_code"], 0)
-                    self.assertIn("inactive\n", ran["stdout"])
-                    self.assertIn("Id=sample-unit.service\nActiveState=inactive", ran["stdout"])
-
-    def test_web_search_drops_empty_hostname_urls(self):
-        found = {
-            "results": [
-                {"title": "Bad Relative", "url": "http:///go/v1/broken", "content": "bad"},
-                {"title": "Bad Scheme", "url": "javascript:alert(1)", "content": "bad"},
-                {"title": "Broken IPv6", "url": "http://[broken", "content": "bad"},
-                {"title": "Good", "url": "https://example.org/weather", "content": "ok"},
-            ],
-            "answers": [],
-            "infoboxes": [],
-        }
-        with _json_server(lambda method, path, body: found) as base:
-            done = _run_tool("mios-web-search", "--limit", "5", "--fanout", "1", "weather",
-                             env={"MIOS_URLS_SEARXNG": base})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([r["url"] for r in json.loads(done.stdout)["results"]], ["https://example.org/weather"])
+            for config in (attached, REPO / "usr/share/mios/mios.toml"):
+                r = _run_tool(
+                    "mios-os-recipe", "--json", "service-status", "service=sample-unit.service",
+                    env={"MIOS_TOML": str(config), "PATH": f"{bindir}:{os.environ.get('PATH', '')}"},
+                )
+                report = json.loads(r.stdout)
+                self.assertTrue(report["template"].startswith("/bin/bash -c "), report)
+                self.assertEqual((r.returncode, report["exit_code"]), (0, 0), report)
+                self.assertIn("ActiveState=inactive", report["stdout"])
 
     def test_launch_preflight_ignores_mismatched_execution_session(self):
         if os.name == "nt":

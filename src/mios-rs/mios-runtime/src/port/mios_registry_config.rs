@@ -522,7 +522,7 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
-            for request in server.incoming_requests().take(7) {
+            for request in server.incoming_requests().take(10) {
                 let (status, header) = match request.url() {
                     "/limited" => (429, "Retry-After: 9999"),
                     "/plain" => (403, "X-A: b"),
@@ -537,9 +537,17 @@ mod tests {
         let mut waits = Vec::new();
         let urls = ["/limited", "/plain", "/ok"].map(|path| base.clone() + path);
         let found = probe_urls(&urls, 2, 1.0, |s| waits.push(s)).unwrap();
-        worker.join().unwrap();
         assert_eq!((found.ok, found.attempts), (Some(urls[2].clone()), 7));
         assert_eq!(waits, [60.0, 60.0, 1.0, 2.0]);
+
+        waits.clear();
+        let found = probe_urls(&urls[..1], 2, 1.0, |s| waits.push(s)).unwrap();
+        worker.join().unwrap();
+        assert_eq!(
+            (found.ok, found.rate_limited, found.attempts),
+            (None, true, 3)
+        );
+        assert_eq!(waits, [60.0, 60.0]);
 
         let refused = probe_urls(&["http://u:secret@h/".into()], 2, 1.0, |_| {}).unwrap();
         assert!(refused.ok.is_none() && !refused.error.contains("secret"));

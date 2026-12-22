@@ -240,7 +240,7 @@ fn sleep(span: Duration) -> bool {
             return reload;
         }
         let left = libc::timespec {
-            tv_sec: left.as_secs() as libc::time_t,
+            tv_sec: left.as_secs() as _,
             tv_nsec: left.subsec_nanos() as _,
         };
         // SAFETY: both pointers outlive the call and the signal details are not wanted.
