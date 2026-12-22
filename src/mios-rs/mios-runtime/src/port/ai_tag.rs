@@ -47,7 +47,8 @@ const BOM: &[u8] = b"\xef\xbb\xbf";
 
 pub struct Tagger {
     hint_cap: usize,
-    skip_dir: Regex,
+    /// Directories whose files stay header-free.
+    pub skip_dir: Regex,
     skip_suffix: Regex,
     header: Regex,
     marker: Regex,
