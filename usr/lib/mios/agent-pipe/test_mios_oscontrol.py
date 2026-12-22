@@ -708,65 +708,6 @@ class ClientContracts(unittest.TestCase):
         self.assertEqual(result['status'],'dispatched_unconfirmed')
         run.assert_called_once();http.assert_not_called()
 
-    def run_pc(self, command, body):
-        """Exit code of mios-pc-control against a loopback executor that is healthy and answers `body`."""
-        import http.server
-        import threading
-        asked = []
-
-        class Executor(http.server.BaseHTTPRequestHandler):
-            def answer(self):
-                asked.append(self.path)
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                reply = json.dumps({"ok": True} if self.path == "/health" else body).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(reply)))
-                self.end_headers()
-                self.wfile.write(reply)
-
-            do_GET = do_POST = answer
-
-            def log_message(self, *args):
-                pass
-
-        with http.server.HTTPServer(("127.0.0.1", 0), Executor) as server, \
-                tempfile.TemporaryDirectory() as temp:
-            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-            config = Path(temp) / "mios.toml"
-            config.write_text(f"[ports]\noscontrol={server.server_port}\n")
-            absent = str(Path(temp) / "absent")
-            env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
-            env.update(MIOS_VENDOR_TOML=str(config), **{key: absent for key in (
-                "MIOS_HOST_TOML", "MIOS_USER_TOML", "MIOS_VENDOR_TOML_D", "MIOS_HOST_TOML_D", "MIOS_USER_TOML_D")})
-            try:
-                done = subprocess.run(["bash", str(_CLIENT_ROOT / "tools/lib/miosd.sh"), "mios-pc-control", *command],
-                                      env=env, capture_output=True, text=True, timeout=30)
-            finally:
-                server.shutdown()
-        if done.returncode == 127:
-            self.skipTest(done.stderr.strip())
-        self.assertEqual(len(asked), 2, (asked, done.stderr))
-        self.assertEqual(asked[0], "/health")
-        return done.returncode
-
-    def test_pc_reads_and_mouse_routes_require_real_verdict(self):
-        for command, body in ((["window-list", "--json"], {"ok": True, "windows": []}),
-                              (["ui-list"], {"ok": True, "elements": []}),
-                              (["ui-tree"], {"ok": True, "tree": {}}),
-                              (["screen-layout"], {"ok": True, "screens": []}),
-                              (["mouse-move", "1", "2"], {"ok": True})):
-            with self.subTest(command=command):
-                self.assertEqual(self.run_pc(command, body), 0)
-                self.assertEqual(self.run_pc(command, {"ok": False}), 1)
-                self.assertEqual(self.run_pc(command, {"status": "ok"}), 1)
-
-    def test_pc_launch_rejects_receipt_and_fired_without_launch(self):
-        self.assertEqual(self.run_pc(["launch", "test-app"], {"launched": True, "fired": True}), 0)
-        for body in ({"received": True}, {"fired": True, "launched": False},
-                     {"ok": True}, {"launched": "false"}):
-            with self.subTest(body=body):
-                self.assertEqual(self.run_pc(["launch", "test-app"], body), 1)
-
     def test_shell_launch_rejects_invalid_verdict_without_interop_fallback(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

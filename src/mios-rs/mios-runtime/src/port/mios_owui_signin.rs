@@ -14,7 +14,7 @@ use std::{
     fmt::Write as _,
     fs,
     io::{self, BufRead, BufReader, Cursor, Error, ErrorKind, Read, Write},
-    net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     os::{
         fd::AsRawFd,
         unix::fs::{DirEntryExt, MetadataExt},
@@ -486,6 +486,8 @@ struct Door {
     portal: String,
     /// Set on the tailnet's listener: the Portal's tailnet listener, which signs people in under this name.
     tailnet_portal: Option<String>,
+    /// Which account and control group hold the caller's end of a connection.
+    owner: fn(SocketAddr, SocketAddr) -> Option<mios_callers::Caller>,
     /// Where the control groups of people's logins are.
     logins: String,
 }
@@ -626,7 +628,7 @@ impl Door {
             return None;
         }
         let (peer, here) = (caller.peer_addr().ok()?, caller.local_addr().ok()?);
-        let (uid, group) = mios_callers::owner(peer, here)?;
+        let (uid, group) = (self.owner)(peer, here)?;
         let email = accounts::read_people_map(&self.cfg.people_map).remove(&i64::from(uid))?;
         (!email.is_empty() && in_own_login(&self.logins, uid, group)).then_some(email)
     }
@@ -880,11 +882,9 @@ fn log(text: &str) {
 }
 
 /// Where people and programs reach Open WebUI, and its shared name on the tailnet.
-fn doors() -> Outcome<[(TcpListener, Arc<Door>); 2]> {
-    let data = accounts::host_config();
-    let cfg = accounts::settings(&data)?;
-    let folder = std::env::var("CREDENTIALS_DIRECTORY").unwrap_or_default();
-    let header = match folder.as_str() {
+fn doors(data: &toml::Value, credentials: &str) -> Outcome<[(TcpListener, Arc<Door>); 2]> {
+    let cfg = accounts::settings(data)?;
+    let header = match credentials {
         "" => String::new(),
         folder => accounts::read_header_name(&format!("{folder}/open-webui-signin")),
     };
@@ -892,11 +892,11 @@ fn doors() -> Outcome<[(TcpListener, Arc<Door>); 2]> {
         log("no sign-in header (credential open-webui-signin): nobody is signed in through MiOS");
     }
     let port = |key: &str| -> Outcome<u16> {
-        let port = at(&data, &format!("ports.{key}")).and_then(toml::Value::as_integer);
+        let port = at(data, &format!("ports.{key}")).and_then(toml::Value::as_integer);
         let port = port.and_then(|port| port.try_into().ok());
         Ok(port.ok_or_else(|| format!("[ports].{key} is not a port"))?)
     };
-    let loopback = at(&data, "network.loopback").and_then(toml::Value::as_str);
+    let loopback = at(data, "network.loopback").and_then(toml::Value::as_str);
     let loopback = loopback.ok_or("mios.toml has no network.loopback")?;
     let door = |tailnet_portal| -> Outcome<_> {
         Ok(Arc::new(Door {
@@ -904,6 +904,7 @@ fn doors() -> Outcome<[(TcpListener, Arc<Door>); 2]> {
             owui: format!("{loopback}:{}", port("open_webui_app")?),
             portal: format!("{loopback}:{}", port("agent_pipe")?),
             tailnet_portal,
+            owner: mios_callers::owner,
             logins: CGROUPS.into(),
             cfg: cfg.clone(),
         }))
@@ -927,7 +928,8 @@ fn doors() -> Outcome<[(TcpListener, Arc<Door>); 2]> {
 }
 
 fn run() -> Outcome<()> {
-    let doors = doors()?;
+    let credentials = std::env::var("CREDENTIALS_DIRECTORY").unwrap_or_default();
+    let doors = doors(&accounts::host_config(), &credentials)?;
     // Every thread inherits the mask, so a stop signal is only ever read here.
     let mut stops = std::mem::MaybeUninit::uninit();
     // SAFETY: sigemptyset initialises the set before the other calls read it.
@@ -1064,6 +1066,7 @@ mod tests {
             owui: address.clone(),
             portal: address,
             tailnet_portal: None,
+            owner: mios_callers::owner,
             logins: folder.path().join("logins").to_str().unwrap().into(),
         };
         Bench { door, seen, folder }
@@ -1358,5 +1361,158 @@ mod tests {
         // On the tailnet the kernel names nobody.
         bench.door.tailnet_portal = Some("127.0.0.1:1".into());
         bench.refuses(&[(signin(""), "401", unknown)]);
+    }
+
+    /// The bench with this secret header, and with the Portal's tailnet listener if asked.
+    fn bench_with(header: &str, tailnet: bool) -> Bench {
+        let mut bench = bench();
+        bench.door.header = header.into();
+        bench.door.tailnet_portal = tailnet.then(|| bench.door.portal.clone());
+        bench
+    }
+
+    impl Bench {
+        fn ask(&self, start: &str, headers: &str) -> String {
+            self.raw(&last(start, headers))
+        }
+
+        fn signin(&self, headers: &str) -> String {
+            let page = "Host: localhost:8200\r\nOrigin: http://localhost:8200\r\n";
+            self.ask(SIGNIN, &format!("{page}{headers}"))
+        }
+
+        fn sent(&self) -> Message {
+            self.seen.recv_timeout(ANSWER).unwrap().0
+        }
+    }
+
+    #[test]
+    fn whom_the_kernel_names_signs_in_only_as_a_known_person() {
+        let mut bench = bench_with(SECRET, false);
+        let own = bench.folder.path().join("user-1000.slice");
+        // The kernel's answer is given: the socket is in the group whose number the login's folder has.
+        std::os::unix::fs::symlink("/", &own).unwrap();
+        bench.door.logins = bench.folder.path().to_str().unwrap().into();
+        bench.door.owner = |_, _| Some((1000, fs::metadata("/").unwrap().ino()));
+        let people = |bench: &Bench, uid: &str| {
+            let row = json!({ uid: "user@localhost" });
+            fs::write(&bench.door.cfg.people_map, row.to_string()).unwrap();
+        };
+        people(&bench, "1000");
+        let address = "Host: 127.0.0.1:8200\r\nOrigin: http://127.0.0.1:8200\r\n";
+        for answer in [bench.signin(""), bench.ask(SIGNIN, address)] {
+            assert_eq!(status(&answer), "200");
+            let sent = bench.sent();
+            assert_eq!(sent.get(&SECRET.to_lowercase()), Some("user@localhost"));
+        }
+        let page = |headers: &str| {
+            let host = "Host: localhost\r\nAccept: text/html\r\n";
+            let answer = bench.ask("GET / HTTP/1.1", &format!("{host}{headers}"));
+            bench.sent();
+            answer
+        };
+        let first = page("Cookie: mios_portal=good\r\n");
+        let mark = first.split(&format!("{MARK}=")).nth(1).unwrap();
+        let mark = mark.split(';').next().unwrap();
+        let other = page(&format!("Cookie: {MARK}={mark}\r\n"));
+        assert!(
+            other.contains("clear-site-data: \"storage\"\r\n"),
+            "{other}"
+        );
+        let rebound = "Host: evil.example:8200\r\nOrigin: http://evil.example:8200\r\n";
+        assert_eq!(status(&bench.ask(SIGNIN, rebound)), "401");
+        people(&bench, "1005");
+        assert_eq!(status(&bench.signin("")), "401", "no person's account");
+        people(&bench, "1000");
+        bench.door.tailnet_portal = Some("127.0.0.1:1".into());
+        assert_eq!(status(&bench.signin("")), "401", "somebody else's device");
+        bench.door.tailnet_portal = None;
+        // Now the login's folder is another group than the socket's.
+        fs::remove_file(&own).unwrap();
+        fs::create_dir(&own).unwrap();
+        assert_eq!(
+            status(&bench.signin("")),
+            "401",
+            "a service that serves others"
+        );
+        assert!(bench.seen.try_recv().is_err());
+    }
+
+    #[test]
+    fn from_test_owui_signin() {
+        let named = |sent: &Message| sent.headers.iter().any(|row| row.0.starts_with(PREFIX));
+        let known =
+            "Host: ow.ts\r\nOrigin: http://ow.ts\r\nCookie: __Host-mios_portal=good; token=t\r\n";
+
+        // An ordinary request passes on as the client wrote it, and nobody asks the Portal.
+        let mut local = bench_with(SECRET, false);
+        let portal = TcpListener::bind("127.0.0.1:0").unwrap();
+        portal.set_nonblocking(true).unwrap();
+        local.door.portal = portal.local_addr().unwrap().to_string();
+        let start = "POST /api/v1/files/a%2Fb%23c/content?name=x%26y HTTP/1.1";
+        assert_eq!(status(&local.ask(start, known)), "200");
+        let sent = local.sent();
+        assert_eq!((sent.start.as_str(), named(&sent)), (start, false));
+        assert_eq!(sent.get("cookie"), Some("token=t"));
+        assert!(portal.accept().is_err());
+
+        // Without the secret header a password sign-in still reaches Open WebUI.
+        let plain = bench_with("", false);
+        let answer = plain.signin("X-MiOS-Signin-guess: root\r\n");
+        assert_eq!((status(&answer), named(&plain.sent())), ("200", false));
+
+        // On the tailnet a Portal session signs its person in, at the sign-in only.
+        let mut tailnet = bench_with(SECRET, true);
+        assert_eq!(status(&tailnet.ask(SIGNIN, known)), "200");
+        let sent = tailnet.sent();
+        assert_eq!(sent.get(&SECRET.to_lowercase()), Some("ana@localhost"));
+        assert_eq!(sent.get("cookie"), Some("token=t"));
+        assert_eq!(status(&tailnet.ask("GET /api HTTP/1.1", known)), "200");
+        assert!(!named(&tailnet.sent()));
+
+        // The Portal's own pages answer there without Open WebUI, and may set their cookie.
+        tailnet.door.owui = "127.0.0.1:1".into();
+        for start in ["GET /login HTTP/1.1", "POST /portal/device HTTP/1.1"] {
+            let answer = tailnet.ask(start, "Host: ow.ts\r\nAccept: text/html\r\n");
+            assert!(answer.contains("set-cookie: token=t\r\n"), "{answer}");
+            assert_eq!(tailnet.sent().start, start);
+        }
+
+        // Each listener and address is the configured one, and the header comes from the unit's credential.
+        let held = [(); 5].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+        let ports = held.each_ref().map(|one| one.local_addr().unwrap());
+        drop(held);
+        let [web, shared, app, pipe, portal] = ports.map(|address| address.port());
+        let data = format!(
+            r#"network.loopback = "127.0.0.1"
+            ports = {{ open_webui = {web}, open_webui_tailnet = {shared}, open_webui_app = {app}, agent_pipe = {pipe}, portal_tailnet = {portal} }}
+            [owui.accounts]
+            listen = "127.0.0.1"
+            email_domain = "localhost"
+            role = "user"
+            others_role = "pending"
+            default_role = "pending"
+            signin_paths = []
+            signin_secret = ""
+            tailnet_portal_paths = []
+            people_map = ""
+            database = ""
+            backup_dir = ""
+            backups = 1"#
+        );
+        let folder = tailnet.folder.path();
+        let line = format!("WEBUI_AUTH_TRUSTED_EMAIL_HEADER={SECRET}\n");
+        fs::write(folder.join("open-webui-signin"), line).unwrap();
+        let data = toml::from_str(&data).unwrap();
+        let made = doors(&data, folder.to_str().unwrap()).unwrap();
+        for ((listener, door), (port, tailnet)) in
+            made.iter().zip([(web, None), (shared, Some(ports[4]))])
+        {
+            assert_eq!(listener.local_addr().unwrap().port(), port);
+            assert_eq!(door.header, SECRET);
+            assert_eq!(door.owui, ports[2].to_string());
+            assert_eq!(door.portal, ports[3].to_string());
+            assert_eq!(door.tailnet_portal, tailnet.map(|one| one.to_string()));
+        }
     }
 }

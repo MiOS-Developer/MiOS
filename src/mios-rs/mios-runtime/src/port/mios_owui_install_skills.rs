@@ -103,8 +103,11 @@ fn arguments(args: &[String]) -> Result<Option<(Mode, String)>, String> {
 /// Returns what to print.
 fn install(mode: Mode, root: &str) -> Outcome<String> {
     // Root and services never take paths, catalogues or addresses from the lower-privileged operator tier.
-    let data = mios_credentials::operator_load()?.data;
-    let Some(policy) = policy(&data)? else {
+    install_from(&mios_credentials::operator_load()?.data, mode, root)
+}
+
+fn install_from(data: &toml::Value, mode: Mode, root: &str) -> Outcome<String> {
+    let Some(policy) = policy(data)? else {
         return Ok(r#"{"managed": false, "changes": []}"#.into());
     };
     let desired = packages(&policy, Path::new(root))?;
@@ -114,7 +117,7 @@ fn install(mode: Mode, root: &str) -> Outcome<String> {
     if Path::new(root) != Path::new("/") {
         return Err("alternate source roots are export-only".into());
     }
-    let (base, session) = operator_session(&data)?;
+    let (base, session) = operator_session(data)?;
     let token = str_of(&session, "token")?;
     let api = |path: &str, payload: Option<&Json>| request(&base, path, token, payload);
     Ok(converge(&api, &session, &desired, mode == Mode::Apply)?.dumps(false, true))
@@ -206,9 +209,19 @@ struct Pinned {
 
 impl Pinned {
     fn open(path: PathBuf, directory: bool) -> Outcome<Pinned> {
+        let observed = path.symlink_metadata();
+        Self::open_observed(path, directory, observed)
+    }
+
+    /// Refused when `path` no longer leads to what was `observed` there.
+    fn open_observed(
+        path: PathBuf,
+        directory: bool,
+        observed: std::io::Result<Metadata>,
+    ) -> Outcome<Pinned> {
         let name = path.file_name().unwrap_or(path.as_os_str());
         let failed = |error| format!("{error}: {}", name.to_string_lossy());
-        let observed = path.symlink_metadata().map_err(failed)?;
+        let observed = observed.map_err(failed)?;
         if directory && !observed.is_dir() {
             return Err("skill source parent is not a real directory".into());
         }
@@ -239,6 +252,18 @@ impl Pinned {
         Path::new("/proc/self/fd")
             .join(self.file.as_raw_fd().to_string())
             .join(name)
+    }
+
+    /// Reads at most one byte past `limit`, however fast the file grows.
+    fn content(&self, limit: u64) -> Outcome<Vec<u8>> {
+        let mut content = Vec::new();
+        if self.seen.size() <= limit {
+            (&self.file).take(limit + 1).read_to_end(&mut content)?;
+        }
+        if self.seen.size().max(content.len() as u64) > limit {
+            return Err("canonical skill file too large".into());
+        }
+        Ok(content)
     }
 
     fn unchanged(&self) -> Outcome<()> {
@@ -273,14 +298,7 @@ impl Package {
                 child.unchanged()?;
             } else if kind.is_file() {
                 let source = Pinned::open(folder.below(&name), false)?;
-                let mut content = Vec::new();
-                if source.seen.size() <= policy.max_file_bytes {
-                    let mut bounded = (&source.file).take(policy.max_file_bytes + 1);
-                    bounded.read_to_end(&mut content)?;
-                }
-                if source.seen.size().max(content.len() as u64) > policy.max_file_bytes {
-                    return Err("canonical skill file too large".into());
-                }
+                let content = source.content(policy.max_file_bytes)?;
                 source.unchanged()?;
                 self.size += content.len() as u64;
                 self.files.insert(path, String::from_utf8(content)?);
@@ -776,6 +794,7 @@ fn local(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
     use std::{
         cell::{Cell, RefCell},
         fs,
@@ -806,12 +825,19 @@ catalog = ["fixture"]"#,
         unsafe { libc::geteuid() == 0 }
     }
 
+    /// Every directory above a source must stay as it is, so the tests that read one take turns.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
     /// A tree root accepts as a source, not below a directory anyone can write, after `script` ran in it.
+    /// Others get it beside this test program, because /tmp changes all the time.
     fn tree(script: &str) -> tempfile::TempDir {
         let home = if root() {
-            "/root".into()
+            PathBuf::from("/root")
         } else {
-            std::env::temp_dir()
+            std::env::current_exe().unwrap().with_file_name("")
         };
         let dir = tempfile::tempdir_in(home).unwrap();
         let folder = dir.path().join("canonical/fixture");
@@ -837,6 +863,7 @@ catalog = ["fixture"]"#,
 
     #[test]
     fn only_a_safe_source_and_policy_make_a_package() {
+        let _turn = alone();
         let policy = rules("").unwrap().unwrap();
         let sound = tree("");
         let made = packages(&policy, sound.path()).unwrap();
@@ -985,6 +1012,7 @@ catalog = ["fixture"]"#,
 
     #[test]
     fn an_apply_refreshes_its_own_skills_and_stops_at_anybody_elses() {
+        let _turn = alone();
         let idle = with(&skill("one", "old"), [("is_active", Json::Bool(false))]);
         let wanted = [
             skill("one", "new"),
@@ -1075,5 +1103,189 @@ catalog = ["fixture"]"#,
             assert_eq!(outcome.unwrap_err().to_string(), why, "{case}");
             assert_eq!(sent.len(), writes, "{case}");
         }
+    }
+
+    fn folders() -> (tempfile::TempDir, PathBuf) {
+        let dir = tree("");
+        let folder = dir.path().join("canonical/fixture");
+        (dir, folder)
+    }
+
+    #[test]
+    fn a_source_swapped_before_it_is_opened_is_refused_without_blocking() {
+        let _turn = alone();
+        let swapped = |directory: bool, swap: &dyn Fn(&Path, &Path)| {
+            let (dir, folder) = folders();
+            let outside = dir.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("SKILL.md"), "secret").unwrap();
+            let path = if directory {
+                folder
+            } else {
+                folder.join("SKILL.md")
+            };
+            let observed = path.symlink_metadata();
+            fs::rename(&path, dir.path().join("moved")).unwrap();
+            swap(&path, &outside);
+            Pinned::open_observed(path, directory, observed).is_err()
+        };
+        assert!(swapped(false, &|path, outside| symlink(
+            outside.join("SKILL.md"),
+            path
+        )
+        .unwrap()));
+        assert!(swapped(false, &|path, _| {
+            let made = crate::support::run(&["mkfifo", path.to_str().unwrap()], None, None);
+            assert_eq!(made.unwrap().code, 0);
+        }));
+        assert!(swapped(false, &|path, _| fs::write(path, "new").unwrap()));
+        assert!(swapped(true, &|path, outside| symlink(outside, path).unwrap()));
+        assert!(swapped(true, &|path, outside| fs::rename(outside, path).unwrap()));
+    }
+
+    #[test]
+    fn a_folder_swapped_after_it_is_opened_never_leads_elsewhere() {
+        let _turn = alone();
+        let (dir, folder) = folders();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("SKILL.md"), "secret").unwrap();
+        let held = Pinned::open(folder.clone(), true).unwrap();
+        fs::rename(&folder, dir.path().join("moved")).unwrap();
+        symlink(&outside, &folder).unwrap();
+        let read = Pinned::open(held.below("SKILL.md"), false).unwrap();
+        assert!(read.content(200).unwrap().ends_with(b"body\n"));
+        assert!(held.unchanged().is_err());
+    }
+
+    #[test]
+    fn a_growing_file_is_read_only_to_its_limit() {
+        let _turn = alone();
+        use std::io::Seek;
+        let (_dir, folder) = folders();
+        let path = folder.join("references/a.md");
+        let mut source = Pinned::open(path.clone(), false).unwrap();
+        assert_eq!(source.content(128).unwrap(), fs::read(&path).unwrap());
+        source.file.rewind().unwrap();
+        let mut grown = OpenOptions::new().append(true).open(&path).unwrap();
+        grown.write_all(&[b'x'; 4096]).unwrap();
+        let error = source.content(128).unwrap_err().to_string();
+        assert!(error.contains("too large"), "{error}");
+        assert_eq!(source.file.stream_position().unwrap(), 129);
+    }
+
+    #[test]
+    fn from_test_owui_canonical_skills() {
+        let _turn = alone();
+        // What is read and what is refused.
+        let literal = "---\nname: f\ndescription: |\n  one\n  two\n---";
+        assert_eq!(
+            frontmatter(literal).unwrap(),
+            ("f".into(), "one two".into())
+        );
+        let none = toml::Value::Table(toml::Table::new());
+        assert!(policy(&none).unwrap().is_none());
+        for dirs in ["\"/canonical\"", "[]", "[\"/a\", \"/a\"]"] {
+            assert!(rules(&format!("source_dirs = {dirs}")).is_err(), "{dirs}");
+        }
+        let (dir, folder) = folders();
+        let gone = rules("source_dirs = [\"/other\", \"/gone\"]")
+            .unwrap()
+            .unwrap();
+        assert!(packages(&gone, dir.path()).is_err());
+        let source = folder.join("SKILL.md");
+        fs::rename(&source, dir.path().join("sentinel.md")).unwrap();
+        symlink(dir.path().join("sentinel.md"), &source).unwrap();
+        let found = rules("").unwrap().unwrap();
+        let error = packages(&found, dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("a link") && !error.contains("sentinel"),
+            "{error}"
+        );
+
+        // A plan writes nothing, a new skill is private, and somebody else's or an edited one is left alone.
+        let wanted = [skill("one", "new")];
+        let session = |id| dict([("id", text(id))]);
+        let plan = |row: Option<&Json>, owner| {
+            let api = |path: &str, payload: Option<&Json>| -> Outcome<Json> {
+                assert!(payload.is_none(), "{path}");
+                Ok(match path {
+                    EXPORT => Json::List(row.cloned().into_iter().collect()),
+                    _ => dict([("user_id", text("owner")), ("version_id", text("v1"))]),
+                })
+            };
+            Ok::<_, String>(
+                converge(&api, &session(owner), &wanted, false)
+                    .map_err(|error| error.to_string())?
+                    .dumps(false, true),
+            )
+        };
+        let old = skill("one", "old");
+        for (row, action) in [(None, "create"), (Some(&old), "update")] {
+            let made = plan(row, "owner").unwrap();
+            assert!(made.contains(&format!(r#""action": "{action}""#)), "{made}");
+            assert!(made.starts_with(r#"{"applied": false"#), "{made}");
+            assert!(made.contains(r#""model_config_tool_knowledge_writes": false"#));
+        }
+        let edited = with(
+            &old,
+            [("files", skill("one", "mine").get("files").unwrap().clone())],
+        );
+        for (row, owner) in [(&old, "someone-else"), (&edited, "owner")] {
+            assert!(plan(Some(row), owner).unwrap_err().contains("mios-one"));
+        }
+        let (made, sent) = applied(vec![], &wanted, Fault::NoRevision);
+        assert!(made.is_ok());
+        assert_eq!(
+            sent,
+            [with(&wanted[0], [("access_grants", Json::List(vec![]))])]
+        );
+
+        // It signs in once, where and as whom the configuration says; unmanaged it contacts nobody.
+        let (dir, _) = folders();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let data = |managed: bool| {
+            toml::from_str(&format!(
+                "[urls]\nopen_webui = 'http://{}'\n\
+                 [identity]\nemail = 'fixture@example.invalid'\ndefault_password = 'fixture password'\n\
+                 [owui.skills]\nmanaged = {managed}\nsource_dirs = ['{}/canonical']\nid_prefix = 'mios-'\n\
+                 name_prefix = 'MiOS: '\nsummary_characters = 20\nmax_files = 3\nmax_file_bytes = 200\n\
+                 max_package_bytes = 280\ncatalog = ['fixture']\n",
+                server.server_addr(),
+                dir.path().display()
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            install_from(&data(false), Mode::Apply, "/").unwrap(),
+            r#"{"managed": false, "changes": []}"#
+        );
+        let said = std::thread::scope(|scope| {
+            let done = scope.spawn(|| install_from(&data(true), Mode::Plan, "/").unwrap());
+            for (path, bearer, form, answer) in [
+                (
+                    "/api/v1/auths/signin",
+                    None,
+                    r#"{"email": "fixture@example.invalid", "password": "fixture password"}"#,
+                    r#"{"role": "admin", "token": "private", "id": "owner"}"#,
+                ),
+                (EXPORT, Some("Bearer private"), "", "[]"),
+            ] {
+                let wait = Duration::from_secs(20);
+                let mut request = server.recv_timeout(wait).unwrap().expect(path);
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let mut held = request.headers().iter();
+                let held = held.find(|row| row.field.equiv("Authorization"));
+                let held = held.map(|row| row.value.as_str());
+                assert_eq!((request.url(), held, body.as_str()), (path, bearer, form));
+                let answer = tiny_http::Response::from_string(answer);
+                request.respond(answer).unwrap();
+            }
+            done.join().unwrap()
+        });
+        let made = r#""actions": [{"id": "mios-fixture", "action": "create"}]"#;
+        assert!(said.contains(made), "{said}");
+        assert!(server.try_recv().unwrap().is_none());
     }
 }

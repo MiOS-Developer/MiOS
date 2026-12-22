@@ -140,7 +140,15 @@ fn role_for<'a>(person: &Person, cfg: &'a Settings) -> &'a str {
 /// The people and whether they are all of them. They are not when neither PostgreSQL nor the signed copy answered: then
 /// only the owner is known, and nobody else may lose anything.
 pub fn people(cfg: &Settings) -> (Vec<Person>, bool) {
-    people_of(cfg, query().or_else(mios_access::load))
+    people_from(cfg, query, mios_access::load)
+}
+
+fn people_from(
+    cfg: &Settings,
+    database: impl FnOnce() -> Option<Vec<Json>>,
+    signed_copy: impl FnOnce() -> Option<Vec<Json>>,
+) -> (Vec<Person>, bool) {
+    people_of(cfg, database().or_else(signed_copy))
 }
 
 fn people_of(cfg: &Settings, rows: Option<Vec<Json>>) -> (Vec<Person>, bool) {
@@ -565,7 +573,7 @@ pub fn admin_session(
     }
 }
 
-fn admin_session_of(
+pub(crate) fn admin_session_of(
     cfg: &Settings,
     password_sign_in: impl FnOnce() -> Outcome<(String, Json)>,
 ) -> Outcome<(String, Json)> {
@@ -1201,7 +1209,9 @@ mod tests {
                         200,
                         r#"{"ENABLE_SIGNUP":true,"X":1,"DEFAULT_USER_ROLE":"pending"}"#,
                     ),
-                    "POST /api/v1/auths/admin/config" => (200, "{}"),
+                    "POST /api/v1/auths/admin/config"
+                    | "POST /api/v1/auths/add"
+                    | "POST /api/v1/users/x/update" => (200, "{}"),
                     "POST /api/v1/users/k/update" => {
                         (403, r#"{"detail":"only the primary admin"}"#)
                     }
@@ -1428,5 +1438,41 @@ mod tests {
         let cut = admins(&cfg.database).unwrap_err().to_string();
         assert!(cut.contains("cut short") && copy().is_err());
         assert_eq!(copies(), 2, "no broken copy stays");
+    }
+
+    /// Where the people come from, and the form that makes an account or changes its role.
+    #[test]
+    fn from_test_mios_owui_accounts() {
+        let cfg = cfg(Path::new("/x"), "").unwrap();
+        let row = |name: &str| Some(vec![dict([("name", name)])]);
+        let first = |(people, complete): (Vec<Person>, bool)| (people[0].name.clone(), complete);
+        let ask = |database, copy| first(people_from(&cfg, || database, || copy));
+        assert_eq!(ask(row("ana"), row("bo")), ("ana".into(), true));
+        assert_eq!(ask(None, row("bo")), ("bo".into(), true));
+        assert_eq!(ask(None, None), ("user".into(), false));
+
+        let (url, log) = server();
+        let client = OpenWebUi::new(&url, HEADER);
+        let create = |name: &str, role: &str| Step::Create {
+            email: format!("{name}@localhost"),
+            name: name.into(),
+            role: role.into(),
+        };
+        let role = Step::Role {
+            user: user("x", "x@example.test", "admin"),
+            role: "pending".into(),
+        };
+        for step in [create("ana", "user"), create("bo", "admin"), role] {
+            client.apply(&step).unwrap();
+        }
+        let log = log.lock().unwrap();
+        for (line, wanted) in log.iter().zip([
+            r#"/api/v1/auths/add {"name": "ana", "email": "ana@localhost", "role": "user", "#,
+            r#"/api/v1/auths/add {"name": "bo", "email": "bo@localhost", "role": "admin", "#,
+            r#"/api/v1/users/x/update {"role": "pending", "name": "x", "email": "x@example.test", "#,
+        ]) {
+            assert!(line.contains(wanted), "{line}");
+        }
+        assert_eq!(log.len(), 3);
     }
 }

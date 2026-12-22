@@ -374,11 +374,15 @@ pub fn acts_for_people(uid: u32) -> Option<bool> {
 
 /// None while whoever has to be asked does not answer.
 pub fn may_use_tools(caller: Caller) -> Option<bool> {
-    verdict(caller, Some(ANSWER)).ok()
+    verdict(caller, policy, Some(ANSWER)).ok()
 }
 
 /// `wait` bounds how long a restarting Portal gets; None is the time the settings give it.
-fn verdict((uid, group): Caller, wait: Option<Duration>) -> Result<bool, Refusal> {
+fn verdict<'a>(
+    (uid, group): Caller,
+    policy: impl FnOnce() -> Option<&'a Policy>,
+    wait: Option<Duration>,
+) -> Result<bool, Refusal> {
     // SAFETY: geteuid has no failure mode.
     let own = unsafe { libc::geteuid() };
     if uid == own && uid != 0 {
@@ -463,8 +467,17 @@ pub fn admit(
     caller: Option<Caller>,
     session: Option<&str>,
 ) -> Result<Option<String>, Refusal> {
+    admit_under(policy, seal, caller, session)
+}
+
+fn admit_under<'a>(
+    policy: impl FnOnce() -> Option<&'a Policy>,
+    seal: &Seal,
+    caller: Option<Caller>,
+    session: Option<&str>,
+) -> Result<Option<String>, Refusal> {
     let caller = caller.ok_or(Refusal::Account)?;
-    if !verdict(caller, None)? {
+    if !verdict(caller, policy, None)? {
         return Err(Refusal::Account);
     }
     let uid = caller.0.to_string();
@@ -779,5 +792,50 @@ mod tests {
         assert_eq!(end, Some(RecvTimeoutError::Timeout));
         assert!((RECHECK * 2..RECHECK * 2 + ANSWER).contains(&began.elapsed()));
         assert_eq!(asked, 2);
+    }
+
+    fn rules(extra: &str) -> Policy {
+        let [first, second] = [1, 2].map(|uid| account(uid).unwrap().0);
+        let text = format!(
+            "network.loopback = \"127.0.0.1\"\n[accounts]\nkeep = [\"{second}\"]\n[security.local_callers]\n\
+             accounts = [\"root\", \"830\"]\ngroup = \"{first}\"\nforwarders = [\"/\"]\n\
+             front_ends = [\"root\", \"830\"]\n{extra}"
+        );
+        read_policy(&toml::from_str(&text).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn from_test_mios_callers() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let shared = rules(&format!(
+            "portal_wait_s = 3\n[ports]\nagent_pipe = {port}\n[shared_login.machines]\na = \"b\"\n"
+        ));
+        let seal = Seal::new().unwrap();
+        let sealed = seal.close("s1", &["830"]);
+        let ask = |uid, session| admit_under(|| Some(&shared), &seal, Some((uid, 0)), session);
+        assert_eq!(ask(830, None), Ok(None));
+        assert_eq!(ask(830, Some(&sealed)), Ok(Some("s1".into())));
+        assert_eq!(ask(830, Some("s1")), Err(Refusal::Session));
+        for uid in [2, 4242] {
+            for session in [None, Some("s1"), Some(sealed.as_str())] {
+                assert_eq!(
+                    ask(uid, session),
+                    Err(Refusal::Account),
+                    "{uid} {session:?}"
+                );
+            }
+        }
+        let began = Instant::now();
+        assert_eq!(ask(1, None), Err(Refusal::Portal));
+        assert!(began.elapsed() > ANSWER, "not the wait of a re-check");
+        let unread = admit_under(|| None, &seal, Some((4242, 0)), None);
+        assert_eq!(unread, Err(Refusal::Database));
+        let refusals = [Refusal::Account, Refusal::Session, Refusal::Database];
+        assert_eq!(refusals.map(Refusal::status), [401, 404, 503]);
+        assert!(Refusal::Database
+            .body()
+            .contains("PostgreSQL does not answer"));
     }
 }

@@ -27706,7 +27706,7 @@ retired_code_exemptions = [
 # (enforcement | cleanup | upstream-compat | history). A listed file that stops naming the token
 # fails too, so the register only shrinks. Gate: tests/test-task-2495-ai-plane-v1-only.py.
 retired_backend_tokens = ["ollama"]
-retired_backend_sites = { "usr/libexec/mios/test_mios_owui_websearch.py" = "enforcement", "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat", "usr/libexec/mios/mios-mcp-server" = "upstream-compat", "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
+retired_backend_sites = { "usr/libexec/mios/mios-owui-apply-knowledge" = "upstream-compat", "usr/libexec/mios/mios-mcp-server" = "upstream-compat", "usr/libexec/mios/mios-hermes-firstboot" = "upstream-compat" }
 
 # Ratchet floors, monotone decreasing. Measured, not guessed.
 # Method + full census: docs/design/doc-generative-documentation.md
@@ -29519,7 +29519,6 @@ unit = [
     "tests/test-heavy-resource-guard.py",
     "tests/test-owui-native-mcp.py",
     "tests/test-owui-canonical-skills.py",
-    "tests/test-owui-tool-visibility.py",
     "tests/test-new-machine.py",
     "tests/test-sysview-process.py",
     "tests/test-owui-preload-context.py",
@@ -29762,7 +29761,6 @@ unit = [
     "tests/test-task-3580-gce-runs-mios-natively.py",
     "tests/test-task-3581-keep-podman-machine-over.py",
     "tests/test-task-3582-adr-states-why-stays.py",
-    "tests/test-task-3583-headscale-server-url-listen.py",
     "tests/test-task-3584-ai-walk-mostly-dead.py",
     "tests/test-task-3586-test-gateway-wallpaper-rust.py",
     "tests/test-task-3587-shipped-units-restate-ssot.py",
@@ -29881,7 +29879,6 @@ tier = "unit"
 "usr/lib/mios/test_mios_callers.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_comments.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_owner_password.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
-"usr/lib/mios/test_mios_owui_accounts.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/lib/mios/test_mios_people.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_gpu_arbiter.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
 "usr/libexec/mios/test_reconcile-blade.py" = "runs in no tier; claim it in [ci.tiers] or a glob, or move it to [ci.exempt] with a measured reason"
@@ -39917,7 +39914,6 @@ files = [
   "usr/lib/mios/mios_agent_tui.py",
   "usr/lib/mios/mios_mcp_federation.py",
   "usr/lib/mios/mios_owui_accounts.py",
-  "usr/lib/mios/test_mios_owui_accounts.py",
 ]
 
 [[scripts.register]]
@@ -40013,7 +40009,6 @@ files = [
   "usr/libexec/mios/mios-swarm-pack-firstboot",
   "usr/libexec/mios/test_mios_mcp_gateway.py",
   "usr/libexec/mios/test_mios_mcp_port.py",
-  "usr/libexec/mios/test_mios_owui_websearch.py",
 ]
 
 [[scripts.register]]
@@ -40484,7 +40479,6 @@ files = [
   "usr/libexec/mios/test_mios_os_recipe_safety.py",
   "usr/libexec/mios/test_mios_pgwire.py",
   "usr/libexec/mios/test_mios_rechunk.py",
-  "usr/libexec/mios/test_mios_skills_passk.py",
   "usr/libexec/mios/test_mios_speech_storage.py",
   "usr/libexec/mios/test_mios_subprocess_safety.py",
   "usr/libexec/mios/test_mios_tailscale_sync.py",

@@ -4553,4 +4553,21 @@ upstream = "forge_ssh"
         let text = |grants| Json::List(grants).dumps(false, true);
         assert_eq!(text(more), text(want));
     }
+
+    #[test]
+    fn from_test_task_3583_headscale_server_url_listen() {
+        let login = |enabled: bool, more: &str| {
+            let text = format!(
+                "metal.mesh.headscale_domain = \"t.test\"\nports.headscale = 9123\n\
+                 tailscale.login_server = \"\"\nheadscale.enabled = {enabled}\n{more}"
+            );
+            Mesh::new(&toml::from_str(&text).unwrap()).login_server
+        };
+        assert_eq!(login(true, ""), "http://control.t.test:9123");
+        assert_eq!(
+            login(true, "headscale.server_url = \"https://hs\""),
+            "https://hs"
+        );
+        assert_eq!(login(false, ""), "");
+    }
 }

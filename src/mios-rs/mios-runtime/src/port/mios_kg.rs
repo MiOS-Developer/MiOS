@@ -759,4 +759,22 @@ not json
             used.concat()
         );
     }
+
+    #[test]
+    fn from_test_mios_cli_sqlsafety() {
+        let evil = "x'); drop table alias; --";
+        for (args, sent) in [
+            (["lookup", evil].as_slice(), 3),
+            (&["apps", "--filter", evil], 1),
+        ] {
+            let (_, _, log) = on("echo '[]'", args);
+            assert_eq!(log.lines().count(), sent);
+            for line in log.lines() {
+                let statement: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(statement["params"], json!([evil]));
+                let sql = statement["sql"].as_str().unwrap();
+                assert!(sql.contains("$1") && !sql.contains("drop"), "{sql}");
+            }
+        }
+    }
 }

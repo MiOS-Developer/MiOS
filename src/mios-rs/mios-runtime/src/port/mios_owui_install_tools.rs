@@ -85,7 +85,7 @@ fn install_local_tools() -> i32 {
             &fs::read_to_string(SOURCE)?
                 .replace("\r\n", "\n")
                 .replace('\r', "\n"),
-            &targets()?,
+            &targets(|name| Ok(runtime::require(name)?))?,
             &config()?,
         )
     };
@@ -96,10 +96,10 @@ fn install_local_tools() -> i32 {
 }
 
 /// The model row the web UI serves, its backend, and the names earlier releases used.
-fn targets() -> Outcome<Vec<String>> {
+fn targets(setting: impl Fn(&str) -> Outcome<String>) -> Outcome<Vec<String>> {
     let mut ids = vec![
-        runtime::require("MIOS_OWUI_MODEL_ID")?,
-        runtime::require("MIOS_AI_AGENT_MODEL")?,
+        setting("MIOS_OWUI_MODEL_ID")?,
+        setting("MIOS_AI_AGENT_MODEL")?,
     ];
     ids.extend(["mios-agent", "MiOS-Agent", "mios_agent.mios-agent"].map(String::from));
     Ok(unique(ids))
@@ -289,7 +289,7 @@ fn texts<'a>(table: &'a Value, dotted: &str) -> impl Iterator<Item = &'a str> {
 /// Every [ai.tool_catalogue] verb plus [owui.verbs_tool].extra_verbs, minus owned_elsewhere. A verb the Tools class
 /// implements keeps its method name and the parameters that method takes; any other gets its model-facing name and a
 /// place in the returned name -> verb map, which the installed copy dispatches through agent-pipe.
-fn derive_specs(config: &Value, source: &str) -> (Vec<Json>, Json) {
+pub(crate) fn derive_specs(config: &Value, source: &str) -> (Vec<Json>, Json) {
     let none = Value::Table(toml::Table::new());
     let verbs = config.get("verbs").unwrap_or(&none);
     let owui = at(config, "owui.verbs_tool").unwrap_or(&none);
@@ -2138,5 +2138,47 @@ url = "set"
             scripts.borrow().contains(&row),
             "the installed row drifted from mios.toml"
         );
+    }
+
+    #[test]
+    fn from_test_mios_owui_websearch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webui.db");
+        let argv = ["python3", "-I", "-c", PYTHON_SHELL, path.to_str().unwrap()];
+        let sql = |script: &str| query(&argv, script).unwrap();
+        let meta = |tools: &str| {
+            format!(
+                r#"{{"custom": 42, "toolIds": [{tools}], "knowledge": [{{"id": "private-collection"}}]}}"#
+            )
+        };
+        let old = meta(r#""custom-tool""#);
+        sql(&format!(
+            "CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);
+INSERT INTO user VALUES ('owner','admin',1);
+CREATE TABLE model (id TEXT, meta JSON, params TEXT, updated_at INTEGER);
+CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, meta JSON, created_at INTEGER, updated_at INTEGER);
+INSERT INTO model VALUES ('mine','{old}','p',1), ('Legacy Name','{old}','p',1), ('unrelated','{old}','p',1);
+"
+        ))
+        .unwrap();
+        let ids = targets(|name| match name {
+            "MIOS_OWUI_MODEL_ID" => Ok("mine".into()),
+            "MIOS_AI_AGENT_MODEL" => Ok("Legacy Name".into()),
+            _ => Err(name.into()),
+        });
+        let ids = ids.unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                install(&sql, PYTHON, &ids, &CONFIG.parse().unwrap()).unwrap(),
+                0
+            );
+        }
+        let new = meta(r#""custom-tool", "mios_verbs""#);
+        assert_eq!(
+            sql("SELECT meta FROM model ORDER BY rowid;\n").unwrap(),
+            [new.as_str(), &new, &old]
+        );
+        let kept = sql("SELECT group_concat(params,'') FROM model;\nSELECT count(*) FROM tool;\n");
+        assert_eq!(kept.unwrap(), ["ppp", "1"]);
     }
 }

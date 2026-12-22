@@ -97,16 +97,11 @@ fn main(_: &[String]) -> i32 {
             .map(|(path, id)| (path.to_string(), id.to_string()))
             .collect(),
     };
-    let targets = || {
+    let models = || {
         let settings = settings()?;
-        let mut ids = vec![
-            setting(&settings, "MIOS_OWUI_MODEL_ID")?,
-            setting(&settings, "MIOS_AI_AGENT_MODEL")?,
-        ];
-        ids.dedup();
-        Ok(ids)
+        targets(|name| setting(&settings, name))
     };
-    register(&site, targets, || {
+    register(&site, models, || {
         let base = env("MIOS_OWUI_URL")
             .or_else(|| setting(&settings().ok()?, "MIOS_URLS_OPEN_WEBUI").ok())
             .unwrap_or_else(|| "http://localhost:8200".into());
@@ -118,6 +113,16 @@ fn main(_: &[String]) -> i32 {
         log(&format!("{}: {why}", site.db));
         1
     })
+}
+
+/// The model row the web UI serves, and its backend's.
+fn targets(setting: impl Fn(&str) -> Outcome<String>) -> Outcome<Vec<String>> {
+    let mut ids = vec![
+        setting("MIOS_OWUI_MODEL_ID")?,
+        setting("MIOS_AI_AGENT_MODEL")?,
+    ];
+    ids.dedup();
+    Ok(ids)
 }
 
 /// A closed stderr does not stop the registration.
@@ -830,5 +835,33 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
         );
         sql(&store, false, &tables).unwrap();
         heal(&site, &sources(&site.corpus), || panic!("it has vectors"));
+    }
+
+    fn ask(site: &Site, query: &str) -> Vec<String> {
+        sql(&site.db, false, &format!("{query};\n")).unwrap()
+    }
+
+    #[test]
+    fn both_configured_models_get_the_collection_and_no_other_row_does() {
+        let (_folder, site) = site();
+        let old = r#"{"toolIds": ["custom-tool"], "knowledge": [{"id": "private-collection"}]}"#;
+        ask(&site, "ALTER TABLE model ADD COLUMN params");
+        ask(&site, &format!("INSERT INTO model VALUES ('mios-ai','{old}',1,'p'), ('MiOS AI','{old}',1,'p'), ('unrelated','{old}',1,'p')"));
+        let configured = |name: &str| match name {
+            "MIOS_OWUI_MODEL_ID" => Ok("mios-ai".into()),
+            "MIOS_AI_AGENT_MODEL" => Ok("MiOS AI".into()),
+            _ => Err(name.into()),
+        };
+        for _ in 0..2 {
+            let done = register(&site, || targets(configured), Default::default);
+            assert_eq!(done.unwrap(), 0);
+        }
+        let rows = "SELECT meta->>'$.toolIds'||params||(SELECT group_concat(value->>'id') FROM json_each(meta,'$.knowledge')) FROM model WHERE id<>'it''s' ORDER BY rowid";
+        let kept = r#"["custom-tool"]pprivate-collection"#;
+        let joined = format!("{kept},{COLLECTION}");
+        assert_eq!(ask(&site, rows), [joined.as_str(), &joined, kept]);
+        assert_eq!(ask(&site, "SELECT count(*) FROM knowledge_file"), ["2"]);
+        assert_eq!(targets(|_| Ok("one".into())).unwrap(), ["one"]);
+        assert!(targets(|name| Err(name.into())).is_err());
     }
 }
