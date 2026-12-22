@@ -503,6 +503,17 @@ fn check_continuation(row: &Json, state: &Json, claim: &Json, item: &Json) -> Re
     Ok(())
 }
 
+fn continue_task(
+    row: &Json,
+    state: &Json,
+    claim: &Json,
+    item: &Json,
+    send: impl FnOnce(String) -> Res<Json>,
+) -> Res<Json> {
+    check_continuation(row, state, claim, item)?;
+    send(format!("/goal {} {}", item.s("task"), item.s("objective")))
+}
+
 /// Send independent continuations under the current head lease only.
 pub fn head_plan(args: &Json) -> Res<Json> {
     let Some(binding) = mail::bound_head()? else {
@@ -530,9 +541,10 @@ pub fn head_plan(args: &Json) -> Res<Json> {
         let Some(row) = row.filter(|row| headctx::matches_head(row, &ctx)) else {
             return blocked("claim_changed");
         };
-        check_continuation(&row, &state, index.get(task).unwrap_or(&Json::Null), item)?;
-        let message = format!("/goal {task} {}", item.s("objective"));
-        send(&binding, worker, item.s("id"), message)
+        let claim = index.get(task).unwrap_or(&Json::Null);
+        continue_task(&row, &state, claim, item, |message| {
+            send(&binding, worker, item.s("id"), message)
+        })
     };
     let receipts: Vec<Json> = plan
         .iter()
@@ -1151,7 +1163,8 @@ mod tests {
         ));
         for [change, owner, id, want] in table(
             r#"
-            {} | w3 | new | Ok(())
+            {} | w3 | new | Ok(Str("queued"))
+            {"paused":true} | w3 | new | paused
             {"headless_status":"running"} | w3 | new | running
             {"native_goal":"blocked"} | w3 | new | native_goal_blocked
             {"native_goal":"complete"} | w3 | new | review_completed_goal
@@ -1164,8 +1177,18 @@ mod tests {
             let row = row.clone().with(&parse(change));
             let claim = obj! { "owner" => owner, "status" => "in_progress" };
             let item = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "id" => id };
-            let done = check_continuation(&row, &state, &claim, &item);
+            let mut sent = Vec::new();
+            let done = continue_task(&row, &state, &claim, &item, |message| {
+                sent.push(message);
+                Ok("queued".to_json())
+            });
             assert_eq!(code(done), want, "{change} {owner} {id}");
+            let told: &[&str] = if want.starts_with("Ok") {
+                &["/goal T-3 Go"]
+            } else {
+                &[]
+            };
+            assert_eq!(sent, told, "{change} {owner} {id}");
         }
 
         // Python's strip() counts the separator controls as blank.
@@ -1258,6 +1281,16 @@ mod tests {
             {} | Ok((true, 25))
             {"online_only":"false","limit":"100"} | Ok((false, 100))
             {"limit":"0"} | invalid_list_limit
+            {"limit":"1"} | Ok((true, 1))
+            {"limit":"25"} | Ok((true, 25))
+            {"limit":"100"} | Ok((true, 100))
+            {"limit":"abc"} | invalid_list_limit
+            {"limit":"2.5"} | invalid_list_limit
+            {"online_only":"yes"} | invalid_list_online_only
+            {"online_only":"True"} | invalid_list_online_only
+            {"online_only":"1"} | invalid_list_online_only
+            {"online_only":""} | invalid_list_online_only
+            {"online_only":null} | invalid_list_online_only
             {"limit":"101"} | invalid_list_limit
             {"limit":"1000"} | invalid_list_limit
             {"limit":""} | invalid_list_limit
@@ -1277,6 +1310,202 @@ mod tests {
             r#"{"agents":[{"agent_id":"a","online":true,"pending":0}],"registered":3,"offline_hidden":1,"returned":1,"truncated":true}"#
         );
         assert!(!list_page(&rows, None).has("returned"));
+    }
+
+    const ROSTER: &str = "front::dispatch::tests::a_session_lists_only_what_its_role_may_see";
+    /// Starts itself again with its own settings: the relay there keeps each request and answers 110 agents.
+    #[test]
+    fn a_session_lists_only_what_its_role_may_see() {
+        if let Some(dir) = env("ROSTER_DIR") {
+            return roster_session(Path::new(&dir));
+        }
+        let top = tempfile::tempdir().unwrap();
+        let file = |name: &str| top.path().join(name).display().to_string();
+        let rows = (0..110).map(|i| {
+            obj! {
+                "agent_id" => format!("a{i:03}"), "kind" => "codex", "role" => "worker", "workspace_id" => "ws",
+                "label" => "x".repeat(40), "online" => i == 5 || i == 50, "pending" => i64::from(i == 100),
+            }
+        });
+        let reply =
+            obj! { "ok" => true, "result" => obj! { "agents" => rows.collect::<Vec<_>>() } };
+        std::fs::write(file("reply"), reply.dumps(false, true)).unwrap();
+        let toml = format!(
+            "[mcp.agents]\nenabled = true\nbinary = {:?}\n",
+            file("relay")
+        );
+        std::fs::write(file("user.toml"), toml).unwrap();
+        let mut child = std::process::Command::new("sh");
+        let script = r#"printf '#!/bin/sh\ncat > "$ROSTER_DIR/asked"\ncat "$ROSTER_DIR/reply"\n' > "$ROSTER_DIR/relay"
+chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
+        child
+            .args(["-c", script])
+            .arg(std::env::current_exe().unwrap());
+        child.arg(ROSTER).env("ROSTER_DIR", top.path());
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        for (name, value) in [
+            ("MIOS_AGENT_RELAY_STATE", file("state")),
+            ("MIOS_VENDOR_TOML", vendor.into()),
+            ("MIOS_HOST_TOML", file("none")),
+            ("MIOS_USER_TOML", file("user.toml")),
+        ] {
+            child.env(name, value);
+        }
+        for name in [
+            "TMUX",
+            "TMUX_PANE",
+            "MIOS_WORKER_LAUNCH_ID",
+            "MIOS_AGENT_ROLE",
+        ] {
+            child.env_remove(name);
+        }
+        let done = child.output().unwrap();
+        assert!(
+            done.status.success(),
+            "{}{}",
+            text(&done.stdout),
+            text(&done.stderr)
+        );
+    }
+    fn roster_session(dir: &Path) {
+        let asked = || {
+            let request = std::fs::read_to_string(dir.join("asked")).ok();
+            let _ = std::fs::remove_file(dir.join("asked"));
+            request.map(|request| parse(&request))
+        };
+        let list = |role: &str, args: &str| {
+            set_verified_workspace((!role.is_empty()).then(|| role.into()));
+            let args = parse(args);
+            match role {
+                "workspace_worker" => relay_read("mios_agent_list", &args, true),
+                _ => relay_call("mios_agent_list", &args),
+            }
+        };
+        let (head, worker) = ("workspace_head", "workspace_worker");
+        let ids = |to: i64| (0..to).map(|i| format!("a{i:03}")).collect::<Vec<_>>();
+        let live = ["a005", "a050", "a100"].map(String::from);
+        for (role, args, agents, counts) in [
+            (head, "{}", live.to_vec(), r#"[110, 107, 3, false]"#),
+            (
+                head,
+                r#"{"limit":"2"}"#,
+                live[..2].to_vec(),
+                "[110, 107, 2, true]",
+            ),
+            (
+                head,
+                r#"{"online_only":"true","limit":"3"}"#,
+                live.to_vec(),
+                "[110, 107, 3, false]",
+            ),
+            (
+                head,
+                r#"{"online_only":"false"}"#,
+                ids(25),
+                "[110, 0, 25, true]",
+            ),
+            (
+                head,
+                r#"{"online_only":"false","limit":"100"}"#,
+                ids(100),
+                "[110, 0, 100, true]",
+            ),
+            (worker, "{}", live.to_vec(), "[110, 107]"),
+        ] {
+            let page = list(role, args).unwrap();
+            let shown = page.list("agents").iter().map(|row| {
+                let keys: Vec<_> = row.rows().iter().map(|field| &*field.0).collect();
+                assert_eq!(
+                    keys,
+                    ["agent_id", "kind", "online", "pending"],
+                    "{role} {args}"
+                );
+                row.s("agent_id").to_owned()
+            });
+            assert_eq!(shown.collect::<Vec<_>>(), agents, "{role} {args}");
+            let told: Vec<_> = page.rows()[1..]
+                .iter()
+                .map(|field| field.1.clone())
+                .collect();
+            assert_eq!(Json::List(told).dumps(false, true), counts, "{role} {args}");
+            let request = asked().unwrap();
+            assert_eq!(request.s("action"), "list");
+            assert!(
+                LIST_ARGS.iter().all(|key| !request.has(key)),
+                "{role} {args}"
+            );
+        }
+        let whole = parse(&std::fs::read_to_string(dir.join("reply")).unwrap());
+        assert_eq!(list("", "{}").as_ref(), Ok(whole.get("result").unwrap()));
+        asked().unwrap();
+        // Refused before the relay is asked. Only a head's list takes the bounds.
+        let odd = "unexpected fields";
+        for (role, args, refusal) in [
+            (head, r#"{"limit":"0"}"#, "invalid_list_limit"),
+            (head, r#"{"online_only":"yes"}"#, "invalid_list_online_only"),
+            (head, r#"{"limit":"2","scope":"local"}"#, odd),
+            ("", r#"{"limit":"2"}"#, odd),
+            (worker, r#"{"limit":"2"}"#, odd),
+        ] {
+            let told = code(list(role, args));
+            assert!(told.contains(refusal), "{role} {args}: {told}");
+            assert_eq!(asked(), None, "{role} {args}");
+        }
+
+        // The rows of a session follow its role too.
+        let tools = || [worker::tool_rows(), relay::agent_relay_tools().unwrap()].concat();
+        let rows = |role: Option<&str>| {
+            set_verified_workspace(role.map(Into::into));
+            let rows = mail::project_relay_rows(tools()).unwrap();
+            let bare = mail::project_relay_rows(vec![]).unwrap();
+            let bare: Vec<_> = bare.iter().map(|row| row.s("name").to_owned()).collect();
+            (rows, bare)
+        };
+        let named = |rows: &[Json], name: &str| rows.iter().find(|r| r.s("name") == name).cloned();
+        let (plain, none) = rows(None);
+        assert_eq!(none, Vec::<String>::new());
+        assert_eq!(named(&plain, ADOPT), None);
+        let mut kept = tools();
+        kept.retain(|row| row.s("name") != ADOPT);
+        assert_eq!(plain, kept);
+        let listing = named(&plain, "mios_agent_list").unwrap();
+        assert_eq!(listing.at("inputSchema.properties"), Some(&obj! {}));
+        for tool in ["mios_agent_next", "mios_agent_plan"] {
+            let args = if tool.ends_with("plan") {
+                obj! { "plan" => arr![] }
+            } else {
+                obj! {}
+            };
+            assert_eq!(
+                code(relay_call(tool, &args)),
+                "verified_head_required",
+                "{tool}"
+            );
+        }
+        let (leading, own) = rows(Some(head));
+        assert_eq!(own, HEAD_ONLY_TOOLS);
+        assert!(named(&leading, ADOPT).is_some());
+        let stop = named(&leading, STOP_WORKER).unwrap();
+        assert!(stop.at("inputSchema.properties.launch_id").is_some());
+        assert!(stop.at("inputSchema.properties.head_token").is_none());
+        let schema = named(&leading, "mios_agent_list").unwrap();
+        let schema = schema.get("inputSchema").unwrap();
+        let keys: Vec<_> = schema
+            .at("properties")
+            .unwrap()
+            .rows()
+            .iter()
+            .map(|p| &*p.0)
+            .collect();
+        assert_eq!(
+            keys.iter().collect::<BTreeSet<_>>(),
+            LIST_ARGS.iter().collect()
+        );
+        assert_eq!(schema.get("required"), Some(&arr![]));
+        assert_eq!(schema.get("additionalProperties"), Some(&Json::Bool(false)));
     }
 
     struct Server(String);

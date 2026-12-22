@@ -517,6 +517,19 @@ pub fn server_command() -> (String, String) {
     )
 }
 
+/// Probes inference and renders provider settings.
+pub const AI_CONFIG: &str = "/usr/bin/mios-ai-config";
+/// The native program beside this server, else the INSTALLED one.
+pub fn native_helper(installed: &str) -> PathBuf {
+    let name = installed.rsplit('/').next().unwrap_or(installed);
+    let beside = Path::new(&server_command().1).with_file_name(name);
+    if beside.is_file() {
+        beside
+    } else {
+        installed.into()
+    }
+}
+
 /// `subprocess.run(cmd, input=…, capture_output=True, timeout=…)` for a command with its own env or cwd.
 /// Without `input`, stdin stays as the caller set it.
 pub fn capture(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Res<Finished> {
@@ -624,6 +637,17 @@ pub fn sh_join(words: &[&str]) -> String {
 #[allow(clippy::unimplemented)]
 pub fn unported() -> ! {
     unimplemented!("this part of the front door is not ported yet")
+}
+
+/// DOTTED in the mios.toml of this checkout.
+#[cfg(test)]
+pub fn vendor(dotted: &str) -> Json {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../usr/share/mios/mios.toml"
+    );
+    let data: toml::Value = std::fs::read_to_string(file).unwrap().parse().unwrap();
+    need(&from_toml(&data), dotted).unwrap().clone()
 }
 
 #[cfg(test)]

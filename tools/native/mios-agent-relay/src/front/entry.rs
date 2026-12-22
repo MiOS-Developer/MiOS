@@ -254,7 +254,7 @@ fn local_inference_problem() -> Res<Option<&'static str>> {
         Json::Int(seconds) if *seconds > 0 => Duration::from_secs(*seconds as u64 + 10),
         _ => return fail("[mcp.tmux].timeout_s must be a positive integer"),
     };
-    let mut probe = Command::new("/usr/bin/mios-ai-config");
+    let mut probe = Command::new(native_helper(AI_CONFIG));
     probe.args(["--root", "/", "--probe-inference"]);
     Ok(match capture(probe, Some(b""), budget) {
         Ok(done) if done.code == 0 => None,

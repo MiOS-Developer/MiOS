@@ -1337,6 +1337,7 @@ echo old > target/usr/libexec/mios/mios-mcp-server; ln -s mios-agent-relay src/u
 echo new > tmux-mcp; tar -czf src/asset.tgz tmux-mcp; mv font.zip src
 echo mios > src/usr/bin/mios; touch -d @1000000 src/usr/bin/mios; echo notice > src/usr/share/mios/vendored/tmux-mcp/THIRD-PARTY-NOTICES.txt
 tar -cf src/usr/share/mios/vendored/one.tar --transform s,tmux-mcp,bundled, tmux-mcp
+echo bad > src/usr/share/mios/vendored/a-corrupt.tar
 sum() { sha256sum < "src/$1" | cut -d' ' -f1; }
 cat > src/usr/share/mios/mios.toml <<X
 [mcp]
@@ -1488,6 +1489,7 @@ X
             "WARNING: agent CLI bad not installed: Command '['npm', 'install', '--global', '--prefix', \
              '{at}/pre fix/npm', 'bad']' returned non-zero exit status 3."
         )));
+        assert!(text(&done.stderr).contains("a-corrupt.tar unreadable"));
         // The commands the Python runs over the same fixture, in its order.
         let log = fs::read_to_string(base.join("log"))
             .unwrap()
@@ -1552,6 +1554,7 @@ X
         let attributes = format!("162 path={long}\n");
         let bundle = tar(&[
             ("../../../out", b'0', "", 0o777, "x"),
+            ("kept", b'0', "", 0o644, "stale"),
             ("/kept", b'0', "", 0o644, "absolute"),
             ("none/../kept", b'0', "", 0o644, "dotted"),
             ("d/file", b'0', "", 0o4777, "data"),
