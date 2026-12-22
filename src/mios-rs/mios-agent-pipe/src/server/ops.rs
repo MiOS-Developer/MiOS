@@ -352,7 +352,10 @@ fn text_field(body: &Map<String, Value>, key: &str, default: &str) -> Result<Str
 }
 
 fn object(body: &[u8]) -> Result<Map<String, Value>, String> {
-    serde_json::from_slice(body).map_err(|e| e.to_string())
+    match py::loads_bytes(body)? {
+        Value::Object(body) => Ok(body),
+        _ => Err("a JSON object is required".into()),
+    }
 }
 
 /// Parsing and comparing large sources takes too long for the async threads.
@@ -823,8 +826,10 @@ async fn retrieval_manifest(State(app): State<Arc<App>>, body: Bytes) -> Respons
         }
         Some(other) => return refuse(400, &format!("Unknown action: {other}")),
     }
+    // Python also counts the four separators as white space.
+    let blank = |c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c);
     let query = match body.get("query") {
-        Some(Value::String(query)) if !query.trim().is_empty() => query,
+        Some(Value::String(query)) if !query.chars().all(blank) => query,
         _ => return refuse(400, "query must be a non-empty string"),
     };
     tuning.top_k = match top_k(body.get("top_k"), tuning.top_k) {
@@ -1392,6 +1397,10 @@ mod tests {
             (r#"{"action": 5}"#, "Unknown action: 5"),
             (r#"{"query": " "}"#, "query must be a non-empty string"),
             (
+                "{\"query\": \"\\u001f\", \"x\": NaN}",
+                "query must be a non-empty string",
+            ),
+            (
                 r#"{"query": "q", "top_k": "x"}"#,
                 "top_k must be an integer",
             ),
@@ -1417,6 +1426,7 @@ mod tests {
             (json!(0), 5),
             (json!(-3), 1),
             (json!(900), 50),
+            (json!("99999999999999999999"), 50),
         ] {
             assert_eq!(top_k(Some(&asked), 5), Some(expected), "{asked}");
         }

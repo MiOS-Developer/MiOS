@@ -45,7 +45,7 @@ use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version},
-    middleware::{from_fn, from_fn_with_state, map_response, Next},
+    middleware::{from_fn, from_fn_with_state, map_request, map_response, Next},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -417,7 +417,8 @@ fn application(
     // axum writes Allow outside the layers of the router that refuses, so this needs one around it.
     let http = Router::new()
         .fallback_service(http)
-        .layer(map_response(tidy_allow));
+        .layer(map_response(tidy_allow))
+        .layer(map_request(refuse_head));
     let http = gates(http);
     Router::new().fallback_service(service_fn(move |request: Request| {
         let router = if is_websocket(request.headers()) {
@@ -474,20 +475,25 @@ async fn websocket_routes_only(request: Request, next: Next) -> Response {
     }
 }
 
-/// HEAD is no part of GET, except for the documentation and what is passed on to another service.
 async fn http_routes_only(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if is_websocket_only(path) {
         return nothing_here();
     }
-    if request.method() == Method::HEAD
-        && !is_proxied(path)
-        && !matches!(path, "/openapi.json" | "/redoc")
-        && !path.starts_with("/docs")
-    {
-        return ([(header::ALLOW, "GET")], method_not_allowed()).into_response();
-    }
     next.run(request).await
+}
+
+/// HEAD is no part of GET, except for the documentation and what is passed on to another service. Under a method no route
+/// has, the router refuses it and names every method of the path.
+async fn refuse_head(mut request: Request) -> Request {
+    let path = request.uri().path();
+    let served = is_proxied(path)
+        || matches!(path, "/openapi.json" | "/redoc")
+        || path.starts_with("/docs");
+    if request.method() == Method::HEAD && !served {
+        *request.method_mut() = Method::TRACE;
+    }
+    request
 }
 
 /// Tells the handlers who asks, as the gates found it: a proxy may have named the caller.
@@ -1034,6 +1040,8 @@ mod tests {
                 "{path}"
             );
         }
+        let (_, headers, _) = ask(&router, request("HEAD", "/portal/dock-pins")).await;
+        assert_eq!(headers["allow"], "GET, PUT");
         let (_, headers, text) = ask(&router, request("GET", "/openapi.json")).await;
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(
@@ -1175,7 +1183,7 @@ mod tests {
         let (routers, whole) = ported_routers();
         for (name, router) in routers {
             for (method, path) in routes_of(router).await {
-                // axum answers HEAD on every GET route; `http_routes_only` refuses it where Python does.
+                // axum answers HEAD on every GET route; `refuse_head` refuses it where Python does.
                 if method == "HEAD" && !is_proxied(&path) {
                     continue;
                 }

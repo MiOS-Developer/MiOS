@@ -52,7 +52,8 @@ const UPDATE: &str = concat!(
     ") RETURNING revision, pins"
 );
 
-/// The name of a desktop entry without ".desktop". Some have spaces; none is a path.
+/// The name of a desktop entry without ".desktop". Some have spaces; none is a path. U+FFFD stands for text that was
+/// none, as `py::loads` reads a lone surrogate.
 fn is_app_id(id: &str) -> bool {
     static PRINTABLE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?: |[^\p{C}\p{Z}])+$")
@@ -61,7 +62,7 @@ fn is_app_id(id: &str) -> bool {
     py::len(id) <= MAX_ID
         && PRINTABLE.is_match(id)
         && id == id.trim()
-        && !id.contains('/')
+        && !id.contains(['/', '\u{fffd}'])
         && !id.starts_with('.')
         && !id.ends_with(".desktop")
 }
@@ -99,7 +100,7 @@ fn snapshot(row: &Value) -> Result<Value, String> {
     match (revision, &row["pins"]) {
         (0, Value::Null) => Ok(json!({"revision": 0, "pins": null})),
         (1.., Value::String(text)) => {
-            let pins = serde_json::from_str(text).map_err(|_| "invalid dock snapshot")?;
+            let pins = py::loads(text)?;
             check_pins(&pins)?;
             Ok(json!({"revision": revision, "pins": pins}))
         }
@@ -123,7 +124,7 @@ async fn write(
     who: &(u32, String),
     asked: &Value,
 ) -> Result<(u16, Option<Value>), String> {
-    let field = |name: &str| asked.get(name).ok_or(format!("{name} is missing"));
+    let field = |name: &str| asked.get(name).ok_or(format!("'{name}'"));
     let (revision, pins) = (field("revision")?, field("pins")?);
     let revision = revision.as_i64().filter(|n| (0..MAX_REVISION).contains(n));
     let revision = revision.ok_or("invalid expected revision")?;
@@ -235,7 +236,7 @@ async fn object_in(body: Body) -> Result<Value, String> {
             return Err("too long".into());
         }
     }
-    let asked: Value = serde_json::from_slice(&text).map_err(|_| "invalid JSON")?;
+    let asked = py::loads_bytes(&text)?;
     if asked.is_object() {
         Ok(asked)
     } else {
@@ -354,21 +355,39 @@ mod tests {
     async fn a_broken_change_reaches_no_database() {
         let server = fake::server(&[Does::SayYes], |_| Vec::new()).await;
         let app = fake::app(&[&server]);
-        for body in [
-            "",
-            "[]",
-            "{}",
-            r#"{"revision": -1, "pins": []}"#,
-            r#"{"revision": true, "pins": []}"#,
-            r#"{"revision": 0.0, "pins": []}"#,
-            r#"{"revision": 0, "pins": ["/etc"]}"#,
-            &" ".repeat(MAX_BODY + 1),
+        let long = " ".repeat(MAX_BODY + 1);
+        for (body, why) in [
+            ("", "Expecting value: line 1 column 1 (char 0)"),
+            ("[]", "invalid request"),
+            ("{}", "'revision'"),
+            (r#"{"revision": 0}"#, "'pins'"),
+            (
+                r#"{"revision": -1, "pins": []}"#,
+                "invalid expected revision",
+            ),
+            (
+                r#"{"revision": true, "pins": []}"#,
+                "invalid expected revision",
+            ),
+            (
+                r#"{"revision": 0.0, "pins": []}"#,
+                "invalid expected revision",
+            ),
+            (
+                r#"{"revision": 0, "pins": ["/etc"]}"#,
+                "invalid dock app ID",
+            ),
+            (
+                r#"{"revision": 0, "pins": ["\ud800"]}"#,
+                "invalid dock app ID",
+            ),
+            (&long, "too long"),
         ] {
             let refused = match object_in(Body::from(body.to_owned())).await {
-                Ok(asked) => write(&app, &owner(), &asked).await.is_err(),
-                Err(_) => true,
+                Ok(asked) => write(&app, &owner(), &asked).await,
+                Err(why) => Err(why),
             };
-            assert!(refused, "{}", py::head(body, 30));
+            assert_eq!(refused, Err(why.into()), "{}", py::head(body, 40));
         }
         assert!(server.asked.lock().unwrap().is_empty());
     }

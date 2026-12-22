@@ -727,7 +727,7 @@ async fn quarantine_gate(
 }
 
 /// An I/O error as Python words it.
-fn os_error(error: &io::Error) -> String {
+pub(crate) fn os_error(error: &io::Error) -> String {
     let text = error.to_string();
     match error.raw_os_error() {
         Some(code) => {
