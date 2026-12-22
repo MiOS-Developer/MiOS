@@ -4348,6 +4348,11 @@ storage_classes         = ["nvme", "ssd", "hdd", "usb-storage"]
 server_storage          = ["nvme", "ssd"]
 unlisted_storage        = "ssd"
 servers                 = 3
+# Where k3s keeps this host's embedded-etcd member data. A host with data there is a sitting
+# voter: it keeps an explicit `server` role even when the roster would now run fewer servers
+# (two eligible machines run ONE for a new cluster), so a restart never demotes a live voter
+# and costs the cluster its quorum. "" turns the exception off.
+etcd_member_dir         = "/var/lib/rancher/k3s/server/db/etcd/member"
 
 [k3s.cluster.storage]
 
