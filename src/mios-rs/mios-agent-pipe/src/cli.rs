@@ -3,18 +3,13 @@
 //! `mios-agent-relay run NAME [ARGS]`, or a link to it named after the program, as miosd does for mios-runtime.
 use std::{future::Future, path::Path, sync::Arc};
 
-use crate::{
-    app::App, gateway_agent, memory::embed_backfill, opencode_gateway, routing::portal_edge, server,
-};
+use crate::{app::App, memory::embed_backfill, opencode_gateway, routing::portal_edge, server};
 
 /// A program's name and entry point; the entry point gets the arguments after the name.
 type Tool = (&'static str, fn(&[String]) -> i32);
 
 const TOOLS: &[Tool] = &[
     ("mios-agent-pipe", |args| server::run::main(args.to_vec())),
-    ("mios-gateway-agent", |_| {
-        on_runtime(|app| async move { gateway_agent::main(&app).await })
-    }),
     ("mios-opencode-gateway", |_| {
         on_runtime(|app| async move { opencode_gateway::main(&app).await })
     }),
