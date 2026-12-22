@@ -1,16 +1,24 @@
-// AI-hint: Removes unpinned podman images, oldest first, once the container storage filesystem passes a usage threshold.
+// AI-hint: Above a storage usage threshold, removes podman images that nothing uses and a registry can give back, oldest first.
 // AI-related: usr/libexec/mios/storage/container_gc.py, usr/lib/systemd/system/mios-container-gc.service
-use crate::support::{float_repr, quiet_pipe, Json};
+use crate::support::{float_repr, quiet_pipe, run, Json};
 use std::{
+    collections::HashSet,
     ffi::CString,
+    fs, io,
     path::Path,
     process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const TOOLS: &[crate::Tool] = &[("container_gc.py", main)];
 
 const STORAGE: &str = "/var/lib/containers/storage";
+/// A stopped service's image has no container, only its unit's Image= line.
+const UNIT_DIRS: [&str; 3] = [
+    "/etc/containers/systemd",
+    "/run/containers/systemd",
+    "/usr/share/containers/systemd",
+];
 const USAGE: &str = "usage: container_gc.py [-h] [--scan] [--plan] [--prune]
                        [--threshold THRESHOLD] [--mock] [--json]
 ";
@@ -129,11 +137,21 @@ struct Image {
     last_used: f64,
     pinned: bool,
     in_use: bool,
+    digests: Vec<String>,
+}
+
+/// What holds an image in place besides a "mios" name.
+#[derive(Default)]
+struct Kept {
+    /// Image IDs of every container, stopped and external ones included.
+    ids: HashSet<String>,
+    /// Image names in container units.
+    names: HashSet<String>,
 }
 
 impl Image {
     /// One row of `podman images --format json`; None when a field has an unusable type.
-    fn from_podman(row: &Json, now: f64) -> Option<Image> {
+    fn from_podman(row: &Json, now: f64, kept: &Kept) -> Option<Image> {
         let Json::Dict(_) = row else { return None };
         let number = |key, default| match row.get(key) {
             None => Some(default),
@@ -141,22 +159,32 @@ impl Image {
             Some(Json::Float(value)) => Some(*value),
             Some(_) => None,
         };
-        let name = match row.get("Names") {
-            None | Some(Json::Null) => "<none>",
-            Some(Json::List(names)) => names.first().map_or(Some("<none>"), Json::as_str)?,
-            Some(_) => return None,
+        let texts = |key| match row.get(key) {
+            None | Some(Json::Null) => Some(Vec::new()),
+            Some(Json::List(rows)) => rows.iter().map(Json::as_str).collect(),
+            Some(_) => None,
         };
+        let names: Vec<&str> = texts("Names")?;
+        let name = names.first().copied().unwrap_or("<none>");
+        let id = row.get("Id").map_or(Some(""), Json::as_str)?;
         let mut parts = name.split(':');
         let repository = parts.next().unwrap_or_default().to_owned();
         let created = number("Created", now)?;
         Some(Image {
-            id: row.get("Id").map_or(Some(""), Json::as_str)?.to_owned(),
+            id: id.to_owned(),
             tag: parts.next().unwrap_or("latest").to_owned(),
             size_mb: round2(number("Size", 0.0)? / 1_048_576.0),
             created_at: created,
             last_used: created,
             pinned: repository.contains("mios"),
-            in_use: false,
+            in_use: kept.ids.contains(id)
+                || names
+                    .iter()
+                    .any(|name| kept.names.contains(*name) || name.starts_with("localhost/")),
+            digests: texts("RepoDigests")?
+                .into_iter()
+                .map(String::from)
+                .collect(),
             repository,
         })
     }
@@ -171,6 +199,10 @@ impl Image {
             ("last_used", Json::Float(self.last_used)),
             ("is_pinned", Json::Bool(self.pinned)),
             ("in_use", Json::Bool(self.in_use)),
+            (
+                "digests",
+                Json::List(self.digests.iter().cloned().map(Json::Str).collect()),
+            ),
         ])
     }
 }
@@ -240,16 +272,17 @@ fn mock_images(now: f64) -> Vec<Image> {
         last_used: now - 86400.0 * idle,
         pinned: kept,
         in_use: kept,
+        digests: Vec::new(),
     })
     .into()
 }
 
 /// Rows up to the first unusable one; nothing when podman fails or prints no JSON list.
-fn parse_images(text: &str, now: f64) -> Vec<Image> {
+fn parse_images(text: &str, now: f64, kept: &Kept) -> Vec<Image> {
     match Json::parse(text) {
         Ok(Json::List(rows)) => rows
             .iter()
-            .map_while(|row| Image::from_podman(row, now))
+            .map_while(|row| Image::from_podman(row, now, kept))
             .collect(),
         _ => Vec::new(),
     }
@@ -268,14 +301,110 @@ fn podman(args: &[&str]) -> Option<String> {
     String::from_utf8(done.stdout).ok()
 }
 
-fn list_images(mock: bool) -> Vec<Image> {
+/// Image IDs of the containers `podman ps` lists; None when one row does not say.
+fn container_image_ids(text: &str) -> Option<HashSet<String>> {
+    match Json::parse(text).ok()? {
+        Json::Null => Some(HashSet::new()),
+        Json::List(rows) => rows
+            .iter()
+            .map(|row| Some(row.get("ImageID")?.as_str()?.to_owned()))
+            .collect(),
+        _ => None,
+    }
+}
+
+/// Every image a container, image or volume unit or its drop-ins name. An unreadable unit is an error,
+/// because the image it names could not be protected.
+fn unit_images(dirs: &[&Path]) -> io::Result<HashSet<String>> {
+    let mut images = HashSet::new();
+    let mut pending: Vec<_> = dirs.iter().map(|dir| dir.to_path_buf()).collect();
+    while let Some(dir) = pending.pop() {
+        let at = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", dir.display()));
+        let entries = match fs::read_dir(&dir) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue
+            }
+            entries => entries.map_err(at)?,
+        };
+        for entry in entries {
+            let entry = entry.map_err(at)?;
+            let path = entry.path();
+            if entry.file_type().map_err(at)?.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let unit = path.extension().is_some_and(|suffix| {
+                ["container", "image", "volume", "conf"].contains(&suffix.to_str().unwrap_or(""))
+            });
+            if !unit || !path.is_file() {
+                continue;
+            }
+            let text = fs::read(&path)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            for line in String::from_utf8_lossy(&text).lines() {
+                if let Some((key, value)) = line.split_once('=') {
+                    if key.trim() == "Image" && !value.trim().is_empty() {
+                        images.insert(value.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(images)
+}
+
+/// Whether a registry still serves this exact content, so the image can be pulled again.
+fn registry_holds(image: &Image) -> bool {
+    let remote = image
+        .digests
+        .iter()
+        .filter(|d| !d.starts_with("localhost/"));
+    remote.into_iter().any(|digest| {
+        let source = format!("docker://{digest}");
+        run(
+            &["skopeo", "inspect", "--raw", &source],
+            Some(b""),
+            Some(Duration::from_secs(60)),
+        )
+        .is_ok_and(|done| done.code == 0 && !done.timed_out)
+    })
+}
+
+/// Without --force podman itself refuses an image a container has started using since.
+fn remove(image: &Image) -> bool {
+    registry_holds(image) && podman(&["rmi", &image.id]).is_some()
+}
+
+/// No images when podman cannot say which ones containers use.
+fn list_images(mock: bool) -> io::Result<Vec<Image>> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |age| age.as_secs_f64());
     if mock {
-        return mock_images(now);
+        return Ok(mock_images(now));
     }
-    podman(&["images", "--format", "json"]).map_or_else(Vec::new, |text| parse_images(&text, now))
+    let listed = podman(&[
+        "ps",
+        "--all",
+        "--external",
+        "--no-trunc",
+        "--format",
+        "json",
+    ]);
+    let Some(ids) = listed.and_then(|text| container_image_ids(&text)) else {
+        return Ok(Vec::new());
+    };
+    let names = unit_images(&UNIT_DIRS.map(Path::new))?;
+    Ok(
+        podman(&["images", "--format", "json"]).map_or_else(Vec::new, |text| {
+            parse_images(&text, now, &Kept { ids, names })
+        }),
+    )
 }
 
 /// Percent of the storage filesystem in use; 50 when it cannot be measured.
@@ -313,8 +442,8 @@ fn total_mb(images: &[&Image]) -> f64 {
     round2(images.iter().fold(0.0, |sum, image| sum + image.size_mb))
 }
 
-fn report(options: &Options) -> String {
-    let images = list_images(options.mock);
+fn report(options: &Options) -> io::Result<String> {
+    let images = list_images(options.mock)?;
     let usage = usage_pct(options.mock);
     let loose = unreferenced(&images);
     let targets: &[&Image] = if usage >= options.threshold {
@@ -345,7 +474,7 @@ fn report(options: &Options) -> String {
         ("plan", text, vec![("plan", plan)])
     } else if options.prune {
         let mut pruned = targets.to_vec();
-        pruned.retain(|image| options.mock || podman(&["rmi", "-f", &image.id]).is_some());
+        pruned.retain(|image| options.mock || remove(image));
         let reclaimed = total_mb(&pruned);
         let text = format!(
             "Successfully pruned {} image(s), reclaiming {}MB.",
@@ -379,7 +508,7 @@ fn report(options: &Options) -> String {
         ("scan", text, body)
     };
     if !options.json {
-        return format!("[container-gc] {text}");
+        return Ok(format!("[container-gc] {text}"));
     }
     let mut rows = vec![
         ("status", Json::Str("success".into())),
@@ -387,13 +516,19 @@ fn report(options: &Options) -> String {
     ];
     rows.extend(body);
     rows.push(("mock", Json::Bool(options.mock)));
-    dict(rows).pretty(2, false, true)
+    Ok(dict(rows).pretty(2, false, true))
 }
 
 fn main(args: &[String]) -> i32 {
     quiet_pipe();
     match parse(args) {
-        Ok(Some(options)) => println!("{}", report(&options)),
+        Ok(Some(options)) => match report(&options) {
+            Ok(text) => println!("{text}"),
+            Err(why) => {
+                eprintln!("container_gc.py: {why}");
+                return 1;
+            }
+        },
         Ok(None) => print!("{USAGE}{HELP}"),
         Err(why) => {
             eprintln!("{USAGE}container_gc.py: error: {why}");
@@ -421,6 +556,7 @@ mod tests {
                 {"Id":"broken","Size":null},
                 {"Id":"after"}]"#,
             0.0,
+            &Kept::default(),
         );
         let seen: Vec<_> = images
             .iter()
@@ -440,13 +576,69 @@ mod tests {
             .map(|i| i.id.as_str())
             .collect();
         assert_eq!(order, ["old", "new", "port"]);
-        assert!(parse_images("nope", 0.0).is_empty());
-        assert!(parse_images("null", 0.0).is_empty());
+        assert!(parse_images("nope", 0.0, &Kept::default()).is_empty());
+        assert!(parse_images("null", 0.0, &Kept::default()).is_empty());
+    }
+
+    #[test]
+    fn only_images_nothing_uses_are_loose() {
+        let root = tempfile::tempdir().unwrap();
+        let units = root.path();
+        fs::create_dir(units.join("web.container.d")).unwrap();
+        for (file, text) in [
+            ("idle.container", "[Container]\nImage=quay.io/a/stopped:1\n"),
+            (
+                "web.container.d/10.conf",
+                "[Container]\nImage = quay.io/a/dropin:1\r\n",
+            ),
+            ("notes.txt", "Image=quay.io/a/free:1\n"),
+        ] {
+            fs::write(units.join(file), text).unwrap();
+        }
+        let kept = Kept {
+            ids: container_image_ids(r#"[{"ImageID":"running"}]"#).unwrap(),
+            names: unit_images(&[units, &units.join("absent")]).unwrap(),
+        };
+        let row = |id: &str, names: &str| format!(r#"{{"Id":"{id}","Names":[{names}]}}"#);
+        let rows = [
+            row("free", r#""quay.io/a/free:1""#),
+            row("running", r#""quay.io/a/running:1""#),
+            row("stopped", r#""quay.io/a/stopped:1""#),
+            row("dropin", r#""quay.io/a/dropin:1""#),
+            row("local", r#""localhost/tool:latest""#),
+            row("aliased", r#""quay.io/a/aliased:1","localhost/alias:1""#),
+        ];
+        let images = parse_images(&format!("[{}]", rows.join(",")), 0.0, &kept);
+        assert_eq!(images.len(), 6);
+        let loose: Vec<_> = unreferenced(&images)
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(loose, ["free"]);
+    }
+
+    #[test]
+    fn unclear_container_use_is_not_read_as_unused() {
+        assert_eq!(container_image_ids("null"), Some(HashSet::new()));
+        for text in ["", "nope", "{}", r#"[{"Image":"x"}]"#, r#"["x"]"#] {
+            assert_eq!(container_image_ids(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_image_no_registry_can_name_is_never_removed() {
+        let images = parse_images(
+            r#"[{"Id":"nodigest"},{"Id":"local","RepoDigests":["localhost/a@sha256:1"]}]"#,
+            0.0,
+            &Kept::default(),
+        );
+        assert_eq!(images.len(), 2);
+        assert!(!images.iter().any(registry_holds));
     }
 
     #[test]
     fn reports_match_captured_output() {
-        let text = |line| report(&options(line).unwrap().unwrap());
+        let text = |line| report(&options(line).unwrap().unwrap()).unwrap();
         assert_eq!(
             text("--mock --plan --prune"),
             "[container-gc] Plan: 2 targets (192.5MB reclaimable) at 88.5% usage."
