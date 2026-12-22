@@ -356,14 +356,10 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
     let (socket, pane) = (ui.s("socket"), ui.s("pane"));
     std::env::set_var("MIOS_TMUX_UI_SOCKET", socket);
     std::env::set_var("MIOS_TMUX_UI_PANE", pane);
-    // A pane with a role belongs to another agent, and a launch from its shell must not retag it. The exception is
-    // this launch's own worker pane: marked with this launch id, or named by the wrapper that tagged it.
     let marks = "#{@mios-agent-role}|#{@mios-worker-launch-id}";
     let marks = tmux(socket, &["display-message", "-p", "-t", pane, marks])?;
-    let (pane_role, pane_launch) = marks.trim().split_once('|').unwrap_or((&marks, ""));
-    let own_launch =
-        !pane_launch.is_empty() && env("MIOS_WORKER_LAUNCH_ID").as_deref() == Some(pane_launch);
-    if !pane_role.is_empty() && wrapper_pane != pane && !own_launch {
+    let launch_id = env("MIOS_WORKER_LAUNCH_ID");
+    if !owns_tags(&marks, wrapper_pane == pane, launch_id.as_deref()) {
         return start.run(None);
     }
     // Ctrl-C must not end this process before the tags are cleared.
@@ -381,6 +377,14 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
         return Ok(130);
     }
     result
+}
+
+/// Whether this launch may set and clear its pane's tags; MARKS is the pane's `role|launch id`.
+/// A pane with a role belongs to another agent, and a launch from its shell must not retag it. The exception is
+/// this launch's own worker pane: named by the wrapper that tagged it, or marked with this LAUNCH_ID.
+fn owns_tags(marks: &str, wrapper_named_it: bool, launch_id: Option<&str>) -> bool {
+    let (role, marked) = marks.trim().split_once('|').unwrap_or((marks.trim(), ""));
+    role.is_empty() || wrapper_named_it || (!marked.is_empty() && launch_id == Some(marked))
 }
 
 /// One agent launch whose environment and backend are settled.
@@ -490,7 +494,12 @@ fn enter_head_worktree(name: &str, data: &Json) -> Res<()> {
 
 /// The file that runs catalog ROW.
 fn program(name: &str, cfg: &Json, row: &Json, cloud: bool) -> Res<String> {
-    let prefix = Path::new(cfg.s("linux_prefix"));
+    // Without a prefix the payload path would be relative to the caller's folder.
+    let prefix = need(cfg, "linux_prefix")?.as_str().unwrap_or_default();
+    if !prefix.starts_with('/') {
+        return fail("[agent_cli].linux_prefix must be an absolute path");
+    }
+    let prefix = Path::new(prefix);
     if cloud {
         let installed =
             ["compat/codex-cloud/bin/codex.js", "npm/bin/codex"].map(|file| prefix.join(file));
@@ -646,6 +655,21 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_launch_leaves_the_pane_to_its_agent() {
+        for (marks, wrapper, id, owned) in [
+            ("|", false, None, true),
+            ("worker|abc", false, None, false),
+            ("worker|abc", false, Some("abd"), false),
+            ("worker|", false, Some(""), false),
+            ("head", false, None, false),
+            ("worker|abc", false, Some("abc"), true),
+            ("worker|", true, None, true),
+        ] {
+            assert_eq!(owns_tags(marks, wrapper, id), owned, "{marks} {id:?}");
+        }
+    }
+
+    #[test]
     fn the_last_named_port_wins_over_the_environment_and_the_ssot() {
         let data = obj! { "ports" => obj! { "mcp" => 8765 } };
         let line = ["--port", "1", "--http", "--port=2", "--portal=9"];
@@ -675,6 +699,16 @@ mod tests {
             program("codex", &cfg, &npm, false).unwrap_err().to_string(),
             "codex is not installed; run sudo mios agents --install"
         );
+        for prefix in [
+            obj! {},
+            obj! { "linux_prefix" => "" },
+            obj! { "linux_prefix" => "." },
+        ] {
+            assert!(
+                program("codex", &prefix, &npm, false).is_err(),
+                "{prefix:?}"
+            );
+        }
         let vendor = file("npm/bin/codex", 0o600);
         assert_eq!(
             program("codex", &cfg, &npm, false).unwrap_err().to_string(),
