@@ -263,11 +263,12 @@ fn plan(args: &Json, cli: &Json) -> Res<Plan> {
     };
     let agent = text_of(agent);
     let Some(tool) = cli.list("tools").iter().find(|row| row.s("name") == agent) else {
-        let mut names: Vec<_> = cli.list("tools").iter().map(|row| row.s("name")).collect();
+        let names = cli.list("tools").iter();
+        let mut names: Vec<_> = names.map(|row| format!("'{}'", row.s("name"))).collect();
         names.sort_unstable();
         return fail(format!(
-            "Agent '{agent}' is not in the SSOT CLI catalog: ['{}']",
-            names.join("', '")
+            "Agent '{agent}' is not in the SSOT CLI catalog: [{}]",
+            names.join(", ")
         ));
     };
     let Some(task) = task.as_str() else {
@@ -282,8 +283,8 @@ fn plan(args: &Json, cli: &Json) -> Res<Plan> {
     let rule = Some(tool.s("branch_rule")).filter(|rule| !rule.is_empty());
     let rule = rule.or_else(|| Some(cli.s("branch_rule")).filter(|rule| cloud && !rule.is_empty()));
     if let Some(rule) = rule {
-        let re = Regex::new(&format!(r"\A(?:{rule})\z")).map_err(|error| error.to_string())?;
-        if branch.is_empty() || !re.is_match(branch) {
+        let whole = || Regex::new(&format!(r"\A(?:{rule})\z")).map_err(|error| error.to_string());
+        if branch.is_empty() || !whole()?.is_match(branch) {
             let got = if branch.is_empty() { "none" } else { branch };
             return fail(format!(
                 "Cloud agent '{agent}' requires an isolated branch matching '{rule}'; got '{got}'"
@@ -892,6 +893,74 @@ mod tests {
         ] {
             assert_eq!(refusal(call), text);
         }
+    }
+
+    #[test]
+    fn a_bad_catalog_is_named_only_when_it_matters() {
+        let refusal = |cli: Json, call: &str| plan(&args(call), &cli).err().unwrap().to_string();
+        assert_eq!(
+            refusal(obj! { "tools" => arr![] }, r#"{"agent":"a","task":"x"}"#),
+            "Agent 'a' is not in the SSOT CLI catalog: []"
+        );
+        // Without a branch the rule is quoted, not compiled.
+        let odd = obj! { "tools" => arr![obj! { "name" => "a", "branch_rule" => "(" }] };
+        assert!(refusal(odd.clone(), r#"{"agent":"a","task":"x"}"#).ends_with("'('; got 'none'"));
+        assert!(refusal(odd, r#"{"agent":"a","task":"x","branch":"b"}"#).contains("unclosed"));
+    }
+
+    #[test]
+    fn a_late_receipt_marks_only_its_own_task() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("s").display().to_string();
+        let run = |words: &[&str]| tmux(&socket, words).unwrap();
+        let made = run(&[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id} #{pane_pid}",
+            "sleep 60",
+        ]);
+        let (pane, pid) = made.split_once(' ').unwrap();
+        let owner = "0a".repeat(16);
+        let desktop = Desktop {
+            ui: obj! { "socket" => socket },
+            owner_id: owner.clone(),
+            config: obj! {},
+            env: Vec::new(),
+            slots: Mutex::default(),
+        };
+        let mut held = Slot {
+            pane: pane.into(),
+            pid: pid.into(),
+            start: None,
+            tty: String::new(),
+            upstream: 1,
+            dynamic: true,
+            workspace_ui: Json::Null,
+        };
+        let state = |held: &Slot, task: &str, state: &str| {
+            set_task_state(&desktop, held, task, state);
+            run(&["display-message", "-p", "-t", pane, "#{@mios-agent-state}"])
+        };
+        let mark = |name: &str, value: &str| run(&["set-option", "-p", "-t", pane, name, value]);
+        mark("@mios-mcp-owner", &owner);
+        mark("@mios-workspace-task-id", "t-1");
+        let seen = [
+            state(&held, "t-2", "done"),
+            state(&held, "", "done"),
+            state(&held, "t-1", "error"),
+        ];
+        held.pid = "1".into();
+        let reused = state(&held, "t-1", "done");
+        held.pid = pid.into();
+        mark("@mios-mcp-owner", &"0b".repeat(16));
+        let foreign = state(&held, "t-1", "done");
+        run(&["kill-server"]);
+        assert_eq!(seen, ["", "", "error"]);
+        assert_eq!([reused, foreign], ["error", "error"]);
     }
 
     #[test]
