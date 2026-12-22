@@ -227,15 +227,19 @@ impl Lane {
         }
     }
 
+    /// `/v1/models` of the same server; without a server in the URL the path alone, which cannot be asked.
+    fn probe(&self) -> String {
+        let server = self.url.trim_start().split_once("://");
+        let server = server.map(|(scheme, rest)| {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            format!("{}://{}", scheme.to_lowercase(), &rest[..end])
+        });
+        server.unwrap_or_default() + "/v1/models"
+    }
+
     async fn ready(&self) -> bool {
-        let Ok(mut probe) = reqwest::Url::parse(&self.url) else {
-            crate::warning!("The embeddings URL cannot be read; skipping backfill.");
-            return false;
-        };
-        probe.set_path("/v1/models");
-        probe.set_query(None);
-        probe.set_fragment(None);
-        match whole(http::get(probe.as_str()).timeout(5.0)).await {
+        let probe = self.probe();
+        match whole(http::get(&probe).timeout(5.0)).await {
             Ok((200, _)) => return true,
             Ok((status, _)) => crate::warning!(
                 "Embeddings readiness probe {probe} returned HTTP {status}; skipping backfill."
@@ -607,6 +611,19 @@ mod tests {
         assert_eq!(none.embed("hi").await, None);
         assert_eq!(asked.load(Ordering::SeqCst), 3);
         server.abort();
+    }
+
+    #[test]
+    fn the_probe_asks_the_same_server() {
+        for (url, probe) in [
+            ("http://h:1/x/embeddings?a=1#b", "http://h:1/v1/models"),
+            (" HTTPS://u:p@[::1]:1", "https://u:p@[::1]:1/v1/models"),
+            ("http://h:word?x", "http://h:word/v1/models"),
+            ("h:1/v1/embeddings", "/v1/models"),
+        ] {
+            let (url, model) = (url.into(), String::new());
+            assert_eq!(Lane { url, model }.probe(), probe);
+        }
     }
 
     /// Python's json reads NaN and 1e999, so such a vector is an answer to reject, not one to ask for again.

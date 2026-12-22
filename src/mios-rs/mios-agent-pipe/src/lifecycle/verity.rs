@@ -567,11 +567,15 @@ async fn factcheck(app: &Arc<App>, draft: &str, user_q: &str, refined: &mut Valu
     };
     let found =
         loads_lenient(&THINKING.replace_all(content.unwrap_or_default(), "")).unwrap_or_default();
-    let queries: Vec<String> = found["queries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|query| py::str(query).trim().to_owned())
+    let queries: Vec<String> = match &found["queries"] {
+        Value::Array(queries) => queries.iter().map(py::str).collect(),
+        // Queries given as the names of an object count too.
+        Value::Object(queries) => queries.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let queries: Vec<String> = queries
+        .iter()
+        .map(|query| query.trim().to_owned())
         .filter(|query| !query.is_empty())
         .take(settings.factcheck_max_q)
         .collect();
@@ -1933,6 +1937,9 @@ mod tests {
             says("Costs $184. Or $999."),
             says("Which one do you mean?"),
             says("{\"question\": \"Which day?\"}"),
+            says("{\"queries\": {\"fare price\": 1, \" \": 2}}"),
+            says("Costs $184."),
+            says("{}"),
         ])
         .await;
         let skills = tempfile::tempdir().unwrap();
@@ -1962,11 +1969,17 @@ mod tests {
              Raw answer from sub-agent:\ndraft"
         ));
         let mut refined = json!({"intended_outcome": "a price"});
-        let answer = polish_response(&app, "draft", Some(&mut refined), options).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone()).await;
         assert_eq!(
             answer.as_deref(),
             Some("Which one do you mean?\n\n```json\n{\"mios_clarification\": {\"question\": \"Which day?\"}}\n```")
         );
+        // Queries given as an object: its names are searched.
+        let mut refined = json!({"intended_outcome": "a price", "hint_tools": ["web_search"]});
+        let answer = polish_response(&app, "draft", Some(&mut refined), options).await;
+        assert_eq!(answer.as_deref(), Some("Costs $184."));
+        assert_eq!(refined["_verity_steps"][0]["detail"], "fare price");
+        assert_eq!(refined["_verity_steps"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

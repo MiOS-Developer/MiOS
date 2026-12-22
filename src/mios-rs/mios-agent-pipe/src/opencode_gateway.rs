@@ -55,14 +55,44 @@ impl Part for Gateway {
 struct Running(Option<Child>);
 
 impl Running {
+    /// The group alone is not enough: opencode gives each shell command a session of its own.
     fn kill(&self) {
-        // The number is there until the CLI is waited for, so the group cannot be anyone else's.
+        // The number is there until the CLI is waited for, so it and its group cannot be anyone else's.
         let id = self.0.as_ref().and_then(Child::id);
-        if let Some(id) = id.and_then(|id| i32::try_from(id).ok()) {
-            // SAFETY: kill takes two integers and touches no memory.
-            unsafe { libc::kill(-id, libc::SIGKILL) };
+        let Some(id) = id.and_then(|id| i32::try_from(id).ok()) else {
+            return;
+        };
+        // SAFETY: kill takes two integers and touches no memory.
+        let send = |to: i32, signal: i32| unsafe { libc::kill(to, signal) };
+        let mut tree = vec![id];
+        let mut next = 0;
+        while let Some(pid) = tree.get(next).copied() {
+            // Stopped, it neither starts another child nor lets the number of one go to a stranger.
+            send(pid, libc::SIGSTOP);
+            tree.extend(children(pid));
+            next += 1;
+        }
+        send(-id, libc::SIGKILL);
+        for pid in tree {
+            send(pid, libc::SIGKILL);
         }
     }
+}
+
+/// The processes that any thread of `pid` started and that still belong to it.
+fn children(pid: i32) -> Vec<i32> {
+    let threads = std::fs::read_dir(format!("/proc/{pid}/task"));
+    let lists = threads.into_iter().flatten().flatten();
+    let lists =
+        lists.filter_map(|thread| std::fs::read_to_string(thread.path().join("children")).ok());
+    lists
+        .flat_map(|list| {
+            list.split_whitespace()
+                .filter_map(|id| id.parse().ok())
+                .filter(|id| *id > 1) // 0 and 1 would address far more than a child
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 impl Drop for Running {
@@ -130,6 +160,8 @@ impl Setup {
             // Not crate::http: its client obeys the proxy variables, and this probe must stay on loopback.
             client: reqwest::Client::builder()
                 .no_proxy()
+                .no_gzip()
+                .no_deflate()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(CATALOGUE_WAIT)
                 .read_timeout(CATALOGUE_WAIT)
@@ -175,6 +207,7 @@ impl Setup {
             .get("options")?;
         let url = self.catalogue_url(base.get("baseURL")?.as_str()?)?;
         let request = self.client.get(url).header("Accept", "application/json");
+        let request = request.header("Accept-Encoding", "identity");
         let mut response = request.send().await.ok()?;
         if response.status() != reqwest::StatusCode::OK {
             return None;
@@ -205,8 +238,11 @@ impl Setup {
             "[::1]" => "[::1]",
             _ => return None,
         };
+        // A number alone would let `+8500` pass.
+        let digits = uri.port()?.as_str().bytes().all(|b| b.is_ascii_digit());
         let port = uri.port_u16().filter(|p| *p != 0 && *p != self.port)?;
         let usable = uri.scheme_str() == Some("http")
+            && digits
             && !uri.authority()?.as_str().contains('@')
             && uri.query().unwrap_or("").is_empty()
             && uri.path().trim_end_matches('/') == "/v1";
@@ -415,7 +451,12 @@ async fn complete(app: &App, setup: &Setup, headers: &HeaderMap, body: Body) -> 
         Err(e) => return bad(e.to_string()),
     };
     let raw = raw.strip_prefix(BOM).unwrap_or(&raw);
-    let request: Value = match serde_json::from_slice(raw) {
+    // Half an emoji in some field is no reason to refuse the request.
+    let parsed = serde_json::from_slice(raw).or_else(|e| {
+        let text = std::str::from_utf8(raw).map_err(|_| e)?;
+        serde_json::from_str(&whole_characters(text))
+    });
+    let request: Value = match parsed {
         Ok(request @ Value::Object(_)) => request,
         Ok(_) => return bad("the body is not an object".into()),
         Err(e) => return bad(e.to_string()),
@@ -822,6 +863,8 @@ echo '{"part":{"type":"text","text":"answer \u00e9"}}'"#;
         }
         assert!(!bench.dir.path().join("ran").exists());
         assert_eq!(bench.post("\u{feff}{}", false).await.0, 200);
+        let half = r#"{"user":"cut \ud83d","messages":[{"content":"t"}]}"#;
+        assert_eq!(bench.post(half, false).await.0, 200);
         assert!(bench.dir.path().join("ran").exists());
     }
 
@@ -911,10 +954,12 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
             stat.rsplit(") ").next()?.chars().next()
         };
-        // The second script ends at once and leaves a child that holds its output open.
         for script in [
             "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"; wait",
+            // Ends at once and leaves a child that holds its output open.
             "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"",
+            // A grandchild in a session, and so a group, of its own.
+            "(setsid sh -c 'echo $$ >\"$D/child\"; exec sleep 60'; :) & echo $$ >\"$D/pid\"; wait",
         ] {
             let bench = Bench::new(script, &[("MIOS_OPENCODE_TIMEOUT_S", "1")]).await;
             let (status, text) = bench.post("{}", false).await;
@@ -953,6 +998,7 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             axum::Router::new().fallback(move |request: Request| async move {
                 let mut lane = held.lock().unwrap();
                 let auth = request.headers().contains_key("authorization");
+                assert_eq!(request.headers()["accept-encoding"], "identity");
                 lane.0.push((request.uri().to_string(), auth));
                 let to = [("location", "http://127.0.0.1:9/no-redirect")];
                 let status = StatusCode::from_u16(lane.1).unwrap();
@@ -1004,6 +1050,7 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             json!(42),
             json!("http://example.com:8500/v1"),
             json!("http://localhost/v1"),
+            json!(format!("http://localhost:+{backend}/v1")),
             json!(format!("https://127.0.0.1:{backend}/v1")),
             json!(format!("http://127.0.0.1:{own}/v1")),
             json!(format!("http://token@127.0.0.1:{backend}/v1")),
@@ -1049,12 +1096,19 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
             .unwrap_err()
             .contains("cannot listen"));
         drop(held);
-        let app = bench.app.clone();
-        let server = tokio::spawn(async move { main(&app).await });
+        let start_server = || {
+            let app = bench.app.clone();
+            tokio::spawn(async move { main(&app).await })
+        };
+        let mut server = start_server();
         let url = format!("http://{host}:{port}/health");
         let start = Instant::now();
         while http::get(url.as_str()).send().await.is_err() {
-            assert!(start.elapsed().as_secs() < 10 && !server.is_finished());
+            assert!(start.elapsed().as_secs() < 30, "{server:?}");
+            // A child that another test has forked and not yet replaced holds the old listener for a moment.
+            if server.is_finished() {
+                server = start_server();
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         server.abort();
