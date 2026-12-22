@@ -17587,6 +17587,7 @@ tests/test-portal-glass-ssot-parity.py			1	7	eec5f47b1494	STAY	local-scoped		0		
 tests/test-portal-glass-ssot-parity.py			3	28	f174dd060dc2	STAY	ai-header		0				0
 tests/test-portal-glass-ssot-parity.py			1	10	fa4e51d75f7d	STAY	local-scoped		0				0
 tests/test-portal-glass-ssot-parity.py			1	4	ffa09ad49f1c	STAY	local-scoped		0				0
+tests/test-portal-glass-ssot-parity.py			1	10	fff51e6d20bf	STAY	inline-scoped		0				0
 tests/test-portal-home.sh			1	14	09fa1f802d82	STAY	local-scoped		0				0
 tests/test-portal-home.sh			4	65	5e4f28783357	STAY	ai-header		0				0
 tests/test-portal-login-session.py			1	17	4d27f42d7fba	STAY	local-scoped		0				0
