@@ -813,7 +813,9 @@ mod tests {
         let own = || Ok(fs::read_to_string(root.join(SSOT))?.parse()?);
         let load = || config.map_or_else(own, |config| Ok(config.clone()));
         let home = checkout();
-        let done = audit(root, &home, None, strict, load, &mut out, &mut err);
+        // With the shipped file its own ceiling must not hide a finding.
+        let ceiling = config.map(|_| 0);
+        let done = audit(root, &home, ceiling, strict, load, &mut out, &mut err);
         out.extend(err);
         let mut text = String::from_utf8(out).unwrap();
         let code = done.unwrap_or_else(|error| {
