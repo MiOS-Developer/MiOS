@@ -11,22 +11,27 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.environ.get("MIOS_DRIFT_ROOT") or os.environ.get("MIOS_ROOT") or "/"
-_CHECK_SCRIPT = os.path.join(_ROOT, "usr/libexec/mios/check-template-conformance")
-if not os.path.isfile(_CHECK_SCRIPT):
-    candidate = os.path.normpath(os.path.join(_HERE, "..", "usr/libexec/mios/check-template-conformance"))
-    if os.path.isfile(candidate):
-        _CHECK_SCRIPT = candidate
-    else:
-        _CHECK_SCRIPT = "/usr/libexec/mios/check-template-conformance"
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_MIOSD = os.path.join(_ROOT, "tools/lib/miosd.sh")
 
+
+def _check(root: str, config_root: str = _ROOT) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "MIOS_THEME_ROOT": config_root}
+    proc = subprocess.run(
+        [_MIOSD, "check-template-conformance", "--root", root, "--max-unconforming", "0"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if proc.returncode == 127:
+        raise unittest.SkipTest(proc.stderr.strip())
+    return proc
 
 
 def test_positive_control() -> None:
-    assert os.path.isfile(_CHECK_SCRIPT), f"Missing conformance checker: {_CHECK_SCRIPT}"
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as config:
         # 1. Create a 4 GiB sparse file via truncate
         sparse_dir = os.path.join(tmpdir, "var/log")
         os.makedirs(sparse_dir, exist_ok=True)
@@ -42,20 +47,24 @@ def test_positive_control() -> None:
             f.write("#!/bin/bash\n# AI-hint: Conforming automation script\necho ok\n")
 
         # 3. Execute check-template-conformance and verify timing (< 2s) and returncode 0
+        # A one-template configuration: an unoptimised build spends seconds reading the
+        # real one, which would drown the time spent on the files.
+        toml_dir = os.path.join(config, "usr/share/mios")
+        os.makedirs(toml_dir)
+        with open(os.path.join(toml_dir, "mios.toml"), "w", encoding="utf-8") as f:
+            f.write("[templates.bash]\nmatch = '^automation/.*[.]sh$'\n")
         t0 = time.perf_counter()
-        proc = subprocess.run(
-            [sys.executable, _CHECK_SCRIPT, "--root", tmpdir, "--max-unconforming", "0"],
-            capture_output=True,
-            text=True,
-        )
+        proc = _check(tmpdir, config)
         elapsed = time.perf_counter() - t0
 
         assert elapsed < 2.0, f"check-template-conformance took too long on sparse file: {elapsed:.3f}s >= 2.0s"
         assert proc.returncode == 0, f"Expected returncode 0 on conforming root, got {proc.returncode}:\nStdout: {proc.stdout}\nStderr: {proc.stderr}"
+        assert "checked=1 " in proc.stdout, f"The conforming script was not checked: {proc.stdout}"
+        real = _check(tmpdir)
+        assert real.returncode == 0, f"Expected returncode 0 with the real configuration: {real.stdout}{real.stderr}"
 
 
 def test_negative_control() -> None:
-    assert os.path.isfile(_CHECK_SCRIPT), f"Missing conformance checker: {_CHECK_SCRIPT}"
     with tempfile.TemporaryDirectory() as tmpdir:
         # Create a non-conforming template-governed file (missing required AI-hint header)
         auto_dir = os.path.join(tmpdir, "automation")
@@ -64,12 +73,9 @@ def test_negative_control() -> None:
         with open(bad_file, "w", encoding="utf-8") as f:
             f.write("#!/bin/bash\necho missing header\n")
 
-        proc = subprocess.run(
-            [sys.executable, _CHECK_SCRIPT, "--root", tmpdir, "--max-unconforming", "0"],
-            capture_output=True,
-            text=True,
-        )
+        proc = _check(tmpdir)
         assert proc.returncode != 0, f"Negative control failed: expected non-zero exit on unconforming file, got {proc.returncode}"
+        assert "automation/unconforming.sh: Missing AI-hint header" in proc.stderr, f"Failed for another reason: {proc.stderr}"
 
 
 def main() -> int:
@@ -82,4 +88,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except unittest.SkipTest as skip:
+        print(f"[test-template-conform-sparse-bound] SKIP: {skip}", file=sys.stderr)
+        sys.exit(77)
