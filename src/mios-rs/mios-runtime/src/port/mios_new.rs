@@ -1,4 +1,569 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/mios-new
+// AI-hint: Scaffolds a new MiOS file or crate from its canonical template, with name, number and destination from [templates.*].
+// AI-related: usr/share/mios/templates/, usr/share/mios/mios.toml, usr/bin/mios
+use crate::support::{self, Outcome};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    os::unix::fs::PermissionsExt,
+    path::{Component, Path, PathBuf},
+};
+use toml::Value;
 
-pub const TOOLS: &[crate::Tool] = &[];
+pub const TOOLS: &[crate::Tool] = &[("mios-new", main)];
+
+const TEMPLATES: &str = "usr/share/mios/templates";
+const VENDOR: &str = "usr/share/mios/mios.toml";
+
+fn main(args: &[String]) -> i32 {
+    support::quiet_pipe();
+    start(args).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        1
+    })
+}
+
+fn start(args: &[String]) -> Outcome<i32> {
+    let given = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
+    let tree = tree();
+    let located = ["MIOS_TOML_ROOT", "MIOS_VENDOR_TOML", "MIOS_TOML"];
+    if located.iter().all(|name| given(name).is_none()) && !Path::new("/").join(VENDOR).exists() {
+        // The resolver would look below the working directory; an uninstalled checkout uses its own file.
+        env::set_var("MIOS_VENDOR_TOML", tree.join(VENDOR));
+    }
+    let templates =
+        given("MIOS_TEMPLATES_DIR").map_or_else(|| Path::new("/").join(TEMPLATES), PathBuf::from);
+    let templates = if templates.exists() {
+        templates
+    } else {
+        tree.join(TEMPLATES)
+    };
+    let root = given("MIOS_DRIFT_CHECK_ROOT").map_or(tree, PathBuf::from);
+    let date = given("MIOS_NEW_DATE")
+        .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    scaffold(args, &support::config()?, &root, &templates, &date)
+}
+
+/// The tree this program was started from: a checkout, or / once installed.
+fn tree() -> PathBuf {
+    let invoked = env::args_os()
+        .next()
+        .map(PathBuf::from)
+        .filter(|path| path.components().count() > 1)
+        .and_then(|path| std::path::absolute(path).ok());
+    [invoked, env::current_exe().ok()]
+        .iter()
+        .flatten()
+        .flat_map(|path| path.ancestors())
+        .find(|dir| dir.join(TEMPLATES).is_dir())
+        .unwrap_or(Path::new("/"))
+        .into()
+}
+
+/// None for a positional; else the option's letter ('?' when unknown) and its attached value.
+fn option(arg: &str) -> Option<(char, Option<&str>)> {
+    let body = arg.strip_prefix('-').filter(|body| !body.is_empty())?;
+    if let Some(long) = body.strip_prefix('-') {
+        let (key, value) = long
+            .split_once('=')
+            .map_or((long, None), |(key, value)| (key, Some(value)));
+        let known = ["list", "out", "description", "help"];
+        if let Some(name) = known.iter().find(|n| !key.is_empty() && n.starts_with(key)) {
+            return name.chars().next().map(|letter| (letter, value));
+        }
+    } else if let Some(letter) = body.chars().next().filter(|c| "odh".contains(*c)) {
+        let value = Some(&body[1..]).filter(|value| !value.is_empty());
+        return Some((letter, value.map(|v| v.strip_prefix('=').unwrap_or(v))));
+    }
+    // A plain negative number is a value; `-5e3` is not.
+    let number = body.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number = number.is_empty()
+        || number
+            .strip_prefix('.')
+            .is_some_and(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    (!body.contains(' ') && !number).then_some(('?', None))
+}
+
+fn scaffold(
+    args: &[String],
+    config: &Value,
+    root: &Path,
+    templates: &Path,
+    date: &str,
+) -> Outcome<i32> {
+    let table = |key: &str| support::at(config, key).and_then(Value::as_table);
+    let mut types: Vec<&str> = table("templates")
+        .into_iter()
+        .flat_map(|types| types.keys().map(String::as_str))
+        .filter(|name| *name != "placeholders")
+        .collect();
+    types.sort_unstable();
+
+    let (mut list, mut help, mut out, mut description) = (false, false, None, None);
+    let mut names: Vec<&str> = Vec::new();
+    let mut rest = args.iter().map(String::as_str);
+    while let Some(arg) = rest.next() {
+        match option(arg) {
+            _ if arg == "--" => names.extend(rest.by_ref()),
+            None => names.push(arg),
+            Some(('l', _)) => list = true,
+            Some(('h', _)) => help = true,
+            Some((letter @ ('o' | 'd'), attached)) => {
+                let value = attached.or_else(|| rest.next().filter(|next| option(next).is_none()));
+                let Some(value) = value else {
+                    let flag = if letter == 'o' {
+                        "-o/--out"
+                    } else {
+                        "-d/--description"
+                    };
+                    eprintln!("mios-new: error: argument {flag}: expected one argument");
+                    return Ok(2);
+                };
+                let slot = if letter == 'o' {
+                    &mut out
+                } else {
+                    &mut description
+                };
+                *slot = Some(value).filter(|value| !value.is_empty());
+            }
+            Some(_) => {}
+        }
+    }
+    if list {
+        types.iter().for_each(|name| println!("{name}"));
+        return Ok(0);
+    }
+    let (kind, name) = match names[..] {
+        [kind, name, ..] if !help && !kind.is_empty() && !name.is_empty() => (kind, name),
+        _ => {
+            println!("Usage: mios-new <type> <name> [--out <path>] [--description <desc>]");
+            println!("Types: {}", types.join(", "));
+            return Ok(i32::from(!help));
+        }
+    };
+    if !types.contains(&kind) {
+        println!("Error: '{kind}' is not a registered template type");
+        return Ok(1);
+    }
+    let template = templates.join(kind);
+    if !template.exists() {
+        println!(
+            "Error: Template for '{kind}' not found at {}",
+            template.display()
+        );
+        return Ok(1);
+    }
+
+    let entry = support::at(config, &format!("templates.{kind}"));
+    let dest = out
+        .map(PathBuf::from)
+        .or_else(|| destination(name, entry?, root))
+        .map(|path| abspath(&path));
+    let declared = table("templates.placeholders");
+    let render = |source: &Path, dest: Option<&Path>| -> Outcome<String> {
+        let text = fs::read_to_string(source).map_err(at(source))?;
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        // These go in before the description, so its own {{date}} and {{path}} get declared defaults.
+        let mut own = vec![("date", date.to_owned())];
+        if let Some(path) = dest {
+            let within = path
+                .strip_prefix(abspath(root))
+                .map(|rel| Path::new("/").join(rel));
+            own.push((
+                "path",
+                within.as_deref().unwrap_or(path).display().to_string(),
+            ));
+        }
+        let mut tokens = tokens(kind, name, description, dest);
+        tokens.splice(2..2, own); // after name and PascalName
+        fill(text, &tokens, declared, kind)
+    };
+
+    if template.is_dir() {
+        let dest = dest.unwrap_or_else(|| abspath(&root.join("tools/native").join(name)));
+        let mut pending = vec![(template, dest.clone())];
+        while let Some((from, to)) = pending.pop() {
+            fs::create_dir_all(&to).map_err(at(&to))?;
+            for item in fs::read_dir(&from).map_err(at(&from))? {
+                let item = item?;
+                let (source, target) = (item.path(), to.join(item.file_name()));
+                if item.file_type()?.is_dir() {
+                    pending.push((source, target));
+                } else if !source.is_dir() {
+                    if target.exists() && out.is_none() {
+                        println!("Error: Target file already exists at {}", target.display());
+                        return Ok(1);
+                    }
+                    fs::write(&target, render(&source, None)?).map_err(at(&target))?;
+                }
+            }
+        }
+        println!("Scaffolded new {kind} at: {}", dest.display());
+        return Ok(0);
+    }
+
+    let rendered = render(&template, dest.as_deref())?;
+    let Some(dest) = dest else {
+        println!("{rendered}");
+        return Ok(0);
+    };
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(at(parent))?;
+    }
+    if dest.exists() && out.is_none() {
+        println!("Error: Target file already exists at {}", dest.display());
+        return Ok(1);
+    }
+    fs::write(&dest, &rendered).map_err(at(&dest))?;
+    if rendered.starts_with("#!") {
+        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+    }
+    println!("Scaffolded new {kind} at: {}", dest.display());
+    Ok(0)
+}
+
+fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |error| format!("mios-new: {}: {error}", path.display())
+}
+
+/// Absolute, with `.` and `..` resolved by name and no symlink followed.
+fn abspath(path: &Path) -> PathBuf {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let mut clean = PathBuf::new();
+    for part in full.components() {
+        if part == Component::ParentDir {
+            clean.pop();
+        } else {
+            clean.push(part);
+        }
+    }
+    clean
+}
+
+/// The digits `text` starts with.
+fn number(text: &str) -> &str {
+    &text[..text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len()]
+}
+
+/// The number of a `NNN-…` name.
+fn ordinal(text: &str) -> Option<&str> {
+    let digits = number(text);
+    (!digits.is_empty() && text[digits.len()..].starts_with('-')).then_some(digits)
+}
+
+/// Where [templates.<type>] puts `name`; None prints the scaffold instead.
+fn destination(name: &str, entry: &Value, root: &Path) -> Option<PathBuf> {
+    let text = |key: &str| entry.get(key).and_then(Value::as_str);
+    if entry.as_table()?.is_empty() || text("emit") == Some("stdout") {
+        return None;
+    }
+    if let Some(fixed) = text("fixed_name") {
+        return Some(root.join(fixed));
+    }
+    let dir = root.join(text("dest_dir").unwrap_or("."));
+    if text("emit") == Some("directory") {
+        return Some(dir.join(name));
+    }
+    let mut name = name.to_owned();
+    let prefix = text("name_prefix").unwrap_or_default();
+    // An all-digit prefix is a seed: it numbers a name the caller did not number.
+    match ordinal(prefix).filter(|seed| seed.len() + 1 == prefix.len()) {
+        Some(_) if ordinal(&name).is_some() => {}
+        Some(seed) => {
+            let width = seed.len();
+            let next = entry.get("name_ordinal_next").and_then(Value::as_bool);
+            name = if next == Some(true) {
+                format!("{:0width$}-{name}", next_ordinal(&dir, width))
+            } else {
+                format!("{prefix}{name}")
+            };
+        }
+        None if !name.starts_with(prefix) => name.insert_str(0, prefix),
+        None => {}
+    }
+    let suffix = text("name_suffix").unwrap_or_default();
+    if !name.ends_with(suffix) {
+        name.push_str(suffix);
+    }
+    Some(dir.join(name))
+}
+
+/// The lowest number no `width`-digit entry of `dir` uses; an unreadable `dir` uses none.
+fn next_ordinal(dir: &Path, width: usize) -> u64 {
+    let used: BTreeSet<u64> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            ordinal(&name)
+                .filter(|digits| digits.len() == width)?
+                .parse()
+                .ok()
+        })
+        .collect();
+    (1..).find(|n| !used.contains(n)).unwrap_or(1)
+}
+
+/// First letter upper, the rest lower.
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first
+            .to_uppercase()
+            .chain(chars.as_str().to_lowercase().chars())
+            .collect()
+    })
+}
+
+fn tokens(
+    kind: &str,
+    name: &str,
+    description: Option<&str>,
+    dest: Option<&Path>,
+) -> Vec<(&'static str, String)> {
+    let mut tokens = vec![
+        ("name", name.to_owned()),
+        (
+            "PascalName",
+            name.split(['-', '_']).map(capitalize).collect(),
+        ),
+    ];
+    let mut description = description.map(str::to_owned);
+    match kind {
+        "adr" => {
+            let own = number(name);
+            let file = dest
+                .and_then(Path::file_name)
+                .and_then(|file| file.to_str());
+            let id = Some(own)
+                .filter(|own| !own.is_empty())
+                .or_else(|| ordinal(file?))
+                .unwrap_or("0000");
+            let title = name[own.len()..]
+                .trim_matches(['-', '_', ' '])
+                .replace(['-', '_'], " ");
+            tokens.extend([
+                ("id", id.to_owned()),
+                ("title", capitalize(&title)),
+                ("status", "accepted".into()),
+            ]);
+        }
+        "drift-check" => {
+            tokens.push(("id", "99".into()));
+            description.get_or_insert_with(|| format!("static check for {name}"));
+        }
+        "quadlet" => tokens.extend([
+            ("image", format!("docker.io/library/{name}:latest")),
+            ("uid", "1000".into()),
+            ("gid", "1000".into()),
+        ]),
+        "roadmap-ws" => {
+            tokens.extend([
+                ("id", name.to_uppercase()),
+                ("title", capitalize(&name.replace('-', " "))),
+                ("theme", "OS-Image & Build".into()),
+                ("status", "proposed".into()),
+                ("priority", "P2".into()),
+                ("task_title", format!("Task 1 for {name}")),
+                ("task_id", "999".into()),
+            ]);
+            description.get_or_insert_with(|| format!("Description of {name}"));
+        }
+        _ => {}
+    }
+    tokens.extend(description.map(|text| ("description", text)));
+    tokens
+}
+
+/// Put `tokens` in, then each still-open token's declared default; an undeclared token is refused.
+fn fill(
+    mut text: String,
+    tokens: &[(&str, String)],
+    declared: Option<&toml::Table>,
+    kind: &str,
+) -> Outcome<String> {
+    for (token, value) in tokens {
+        text = text.replace(&format!("{{{{{token}}}}}"), value);
+    }
+    let open = regex::Regex::new(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")?;
+    let mut unknown = BTreeSet::new();
+    let filled = open.replace_all(&text, |found: &regex::Captures| {
+        match declared.and_then(|declared| declared.get(&found[1])) {
+            Some(Value::String(value)) => value.clone(),
+            Some(Value::Boolean(value)) => if *value { "True" } else { "False" }.into(),
+            Some(Value::Float(value)) => support::float_repr(*value),
+            Some(value) => value.to_string(),
+            None => {
+                unknown.insert(found[0].to_owned());
+                String::new()
+            }
+        }
+    });
+    if unknown.is_empty() {
+        return Ok(filled.into_owned());
+    }
+    let unknown: Vec<_> = unknown.into_iter().collect();
+    Err(format!(
+        "Error: template '{kind}' uses undeclared placeholder(s) {}; declare them in [templates.placeholders]",
+        unknown.join(", ")
+    )
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = r##"
+[templates.placeholders]
+uid = 1000
+date = "mock"
+on = true
+title = "Mock Title"
+[templates.adr]
+dest_dir = "adr"
+name_prefix = "0001-"
+name_ordinal_next = true
+name_suffix = ".md"
+[templates.automation-step]
+dest_dir = "automation"
+name_prefix = "99-"
+name_suffix = ".sh"
+[templates.python-tool]
+dest_dir = "bin"
+name_prefix = "mios-"
+name_suffix = ".py"
+[templates.drift-check]
+emit = "stdout"
+[templates.rust-crate]
+dest_dir = "native"
+emit = "directory"
+"##;
+
+    fn new(root: &Path, args: &[&str]) -> Outcome<i32> {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let config = toml::from_str(CONFIG)?;
+        scaffold(&args, &config, root, &root.join("t"), "2026-01-02")
+    }
+
+    fn fixture(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = dir.path().join("t").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_numbered_type_takes_the_first_free_number_and_says_so_inside() {
+        let dir = fixture(&[(
+            "adr",
+            "{{id}}|{{title}}|{{status}}|{{date}}|{{path}}|{{uid}}\r\n",
+        )]);
+        let read = |name: &str| fs::read_to_string(dir.path().join("adr").join(name)).unwrap();
+        assert_eq!(new(dir.path(), &["adr", "0002-taken"]).unwrap(), 0);
+        assert_eq!(new(dir.path(), &["adr", "My_New-thing"]).unwrap(), 0);
+        assert_eq!(
+            new(dir.path(), &["adr", "--desc=q", "-z", "--", "-y"]).unwrap(),
+            0
+        );
+        assert_eq!(
+            read("0001-My_New-thing.md"),
+            "0001|My new thing|accepted|2026-01-02|/adr/0001-My_New-thing.md|1000\n"
+        );
+        assert_eq!(
+            read("0002-taken.md"),
+            "0002|Taken|accepted|2026-01-02|/adr/0002-taken.md|1000\n"
+        );
+        assert_eq!(
+            read("0003--y.md"),
+            "0003|Y|accepted|2026-01-02|/adr/0003--y.md|1000\n"
+        );
+        // A token inside the description gets its declared default, not this run's value.
+        fs::write(
+            dir.path().join("t/drift-check"),
+            "{{date}} {{description}} {{on}}",
+        )
+        .unwrap();
+        let out = dir.path().join("d");
+        let args = [
+            "drift-check",
+            "x",
+            "-d",
+            "{{date}}",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        assert_eq!(new(dir.path(), &args).unwrap(), 0);
+        assert_eq!(fs::read_to_string(&out).unwrap(), "2026-01-02 mock True");
+        // An existing file is refused unless --out names it.
+        assert_eq!(new(dir.path(), &["adr", "0002-taken"]).unwrap(), 1);
+        let out = dir.path().join("x/../adr/0002-taken.md");
+        assert_eq!(
+            new(dir.path(), &["-o", out.to_str().unwrap(), "adr", "5-b"]).unwrap(),
+            0
+        );
+        assert!(read("0002-taken.md").starts_with("5|B|"));
+    }
+
+    #[test]
+    fn names_follow_the_type_and_a_script_is_executable() {
+        let dir = fixture(&[
+            ("python-tool", "#!/x\n"),
+            ("automation-step", "{{PascalName}}"),
+        ]);
+        for args in [
+            ["python-tool", "w"],
+            ["automation-step", "a_bC-d"],
+            ["automation-step", "45-m"],
+        ] {
+            assert_eq!(new(dir.path(), &args).unwrap(), 0);
+        }
+        let mode = fs::metadata(dir.path().join("bin/mios-w.py"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+        let step = fs::read_to_string(dir.path().join("automation/99-a_bC-d.sh")).unwrap();
+        assert_eq!(step, "ABcD");
+        assert!(dir.path().join("automation/45-m.sh").is_file());
+    }
+
+    #[test]
+    fn a_crate_is_copied_whole_and_never_over_another() {
+        let dir = fixture(&[
+            ("rust-crate/Cargo.toml", "{{name}}"),
+            ("rust-crate/src/main.rs", "m"),
+        ]);
+        assert_eq!(new(dir.path(), &["rust-crate", "k"]).unwrap(), 0);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("native/k/Cargo.toml")).unwrap(),
+            "k"
+        );
+        assert!(dir.path().join("native/k/src/main.rs").is_file());
+        assert_eq!(new(dir.path(), &["rust-crate", "k"]).unwrap(), 1);
+    }
+
+    #[test]
+    fn refusals_write_nothing() {
+        let dir = fixture(&[("adr", "{{zz}} {{nope}} {{zz}}")]);
+        assert_eq!(
+            new(dir.path(), &["adr", "x"]).unwrap_err().to_string(),
+            "Error: template 'adr' uses undeclared placeholder(s) {{nope}}, {{zz}}; declare them in [templates.placeholders]"
+        );
+        assert!(!dir.path().join("adr").exists());
+        for (args, code) in [
+            (&["adr"][..], 1),
+            (&["--help"], 0),
+            (&["placeholders", "x"], 1),
+            (&["python-tool", "x"], 1),
+            (&["adr", "x", "-d", "-foo"], 2),
+            (&["adr", "x", "-d", "-5e3"], 2),
+            (&["adr", "x", "--out"], 2),
+        ] {
+            assert_eq!(new(dir.path(), args).unwrap(), code, "{args:?}");
+        }
+    }
+}
