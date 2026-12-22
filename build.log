@@ -1,5 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:23:08Z ===
-help: to inherit `workspace.lints, add:
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:23:53Z ===
    |
 13 ~ [dependencies]
 14 + [lints]
@@ -299,3 +298,4 @@ warning: /build/tools/native/mios-fanctl/Cargo.toml: file `/build/tools/native/m
 warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
    Compiling mios-config v0.3.0 (/build/src/mios-rs/mios-config)
+   Compiling miosd v0.3.0 (/build/src/mios-rs/miosd)
