@@ -2,7 +2,7 @@
 // AI-related: usr/bin/mios
 use super::common::*;
 use crate::obj;
-use mios_resolver::{emit, expand, names};
+use mios_resolver::{db_overlay, emit, expand, layers, names, ports};
 use mios_runtime::support::{self, Json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,6 +14,7 @@ use std::{
         unix::{
             fs::{OpenOptionsExt, PermissionsExt},
             net::UnixStream,
+            process::CommandExt,
         },
     },
     path::{Path, PathBuf},
@@ -29,6 +30,9 @@ const LIB: &str = "/usr/lib/mios";
 const LIBEXEC: &str = "/usr/libexec/mios/tools";
 /// The most one event, header block or error page may hold.
 const HELD_MAX: usize = 64 << 20;
+const TOO_LARGE: &str = "ValueError: the gateway's response is too large";
+/// The most of a request one line of curl's settings holds; curl refuses a line over 10 MB.
+const LINE_MAX: usize = 1 << 20;
 
 /// The [ai] table and every export, with this process's MIOS_* inputs laid over them.
 pub struct AiConfig {
@@ -37,9 +41,21 @@ pub struct AiConfig {
     pub exports: BTreeMap<String, String>,
 }
 
+/// These layers merged. As in Python, one that is broken or that this account may not read
+/// (a host's file of secrets is root's and the services') is left out, not an error.
+fn usable_layers(mut paths: Vec<PathBuf>) -> Option<toml::Value> {
+    if let Ok((merged, _)) = layers::merge_readable_layer_files(&paths) {
+        return Some(merged);
+    }
+    paths.retain(|path| layers::merge_layer_files(&[path]).is_ok());
+    layers::merge_layer_files(&paths).ok()
+}
+
 pub fn ai_configuration() -> Res<AiConfig> {
     let resolve = || {
-        let mut merged = support::config().ok()?;
+        let mut merged = usable_layers(layers::resolve_layer_paths(None))?;
+        db_overlay::maybe_apply_db_overlay(&mut merged, false);
+        ports::derive_ports(&mut merged);
         names::overlay_inputs(&mut merged, |name| std::env::var(name).ok()).ok()?;
         let offset = mios_resolver::stack_offset_of(&merged);
         let mut exports = emit::build_exports_map(&merged, offset);
@@ -174,8 +190,10 @@ impl AiConfig {
 
     fn retries(&self) -> Res<u32> {
         let count = match self.limit("max_retries")? {
-            Json::Int(count) => u32::try_from(count).ok(),
-            Json::Str(count) if matches("[0-9]+", &count) => count.parse().ok(),
+            Json::Int(count) if count >= 0 => Some(u32::try_from(count).unwrap_or(u32::MAX)),
+            Json::Str(count) if matches("[0-9]+", &count) => {
+                Some(count.parse().unwrap_or(u32::MAX))
+            }
             _ => None,
         };
         count.ok_or_else(|| "ai.cli.max_retries must be a non-negative integer".into())
@@ -267,14 +285,15 @@ fn hermes_urls(exports: &BTreeMap<String, String>) -> [String; 3] {
     ]
 }
 
-fn setting(name: &str, default: usize) -> usize {
-    env(name)
+fn whole(value: Option<String>, default: i64) -> i64 {
+    value
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(default)
 }
 /// The end of ROWS a session keeps and replays; a setting of 0 keeps them all.
 fn recent(rows: &[Json]) -> &[Json] {
-    let keep = setting("MIOS_CLI_SESSION_TURNS", 12) * 2;
+    let turns = usize::try_from(whole(env("MIOS_CLI_SESSION_TURNS"), 12)).unwrap_or(12);
+    let keep = turns.saturating_mul(2);
     let cut = if keep == 0 {
         0
     } else {
@@ -323,17 +342,17 @@ fn session_path() -> PathBuf {
 }
 
 /// This terminal's conversation id, its recent turns and the last launched app. A gap
-/// longer than the TTL starts a new conversation.
+/// longer than the TTL starts a new conversation, and a negative TTL always does.
 pub fn load_session() -> Json {
-    load_from(&session_path())
+    load_from(&session_path(), whole(env("MIOS_CLI_SESSION_TTL"), 1800))
 }
-fn load_from(path: &Path) -> Json {
+fn load_from(path: &Path, ttl: i64) -> Json {
     let held = fs::read_to_string(path)
         .ok()
         .and_then(|text| Json::parse(&text).ok())
         .unwrap_or(Json::Null);
     let last = held.get("updated").and_then(Json::number).unwrap_or(0.0);
-    let fresh = now() - last <= setting("MIOS_CLI_SESSION_TTL", 1800) as f64;
+    let fresh = now() - last <= ttl as f64;
     let mut session = if fresh && held.get("id").is_some_and(Json::truthy) {
         held
     } else {
@@ -411,18 +430,31 @@ fn load_tools(dir: &Path) -> Vec<Json> {
         .filter_map(|path| {
             read(path)
                 .map_err(|e| {
-                    eprintln!(
+                    tell(&format!(
                         "[mios] WARN: skipping malformed tool {}: {e}",
                         path.display()
-                    )
+                    ))
                 })
                 .ok()
         })
         .collect()
 }
 
+/// The JSON text a tool reads for the arguments the model wrote.
+fn tool_input(given: &str) -> String {
+    match given {
+        "" => "{}".into(),
+        _ => match Json::parse(given) {
+            // A longer integer than Json holds would round, so the model's own text goes.
+            Ok(_) if matches("(?s).*[0-9]{19}.*", given) => given.trim().into(),
+            Ok(args) => args.dumps(false, true),
+            Err(_) => obj! { "_raw" => given }.dumps(false, true),
+        },
+    }
+}
+
 /// Run one local tool; what it printed, or a JSON object saying why there is no result.
-fn dispatch_tool(dir: &Path, name: &str, args: &Json) -> Res<String> {
+fn dispatch_tool(dir: &Path, name: &str, input: &str) -> Res<String> {
     let exe = dir.join(name);
     // The model wrote NAME: it picks a tool here, never a path elsewhere.
     if name.contains('/') || !executable(&exe) {
@@ -432,7 +464,6 @@ fn dispatch_tool(dir: &Path, name: &str, args: &Json) -> Res<String> {
         }
         .dumps(false, true));
     }
-    let input = args.dumps(false, true);
     let done = match capture(
         Command::new(exe),
         Some(input.as_bytes()),
@@ -638,7 +669,7 @@ impl Transfer<'_> {
                 Ok(size) => {
                     self.held.extend_from_slice(&bytes[..size]);
                     if self.held.len() > HELD_MAX {
-                        return fail("ValueError: the gateway's response is too large");
+                        return fail(TOO_LARGE);
                     }
                     return Ok(true);
                 }
@@ -670,7 +701,11 @@ impl Transfer<'_> {
             let status = first.split(' ').nth(1).and_then(|code| code.parse().ok());
             let status = status.ok_or("connection lost")?;
             let mut headers = BTreeMap::new();
-            while let Some(line) = self.line()?.filter(|line| !line.is_empty()) {
+            loop {
+                let line = self.line()?.ok_or("connection lost")?;
+                if line.is_empty() {
+                    break;
+                }
                 if let Some((name, value)) = line.split_once(':') {
                     headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
                 }
@@ -687,11 +722,16 @@ impl Transfer<'_> {
     /// The data of the next server-sent event.
     fn event(&mut self) -> Res<Option<String>> {
         let mut data: Vec<String> = vec![];
+        let mut size = 0;
         while let Some(line) = self.line()? {
             if line.is_empty() && !data.is_empty() {
                 return Ok(Some(data.join("\n")));
             }
             if let Some(value) = line.strip_prefix("data:") {
+                size += value.len();
+                if size > HELD_MAX {
+                    return fail(TOO_LARGE);
+                }
                 data.push(value.strip_prefix(' ').unwrap_or(value).into());
             }
         }
@@ -704,16 +744,34 @@ impl Gateway {
     /// so neither reaches the process list or a file.
     fn send<'a>(&self, body: &str, stop: &'a AtomicBool) -> Res<Transfer<'a>> {
         let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
-        let settings = format!(
+        let mut settings = format!(
             "url = \"{}/chat/completions\"\nheader = \"Authorization: Bearer {}\"\n\
              header = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n\
-             header = \"x-mios-reasoning-ok: true\"\nheader = \"Expect:\"\ndata-raw = \"{}\"\n",
+             header = \"x-mios-reasoning-ok: true\"\nheader = \"Expect:\"\n",
             quoted(self.endpoint.strip_suffix('/').unwrap_or(&self.endpoint)),
             quoted(&self.key),
-            quoted(body),
         );
+        for piece in pieces(body) {
+            settings.push_str(&format!("json = \"{}\"\n", quoted(&piece)));
+        }
         let (pipe, theirs) = UnixStream::pair()?;
-        let mut child = Command::new("curl")
+        let mut curl = Command::new("curl");
+        if let Some(proxy) = capital_proxy(env) {
+            curl.env("http_proxy", proxy);
+        }
+        let parent = std::process::id();
+        // SAFETY: prctl and getppid are async-signal-safe and touch no memory of ours.
+        unsafe {
+            // However this program ends, the gateway sees it hang up and stops working.
+            curl.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                if libc::getppid() as u32 != parent {
+                    return Err(ErrorKind::BrokenPipe.into());
+                }
+                Ok(())
+            });
+        }
+        let mut child = curl
             .args([
                 "-q",
                 "-sNig",
@@ -791,6 +849,29 @@ impl Gateway {
     }
 }
 
+/// HTTP_PROXY, when only that spelling is set: Python's client took both, curl does not.
+fn capital_proxy(given: impl Fn(&str) -> Option<String>) -> Option<String> {
+    given("HTTP_PROXY").filter(|_| given("http_proxy").is_none())
+}
+
+/// The JSON text BODY in the pieces curl joins again. One that began with @ would name a
+/// file to curl, so each @ goes as its escape.
+fn pieces(body: &str) -> Vec<String> {
+    let body = body.replace('@', "\\u0040");
+    let mut pieces = vec![];
+    let mut rest = body.as_str();
+    while !rest.is_empty() {
+        let mut end = rest.len().min(LINE_MAX);
+        while !rest.is_char_boundary(end) {
+            end += 1;
+        }
+        let (piece, after) = rest.split_at(end);
+        pieces.push(piece.to_owned());
+        rest = after;
+    }
+    pieces
+}
+
 fn status_error(status: u16, page: &[u8]) -> String {
     let kind = match status {
         400 => "BadRequestError",
@@ -855,6 +936,18 @@ fn add_entries(list: &mut Json, entries: &[Json]) {
     }
 }
 
+fn print(out: &mut dyn Write, text: &str) -> Res<()> {
+    let done = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    done.map_err(|error| match error.kind() {
+        ErrorKind::BrokenPipe => "BrokenPipeError: [Errno 32] Broken pipe".into(),
+        _ => Fail::Other(format!("OSError: {error}")),
+    })
+}
+/// A line for the person; whoever closed stderr does without it.
+fn tell(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 /// One turn's whole message and why it ended; its text goes to OUT and ANSWER as it comes.
 fn read_turn(
     transfer: &mut Transfer,
@@ -876,11 +969,11 @@ fn read_turn(
         };
         let chunk = Json::parse(&data).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))?;
         if let Some(error) = chunk.get("error").filter(|error| error.truthy()) {
-            let said = error.get("message").and_then(Json::as_str);
-            return fail(format!(
-                "APIError: {}",
-                said.unwrap_or("An error occurred during streaming")
-            ));
+            let said = match error.s("message") {
+                "" => "An error occurred during streaming",
+                said => said,
+            };
+            return fail(format!("APIError: {said}"));
         }
         let choice = chunk.list("choices").first().unwrap_or(&Json::Null);
         let delta = choice.get("delta").unwrap_or(&Json::Null);
@@ -893,8 +986,7 @@ fn read_turn(
         }
         if let Some(Json::Str(text)) = delta.get("content") {
             view.pause();
-            out.write_all(text.as_bytes())?;
-            out.flush()?;
+            print(out, text)?;
             answer.push_str(text);
         }
         accumulate(&mut message, delta);
@@ -939,7 +1031,7 @@ fn chat_streaming(
                     .map_or("None".into(), |reason| format!("'{reason}'"));
                 return fail(format!("RuntimeError: Gateway stream ended without a completed assistant answer (finish_reason={reason})"));
             }
-            out.write_all(b"\n")?;
+            print(out, "\n")?;
             return Ok(answer);
         }
         if reason.as_str() != Some("tool_calls") {
@@ -960,13 +1052,9 @@ fn chat_streaming(
                 Some(function) => (function.s("name"), function.s("arguments")),
                 None => ("", ""),
             };
-            let args = match given {
-                "" => Json::Dict(vec![]),
-                _ => Json::parse(given).unwrap_or_else(|_| obj! { "_raw" => given }),
-            };
-            writeln!(out, "\n[tool] {name}({})", args.dumps(false, true))?;
-            out.flush()?;
-            let result = dispatch_tool(tool_dir, name, &args)?;
+            let input = tool_input(given);
+            print(out, &format!("\n[tool] {name}({input})\n"))?;
+            let result = dispatch_tool(tool_dir, name, &input)?;
             if stop.load(Ordering::Relaxed) {
                 return fail("KeyboardInterrupt");
             }
@@ -1038,7 +1126,7 @@ pub fn chat_main(args: &[String]) -> i32 {
         }
         Some("--json") => {
             if words.len() < 3 {
-                eprintln!("mios --json requires <schema-name> <prompt>");
+                tell("mios --json requires <schema-name> <prompt>");
                 return 2;
             }
             let path = format!("{LIB}/schemas/{}.schema.json", words[1]);
@@ -1047,7 +1135,7 @@ pub fn chat_main(args: &[String]) -> i32 {
                 .and_then(|text| Json::parse(&text).ok())
                 .filter(Json::truthy);
             if schema.is_none() {
-                eprintln!("mios: schema '{}' not found at {path}", words[1]);
+                tell(&format!("mios: schema '{}' not found at {path}", words[1]));
                 return 2;
             }
             words = &words[2..];
@@ -1057,7 +1145,7 @@ pub fn chat_main(args: &[String]) -> i32 {
     let prompt = words.join(" ");
     let prompt = prompt.trim();
     if prompt.is_empty() {
-        eprintln!("mios: empty prompt");
+        tell("mios: empty prompt");
         return 2;
     }
 
@@ -1066,7 +1154,7 @@ pub fn chat_main(args: &[String]) -> i32 {
     let (gateway, config) = match resolved {
         Ok(resolved) => resolved,
         Err(error) => {
-            eprintln!("mios: invalid AI configuration: {error}");
+            tell(&format!("mios: invalid AI configuration: {error}"));
             return 2;
         }
     };
@@ -1110,8 +1198,10 @@ pub fn chat_main(args: &[String]) -> i32 {
     let stop = Arc::new(AtomicBool::new(false));
     // The first Ctrl-C ends the answer, a second one the program.
     let sigint = signal_hook::consts::SIGINT;
-    let _ = signal_hook::flag::register_conditional_default(sigint, stop.clone());
-    let _ = signal_hook::flag::register(sigint, stop.clone());
+    if !ignored(sigint) {
+        let _ = signal_hook::flag::register_conditional_default(sigint, stop.clone());
+        let _ = signal_hook::flag::register(sigint, stop.clone());
+    }
     let answered = chat_streaming(
         &gateway,
         &request,
@@ -1136,16 +1226,26 @@ pub fn chat_main(args: &[String]) -> i32 {
             0
         }
         Err(_) if stop.load(Ordering::Relaxed) => {
-            eprintln!("\nmios: interrupted");
+            tell("\nmios: interrupted");
             130
         }
         Err(error) => {
-            eprintln!(
+            tell(&format!(
                 "\nmios: {error}\n  endpoint: {}\n  model: {}",
                 gateway.endpoint, gateway.model
-            );
+            ));
             1
         }
+    }
+}
+
+/// Whether this process was started with SIGNAL ignored, as a shell starts a background job.
+fn ignored(signal: i32) -> bool {
+    let mut held = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action only reads the old one into `held`, which all zeroes already makes valid.
+    unsafe {
+        libc::sigaction(signal, std::ptr::null(), held.as_mut_ptr());
+        held.assume_init().sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -1321,7 +1421,7 @@ mod tests {
         let tool = dir.path().join("bad");
         fs::write(&tool, "#!/bin/sh\necho o; echo e >&2; exit 3\n").unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        let run = |name: &str| dispatch_tool(dir.path(), name, &obj! {}).unwrap();
+        let run = |name: &str| dispatch_tool(dir.path(), name, "{}").unwrap();
         assert_eq!(
             run("bad"),
             r#"{"error": "tool 'bad' exited 3", "stderr": "e", "stdout": "o"}"#
@@ -1329,6 +1429,15 @@ mod tests {
         for name in ["none", "../bad", "/bin/sh"] {
             assert!(run(name).contains("not implemented at"), "{name}");
         }
+    }
+
+    #[test]
+    fn a_tool_reads_the_numbers_the_model_wrote() {
+        let long = "{\"id\": 18446744073709551615}";
+        assert_eq!(tool_input(long), long);
+        assert_eq!(tool_input("{\"é\":1e2}"), "{\"\\u00e9\": 100.0}");
+        assert_eq!(tool_input(""), "{}");
+        assert_eq!(tool_input("{x"), "{\"_raw\": \"{x\"}");
     }
 
     #[test]
@@ -1346,6 +1455,14 @@ mod tests {
         assert!(failure(vec![ok(says("par") + &ends("length"))]).starts_with("LengthFinish"));
         let broke = "data: {\"error\": {\"message\": \"it broke\"}}\n\n";
         assert_eq!(failure(vec![ok(broke.into())]), "APIError: it broke");
+        assert_eq!(
+            failure(vec![ok(broke.replace("it broke", ""))]),
+            "APIError: An error occurred during streaming"
+        );
+        assert_eq!(
+            failure(vec!["HTTP/1.1 200 OK\r\ncontent-type: text".into()]),
+            "APIConnectionError: Connection error."
+        );
         let begun = |rest| format!("HTTP/1.1 200 OK\r\n{rest}\r\n\r\n{}", says("Part"));
         assert_eq!(
             failure(vec![begun("content-length: 9999")]),
@@ -1380,10 +1497,69 @@ mod tests {
     }
 
     #[test]
+    fn a_request_longer_than_a_line_of_curls_settings_arrives_whole() {
+        let body = obj! { "a" => format!("{}é\\\"", "@x".repeat(LINE_MAX)), "b" => "@@" };
+        let long = body.compact(false, true);
+        assert!(pieces(&long).len() > 5 && pieces("@").concat() == "\\u0040");
+        assert!(pieces(&"é".repeat(LINE_MAX)).concat().len() == LINE_MAX * 2);
+        let (mut gateway, seen) = serve(vec![ok(ends("stop"))]);
+        gateway.timeout = Duration::from_secs(20);
+        assert!(gateway.ask(&long, &AtomicBool::new(false)).is_ok());
+        assert!(seen.join().unwrap() == [body]);
+    }
+
+    #[test]
+    fn the_gateway_sees_a_program_that_was_killed_hang_up() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut gateway, _) = serve(vec![]);
+        gateway.endpoint = format!("http://{}", server.local_addr().unwrap());
+        let (met, wait) = std::sync::mpsc::channel();
+        // A killed program runs no destructor, and its thread is gone.
+        let asker = std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            std::mem::forget(gateway.send("{}", &stop).unwrap());
+            wait.recv().unwrap();
+        });
+        let (mut link, _) = server.accept().unwrap();
+        met.send(()).unwrap();
+        asker.join().unwrap();
+        link.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        link.read_to_end(&mut vec![]).unwrap();
+    }
+
+    #[test]
+    fn a_layer_nobody_can_use_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["vendor", "broken", "user"].map(|name| dir.path().join(name));
+        fs::write(&paths[0], "[ai]\nmodel = 'a'\nendpoint = 'b'\n").unwrap();
+        fs::write(&paths[1], "[ai\n").unwrap();
+        fs::write(&paths[2], "[ai]\nmodel = 'c'\n").unwrap();
+        let merged = usable_layers(paths.into()).unwrap();
+        assert_eq!(merged["ai"]["model"].as_str(), Some("c"));
+        assert_eq!(merged["ai"]["endpoint"].as_str(), Some("b"));
+    }
+
+    #[test]
+    fn a_proxy_in_capitals_counts_unless_the_small_one_is_set() {
+        let given = |names: &'static [&str]| {
+            move |name: &str| names.contains(&name).then(|| name.to_owned())
+        };
+        let capital = Some("HTTP_PROXY".to_owned());
+        assert_eq!(capital_proxy(given(&["HTTP_PROXY"])), capital);
+        assert_eq!(capital_proxy(given(&["HTTP_PROXY", "http_proxy"])), None);
+    }
+
+    #[test]
+    fn a_background_job_keeps_ignoring_the_terminal() {
+        // Rust starts every program with SIGPIPE ignored.
+        assert!(ignored(libc::SIGPIPE) && !ignored(libc::SIGWINCH));
+    }
+
+    #[test]
     fn a_session_is_private_bounded_and_rolls_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.json");
-        let mut first = load_from(&path);
+        let mut first = load_from(&path, 1800);
         assert!(matches("mios-cli-[0-9a-f]{16}", first.s("id")));
         let rows: Vec<Json> = (0..30)
             .map(|n| obj! { "role" => "user", "content" => n })
@@ -1395,18 +1571,20 @@ mod tests {
             0o600
         );
         assert!(!path.with_extension("tmp").exists());
-        let mut again = load_from(&path);
+        let mut again = load_from(&path, 1800);
         assert_eq!(
             (again.s("id"), again.list("history").len()),
             (first.s("id"), 24)
         );
         assert_eq!(again.list("history")[0].int("content"), Some(6));
+        let ttl = whole(Some(" -1 ".into()), 1800);
+        assert_ne!(load_from(&path, ttl).s("id"), first.s("id"));
         again.put("updated", now() - 1e6);
         fs::write(&path, again.dumps(false, true)).unwrap();
-        let rolled = load_from(&path);
+        let rolled = load_from(&path, 1800);
         assert!(rolled.s("id") != first.s("id") && rolled.list("history").is_empty());
         fs::write(&path, "[1]").unwrap();
-        assert!(load_from(&path).has("last_app"));
+        assert!(load_from(&path, 1800).has("last_app"));
     }
 
     #[test]
@@ -1442,6 +1620,9 @@ mod tests {
             cli("max_retries", Json::Str("${MIOS_X}".into())).retries(),
             Ok(9)
         );
+        for many in [Json::Int(1 << 40), Json::Str("9".repeat(30))] {
+            assert_eq!(cli("max_retries", many).retries(), Ok(u32::MAX));
+        }
         for bad in [
             Json::Int(-1),
             Json::Float(1.0),
