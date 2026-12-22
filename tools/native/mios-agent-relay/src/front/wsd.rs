@@ -119,8 +119,39 @@ struct Typed {
 /// Pane, what is wrong there, and what makes this occurrence new.
 type Alert = (String, String, String);
 
+/// What the service asks of the machine around it; a test answers in its place.
+trait Host {
+    /// `-u`: without a UTF-8 locale tmux would print the glyphs these checks look for as "_".
+    fn tmux(&self, socket: &str, args: &[&str]) -> Res<String> {
+        let limit = Duration::from_secs(3);
+        output(&[&["tmux", "-u", "-L", socket], args].concat(), limit)
+    }
+    /// The workspace binding of a pane.
+    fn binding(&self, socket: &str, pane: &str) -> Res<Json> {
+        let ui = desk::human_tmux_context(Some(socket), Some(pane))?;
+        ui.ok_or_else(|| "no workspace binding".into())
+    }
+    fn workspace(&self, action: &str, ui: &Json, arguments: Json) -> Res<Json> {
+        desk::workspace_call(action, Some(ui), arguments)
+    }
+    fn chat(&self, pid: i64, cwd: &str) -> Res<Option<String>> {
+        chat(&home(), pid, cwd)
+    }
+    fn client(&self, pid: i64, kind: &str) -> Res<Option<PathBuf>> {
+        installed_client(pid, kind)
+    }
+    fn registry(&self, cwd: &str) -> Res<Json> {
+        fleet::fleet_registry_state(&fleet::fleet_registry(&obj! { "head_worktree" => cwd })?)
+    }
+}
+struct Machine;
+impl Host for Machine {}
+
 struct Service {
+    host: Box<dyn Host>,
     state: PathBuf,
+    /// Where the clients keep their queue databases.
+    queues: PathBuf,
     socket: String,
     idle_prompt: Vec<Regex>,
     busy: Vec<String>,
@@ -310,14 +341,14 @@ fn is_hint(line: &str) -> bool {
 }
 
 /// The one chat PID holds open in CWD.
-fn chat(pid: i64, cwd: &str) -> Res<Option<String>> {
+fn chat(home: &Path, pid: i64, cwd: &str) -> Res<Option<String>> {
     let proc = PathBuf::from(format!("/proc/{pid}"));
     if fs::metadata(&proc)?.uid() != uid()
         || proc.join("cwd").canonicalize()? != Path::new(cwd).canonicalize()?
     {
         return Ok(None);
     }
-    let sessions = home().join(".codex/sessions");
+    let sessions = home.join(".codex/sessions");
     let mut found: Option<String> = None;
     for link in fs::read_dir(proc.join("fd"))? {
         let Ok(path) = link?.path().canonicalize() else {
@@ -807,7 +838,9 @@ impl Service {
             return fail(bad);
         }
         Ok(Service {
+            host: Box::new(Machine),
             state: state_home.join(relative),
+            queues: env("CODEX_HOME").map_or_else(|| home().join(".codex"), PathBuf::from),
             socket: socket.into(),
             idle_prompt: prompts.iter().map(|p| regex(p)).collect::<Result<_, _>>()?,
             busy: busy.iter().map(|m| m.to_lowercase()).collect(),
@@ -840,12 +873,8 @@ impl Service {
         let line = format!("{text}\n");
         let _ = std::io::stdout().write_all(line.as_bytes());
     }
-    /// `-u`: without a UTF-8 locale tmux would print the glyphs these checks look for as "_".
     fn tm(&self, args: &[&str]) -> Res<String> {
-        output(
-            &[&["tmux", "-u", "-L", &self.socket], args].concat(),
-            Duration::from_secs(3),
-        )
+        self.host.tmux(&self.socket, args)
     }
     /// The `|`-separated fields tmux prints for PANE.
     fn show(&self, pane: &str, format: &str) -> Res<Vec<String>> {
@@ -906,6 +935,11 @@ impl Service {
                     .iter()
                     .any(|l| self.is_empty_prompt(l)))
     }
+    /// Backpressure only: whether the client still holds queued items for this chat, or with
+    /// `stale_before` whether its newest one is that old. Unknown formats keep time-based throttling.
+    fn queue_busy(&self, thread: &str, stale_before: Option<i64>) -> bool {
+        queued_in(&self.queues, thread, stale_before).unwrap_or(false)
+    }
     /// Queue only. Never interrupts a running turn, submits a draft or resumes a stopped chat.
     fn can_notify(&self, raw: &str, head: bool, urgent: bool, elapsed: i64) -> bool {
         if self.idle(raw) {
@@ -919,6 +953,17 @@ impl Service {
     }
     fn stalled(&self, raw: &str) -> bool {
         self.idle(raw) && flat(&decode(raw, false).0).contains("goal stalled (/goal resume)")
+    }
+
+    fn head_status(&self, screen: &str) -> &'static str {
+        let text = flat(screen);
+        if shows(&text, &HEAD_ASKING) {
+            "blocked"
+        } else if !self.idle(screen) && shows(&text, &HEAD_RUNNING) {
+            "running"
+        } else {
+            "waiting"
+        }
     }
 
     /// The subject of a task title, never arbitrary pane text or the worker prompt.
@@ -1006,14 +1051,7 @@ impl Service {
                     continue;
                 }
                 let screen = self.tm(&["capture-pane", "-pt", pane])?;
-                let text = flat(&screen);
-                let status = if shows(&text, &HEAD_ASKING) {
-                    "blocked"
-                } else if !self.idle(&screen) && shows(&text, &HEAD_RUNNING) {
-                    "running"
-                } else {
-                    "waiting"
-                };
+                let status = self.head_status(&screen);
                 if prior != status {
                     self.set(pane, "@mios-agent-state", status)?;
                 }
@@ -1065,7 +1103,7 @@ impl Service {
         }
         let resize = || {
             let observer = obj! { "observer_command" => desk::WORKSPACE_OBSERVER_COMMAND };
-            desk::workspace_call("resize", Some(ui), observer)
+            self.host.workspace("resize", ui, observer)
         };
         if size != cached {
             resize()?;
@@ -1207,9 +1245,8 @@ impl Service {
             return Ok(None);
         }
         let socket = self.tm(&["display-message", "-pt", pane, "#{socket_path}"])?;
-        let ui = desk::human_tmux_context(Some(socket.trim()), Some(pane))?;
-        let ui = ui.ok_or("no workspace binding")?;
-        let ctx = desk::workspace_call("launch-context", Some(&ui), obj! {})?;
+        let ui = self.host.binding(socket.trim(), pane)?;
+        let ctx = self.host.workspace("launch-context", &ui, obj! {})?;
         if !flag(&ctx, "managed") || ctx.s("head") != pane || ctx.s("window") != ui.s("window") {
             return Ok(None);
         }
@@ -1270,10 +1307,10 @@ impl Service {
     fn inventory(&self, pane: &str, team: &Team) -> (String, String) {
         let ask = || -> Res<Json> {
             let socket = self.tm(&["display-message", "-pt", pane, "#{socket_path}"])?;
-            let ui = desk::human_tmux_context(Some(socket.trim()), Some(pane))?;
+            let ui = self.host.binding(socket.trim(), pane)?;
             let sessions = Sessions::new(need(&*config()?, "mcp.tmux")?.clone())?;
             let _ = sessions.default.desktop.set(Desktop {
-                ui: ui.ok_or("no workspace binding")?,
+                ui,
                 owner_id: String::new(),
                 config: Json::Null,
                 env: Vec::new(),
@@ -1357,7 +1394,7 @@ impl Service {
         let parent = parent.parse().map_err(|_| "unexpected pane process")?;
         let owned = descendant(*pid, parent)
             && if queued {
-                chat(*pid, &slot.cwd)?.is_some()
+                self.host.chat(*pid, &slot.cwd)?.is_some()
             } else {
                 Path::new(&format!("/proc/{pid}/cwd")).canonicalize()?
                     == Path::new(&slot.cwd).canonicalize()?
@@ -1521,7 +1558,7 @@ impl Service {
         }
         self.last.insert(tag, now);
         let refresh = || -> Res<Json> {
-            let rows = registry_state(&head.cwd)?;
+            let rows = self.host.registry(&head.cwd)?;
             let registry = Registry::new(&rows)?;
             let snapshot = self.review_snapshot(key, team, state, &registry, now);
             let _ = self.sync_titles(&head.pane, key, team, &registry, state.list("messages"));
@@ -1589,11 +1626,11 @@ impl Service {
         draft: Option<(String, i64, String)>,
     ) -> Res<()> {
         let Slot { pane, pid, cwd, .. } = head;
-        let Some(thread) = chat(*pid, cwd)? else {
+        let Some(thread) = self.host.chat(*pid, cwd)? else {
             return Ok(());
         };
-        if !queue_busy(&thread, Some(now - self.busy_every))
-            || installed_client(*pid, "codex")?.is_none()
+        if !self.queue_busy(&thread, Some(now - self.busy_every))
+            || self.host.client(*pid, "codex")?.is_none()
         {
             return Ok(());
         }
@@ -1608,7 +1645,7 @@ impl Service {
                 && fields[..5] == [pane, "0", "0", "head", pane]
                 && number(6)? > REFILL_WAKE.len() as i64 + 4
                 && descendant(*pid, number(5)?)
-                && chat(*pid, cwd)?.as_ref() == Some(&thread)
+                && this.host.chat(*pid, cwd)?.as_ref() == Some(&thread)
                 && agent(&read(&this.state.join("state.json"))?, key) == agent(state, key))
         };
         let look = |this: &Service| this.tm(&["capture-pane", "-pt", pane]);
@@ -2060,7 +2097,7 @@ impl Service {
         if !due && ids.iter().all(|id| self.seen.contains(id)) {
             return Ok(());
         }
-        let Some(thread) = chat(slot.pid, &slot.cwd)? else {
+        let Some(thread) = self.host.chat(slot.pid, &slot.cwd)? else {
             return Ok(());
         };
         if self.show(pane, "#{pane_in_mode}")? != ["0"] {
@@ -2071,7 +2108,7 @@ impl Service {
         let fresh = ids.iter().any(|id| !self.seen.contains(id));
         if is_head && !urgent && !fresh && !self.idle(&screen)
             || !self.can_notify(&screen, is_head, urgent, elapsed)
-            || is_head && queue_busy(&thread, None)
+            || is_head && self.queue_busy(&thread, None)
         {
             return Ok(());
         }
@@ -2082,7 +2119,7 @@ impl Service {
             let (mut claims, mut review) = ((String::new(), String::new()), obj! {});
             if !team.is_empty() {
                 claims = (NO_REGISTRY.into(), NO_REGISTRY.into());
-                if let Ok(rows) = registry_state(&slot.cwd) {
+                if let Ok(rows) = self.host.registry(&slot.cwd) {
                     let registry = Registry::new(&rows)?;
                     claims = task_progress(team, &registry);
                     review = claim_review(team, &registry);
@@ -2135,15 +2172,15 @@ impl Service {
             "checks" => checks, "workers" => team.len(),
         }
         .with(&evidence);
-        if chat(slot.pid, &slot.cwd)?.as_ref() != Some(&thread)
+        if self.host.chat(slot.pid, &slot.cwd)?.as_ref() != Some(&thread)
             || !self.can_notify(&look(self)?, is_head, urgent, elapsed)
         {
             return Ok(());
         }
-        let Some(exe) = installed_client(slot.pid, &slot.kind)? else {
+        let Some(exe) = self.host.client(slot.pid, &slot.kind)? else {
             return Ok(());
         };
-        if is_head && queue_busy(&thread, None) {
+        if is_head && self.queue_busy(&thread, None) {
             return Ok(());
         }
         self.record(event.clone().with(&obj! { "status" => "attempt" }))?;
@@ -2313,9 +2350,6 @@ struct Notice<'a> {
     now: i64,
     dry: bool,
 }
-fn registry_state(cwd: &str) -> Res<Json> {
-    fleet::fleet_registry_state(&fleet::fleet_registry(&obj! { "head_worktree" => cwd })?)
-}
 /// The error's kind only: its text may quote a pane or a path.
 fn kind_of(error: &Fail) -> &'static str {
     match error {
@@ -2329,12 +2363,6 @@ fn no_answer(error: &Fail) -> bool {
     matches!(error, Fail::Other(text) if text.starts_with("tmux exited ") || text.contains("(os error 2)"))
 }
 
-/// Backpressure only: whether the client still holds queued items for this chat, or with
-/// `stale_before` whether its newest one is that old. Unknown formats keep time-based throttling.
-fn queue_busy(thread: &str, stale_before: Option<i64>) -> bool {
-    let home = env("CODEX_HOME").map_or_else(|| home().join(".codex"), PathBuf::from);
-    queued_in(&home, thread, stale_before).unwrap_or(false)
-}
 fn queued_in(home: &Path, thread: &str, stale_before: Option<i64>) -> Res<bool> {
     let mut files = Vec::new();
     for entry in fs::read_dir(home)? {
@@ -2676,6 +2704,15 @@ pub fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    const VENDOR: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../usr/share/mios/mios.toml"
+    );
 
     const DATA: &str = r##"{"keybindings": {"socket_name": "s"}, "mcp": {"agents": {"state_directory": "relay"}, "tmux": {"workspace": {
         "feed": {"idle_prompt": ["^\\s*[│|]\\s*[>❯›]\\s*[│|]?\\s*$", "^\\s*[>❯›]\\s*$"]},
@@ -2685,13 +2722,16 @@ mod tests {
             "wake": {"stub": "type", "codex": "queue"},
             "busy_markers": ["Esc to interrupt", "would you like", "do you want to", "compacting context"]}}}}}"##;
     fn service() -> (tempfile::TempDir, Service) {
+        service_of(&strict_json(DATA).unwrap())
+    }
+    fn service_of(data: &Json) -> (tempfile::TempDir, Service) {
         // Outside $TMPDIR, whose path can be too long for a socket.
         let dir = tempfile::Builder::new()
             .prefix("wsd")
             .tempdir_in("/tmp")
             .unwrap();
-        fs::create_dir(dir.path().join("relay")).unwrap();
-        let service = Service::new(&strict_json(DATA).unwrap(), dir.path()).unwrap();
+        let service = Service::new(data, dir.path()).unwrap();
+        fs::create_dir_all(&service.state).unwrap();
         (dir, service)
     }
     fn worker(id: &str, pane: &str, kind: &str, task: &str) -> Worker {
@@ -2831,11 +2871,39 @@ mod tests {
             );
         }
 
+        // The head's own state, by the vendor's prompts and busy marks.
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let vendor: toml::Value = toml::from_str(&fs::read_to_string(vendor).unwrap()).unwrap();
+        let shipped = Service::new(&from_toml(&vendor), dir.path()).unwrap();
+        for (screen, status) in [
+            ("Thinking...\n> ", "running"),
+            ("Running tool bash\n│ > │", "running"),
+            ("Press Esc", "running"),
+            ("Allow once\n> Type your message", "blocked"),
+            ("Allow always\n> Enter a prompt", "blocked"),
+            ("Waiting for permission\n❯ ", "blocked"),
+            ("│ > Type your message... │", "waiting"),
+        ] {
+            assert_eq!(shipped.head_status(screen), status, "{screen:?}");
+        }
+        for (goal, status) in [
+            ("complete", "done"),
+            ("blocked", "blocked"),
+            ("paused", "parked"),
+        ] {
+            let row = obj! { "mcp_verified" => true, "native_goal" => goal };
+            assert_eq!(activity(&row), status, "{goal}");
+        }
+
         #[rustfmt::skip]
         let captions = [
             ("Recovery review of #12  Fix the Portal login", Some(Json::Int(3)), "Review"),
             ("M12-3: task_9: Add tokenless mode", Some(Json::Int(4)), "Worker"),
             ("P1 Keep MiOS", Some(Json::Int(7)), "Task 7"),
+            ("Tune portal navigation", Some(Json::Int(9)), "Tune portal naviga"),
             ("Tune portal navigation bar", Some(Json::Int(0)), "Tune portal naviga"),
             ("supercalifragilisticexpialidocious x", Some(Json::Int(1)), "Worker"),
             ("", None, "Worker"),
@@ -2927,12 +2995,1318 @@ mod tests {
         // The shared fixture's relay directory is open to others.
         let refused = service.run(true, false).unwrap_err().to_string();
         assert_eq!(refused, "private relay directory required");
+
+        deadlines_follow_reports_not_acknowledgements();
+        screens_are_read_with_the_shipped_markers();
+        notices_name_panes_and_tasks_but_no_prose();
+        samples_are_fair_fresh_and_private();
+        only_proved_panes_are_named_and_repaired();
+        a_client_queue_gets_one_notice();
+        a_stalled_head_gets_one_line_it_owns();
+        a_typed_wake_is_submitted_only_when_the_line_is_ours();
+    }
+
+    /// The settings MiOS ships.
+    fn vendor() -> &'static Json {
+        static DATA: std::sync::OnceLock<Json> = std::sync::OnceLock::new();
+        DATA.get_or_init(|| {
+            let data: toml::Table = fs::read_to_string(VENDOR).unwrap().parse().unwrap();
+            let kept = ["keybindings", "mcp", "agent_cli"];
+            Json::Dict(kept.map(|key| (key.into(), from_toml(&data[key]))).to_vec())
+        })
+    }
+    fn policy() -> &'static Json {
+        vendor().at("mcp.tmux.workspace.dispatch").unwrap()
+    }
+    fn words(key: &str) -> Vec<&'static str> {
+        let rows = policy().list(key).iter();
+        rows.map(|word| word.as_str().unwrap()).collect()
+    }
+    /// A tmux, client and task registry that answer from the test.
+    type Answer = Box<dyn Fn(&Fake, &[&str]) -> String>;
+    struct Fake {
+        answer: RefCell<Answer>,
+        /// Every key, option and resize, in order.
+        sent: RefCell<Vec<String>>,
+        /// What was typed and not submitted.
+        draft: RefCell<Option<String>>,
+        captures: Cell<usize>,
+        /// The chats the client holds, look by look; the last one stays.
+        chats: RefCell<Vec<Option<&'static str>>>,
+        looks: Cell<usize>,
+        client: PathBuf,
+        registry: RefCell<Option<Json>>,
+        samples: Cell<usize>,
+    }
+    impl Fake {
+        fn answers(&self, answer: impl Fn(&Fake, &[&str]) -> String + 'static) {
+            *self.answer.borrow_mut() = Box::new(answer);
+        }
+        fn sent(&self) -> Vec<String> {
+            self.sent.take()
+        }
+    }
+    impl Host for Rc<Fake> {
+        fn tmux(&self, _: &str, args: &[&str]) -> Res<String> {
+            if ["send-keys", "set-option"].contains(&args[0]) {
+                self.sent.borrow_mut().push(args.join(" "));
+            }
+            if args[0] == "send-keys" && args[3] == "-l" {
+                *self.draft.borrow_mut() = Some(args[4].into());
+            }
+            Ok((self.answer.borrow())(self, args))
+        }
+        fn binding(&self, socket: &str, _: &str) -> Res<Json> {
+            Ok(obj! { "socket" => socket, "window" => "@1" })
+        }
+        fn workspace(&self, action: &str, ui: &Json, extra: Json) -> Res<Json> {
+            if action == "resize" {
+                let observer = extra.s("observer_command") == desk::WORKSPACE_OBSERVER_COMMAND;
+                let line = format!("resize {} {observer}", ui.s("window"));
+                self.sent.borrow_mut().push(line);
+            }
+            Ok(obj! { "managed" => true, "head" => "%1", "window" => "@1", "generation" => "g1" })
+        }
+        fn chat(&self, _: i64, _: &str) -> Res<Option<String>> {
+            let chats = self.chats.borrow();
+            let at = self.looks.replace(self.looks.get() + 1);
+            Ok(chats[at.min(chats.len() - 1)].map(str::to_owned))
+        }
+        fn client(&self, _: i64, _: &str) -> Res<Option<PathBuf>> {
+            Ok(Some(self.client.clone()))
+        }
+        fn registry(&self, _: &str) -> Res<Json> {
+            self.samples.set(self.samples.get() + 1);
+            let held = self.registry.borrow().clone();
+            held.ok_or_else(|| Fail::Blocked("fleet_registry_mismatch".into()))
+        }
+    }
+    /// The shipped service on a fake machine. Its client writes its folder and arguments to `sent`.
+    fn faked() -> (tempfile::TempDir, Rc<Fake>, Service) {
+        let (dir, mut service) = service_of(vendor());
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        // Written by a shell: a file this process holds open for writing cannot be run.
+        let stub = format!(
+            "#!/bin/sh\n{{ pwd; printf '%s\\n' \"$@\"; }} >> {}\n",
+            at("sent")
+        );
+        let write = r#"printf %s "$1" > "$2" && chmod +x "$2""#;
+        output(
+            &["sh", "-c", write, "sh", &stub, &at("client")],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let fake = Rc::new(Fake {
+            answer: RefCell::new(Box::new(|_, _| String::new())),
+            sent: Default::default(),
+            draft: Default::default(),
+            captures: Default::default(),
+            chats: RefCell::new(vec![Some("a")]),
+            looks: Default::default(),
+            client: at("client").into(),
+            registry: Default::default(),
+            samples: Default::default(),
+        });
+        service.host = Box::new(fake.clone());
+        service.queues = dir.path().join("queues");
+        fs::create_dir(&service.queues).unwrap();
+        (dir, fake, service)
+    }
+    /// Sender, recipient, time, status and ID of each message.
+    fn mail(rows: &[(&str, &str, i64, &str, &str)]) -> Vec<Json> {
+        let row = |(from, to, at, status, id): &(&str, &str, i64, &str, &str)| {
+            obj! { "from" => from, "to" => to, "created" => at, "status" => status, "message_id" => id }
+        };
+        rows.iter().map(row).collect()
+    }
+    fn relay(agents: &[&str], messages: Vec<Json>) -> Json {
+        let agents = agents.iter().map(|id| (id.to_string(), obj! {})).collect();
+        obj! { "agents" => Json::Dict(agents), "messages" => messages }
+    }
+    fn put(state: &mut Json, agent: &str, key: &str, value: impl ToJson) {
+        let mut agents = state.take("agents").unwrap();
+        let row = agents.get(agent).cloned().unwrap_or(obj! {});
+        agents.put(agent, row.with(&obj! { key => value }));
+        state.put("agents", agents);
+    }
+    fn waiting(id: &str, pane: &str, task: &str) -> Worker {
+        Worker {
+            launch: Some(id.into()),
+            ..worker(id, pane, "headless-waiting", task)
+        }
+    }
+    fn json(text: &str) -> Json {
+        strict_json(text).unwrap()
+    }
+    fn own() -> (i64, String) {
+        let cwd = std::env::current_dir().unwrap();
+        (std::process::id().into(), cwd.to_str().unwrap().into())
+    }
+    /// STATUS and reason of each journal row for ID.
+    fn journal(service: &Service, id: &str) -> Vec<String> {
+        let text = fs::read_to_string(service.journal()).unwrap_or_default();
+        let rows = text.lines().map(|line| strict_json(line).unwrap());
+        rows.filter(|row| row.s("recipient") == id)
+            .map(|row| {
+                let shown = format!("{} {}", row.s("status"), row.s("reason"));
+                shown.trim().into()
+            })
+            .collect()
+    }
+
+    fn deadlines_follow_reports_not_acknowledgements() {
+        let (_dir, service) = service_of(vendor());
+        let own = [
+            "agy", "claude", "gemini", "opencode", "copilot", "vibe", "headless",
+        ];
+        let late = [("h", "w", 10, "received", ""), ("w", "h", 20, "", "p")];
+        for kind in own {
+            check_deadline(&service, kind, &late, 909, &[]);
+            check_deadline(&service, kind, &late, 910, &["15m-verify-delivery w-10"]);
+        }
+        let ready = "headless-waiting";
+        let sent = ("h", "w", 10, "received", "");
+        let unread = ("h", "w", 10, "queued", "");
+        let reply = ("w", "h", 11, "", "report");
+        let attached = ("w", "h", 15, "", "attached-id");
+        let later = ("h", "w", 900, "received", "");
+        let review = ("w", "h", 901, "", "review");
+        let quiet = ("h", "w", 50, "", "");
+        let answered = ("w", "h", 100, "", "");
+        type Row<'a> = (
+            &'a str,
+            i64,
+            &'a [(&'a str, &'a str, i64, &'a str, &'a str)],
+            &'a [&'a str],
+        );
+        #[rustfmt::skip]
+        let cases: [Row; 14] = [
+            // A report asks for a refill only while the worker waits with an empty mailbox.
+            (ready, 15, &[sent, reply], &["refill-review w-10"]),
+            (ready, 15, &[sent, ("w", "h", 11, "", "startup-a")], &[]),
+            (ready, 15, &[unread, reply], &[]),
+            (ready, 15, &[sent, reply, ("h", "w", 12, "received", "")], &[]),
+            ("headless", 15, &[sent, reply], &[]),
+            // Neither an attach notice nor later mail hides an unread assignment.
+            (ready, 310, &[unread, attached], &["5m-receipt-pending w-10", "5m-no-report w-10"]),
+            (ready, 910, &[unread, later, review], &["15m-receipt-pending w-10"]),
+            (ready, 910, &[sent, later, review], &["refill-review w-900"]),
+            ("", 349, &[quiet], &[]),
+            ("", 350, &[quiet], &["5m-no-report w-50"]),
+            ("", 950, &[quiet], &["15m-no-report w-50"]),
+            ("", 950, &[quiet, answered], &[]),
+            ("", 910, &late, &[]),
+            ("", 910, &[], &[]),
+        ];
+        for (kind, now, rows, found) in cases {
+            check_deadline(&service, kind, rows, now, found);
+        }
+
+        // The cadence is the configured one.
+        let mut data = DATA.replace(r#""poll_s": 5"#, r#""poll_s": 7"#);
+        for (key, from, to) in [
+            ("busy_interval_s", 120, 65),
+            ("evidence_s", 300, 65),
+            ("deliverable_s", 900, 111),
+        ] {
+            data = data.replace(&format!("\"{key}\": {from}"), &format!("\"{key}\": {to}"));
+        }
+        let (_dir, service) = service_of(&json(&data));
+        assert_eq!((service.poll, service.busy_every), (7, 65));
+        let sent = ("h", "w", 0, "", "");
+        check_deadline(&service, "", &[sent], 66, &["65s-no-report w-0"]);
+    }
+    fn check_deadline(
+        service: &Service,
+        kind: &str,
+        rows: &[(&str, &str, i64, &str, &str)],
+        now: i64,
+        expected: &[&str],
+    ) {
+        let found = service.deadlines(&mail(rows), "h", &[worker("w", "%5", kind, "t")], now);
+        let found: Vec<String> = found
+            .into_iter()
+            .map(|(pane, check, stamp)| {
+                assert_eq!(pane, "%5");
+                format!("{check} {stamp}")
+            })
+            .collect();
+        assert_eq!(found, expected, "{kind} {now} {rows:?}");
+    }
+
+    fn screens_are_read_with_the_shipped_markers() {
+        let (_dir, service) = service_of(vendor());
+        let ask = "› Ask Codex to do anything";
+        let goal = vendor().at("mcp.tmux.workspace.feed").unwrap();
+        let goal = goal.s("global_goal");
+        assert!(!goal.is_empty());
+        // tmux capture-pane -e: a prompt glyph, a no-break space, then maybe a dimmed suggestion.
+        let glyph = "\x1b[38;5;248m❯\u{a0}\x1b[39m";
+        let ghost = format!("{glyph}\x1b[2mTry \"fix lint errors\"\x1b[22m");
+        let odd = format!("output\n{glyph}\x1b[2mrefactor the parser\x1b[22m");
+        #[rustfmt::skip]
+        let mut cases = vec![
+            (ask.into(), true),
+            ("› a draft".into(), false),
+            (format!("{goal}\n│ > │"), true),
+            (format!("{goal}\n│ > {goal} │"), false),
+            (format!("output\n{glyph}"), true),
+            (format!("output\n{ghost}"), true),
+            (format!("output\n{glyph}Try \"fix lint errors\""), false),
+            (format!("output\n{glyph}typed\x1b[2m ghost\x1b[0m"), false),
+            (format!("output\n{glyph}\x1b[2mghost\x1b[22m typed"), false),
+            // Undimmed, a hint in no known wording is a draft.
+            (odd.clone(), true),
+            (decode(&odd, false).0, false),
+            ("Making room to continue. › Ask Codex to do anything".into(), false),
+            ("│ > my edit │".into(), false),
+            ("› draft text".into(), false),
+            ("❯ some user draft".into(), false),
+            ("> editing\n> second line".into(), false),
+            ("Would you like to run shell?\n│ > │".into(), false),
+            (format!("Do you want to proceed? Would you like to apply?\n{ask}"), false),
+            ("Would you like to allow?\n> Type your message".into(), false),
+            ("What would you like to run?\n│ > What would you like to do? │".into(), false),
+        ];
+        for screen in [
+            "│ > Type your message... │",
+            "❯ Try \"fix tests\"",
+            "> Type your message",
+            "> Ask anything",
+            "> Enter a prompt",
+            "> What would you like to do?",
+            "Ready\n│ > What would you like to do? │",
+            "│ > │",
+        ] {
+            cases.push((screen.into(), true));
+        }
+        for mark in [
+            "esc to interrupt",
+            "enter to submit",
+            "Conversation interrupted",
+        ] {
+            cases.push((format!("{mark} {ask}"), false));
+        }
+        for mark in CLIENT_BUSY {
+            cases.push((format!("{mark}\n│ > Type your message... │"), false));
+        }
+        let marks = words("busy_markers");
+        assert!(!marks.is_empty());
+        for mark in marks {
+            cases.push((format!("{mark}\n│ > │"), false));
+            cases.push((format!("{mark}\n> Enter a prompt"), false));
+            cases.push((format!("\x1b[2m{mark}\x1b[0m\n{ghost}"), false));
+        }
+        for (screen, idle) in &cases {
+            assert_eq!(service.idle(screen), *idle, "{screen:?}");
+        }
+        for line in ["│ > │", "❯ "] {
+            assert!(service.is_empty_prompt(line), "{line}");
+        }
+        let raw = "\x1b[38;5;2mgreen\x1b[0m \x1b[38;2;1;2;3;2mdim\x1b[22m plain\u{a0}end";
+        let decoded = decode(raw, false);
+        assert_eq!(
+            (&*decoded.0, &*decoded.1),
+            ("green dim plain end", "green  plain end")
+        );
+        // 38;5;2 is a palette index, not the faint attribute.
+        assert_eq!(decode("\x1b[38;5;2mkept\x1b[0m", false).1, "kept");
+
+        let busy = format!("Working (6m • esc to interrupt) {ask}");
+        let dimmed = format!("\x1b[1mWorking\x1b[0m (esc to interrupt)\n\x1b[2m{ask}\x1b[0m");
+        let mut cases = vec![
+            // Screen, head, urgent, seconds since the last notice; may it be told now.
+            (busy.clone(), true, true, 30, true),
+            (busy.clone(), true, false, 119, false),
+            (busy.clone(), true, false, 120, true),
+            (busy.clone(), false, true, 999, false),
+            (
+                busy.replace("Ask Codex to do anything", "draft"),
+                true,
+                true,
+                999,
+                false,
+            ),
+            (dimmed.clone(), false, true, 1_000_000, false),
+            (dimmed, true, true, 0, true),
+        ];
+        for mark in [
+            "Conversation interrupted",
+            "esc to cancel",
+            "Enter to submit",
+            "Queued message",
+            "Compacting context",
+        ] {
+            cases.push((format!("{mark} {busy}"), true, true, 999, false));
+        }
+        for (screen, head, urgent, elapsed, told) in cases {
+            let found = service.can_notify(&screen, head, urgent, elapsed);
+            assert_eq!(found, told, "{screen:?} {head} {urgent} {elapsed}");
+        }
+        let stalled = format!("{ask} Goal stalled (/goal resume)");
+        for (screen, held) in [
+            (stalled.clone(), true),
+            (format!("Conversation interrupted {stalled}"), false),
+            (stalled.replace("stalled", "paused"), false),
+            (
+                format!("\x1b[31mGoal stalled (/goal resume)\x1b[0m\n{ask}"),
+                true,
+            ),
+        ] {
+            assert_eq!(service.stalled(&screen), held, "{screen:?}");
+        }
+
+        // A head in a visible turn, whose client shows no goal footer.
+        let turn = "Reviewing (5m • esc to interrupt)\n• Queued follow-up inputs\nshift+← edit last queued message\n› Ask Codex to do anything\nGPT medium · ~/work · Investigate worker\nleases\n← for agents · ? for shortcuts";
+        let empty = format!("{ask}\nPursuing goal");
+        let draft = empty.replace("Ask Codex to do anything", REFILL_WAKE);
+        let footer = "Model · /work · MiOS AI\nworkspace\ntab to queue message   Pursuing";
+        let wrapped = draft.replace("Pursuing", footer);
+        let bare = wrapped
+            .replace(REFILL_WAKE, "Ask Codex to do anything")
+            .replace("tab to queue message", "← for agents");
+        #[rustfmt::skip]
+        let mut cases = vec![
+            (turn.to_owned(), false, true),
+            (turn.replace("esc to interrupt", "finished"), false, false),
+            (turn.replace("Ask Codex to do anything", "my pending edit"), false, false),
+            (format!("Approval request\n{turn}"), false, false),
+            (wrapped.clone(), true, true),
+            (bare.clone(), false, true),
+            (bare.replace("← for agents", "unknown footer"), false, false),
+            (wrapped.replace("Model · /work · MiOS AI", "user draft"), true, false),
+            (draft.replace("pauses.", "pauses. edited"), true, false),
+            (ask.into(), false, false),
+            (draft.replace("Pursuing", "extra line\nPursuing"), true, false),
+        ];
+        for block in [
+            "Compacting context",
+            "Reviewing approval request",
+            "Goal paused",
+            "Queued message",
+            "Messages to be submitted",
+            "Conversation interrupted",
+            "Esc to cancel",
+        ] {
+            cases.push((format!("{block}\n{empty}"), false, false));
+        }
+        for (screen, own, held) in cases {
+            assert_eq!(wake_screen(&screen, own), held, "{own} {screen:?}");
+        }
+
+        for (sizes, held) in [
+            (&[(14, 8), (69, 9)][..], true),
+            (&[(41, 8), (42, 9)], false),
+        ] {
+            assert_eq!(distorted(sizes), held, "{sizes:?}");
+        }
+
+        // Every catalogued client that can run as an interactive worker or head can be woken.
+        let workspace = vendor().at("mcp.tmux.workspace").unwrap();
+        let takes_prompt = |name: &str| {
+            ["head.prompt_args", "worker_prompt_args"]
+                .iter()
+                .any(|key| workspace.at(key).is_some_and(|args| args.has(name)))
+        };
+        let tools = vendor().get("agent_cli").unwrap().list("tools").iter();
+        let tools = tools.filter(|row| flag(row, "mcp") && row.s("kind") != "cloud");
+        let names: Vec<&str> = tools.map(|row| row.s("name")).collect();
+        let mut names = names
+            .into_iter()
+            .filter(|name| takes_prompt(name))
+            .peekable();
+        assert!(names.peek().is_some());
+        for name in names {
+            assert!(service.wake.has(name), "{name}");
+        }
+        assert!(!typed_kinds().is_empty());
+    }
+    /// The shipped client kinds that are woken by typing.
+    fn typed_kinds() -> Vec<&'static str> {
+        let wake = policy().get("wake").unwrap().rows().iter();
+        let typed = wake.filter(|row| row.1.as_str() == Some("type"));
+        typed.map(|row| row.0.as_str()).collect()
+    }
+
+    fn notices_name_panes_and_tasks_but_no_prose() {
+        let (_dir, service) = service_of(vendor());
+        let slot = obj! { "workerId" => "w", "paneId" => "%3", "taskId" => "task", "source" => "fleet", "isAlive" => true };
+        let team = [worker("w", "%3", "codex", "task")];
+        let bad = |key: &str, value: Json| vec![slot.clone().with(&obj! { key => value })];
+        for (head, slots, shown) in [
+            (
+                "%1",
+                vec![slot.clone(), slot.clone()],
+                "1/1 worker panes matched [%3]",
+            ),
+            ("%0", vec![slot.clone()], "unavailable"),
+            ("%1", bad("workerId", "other".to_json()), "0/1 worker panes"),
+            ("%1", bad("paneId", "%4".to_json()), "0/1 worker panes"),
+            ("%1", bad("source", "helper".to_json()), "0/1 worker panes"),
+            ("%1", bad("taskId", "other".to_json()), "0/1 worker panes"),
+            ("%1", bad("isAlive", false.to_json()), "0/1 worker panes"),
+        ] {
+            let snapshot = obj! { "visible" => true, "headPane" => head, "slots" => slots };
+            let found = slot_summary(&snapshot, "%1", &team).0;
+            assert!(found.contains(shown), "{shown}: {found}");
+        }
+        let many: Vec<Worker> = (0..25)
+            .map(|n| worker(&n.to_string(), &format!("%{n}"), "codex", "task"))
+            .collect();
+        let slots = many[..24].iter().map(|w| {
+            slot.clone()
+                .with(&obj! { "workerId" => w.id, "paneId" => w.slot.pane })
+        });
+        let slots: Vec<Json> = slots.collect();
+        let snapshot = obj! { "visible" => true, "headPane" => "%1", "slots" => slots };
+        assert_eq!(slot_summary(&snapshot, "%1", &many).1, "Bound 24/25.");
+
+        // Live claims with evidence count; nobody else's do.
+        let two = [
+            worker("one", "%8", "codex", "a"),
+            worker("two", "%7", "codex", "b"),
+        ];
+        for (owner, evidence, done, missing) in [
+            ("one", "", 0, 1),
+            ("one", "tests and release receipts", 1, 0),
+            ("other", "tests and release receipts", 0, 0),
+        ] {
+            let a =
+                obj! { "status" => "done", "owner" => owner, "verification_evidence" => evidence };
+            let rows = json(
+                r#"{"b": {"status": "pending", "owner": "two"}, "c": {"status": "pending"}, "d": {"status": "pending", "owner": "other"}}"#,
+            );
+            let state = arr![
+                json(r#"[{"id": "c"}, {"id": "d"}]"#),
+                rows.with(&obj! { "a" => a })
+            ];
+            let found = task_progress(&two, &Registry::new(&state).unwrap()).0;
+            assert_eq!(found, format!("Registry sample: {done} attached tasks marked done with evidence, {missing} missing evidence, 1 unowned candidates before scope checks."));
+        }
+
+        let blocked =
+            json(r#"{"mcp_verified": true, "native_goal": "goal_dispatch_deferred_blocked"}"#);
+        assert_eq!(activity(&blocked), "blocked");
+        let mut many: Vec<Worker> = (0..20)
+            .map(|n| waiting(&n.to_string(), &format!("%{n}"), "t"))
+            .collect();
+        many.iter_mut().for_each(|w| w.activity = "blocked");
+        many[0].activity = "running";
+        let ready: Vec<&str> = many
+            .iter()
+            .map(|w| &*w.id)
+            .filter(|id| *id != "1")
+            .collect();
+        let shown = recovery_prompt(&many, &ready, 2, 4, "");
+        assert!(shown.chars().count() < 400, "{shown}");
+        for part in [
+            "--worker-recovery",
+            "mios_agent_plan",
+            "+6",
+            "Honor pauses",
+            "cheapest roadmap",
+            "Only reply with new resolutions",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(!shown.contains("%0,") && !shown.contains("%1,"), "{shown}");
+
+        // A reviewed completion is named beside the blockers, only for this very launch.
+        let mut team = [waiting("w", "%9", "t"), waiting("b", "%4", "t")];
+        (team[0].activity, team[1].activity) = ("done", "blocked");
+        team[0].launch = Some("current-launch".into());
+        let row = json(
+            r#"{"worker_id": "w", "pane": "%9", "launch_id": "current-launch", "from_task_id": "original", "checkout": "updated", "acknowledged": true}"#,
+        );
+        let snapshot = |row: Json| obj! { "waiting" => arr![row], "completed" => arr![arr!["w", "original", "current-launch"]] };
+        let hint = rotation_review(&snapshot(row.clone()), &team, &["w", "b"]);
+        let shown = recovery_prompt(&team, &["w", "b"], 1, 2, &hint);
+        for part in ["Review %9", "Blocked %4", "before release"] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(
+            !shown.contains("first") && !shown.contains("original"),
+            "{shown}"
+        );
+        assert_eq!(rotation_review(&snapshot(row.clone()), &team, &["b"]), "");
+        assert_eq!(rotation_review(&NONE, &team, &["w", "b"]), "");
+        for (key, value) in [
+            ("checkout", "edit-conflict".to_json()),
+            ("acknowledged", false.to_json()),
+            ("launch_id", "stale".to_json()),
+            ("from_task_id", "other".to_json()),
+            ("pane", "%44".to_json()),
+        ] {
+            let old = snapshot(row.clone().with(&obj! { key => value }));
+            assert_eq!(rotation_review(&old, &team, &["w", "b"]), "", "{key}");
+        }
+
+        for text in [
+            REFILL_WAKE,
+            &prompt(true, 0),
+            &prompt(true, 1),
+            &prompt(true, 2),
+        ] {
+            assert!(
+                text.contains("/goal <current_task_id> <objective>"),
+                "{text}"
+            );
+            assert!(text.contains("Honor pauses"), "{text}");
+        }
+        assert!(prompt(true, 0).contains("No new authority"));
+        assert!(!prompt(false, 0).contains("/goal"));
+        let mut checks: Vec<(String, String)> = (0..25)
+            .map(|n| (String::new(), format!("%{n} refill-review")))
+            .collect();
+        checks.push((String::new(), "%3 5m-receipt-pending".into()));
+        let shown = compact_checks(&checks);
+        let panes: Vec<String> = (0..25).map(|n| format!("%{n}")).collect();
+        assert!(shown.chars().count() < 220, "{shown}");
+        for part in ["%3 5m-receipt-pending", "Never replay", &panes.join(",")] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+
+        // Another claim of a worker is reported, never taken for its assignment.
+        let team = [waiting("w", "%3", "orig")];
+        let task = |status: &str, owner: &str| obj! { "owner" => owner, "status" => status, "title" => "private text" };
+        let rows = obj! {
+            "orig" => task("pending", "w"), "next" => task("pending", "w"), "hold" => task("paused", "w"),
+            "done" => task("completed", "w"), "foreign" => task("pending", "other"),
+        };
+        let state = arr![arr![obj! { "id" => "next" }], rows];
+        let review = claim_review(&team, &Registry::new(&state).unwrap());
+        assert_eq!(
+            review.dumps(false, true),
+            r#"{"w": {"pane": "%3", "launch": "orig", "claims": [{"id": "next", "number": null, "status": "pending", "eligible": true}, {"id": "hold", "number": null, "status": "paused", "eligible": false}]}}"#
+        );
+        assert!(review_hint(&review).contains("1 with multiple"));
+        assert_eq!(review_hint(&obj! {}), "");
+
+        // A verified handoff moves the progress count, not the slot.
+        let state = json(r#"{"agents": {"w": {"parent_agent_id": "h", "expires": 100000000000}}}"#);
+        let row = json(
+            r#"{"worker_id": "w", "task_id": "orig", "current_task_id": "next", "cli_pid": 12, "execution": "headless", "mcp_verified": true, "verified_reviewer_pid": 12, "handoff_capable_pid": 12}"#,
+        );
+        let slot = || worker("w", "%3", "headless-waiting", "orig").slot;
+        let old = row.clone().with(&obj! { "handoff_capable_pid" => 11 });
+        for (row, key, current) in [
+            (&old, "h", None),
+            (&row, "wrong", None),
+            (&row, "h", Some("next")),
+        ] {
+            let bound = bind(row, &state, key, slot());
+            assert_eq!(bound.current.as_deref(), current, "{key}");
+            assert_eq!(bound.slot.task, "orig");
+        }
+        let team = [bind(&row, &state, "h", slot())];
+        for (owner, status, evidence, done) in [
+            ("w", "pending", "", 0),
+            ("w", "done", "new", 1),
+            ("", "done", "new", 0),
+        ] {
+            let next =
+                obj! { "owner" => owner, "status" => status, "verification_evidence" => evidence };
+            let orig =
+                obj! { "owner" => "w", "status" => "done", "verification_evidence" => "prior" };
+            let state = arr![arr![], obj! { "orig" => orig, "next" => next }];
+            let registry = Registry::new(&state).unwrap();
+            let found = task_progress(&team, &registry).0;
+            assert!(found.contains(&format!("{done} attached tasks")), "{found}");
+            if status == "pending" {
+                let review = claim_review(&team, &registry);
+                assert_eq!(review.get("w").unwrap().s("current"), "next");
+                assert!(review_hint(&review).contains("1 explicitly bound"));
+            }
+        }
+
+        let sent = mail(&[("head", "worker", 0, "queued", "n")]);
+        let read = mail(&[("head", "worker", 0, "received", "n")]);
+        for (rows, dest, source, held) in [
+            (&sent, "worker", "head", 1),
+            (&sent, "head", "worker", 0),
+            (&sent, "worker", "other", 0),
+            (&read, "worker", "head", 0),
+        ] {
+            assert_eq!(
+                pending(rows, dest, &[source]).len(),
+                held,
+                "{dest} {source}"
+            );
+        }
+
+        // One busy or paused mailbox does not hold back the others.
+        let mut team =
+            ["fresh", "queued", "paused", "overdue", "busy"].map(|id| waiting(id, "%3", "t"));
+        team[4].slot.kind = "headless-running".into();
+        let mut state = relay(
+            &["paused"],
+            mail(&[
+                ("h", "fresh", 9999, "received", ""),
+                ("h", "queued", 1, "queued", ""),
+                ("h", "overdue", 1, "received", ""),
+            ]),
+        );
+        put(&mut state, "paused", "paused", true);
+        assert_eq!(
+            service.wake_candidates("h", &team, &state, 10_000),
+            ["overdue"]
+        );
+    }
+
+    fn samples_are_fair_fresh_and_private() {
+        let (_dir, fake, mut service) = faked();
+        let none = arr![arr![], obj! {}];
+        let empty = Registry::new(&none).unwrap();
+        // The oldest unanswered report keeps its place when new evidence arrives.
+        let team = [
+            waiting("later", "%0", "later"),
+            waiting("first", "%1", "first"),
+        ];
+        let mut rows = vec![
+            ("later", "h", 1, "received", "1"),
+            ("first", "h", 2, "received", "2"),
+            ("h", "later", 3, "received", "3"),
+            ("later", "h", 4, "received", "4"),
+            ("first", "h", 5, "received", "5"),
+        ];
+        for order in [
+            &[("first", 2, "5"), ("later", 4, "4")][..],
+            &[("later", 4, "4")],
+        ] {
+            let snapshot =
+                service.review_snapshot("h", &team, &relay(&["h"], mail(&rows)), &empty, 10);
+            let found: Vec<_> = snapshot
+                .list("waiting")
+                .iter()
+                .map(|r| {
+                    (
+                        r.s("worker_id"),
+                        r.int("waiting_since").unwrap(),
+                        r.s("report_id"),
+                    )
+                })
+                .collect();
+            assert_eq!(found, order);
+            rows.push(("h", "first", 6, "received", "6"));
+        }
+
+        let task = |id: &str, owner: Option<&str>, status: &str| {
+            obj! { "id" => id, "owner" => owner, "status" => status, "title" => "private text", "priority" => "P1", "size" => "S" }
+        };
+        let registry = |active: &str| {
+            arr![
+                json(r#"[{"id": "blocked"}, {"id": "next"}]"#),
+                obj! {
+                    "active" => task("active", Some("w"), active), "next" => task("next", None, "pending"),
+                    "blocked" => task("blocked", Some("w"), "pending"),
+                }
+            ]
+        };
+        let report = ("w", "h", 9, "received", "r");
+        let mut team = [waiting("w", "%3", "orig")];
+        team[0].current = Some("active".into());
+        for (active, changed, extra, held) in [
+            ("pending", 0.0, None, true),
+            ("pending", 9.0, None, false),
+            ("pending", 0.0, Some(("h", "w", 11, "queued", "r")), false),
+            ("pending", 0.0, Some(("h", "w", 11, "received", "r")), false),
+            ("paused", 0.0, None, false),
+        ] {
+            team[0].changed = changed;
+            let state = registry(active);
+            let mail = mail(
+                &[Some(report), extra]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>(),
+            );
+            let snapshot = service.review_snapshot(
+                "h",
+                &team,
+                &relay(&["h", "w"], mail),
+                &Registry::new(&state).unwrap(),
+                10,
+            );
+            let shown = snapshot.dumps(false, true);
+            assert_eq!(
+                !snapshot.list("waiting").is_empty(),
+                held,
+                "{active} {changed} {extra:?}"
+            );
+            assert!(!shown.contains("private text"));
+            if held {
+                let row = &snapshot.list("waiting")[0];
+                assert_eq!(
+                    (row.s("from_task_id"), row.has("task_id")),
+                    ("active", false)
+                );
+                let next: Vec<&str> = snapshot
+                    .list("candidates")
+                    .iter()
+                    .map(|t| t.s("id"))
+                    .collect();
+                assert_eq!(next, ["next"]);
+            }
+        }
+        // It is sampled once per head interval and written for the owner only.
+        team[0].changed = 0.0;
+        *fake.registry.borrow_mut() = Some(registry("pending"));
+        let state = relay(&["h", "w"], mail(&[report]));
+        let head = worker("h", "%0", "codex", "head").slot;
+        let taken = service
+            .refresh_review("h", &team, &head, &state, 10)
+            .unwrap();
+        assert!(service
+            .refresh_review("h", &team, &head, &state, 11)
+            .is_none());
+        assert_eq!(fake.samples.get(), 1);
+        let files = fs::read_dir(&service.state).unwrap();
+        let files: Vec<PathBuf> = files.map(|entry| entry.unwrap().path()).collect();
+        let [file] = &files[..] else {
+            panic!("{files:?}")
+        };
+        assert!(file
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("refill-"));
+        assert_eq!(fs::metadata(file).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(read(file).unwrap(), taken);
+        assert_eq!(taken.list("waiting").len(), 1);
+
+        // Finished work without mail asks once per shortlist; only a number may be named.
+        let mut team = [waiting("w", "%3", "old")];
+        team[0].activity = "done";
+        let hint = |number: Json, owner: Option<&str>, paused: bool, now: i64| {
+            let row = obj! { "id" => "next", "number" => number, "status" => "pending", "title" => "private", "owner" => owner };
+            let rows = arr![arr![row], obj! { "next" => row }];
+            let mut state = relay(&["h", "w"], vec![]);
+            put(&mut state, "w", "paused", paused);
+            let registry = Registry::new(&rows).unwrap();
+            roadmap_hint(&service.review_snapshot("h", &team, &state, &registry, now))
+        };
+        let (tag, shown) = hint(110.to_json(), None, false, 30);
+        assert!(!tag.is_empty() && shown.contains("110") && !shown.contains("private"));
+        assert_eq!(hint(110.to_json(), None, false, 60).0, tag);
+        assert_ne!(hint(120.to_json(), None, false, 90).0, tag);
+        for (number, owner, paused) in [
+            (120.to_json(), None, true),
+            (120.to_json(), Some("peer"), false),
+            ("untrusted".to_json(), None, false),
+        ] {
+            assert_eq!(
+                hint(number, owner, paused, 120),
+                Default::default(),
+                "{owner:?} {paused}"
+            );
+        }
+    }
+
+    fn only_proved_panes_are_named_and_repaired() {
+        let (dir, fake, mut service) = faked();
+        // A lost role comes back only for the live adapter of this launch and head.
+        let row = json(
+            r#"{"worker_id": "w", "execution": "headless", "mcp_verified": true, "cli_pid": 12, "verified_reviewer_pid": 12, "pane": "%2", "launch_id": "a", "bootstrap_pid": 9, "head_pane": "%1"}"#,
+        );
+        let set = "set-option -p -t %2 @mios-agent-role worker";
+        let far = 100_000_000_000_i64;
+        #[rustfmt::skip]
+        let cases = [
+            ("0|9||a|a|%1", "h", 12, far, true, true),
+            ("0|9||a|a|%1", "h", 12, far, false, true),
+            ("0|9|head|a|a|%1", "h", 12, far, false, false),
+            ("0|10||a|a|%1", "h", 12, far, false, false),
+            ("0|9||a|b|%1", "h", 12, far, false, false),
+            ("0|9||a|a|%1", "other", 12, far, false, false),
+            ("0|9||a|a|%1", "h", 13, far, false, false),
+            ("0|9||a|a|%1", "h", 12, 0, false, false),
+        ];
+        for (witness, key, cli, expires, dry, held) in cases {
+            fake.answers(move |_, _| witness.into());
+            let agent = obj! { "parent_agent_id" => "h", "expires" => expires };
+            let state = obj! { "agents" => obj! { "w" => agent } };
+            let row = row.clone().with(&obj! { "cli_pid" => cli });
+            assert_eq!(
+                service.restore_role(&row, &state, key, dry).unwrap(),
+                held,
+                "{witness} {key} {cli}"
+            );
+            assert_eq!(
+                fake.sent(),
+                vec![set; usize::from(held && !dry)],
+                "{witness}"
+            );
+        }
+
+        // The state of the head's own pane is read from its screen.
+        for (screen, state) in [
+            ("Thinking...\n> ", "running"),
+            ("Running tool read_file\n│ > │", "running"),
+            ("Streaming · Press Esc", "running"),
+            ("Allow once\n> Type your message", "blocked"),
+            ("Allow always\n> Enter a prompt", "blocked"),
+            ("Waiting for permission\n❯ ", "blocked"),
+            ("Goal stalled (/goal resume)\n│ > │", "blocked"),
+            ("│ > Type your message... │", "waiting"),
+            ("❯ Try \"refactor\"", "waiting"),
+            ("> Ask anything", "waiting"),
+        ] {
+            fake.answers(move |_, args| match args[0] {
+                "list-panes" => "%1|head||||unknown||Old".into(),
+                "capture-pane" => screen.into(),
+                _ => String::new(),
+            });
+            let none = arr![arr![], obj! {}];
+            let registry = Registry::new(&none).unwrap();
+            service.sync_titles("%1", "h", &[], &registry, &[]).unwrap();
+            let line = format!("set-option -p -t %1 @mios-agent-state {state}");
+            assert!(fake.sent().contains(&line), "{screen}");
+        }
+
+        // A receipt names the client when the pane does not; an adopted chat is not a worker.
+        let (pid, cwd) = own();
+        let start = process_identity(pid).unwrap().1;
+        fs::create_dir(service.state.join("worker-launches")).unwrap();
+        let (active, adopted) = ("a".repeat(64), "b".repeat(64));
+        for (launch, id, pane, agent, taken) in [
+            (&active, "w-fallback", "%2", "claude", false),
+            (&adopted, "w-adopted", "%3", "agy", true),
+        ] {
+            let receipt = obj! {
+                "state" => "cli_started", "head_id" => "head-g1", "head_pane" => "%1", "generation" => "g1",
+                "socket" => "/run/tmux/sock", "window" => "@1", "bootstrap_pid" => pid, "bootstrap_start" => start,
+                "cli_pid" => pid, "execution" => "interactive", "task_id" => "task-1", "worktree" => cwd,
+                "worker_id" => id, "pane" => pane, "launch_id" => launch, "agent" => agent, "adopted" => taken,
+            };
+            let file = service.state.join(format!("worker-launches/{launch}.json"));
+            fs::write(file, receipt.dumps(false, true)).unwrap();
+        }
+        fake.answers(|_, _| "/run/tmux/sock\n".into());
+        let panes = [
+            format!("%1|head|agy|{pid}|0|%1|||"),
+            format!("%2|worker||{pid}|0||{active}|%1|{active}"),
+            format!("%3|worker|agy|{pid}|0||{adopted}|%1|{adopted}"),
+        ];
+        let panes: Vec<Vec<&str>> = panes.iter().map(|row| row.split('|').collect()).collect();
+        let entry = obj! { "expires" => far, "runtime_pid" => pid, "runtime_start" => start };
+        let state = obj! { "agents" => obj! { "head-g1" => entry } };
+        let found = service.recipient(&panes[0], &panes, &state, "head", true);
+        let (key, team, head) = found.unwrap().unwrap();
+        assert_eq!((&*key, &*head.pane, &*head.kind), ("head-g1", "%1", "agy"));
+        let team: Vec<_> = team.iter().map(|w| (&*w.id, &*w.slot.kind)).collect();
+        assert_eq!(team, [("w-fallback", "claude")]);
+
+        // What waits in a pane is reported, and only a client with a queue is ever answered.
+        let stalled = "Goal stalled (/goal resume)\n│ > Type your message... │";
+        let ask = "Allow the mios-control MCP server to run tool \"system_status\"? Allow once | Allow always";
+        let goal = "› Ask Codex to do anything Goal stalled (/goal resume)";
+        let action = "[ ! ] Action Required | Worker";
+        let other = dir.path().to_str().unwrap();
+        let mut cases = vec![
+            ("codex", "Worker", goal, &*cwd, pid, "goal-stalled task-1"),
+            ("codex", "Worker", goal, &cwd, 1, ""),
+            ("codex", "Worker", "", &cwd, pid, ""),
+        ];
+        for kind in ["agy", "claude", "gemini", "opencode", "copilot"] {
+            cases.extend([
+                (kind, "Worker", stalled, &*cwd, pid, "goal-stalled task-1"),
+                (kind, action, ask, &cwd, pid, "system_status "),
+                (kind, "Worker", "Allow once", other, pid, ""),
+                (kind, "Worker", "Allow once", &cwd, 1, ""),
+            ]);
+        }
+        for (kind, title, screen, cwd, parent, found) in cases {
+            fake.looks.set(0);
+            fake.answers(move |_, args| match args[0] {
+                "display-message" => format!("{title}|0|0|{parent}\n"),
+                _ => screen.into(),
+            });
+            let mut slot = worker("w", "%1", kind, "task-1").slot;
+            (slot.pid, slot.cwd) = (pid, cwd.into());
+            let alert = service.blocker(&slot, false).unwrap();
+            let shown = alert.map_or(String::new(), |(pane, check, stamp)| {
+                assert_eq!(pane, "%1");
+                format!("{check} {stamp}")
+            });
+            assert!(
+                shown.starts_with(found) && shown.is_empty() == found.is_empty(),
+                "{kind} {screen}: {shown}"
+            );
+            assert!(fake.sent().is_empty(), "{kind} {screen}");
+            assert!(kind == "codex" || fake.looks.get() == 0, "{kind} {screen}");
+        }
+
+        // The grid is repaired once per distortion, and never while a pane is zoomed.
+        let ui = obj! { "window" => "@10", "pane" => "%12" };
+        let team = [worker("a", "%19", "", ""), worker("b", "%20", "", "")];
+        for (zoom, resized) in [("1", 0), ("0", 1), ("0", 0)] {
+            fake.answers(move |_, args| match args[0] {
+                "display-message" => format!("274x62|274x62|{zoom}|auto|desktop"),
+                _ => "%19|14|8|%12\n%20|69|9|%12".into(),
+            });
+            service.retile(&ui, &team).unwrap();
+            assert_eq!(fake.sent(), vec!["resize @10 true"; resized], "{zoom}");
+        }
+        // Parked workers come back only when the viewport changed in an automatic view.
+        let ui = obj! { "window" => "@3", "pane" => "%1" };
+        for (view, resized) in [
+            ("59x33|59x33|0|auto|portrait", 0),
+            ("274x62|59x33|1|auto|portrait", 0),
+            ("274x62|59x33|0|compact|compact", 0),
+            ("274x62|59x33|0|workers|compact", 0),
+            ("274x62|59x33|0|auto|portrait", 1),
+            ("180x110|90x30|0|auto|compact", 1),
+            ("274x62|152x46|0|auto|workers_expanded", 1),
+        ] {
+            fake.answers(move |_, _| view.into());
+            service.retile(&ui, &team[..1]).unwrap();
+            assert_eq!(fake.sent(), vec!["resize @3 true"; resized], "{view}");
+        }
+
+        service.record(obj! { "status" => "queued" }).unwrap();
+        let file = service.journal();
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(read(&file).unwrap(), obj! { "status" => "queued" });
+
+        // The approval reviewer's chat hides nothing; two chats name none.
+        let sessions = dir.path().join(".codex/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let mut open = Vec::new();
+        for (n, reviewer, found) in [(1, true, None), (2, false, Some(2)), (3, false, None)] {
+            let id = |n: i64| format!("01234567-1234-4321-a123-{n:012}");
+            let mut meta =
+                obj! { "id" => id(n), "cwd" => cwd, "thread_source" => "user", "source" => "cli" };
+            if reviewer {
+                meta.put("thread_source", "guardian_review");
+                meta.put(
+                    "source",
+                    obj! { "subagent" => obj! { "other" => "guardian" } },
+                );
+            }
+            let path = sessions.join(format!("rollout-test-{}.jsonl", id(n)));
+            fs::write(&path, obj! { "payload" => meta }.dumps(false, true) + "\n").unwrap();
+            open.push(File::open(&path).unwrap());
+            assert_eq!(chat(dir.path(), pid, &cwd).unwrap(), found.map(id), "{n}");
+        }
+    }
+
+    /// Queue databases made by SQLite, without a write-ahead log.
+    const ONE_CHAT: &str = "53514c69746520666f726d61742033000200010100402020000000030000000200*11 020000000400*11 0100*35 03002e9d980d0000000101b10001b100*323 4d0106172525015f7461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d73287468726561645f69642054455854290d0000000101fb0001fb00*497 0301020f61";
+    const EMPTIED: &str = "53514c69746520666f726d61742033000200010100402020000000040000000200*11 020000000400*11 0100*35 04002e9d980d0000000101b10001b100*323 4d0106172525015f7461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d73287468726561645f69642054455854290d00*4 02000001fb00*497 0301020f61";
+    const OLD: &str = "53514c69746520666f726d61742033000200010100402020000000030000000200*11 020000000400*11 0100*35 03002e9d980d00000001019a00019a00*300 64010717252501810b7461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d73287468726561645f696420544558542c757064617465645f61745f6d7320494e5445474552290d0000000101f80001f800*494 0601030f026803e8";
+    const OLD_AND_NEW: &str = "53514c69746520666f726d61742033000200010100402020000000030000000200*11 020000000400*11 0100*35 03002e9d980d00000001019a00019a00*300 64010717252501810b7461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d73287468726561645f696420544558542c757064617465645f61745f6d7320494e5445474552290d0000000201f00001f801f000*484 0602030f02680bb80601030f026803e8";
+
+    fn a_client_queue_gets_one_notice() {
+        let (dir, fake, mut service) = faked();
+        let queue = service.queues.join("queue_1.sqlite");
+        assert!(!service.queue_busy("a", None));
+        // Database; chat, stale limit in seconds, busy. Looking changes nothing in the file.
+        for (bytes, thread, before, held) in [
+            (ONE_CHAT, "a", None, true),
+            (ONE_CHAT, "b", None, false),
+            (EMPTIED, "a", None, false),
+            (OLD, "h", Some(2), true),
+            (OLD_AND_NEW, "h", Some(2), false),
+            (OLD_AND_NEW, "x", Some(2), false),
+        ] {
+            fs::write(&queue, unpack(bytes)).unwrap();
+            assert_eq!(
+                service.queue_busy(thread, before),
+                held,
+                "{thread} {before:?}"
+            );
+            assert_eq!(fs::read(&queue).unwrap(), unpack(bytes));
+        }
+
+        // A stalled goal reaches the busy head once, when its queue is free.
+        let now = 1_000_000;
+        let (pid, _) = own();
+        let folder = |name: &str| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            path.canonicalize().unwrap().to_str().unwrap().to_owned()
+        };
+        let in_folder = |mut w: Worker| {
+            (w.slot.pid, w.slot.cwd) = (pid, folder(w.slot.pane.trim_start_matches('%')));
+            w
+        };
+        let head = in_folder(worker("h", "%0", "codex", "head")).slot;
+        let team = [in_folder(worker("w", "%1", "codex", "task"))];
+        let told = || {
+            let text = fs::read_to_string(dir.path().join("sent")).unwrap_or_default();
+            let _ = fs::remove_file(dir.path().join("sent"));
+            let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            lines.chunks(6).map(<[String]>::to_vec).collect::<Vec<_>>()
+        };
+        let notice = |slot: &Slot, message: &str| {
+            [&slot.cwd, "queue", "--thread", "a", "--message", message].map(str::to_owned)
+        };
+        fake.answers(move |_, args| match (args[0], args[2]) {
+            ("display-message", _) if args[3].starts_with("#{pane_title}") => {
+                format!("Worker|0|0|{pid}")
+            }
+            ("display-message", _) => "0".into(),
+            ("capture-pane", "%0") => {
+                "Working (esc to interrupt) › Ask Codex to do anything".into()
+            }
+            _ => "› Ask Codex to do anything Goal stalled (/goal resume)".into(),
+        });
+        let quiet = |service: &mut Service, ids: &[&str]| {
+            for id in ["sample:h", "health:h"].iter().chain(ids) {
+                service.last.insert(id.to_string(), now);
+            }
+        };
+        let state = relay(&["h"], vec![]);
+        fs::write(service.state.join("state.json"), state.dumps(false, true)).unwrap();
+        quiet(&mut service, &[]);
+        fs::write(&queue, unpack(ONE_CHAT)).unwrap();
+        service.serve("h", &team, &head, &state, now, false);
+        assert!(told().is_empty() && service.seen.is_empty());
+        fs::remove_file(&queue).unwrap();
+        service.serve("h", &team, &head, &state, now, false);
+        service.last.remove("h");
+        service.serve("h", &team, &head, &state, now, false);
+        // Without a registry the notice still goes out and says so.
+        let message = format!(
+            "{} {NO_SLOTS} {NO_REGISTRY} Resolve blockers first. Claim the next eligible task only within operator scope. %1 goal-stalled.",
+            prompt(true, 0)
+        );
+        assert_eq!(told(), [notice(&head, &message)]);
+        assert_eq!(journal(&service, "h"), ["attempt", "queued"]);
+        let text = fs::read_to_string(service.journal()).unwrap();
+        let event = strict_json(text.lines().last().unwrap()).unwrap();
+        assert_eq!(event.s("registry"), NO_REGISTRY);
+        assert_eq!(event.get("claim_review"), Some(&obj! {}));
+        // With one, the live claims are in it.
+        *fake.registry.borrow_mut() = Some(arr![
+            arr![],
+            obj! { "task" => obj! { "owner" => "w", "status" => "done", "verification_evidence" => "x" } }
+        ]);
+        service.seen.clear();
+        service.last.remove("h");
+        service.serve("h", &team, &head, &state, now, false);
+        let sent = told();
+        assert!(
+            sent[0][5].contains("Done 1, unverified 0, unowned 0."),
+            "{sent:?}"
+        );
+
+        // Unread mail is told once, to its own recipient only and without head checks; a client
+        // without a queue gets the typed line and a headless one nothing.
+        let (dir, fake, mut service) = faked();
+        let ask = "│ > Type your message... │";
+        fake.answers(move |fake, args| {
+            let pane = args.get(2).copied().unwrap_or_default();
+            match (args[0], pane) {
+                ("display-message", _) if args[3].starts_with("#{pane_title}") => {
+                    format!("T|0|0|{pid}")
+                }
+                ("display-message", "%3") => "%3|0|0|worker|%0|%0|120".into(),
+                ("display-message", _) => "0".into(),
+                ("capture-pane", "%3") => match &*fake.draft.borrow() {
+                    Some(draft) => format!("│ > {draft} │"),
+                    None => ask.into(),
+                },
+                ("capture-pane", _) => "› Ask Codex to do anything".into(),
+                _ => String::new(),
+            }
+        });
+        let team = [
+            in_folder(worker("wc", "%2", "codex", "t1")),
+            in_folder(worker("wa", "%3", "agy", "t2")),
+            in_folder(worker("wh", "%4", "headless-waiting", "t3")),
+        ];
+        let state = relay(
+            &["h"],
+            mail(&[
+                ("h", "wc", now - 5, "queued", "m-codex"),
+                ("h", "wa", now - 5, "queued", "m-agy"),
+                ("h", "wh", now - 5, "queued", "m-hl"),
+            ]),
+        );
+        fs::write(service.state.join("state.json"), state.dumps(false, true)).unwrap();
+        quiet(&mut service, &["h"]);
+        let told = || fs::read_to_string(dir.path().join("sent")).unwrap();
+        for _ in 0..2 {
+            service.serve("h", &team, &head, &state, now, false);
+            let sent = notice(&team[0].slot, &prompt(false, 1)).join("\n") + "\n";
+            assert_eq!(told(), sent);
+            service.last.remove("wc");
+        }
+        let text = policy().s("wake_text");
+        assert_eq!(
+            fake.sent(),
+            [
+                format!("send-keys -t %3 -l {text}"),
+                "send-keys -t %3 Enter".into()
+            ]
+        );
+        assert_eq!((service.seen.len(), journal(&service, "wh").len()), (1, 0));
+    }
+    fn a_stalled_head_gets_one_line_it_owns() {
+        let (_dir, fake, mut service) = faked();
+        fs::write(service.queues.join("queue_1.sqlite"), unpack(OLD)).unwrap();
+        *fake.chats.borrow_mut() = vec![Some("h")];
+        let (pid, _) = own();
+        let empty = "› Ask Codex to do anything\nPursuing goal";
+        let own_line = empty.replace("Ask Codex to do anything", REFILL_WAKE);
+        let footer = "Model · /work · MiOS AI\nworkspace\ntab to queue message   Pursuing";
+        // The screen once something was typed.
+        let shows = |after: String| {
+            fake.answers(move |fake, args| match args[0] {
+                "display-message" => format!("%1|0|0|head|%1|{pid}|100"),
+                "capture-pane" if fake.sent.borrow().is_empty() => empty.into(),
+                "capture-pane" => after.clone(),
+                _ => String::new(),
+            });
+        };
+        let mut head = worker("h", "%1", "codex", "head").slot;
+        head.pid = pid;
+        let idle = waiting("w", "%3", "orig");
+        let busy = worker("busy", "%4", "headless", "another");
+        let tick = |service: &mut Service, team: &[Worker], state: &Json| {
+            let file = service.state.join("state.json");
+            fs::write(file, state.dumps(false, true)).unwrap();
+            service.wake_stalled("h", team, &head, state, 10_000);
+        };
+        let typed = format!("send-keys -t %1 -l {REFILL_WAKE}");
+        let key = |name: &str| vec![typed.clone(), format!("send-keys -t %1 {name}")];
+
+        shows(own_line.clone());
+        let mut paused = relay(&["h", "w"], vec![]);
+        put(&mut paused, "h", "paused", true);
+        let unread = relay(&["h", "w"], mail(&[("h", "w", 0, "queued", "")]));
+        for state in [&paused, &unread] {
+            tick(&mut service, std::slice::from_ref(&idle), state);
+            assert!(fake.sent().is_empty());
+        }
+        // A busy colleague holds nobody back, and one line per interval is enough.
+        let both = [idle.clone(), busy];
+        let recent = relay(&["h", "w"], mail(&[("h", "busy", 9999, "received", "")]));
+        tick(&mut service, &both, &recent);
+        tick(&mut service, &both, &recent);
+        assert_eq!(fake.sent(), key("Enter"));
+        let state = relay(&["h", "w"], vec![]);
+        service.last.clear();
+        shows(own_line.replace("Pursuing", footer));
+        tick(&mut service, &both, &state);
+        assert_eq!(fake.sent(), key("Tab"));
+
+        // A redraw keeps our line; one the operator edited is no longer ours.
+        let team = [idle];
+        for edited in ["pauses.", "pauses. edited"] {
+            service.last.clear();
+            shows(format!(
+                "Compacting context\nMaking room to continue.\n{own_line}"
+            ));
+            tick(&mut service, &team, &state);
+            assert_eq!(*fake.sent.borrow(), std::slice::from_ref(&typed));
+            assert!(service.drafts.contains_key("h"));
+            shows(own_line.replace("pauses.", edited));
+            tick(&mut service, &team, &state);
+            shows(own_line.clone());
+            tick(&mut service, &team, &state);
+            let keys = if edited == "pauses." { 2 } else { 1 };
+            assert_eq!(fake.sent().len(), keys, "{edited}");
+            assert!(!service.drafts.contains_key("h"));
+        }
+        // Another chat in the pane: the line is not submitted.
+        service.last.clear();
+        fake.looks.set(0);
+        *fake.chats.borrow_mut() = vec![Some("h"), Some("h"), Some("changed")];
+        tick(&mut service, &team, &state);
+        assert_eq!(fake.sent(), [typed]);
+    }
+
+    fn a_typed_wake_is_submitted_only_when_the_line_is_ours() {
+        let now = 1_000_000;
+        let text = policy().s("wake_text");
+        let (hint, boxed, ours) = ("❯ Try \"fix\"", "│ > Type your message... │", "│ > {} │");
+        let (sent, lost) = (
+            ["wake-attempt", "wake-submitted"],
+            ["wake-attempt", "wake-unverified input-changed"],
+        );
+        // Kind, is it the head, its owner, the screens in order; keys, journal, screens looked at (0 = any).
+        type Row<'a> = (
+            &'a str,
+            bool,
+            &'a str,
+            Vec<&'a str>,
+            usize,
+            &'a [&'a str],
+            usize,
+        );
+        #[rustfmt::skip]
+        let mut cases: Vec<Row> = vec![
+            ("claude", false, "%1", vec![hint], 1, &lost, 0),
+            ("claude", false, "%1", vec![hint, hint, "Allow once MiOS Workspace"], 1, &lost, 0),
+            ("claude", false, "%1", vec!["Thinking...\n❯ "], 0, &["wake-skipped busy"], 0),
+            ("claude", false, "%1", vec![hint, "❯ user typed something"], 0, &["wake-attempt", "wake-skipped input-not-empty"], 0),
+            ("claude", false, "%999", vec![hint], 0, &["wake-skipped not-owned"], 0),
+            ("headless", false, "%1", vec![hint], 0, &[], 0),
+            ("headless-waiting", false, "%1", vec![hint], 0, &[], 0),
+            // A slow echo is awaited; a question that opens meanwhile ends it.
+            ("claude", false, "%1", vec![boxed, boxed, boxed, boxed, ours], 2, &sent, 6),
+            ("claude", false, "%1", vec![boxed, boxed, boxed, "Allow once\n│ > Type your message... │"], 1, &lost, 4),
+        ];
+        for (kind, idle, is_head) in [
+            ("agy", boxed, false),
+            ("claude", "❯ Try \"fix tests\"", false),
+            ("gemini", "> Type your message", false),
+            ("opencode", "> Enter a prompt", false),
+            ("copilot", "> Ask anything", false),
+            ("agy", boxed, true),
+            ("claude", "❯ Try \"review\"", true),
+        ] {
+            cases.push((kind, is_head, "%1", vec![idle, idle, ours], 2, &sent, 0));
+        }
+        for (kind, is_head, owner, screens, keys, rows, looks) in cases {
+            let (_dir, fake, mut service) = faked();
+            let what = format!("{kind} {is_head} {owner} {screens:?}");
+            let (pane, role, dest, source) = if is_head {
+                ("%1", "head", "h", "w")
+            } else {
+                ("%2", "worker", "w", "h")
+            };
+            let shown: Vec<String> = screens.into_iter().map(str::to_owned).collect();
+            let owner = owner.to_owned();
+            fake.answers(move |fake, args| match (args[0], args.get(1)) {
+                ("display-message", _) if args[3].starts_with("#{pane_title}") => "T|0|0|1".into(),
+                ("display-message", _) => format!("{pane}|0|0|{role}|{owner}|{owner}|120"),
+                ("capture-pane", Some(&"-ept")) => {
+                    let at = fake.captures.replace(fake.captures.get() + 1);
+                    let draft = fake.draft.borrow().clone().unwrap_or_default();
+                    shown[at.min(shown.len() - 1)].replace("{}", &draft)
+                }
+                _ => String::new(),
+            });
+            let team = [worker("w", "%2", kind, "task-1")];
+            let head = worker("h", "%1", if is_head { kind } else { "agy" }, "head").slot;
+            let state = relay(
+                &["h", "w"],
+                mail(&[(source, dest, now - 5, "queued", "m1")]),
+            );
+            for id in ["sample:h", "health:h", source] {
+                service.last.insert(id.into(), now);
+            }
+            service.serve("h", &team, &head, &state, now, false);
+            let wanted = [
+                format!("send-keys -t {pane} -l {text}"),
+                format!("send-keys -t {pane} Enter"),
+            ];
+            assert_eq!(fake.sent(), wanted[..keys], "{what}");
+            assert_eq!(journal(&service, dest), rows, "{what}");
+            assert!(looks == 0 || fake.captures.get() == looks, "{what}");
+            assert_eq!(service.journal().exists(), !rows.is_empty(), "{what}");
+        }
     }
 
     /// A private tmux server with the head in %0; dropping it ends the server.
     struct Desk {
         dir: tempfile::TempDir,
         service: Service,
+        head_kind: &'static str,
     }
     impl Drop for Desk {
         fn drop(&mut self) {
@@ -2940,16 +4314,24 @@ mod tests {
         }
     }
     const STUB: &str = r#"stty -echo -icanon; b=$2
-d() { printf '\033[2J\033[H%s\r\n> ' "$1"; if [ "$3" = ghost ] && [ -z "$b" ]; then printf '\033[2mold text\033[0m'; else printf %s "$b"; fi; }
+d() { s=$b; e=; case $3 in *upper*) s=${b^^};; esac; case $3 in *box*) printf -v s '%-60s' "$s"; e=' │'; p='│ > ';; *) p='> ';; esac
+printf '\033[2J\033[H%s\r\n%s' "$1" "$p"; case $3,$b in *ghost*,) printf '\302\240\033[2mold text\033[0m%40s%s' '' "$e";; *) printf %s "$s$e";; esac; }
 d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) b+=$c;; esac; d "$@"; done"#;
     impl Desk {
         fn new() -> Desk {
-            let (dir, mut service) = service();
+            Desk::of(&strict_json(DATA).unwrap())
+        }
+        fn of(data: &Json) -> Desk {
+            let (dir, mut service) = service_of(data);
             // `tmux -L` joins the name to its own directory, so this one leads to ours.
             let name = dir.path().file_name().unwrap().to_str().unwrap();
             service.socket = format!("../{name}/s");
             fs::write(dir.path().join("stub"), STUB).unwrap();
-            let desk = Desk { dir, service };
+            let desk = Desk {
+                dir,
+                service,
+                head_kind: "stub",
+            };
             desk.tmux(
                 &[
                     "-f",
@@ -3022,56 +4404,132 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             let state = obj! { "agents" => obj! {}, "messages" => messages.collect::<Vec<_>>() };
             // No task registry here.
             self.service.last.insert("sample:h".into(), now);
-            let head = worker("h", "%0", "stub", "head").slot;
+            let head = worker("h", "%0", self.head_kind, "head").slot;
             self.service.serve("h", team, &head, &state, now, false);
         }
         fn rows(&self, id: &str) -> Vec<String> {
-            let text = fs::read_to_string(self.service.journal()).unwrap_or_default();
-            let rows = text.lines().map(|line| strict_json(line).unwrap());
-            rows.filter(|row| row.s("recipient") == id)
-                .map(|row| {
-                    format!("{} {}", row.s("status"), row.s("reason"))
-                        .trim()
-                        .into()
-                })
-                .collect()
+            journal(&self.service, id)
         }
     }
 
     fn only_an_idle_empty_pane_of_this_head_is_typed_into() {
         let mut desk = Desk::new();
-        // Client; status line, typed text, mode; why it is skipped, if it is.
-        let cases = [
-            ("idle", ["ready", "", ""], ""),
-            ("ghost", ["ready", "", "ghost"], ""),
-            ("busy", ["esc to interrupt", "", ""], "busy"),
-            ("draft", ["ready", "operator text", ""], "input-not-empty"),
-            ("foreign", ["ready", "", ""], "not-owned"),
-            ("scroll", ["ready", "", ""], "mode"),
+        // Client; status line, typed text, mode; its journal after two passes, and after the delivery deadline.
+        let woken = ["wake-attempt", "wake-submitted"];
+        let changed = ["wake-attempt", "wake-unverified input-changed"];
+        type Row<'a> = (&'a str, [&'a str; 3], &'a [&'a str], &'a [&'a str]);
+        #[rustfmt::skip]
+        let cases: [Row; 12] = [
+            ("idle", ["ready", "", ""], &woken, &[]),
+            ("ghost", ["ready", "", "ghost"], &woken, &[]),
+            ("busy", ["esc to interrupt", "", ""], &["wake-skipped busy"], &["undeliverable busy"]),
+            ("draft", ["ready", "operator text", ""], &["wake-skipped input-not-empty"], &["undeliverable input-not-empty"]),
+            ("foreign", ["ready", "", ""], &["wake-skipped not-owned"], &["undeliverable not-owned"]),
+            ("scroll", ["ready", "", ""], &["wake-skipped mode"], &["undeliverable mode"]),
+            ("dialog", ["do you want to", "", "box"], &["wake-skipped busy"], &["undeliverable busy"]),
+            ("boxed", ["ready", "", "box"], &woken, &[]),
+            ("faint", ["ready", "", "box ghost"], &woken, &[]),
+            ("mangled", ["ready", "", "upper"], &changed, &[]),
+            ("orphan", ["ready", "", ""], &["undeliverable no-method"], &[]),
+            ("quiet", ["ready", "", ""], &[], &[]),
         ];
         let mut team = Vec::new();
-        for (at, (id, shape, _)) in cases.into_iter().enumerate() {
+        for (at, (id, shape, ..)) in cases.into_iter().enumerate() {
             team.push(desk.client(id, &format!("%{}", at + 1), shape));
         }
+        team[10].slot.kind = "no-such-kind".into();
         desk.tag("%5", &[("@mios-workspace-worker", "%99")]);
         desk.service.tm(&["copy-mode", "-t", "%6"]).unwrap();
-        let mail = cases.map(|(id, ..)| ("h", id));
-        let (skipped, woken) = cases
-            .into_iter()
-            .partition::<Vec<_>, _>(|case| !case.2.is_empty());
+        let mail: Vec<_> = cases[..11].iter().map(|case| ("h", case.0)).collect();
+        let screen = |desk: &Desk, w: &Worker| {
+            let shown = desk.service.tm(&["capture-pane", "-pt", &w.slot.pane]);
+            shown.unwrap()
+        };
+        let still = [2, 3, 4, 6, 10, 11];
+        let before = still.map(|at| screen(&desk, &team[at]));
+        assert!(screen(&desk, &team[1]).contains("old text"));
         desk.serve(&team, &mail, 1000);
-        for (id, ..) in woken {
-            assert_eq!(desk.log(id, 1), ["Read your inbox."], "{id}");
-            assert_eq!(desk.rows(id), ["wake-attempt", "wake-submitted"], "{id}");
-        }
-        // A skipped pane is journalled once per reason, not on every pass.
+        // Neither a woken nor a skipped pane is journalled again on every pass.
         desk.serve(&team, &mail, 1005);
-        for (id, _, reason) in skipped {
-            assert_eq!(desk.rows(id), [format!("wake-skipped {reason}")], "{id}");
+        for (id, _, rows, _) in cases {
+            assert_eq!(desk.rows(id), rows, "{id}");
+            if rows == woken {
+                assert_eq!(desk.log(id, 1), ["Read your inbox."], "{id}");
+            } else {
+                assert!(!desk.dir.path().join(id).exists(), "{id}");
+            }
+        }
+        assert_eq!(still.map(|at| screen(&desk, &team[at])), before);
+        assert!(screen(&desk, &team[9]).contains("READ YOUR INBOX."));
+        // The head's next wake names the pane whose client nobody can wake.
+        let report = "Read your inbox. Undeliverable: %11.";
+        assert_eq!(desk.log("head", 1), [report]);
+        desk.serve(&team[2..7], &mail[2..7], 1900);
+        for (id, _, rows, late) in &cases[2..7] {
+            assert_eq!(desk.rows(id), [*rows, late].concat(), "{id}");
             assert!(!desk.dir.path().join(id).exists(), "{id}");
         }
         let mode = fs::metadata(desk.service.journal()).unwrap().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    fn every_shipped_kind_and_an_idle_head_get_exactly_one_wake() {
+        let mut desk = Desk::of(vendor());
+        let text = policy().s("wake_text");
+        let mut team = Vec::new();
+        for (at, kind) in typed_kinds().into_iter().enumerate() {
+            team.push(desk.client(kind, &format!("%{}", at + 1), ["ready", "", ""]));
+            team[at].slot.kind = kind.into();
+        }
+        let mail: Vec<_> = typed_kinds().into_iter().map(|kind| ("h", kind)).collect();
+        desk.head_kind = typed_kinds()[0];
+        desk.serve(&team, &mail, 10_000);
+        // The same unread mail is not typed again before the retry spacing.
+        desk.serve(
+            &team,
+            &mail,
+            10_000 + policy().int("worker_interval_s").unwrap(),
+        );
+        for (_, kind) in mail {
+            assert_eq!(desk.log(kind, 1), [text], "{kind}");
+            assert_eq!(
+                desk.rows(kind),
+                ["wake-attempt", "wake-submitted"],
+                "{kind}"
+            );
+        }
+
+        let team = [worker("w", "%998", typed_kinds()[0], "task")];
+        desk.serve(&team, &[("w", "h")], 20_000);
+        assert_eq!(desk.log("head", 1), [text]);
+        // Text the operator is typing there means no wake.
+        desk.service
+            .tm(&["send-keys", "-t", "%0", "-l", "operator is typing"])
+            .unwrap();
+        let screen = |desk: &Desk| desk.service.tm(&["capture-pane", "-pt", "%0"]).unwrap();
+        for _ in 0..100 {
+            if screen(&desk).contains("operator is typing") {
+                break;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        let before = screen(&desk);
+        assert!(before.contains("operator is typing"));
+        desk.serve(
+            &team,
+            &[("w", "h")],
+            20_000 + policy().int("wake_retry_s").unwrap(),
+        );
+        assert_eq!(screen(&desk), before);
+        assert_eq!(desk.log("head", 1), [text]);
+        assert_eq!(
+            desk.rows("h"),
+            [
+                "wake-attempt",
+                "wake-submitted",
+                "wake-skipped input-not-empty"
+            ]
+        );
     }
 
     fn unanswered_wakes_stop_and_the_head_is_told_once_even_after_a_restart() {
@@ -3090,6 +4548,9 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         let wake = ["wake-attempt", "wake-submitted"];
         let told = [&wake[..], &wake, &["undeliverable unanswered"]].concat();
         assert_eq!(desk.rows("deaf"), told);
+        let text = fs::read_to_string(desk.service.journal()).unwrap();
+        let last = strict_json(text.lines().last().unwrap()).unwrap();
+        assert_eq!(last.int("attempts"), Some(desk.service.attempts));
         assert_eq!(mark(&desk), "unanswered");
         assert!(desk.service.head_alive());
 
@@ -3160,49 +4621,85 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         assert!(!desk.service.head_alive());
     }
 
-    fn a_self_started_service_keeps_every_message_in_its_private_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let toml = dir.path().join("mios.toml");
-        let vendor = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../usr/share/mios/mios.toml"
-        );
-        fs::write(&toml, "[mcp.agents]\nstate_directory = \"a/relay\"\n").unwrap();
-        let state = dir.path().join("a/relay");
-        DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&state)
-            .unwrap();
-        fs::write(state.join("workspace-delivery.jsonl"), "{\"at\"").unwrap();
-        let done = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "--nocapture", LIVE])
-            .env("MIOS_WSD_CHILD", "1")
-            .env("XDG_STATE_HOME", dir.path())
-            .env("MIOS_VENDOR_TOML", vendor)
-            .env("MIOS_HOST_TOML", dir.path().join("absent"))
-            .env("MIOS_USER_TOML", &toml)
-            .output()
-            .unwrap();
+    fn a_self_started_service_leaves_with_the_head_and_logs_privately() {
+        let desk = Desk::new();
+        let dir = desk.dir.path();
+        assert!(desk.service.head_alive());
+        let role = ["set-option", "-pu", "-t", "%0", "@mios-agent-role"];
+        desk.service.tm(&role).unwrap();
+        assert!(!desk.service.head_alive());
+
+        let toml = dir.join("mios.toml");
+        let own = "keybindings.socket_name = \"s\"\n[mcp.agents]\nstate_directory = \"a/relay\"\n[mcp.tmux.workspace.dispatch]\nidle_exit_s = 1\npoll_s = 1\n";
+        fs::write(&toml, own).unwrap();
+        // Where `tmux -L s` looks for this server.
+        let place = dir.join(format!("tmux-{}", uid()));
+        DirBuilder::new().mode(0o700).create(&place).unwrap();
+        std::os::unix::fs::symlink(dir.join("s"), place.join("s")).unwrap();
+        let state = dir.join("a/relay");
         let log = state.join("workspace-delivery.log");
-        let said = fs::read_to_string(&log).unwrap();
-        assert!(done.status.success(), "{said}{}", text(&done.stderr));
-        assert!(said.contains(&format!("{NAME}: delivery journal unreadable: ")));
-        assert!(!text(&done.stderr).contains("journal"));
-        assert_eq!(fs::metadata(&log).unwrap().mode() & 0o777, 0o600);
+        // Journal, is another instance running; exit status, what the log says.
+        for (journal, held, status, said) in [
+            (
+                "",
+                false,
+                0,
+                "workspace delivery stopped: no live head pane",
+            ),
+            ("", true, 0, ""),
+            (
+                "{\"at\"",
+                false,
+                1,
+                "mios-workspace-dispatch: delivery journal unreadable: ",
+            ),
+        ] {
+            let _ = fs::remove_dir_all(&state);
+            DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(&state)
+                .unwrap();
+            fs::write(state.join("workspace-delivery.jsonl"), journal).unwrap();
+            let lock = File::create(state.join("workspace-delivery.lock")).unwrap();
+            if held {
+                lock.lock().unwrap();
+            }
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "--nocapture", LIVE])
+                .env("MIOS_WSD_CHILD", status.to_string())
+                .env("TMUX_TMPDIR", dir)
+                .env("XDG_STATE_HOME", dir)
+                .env("MIOS_VENDOR_TOML", VENDOR)
+                .env("MIOS_HOST_TOML", dir.join("absent"))
+                .env("MIOS_USER_TOML", &toml);
+            let done = capture(child, None, Duration::from_secs(15)).unwrap();
+            // An instance that finds another one leaves before it opens the log.
+            assert_eq!(log.exists(), !held);
+            let shown = fs::read_to_string(&log).unwrap_or_default();
+            assert_eq!(done.code, 0, "{shown}{}", text(&done.stderr));
+            assert!(shown.contains(said), "{shown}");
+            assert!(!text(&done.stderr).contains("journal"));
+            if !held {
+                assert_eq!(fs::metadata(&log).unwrap().mode() & 0o777, 0o600);
+            }
+        }
     }
 
     const LIVE: &str = "front::wsd::tests::a_live_service_wakes_names_and_logs";
     /// Starts itself again, by name and with MIOS_WSD_CHILD, as the service with its own environment.
     #[test]
     fn a_live_service_wakes_names_and_logs() {
-        if env("MIOS_WSD_CHILD").is_some() {
-            assert_eq!(main(&[NAME.into(), "--self-exit".into()]), 1);
+        if let Some(status) = env("MIOS_WSD_CHILD") {
+            let done = main(&[NAME.into(), "--self-exit".into()]);
+            assert_eq!(done.to_string(), status);
             return;
         }
         only_an_idle_empty_pane_of_this_head_is_typed_into();
         unanswered_wakes_stop_and_the_head_is_told_once_even_after_a_restart();
         captions_follow_the_assignment_and_only_in_bound_panes();
-        a_self_started_service_keeps_every_message_in_its_private_log();
+        every_shipped_kind_and_an_idle_head_get_exactly_one_wake();
+        a_self_started_service_leaves_with_the_head_and_logs_privately();
     }
 }

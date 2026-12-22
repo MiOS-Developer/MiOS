@@ -1,5 +1,5 @@
 // AI-hint: The verb, recipe and skill catalog from agent-pipe with its cache and SSOT floor, scopes, and dispatch.
-// AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_mcp_wire.py
+// AI-related: usr/libexec/mios/mios-mcp-server, tools/native/mios-agent-relay/src/front/server.rs
 use super::common::*;
 use crate::{arr, obj};
 use mios_runtime::support::{self, Json};
@@ -1108,7 +1108,8 @@ args = ["path", ""]
 
     #[test]
     fn a_gated_tool_needs_a_yes() {
-        let [yes, one] = [Json::Bool(true), Json::Int(1)].map(|v| obj! { "approve" => v });
+        let [yes, no, one] =
+            [Json::Bool(true), Json::Bool(false), Json::Int(1)].map(|v| obj! { "approve" => v });
         let declined = Some("operator declined");
         let unclear = Some("operator did not approve");
         for (tool, reply, refusal) in [
@@ -1118,6 +1119,7 @@ args = ["path", ""]
             ("risky", Ok(("decline", yes.clone())), declined),
             ("risky", Ok(("cancel", yes)), unclear),
             ("risky", Ok(("accept", one)), unclear),
+            ("risky", Ok(("accept", no)), unclear),
             ("risky", Err("boom"), Some("elicitation failed: boom")),
         ] {
             let row = format!("{tool} {reply:?}");
@@ -1159,6 +1161,15 @@ args = ["path", ""]
             r##"{"object": "mios.mcp.registry.local", "protocolVersion": "2026-07-28", "servers": [{"name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "card": "/.well-known/mcp/server-card.json"}]}"##
         );
 
+        let listed = strict_json(r#"[{"name":"a"},{"name":"b","outputSchema":{"type":"object"}}]"#);
+        let Json::List(listed) = listed.unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            Json::List(with_output_schema(listed)).dumps(false, false),
+            r#"[{"name": "a", "outputSchema": {"type": "object", "properties": {"success": {"type": "boolean"}, "result": {"description": "Tool-specific payload."}, "error": {"type": ["string", "null"]}}, "required": ["success"], "additionalProperties": true}}, {"name": "b", "outputSchema": {"type": "object"}}]"#
+        );
+
         let user = tempfile::tempdir().unwrap();
         let home = user.path().to_str().unwrap();
         let file = user.path().join(".config/mios/mios.toml");
@@ -1169,6 +1180,13 @@ args = ["path", ""]
         );
         let dispatched = vec![
             ("/v1/dispatch", 200, "[1]".into()),
+            (
+                "/v1/dispatch",
+                200,
+                r#"{"success": true, "result": {"a": 1}}"#.into(),
+            ),
+            ("/v1/dispatch", 200, r#"{"success": false}"#.into()),
+            ("/v1/dispatch", 200, r#""x""#.into()),
             ("/v1/dispatch", 502, "bad é".into()),
         ];
         for (script, routes, extra, expected) in [
@@ -1177,6 +1195,12 @@ args = ["path", ""]
                 vec![],
                 ("MIOS_TOML", "/nonexistent/mios.toml"),
                 r#"[[-32000, "agent-pipe unreachable + no cache + no SSOT floor: <urlopen error [Errno 111] Connection refused>"]]"#,
+            ),
+            (
+                "card",
+                vec![],
+                ("MIOS_TOML", "/nonexistent/mios.toml"),
+                r#"[{"$schema": "https://modelcontextprotocol.io/schemas/server-card.json", "name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "protocolVersion": "2026-07-28", "supportedProtocolVersions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"], "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "transports": ["streamable-http", "stdio"], "capabilities": {"tools": {}, "resources": {}, "elicitation": {}}, "structuredOutput": true, "tools": []}]"#,
             ),
             (
                 "allows zfetch alpha Facing gone mios_tmux_x\ncall x {}\nscope workspace_head\nallows zfetch mios_agent_send\n\
@@ -1199,10 +1223,10 @@ args = ["path", ""]
                 r#"[["risky"], null, ["u"], null, ["risky"]]"#,
             ),
             (
-                "call x {}\ncall x {}",
+                "call x {}\ncall x {}\ncall x {}\ncall x {}\ncall x {}",
                 dispatched,
                 ("PATH", "/usr/bin:/bin"),
-                r#"[{"content": [{"type": "text", "text": "{\"success\": true, \"result\": [1]}"}], "structuredContent": {"success": true, "result": [1]}, "isError": false}, {"content": [{"type": "text", "text": "{\"success\": false, \"error\": \"HTTP 502: bad é\"}"}], "structuredContent": {"success": false, "error": "HTTP 502: bad é"}, "isError": true}]"#,
+                r#"[{"content": [{"type": "text", "text": "{\"success\": true, \"result\": [1]}"}], "structuredContent": {"success": true, "result": [1]}, "isError": false}, {"content": [{"type": "text", "text": "{\"success\": true, \"result\": {\"a\": 1}}"}], "structuredContent": {"success": true, "result": {"a": 1}}, "isError": false}, {"content": [{"type": "text", "text": "{\"success\": false}"}], "structuredContent": {"success": false}, "isError": true}, {"content": [{"type": "text", "text": "{\"success\": true, \"result\": \"x\"}"}], "structuredContent": {"success": true, "result": "x"}, "isError": false}, {"content": [{"type": "text", "text": "{\"success\": false, \"error\": \"HTTP 502: bad é\"}"}], "structuredContent": {"success": false, "error": "HTTP 502: bad é"}, "isError": true}]"#,
             ),
         ] {
             play(script, routes, &[extra], .., expected);
