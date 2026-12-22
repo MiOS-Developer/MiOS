@@ -552,6 +552,7 @@ k3s.cluster.storage_classes  MIOS_K3S_CLUSTER_STORAGE_CLASSES
 k3s.cluster.server_storage  MIOS_K3S_CLUSTER_SERVER_STORAGE
 k3s.cluster.unlisted_storage  MIOS_K3S_CLUSTER_UNLISTED_STORAGE
 k3s.cluster.servers  MIOS_K3S_CLUSTER_SERVERS
+k3s.cluster.etcd_member_dir  MIOS_K3S_CLUSTER_ETCD_MEMBER_DIR
 k3s.tailscale_operator.enabled  MIOS_K3S_TAILSCALE_OPERATOR_ENABLED
 k3s.tailscale_operator.repo  MIOS_K3S_TAILSCALE_OPERATOR_REPO
 k3s.tailscale_operator.chart  MIOS_K3S_TAILSCALE_OPERATOR_CHART
