@@ -1,38 +1,67 @@
-#!/usr/bin/bash
+#!/usr/bin/python3 -I
 # AI-hint: Writes the sshd port arguments of a WSL guest before sshd starts (sshd.service ExecStartPre). Off unless [remote.transports.ssh].wsl_mirrored_drop_admin is true. Then, under WSL mirrored networking the guest shares the Windows host's addresses and ports, and the Windows host's own admin sshd holds [ports].ssh, so the guest's sshd listens on every port of its configuration but [ports].ssh, and always on [ports].ssh_wsl ("-p" per port, which makes sshd ignore the Port lines; the list comes from `sshd -T`, so podman's machine port stays; without that list sshd keeps its configured ports). Everywhere else (NAT guests, Blades, bare metal) the file is empty and sshd keeps its configured ports.
 # AI-related: usr/share/mios/mios.toml [ports].ssh [ports].ssh_wsl [remote.transports.ssh].wsl_mirrored_drop_admin [units."sshd.service.d/10-mios-wsl2.conf"], automation/46-sshd-port.sh, tests/test-mios-wsl-sshd-ports.py
 # AI-doc: usr/share/doc/mios/manual/windows.md
-set -u
-out="${MIOS_WSL_SSHD_ENV:-/run/mios/sshd-wsl.env}"
-toml_get="${MIOS_TOML_GET:-/usr/libexec/mios/mios-toml-get}"
-sshd="${MIOS_SSHD:-/usr/sbin/sshd}"
+import os
+import subprocess
+import sys
 
-ports=""
-if [[ "$("$toml_get" remote.transports.ssh wsl_mirrored_drop_admin 2>/dev/null || true)" == true ]] \
-    && [[ "$(systemd-detect-virt 2>/dev/null || true)" == wsl ]] \
-    && [[ "$(wslinfo --networking-mode 2>/dev/null || true)" == mirrored ]]; then
-    port="$("$toml_get" ports ssh_wsl 2>/dev/null || true)"
-    admin="$("$toml_get" ports ssh 2>/dev/null || true)"
-    if [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) && [[ "$port" != "$admin" ]]; then
-        # The configured ports (09-mios-ssh-port.conf, podman's machine port in sshd_config) without [ports].ssh. Port is
-        # global; -C only satisfies the Match blocks, which sshd -T refuses to evaluate without a connection.
-        keep=("$port"); seen=0
-        while read -r key value; do
-            [[ "${key,,}" == port && "$value" =~ ^[0-9]+$ ]] || continue
-            seen=1
-            if [[ "$value" != "$admin" && " ${keep[*]} " != *" $value "* ]]; then keep+=("$value"); fi
-        done < <("$sshd" -T -C user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport="$port" 2>/dev/null || true)
-        if (( seen )); then
-            for p in "${keep[@]}"; do ports+="${ports:+ }-p $p"; done
-            echo "WSL mirrored networking: sshd listens on ${keep[*]}; [ports].ssh ${admin:-?} belongs to the Windows host" >&2
-        else
-            echo "WSL mirrored networking, but sshd -T names no port; sshd keeps its configured ports" >&2
-        fi
-    else
-        echo "WSL mirrored networking, but [ports].ssh_wsl ('$port') is no usable port apart from [ports].ssh; sshd keeps its configured ports" >&2
-    fi
-fi
+OUT = os.environ.get("MIOS_WSL_SSHD_ENV", "/run/mios/sshd-wsl.env")
+TOML_GET = os.environ.get("MIOS_TOML_GET", "/usr/libexec/mios/mios-toml-get")
+SSHD = os.environ.get("MIOS_SSHD", "/usr/sbin/sshd")
 
-mkdir -p "$(dirname "$out")"
-tmp="$out.$$"
-printf 'MIOS_SSHD_PORTS=%s\n' "$ports" > "$tmp" && mv -f "$tmp" "$out"
+
+def run(*argv: str) -> str:
+    """stdout of argv, or "" when it can't run or fails (the bash original's `|| true`)."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout if r.returncode == 0 else ""
+
+
+def toml(table: str, key: str) -> str:
+    return run(TOML_GET, table, key).strip()
+
+
+def ports() -> str:
+    if toml("remote.transports.ssh", "wsl_mirrored_drop_admin") != "true":
+        return ""
+    if run("systemd-detect-virt").strip() != "wsl" or run("wslinfo", "--networking-mode").strip() != "mirrored":
+        return ""
+    port, admin = toml("ports", "ssh_wsl"), toml("ports", "ssh")
+    if not (port.isdigit() and 1 <= int(port) <= 65535 and port != admin):
+        print(f"WSL mirrored networking, but [ports].ssh_wsl ('{port}') is no usable port apart from [ports].ssh; "
+              "sshd keeps its configured ports", file=sys.stderr)
+        return ""
+    # The configured ports (09-mios-ssh-port.conf, podman's machine port in sshd_config) without [ports].ssh. Port is
+    # global; -C only satisfies the Match blocks, which sshd -T refuses to evaluate without a connection.
+    keep, seen = [port], False
+    out = run(SSHD, "-T", "-C", f"user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport={port}")
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or parts[0].lower() != "port" or not parts[1].isdigit():
+            continue
+        seen = True
+        if parts[1] != admin and parts[1] not in keep:
+            keep.append(parts[1])
+    if not seen:
+        print("WSL mirrored networking, but sshd -T names no port; sshd keeps its configured ports", file=sys.stderr)
+        return ""
+    print(f"WSL mirrored networking: sshd listens on {' '.join(keep)}; [ports].ssh {admin or '?'} belongs to the Windows host",
+          file=sys.stderr)
+    return " ".join(f"-p {p}" for p in keep)
+
+
+def main() -> int:
+    value = ports()
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    tmp = f"{OUT}.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(f"MIOS_SSHD_PORTS={value}\n")
+    os.replace(tmp, OUT)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
