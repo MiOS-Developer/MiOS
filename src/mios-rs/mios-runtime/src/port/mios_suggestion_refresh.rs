@@ -71,7 +71,8 @@ fn pg(program: &str, sql: &str) -> Vec<String> {
 
 /// Open WebUI refuses every message while its stored row for the MiOS model is missing or names a
 /// provider id an update has changed, and first boot repairs that row only once.
-fn repair_model_row(program: &str, db: &str, model_id: &str) -> Outcome<()> {
+fn repair_model_row(program: &str, db: &str, doc: &toml::Value) -> Outcome<()> {
+    let model_id = text_at(doc, "owui.model_id");
     let id = model_id.replace('\'', "''");
     let rows = select(
         db,
@@ -314,7 +315,7 @@ fn refresh(num: i64, dry_run: bool, limit: Duration) -> i32 {
     let doc = readable_config();
     let db = var("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db");
     if !dry_run {
-        if let Err(e) = repair_model_row(REPAIR, &db, &text_at(&doc, "owui.model_id")) {
+        if let Err(e) = repair_model_row(REPAIR, &db, &doc) {
             eprintln!("  model row not repaired: {e}");
         }
     }
@@ -492,6 +493,7 @@ mod tests {
 
     #[test]
     fn only_a_missing_or_renamed_model_row_is_repaired() {
+        let doc = toml::from_str("[owui]\nmodel_id = \"mios\"").unwrap();
         for (rows, repairs) in [
             ("('mios', 'MiOS AI')", "--identity-only\n"),
             ("('MiOS AI', NULL)", "--identity-only\n"),
@@ -506,11 +508,11 @@ mod tests {
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
             let table = "CREATE TABLE model(id TEXT, base_model_id TEXT); INSERT INTO model VALUES";
             let db = database(dir.path(), &format!("{table} {rows};"));
-            repair_model_row(program.to_str().unwrap(), &db, "mios").unwrap();
+            repair_model_row(program.to_str().unwrap(), &db, &doc).unwrap();
             assert_eq!(std::fs::read_to_string(&calls).unwrap(), repairs, "{rows}");
         }
         let missing = "/nonexistent/webui.db";
-        assert!(repair_model_row("/nonexistent/repair", missing, "mios").is_err());
+        assert!(repair_model_row("/nonexistent/repair", missing, &doc).is_err());
     }
 
     #[test]
