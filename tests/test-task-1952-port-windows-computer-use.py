@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -97,8 +98,23 @@ class PcControlPort(unittest.TestCase):
             self.assertIn("& $exe @fwd", body, f)
             if verb:
                 self.assertIn(f"'{verb}'", body)
-        # the Linux helper still reaches the shim for window-*/screen-layout
-        self.assertIn("mios-pc-control.ps1", (ROOT / "usr/libexec/mios/mios-pc-control").read_text())
+
+    def test_linux_helper_hands_an_action_it_does_not_know_to_the_shim(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for name, body in (("wslpath", 'printf "W:%s\\n" "$2"'), ("mios-windows", 'printf "%s\\n" "$@"')):
+                stub = Path(temp) / name
+                stub.write_text(f"#!/bin/sh\n{body}\n")
+                stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", MIOS_OSCONTROL_EXECUTOR="http://127.0.0.1:9")
+            done = subprocess.run(["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-pc-control", "dump", "it's"],
+                                  env=env, capture_output=True, text=True, timeout=30)
+        if done.returncode == 127:
+            self.skipTest(done.stderr.strip())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        verb, command = done.stdout.splitlines()
+        self.assertEqual(verb, "ps")
+        self.assertEqual(command.split(), ["&", "'W:/usr/share/mios/windows/mios-pc-control.ps1'",
+                                           "-Action", "'dump'", "'it''s'"])
 
     # negative controls: the checks above must be able to fail
     def test_negative_a_full_script_would_be_rejected(self):
