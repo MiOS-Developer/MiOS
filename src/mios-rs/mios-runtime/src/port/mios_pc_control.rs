@@ -328,7 +328,7 @@ mod tests {
                 "window-close|5|--force",
                 Ok(r#"window/close {"hwnd": 5, "force": true}"#),
             ),
-            (&["window-close", "5"], "window/close", r#"{"hwnd": 5}"#),
+            ("window-close|5", Ok(r#"window/close {"hwnd": 5}"#)),
             (
                 "window-center|+7|--force",
                 Ok(r#"window/center {"hwnd": 7}"#),

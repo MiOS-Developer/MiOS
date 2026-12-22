@@ -313,9 +313,9 @@ fn container_image_ids(text: &str) -> Option<HashSet<String>> {
     }
 }
 
-/// Every image a container, image or volume unit or its drop-ins name. An unreadable unit is an error,
-/// because the image it names could not be protected.
-fn unit_images(dirs: &[&Path]) -> io::Result<HashSet<String>> {
+/// Every image a container, image or volume unit or its drop-ins name. Before a prune an unreadable
+/// directory is an error, because the images it names could not be protected; a report leaves it out.
+fn unit_images(dirs: &[&Path], prune: bool) -> io::Result<HashSet<String>> {
     let mut images = HashSet::new();
     let mut pending: Vec<_> = dirs.iter().map(|dir| dir.to_path_buf()).collect();
     while let Some(dir) = pending.pop() {
@@ -328,6 +328,10 @@ fn unit_images(dirs: &[&Path]) -> io::Result<HashSet<String>> {
                 ) =>
             {
                 continue
+            }
+            Err(e) if !prune && e.kind() == io::ErrorKind::PermissionDenied => {
+                eprintln!("container_gc.py: left out: {}", at(e));
+                continue;
             }
             entries => entries.map_err(at)?,
         };
@@ -381,7 +385,7 @@ fn remove(image: &Image) -> bool {
 }
 
 /// No images when podman cannot say which ones containers use.
-fn list_images(mock: bool) -> io::Result<Vec<Image>> {
+fn list_images(mock: bool, prune: bool) -> io::Result<Vec<Image>> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |age| age.as_secs_f64());
@@ -399,7 +403,7 @@ fn list_images(mock: bool) -> io::Result<Vec<Image>> {
     let Some(ids) = listed.and_then(|text| container_image_ids(&text)) else {
         return Ok(Vec::new());
     };
-    let names = unit_images(&UNIT_DIRS.map(Path::new))?;
+    let names = unit_images(&UNIT_DIRS.map(Path::new), prune)?;
     Ok(
         podman(&["images", "--format", "json"]).map_or_else(Vec::new, |text| {
             parse_images(&text, now, &Kept { ids, names })
@@ -443,7 +447,7 @@ fn total_mb(images: &[&Image]) -> f64 {
 }
 
 fn report(options: &Options) -> io::Result<String> {
-    let images = list_images(options.mock)?;
+    let images = list_images(options.mock, options.prune && !options.plan)?;
     let usage = usage_pct(options.mock);
     let loose = unreferenced(&images);
     let targets: &[&Image] = if usage >= options.threshold {
@@ -559,7 +563,7 @@ mod tests {
         }
         let kept = Kept {
             ids: container_image_ids(r#"[{"ImageID":"running"}]"#).unwrap(),
-            names: unit_images(&[units, &units.join("absent")]).unwrap(),
+            names: unit_images(&[units, &units.join("absent")], true).unwrap(),
         };
         // Reading stops at the broken row, so "after" is not seen.
         let images = parse_images(
