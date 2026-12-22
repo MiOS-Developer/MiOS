@@ -173,15 +173,25 @@ def test_prepare_fedora_host():
     trigger = _function(source, "trigger_mios_install")
     assert trigger.index("prepare_fedora_host || return 1") < trigger.index("if ! systemd-sysusers")
     steps = ["identity person", "login person", "mcp person"]
+    # The real program renames this machine's login, so a stand-in takes its place; the tree ships it as a link to miosd.
+    tool = pathlib.Path("usr/libexec/mios/user/uid_enforce.py")
+    shipped = pathlib.Path(_ROOT, tool)
+    target = os.path.normpath(shipped.parent / shipped.readlink())
+    assert target == os.path.join(_ROOT, "usr/bin/miosd"), target
     harness = ('set -euo pipefail\nlog_err() { echo "[FAIL] $*" >&2; }\nLINUX_USER=person\n'
                'step() { echo "$*"; [[ "$FAIL" != "$1" ]]; }\nwrite_host_identity() { step identity "$1"; }\n'
-               f'ROOT={_ROOT}\npython3() {{ [[ -f "$1" ]] && step login "$2"; }}\n' + _function(source, "claim_login") +
-               'python3.13() { step mcp "$MIOS_IDENTITY_USERNAME"; }\n' + body + "\nprepare_fedora_host\n")
+               + _function(source, "claim_login") + 'python3.13() { step mcp "$MIOS_IDENTITY_USERNAME"; }\n' + body + "\nprepare_fedora_host\n")
     env = {k: v for k, v in os.environ.items() if k != "MIOS_IDENTITY_USERNAME"}
-    for count, failing in enumerate(("identity", "login", "mcp", ""), 1):
-        result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=dict(env, FAIL=failing))
-        assert (result.returncode == 0) == (failing == ""), (failing, result)
-        assert result.stdout.splitlines() == steps[:count], (failing, result)
+    with tempfile.TemporaryDirectory(prefix="mios-fedora-host-") as tmp:
+        stand_in = pathlib.Path(tmp, tool)
+        stand_in.parent.mkdir(parents=True)
+        stand_in.write_text('#!/bin/bash\necho "login $*"\n[[ "$FAIL" != login ]]\n')
+        stand_in.chmod(0o755)
+        for count, failing in enumerate(("identity", "login", "mcp", ""), 1):
+            result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True,
+                                    env=dict(env, FAIL=failing, ROOT=tmp))
+            assert (result.returncode == 0) == (failing == ""), (failing, result)
+            assert result.stdout.splitlines() == steps[:count], (failing, result)
     print("PASS a Fedora host gets its login and the MCP runtime before the stages")
 
 
@@ -784,7 +794,7 @@ def _roster(scope):
 
 def test_unit_presets_enable_the_roster():
     """mios-unit-presets enables the real preset roster in a hermetic root (real systemctl --root), once per unit."""
-    tool = os.path.join(_ROOT, "usr/libexec/mios/mios-unit-presets")
+    tool = ["bash", os.path.join(_ROOT, "tools/lib/miosd.sh"), "mios-unit-presets"]
     ssot = os.path.join(_ROOT, "usr/share/mios/mios.toml")
     with open(ssot, "rb") as stream:
         hold = set(tomllib.load(stream)["security"]["preset_hold"]["units"])
@@ -795,12 +805,13 @@ def test_unit_presets_enable_the_roster():
         for sub in ("system", "user", "system-preset", "user-preset"):
             subprocess.run(["cp", "-a", os.path.join(_ROOT, "usr/lib/systemd", sub),
                             str(root / "usr/lib/systemd" / sub)], check=True)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
         env.update(MIOS_VENDOR_TOML=ssot, MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"),
                    MIOS_HOST_TOML_D=os.path.join(tmp, "absent.d"))
 
         def apply(target=root, **extra):
-            return subprocess.run([sys.executable, tool, "--root", str(target)], capture_output=True, text=True,
+            return subprocess.run([*tool, "--root", str(target)], capture_output=True, text=True,
                                   timeout=300, env=dict(env, **extra))
 
         def states(scope, units):
@@ -811,6 +822,12 @@ def test_unit_presets_enable_the_roster():
 
         def systemctl(*args):
             subprocess.run(["systemctl", f"--root={root}", *args], check=True, capture_output=True)
+
+        probe = subprocess.run([*tool, "--help"], capture_output=True, text=True, env=env)
+        if probe.returncode == 127:
+            print(f"SKIP unit presets: {probe.stderr.strip()}")
+            return
+        assert probe.returncode == 0, probe
 
         checked = {}
         for scope in ("system", "user"):
