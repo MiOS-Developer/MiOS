@@ -87,7 +87,7 @@
       "org.gnome.Software"
     ],
     "dock_reveal_px": 2,
-    "drawer_fill_opacity_pct": 55,
+    "drawer_fill_opacity_pct": 75,
     "drawer_full_pane": true,
     "drawer_height_fraction": 0.6,
     "drawer_pane_margin_px": 48,
