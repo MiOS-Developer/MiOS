@@ -112,97 +112,103 @@ fn exec_start_resolves(ctx: &Ctx) -> Check {
 
 #[cfg(test)]
 mod tests {
+    use super::super::runtime_units::tests::{judge, plant};
+    use super::super::support::SSOT;
     use super::*;
-    use std::fs;
-
-    /// A tree declaring `built` as compiled, shipping libexec `ok` (0755) and `plain` (0644).
-    fn tree(built: &str, units: &[(&str, &str)]) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let put = |path: String, text: &str, mode: u32| {
-            let path = tmp.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, text).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-        };
-        put(super::super::support::SSOT.into(), built, 0o644);
-        put("usr/libexec/mios/ok".into(), "", 0o755);
-        put("usr/libexec/mios/plain".into(), "", 0o644);
-        for (name, text) in units {
-            put(format!("usr/lib/systemd/system/{name}"), text, 0o644);
-        }
-        tmp
-    }
-
-    fn run(tree: &tempfile::TempDir) -> Check {
-        exec_start_resolves(&Ctx {
-            root: tree.path().into(),
-            args: Vec::new(),
-        })
-    }
-
-    const BUILT: &str = "[unit_projection]\nbuilt_libexec = [1, \"sub/built\"]\n";
 
     #[test]
-    fn shipped_and_built_targets_resolve() {
-        let check = run(&tree(
-            BUILT,
-            &[
-                (
-                    "a.service",
-                    "[Service]\nExecStart=-/usr/libexec/mios/ok --x\n",
-                ),
-                ("b.path", "ExecStartPre=+/usr/libexec/mios/sub/built\n"),
-            ],
-        ));
-        assert_eq!((check.findings, check.cannot_run), (vec![], None));
-        assert_eq!(
-            check.summary,
-            "2 ExecStart reference(s) into /usr/libexec/mios resolve"
-        );
-    }
-
-    #[test]
-    fn dangling_and_non_executable_targets_are_found() {
-        let check = run(&tree(
-            BUILT,
-            &[
-                (
-                    "a.service",
-                    "[Service]\r\nExecStart=-/usr/libexec/mios/gone\r\n",
-                ),
-                (
-                    "a.service.d/x.conf",
-                    "ExecStop=@/usr/libexec/mios/plain now\n",
-                ),
-            ],
-        ));
-        assert_eq!(
-            check.findings,
-            [
-                "usr/lib/systemd/system/a.service:2 ExecStart=/usr/libexec/mios/gone dangling (no usr/libexec/mios/gone and not in [unit_projection].built_libexec)",
-                "usr/lib/systemd/system/a.service.d/x.conf:1 ExecStop=/usr/libexec/mios/plain is not an executable file",
-            ]
-        );
-    }
-
-    #[test]
-    fn nothing_to_check_is_not_clean() {
-        for undeclared in [
-            "[unit_projection]\n",
-            "[unit_projection]\nbuilt_libexec = [[]]\n",
-        ] {
-            assert_eq!(
-                run(&tree(undeclared, &[])).findings,
-                ["[unit_projection].built_libexec is missing from mios.toml -- the gate has no declared build set"]
-            );
-        }
-        assert_eq!(
-            run(&tree(BUILT, &[])).findings,
-            ["no /usr/libexec/mios ExecStart reference found -- the gate has no subject"]
-        );
-        let unreadable = tree(BUILT, &[("a.service", "ExecStart=/usr/libexec/mios/ok\n")]);
-        let link = unreadable.path().join("usr/lib/systemd/system/b.service");
-        std::os::unix::fs::symlink("gone", link).unwrap();
-        assert!(run(&unreadable).cannot_run.is_some());
+    fn every_exec_target_exists_or_is_built() {
+        const BUILT: &str = "[unit_projection]\nbuilt_libexec = [1, \"sub/built\"]\n";
+        let undeclared = "[unit_projection].built_libexec is missing from mios.toml -- the gate has no declared build set";
+        // Case, mios.toml (none when empty), units, outcome.
+        type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+        let rows: &[Row] = &[
+            (
+                "shipped, built and linked targets resolve",
+                BUILT,
+                &[
+                    ("a.service", "[Service]\nExecStart=-/usr/libexec/mios/ok --x\nExecStart=/usr/bin/gone\n"),
+                    ("b.path", "ExecStartPre=+/usr/libexec/mios/sub/built\n"),
+                    ("c.service", "ExecStart=/usr/libexec/mios/linked\n"),
+                    ("notes.txt", "ExecStart=/usr/libexec/mios/gone\n"),
+                ],
+                "clean: 3 ExecStart reference(s) into /usr/libexec/mios resolve",
+            ),
+            (
+                "a built target that is not declared",
+                "[unit_projection]\nbuilt_libexec = []\n",
+                &[("a.service", "ExecStart=/usr/libexec/mios/sub/built\n")],
+                "usr/lib/systemd/system/a.service:1 ExecStart=/usr/libexec/mios/sub/built dangling (no usr/libexec/mios/sub/built and not in [unit_projection].built_libexec)",
+            ),
+            (
+                "a target that is gone, one in a drop-in that is no program",
+                BUILT,
+                &[
+                    ("a.service", "[Service]\r\nExecStart=-/usr/libexec/mios/gone\r\n"),
+                    ("a.service.d/x.conf", "ExecStop=@/usr/libexec/mios/plain now\n"),
+                ],
+                "usr/lib/systemd/system/a.service:2 ExecStart=/usr/libexec/mios/gone dangling (no usr/libexec/mios/gone and not in [unit_projection].built_libexec)\nusr/lib/systemd/system/a.service.d/x.conf:1 ExecStop=/usr/libexec/mios/plain is not an executable file",
+            ),
+            (
+                "a target that is gone, in a drop-in",
+                BUILT,
+                &[("a.service.d/x.conf", "[Service]\nExecStartPost=@/usr/libexec/mios/gone\n")],
+                "usr/lib/systemd/system/a.service.d/x.conf:2 ExecStartPost=/usr/libexec/mios/gone dangling (no usr/libexec/mios/gone and not in [unit_projection].built_libexec)",
+            ),
+            (
+                "a link to miosd under a name it does not answer to",
+                BUILT,
+                &[("a.service", "ExecStart=/usr/libexec/mios/stray\n")],
+                "usr/lib/systemd/system/a.service:1 ExecStart=/usr/libexec/mios/stray dangling (no usr/libexec/mios/stray and not in [unit_projection].built_libexec)",
+            ),
+            (
+                "a directory",
+                BUILT,
+                &[("a.service", "ExecStart=/usr/libexec/mios/sub\n")],
+                "usr/lib/systemd/system/a.service:1 ExecStart=/usr/libexec/mios/sub is not an executable file",
+            ),
+            ("no build set", "[unit_projection]\n", &[("a.service", "ExecStart=/usr/libexec/mios/ok\n")], undeclared),
+            ("a nested build set", "[unit_projection]\nbuilt_libexec = [[]]\n", &[], undeclared),
+            ("no reference", BUILT, &[], "no /usr/libexec/mios ExecStart reference found -- the gate has no subject"),
+            (
+                "a unit that cannot be read",
+                BUILT,
+                &[("a.service", "ExecStart=/usr/libexec/mios/ok\n"), ("b.service", "-> gone")],
+                "cannot run: usr/lib/systemd/system/b.service: *",
+            ),
+            ("no SSOT", "", &[("a.service", "ExecStart=/usr/libexec/mios/ok\n")], "cannot run: ROOT/usr/share/mios/mios.toml: *"),
+        ];
+        judge(rows.iter().map(|(case, ssot, units, want)| {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().to_owned();
+            if !ssot.is_empty() {
+                plant(&root, SSOT, ssot);
+            }
+            let tools = "src/mios-rs/mios-runtime/src/port/x.rs";
+            plant(&root, tools, "&[(\"linked\", main)]\n");
+            for (name, body, mode) in [
+                ("ok", "", 0o755),
+                ("plain", "", 0o644),
+                ("sub/other", "", 0o755),
+                ("linked", "-> ../../bin/miosd", 0),
+                ("stray", "-> ../../bin/miosd", 0),
+            ] {
+                let rel = format!("usr/libexec/mios/{name}");
+                plant(&root, &rel, body);
+                if mode != 0 {
+                    let mode = std::fs::Permissions::from_mode(mode);
+                    std::fs::set_permissions(root.join(rel), mode).unwrap();
+                }
+            }
+            for (unit, body) in *units {
+                plant(&root, &format!("usr/lib/systemd/system/{unit}"), body);
+            }
+            let args = Vec::new();
+            let check = exec_start_resolves(&Ctx {
+                root: root.clone(),
+                args,
+            });
+            (*case, root, check, *want)
+        }));
     }
 }
