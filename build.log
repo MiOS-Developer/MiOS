@@ -1,24 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:42:41Z ===
-  * `lib` target `mios_browser`
-  * `bin` target `mios-browser`
-warning: `mios-browser` (manifest) generated 1 warning
-warning: /build/tools/native/mios-shot/Cargo.toml: file `/build/tools/native/mios-shot/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_shot`
-  * `bin` target `mios-shot`
-warning: `mios-shot` (manifest) generated 1 warning
-warning: /build/tools/native/mios-drift-runner/Cargo.toml: file `/build/tools/native/mios-drift-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_drift_runner`
-  * `bin` target `mios-drift-runner`
-warning: `mios-drift-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-aiplane-lint/Cargo.toml: file `/build/tools/native/mios-aiplane-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_aiplane_lint`
-  * `bin` target `mios-aiplane-lint`
-warning: `mios-aiplane-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ascii-sweep/Cargo.toml: file `/build/tools/native/mios-ascii-sweep/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ascii_sweep`
-  * `bin` target `mios-ascii-sweep`
-warning: `mios-ascii-sweep` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ssot-lint/Cargo.toml: file `/build/tools/native/mios-ssot-lint/src/main.rs` found to be present in multiple build targets:
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:44:12Z ===
   * `lib` target `mios_ssot_lint`
   * `bin` target `mios-ssot-lint`
 warning: `mios-ssot-lint` (manifest) generated 1 warning
@@ -299,3 +279,23 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling termcolor v1.4.1
    Compiling toml_edit v0.22.27
    Compiling wasmprinter v0.263.0
+   Compiling wasm-encoder v0.263.0
+   Compiling rustix v1.1.4
+   Compiling object v0.40.0
+   Compiling wasmtime-internal-component-util v51.0.2
+   Compiling wasmtime-environ v51.0.2
+   Compiling backtrace v0.3.76
+   Compiling toml v0.8.23
+   Compiling itertools v0.14.0
+   Compiling wasmtime-internal-unwinder v51.0.2
+   Compiling parking_lot_core v0.9.12
+   Compiling backtrace-ext v0.2.1
+   Compiling cranelift-native v0.138.2
+   Compiling cranelift-frontend v0.138.2
+   Compiling zeroize v1.9.0
+   Compiling curve25519-dalek v4.1.3
+   Compiling tempfile v3.27.0
+   Compiling miette v5.10.0
+   Compiling serde_json v1.0.151
+   Compiling clap v4.6.5
+   Compiling wasmtime-internal-cranelift v51.0.2
