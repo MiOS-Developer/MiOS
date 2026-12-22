@@ -663,6 +663,7 @@ ProtectHome = 'yes'
 ReadWritePaths = '/etc/userdb /var/lib/mios'
 StateDirectory = 'mios'
 ConfigurationDirectory = 'userdb'
+ConfigurationDirectoryMode = '0700'
 
 [units."mios-userdb-render.service".Install]
 WantedBy = 'multi-user.target'

@@ -22,6 +22,10 @@ import time
 logger = logging.getLogger("mios.portal_spec")
 
 SPEC_SCHEMA = "mios.status.spec.v1"
+BOOTC_CACHE_TTL_S = 300
+_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
+_OSTREE_DEPLOY_PATH = "/ostree/deploy"
+_BOOTC_KEYS = frozenset(("state", "booted_image", "booted_digest", "staged_image", "rollback_image"))
 
 # The throwaway account a root writer runs git as: never root, never the repo owner.
 _GIT_USER = "nobody"
@@ -160,6 +164,112 @@ def _bootc_probe(timeout):
                booted_image=booted, booted_digest=digest,
                staged_image=slot("staged")[0], rollback_image=slot("rollback")[0])
     return out
+
+def _bootc_cache_path(snapshot_dir):
+    norm = os.path.normpath(snapshot_dir)
+    parent = os.path.dirname(norm)
+    return os.path.join(parent, "bootc-cache.json") if parent and parent != norm else None
+
+
+def _read_boot_id(path=None):
+    try:
+        with open(_BOOT_ID_PATH if path is None else path, encoding="utf-8") as fh:
+            text = fh.read().strip()
+        return text or None
+    except (OSError, ValueError):
+        return None
+
+
+def _ostree_mtime_ns(path=None):
+    try:
+        return os.stat(_OSTREE_DEPLOY_PATH if path is None else path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _valid_cached_bootc(bootc):
+    return (
+        isinstance(bootc, dict)
+        and set(bootc) == _BOOTC_KEYS
+        and bootc.get("state") in ("booted", "not-bootc")
+        and all(
+            bootc[key] is None or isinstance(bootc[key], str)
+            for key in ("booted_image", "booted_digest", "staged_image", "rollback_image")
+        )
+    )
+
+
+def _read_bootc_cache(cache_path, now, boot_id, ostree_mtime_ns):
+    if not cache_path:
+        return None
+    try:
+        fd = os.open(cache_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+            os.close(fd)
+            return None
+        fh = os.fdopen(fd, "r", encoding="utf-8")
+    except OSError:
+        os.close(fd)
+        return None
+    try:
+        with fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    cached_ts = doc.get("ts")
+    if type(cached_ts) is not int or not 0 <= now - cached_ts < BOOTC_CACHE_TTL_S:
+        return None
+    cached_boot_id = doc.get("boot_id")
+    if "boot_id" not in doc or not (cached_boot_id is None or isinstance(cached_boot_id, str)):
+        return None
+    if cached_boot_id != boot_id:
+        return None
+    cached_mtime = doc.get("ostree_mtime_ns")
+    if "ostree_mtime_ns" not in doc or not (cached_mtime is None or type(cached_mtime) is int):
+        return None
+    if cached_mtime != ostree_mtime_ns:
+        return None
+    bootc = doc.get("bootc")
+    return bootc if _valid_cached_bootc(bootc) else None
+
+
+def _write_bootc_cache(cache_path, ts, boot_id, ostree_mtime_ns, bootc):
+    if not cache_path or not _valid_cached_bootc(bootc):
+        return
+    parent = os.path.dirname(cache_path)
+    try:
+        pinfo = os.lstat(parent)
+    except OSError:
+        return
+    euid = os.geteuid()
+    if not stat.S_ISDIR(pinfo.st_mode) or (euid != 0 and pinfo.st_uid != euid):
+        return
+    if not os.access(parent, os.W_OK | os.X_OK):
+        return
+    payload = {"ts": ts, "boot_id": boot_id, "ostree_mtime_ns": ostree_mtime_ns, "bootc": bootc}
+    try:
+        _atomic_write(cache_path, payload, mode=0o600)
+    except (OSError, ValueError):
+        pass
+
+
+def _bootc_cached(snapshot_dir, now, timeout, boot_id_path=None, ostree_path=None):
+    cache_path = _bootc_cache_path(snapshot_dir)
+    boot_id = _read_boot_id(boot_id_path)
+    ostree_mtime_ns = _ostree_mtime_ns(ostree_path)
+    cached = _read_bootc_cache(cache_path, now, boot_id, ostree_mtime_ns)
+    if cached is not None:
+        return cached
+    bootc = _bootc_probe(timeout)
+    _write_bootc_cache(cache_path, now, boot_id, ostree_mtime_ns, bootc)
+    return bootc
+
 
 def _git_identity():
     """(uid, gid) of the throwaway account a root writer runs git as, or None. Never root, never the
@@ -305,8 +415,9 @@ def _atomic_write(path, doc, mode=0o640):
 
 def write_spec(cfg, now=None):
     """Write <snapshot_dir>/spec.json (mios.status.spec.v1) and return its path."""
-    doc = {"schema": SPEC_SCHEMA, "ts": int(time.time()) if now is None else now,
-           "bootc": _bootc_probe(cfg["probe_timeout_s"]),
+    ts = int(time.time()) if now is None else int(now)
+    doc = {"schema": SPEC_SCHEMA, "ts": ts,
+           "bootc": _bootc_cached(cfg["snapshot_dir"], ts, cfg["probe_timeout_s"]),
            "git_dirty": _git_dirty(cfg["repo_root"], cfg["probe_timeout_s"], cfg.get("index_dir"))}
     path = os.path.join(cfg["snapshot_dir"], "spec.json")
     _atomic_write(path, doc)
