@@ -2,6 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_crl.py, usr/lib/mios/agent-pipe/mios_pipe/federation/a2a.py, src/mios-rs/mios-agent-pipe/src/identity/crl.rs
 use crate::{
     app::{App, Part},
+    dispatch::os_error,
     identity::{
         crl::{listed, Crl},
         principal::text_digest,
@@ -96,7 +97,11 @@ pub fn crl_persist_revoke(app: &Arc<App>, ids: &[String]) -> io::Result<usize> {
     }
     let mut temporary = store.path.clone().into_os_string();
     temporary.push(".tmp");
-    std::fs::write(&temporary, py::dumps(&json!({"revoked": merged})))?;
+    std::fs::write(&temporary, py::dumps(&json!({"revoked": merged}))).map_err(|why| {
+        // Python's error text names the file.
+        let place = py::repr_str(&temporary.to_string_lossy());
+        io::Error::new(why.kind(), format!("{}: {place}", os_error(&why)))
+    })?;
     std::fs::rename(&temporary, &store.path)?;
     // The file time can be too coarse to show this change.
     cache.0 = None;
@@ -225,6 +230,13 @@ mod tests {
     fn an_unwritable_store_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "").unwrap();
+        std::fs::create_dir(dir.path().join("crl.json.tmp")).unwrap();
+        let why = crl_persist_revoke(&app_at(&dir.path().join("crl.json")), &ids(&["a"]));
+        let place = dir.path().join("crl.json.tmp");
+        assert_eq!(
+            why.unwrap_err().to_string(),
+            format!("[Errno 21] Is a directory: '{}'", place.display())
+        );
         let app = app_at(&dir.path().join("file/crl.json"));
         assert!(crl_persist_revoke(&app, &ids(&["a"])).is_err());
         assert!(load_crl(&app).is_empty());

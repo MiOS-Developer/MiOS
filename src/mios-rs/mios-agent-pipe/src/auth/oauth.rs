@@ -35,7 +35,7 @@ pub fn router() -> Router<Arc<App>> {
 async fn public(app: &Arc<App>) -> Option<(String, HashSet<String>)> {
     let mcp = toml_section(app, "mcp");
     let text = tokio::fs::read(mcp["gateway"]["settings"].as_str()?).await;
-    let known: Value = serde_json::from_slice(&text.ok()?).ok()?;
+    let known = py::loads_bytes(&text.ok()?).ok()?;
     let (portal, host) = (known["sign_in"].as_str()?, known["host"].as_str()?);
     let paths = known["backends"].as_object()?.keys();
     let resources = paths.map(|path| format!("https://{host}{path}")).collect();
@@ -152,7 +152,7 @@ async fn oauth_register(State(app): State<Arc<App>>, request: Request) -> Respon
         Ok(body) => body,
         Err(refused) => return refused,
     };
-    let asked: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let asked = py::loads_bytes(&body).unwrap_or_default();
     let redirects = &asked["redirect_uris"];
     let ok = redirects.as_array().is_some_and(|uris| {
         (1..=10).contains(&uris.len())

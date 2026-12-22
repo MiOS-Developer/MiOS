@@ -1304,6 +1304,12 @@ async fn a_program_gets_a_token_for_one_service() {
         .await;
     let made: Value = serde_json::from_str(&body).unwrap();
     assert_eq!((status, &made["redirect_uris"]), (201, &json!([BACK])));
+    let marked = format!("\u{feff}{}", register(BACK));
+    let odd = register(BACK).replace('{', "{\"client_name\": [NaN, \"\\ud800\"], ");
+    for taken in [marked, odd] {
+        let got = pipe.ask("POST", "/portal/register", &[], &taken).await;
+        assert_eq!(got.0, 201, "{taken}");
+    }
     for bad in [
         &register("http://app.example.com/cb"),
         "{",

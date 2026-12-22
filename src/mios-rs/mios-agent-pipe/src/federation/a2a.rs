@@ -473,8 +473,7 @@ fn unauthorized() -> Response {
 /// The body as JSON, of any size, as the Python reads it.
 async fn json_body(body: Body) -> Option<Value> {
     let bytes = axum::body::to_bytes(body, usize::MAX).await.ok()?;
-    // A byte order mark is allowed, as Python's reader has it.
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+    py::loads_bytes(&bytes).ok()
 }
 
 /// Work that goes on when the caller hangs up, so that a task does not stay in the working state.
@@ -1309,7 +1308,8 @@ mod tests {
                 r#"{"error":"missing key identifier (token|id|fingerprint|kid|principal)"}"#
             )
         );
-        let (_, _, text) = call(&app, revoke("Bearer admin"), r#"{"principal":"ann"}"#).await;
+        let body = r#"{"principal":"ann","note":NaN}"#; // Python's reader takes it
+        let (_, _, text) = call(&app, revoke("Bearer admin"), body).await;
         assert_eq!(
             text,
             r#"{"object":"mios.crl.revoke","revoked":["ann"],"added":1,"crl_size":1}"#
