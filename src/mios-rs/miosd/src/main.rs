@@ -15,7 +15,7 @@ mod console_session;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod env;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod folded;
 mod summary;
 mod drift;
@@ -1850,14 +1850,13 @@ fn run_render_quadlets(_dirs: &[String]) -> Result<(), Box<dyn std::error::Error
 /// default, the retired literal) stops the build before the engine runs; the hash goes only to
 /// the engine's environment for the build secret, never to a log.
 fn operator_image_hash(root: &std::path::Path) -> Result<String, String> {
-    let cli = root.join("usr/libexec/mios/mios-credential");
-    let output = std::process::Command::new("python3")
-        .arg(&cli)
-        .arg("bake-hash")
+    let own = std::env::current_exe().map_err(|e| format!("mios-credential: {e}"))?;
+    let output = std::process::Command::new(own)
+        .args(["run", "mios-credential", "bake-hash"])
         .env("MIOS_VENDOR_TOML", root.join("usr/share/mios/mios.toml"))
         .stderr(std::process::Stdio::inherit())
         .output()
-        .map_err(|e| format!("{}: {e}", cli.display()))?;
+        .map_err(|e| format!("mios-credential: {e}"))?;
     if !output.status.success() {
         return Err(
             "no operator image password (D0): set your own password in mios.html; \
@@ -2126,14 +2125,11 @@ fn run_render_ports(toml_path: &str, out_path: &str) -> Result<(), Box<dyn std::
 }
 
 fn main() -> std::process::ExitCode {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
         return code;
     }
-    #[cfg(unix)]
     let args = mios_runtime::arguments();
-    #[cfg(not(unix))]
-    let args: Vec<String> = std::env::args().collect();
     // Before the async runtime starts, so a small ported daemon carries no worker threads.
     #[cfg(unix)]
     if let Some(rc) = mios_runtime::dispatch(&args) {

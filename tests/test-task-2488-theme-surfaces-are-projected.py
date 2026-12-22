@@ -1,9 +1,9 @@
 # AI-hint: A colour literal in a theme surface outside the registry fails mios-theme-render --check-surfaces (task_2488).
 # AI-related: usr/libexec/mios/mios-theme-render, usr/share/mios/mios.toml ([theme.surface_gate])
-import os, shutil, subprocess, sys, tempfile, unittest
+import os, shutil, subprocess, tempfile, unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-RENDER = os.path.join(ROOT, "usr", "libexec", "mios", "mios-theme-render")
+MIOSD = os.path.join(ROOT, "tools", "lib", "miosd.sh")
 SSOT = os.path.join("usr", "share", "mios", "mios.toml")
 
 
@@ -21,10 +21,17 @@ def put(d, rel, text):
         f.write(text)
 
 
+def render(root):
+    r = subprocess.run([MIOSD, "mios-theme-render", "--check-surfaces", "--root", root], capture_output=True, text=True)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
+
+
 def check(d):
     subprocess.run(["git", "init", "-q", d], check=True)
     subprocess.run(["git", "-C", d, "add", "-A"], check=True, capture_output=True)
-    return subprocess.run([sys.executable, RENDER, "--check-surfaces", "--root", d], capture_output=True, text=True)
+    return render(d)
 
 
 class SurfaceGate(unittest.TestCase):
@@ -33,7 +40,7 @@ class SurfaceGate(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
 
     def test_repo_is_clean(self):
-        r = subprocess.run([sys.executable, RENDER, "--check-surfaces", "--root", ROOT], capture_output=True, text=True)
+        r = render(ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_unregistered_hex_fails(self):

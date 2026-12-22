@@ -860,7 +860,18 @@ mod desktop {
     }
 }
 
+/// The programs built into this one on Windows ([build.native.folded_windows]).
+#[cfg(windows)]
+const PROGRAMS: &[mios_resolver::folded::Program] = &[("mios-wallpaperd", || {
+    mios_wallpaperd::main();
+    std::process::ExitCode::SUCCESS
+})];
+
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = mios_resolver::folded::run(PROGRAMS) {
+        std::process::exit(i32::from(code != std::process::ExitCode::SUCCESS));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let proof = args
         .first()

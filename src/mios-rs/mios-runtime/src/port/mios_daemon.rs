@@ -2684,8 +2684,14 @@ mod tests {
         Daemon::new(set, UnixStream::pair().unwrap().1)
     }
 
+    /// The tables these statements use; fails for one the daemon's login has no right to use.
+    fn allowed(sent: &str) -> Vec<String> {
+        crate::port::mios_backup_pgvector::allowed("mios_daemon", sent)
+    }
+
     fn sent(dir: &Path) -> Vec<String> {
         let body = fs::read_to_string(dir.join("sent")).unwrap_or_default();
+        allowed(&body);
         body.lines().map(str::to_owned).collect()
     }
 
@@ -2775,6 +2781,8 @@ mod tests {
             Some("2023-11-14T22:13:20.500000+00:00")
         );
         let envelope = index_envelope("lab", &rows[1..2]).dumps(false, true);
+        let used = ["DELETE", "INSERT", "SELECT"].map(|verb| format!("{verb} directory_entry"));
+        assert_eq!(allowed(&envelope), used);
         assert!(envelope.contains("VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7) ON CONFLICT (path) DO UPDATE SET parent=EXCLUDED.parent, basename="), "{envelope}");
     }
 
@@ -3076,9 +3084,13 @@ mod tests {
             left,
             "{\n  \"nudges\": [],\n  \"digest\": \"(nudger LLM unreachable)\"\n}"
         );
-        assert_eq!(sent(dir.path()).len(), 2);
+        let rows = sent(dir.path());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(allowed(&rows.concat()), ["INSERT event", "INSERT scratch"]);
         let task = Json::parse(r#"{"id":7,"title":"t","tags":"a,b","priority":1}"#).unwrap();
-        let params = kanban_upsert(&task).unwrap().get("params").cloned();
+        let card = kanban_upsert(&task).unwrap();
+        assert_eq!(allowed(&card.dumps(false, true)), ["INSERT kanban"]);
+        let params = card.get("params").cloned();
         assert_eq!(
             params.unwrap().dumps(false, true),
             r#"["7", "t", "unknown", "{\"hermes_task_id\": \"7\", \"priority\": \"1\", \"tags\": [\"a\", \"b\"], \"source\": \"mios-daemon\"}"]"#

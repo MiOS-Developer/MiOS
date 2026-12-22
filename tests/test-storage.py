@@ -316,6 +316,14 @@ class TestContainerGC(ToolTest):
         report = self.gc("--prune", "--threshold", 80.0)
         self.assertEqual((report["images_pruned"], report["reclaimed_mb"]), (2, 192.5))
 
+    def test_the_weekly_cleanup_removes_only_old_untagged_images(self):
+        import tomllib
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as f:
+            command = tomllib.load(f)["units"]["mios-podman-gc.service"]["Service"]["ExecStart"].split()
+        self.assertEqual(command[1:4], ["image", "prune", "-f"])
+        self.assertIn("until=168h", command)
+        self.assertFalse({"-a", "--all", "system"} & set(command))
+
 
 class TestTmpfsSpill(ToolTest):
     """Secrets stay in tmpfs, the quota is a limit, and a spilled file can be brought back."""

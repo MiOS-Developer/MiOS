@@ -1,6 +1,6 @@
 // AI-hint: Fires recurring rules from the system and user cron-rules TOML once a minute, asking a local model YES or NO first when a rule has a gate.
 // AI-related: usr/libexec/mios/mios-cron-schedule, usr/lib/systemd/system/mios-cron-director.service
-use crate::support::{http, Outcome};
+use crate::support::{http, standard_flags, Outcome};
 use chrono::{DateTime, Datelike, Local, Timelike};
 use serde_json::{json, Map, Value};
 use std::{
@@ -15,6 +15,8 @@ use std::{
 };
 
 pub const TOOLS: &[crate::Tool] = &[("mios-cron-director", main)];
+
+const STATE_DIR: &str = "/var/lib/mios/cron-director";
 
 struct Rule {
     name: String,
@@ -238,7 +240,7 @@ fn sleep(span: Duration) -> bool {
             return reload;
         }
         let left = libc::timespec {
-            tv_sec: left.as_secs() as libc::time_t,
+            tv_sec: left.as_secs() as _,
             tv_nsec: left.subsec_nanos() as _,
         };
         // SAFETY: both pointers outlive the call and the signal details are not wanted.
@@ -254,7 +256,16 @@ extern "C" fn interrupted(_: libc::c_int) {
     unsafe { libc::_exit(0) }
 }
 
-fn main(_: &[String]) -> i32 {
+fn main(args: &[String]) -> i32 {
+    let doc = format!(
+        "Once a minute, runs each [[rule]] of the cron-rules files that is due; one with a gate only\n\
+         after a local model says YES. SIGHUP reads the rules again.\n\n\
+         MIOS_CRON_RULES      the host's rules (/etc/mios/cron-rules.toml)\n\
+         MIOS_CRON_STATE_DIR  the folder of state.json and user-rules.toml ({STATE_DIR})"
+    );
+    if let Some(code) = standard_flags("mios-cron-director", &doc, args) {
+        return code;
+    }
     // SAFETY: the handler is async-signal-safe and no other thread runs yet.
     unsafe {
         libc::sigprocmask(libc::SIG_BLOCK, &hangup(), std::ptr::null_mut());
@@ -262,7 +273,7 @@ fn main(_: &[String]) -> i32 {
         libc::signal(libc::SIGHUP, libc::SIG_DFL);
         libc::signal(libc::SIGINT, interrupted as *const () as libc::sighandler_t);
     }
-    let state_dir = PathBuf::from(env("MIOS_CRON_STATE_DIR", "/var/lib/mios/cron-director"));
+    let state_dir = PathBuf::from(env("MIOS_CRON_STATE_DIR", STATE_DIR));
     let state_path = state_dir.join("state.json");
     let paths = [
         PathBuf::from(env("MIOS_CRON_RULES", "/etc/mios/cron-rules.toml")),

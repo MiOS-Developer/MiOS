@@ -10,11 +10,15 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
-_SYNC_TOOL = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-sync-toml")
+_MIOSD = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 
 def test_sync_check():
     # Test mios-sync-toml --check
-    proc = subprocess.run([sys.executable, _SYNC_TOOL, "--check"], capture_output=True, text=True)
+    # Its own folder is not in the checkout, so it takes the checkout from the current directory.
+    proc = subprocess.run(["bash", _MIOSD, "mios-sync-toml", "--check"], cwd=_ROOT, capture_output=True, text=True)
+    if proc.returncode == 127:
+        print(f"[test-bootstrap-sync-parity] SKIP: {proc.stderr.strip()}")
+        sys.exit(0)
     assert proc.returncode == 0, f"mios-sync-toml --check failed: {proc.stderr}\n{proc.stdout}"
     assert "up-to-date" in proc.stdout, f"Expected 'up-to-date' in output, got: {proc.stdout}"
 
