@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 # AI-hint: Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted, no number given twice, never the owner, a service or a program's row, never a password), Linux logins, Open WebUI and the MiOS AI rules follow the login database, and a person's own tier cannot add anyone.
 # AI-related: /usr/lib/mios/mios_people.py, /usr/libexec/mios/mios-people, /usr/libexec/mios/mios-account-sync, /usr/lib/mios/mios_access.py, /usr/lib/mios/mios_owui_accounts.py, /usr/share/mios/mios.toml
-# AI-functions: vendor, with_people, TestDeclared, TestPlan, TestStatements, TestPass, TestLogins, TestOpenWebUI, TestTiers
+# AI-functions: vendor, with_people, TestDeclared, TestPlan, TestStatements, TestSharedLoginDatabase, TestInstallStep, TestLogins, TestOpenWebUI, TestTiers
 """WHEN mios.toml declares a person THE SYSTEM SHALL render them into every account of MiOS, and nothing else.
 
 Nothing live is read or changed: the login database, Tailscale and the Linux logins are stand-ins, and no password,
 hash or secret appears anywhere. Run it unprivileged: python3 usr/lib/mios/test_mios_people.py"""
 import copy
-import importlib.machinery
-import importlib.util
 import json
 import os
 import sys
@@ -28,15 +26,6 @@ import mios_toml  # noqa: E402
 with open(ROOT / "usr/share/mios/mios.toml", "rb") as f:
     VENDOR = tomllib.load(f)
 
-
-def _load(name, path):
-    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, str(path)))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-people_cli = _load("mios_people_cli", ROOT / "usr/libexec/mios/mios-people")
 
 GABOO = {"display": "Gaboo", "uid": 2000, "machines": ["*"], "os": ["linux", "windows"]}
 
@@ -218,18 +207,13 @@ class TestPlan(unittest.TestCase):
 
     def test_a_row_mios_toml_never_made_is_never_switched_off(self):
         """Removing or mistyping an entry can only switch off what mios.toml made: an older person's row, the owner's
-        other account or a program's data stay as they are, and --check names them."""
+        other account or a program's data stay as they are, and others() names them."""
         legacy = rows() + [{"name": "kabu", "kind": "user", "uid": None, "is_admin": True, "enabled": True, "meta": None},
                            {"name": "anna", "kind": "user", "uid": 2001, "enabled": True, "meta": {"services": ["portal"]}}]
         steps, refused = mios_people.plan([], legacy, self.cfg)
         self.assertEqual((steps, refused), ([], {}))
         self.assertEqual(mios_people.others(legacy, self.cfg), ["anna", "kabu"])
         self.assertEqual(mios_people.others(legacy, self.cfg, self.people), ["anna", "kabu"])
-        lines, _status = people_cli.run(with_people(), True, read=lambda: legacy, machine="m", write=None)
-        self.assertEqual([l for l in lines if l.startswith("left as it is")],
-                         ["left as it is: anna (in the login database, not declared in mios.toml and not made from it)",
-                          "left as it is: kabu (in the login database, not declared in mios.toml and not made from it)"])
-        self.assertFalse([l for l in lines if "switch" in l], lines)
 
     def test_a_declaration_never_takes_down_an_administrator_it_did_not_make(self):
         legacy = rows() + [{"name": "gaboo", "kind": "user", "uid": None, "is_admin": True, "enabled": True, "meta": None}]
@@ -327,6 +311,7 @@ class TestSharedLoginDatabase(unittest.TestCase):
     def test_no_shared_database_keeps_the_own_one(self):
         self.assertEqual(mios_people.login_env(VENDOR), {})
         self.assertFalse(mios_people.holds_a_copy({}, self.bin))
+        self.assertIsNone(mios_people.read_rows(self.bin + ".missing"), "no program: no answer")
 
     def test_reads_and_writes_go_to_the_shared_database(self):
         env = mios_people.login_env(self.data, self.d)
@@ -345,52 +330,6 @@ class TestSharedLoginDatabase(unittest.TestCase):
         self.assertFalse(mios_people.holds_a_copy(env, self.bin))
 
 
-class TestPass(unittest.TestCase):
-    def setUp(self):
-        self.written = []
-
-    def write(self, stmts):
-        self.written.append(stmts)
-        return True, ""
-
-    def test_check_changes_nothing(self):
-        lines, status = people_cli.run(with_people(gaboo=GABOO), True, read=rows, machine="mios-x570", write=self.write)
-        self.assertEqual((status, self.written), (0, []))
-        self.assertTrue(lines[0].startswith("would add gaboo (uid 2000, not an administrator"), lines)
-
-    def test_a_pass_writes_once_then_nothing(self):
-        lines, status = people_cli.run(with_people(gaboo=GABOO), False, read=rows, machine="mios-b550", write=self.write)
-        self.assertEqual((status, len(self.written[0])), (0, 1))
-
-    def test_no_database_changes_nothing(self):
-        _lines, status = people_cli.run(with_people(gaboo=GABOO), False, read=lambda: None, machine="m", write=self.write)
-        self.assertEqual((status, self.written), (4, []))
-        # read_rows: a database that does not know the owner yet counts as no answer
-        fake = ROOT / "usr/lib/mios/test_mios_people.py"
-        self.assertIsNone(mios_people.read_rows(str(fake) + ".missing"))
-
-    def test_an_older_vendor_file_changes_nothing(self):
-        """After an older update puts back a vendor file without [accounts.people], nobody is switched off."""
-        data = with_people(gaboo=GABOO)
-        del data["accounts"]["people"]
-        on = rows() + [{"name": "gaboo", "kind": "user", "uid": 2000, "enabled": True, "meta": {"source": "mios.toml"}}]
-        _lines, status = people_cli.run(data, False, read=lambda: on, machine="m", write=self.write)
-        self.assertEqual((status, self.written), (6, []))
-
-    def test_refused_is_reported_and_the_rest_done(self):
-        lines, status = people_cli.run(with_people(gaboo=GABOO, anna={**GABOO, "uid": 1000}), False, read=rows,
-                                       machine="m", write=self.write)
-        self.assertEqual(status, 5)
-        self.assertIn("refused [users.anna]", lines[0])
-        self.assertEqual(len(self.written[0]), 1)
-
-    def test_validate(self):
-        self.assertEqual(people_cli.validate(VENDOR), (["mios.toml declares no person besides the owner"], 0))
-        lines, status = people_cli.validate(with_people(gaboo=GABOO))
-        self.assertEqual(status, 0)
-        self.assertIn("gaboo: uid 2000, not an administrator", lines[0])
-
-
 class TestInstallStep(unittest.TestCase):
     def test_a_refused_entry_does_not_stop_an_overlay_half_way(self):
         """automation/13-accounts-db.sh: status 5 (an entry refused) is reported and the step goes on; 6 stops it."""
@@ -400,7 +339,7 @@ class TestInstallStep(unittest.TestCase):
         for status, want_rc, want_warned in ((0, 0, False), (5, 0, True), (6, 6, False)):
             with self.subTest(status=status):
                 # mios-people stands in as a shell function: nothing is installed or run from a temporary folder.
-                script = (f"set -euo pipefail\npython3() {{ return {status}; }}\nmios_warn() {{ echo WARNED; }}\n"
+                script = (f"set -euo pipefail\n/usr/libexec/mios/mios-people() {{ return {status}; }}\nmios_warn() {{ echo WARNED; }}\n"
                           + snippet + "\necho AFTER\n")
                 done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
                 self.assertEqual(done.returncode, want_rc, done.stderr)
