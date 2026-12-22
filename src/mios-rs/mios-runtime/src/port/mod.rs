@@ -64,7 +64,6 @@ pub mod iommu_parser;
 pub mod iso_generate;
 pub mod lfs_pull;
 pub mod libei_input;
-pub mod mios_rechunk;
 pub mod livepatch_mgr;
 pub mod lockdown_probe;
 pub mod log_archiver;
@@ -180,6 +179,7 @@ pub mod mios_portal_tree;
 pub mod mios_portal_winpack;
 pub mod mios_pstore;
 pub mod mios_rdp_rfb_bridge;
+pub mod mios_rechunk;
 pub mod mios_registry;
 pub mod mios_registry_config;
 pub mod mios_screen_stream;
@@ -356,7 +356,6 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     iso_generate::TOOLS,
     lfs_pull::TOOLS,
     libei_input::TOOLS,
-    mios_rechunk::TOOLS,
     livepatch_mgr::TOOLS,
     lockdown_probe::TOOLS,
     log_archiver::TOOLS,
@@ -472,6 +471,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_portal_winpack::TOOLS,
     mios_pstore::TOOLS,
     mios_rdp_rfb_bridge::TOOLS,
+    mios_rechunk::TOOLS,
     mios_registry::TOOLS,
     mios_registry_config::TOOLS,
     mios_screen_stream::TOOLS,
