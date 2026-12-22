@@ -8,6 +8,7 @@ import re
 from typing import Optional
 
 import mios_audit
+from mios_pipe.dbwrite import redacted
 
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _BIDI_OVERRIDE_RE = re.compile("[\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -33,7 +34,7 @@ def _emit_session_event(fields: dict, session_id: Optional[str]) -> None:
     """Write an `event` row, linked to the session when known so the
     Reflexion buffer (_recent_reflections) can query it back per-session.
     Mirrors execute_dag's tool_call session-linking convention."""
-    fields = mios_audit.stamp(fields)
+    fields = mios_audit.stamp(redacted("event", fields))
     if _pg_mirror:
         _pg_mirror("event", {**fields, "session_id": session_id})
     if _db_create and _db_fire and _db_post:
