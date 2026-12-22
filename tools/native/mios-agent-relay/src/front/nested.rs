@@ -243,7 +243,7 @@ fn is_version(task: &str) -> bool {
 }
 
 /// A checked nested run: its shell command is `before`, the worker environment, `after`, then the agent.
-struct Plan {
+pub(super) struct Plan {
     agent: String,
     native: bool,
     task_key: String,
@@ -256,7 +256,7 @@ struct Plan {
     words: String,
 }
 
-fn plan(args: &Json, cli: &Json) -> Res<Plan> {
+pub(super) fn plan(args: &Json, cli: &Json) -> Res<Plan> {
     let given = |key: &str| args.get(key).filter(|value| value.truthy());
     let (Some(agent), Some(task)) = (given("agent"), given("task")) else {
         return fail("nested_workflow requires agent and task");
@@ -474,7 +474,7 @@ fn native_override(agent: &str) -> Res<Option<String>> {
     Ok(Some(format!("{key}={}", sh_quote(&path))))
 }
 impl Plan {
-    fn command(&self, slot: i64, launcher: &str, native: Option<&str>) -> String {
+    pub(super) fn command(&self, slot: i64, launcher: &str, native: Option<&str>) -> String {
         let mark = desk::AGENT_LAUNCH_PANE_ENV;
         let mut words = format!(
             r#"MIOS_AGENT_ROLE=worker MIOS_WORKSPACE_SLOT={slot} MIOS_WORKSPACE_PANE="$TMUX_PANE" {mark}="$TMUX_PANE""#

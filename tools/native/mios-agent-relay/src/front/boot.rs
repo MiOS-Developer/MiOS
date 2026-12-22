@@ -586,6 +586,7 @@ pub fn run_cli(argv: Vec<String>, held: bool) -> Res<i32> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::entry;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -599,10 +600,11 @@ mod tests {
         let words: Vec<String> = words.map(|w| w.as_str().unwrap().into()).collect();
         let result = match words[0].as_str() {
             "boot" => bootstrap(&words[1..]),
-            _ => run_cli(
+            "cli" => run_cli(
                 words[1..].to_vec(),
                 env("BOOT_HELD").as_deref() == Some("1"),
             ),
+            _ => Ok(entry::main(&words)),
         };
         std::process::exit(result.unwrap_or_else(|error| {
             eprintln!("raised {error}");
@@ -617,8 +619,10 @@ case $1 in
 --hold-version) echo 1; exit;;
 --hold) cat <&$2 >$BOOT_DIR/plan; eval "exec $2<&-"
     [ -z "$BOOT_DIRTY" ] || echo x >$BOOT_DIR/wt/dirty
-    BOOT_ARGS=$BOOT_CLI "$BOOT_EXE" front::boot::tests::probe --exact --ignored
-    echo $? >$BOOT_DIR/status; exit;;
+    # The launch itself projects the client files into HOME.
+    MIOS_HELD_LAUNCH=$BOOT_HELD HOME=$BOOT_DIR BOOT_ARGS=$BOOT_CLI "$BOOT_EXE" front::boot::tests::probe --exact --ignored
+    echo "$? $$" >$BOOT_DIR/status
+    tmux display-message -p -t $TMUX_PANE "$BOOT_TAGS" >$BOOT_DIR/after; exit;;
 --workspace) echo '{"ok":true,"result":{"managed":true,"generation":"g","head":"%0"}}'; exit;;
 esac
 in=$(cat); printf '%s\n' "$in" >>$BOOT_DIR/calls
@@ -639,7 +643,7 @@ esac
 
     /// Bootstrap one worker, its receipt changed by EDIT, in a pane of a private tmux server:
     /// (its folder, the receipt afterwards, what it told its stderr).
-    fn launched(mut edit: Json) -> (tempfile::TempDir, Json, String) {
+    fn launched(mut edit: Json, held_launch: bool) -> (tempfile::TempDir, Json, String) {
         let held = tempfile::tempdir().unwrap();
         let dir = held.path().canonicalize().unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -648,8 +652,14 @@ esac
         script(&dir.join("relay"), RELAY);
         script(
             &codex,
-            "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\nexit 5\n",
+            "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\necho \"$$ $PPID\" >$BOOT_DIR/pids\n\
+             tmux display-message -p -t $TMUX_PANE \"$BOOT_TAGS\" >$BOOT_DIR/during\nexit 5\n",
         );
+        // Started by this name, a launch runs the programs beside it.
+        let exe = dir.join("bin/mios-mcp-server");
+        script(&dir.join("bin/mios-gen"), "#!/bin/sh\n");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &exe).unwrap();
+        script(&dir.join("bin/mios-ai-config"), "#!/bin/sh\ncat\n");
         let agy = "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\nexit 5\n";
         script(&dir.join("cli/native/agy"), agy);
         let overlay = format!(
@@ -687,17 +697,19 @@ esac
         let cli = match edit.s("agent") {
             // Its folder is trusted by the session settings this one already has.
             "agy" => arr!["cli", at("cli/native/agy"), "--settings", "{}", "-i", "go"],
-            _ => arr!["cli", codex.to_string_lossy().to_string(), "go"],
+            _ => arr!["--launch-agent", "codex", "go"],
         };
+        let tags = PANE_TAGS.map(|tag| format!("#{{{tag}}}")).join("|");
         server
             .args(["-S", &socket, "-f", "/dev/null", "new-session", "-d"])
             .args("-s main -x 150 -c".split(' '))
             .args([&at("repo"), "sleep 100"])
             .env("HOME", &home)
             .env("BOOT_DIR", &dir)
-            .env("BOOT_EXE", std::env::current_exe().unwrap())
+            .env("BOOT_EXE", &exe)
             .env("BOOT_CLI", cli.dumps(false, true))
-            .env("BOOT_HELD", "1")
+            .env("BOOT_HELD", if held_launch { "1" } else { "" })
+            .env("BOOT_TAGS", tags)
             .env("BOOT_DIRTY", dirty)
             .env("MIOS_VENDOR_TOML", vendor)
             .env("MIOS_HOST_TOML", at("host.toml"))
@@ -729,6 +741,8 @@ esac
         )
         .unwrap();
         for (tag, value) in [
+            ("@mios-agent-role", "worker"),
+            ("@mios-agent-state", "running"),
             ("@mios-worker-launch-id", ID),
             ("@mios-workspace-worker", "%0"),
             ("@mios-mcp-owner", ID),
@@ -752,7 +766,7 @@ esac
 
     #[test]
     fn a_launch_becomes_its_cli_or_gives_back_what_it_took() {
-        let (dir, row, told) = launched(obj! {});
+        let (dir, row, told) = launched(obj! {}, true);
         let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(told, "");
         let (startup, worktree) = (format!("startup-{}", &ID[..48]), row.s("worktree"));
@@ -768,9 +782,29 @@ esac
             assert_eq!(row.s(key), value, "{key}");
         }
         assert!(row.int("cli_pid").is_some() && row.int("cli_start").is_some());
-        let ran = format!("-c projects.\"{worktree}\".trust_level=\"trusted\" go\n");
+        let approved = WORKSPACE_AUTO_TOOLS.map(|tool| {
+            format!("-c mcp_servers.mios-control.tools.{tool}.approval_mode=\"approve\" ")
+        });
+        let ran = format!(
+            "-c projects.\"{worktree}\".trust_level=\"trusted\" {}go\n",
+            approved.concat()
+        );
         assert_eq!(read("cli.out"), ran);
-        assert_eq!(read("status"), "5\n");
+        // The waiter is this pane's first process, and the receipt names the CLI under it.
+        let number = |key: &str| row.int(key).unwrap();
+        let waiter = number("bootstrap_pid");
+        assert_eq!(read("status"), format!("5 {waiter}\n"));
+        let pids = format!("{} {waiter}\n", number("cli_pid"));
+        assert_eq!(read("pids"), pids);
+        // The waiter clears the tags; a launch without one clears its own.
+        assert_eq!(read("during"), "codex|worker|running\n");
+        assert_eq!(read("after"), "codex|worker|running\n");
+        let (unheld, left, told) = launched(obj! {}, false);
+        assert_eq!((told.as_str(), left.s("state")), ("", "cli_started"));
+        for (file, text) in [("during", "codex|worker|running\n"), ("after", "||\n")] {
+            let seen = fs::read_to_string(unheld.path().join(file)).unwrap();
+            assert_eq!(seen, text, "{file}");
+        }
         let plan = strict_json(&read("plan")).unwrap();
         let lease = format!("state/worker-launches/{ID}.lease");
         let token = plan.at("worker.token").and_then(Json::as_str).unwrap();
@@ -804,9 +838,9 @@ esac
             (obj! { "dirty" => 1 }, "folder_trust_dirty_worktree"),
             (agy, "folder_trust_conflicting_settings"),
         ] {
-            let (dir, row, _) = launched(edit);
+            let (dir, row, _) = launched(edit, true);
             let status = fs::read_to_string(dir.path().join("status")).unwrap();
-            assert_eq!(status, "2\n", "{blocker}");
+            assert_eq!(status.split(' ').next(), Some("2"), "{blocker}");
             let seen = ["state", "blocker", "folder_trust"].map(|key| row.s(key));
             assert_eq!(seen, ["blocked", blocker, "blocked"]);
             assert!(!dir.path().join("cli.out").exists(), "{blocker}");
@@ -844,7 +878,7 @@ esac
         ]
         .map(|row| {
             let edit = row.0.clone();
-            (row, std::thread::spawn(move || launched(edit)))
+            (row, std::thread::spawn(move || launched(edit, true)))
         });
         for ((edit, said, state, blocker, registered), launch) in refused {
             let (dir, row, told) = launch.join().unwrap();
