@@ -88,11 +88,103 @@ impl Check for GlobalsImageParityCheck {
         "check_globals_image_parity"
     }
     fn describe(&self) -> &'static str {
-        "Assert PowerShell globals.ps1 image references match SSOT"
+        "Assert default image references in globals.sh and globals.ps1 equal mios.toml [image]"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        super::audit::native(ctx, "mios-gen", &["render-globals", "--check"])
+        super::audit::verdict(globals_images(ctx))
     }
+}
+
+const GLOBALS_SH: &str = "automation/lib/globals.sh";
+const GLOBALS_PS1: &str = "automation/lib/globals.ps1";
+/// (resolver, name in the finding, pattern of its default, [image] key).
+const GLOBALS_IMAGES: [(&str, &str, &str, &str); 6] = [
+    (
+        GLOBALS_SH,
+        "MIOS_IMAGE_NAME",
+        r"MIOS_IMAGE_NAME:=([^}]+)\}",
+        "name",
+    ),
+    (
+        GLOBALS_SH,
+        "MIOS_BASE_IMAGE",
+        r"MIOS_BASE_IMAGE:=([^}]+)\}",
+        "base",
+    ),
+    (
+        GLOBALS_SH,
+        "MIOS_BIB_IMAGE",
+        r"MIOS_BIB_IMAGE:=([^}]+)\}",
+        "bib",
+    ),
+    (
+        GLOBALS_PS1,
+        "defaultImageName",
+        r"\$defaultImageName\s*=\s*([^#\r\n]+)",
+        "name",
+    ),
+    (
+        GLOBALS_PS1,
+        "MIOS_BASE_IMAGE",
+        r"MIOS_BASE_IMAGE[^\r\n]+else\s*\{\s*([^}]+)\}",
+        "base",
+    ),
+    (
+        GLOBALS_PS1,
+        "MIOS_BIB_IMAGE",
+        r"MIOS_BIB_IMAGE[^\r\n]+else\s*\{\s*([^}]+)\}",
+        "bib",
+    ),
+];
+
+/// Reads the committed resolvers instead of re-rendering them: a renderer that stopped
+/// emitting an image default would agree with its own output, and this must still fail.
+fn globals_images(ctx: &DriftCtx) -> super::audit::Audit {
+    let doc = super::audit::ssot(ctx)?;
+    let mut errors = Vec::new();
+    for path in [GLOBALS_SH, GLOBALS_PS1] {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let text = match super::audit::read(&ctx.root, path) {
+            Ok(text) => text,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
+        for (_, name, pattern, key) in GLOBALS_IMAGES.iter().filter(|row| row.0 == path) {
+            let want = super::audit::at(&doc, &format!("image.{key}"))?
+                .as_str()
+                .ok_or_else(|| format!("SSOT image.{key} must be a string"))?;
+            let pattern = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+            let found = pattern.captures(&text).and_then(|c| c.get(1));
+            match found.map(|m| m.as_str().trim_matches(['"', '\'', ' '])) {
+                Some(got) if got == want => {}
+                Some(got) => {
+                    let label = if *name == "defaultImageName" {
+                        ""
+                    } else {
+                        "default "
+                    };
+                    errors.push(format!(
+                        "{file} {label}{name}={got} != mios.toml [image].{key}={want}"
+                    ));
+                }
+                None => {
+                    let label = if *name == "defaultImageName" {
+                        "$"
+                    } else {
+                        "default "
+                    };
+                    errors.push(format!("{file} is missing {label}{name} definition"));
+                }
+            }
+        }
+    }
+    super::audit::finish(
+        GLOBALS_IMAGES.len(),
+        errors,
+        "default image references in globals.sh and globals.ps1 equal mios.toml [image]",
+    )
 }
 
 #[cfg(test)]
@@ -178,7 +270,7 @@ mod tests {
         Ok(())
     }
 
-    /// Both globals checks delegate to `mios-gen render-globals --check`. A
+    /// The ports check delegates to `mios-gen render-globals --check`. A
     /// stand-in at the checkout path the resolver tries for the fixture root
     /// accepts only that argv, records that it ran, and exits 1 when a planted
     /// `globals-drifted` file exists -- the generator's --check contract. This
@@ -234,9 +326,56 @@ mod tests {
         globals_check_maps_native_exit_both_ways(&GlobalsPortsCheck);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn globals_image_parity_maps_render_globals_check_exit_both_ways() {
-        globals_check_maps_native_exit_both_ways(&GlobalsImageParityCheck);
+    fn image_defaults_must_equal_the_ssot_in_both_resolvers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir_all(root.join("usr/share/mios"))?;
+        fs::create_dir_all(root.join("automation/lib"))?;
+        let toml = "[image]\nname = \"r/os\"\nbase = \"r/base:1\"\nbib = \"r/bib:1\"\n";
+        let sh = ": \"${MIOS_IMAGE_NAME:=r/os}\"\n: \"${MIOS_BASE_IMAGE:=r/base:1}\"\n: \"${MIOS_BIB_IMAGE:=r/bib:1}\"\n";
+        let ps1 = "\u{feff}$script:MIOS_BASE_IMAGE = if ($env:MIOS_BASE_IMAGE) { $env:MIOS_BASE_IMAGE } else { 'r/base:1' }\r\n$script:MIOS_BIB_IMAGE = if ($env:MIOS_BIB_IMAGE) { $env:MIOS_BIB_IMAGE } else { 'r/bib:1' }\r\n$defaultImageName = 'r/os' # default\r\n";
+        let ctx = DriftCtx::new(root.into(), false);
+        let run = |toml: &str, sh: &str, ps1: &str| -> std::io::Result<Verdict> {
+            fs::write(root.join("usr/share/mios/mios.toml"), toml)?;
+            fs::write(root.join(GLOBALS_SH), sh)?;
+            fs::write(root.join(GLOBALS_PS1), ps1)?;
+            Ok(GlobalsImageParityCheck.run(&ctx))
+        };
+        let clean = run(toml, sh, ps1)?;
+        assert!(matches!(clean, Verdict::Pass(_)), "{clean:?}");
+        // Every default wrong, then every default gone: six findings each.
+        let drifted = run(toml, &sh.replace("r/", "x/"), &ps1.replace("'r/", "'x/"))?;
+        for want in [
+            "globals.sh default MIOS_IMAGE_NAME=x/os != mios.toml [image].name=r/os",
+            "globals.sh default MIOS_BASE_IMAGE=x/base:1 != mios.toml [image].base=r/base:1",
+            "globals.sh default MIOS_BIB_IMAGE=x/bib:1 != mios.toml [image].bib=r/bib:1",
+            "globals.ps1 defaultImageName=x/os != mios.toml [image].name=r/os",
+            "globals.ps1 default MIOS_BASE_IMAGE=x/base:1 != mios.toml [image].base=r/base:1",
+            "globals.ps1 default MIOS_BIB_IMAGE=x/bib:1 != mios.toml [image].bib=r/bib:1",
+        ] {
+            assert!(
+                matches!(drifted, Verdict::Fail(ref t) if t.lines().any(|l| l == want)),
+                "{want}: {drifted:?}"
+            );
+        }
+        let gone = run(toml, "#\n", "#\r\n")?;
+        assert!(
+            matches!(gone, Verdict::Fail(ref t) if t.matches(" is missing ").count() == 6 && t.contains("globals.ps1 is missing $defaultImageName definition")),
+            "{gone:?}"
+        );
+        let unset = run("[image]\nname = \"r/os\"\nbase = \"r/base:1\"\n", sh, ps1)?;
+        assert!(
+            matches!(unset, Verdict::Fail(ref t) if t.contains("image.bib is missing")),
+            "{unset:?}"
+        );
+        run(toml, sh, ps1)?;
+        fs::remove_file(root.join(GLOBALS_PS1))?;
+        assert!(matches!(
+            GlobalsImageParityCheck.run(&ctx),
+            Verdict::Fail(_)
+        ));
+        Ok(())
     }
 }

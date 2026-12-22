@@ -119,61 +119,122 @@ impl Check for CLIEvalSafetyCheck {
     }
 }
 
+/// Directories the shared walk contract prunes: caches, checkouts and build output.
+const WALK_SKIP: [&str; 14] = [
+    ".git",
+    ".worktrees",
+    ".devloop",
+    ".agents",
+    ".work",
+    ".artifacts",
+    ".cargo",
+    ".rustup",
+    ".venv",
+    ".tmp.driveupload",
+    "__pycache__",
+    "node_modules",
+    "target",
+    "vendored",
+];
+
+/// Files under `under`, root-relative and sorted. A link to a file is a subject
+/// (its content is what runs); a linked directory, a dangling link and a nested
+/// checkout are not.
+pub(super) fn walk(
+    ctx: &DriftCtx,
+    under: &str,
+    skip_dot_dirs: bool,
+) -> Result<Vec<String>, String> {
+    let start = ctx.root.join(under);
+    if !start.is_dir() {
+        return Err(format!("required source directory {under} is missing"));
+    }
+    let mut out = Vec::new();
+    let mut pending = vec![start.clone()];
+    while let Some(dir) = pending.pop() {
+        if dir != start && std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+            continue;
+        }
+        let at = |e: std::io::Error| format!("{}: {e}", dir.display());
+        for entry in std::fs::read_dir(&dir).map_err(at)? {
+            let entry = entry.map_err(at)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if entry.file_type().map_err(at)?.is_dir() {
+                if !WALK_SKIP.contains(&name.as_str()) && !(skip_dot_dirs && name.starts_with('.'))
+                {
+                    pending.push(path);
+                }
+            } else if path.is_file() {
+                let rel = path.strip_prefix(&ctx.root).map_err(|e| e.to_string())?;
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Whether `dir` is there to scan. An absent directory is acceptable only when
+/// it is known not to be tracked: gone from the worktree, or git unable to say,
+/// is an error.
+pub(super) fn present(ctx: &DriftCtx, dir: &str) -> Result<bool, String> {
+    if ctx.root.join(dir).is_dir() {
+        return Ok(true);
+    }
+    if !ctx.root.join(".git").exists() {
+        return Ok(false);
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&ctx.root)
+        .args(["ls-files", "--", dir])
+        .output()
+        .map_err(|e| format!("cannot tell whether {dir} is tracked: git: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot tell whether {dir} is tracked: git ls-files {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    if output.stdout.is_empty() {
+        return Ok(false);
+    }
+    Err(format!(
+        "{dir}: tracked directory is missing from the tree; restore it"
+    ))
+}
+
 const VERB_DIR: &str = "usr/libexec/mios";
-// Legacy floor: fewer shell verb backends than this means the corpus is wrong
+// Fewer shell verb backends than this means the corpus is wrong
 // (wrong root, gutted tree), so an empty violation list is not a pass.
 const MIN_SHELL_BACKENDS: usize = 20;
 
-/// A shell verb backend: a `.sh` file or one whose shebang runs a POSIX-family
-/// shell (directly or through `env`). The legacy test was `"sh" in first_line`,
-/// which also swept in PowerShell files whose first comment says "netsh" or
-/// "PowerShell"; `eval` means nothing there.
+/// A shell verb backend: a shell extension, or a first line that mentions a
+/// shell anywhere (`env -S 'bash'`, `nix-shell`, `busybox sh`, or the comment or
+/// `shellcheck shell=` directive a sourced fragment carries instead of a
+/// shebang). PowerShell files say "netsh" and "pwsh" there, and `eval` means
+/// nothing in them.
 fn shell_backend(name: &str, first: &str) -> bool {
-    if name.ends_with(".sh") {
-        return true;
-    }
-    let Some(command) = first.strip_prefix("#!") else {
-        return false;
-    };
-    let mut words = command.split_whitespace();
-    let mut interpreter = words
-        .next()
-        .unwrap_or_default()
-        .rsplit('/')
-        .next()
-        .unwrap_or_default();
-    if interpreter == "env" {
-        interpreter = words
-            .find(|w| !w.starts_with('-') && !w.contains('='))
-            .unwrap_or_default()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
-    }
-    matches!(
-        interpreter,
-        "sh" | "bash" | "dash" | "ash" | "ksh" | "mksh" | "zsh"
-    )
+    let has = |extensions: &[&str]| extensions.iter().any(|ext| name.ends_with(ext));
+    has(&[".sh", ".bash"])
+        || !has(&[".ps1", ".psm1", ".psd1"]) && first.replace("pwsh", "").contains("sh")
 }
 
 /// TD-1: a shell verb must not `eval` (agent-controlled input becomes code).
 /// TD-2: no file under the verb tree may call os.system() (shell-string exec).
-/// Both scan the whole tree recursively, skipping dot-directories as the legacy
-/// os.walk did. A reviewed eval of non-agent input is accepted only with the
-/// annotation the legacy gate's own remedy text prescribes on the line directly
-/// above it; that exemption was dropped from the legacy code while its message
-/// kept telling authors to add it.
+/// Both scan the whole tree recursively, skipping dot-directories. A reviewed
+/// eval of non-agent input is accepted only with the annotation on the line
+/// directly above it.
 fn eval_safety(ctx: &DriftCtx) -> audit::Audit {
     let eval = Regex::new(r"\beval\b").map_err(|e| e.to_string())?;
     let system = Regex::new(r"\bos\.system\s*\(").map_err(|e| e.to_string())?;
     let attested = Regex::new(r"^#\s*TD-1:\s*eval-safe,\s*input=.+,\s*not agent-controlled")
         .map_err(|e| e.to_string())?;
     let (mut shells, mut files, mut errors) = (0, 0, Vec::new());
-    for path in audit::files(&ctx.root, VERB_DIR)? {
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
-        if parent.split('/').any(|part| part.starts_with('.')) {
-            continue;
-        }
+    for path in walk(ctx, VERB_DIR, true)? {
+        let name = path.rsplit('/').next().unwrap_or_default();
         let bytes = std::fs::read(ctx.root.join(&path)).map_err(|e| format!("{path}: {e}"))?;
         // A zero-byte file holds nothing to scan: it is neither a shell backend
         // nor a TD-2 subject, so an emptied tree cannot satisfy the floor.
@@ -375,12 +436,49 @@ mod eval_tests {
     }
 
     #[test]
-    fn shell_backends_are_recognised_by_extension_or_shell_shebang_only() {
+    fn shell_backends_are_recognised_by_extension_or_first_line() {
         assert!(shell_backend("x.sh", ""));
         assert!(shell_backend("x", "#!/bin/sh -e"));
         assert!(shell_backend("x", "#!/usr/bin/env -S bash -euo pipefail"));
         assert!(!shell_backend("x", "#!/usr/bin/env python3"));
         assert!(!shell_backend("x.ps1", "# netsh portproxy helper"));
+        assert!(!shell_backend("x", "#!/usr/bin/env pwsh"));
+        assert!(shell_backend("x", "# shellcheck shell=bash"));
+        assert!(shell_backend("x", "#!/bin/busybox sh"));
+        assert!(shell_backend("x", "#!/bin/tcsh"));
+        assert!(shell_backend("x", "#!/usr/bin/bash-5.2"));
+        assert!(shell_backend("x", "#!/usr/bin/env -S -u HOME bash"));
+        assert!(shell_backend("x", "#!/usr/bin/env -S 'bash' -e"));
+        assert!(shell_backend("x", "#!/usr/bin/env nix-shell"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eval_behind_a_link_or_in_any_unpruned_directory_is_found() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = DriftCtx::new(temp.path().into(), false);
+        let dir = temp.path().join(VERB_DIR);
+        for sub in ["venv", "vendored", "nested/.git"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        for index in 0..MIN_SHELL_BACKENDS {
+            std::fs::write(dir.join(format!("v{index}")), "#!/bin/sh\necho ok\n").unwrap();
+        }
+        let bad = "#!/bin/sh\neval \"$1\"\n";
+        // Pruned: third-party payload and a nested checkout; a dangling link has no content.
+        std::fs::write(dir.join("vendored/x"), bad).unwrap();
+        std::fs::write(dir.join("nested/x"), bad).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("dangling")).unwrap();
+        assert!(eval_safety(&ctx).is_ok());
+        std::fs::write(dir.join("venv/x"), bad).unwrap();
+        std::fs::write(temp.path().join("outside"), bad).unwrap();
+        std::os::unix::fs::symlink("../../../outside", dir.join("linked")).unwrap();
+        let text = eval_safety(&ctx).unwrap_err();
+        assert!(
+            text.contains("usr/libexec/mios/linked:2: eval")
+                && text.contains("usr/libexec/mios/venv/x:2: eval"),
+            "{text}"
+        );
     }
 }
 

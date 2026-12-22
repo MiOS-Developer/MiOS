@@ -40,12 +40,21 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 # The runtime helpers ported from Python, run by name (`miosd run NAME`, or a link named after the tool).
 mios-runtime = { path = "../mios-runtime" }
 
-# The programs built into this one ([build.native.folded]).
-[target.'cfg(target_os = "linux")'.dependencies]
+# The programs built into this one ([build.native.folded]), and those of them Windows has too.
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 mios-browser = { path = "../../../tools/native/mios-browser" }
+mios-edge-status = { path = "../../../tools/native/mios-edge-status" }
+mios-task = { path = "../../../tools/native/mios-task" }
+mios-toml-get = { path = "../../../tools/native/mios-toml-get" }
+mios-probe = { path = "../mios-probe" }
+
+[target.'cfg(windows)'.dependencies]
+mios-pc-control = { path = "../../../tools/native/mios-pc-control" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mios-wallpaperd = { path = "../../../tools/native/mios-wallpaperd" }
 mios-diagnostics = { path = "../../../tools/native/mios-diagnostics" }
 mios-displays = { path = "../../../tools/native/mios-displays" }
-mios-edge-status = { path = "../../../tools/native/mios-edge-status" }
 mios-fanctl = { path = "../../../tools/native/mios-fanctl" }
 mios-flatpak = { path = "../../../tools/native/mios-flatpak" }
 mios-flatpaks = { path = "../../../tools/native/mios-flatpaks" }
@@ -53,9 +62,6 @@ mios-mcp-runner = { path = "../../../tools/native/mios-mcp-runner" }
 mios-pip-gravity = { path = "../../../tools/native/mios-pip-gravity" }
 mios-shot = { path = "../../../tools/native/mios-shot" }
 mios-ssh-ca = { path = "../../../tools/native/mios-ssh-ca" }
-mios-task = { path = "../../../tools/native/mios-task" }
-mios-toml-get = { path = "../../../tools/native/mios-toml-get" }
-mios-probe = { path = "../mios-probe" }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -58,8 +58,8 @@ assert ins[1][3] == want_arch, f"arch word {ins[1][3]:#x} != {want_arch:#x}"
 out = subprocess.run(["bash", miosd, "mios-seccomp-filter", "--arch", arch, "--describe"], capture_output=True, text=True).stdout
 denied = int([w.split("=")[1] for w in out.split() if w.startswith("denied=")][0])
 assert denied > 0, "the filter denies nothing"
-assert len(ins) == 3 + denied + 2, f"{len(ins)} instructions for {denied} denied"
-assert ins[1][2] == denied + 1, "an arch mismatch does not fall through to deny"
+assert len(ins) == 4 + denied + 2, f"{len(ins)} instructions for {denied} denied"
+assert 2 + ins[1][2] == len(ins) - 1, "an arch mismatch does not land on the deny return"
 print(f"  arch={want_arch:#x} denied={denied} insns={len(ins)}")
 PYEOF
 ok "the emitted program names this host's arch and matches its denylist"

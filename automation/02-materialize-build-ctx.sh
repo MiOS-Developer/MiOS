@@ -71,11 +71,7 @@ if [[ "$AUTH" == "true" ]]; then
     export MIOS_BUILD_CTX="${MIOS_BUILD_CTX:-$(dirname "$TOML_PATH")}"
     export TOML_PATH="$TOML_PATH"
     mios_log "Build_catalog_authoritative=true; materialize build-ctx into ${MIOS_BUILD_CTX}"
-    _mat_bin="/usr/libexec/mios/materialize-build-ctx.py"
-    if [[ ! -x "$_mat_bin" && -f "${SCRIPT_DIR}/../usr/libexec/mios/materialize-build-ctx.py" ]]; then
-        _mat_bin="${SCRIPT_DIR}/../usr/libexec/mios/materialize-build-ctx.py"
-    fi
-    if python3 "$_mat_bin"; then
+    if "${SCRIPT_DIR}/../tools/lib/miosd.sh" materialize-build-ctx.py; then
         mios_ok "Materialized to ${MIOS_BUILD_CTX}"
     else
         mios_warn "Materialization failed; falling back to TOML"

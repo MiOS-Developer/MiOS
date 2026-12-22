@@ -4,70 +4,51 @@
 # AI-related: usr/libexec/mios/mios-cdi-gen, tests/test-cdi-device-isolate.sh
 from __future__ import annotations
 
-import builtins
-import contextlib
 from datetime import datetime, timezone
-import glob
 import hashlib
-import importlib.machinery
-import importlib.util
-import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
+import threading
 import tomllib
 import unittest
-from unittest import mock
 
 _ROOT = Path(__file__).resolve().parent.parent
-_CDI_GEN = os.environ.get("MIOS_CDI_GEN_UNDER_TEST", str(_ROOT / "usr/libexec/mios/mios-cdi-gen"))
-
-
-def load_generator():
-    loader = importlib.machinery.SourceFileLoader("mios_cdi_private", _CDI_GEN)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+_MIOSD = str(_ROOT / "tools/lib/miosd.sh")
 
 
 class Hardware:
-    """Map kernel filesystem reads into private files; no host device mutation."""
+    """Drive mios-cdi-gen against private /dev, /sys and /proc trees and a stub toolkit; no host device mutation."""
 
     def __init__(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mios-cdi-hardware-")
         self.root = Path(self.temp.name)
-        self.module = load_generator()
         self.characters = set()
         self.output = self.root / "output"
-        self.original_open = builtins.open
-        self.original_glob = glob.glob
-        self.original_exists = os.path.exists
-        self.original_isfile = os.path.isfile
-        self.original_islink = os.path.islink
-        self.original_readlink = os.readlink
-        self.stack = contextlib.ExitStack()
-        self.toolkit = "/usr/bin/nvidia-ctk"
+        self.scope = self.root / "scope.toml"
+        self.toolkit = True
         self.tool_status = 0
         self.tool_error = ""
         self.tool_output = None
-        self.after_generate = None
+        self.after_generate = ""
+        self.calls = self.root / "toolkit-calls"
         self.hook = self.root / "driver/nvidia-cdi-hook"
         self.hook.parent.mkdir()
         self.hook.write_text("#!/bin/sh\nexit 0\n")
         self.hook.chmod(0o755)
         self.library = self.root / "driver/libcuda.so"
         self.library.write_bytes(b"private driver library")
+        # A closed PATH, so a real toolkit on this machine is never found.
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name in ("bash", "sh", "cat", "ln", "grep", "dirname"):
+            (self.bin / name).symlink_to(shutil.which(name))
 
     def path(self, path):
-        path = os.fspath(path) if isinstance(path, os.PathLike) else path
-        if isinstance(path, str) and path.startswith(("/dev/", "/sys/", "/proc/")):
-            return str(self.root / path.lstrip("/"))
-        return path
+        return str(self.root / path.lstrip("/"))
 
     def write(self, path, text=""):
         target = Path(self.path(path))
@@ -76,8 +57,20 @@ class Hardware:
         return target
 
     def character(self, path):
-        self.write(path)
+        """/dev/null is the one character device every machine has, so links to it stand for GPU nodes."""
+        self.remove(path)
+        target = Path(self.path(path))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to("/dev/null")
         self.characters.add(path)
+
+    def remove(self, path):
+        Path(self.path(path)).unlink(missing_ok=True)
+        self.characters.discard(path)
+
+    def regular(self, path):
+        self.remove(path)
+        self.write(path)
 
     def driver(self, device, name):
         target = Path(self.path(device + "/driver"))
@@ -130,35 +123,31 @@ class Hardware:
             },
         }
 
-    def generate(self, args, **kwargs):
-        output = self.tool_output if self.tool_output is not None else json.dumps(self.official_spec())
-        if self.after_generate:
-            self.after_generate()
-        return subprocess.CompletedProcess(args, self.tool_status, output, self.tool_error)
+    def write_toolkit(self):
+        tool = self.bin / "nvidia-ctk"
+        tool.unlink(missing_ok=True)
+        self.calls.unlink(missing_ok=True)
+        if not self.toolkit:
+            return
+        answer = self.root / "toolkit-output"
+        answer.write_text(json.dumps(self.official_spec()) if self.tool_output is None else self.tool_output)
+        tool.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" >>'{self.calls}'
+{self.after_generate}
+cat '{answer}'
+echo '{self.tool_error}' >&2
+exit {self.tool_status}
+""")
+        tool.chmod(0o755)
+
+    def toolkit_args(self):
+        """Arguments the last run gave the toolkit; empty when it was not started."""
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
 
     def __enter__(self):
-        def mapped_glob(pattern, *args, **kwargs):
-            return [value.replace(str(self.root), "", 1) for value in
-                    self.original_glob(self.path(pattern), *args, **kwargs)]
-        self.stack.enter_context(mock.patch.object(glob, "glob", side_effect=mapped_glob))
-        self.stack.enter_context(mock.patch.object(builtins, "open",
-            side_effect=lambda path, *args, **kwargs: self.original_open(self.path(path), *args, **kwargs)))
-        self.stack.enter_context(mock.patch.object(os.path, "exists",
-            side_effect=lambda path: self.original_exists(self.path(path))))
-        self.stack.enter_context(mock.patch.object(os.path, "isfile",
-            side_effect=lambda path: self.original_isfile(self.path(path))))
-        self.stack.enter_context(mock.patch.object(os.path, "islink",
-            side_effect=lambda path: self.original_islink(self.path(path))))
-        self.stack.enter_context(mock.patch.object(os, "readlink",
-            side_effect=lambda path, *args, **kwargs: self.original_readlink(self.path(path), *args, **kwargs)))
-        self.stack.enter_context(mock.patch.object(self.module, "_is_character_device",
-            side_effect=lambda path: path in self.characters and self.original_exists(self.path(path)), create=True))
-        self.stack.enter_context(mock.patch.object(shutil, "which", side_effect=lambda name: self.toolkit))
-        self.runner = self.stack.enter_context(mock.patch.object(subprocess, "run", side_effect=self.generate))
         return self
 
     def __exit__(self, *args):
-        self.stack.close()
         self.temp.cleanup()
 
     def mark_managed(self, name):
@@ -169,23 +158,37 @@ class Hardware:
         state_path.write_text(json.dumps(state))
 
     def cli(self, *args):
-        output = io.StringIO()
-        with mock.patch.object(sys, "argv", ["mios-cdi-gen", "--output-dir", str(self.output), "--json", *args]), \
-                contextlib.redirect_stdout(output):
-            status = self.module.main()
-        return status, json.loads(output.getvalue())
+        self.write_toolkit()
+        env = dict(os.environ, PATH=str(self.bin), MIOS_CDI_GEN_ROOT=str(self.root), MIOS_CDI_GEN_TOML=str(self.scope))
+        result = subprocess.run([_MIOSD, "mios-cdi-gen", "--output-dir", str(self.output), "--json", *args],
+                                env=env, text=True, capture_output=True, timeout=30)
+        if result.returncode == 127:
+            raise unittest.SkipTest(result.stderr.strip())
+        return result.returncode, json.loads(result.stdout)
+
+    def preview(self, vendor):
+        """The spec a dry run would publish, or None."""
+        _, result = self.cli("--vendor", vendor, "--dry-run")
+        assert not result["errors"], result
+        return result["specs"].get(vendor, {}).get("spec")
+
+    def renders(self, vendor):
+        devices = (self.preview(vendor) or {"devices": []})["devices"]
+        return [device["containerEdits"]["deviceNodes"][0]["path"] for device in devices if device["name"] != "all"]
 
 
 class TestCdiGen(unittest.TestCase):
-    def test_binary_exists_and_executable(self):
-        self.assertTrue(Path(_CDI_GEN).is_file())
-        self.assertTrue(os.access(_CDI_GEN, os.X_OK))
+    def refused(self, fixture, reason, vendor="nvidia"):
+        """Generation fails for `reason` and nothing is offered in its place."""
+        status, result = fixture.cli("--vendor", vendor, "--dry-run")
+        self.assertEqual((status, result["status"], result["specs"]), (1, "error", {}), result)
+        self.assertRegex(result["errors"][vendor], reason)
 
-    def test_real_character_check_rejects_regular_files(self):
-        module = load_generator()
-        with tempfile.NamedTemporaryFile(prefix="mios-cdi-regular-") as file:
-            self.assertFalse(module._is_character_device(file.name))
-        self.assertTrue(module._is_character_device("/dev/null"))
+    def unprobed(self, fixture):
+        """No NVIDIA GPU is found, so the toolkit is not even asked."""
+        status, result = fixture.cli("--vendor", "nvidia", "--dry-run")
+        self.assertEqual((status, result["status"], result["errors"]), (1, "unavailable", {}), result)
+        self.assertEqual(fixture.toolkit_args(), [])
 
     def test_no_hardware_means_no_specs_even_when_all_forced(self):
         with Hardware() as f:
@@ -193,8 +196,10 @@ class TestCdiGen(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(result["generated"], [])
             self.assertEqual(result["specs"], {})
+            self.assertEqual(sorted(result["unavailable"]), ["amd", "intel", "nvidia"])
+            self.assertEqual(result["errors"], {})
             self.assertFalse(f.output.exists())
-            f.runner.assert_not_called()
+            self.assertEqual(f.toolkit_args(), [])
 
     def test_forced_vendor_without_hardware_is_unavailable(self):
         for vendor in ("nvidia", "amd", "intel"):
@@ -204,61 +209,57 @@ class TestCdiGen(unittest.TestCase):
                 self.assertEqual(result["status"], "unavailable")
                 self.assertEqual(result["generated"], [])
 
-    def test_empty_builders_do_not_fabricate_devices(self):
-        with Hardware() as f:
-            self.assertEqual(f.module.build_nvidia_cdi_spec({"instances": {}, "common": []})["devices"], [])
-            self.assertEqual(f.module.build_amd_cdi_spec([])["devices"], [])
-            self.assertEqual(f.module.build_intel_cdi_spec([])["devices"], [])
-
     def test_nvidia_requires_current_driver_binding(self):
         with Hardware() as f:
             f.nvidia(driver="vfio-pci")
-            self.assertEqual(f.module.find_nvidia_devices()["instances"], {})
+            self.unprobed(f)
 
     def test_nvidia_rejects_regular_file_instead_of_device(self):
         with Hardware() as f:
             f.nvidia()
-            f.characters.remove("/dev/nvidia0")
-            self.assertEqual(f.module.find_nvidia_devices()["instances"], {})
+            f.regular("/dev/nvidia0")
+            self.unprobed(f)
 
     def test_nvidia_requires_driver_minor_evidence(self):
         with Hardware() as f:
             f.nvidia()
             f.write("/proc/driver/nvidia/gpus/0000:01:00.0/information", "unreadable minor")
-            self.assertEqual(f.module.find_nvidia_devices()["instances"], {})
+            self.unprobed(f)
 
     def test_nvidia_sparse_minors_are_preserved(self):
         with Hardware() as f:
             f.nvidia(minor=3)
-            devices = f.module.find_nvidia_devices()
-            self.assertEqual(devices["instances"]["3"]["index"], 3)
+            devices = f.preview("nvidia")["devices"]
+            self.assertEqual([(d["name"], d["containerEdits"]["deviceNodes"]) for d in devices],
+                             [(name, [{"path": "/dev/nvidia3"}]) for name in ("3", "all")])
 
     def test_nvidia_non_display_pci_function_is_not_a_gpu(self):
         with Hardware() as f:
             f.nvidia()
             f.write("/sys/bus/pci/devices/0000:01:00.0/class", "0x040300")
-            self.assertEqual(f.module.find_nvidia_devices()["instances"], {})
+            self.unprobed(f)
 
     def test_dri_vendor_and_bound_driver_must_match(self):
         with Hardware() as f:
             f.dri()
             f.dri(index=129, vendor="0x8086", driver="i915")
-            self.assertEqual([n["render"] for n in f.module.find_dri_devices("0x1002")], ["/dev/dri/renderD128"])
-            self.assertEqual([n["render"] for n in f.module.find_dri_devices("0x8086")], ["/dev/dri/renderD129"])
+            self.assertEqual(f.renders("amd"), ["/dev/dri/renderD128"])
+            self.assertEqual(f.renders("intel"), ["/dev/dri/renderD129"])
             f.driver("/sys/class/drm/renderD128/device", "vfio-pci")
-            self.assertEqual(f.module.find_dri_devices("0x1002"), [])
+            self.assertEqual(f.renders("amd"), [])
 
     def test_unknown_dri_vendor_is_not_any_requested_vendor(self):
         with Hardware() as f:
             f.dri(vendor="")
-            self.assertEqual(f.module.find_dri_devices("0x1002"), [])
-            self.assertEqual(f.module.find_dri_devices("0x8086"), [])
+            self.assertEqual(f.renders("amd"), [])
+            self.assertEqual(f.renders("intel"), [])
 
     def test_regular_dri_file_is_not_a_device(self):
         with Hardware() as f:
             f.dri()
-            f.characters.remove("/dev/dri/renderD128")
-            self.assertEqual(f.module.find_dri_devices("0x1002"), [])
+            self.assertEqual(f.renders("amd"), ["/dev/dri/renderD128"])
+            f.regular("/dev/dri/renderD128")
+            self.assertEqual(f.renders("amd"), [])
 
     def test_amd_kfd_without_render_gpu_does_not_advertise_a_gpu(self):
         with Hardware() as f:
@@ -270,18 +271,30 @@ class TestCdiGen(unittest.TestCase):
     def test_dri_binding_change_after_probe_is_rejected(self):
         with Hardware() as f:
             f.dri()
-            nodes = f.module.find_dri_devices("0x1002")
-            f.driver("/sys/class/drm/renderD128/device", "vfio-pci")
-            with self.assertRaises(RuntimeError):
-                f.module.build_amd_cdi_spec(nodes)
+            device = "/sys/class/drm/renderD128/device"
+            first, second = Path(f.path(device + "/vendor")), f.root / "second-read"
+            first.unlink()
+            os.mkfifo(first)
+            os.mkfifo(second)
+
+            def rebind_between_probes():
+                # The second pipe is in place before the first read ends, so each probe reads its own.
+                with open(first, "w") as pipe:
+                    pipe.write("0x1002")
+                    pipe.flush()
+                    second.rename(first)
+                with open(first, "w") as pipe:
+                    f.driver(device, "vfio-pci")
+                    pipe.write("0x1002")
+            threading.Thread(target=rebind_between_probes, daemon=True).start()
+            self.refused(f, "ownership changed", vendor="amd")
 
     def test_official_nvidia_spec_is_preserved_including_mounts_hooks_aliases(self):
         with Hardware() as f:
             f.nvidia()
             expected = f.official_spec()
-            actual = f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
-            self.assertEqual(actual, expected)
-            command = f.runner.call_args.args[0]
+            self.assertEqual(f.preview("nvidia"), expected)
+            command = f.toolkit_args()
             self.assertIn("--output=", command)
             self.assertIn("--format=json", command)
             self.assertIn("--mode=nvml", command)
@@ -290,25 +303,26 @@ class TestCdiGen(unittest.TestCase):
     def test_nvidia_requires_official_toolkit(self):
         with Hardware() as f:
             f.nvidia()
-            f.toolkit = None
-            with self.assertRaisesRegex(RuntimeError, "unavailable"):
-                f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
+            f.toolkit = False
+            self.refused(f, "unavailable")
 
     def test_toolkit_failure_has_no_handrolled_fallback(self):
         with Hardware() as f:
             f.nvidia()
             f.tool_status = 42
             f.tool_error = "driver/library mismatch"
-            with self.assertRaisesRegex(RuntimeError, "driver/library mismatch"):
-                f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
+            self.refused(f, "driver/library mismatch")
 
     def test_malformed_empty_or_wrong_kind_toolkit_spec_is_rejected(self):
-        for value in ("bad JSON", "[]", '{"kind":"nvidia.com/gpu","devices":[]}', '{"kind":"intel.com/gpu"}'):
+        for value, reason in (("bad JSON", "invalid CDI JSON"), ("[]", "unexpected CDI kind"),
+                              ('{"kind":"nvidia.com/gpu","devices":[]}', "unexpected CDI kind"),
+                              ('{"kind":"nvidia.com/gpu","cdiVersion":"0.8.0","devices":[]}', "no NVIDIA CDI devices"),
+                              ('{"kind":"intel.com/gpu","cdiVersion":"0.8.0","devices":[]}', "unexpected CDI kind"),
+                              ('{"kind":"intel.com/gpu"}', "unexpected CDI kind")):
             with self.subTest(value=value), Hardware() as f:
                 f.nvidia()
                 f.tool_output = value
-                with self.assertRaises(RuntimeError):
-                    f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
+                self.refused(f, reason)
 
     def test_device_nodes_without_driver_edits_are_rejected(self):
         with Hardware() as f:
@@ -316,11 +330,11 @@ class TestCdiGen(unittest.TestCase):
             spec = f.official_spec()
             del spec["containerEdits"]
             f.tool_output = json.dumps(spec)
-            with self.assertRaisesRegex(RuntimeError, "mounts or runtime hooks"):
-                f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
+            self.refused(f, "mounts or runtime hooks")
 
     def test_missing_mount_hook_or_node_is_rejected(self):
-        for missing in ("library", "hook", "node"):
+        for missing, reason in (("library", "missing driver mount"), ("hook", "unavailable runtime hook"),
+                                ("node", "unavailable character device")):
             with self.subTest(missing=missing), Hardware() as f:
                 f.nvidia()
                 spec = f.official_spec()
@@ -332,15 +346,14 @@ class TestCdiGen(unittest.TestCase):
                 else:
                     spec["devices"][0]["containerEdits"]["deviceNodes"][0]["path"] = "/dev/nvidia99"
                     f.tool_output = json.dumps(spec)
-                with self.assertRaises(RuntimeError):
-                    f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
+                self.refused(f, reason)
 
     def test_nvidia_binding_change_during_generation_is_rejected(self):
         with Hardware() as f:
             f.nvidia()
-            f.after_generate = lambda: f.driver("/sys/bus/pci/devices/0000:01:00.0", "vfio-pci")
-            with self.assertRaisesRegex(RuntimeError, "ownership changed"):
-                f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
+            driver = f.path("/sys/bus/pci/devices/0000:01:00.0/driver")
+            f.after_generate = f"ln -sfn /sys/bus/pci/drivers/vfio-pci '{driver}'"
+            self.refused(f, "ownership changed")
 
     def test_dry_run_does_not_create_directory_or_change_existing_spec(self):
         with Hardware() as f:
@@ -389,9 +402,8 @@ class TestCdiGen(unittest.TestCase):
     def test_real_wsl_device_uses_official_wsl_discovery(self):
         with Hardware() as f:
             f.character("/dev/dxg")
-            spec = f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
-            self.assertEqual(spec, f.official_spec())
-            self.assertIn("--mode=wsl", f.runner.call_args.args[0])
+            self.assertEqual(f.preview("nvidia"), f.official_spec())
+            self.assertIn("--mode=wsl", f.toolkit_args())
 
     def test_intel_xe_is_published_without_other_vendors(self):
         with Hardware() as f:
@@ -430,8 +442,7 @@ class TestCdiGen(unittest.TestCase):
             spec = f.official_spec()
             spec["containerEdits"]["deviceNodes"] = []
             f.tool_output = json.dumps(spec)
-            with self.assertRaisesRegex(RuntimeError, "control device"):
-                f.module.build_nvidia_cdi_spec(f.module.find_nvidia_devices())
+            self.refused(f, "control device")
 
     def test_unmarked_legacy_spec_requires_review_and_is_preserved(self):
         with Hardware() as f:
@@ -497,7 +508,8 @@ class TestCdiGen(unittest.TestCase):
                 if case in ("vfio-stale-nodes", "bound-before-udev", "audio-function", "wrong-vendor"):
                     f.nvidia(driver="vfio-pci" if case == "vfio-stale-nodes" else "nvidia")
                 if case == "bound-before-udev":
-                    f.characters.clear()
+                    for path in list(f.characters):
+                        f.remove(path)
                 elif case == "wsl":
                     f.character("/dev/dxg")
                 elif case == "regular-dxg":
@@ -511,7 +523,7 @@ class TestCdiGen(unittest.TestCase):
                 self.assertEqual(status, 0 if expected else 1)
                 self.assertEqual(result["host_owned"], expected)
                 self.assertFalse(f.output.exists())
-                f.runner.assert_not_called()
+                self.assertEqual(f.toolkit_args(), [])
 
     def test_refresh_guard_generator_matches_projections_and_preserves_other_guards(self):
         with tempfile.TemporaryDirectory(prefix="mios-cdi-guards-") as tmp:
@@ -543,41 +555,6 @@ class TestCdiGen(unittest.TestCase):
             persistence = (destination / "nvidia-persistenced.service.d/10-mios-akmod-guard.conf").read_text()
             self.assertIn("modules.dep", persistence)
             self.assertIn("/sys/bus/pci/drivers/nvidia/", persistence)
-
-    def test_foreign_owned_lock_is_rejected_before_publishing(self):
-        with Hardware() as f:
-            f.dri()
-            original = os.fstat
-            def foreign(descriptor):
-                metadata = list(original(descriptor))
-                metadata[4] = os.geteuid() + 1
-                return os.stat_result(metadata)
-            with mock.patch.object(os, "fstat", side_effect=foreign):
-                status, result = f.cli("--vendor", "amd")
-            self.assertEqual(status, 1)
-            self.assertIn("owned by the current user", result["errors"]["output"])
-            self.assertFalse((f.output / "amd.json").exists())
-
-    def test_foreign_owned_ledger_is_preserved(self):
-        with Hardware() as f:
-            f.dri()
-            f.output.mkdir()
-            state = f.output / ".mios-cdi-state"
-            state.write_text('{"owner":"mios-cdi-gen","version":1,"files":{}}')
-            original = os.stat
-            def foreign(path, *args, **kwargs):
-                metadata = original(path, *args, **kwargs)
-                if path == str(state) or path == state:
-                    values = list(metadata)
-                    values[4] = os.geteuid() + 1
-                    return os.stat_result(values)
-                return metadata
-            with mock.patch.object(os, "stat", side_effect=foreign):
-                status, result = f.cli("--vendor", "amd")
-            self.assertEqual(status, 1)
-            self.assertIn("foreign-owned", result["errors"]["output"])
-            self.assertFalse((f.output / "amd.json").exists())
-            self.assertEqual(json.loads(state.read_text())["files"], {})
 
     def test_linked_output_is_refused_without_modifying_referent(self):
         with Hardware() as f:

@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -267,6 +268,14 @@ fn connect(url: &str, patience: Duration) -> Outcome<postgres::Client> {
         .map_err(|_| "the server gave no answer in time")??)
 }
 
+/// The mios.toml the environment names: TOML_PATH, else MIOS_TOML; an empty one names nothing.
+fn named_ssot(env: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
+    ["TOML_PATH", "MIOS_TOML"]
+        .into_iter()
+        .filter_map(env)
+        .find(|path| !path.is_empty())
+}
+
 fn materialize_main(_: &[String]) -> i32 {
     let ctx = std::env::var_os("MIOS_BUILD_CTX").map_or_else(|| "/ctx".into(), PathBuf::from);
     let shown = ctx.display();
@@ -282,16 +291,12 @@ fn materialize_main(_: &[String]) -> i32 {
         );
         return 1;
     }
-    let ssot = ["TOML_PATH", "MIOS_TOML"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .find(|path| !path.is_empty())
-        .or_else(|| {
-            ["/etc/mios/mios.toml", "/usr/share/mios/mios.toml"]
-                .iter()
-                .find(|path| Path::new(path).is_file())
-                .map(|path| (*path).into())
-        });
+    let ssot = named_ssot(|name| std::env::var_os(name)).or_else(|| {
+        ["/etc/mios/mios.toml", "/usr/share/mios/mios.toml"]
+            .iter()
+            .find(|path| Path::new(path).is_file())
+            .map(|path| (*path).into())
+    });
     let done = || -> Outcome<()> {
         let url = mios_db_login::url(&mios_db_login::login()?);
         let mut client = connect(&url, Duration::from_secs(5))?;
@@ -409,6 +414,24 @@ required_markers = [1]
         let url = format!("postgresql://a:b@127.0.0.1:{port}/mios");
         let error = connect(&url, Duration::from_millis(50)).err().unwrap();
         assert_eq!(error.to_string(), "the server gave no answer in time");
+    }
+
+    #[test]
+    fn toml_path_names_the_ssot_before_mios_toml() {
+        let named = |toml_path: Option<&str>, mios_toml: Option<&str>| {
+            named_ssot(|name| {
+                match name {
+                    "TOML_PATH" => toml_path,
+                    "MIOS_TOML" => mios_toml,
+                    _ => None,
+                }
+                .map(Into::into)
+            })
+        };
+        assert_eq!(named(Some("/a"), Some("/b")), Some("/a".into()));
+        assert_eq!(named(Some(""), Some("/b")), Some("/b".into()));
+        assert_eq!(named(None, Some("/b")), Some("/b".into()));
+        assert_eq!(named(None, None), None);
     }
 
     fn answer(sql: &str) -> Outcome<Vec<String>> {

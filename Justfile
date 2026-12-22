@@ -93,20 +93,20 @@ preflight:
 # Release-only admission; does not run the build or modify the checkout.
 [positional-arguments]
 release-prep evidence +hosts:
-    @python3 ./tools/check-release-readiness.py "$@"
+    @./tools/lib/native.sh mios-gate check-release-readiness.py "$@"
 
 check-build-urls:
     @./tools/check-build-urls.sh
 
 audit-provisioning:
-    @python3 ./tools/audit-image-provisioning.py
+    @./tools/lib/native.sh mios-gate audit-image-provisioning
 
 flight-status:
     @bash ./usr/libexec/mios/flight-control.sh || true   # canonical path (was ./tools/, missing -> broke build/iso); status display is non-fatal
 
 # Fresh checkout: render the per-CLI role shims (.claude/agents, .codex, .gemini, .opencode, .vibe) from the one source.
 dev-setup:
-    python3 tools/render-mios-workspace-agent.py
+    ./tools/lib/native.sh mios-gen render-mios-workspace-agent.py
 
 init:
     sudo ./tools/mios-overlay.sh
@@ -144,7 +144,7 @@ drift-parity:
 
 # Law 15: registry, templates and fixtures byte-identical in mios.git and the sibling mios-bootstrap.
 verify-both-repos:
-    python3 tools/check-cross-repo-equivalence.py
+    ./tools/lib/native.sh mios-gate check-cross-repo-equivalence.py
 
 ps-gate:
     @echo "[ps-gate] Running PowerShell AST parse, PSScriptAnalyzer, Pester, and Signature gates"
@@ -310,7 +310,7 @@ drift-gate: agent-pipe-check
 # A caller's GITHUB_TOKEN (or GH_TOKEN) reaches it the same way, as the optional mios_github_token
 # secret that authenticates the bake's GitHub API calls; without one they stay anonymous.
 build: preflight flight-status
-    _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     [ -d .git ] || { echo "[FAIL] .git is not a directory (a linked git worktree?): the Containerfile copies .git into the build context, so build from a full clone" >&2; exit 3; }; \
     if [ "${MIOS_BUILD_PORTAL:-required}" = skip ]; then mkdir .staged-portal || exit 3; else bash tools/stage-portal.sh || exit 3; fi; \
@@ -374,7 +374,7 @@ build-logged: artifact
     echo "[START] CHECKPOINT: Starting 'MiOS' build" | tee -a "${LOG_FILE}"
     echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
     echo "" | tee -a "${LOG_FILE}"
-    set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    set -o pipefail; _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
@@ -399,7 +399,7 @@ build-logged: artifact
     echo ""
 
 build-verbose: artifact
-    _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
@@ -464,7 +464,7 @@ portal-install RUN="":
 # markers too. The manual is authored prose plus derived marker interiors --
 # `mios-manual render` (below, and in drift-gate) is the only writer.
 manual:
-    @echo "[manual] retired -- run: python3 ./usr/libexec/mios/mios-manual render"
+    @echo "[manual] retired -- run: tools/lib/miosd.sh mios-manual render"
     @exit 1
 
 
@@ -547,7 +547,7 @@ usb-installer: iso
     @echo "WARNING: dd will destroy ALL data on the target device — verify the device first"
 
 verify-images:
-    @python3 ./tools/verify-images.py
+    @./tools/lib/native.sh mios-gate verify-images.py
 
 publish: all verify-images
     @echo "[publish] Pushing OCI image"

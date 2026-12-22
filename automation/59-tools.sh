@@ -149,8 +149,8 @@ _cs_perimeter="$(_toml_get theme.edge code_server_perimeter_px)"
 _cs_bake=(--target /usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html
           --css "$_src/usr/share/mios/themes/code-server-terminal.css"
           --scrollbar-px "$_cs_scrollbar" --perimeter-px "$_cs_perimeter")
-python3 "$_src/usr/libexec/mios/mios-vscode-custom-css" patch "${_cs_bake[@]}"
-python3 "$_src/usr/libexec/mios/mios-vscode-custom-css" verify "${_cs_bake[@]}"
+/usr/libexec/mios/mios-vscode-custom-css patch "${_cs_bake[@]}"
+/usr/libexec/mios/mios-vscode-custom-css verify "${_cs_bake[@]}"
 mios_ok "code-server ${_cs_version} baked and verified"
 
 # Satty (MPL-2.0, Satty-org/Satty): mios-shot's annotation editor ([desktop.screenshot].editors), run as its own

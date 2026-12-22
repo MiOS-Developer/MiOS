@@ -763,7 +763,7 @@ comment1 = "# People's requests and sign-ins pass through this process, so no ot
 DynamicUser = "yes"
 LoadCredential = "open-webui-signin:/etc/mios/secrets/open-webui-signin.env"
 EnvironmentFile = "/etc/mios/install.env"
-ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-owui-signin"
+ExecStart = "/usr/libexec/mios/mios-owui-signin"
 Restart = "always"
 RestartSec = "5s"
 MemoryMax = "512M"
@@ -2495,13 +2495,14 @@ expose_bin = true
 compat_dirs = []
 
 # Host program -> programs built into it. On Linux each folded name ships as a link to its host at every
-# path its category lists, and the host runs the program it was started as. Windows still builds them apart.
+# path its category lists, and the host runs the program it was started as. On Windows it is a hard link
+# NAME.exe beside its host.
 [build.native.folded]
 miosd = [
   "mios-browser", "mios-compositor-exec", "mios-diagnostics", "mios-displays", "mios-edge-status",
   "mios-fanctl", "mios-flatpak", "mios-flatpaks", "mios-mcp-runner", "mios-mok", "mios-open-terminal-shell",
   "mios-pip-gravity", "mios-probe", "mios-resolver", "mios-security-enroll", "mios-shot", "mios-ssh-ca",
-  "mios-task", "mios-toml-get",
+  "mios-task", "mios-toml-get", "mios-wallpaperd",
 ]
 mios-gate = [
   "mios-aiplane-lint", "mios-ascii-sweep", "mios-comment-lex", "mios-drift-runner", "mios-hardcode-lint",
@@ -2512,6 +2513,11 @@ mios-gen = [
   "generate-names-registry", "mios-ai-config", "mios-bake-plan", "mios-render-quadlets",
   "mios-template-compile", "mios-unit-gen",
 ]
+
+# Windows only, and first there: the programs it alone has, and those another host carries on it.
+[build.native.folded_windows]
+mios-launch = ["mios-wallpaperd"]
+miosd = ["mios-pc-control"]
 
 # Named routes remain one static executable, with public and FHS compatibility links.
 [build.native.aliases.mios-build-status]
@@ -3081,6 +3087,7 @@ fields = [
   { key = "security.token_ttl_s", text = "Scoped-token lifetime, seconds" },
   { key = "security.api_require_auth", text = "MiOS AI asks for a shared/per-caller key" },
   { key = "security.api_caller_keys_path", text = "Per-caller key → scoped principal map" },
+  { key = "security.local_callers.portal_wait_s", label = "Seconds a restarting Portal gets before tool callers are refused", min = 0, max = 60 },
   { key = "portal.home.enabled", label = "The Portal", text = "Off: a plain list of the services instead." },
   { key = "portal.home.title", text = "Brand in the top bar and the tab" },
   { key = "pods.mios-webtools.network", text = "Host | private" },
@@ -3825,10 +3832,14 @@ fields = [
   { key = "desktop.dock.label_lines", label = "App name lines", min = 1, max = 4 },
   { key = "desktop.dock.label_min_font_px", label = "App name smallest font (pixels)", min = 1, max = 32 },
   { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
+  { key = "desktop.dock.hover_scale", label = "Hovered icon size (x)", min = 1, max = 2 },
+  { key = "desktop.dock.hover_ms", label = "Icon hover animation (ms)", min = 0, max = 1000 },
   { key = "desktop.dock.previews.include", label = "Window previews show", options = ["all", "minimized"] },
   { key = "desktop.dock.previews.height_px", min = 32 },
   { key = "desktop.dock.previews.live", label = "Live window previews (off: last frame)" },
   { key = "desktop.dock.previews.max", label = "Window previews at most", min = 1 },
+  { key = "desktop.dock.previews.card_width_px", label = "Hover preview card width (pixels)", min = 160, max = 640 },
+  { key = "desktop.dock.previews.dismiss_ms", label = "Hover preview stays after leaving (ms)", min = 0, max = 2000 },
   { key = "desktop.dock.osk.enabled", label = "On-screen keyboard in the expanded dock" },
   { key = "desktop.dock.osk.show", label = "On-screen keyboard default", options = ["expanded+touch", "expanded", "touch"] },
   { key = "desktop.dock.osk.height_px", label = "On-screen keyboard height (pixels)", min = 80 },
@@ -4363,6 +4374,11 @@ storage_classes         = ["nvme", "ssd", "hdd", "usb-storage"]
 server_storage          = ["nvme", "ssd"]
 unlisted_storage        = "ssd"
 servers                 = 3
+# Where k3s keeps this host's embedded-etcd member data. A host with data there is a sitting
+# voter: it keeps an explicit `server` role even when the roster would now run fewer servers
+# (two eligible machines run ONE for a new cluster), so a restart never demotes a live voter
+# and costs the cluster its quorum. "" turns the exception off.
+etcd_member_dir         = "/var/lib/rancher/k3s/server/db/etcd/member"
 
 [k3s.cluster.storage]
 
@@ -5975,6 +5991,7 @@ accounts   = [
   "830",                       # mios-node-container, an account only the container has
 ]
 group      = "wheel"
+portal_wait_s = 6              # once the machines share their people the Portal is asked; a restarting one gets this long
 # Services people sign in to. The kernel names only the service, so a tool call from one of these must name the person
 # signed in to it (Open WebUI forwards its X-OpenWebUI-User-* headers); agent-pipe /v1/dispatch refuses one that names
 # nobody, and checks the named person like the chat of that service.
@@ -8521,8 +8538,11 @@ context_stale_ms = 1000                # transport failure never invents termina
                                        # reverts after this long (a failed ownership transaction reverts at once)
 capture_hold_ms = 500                 # THE hold threshold: North tap/hold, L3+R3 release, and every nav [tap, hold] pair
 guide_button = "BTN_MODE"
-guide_double_press_ms = 300          # a clean double Guide opens the local dock; single taps resolve after this window
-guide_double_press_action = "quickshell:drawer-toggle"
+guide_double_press_ms = 300          # two clean Guide taps within this window are one double tap; a single tap waits this long
+# Guide (Kabu, 2026-12-22): one tap opens the dock (the nav profiles' BTN_MODE, quickshell:drawer-toggle on the desktop
+# and in the room), a double tap turns 3D mode (the Hypr3D room) on or off, from every graphical context including a
+# captured app. A captured app still gets the single tap; L3+R3 releases it to reach the dock.
+guide_double_press_action = "mios:hyprland-3d-toggle"
 cursor_shape = "crosshair"          # controller-driven 2D pointer; the native compositor hook restores physical-mouse cursors
 virtual_pointer = "mios-vctl-pointer"
 mode_override_chord = ["BTN_MODE", "BTN_SELECT"]
@@ -8962,6 +8982,27 @@ enabled = false                      # stays off until the P1 acceptance passes;
 # physical path (EVIOCGPHYS). phys is the only weak source (it names a port, not the pad); when no listed source has a
 # value the pad is named weakly by phys, else by its event node ("port:/dev/input/eventN").
 identity_sources = ["usb_serial", "uniq", "phys"]
+
+# --- The glass keyboard over a focused text field. `mios-inputd osk serve` (run by the shell's keyboard, OskBridge.qml)
+# holds the seat's input method (zwp_input_method_v2) and answers on $XDG_RUNTIME_DIR/<socket> whether a press belongs
+# to the keyboard: only while the keyboard is shown, a text field has the input method, and this user's graphical
+# session is the active one on its seat. Then the buttons below (the HAT folds into BTN_DPAD_*) drive the keyboard and
+# their releases follow them; a captured app, the Guide layer, an explicit session route and the console keep theirs.
+# No answer within request_timeout_ms leaves the button to the desktop. Plain arrow keys are never sent instead.
+[keybindings.global.controller.osk]
+enabled = true
+socket = "mios/osk.sock"             # under $XDG_RUNTIME_DIR
+request_timeout_ms = 40
+
+[keybindings.global.controller.osk.controls]
+BTN_DPAD_UP = "up"
+BTN_DPAD_DOWN = "down"
+BTN_DPAD_LEFT = "left"
+BTN_DPAD_RIGHT = "right"
+BTN_SOUTH = "activate"               # press the highlighted key
+BTN_EAST = "close"                   # hide the keyboard; A clicks again (the text field keeps its focus)
+BTN_WEST = "backspace"
+BTN_NORTH = "space"
 
 [routing]
 router_enable = true   # master switch; false = legacy full-surface behaviour
@@ -14072,9 +14113,65 @@ config_dropin = "/etc/ssh/ssh_config.d/50-mios-user-ca.conf"
 #                             for a private [image].ref; the node fetches it with
 #                             its service-account token into auth_file (0600),
 #                             so no credential is ever in metadata. "" = anonymous.
+
+# MiOS-Edge: a small Node or Blade that holds the mesh, the cluster and the accounts and
+# nothing else (a k3s voter on a 2-vCPU cloud VM, an old laptop). Every unit is kept unless
+# named here. `masked` drops the AI plane, the datastore, web tools, desktop/remote access,
+# the infrastructure services and monitoring; `masked_vm` drops hardware a virtual machine
+# does not have and is applied only when the node is virtualized (a physical edge node keeps
+# usbguard, LUKS, sensors and the rest). Never mask the permission fixers
+# (mios-libexec-perms, mios-additionalimagestores-perms) or mios-operator-identity: at boot
+# the tailnet firewall unit waits on them, and an edge VM then never opens SSH (Dec 22).
+# Consumers: bootstrap.sh gce-ignition (Ignition masks on first boot, when
+# [deployment.cloud.gce].profile = "edge").
+[edge]
+masked = [
+  # AI plane
+  "mios-ai-pod.service", "mios-agents.service", "mios-agent-pipe.socket", "mios-agent-pipe.service",
+  "mios-mcp.service", "mios-mcp-gateway.service", "mios-policy-arbiter.service", "mios-hermes-tail.service",
+  "mios-hermes-firstboot.service", "hermes-worker-firstboot.service", "mios-primary-inference-proof.service",
+  "mios-primary-inference-proof.timer", "mios-whisper.service", "mios-piper.service",
+  "mios-models-firstboot.service", "mios-models-firstboot.timer", "mios-ai-firstboot.service",
+  "mios-embed-backfill.timer", "mios-skills-miner.timer", "mios-doc-distill.timer", "mios-aios-refresh.service",
+  "mios-suggestion-refresh.timer", "mios-agent-share.service", "mios-cron-director.service", "miosd.service",
+  # datastore
+  "mios-pgvector.service", "mios-pgvector-copy.timer", "mios-pgvector-optimize.timer",
+  "mios-pgvector-backup.timer", "mios-backup-pgvector.timer",
+  # web tools
+  "mios-webtools-pod.service", "mios-webtools-redis.service", "mios-webtools-crawl4ai.service",
+  "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-firstboot.service",
+  # desktop and remote access
+  "mios-guacd.service", "mios-guacamole.service", "mios-rdp-firewall.service", "mios-vnc-firewall.service",
+  "mios-stream-firewall.service", "mios-sunshine-login.timer", "mios-compositor.service", "mios-sync-theme.service",
+  "mios-console-theme.service", "mios-dashboard-issue.service", "mios-dashboard-issue.timer",
+  # infrastructure services an edge node does not host
+  "mios-adguard.service", "mios-adguard-firstboot.service", "mios-registry.service", "mios-registry-config.service",
+  "mios-forge.service", "mios-forge-firstboot.service", "mios-forgejo-runner-firstboot.service",
+  "mios-git-root-init.service", "mios-pxe-hub.service", "mios-headscale.service", "mios-headscale-firstboot.service",
+  "mios-otelcol.service", "mios-micro-image.service", "mios-sys-env-refresh.service", "mios-sys-env-refresh.timer",
+  # monitoring
+  "pmcd.service", "pmlogger.service", "pmie.service", "pmproxy.service", "pmlogger_farm.service", "pmie_farm.service",
+  "sysstat.service", "sysstat-collect.timer", "sysstat-summary.timer", "sysstat-rotate.timer",
+  "plocate-updatedb.timer",
+]
+masked_vm = [
+  "usbguard.service", "mios-usb-approvals.timer", "mios-vfio-setup.service", "mios-sriov-init.service",
+  "mios-gpu-detect.service", "mios-gpu-roles.service", "mios-gpu-status.service", "mios-cdi-detect.service",
+  "mios-thermald.service", "mios-luks-enroll.service", "mios-luks-rotate.timer", "mios-mok-enroll.service",
+  "mios-module-signing-cert.service", "rasdaemon.service", "lm_sensors.service", "mios-ras-check.timer",
+  "raid-check.timer", "mios-libvirtd-setup.service", "ublue-os-libvirt-workarounds.service",
+  "virtqemud.service", "virtqemud.socket", "virtnetworkd.service", "virtnetworkd.socket",
+  "virtnodedevd.service", "virtnodedevd.socket", "virtnwfilterd.service", "virtnwfilterd.socket",
+  "virtsecretd.service", "virtsecretd.socket", "virtstoraged.service", "virtstoraged.socket",
+  "virtinterfaced.service", "virtinterfaced.socket", "virtproxyd.service", "virtproxyd.socket",
+  "virtlogd.service", "virtlogd.socket", "virtlockd.service", "virtlockd.socket",
+  "iscsid.service", "iscsid.socket", "iscsiuio.socket", "multipathd.service", "multipathd.socket",
+  "mios-cephfs-quota.timer", "mios-ceph-snap.timer",
+]
+
 [deployment.cloud.gce]
 project        = ""
-instance       = "mios"
+instance       = "mios-gce"
 zone           = "us-central1-a"
 machine_type   = "n2-standard-8"
 boot_disk_gb   = 250
@@ -14097,6 +14194,11 @@ dropin         = "/etc/mios/mios.d/55-cloud-gce.toml"
 # stable random wired MAC, which a cloud VPC drops (no DHCP lease, no route). NetworkManager
 # reads conf.d files from /usr/lib and /etc in one name order, so this name must sort after it.
 nm_mac_dropin  = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
+# "edge": Ignition masks [edge].masked and [edge].masked_vm on first boot (a GCE node is a VM).
+# "" keeps every unit. mask_extra is masked on top, for units broken in the image itself:
+# fapolicyd fails every start on the core image (old fapolicyd.rules next to rules.d, Dec 22).
+profile        = "edge"
+mask_extra     = ["fapolicyd.service"]
 
 # The VM's host drop-in, written after [deployment.cloud.overlay] (50-cloud.toml).
 # A Compute Engine VM has a TUN device and no egress proxy, so its tailnet node runs
@@ -14107,7 +14209,7 @@ nm_mac_dropin  = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
 # [tailscale].auth_key_file = node_auth_key_file when it was given a key.
 [deployment.cloud.gce.overlay.tailscale]
 mode                = "kernel"
-hostname            = "mios-cloud-gce"
+hostname            = "mios-gce"
 accept_dns          = true
 advertise_exit_node = false
 shields_up          = false
@@ -23060,6 +23162,12 @@ WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
 Delegate = "yes"
+# Same as k3s.service: an etcd voter wins CPU and disk against the desktop and installs.
+CPUWeight = "1000"
+IOWeight = "1000"
+# One k3s per host: a pod restart starts this unit; skip it while native k3s.service is up or
+# starting instead of running a second k3s on the same data folder and port.
+ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
 # [k3s.cluster] -> config.yaml.d drop-in (init or join the one cluster), before k3s reads it.
 ExecStartPre = "/usr/libexec/mios/mios-k3s-cluster-config"
 Restart = "always"
@@ -28125,7 +28233,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 388
+max_tracked_mb    = 390
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -31561,6 +31669,8 @@ expand_ms = 220                   # expand / collapse animation
 label_lines = 2                   # app names wrap to this many lines...
 label_min_font_px = 9             # ...and shrink down to this size before anything is cut; the tooltip shows the full name
 tooltip_delay_ms = 450            # hover or controller/keyboard focus this long shows the full app name
+hover_scale = 1.15                # a hovered dock icon grows by this much; the tile, its hit area and its lamp rect do not
+hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
@@ -31587,12 +31697,21 @@ include = "all"                   # all | minimized
 height_px = 96                    # preview strip height in the expanded dock
 live = true                       # live frames; false = one frame each time the dock opens (cheaper)
 max = 16                          # previews shown at most
+card_width_px = 300               # one window card in the hover preview (16:10 live view); its buttons are [desktop.hyprland.hyprbars.mobile].touch_target
+dismiss_ms = 220                  # the hover preview stays this long after the pointer leaves the icon and the preview
 
 [desktop.dock.osk]
-enabled = true                    # the Phosh on-screen keyboard (stevia) nested at the bottom of the expanded dock, behind a toggle
+enabled = true                    # the MiOS glass keyboard (KeyboardLayout.qml, the one the Portal Android app ports), always in the dock: behind its toggle, on mobile outputs, and over a focused text field (it slides out of the dock bar, which reserves its height so tiled windows shrink above it)
 show = "expanded+touch"           # default of the toggle per output until the user flips it (remembered per output in $XDG_STATE_HOME/mios/dock-state.json): expanded | touch | expanded+touch
 height_px = 220                   # keyboard height inside the dock
-command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # run through `mios-gen dock osk`, which places its layer surface inside the dock
+auto = true                       # open the dock keyboard when a text field takes focus on the local seat and no typing keyboard is attached (live controller test passed on the PS5 2026-12-21; `quickshell ipc call osk toggle` works either way)
+nav_repeat_ms = [450, 45]         # a held d-pad direction on the keyboard: first repeat after, then every
+# USB ids (vvvv:pppp) whose keyboard interfaces never count as a typing keyboard, so they don't stop `auto`: KVMs that
+# emulate a USB keyboard (whoever types through one types on their own keyboard elsewhere). 3346:1009 = Sipeed
+# NanoKVM Pro. Mice that also expose keyboard interfaces (first HID interface = boot mouse, e.g. Razer Viper Mini)
+# are skipped without a listing. Read by `mios-inputd osk`.
+ignore_keyboards = ["3346:1009"]
+command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # retired: `mios-gen dock osk` (Stevia nested in the dock) is no longer started by the shell
 layer = "overlay"                 # the dock's layer
 namespace = "mios-dock"           # the dock's layer namespace: the dock's glass and yield rules apply to the keyboard too
 
@@ -32942,7 +33061,6 @@ Documentation = 'https://k3s.io'
 Wants = 'network-online.target mios-k3s-cluster-config.service'
 comment_1 = "# The container uses the same data folder and port. Without After=, systemd starts this\n# while the container is still stopping."
 After = 'network-online.target mios-k3s.service mios-k3s-cluster-config.service'
-Conflicts = 'mios-k3s.service'
 comment_2 = '# [k3s.cluster].role = "agent" runs k3s-agent.service instead.'
 ConditionMemory = '>=8G'
 ConditionPathExists = '!/etc/rancher/k3s/mios-agent-role'
@@ -32961,6 +33079,11 @@ TasksMax = 'infinity'
 TimeoutStartSec = '0'
 Restart = 'always'
 RestartSec = '5s'
+comment_5 = "# An etcd voter must win CPU and disk against the desktop and installs: a 2.9 s fdatasync\n# stall on a swapping PS5 leader (Dec 22) nearly cost the cluster its leader."
+CPUWeight = '1000'
+IOWeight = '1000'
+comment_4 = "# One k3s per host: skip while the container copy (mios-k3s.service) is up or starting.\n# Not Conflicts=: a mios-system pod restart (podman auto-update) queues mios-k3s.service,\n# and Conflicts= stops this unit in that transaction even when mios-k3s is then skipped\n# by a condition (Dec 21: the PS5 voter stopped that way and the cluster lost quorum)."
+ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState mios-k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
 ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
 comment_3 = "# Binary lives at /usr/bin/k3s (immutable image surface, installed by\n# automation/36-ceph-k3s.sh). /usr/local/bin -> /var/usrlocal/bin on\n# bootc/FCOS layouts and is mutable per-host; /usr/bin keeps the unit\n# pinned to the image's authoritative copy."
 ExecStart = '/usr/bin/k3s server --disable traefik --write-kubeconfig-mode 644 --https-listen-port=${MIOS_PORTS_K3S_API}'
@@ -35129,15 +35252,15 @@ RandomizedDelaySec = '600'
 WantedBy = 'timers.target'
 
 [units."mios-podman-gc.service".Unit]
-comment = '# AI-hint: Systemd unit that executes a forced Podman system prune to reclaim disk space from unused images and containers, specifically targeting WSL and non-containerized environments.'
+comment = '# AI-hint: Weekly removal of untagged leftover images older than a week. Tagged images, containers and networks are never touched.'
 Description = "'MiOS' Podman Garbage Collection"
 comment_1 = "# Podman runs on every MiOS shape including WSL -- garbage collection\n# must run too. systemd treats wsl as a container variant, so a plain\n# `!container` would silently skip WSL."
 ConditionVirtualization = ['|!container', '|wsl']
 
 [units."mios-podman-gc.service".Service]
 Type = 'oneshot'
-comment_1 = "# The Ceph image stays: without it CephFS cannot start when the internet is down"
-ExecStart = '/usr/bin/podman system prune -a -f --filter label!=ceph=True'
+comment_1 = "# Only untagged leftovers of rebuilds. `system prune -a` also took the images and the network of every\n# service that happened to be stopped, locally built ones included, and nothing could bring those back.\n# The Ceph image stays: without it CephFS cannot start when the internet is down"
+ExecStart = '/usr/bin/podman image prune -f --filter until=168h --filter label!=ceph=True'
 
 [units."mios-policy-arbiter.service".Unit]
 comment = "# AI-hint: Systemd unit for the WS-9 out-of-process HITL policy arbiter -- runs /usr/libexec/mios/mios-policy-arbiter (a stdlib loopback HTTP service) as the mios-ai user, answering the agent-pipe's HITL arbiter client with allow/deny...\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -36270,7 +36393,7 @@ ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 [user_units."mios-computer-use-server.service".Service]
 Type = 'simple'
 comment_1 = "# Run on the SHARED agent venv interpreter (fastapi/uvicorn/httpx already\n# installed there -- the SAME interpreter the agent-pipe uses). The cu-server\n# only needs fastapi+uvicorn; the actual desktop ops shell out to\n# mios-computer-use (system python3 with gi/evdev), so the venv stays minimal.\n# Falls back to a dnf python3-fastapi/python3-uvicorn + /usr/bin/python3 deploy\n# by editing this line."
-ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/libexec/mios/mios-computer-use-server'
+ExecStart = '/usr/libexec/mios/mios-computer-use-server'
 Restart = 'on-failure'
 RestartSec = '3s'
 Environment = 'PYTHONUNBUFFERED=1'

@@ -650,6 +650,34 @@ mod tests {
     }
 
     #[test]
+    fn a_hundred_quick_changes_of_supply_each_apply_in_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = daemon(dir.path());
+        mock.mock = true;
+        let start = Instant::now();
+        for source in ["BATTERY", "AC"].repeat(50) {
+            mock.apply(source);
+            let battery = source == "BATTERY";
+            let want = if battery {
+                ["power", "light_3b", "powersave", "low"]
+            } else {
+                ["balance_performance", "heavy", "performance", "high"]
+            };
+            let state = daemon(dir.path()).state;
+            assert_eq!(state.power_source, source);
+            assert_eq!(state.ac_online, !battery);
+            let seen = [
+                &state.cpu_epp,
+                &state.active_model_tier,
+                &state.governor,
+                &state.gpu_power_state,
+            ];
+            assert_eq!(seen, want);
+        }
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
     fn a_profile_chosen_on_battery_stays_on_mains() {
         let dir = laptop();
         let root = dir.path();

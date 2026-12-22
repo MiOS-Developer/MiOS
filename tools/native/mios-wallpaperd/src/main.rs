@@ -381,7 +381,7 @@ impl WallpaperConfig {
 }
 
 #[cfg(windows)]
-fn main() {
+pub fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     match arg.as_str() {
         HOST_ARG => host::run_host(),
@@ -756,14 +756,14 @@ fn linux_main() -> Result<(), String> {
     }
 }
 #[cfg(target_os = "linux")]
-fn main() {
+pub fn main() {
     if let Err(error) = linux_main() {
         eprintln!("mios-wallpaperd: {error}");
         std::process::exit(1);
     }
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn main() {
+pub fn main() {
     eprintln!("This platform has no native wallpaper host.");
 }
 

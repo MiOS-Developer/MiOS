@@ -469,18 +469,311 @@ impl Check for Win11VMTemplateCheck {
         "Assert Win11 VM libvirt XML template validity"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        let ssot = ctx.root.join("usr/share/mios/mios.toml");
-        if !ssot.exists() {
-            return Verdict::Fail("SSOT mios.toml missing for Win11 VM template check".to_string());
+        super::audit::verdict(win11_template(ctx))
+    }
+}
+
+const WIN11_TEMPLATE: &str = "tools/win11-secureboot-template.xml";
+
+fn win11_template(ctx: &DriftCtx) -> super::audit::Audit {
+    let doc = super::audit::ssot(ctx)?;
+    let text = super::audit::read(&ctx.root, WIN11_TEMPLATE)?;
+    let children = xml::root_children(&text)
+        .map_err(|e| format!("{WIN11_TEMPLATE} is not well-formed XML: {e}"))?;
+    let mut errors = Vec::new();
+    for (element, label, key) in [
+        ("memory", "Memory", "memory_kib"),
+        ("vcpu", "vCPUs", "vcpus"),
+    ] {
+        let want = super::audit::at(&doc, &format!("vm.win11.{key}"))?;
+        let want = match want.as_str() {
+            Some(text) => text.to_owned(),
+            None => want.to_string(),
+        };
+        match children.iter().find(|(name, _)| name == element) {
+            Some((_, got)) if got.trim() == want => {}
+            Some((_, got)) => errors.push(format!(
+                "{label} in template ({}) does not match [vm.win11].{key} SSOT ({want})",
+                got.trim()
+            )),
+            None => errors.push(format!(
+                "{WIN11_TEMPLATE} has no <{element}>, so [vm.win11].{key} ({want}) is not projected"
+            )),
         }
-        if let Ok(content) = std::fs::read_to_string(&ssot) {
-            if content.contains("[vm.win11]") {
-                return Verdict::Pass(
-                    "Win11 VM template configuration present in SSOT".to_string(),
-                );
+    }
+    super::audit::finish(
+        2,
+        errors,
+        "Win11 VM template values projected from [vm.win11]",
+    )
+}
+
+/// Just enough XML 1.0 to say whether a DTD-free UTF-8 document is well-formed,
+/// namespace prefixes included, and to read the text of the root's children.
+mod xml {
+    const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+    const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+
+    struct Cursor<'a> {
+        text: &'a str,
+        at: usize,
+    }
+
+    impl<'a> Cursor<'a> {
+        fn rest(&self) -> &'a str {
+            &self.text[self.at..]
+        }
+        fn eat(&mut self, token: &str) -> bool {
+            let found = self.rest().starts_with(token);
+            if found {
+                self.at += token.len();
+            }
+            found
+        }
+        fn spaces(&mut self) -> bool {
+            let rest = self.rest();
+            let left = rest.trim_start_matches(SPACE);
+            self.at += rest.len() - left.len();
+            rest.len() != left.len()
+        }
+        /// Everything up to `token`, which is consumed too.
+        fn until(&mut self, token: &str, what: &str) -> Result<&'a str, String> {
+            let rest = self.rest();
+            let end = rest
+                .find(token)
+                .ok_or_else(|| format!("unterminated {what}"))?;
+            self.at += end + token.len();
+            Ok(&rest[..end])
+        }
+        fn name(&mut self) -> Result<&'a str, String> {
+            let rest = self.rest();
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || "_-.:\u{b7}".contains(c)))
+                .unwrap_or(rest.len());
+            let name = &rest[..end];
+            let starts = |part: &str| part.starts_with(|c: char| c.is_alphabetic() || c == '_');
+            if name.split(':').count() > 2 || !name.split(':').all(starts) {
+                return Err(format!("invalid name '{name}'"));
+            }
+            self.at += end;
+            Ok(name)
+        }
+    }
+
+    fn decode(raw: &str) -> Result<String, String> {
+        let mut out = String::new();
+        let mut parts = raw.split('&');
+        out.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            let (entity, tail) = part.split_once(';').ok_or("unterminated '&' reference")?;
+            let digits = |text: &str, radix: u32| {
+                Some(text)
+                    .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_digit(radix)))
+                    .and_then(|t| u32::from_str_radix(t, radix).ok())
+                    .and_then(char::from_u32)
+                    .filter(|c| legal(*c))
+            };
+            let value = match entity {
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "amp" => Some('&'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => match entity.strip_prefix("#x") {
+                    Some(hex) => digits(hex, 16),
+                    None => entity.strip_prefix('#').and_then(|d| digits(d, 10)),
+                },
+            };
+            out.push(value.ok_or_else(|| format!("undefined reference '&{entity};'"))?);
+            out.push_str(tail);
+        }
+        Ok(out)
+    }
+
+    fn legal(c: char) -> bool {
+        SPACE.contains(&c) || (c >= ' ' && c != '\u{fffe}' && c != '\u{ffff}')
+    }
+
+    /// Each child of the root element with the text before its own first child.
+    pub fn root_children(text: &str) -> Result<Vec<(String, String)>, String> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut cursor = Cursor { text, at: 0 };
+        parse(&mut cursor).map_err(|e| {
+            let line = text[..cursor.at].matches('\n').count() + 1;
+            format!("line {line}: {e}")
+        })
+    }
+
+    fn parse(cur: &mut Cursor) -> Result<Vec<(String, String)>, String> {
+        if let Some(at) = cur.text.find(|c| !legal(c)) {
+            cur.at = at;
+            return Err("illegal character".into());
+        }
+        let declaration = regex::Regex::new(
+            r#"^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.[0-9]+"|'1\.[0-9]+')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?i:"(?:utf-8|us-ascii)"|'(?:utf-8|us-ascii)'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>"#,
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(found) = declaration.find(cur.text) {
+            cur.at = found.end();
+        }
+        let mut children: Vec<(String, String)> = Vec::new();
+        // Open elements, each with the number of namespace bindings in scope outside it.
+        let mut open: Vec<(&str, usize)> = Vec::new();
+        let mut scope: Vec<(&str, String)> = vec![("xml", XML_NS.into())];
+        let (mut seen_root, mut capture) = (false, false);
+        while !cur.rest().is_empty() {
+            let mut chars = String::new();
+            if cur.eat("<!--") {
+                cur.until("--", "comment")?;
+                if !cur.eat(">") {
+                    return Err("'--' inside a comment".into());
+                }
+            } else if cur.eat("<?") {
+                let target = cur.name()?;
+                if target.contains(':') {
+                    return Err(format!("':' in processing instruction {target}"));
+                }
+                if target.eq_ignore_ascii_case("xml") {
+                    return Err("misplaced, malformed or non-UTF-8 XML declaration".into());
+                }
+                if !cur.eat("?>") {
+                    if !cur.spaces() {
+                        return Err("malformed processing instruction".into());
+                    }
+                    cur.until("?>", "processing instruction")?;
+                }
+            } else if !open.is_empty() && cur.eat("<![CDATA[") {
+                chars.push_str(cur.until("]]>", "CDATA section")?);
+            } else if cur.rest().starts_with("<!") {
+                return Err("markup declarations (DOCTYPE) are not accepted here".into());
+            } else if cur.eat("</") {
+                let name = cur.name()?;
+                cur.spaces();
+                if !cur.eat(">") {
+                    return Err(format!("malformed end tag </{name}"));
+                }
+                match open.pop() {
+                    Some((start, outer)) if start == name => scope.truncate(outer),
+                    Some((start, _)) => {
+                        return Err(format!("mismatched tag: <{start}> closed by </{name}>"))
+                    }
+                    None => return Err(format!("</{name}> closes nothing")),
+                }
+                capture = false;
+            } else if cur.eat("<") {
+                if open.is_empty() && seen_root {
+                    return Err("junk after the document element".into());
+                }
+                seen_root = true;
+                let outer = scope.len();
+                let (name, closed) = start_tag(cur, &mut scope)?;
+                capture = open.len() == 1 && !closed;
+                if open.len() == 1 {
+                    children.push((name.to_owned(), String::new()));
+                }
+                if closed {
+                    scope.truncate(outer);
+                } else {
+                    open.push((name, outer));
+                }
+            } else {
+                let rest = cur.rest();
+                let raw = &rest[..rest.find('<').unwrap_or(rest.len())];
+                if raw.contains("]]>") {
+                    return Err("']]>' in character data".into());
+                }
+                if open.is_empty() && !raw.trim_matches(SPACE).is_empty() {
+                    return Err("text outside the document element".into());
+                }
+                chars = decode(raw)?;
+                cur.at += raw.len();
+            }
+            if capture {
+                if let Some((_, text)) = children.last_mut() {
+                    text.push_str(&chars);
+                }
             }
         }
-        Verdict::Fail("[vm.win11] section missing from SSOT".to_string())
+        if let Some((name, _)) = open.last() {
+            return Err(format!("<{name}> is never closed"));
+        }
+        if !seen_root {
+            return Err("no element found".into());
+        }
+        Ok(children)
+    }
+
+    /// The rest of a start tag after '<': its name, and whether it was self-closing.
+    fn start_tag<'a>(
+        cur: &mut Cursor<'a>,
+        scope: &mut Vec<(&'a str, String)>,
+    ) -> Result<(&'a str, bool), String> {
+        let element = cur.name()?;
+        let mut attributes: Vec<&str> = Vec::new();
+        let closed = loop {
+            let spaced = cur.spaces();
+            if cur.eat("/>") {
+                break true;
+            }
+            if cur.eat(">") {
+                break false;
+            }
+            if !spaced {
+                return Err(format!("malformed start tag <{element}"));
+            }
+            let name = cur.name()?;
+            cur.spaces();
+            if !cur.eat("=") {
+                return Err(format!("attribute {name} has no value"));
+            }
+            cur.spaces();
+            let quote = if cur.eat("\"") {
+                "\""
+            } else if cur.eat("'") {
+                "'"
+            } else {
+                return Err(format!("attribute {name} is not quoted"));
+            };
+            let raw = cur.until(quote, "attribute value")?;
+            if raw.contains('<') {
+                return Err(format!("'<' in attribute {name}"));
+            }
+            let value = decode(raw)?;
+            if attributes.contains(&name) {
+                return Err(format!("duplicate attribute {name}"));
+            }
+            attributes.push(name);
+            if name == "xmlns" {
+                if value == XML_NS || value == XMLNS_NS {
+                    return Err("reserved namespace bound as the default".into());
+                }
+                scope.push(("", value));
+            } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+                let reserved = (prefix == "xml") != (value == XML_NS) || value == XMLNS_NS;
+                if value.is_empty() || prefix == "xmlns" || reserved {
+                    return Err(format!("illegal namespace binding {name}"));
+                }
+                scope.push((prefix, value));
+            }
+        };
+        let resolve = |name: &'a str| match name.split_once(':') {
+            None => Ok((String::new(), name)),
+            Some((prefix, local)) => match scope.iter().rev().find(|(p, _)| *p == prefix) {
+                Some((_, uri)) => Ok((uri.clone(), local)),
+                None => Err(format!("unbound prefix in {name}")),
+            },
+        };
+        resolve(element)?;
+        let mut expanded = Vec::new();
+        for name in attributes.into_iter().filter(|n| !n.starts_with("xmlns:")) {
+            let key = resolve(name)?;
+            if expanded.contains(&key) {
+                return Err(format!("duplicate attribute {name}"));
+            }
+            expanded.push(key);
+        }
+        Ok((element, closed))
     }
 }
 
@@ -651,5 +944,96 @@ mod tests {
             matches!(deploy_verdict(temp.path()), Verdict::Fail(m) if m.contains("does not bind MiOS.iso to mios-oci-install.ks"))
         );
         Ok(())
+    }
+
+    #[test]
+    fn win11_template_projects_the_ssot() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let run = |toml: &str, xml: &str| -> Result<Verdict, Box<dyn std::error::Error>> {
+            write(root, "usr/share/mios/mios.toml", toml)?;
+            write(root, WIN11_TEMPLATE, xml)?;
+            Ok(Win11VMTemplateCheck.run(&DriftCtx::new(root.into(), false)))
+        };
+        let toml = "[vm.win11]\nmemory_kib = 2048\nvcpus = 4\n";
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- t -->\n<domain type='kvm'>\n  <cpu><vcpu>9</vcpu></cpu>\n  <memory unit=\"KiB\"> 20<!-- c -->48 </memory>\n  <vcpu>&#52;</vcpu>\n</domain>\n";
+        let clean = run(toml, xml)?;
+        assert!(matches!(clean, Verdict::Pass(_)), "{clean:?}");
+        let drifted = run("[vm.win11]\nmemory_kib = 1\nvcpus = 2\n", xml)?;
+        assert_eq!(
+            drifted,
+            Verdict::Fail("Memory in template (2048) does not match [vm.win11].memory_kib SSOT (1)\nvCPUs in template (4) does not match [vm.win11].vcpus SSOT (2)".into())
+        );
+        for (toml, xml, want) in [
+            (
+                toml,
+                format!("{xml}<x>unclosed"),
+                "tools/win11-secureboot-template.xml is not well-formed XML: line 8: junk",
+            ),
+            (toml, xml.replace("<vcpu>&#52;</vcpu>", ""), "has no <vcpu>"),
+            (
+                "[vm.win11]\nvcpus = 4\n",
+                xml.into(),
+                "vm.win11.memory_kib is missing",
+            ),
+            ("[vm", xml.into(), "mios.toml:"),
+        ] {
+            let verdict = run(toml, &xml)?;
+            assert!(
+                matches!(verdict, Verdict::Fail(ref t) if t.contains(want)),
+                "{want}: {verdict:?}"
+            );
+        }
+        fs::remove_file(root.join(WIN11_TEMPLATE))?;
+        assert!(matches!(
+            Win11VMTemplateCheck.run(&DriftCtx::new(root.into(), false)),
+            Verdict::Fail(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn xml_accepts_well_formed_and_refuses_each_kind_of_damage() {
+        for good in [
+            "<a/>",
+            "\u{feff}<?xml version='1.0'?><?pi x?><a b='>' c=\"'\"><![CDATA[<&]]>&lt;&#x41;</a >\n<!-- end -->",
+            "<p:a xmlns:p='u' p:b='1' b='2' xml:lang='en'><p:c/></p:a>",
+        ] {
+            assert!(xml::root_children(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "text",
+            "<a>",
+            "<a></b>",
+            "</a>",
+            "<a/><b/>",
+            "<a/>x",
+            "<a b=1/>",
+            "<a b/>",
+            "<a b='1'c='2'/>",
+            "<a b='1' b='2'/>",
+            "<a b='<'/>",
+            "<a>&nbsp;</a>",
+            "<a>& b</a>",
+            "<a>&#0;</a>",
+            "<a>]]></a>",
+            "<a><!-- a -- b --></a>",
+            "<a><![CDATA[</a>",
+            "<1a/>",
+            "<p:a/>",
+            "<a p:b='1'/>",
+            "<a xmlns:p=''/>",
+            "<a xmlns='http://www.w3.org/2000/xmlns/'/>",
+            "<a xmlns='http://www.w3.org/XML/1998/namespace'/>",
+            "<?p:i x?><a/>",
+            "<a xmlns:p='u' xmlns:q='u' p:b='1' q:b='2'/>",
+            " <?xml version='1.0'?><a/>",
+            "<?xml encoding='UTF-8'?><a/>",
+            "<a>\u{1}</a>",
+            "<!-- <a/>",
+        ] {
+            assert!(xml::root_children(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -534,7 +534,7 @@ tailnet() {
     fi
     MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" MIOS_HOST_TOML="$dir/no-host.toml" \
     MIOS_HOST_TOML_D="$dir/mios.d" \
-        python3 "$ROOT/usr/libexec/mios/mios-tailscale-sync" --mesh-only "--socket=$sock"
+        "$ROOT/tools/lib/miosd.sh" mios-tailscale-sync --mesh-only "--socket=$sock"
 }
 
 # ssh and ssh-keygen from the distro ([deployment.cloud.ssh] names the package).
@@ -778,7 +778,10 @@ SH
     IGN_NODEKEY="$nodekey" IGN_STAMP="$stamp" IGN_REBASE="$rebase" \
     IGN_CLOUD_DROPIN="$cloud_dropin" IGN_CLOUD="$cloud" \
     IGN_GCE_DROPIN="$gce_dropin" IGN_GCE="$gce" \
-    IGN_NM_MAC="$(need deployment.cloud.gce nm_mac_dropin)" python3 - <<'PY'
+    IGN_NM_MAC="$(need deployment.cloud.gce nm_mac_dropin)" \
+    IGN_PROFILE="$(ssot deployment.cloud.gce profile)" \
+    IGN_MASK_EXTRA="$(ssot --section deployment.cloud.gce)" \
+    IGN_EDGE="$(ssot --section edge)" python3 - <<'PY'
 import base64, json, os, sys
 E = os.environ
 def data(text, mode, path):
@@ -845,10 +848,31 @@ if E["IGN_TSKEY"]:
         "ConditionPathExists=" + node_key,
         "[Service]",
         "Type=oneshot",
-        "ExecStart=/bin/sh -c 'tailscale status --json --peers=false 2>/dev/null"
-        " | grep -Eq \"\\\"BackendState\\\": *\\\"Running\\\"\" && rm -f -- " + node_key + " || :'",
+        # Wait (bounded) for Running: run once right after the sync, it usually found the node
+        # still starting and left the spent key on disk (Dec 22).
+        "ExecStart=/bin/sh -c 'for i in $$(seq 60); do tailscale status --json --peers=false 2>/dev/null"
+        " | grep -Eq \"\\\"BackendState\\\": *\\\"Running\\\"\" && exec rm -f -- " + node_key + "; sleep 10; done'",
+        "TimeoutStartSec=15min",
         "[Install]",
         "WantedBy=mios-tailscale-sync.service", ""])})
+# [deployment.cloud.gce].profile = "edge": mask the MiOS-Edge set ([edge].masked, plus
+# [edge].masked_vm because a Compute Engine node is a VM) and [deployment.cloud.gce].mask_extra.
+# /etc carries the masks across the rebase into the MiOS image.
+profile = E.get("IGN_PROFILE", "").strip()
+masks = []
+if profile == "edge":
+    edge = json.loads(E.get("IGN_EDGE") or "{}")
+    masks = list(edge.get("masked", [])) + list(edge.get("masked_vm", []))
+    if not masks:
+        sys.exit("[deployment.cloud.gce].profile = \"edge\" but [edge] masks nothing")
+elif profile:
+    sys.exit(f"[deployment.cloud.gce].profile {profile!r} is not \"edge\" or \"\"")
+masks += list(json.loads(E.get("IGN_MASK_EXTRA") or "{}").get("mask_extra", []))
+have = {u["name"] for u in units}
+for name in dict.fromkeys(masks):
+    if name in have:
+        sys.exit(f"{name} is both an Ignition unit and masked")
+    units.append({"name": name, "mask": True})
 user = {"name": E["IGN_USER"]}
 if keys:
     user["sshAuthorizedKeys"] = keys

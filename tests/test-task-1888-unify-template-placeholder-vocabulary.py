@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # AI-hint: task 1888 -- every template {{token}} is declared in [templates.placeholders]; `mios new` leaves no residue and rejects undeclared tokens.
-# AI-related: usr/libexec/mios/mios-new, usr/share/mios/mios.toml, automation/98-drift-checks.sh
+# AI-related: tools/lib/miosd.sh, src/mios-rs/mios-runtime/src/port/mios_new.rs, usr/share/mios/mios.toml, automation/98-drift-checks.sh
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -15,7 +14,7 @@ except ImportError:  # pragma: no cover
     import tomli as tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NEW = os.path.join(ROOT, "usr/libexec/mios/mios-new")
+NEW = ["bash", os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-new"]
 SSOT = os.path.join(ROOT, "usr/share/mios/mios.toml")
 TOKEN = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
 
@@ -36,10 +35,12 @@ def template_files(tdir):
 def run_new(args, scratch, tdir=None):
     env = dict(os.environ, MIOS_TOML=SSOT, MIOS_TOML_ROOT=ROOT, MIOS_DRIFT_CHECK_ROOT=scratch,
                MIOS_NEW_DATE="2026-07-17")
-    env.pop("MIOS_MIOSD", None)
     if tdir:
         env["MIOS_TEMPLATES_DIR"] = tdir
-    return subprocess.run([sys.executable, NEW] + args, env=env, capture_output=True, text=True)
+    r = subprocess.run(NEW + args, cwd=ROOT, env=env, capture_output=True, text=True)
+    if r.returncode == 127:  # no miosd is built; the message names the build command
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
 
 
 class PlaceholderVocabulary(unittest.TestCase):

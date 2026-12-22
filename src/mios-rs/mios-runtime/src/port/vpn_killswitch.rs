@@ -744,8 +744,16 @@ allow_ssh = true
             (VPN, on, broken, Ok(ARM)),
             (VPN, on, text, Ok(ARM)),
             (VPN, off, off, Ok(SKIP)),
+            (VPN, off, on, Ok(ARM)),
+            ("", "", "", Ok(SKIP)),
             // The operator cannot create a table the vendor/host tiers do not declare.
             ("", "", on, Ok(SKIP)),
+            (
+                "[network.vpn]\nkillswitch = \"true\"\ninterface = \"wgtest0\"\n",
+                "",
+                "",
+                Err(()),
+            ),
             (VPN, "", text, Err(())),
             (VPN, text, "", Err(())),
             (VPN, broken, "", Err(())),

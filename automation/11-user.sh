@@ -36,9 +36,9 @@ _ssot_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _mios_cred() { # resolve against THIS tree's vendor SSOT (+ its etc/mios host tier) unless already retargeted
     [[ -n "$_cred_bin" ]] || { mios_err "mios-credential not found; cannot resolve SSOT credentials"; return 3; }
     if [[ -n "${MIOS_VENDOR_TOML:-}${MIOS_TOML:-}${MIOS_TOML_ROOT:-}" ]]; then
-        python3 "$_cred_bin" "$@"
+        "$_cred_bin" "$@"
     else
-        MIOS_TOML_ROOT="$_ssot_root" python3 "$_cred_bin" "$@"
+        MIOS_TOML_ROOT="$_ssot_root" "$_cred_bin" "$@"
     fi
 }
 C_USER="${_live_operator:-${MIOS_IDENTITY_USERNAME:-}}"
@@ -120,15 +120,7 @@ if getent passwd "${C_USER}" >/dev/null; then
     home=$(getent passwd "${C_USER}" | cut -d: -f6)
 
     c_uid=$(id -u "${C_USER}" 2>/dev/null || echo 1000)
-    alloc_bin="$(dirname "${BASH_SOURCE[0]}")/../usr/libexec/mios/mios-subuid-alloc"
-    sub_line=""
-    if [[ -x "${alloc_bin}" ]]; then
-        sub_line=$("${alloc_bin}" --user "${C_USER}" --uid "${c_uid}" 2>/dev/null || true)
-    elif [[ -f "${alloc_bin}" && -n "$(command -v python3 2>/dev/null || true)" ]]; then
-        sub_line=$(python3 "${alloc_bin}" --user "${C_USER}" --uid "${c_uid}" 2>/dev/null || true)
-    elif [[ -x /usr/libexec/mios/mios-subuid-alloc ]]; then
-        sub_line=$(/usr/libexec/mios/mios-subuid-alloc --user "${C_USER}" --uid "${c_uid}" 2>/dev/null || true)
-    fi
+    sub_line=$("$(dirname "${BASH_SOURCE[0]}")/../tools/lib/miosd.sh" mios-subuid-alloc --user "${C_USER}" --uid "${c_uid}" 2>/dev/null || true)
 
     if [[ -z "${sub_line}" ]]; then
         uid_base=$((100000 + (c_uid - 1000) * 65536))
