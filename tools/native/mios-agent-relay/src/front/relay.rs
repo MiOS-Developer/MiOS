@@ -477,6 +477,10 @@ mod tests {
             obj! { "name" => "other" },
         ];
         annotate_static(&mut rows);
+        let context = translation_tools()[0]
+            .at("inputSchema.properties.context_id")
+            .cloned();
+        assert_eq!(context, Some(typed("string")));
         assert_eq!(
             rows[0].dumps(false, true),
             r#"{"name": "mios_agent_ack", "description": "Acknowledge a message after reading it: its exact message_id and the recipient identity used for mios_agent_receive (agent_id = the message's to, never its from). Confirms reading only.", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "token": {"type": "string"}, "message_id": {"type": "string"}, "workspace_id": {"type": "string"}}, "required": ["agent_id", "token", "message_id"], "additionalProperties": false}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true}}"#
@@ -487,6 +491,12 @@ mod tests {
 
     #[test]
     fn state_finds_a_writable_home_and_the_relay_reads_stdin_only() {
+        const NAME: &str =
+            "front::relay::tests::state_finds_a_writable_home_and_the_relay_reads_stdin_only";
+        if env("RELAY_DIR_CHILD").is_some() {
+            println!("chosen={}", agent_relay_directory().unwrap().display());
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let at = |name: &str| root.path().join(name);
         std::fs::write(at("file"), "").unwrap();
@@ -497,9 +507,13 @@ mod tests {
             ("a/b", "state", "service", Ok(at("state/a/b"))),
             ("a/b", "file", "file", Ok(at("file/a/b"))),
             ("a/b", "file", "service", Ok(at("service/a/b"))),
+            // These exist but nobody can write there, like a hardened unit's view of the caller's home.
+            ("proc/sys", "/", "file", Ok("/proc/sys".into())),
+            ("proc/sys", "/", "service", Ok(at("service/proc/sys"))),
         ] {
             let row = format!("{relative} in {state} or {service}");
-            let used = chosen == Ok(at("service/a/b"));
+            let used = matches!(&chosen, Ok(path) if path.starts_with(at("service")));
+            let _ = std::fs::remove_dir_all(at("service"));
             assert_eq!(
                 choose_directory(relative, &at(state), &at(service)),
                 chosen,
@@ -508,6 +522,32 @@ mod tests {
             assert_eq!(at("service").exists(), used, "{row}");
         }
         assert_eq!(std::fs::read_dir(at("state/a/b")).unwrap().count(), 0);
+
+        // The caller's and the service's roots come from the environment, the rest from the SSOT.
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let data: toml::Value = toml::from_str(&std::fs::read_to_string(vendor).unwrap()).unwrap();
+        let relative = data["mcp"]["agents"]["state_directory"].as_str().unwrap();
+        for (state, chosen) in [("home", "home"), ("file", "mcp")] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "--nocapture", NAME]);
+            child.env_remove("MIOS_AGENT_RELAY_STATE");
+            for (name, value) in [
+                ("RELAY_DIR_CHILD", Path::new("1")),
+                ("XDG_STATE_HOME", &at(state)),
+                ("MIOS_MCP_STATE_DIR", &at("mcp")),
+                ("MIOS_VENDOR_TOML", Path::new(vendor)),
+                ("MIOS_HOST_TOML", &at("none")),
+                ("MIOS_USER_TOML", &at("none")),
+            ] {
+                child.env(name, value);
+            }
+            let told = text(&child.output().unwrap().stdout);
+            let want = format!("chosen={}\n", at(chosen).join(relative).display());
+            assert!(told.contains(&want), "{state}: {told}");
+        }
 
         let stub = at("relay");
         let run = |body: &str, limit| {
