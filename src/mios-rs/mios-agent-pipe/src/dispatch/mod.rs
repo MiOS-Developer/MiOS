@@ -852,7 +852,7 @@ mod tests {
         route::{is_session_key, unquote},
         *,
     };
-    use crate::auth::Scope;
+    use crate::{auth::Scope, routing::dispatch_cmd::tests::app_with_every_field};
     use axum::{extract::Request, http::header::CONTENT_TYPE, routing::post, Json};
     use tokio::{
         io::{AsyncBufReadExt, BufReader},
@@ -871,6 +871,7 @@ mod tests {
         plain = {}
         trusted = {}
         [verbs]
+        _defaults.section = "Test"
         look.cmd = "look {what=all}"
         restart = {cmd = "restart", tier = "destructive"}
         open_url = {cmd = "open {url!}", permission = "write"}
@@ -938,7 +939,7 @@ mod tests {
             ];
             all.extend(env);
             Host {
-                app: App::for_test(TOML, &all),
+                app: app_with_every_field(TOML, &all),
                 asked,
                 written,
                 _folder: folder,
@@ -1078,7 +1079,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let socket = folder.path().join("gone");
         let path = socket.to_str().unwrap();
-        let app = App::for_test(TOML, &[("MIOS_LAUNCHER_SOCK", path)]);
+        let app = app_with_every_field(TOML, &[("MIOS_LAUNCHER_SOCK", path)]);
         let ask = || dispatch_mios_verb_inner(&app, "look", &Value::Null, None);
         let missing = ask().await.unwrap();
         assert_eq!(
@@ -1097,7 +1098,7 @@ mod tests {
         let mut host = Host::new(&[], fine).await;
         let env: Vec<_> = host.app.env().iter().collect();
         let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        host.app = App::for_test(&format!("{TOML}\n{added}"), &env);
+        host.app = app_with_every_field(&format!("{TOML}\n{added}"), &env);
         let args = json!({"url": "https://x.test"});
         let result = host.call("open_url", args.clone(), Some("dirty")).await;
         assert_eq!(
@@ -1250,7 +1251,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_search_about_news_is_dated_fresh_and_wide() {
-        let app = App::for_test("", &[]);
+        let app = app_with_every_field("", &[]);
         let month = py::head(&current_date_str(), 7).to_owned();
         ctx::scope(async {
             let run = |args: Value| {
@@ -1330,7 +1331,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_route_answers_bad_requests_as_before() {
-        let app = App::for_test(TOML, &[]);
+        let app = app_with_every_field(TOML, &[]);
         let missing =
             r#"{"detail":[{"type":"missing","loc":["body"],"msg":"Field required","input":null}]}"#;
         for (body, status, answer) in [
