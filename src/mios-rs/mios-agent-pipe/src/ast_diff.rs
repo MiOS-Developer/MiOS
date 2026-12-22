@@ -3,16 +3,17 @@
 mod python;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
 
 use crate::{
     app::{App, Part},
-    py,
+    argval, py,
 };
 
 static SECURITY_PATTERNS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
@@ -44,9 +45,30 @@ static SECURITY_PATTERNS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// What this crate counts as part of a word and Python does not.
-static NOT_WORDS: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"[\w--[\p{L}\p{N}_]]").ok());
+/// The characters the pattern crate and Python class differently: `extra` is part of a word only here, `missing`
+/// only in Python.
+static WORD_DIFFERENCES: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?P<extra>[\w--[\p{L}\p{N}_]])|(?P<missing>[\p{N}--\w])").ok());
+
+/// The text with each such character replaced by one of the same length that both class as Python does.
+fn python_words(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return text.into();
+    }
+    WORD_DIFFERENCES.as_ref().map_or(text.into(), |odd| {
+        odd.replace_all(text, |found: &Captures| {
+            let extra = found.name("extra").is_some();
+            match (found[0].len(), extra) {
+                (2, true) => "\u{a1}",
+                (2, false) => "\u{aa}",
+                (3, true) => "\u{2010}",
+                (3, false) => "\u{904}",
+                (_, true) => "\u{1f600}",
+                (_, false) => "\u{10000}",
+            }
+        })
+    })
+}
 
 /// The tokens of every language but Python, by group name; `skip` is whitespace as Python counts it.
 static TOKENS: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -87,7 +109,7 @@ fn strip_comments(code: &str, rust: bool) -> String {
             at += 1;
             let lifetime = rust
                 && c == '\''
-                && code.get(at).is_some_and(|n| n.is_alphabetic() || *n == '_')
+                && code.get(at).is_some_and(|n| py::is_alpha(*n) || *n == '_')
                 && !next_is(at, '\'');
             while let Some(end) = code.get(at).filter(|_| !lifetime) {
                 at += if *end == '\\' { 2 } else { 1 };
@@ -124,10 +146,11 @@ fn generic_rows(code: &str, lang: &str) -> Result<Vec<Row>, String> {
     let tokens = TOKENS
         .as_ref()
         .ok_or("the token pattern does not compile")?;
-    let mut found = tokens.captures_iter(&code).filter_map(|token| {
+    let words = python_words(&code);
+    let mut found = tokens.captures_iter(&words).filter_map(|token| {
         TOKEN_KINDS
             .iter()
-            .find_map(|kind| Some((*kind, token.name(kind)?.as_str().to_owned())))
+            .find_map(|kind| Some((*kind, code[token.name(kind)?.range()].to_owned())))
     });
     let mut rows = vec![(1, format!("{lang}_program:None"))];
     let mut depth = 2;
@@ -170,7 +193,9 @@ fn python_rows(code: &str) -> Result<Vec<Row>, String> {
     });
     match parsed {
         Ok(Ok(Ok(rows))) => Ok(rows),
-        Ok(Ok(Err(python::Fault::Syntax(why)))) => Ok(vec![(1, format!("syntax_error:{why}"))]),
+        Ok(Ok(Err(python::Fault::Syntax(why, line)))) => {
+            Ok(vec![(1, format!("syntax_error:{why} (line {line})"))])
+        }
         Ok(Ok(Err(python::Fault::Refused(why)))) => Err(why.into()),
         Ok(Err(_)) => Err("the Python parser stopped unexpectedly".into()),
         Err(why) => Err(format!("the Python parser could not start: {why}")),
@@ -184,7 +209,7 @@ pub fn compute_ast_diff(
     lang: &str,
 ) -> Result<Value, String> {
     let language = lang.to_lowercase();
-    let rows = |code: &str| match language.trim() {
+    let rows = |code: &str| match argval::strip(&language) {
         "python" | "py" => python_rows(code),
         other => generic_rows(code, other),
     };
@@ -197,9 +222,7 @@ pub fn compute_ast_diff(
         let changed = before.iter().zip(&after).filter(|(a, b)| a.1 != b.1);
         (before.len().abs_diff(after.len()) + changed.count()).max(1)
     };
-    let scanned = NOT_WORDS.as_ref().map_or(modified_code.into(), |odd| {
-        odd.replace_all(modified_code, "\0")
-    });
+    let scanned = python_words(modified_code);
     let risks: Vec<&str> = SECURITY_PATTERNS
         .iter()
         .filter(|(pattern, _)| pattern.is_match(&scanned))
@@ -221,8 +244,8 @@ pub fn compute_ast_diff(
 const REQUIRED_ROLES: [&str; 2] = ["reviewer", "security_auditor"];
 
 struct Review {
-    id: String,
-    title: String,
+    id: Value,
+    title: Value,
     language: String,
     diff: Value,
     /// Role to comment, in voting order.
@@ -270,6 +293,16 @@ impl Review {
     }
 }
 
+/// What a review id is found by. Python's dict finds 1, 1.0 and true under the same key and refuses lists.
+fn key(id: &Value) -> Result<String, String> {
+    match id {
+        Value::String(text) => Ok(format!("text {text}")),
+        Value::Array(_) | Value::Object(_) => Err("a review id is a text or a number".into()),
+        Value::Bool(yes) => Ok(i32::from(*yes).to_string()),
+        other => Ok(py::repr(other).trim_end_matches(".0").to_owned()),
+    }
+}
+
 /// `global_gate`: the open review records by review id.
 #[derive(Default)]
 pub struct TwoPeerReviewGate {
@@ -287,23 +320,25 @@ impl TwoPeerReviewGate {
         self.reviews.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An empty `title` or `patch_id` gets a generated one. Returns the review record.
+    /// A `title` or `patch_id` Python counts as false gets a generated one. Returns the review record.
     pub fn create_review(
         &self,
         original_code: &str,
         modified_code: &str,
         lang: &str,
-        title: &str,
-        patch_id: Option<&str>,
+        title: Value,
+        patch_id: Value,
     ) -> Result<Value, String> {
-        let id = match patch_id.filter(|id| !id.is_empty()) {
-            Some(id) => id.to_owned(),
-            None => format!("rev-{}", py::head(&py::uuid_hex(), 8)),
+        let id = if py::truthy(&patch_id) {
+            patch_id
+        } else {
+            format!("rev-{}", py::head(&py::uuid_hex(), 8)).into()
         };
         let mut review = Review {
-            title: match title {
-                "" => format!("AST Diff Review {id}"),
-                title => title.to_owned(),
+            title: if py::truthy(&title) {
+                title
+            } else {
+                format!("AST Diff Review {}", py::str(&id)).into()
             },
             language: lang.to_owned(),
             diff: compute_ast_diff(original_code, modified_code, lang)?,
@@ -311,33 +346,35 @@ impl TwoPeerReviewGate {
             rejections: Map::new(),
             pending_roles: None,
             rejection_reason: None,
-            id: id.clone(),
+            id,
         };
+        let key = key(&review.id)?;
         let record = review.record();
-        self.open().insert(id, review);
+        self.open().insert(key, review);
         Ok(record)
     }
 
     /// Err for an unknown review, role or decision; otherwise the updated record.
     pub fn submit_vote(
         &self,
-        review_id: &str,
+        review_id: &Value,
         role: &str,
         decision: &str,
-        comment: &str,
+        comment: Value,
     ) -> Result<Value, String> {
+        let key = key(review_id)?;
         let mut reviews = self.open();
         let review = reviews
-            .get_mut(review_id)
-            .ok_or_else(|| format!("Review session '{review_id}' not found"))?;
+            .get_mut(&key)
+            .ok_or_else(|| format!("Review session '{}' not found", py::str(review_id)))?;
         let voter = role.to_lowercase();
-        let voter = voter.trim();
+        let voter = argval::strip(&voter);
         if !REQUIRED_ROLES.contains(&voter) {
             return Err(format!(
                 "Invalid peer review role '{role}'. Required: ['reviewer', 'security_auditor']"
             ));
         }
-        let (cast, withdrawn, word) = match decision.to_lowercase().trim() {
+        let (cast, withdrawn, word) = match argval::strip(&decision.to_lowercase()) {
             "approve" | "approved" | "ok" | "yes" => {
                 (&mut review.approvals, &mut review.rejections, "Approved")
             }
@@ -350,17 +387,22 @@ impl TwoPeerReviewGate {
                 ))
             }
         };
-        let comment = if comment.is_empty() { word } else { comment };
-        cast.insert(voter.to_owned(), comment.into());
+        let comment = if py::truthy(&comment) {
+            comment
+        } else {
+            word.into()
+        };
+        cast.insert(voter.to_owned(), comment);
         withdrawn.shift_remove(voter);
         Ok(review.record())
     }
 
-    pub fn get_review(&self, review_id: &str) -> Result<Value, String> {
+    pub fn get_review(&self, review_id: &Value) -> Result<Value, String> {
+        let key = key(review_id)?;
         self.open()
-            .get_mut(review_id)
+            .get_mut(&key)
             .map(Review::record)
-            .ok_or_else(|| format!("Review session '{review_id}' not found"))
+            .ok_or_else(|| format!("Review session '{}' not found", py::str(review_id)))
     }
 }
 
@@ -492,6 +534,7 @@ mod tests {
             ("\u{301}eval(x)", true),
             ("eval\u{301}(x)", false),
             ("medieval(x)", false),
+            ("\u{b2}eval(x)", false),
         ] {
             let diff = compute_ast_diff("", code, "js").unwrap();
             assert_eq!(diff["has_security_risks"], seen, "{code:?}");
@@ -521,6 +564,20 @@ mod tests {
     }
 
     #[test]
+    fn words_end_where_they_do_for_python() {
+        let nodes = |code| compute_ast_diff(code, code, "js").unwrap()["ast_orig_nodes"].clone();
+        for (code, want) in [
+            ("a\u{b2}", 3),
+            ("a\u{200d}b", 4),
+            ("1\u{bd}if", 5),
+            ("ab \u{301}", 3),
+        ] {
+            assert_eq!(nodes(code), want, "{code:?}");
+        }
+        assert_eq!(strip_comments("'\u{345} // a", true), "'\u{345} // a");
+    }
+
+    #[test]
     fn code_nested_past_the_limit_is_an_error_not_a_crash() {
         for (code, lang) in [
             ("(".repeat(498), "go"),
@@ -547,7 +604,7 @@ mod tests {
     fn a_merge_needs_both_roles_and_no_rejection() {
         let gate = TwoPeerReviewGate::default();
         let made = gate
-            .create_review("a", "b", "python", "", Some("p1"))
+            .create_review("a", "b", "python", "".into(), "p1".into())
             .unwrap();
         assert_eq!(made["title"], "AST Diff Review p1");
         assert_eq!(
@@ -555,7 +612,9 @@ mod tests {
             json!(["reviewer", "security_auditor"])
         );
 
-        let first = gate.submit_vote("p1", " Reviewer ", "OK", "").unwrap();
+        let first = gate
+            .submit_vote(&"p1".into(), " Reviewer ", "OK", "".into())
+            .unwrap();
         assert_eq!(first["approvals"], json!({"reviewer": "Approved"}));
         assert_eq!(
             (&first["status"], &first["can_merge"]),
@@ -564,7 +623,7 @@ mod tests {
         assert_eq!(first["pending_roles"], json!(["security_auditor"]));
 
         let blocked = gate
-            .submit_vote("p1", "security_auditor", "reject", "bad")
+            .submit_vote(&"p1".into(), "security_auditor", "reject", "bad".into())
             .unwrap();
         assert_eq!(
             (&blocked["status"], &blocked["can_merge"]),
@@ -576,29 +635,47 @@ mod tests {
         );
 
         let passed = gate
-            .submit_vote("p1", "security_auditor", "approve", "fine")
+            .submit_vote(&"p1".into(), "security_auditor", "approve", "fine".into())
             .unwrap();
         assert_eq!(
             (&passed["status"], &passed["can_merge"]),
             (&json!("approved"), &json!(true))
         );
         assert_eq!(passed["rejections"], json!({}));
-        assert_eq!(gate.get_review("p1"), Ok(passed));
+        assert_eq!(gate.get_review(&"p1".into()), Ok(passed));
 
-        assert!(gate.submit_vote("p1", "author", "approve", "").is_err());
-        assert!(gate.submit_vote("p1", "reviewer", "maybe", "").is_err());
-        assert!(gate.submit_vote("p2", "reviewer", "approve", "").is_err());
-        assert_eq!(gate.get_review("p1").unwrap()["can_merge"], true);
+        assert!(gate
+            .submit_vote(&"p1".into(), "author", "approve", "".into())
+            .is_err());
+        assert!(gate
+            .submit_vote(&"p1".into(), "reviewer", "maybe", "".into())
+            .is_err());
+        assert!(gate
+            .submit_vote(&"p2".into(), "reviewer", "approve", "".into())
+            .is_err());
+        assert_eq!(gate.get_review(&"p1".into()).unwrap()["can_merge"], true);
         let again = gate
-            .create_review("a", "c", "python", "t", Some("p1"))
+            .create_review("a", "c", "python", "t".into(), "p1".into())
             .unwrap();
         assert_eq!(
             (&again["approvals"], &again["can_merge"]),
             (&json!({}), &json!(false))
         );
-        let named = gate.create_review("a", "c", "go", "", Some("")).unwrap();
+        let named = gate
+            .create_review("a", "c", "go", "".into(), "".into())
+            .unwrap();
         assert!(named["review_id"]
             .as_str()
             .is_some_and(|id| id.starts_with("rev-") && id.len() == 12));
+
+        let number = |id: Value| gate.create_review("a", "a", "go", json!(["t"]), id);
+        let made = number(json!(5)).unwrap();
+        assert_eq!(
+            (&made["review_id"], &made["title"]),
+            (&json!(5), &json!(["t"]))
+        );
+        assert_eq!(gate.get_review(&json!(5.0)).unwrap()["review_id"], 5);
+        assert!(gate.get_review(&"5".into()).is_err());
+        assert!(number(json!([5])).is_err());
     }
 }
