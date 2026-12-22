@@ -451,12 +451,16 @@ fn numeric(raw: &[u8]) -> Option<Value> {
 }
 
 async fn run(client: &Client, sql: &str, params: &[Param]) -> Result<Vec<Value>, String> {
-    let typed: Vec<_> = params
-        .iter()
-        .map(|param| (param as &(dyn ToSql + Sync), param.kind.clone()))
-        .collect();
+    // Prepared first: `query_typed` looks up a type it does not know, such as vector, while the rows are already
+    // arriving, and with more than a few rows neither side can go on.
+    let kinds: Vec<_> = params.iter().map(|param| param.kind.clone()).collect();
+    let statement = client
+        .prepare_typed(sql, &kinds)
+        .await
+        .map_err(|e| reason(&e))?;
+    let values: Vec<_> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
     let rows = client
-        .query_typed(sql, &typed)
+        .query(&statement, &values)
         .await
         .map_err(|e| reason(&e))?;
     let row = |row: &tokio_postgres::Row| {
@@ -1437,6 +1441,14 @@ mod tests {
         ] {
             assert_eq!(execute(&app, sql, &params).await, Some(vec![row]), "{sql}");
         }
+        // On a connection that has not met the vector type yet, more rows than its buffers hold.
+        let fresh = server(&[]);
+        let many = "SELECT (SELECT array_agg(n + m) FROM generate_series(1, 768) m)::vector v FROM generate_series(1, 2000) n";
+        let rows = execute(&fresh, many, &Value::Null);
+        let rows = tokio::time::timeout(Duration::from_secs(20), rows)
+            .await
+            .unwrap();
+        assert_eq!(rows.unwrap().len(), 2000);
         let nothing = execute(&app, "SET hnsw.ef_search = 90", &Value::Null).await;
         assert_eq!(nothing, Some(vec![]));
         let rows = query_blocking(&app, "SELECT 'a%' a").unwrap();
