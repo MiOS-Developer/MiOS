@@ -724,15 +724,31 @@ impl Drop for Screen {
     }
 }
 
+/// A translucent terminal shows through the chooser, so its own background stays.
+fn translucent(config: &toml::Value) -> bool {
+    let theme = |k| config.get("theme").and_then(|t| t.get(k));
+    theme("acrylic").and_then(toml::Value::as_bool) == Some(true)
+        && theme("opacity")
+            .and_then(toml::Value::as_integer)
+            .is_some_and(|o| o < 100)
+}
 fn choose(request: &Value, lean: bool) -> io::Result<()> {
-    let mut chooser = Chooser::new(request, lean);
+    let clear = translucent(&config());
+    let new = || {
+        let mut chooser = Chooser::new(request, lean);
+        if clear && chooser.colors.is_object() {
+            chooser.colors["bg"] = Value::Null;
+        }
+        chooser
+    };
+    let mut chooser = new();
     loop {
         let screen = Screen::enter()?;
         match pick(&mut chooser)? {
             Step::Launch(client) => {
                 drop(screen);
                 launch(&client, AGENTS);
-                chooser = Chooser::new(request, lean);
+                chooser = new();
             }
             Step::Monitor(start) => {
                 if let Err(e) = monitor(request, start, Some(screen)) {
@@ -1132,6 +1148,20 @@ mod tests {
         let user = layer("user.toml", "[mcp\n");
         let found = merged(vec![vendor, user]);
         assert_eq!(found["mcp"]["python"].as_str(), Some("py"));
+    }
+
+    #[test]
+    fn only_a_translucent_theme_keeps_the_terminal_background() {
+        for (theme, clear) in [
+            ("acrylic = true\nopacity = 50", true),
+            ("acrylic = true\nopacity = 100", false),
+            ("acrylic = false\nopacity = 50", false),
+            ("acrylic = true", false),
+        ] {
+            let config = toml::from_str(&format!("[theme]\n{theme}")).unwrap();
+            assert_eq!(translucent(&config), clear, "{theme}");
+        }
+        assert!(!translucent(&toml::Value::Table(Default::default())));
     }
 
     #[test]
