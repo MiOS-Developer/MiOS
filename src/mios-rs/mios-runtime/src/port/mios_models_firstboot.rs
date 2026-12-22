@@ -1325,6 +1325,7 @@ mod tests {
             ("empty", b"", &digest, false),
             ("invalid digest", b"GGUF good", "deadbeef", false),
             ("unprovable digest", b"GGUF good", "", false),
+            ("missing", b"GGUF good", &digest, false),
         ] {
             let root = tempfile::tempdir().unwrap();
             let hub = Hub::start("", body);
@@ -1335,7 +1336,11 @@ mod tests {
                 touch(&paths.sentinel).unwrap();
                 touch(&ready).unwrap();
             }
-            let source = format!("{}/acme/repo/resolve/{COMMIT}/w.gguf", paths.hub);
+            // With `--version` as its address curl succeeds and leaves no file.
+            let source = match label {
+                "missing" => "--version".into(),
+                _ => format!("{}/acme/repo/resolve/{COMMIT}/w.gguf", paths.hub),
+            };
             let mut cfg = ssot(&paths.models);
             let entry = format!("name = 'w.gguf'\nsource = '{source}'\nsha256 = '{sha256}'");
             let entry: Value = toml::from_str(&entry).unwrap();
@@ -1348,6 +1353,7 @@ mod tests {
             assert_eq!(paths.sentinel.is_file(), accepted, "{label}");
             let progress = fs::read_to_string(&paths.progress).unwrap();
             if accepted {
+                assert_eq!(progress, "Complete\n");
                 assert_eq!(fs::read(paths.models.join("w.gguf")).unwrap(), body);
                 let ledger = fs::read_to_string(paths.models.join(LEDGER)).unwrap();
                 let row = format!("w.gguf\t{source}\t\t{digest}\t");
@@ -1358,7 +1364,5 @@ mod tests {
                 assert!(progress.contains("w.gguf"), "{label}: {progress}");
             }
         }
-        // A download that leaves no file has no digest to match.
-        assert_eq!(sha256_file(Path::new("/nonexistent/w.gguf.part")), None);
     }
 }
