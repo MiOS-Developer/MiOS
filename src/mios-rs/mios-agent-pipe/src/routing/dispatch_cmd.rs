@@ -463,7 +463,7 @@ pub(crate) mod tests {
             web_search.cmd = "mios-web-search -n {limit=5} {query!}"
             open_app = {cmd = "mios-launch {name!}", cmd_args = "mios-launch {name!}{args*}"}
             mios_apps.cmd = "mios-apps"
-            window_op = {cmd = "win {op!}", cmd_positioned = "win at {position!}", cmd_resize = "win size {width!} {height!}"}
+            window_op = {cmd = "win {op!}", cmd_positioned = "win at {position!}", cmd_pixel = "win to {x!} {y!}", cmd_resize = "win size {width!} {height!}"}
             winget_install.cmd = "winget-install {id!}"
             flatpak_search.cmd = "flatpak-search {query!}"
             "#,
@@ -489,6 +489,7 @@ pub(crate) mod tests {
             ),
             ("open_app", json!({"name": "\\\\srv\\share"}), Some("mios-launch '\\\\srv\\share'")),
             ("window_op", json!({"position": "left"}), Some("win at left")),
+            ("window_op", json!({"op": "move-pixel", "x": -4, "y": "0"}), Some("win to -4 0")),
             ("window_op", json!({"op": "resize", "width": "800", "height": 0}), None),
             ("window_op", json!({"op": "resize", "width": "800", "height": 600}), Some("win size 800 600")),
             ("pkg", json!({"action": "install", "id": "Foo.Bar"}), Some("winget-install Foo.Bar")),
