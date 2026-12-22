@@ -17512,7 +17512,7 @@ tests/test-pgvector-rls.py			1	6	c30f300be18f	STAY	local-scoped		0				0
 tests/test-pgvector-rls.py			3	13	cd994f594762	STAY	midsize-why		0				0
 tests/test-pgvector-rls.py			1	5	d3e3c40424ab	STAY	local-scoped		0				0
 tests/test-pgvector-rls.py			1	5	d4c1b0f86e72	STAY	local-scoped		0				0
-tests/test-pgvector-rls.py			8	59	e88fceeaf004	MIGRATE	narrative-rationale		0				0
+tests/test-pgvector-rls.py			8	59	e88fceeaf004	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tests.md	mios-src:e88fceeaf004	59	0
 tests/test-pgvector-rls.py			1	10	ea0108a8f2c8	STAY	local-scoped		0				0
 tests/test-pgvector-rls.py			1	6	f49677d79aee	STAY	local-scoped		0				0
 tests/test-photoshoot-empirical-audit.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
