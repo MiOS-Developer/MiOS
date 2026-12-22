@@ -13,10 +13,12 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -529,11 +531,17 @@ class TestFibonacciWorkerSlots(unittest.TestCase):
                 self.assertEqual([r["slot"] for r in server.slots()], [2])
         # Another server of the same head has no record of it, whatever the pane's marks say.
         self.assertEqual(self._head_server(head).slots(), [])
-        # Another process in the pane, then a dead one.
+        # A dead pane that still names its process, then another process in the pane.
         self.tmux("set-option", "-p", "-t", row["paneId"], "remain-on-exit", "on")
-        self.tmux("respawn-pane", "-k", "-t", row["paneId"], "sleep 3600")
+        os.kill(int(row["pid"]), signal.SIGKILL)
+        state = f"1 {row['pid']}"
+        for _ in range(100):
+            if (seen := self.tmux("display-message", "-p", "-t", row["paneId"], "#{pane_dead} #{pane_pid}")) == state:
+                break
+            time.sleep(0.05)
+        self.assertEqual(seen, state)
         self.assertEqual(server.slots(), [])
-        self.tmux("respawn-pane", "-k", "-t", row["paneId"], "true")
+        self.tmux("respawn-pane", "-k", "-t", row["paneId"], "sleep 3600")
         self.assertEqual(server.slots(), [])
 
     def test_1i_legacy_claim_and_release_of_a_reserved_slot(self):

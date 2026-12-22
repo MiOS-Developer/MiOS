@@ -658,7 +658,8 @@ esac
         );
         let overlay = format!(
             "[agent_cli]\nlinux_prefix=\"{0}/cli\"\n[mcp.agents]\nbinary=\"{0}/relay\"\n\
-             [keybindings]\nsocket_name=\"mios-human\"\n",
+             [keybindings]\nsocket_name=\"mios-human\"\n\
+             [mcp.tmux.workspace.dispatch]\nremote_control_owner_opt_in=true\n",
             dir.display()
         );
         fs::write(at("host.toml"), overlay).unwrap();
@@ -758,6 +759,7 @@ esac
             ("relay_status", "queued"),
             ("layout_status", "managed"),
             ("folder_trust", "scoped_cli_config"),
+            // The account's own overlay allows it, but only /etc/mios counts.
             ("remote_control", "owner_opt_in_required"),
             ("startup_message_id", &startup),
         ] {
@@ -773,7 +775,16 @@ esac
         assert_eq!(read(&lease), token);
         let mode = fs::metadata(dir.path().join(&lease)).unwrap().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert!(!canonical(&row).contains(token) && !plan.list("argv").is_empty());
+        assert!(!canonical(&row).contains(token));
+        let brief = fs::read_to_string(BRIEF).unwrap();
+        let start = arr![
+            "--launch-agent",
+            "codex",
+            "--disable",
+            "daemon_auto_start",
+            worker_prompt(&row, &brief)
+        ];
+        assert_eq!(plan.list("argv")[1..].to_json(), start);
         assert_eq!(plan.list("after").len(), 3);
         assert_eq!(read("calls").matches("unregister").count(), 0);
 

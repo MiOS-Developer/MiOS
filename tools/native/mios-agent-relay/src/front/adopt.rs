@@ -1147,7 +1147,15 @@ esac"#;
         assert!(child.try_wait().unwrap().is_none());
         fs::rename(store.with_extension("gone"), &store).unwrap();
 
+        // The worker is asked to end, not killed.
+        let sent = signal_child(&ledger, &mut row, "r", target, "x", |_| Ok(()));
+        assert_eq!(sent.unwrap().s("state"), "signal_requested");
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+
         // A worker that ended first was not signalled.
+        let mut child = sleeper("/");
+        let pid = i64::from(child.id());
+        let target = (pid, me, start(pid));
         let ended = signal_child(&ledger, &mut row, "r", target, "x", |_| {
             child.kill()?;
             child.wait()?;

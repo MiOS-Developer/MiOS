@@ -1198,6 +1198,7 @@ mod tests {
         let root = temp.path();
         let (ledger, row) = receipt(root);
         let mut row = row.with(&changes);
+        let written = ledger.root.join(format!("{}.json", row.s("launch_id")));
         let pipes = [root.join("asked"), root.join("told")];
         assert!(Command::new("mkfifo")
             .args(&pipes)
@@ -1221,6 +1222,11 @@ mod tests {
                 let params = val(&ask, "params");
                 let name = filled(params, "tool").unwrap_or(ask.s("method"));
                 names.push(name.to_owned());
+                if name == "thread/goal/set" && changes.has("handoff_message_id") {
+                    // The intent is on record before the write.
+                    let row = strict_json(&fs::read_to_string(&written).unwrap()).unwrap();
+                    assert_eq!(val(&row, "goal_dispatch").s("state"), "unconfirmed");
+                }
                 let answer = match name {
                     "initialize" => obj! { "result" => obj! {} },
                     "thread/resume" => obj! { "result" => obj! {
