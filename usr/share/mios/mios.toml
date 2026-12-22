@@ -31019,7 +31019,7 @@ calls = [
 # MiOS-Portal product tree (src/mios-portal) from [desktop.portal.gecko] through [dotfiles.registry.portal-*].
 [[generation.sync.steps]]
 id = "portal.projection"
-calls = [{ script = "usr/libexec/mios/mios-dotfiles-render", args = ["render", "portal-*"] }]
+calls = [{ tool = "miosd", args = ["run", "mios-dotfiles-render", "render", "portal-*"] }]
 [[generation.sync.steps]]
 id = "wsl.reference"
 copy = ["etc/wsl.conf", "usr/lib/wsl.conf"]
@@ -31032,7 +31032,7 @@ calls = [{ tool = "mios-gen", args = ["k3s", "--root", "{root}"] }]
 # After k3s.workloads: a front door is refused while its workload has no rendered manifest.
 [[generation.sync.steps]]
 id = "k3s.tailscale-frontdoors"
-calls = [{ script = "usr/libexec/mios/mios-k3s-tailscale-frontdoors", args = ["--root", "{root}"] }]
+calls = [{ tool = "miosd", args = ["run", "mios-k3s-tailscale-frontdoors", "--root", "{root}"] }]
 [[generation.sync.steps]]
 id = "udev.usb-storage"
 calls = [{ tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}"] }]
@@ -31111,7 +31111,7 @@ calls = [{ tool = "mios-gen", args = ["ai-manifest", "--root", "{root}"] }]
 # The verb-catalog manifest (ai/v1/tools.generated.json) projects [verbs.*].
 [[generation.sync.steps]]
 id = "ai.verb-catalog"
-calls = [{ script = "usr/libexec/mios/mios-ai-manifest-gen", args = ["--root", "{root}"] }]
+calls = [{ tool = "miosd", args = ["run", "mios-ai-manifest-gen", "--root", "{root}"] }]
 # Canonical AST package surface includes every mounted public router before parity gates run.
 [[generation.sync.steps]]
 id = "ai.surface"
@@ -31122,9 +31122,9 @@ calls = [{ script = "usr/libexec/mios/mios-ai-metadata.py", args = ["--root", "{
 [[generation.sync.steps]]
 id = "corpus.ledger"
 calls = [
-  { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "render"] },
-  { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "ledger", "--write"] },
-  { script = "usr/libexec/mios/mios-manual", args = ["--root", "{root}", "coverage", "--write-floor"] },
+  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "render"] },
+  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "ledger", "--write"] },
+  { tool = "miosd", args = ["run", "mios-manual", "--root", "{root}", "coverage", "--write-floor"] },
 ]
 # The published SKILLS archive, packed from the skill trees SKILLS/MANIFEST.json names (source_files);
 # last, after every step that may rewrite a packed source.
