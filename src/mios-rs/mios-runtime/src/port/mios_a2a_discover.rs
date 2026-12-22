@@ -598,4 +598,11 @@ mod tests {
         assert_eq!(cached(path, "_other", 300), None);
         assert_eq!(cached(path, "_t", 0), None);
     }
+
+    #[test]
+    fn from_test_task_1715_replace_sourcefileloader_dynamic_import() {
+        for config in ["", "[a2a]", "[a2a]\nmdns_discovery = false"] {
+            assert!(browse(&config.parse().unwrap()).is_empty(), "{config}");
+        }
+    }
 }

@@ -110,7 +110,7 @@ fn option(arg: &str) -> Option<(char, Option<&str>)> {
     (!body.contains(' ') && !number).then_some(('?', None))
 }
 
-fn scaffold(
+pub(crate) fn scaffold(
     args: &[String],
     config: &Value,
     root: &Path,
@@ -636,6 +636,88 @@ emit = "directory"
             (&["adr", "x", "--out"], 2),
         ] {
             assert_eq!(new(dir.path(), args).unwrap(), code, "{args:?}");
+        }
+    }
+
+    fn checkout() -> (PathBuf, Value) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let config = fs::read_to_string(root.join(VENDOR)).unwrap();
+        (root, config.parse().unwrap())
+    }
+
+    #[test]
+    fn from_test_task_1919_enforce_shebang_lf_only() {
+        let (checkout, config) = checkout();
+        for (kind, path) in [
+            ("python-tool", "/usr/libexec/mios/mios-demo.py"),
+            ("bash-tool", "/usr/libexec/mios/mios-demo"),
+            ("bash-verb", "/usr/libexec/mios/mios-demo.sh"),
+            ("bash", ""),
+            ("automation-step", "/automation/99-demo.sh"),
+        ] {
+            // The scaffolder turns CRLF into LF, so the shipped input is checked too.
+            let template = fs::read(checkout.join(TEMPLATES).join(kind)).unwrap();
+            assert!(!template.contains(&b'\r'), "{kind}");
+
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("made");
+            let mut args = vec![kind.to_owned(), "demo".to_owned()];
+            let file = if path.is_empty() {
+                args.extend(["--out".into(), out.display().to_string()]);
+                out
+            } else {
+                dir.path().join(&path[1..])
+            };
+            let templates = checkout.join(TEMPLATES);
+            let code = scaffold(&args, &config, dir.path(), &templates, "2026-01-02").unwrap();
+            assert_eq!(code, 0, "{kind}");
+            let text = fs::read_to_string(&file).unwrap();
+            let related = text
+                .lines()
+                .find_map(|line| line.strip_prefix("# AI-related: "))
+                .unwrap();
+            let own = if path.is_empty() { "/made" } else { path };
+            assert_eq!(related.split(',').next(), Some(own), "{kind}");
+            assert!(text.starts_with("#!") && !text.contains("{{"), "{kind}");
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "{kind}");
+            if kind == "python-tool" {
+                assert!(text.starts_with("#!/usr/bin/env python3\n"));
+                assert_eq!(related, own);
+            }
+        }
+    }
+
+    #[test]
+    fn from_test_conformance_golden() {
+        let (checkout, config) = checkout();
+        let golden = fs::read_to_string(checkout.join("tests/templates/golden.snap")).unwrap();
+        let mut sections = golden.split("--8<-- ");
+        assert_eq!(sections.next(), Some(""));
+        let sections: Vec<_> = sections.map(|s| s.split_once('\n').unwrap()).collect();
+        let mut kinds: Vec<_> = sections.iter().map(|(kind, _)| *kind).collect();
+        kinds.sort_unstable();
+        assert_eq!(
+            kinds.join(" "),
+            "adr automation-step bash bash-tool bash-verb drift-check json-schema markdown-doc \
+             powershell python-module python-test python-tool quadlet roadmap roadmap-ws rust \
+             systemd-unit toml-config typescript yaml"
+        );
+        for (kind, want) in sections {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out").join(kind);
+            let name = if kind == "adr" {
+                "0012-sample-test"
+            } else {
+                "sample-test"
+            };
+            let args = [kind, name, "--out", out.to_str().unwrap()].map(String::from);
+            let templates = checkout.join(TEMPLATES);
+            let code = scaffold(&args, &config, dir.path(), &templates, "2026-07-17").unwrap();
+            assert_eq!(code, 0, "{kind}");
+            // The snapshot keeps {{path}} open: it depends on where the file is written.
+            let want = want.replace("{{path}}", &format!("/out/{kind}"));
+            assert_eq!(fs::read_to_string(&out).unwrap(), want, "{kind}");
         }
     }
 }

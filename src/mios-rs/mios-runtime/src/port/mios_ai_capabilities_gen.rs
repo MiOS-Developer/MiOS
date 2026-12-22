@@ -942,6 +942,24 @@ fn read_head(path: &str) -> String {
     first(&text.replace('\r', "\n"), 8192)
 }
 
+/// How many taggable files `roots` hold, and the sorted paths of those without a hint.
+fn untagged(roots: &[String]) -> Outcome<(usize, Vec<String>)> {
+    let tagger = Tagger::new(usize::MAX)?;
+    let mut paths: Vec<_> = roots.iter().flat_map(|root| tagger.walk(root)).collect();
+    let skipped = ignored(&paths, &roots[0]);
+    paths.retain(|path| !skipped.contains(path));
+    let registered = registered_hints(&roots[0]);
+    let total = paths.len();
+    let mut missing = paths;
+    missing.retain(|path| {
+        let rel = Path::new(path).strip_prefix(&roots[0]).ok();
+        let rel = rel.and_then(Path::to_str).unwrap_or(path);
+        tagger.existing_hint(&read_head(path)).is_empty() && !registered.contains_key(rel)
+    });
+    missing.sort();
+    Ok((total, missing))
+}
+
 fn coverage_main(args: &[String]) -> Outcome<i32> {
     const NAME: &str = "mios-ai-hint-coverage";
     let options = [
@@ -963,19 +981,7 @@ fn coverage_main(args: &[String]) -> Outcome<i32> {
     if roots.is_empty() {
         roots.push(".".into());
     }
-    let tagger = Tagger::new(usize::MAX)?;
-    let mut paths: Vec<_> = roots.iter().flat_map(|root| tagger.walk(root)).collect();
-    let skipped = ignored(&paths, &roots[0]);
-    paths.retain(|path| !skipped.contains(path));
-    let registered = registered_hints(&roots[0]);
-    let total = paths.len();
-    let mut missing = paths;
-    missing.retain(|path| {
-        let rel = Path::new(path).strip_prefix(&roots[0]).ok();
-        let rel = rel.and_then(Path::to_str).unwrap_or(path);
-        tagger.existing_hint(&read_head(path)).is_empty() && !registered.contains_key(rel)
-    });
-    missing.sort();
+    let (total, missing) = untagged(&roots)?;
     let (ceiling, source) = set.map_or_else(|| ceiling(&roots), |n| (n, "--max-untagged"));
     let untagged = missing.len();
     let tagged = total - untagged;
@@ -1252,5 +1258,29 @@ permission = "interactive"
         assert_eq!(quoted("no'ne\n\u{1b}"), "\"no'ne\\n\\x1b\"");
         let value = Json::parse(r#"[null,true,{"a":"b"},2.5]"#).unwrap();
         assert_eq!(json_text(&value), "[None, True, {'a': 'b'}, 2.5]");
+    }
+
+    #[test]
+    fn from_test_task_1693_preserve_ai_hint_discoverability() {
+        let row = |hint| format!("[aihints.p]\npath = 'usr/bin/ported'\nhint = '{hint}'\n");
+        for (registry, body, total, untagged) in [
+            (String::new(), "ELF\0", 2, 0),
+            (row("Ported tool"), "ELF\0", 3, 0),
+            (row(""), "ELF\0", 2, 0),
+            (String::new(), "#!/bin/sh\n", 3, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ssot = format!("# AI-hint: fixture\n{registry}");
+            write(dir.path(), "usr/share/mios/mios.toml", &ssot);
+            write(dir.path(), "usr/bin/script", "#!/bin/sh\n# AI-hint: x\n");
+            let ported = write(dir.path(), "usr/bin/ported", body);
+            let missing = vec![ported; untagged];
+            let root = dir.path().display().to_string();
+            assert_eq!(
+                super::untagged(&[root]).unwrap(),
+                (total, missing),
+                "{registry}{body:?}"
+            );
+        }
     }
 }
