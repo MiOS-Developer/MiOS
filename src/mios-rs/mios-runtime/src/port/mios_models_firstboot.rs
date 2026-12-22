@@ -1027,6 +1027,66 @@ mod tests {
     }
 
     #[test]
+    fn a_store_seeded_by_the_cache_command_boots_without_the_network() {
+        use super::super::mios_models::cache;
+        for tampered in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            // Every address a download could use; it counts callers and hangs up.
+            let network = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let hub = format!("http://{}", network.local_addr().unwrap());
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = calls.clone();
+            std::thread::spawn(move || {
+                for _ in network.incoming() {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+            let paths = paths(root.path(), &hub);
+            let sources = [
+                ("hub.gguf", format!("{HUB}/acme/repo/resolve/main/hub.gguf")),
+                ("url.gguf", format!("{hub}/url.gguf")),
+            ];
+            let usb = root.path().join("usb");
+            fs::create_dir(&usb).unwrap();
+            let mut ledger = "name\tsource\tcommit\tsha256\trecorded_at\n".to_owned();
+            let mut models = Vec::new();
+            for (name, source) in &sources {
+                let held: &[u8] = if tampered { b"EVIL" } else { b"GGUF good" };
+                fs::write(usb.join(name), held).unwrap();
+                ledger += &format!("{name}\t{source}\t\t{}\tx\n", hex(b"GGUF good"));
+                let model = format!("name = {name:?}\nsource = {source:?}");
+                models.push(toml::from_str::<toml::Table>(&model).unwrap());
+            }
+            fs::write(usb.join(LEDGER), ledger).unwrap();
+            let entries: Vec<_> = models
+                .iter()
+                .zip(&sources)
+                .map(|(model, (name, _))| (name.to_string(), Value::Table(model.clone())))
+                .collect();
+            let code = cache(&usb, &paths.models, &entries).unwrap();
+            if tampered {
+                assert_eq!(code, 1);
+                assert_eq!(fs::read_dir(&paths.models).unwrap().count(), 0);
+                continue;
+            }
+            assert_eq!(code, 0);
+
+            let mut cfg = ssot(root.path());
+            cfg["llamacpp"]["bake_models"] = "".into();
+            let list = models.into_iter().map(Value::Table).collect();
+            let ai = cfg["ai"].as_table_mut().unwrap();
+            ai.insert("firstboot_models".into(), Value::Array(list));
+            provision(&cfg, &paths, &mut None).unwrap();
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            for (name, _) in &sources {
+                assert_eq!(fs::read(paths.models.join(name)).unwrap(), b"GGUF good");
+            }
+            assert!(paths.sentinel.is_file());
+            assert_eq!(fs::read_to_string(&paths.progress).unwrap(), "Complete\n");
+        }
+    }
+
+    #[test]
     fn linked_artifacts_and_ledgers_are_refused() {
         let root = tempfile::tempdir().unwrap();
         let (file, link) = (root.path().join("a"), root.path().join("b"));
