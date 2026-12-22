@@ -75,6 +75,7 @@ def test_negative_control() -> None:
 
         proc = _check(tmpdir)
         assert proc.returncode != 0, f"Negative control failed: expected non-zero exit on unconforming file, got {proc.returncode}"
+        assert "automation/unconforming.sh: Missing AI-hint header" in proc.stderr, f"Failed for another reason: {proc.stderr}"
 
 
 def main() -> int:
