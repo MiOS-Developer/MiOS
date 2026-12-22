@@ -40213,7 +40213,6 @@ files = [
   "usr/libexec/mios/test_mios_os_recipe_safety.py",
   "usr/libexec/mios/test_mios_pgwire.py",
   "usr/libexec/mios/test_mios_rechunk.py",
-  "usr/libexec/mios/test_mios_skills_passk.py",
   "usr/libexec/mios/test_mios_speech_storage.py",
   "usr/libexec/mios/test_mios_subprocess_safety.py",
   "usr/libexec/mios/test_mios_tailscale_sync.py",

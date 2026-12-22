@@ -526,4 +526,40 @@ mod tests {
             0o640
         );
     }
+
+    #[test]
+    fn from_test_mios_cli_sqlsafety() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("webui.db");
+        let sql = |script: &str| query(&db, script);
+        // Columns this program does not know, named so that a script with one of them would do harm.
+        let hostile = r#""email) VALUES ('x'); --", """email"" --", "x; DROP TABLE y", unknown"#;
+        sql(&format!(
+            "CREATE TABLE user(id, name, email, role, updated_at, {hostile});\n\
+             CREATE TABLE auth(id, email, password, active);\n\
+             CREATE TABLE y(id);\nINSERT INTO y VALUES('keep');\n"
+        ))
+        .unwrap();
+        let (name, email) = (
+            "x'); drop table alias; --",
+            "global'; delete from person; --",
+        );
+        let who = Identity {
+            name: name.into(),
+            email: email.into(),
+            before: email.into(),
+        };
+        let columns = user_columns(&db, &sql).unwrap();
+        for created in [true, false] {
+            let done = reconcile(&sql, &columns, &who, "it's").unwrap().unwrap();
+            assert_eq!(done.created, created);
+            let row = format!("SELECT json_array(name, u.email, a.email, role, u.id=a.id, y.id, {hostile}) FROM user u, auth a, y;\n");
+            assert_eq!(
+                sql(&row).unwrap(),
+                [format!(
+                    r#"["{name}","{email}","{email}","admin",1,"keep",null,null,null,null]"#
+                )]
+            );
+        }
+    }
 }
