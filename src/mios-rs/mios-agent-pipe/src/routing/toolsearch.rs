@@ -2,6 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/toolsearch.py, usr/libexec/mios/mios-tool-search, usr/libexec/mios/mios-app-search
 use crate::{
     app::{App, Part},
+    argval::strip,
     ctx,
     kernel::config::{env_set, env_str},
     memory::pg,
@@ -118,10 +119,10 @@ fn field(row: &Value, key: &str) -> String {
 
 /// `facing: description` and the example requests, if there are any.
 fn embed_text(facing: &str, description: &str, examples: &Value) -> String {
-    let mut text = format!("{facing}: {description}").trim().to_owned();
+    let mut text = strip(&format!("{facing}: {description}")).to_owned();
     let examples = examples.as_array().into_iter().flatten();
     let examples: Vec<_> = examples
-        .map(|example| py::str(example).trim().to_owned())
+        .map(|example| strip(&py::str(example)).to_owned())
         .filter(|example| !example.is_empty())
         .collect();
     if !examples.is_empty() {
@@ -134,7 +135,7 @@ fn embed_text(facing: &str, description: &str, examples: &Value) -> String {
 /// The text a verb is embedded and lexically indexed by; `verb` is its catalog entry.
 pub fn verb_embed_text(name: &str, verb: &Value) -> String {
     let facing = py::str_or_empty(&verb["model_name"]);
-    let facing = Some(facing.trim()).filter(|facing| !facing.is_empty());
+    let facing = Some(strip(&facing)).filter(|facing| !facing.is_empty());
     embed_text(
         facing.unwrap_or(name),
         &field(verb, "desc"),
@@ -449,7 +450,7 @@ async fn refresh_from(app: &Arc<App>, background: bool, lister: &str) {
     let mut seen = HashSet::new();
     let mut added = 0;
     for line in String::from_utf8_lossy(&lines).lines() {
-        let Some(record) = loads_lenient(line.trim()) else {
+        let Some(record) = loads_lenient(strip(line)) else {
             continue;
         };
         let key = ["category", "name", "launch"]
@@ -465,7 +466,7 @@ async fn refresh_from(app: &Arc<App>, background: bool, lister: &str) {
             field(&record, "description")
         );
         let caller = "refresh_app_inventory";
-        let Some(vec) = embed_one(app, text.trim(), FOR_DOCUMENT, caller, background).await else {
+        let Some(vec) = embed_one(app, strip(&text), FOR_DOCUMENT, caller, background).await else {
             search.cool(app);
             continue;
         };
@@ -602,8 +603,8 @@ fn tool_hits(
     tools: &HashMap<String, Arc<Value>>,
 ) -> Vec<Value> {
     let (namespace, tier) = (
-        ask.text("namespace").trim(),
-        ask.text("tier").trim().to_lowercase(),
+        strip(ask.text("namespace")),
+        strip(ask.text("tier")).to_lowercase(),
     );
     if scored.is_empty() {
         let query = ask.text("query").to_lowercase();
@@ -663,11 +664,11 @@ async fn tool_search(
         Err(refusal) => return refusal,
     };
     let query = ask.text("query");
-    if query.trim().is_empty() {
+    if strip(query).is_empty() {
         return empty_query();
     }
     let detail = Some(ask.text("detail_level")).filter(|level| !level.is_empty());
-    let detail = detail.unwrap_or("full").trim().to_lowercase();
+    let detail = strip(detail.unwrap_or("full")).to_lowercase();
     ensure_verb_embeddings(&app).await;
     let vector = embed_one(&app, query, FOR_QUERY, "tool_search", false).await;
     let mut scored = Vec::new();
@@ -695,8 +696,8 @@ async fn tool_search(
         "hits": hits,
         "query": query,
         "embedded": vector.is_some(),
-        "namespace": ask.text("namespace").trim(),
-        "tier": ask.text("tier").trim().to_lowercase(),
+        "namespace": strip(ask.text("namespace")),
+        "tier": strip(ask.text("tier")).to_lowercase(),
         "detail_level": detail,
     }))
     .into_response()
@@ -713,7 +714,7 @@ async fn app_search(
         Err(refusal) => return refusal,
     };
     let query = ask.text("query");
-    if query.trim().is_empty() {
+    if strip(query).is_empty() {
         return empty_query();
     }
     let search = app.part::<ToolSearch>();
@@ -757,7 +758,9 @@ fn app_hits(apps: &[AppEntry], query: &str, vector: Option<&[f64]>, limit: i64) 
             .collect();
     }
     let query = query.to_lowercase();
-    let found = apps.iter().filter(|entry| {
+    // A negative limit has always looked at the first app alone.
+    let (look, most) = usize::try_from(limit).map_or((1, 1), |most| (apps.len(), most));
+    let found = apps.iter().take(look).filter(|entry| {
         let text = format!(
             "{} {}",
             field(&entry.record, "name"),
@@ -765,7 +768,6 @@ fn app_hits(apps: &[AppEntry], query: &str, vector: Option<&[f64]>, limit: i64) 
         );
         text.to_lowercase().contains(&query)
     });
-    let most = usize::try_from(limit).unwrap_or(1);
     found.take(most).map(|entry| hit(1.0, entry)).collect()
 }
 
@@ -896,6 +898,8 @@ mod tests {
         assert_eq!(app_hits(&apps, "surf", None, 5).len(), 2);
         assert_eq!(app_hits(&apps, "surf", None, 1)[0]["name"], "Editor");
         assert!(app_hits(&apps, "nothing", None, 5).is_empty());
+        assert_eq!(app_hits(&apps, "surf", None, -5)[0]["name"], "Editor");
+        assert!(app_hits(&apps, "browser", None, -5).is_empty());
     }
 
     #[tokio::test]
@@ -909,6 +913,7 @@ mod tests {
         };
         for uri in [
             "/v1/tool-search",
+            "/v1/tool-search?query=%1c",
             "/v1/app-search?query=+&limit=5.0",
             "/v1/app-search?limit=x&limit=%207",
         ] {
