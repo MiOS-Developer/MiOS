@@ -2,6 +2,7 @@
 // AI-related: usr/lib/mios/agents/opencode-gateway/server.py, usr/lib/systemd/system/mios-opencode-gateway.service, tools/native/mios-agent-relay/src/main.rs
 use crate::{
     app::{App, Part},
+    argval::strip,
     py,
     routing::jsonsalvage::whole_characters,
 };
@@ -14,15 +15,20 @@ use axum::{
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::{
-    io::Write, net::SocketAddr, os::unix::process::ExitStatusExt, path::Path, process::Stdio,
+    ffi::OsString, io::Write, net::SocketAddr, os::unix::process::ExitStatusExt, process::Stdio,
     sync::Arc, time::Duration,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Child,
+    runtime::Handle,
+};
 
 /// A helper agent of MiOS AI only reads; opencode would allow itself everything.
 const READ_ONLY: &str = r#"{"*": "deny", "edit": "deny", "bash": "deny", "task": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny"}, "glob": "allow", "grep": "allow", "webfetch": "allow"}"#;
 
 const CATALOGUE_WAIT: Duration = Duration::from_millis(750);
+const BOM: &[u8] = b"\xef\xbb\xbf";
 const CATALOGUE_LIMIT: usize = 65536;
 
 struct Setup {
@@ -45,11 +51,52 @@ impl Part for Gateway {
     }
 }
 
+/// The CLI and everything it started. Dropped before the CLI has been waited for, it ends them all.
+struct Running(Option<Child>);
+
+impl Running {
+    fn kill(&self) {
+        // The number is there until the CLI is waited for, so the group cannot be anyone else's.
+        let id = self.0.as_ref().and_then(Child::id);
+        if let Some(id) = id.and_then(|id| i32::try_from(id).ok()) {
+            // SAFETY: kill takes two integers and touches no memory.
+            unsafe { libc::kill(-id, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.kill();
+        if let (Some(mut child), Ok(runtime)) = (self.0.take(), Handle::try_current()) {
+            runtime.spawn(async move { child.wait().await });
+        }
+    }
+}
+
+/// `os.path.dirname(path)`
+fn dirname(path: &str) -> &str {
+    let head = &path[..path.rfind('/').map_or(0, |at| at + 1)];
+    match head.trim_end_matches('/') {
+        "" => head,
+        folder => folder,
+    }
+}
+
+/// A setting of this program. `App` leaves empty MIOS_ variables out, as agent-pipe does; here empty is a value.
+fn given(app: &App, key: &str, process: Option<OsString>) -> Option<String> {
+    let emptied = || {
+        process
+            .filter(|value| value.is_empty())
+            .map(|_| String::new())
+    };
+    app.env().get(key).cloned().or_else(emptied)
+}
+
 impl Setup {
     fn read(app: &App) -> Result<Setup, String> {
-        let text = |key: &str, default: &str| match app.env().get(key) {
-            Some(value) => value.clone(),
-            None => default.to_owned(),
+        let text = |key: &str, default: &str| {
+            given(app, key, std::env::var_os(key)).unwrap_or_else(|| default.to_owned())
         };
         let whole = |key: &str, value: String| {
             py::int(&Value::from(value.as_str())).ok_or(format!("{key} is not a number: {value:?}"))
@@ -64,7 +111,10 @@ impl Setup {
             None => 90,
         };
         Ok(Setup {
-            host: text("MIOS_OPENCODE_HOST", "127.0.0.1"),
+            // An empty host stays on loopback: it must not open the service to every network.
+            host: Some(text("MIOS_OPENCODE_HOST", ""))
+                .filter(|host| !host.is_empty())
+                .unwrap_or_else(|| "127.0.0.1".into()),
             port: u16::try_from(whole(port, text(port, "8780"))?)
                 .map_err(|_| format!("{port} is not a port"))?,
             bin: text(
@@ -136,7 +186,8 @@ impl Setup {
                 return None;
             }
         }
-        let catalogue: Value = serde_json::from_slice(&body).ok()?;
+        let body = body.strip_prefix(BOM).unwrap_or(&body);
+        let catalogue: Value = serde_json::from_slice(body).ok()?;
         let selector = self.selector(&self.model).ok()?;
         let (_, id) = selector.split_once('/')?;
         let rows = catalogue.get("data")?.as_array()?;
@@ -179,42 +230,62 @@ impl Setup {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .process_group(0);
         if read_only {
             command.env("OPENCODE_PERMISSION", READ_ONLY);
         }
-        let folder = Path::new(&self.config).parent();
-        if let Some(home) = folder.map(|dir| dir.parent().unwrap_or(dir)) {
-            if !home.as_os_str().is_empty() && !app.env().contains_key("XDG_CONFIG_HOME") {
-                command.env("XDG_CONFIG_HOME", home);
-            }
+        let home = dirname(dirname(&self.config));
+        if !home.is_empty() && !app.env().contains_key("XDG_CONFIG_HOME") {
+            command.env("XDG_CONFIG_HOME", home);
         }
         let mut child = command
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", self.bin))?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let mut running = Running(Some(child));
+        let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) = pipes else {
+            return Err("opencode has no pipes".into());
+        };
         // The prompt goes in on stdin, so it is never an argument, even one that looks like an option.
-        let stdin = child.stdin.take();
         let feed = async move {
-            if let Some(mut stdin) = stdin {
-                // A child that stops reading early may still have answered.
-                let _ = stdin.write_all(prompt.as_bytes()).await;
+            // A child that stops reading early may still have answered.
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+        };
+        let (mut out, mut warnings) = (Vec::new(), Vec::new());
+        let work = async {
+            let read = (
+                stdout.read_to_end(&mut out),
+                stderr.read_to_end(&mut warnings),
+            );
+            let (_, out, warnings) = tokio::join!(feed, read.0, read.1);
+            out.and(warnings)?;
+            // Last: until then its number, and so its group's, is not given to another process.
+            match &mut running.0 {
+                Some(child) => child.wait().await,
+                None => Err(std::io::ErrorKind::NotFound.into()),
             }
         };
-        let work = async { tokio::join!(feed, child.wait_with_output()).1 };
-        // On time-out, and when the caller goes away, dropping the work kills the child.
-        let done = tokio::time::timeout(Duration::from_secs(self.timeout_s), work)
-            .await
-            .map_err(|_| format!("opencode timed out after {} seconds", self.timeout_s))?
-            .map_err(|e| e.to_string())?;
+        let done = tokio::time::timeout(Duration::from_secs(self.timeout_s), work).await;
+        let Ok(done) = done else {
+            running.kill();
+            if let Some(child) = &mut running.0 {
+                let _ = child.wait().await;
+            }
+            return Err(format!(
+                "opencode timed out after {} seconds",
+                self.timeout_s
+            ));
+        };
+        let status = done.map_err(|e| e.to_string())?;
         let text = |bytes: Vec<u8>| {
             String::from_utf8(bytes)
                 .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
                 .map_err(|e| format!("opencode output is not UTF-8: {}", e.utf8_error()))
         };
-        let answer = answer(&text(done.stdout)?, &text(done.stderr)?);
-        if answer.is_empty() && !done.status.success() {
-            let code = done.status.code();
-            let code = code.unwrap_or_else(|| -done.status.signal().unwrap_or(0));
+        let answer = answer(&text(out)?, &text(warnings)?);
+        if answer.is_empty() && !status.success() {
+            let code = status.code();
+            let code = code.unwrap_or_else(|| -status.signal().unwrap_or(0));
             return Err(format!("opencode exited {code} with no output"));
         }
         Ok(answer)
@@ -232,7 +303,9 @@ fn event(line: &str) -> Option<Value> {
 /// The assistant text in opencode's event lines; output without any event is returned as it is.
 fn answer(stdout: &str, stderr: &str) -> String {
     let (mut texts, mut parsed_any) = (String::new(), false);
-    for line in stdout.lines().map(str::trim) {
+    // Python's line ends, but for the three that JSON text may hold as they are (U+0085, U+2028, U+2029).
+    let ends = |c| matches!(c, '\n' | '\x0b' | '\x0c' | '\x1c'..='\x1e');
+    for line in stdout.split(ends).map(strip) {
         if !line.starts_with('{') {
             continue;
         }
@@ -247,16 +320,16 @@ fn answer(stdout: &str, stderr: &str) -> String {
         } else if let Some(said) = ["output", "text", "result", "stdout"]
             .iter()
             .filter_map(|key| part["state"][key].as_str())
-            .find(|text| !text.trim().is_empty())
+            .find(|text| !strip(text).is_empty())
         {
             texts.push_str(said);
         }
     }
     if parsed_any {
-        return texts.trim().to_owned();
+        return strip(&texts).to_owned();
     }
-    match stdout.trim() {
-        "" => stderr.trim().to_owned(),
+    match strip(stdout) {
+        "" => strip(stderr).to_owned(),
         raw => raw.to_owned(),
     }
 }
@@ -285,7 +358,7 @@ fn flatten_messages(messages: &Value) -> Result<String, String> {
                 .collect::<Result<String, _>>()?,
             Some(content) => py::str(content),
         };
-        if text.trim().is_empty() {
+        if strip(&text).is_empty() {
             continue;
         }
         match role.as_str() {
@@ -296,7 +369,7 @@ fn flatten_messages(messages: &Value) -> Result<String, String> {
         }
     }
     let (system, turns) = (system.join("\n\n"), turns.join("\n\n"));
-    let (system, turns) = (system.trim(), turns.trim());
+    let (system, turns) = (strip(&system), strip(&turns));
     if system.is_empty() {
         return Ok(turns.to_owned());
     }
@@ -341,7 +414,7 @@ async fn complete(app: &App, setup: &Setup, headers: &HeaderMap, body: Body) -> 
         Ok(raw) => raw,
         Err(e) => return bad(e.to_string()),
     };
-    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&raw);
+    let raw = raw.strip_prefix(BOM).unwrap_or(&raw);
     let request: Value = match serde_json::from_slice(raw) {
         Ok(request @ Value::Object(_)) => request,
         Ok(_) => return bad("the body is not an object".into()),
@@ -590,6 +663,39 @@ mod tests {
     }
 
     #[test]
+    fn an_emptied_variable_is_a_value_here() {
+        let app = App::for_test("", &[("MIOS_A", "a")]);
+        let read = |key, process: Option<&str>| given(&app, key, process.map(OsString::from));
+        assert_eq!(read("MIOS_B", Some("")).as_deref(), Some(""));
+        assert_eq!(read("MIOS_B", None), None);
+        assert_eq!(read("MIOS_A", Some("")).as_deref(), Some("a"));
+        let host = |value| setup(&[("MIOS_OPENCODE_HOST", value)]).unwrap().host;
+        assert_eq!(
+            (host("").as_str(), host("::").as_str()),
+            ("127.0.0.1", "::")
+        );
+        assert_eq!(setup(&[("MIOS_OPENCODE_MODEL", "")]).unwrap().model, "");
+    }
+
+    #[test]
+    fn folders_of_a_path_are_the_pythons() {
+        for (path, folder, above) in [
+            (
+                "/etc/mios/opencode/opencode.json",
+                "/etc/mios/opencode",
+                "/etc/mios",
+            ),
+            ("/etc/mios/opencode/", "/etc/mios/opencode", "/etc/mios"),
+            ("/a//b//c", "/a//b", "/a"),
+            ("/opencode.json", "/", "/"),
+            ("a/b", "a", ""),
+            ("b", "", ""),
+        ] {
+            assert_eq!((dirname(path), dirname(folder)), (folder, above));
+        }
+    }
+
+    #[test]
     fn only_the_configured_selector_passes() {
         let s = setup(&[("MIOS_OPENCODE_MODEL", "model")]).unwrap();
         for good in ["model", "local/model"] {
@@ -631,6 +737,8 @@ mod tests {
         messages.as_array_mut().unwrap().drain(..2);
         assert_eq!(flatten_messages(&messages).unwrap(), turns);
         assert_eq!(flatten_messages(&Value::Null).unwrap(), "");
+        let controls = json!([{"content": "\u{1c}\u{1f}"}, {"content": "x\u{1d}"}]);
+        assert_eq!(flatten_messages(&controls).unwrap(), "User:\nx");
         for bad in [
             json!("text"),
             json!(["text"]),
@@ -657,6 +765,12 @@ mod tests {
         assert_eq!(answer("plain\n", "e"), "plain");
         assert_eq!(answer("", "e\n"), "e");
         assert_eq!(answer("{\"part\": null}", ""), "");
+        let text = |said: &str| event(json!({"type": "text", "text": said}));
+        for end in ["\u{b}", "\u{c}", "\u{1c}", "\u{1e}\u{1f}"] {
+            let two = [text("\u{1c}a"), text("b\u{1f}")].join(end);
+            assert_eq!(answer(&two, ""), "ab", "{end:?}");
+        }
+        assert_eq!(answer("\u{1c}", " e\u{1d}"), "e");
         let cut = r#"{"part":{"type":"text","text":"\\ud83d \ud83d\ude00 \ude00\ud83d end"}}"#;
         assert_eq!(answer(cut, ""), "\\ud83d \u{1f600} \u{fffd}\u{fffd} end");
     }
@@ -791,32 +905,42 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
     }
 
     #[tokio::test]
-    async fn a_run_dies_at_its_limit_and_with_its_caller() {
-        async fn gone(bench: &Bench) {
+    async fn a_run_dies_with_all_it_started_at_its_limit_and_with_its_caller() {
+        // None once it is gone, else its state letter.
+        let state = |pid: &str| {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+            stat.rsplit(") ").next()?.chars().next()
+        };
+        // The second script ends at once and leaves a child that holds its output open.
+        for script in [
+            "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"; wait",
+            "sleep 60 & echo $! >\"$D/child\"; echo $$ >\"$D/pid\"",
+        ] {
+            let bench = Bench::new(script, &[("MIOS_OPENCODE_TIMEOUT_S", "1")]).await;
+            let (status, text) = bench.post("{}", false).await;
+            assert_eq!(status, 500);
+            assert!(
+                text.contains("opencode timed out after 1 seconds"),
+                "{text}"
+            );
+            assert_eq!(state(&bench.seen("pid")), None, "the CLI is waited for");
             let start = Instant::now();
-            loop {
-                let pid = bench.seen("pid");
-                if !pid.is_empty() && !Path::new(&format!("/proc/{}", pid.trim())).exists() {
-                    return;
-                }
-                assert!(start.elapsed().as_secs() < 10, "pid {pid:?} is still there");
+            while !matches!(state(&bench.seen("child")), None | Some('Z')) {
+                assert!(start.elapsed().as_secs() < 10, "the child is still there");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+
+            let bench = Bench::new(script, &[]).await;
+            let call = tokio::time::timeout(Duration::from_millis(1500), bench.post("{}", false));
+            assert!(call.await.is_err());
+            let start = Instant::now();
+            while state(&bench.seen("pid")).is_some()
+                || !matches!(state(&bench.seen("child")), None | Some('Z'))
+            {
+                assert!(start.elapsed().as_secs() < 10, "a process is still there");
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
-        let script = "echo $$ >\"$D/pid\"; exec sleep 60";
-        let bench = Bench::new(script, &[("MIOS_OPENCODE_TIMEOUT_S", "1")]).await;
-        let (status, text) = bench.post("{}", false).await;
-        assert_eq!(status, 500);
-        assert!(
-            text.contains("opencode timed out after 1 seconds"),
-            "{text}"
-        );
-        gone(&bench).await;
-
-        let bench = Bench::new(script, &[]).await;
-        let call = tokio::time::timeout(Duration::from_millis(1500), bench.post("{}", false));
-        assert!(call.await.is_err());
-        gone(&bench).await;
     }
 
     #[tokio::test]
@@ -832,7 +956,9 @@ printf '{"part":{"type":"text","text":"'; printf 'é%.0s' $(seq 600); echo '"}}'
                 lane.0.push((request.uri().to_string(), auth));
                 let to = [("location", "http://127.0.0.1:9/no-redirect")];
                 let status = StatusCode::from_u16(lane.1).unwrap();
-                (status, to, lane.2.to_string()).into_response()
+                // Every second answer starts with a byte order mark, which is no fault.
+                let mark = ["", "\u{feff}"][(lane.0.len() + 1) % 2];
+                (status, to, format!("{mark}{}", lane.2)).into_response()
             }),
         )
         .await;

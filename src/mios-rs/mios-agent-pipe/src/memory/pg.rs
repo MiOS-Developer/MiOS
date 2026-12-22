@@ -434,7 +434,12 @@ impl<'a> FromSql<'a> for Cell {
             Type::FLOAT4 => f32::from_sql(kind, raw)?.to_string().parse::<f64>()?.into(),
             Type::FLOAT8 => f64::from_sql(kind, raw)?.into(),
             Type::NUMERIC => numeric(raw).ok_or("a numeric that cannot be read")?,
-            Type::JSON | Type::JSONB => Value::from_sql(kind, raw)?,
+            // Numbers and nesting have no limit there but do here: such a value stays text, or its row would make the
+            // whole statement fail, and the database count as down, for as long as it exists.
+            Type::JSON | Type::JSONB => Value::from_sql(kind, raw).or_else(|_| {
+                let text = raw.get(usize::from(*kind == Type::JSONB)..);
+                std::str::from_utf8(text.unwrap_or_default()).map(Value::from)
+            })?,
             Type::UUID => uuid(raw).into(),
             Type::DATE => chrono::NaiveDate::from_sql(kind, raw)?.to_string().into(),
             Type::TIME => chrono::NaiveTime::from_sql(kind, raw)?
@@ -1425,6 +1430,19 @@ mod tests {
             .contains("emb_version"));
         options.table = "a b";
         assert!(build_recall(&options, 5, &[]).is_err());
+    }
+
+    #[test]
+    fn json_beyond_the_limits_of_this_program_stays_text() {
+        let read = |kind, text: &str| Cell::from_sql(&kind, text.as_bytes()).map(|cell| cell.0);
+        assert_eq!(read(Type::JSONB, "\u{1}[1.5]").unwrap(), json!([1.5]));
+        let number = "9".repeat(400);
+        let nested = "[".repeat(200) + &"]".repeat(200);
+        for text in [number, nested] {
+            let stored = format!("\u{1}{text}");
+            assert_eq!(read(Type::JSONB, &stored).unwrap(), json!(text));
+            assert_eq!(read(Type::JSON, &text).unwrap(), json!(text));
+        }
     }
 
     #[test]
