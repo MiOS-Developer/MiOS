@@ -19,7 +19,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, Mutex},
+    sync::{atomic::AtomicBool, Arc, Mutex},
     thread::{self, Thread},
     time::{Duration, Instant},
 };
@@ -717,7 +717,7 @@ impl Federation {
     }
     /// One call of a member's own tool, starting the member if needed: its result, or why there is none.
     pub fn ask(&self, member: &Member, tool: &str, args: &Json) -> Res<Json> {
-        self.converse(member, tool, args)
+        self.converse(member, tool, args, &AtomicBool::new(false))
             .map_or_else(|| fail("not running"), |(_, result)| result)
     }
     fn converse(
@@ -725,6 +725,7 @@ impl Federation {
         member: &Member,
         tool: &str,
         args: &Json,
+        cancelled: &AtomicBool,
     ) -> Option<(Arc<Client>, Res<Json>)> {
         self.ensure(member);
         let client = {
@@ -733,15 +734,16 @@ impl Federation {
             state.inflight += 1;
             client
         };
-        let result = client.call_tool(tool, args, Some(self.policy.call));
+        let result = client.call_tool_until(tool, args, Some(self.policy.call), cancelled);
         let mut state = lock(&member.state);
         state.inflight -= 1;
         state.last_used = Some(Instant::now());
         drop(state);
         Some((client, result))
     }
-    /// A tool result for a routed NAME. Any failed call ends its server, which may have died or hung.
-    pub fn call(&self, name: &str, args: &Json) -> Json {
+    /// A tool result for a routed NAME. Any failed call ends its server, which may have died or hung; one that ends
+    /// because CANCELLED was set says nothing about its server.
+    pub fn call(&self, name: &str, args: &Json, cancelled: &AtomicBool) -> Json {
         let refuse = |text: String| {
             let content = arr![obj! { "type" => "text", "text" => text }];
             obj! { "content" => content, "isError" => true }
@@ -753,7 +755,7 @@ impl Federation {
             return refuse(format!("{name} is not a federated tool"));
         };
         let label = &member.spec.label;
-        match self.converse(member, &upstream, args) {
+        match self.converse(member, &upstream, args, cancelled) {
             None => {
                 let state = lock(&member.state);
                 let why = state.error.as_deref().unwrap_or("not running");
@@ -763,6 +765,7 @@ impl Federation {
                 lock(&member.state).failures = 0;
                 result
             }
+            Some((_, Err(Fail::Blocked(why)))) => refuse(why),
             Some((client, Err(error))) => {
                 let _gate = lock(&member.gate);
                 let mut state = lock(&member.state);
@@ -913,7 +916,7 @@ done
         fs::read_to_string(dir.join("mark")).map_or(0, |text| text.lines().count())
     }
     fn say(federation: &Federation, name: &str) -> String {
-        let result = federation.call(name, &obj! {});
+        let result = federation.call(name, &obj! {}, &AtomicBool::new(false));
         result.list("content")[0].s("text").to_owned()
     }
     fn first(federation: &Federation) -> Json {
@@ -1133,7 +1136,7 @@ e = { enabled = "yes" }
                 "Fix MCP call failed: Connection closed"
             );
         }
-        let refused = door.call("fx_pid", &obj! {});
+        let refused = door.call("fx_pid", &obj! {}, &AtomicBool::new(false));
         assert!(refused.is_true("isError"));
         assert_eq!(
             refused.list("content")[0].s("text"),

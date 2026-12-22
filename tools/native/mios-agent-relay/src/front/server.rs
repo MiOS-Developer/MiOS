@@ -398,7 +398,7 @@ impl Handler for App {
                 self.list_tools(ctx)?;
             }
             if members.owns(name) {
-                return Ok(members.call(name, &args));
+                return Ok(members.call(name, &args, &ctx.cancelled));
             }
         }
         if name == "translate_frames" {

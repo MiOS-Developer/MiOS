@@ -10,6 +10,7 @@ use std::{
     os::unix::process::CommandExt,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
         mpsc::{
             channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError,
         },
@@ -36,6 +37,9 @@ const FLUSH: Duration = Duration::from_millis(500);
 /// How long each step of the shutdown waits: stdin closed, SIGTERM, SIGKILL.
 const GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
+/// How often a waiting call looks whether it was cancelled.
+const WATCH: Duration = Duration::from_millis(50);
+const CANCELLED: &str = "Request cancelled";
 
 /// One connected child server. Calls may run from several threads at once.
 pub struct Client {
@@ -144,11 +148,23 @@ impl Client {
     }
     /// A CallToolResult. Fail::Timeout when no answer came in time (the call is cancelled upstream).
     pub fn call_tool(&self, name: &str, arguments: &Json, timeout: Option<Duration>) -> Res<Json> {
+        self.call_tool_until(name, arguments, timeout, &AtomicBool::new(false))
+    }
+    /// `call_tool`, given up as Fail::Blocked once CANCELLED is set; the server is told to stop.
+    pub fn call_tool_until(
+        &self,
+        name: &str,
+        arguments: &Json,
+        timeout: Option<Duration>,
+        cancelled: &AtomicBool,
+    ) -> Res<Json> {
         let mut params = obj! { "name" => name };
         if *arguments != Json::Null {
             params.put("arguments", arguments);
         }
-        let raw = self.wire.request("tools/call", params, timeout)?;
+        let raw = self
+            .wire
+            .request_until("tools/call", params, timeout, cancelled)?;
         let Some(mut result) = fit(&raw, "result") else {
             return fail(format!("the server's result for tool {name} is not valid"));
         };
@@ -236,6 +252,19 @@ impl Drop for Client {
 impl Wire {
     /// The result object of one request.
     fn request(&self, method: &str, params: Json, timeout: Option<Duration>) -> Res<Json> {
+        self.request_until(method, params, timeout, &AtomicBool::new(false))
+    }
+    /// `request`, given up once CANCELLED is set.
+    fn request_until(
+        &self,
+        method: &str,
+        params: Json,
+        timeout: Option<Duration>,
+        cancelled: &AtomicBool,
+    ) -> Res<Json> {
+        if cancelled.load(SeqCst) {
+            return blocked(CANCELLED);
+        }
         let end = timeout.and_then(|limit| Instant::now().checked_add(limit));
         let (sender, answer) = channel();
         let id = {
@@ -253,31 +282,33 @@ impl Wire {
             message.put("params", params);
         }
         let sent = self.send(&message, end);
-        let outcome = match end {
-            None => answer.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(end) => answer.recv_timeout(end.saturating_duration_since(Instant::now())),
-        };
-        match outcome {
-            Ok(outcome) => outcome,
-            Err(RecvTimeoutError::Disconnected) => fail("Connection closed"),
-            Err(RecvTimeoutError::Timeout) => {
-                lock(&self.state).waiting.remove(&id);
-                // The protocol forbids cancelling initialize, and a request the server never got.
-                if sent && method != "initialize" {
-                    let reason = format!(
-                        "timed out after {}s",
-                        timeout.unwrap_or_default().as_secs_f64()
-                    );
-                    let notice = obj! {
-                        "jsonrpc" => "2.0",
-                        "method" => "notifications/cancelled",
-                        "params" => obj! { "requestId" => id, "reason" => reason },
-                    };
-                    self.send(&notice, Some(Instant::now() + FLUSH));
+        let limit = timeout.unwrap_or_default().as_secs_f64();
+        let (reason, failure) = loop {
+            let left = end.map(|end| end.saturating_duration_since(Instant::now()));
+            match answer.recv_timeout(left.map_or(WATCH, |left| left.min(WATCH))) {
+                Ok(outcome) => return outcome,
+                Err(RecvTimeoutError::Disconnected) => return fail("Connection closed"),
+                Err(RecvTimeoutError::Timeout) if cancelled.load(SeqCst) => {
+                    break ("caller cancelled".into(), Fail::Blocked(CANCELLED.into()));
                 }
-                Err(Fail::Timeout(format!("Request '{method}' timed out")))
+                Err(RecvTimeoutError::Timeout) if left.is_some_and(|left| left <= WATCH) => {
+                    let text = format!("Request '{method}' timed out");
+                    break (format!("timed out after {limit}s"), Fail::Timeout(text));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
             }
+        };
+        lock(&self.state).waiting.remove(&id);
+        // The protocol forbids cancelling initialize, and a request the server never got.
+        if sent && method != "initialize" {
+            let notice = obj! {
+                "jsonrpc" => "2.0",
+                "method" => "notifications/cancelled",
+                "params" => obj! { "requestId" => id, "reason" => reason },
+            };
+            self.send(&notice, Some(Instant::now() + FLUSH));
         }
+        Err(failure)
     }
     /// One valid page of tools/list.
     fn page(&self, params: Json, timeout: Option<Duration>) -> Res<Json> {
@@ -914,6 +945,32 @@ done"#
         assert_eq!(said("exit"), "Connection closed");
         assert_eq!(said("err"), "Connection closed");
         assert!(!client.alive());
+    }
+
+    #[test]
+    fn a_cancelled_call_is_withdrawn() {
+        let client = connect(
+            r#"
+  *cancelled*) seen=$line ;;
+  *'"name":"seen"'*) ok "{\"content\":[],\"structuredContent\":$seen}" ;;"#,
+        );
+        let mark = AtomicBool::new(false);
+        let begun = Instant::now();
+        thread::scope(|scope| {
+            let silent =
+                scope.spawn(|| client.call_tool_until("silent", &obj! {}, Some(LIMIT), &mark));
+            thread::sleep(SECOND / 5);
+            mark.store(true, SeqCst);
+            assert_eq!(silent.join().unwrap(), blocked(CANCELLED));
+        });
+        assert!(begun.elapsed() < SECOND * 2);
+        let seen = call(&client, "seen").unwrap();
+        let reason = seen.at("structuredContent.params.reason");
+        assert_eq!(reason.and_then(Json::as_str), Some("caller cancelled"));
+        // One that was cancelled before it began is never sent.
+        let late = client.call_tool_until("exit", &obj! {}, Some(LIMIT), &mark);
+        assert_eq!(late, blocked(CANCELLED));
+        assert!(client.alive());
     }
 
     #[test]
