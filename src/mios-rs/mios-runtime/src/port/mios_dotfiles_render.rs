@@ -1881,4 +1881,57 @@ chrome = { scope = 'term', props = 'left' }"#;
             ]
         );
     }
+
+    #[test]
+    fn from_test_trust_refresh_scope() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let ssot = fs::read_to_string(format!("{root}/usr/share/mios/mios.toml")).unwrap();
+        let mut vendor: Value = ssot.parse().unwrap();
+        let bound = |end: usize| at(&vendor, "accounts.people.uids")?.get(end)?.as_integer();
+        let (first, last) = (bound(0).unwrap(), bound(1).unwrap());
+        let apps = at(&vendor, "security.fapolicyd_apps").unwrap().clone();
+        let mut rules = |users: String| -> Vec<String> {
+            let table = vendor.as_table_mut().unwrap();
+            table.insert("users".into(), users.parse().unwrap());
+            let rules = Render::new(root.into(), vendor.clone())
+                .unwrap()
+                .home_app_rules()
+                .unwrap();
+            rules.lines().map(Into::into).collect()
+        };
+        // Without people only the owner's rules are left, one for each folder.
+        let owner = rules(String::new());
+        assert_eq!(owner.len(), strings(&apps, "folders").count());
+        assert!(owner.iter().all(|rule| rule.contains(" uid=1000 ")));
+        for (uid, entry, runs) in [
+            (first, "os = [\"linux\"]", true),
+            (last, "os = [\"linux\"]", true),
+            (first + 1, "os = [\"linux\"]\nenabled = false", false),
+            (last, "os = []", false),
+        ] {
+            // The second person must never show up in the first one's rules.
+            let other = first + 2;
+            let all = rules(format!(
+                "[ann]\nuid = {uid}\n{entry}\n[bob]\nuid = {other}\nos = [\"linux\"]"
+            ));
+            let of = |uid: i64| -> Vec<&String> {
+                let start = format!("allow perm=execute uid={uid} : path=");
+                all.iter().filter(|rule| rule.starts_with(&start)).collect()
+            };
+            assert_eq!(of(1000), owner.iter().collect::<Vec<_>>(), "{entry}");
+            let folders = if runs { owner.len() } else { 0 };
+            assert_eq!(of(uid).len(), folders, "{entry}");
+            assert_eq!(all.len(), 2 * owner.len() + folders, "{entry}");
+            for (uid, name) in [(uid, "ann"), (other, "bob")] {
+                for rule in of(uid) {
+                    let globs = rule.split_once(" : path=").unwrap().1;
+                    assert!(
+                        globs.split(',').all(|glob| strings(&apps, "homes")
+                            .any(|home| glob.starts_with(&format!("glob:{home}/{name}/")))),
+                        "{rule}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -65,12 +65,12 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 
 | Status | Records |
 |---|---|
-| pending | 1806 |
-| in_progress | 78 |
-| completed | 1944 |
+| pending | 1821 |
+| in_progress | 82 |
+| completed | 1933 |
 | incomplete | 20 |
 | cancelled | 25 |
-| total | 3873 |
+| total | 3881 |
 
 48 record(s) carry at least one override.
 
@@ -601,7 +601,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2883` Automated rootless container I/O throughput (10x speedup) and UID mapping test suite -- pending · P2 · size S · depends_on task_2882
 - `task_2904` GPU-accelerated terminal configuration and Wayland zero-copy DMA-BUF presentation manager -- pending · P1 · size M · depends_on task_2903
 - `task_2905` Automated terminal glyph rendering throughput and sub-5ms keystroke latency test suite -- pending · P2 · size S · depends_on task_2904
-- `task_2918` Declarative Netavark network isolation and rootless nftables firewall manager -- pending · P1 · size M · depends_on task_2917
+- `task_2918` Declarative Netavark network isolation and rootless nftables firewall manager -- in_progress · P1 · size M · depends_on task_2917
 - `task_2919` Automated container network isolation, lateral traversal block, and port audit test suite -- pending · P2 · size S · depends_on task_2918
 - `task_2954` Hyprland + Quickshell native desktop environment and direct DRM scanout manager -- pending · P1 · size M · depends_on task_2953
 - `task_2955` Cross-platform MiOS Living Wallpaper engine and reactive state shader daemon -- pending · P1 · size M · depends_on task_2954
@@ -942,7 +942,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2533` MiOS-Cat tri-launcher single-owner consolidation and partition staging -- completed · P1 · size M · depends_on task_2532
 - `task_2614` MiOS-Cat USB partition formatter supporting hybrid GPT/MBR and multi-OS boot -- completed · P1 · size M · depends_on task_2533
 - `task_2622` USB flash drive write verification with SHA-256 block hash validation -- completed · P2 · size S · depends_on task_2621
-- `task_2626` Portable drive LUKS2 FIDO2 token enrollment helper -- completed · P1 · size M · depends_on task_2625
+- `task_2626` Portable drive LUKS2 FIDO2 token enrollment helper -- pending · P1 · size M · depends_on task_2625
 
 ## WS-CATFLAT
 
@@ -3500,6 +3500,19 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_1061` Make the AI plane degrade-open QUIETLY: rate-limit the embed-failure log and give every AI unit a restart policy -- completed · P1 · size M
 - `task_1063` Make `mios-ai-firstboot` honor its sentinel so it stops re-provisioning on every boot -- completed · P1 · size M
 
+## WS-RUSTFEW
+
+### No epic
+
+- `task_3874` Fold agent-pipe's Rust tests into one or two per module -- pending · P1 · size L
+- `task_3875` Merge agent-pipe's modules by area with the same addresses -- pending · P1 · size XL · depends_on task_3874
+- `task_3876` Keep one copy of each shared Rust helper -- pending · P1 · size L
+- `task_3877` Fold 57 Rust crates into the 12 kept programs and a few shared libraries -- pending · P1 · size XL · depends_on task_3876
+- `task_3878` Fold the tests of the other Rust programs into one or two per module -- pending · P2 · size XL
+- `task_3879` Replace the 946 single-task test scripts with module-based suites -- pending · P2 · size XL · depends_on task_3878
+- `task_3880` Run all repo checks as one table in mios-gate -- pending · P2 · size L
+- `task_3881` Read mios.toml at most once per command -- pending · P2 · size M
+
 ## WS-SBOM
 
 ### No epic
@@ -3551,7 +3564,7 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2156` Add a CI determinism job that bakes twice and diffs the resulting image manifests -- pending · P3 · size L
 - `task_2511` SBOM records exist but are not verified against the image -- pending · P2 · size M · depends_on task_2483
 - `task_2512` Image references carry latest intent with no staleness check -- pending · P2 · size S · depends_on task_2511
-- `task_2605` SLSA Level 3 provenance generator in GitHub Actions and Forgejo CI -- completed · P2 · size M · depends_on task_2604
+- `task_2605` SLSA Level 3 provenance generator in GitHub Actions and Forgejo CI -- pending · P2 · size M · depends_on task_2604
 - `task_3293` Supply-chain + boot hardening as compiled/gated policy (SLSA/cosign/signed-UKI/SBOM/cargo-deny) **[P1/P2]** (-> task_2118..task_2156, 39 tasks) -- pending
 
 ## WS-SCHED
@@ -3702,19 +3715,19 @@ Each line between the markers that starts with `{` is one override: a JSON objec
 - `task_2554` MCP server sandboxing using isolated bubblewrap and unshare namespaces -- completed · P1 · size M · depends_on task_2553
 - `task_2555` Interactive human-in-the-loop permission escalation prompts on destructive MCP tool calls -- completed · P1 · size S · depends_on task_2554
 - `task_2582` Encrypted volume key rotation service for LUKS2 and dm-crypt Ceph OSD drives -- pending · P1 · size M · depends_on task_2581
-- `task_2602` UKI signing key generation and TPM2 NV index enrollment script -- completed · P1 · size M · depends_on task_2530
-- `task_2603` Composefs manifest signature verification against hardware PCR measurements -- completed · P1 · size M · depends_on task_2602
-- `task_2604` Cosign container image signature verification during bootc upgrade -- completed · P1 · size M · depends_on task_2603
-- `task_2606` Automated vulnerability scanner for layered RPM packages using Grype -- completed · P2 · size M · depends_on task_2605
-- `task_2607` SELinux custom policy module for rootless Podman AI sidecar isolation -- completed · P1 · size M · depends_on task_2606
+- `task_2602` UKI signing key generation and TPM2 NV index enrollment script -- pending · P1 · size M · depends_on task_2530
+- `task_2603` Composefs manifest signature verification against hardware PCR measurements -- pending · P1 · size M · depends_on task_2602
+- `task_2604` Cosign container image signature verification during bootc upgrade -- pending · P1 · size M · depends_on task_2603
+- `task_2606` Automated vulnerability scanner for layered RPM packages using Grype -- pending · P2 · size M · depends_on task_2605
+- `task_2607` SELinux custom policy module for rootless Podman AI sidecar isolation -- pending · P1 · size M · depends_on task_2606
 - `task_2608` Auditd rule generator monitoring /etc/mios/ and /usr/share/mios/ modifications -- completed · P2 · size S · depends_on task_2607
 - `task_2609` Kernel lockdown enforcement probe in greenboot pre-flight test suite -- completed · P1 · size S · depends_on task_2608
-- `task_2610` Zero-trust network segmentation policies for inter-container communication -- completed · P1 · size M · depends_on task_2609
-- `task_2611` Cryptographic attestation generator verifying host image integrity to remote peers -- completed · P1 · size M · depends_on task_2610
-- `task_2612` Automated emergency rollback trigger on repeated kernel panics -- completed · P1 · size S · depends_on task_2611
-- `task_2613` Memory sanitization on container termination preventing VRAM residual data leaks -- completed · P2 · size S · depends_on task_2612
+- `task_2610` Zero-trust network segmentation policies for inter-container communication -- in_progress · P1 · size M · depends_on task_2609
+- `task_2611` Cryptographic attestation generator verifying host image integrity to remote peers -- pending · P1 · size M · depends_on task_2610
+- `task_2612` Automated emergency rollback trigger on repeated kernel panics -- pending · P1 · size S · depends_on task_2611
+- `task_2613` Memory sanitization on container termination preventing VRAM residual data leaks -- in_progress · P2 · size S · depends_on task_2612
 - `task_2655` POSIX ACL and user namespace validator in greenboot pre-flight checks -- pending · P2 · size S · depends_on task_2654
-- `task_2656` Declarative nftables inter-container firewall rule generator -- pending · P1 · size M · depends_on task_2655
+- `task_2656` Declarative nftables inter-container firewall rule generator -- in_progress · P1 · size M · depends_on task_2655
 - `task_2657` Container bridge lateral movement penetration test in CI test suites -- pending · P2 · size S · depends_on task_2656
 - `task_2670` TPM 2.0 PCR 7/11 systemd-creds automated secret sealing and enrollment script -- pending · P1 · size M · depends_on task_2669
 - `task_2671` Offline split-key emergency recovery and TPM unseal failure test suite -- pending · P2 · size M · depends_on task_2670

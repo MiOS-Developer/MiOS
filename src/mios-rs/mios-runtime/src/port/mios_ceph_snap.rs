@@ -539,25 +539,45 @@ mod tests {
         perform(&parse(action.0, action.1, &args[1..])?.unwrap())
     }
 
+    fn sorted(dir: &Path) -> Vec<OsString> {
+        let mut names = entries(dir).unwrap();
+        names.sort();
+        names
+    }
+
     #[test]
-    fn a_rollback_restores_content_modes_times_and_attributes() {
+    fn a_volume_is_snapshotted_rolled_back_listed_and_pruned() {
         let dir = tempfile::tempdir().unwrap();
         let (root, volume) = (dir.path(), dir.path().to_str().unwrap());
+        let snaps = root.join(".snap");
+        for (action, want) in [
+            ("list", "[]"),
+            ("prune", "{\n  \"pruned\": 0,\n  \"remaining\": 0\n}"),
+        ] {
+            let shown = call(&[action, volume, "--json"]).unwrap();
+            assert_eq!(shown, want, "{action} without snapshots");
+        }
+
+        // A rollback restores content, mode, times and attributes.
         fs::create_dir(root.join("d")).unwrap();
         let file = root.join("d/x");
         fs::write(&file, "old").unwrap();
-        let tagged = std::process::Command::new("python3")
-            .args([
-                "-c",
-                "import os,sys; os.setxattr(sys.argv[1],'user.k',b'v')",
-            ])
-            .arg(&file)
-            .status()
-            .is_ok_and(|s| s.success());
+        let (path, key) = (
+            CString::new(file.as_os_str().as_bytes()).unwrap(),
+            c"user.k".as_ptr(),
+        );
+        // Not every filesystem takes attributes.
+        let tagged =
+            unsafe { libc::lsetxattr(path.as_ptr(), key, c"v".as_ptr().cast(), 1, 0) } == 0;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
         symlink("nowhere", root.join("d/dangling")).unwrap();
         symlink("d/x", root.join("top")).unwrap();
-        let before = fs::metadata(&file).unwrap();
+        let state = || {
+            let meta = fs::metadata(&file).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            (text, meta.mode(), meta.mtime(), meta.mtime_nsec())
+        };
+        let before = state();
         call(&["create", volume, "--name", "s1"]).unwrap();
         fs::remove_file(&file).unwrap();
         fs::write(&file, "new").unwrap();
@@ -568,102 +588,73 @@ mod tests {
             shown.get("status").and_then(Json::as_str),
             Some("rolled_back")
         );
-        let after = fs::metadata(&file).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "old");
-        assert_eq!(
-            (after.mode(), after.mtime(), after.mtime_nsec()),
-            (before.mode(), before.mtime(), before.mtime_nsec())
-        );
+        assert_eq!(state(), before);
         assert_eq!(
             fs::read_link(root.join("d/dangling")).unwrap(),
             Path::new("nowhere")
         );
-        // The top level follows links, as the tool always did.
+        // The top level follows links.
         assert!(!root.join("top").is_symlink());
         if tagged {
-            let path = CString::new(file.as_os_str().as_bytes()).unwrap();
             let mut value = [0_u8; 4];
-            let got = unsafe {
-                libc::lgetxattr(
-                    path.as_ptr(),
-                    c"user.k".as_ptr(),
-                    value.as_mut_ptr().cast(),
-                    4,
-                )
-            };
+            let got = unsafe { libc::lgetxattr(path.as_ptr(), key, value.as_mut_ptr().cast(), 4) };
             assert_eq!((got, value[0]), (1, b'v'));
         }
-        let mut left = entries(root).unwrap();
-        left.sort();
-        assert_eq!(left, [".snap", "d", "top"]);
-    }
+        assert_eq!(sorted(root), [".snap", "d", "top"]);
 
-    #[test]
-    fn list_and_prune_answer_as_the_python_did() {
-        let dir = tempfile::tempdir().unwrap();
-        let volume = dir.path().to_str().unwrap();
-        assert_eq!(call(&["list", volume, "--json"]).unwrap(), "[]");
-        assert_eq!(
-            call(&["prune", volume, "--json"]).unwrap(),
-            "{\n  \"pruned\": 0,\n  \"remaining\": 0\n}"
-        );
-        let snaps = dir.path().join(".snap");
-        for name in ["p1", "p2", "p3"] {
-            fs::create_dir_all(snaps.join(name)).unwrap();
+        // Failures are reported and keep the data.
+        fs::write(snaps.join("file"), "").unwrap();
+        symlink("none", root.join("dangling")).unwrap();
+        let absent = format!("{volume}/none");
+        for (args, want) in [
+            (
+                ["rollback", volume, "--name", "ghost"],
+                format!("Snapshot 'ghost' not found at {volume}/.snap/ghost"),
+            ),
+            (
+                ["rollback", volume, "--name", "file"],
+                format!("{volume}/.snap/file: Not a directory (os error 20)"),
+            ),
+            (
+                ["create", &absent, "--name", "s"],
+                format!("Target volume path does not exist: {absent}"),
+            ),
+            (
+                ["create", volume, "--name", "s"],
+                format!("{volume}/dangling: No such file or directory (os error 2)"),
+            ),
+        ] {
+            assert_eq!(call(&args).unwrap_err().to_string(), want, "{args:?}");
         }
-        fs::write(snaps.join(".p1.meta.json"), r#"{"created_at": "then"}"#).unwrap();
-        fs::write(snaps.join(".p2.meta.json"), "{bad").unwrap();
-        fs::write(snaps.join(".p3.meta.json"), r#"{"created_at": null}"#).unwrap();
+        assert_eq!(sorted(root), [".snap", "d", "dangling", "top"]);
+        assert!(!snaps.join(".s.meta.json").exists());
+
+        fs::remove_dir_all(&snaps).unwrap();
+        for (name, meta) in [
+            ("p1", r#"{"created_at": "then"}"#),
+            ("p2", "{bad"),
+            ("p3", r#"{"created_at": null}"#),
+        ] {
+            fs::create_dir_all(snaps.join(name)).unwrap();
+            fs::write(snaps.join(format!(".{name}.meta.json")), meta).unwrap();
+        }
         fs::create_dir(snaps.join("p1/deep")).unwrap();
-        symlink(dir.path(), snaps.join("p1/deep/out")).unwrap();
-        symlink(dir.path(), snaps.join("a-link")).unwrap();
+        symlink(root, snaps.join("p1/deep/out")).unwrap();
+        symlink(root, snaps.join("a-link")).unwrap();
         assert_eq!(
             call(&["list", volume]).unwrap(),
             format!("[mios-ceph-snap] Found 4 snapshots for {volume}:\n  - a-link (created: )\n  - p1 (created: then)\n  - p2 (created: )\n  - p3 (created: None)")
         );
+        let keep_one = ["--hourly", "-1", "--daily=1", "--weekly", "0"];
         assert_eq!(
-            call(&[
-                "prune",
-                volume,
-                "--hourly",
-                "-1",
-                "--daily=1",
-                "--weekly",
-                "0"
-            ])
-            .unwrap(),
+            call(&[&["prune", volume][..], &keep_one].concat()).unwrap(),
             "[mios-ceph-snap] Pruned 3 snapshots, 2 remaining"
         );
-        let mut left = entries(&snaps).unwrap();
-        left.sort();
-        assert_eq!(left, [".p3.meta.json", "a-link", "p3"]);
+        assert_eq!(sorted(&snaps), [".p3.meta.json", "a-link", "p3"]);
     }
 
     #[test]
-    fn failures_are_reported_and_keep_the_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let (root, volume) = (dir.path(), dir.path().to_str().unwrap());
-        fs::write(root.join("a"), "a").unwrap();
-        assert!(call(&["rollback", volume, "--name", "ghost"]).is_err());
-        assert!(call(&["create", &format!("{volume}/none")]).is_err());
-        fs::create_dir_all(root.join(".snap")).unwrap();
-        fs::write(root.join(".snap/file"), "").unwrap();
-        assert!(call(&["rollback", volume, "--name", "file"]).is_err());
-        assert_eq!(entries(root).unwrap().len(), 2);
-        symlink("none", root.join("dangling")).unwrap();
-        assert!(call(&["create", volume, "--name", "s"]).is_err());
-        assert!(!root.join(".snap/.s.meta.json").exists());
-    }
-
-    #[test]
-    fn an_inline_value_may_hold_spaces() {
-        let args = ["v", "--na=two words"].map(str::to_owned);
-        let request = parse("create", ACTIONS[0].1, &args).unwrap().unwrap();
-        assert_eq!(request.name.as_deref(), Some("two words"));
-    }
-
-    #[test]
-    fn usage_errors_exit_two() {
+    fn the_command_line_is_checked() {
         for (args, status) in [
             (&["bogus"][..], 2),
             (&["rollback", "v"], 2),
@@ -677,5 +668,8 @@ mod tests {
             let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
             assert_eq!(main(&args), status, "{args:?}");
         }
+        let args = ["v", "--na=two words"].map(str::to_owned);
+        let request = parse("create", ACTIONS[0].1, &args).unwrap().unwrap();
+        assert_eq!(request.name.as_deref(), Some("two words"));
     }
 }

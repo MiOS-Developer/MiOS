@@ -62,6 +62,14 @@ fn owner_session(loginuid: &str, session: &str) -> Result<(), String> {
     )
 }
 
+/// Err when the password would not be typed: a pipe would do for reading, so it is refused here.
+fn at_a_terminal(input: &impl IsTerminal, output: &impl IsTerminal) -> Result<(), String> {
+    check(
+        input.is_terminal() && output.is_terminal(),
+        "only typed at a terminal: a password from a pipe or a file is one someone else wrote down",
+    )
+}
+
 fn logind_session(id: &str) -> String {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return String::new();
@@ -142,6 +150,11 @@ fn query(sql: &str, params: &[&str]) -> Option<String> {
     (done.code == 0)
         .then(|| String::from_utf8(done.stdout).ok())
         .flatten()
+}
+
+/// Writes the hash once: false when the person has a password by now, or the database did not take it.
+fn save(name: &str, hashed: &str, query: impl FnOnce(&str, &[&str]) -> Option<String>) -> bool {
+    query(SQL_SAVE, &[hashed, name]).is_some_and(|saved| saved.trim() == name)
 }
 
 /// One line from `tty`; Err when `stop` has a signal waiting first.
@@ -271,11 +284,7 @@ fn first_password(name: &str) -> Result<bool, String> {
         unsafe { libc::geteuid() } == 0,
         "mios-first-password writes the login database: run it with sudo, from your own desktop",
     )?;
-    // A pipe would do for reading, so it is refused here.
-    check(
-        io::stdin().is_terminal() && io::stdout().is_terminal(),
-        "only typed at a terminal: a password from a pipe or a file is one someone else wrote down",
-    )?;
+    at_a_terminal(&io::stdin(), &io::stdout())?;
     let read = |path| std::fs::read_to_string(path).unwrap_or_default();
     let session = logind_session(read("/proc/self/sessionid").trim());
     owner_session(read("/proc/self/loginuid").trim(), &session)?;
@@ -306,9 +315,8 @@ fn first_password(name: &str) -> Result<bool, String> {
             continue;
         }
         let hashed = mios_credentials::sha512_crypt(&first).map_err(|e| e.to_string())?;
-        let saved = query(SQL_SAVE, &[&hashed, name]);
         check(
-            saved.is_some_and(|saved| saved.trim() == name),
+            save(name, &hashed, query),
             format!("The login database did not take it (did {name} get a password meanwhile?)"),
         )?;
         let _ = writeln!(
@@ -348,35 +356,32 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const DESK: &str = "Uid=1000\nRemote=no\nActive=yes\nLockedHint=no\nType=wayland\nClass=user\n";
-
     #[test]
-    fn only_the_owners_own_unlocked_desktop() {
-        assert_eq!(owner_session("1000", DESK), Ok(()));
-        let x11 = DESK.replace("wayland", "x11");
-        assert_eq!(owner_session("1000", &x11), Ok(()));
-        for (from, to) in [
-            ("Remote=no", "Remote=yes"),
-            ("wayland", "tty"),
-            ("LockedHint=no", "LockedHint=yes"),
-            ("Active=yes", "Active=no"),
-            ("Uid=1000", "Uid=2000"),
-            ("Class=user", "Class=greeter"),
-            ("Type=wayland\n", ""),
+    fn a_first_password_is_for_a_declared_person_at_the_owners_desktop() {
+        const DESK: &str =
+            "Uid=1000\nRemote=no\nActive=yes\nLockedHint=no\nType=wayland\nClass=user\n";
+        for (from, to, fits) in [
+            ("", "", true),
+            ("wayland", "x11", true),
+            ("Remote=no", "Remote=yes", false),
+            ("wayland", "tty", false),
+            ("LockedHint=no", "LockedHint=yes", false),
+            ("Active=yes", "Active=no", false),
+            ("Uid=1000", "Uid=2000", false),
+            ("Class=user", "Class=greeter", false),
+            ("Type=wayland\n", "", false),
+            (DESK, "", false),
         ] {
-            assert!(
-                owner_session("1000", &DESK.replace(from, to)).is_err(),
-                "{to}"
-            );
+            let answer = owner_session("1000", &DESK.replace(from, to));
+            assert_eq!(answer.is_ok(), fits, "{from:?} -> {to:?}");
         }
-        assert!(owner_session("1000", "").is_err());
-        let why = owner_session("4294967295", DESK).unwrap_err();
-        assert!(why.starts_with("only the owner"), "{why}");
+        let other = DESK.replace("Uid=1000", "Uid=2000");
+        for (loginuid, session) in [("4294967295", DESK), ("2000", other.as_str())] {
+            let why = owner_session(loginuid, session).unwrap_err();
+            assert!(why.starts_with("only the owner"), "{loginuid}: {why}");
+        }
         assert_eq!(logind_session("1; true"), "");
-    }
 
-    #[test]
-    fn once_and_only_for_a_declared_person() {
         let data: Value = toml::from_str(
             r#"
             [identity]
@@ -400,91 +405,89 @@ mod tests {
             "#,
         )
         .unwrap();
-        let ask = |name: &str, state: Option<&str>| {
-            may_set(name, &data, "here", || Json::parse(state?).ok())
-        };
         let ready = Some(r#"[{"first": true, "enabled": true}]"#);
-        assert_eq!(ask("gaboo", ready), Ok(()));
-        for (name, state, why) in [
-            ("gaboo", None, "the login database does not answer"),
-            ("gaboo", Some("[]"), "the login database has no switched-on gaboo yet (mios-people adds them within a minute)"),
-            ("gaboo", Some(r#"[{"first": true, "enabled": false}]"#), "the login database has no switched-on gaboo yet (mios-people adds them within a minute)"),
-            ("gaboo", Some(r#"[{"first": false, "enabled": true}]"#), "gaboo has a password already: only they can change it, with the old one"),
-            ("user", ready, "user is no person of this machine in mios.toml ([users.user])"),
-            ("off", ready, "off is no person of this machine in mios.toml ([users.off])"),
-            ("away", ready, "away is no person of this machine in mios.toml ([users.away])"),
-            ("wrong", ready, "[users.wrong] is refused: uid 5 is outside [accounts.people].uids 2000..29999"),
-        ] {
-            assert_eq!(ask(name, state), Err(why.into()));
+        let absent = "the login database has no switched-on gaboo yet (mios-people adds them within a minute)";
+        #[rustfmt::skip]
+        let rows = [
+            ("gaboo", ready, Ok(())),
+            ("gaboo", None, Err("the login database does not answer")),
+            ("gaboo", Some("[]"), Err(absent)),
+            ("gaboo", Some(r#"[{"first": true, "enabled": false}]"#), Err(absent)),
+            ("gaboo", Some(r#"[{"first": false, "enabled": true}]"#),
+             Err("gaboo has a password already: only they can change it, with the old one")),
+            ("user", ready, Err("user is no person of this machine in mios.toml ([users.user])")),
+            ("anna", ready, Err("anna is no person of this machine in mios.toml ([users.anna])")),
+            ("off", ready, Err("off is no person of this machine in mios.toml ([users.off])")),
+            ("away", ready, Err("away is no person of this machine in mios.toml ([users.away])")),
+            ("wrong", ready, Err("[users.wrong] is refused: uid 5 is outside [accounts.people].uids 2000..29999")),
+        ];
+        for (name, state, answer) in rows {
+            let asked = may_set(name, &data, "here", || Json::parse(state?).ok());
+            assert_eq!(asked, answer.map_err(String::from), "{name} {state:?}");
         }
-    }
 
-    #[test]
-    fn what_the_person_types() {
         let published = BTreeSet::from(["published-default".to_owned()]);
-        let ask = |first: &str, second: &str, least| {
-            acceptable("gaboo", first, second, least, &published)
-                .err()
-                .unwrap_or_default()
-        };
-        assert_eq!(ask("fake-a-long-one", "fake-a-long-one", 12), "");
-        assert_eq!(
-            ask("fake-a-long-one", "fake-b-long-one", 12),
-            "the two did not match"
-        );
-        // Characters, not bytes.
-        assert_eq!(
-            ask("ééééééé", "ééééééé", 12),
-            "it must have at least 12 characters"
-        );
-        let refused = "it is a published password or the name itself";
-        assert_eq!(ask("published-default", "published-default", 1), refused);
-        assert_eq!(ask("GABOO", "GABOO", 1), refused);
-    }
+        let refused = Err("it is a published password or the name itself");
+        #[rustfmt::skip]
+        let rows = [
+            ("fake-a-long-one", "fake-a-long-one", 12, Ok(())),
+            ("fake-a-long-one", "fake-b-long-one", 12, Err("the two did not match")),
+            // Characters, not bytes.
+            ("ééééééé", "ééééééé", 12, Err("it must have at least 12 characters")),
+            ("published-default", "published-default", 1, refused),
+            ("GABOO", "GABOO", 1, refused),
+        ];
+        for (first, second, least, answer) in rows {
+            let taken = acceptable("gaboo", first, second, least, &published);
+            assert_eq!(taken, answer.map_err(String::from), "{first} {second}");
+        }
 
-    #[test]
-    fn the_shortest_length_is_a_number() {
-        let read = |value: &str| {
-            let text = format!("[accounts.people]\nfirst_password_min_length = {value}");
-            min_length(&toml::from_str(&text).unwrap())
-        };
-        assert_eq!((read("16"), read("0")), (Ok(16), Ok(12)));
-        assert_eq!((read("'16'"), read("''")), (Ok(16), Ok(12)));
-        for wrong in ["'long'", "-1", "'-1'", "8.5", "true"] {
-            assert!(read(wrong).is_err(), "{wrong}");
+        for (values, length) in [
+            (&["16", "'16'"][..], Some(16)),
+            (&["0", "''"], Some(12)),
+            (&["'long'", "-1", "'-1'", "8.5", "true"], None),
+        ] {
+            for value in values {
+                let text = format!("[accounts.people]\nfirst_password_min_length = {value}");
+                let read = min_length(&toml::from_str(&text).unwrap());
+                assert_eq!(read.ok(), length, "{value}");
+            }
+        }
+
+        let hash = "$6$fake$fake";
+        for (answer, saved) in [(Some("gaboo\n"), true), (Some(""), false), (None, false)] {
+            let done = save("gaboo", hash, |sql, params| {
+                assert_eq!(params, [hash, "gaboo"]);
+                assert!(!sql.contains("$6$"), "{sql}");
+                assert!(sql.contains("password_hash IS NULL"), "{sql}");
+                assert!(sql.contains("coalesce(uid, 0) <> 1000"), "{sql}");
+                answer.map(String::from)
+            });
+            assert_eq!(done, saved, "{answer:?}");
         }
     }
 
     #[test]
-    fn a_layer_that_cannot_be_read_is_never_left_out() {
-        let dir = std::env::temp_dir().join(format!("mios-first-password-{}", std::process::id()));
+    fn unreadable_layers_are_named_and_typing_stays_hidden() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
         let (file, dropins) = (dir.join("mios.toml"), dir.join("mios.d"));
-        std::fs::create_dir_all(&dropins).unwrap();
-        let ask =
+        std::fs::create_dir(&dropins).unwrap();
+        let ask_layers =
             || every_layer_is_a_file([&file, &dir.join("absent")], [&dropins, &dir.join("none")]);
-        assert_eq!(ask(), Ok(()));
+        let broken = |path: &Path| std::os::unix::fs::symlink("/nonexistent", path).unwrap();
+        assert_eq!(ask_layers(), Ok(()));
         std::fs::write(dropins.join("10.toml"), "").unwrap();
-        for ignored in [".20.toml", "20.txt"] {
-            std::os::unix::fs::symlink("/nonexistent", dropins.join(ignored)).unwrap();
-        }
-        assert_eq!(ask(), Ok(()));
-        let mut answers = Vec::new();
-        for path in [&dropins.join("30.toml"), &file] {
-            std::os::unix::fs::symlink("/nonexistent", path).unwrap();
-            answers.push((
-                ask(),
-                Err(format!("{}: not a regular file", path.display())),
-            ));
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
+        broken(&dropins.join(".20.toml"));
+        broken(&dropins.join("20.txt"));
+        assert_eq!(ask_layers(), Ok(()));
         // The file of a tier is named before a drop-in.
-        for (answer, wanted) in answers {
-            assert_eq!(answer, wanted);
+        for path in [&dropins.join("30.toml"), &file] {
+            broken(path);
+            let why = format!("{}: not a regular file", path.display());
+            assert_eq!(ask_layers(), Err(why));
         }
-    }
 
-    #[test]
-    fn typing_is_not_shown_and_the_terminal_gets_its_echo_back() {
         let (mut person, mut tty) = (0, 0);
         let none = std::ptr::null_mut();
         // SAFETY: openpty fills both descriptors, which the Files then own.
@@ -495,6 +498,18 @@ mod tests {
             );
             (File::from_raw_fd(person), File::from_raw_fd(tty))
         };
+        let (from, to) = io::pipe().unwrap();
+        let (from, to) = (OwnedFd::from(from), OwnedFd::from(to));
+        assert_eq!(at_a_terminal(&tty, &tty), Ok(()));
+        for (label, answer) in [
+            ("neither", at_a_terminal(&from, &to)),
+            ("only the output", at_a_terminal(&from, &tty)),
+            ("only the input", at_a_terminal(&tty, &to)),
+        ] {
+            let why = answer.unwrap_err();
+            assert!(why.contains("only typed at a terminal"), "{label}: {why}");
+        }
+
         let echoes = |tty: &File| unsafe {
             let mut mode: libc::termios = std::mem::zeroed();
             libc::tcgetattr(tty.as_raw_fd(), &mut mode);
@@ -511,7 +526,7 @@ mod tests {
                 let size = person.read(&mut chunk).unwrap();
                 seen.extend_from_slice(&chunk[..size]);
             }
-            assert!(!echoes(&tty));
+            assert!(!echoes(&tty), "{prompt}");
             person.write_all(typed.as_bytes()).unwrap();
         }
         let [typed, ended] = asked.join().unwrap();

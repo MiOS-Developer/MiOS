@@ -252,6 +252,11 @@ fn layer(path: &Path) -> Result<Option<toml::Value>, Unreadable> {
     if known.is_some() {
         return Ok(known);
     }
+    // Reading a pipe would wait for a writer for ever.
+    #[cfg(unix)]
+    if fs::metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())) {
+        return Err(Unreadable::File(std::io::ErrorKind::InvalidInput.into()));
+    }
     let body = match fs::read_to_string(path) {
         Ok(body) => body,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -395,6 +400,16 @@ mod tests {
             normalize_path_str("C:\\MiOS\\usr\\share"),
             "C:/MiOS/usr/share"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_is_refused_instead_of_waited_for() {
+        let dir = tempdir().unwrap();
+        let pipe = dir.path().join("mios.toml");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(merge_layers(&[pipe], true).is_err());
     }
 
     static TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());

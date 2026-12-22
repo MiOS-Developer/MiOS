@@ -12,7 +12,7 @@ User=mios-ai
 Group=mios-ai
 Environment=MIOS_AGENT_PIPE_DIR=/usr/lib/mios/agent-pipe
 EnvironmentFile=-/etc/mios/install.env
-ExecStart=/usr/bin/python3 /usr/libexec/mios/mios-policy-arbiter
+ExecStart=/usr/libexec/mios/mios-policy-arbiter
 Restart=on-failure
 RestartSec=15s
 # Hardening: a stateless loopback decision service needs nothing but Python.

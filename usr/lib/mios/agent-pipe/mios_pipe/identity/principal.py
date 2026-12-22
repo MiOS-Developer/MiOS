@@ -57,6 +57,9 @@ def verify(metadata: Optional[dict[str, Any]], delivered_text: Any,
     if not isinstance(passport, dict):
         return False, "unsigned", claims
     ok, reason = verify_fn(passport, (TABLE, claims))
+    # The signer must be the agent the claims name, or a revoked agent could sign as another.
+    if ok and str(passport.get("agent") or "") != str(claims.get("agent") or ""):
+        return False, "agent_mismatch", claims
     return ok, reason, claims
 
 PASSPORT_ENABLE: Optional[bool] = None
@@ -140,15 +143,15 @@ def _passport_load_priv() -> Any:
         _passport_priv = False
         return None
 
-def _passport_kid() -> str:
-    """Read this service's current kid. Defaults to <agent>-v1."""
-    path = os.path.join(PASSPORT_KEY_DIR, PASSPORT_AGENT_NAME, "kid")
+def _passport_kid(agent: str = "") -> str:
+    """The current kid of this service, or of another agent whose key is here.
+    Defaults to <agent>-v1."""
+    agent = agent or PASSPORT_AGENT_NAME
     try:
-        with open(path) as f:
-            kid = f.read().strip()
-        return kid or f"{PASSPORT_AGENT_NAME}-v1"
+        with open(os.path.join(PASSPORT_KEY_DIR, agent, "kid")) as f:
+            return f.read().strip() or f"{agent}-v1"
     except Exception:
-        return f"{PASSPORT_AGENT_NAME}-v1"
+        return f"{agent}-v1"
 
 # The names `mios-passport provision` accepts. A name becomes a directory under
 # PASSPORT_KEY_DIR, and callers send it, so "/" and "." must never reach the path.

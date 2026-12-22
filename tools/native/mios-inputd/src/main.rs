@@ -303,7 +303,6 @@ fn run() -> Result<(), String> {
                     retry: std::time::Duration::from_secs(3),
                     ignore_keyboards,
                 })
-                .map_err(Into::into)
             }
         };
     }

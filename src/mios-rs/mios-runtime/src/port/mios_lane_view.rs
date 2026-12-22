@@ -772,64 +772,118 @@ mod tests {
     }
 
     fn transcript(viewer: &Viewer, name: &str, text: &str) -> PathBuf {
-        let slug = viewer
-            .worktree
-            .to_str()
-            .unwrap()
-            .replace(['/', '.', '_'], "-");
+        let worktree = viewer.worktree.to_str().unwrap();
+        let slug = worktree.replace(['/', '.', '_'], "-");
         let dir = viewer.home.join(".claude/projects").join(slug);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(name), text).unwrap();
         dir.join(name)
     }
 
-    fn append(path: &Path, text: &str) {
-        let mut file = fs::File::options().append(true).open(path).unwrap();
-        file.write_all(text.as_bytes()).unwrap();
+    #[test]
+    fn lane_view_reads_arguments_and_shapes_lines() {
+        for (line, error) in [
+            ("", "the following arguments are required: target"),
+            ("a b", "unrecognized arguments: b"),
+            ("--tail x a", "argument --tail: invalid int value: 'x'"),
+            ("--home --once a", "argument --home: expected one argument"),
+        ] {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            assert_eq!(parse(&args).err().unwrap(), error, "{line}");
+        }
+
+        // Half of a surrogate pair must not lose the record.
+        for (text, expected) in [
+            (
+                r#""a\ud83d b\uDE00\ud83d\ude00""#,
+                Some("a\u{fffd} b\u{fffd}\u{1f600}"),
+            ),
+            (r#""\\ud83d\ud83d""#, Some("\\ud83d\u{fffd}")),
+            (r#""a\ud83d"#, None),
+            (r#""\"#, None),
+            (r#""\é"#, None),
+            ("\\", None),
+        ] {
+            let said = json(text).ok().and_then(|v| Some(v.as_str()?.to_owned()));
+            assert_eq!(said.as_deref(), expected, "{text}");
+        }
+
+        // Only the tool name is coloured.
+        for (call, expected) in [
+            ("Bash ls", "Bash\x1b[0m ls"),
+            ("StructuredOut {}", "StructuredOut\x1b[0m…"),
+            ("StructuredOutputs {}", "StructuredOut…\x1b[0m"),
+        ] {
+            let mut out = vec![];
+            render(&(Tool, call.into()), 16, true, &mut out);
+            assert_eq!(out, [format!("\x1b[36m● {expected}")], "{call}");
+        }
+
+        let long = "a-very-long-lane-identifier-x";
+        for (lane, closed, age, width, expected) in [
+            ("l", false, 40, 60, "l opus idle for 40s 12 tools"),
+            (long, false, 0, 27, "a-very-long-lane-i… run 12t"),
+            ("l", true, 100, 18, "l done 12t"),
+        ] {
+            let turn = Turn {
+                model: "claude-opus".into(),
+                tools: 12,
+                closed,
+            };
+            assert_eq!(header(lane, &turn, Some(age), width), expected);
+        }
+        assert_eq!(clip("a \x1b[31mred\x07\n b", 40), "a [31mred b");
     }
 
     #[test]
-    fn renders_what_the_python_rendered() {
+    fn lane_view_follows_the_newest_transcript() {
         let dir = tempfile::tempdir().unwrap();
-        let mut plain = viewer(dir.path(), &["--once", "--no-color"]);
         let unfinished = format!("{START}not json\n{{\"type\": \"assistant\", \"mess");
-        transcript(&plain, "0123456789.jsonl", &unfinished);
-        assert_eq!(
-            plain.frame(),
-            "lane-a x-1 running 1 tools\n── claude 23456789\n▶ do the thing\n✻ hmm\nStarting now\n\
-             ● Bash ls -la /very/long/p…\n  ⎿ line1\n  ⎿ line2\n"
-        );
-        let mut tinted = viewer(dir.path(), &["--once", "--tail", "3"]);
-        tinted.color = true;
-        assert_eq!(
-            tinted.frame(),
-            "lane-a x-1 running 1 tools\n\x1b[2;33m── claude 23456789\x1b[0m\n\
-             \x1b[36m● Bash\x1b[0m ls -la /very/long/p…\n\
-             \x1b[31m  ⎿ line1\x1b[0m\n\x1b[31m  ⎿ line2\x1b[0m\n"
-        );
-    }
+        for (extra, color, expected) in [
+            (
+                &["--once", "--no-color"][..],
+                false,
+                "lane-a x-1 running 1 tools\n── claude 23456789\n▶ do the thing\n✻ hmm\nStarting now\n\
+                 ● Bash ls -la /very/long/p…\n  ⎿ line1\n  ⎿ line2\n",
+            ),
+            (
+                &["--once", "--tail", "3"][..],
+                true,
+                "lane-a x-1 running 1 tools\n\x1b[2;33m── claude 23456789\x1b[0m\n\
+                 \x1b[36m● Bash\x1b[0m ls -la /very/long/p…\n\
+                 \x1b[31m  ⎿ line1\x1b[0m\n\x1b[31m  ⎿ line2\x1b[0m\n",
+            ),
+        ] {
+            let mut view = viewer(&dir.path().join("once"), extra);
+            view.color |= color;
+            transcript(&view, "0123456789.jsonl", &unfinished);
+            assert_eq!(view.frame(), expected, "{extra:?}");
+        }
 
-    #[test]
-    fn follows_partial_lines_rotation_and_a_newer_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut view = viewer(dir.path(), &["--no-color"]);
+        let mut view = viewer(&dir.path().join("live"), &["--no-color"]);
         assert_eq!(
             view.frame(),
             "lane-a waiting 0 tools\nwaiting for transcript…\n"
         );
         let first = transcript(&view, "a.jsonl", START);
         assert!(view.frame().contains("── claude a\n"));
-        append(&first, r#"{"type":"user","message":{"content":"mid"#);
-        assert_eq!(view.frame(), "");
-        append(&first, "dle\"}}\n");
-        assert_eq!(view.frame(), "▶ middle\n");
-        fs::write(
-            &first,
-            "{\"type\":\"user\",\"message\":{\"content\":\"rotated\"}}\n",
-        )
-        .unwrap();
-        assert_eq!(view.frame(), "▶ rotated\n");
+        let user =
+            |text: &str| format!("{{\"type\":\"user\",\"message\":{{\"content\":\"{text}\"}}}}\n");
+        let (grown, rotated) = (START.to_owned() + &user("middle"), user("rotated"));
+        for (label, text, expected) in [
+            ("partial line", &grown[..grown.len() - 7], ""),
+            ("line completed", &grown[..], "▶ middle\n"),
+            ("rotated", &rotated[..], "▶ rotated\n"),
+        ] {
+            fs::write(&first, text).unwrap();
+            let start = Instant::now();
+            view.wait();
+            let waited = start.elapsed();
+            assert!(waited < Duration::from_millis(900), "{label}: {waited:?}");
+            assert_eq!(view.frame(), expected, "{label}");
+        }
 
+        // The newest rollout belongs to another worktree.
         let day = view.home.join(".codex/sessions/2026/12/17");
         fs::create_dir_all(&day).unwrap();
         let later = SystemTime::now() + Duration::from_secs(5);
@@ -855,83 +909,5 @@ mod tests {
             view.frame(),
             "lane-a m running 1 tools\n── codex ollout-a\n● n.exec ls\n  ⎿ (no output)\n"
         );
-    }
-
-    #[test]
-    fn half_a_surrogate_pair_does_not_lose_the_record() {
-        let said = |text: &str| json(text).ok().and_then(|v| Some(v.as_str()?.to_owned()));
-        assert_eq!(
-            said(r#""a\ud83d b\uDE00\ud83d\ude00""#).unwrap(),
-            "a\u{fffd} b\u{fffd}\u{1f600}"
-        );
-        assert_eq!(said(r#""\\ud83d\ud83d""#).unwrap(), "\\ud83d\u{fffd}");
-        for bad in [r#""a\ud83d"#, r#""\"#, r#""\é"#, "\\"] {
-            assert_eq!(said(bad), None);
-        }
-    }
-
-    #[test]
-    fn only_the_tool_name_is_coloured() {
-        let mut out = vec![];
-        for call in ["Bash ls", "StructuredOut {}", "StructuredOutputs {}"] {
-            render(&(Tool, call.into()), 16, true, &mut out);
-        }
-        let expected = [
-            "Bash\x1b[0m ls",
-            "StructuredOut\x1b[0m…",
-            "StructuredOut…\x1b[0m",
-        ];
-        assert_eq!(out, expected.map(|call| format!("\x1b[36m● {call}")));
-    }
-
-    #[test]
-    fn a_write_ends_the_wait() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut view = viewer(dir.path(), &["--no-color"]);
-        let path = transcript(&view, "a.jsonl", START);
-        view.frame();
-        append(&path, "{}\n");
-        let start = Instant::now();
-        view.wait();
-        assert!(start.elapsed() < Duration::from_millis(900));
-    }
-
-    #[test]
-    fn the_header_shortens_and_drops_control_characters() {
-        let mut turn = Turn {
-            model: "claude-opus".into(),
-            tools: 12,
-            closed: false,
-        };
-        assert_eq!(
-            header("l", &turn, Some(40), 60),
-            "l opus idle for 40s 12 tools"
-        );
-        assert_eq!(
-            header("a-very-long-lane-identifier-x", &turn, Some(0), 27),
-            "a-very-long-lane-i… run 12t"
-        );
-        turn.closed = true;
-        assert_eq!(header("l", &turn, Some(100), 18), "l done 12t");
-        assert_eq!(clip("a \x1b[31mred\x07\n b", 40), "a [31mred b");
-    }
-
-    #[test]
-    fn bad_arguments_are_refused() {
-        for (args, error) in [
-            (vec![], "the following arguments are required: target"),
-            (vec!["a", "b"], "unrecognized arguments: b"),
-            (
-                vec!["--tail", "x", "a"],
-                "argument --tail: invalid int value: 'x'",
-            ),
-            (
-                vec!["--home", "--once", "a"],
-                "argument --home: expected one argument",
-            ),
-        ] {
-            let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
-            assert_eq!(parse(&args).err().unwrap(), error);
-        }
     }
 }

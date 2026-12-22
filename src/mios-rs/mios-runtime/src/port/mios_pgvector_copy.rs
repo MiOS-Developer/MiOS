@@ -358,10 +358,11 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     #[test]
-    fn the_newest_finished_dump_is_taken() {
+    fn dumps_settings_and_links_are_read_and_failures_have_a_short_reason() {
         let folder = tempfile::tempdir().unwrap();
         let find = || newest_dump(folder.path().to_str().unwrap());
         assert_eq!(newest_dump("/no/such/folder").unwrap(), None);
+        let add = |name: &str| fs::write(folder.path().join(name), "x").unwrap();
         for name in [
             "mios-pgvector-20261202T003000Z.sql.gz",
             "mios-pgvector-20261201T003000Z.sql.gz",
@@ -369,18 +370,15 @@ mod tests {
             "mios-pgvector-20261204T003000Z.sql",
             "mios-pgvector-zz.sql.gz",
         ] {
-            fs::write(folder.path().join(name), "x").unwrap();
+            add(name);
         }
         let (path, taken) = find().unwrap().unwrap();
         assert!(path.ends_with("mios-pgvector-20261202T003000Z.sql.gz"));
         assert_eq!(taken.to_rfc3339(), "2026-12-02T00:30:00+00:00");
-        let never = folder.path().join("mios-pgvector-99999999T999999Z.sql.gz");
-        fs::write(never, "x").unwrap();
+        add("mios-pgvector-99999999T999999Z.sql.gz");
         assert!(find().is_err());
-    }
 
-    #[test]
-    fn only_a_missing_or_empty_list_of_machines_means_none() {
+        // Only a missing or empty list of machines means none.
         for (config, expected) in [
             ("", Some(false)),
             ("[shared_login]", Some(false)),
@@ -394,18 +392,22 @@ mod tests {
             let view = toml::from_str(config).unwrap();
             assert_eq!(is_shared(&view).ok(), expected, "{config}");
         }
-    }
 
-    #[test]
-    fn an_address_is_never_a_name_and_nothing_is_left_out() {
-        let said = |link: &str| dial(link, "/no/key").err().unwrap().to_string();
-        assert!(said("hostaddr=localhost port=1").contains("IP address"));
-        assert!(said("hostaddr=::1 port=1").starts_with("/no/key: "));
-        assert!(said("hostaddr=::1 port=1 user=a b").contains("space"));
-    }
-
-    #[test]
-    fn a_failed_connection_has_a_short_reason() {
+        // An address is never a name, and nothing is left out.
+        for (link, expected) in [
+            ("hostaddr=localhost port=1", "invalid IP address syntax"),
+            (
+                "hostaddr=::1 port=1",
+                "/no/key: No such file or directory (os error 2)",
+            ),
+            (
+                "hostaddr=::1 port=1 user=a b",
+                "a name or folder has a space in it",
+            ),
+        ] {
+            let error = dial(link, "/no/key").err().unwrap().to_string();
+            assert_eq!(error, expected, "{link}");
+        }
         for (said, expected) in [
             (
                 "40C7:error:8000006F:system library:BIO_connect:Connection refused:../b.c:114:calling connect()\nconnect:errno=111\n",
@@ -418,7 +420,7 @@ mod tests {
             ("write:errno=104\n", "the connection ended: write:errno=104"),
             ("", "the server closed the connection or has no TLS"),
         ] {
-            assert_eq!(reason(said), expected);
+            assert_eq!(reason(said), expected, "{said}");
         }
     }
 

@@ -7,9 +7,8 @@ set -euo pipefail
 program="$1"
 shift
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-if [[ -n "${MIOS_NATIVE_BIN_DIR:-}" && -x "$MIOS_NATIVE_BIN_DIR/$program" ]]; then
-    exec "$MIOS_NATIVE_BIN_DIR/$program" "$@"
-fi
+chosen="${MIOS_NATIVE_BIN_DIR:-}/$program"
+[[ "$chosen" != "/$program" && -x "$chosen" ]] && exec "$chosen" "$@"
 newest=""
 for bin in "$root"/{src/mios-rs,tools/native}/target/{,x86_64-unknown-linux-musl/,aarch64-unknown-linux-musl/}{release,debug}/"$program"; do
     [[ -x "$bin" ]] && [[ -z "$newest" || "$bin" -nt "$newest" ]] && newest="$bin"

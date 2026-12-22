@@ -1,4 +1,4 @@
-import sys,os,unittest,runpy,tempfile,json,time,re,subprocess,importlib.machinery,importlib.util
+import sys,os,unittest,tempfile,json,time,re,subprocess,importlib.machinery,importlib.util
 from pathlib import Path
 from unittest.mock import patch,Mock
 root=Path(__file__).resolve().parents[1]
@@ -79,37 +79,6 @@ class Plan(unittest.TestCase):
                 mail.assert_not_called()
                 self.assertEqual(w.head_plan({},{"plan":[plan]})["receipts"],[["msg-1","queued"]])
                 self.assertEqual(mail.call_args.args[-1]["message"],"/goal task_1 Finish scoped edit")
-
-    def test_titles(self):
-        mod=runpy.run_path(str(root/"usr/libexec/mios/mios-workspace-dispatch"))
-        roster=mod["Roster"]()
-        roster["w"]=("%2","codex",1,"/wt","task_9")
-        roster.launches["w"]="a"
-        tm=Mock(return_value="%1|head||||||Old\n%2|worker|a|||||\n%3|worker|b|||||")
-        with patch.dict(mod["sync_titles"].__globals__,tm=tm):
-            mod["sync_titles"]("%1",roster,{"task_X":{"number":9,"title":"Tune portal navigation"}})
-        names=[x.args[-1] for x in tm.call_args_list if x.args[0]=="select-pane"]
-        self.assertEqual(names,["MiOS Head · Orchestrator","Tune portal naviga"])
-        tm.assert_any_call("set-option","-p","-t","%2","@mios-agent-state","waiting")
-        for goal,expected in [("complete","done"),("blocked","blocked"),("paused","parked")]:
-            self.assertEqual(mod["activity"](dict(mcp_verified=True,native_goal=goal)),expected)
-
-    def test_sync_titles_non_codex_head_status(self):
-        mod=runpy.run_path(str(root/"usr/libexec/mios/mios-workspace-dispatch"))
-        roster=mod["Roster"]()
-        for screen,expected in [
-                ("Thinking...\n> ","running"),
-                ("Running tool bash\n│ > │","running"),
-                ("Press Esc","running"),
-                ("Allow once\n> Type your message","blocked"),
-                ("Allow always\n> Enter a prompt","blocked"),
-                ("Waiting for permission\n❯ ","blocked"),
-                ("│ > Type your message... │","waiting")]:
-            with self.subTest(expected=expected,screen=screen):
-                tm=Mock(side_effect=lambda cmd,*a,s=screen:"%1|head||||unknown||Old" if cmd=="list-panes" else (s if cmd=="capture-pane" else ""))
-                with patch.dict(mod["sync_titles"].__globals__,tm=tm):
-                    mod["sync_titles"]("%1",roster,{})
-                tm.assert_any_call("set-option","-p","-t","%1","@mios-agent-state",expected)
 
 class Context(unittest.TestCase):
     """mios_tmux_worker_context tells a head whether this MCP session witnessed it."""

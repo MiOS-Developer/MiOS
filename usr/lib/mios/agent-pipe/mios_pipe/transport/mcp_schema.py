@@ -218,11 +218,30 @@ class ClientToolResponseError(ValueError):
     """An engine returned a tool outside the caller's declared tool set."""
 
 
+_GRAMMAR_LIMITS = {"client_grammar_max_bytes": 16384, "client_grammar_lexer_fuel": 20000}
+
+
+def _grammar_limits():
+    """[agent_pipe] caps: matching cost grows with the square of a grammar's size."""
+    try:
+        from mios_pipe.kernel.config import _toml_section
+        section = _toml_section("agent_pipe") or {}
+    except Exception:  # noqa: BLE001 - config is optional; the defaults still cap
+        section = {}
+    limits = dict(_GRAMMAR_LIMITS)
+    for key in limits:
+        value = section.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            limits[key] = value
+    return limits
+
+
 class _CustomToolFormat:
     """Validate official custom formats with the upstream Rust CFG engine."""
 
-    def __init__(self, value):
-        self.matcher = None
+    def __init__(self, value, limits=None):
+        limits = limits or _grammar_limits()
+        self.matcher, self.definition_bytes = None, 0
         if value is None:
             return
         if not isinstance(value, dict):
@@ -241,6 +260,9 @@ class _CustomToolFormat:
                 or not isinstance(grammar.get("definition"), str)
                 or not grammar["definition"].strip() or "\x00" in grammar["definition"]):
             raise ClientToolSchemaError("custom grammar requires a supported syntax and nonempty definition")
+        self.definition_bytes = len(grammar["definition"].encode("utf-8", "surrogatepass"))
+        if self.definition_bytes > limits["client_grammar_max_bytes"]:
+            raise ClientToolSchemaError("custom grammars exceed the size limit")
         try:
             from llguidance import LLMatcher, LLParserLimits, LLTokenizer, TokenizerWrapper
         except ImportError:
@@ -260,7 +282,10 @@ class _CustomToolFormat:
             compiled = getattr(LLMatcher, "grammar_from_" + grammar["syntax"])(grammar["definition"])
             tokenizer = LLTokenizer(TokenizerWrapper(ByteTokenizer()), slices=[])
             self.matcher = LLMatcher(tokenizer, compiled, log_level=0,
-                                     limits=LLParserLimits(verbose_errors=False))
+                                     limits=LLParserLimits(
+                                         verbose_errors=False,
+                                         initial_lexer_fuel=limits["client_grammar_lexer_fuel"],
+                                         step_lexer_fuel=limits["client_grammar_lexer_fuel"]))
             if self.matcher.is_error():
                 raise ValueError("invalid grammar")
         except Exception:
@@ -298,6 +323,7 @@ class ClientToolProjection:
         self.stream_calls = {}
         self.stream_choices, self.stream_finished = set(), set()
         groups, flat = set(), []
+        limits = _grammar_limits()
         tools = body.get("tools")
         if not isinstance(tools, list) or not tools:
             raise ClientToolSchemaError("tools must be a non-empty array")
@@ -349,7 +375,9 @@ class ClientToolProjection:
                     raise ClientToolSchemaError("tool projection identity collision")
                 self.names[alias], self.reverse[key], self.kinds[alias] = key, alias, kind
                 if kind == "custom":
-                    self.formats[alias] = _CustomToolFormat(definition.get("format"))
+                    self.formats[alias] = _CustomToolFormat(definition.get("format"), limits)
+                    # One allowance for the whole request, so many tools cannot multiply it.
+                    limits["client_grammar_max_bytes"] -= self.formats[alias].definition_bytes
                     projected = {
                         "name": alias, "description": definition.get("description") or name,
                         "strict": True, "parameters": {"type": "object",
