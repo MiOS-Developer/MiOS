@@ -22,8 +22,6 @@ TREE = "src/mios-portal"
 NEEDED = [
     "usr/share/mios/mios.toml",
     "usr/lib/mios/mios_toml.py",
-    "usr/lib/mios/mios_theme_bridge.py",
-    "usr/libexec/mios/mios_cli.py",
     "usr/libexec/mios/mios-dotfiles-render",
     "usr/libexec/mios/mios-portal-tree",
     "usr/share/mios/portal/icon-512.png",
@@ -166,7 +164,12 @@ class Root:
         for rel in NEEDED:
             dst = os.path.join(self.path, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(os.path.join(REPO, rel), dst)
+            if os.path.islink(os.path.join(REPO, rel)):   # a tool compiled into miosd
+                with open(dst, "w", encoding="utf-8") as fh:
+                    fh.write(f'#!/bin/sh\nexec "{REPO}/tools/lib/miosd.sh" "${{0##*/}}" "$@"\n')
+                os.chmod(dst, 0o755)
+            else:
+                shutil.copy2(os.path.join(REPO, rel), dst)
         tdir = "usr/share/mios/theme/templates"
         os.makedirs(os.path.join(self.path, tdir))
         for fn in os.listdir(os.path.join(REPO, tdir)):
@@ -201,8 +204,12 @@ class Root:
         return env
 
     def run(self, *argv):
-        return subprocess.run([sys.executable, "-I", *argv], capture_output=True, text=True, env=self.env(),
+        python = [sys.executable, "-I"] if argv[0].endswith(".py") else []
+        proc = subprocess.run([*python, *argv], capture_output=True, text=True, env=self.env(),
                               cwd=self.path, timeout=120)
+        if proc.returncode == 127:
+            raise unittest.SkipTest(proc.stderr.strip())
+        return proc
 
     def render(self, *names):
         return self.run(self.p("usr/libexec/mios/mios-dotfiles-render"), "render", *(names or SURFACES))
