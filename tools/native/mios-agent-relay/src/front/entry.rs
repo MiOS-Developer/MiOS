@@ -1,8 +1,8 @@
 // AI-hint: The mios-mcp-server command line: workspace commands, worker registry commands, agent launch and serving.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
-    agents, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, names, proto,
-    server, trust,
+    agents, argv, boot, catalog, clients, common::*, desk, dispatch, http, install, ledger, names,
+    proto, server, trust,
 };
 use crate::obj;
 use mios_runtime::support::Json;
@@ -29,28 +29,6 @@ const HELP: &str = "MiOS MCP server (no arguments starts stdio). Verified head c
 launch_id, worker_id, from_task_id, task_id, report_id. Send assignments separately via MCP.";
 const INSTALL_USAGE: &str =
     "usage: mios-mcp-server [-h] --install-native --source-root SOURCE_ROOT [--root ROOT]";
-/// The tools a workspace agent may call without asking; sorted, as the launch arguments carry them.
-pub const WORKSPACE_AUTO_TOOLS: [&str; 19] = [
-    "linux_desktop_find_element_by_name",
-    "linux_desktop_window_list",
-    "list_installed_apps",
-    "mios_agent_ack",
-    "mios_agent_list",
-    "mios_agent_observe",
-    "mios_agent_receive",
-    "mios_agent_register",
-    "mios_agent_send",
-    "mios_agent_worker_context",
-    "mios_recipe__os_control_health",
-    "mios_recipe__service_status",
-    "mios_tmux_worker_context",
-    "mios_tmux_worker_status",
-    "mios_workspace_slots",
-    "service_status",
-    "sys_env_snapshot",
-    "system_status",
-    "tool_search",
-];
 
 /// Arguments after the program name; the exit status.
 pub fn main(args: &[String]) -> i32 {
@@ -336,7 +314,7 @@ fn launch(name: &str, mut user_args: Vec<String>) -> Res<i32> {
             // Session coordination only: shell, files and other tools stay under the operator's own policy.
             let approve =
                 |tool| format!("mcp_servers.mios-control.tools.{tool}.approval_mode=\"approve\"");
-            let approved = WORKSPACE_AUTO_TOOLS
+            let approved = ledger::WORKSPACE_AUTO_TOOLS
                 .iter()
                 .flat_map(|tool| ["-c".into(), approve(tool)]);
             user_args = approved.chain(user_args).collect();
