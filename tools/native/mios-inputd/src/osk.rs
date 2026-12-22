@@ -611,7 +611,7 @@ pub struct ServeOptions {
     pub recheck: Duration,
     /// How long after `unavailable` a new input method is requested.
     pub retry: Duration,
-    /// USB ids that never count as a typing keyboard ([keybindings.global.controller.osk].ignore_keyboards).
+    /// USB ids that never count as a typing keyboard ([desktop.dock.osk].ignore_keyboards).
     pub ignore_keyboards: Vec<(u16, u16)>,
 }
 

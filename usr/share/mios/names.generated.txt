@@ -2499,7 +2499,6 @@ keybindings.global.controller.teleport.identity_sources  MIOS_KEYBINDINGS_GLOBAL
 keybindings.global.controller.osk.enabled  MIOS_KEYBINDINGS_GLOBAL_CONTROLLER_OSK_ENABLED
 keybindings.global.controller.osk.socket  MIOS_KEYBINDINGS_GLOBAL_CONTROLLER_OSK_SOCKET
 keybindings.global.controller.osk.request_timeout_ms  MIOS_KEYBINDINGS_GLOBAL_CONTROLLER_OSK_REQUEST_TIMEOUT_MS
-keybindings.global.controller.osk.ignore_keyboards  MIOS_KEYBINDINGS_GLOBAL_CONTROLLER_OSK_IGNORE_KEYBOARDS
 keybindings.global.controller.osk.controls.BTN_DPAD_UP  MIOS_KEYBINDINGS_GLOBAL_CONTROLLER_OSK_CONTROLS_BTN_DPAD_UP
 keybindings.global.controller.osk.controls.BTN_DPAD_DOWN  MIOS_KEYBINDINGS_GLOBAL_CONTROLLER_OSK_CONTROLS_BTN_DPAD_DOWN
 keybindings.global.controller.osk.controls.BTN_DPAD_LEFT  MIOS_KEYBINDINGS_GLOBAL_CONTROLLER_OSK_CONTROLS_BTN_DPAD_LEFT
@@ -18317,6 +18316,7 @@ desktop.dock.osk.show  MIOS_DESKTOP_DOCK_OSK_SHOW
 desktop.dock.osk.height_px  MIOS_DESKTOP_DOCK_OSK_HEIGHT_PX
 desktop.dock.osk.auto  MIOS_DESKTOP_DOCK_OSK_AUTO
 desktop.dock.osk.nav_repeat_ms  MIOS_DESKTOP_DOCK_OSK_NAV_REPEAT_MS
+desktop.dock.osk.ignore_keyboards  MIOS_DESKTOP_DOCK_OSK_IGNORE_KEYBOARDS
 desktop.dock.osk.command  MIOS_DESKTOP_DOCK_OSK_COMMAND
 desktop.dock.osk.layer  MIOS_DESKTOP_DOCK_OSK_LAYER
 desktop.dock.osk.namespace  MIOS_DESKTOP_DOCK_OSK_NAMESPACE
