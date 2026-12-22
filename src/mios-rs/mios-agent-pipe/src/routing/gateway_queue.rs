@@ -207,7 +207,6 @@ mod tests {
 
     /// The Python pool gives the same tool for this server and configuration.
     #[tokio::test]
-    #[ignore = "needs the body of transport::mcp_transport"]
     async fn a_failing_server_does_not_hide_a_working_one() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("server.sh");
