@@ -2,6 +2,7 @@
 // AI-related: usr/bin/mios, usr/lib/mios/cli/formatter.py, usr/lib/mios/cli/plugin_loader.py
 use super::{chat, common::*};
 use crate::{arr, obj};
+use mios_resolver::{ports, tolerant};
 use mios_runtime::support::{self, Json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -156,10 +157,22 @@ fn tree(program: &str) -> PathBuf {
         })
         .unwrap_or_else(|| "/".into())
 }
+/// The merged mios.toml. A layer this account cannot read, or that does not parse, is left out:
+/// one broken line in a person's file must not cost every verb its settings.
+fn settings() -> toml::Value {
+    support::config()
+        .or_else(|_| {
+            let root = env("MIOS_TOML_ROOT").unwrap_or_default();
+            let mut merged = tolerant::resolve_tolerant(Path::new(&root))?;
+            ports::derive_ports(&mut merged);
+            Ok::<_, String>(merged)
+        })
+        .unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+}
 /// Every MIOS_* name from the SSOT with this process's own inputs over it; none when it does not resolve.
 fn exports() -> BTreeMap<String, String> {
     let resolved = || {
-        let mut merged = support::config().ok()?;
+        let mut merged = settings();
         mios_resolver::names::overlay_inputs(&mut merged, |name| std::env::var(name).ok()).ok()?;
         let offset = mios_resolver::stack_offset_of(&merged);
         let mut map = mios_resolver::emit::build_exports_map(&merged, offset);
@@ -193,10 +206,8 @@ fn run_verb(verb: &str, row: &[&str], rest: &[&str], root: &Path) -> i32 {
     let mut cmd = row.to_vec();
     if matches!(verb, "vfio" | "vfio-check" | "vfio-toggle")
         && executable(Path::new(MIOSD))
-        && support::config().is_ok_and(|merged| {
-            support::at(&merged, "migration.use_native_vfio")
-                .is_some_and(|value| from_toml(value).truthy())
-        })
+        && support::at(&settings(), "migration.use_native_vfio")
+            .is_some_and(|value| from_toml(value).truthy())
     {
         cmd = vec![
             MIOSD,
@@ -352,15 +363,18 @@ fn description(path: &Path, python: bool) -> Option<String> {
 }
 
 fn help(root: &Path) {
-    eprint!("{HELP}");
-    if let Ok(found) = plugins(&plugin_dirs(root)) {
-        if !found.is_empty() {
-            eprintln!("\nPlugins:");
-        }
-        for plugin in found {
-            eprintln!("  mios {:<30} {}", plugin.name, plugin.description);
-        }
+    let mut text = String::from(HELP);
+    let found = plugins(&plugin_dirs(root)).unwrap_or_default();
+    if !found.is_empty() {
+        text.push_str("\nPlugins:\n");
     }
+    for plugin in found {
+        text.push_str(&format!(
+            "  mios {:<30} {}\n",
+            plugin.name, plugin.description
+        ));
+    }
+    let _ = std::io::stderr().write_all(text.as_bytes());
 }
 
 fn kernel(name: &str) -> String {
@@ -475,11 +489,20 @@ fn yaml(value: &Json, indent: usize, out: &mut String) {
     }
 }
 fn scalar(value: &Json) -> String {
-    let Json::Str(text) = value else {
-        return value.dumps(false, true);
+    let text = match value {
+        Json::Str(text) => text,
+        // Without a point, a YAML 1.1 reader takes 1e-07 for text.
+        Json::Float(_) => {
+            let text = value.dumps(false, true);
+            return match text.contains('.') {
+                false => text.replacen('e', ".0e", 1),
+                true => text,
+            };
+        }
+        _ => return value.dumps(false, true),
     };
     if text.chars().any(|c| c.is_control() || !c.is_ascii()) {
-        return value.dumps(false, false);
+        return quoted(text);
     }
     // What a YAML 1.1 reader would take for another type or for syntax.
     let special = matches(
@@ -494,6 +517,23 @@ fn scalar(value: &Json) -> String {
     } else {
         text.clone()
     }
+}
+
+/// The double-quoted form in plain ASCII, as PyYAML writes it; a reader breaks lines at U+2028 too.
+fn quoted(text: &str) -> String {
+    let body: String = text
+        .chars()
+        .map(|c| match (c, c as u32) {
+            ('"' | '\\', _) => format!("\\{c}"),
+            ('\n', _) => "\\n".into(),
+            ('\t', _) => "\\t".into(),
+            (' '..='~', _) => c.into(),
+            (_, code @ 0..=0xff) => format!("\\x{code:02X}"),
+            (_, code @ 0x100..=0xffff) => format!("\\u{code:04X}"),
+            (_, code) => format!("\\U{code:08X}"),
+        })
+        .collect();
+    format!("\"{body}\"")
 }
 
 fn columns() -> usize {
@@ -515,7 +555,8 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     for part in text.split('\n') {
         let mut line = String::new();
         for word in part.split_inclusive(' ') {
-            if !line.is_empty() && length(&line) + length(word.trim_end()) > width {
+            let word_length = length(word.trim_end());
+            if word_length > 0 && !line.is_empty() && length(&line) + word_length > width {
                 lines.push(std::mem::take(&mut line));
             }
             line.push_str(word);
@@ -557,7 +598,8 @@ fn table(data: &Json, title: &str, width: usize, style: bool) -> String {
             .max()
             .unwrap_or(0)
             .max(length(head))
-            + 2
+            .saturating_add(2)
+            .min(width.saturating_sub(3))
     };
     let mut key = widest("Property", &mut cells.iter().map(|cell| cell.0));
     let mut value = widest("Value", &mut cells.iter().map(|cell| cell.1.as_str()));
@@ -721,10 +763,7 @@ fn verified_launch(app: &str) -> std::io::Result<i32> {
 }
 /// Open an app instead of asking the model; None when PROMPT is a question for the chat.
 fn launch(prompt: &str) -> std::io::Result<Option<i32>> {
-    let routing = support::config()
-        .ok()
-        .and_then(|merged| merged.get("routing").map(from_toml))
-        .unwrap_or(Json::Null);
+    let routing = settings().get("routing").map_or(Json::Null, from_toml);
     let (app, code) = if let Some(app) = launch_target(prompt, &routing) {
         eprintln!("mios: launching '{app}' (deterministic launch route)");
         let Some(code) = run(&["mios-launch", &app])? else {
@@ -804,6 +843,12 @@ fn refresh_leases(dir: &Path, now: i64) -> Res<(i64, Vec<Json>)> {
         .open(dir.join("lock"))?;
     lock.lock()?;
     let mut data = Json::parse(&std::fs::read_to_string(&path)?)?;
+    let shaped = matches!(data, Json::Dict(_))
+        && matches!(data.get("agents"), None | Some(Json::Dict(_)))
+        && matches!(data.get("messages"), None | Some(Json::List(_)));
+    if !shaped {
+        return fail("invalid agent relay state");
+    }
     let mut refreshed = 0;
     if let Json::Dict(rows) = &mut data {
         for (_, agents) in rows.iter_mut().filter(|row| row.0 == "agents") {
@@ -977,14 +1022,15 @@ mod tests {
     fn reports_read_as_the_python_libraries_drew_them() {
         let data = Json::parse(
             r#"{"status":"healthy","on":true,"note":"x: y","n":"0","v":"0.3.0","none":null,
-            "layers":["SELinux","TPM2","Cosign"],"disk":[{"mount":"/","deep":[1.5,[]]}]}"#,
+            "layers":["SELinux","TPM2","Cosign"],"disk":[{"mount":"/","deep":[1.5,[]]}],
+            "load":1e-7,"name":"é\ud83d\ude00\u2028\"x\n"}"#,
         )
         .unwrap();
         let mut out = String::new();
         yaml(&data, 0, &mut out);
         assert_eq!(
             out,
-            "status: healthy\n'on': true\nnote: 'x: y'\nn: '0'\nv: 0.3.0\nnone: null\nlayers:\n- SELinux\n- TPM2\n- Cosign\ndisk:\n- mount: /\n  deep:\n  - 1.5\n  - []\n"
+            "status: healthy\n'on': true\nnote: 'x: y'\nn: '0'\nv: 0.3.0\nnone: null\nlayers:\n- SELinux\n- TPM2\n- Cosign\ndisk:\n- mount: /\n  deep:\n  - 1.5\n  - []\nload: 1.0e-07\nname: \"\\xE9\\U0001F600\\u2028\\\"x\\n\"\n"
         );
         let data = obj! { "security_layers" => arr!["SELinux", "TPM2", "Cosign", "eBPF-TC"], "immutable_root" => true };
         assert_eq!(
@@ -1058,9 +1104,15 @@ mod tests {
             state.metadata().unwrap().permissions().mode() & 0o777,
             0o600
         );
-        std::fs::write(&state, "{bad").unwrap();
-        assert!(refresh_leases(dir.path(), 1000).is_err());
-        assert_eq!(std::fs::read_to_string(&state).unwrap(), "{bad");
+        for text in [
+            "{bad",
+            "[1]",
+            r#"{"agents":{"a":{"expires":999}},"messages":null}"#,
+        ] {
+            std::fs::write(&state, text).unwrap();
+            assert!(refresh_leases(dir.path(), 1000).is_err());
+            assert_eq!(std::fs::read_to_string(&state).unwrap(), text);
+        }
     }
 
     #[test]
@@ -1115,6 +1167,51 @@ mod tests {
             hermes_environment(&names, |name| name == "SEARXNG_URL"),
             BTreeMap::from([("FIRECRAWL_API_URL", "http://127.0.0.1:2".to_string())])
         );
+    }
+
+    #[test]
+    fn a_broken_layer_leaves_the_others() {
+        // The layers come from the environment, so a child process reads them.
+        if env("MIOS_USER_TOML").is_none_or(|path| !path.ends_with("broken-layer.toml")) {
+            let dir = tempfile::tempdir().unwrap();
+            let [vendor, broken] = ["vendor.toml", "broken-layer.toml"].map(|n| dir.path().join(n));
+            std::fs::write(&vendor, "[migration]\nuse_native_vfio = true\n").unwrap();
+            std::fs::write(&broken, "[migration\n").unwrap();
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "front::verbs::tests::a_broken_layer_leaves_the_others",
+                ])
+                .env("MIOS_VENDOR_TOML", vendor)
+                .env("MIOS_HOST_TOML", dir.path().join("absent"))
+                .env("MIOS_USER_TOML", broken)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{}", text(&done.stdout));
+            return;
+        }
+        assert!(support::config().is_err());
+        assert_eq!(
+            support::at(&settings(), "migration.use_native_vfio").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_table_keeps_to_its_width() {
+        let wide = "1234567890 ".repeat(9);
+        let data = obj! { "a  b  c" => "x", wide.trim_end() => wide.trim_end() };
+        for width in [20, 40, 41, 60] {
+            let text = table(&data, "T", width, false);
+            assert!(text.lines().all(|line| length(line) == width), "{text}");
+        }
+        // Both columns are too wide, so they share the room; the first takes the odd cell.
+        assert!(table(&data, "T", 40, false).contains(&format!(
+            "┏{}┳{}┓",
+            "━".repeat(19),
+            "━".repeat(18)
+        )));
+        assert_eq!(wrap("a  ba  b", 5), ["a  ba", "b"]);
     }
 
     #[test]
