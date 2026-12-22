@@ -1,10 +1,10 @@
 // AI-hint: Native Rust drift-check harness and Check trait registry for miosd.
 // AI-related: automation/98-drift-checks.sh, tools/native/mios-drift-runner
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,9 +114,7 @@ impl Check for SSOTParseCheck {
         }
         match fs::read_to_string(&p) {
             Ok(content) => match content.parse::<toml::Value>() {
-                // task_980: an EMPTY file is valid TOML, so "parses" was true of a
-                // zero-byte mios.toml and this reported Pass on a tree with no
-                // SSOT in it at all. An SSOT with no tables is not an SSOT.
+                // An empty file is valid TOML, but an SSOT with no tables is not an SSOT.
                 Ok(v) => match v.as_table().map(|t| t.len()).unwrap_or(0) {
                     0 => Verdict::Fail(format!(
                         "SSOT TOML at {} parses but declares no tables",
@@ -144,107 +142,95 @@ impl Check for BackfillCoverageCheck {
         "Assert all schema emb vector tables are covered in embed_backfill.py"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        let schema_path = ctx.root.join("usr/share/mios/postgres/schema-init.sql");
-        let backfill_path = ctx
-            .root
-            .join("usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py");
+        audit::verdict(backfill_coverage(&ctx.root))
+    }
+}
 
-        let schema = match fs::read_to_string(&schema_path) {
-            Ok(s) => s,
-            Err(e) => return Verdict::Fail(format!("Failed to read schema-init.sql: {}", e)),
-        };
-        let backfill = match fs::read_to_string(&backfill_path) {
-            Ok(b) => b,
-            Err(e) => return Verdict::Fail(format!("Failed to read embed_backfill.py: {}", e)),
-        };
+/// The quoted names in the literal that `opening` starts, one a line, up to the line that holds
+/// `close`. One that closes on its first line has none: the lines after it are another literal's.
+fn literal_names(
+    source: &str,
+    opening: &Regex,
+    close: char,
+    name: &Regex,
+) -> Option<HashSet<String>> {
+    let mut lines = source.lines().skip_while(|line| !opening.is_match(line));
+    let first = lines.next()?;
+    let body = opening.replace(first, "");
+    if body.contains(close) {
+        return Some(HashSet::new());
+    }
+    let names = lines
+        .take_while(|line| !line.contains(close))
+        .filter_map(|line| Some(name.captures(line)?[1].to_owned()));
+    Some(names.collect())
+}
 
-        let table_re =
-            Regex::new(r"(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_.]+)")
-                .expect("valid regex");
-        let emb_re = Regex::new(r"(?i)emb\s+vector\s*\(").expect("valid regex");
-        let alter_re = Regex::new(r"(?i)ALTER\s+TABLE\s+([a-zA-Z0-9_]+)\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?emb\s+vector").expect("valid regex");
+fn backfill_coverage(root: &Path) -> audit::Audit {
+    const SCHEMA: &str = "usr/share/mios/postgres/schema-init.sql";
+    const BACKFILL: &str = "usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py";
+    let regex = |pattern: &str| Regex::new(pattern).map_err(|e| e.to_string());
+    let schema = audit::read(root, SCHEMA)?;
+    let backfill = audit::read(root, BACKFILL)?;
 
-        let mut emb_tables = HashSet::new();
-        let mut current_table = String::new();
-
-        for line in schema.lines() {
-            if let Some(caps) = table_re.captures(line) {
-                current_table = caps[1].to_string();
-            }
-            if let Some(caps) = alter_re.captures(line) {
-                let t = caps[1].to_string();
-                if !t.contains('.') {
-                    emb_tables.insert(t);
-                }
-                continue;
-            }
-            if emb_re.is_match(line) && !current_table.is_empty() && !current_table.contains('.') {
-                emb_tables.insert(current_table.clone());
-            }
+    let table_re = regex(r"(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_.]+)")?;
+    let emb_re = regex(r"(?i)emb\s+vector\s*\(")?;
+    let alter_re = regex(
+        r"(?i)ALTER\s+TABLE\s+([a-zA-Z0-9_]+)\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?emb\s+vector",
+    )?;
+    let mut emb_tables = BTreeSet::new();
+    let mut current_table = String::new();
+    for line in schema.lines() {
+        if let Some(caps) = table_re.captures(line) {
+            current_table = caps[1].to_string();
         }
-
-        let mut mapped_tables = HashSet::new();
-        let pk_map_re = Regex::new(r#""([a-zA-Z0-9_]+)"\s*:"#).expect("valid regex");
-        let exempt_re = Regex::new(r#""([a-zA-Z0-9_]+)""#).expect("valid regex");
-
-        let mut in_pk_map = false;
-        let mut in_exempt = false;
-
-        for line in backfill.lines() {
-            if line.contains("PK_MAP = {") {
-                in_pk_map = true;
-                continue;
-            }
-            if line.contains('}') && in_pk_map {
-                in_pk_map = false;
-            }
-            if line.contains("_BACKFILL_EXEMPT = [") {
-                in_exempt = true;
-                continue;
-            }
-            if line.contains(']') && in_exempt {
-                in_exempt = false;
-            }
-
-            if in_pk_map {
-                if let Some(caps) = pk_map_re.captures(line) {
-                    mapped_tables.insert(caps[1].to_string());
-                }
-            }
-            if in_exempt {
-                if let Some(caps) = exempt_re.captures(line) {
-                    mapped_tables.insert(caps[1].to_string());
-                }
-            }
+        if let Some(caps) = alter_re.captures(line) {
+            emb_tables.insert(caps[1].to_string());
+        } else if emb_re.is_match(line) && !current_table.is_empty() && !current_table.contains('.')
+        {
+            emb_tables.insert(current_table.clone());
         }
+    }
+    // The shipped schema always has them: finding none means the scan failed.
+    if emb_tables.is_empty() {
+        return Err(format!(
+            "no 'emb vector' table found in {SCHEMA} -- nothing was compared"
+        ));
+    }
 
-        let mut errors = Vec::new();
-        for table in &emb_tables {
-            if !mapped_tables.contains(table) {
-                errors.push(format!(
-                    "Table '{}' has 'emb vector' but is not in PK_MAP or _BACKFILL_EXEMPT",
-                    table
-                ));
-            }
-        }
-
-        // task_980: zero embeddable tables made "all covered" vacuously true, so
-        // an empty schema-init.sql reported Pass. The shipped schema always has
-        // them; finding none means the scan failed, not that the work is done.
-        if emb_tables.is_empty() {
-            return Verdict::Fail(format!(
-                "no 'emb vector' table found in {} -- nothing was compared",
-                schema_path.display()
-            ));
-        }
-        if !errors.is_empty() {
-            Verdict::Fail(errors.join("\n"))
-        } else {
-            Verdict::Pass(format!(
-                "all {} emb vector table(s) covered",
-                emb_tables.len()
-            ))
-        }
+    // Either may carry a type annotation.
+    let mut known = HashSet::new();
+    for (label, opening, close, name) in [
+        (
+            "PK_MAP",
+            r"^PK_MAP\s*(?::[^=]*)?=\s*\{",
+            '}',
+            r#"^\s*"([a-zA-Z0-9_]+)"\s*:"#,
+        ),
+        (
+            "_BACKFILL_EXEMPT",
+            r"^_BACKFILL_EXEMPT\s*(?::[^=]*)?=\s*\[",
+            ']',
+            r#"^\s*"([a-zA-Z0-9_]+)""#,
+        ),
+    ] {
+        let names = literal_names(&backfill, &regex(opening)?, close, &regex(name)?);
+        known.extend(names.ok_or_else(|| format!("{BACKFILL}: no {label} literal"))?);
+    }
+    let missing: Vec<String> = emb_tables
+        .iter()
+        .filter(|table| !known.contains(*table))
+        .map(|table| {
+            format!("Table '{table}' has 'emb vector' but is not in PK_MAP or _BACKFILL_EXEMPT")
+        })
+        .collect();
+    if missing.is_empty() {
+        Ok(format!(
+            "all {} emb vector table(s) covered",
+            emb_tables.len()
+        ))
+    } else {
+        Err(missing.join("\n"))
     }
 }
 
@@ -257,6 +243,9 @@ pub mod db;
 pub mod deploy;
 pub mod governance;
 pub mod hardcode;
+// The projectors it calls exist only in the unix build; elsewhere asking for these checks fails.
+#[cfg(unix)]
+pub mod k3s;
 pub mod laws;
 pub mod modules;
 pub mod names;
@@ -324,7 +313,8 @@ impl Default for Registry {
 
 impl Registry {
     pub fn new() -> Self {
-        let checks: Vec<Box<dyn Check>> = vec![
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut checks: Vec<Box<dyn Check>> = vec![
             Box::new(SSOTParseCheck),
             Box::new(BackfillCoverageCheck),
             Box::new(PodQuadletsCheck),
@@ -401,6 +391,11 @@ impl Registry {
             Box::new(NegativeTestCoverageCheck),
             Box::new(SoftModeNotCommittedCheck),
         ];
+        #[cfg(unix)]
+        {
+            checks.push(Box::new(k3s::TailnetPublishersCheck));
+            checks.push(Box::new(k3s::K3sClusterCheck));
+        }
         Self { checks }
     }
 
@@ -523,154 +518,194 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use std::fs;
     use tempfile::TempDir;
 
-    struct DummyPassCheck;
-    impl Check for DummyPassCheck {
+    struct Fixed(&'static str, Verdict);
+    impl Check for Fixed {
         fn id(&self) -> &'static str {
-            "dummy_pass"
+            self.0
         }
         fn describe(&self) -> &'static str {
-            "Dummy passing check for unit tests"
+            "Fixed outcome for unit tests"
         }
         fn run(&self, _ctx: &DriftCtx) -> Verdict {
-            Verdict::Pass("OK".into())
+            self.1.clone()
         }
-    }
-
-    struct DummyFailCheck;
-    impl Check for DummyFailCheck {
-        fn id(&self) -> &'static str {
-            "dummy_fail"
-        }
-        fn describe(&self) -> &'static str {
-            "Dummy failing check for unit tests"
-        }
-        fn run(&self, _ctx: &DriftCtx) -> Verdict {
-            Verdict::Fail("Simulated error".into())
-        }
-    }
-
-    struct DummyMissingCheck;
-    impl Check for DummyMissingCheck {
-        fn id(&self) -> &'static str {
-            "dummy_missing"
-        }
-        fn describe(&self) -> &'static str {
-            "Unimplemented control"
-        }
-        fn run(&self, _ctx: &DriftCtx) -> Verdict {
-            Verdict::Skip("NOT IMPLEMENTED: control".into())
-        }
-    }
-    #[test]
-    fn missing_implementation_and_empty_registry_cannot_report_success(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let ctx = DriftCtx::new(temp.path().into(), false);
-        assert!(!Registry {
-            checks: vec![Box::new(DummyMissingCheck)]
-        }
-        .run_all(&ctx, None));
-        assert!(!Registry { checks: vec![] }.run_all(&ctx, None));
-        Ok(())
     }
 
     #[test]
-    fn test_verdict_display() {
-        assert_eq!(
-            format!("{}", Verdict::Pass("all good".into())),
-            "[PASS] all good"
-        );
-        assert_eq!(
-            format!("{}", Verdict::Fail("broken".into())),
-            "[FAIL] broken"
-        );
-        assert_eq!(
-            format!("{}", Verdict::Skip("skipped".into())),
-            "[SKIP] skipped"
-        );
-    }
-
-    #[test]
-    fn test_drift_ctx_new() {
-        let temp = TempDir::new().unwrap();
-        let ctx = DriftCtx::new(temp.path().to_path_buf(), false);
-        assert_eq!(ctx.root, temp.path());
-        assert!(!ctx.soft);
-    }
-
-    #[test]
-    fn test_registry_run_all_success() {
-        let temp = TempDir::new().unwrap();
-        let ctx = DriftCtx::new(temp.path().to_path_buf(), false);
-        let reg = Registry {
-            checks: vec![Box::new(DummyPassCheck)],
+    fn a_run_succeeds_only_when_every_chosen_check_did() {
+        let pass = || Fixed("dummy_pass", Verdict::Pass("all good".into()));
+        let fail = || Fixed("dummy_fail", Verdict::Fail("broken".into()));
+        let skip = || Fixed("dummy_skip", Verdict::Skip("skipped".into()));
+        let missing = || {
+            Fixed(
+                "dummy_missing",
+                Verdict::Skip("NOT IMPLEMENTED: control".into()),
+            )
         };
-        assert!(reg.run_all(&ctx, None));
+        let unknown = Some("nonexistent_check_id_12345");
+        // (name, checks, soft, filter, success)
+        type Row = (&'static str, Vec<Fixed>, bool, Option<&'static str>, bool);
+        let rows: Vec<Row> = vec![
+            ("one pass", vec![pass()], false, None, true),
+            ("a skip", vec![pass(), skip()], false, None, true),
+            ("one failure", vec![pass(), fail()], false, None, false),
+            ("soft failure", vec![fail()], true, None, true),
+            ("not implemented", vec![missing()], false, None, false),
+            ("no checks", vec![], false, None, false),
+            ("unknown name", vec![pass()], false, unknown, false),
+            ("unknown name, soft", vec![pass()], true, unknown, false),
+            (
+                "the passing one chosen",
+                vec![pass(), fail()],
+                false,
+                Some("dummy_pass"),
+                true,
+            ),
+            (
+                "the failing one chosen",
+                vec![pass(), fail()],
+                false,
+                Some("dummy_fail"),
+                false,
+            ),
+        ];
+        let temp = TempDir::new().unwrap();
+        let mut failed = Vec::new();
+        for (name, checks, soft, filter, want) in rows {
+            let ctx = DriftCtx::new(temp.path().to_path_buf(), soft);
+            if ctx.root != temp.path() || ctx.soft != soft {
+                failed.push(format!("{name}: the context lost its root or mode"));
+            }
+            let checks = checks
+                .into_iter()
+                .map(|check| Box::new(check) as Box<dyn Check>)
+                .collect();
+            let got = Registry { checks }.run_all(&ctx, filter);
+            if got != want {
+                failed.push(format!("{name}: wanted {want}, got {got}"));
+            }
+        }
+        for (check, want) in [
+            (pass(), "[PASS] all good"),
+            (fail(), "[FAIL] broken"),
+            (skip(), "[SKIP] skipped"),
+        ] {
+            let got = check.1.to_string();
+            if got != want {
+                failed.push(format!("display: wanted {want}, got {got}"));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 
     #[test]
-    fn test_registry_run_all_failure() {
-        let temp = TempDir::new().unwrap();
-        let ctx = DriftCtx::new(temp.path().to_path_buf(), false);
-        let reg = Registry {
-            checks: vec![Box::new(DummyPassCheck), Box::new(DummyFailCheck)],
-        };
-        assert!(!reg.run_all(&ctx, None));
-    }
-
-    #[test]
-    fn test_registry_soft_mode_returns_true_on_failure() {
-        let temp = TempDir::new().unwrap();
-        let ctx = DriftCtx::new(temp.path().to_path_buf(), true);
-        let reg = Registry {
-            checks: vec![Box::new(DummyFailCheck)],
-        };
-        assert!(reg.run_all(&ctx, None));
-    }
-
-    #[test]
-    fn test_registry_unmatched_filter_returns_false() {
-        let temp = TempDir::new().unwrap();
-        let ctx = DriftCtx::new(temp.path().to_path_buf(), false);
-        let reg = Registry {
-            checks: vec![Box::new(DummyPassCheck)],
-        };
-        assert!(!reg.run_all(&ctx, Some("nonexistent_check_id_12345")));
-    }
-
-    #[test]
-    fn test_registry_matched_filter() {
-        let temp = TempDir::new().unwrap();
-        let ctx = DriftCtx::new(temp.path().to_path_buf(), false);
-        let reg = Registry {
-            checks: vec![Box::new(DummyPassCheck), Box::new(DummyFailCheck)],
-        };
-        assert!(reg.run_all(&ctx, Some("dummy_pass")));
-        assert!(!reg.run_all(&ctx, Some("dummy_fail")));
-    }
-
-    #[test]
-    fn test_ssot_parse_check_with_hermetic_tempdir() {
-        let temp = TempDir::new().unwrap();
-        let mios_dir = temp.path().join("usr/share/mios");
-        fs::create_dir_all(&mios_dir).unwrap();
-        let mios_toml = mios_dir.join("mios.toml");
-
-        let ctx = DriftCtx::new(temp.path().to_path_buf(), false);
-        let check = SSOTParseCheck;
-
-        // Failing case: file missing
-        assert!(matches!(check.run(&ctx), Verdict::Fail(_)));
-
-        // Passing case: valid TOML
-        fs::write(&mios_toml, "[meta]\nmios_version = \"0.3.0\"\n").unwrap();
-        assert!(matches!(check.run(&ctx), Verdict::Pass(_)));
-
-        // Failing case: invalid TOML
-        fs::write(&mios_toml, "invalid_toml = [[[").unwrap();
-        assert!(matches!(check.run(&ctx), Verdict::Fail(_)));
+    fn the_checks_defined_here_name_what_is_wrong() {
+        const SSOT: &str = "usr/share/mios/mios.toml";
+        const SCHEMA: &str = "usr/share/mios/postgres/schema-init.sql";
+        const BACKFILL: &str = "usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py";
+        const TABLES: &str =
+            "CREATE TABLE IF NOT EXISTS skill (\n  id bigint,\n  emb vector(768)\n);\n\
+            CREATE TABLE plain (id bigint);\nCREATE TABLE app.skipped (emb vector(768));\n\
+            ALTER TABLE notes ADD COLUMN IF NOT EXISTS emb vector(768);\n";
+        const TYPED: &str = "PK_MAP: dict[str, PrimaryKey] = {\n    \"skill\": \"id\",\n    # \"ghost\": \"id\"\n}\n\
+            _BACKFILL_EXEMPT: list[str] = [\n    \"notes\",\n]\nOTHER = [\n    \"late\",\n]\n";
+        const PLAIN: &str =
+            "PK_MAP = {\n    \"skill\": \"id\",\n}\n_BACKFILL_EXEMPT = [\n    \"notes\",\n]\n";
+        // (name, check, files, verdict)
+        type Row<'a> = (&'a str, &'a dyn Check, &'a [(&'a str, &'a str)], &'a str);
+        let more = |sql: &str| format!("{TABLES}{sql}");
+        let ghost = more("CREATE TABLE ghost (emb vector(768));\n");
+        let late = more("CREATE TABLE late (emb vector(768));\nCREATE TABLE b (emb vector(8));\n");
+        let rows: &[Row] = &[
+            ("no SSOT", &SSOTParseCheck, &[], "[FAIL] SSOT file not found at usr/share/mios/mios.toml"),
+            (
+                "an SSOT",
+                &SSOTParseCheck,
+                &[(SSOT, "[meta]\nmios_version = \"0.3.0\"\n")],
+                "[PASS] SSOT TOML at usr/share/mios/mios.toml parses successfully (1 top-level tables)",
+            ),
+            (
+                "an empty SSOT",
+                &SSOTParseCheck,
+                &[(SSOT, "")],
+                "[FAIL] SSOT TOML at usr/share/mios/mios.toml parses but declares no tables",
+            ),
+            ("a broken SSOT", &SSOTParseCheck, &[(SSOT, "invalid_toml = [[[")], "[FAIL] SSOT TOML parse error"),
+            (
+                "typed literals",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, TABLES), (BACKFILL, TYPED)],
+                "[PASS] all 2 emb vector table(s) covered",
+            ),
+            (
+                "plain literals",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, TABLES), (BACKFILL, PLAIN)],
+                "[PASS] all 2 emb vector table(s) covered",
+            ),
+            (
+                "a table named only in a comment",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, &ghost), (BACKFILL, TYPED)],
+                "[FAIL] Table 'ghost' has 'emb vector' but is not in PK_MAP or _BACKFILL_EXEMPT",
+            ),
+            (
+                "two tables, one named in another list",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, &late), (BACKFILL, TYPED)],
+                "[FAIL] Table 'b' has 'emb vector' but is not in PK_MAP or _BACKFILL_EXEMPT\n\
+                 Table 'late' has 'emb vector' but is not in PK_MAP or _BACKFILL_EXEMPT",
+            ),
+            (
+                "a list closed on its first line",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, TABLES), (BACKFILL, "PK_MAP = {\n    \"skill\": \"id\",\n}\n_BACKFILL_EXEMPT: list[str] = []\nOTHER = [\n    \"notes\",\n]\n")],
+                "[FAIL] Table 'notes' has 'emb vector' but is not in PK_MAP or _BACKFILL_EXEMPT",
+            ),
+            (
+                "a schema with no vector",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, "CREATE TABLE plain (id bigint);\n"), (BACKFILL, TYPED)],
+                "[FAIL] no 'emb vector' table found in usr/share/mios/postgres/schema-init.sql -- nothing was compared",
+            ),
+            (
+                "no exemption list",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, TABLES), (BACKFILL, "PK_MAP = {\n    \"skill\": \"id\",\n}\n")],
+                "[FAIL] usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py: no _BACKFILL_EXEMPT literal",
+            ),
+            (
+                "no schema",
+                &BackfillCoverageCheck,
+                &[(BACKFILL, TYPED)],
+                "[FAIL] usr/share/mios/postgres/schema-init.sql: No such file",
+            ),
+            (
+                "no backfill",
+                &BackfillCoverageCheck,
+                &[(SCHEMA, TABLES)],
+                "[FAIL] usr/lib/mios/agent-pipe/mios_pipe/memory/embed_backfill.py: No such file",
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, check, files, want) in rows {
+            let temp = TempDir::new().unwrap();
+            for (file, text) in *files {
+                let path = temp.path().join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+            let ctx = DriftCtx::new(temp.path().to_path_buf(), false);
+            let root = format!("{}{}", temp.path().display(), std::path::MAIN_SEPARATOR);
+            let got = check.run(&ctx).to_string().replace(&root, "");
+            // The system and the parser word the end of their own errors.
+            let open = want.ends_with("No such file") || want.ends_with("parse error");
+            if got != *want && !(open && got.starts_with(want)) {
+                failed.push(format!("{name}: wanted {want:?}, got {got:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

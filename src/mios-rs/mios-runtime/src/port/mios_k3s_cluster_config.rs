@@ -28,7 +28,7 @@ Exit 3: a joining node has no token file. MIOS_K3S_CONFIG_DIR moves /etc/rancher
 const DROPIN: &str = "config.yaml.d/50-mios-cluster.yaml";
 /// The k3s units name this file in ConditionPathExists=.
 const AGENT_MARKER: &str = "mios-agent-role";
-const SERVER_ROLES: [&str; 2] = ["server-init", "server"];
+pub const SERVER_ROLES: [&str; 2] = ["server-init", "server"];
 
 type Failure = (i32, String);
 
@@ -131,7 +131,7 @@ fn base_view() -> Result<Table, String> {
 
 /// Every layer in order. Only syntax can fail a layer: a bad colour or port elsewhere in the
 /// file is not a reason to keep k3s down, and an error never quotes the line (a credential).
-fn merge(paths: &[PathBuf]) -> Result<Table, String> {
+pub fn merge(paths: &[PathBuf]) -> Result<Table, String> {
     let mut merged = Table::new();
     for path in paths {
         let name = path.display();
@@ -152,7 +152,7 @@ fn merge(paths: &[PathBuf]) -> Result<Table, String> {
 }
 
 /// This host's section with its role settled, and the drop-in text (None: standalone).
-fn plan(doc: &Table) -> Result<(Table, Option<String>), String> {
+pub fn plan(doc: &Table) -> Result<(Table, Option<String>), String> {
     let empty = Table::new();
     let k3s = match doc.get("k3s") {
         None => &empty,
@@ -178,7 +178,7 @@ fn strings(value: Option<&Value>) -> Option<Vec<&str>> {
 }
 
 /// The largest odd number of servers: two have the quorum of one and twice the exposure.
-fn quorum(eligible: usize, servers: usize) -> usize {
+pub fn quorum(eligible: usize, servers: usize) -> usize {
     let count = eligible.min(servers);
     count.saturating_sub(1 - count % 2)
 }
@@ -196,7 +196,7 @@ fn etcd_member(section: &Table) -> bool {
 
 /// The section as this host must run it: its place in the roster and its disk class decide
 /// whether it may hold etcd.
-fn cluster_section(k3s: &Table) -> Result<Table, String> {
+pub fn cluster_section(k3s: &Table) -> Result<Table, String> {
     let mut section = match k3s.get("cluster") {
         None => Table::new(),
         Some(value) => value
