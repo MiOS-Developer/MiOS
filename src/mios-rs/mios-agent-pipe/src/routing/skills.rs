@@ -7,9 +7,10 @@ use crate::{
     federation::a2a_msg::a2a_now,
     identity::principal::passport_sign,
     info,
-    kernel::config::env_str,
     memory::{knowledge::TurnVolatile, pg},
-    py, warning,
+    py,
+    server::settings::Settings,
+    warning,
 };
 use futures_util::future::BoxFuture;
 use regex::{Captures, Regex};
@@ -24,32 +25,6 @@ static PARAM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\$([A-Za-z_][A-Za-z0-9_]*)")
         .unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
 });
-
-struct Skills {
-    enabled: bool,
-    episodic_dir: String,
-    episodic_enabled: bool,
-}
-
-impl Part for Skills {
-    fn build(app: &App) -> Self {
-        let on = |key| {
-            !matches!(
-                env_str(app, key, "true").to_lowercase().as_str(),
-                "false" | "0" | "no"
-            )
-        };
-        Skills {
-            enabled: on("MIOS_SKILLS_ENABLE"),
-            episodic_dir: env_str(
-                app,
-                "MIOS_SKILLS_EPISODIC_DIR",
-                "/var/lib/mios/ai/skills/episodic",
-            ),
-            episodic_enabled: on("MIOS_SKILLS_EPISODIC_ENABLED"),
-        }
-    }
-}
 
 /// The rows of a database answer's last statement.
 fn rows(answer: Option<Value>) -> Vec<Value> {
@@ -152,7 +127,7 @@ async fn run<'a>(
     session_id: Option<&'a str>,
     dispatch: &Dispatch<'a>,
 ) -> Value {
-    if !app.part::<Skills>().enabled {
+    if !app.part::<Settings>().skills_enabled {
         let why = "skills disabled via MIOS_SKILLS_ENABLE";
         return refusal(name, "skills_disabled", &[why]);
     }
@@ -632,8 +607,8 @@ pub fn write_skill_md_fire(
         info!("skill md: skipped volatile/point-in-time facts; no durable learned skill");
         return;
     }
-    let config = app.part::<Skills>();
-    if !config.episodic_enabled {
+    let config = app.part::<Settings>();
+    if !config.skills_episodic_enabled {
         info!("skill md: disabled by env");
         return;
     }
@@ -644,12 +619,13 @@ pub fn write_skill_md_fire(
     }
     let write = || {
         // Python's makedirs refuses "", create_dir_all does not and the file would land in the working directory.
-        if config.episodic_dir.is_empty() {
+        if config.skills_episodic_dir.is_empty() {
             return Err(std::io::Error::other("MIOS_SKILLS_EPISODIC_DIR is empty"));
         }
-        std::fs::create_dir_all(&config.episodic_dir)?;
+        std::fs::create_dir_all(&config.skills_episodic_dir)?;
         let stamp = chrono::Local::now().format("%Y-%m-%dT%H-%M-%S");
-        let path = Path::new(&config.episodic_dir).join(format!("{stamp}-{}.md", slug(query)));
+        let path =
+            Path::new(&config.skills_episodic_dir).join(format!("{stamp}-{}.md", slug(query)));
         std::fs::write(&path, skill_md(query, answer, tool_history, session_id))?;
         Ok(path)
     };
@@ -838,7 +814,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs the bodies of db, dbwrite and identity::principal"]
     async fn skills_run_their_steps_and_leave_a_record() {
         let seen = Seen::default();
         let routes = axum::Router::new()
