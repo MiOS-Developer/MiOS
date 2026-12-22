@@ -712,7 +712,7 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
                 CU._invocation_window_list(True, local_only=True)
 
     def test_symlinked_libexec_tools_resolve_real_lib_paths(self):
-        """All 4 CUA/PC-control scripts resolve ../../lib/mios via realpath when invoked through symlinks."""
+        """The CUA/PC-control tools start when invoked through symlinks: the scripts find ../../lib/mios, miosd its tool name."""
         libexec = ROOT / "usr" / "libexec" / "mios"
         with tempfile.TemporaryDirectory(prefix="mios-symlink-cua-") as tmp:
             bindir = Path(tmp) / "local" / "bin"
@@ -721,7 +721,6 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
             for name, argv in (
                 ("mios-computer-use", ["--openai-tools"]),
                 ("mios-pc-control", ["--help"]),
-                ("mios-pc-vision", ["--help"]),
             ):
                 link = bindir / name
                 link.symlink_to(libexec / name)
@@ -750,6 +749,22 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
                 cwd=tmp,
             )
             self.assertEqual(srv_res.returncode, 0, f"mios-computer-use-server symlink failed: {srv_res.stderr}")
+
+            vision = Path(tmp, "usr/libexec/mios/mios-pc-vision")
+            vision.parent.mkdir(parents=True)
+            vision.symlink_to(os.readlink(libexec / "mios-pc-vision"))
+            link = bindir / "mios-pc-vision"
+            link.symlink_to(vision)
+            target = ROOT / "src/mios-rs/target"
+            build = next((b for b in [*target.glob("release/miosd"), *target.glob("*/release/miosd"),
+                                      *target.glob("debug/miosd")] if os.access(b, os.X_OK)), None)
+            if build is None:
+                self.skipTest("mios-pc-vision needs miosd: cd src/mios-rs && cargo build -p miosd")
+            Path(tmp, "usr/bin").mkdir()
+            Path(tmp, "usr/bin/miosd").symlink_to(build)
+            res = subprocess.run([str(link), "--help"], capture_output=True, text=True, env=env, cwd=tmp)
+            self.assertEqual(res.returncode, 0, f"mios-pc-vision symlink failed: {res.stderr}")
+            self.assertIn("usage: mios-pc-vision", res.stdout)
 
 
 if __name__ == "__main__":
