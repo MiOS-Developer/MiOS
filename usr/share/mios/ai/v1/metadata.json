@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5759,
-  "total_metadata_entries": 4372,
-  "total_hints": 4366,
-  "total_functions_indexed": 3573,
-  "total_related_links": 9700,
+  "total_files_scanned": 5764,
+  "total_metadata_entries": 4377,
+  "total_hints": 4371,
+  "total_functions_indexed": 3565,
+  "total_related_links": 9723,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -1356,7 +1356,7 @@
     },
     {
       "path": "automation/45-firewall.sh",
-      "hint": "Bake-time check of the declarative nftables container isolation (mios-firewall-isolate --apply --dry-run): a declared [network.firewall.container_matrix] port_key that does not resolve fails the bake. Firewalld openings are not made here: miosd firewall-ports (step 44) and mios-firewall-ports.service open [firewall] tailnet only.",
+      "hint": "Bake-time check of the container isolation rules (miosd security isolation render): a [network.firewall.container_matrix] that names an unknown port or mode fails the bake. Nothing is loaded; mios-firewall.service does that at boot. Firewalld openings are not made here: miosd firewall-ports (step 44) and mios-firewall-ports.service open [firewall] tailnet only.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
@@ -2351,7 +2351,7 @@
     },
     {
       "path": "automation/lib/ws7-uki-fapolicyd-build.sh",
-      "hint": "bash Builds a verity-rooted Unified Kernel Image (UKI) and configures fapolicyd in permissive mode based on mios.toml flags; use this t...",
+      "hint": "bash Builds a verity-rooted Unified Kernel Image (UKI) when the mios.toml flag asks for it; use this t...",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/lib.md",
@@ -5346,6 +5346,19 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-gate/src/unwired_tools.rs",
+      "hint": "Asserts every security tool in [security.unwired].dirs is started by something, or is on the [security.unwired].files list of tools nothing starts, and that no task counts one of those as completed.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "tasks.jsonl",
+        "automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-gate/src/version_literals.rs",
       "hint": "Asserts no hardcoded version literal in automation/, usr/libexec/ or tools/ diverges from the mios.toml [meta].mios_version SSOT; Rust twin of the retired python scanner, consolidated beside doc_refs so one implementation decides one verdict.",
       "related": [
@@ -6843,6 +6856,82 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/automation.md",
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/security/config_watch.rs",
+      "hint": "Records every change to the MiOS settings files in the kernel audit log: which file, which program, which person. Fedora ships a `task,never` rule that silences all such records, so apply removes it from the running kernel first. Nothing is blocked.",
+      "related": [
+        "usr/share/mios/mios.toml [security.config_watch]",
+        "usr/lib/systemd/system/mios-config-watch.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/security/gpu_wipe.rs",
+      "hint": "GPU memory wipe. On AMD it takes the free video memory (the amdgpu driver clears what it hands out), reads samples back, and counts only memory the driver confirms it took. NVIDIA's driver clears memory when it is freed; that is checked, not claimed as our work. Any other GPU is reported as not covered, never as wiped.",
+      "related": [
+        "usr/share/mios/mios.toml [security.gpu_wipe]",
+        "usr/lib/systemd/system/mios-security-report.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/security/isolation.rs",
+      "hint": "Container isolation by service cgroup. MiOS pods share the host's network, so there is no bridge between containers to filter; the kernel instead checks which service opens a connection to a MiOS port on this machine. observe logs a connection the matrix does not allow, enforce refuses it. Nothing else on the host is touched.",
+      "related": [
+        "usr/share/mios/mios.toml [network.firewall.container_matrix]",
+        "usr/lib/systemd/system/mios-firewall.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/security/mod.rs",
+      "hint": "`miosd security`: the security features that act on a running host -- container isolation (nftables, per service cgroup), the settings watch (kernel audit), the GPU memory wipe (amdgpu) -- and one report of what is really in force. Every result is measured; nothing reports success for work it did not do.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/lib/systemd/system/mios-firewall.service",
+        "usr/lib/systemd/system/mios-config-watch.service",
+        "usr/lib/systemd/system/mios-security-report.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/security/program_list.rs",
+      "hint": "Bake-time setup of the program allow-list (fapolicyd): leaves one rule set in /etc/fapolicyd and sets whether it blocks or only records ([security.fapolicyd_observe]).",
+      "related": [
+        "automation/51-hardening.sh",
+        "etc/fapolicyd/fapolicyd.rules",
+        "usr/share/mios/mios.toml [security.fapolicyd_observe]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/security/status.rs",
+      "hint": "`miosd security status`: one report of which security features are really in force, measured from the kernel, systemd, the boot-chain verifier and bootc. It enforces nothing; mios-security-report.timer writes it after boot and daily.",
+      "related": [
+        "usr/libexec/mios/mios-boot-chain-verify",
+        "usr/lib/containers/policy.json",
+        "usr/lib/systemd/system/mios-security-report.service"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "slash",
       "has_shebang": false
     },
@@ -10182,7 +10271,7 @@
     },
     {
       "path": "tests/test-firewall-nftables.py",
-      "hint": "Automated unit test suite for declarative nftables inter-container firewall rule generator (task_423).",
+      "hint": "Runs automation/45-firewall.sh over a real miosd: the shipped container isolation matrix passes the bake, one that names an unknown port or mode fails it, and a missing miosd fails it.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
@@ -12598,18 +12687,6 @@
       "has_shebang": true
     },
     {
-      "path": "tests/test-netavark-firewall-isolation.py",
-      "hint": "Tests for task_685 & task_686: Netavark firewall isolation and port audit.",
-      "related": [],
-      "functions": [
-        "test_lateral_traversal_blocked",
-        "test_zero_ports_leak_to_all_interfaces"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "tests/test-new-machine.py",
       "hint": "What a machine needs to work straight from the repository, where the first machines were set up by hand: graphics card names, container privileges and settings.",
       "related": [
@@ -13749,7 +13826,7 @@
     },
     {
       "path": "tests/test-sec.py",
-      "hint": "Consolidated security test suite: auditd, boot chain, composefs, cosign, CVE/grype/SBOM/SLSA, FIDO2, LUKS, SELinux, SPIFFE, UKI, USBGuard, HITL approval, KASLR, lockdown, secrets.",
+      "hint": "Consolidated security test suite: boot chain, composefs, cosign, CVE/grype/SBOM/SLSA, FIDO2, LUKS, SELinux, SPIFFE, UKI, USBGuard, HITL approval, KASLR, lockdown, secrets.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -33029,6 +33106,18 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-config-watch.service",
+      "hint": "Loads the audit watch on the MiOS settings files ([security.config_watch]) into the kernel at boot, after Fedora's own audit rules. It records changes and blocks nothing.",
+      "related": [
+        "auditd.service",
+        "audit-rules.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-console-theme.service",
       "hint": "Oneshot unit that renders the SSOT [colors] palette for the Linux VT console and applies it with setvtrgb before the first greeter starts.",
       "related": [
@@ -33283,7 +33372,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-firewall.service",
-      "hint": "Enforces declarative nftables inter-container micro-segmentation and default-deny isolation policies at boot (task_423).",
+      "hint": "Loads the container isolation rules ([network.firewall.container_matrix]) at boot: which MiOS ports each containerised service may reach. observe logs, enforce refuses, off removes.",
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md",
@@ -34444,6 +34533,28 @@
       "related": [
         "/usr/libexec/mios/sec/rotate-quadlet-secrets.py",
         "/etc/mios/secrets.env"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-security-report.service",
+      "hint": "Measures which security features are really in force and writes /run/mios/security.json; the journal keeps the same report. It changes and blocks nothing.",
+      "related": [
+        "mios-security-report.timer"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-security-report.timer",
+      "hint": "Writes the security report five minutes after boot and then daily.",
+      "related": [
+        "mios-security-report.service"
       ],
       "functions": [],
       "doc": null,
@@ -36932,7 +37043,7 @@
         "setUp",
         "tearDown",
         "test_rechunk_roundtrip",
-        "test_signed_rechunk",
+        "test_only_the_private_key_can_sign",
         "TestRechunkDelta"
       ],
       "doc": null,
@@ -39734,15 +39845,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/mios-firewall-isolate",
-      "hint": "Declarative nftables inter-container firewall rule generator and micro-segmentation enforcer (task_423).",
-      "related": [],
-      "functions": [],
-      "doc": "usr/share/doc/mios/manual/ch20-firewall-nftables-microsegmentation.md",
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/mios-first-password",
       "hint": "A person's first password, typed by the person themselves at the owner's unlocked desktop: once per person, only for someone mios.toml declares, never shown, logged or passed in an argument; only its hash reaches the login database, and Linux and the Portal follow from there.",
       "related": [
@@ -40989,9 +41091,10 @@
     },
     {
       "path": "usr/libexec/mios/mios-oci-delta-apply",
-      "hint": "stub",
+      "hint": "Rebuilds an OCI layout from the previous one and a delta bundle, and only from a bundle whose manifest carries a valid Ed25519 signature: the manifest pins every block by hash, so the signature covers the whole image. Exits 1 and writes nothing to import on any mismatch.",
       "related": [
-        "stub"
+        "usr/libexec/mios/build/mios-rechunk",
+        "usr/libexec/mios/mios-oci-delta-service.sh"
       ],
       "functions": [],
       "doc": null,
@@ -41000,8 +41103,11 @@
     },
     {
       "path": "usr/libexec/mios/mios-oci-delta-service.sh",
-      "hint": "GAP-5 (task_50) edge distribution wrapper",
-      "related": [],
+      "hint": "Applies a signed image delta bundle and stages the rebuilt image with bootc. Off unless [converge.image].rechunk_enable is true; without the public key ([converge.image].delta_public_key) it refuses before it downloads anything.",
+      "related": [
+        "usr/libexec/mios/mios-oci-delta-apply",
+        "usr/lib/systemd/system/mios-oci-delta-apply.service"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -43026,22 +43132,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/net/netavark_isolate.py",
-      "hint": "MiOS system and orchestration module providing netavark isolate capabilities.",
-      "related": [],
-      "functions": [
-        "__init__",
-        "add_bridge",
-        "bind_port",
-        "evaluate_packet",
-        "NetworkBridge",
-        "NetavarkIsolationManager"
-      ],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": false
-    },
-    {
       "path": "usr/libexec/mios/net/nm_preseed.py",
       "hint": "NetworkManager offline connection keyfile pre-seeder enforcing strict 0600 permissions",
       "related": [
@@ -43436,18 +43526,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/sec/auditd_rules.py",
-      "hint": "Auditd rule generation, syntax validation, deployment, and security audit log parser.",
-      "related": [
-        "tests/test-sec.py",
-        "usr/share/doc/mios/manual/sec.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/sec/composefs_verify.py",
       "hint": "Composefs image descriptor verification, fs-verity Merkle root calculation, and prepare-root audit.",
       "related": [
@@ -43635,18 +43713,6 @@
       "has_shebang": true
     },
     {
-      "path": "usr/libexec/mios/sec/net_segmentation.py",
-      "hint": "Zero-trust nftables network segmentation and container namespace firewall isolation.",
-      "related": [
-        "tests/test-sec.py",
-        "usr/share/doc/mios/manual/sec.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
       "path": "usr/libexec/mios/sec/panic_rollback.py",
       "hint": "Linux pstore kernel panic scanner, boot failure tracker, and emergency bootc rollback engine.",
       "related": [
@@ -43815,18 +43881,6 @@
     {
       "path": "usr/libexec/mios/sec/verify-boot-chain.py",
       "hint": "End-to-end UKI, PCR measurements (4, 7, 11), and fs-verity boot chain verification.",
-      "related": [
-        "tests/test-sec.py",
-        "usr/share/doc/mios/manual/sec.md"
-      ],
-      "functions": [],
-      "doc": null,
-      "comment_style": "hash",
-      "has_shebang": true
-    },
-    {
-      "path": "usr/libexec/mios/sec/vram_sanitize.py",
-      "hint": "Multi-vendor GPU VRAM scrubber, zeroization verifier, and Quadlet memory config auditor.",
       "related": [
         "tests/test-sec.py",
         "usr/share/doc/mios/manual/sec.md"
@@ -53676,6 +53730,19 @@
         "automation/01-system-files-overlay.sh",
         "automation/99-postcheck.sh",
         "TASKS.jsonl task_3413",
+        ".prompts/README.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/prompts/upstream-researched-patterns/foss/image/remote-gateway-multiarch-tags.xml.md",
+      "hint": "Primary-source prompt for whether the remote-desktop gateway images MiOS",
+      "related": [
+        "usr/share/mios/mios.toml [image.sidecars] guacamole guacd [build.bake] core list",
+        "automation/lib/globals.sh MIOS_GUACAMOLE_IMAGE MIOS_GUACD_IMAGE MIOS_BUILD_BAKE_CORE",
         ".prompts/README.md"
       ],
       "functions": [],

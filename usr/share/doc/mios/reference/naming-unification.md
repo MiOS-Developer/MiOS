@@ -75,13 +75,13 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14513 keys.
+Registry total: 14565 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 192 | `MIOS_SECURITY_` |
+| `security` | 200 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
@@ -104,7 +104,7 @@ Registry total: 14513 keys.
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
-| `network` | 20 | `MIOS_NETWORK_` |
+| `network` | 38 | `MIOS_NETWORK_` |
 | `registry` | 6 | `MIOS_REGISTRY_` |
 | `k3s` | 155 | `MIOS_K3S_` |
 | `management_mesh` | 5 | `MIOS_MANAGEMENT_MESH_` |
@@ -183,7 +183,7 @@ Registry total: 14513 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 281 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 805 | `MIOS_CONTAINERS_` |
+| `containers` | 827 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -195,7 +195,8 @@ Registry total: 14513 keys.
 | `image` | 31 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
-| `deployment` | 62 | `MIOS_DEPLOYMENT_` |
+| `deployment` | 64 | `MIOS_DEPLOYMENT_` |
+| `edge` | 9 | `MIOS_EDGE_` |
 | `hwcaps` | 3 | `MIOS_HWCAPS_` |
 | `packages` | 143 | `MIOS_PACKAGES_` |
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
@@ -293,7 +294,6 @@ Registry total: 14513 keys.
 | `repro_gate` | 5 | `MIOS_REPRO_GATE_` |
 | `namespace_bijection` | 2 | `MIOS_NAMESPACE_BIJECTION_` |
 | `verify_snapshot` | 2 | `MIOS_VERIFY_SNAPSHOT_` |
-| `edge` | 7 | `MIOS_EDGE_` |
 | `security_enroll` | 3 | `MIOS_SECURITY_ENROLL_` |
 | `typing` | 3 | `MIOS_TYPING_` |
 | `cli_contract` | 2 | `MIOS_CLI_CONTRACT_` |

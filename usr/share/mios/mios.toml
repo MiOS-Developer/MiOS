@@ -129,7 +129,9 @@ legacy_root = [
   "mios-doc-distill.service",
   "mios-fhs-sync.service",
   "mios-firewall-ports.service",
+  "mios-config-watch.service",
   "mios-firewall.service",
+  "mios-security-report.service",
   "mios-flatpak-init.service",
   "mios-flatpak-install.service",
   "mios-forge-firstboot.service",
@@ -2082,6 +2084,58 @@ uki_cert = ""
 # Backing objects of the booted composefs image measured per boot (0 = all).
 object_sample = 64
 
+# Security tools that are in the image and that nothing starts, so MiOS does not have what they promise. Port one into
+# a program that runs and take it off this list; a task about one cannot be completed. Gate: `mios-gate unwired-tools`.
+[security.unwired]
+dirs  = ["usr/libexec/mios/sec"]
+files = [
+  "usr/libexec/mios/sec/approval.py",
+  "usr/libexec/mios/sec/composefs_verify.py",
+  "usr/libexec/mios/sec/cosign_verify.py",
+  "usr/libexec/mios/sec/cve_scan.py",
+  "usr/libexec/mios/sec/entropy_seed.py",
+  "usr/libexec/mios/sec/fido2_enroll.py",
+  "usr/libexec/mios/sec/fido2_manager.py",
+  "usr/libexec/mios/sec/greenboot_gate.py",
+  "usr/libexec/mios/sec/grype_scan.py",
+  "usr/libexec/mios/sec/journal_fss.py",
+  "usr/libexec/mios/sec/kaslr_mgr.py",
+  "usr/libexec/mios/sec/livepatch_mgr.py",
+  "usr/libexec/mios/sec/lockdown_probe.py",
+  "usr/libexec/mios/sec/panic_rollback.py",
+  "usr/libexec/mios/sec/remote_attestation.py",
+  "usr/libexec/mios/sec/sbom_gen.py",
+  "usr/libexec/mios/sec/secret_mem.py",
+  "usr/libexec/mios/sec/selinux_policy.py",
+  "usr/libexec/mios/sec/slsa_provenance.py",
+  "usr/libexec/mios/sec/smartcard_mux.py",
+  "usr/libexec/mios/sec/spiffe_identity.py",
+  "usr/libexec/mios/sec/systemd_harden.py",
+  "usr/libexec/mios/sec/systemd_homed.py",
+  "usr/libexec/mios/sec/uki_enroll.py",
+  "usr/libexec/mios/sec/usbguard.py",
+  "usr/libexec/mios/sec/verify-boot-chain.py",
+]
+
+# Record every change to these files in the audit log: which file, which program, which person. Nothing is
+# blocked. Fedora ships a rule that silences all file auditing; while this is on it is removed, which costs
+# every program a little time on each system call. Read it with `miosd security config-watch report`.
+[security.config_watch]
+enable = true
+paths = [
+  "/etc/mios", "/usr/share/mios/mios.toml", "/usr/share/mios/mios.toml.d",
+  "/etc/containers", "/usr/share/containers/systemd", "/etc/systemd/system",
+  "/etc/greenboot", "/etc/audit", "/etc/fapolicyd", "/etc/usbguard", "/etc/ssh", "/etc/sudoers", "/etc/sudoers.d",
+]
+
+# Clear graphics memory when a model server stops (`miosd security gpu-wipe`). The AMD and NVIDIA drivers already
+# clear memory before they hand it to another program, so this is a second pass, on AMD only: it takes the memory
+# that is free, less `reserve_mib` for the desktop, `chunk_mib` at a time, and checks that it reads back empty.
+[security.gpu_wipe]
+enable      = false
+reserve_mib = 256
+chunk_mib   = 32
+
 # [security.credential_literals] -- Law-11 extension: default credentials still
 # baked into world-readable units. SHRINK-ONLY; task_176 rotates them to
 # /etc/mios/secrets.env (gate: check_credential_literals).
@@ -3903,6 +3957,9 @@ fields = [
   { key = "dispatch.answer_handoff_s", label = "Hand the answer to a faster machine after (seconds)", text = "When the machine writing it has said no word by then and another one has.", min = 0 },
   { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
   { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
+  { key = "network.firewall.container_matrix.mode", label = "Container separation", text = "Which MiOS services a container may reach. Off · observe = log only · enforce = refuse" },
+  { key = "security.config_watch.enable", label = "Record changes to the settings files", text = "In the audit log. Nothing is blocked." },
+  { key = "security.gpu_wipe.enable", label = "Clear AMD graphics memory when a model server stops" },
   { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
   { key = "security.principal_bind_mode", label = "[security].principal_bind_mode — bind the memory owner to the authenticated caller-key", text = "Off = trust the forwarded user · verify = audit a mismatch, still trust · enforce = the token-bound account IS the owner" },
   { key = "security.rule_of_two_mode", label = "[security].rule_of_two_mode — CaMeL \"Rule of Two\": gate a dispatch holding ALL THREE of untrusted-input + sensitive-read + state-change", text = "Off = not consulted · audit = log + proceed · enforce = route to HITL / block" },
@@ -4639,20 +4696,35 @@ replicated_by   = "git-mirror"
 killswitch = false
 interface  = "wg0"
 
-# Declarative nftables container micro-segmentation matrix (task_423)
-# A rule names its port with port_key = "<[ports] key>", which mios-firewall-isolate resolves
-# through the layered SSOT exactly as install.env renders it, or with a literal port.
+# Which MiOS ports each containerised service may reach on this machine. The MiOS pods share the host's
+# network, so the kernel tells services apart by their cgroup, and only a new TCP connection from a listed
+# service to a MiOS port here is checked. k3s, the Forgejo runner, the Portal and agent-pipe are never listed.
+# `mode`: off | observe (log to the journal and count, block nothing) | enforce (refuse).
+# `open` ports are reachable by everyone. A row names the container without "mios-", with "_" for "-", and lists
+# [ports] keys. See `miosd security status`.
 [network.firewall.container_matrix]
-default_policy = "drop"
-rules = [
-    { source = "open_webui", destination = "agent_pipe", port = 8700, protocol = "tcp" },
-    { source = "agent_pipe", destination = "hermes", port = 8720, protocol = "tcp" },
-    { source = "agent_pipe", destination = "pgvector", port = 5432, protocol = "tcp" },
-    { source = "agent_pipe", destination = "llm_light", port = 8500, protocol = "tcp" },
-    { source = "hermes", destination = "searxng", port_key = "searxng", protocol = "tcp" },
-    { source = "hermes", destination = "pgvector", port = 5432, protocol = "tcp" },
-    { source = "forge_runner", destination = "forge", port = 8400, protocol = "tcp" },
-]
+mode     = "observe"
+log_rate = "10/minute"   # per service
+open     = ["adguard_dns", "tailnet_https"]
+
+[network.firewall.container_matrix.allow]
+adguard                 = ["adguard_ui"]
+cpu_node                = ["cpu_node"]
+guacamole               = ["guacamole_web", "guacd"]
+guacd                   = ["guacd", "ssh", "ssh_wsl", "rdp", "rdp_gnome", "vnc", "vnc_live", "windows_rdp"]
+headscale               = ["headscale"]
+llm_heavy               = ["llm_heavy"]
+llm_light               = ["llm_light"]
+open_webui              = ["open_webui", "open_webui_app", "agent_pipe", "llm_light", "searxng", "firecrawl"]
+otelcol                 = ["otelcol_otlp", "otelcol_ui"]
+pgvector                = ["pgvector", "pgvector_internal"]
+piper                   = ["piper"]
+searxng                 = ["searxng", "searxng_internal"]
+webtools_crawl4ai       = ["crawl4ai", "crawl4ai_internal", "chrome_cdp"]
+webtools_firecrawl_api  = ["firecrawl", "firecrawl_internal", "redis"]
+webtools_firecrawl_worker = ["firecrawl", "firecrawl_internal", "redis"]
+webtools_redis          = ["redis"]
+whisper                 = ["whisper"]
 
 # NTP servers configuration (Chrony)
 [network.ntp]
@@ -5928,7 +6000,9 @@ homes = ["/home", "/var/home"]    # image installs use the second one
 depth = 12                        # levels of subfolders
 
 [security.fapolicyd_observe]
-enable = false
+# true: the program allow-list records what it would refuse and blocks nothing. false: it blocks.
+# Written into the image at build time. Read the record: journalctl -u fapolicyd | grep dec=deny
+enable = true
 
 
 # [security.preset_hold] -- units of the preset roster that mios-unit-presets never turns on
@@ -5943,7 +6017,7 @@ units = [
   # Keyboards and programs: a policy that does not know them blocks them.
   "usbguard.service", "fapolicyd.service",
   # Network.
-  "mios-vpn-killswitch.service", "mios-firewall.service", "crowdsec-firewall-bouncer.service",
+  "mios-vpn-killswitch.service", "mios-firewall.service", "mios-config-watch.service", "crowdsec-firewall-bouncer.service",
   # Disks.
   "mios-luks-enroll.service", "mios-luks-rotate.timer",
   # Secure Boot keys, the boot loader, the next boot's image, and reboots on a failed check.
@@ -22584,6 +22658,7 @@ distroless_enable      = false    # true = agent-pipe built from distroless base
 distroless_base        = "localhost/mios-base:latest" # native tmux/MCP is mandatory even in the compact agent image
 rechunk_enable         = false    # true = apply rechunk in CI post-build step
 rechunk_format_version = 1
+delta_public_key       = "/etc/mios/keys/image-delta.pub"  # Ed25519 PEM; mios-oci-delta-apply refuses a bundle it did not sign
 mcp_pool_enable        = false    # true = unified MCPClientPool in GatewayWorker
 # ============================================================================
 # [networks.*] -- auto-generated from static units
@@ -22670,6 +22745,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-adguard.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_adguard"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "10s"
@@ -22705,6 +22781,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-headscale.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_headscale"
 ExecCondition = "/usr/libexec/mios/mios-headscale-firstboot --enabled-check"
 Delegate = "yes"
 Restart = "on-failure"
@@ -22857,6 +22934,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-cpu-node.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_cpu_node"
 Delegate = "yes"
 # The model tier is written before every start and read after install.env, so its
 # values win. A failed pick is ignored ("-"): this always-on lane then serves its
@@ -23075,6 +23153,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-guacamole.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_guacamole"
 Delegate = "yes"
 # Rendered as root before every start (it reads secrets.env); "-": a failed render never blocks Guacamole.
 ExecStartPre = "-/usr/bin/mios-gen render-guacamole --root /"
@@ -23105,6 +23184,7 @@ User = "${MIOS_GUACD_UID:-811}"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-guacd.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_guacd"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "10"
@@ -23192,6 +23272,8 @@ User = "${MIOS_LLM_HEAVY_UID:-0}"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-llm-heavy.Service]
+ExecStopPost = "-/usr/bin/miosd security gpu-wipe"
+NFTSet = "cgroup:inet:mios_isolation:svc_llm_heavy"
 Delegate = "yes"
 ExecCondition = "/usr/bin/mios-gen distributed-inference primary-admission"
 # The llama.cpp engines read their per-host model tier last, so its values win.
@@ -23389,6 +23471,7 @@ Volume = ["${MIOS_LLAMACPP_MODELS_DIR}:/models:ro"]
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-llm-igpu.Service]
+ExecStopPost = "-/usr/bin/miosd security gpu-wipe"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "30s"
@@ -23448,6 +23531,8 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-llm-light.Service]
+ExecStopPost = "-/usr/bin/miosd security gpu-wipe"
+NFTSet = "cgroup:inet:mios_isolation:svc_llm_light"
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
 # Fail before podman when the micro model image is invisible to this unit's
@@ -23652,6 +23737,7 @@ Volume = [
 WantedBy = "multi-user.target"
 
 [containers.mios-open-webui.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_open_webui"
 Delegate = "yes"
 EnvironmentFile = [
   "/etc/mios/hermes/api.env",
@@ -23791,6 +23877,7 @@ EnvironmentFile = ["/etc/mios/install.env", "/run/mios-pgvector/first.env"]
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-pgvector.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_pgvector"
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
 ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector"
@@ -23872,6 +23959,7 @@ Volume = [
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-searxng.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_searxng"
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
 Restart = "on-failure"
@@ -23910,6 +23998,7 @@ Volume = "/usr/lib/mios/crawl4ai/mios-crawl4ai-service.py:/app/mios-crawl4ai-ser
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-webtools-crawl4ai.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_webtools_crawl4ai"
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
 Restart = "on-failure"
@@ -23956,6 +24045,7 @@ WorkingDir = "/app"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-webtools-firecrawl-api.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_webtools_firecrawl_api"
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
 Restart = "on-failure"
@@ -24000,6 +24090,7 @@ WorkingDir = "/app"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-webtools-firecrawl-worker.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_webtools_firecrawl_worker"
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
 Restart = "on-failure"
@@ -24027,6 +24118,7 @@ User = "0"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-webtools-redis.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_webtools_redis"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "10s"
@@ -24062,6 +24154,7 @@ User = "${MIOS_OTELCOL_UID:-829}"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-otelcol.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_otelcol"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "10s"
@@ -24109,6 +24202,7 @@ Volume = "/run/mios:/run/mios:Z"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-piper.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_piper"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "5s"
@@ -24181,6 +24275,7 @@ WorkingDir = "/tmp"
 WantedBy = "multi-user.target default.target"
 
 [containers.mios-whisper.Service]
+NFTSet = "cgroup:inet:mios_isolation:svc_whisper"
 Delegate = "yes"
 Restart = "on-failure"
 RestartSec = "5s"
@@ -26549,7 +26644,7 @@ window_chars = 90
 external_units = [
   "virtnodedevd.service", "virtstoraged.service", "virtnetworkd.service", "virtqemud.service", "pacemaker.service", "libvirtd.service", "libvirtd.socket", "cockpit.socket", "corosync.service",
   # systemd's own targets and services
-  "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
+  "audit-rules.service", "basic.target", "cryptsetup.target", "getty-pre.target", "getty@tty1.service", "graphical-session.target", "graphical.target", "local-fs.target", "modprobe@cdc_acm.service", "multi-user.target", "network-online.target", "network-pre.target", "network.target", "shutdown.target", "slices.target", "swap.target", "sysinit.target", "system-update.target",
   # distribution packages
   "akmods.service", "ceph.target", "console-login-helper-messages.service", "dbus.service", "display-manager.service", "dnf5-offline-transaction.service", "greetd.service", "hermes-agent.service", "ostree-prepare-root.service", "ostree-remount.service", "pcsd.service", "podman-restart.service", "podman.service", "sshd-keygen.target", "wslg-wayland.service", "wslg-x11.service",
 ]
@@ -28993,7 +29088,6 @@ unit = [
     "tests/test-virtio-pmem-dax-io.py",
     "tests/test-stress.py",
     "tests/test-streaming-asr-latency.py",
-    "tests/test-netavark-firewall-isolation.py",
     "tests/test-varlink-socket-activation.py",
     "tests/test-systemd-homed-luks.py",
     "tests/test-sse-token-streaming.py",
@@ -34029,20 +34123,68 @@ ProtectControlGroups = 'yes'
 WantedBy = 'multi-user.target'
 
 [units."mios-firewall.service".Unit]
-comment = "# AI-hint: Enforces declarative nftables inter-container micro-segmentation and default-deny isolation policies at boot (task_423).\n# AI-doc: usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md"
-Description = "'MiOS': Declarative nftables container micro-segmentation firewall"
-After = 'network-online.target firewalld.service'
-Wants = 'network-online.target'
-Before = 'podman.service'
+comment = "# AI-hint: Loads the container isolation rules ([network.firewall.container_matrix]) at boot: which MiOS ports each containerised service may reach. observe logs, enforce refuses, off removes.\n# AI-doc: usr/share/doc/mios/manual/ch28-dynamic-network-and-firewall-management.md"
+Description = "'MiOS': container isolation by service"
+After = 'firewalld.service'
+Before = 'multi-user.target'
+ConditionPathExists = '/usr/sbin/nft'
 
 [units."mios-firewall.service".Service]
 Type = 'oneshot'
 RemainAfterExit = 'yes'
-ExecStart = '/usr/libexec/mios/mios-firewall-isolate --apply --dry-run'
-ExecReload = '/usr/libexec/mios/mios-firewall-isolate --apply --dry-run'
+ExecStart = '/usr/bin/miosd security isolation apply'
+ExecReload = '/usr/bin/miosd security isolation apply'
+ExecStop = '/usr/bin/miosd security isolation remove'
 
 [units."mios-firewall.service".Install]
 WantedBy = 'multi-user.target'
+
+[units."mios-config-watch.service".Unit]
+comment = "# AI-hint: Loads the audit watch on the MiOS settings files ([security.config_watch]) into the kernel at boot, after Fedora's own audit rules. It records changes and blocks nothing.\n# AI-related: auditd.service, audit-rules.service"
+Description = "'MiOS': record changes to the settings files"
+comment_1 = "# Early: the kernel decides when a program starts whether it is audited, so programs that start before this are not."
+DefaultDependencies = 'no'
+After = 'local-fs.target audit-rules.service auditd.service'
+Before = 'sysinit.target shutdown.target'
+Conflicts = 'shutdown.target'
+Wants = 'auditd.service'
+PartOf = 'audit-rules.service auditd.service'
+ConditionSecurity = 'audit'
+ConditionVirtualization = '!container'
+ConditionPathExists = '/usr/sbin/auditctl'
+
+[units."mios-config-watch.service".Service]
+Type = 'oneshot'
+RemainAfterExit = 'yes'
+ExecStart = '/usr/bin/miosd security config-watch apply'
+ExecReload = '/usr/bin/miosd security config-watch apply'
+ExecStop = '/usr/bin/miosd security config-watch remove'
+
+[units."mios-config-watch.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-security-report.service".Unit]
+comment = "# AI-hint: Measures which security features are really in force and writes /run/mios/security.json; the journal keeps the same report. It changes and blocks nothing.\n# AI-related: mios-security-report.timer"
+Description = "'MiOS': security report"
+After = 'mios-firewall.service mios-config-watch.service'
+
+[units."mios-security-report.service".Service]
+Type = 'oneshot'
+ExecStart = '/usr/bin/miosd security status --write /run/mios/security.json'
+
+[units."mios-security-report.service".Install]
+WantedBy = 'multi-user.target'
+
+[units."mios-security-report.timer".Unit]
+comment = "# AI-hint: Writes the security report five minutes after boot and then daily.\n# AI-related: mios-security-report.service"
+Description = "'MiOS': daily security report"
+
+[units."mios-security-report.timer".Timer]
+OnBootSec = '5min'
+OnUnitActiveSec = '1d'
+
+[units."mios-security-report.timer".Install]
+WantedBy = 'timers.target'
 
 [units."mios-firstboot.target".Unit]
 comment = "# AI-hint: Defines the mios-firstboot.target unit to orchestrate initial provisioning services (CDI and libvirtd setup; GRD setup is obsolete, remote desktop is [remote.rdp]) during the first boot sequence of the MiOS system.\n# AI-doc: usr/share/doc/mios/manual/system.md"
@@ -38183,6 +38325,15 @@ enable = false
 [units."mios-firewall.service"]
 enable = true
 
+[units."mios-config-watch.service"]
+enable = true
+
+[units."mios-security-report.service"]
+enable = false
+
+[units."mios-security-report.timer"]
+enable = true
+
 [units."mios-flatpak-install.service"]
 enable = true
 
@@ -38893,7 +39044,10 @@ order = [
   "miosd.service",
   "mios-daemon.service",
   "mios-finetune-serve.service",
+  "mios-config-watch.service",
   "mios-firewall.service",
+  "mios-security-report.timer",
+  "mios-security-report.service",
   "mios-flatpak-install.service",
   "mios-gpu-amd.service",
   "mios-gpu-intel.service",
@@ -38915,6 +39069,7 @@ order = [
   "mios-power-sampler.service",
   "mios-pstore.service",
   "mios-registry.service",
+  "mios-edge-vm-tuning.service",
   "mios-secret-init.service",
   "mios-self-heal.service",
   "mios-ssh-ca.service",
@@ -39744,7 +39899,6 @@ files = [
   "usr/libexec/mios/mios-finetune-dataset",
   "usr/libexec/mios/mios-finetune-serve",
   "usr/libexec/mios/mios-firecrawl",
-  "usr/libexec/mios/mios-firewall-isolate",
   "usr/libexec/mios/mios-first-password",
   "usr/libexec/mios/mios-flatpak",
   "usr/libexec/mios/app/mios-flatpak-beta-migrate",
@@ -39921,7 +40075,6 @@ files = [
   "usr/libexec/mios/net/cilium_bgp.py",
   "usr/libexec/mios/net/mdns_mesh.py",
   "usr/libexec/mios/net/nat_traversal.py",
-  "usr/libexec/mios/net/netavark_isolate.py",
   "usr/libexec/mios/net/nm_preseed.py",
   "usr/libexec/mios/net/ptp_time_sync.py",
   "usr/libexec/mios/net/service_mesh.py",
@@ -39951,7 +40104,6 @@ files = [
   "usr/libexec/mios/reconcile-blade.py",
   "usr/libexec/mios/role-apply",
   "usr/libexec/mios/sec/approval.py",
-  "usr/libexec/mios/sec/auditd_rules.py",
   "usr/libexec/mios/sec/composefs_verify.py",
   "usr/libexec/mios/sec/cosign_verify.py",
   "usr/libexec/mios/sec/cve_scan.py",
@@ -39965,7 +40117,6 @@ files = [
   "usr/libexec/mios/sec/livepatch_mgr.py",
   "usr/libexec/mios/sec/lockdown_probe.py",
   "usr/libexec/mios/sec/mios-luks-rotate",
-  "usr/libexec/mios/sec/net_segmentation.py",
   "usr/libexec/mios/sec/panic_rollback.py",
   "usr/libexec/mios/sec/remote_attestation.py",
   "usr/libexec/mios/sec/rotate-quadlet-secrets.py",
@@ -39980,7 +40131,6 @@ files = [
   "usr/libexec/mios/sec/uki_enroll.py",
   "usr/libexec/mios/sec/usbguard.py",
   "usr/libexec/mios/sec/verify-boot-chain.py",
-  "usr/libexec/mios/sec/vram_sanitize.py",
   "usr/libexec/mios/seed-db-config.py",
   "usr/libexec/mios/selinux-init",
   "usr/libexec/mios/storage/bcachefs_tier.py",
