@@ -98,12 +98,16 @@ impl Request {
         }
     }
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Request {
+        // `post` sets a content type; a caller's own takes its place.
+        if name.eq_ignore_ascii_case("content-type") {
+            self.headers.retain(|(have, _)| !have.eq_ignore_ascii_case(name));
+        }
         self.headers.push((name.into(), value.into()));
         self
     }
-    pub fn headers(mut self, more: impl IntoIterator<Item = (String, String)>) -> Request {
-        self.headers.extend(more);
-        self
+    pub fn headers(self, more: impl IntoIterator<Item = (String, String)>) -> Request {
+        more.into_iter()
+            .fold(self, |request, (name, value)| request.header(&name, value))
     }
     pub fn body(mut self, bytes: impl Into<Vec<u8>>) -> Request {
         self.body = bytes.into();
