@@ -1,301 +1,301 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:59:00Z ===
-  48-mios-dropin-fanout.sh
-  Stages: PASS 10 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 11
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-gpu-serving.conf -> /usr/lib/systemd/system/mios-llm-heavy.service.d/50-blade-gpu-serving.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-llm-heavy.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-gpu-serving.conf -> /usr/lib/systemd/system/mios-llm-worker@.service.d/50-blade-gpu-serving.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-llm-worker@.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-adguard.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-cockpit-link.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-cpu-node.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forge.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forgejo-runner.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-headscale.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-guacamole.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-guacd.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-node-container.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-node.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-open-terminal.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-k3s.service.d/50-blade-controller.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-k3s.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/llama-rpc-server.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-llm-distributed.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-primary-inference-proof.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-log-archiver.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-log-streamer.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-mdns-mesh.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-open-webui.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-owui-signin.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-owui-accounts.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-otelcol.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-login-db.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-login-vote.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-pgvector.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-piper.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-agent-bridge.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-powerd.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-pxe-hub.service.d/50-blade-controller.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-pxe-hub.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-radosgw.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-self-heal.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/user/mios-sunshine.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-stream-host.conf -> /usr/lib/systemd/user/mios-sunshine.service.d/50-blade-stream-host.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-whisper.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-crawl4ai.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/miosd.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-firecrawl-api.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-firecrawl-worker.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-redis.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-enforcer.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/hermes-worker.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-searxng.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-hermes-browser-worker.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-agent-browser.conf -> /usr/lib/systemd/system/mios-hermes-browser-worker.service.d/50-blade-agent-browser.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/k3s.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/k3s-agent.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-account-sync.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-agent-share.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-ssh-ca.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-agents.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/user/mios-ide.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-cron-director.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-daemon.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-finetune-serve.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-mcp.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-mcp-gateway.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-opencode-gateway.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-model-router.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-policy-arbiter.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-attest.service.d/50-blade-controller.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-attest.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-registry.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-thermald.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-power-sampler.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/ventulusd.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-fhs-sync.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-wol-proxy.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-embed-backfill.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forge-firstboot.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forgejo-runner-firstboot.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-git-root-init.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-k3s-master.service.d/50-blade-controller.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-k3s-master.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-passport-provision.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-pgvector-backup.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-skills-miner.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-sys-env-refresh.service.d/50-blade-service-plane.conf
-[dropin-fanout] Mapped /usr/share/mios/dropins/blade-any-mios-llm-light.conf -> /usr/lib/systemd/system/mios-llm-light.service.d/50-blade-any.conf
-[PASS] 11/21  52% [============............] total 00:05:20 stage 00:00:02
-  48-mios-dropin-fanout.sh
-  Stages: PASS 11 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 10
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 11/21  52% [============............] total 00:05:20 stage 00:00:00
-  59-tools.sh
-  Stages: PASS 11 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 10
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[59-tools] Configure MiOS CLI tools
-[59-tools] Install and bake code-server
-Collecting setuptools @ https://files.pythonhosted.org/packages/94/b8/f1f62a5e3c0ad2ff1d189590bfa4c46b4f3b6e49cef6f26c6ee4e575394d/setuptools-80.10.2-py3-none-any.whl (from -r /tmp/tmp.mvW26i3RS3 (line 1))
-  Downloading setuptools-80.10.2-py3-none-any.whl (1.1 MB)
-     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.1/1.1 MB 45.3 MB/s  0:00:00
-Collecting wheel @ https://files.pythonhosted.org/packages/0b/2c/87f3254fd8ffd29e4c02732eee68a83a1d3c346ae39bc6822dcbcb697f2b/wheel-0.45.1-py3-none-any.whl (from -r /tmp/tmp.mvW26i3RS3 (line 2))
-  Downloading wheel-0.45.1-py3-none-any.whl (72 kB)
-Installing collected packages: wheel, setuptools
-
-Successfully installed setuptools-80.10.2 wheel-0.45.1
-Collecting aiofiles @ https://files.pythonhosted.org/packages/bc/8a/340a1555ae33d7354dbca4faa54948d76d89a27ceef032c8c3bc661d003e/aiofiles-25.1.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 1))
-  Downloading aiofiles-25.1.0-py3-none-any.whl (14 kB)
-Collecting annotated-doc @ https://files.pythonhosted.org/packages/5e/b1/9530d6bee606979d54501adcc767d958a38929827f11a524b0d93429d2ad/annotated_doc-0.0.7-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 2))
-  Downloading annotated_doc-0.0.7-py3-none-any.whl (5.3 kB)
-Collecting annotated-types @ https://files.pythonhosted.org/packages/99/91/8acff4f5e50511b911bbccb72b8628a49c68ce14148cd9f6431094859a90/annotated_types-0.8.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 3))
-  Downloading annotated_types-0.8.0-py3-none-any.whl (13 kB)
-Collecting anyio @ https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 4))
-  Downloading anyio-4.16.0-py3-none-any.whl (134 kB)
-Collecting certifi @ https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 5))
-  Downloading certifi-2026.11.20-py3-none-any.whl (127 kB)
-Collecting click @ https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 6))
-  Downloading click-8.5.1-py3-none-any.whl (126 kB)
-Collecting dbus-next @ https://files.pythonhosted.org/packages/d2/fc/c0a3f4c4eaa5a22fbef91713474666e13d0ea2a69c84532579490a9f2cc8/dbus_next-0.2.3-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 7))
-  Downloading dbus_next-0.2.3-py3-none-any.whl (57 kB)
-Collecting et-xmlfile @ https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 8))
-  Downloading et_xmlfile-2.0.0-py3-none-any.whl (18 kB)
-Collecting fastapi @ https://files.pythonhosted.org/packages/c4/c1/3b74c030262a1b38b1fee180f80b4007bbc11c9ac12028cb18c7bcecaec9/fastapi-0.165.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 9))
-  Downloading fastapi-0.165.0-py3-none-any.whl (159 kB)
-Collecting h11 @ https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 10))
-  Downloading h11-0.16.0-py3-none-any.whl (37 kB)
-Collecting httpcore @ https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 11))
-  Downloading httpcore-1.0.9-py3-none-any.whl (78 kB)
-Collecting httptools @ https://files.pythonhosted.org/packages/79/f6/0caa51b077492a7306bdbd9dfb907a2246985f0aed1fe2d086255921848b/httptools-0.9.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 12))
-  Downloading httptools-0.9.0-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl (520 kB)
-Collecting httpx @ https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 13))
-  Downloading httpx-0.28.1-py3-none-any.whl (73 kB)
-Collecting idna @ https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 14))
-  Downloading idna-3.20-py3-none-any.whl (69 kB)
-Collecting lxml @ https://files.pythonhosted.org/packages/ab/8d/8a7b91df0b54d09d25f5f44885d6b3e0a6d6643a8c070191580318d20c42/lxml-6.1.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 15))
-  Downloading lxml-6.1.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (5.1 MB)
-     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 5.1/5.1 MB 99.9 MB/s  0:00:00
-Collecting mouseinfo @ https://files.pythonhosted.org/packages/28/fa/b2ba8229b9381e8f6381c1dcae6f4159a7f72349e414ed19cfbbd1817173/MouseInfo-0.1.3.tar.gz (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 16))
-  Downloading MouseInfo-0.1.3.tar.gz (10 kB)
-  Preparing metadata (pyproject.toml): started
-  Preparing metadata (pyproject.toml): finished with status 'done'
-Collecting mss @ https://files.pythonhosted.org/packages/f2/c3/313e14f245c79b4c05bd0f3a84a4813aa26fa10f8993aebd91d04c5fad3f/mss-10.2.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 17))
-  Downloading mss-10.2.0-py3-none-any.whl (67 kB)
-Collecting open-terminal @ https://files.pythonhosted.org/packages/79/21/9837357b889ea3453dd145ce0034b7e2d52e58d9c8e7c7f3032c75c8740c/open_terminal-0.17.21-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 18))
-  Downloading open_terminal-0.17.21-py3-none-any.whl (164 kB)
-Collecting openpyxl @ https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 19))
-  Downloading openpyxl-3.1.5-py2.py3-none-any.whl (250 kB)
-Collecting opentelemetry-api @ https://files.pythonhosted.org/packages/a9/2d/610db864d7513158cebb8f36cc88e67e73bd6c7aa1905ef18d89e1281c81/opentelemetry_api-1.45.2-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 20))
-  Downloading opentelemetry_api-1.45.2-py3-none-any.whl (60 kB)
-Collecting pillow @ https://files.pythonhosted.org/packages/ef/fe/f5cdaa2d1c4086e757430f368c271a58ee29cfe7378e7ae7b9d964015c25/pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 21))
-  Downloading pillow-13.0.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (7.1 MB)
-     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 7.1/7.1 MB 169.6 MB/s  0:00:00
-Collecting psutil @ https://files.pythonhosted.org/packages/b5/70/5d8df3b09e25bce090399cf48e452d25c935ab72dad19406c77f4e828045/psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 22))
-  Downloading psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl (155 kB)
-Collecting pyautogui @ https://files.pythonhosted.org/packages/65/ff/cdae0a8c2118a0de74b6cf4cbcdcaf8fd25857e6c3f205ce4b1794b27814/PyAutoGUI-0.9.54.tar.gz (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 23))
-  Downloading PyAutoGUI-0.9.54.tar.gz (61 kB)
-  Preparing metadata (pyproject.toml): started
-  Preparing metadata (pyproject.toml): finished with status 'done'
-Collecting pydantic @ https://files.pythonhosted.org/packages/8a/8c/824a686c4ba815ddb0722f9e66272088bccd4e1ae1d2f7015375e4a4fc7f/pydantic-2.14.4-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 24))
-  Downloading pydantic-2.14.4-py3-none-any.whl (494 kB)
-Collecting pydantic-core @ https://files.pythonhosted.org/packages/13/c2/62015187d0e986dafc530ea4df390fce3d3379c744959148806668d40ab9/pydantic_core-2.50.5-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 25))
-  Downloading pydantic_core-2.50.5-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (2.3 MB)
-     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2.3/2.3 MB 167.5 MB/s  0:00:00
-Collecting pygetwindow @ https://files.pythonhosted.org/packages/e1/70/c7a4f46dbf06048c6d57d9489b8e0f9c4c3d36b7479f03c5ca97eaa2541d/PyGetWindow-0.0.9.tar.gz (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 26))
-  Downloading PyGetWindow-0.0.9.tar.gz (9.7 kB)
-  Preparing metadata (pyproject.toml): started
-  Preparing metadata (pyproject.toml): finished with status 'done'
-Collecting pymsgbox @ https://files.pythonhosted.org/packages/6f/3e/08c8cac81b2b2f7502746e6b9c8e5b0ec6432cd882c605560fc409aaf087/pymsgbox-2.0.1-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 27))
-  Downloading pymsgbox-2.0.1-py3-none-any.whl (10.0 kB)
-Collecting pypdf @ https://files.pythonhosted.org/packages/5b/ef/11ed995bd10a1632f7fea3da38ae8d42bc3ccc5b9969fe04d8620c844408/pypdf-7.1.1-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 28))
-  Downloading pypdf-7.1.1-py3-none-any.whl (421 kB)
-Collecting pyperclip @ https://files.pythonhosted.org/packages/df/80/fc9d01d5ed37ba4c42ca2b55b4339ae6e200b456be3a1aaddf4a9fa99b8c/pyperclip-1.11.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 29))
-  Downloading pyperclip-1.11.0-py3-none-any.whl (11 kB)
-Collecting pyrect @ https://files.pythonhosted.org/packages/cb/04/2ba023d5f771b645f7be0c281cdacdcd939fe13d1deb331fc5ed1a6b3a98/PyRect-0.2.0.tar.gz (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 30))
-  Downloading PyRect-0.2.0.tar.gz (17 kB)
-  Preparing metadata (pyproject.toml): started
-  Preparing metadata (pyproject.toml): finished with status 'done'
-Collecting pyscreeze @ https://files.pythonhosted.org/packages/ee/f0/cb456ac4f1a73723d5b866933b7986f02bacea27516629c00f8e7da94c2d/pyscreeze-1.0.1.tar.gz (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 31))
-  Downloading pyscreeze-1.0.1.tar.gz (27 kB)
-  Preparing metadata (pyproject.toml): started
-  Preparing metadata (pyproject.toml): finished with status 'done'
-Collecting python-docx @ https://files.pythonhosted.org/packages/d0/00/1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/python_docx-1.2.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 32))
-  Downloading python_docx-1.2.0-py3-none-any.whl (252 kB)
-Collecting python-dotenv @ https://files.pythonhosted.org/packages/60/d1/38f3a3405989a89ac18390803e70c6ad7c7760da4f9b83cbeca0c44a0c72/python_dotenv-1.2.4-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 33))
-  Downloading python_dotenv-1.2.4-py3-none-any.whl (23 kB)
-Collecting python-multipart @ https://files.pythonhosted.org/packages/f5/0e/090c52b122d8ec5fa37942c1410fea9cf04ce98bca0c84dde7f0aa11594d/python_multipart-0.0.34-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 34))
-  Downloading python_multipart-0.0.34-py3-none-any.whl (32 kB)
-Collecting python-pptx @ https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 35))
-  Downloading python_pptx-1.0.2-py3-none-any.whl (472 kB)
-Collecting python3-xlib @ https://files.pythonhosted.org/packages/ef/c6/2c5999de3bb1533521f1101e8fe56fd9c266732f4d48011c7c69b29d12ae/python3-xlib-0.15.tar.gz (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 36))
-  Downloading python3-xlib-0.15.tar.gz (132 kB)
-  Preparing metadata (pyproject.toml): started
-  Preparing metadata (pyproject.toml): finished with status 'done'
-Collecting pytweening @ https://files.pythonhosted.org/packages/79/0c/c16bc93ac2755bac0066a8ecbd2a2931a1735a6fffd99a2b9681c7e83e90/pytweening-1.2.0.tar.gz (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 37))
-  Downloading pytweening-1.2.0.tar.gz (171 kB)
-  Preparing metadata (pyproject.toml): started
-  Preparing metadata (pyproject.toml): finished with status 'done'
-Collecting pyyaml @ https://files.pythonhosted.org/packages/70/f2/f280d52f22f6d9853517d02495c02fbf4c80214fae8ca498efa8605013da/pyyaml-6.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 38))
-  Downloading pyyaml-6.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (838 kB)
-     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 838.5/838.5 kB 317.1 MB/s  0:00:00
-Collecting starlette @ https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 39))
-  Downloading starlette-1.10.0-py3-none-any.whl (80 kB)
-Collecting striprtf @ https://files.pythonhosted.org/packages/41/32/896d0597748a55913033a3a52de9a9449d0d479a1ac733a1e0178a537170/striprtf-0.0.35-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 40))
-  Downloading striprtf-0.0.35-py3-none-any.whl (8.4 kB)
-Collecting typing-extensions @ https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 41))
-  Downloading typing_extensions-4.16.0-py3-none-any.whl (45 kB)
-Collecting typing-inspection @ https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 42))
-  Downloading typing_inspection-0.4.5-py3-none-any.whl (14 kB)
-Collecting uvicorn @ https://files.pythonhosted.org/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 43))
-  Downloading uvicorn-0.54.0-py3-none-any.whl (87 kB)
-Collecting uvloop @ https://files.pythonhosted.org/packages/98/54/b12915bebbf99d7ae0796211e7f5977b95f069830dca45dc1a346d84125d/uvloop-0.23.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 44))
-  Downloading uvloop-0.23.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (4.5 MB)
-     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 4.5/4.5 MB 164.8 MB/s  0:00:00
-Collecting watchfiles @ https://files.pythonhosted.org/packages/8a/cf/e3ad894ed5909a7c44b0707e89bc25d19a3d78b3a7aec846119443b6ae56/watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 45))
-  Downloading watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (458 kB)
-Collecting websockets @ https://files.pythonhosted.org/packages/eb/27/9db924cb0dbf22eade78d98fbae77790f9bf6bc729e6ab29aef9d68e4156/websockets-17.4-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 46))
-  Downloading websockets-17.4-py3-none-any.whl (212 kB)
-Collecting xlrd @ https://files.pythonhosted.org/packages/1a/62/c8d562e7766786ba6587d09c5a8ba9f718ed3fa8af7f4553e8f91c36f302/xlrd-2.0.2-py2.py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 47))
-  Downloading xlrd-2.0.2-py2.py3-none-any.whl (96 kB)
-Collecting xlsxwriter @ https://files.pythonhosted.org/packages/49/bd/8314de2aec89ba343957b3a0d13d7fb0910b57955cbe9c334c6c2d3e512d/xlsxwriter-3.3.3-py3-none-any.whl (from -r /tmp/build/usr/share/mios/open-terminal/requirements-artifacts.lock (line 48))
-  Downloading xlsxwriter-3.3.3-py3-none-any.whl (191 kB)
-Building wheels for collected packages: mouseinfo, pyautogui, pygetwindow, pyrect, pyscreeze, python3-xlib, pytweening
-  Building wheel for mouseinfo (pyproject.toml): started
-  Building wheel for mouseinfo (pyproject.toml): finished with status 'done'
-  Created wheel for mouseinfo: filename=mouseinfo-0.1.3-py3-none-any.whl size=10946 sha256=d416b0f1a63fe3d4a0d8fd70572105e6e8b55469eba0178de2366e5017934f1e
-  Stored in directory: /tmp/pip-ephem-wheel-cache-yx_pjwf0/wheels/1b/85/e4/eb46229c6470f392007fc19efa616a03856accea218a9792ef
-  Building wheel for pyautogui (pyproject.toml): started
-  Building wheel for pyautogui (pyproject.toml): finished with status 'done'
-  Created wheel for pyautogui: filename=pyautogui-0.9.54-py3-none-any.whl size=37640 sha256=21a482b53611bc6fa437926362e98d7150b18d045588fa9e632ff0ff4af477e7
-  Stored in directory: /tmp/pip-ephem-wheel-cache-yx_pjwf0/wheels/92/b4/0a/bde4faa43549f0acb0da4d86ea07ca54c65978a8cdd54c6962
-  Building wheel for pygetwindow (pyproject.toml): started
-  Building wheel for pygetwindow (pyproject.toml): finished with status 'done'
-  Created wheel for pygetwindow: filename=pygetwindow-0.0.9-py3-none-any.whl size=11079 sha256=c887b3b817a562ee7bc34b9cc5b85085d9975b1beeb22d57f614b13fd5a17a92
-  Stored in directory: /tmp/pip-ephem-wheel-cache-yx_pjwf0/wheels/bf/5c/fb/58757a7e484d6d7310a3c2d187d9bd05e6b8260c75852ba0bb
-  Building wheel for pyrect (pyproject.toml): started
-  Building wheel for pyrect (pyproject.toml): finished with status 'done'
-  Created wheel for pyrect: filename=pyrect-0.2.0-py2.py3-none-any.whl size=11259 sha256=8edf75a684f914eb89bd2029bb8ac7f80010d92ff6e148c6da7cf1f8cfb8127b
-  Stored in directory: /tmp/pip-ephem-wheel-cache-yx_pjwf0/wheels/38/57/d2/cb09a9ec250eb63f19ebdfcce00bb6ec0b59342625d3f49441
-  Building wheel for pyscreeze (pyproject.toml): started
-  Building wheel for pyscreeze (pyproject.toml): finished with status 'done'
-  Created wheel for pyscreeze: filename=pyscreeze-1.0.1-py3-none-any.whl size=14433 sha256=2672a3d9516d93bc818ee3e35e9addb120433416a543228f5999b2417299a113
-  Stored in directory: /tmp/pip-ephem-wheel-cache-yx_pjwf0/wheels/5c/85/5a/a3ce323e4e9ff3e2f921becf382652eb32a49bd42b461d2cb9
-  Building wheel for python3-xlib (pyproject.toml): started
-  Building wheel for python3-xlib (pyproject.toml): finished with status 'done'
-  Created wheel for python3-xlib: filename=python3_xlib-0.15-py3-none-any.whl size=109351 sha256=2032b3307cc3c9af2952bc30cc32cd13678d5f423381eedef8d3a61799324dda
-  Stored in directory: /tmp/pip-ephem-wheel-cache-yx_pjwf0/wheels/66/28/a4/fcde8d94f91a735a6bc47e5eb5b3255724619975f20fd4a9df
-  Building wheel for pytweening (pyproject.toml): started
-  Building wheel for pytweening (pyproject.toml): finished with status 'done'
-  Created wheel for pytweening: filename=pytweening-1.2.0-py3-none-any.whl size=8115 sha256=1d9d375ec1c492756c802fd070b27b49a5a0ac6a9131dfde901e81ac24df5773
-  Stored in directory: /tmp/pip-ephem-wheel-cache-yx_pjwf0/wheels/88/9e/b8/9bf938dda4f274aca5fe7f0fcb928c547909b40c48be5da4f7
-Successfully built mouseinfo pyautogui pygetwindow pyrect pyscreeze python3-xlib pytweening
-Installing collected packages: pytweening, python3-xlib, pyscreeze, pyrect, pyperclip, pygetwindow, pyautogui, mouseinfo, xlsxwriter, xlrd, websockets, watchfiles, uvloop, uvicorn, typing-inspection, typing-extensions, striprtf, starlette, pyyaml, python-pptx, python-multipart, python-dotenv, python-docx, pypdf, pymsgbox, pydantic-core, pydantic, psutil, pillow, opentelemetry-api, openpyxl, open-t
-
-Successfully installed aiofiles-25.1.0 annotated-doc-0.0.7 annotated-types-0.8.0 anyio-4.16.0 certifi-2026.11.20 click-8.5.1 dbus-next-0.2.3 et-xmlfile-2.0.0 fastapi-0.165.0 h11-0.16.0 httpcore-1.0.9 httptools-0.9.0 httpx-0.28.1 idna-3.20 lxml-6.1.3 mouseinfo-0.1.3 mss-10.2.0 open-terminal-0.17.21 openpyxl-3.1.5 opentelemetry-api-1.45.2 pillow-13.0.0 psutil-7.2.2 pyautogui-0.9.54 pydantic-2.14.4 p
-No broken requirements found.
-[59-tools] OK Open Terminal 0.17.21 baked; host credential and admin connection still require provisioning
-[59-tools] code-server 4.139.1: sha256 verified (e0153c46676e0fc8...)
-Updating and loading repositories:
- Fedora 45 - x86_64 - Updates Archive   100% |  14.0 MiB/s |  15.3 MiB |  00m01s
- Fedora 45 - x86_64 - Updates           100% |   7.2 MiB/s |  14.4 MiB |  00m02s
- Fedora 45 Updates - x86_64             100% |   1.3 MiB/s |   3.5 MiB |  00m03s
- Fedora 45 - x86_64                     100% |   9.5 MiB/s |  36.8 MiB |  00m04s
- Fedora 45 - x86_64                     100% |   8.0 MiB/s |  35.2 MiB |  00m04s
-Repositories loaded.
-Package      Arch   Version     Repository        Size
-Installing:
- code-server x86_64 0:4.139.1-1 @commandline 638.5 MiB
-
-Transaction Summary:
- Installing:         1 package
-
-Total size of inbound packages is 216 MiB. Need to download 0 B.
-After this operation, 639 MiB extra will be used (install 639 MiB, remove 0 B).
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:59:45Z ===
+[100/147] ansible-srpm-macros-0:1-22.fc 100% | 190.8 KiB/s |  19.8 KiB |  00m00s
+[101/147] annobin-plugin-gcc-0:13.28-1. 100% |   3.1 MiB/s | 695.3 KiB |  00m00s
+[102/147] fpc-srpm-macros-0:1.3-17.fc45 100% | 258.8 KiB/s |   7.8 KiB |  00m00s
+[103/147] gnat-srpm-macros-0:7-3.fc45.n 100% | 295.5 KiB/s |   8.6 KiB |  00m00s
+[104/147] python3-libdnf5-0:5.4.10.0-1. 100% |   4.9 MiB/s |   1.9 MiB |  00m00s
+[105/147] efi-srpm-macros-0:6-9.fc45.no 100% | 140.2 KiB/s |  21.4 KiB |  00m00s
+[106/147] forge-srpm-macros-0:0.4.0-5.f 100% | 199.3 KiB/s |  19.7 KiB |  00m00s
+[107/147] gap-srpm-macros-0:2-3.fc45.no 100% | 124.1 KiB/s |   9.3 KiB |  00m00s
+[108/147] gnome-srpm-macros-0:1.0-2.fc4 100% | 315.3 KiB/s |   8.8 KiB |  00m00s
+[109/147] ghc-srpm-macros-0:1.10-2.fc45 100% | 119.6 KiB/s |   8.5 KiB |  00m00s
+[110/147] java-srpm-macros-0:1-9.fc45.n 100% | 251.0 KiB/s |   8.3 KiB |  00m00s
+[111/147] ocaml-srpm-macros-0:11-4.fc45 100% | 319.7 KiB/s |   9.0 KiB |  00m00s
+[112/147] dwz-0:0.17-3.fc45.x86_64      100% | 632.8 KiB/s | 139.2 KiB |  00m00s
+[113/147] package-notes-srpm-macros-0:0 100% | 338.6 KiB/s |  10.5 KiB |  00m00s
+[114/147] perl-srpm-macros-0:1-65.fc45. 100% | 288.0 KiB/s |   8.4 KiB |  00m00s
+[115/147] kernel-srpm-macros-0:1.0-30.f 100% | 110.5 KiB/s |   8.3 KiB |  00m00s
+[116/147] qt5-srpm-macros-0:5.15.18-3.f 100% | 288.0 KiB/s |   8.1 KiB |  00m00s
+[117/147] lua-srpm-macros-0:1-18.fc45.n 100% | 117.3 KiB/s |   8.7 KiB |  00m00s
+[118/147] openblas-srpm-macros-0:2-22.f 100% | 102.9 KiB/s |   7.5 KiB |  00m00s
+[119/147] rust-srpm-macros-0:28.5-2.fc4 100% | 355.3 KiB/s |  11.4 KiB |  00m00s
+[120/147] tree-sitter-srpm-macros-0:0.4 100% | 500.1 KiB/s |  14.0 KiB |  00m00s
+[121/147] annobin-docs-0:13.28-1.fc45.n 100% |   2.4 MiB/s |  87.3 KiB |  00m00s
+[122/147] zig-srpm-macros-0:1-9.fc45.no 100% | 119.1 KiB/s |   8.8 KiB |  00m00s
+[123/147] go-srpm-macros-0:3.8.0-3.fc45 100% | 166.5 KiB/s |  27.8 KiB |  00m00s
+[124/147] cmake-srpm-macros-0:4.3.0-7.f 100% | 118.4 KiB/s |  10.3 KiB |  00m00s
+[125/147] meson-srpm-macros-0:1.12.1-3. 100% | 233.5 KiB/s |  11.9 KiB |  00m00s
+[126/147] erlang-srpm-macros-0:0.4.2-1. 100% | 111.4 KiB/s |  10.0 KiB |  00m00s
+[127/147] python-srpm-macros-0:3.15-3.f 100% | 348.7 KiB/s |  24.1 KiB |  00m00s
+[128/147] linkdupes-0:0.7.3-3.fc45.x86_ 100% |   1.7 MiB/s | 339.2 KiB |  00m00s
+[129/147] add-determinism-0:0.7.3-3.fc4 100% |   3.7 MiB/s | 845.7 KiB |  00m00s
+[130/147] elfutils-debuginfod-client-0: 100% | 223.4 KiB/s |  47.4 KiB |  00m00s
+[131/147] gcc-plugin-annobin-0:16.2.1-3 100% | 282.3 KiB/s |  62.7 KiB |  00m00s
+[132/147] clang-resource-filesystem-0:2 100% | 427.4 KiB/s |  20.9 KiB |  00m00s
+[133/147] qt6-srpm-macros-0:6.12.1-1.fc 100% | 102.0 KiB/s |   9.1 KiB |  00m00s
+[134/147] selinux-policy-0:45.34-1.fc45 100% | 951.9 KiB/s |  48.5 KiB |  00m00s
+[135/147] pyproject-srpm-macros-0:1.24. 100% | 121.4 KiB/s |  15.5 KiB |  00m00s
+[136/147] llvm-filesystem-0:23.1.8-2.fc 100% | 301.9 KiB/s |  15.1 KiB |  00m00s
+[137/147] glibc-gconv-extra-0:2.44-3.fc 100% |  19.8 MiB/s |   1.7 MiB |  00m00s
+[138/147] openssl-libs-1:4.0.4-1.fc45.x 100% |  20.4 MiB/s |   2.3 MiB |  00m00s
+[139/147] clang-libs-0:23.1.8-2.fc45.x8 100% |  31.0 MiB/s |  28.5 MiB |  00m01s
+[140/147] glibc-minimal-langpack-0:2.44 100% |   1.2 MiB/s | 128.2 KiB |  00m00s
+[141/147] openssl-1:4.0.4-1.fc45.x86_64 100% |  17.3 MiB/s |   1.3 MiB |  00m00s
+[142/147] rust-std-static-0:1.100.1-1.f 100% |  31.1 MiB/s |  41.0 MiB |  00m01s
+[143/147] glibc-common-0:2.44-3.fc45.x8 100% |   1.1 MiB/s | 420.5 KiB |  00m00s
+[144/147] glibc-0:2.44-3.fc45.x86_64    100% |   5.1 MiB/s |   2.5 MiB |  00m00s
+[145/147] selinux-policy-targeted-0:45. 100% |  14.0 MiB/s |   6.8 MiB |  00m00s
+[146/147] llvm-libs-0:23.1.8-2.fc45.x86 100% |  43.1 MiB/s |  36.2 MiB |  00m01s
+[147/147] golang-src-0:1.27.5-2.fc45.no 100% |   1.3 MiB/s |  15.4 MiB |  00m12s
+--------------------------------------------------------------------------------
+[147/147] Total                         100% |  30.3 MiB/s | 454.3 MiB |  00m15s
 Running transaction
-[1/3] Verify package files              100% |   1.0   B/s |   1.0   B |  00m01s
-[2/3] Prepare transaction               100% |   7.0   B/s |   1.0   B |  00m00s
-[3/3] Installing code-server-0:4.139.1- 100% | 120.2 MiB/s | 638.5 MiB |  00m05s
-Warning: skipped OpenPGP checks for 1 package from repository: @commandline
+[  1/190] Verify package files          100% |  93.0   B/s | 147.0   B |  00m02s
+[  2/190] Prepare transaction           100% | 436.0   B/s | 157.0   B |  00m00s
+[  3/190] Upgrading glibc-0:2.44-3.fc45 100% |  36.2 MiB/s |   7.2 MiB |  00m00s
+[  4/190] Upgrading glibc-common-0:2.44 100% |  11.2 MiB/s |   1.0 MiB |  00m00s
+[  5/190] Upgrading glibc-gconv-extra-0 100% |  28.0 MiB/s |   7.8 MiB |  00m00s
+[  6/190] Upgrading glibc-minimal-langp 100% | 121.1 KiB/s | 124.0   B |  00m00s
+[  7/190] Upgrading openssl-libs-1:4.0. 100% | 223.6 MiB/s |   6.7 MiB |  00m00s
+[  8/190] Installing libmpc-0:1.4.1-2.f 100% |  41.6 MiB/s | 170.4 KiB |  00m00s
+[  9/190] Installing make-1:4.4.1-13.fc 100% |   1.9 MiB/s |   1.8 MiB |  00m01s
+[ 10/190] Installing python3-attrs-0:26 100% |  74.2 MiB/s | 455.7 KiB |  00m00s
+[ 11/190] Installing python3-rpds-py-0: 100% | 115.3 MiB/s | 708.3 KiB |  00m00s
+[ 12/190] Installing python3-referencin 100% |  85.3 MiB/s | 349.2 KiB |  00m00s
+[ 13/190] Installing mingw-binutils-gen 100% | 149.0 MiB/s |   5.8 MiB |  00m00s
+[ 14/190] Installing python3-frozenlist 100% |  17.2 MiB/s | 158.8 KiB |  00m00s
+[ 15/190] Installing python3-multidict- 100% |  83.9 MiB/s | 343.5 KiB |  00m00s
+[ 16/190] Installing python3-propcache- 100% |  52.0 MiB/s | 159.9 KiB |  00m00s
+[ 17/190] Installing llhttp-0:9.4.4-1.f 100% |  32.1 MiB/s |  98.6 KiB |  00m00s
+[ 18/190] Upgrading selinux-policy-0:45 100% |  17.8 KiB/s |  34.5 KiB |  00m02s
+[ 19/190] Upgrading selinux-policy-targ 100% |  16.5 MiB/s |  15.1 MiB |  00m01s
+[ 20/190] Installing vim-filesystem-2:9 100% | 674.1 KiB/s |   4.7 KiB |  00m00s
+[ 21/190] Installing libstdc++-devel-0: 100% | 351.6 MiB/s |  41.5 MiB |  00m00s
+[ 22/190] Installing cmake-filesystem-0 100% |   2.3 MiB/s |   9.4 KiB |  00m00s
+[ 23/190] Installing ninja-build-0:1.13 100% |  17.5 MiB/s | 500.6 KiB |  00m00s
+[ 24/190] Installing cmake-rpm-macros-0 100% |   4.4 MiB/s |   9.0 KiB |  00m00s
+[ 25/190] Installing libgit2_1.9-0:1.9. 100% | 200.0 MiB/s |   1.4 MiB |  00m00s
+[ 26/190] Installing python3-yarl-0:1.2 100% | 121.5 MiB/s | 622.0 KiB |  00m00s
+[ 27/190] Installing python3-aiosignal- 100% |  13.7 MiB/s |  28.0 KiB |  00m00s
+[ 28/190] Installing python3-jsonschema 100% |  13.5 MiB/s |  55.5 KiB |  00m00s
+[ 29/190] Installing cpp-0:16.2.1-3.fc4 100% | 145.8 MiB/s |  42.6 MiB |  00m00s
+[ 30/190] Installing createrepo_c-libs- 100% |  53.7 MiB/s | 274.7 KiB |  00m00s
+[ 31/190] Installing elfutils-debuginfo 100% |   2.1 MiB/s |  82.2 KiB |  00m00s
+[ 32/190] Installing binutils-0:2.47-1. 100% |  27.7 MiB/s |  28.4 MiB |  00m01s
+[ 33/190] Installing unzip-0:6.0-71.fc4 100% |  11.8 MiB/s | 445.3 KiB |  00m00s
+[ 34/190] Installing zip-0:3.0-46.fc45. 100% |  23.5 MiB/s | 698.0 KiB |  00m00s
+[ 35/190] Installing jsoncpp-0:1.9.6-3. 100% |  56.1 MiB/s | 287.1 KiB |  00m00s
+[ 36/190] Installing rhash-0:1.4.5-5.fc 100% |  11.3 MiB/s | 360.1 KiB |  00m00s
+[ 37/190] Installing m4-0:1.4.21-3.fc45 100% |  23.4 MiB/s | 887.6 KiB |  00m00s
+[ 38/190] Installing ed-0:1.22.6-1.fc45 100% |   5.5 MiB/s | 153.2 KiB |  00m00s
+[ 39/190] Installing libimagequant-0:4. 100% |  55.4 MiB/s | 680.5 KiB |  00m00s
+[ 40/190] Installing libraqm-0:0.10.1-5 100% |  10.9 MiB/s |  33.6 KiB |  00m00s
+[ 41/190] Installing python3-pydantic-c 100% | 279.3 MiB/s |   5.3 MiB |  00m00s
+[ 42/190] Installing python3-libdnf5-0: 100% | 224.4 MiB/s |  10.3 MiB |  00m00s
+[ 43/190] Installing policycoreutils-de 100% |  10.8 MiB/s | 344.3 KiB |  00m00s
+[ 44/190] Installing selinux-policy-dev 100% |  44.7 MiB/s |  23.4 MiB |  00m01s
+[ 45/190] Installing dwz-0:0.17-3.fc45. 100% |  12.4 MiB/s | 292.5 KiB |  00m00s
+[ 46/190] Installing add-determinism-0: 100% |  74.4 MiB/s |   2.2 MiB |  00m00s
+[ 47/190] Installing linkdupes-0:0.7.3- 100% |  29.4 MiB/s | 783.5 KiB |  00m00s
+[ 48/190] Installing build-reproducibil 100% | 757.8 KiB/s |   1.5 KiB |  00m00s
+[ 49/190] Upgrading llvm-filesystem-0:2 100% | 531.2 KiB/s |   1.1 KiB |  00m00s
+[ 50/190] Upgrading llvm-libs-0:23.1.8- 100% | 371.0 MiB/s | 146.2 MiB |  00m00s
+[ 51/190] Installing lld-libs-0:23.1.8- 100% | 224.1 MiB/s |   6.3 MiB |  00m00s
+[ 52/190] Installing clang-resource-fil 100% |   5.4 MiB/s |  16.7 KiB |  00m00s
+[ 53/190] Installing clang-libs-0:23.1. 100% | 331.1 MiB/s | 110.6 MiB |  00m00s
+[ 54/190] Installing qt6-srpm-macros-0: 100% | 365.2 KiB/s | 748.0   B |  00m00s
+[ 55/190] Installing pyproject-srpm-mac 100% |   2.3 MiB/s |   4.6 KiB |  00m00s
+[ 56/190] Installing meson-srpm-macros- 100% |   1.9 MiB/s |   1.9 KiB |  00m00s
+[ 57/190] Installing erlang-srpm-macros 100% |   1.3 MiB/s |   2.6 KiB |  00m00s
+[ 58/190] Installing cmake-srpm-macros- 100% | 785.2 KiB/s | 804.0   B |  00m00s
+[ 59/190] Installing annobin-docs-0:13. 100% |  49.2 MiB/s | 100.8 KiB |  00m00s
+[ 60/190] Installing zig-srpm-macros-0: 100% |   1.8 MiB/s |   1.9 KiB |  00m00s
+[ 61/190] Installing tree-sitter-srpm-m 100% |   4.7 MiB/s |   9.6 KiB |  00m00s
+[ 62/190] Installing rust-srpm-macros-0 100% |   6.2 MiB/s |   6.4 KiB |  00m00s
+[ 63/190] Installing qt5-srpm-macros-0: 100% | 757.8 KiB/s | 776.0   B |  00m00s
+[ 64/190] Installing perl-srpm-macros-0 100% |   1.1 MiB/s |   1.1 KiB |  00m00s
+[ 65/190] Installing package-notes-srpm 100% |   2.0 MiB/s |   2.1 KiB |  00m00s
+[ 66/190] Installing openblas-srpm-macr 100% | 382.8 KiB/s | 392.0   B |  00m00s
+[ 67/190] Installing ocaml-srpm-macros- 100% |   1.0 MiB/s |   2.1 KiB |  00m00s
+[ 68/190] Installing lua-srpm-macros-0: 100% |   1.9 MiB/s |   1.9 KiB |  00m00s
+[ 69/190] Installing kernel-srpm-macros 100% |   2.3 MiB/s |   2.3 KiB |  00m00s
+[ 70/190] Installing java-srpm-macros-0 100% |   1.1 MiB/s |   1.1 KiB |  00m00s
+[ 71/190] Installing gnome-srpm-macros- 100% |   4.0 MiB/s |   4.1 KiB |  00m00s
+[ 72/190] Installing gnat-srpm-macros-0 100% |   1.2 MiB/s |   1.3 KiB |  00m00s
+[ 73/190] Installing ghc-srpm-macros-0: 100% |   1.0 MiB/s |   1.0 KiB |  00m00s
+[ 74/190] Installing gap-srpm-macros-0: 100% |   2.6 MiB/s |   2.7 KiB |  00m00s
+[ 75/190] Installing fpc-srpm-macros-0: 100% | 410.2 KiB/s | 420.0   B |  00m00s
+[ 76/190] Installing filesystem-srpm-ma 100% |  38.0 MiB/s |  38.9 KiB |  00m00s
+[ 77/190] Installing efi-srpm-macros-0: 100% |  20.2 MiB/s |  41.3 KiB |  00m00s
+[ 78/190] Installing ansible-srpm-macro 100% |  35.4 MiB/s |  36.2 KiB |  00m00s
+[ 79/190] Installing gpgverify-0:2.2-5. 100% |   4.6 MiB/s |   9.4 KiB |  00m00s
+[ 80/190] Installing emacs-filesystem-1 100% | 793.0 KiB/s | 812.0   B |  00m00s
+[ 81/190] Installing cmake-0:4.3.0-7.fc 100% | 220.8 MiB/s |  40.4 MiB |  00m00s
+[ 82/190] Installing cmake-data-0:4.3.0 100% |  44.8 MiB/s |  10.1 MiB |  00m00s
+[ 83/190] Installing kernel-headers-0:7 100% |  98.9 MiB/s |   7.2 MiB |  00m00s
+[ 84/190] Installing glibc-devel-0:2.44 100% |  42.0 MiB/s |   2.4 MiB |  00m00s
+[ 85/190] Installing libxcrypt-devel-0: 100% |   1.5 MiB/s |  33.3 KiB |  00m00s
+[ 86/190] Installing gcc-0:16.2.1-3.fc4 100% | 280.7 MiB/s | 121.8 MiB |  00m00s
+[ 87/190] Installing rust-0:1.100.1-1.f 100% | 252.4 MiB/s |  97.4 MiB |  00m00s
+[ 88/190] Installing rust-std-static-0: 100% | 397.7 MiB/s | 176.2 MiB |  00m00s
+[ 89/190] Installing cargo-0:1.100.1-1. 100% | 202.1 MiB/s |  23.4 MiB |  00m00s
+[ 90/190] Installing gcc-c++-0:16.2.1-3 100% | 249.0 MiB/s |  46.8 MiB |  00m00s
+[ 91/190] Installing annobin-plugin-gcc 100% | 115.7 MiB/s | 711.1 KiB |  00m00s
+[ 92/190] Installing gcc-plugin-annobin 100% |  11.5 MiB/s |  58.7 KiB |  00m00s
+[ 93/190] Installing redhat-rpm-config- 100% |  55.9 KiB/s | 190.4 KiB |  00m03s
+[ 94/190] Installing forge-srpm-macros- 100% |  13.1 MiB/s |  40.3 KiB |  00m00s
+[ 95/190] Installing fonts-srpm-macros- 100% |  27.8 MiB/s |  57.0 KiB |  00m00s
+[ 96/190] Installing go-srpm-macros-0:3 100% |  30.8 MiB/s |  63.0 KiB |  00m00s
+[ 97/190] Installing R-srpm-macros-0:1. 100% |   2.1 MiB/s |   4.4 KiB |  00m00s
+[ 98/190] Installing python-srpm-macros 100% |  25.9 MiB/s |  53.1 KiB |  00m00s
+[ 99/190] Installing mingw-filesystem-b 100% |   9.2 MiB/s |  37.9 KiB |  00m00s
+[100/190] Installing mingw64-filesystem 100% |   1.7 MiB/s | 216.4 KiB |  00m00s
+[101/190] Installing mingw64-crt-0:14.0 100% | 518.3 MiB/s | 136.8 MiB |  00m00s
+[102/190] Installing mingw64-winpthread 100% |  42.4 MiB/s | 347.3 KiB |  00m00s
+[103/190] Installing mingw64-headers-0: 100% | 348.0 MiB/s |  91.5 MiB |  00m00s
+[104/190] Installing mingw64-libgcc-0:1 100% | 238.1 MiB/s |   1.4 MiB |  00m00s
+[105/190] Installing mingw64-winpthread 100% | 145.6 MiB/s | 298.1 KiB |  00m00s
+[106/190] Installing mingw64-binutils-0 100% | 234.7 MiB/s |  20.0 MiB |  00m00s
+[107/190] Installing mingw64-cpp-0:16.2 100% | 267.4 MiB/s |  43.9 MiB |  00m00s
+[108/190] Installing golang-src-0:1.27. 100% | 179.0 MiB/s |  92.0 MiB |  00m01s
+[109/190] Installing python3-typing-ins 100% |  24.4 MiB/s |  99.9 KiB |  00m00s
+[110/190] Installing python3-annotated- 100% |  42.5 MiB/s |  86.9 KiB |  00m00s
+[111/190] Installing python3-aiohappyey 100% |  30.5 MiB/s |  93.8 KiB |  00m00s
+[112/190] Installing python3-olefile-0: 100% | 114.2 MiB/s | 350.7 KiB |  00m00s
+[113/190] Installing musl-filesystem-0: 100% | 531.2 KiB/s | 544.0   B |  00m00s
+[114/190] Installing musl-libc-0:1.2.6- 100% | 104.1 MiB/s | 852.7 KiB |  00m00s
+[115/190] Installing musl-devel-0:1.2.6 100% |  44.2 MiB/s | 634.1 KiB |  00m00s
+[116/190] Installing go-filesystem-0:3. 100% | 382.8 KiB/s | 392.0   B |  00m00s
+[117/190] Installing golang-bin-0:1.27. 100% | 151.5 MiB/s |  88.6 MiB |  00m01s
+[118/190] Installing golang-0:1.27.5-2. 100% | 429.0 MiB/s |  10.3 MiB |  00m00s
+[119/190] Installing python3-pluggy-0:1 100% |  54.3 MiB/s | 222.4 KiB |  00m00s
+[120/190] Installing python3-packaging- 100% | 144.5 MiB/s |   1.0 MiB |  00m00s
+[121/190] Installing python3-iniconfig- 100% |  10.5 MiB/s |  54.0 KiB |  00m00s
+[122/190] Installing python3-pytest-0:9 100% | 218.2 MiB/s |  24.4 MiB |  00m00s
+[123/190] Installing musl-gcc-0:1.2.6-2 100% | 359.7 KiB/s |   7.9 KiB |  00m00s
+[124/190] Installing musl-libc-static-0 100% | 419.6 MiB/s |  10.9 MiB |  00m00s
+[125/190] Installing python3-pillow-0:1 100% | 169.7 MiB/s |   4.6 MiB |  00m00s
+[126/190] Installing python3-aiohttp-0: 100% | 173.2 MiB/s |   4.5 MiB |  00m00s
+[127/190] Installing python3-pydantic-0 100% | 183.2 MiB/s |   5.3 MiB |  00m00s
+[128/190] Installing mingw64-gcc-0:16.2 100% | 301.5 MiB/s | 116.1 MiB |  00m00s
+[129/190] Installing clang-0:23.1.8-2.f 100% | 320.0 MiB/s |  66.6 MiB |  00m00s
+[130/190] Installing clippy-0:1.100.1-1 100% | 195.9 MiB/s |  12.3 MiB |  00m00s
+[131/190] Installing rustfmt-0:1.100.1- 100% | 134.9 MiB/s |   5.7 MiB |  00m00s
+[132/190] Installing lld-0:23.1.8-2.fc4 100% | 105.2 KiB/s |  45.6 KiB |  00m00s
+[133/190] Installing patch-0:2.8.1-1.fc 100% |   7.7 MiB/s | 228.2 KiB |  00m00s
+[134/190] Installing createrepo_c-0:1.2 100% |   6.0 MiB/s | 198.1 KiB |  00m00s
+[135/190] Installing python3-jsonschema 100% |  29.0 MiB/s | 948.6 KiB |  00m00s
+[136/190] Installing python3-cryptograp 100% | 173.3 MiB/s |   7.1 MiB |  00m00s
+[137/190] Installing rustup-0:1.29.3-1. 100% | 146.0 MiB/s |   9.8 MiB |  00m00s
+[138/190] Installing openssl-devel-1:4. 100% |   6.5 MiB/s |   5.7 MiB |  00m01s
+[139/190] Upgrading openssl-1:4.0.4-1.f 100% |  20.4 MiB/s |   2.0 MiB |  00m00s
+[140/190] Installing rpm-sign-0:6.1.0-1 100% | 938.4 KiB/s |  19.7 KiB |  00m00s
+[141/190] Installing git-lfs-0:3.7.1-6. 100% |  10.6 MiB/s |  14.1 MiB |  00m01s
+>>> Running %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
+>>> Finished %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
+>>> Scriptlet output:
+>>> Git LFS initialized.
+>>> 
+[142/190] Installing yq-0:4.53.3-2.fc45 100% | 177.8 MiB/s |  13.9 MiB |  00m00s
+[143/190] Installing ShellCheck-0:0.11. 100% | 306.6 MiB/s |  22.4 MiB |  00m00s
+[144/190] Installing buildah-2:1.46.1-1 100% | 247.5 MiB/s |  33.4 MiB |  00m00s
+[145/190] Installing gh-0:2.104.0-1.fc4 100% | 200.5 MiB/s |  40.1 MiB |  00m00s
+[146/190] Installing just-0:1.59.0-1.fc 100% | 141.3 MiB/s |   5.8 MiB |  00m00s
+[147/190] Installing libffi-devel-0:3.5 100% |   8.7 MiB/s |  35.6 KiB |  00m00s
+[148/190] Installing python3-devel-0:3. 100% |  52.0 MiB/s |   2.5 MiB |  00m00s
+[149/190] Installing python3-pyflakes-0 100% | 873.7 KiB/s | 368.7 KiB |  00m00s
+[150/190] Removing selinux-policy-0:45. 100% |  45.0   B/s |  18.0   B |  00m00s
+[151/190] Removing llvm-libs-0:23.1.6-1 100% |   1.4 KiB/s |  25.0   B |  00m00s
+[152/190] Removing openssl-1:4.0.3-1.fc 100% |  31.5 KiB/s | 516.0   B |  00m00s
+[153/190] Removing llvm-filesystem-0:23 100% |   2.3 KiB/s |   7.0   B |  00m00s
+[154/190] Removing selinux-policy-targe 100% |   4.4 KiB/s |   1.7 KiB |  00m00s
+[155/190] Removing openssl-libs-1:4.0.3 100% |   1.2 KiB/s |  23.0   B |  00m00s
+[156/190] Removing glibc-0:2.44-2.fc45. 100% | 746.0   B/s | 103.0   B |  00m00s
+[157/190] Removing glibc-minimal-langpa 100% |   3.1 KiB/s | 100.0   B |  00m00s
+[158/190] Removing glibc-gconv-extra-0: 100% |   3.5 KiB/s | 630.0   B |  00m00s
+[159/190] Removing glibc-common-0:2.44- 100% |   1.0   B/s |  52.0   B |  00m28s
 Complete!
-[59-tools] resolved code-server = 4.139.1 (https://github.com/coder/code-server/releases/tag/v4.139.1)
-[mios-vscode-custom-css] Baked /usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html (scrollbar 0px, perimeter 0px)
-[59-tools] OK code-server 4.139.1 baked and verified
-[59-tools] Install satty (latest release)
-mios-bake-plan: https://github.com/Satty-org/Satty.git: no forge release; [build.float] shape -> v0.23.1
-[59-tools] ERR GitHub API https://api.github.com/repos/Satty-org/Satty/releases/tags/v0.23.1: HTTP 403 (GitHub access to this repository is not enabled for this session. If this is the new name of a repository that this session has, use the old name. For any other repository: If this session has an add_repo tool (it may be a deferred tool that has to be loaded first), use it to request access to t
-[59-tools] ERR satty 0.23.1: release v0.23.1 metadata unavailable from the GitHub API; not downloading satty-x86_64-unknown-linux-gnu.tar.gz
-[59-tools] WARN MIOS-PIN-FALLBACK: satty 0.23.1: GitHub published no reachable digest; baking pinned 0.23.0
-[59-tools] satty 0.23.0: sha256 verified (96bb0951186a8654...)
-[59-tools] resolved satty = 0.23.0 (https://github.com/Satty-org/Satty/releases/tag/v0.23.0)
-[59-tools] OK satty 0.23.0 installed (mios-shot annotation editor)
-[mios-vscode-custom-css]   Installed /etc/skel/.local/share/code-server/extensions/be5invis.vscode-custom-css
-[mios-vscode-custom-css]   Installed /etc/skel/.local/share/code-server/extensions/mios-theme-mobile
-[mios-vscode-custom-css]   Installed /etc/skel/.vscode/extensions/be5invis.vscode-custom-css
-[mios-vscode-custom-css]   Installed /etc/skel/.vscode/extensions/mios-theme-mobile
-[mios-vscode-custom-css]   Updated settings in /etc/skel/.config/Code/User/settings.json
-[mios-vscode-custom-css]   Updated settings in /etc/skel/.local/share/code-server/User/settings.json
-[59-tools] OK Configured VS Code and code-server custom CSS extension across environments
-[59-tools] Install mios-toggle-headless
-[59-tools] OK Installed userenv.sh resolver to /usr/lib/mios/userenv.sh
-[59-tools] Configure multi-user Nix subsystem
-[59-tools] OK Deployed default /etc/nix/nix.conf from /usr/share/mios/nix/nix.conf
+[packages.sh] Installing 'mcp' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:02:10 ago on 2026-12-22 02:23:38.
+Repositories loaded.
+Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
+Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
+Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
+Package "python3.12-3.12.16-2.fc45.x86_64" is already installed.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
+Package "ripgrep-15.2.0-1.fc45.x86_64" is already installed.
+Package "curl-8.21.0-9.fc45.x86_64" is already installed.
+Package "tar-2:1.35-10.fc45.x86_64" is already installed.
+Package "gzip-1.14-4.fc45.x86_64" is already installed.
+Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
+Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
+Package "tmux-3.8-2.fc45.x86_64" is already installed.
+Package "bash-5.3.15-2.fc45.x86_64" is already installed.
+Package "coreutils-9.11-6.fc45.x86_64" is already installed.
+Package "python3.13-3.13.18-1.fc45.x86_64" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
+Package "oh-my-posh-30.5.0-1.fc45.x86_64" is already installed.
+Package "btop-1.4.7-2.fc45.x86_64" is already installed.
+Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
+Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
+Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
+Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
+
+Nothing to do.
+warn: It looks like you have an existing installation of Rust at:
+warn: /usr/sbin
+warn: This could mean one of the following:
+warn: - You have already installed rustup: you can quit the installer right now.
+warn: - You haven't installed rustup yet, but have Rust installed from elsewhere.
+warn: In the latter case, rustup can coexist with and adopt your existing Rust.
+warn: To adopt, please reply `yes`, or set RUSTUP_INIT_SKIP_PATH_CHECK to yes,
+warn: or pass `-y` to ignore all ignorable checks, then follow the instructions at:
+warn: <https://rust-lang.github.io/rustup/installation/already-installed-rust.html>
+error: cannot install while Rust is installed
+warn: continuing (because the -y flag is set and the error is ignorable)
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 7 components
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+
+Rust is installed now. Great!
+
+To get started you need Cargo's bin directory (/usr/lib/mios/cargo/bin) in your
+PATH
+environment variable. This has not been done automatically.
+
+To configure your current shell, you need to source
+the corresponding env file under /usr/lib/mios/cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "/usr/lib/mios/cargo/env" # For sh/ash/dash/pdksh
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+[55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
+f1144707056234b580d8a4e2660615f8d1df25e9430e4c4acb70c446ad2efeea
+ckpt
+CKPT-OK
