@@ -611,6 +611,25 @@ mod tests {
     }
 
     #[test]
+    fn one_metric_past_its_floor_fails_the_profile() {
+        let at_floor = [3000.0, 1500.0, 250.0, 120.0, 20000.0];
+        let verdict = |measured| {
+            let shown = assess(&FLOORS[0], measured);
+            let passed = shown.get("meets_ai_inference_floors") == Some(&Json::Bool(true));
+            (passed, shown.dumps(false, true).matches("false").count())
+        };
+        assert_eq!(verdict(at_floor), (true, 0));
+        for (index, missed) in [2999.0, 1499.0, 249.0, 119.0, 20001.0]
+            .into_iter()
+            .enumerate()
+        {
+            let mut measured = at_floor;
+            measured[index] = missed;
+            assert_eq!(verdict(measured), (false, 2), "{missed}");
+        }
+    }
+
+    #[test]
     fn a_run_measures_cleans_up_and_reports_a_bad_target() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("new/../bench");

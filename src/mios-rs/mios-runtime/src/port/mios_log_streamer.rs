@@ -685,6 +685,15 @@ VALUES
     }
 
     #[test]
+    fn placeholder_vectors_have_full_length_and_unit_norm() {
+        let numbers = |text| -> Vec<f64> { serde_json::from_str(&placeholder(text, 768)).unwrap() };
+        let vector = numbers("[a.service] failed");
+        assert_eq!(vector.len(), 768);
+        assert!((vector.iter().map(|v| v * v).sum::<f64>() - 1.0).abs() < 1e-3);
+        assert_ne!(vector, numbers("[a.service] started"));
+    }
+
+    #[test]
     fn a_flood_is_embedded_once_and_a_failed_insert_keeps_the_cursor() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1/", server.server_addr());

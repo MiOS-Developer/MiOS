@@ -793,6 +793,37 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_cut_at_every_full_chunk() {
+        for (size, lengths) in [
+            (0, vec![]),
+            (2048, vec![1024; 2]),
+            (2049, vec![1024, 1024, 1]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("f"), vec![7; size]).unwrap();
+            let taken = snapshot(dir.path(), "S", 1024).unwrap();
+            let file = taken.manifest.get("files").unwrap().get("f").unwrap();
+            let Some(Json::List(rows)) = file.get("chunks") else {
+                panic!("no chunks")
+            };
+            let lengths: Vec<_> = lengths.into_iter().map(Json::Int).collect();
+            let seen: Vec<_> = rows.iter().map(|row| row.get("length").unwrap()).collect();
+            assert_eq!(seen, lengths.iter().collect::<Vec<_>>(), "{size}");
+        }
+    }
+
+    #[test]
+    fn a_staged_file_that_cannot_be_named_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir.path().join("manifest_x.json");
+        fs::create_dir(&taken).unwrap();
+        assert!(write_staged(&taken, b"complete bytes").is_err());
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(fs::read_dir(&taken).unwrap().count(), 0);
+    }
+
+    #[test]
     fn only_a_delivered_snapshot_is_recorded_as_sent() {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).display().to_string();
@@ -862,20 +893,28 @@ mod tests {
             "Invalid snapshot manifest identity or structure"
         );
         assert_eq!(
-            says(&good.replace(": 4", ": 0")),
-            "Invalid snapshot chunk digest or length"
+            says("{}"),
+            "Invalid snapshot manifest identity or structure"
         );
+        for (from, to) in [(": 4", ": 0"), (digest, "../outside")] {
+            assert_eq!(
+                says(&good.replace(from, to)),
+                "Invalid snapshot chunk digest or length"
+            );
+        }
         assert_eq!(says(&good), "Missing 1 chunk archives on target");
         fs::write(dir.path().join(format!("{digest}.chunk.zst")), "new\n").unwrap();
         assert_eq!(
             says(&good),
             format!("Chunk {digest} failed restore validation: Payload is not a Zstandard frame: invalid magic bytes")
         );
-        assert_eq!(
-            verify("remote:store", "S", "rclone")
-                .unwrap_err()
-                .to_string(),
-            "Restore verification unavailable for non-local backend: rclone"
-        );
+        for backend in ["rclone", "rsync"] {
+            assert_eq!(
+                verify("remote:store", "S", backend)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Restore verification unavailable for non-local backend: {backend}")
+            );
+        }
     }
 }

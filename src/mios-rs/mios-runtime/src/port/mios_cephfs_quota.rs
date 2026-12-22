@@ -653,26 +653,45 @@ mod tests {
         for (given, bytes) in [
             ("0", 0),
             ("Unlimited", 0),
+            ("none", 0),
+            ("no", 0),
+            ("  ", 0),
             ("500", 500),
             ("7b", 7),
             ("1k", 1000),
             ("1.5kib", 1536),
             ("100MB", 100_000_000),
             ("50 GiB", 53_687_091_200),
+            (" 100 MiB ", 104_857_600),
+            ("0.5GiB", 1 << 29),
             ("1TiB", 1 << 40),
         ] {
             assert_eq!(parse_size(given).unwrap(), bytes, "{given}");
         }
-        for bad in ["5x", "5bb", "1.5", ".5k", "1.k", "1.2.3k", "-5", "k", "5é"] {
+        for bad in [
+            "5x", "5bb", "1.5", ".5k", "1.k", "1.2.3k", "-5", "-5GiB", "k", "5é", "1 GiB x",
+        ] {
             assert!(parse_size(bad).is_err(), "{bad}");
         }
         assert_eq!(parse_count("1.5k").unwrap(), 1500);
         assert_eq!(parse_count("1M").unwrap(), 1_000_000);
+        assert_eq!(parse_count("500").unwrap(), 500);
+        assert_eq!(parse_count("unlimited").unwrap(), 0);
         assert!(["2.x", "k", "infk", "1.5"]
             .iter()
             .all(|bad| parse_count(bad).is_err()));
-        assert_eq!(format_size(0), "0 B");
-        assert_eq!(format_size(1536), "1.50 KiB");
+        for (bytes, shown) in [
+            (-10, "0 B"),
+            (0, "0 B"),
+            (512, "512.00 B"),
+            (1536, "1.50 KiB"),
+            (1 << 20, "1.00 MiB"),
+            (1 << 30, "1.00 GiB"),
+            (1 << 40, "1.00 TiB"),
+            (1 << 50, "1.00 PiB"),
+        ] {
+            assert_eq!(format_size(bytes), shown);
+        }
     }
 
     #[test]
