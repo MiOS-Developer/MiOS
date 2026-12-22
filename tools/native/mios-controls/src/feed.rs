@@ -66,12 +66,7 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
         binary: text(&relay["config"]["binary"]),
         state: text(&request["state"]),
         relay: relay.to_string(),
-        refresh: Duration::from_secs(
-            relay["observation"]["refresh_s"]
-                .as_u64()
-                .unwrap_or(2)
-                .max(1),
-        ),
+        refresh: refresh(relay),
         system,
         node: hostname(),
         stamps: Vec::new(),
@@ -115,6 +110,12 @@ pub fn start(request: &Value, system: bool) -> io::Result<Feed> {
         journal,
         _guard: guard,
     })
+}
+
+/// Seconds between two relay observations; a fraction counts, less than one second does not.
+fn refresh(relay: &Value) -> Duration {
+    let seconds = relay["observation"]["refresh_s"].as_f64().unwrap_or(2.0);
+    Duration::from_secs_f64(seconds.clamp(1.0, 1e9))
 }
 
 /// Readable once the feed is dropped.
@@ -309,7 +310,8 @@ fn merge_observed(local: &mut Value, observed: &Observed) {
 }
 /// Rebuild the workspace rows from the peers' current receipts, so a dropped peer cannot stay green.
 fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
-    let mut latest: HashMap<String, Value> = HashMap::new();
+    // In reading order: two peers may name the same agent, and the first keeps it in every frame.
+    let mut latest: Vec<(String, Value)> = Vec::new();
     for path in listed(directory, "peer-", "-members.json") {
         let Some(row) = private_json(&path) else {
             continue;
@@ -340,11 +342,10 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
             })
             .map_or(peer, |(stem, _)| stem);
-        if latest
-            .get(key)
-            .is_none_or(|r| r["sampled"].as_i64() < Some(sampled))
-        {
-            latest.insert(key.to_owned(), row);
+        match latest.iter_mut().find(|r| r.0 == key) {
+            None => latest.push((key.to_owned(), row)),
+            Some((_, old)) if old["sampled"].as_i64() < Some(sampled) => *old = row,
+            Some(_) => (),
         }
     }
     let independent = |row: &&Value| !text(&row["source"]).starts_with("workspace/");
@@ -370,7 +371,7 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
         .collect();
     let mut partial = latest.is_empty();
     let mut members: HashSet<String> = HashSet::new();
-    for row in latest.values() {
+    for (_, row) in &latest {
         let (head, peer) = (text(&row["head"]), text(&row["peer"]));
         let age = now - row["sampled"].as_f64().unwrap_or(0.0);
         if !(0.0..=20.0).contains(&age) || !live.contains(&head) || row["members"][&peer] != "head"
@@ -382,25 +383,25 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
             let (head, roster, turns, node) = if local {
                 (
                     &head,
-                    &row["local_members"],
-                    &row["local_turns"],
+                    row.get("local_members"),
+                    row.get("local_turns"),
                     json!(node),
                 )
             } else {
                 let node = Some(&row["node"]).filter(|n| truthy(n));
                 (
                     &peer,
-                    &row["members"],
-                    &row["turns"],
+                    row.get("members"),
+                    row.get("turns"),
                     node.cloned().unwrap_or(json!(peer)),
                 )
             };
-            let usable = |v: &Value| v.is_null() || v.is_object();
+            let usable = |v: Option<&Value>| v.is_none_or(Value::is_object);
             let Some(node) = node.as_str().filter(|_| usable(roster) && usable(turns)) else {
                 partial = true;
                 continue;
             };
-            for (who, task) in roster.as_object().into_iter().flatten() {
+            for (who, task) in roster.and_then(Value::as_object).into_iter().flatten() {
                 let Some(task) = task.as_str().filter(|t| t.chars().count() <= 180) else {
                     continue;
                 };
@@ -410,7 +411,7 @@ fn merge_workspace(frame: &mut Value, directory: &Path, node: &str, now: f64) {
                 {
                     continue;
                 }
-                let turn = turns[who].as_str().filter(|t| {
+                let turn = turns.and_then(|t| t[who].as_str()).filter(|t| {
                     matches!(
                         *t,
                         "running" | "waiting" | "blocked" | "failed" | "completed" | "paused"
@@ -1222,7 +1223,11 @@ impl Collector {
             .flatten()
         {
             if let Some(port) = port.as_integer().filter(|_| name != "stack_id") {
-                let port = if port == 53 { port } else { port + offset };
+                let port = if port == 53 {
+                    port
+                } else {
+                    port.saturating_add(offset)
+                };
                 let up = u16::try_from(port).is_ok_and(|p| p > 0 && listening.contains(&p));
                 rows.push((name.clone(), port, up));
             }
@@ -1268,7 +1273,9 @@ impl Collector {
         };
         if self.git.1.is_none_or(|t| t.elapsed() >= ttl) {
             let roots = [
-                std::env::var_os("MIOS_ROOT").map(PathBuf::from),
+                std::env::var_os("MIOS_ROOT")
+                    .filter(|r| !r.is_empty())
+                    .map(PathBuf::from),
                 std::env::current_dir().ok(),
             ];
             let fixed = ["/workspaces/MiOS", "/", "/mnt/m"].map(|p| Some(p.into()));
@@ -1605,7 +1612,10 @@ fn state_home() -> PathBuf {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    set("XDG_STATE_HOME").unwrap_or_else(|| set("HOME").unwrap_or_default().join(".local/state"))
+    set("XDG_STATE_HOME").unwrap_or_else(|| {
+        let home = std::env::home_dir().unwrap_or_default();
+        home.join(".local/state")
+    })
 }
 fn listed(directory: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
     let entries = fs::read_dir(directory).into_iter().flatten().flatten();
@@ -1923,7 +1933,8 @@ mod tests {
             )
             .envs([
                 ("XDG_RUNTIME_DIR", at("run")),
-                ("MIOS_ROOT", at("cwd")),
+                // An empty root is no root: the working directory is next.
+                ("MIOS_ROOT", PathBuf::new()),
                 ("MIOS_VENDOR_TOML", at("mios.toml")),
                 ("MIOS_FEED_PROBE", at("request")),
             ])
@@ -2080,6 +2091,49 @@ mod tests {
         fs::rename(&path, dir.path().join("moved")).unwrap();
         std::os::unix::fs::symlink("moved", &path).unwrap();
         assert!(private_json(&path).is_none());
+    }
+
+    #[test]
+    fn an_agent_two_peers_name_stays_with_one_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |peer: &str, change: &dyn Fn(&mut Value)| {
+            let gateway = format!("peer-{}", &sha256_hex(peer.as_bytes())[..16]);
+            let mut row = json!({"head": "head-one", "peer": peer, "gateway": gateway, "sampled": 100, "node": peer,
+                "members": {peer: "head", "shared": "task"}});
+            change(&mut row);
+            let path = dir.path().join(format!("{gateway}-members.json"));
+            put(path, &row.to_string(), 0o600);
+        };
+        let merged = || {
+            let mut frame = json!({"agents": [{"agent_id": "head-one", "online": true}]});
+            merge_workspace(&mut frame, dir.path(), "here", 101.0);
+            frame
+        };
+        for n in 0..6 {
+            write(&format!("head-peer{n}"), &|_| ());
+        }
+        let first = merged();
+        assert_eq!(first["workspace_partial"], false);
+        assert_eq!(rows(&first["agents"]).count(), 8);
+        for _ in 0..20 {
+            assert_eq!(merged(), first);
+        }
+        // An absent roster is an empty one; a null roster is a broken receipt.
+        write("head-peer0", &|row| row["local_members"] = Value::Null);
+        assert_eq!(merged()["workspace_partial"], true);
+    }
+
+    #[test]
+    fn a_fractional_refresh_is_kept() {
+        for (given, seconds) in [
+            (json!(2.5), 2.5),
+            (json!(5), 5.0),
+            (json!(0), 1.0),
+            (Value::Null, 2.0),
+        ] {
+            let relay = json!({"observation": {"refresh_s": given}});
+            assert_eq!(refresh(&relay).as_secs_f64(), seconds);
+        }
     }
 
     #[test]
