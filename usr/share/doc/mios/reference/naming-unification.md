@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14510 keys.
+Registry total: 14513 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -106,7 +106,7 @@ Registry total: 14510 keys.
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
 | `network` | 20 | `MIOS_NETWORK_` |
 | `registry` | 6 | `MIOS_REGISTRY_` |
-| `k3s` | 154 | `MIOS_K3S_` |
+| `k3s` | 155 | `MIOS_K3S_` |
 | `management_mesh` | 5 | `MIOS_MANAGEMENT_MESH_` |
 | `power` | 4 | `MIOS_POWER_` |
 | `hardware` | 22 | `MIOS_HARDWARE_` |
@@ -183,7 +183,7 @@ Registry total: 14510 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 281 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 804 | `MIOS_CONTAINERS_` |
+| `containers` | 805 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -191,7 +191,7 @@ Registry total: 14510 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1271 | `MIOS_DESKTOP_` |
+| `desktop` | 1272 | `MIOS_DESKTOP_` |
 | `image` | 31 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |

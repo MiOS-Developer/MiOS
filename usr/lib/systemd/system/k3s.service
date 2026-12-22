@@ -29,6 +29,10 @@ TasksMax=infinity
 TimeoutStartSec=0
 Restart=always
 RestartSec=5s
+# An etcd voter must win CPU and disk against the desktop and installs: a 2.9 s fdatasync
+# stall on a swapping PS5 leader (Dec 22) nearly cost the cluster its leader.
+CPUWeight=1000
+IOWeight=1000
 # One k3s per host: skip while the container copy (mios-k3s.service) is up or starting.
 # Not Conflicts=: a mios-system pod restart (podman auto-update) queues mios-k3s.service,
 # and Conflicts= stops this unit in that transaction even when mios-k3s is then skipped

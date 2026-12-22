@@ -175,8 +175,9 @@ press on `$XDG_RUNTIME_DIR/mios/osk.sock`; the buttons come from
 pad, while Guide is held, on a VT, or when no keyboard is shown: then each button does what
 the table above says. The keyboard never sends arrow keys to the window behind it, and the
 field's text is never read. It opens on its own (`[desktop.dock.osk].auto`) only on the
-active local session with no typing keyboard attached (CEC remotes, power keys and the
-bridge's own virtual keyboard do not count); `quickshell ipc call osk toggle` shows or hides
+active local session with no typing keyboard attached (CEC remotes, power keys, the
+bridge's own virtual keyboard, mice that also expose keyboard interfaces, and the KVMs in
+`[desktop.dock.osk].ignore_keyboards` do not count); `quickshell ipc call osk toggle` shows or hides
 it either way, and `mios-inputd osk check` prints what it sees.
 
 ### 3.1 Desktop
@@ -215,6 +216,9 @@ overlap of the two cancels both, because the overlap is the L3+R3 attach/detach 
 R3 is ignored while the right stick is deflected; L3 is not, so the sprint toggle works while
 you walk. Select fires its tap on release (the view cycles on the next room frame) and its hold
 once at 500 ms. The Guide tap fires on a release before 500 ms with no other button in between.
+Two clean Guide taps within `guide_double_press_ms` (300 ms) are a double tap: it turns 3D
+mode (the room) on or off from every graphical context, a captured app included, so a single
+Guide tap always waits that long before it acts.
 North (capture) and the toggle chord belong to the ownership contract, so the room table cannot
 claim them.
 

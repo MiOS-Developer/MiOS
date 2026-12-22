@@ -175,6 +175,12 @@ pub struct OskConfig {
     pub request_timeout_ms: u64,
     /// Button name -> keyboard control (crate::osk::Control names).
     pub controls: BTreeMap<String, String>,
+    /// `vvvv:pppp` USB ids whose keyboard interfaces never count as a typing keyboard on this seat (a KVM's emulated
+    /// keyboard: whoever types through it types on their own keyboard elsewhere). Read from
+    /// [desktop.dock.osk].ignore_keyboards, not from this strict table, so an older binary given a newer mios.toml
+    /// still loads its policy.
+    #[serde(skip)]
+    pub ignore_keyboards: Vec<String>,
 }
 impl Default for OskConfig {
     fn default() -> Self {
@@ -183,6 +189,7 @@ impl Default for OskConfig {
             socket: "mios/osk.sock".into(),
             request_timeout_ms: 40,
             controls: BTreeMap::new(),
+            ignore_keyboards: Vec::new(),
         }
     }
 }
@@ -209,6 +216,11 @@ impl OskConfig {
         }
         if !(1..=500).contains(&self.request_timeout_ms) {
             return Err("controller.osk.request_timeout_ms must be 1..=500".into());
+        }
+        for id in &self.ignore_keyboards {
+            if crate::osk::usb_id(id).is_none() {
+                return Err(format!("desktop.dock.osk.ignore_keyboards: {id:?} is not a vvvv:pppp USB id"));
+            }
         }
         for (button, control) in &self.controls {
             if crate::nav::button_code(button).is_none() {
@@ -676,6 +688,12 @@ impl GlobalConfig {
             .unwrap_or("MiOS Nested Pad {seat}")
             .to_owned();
         let dock = v.get("desktop").and_then(|d| d.get("dock"));
+        cfg.controller.osk.ignore_keyboards = dock
+            .and_then(|d| d.get("osk"))
+            .and_then(|o| o.get("ignore_keyboards"))
+            .and_then(toml::Value::as_array)
+            .map(|ids| ids.iter().map(|i| i.as_str().unwrap_or("").to_owned()).collect())
+            .unwrap_or_default();
         cfg.shell_input_state_file = dock
             .and_then(|d| d.get("input_state_file"))
             .and_then(toml::Value::as_str)
@@ -2291,6 +2309,7 @@ BTN_TR2 = [250, 90]
             assert_eq!(map.get(&code), Some(&c), "{code:#x}");
         }
         assert!(!map.contains_key(&0x13c), "Guide is never the keyboard's");
+        assert_eq!(osk.ignore_keyboards, ["3346:1009"], "the NanoKVM Pro's emulated keyboard ([desktop.dock.osk])");
         let set = |path: &'static [&'static str], value: toml::Value| {
             move |v: &mut toml::Value| {
                 let mut t = controller(v);
@@ -2306,6 +2325,13 @@ BTN_TR2 = [250, 90]
             (Box::new(set(&["osk", "socket"], "/run/x.sock".into())), "relative path"),
             (Box::new(set(&["osk", "socket"], "../x.sock".into())), "relative path"),
             (Box::new(set(&["osk", "request_timeout_ms"], 0.into())), "request_timeout_ms"),
+            (Box::new(set(&["osk", "ignore_keyboards"], vec!["3346:1009"].into())), "unknown field"),
+            (
+                Box::new(|v: &mut toml::Value| {
+                    v["desktop"]["dock"]["osk"].as_table_mut().unwrap().insert("ignore_keyboards".into(), vec!["3346-1009"].into());
+                }),
+                "USB id",
+            ),
             (Box::new(set(&["osk", "grab"], true.into())), "unknown field"),
         ];
         for (i, (edit, why)) in cases.into_iter().enumerate() {

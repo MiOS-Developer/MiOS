@@ -8536,8 +8536,11 @@ context_stale_ms = 1000                # transport failure never invents termina
                                        # reverts after this long (a failed ownership transaction reverts at once)
 capture_hold_ms = 500                 # THE hold threshold: North tap/hold, L3+R3 release, and every nav [tap, hold] pair
 guide_button = "BTN_MODE"
-guide_double_press_ms = 300          # a clean double Guide opens the local dock; single taps resolve after this window
-guide_double_press_action = "quickshell:drawer-toggle"
+guide_double_press_ms = 300          # two clean Guide taps within this window are one double tap; a single tap waits this long
+# Guide (Kabu, 2026-12-22): one tap opens the dock (the nav profiles' BTN_MODE, quickshell:drawer-toggle on the desktop
+# and in the room), a double tap turns 3D mode (the Hypr3D room) on or off, from every graphical context including a
+# captured app. A captured app still gets the single tap; L3+R3 releases it to reach the dock.
+guide_double_press_action = "mios:hyprland-3d-toggle"
 cursor_shape = "crosshair"          # controller-driven 2D pointer; the native compositor hook restores physical-mouse cursors
 virtual_pointer = "mios-vctl-pointer"
 mode_override_chord = ["BTN_MODE", "BTN_SELECT"]
@@ -23096,6 +23099,9 @@ WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
 Delegate = "yes"
+# Same as k3s.service: an etcd voter wins CPU and disk against the desktop and installs.
+CPUWeight = "1000"
+IOWeight = "1000"
 # One k3s per host: a pod restart starts this unit; skip it while native k3s.service is up or
 # starting instead of running a second k3s on the same data folder and port.
 ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
@@ -31638,6 +31644,11 @@ show = "expanded+touch"           # default of the toggle per output until the u
 height_px = 220                   # keyboard height inside the dock
 auto = true                       # open the dock keyboard when a text field takes focus on the local seat and no typing keyboard is attached (live controller test passed on the PS5 2026-12-21; `quickshell ipc call osk toggle` works either way)
 nav_repeat_ms = [450, 45]         # a held d-pad direction on the keyboard: first repeat after, then every
+# USB ids (vvvv:pppp) whose keyboard interfaces never count as a typing keyboard, so they don't stop `auto`: KVMs that
+# emulate a USB keyboard (whoever types through one types on their own keyboard elsewhere). 3346:1009 = Sipeed
+# NanoKVM Pro. Mice that also expose keyboard interfaces (first HID interface = boot mouse, e.g. Razer Viper Mini)
+# are skipped without a listing. Read by `mios-inputd osk`.
+ignore_keyboards = ["3346:1009"]
 command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # retired: `mios-gen dock osk` (Stevia nested in the dock) is no longer started by the shell
 layer = "overlay"                 # the dock's layer
 namespace = "mios-dock"           # the dock's layer namespace: the dock's glass and yield rules apply to the keyboard too
@@ -33006,6 +33017,9 @@ TasksMax = 'infinity'
 TimeoutStartSec = '0'
 Restart = 'always'
 RestartSec = '5s'
+comment_5 = "# An etcd voter must win CPU and disk against the desktop and installs: a 2.9 s fdatasync\n# stall on a swapping PS5 leader (Dec 22) nearly cost the cluster its leader."
+CPUWeight = '1000'
+IOWeight = '1000'
 comment_4 = "# One k3s per host: skip while the container copy (mios-k3s.service) is up or starting.\n# Not Conflicts=: a mios-system pod restart (podman auto-update) queues mios-k3s.service,\n# and Conflicts= stops this unit in that transaction even when mios-k3s is then skipped\n# by a condition (Dec 21: the PS5 voter stopped that way and the cluster lost quorum)."
 ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState mios-k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
 ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
