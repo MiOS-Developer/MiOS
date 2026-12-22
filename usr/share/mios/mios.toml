@@ -5271,8 +5271,15 @@ reason = "Upstream test fixtures verifying integration with external CLI/APIs re
 # writes it, `output` the tracked file(s), `check` the drift check that regenerates and
 # diffs, `consumer` the validator of whatever reads the file. A check that only audits
 # (a verdict, no file) is a drift check and nothing more; it does not belong on this table.
+# Optional `self_check`, in the [generation.sync] call shape ({ tool = ..., args = [...] } or
+# { script = ..., args = [...] }, `{root}` substituted): the generator's own compare mode.
+# check_projection_self_checks (`mios-gate projection-self-checks`) runs every one and names
+# the row it fails; a row whose `check` is check_projection_self_checks must carry one.
 [laws.projection_registry]
 surfaces = [
+  { generator = "tools/native/mios-gen/src/usb_storage.rs", check = "check_projection_self_checks", output = "usr/lib/udev/rules.d/99-mios-usb-storage-power.rules", self_check = { tool = "mios-gen", args = ["render-usb-storage", "--root", "{root}", "--check"] }, consumer = "udev-rules", consumer_paths = ["usr/lib/udev/rules.d/99-mios-usb-storage-power.rules"] },
+  { generator = "tools/native/mios-gen/src/light_tiers.rs", check = "check_projection_self_checks", output = "usr/share/mios/llamacpp/mios-llm-light-cpu.yaml", self_check = { tool = "mios-gen", args = ["light-tiers", "--root", "{root}", "--check"] }, consumer = "yaml-parse", consumer_paths = ["usr/share/mios/llamacpp/mios-llm-light-cpu.yaml"] },
+  { generator = "tools/render-mios-workspace-agent.py", check = "check_projection_self_checks", output = ".agents/subagents.json and each CLI's agent files (from .agents/agents/<role>.md and usr/share/mios/ai/mios-workspace-agent.md)", self_check = { script = "tools/render-mios-workspace-agent.py", args = ["--root", "{root}", "--check"] }, consumer = "json-parse", consumer_paths = [".agents/subagents.json"] },
   { generator = "usr/libexec/mios/mios-theme-render", check = "check_dotfiles_projection", output = "etc/ (and various target registries)" },
   { generator = "usr/libexec/mios/mios-sync-toml", check = "check_toml_projection", output = "usr/share/mios/mios.toml.bak (and metadata)" },
   { generator = "automation/98-drift-checks.sh", check = "check_drift_projection", output = "stdout (drift assertions)" },
@@ -5475,6 +5482,10 @@ skip = ["signedIdentity"]   # its own `type` enum (matchRepository, ...) is a di
 [laws.projection_registry.consumers.nft]
 kind = "exec"
 argv = ["unshare", "-rn", "nft", "-c", "-f", "{file}"]   # -c parses and checks without loading; the private netns keeps it unprivileged
+
+[laws.projection_registry.consumers.udev-rules]
+kind = "exec"
+argv = ["udevadm", "verify", "--no-style", "{file}"]   # parses one rules file; needs no device, no privilege
 
 [laws.projection_registry.consumers.quadlet]
 kind = "exec"
@@ -6656,6 +6667,10 @@ denylist = [
     "mios_smartroute",
     "mios_worker_tools"
 ]
+# check_powershell_parse also runs PSScriptAnalyzer at Error severity
+# (automation/lint-ps-analyzer.sh, rules in automation/PSScriptAnalyzerSettings.psd1).
+# false turns it off; a host without pwsh, the module or mios-gate skips it by name.
+powershell_analyzer = true
 
 # ----------------------------------------------------------------------------
 [dispatch]
@@ -14003,6 +14018,11 @@ rust_builder   = "docker.io/library/rust:slim"
 # The publisher follows the repository owner. The pull ref above stays on
 # the released target until the new tag is published and operator-key verified.
 name           = "ghcr.io/mios-developer/mios"
+# Repositories whose `tag` is published and operator-key verified. `ref` and the
+# devcontainer FROM default must name one of them (tools/ci-suites.py
+# image_release_violations). Add a new `name` here only after an anonymous pull of
+# name:tag succeeds and its signature verifies; only then may `ref` move to it.
+released       = ["ghcr.io/mios-developer/mios"]
 tag            = "latest"
 local_tag      = "localhost/mios:latest"
 dev_local_tag  = "localhost/mios-devcontainer:latest"

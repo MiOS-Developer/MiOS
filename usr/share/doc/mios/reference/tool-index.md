@@ -362,12 +362,20 @@ is generated, its generator is here.
 | `tools/lib/generate-build-scripts.py` | Generates a consolidated markdown reference of all build scripts in execution order, used by agents to map the MiOS build pipeline, i... |
 | `tools/lib/generate-sbom.py` | Parses mios.toml to generate MiOS-SBOM.csv, aggregating package metadata, Quadlet image references, and environment defaults to provide a comp... |
 | `tools/mios-artifact-ingest.py` | the ingest validator for the daily out-of-loop artifact bundle. It alone may print ACCEPTED ([artifacts.daily].ingest_validator). |
+| `tools/mios-owui-migration/plan.py` | Pure, fail-closed manifest planner for Open WebUI consolidation. |
+| `tools/mios-owui-migration/sqlite_inventory.py` | Read-only Open WebUI SQLite inventory for consolidation planning; opens the DB read-only and the CLI emits aggregate counts, never records or credentials. |
+| `tools/mios-owui-migration/test_plan.py` | Synthetic checks for fail-closed Open WebUI consolidation planning. |
+| `tools/mios-owui-migration/test_sqlite_inventory.py` | Synthetic SQLite fixtures checking the read-only Open WebUI inventory: stale grant principals rejected, counts only. |
 | `tools/mios-repro-compare.py` | Compares two rootfs trees from one commit and names the FIRST divergent path (reproducibility gate, task_1606). |
 | `tools/mios-unit-oracle.py` | Python reference renderer for [units.*]; the oracle the Rust mios-unit-gen differential suite diffs against. |
 | `tools/mios-unit-ref.py` | Python reference renderer for [units.*]; the rollback twin of the compiled mios-unit-gen projection (project_units / write_projection), selected per unit family by automation/33-generate-quadlets.sh... |
 | `tools/mios_port_keys.py` | The one derivation of the numeric [ports] keys that the service-url gate (tools/check-runtime.py) and the port-binding gate (tools/check-ssot.py) both count. |
 | `tools/mios_tracked.py` | Lists tracked files or walks filesystem trees under one explicit enumeration contract (git-index vs filesystem-walk with canonical skip rules). |
 | `tools/namespace-bijection.py` | Fails when one MIOS_* env name is derived from two distinct SSOT dotted paths, unless allowlisted. |
+| `tools/patches/portal/phone_mode.py` | Reference tooling (never applied by the build): plans a capped, aspect-matched, even-sized private desktop mode from a measured phone CSS viewport and device pixel ratio, budgeted by orientation and... |
+| `tools/patches/portal/private_output_apply.py` | Reference tooling (source-only, no CLI or production hook): guard that applies a phone_mode plan to the owner's private HEADLESS-MIOS output only after verifying the owner's sockets, a private... |
+| `tools/patches/portal/test_phone_mode.py` | Unit tests for the reference phone_mode planner: aspect, pixel budget, even sizes, no upsampling and input validation. |
+| `tools/patches/portal/test_private_output_apply.py` | Unit tests for the reference private-output guard against a fake output: refusals for changed sockets, another UID, non-private layouts, ambiguous status and live clients, and rollback only to a... |
 | `tools/pipe-parity-check.py` | Drift check helper for verifying surface parity and one-way imports. |
 | `tools/projection_consumers.py` | Law 8 consumer leg -- runs the validator each [laws.projection_registry] row names on that row's rendered output; driven only by the SSOT tables. |
 | `tools/provision-agent-mtls.py` | Provision the MiOS agent mTLS PKI (#54 zero-trust federation): self-signed CA + agent cert/key. |
@@ -407,7 +415,7 @@ is generated, its generator is here.
 | `tools/verb-template-check.py` | Validates verb command templates against declared verb arguments and synonyms at build time. |
 | `tools/verify-images.py` | Verifies the built deployment artifacts against the SSOT format matrix; an empty or partial build tree is a failure that names the formats that produced nothing. |
 
-<!-- derived from the AI-hint headers of 67 file(s) matching tools/*.py -->
+<!-- derived from the AI-hint headers of 75 file(s) matching tools/*.py -->
 <!-- /MIOS-GEN:index:tools/*.py -->
 
 ## Libraries (`usr/lib/mios`)
@@ -802,6 +810,9 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_gateway_queue.py` | Stdlib unit tests for mios_gateway_queue (CONV-03 gateway queueing). |
 | `usr/lib/mios/agent-pipe/test_mios_gossip.py` | Stdlib unit tests for mios_gossip (WS-A18 epidemic-gossip and SWIM discovery). |
 | `usr/lib/mios/agent-pipe/test_mios_grounding.py` | Stdlib unit tests for mios_grounding (refactor R2 per-turn env grounding). |
+| `usr/lib/mios/agent-pipe/test_mios_guac_backpressure.py` | Offline regression for the Guacamole tunnel backpressure counters in portal_proxy.bridge_ws (start_write/finish_write, payload units, slowest and pending write time), logged only when trace_desktop... |
+| `usr/lib/mios/agent-pipe/test_mios_guac_mobile_fill.py` | Regression for the reference-only B550 mobile-fill viewer patch (tools/patches/portal/b550-installed-mobile-fill-20261208.patch): runs its coverFit geometry in node against portrait and landscape... |
+| `usr/lib/mios/agent-pipe/test_mios_guac_relay_loopback.py` | Loopback regression for the Portal Guacamole WebSocket relay (portal_proxy.proxy_ws/bridge_ws): a real uvicorn ASGI server and a real upstream WebSocket carry 20 synthetic 64 KiB text packets per... |
 | `usr/lib/mios/agent-pipe/test_mios_hitl.py` | Stdlib unit tests for mios_hitl (WS-6 HITL decision gating and scope parsing). |
 | `usr/lib/mios/agent-pipe/test_mios_hitlflow.py` | Stdlib unit tests for mios_hitlflow (R7 security wave HITL approval flow). |
 | `usr/lib/mios/agent-pipe/test_mios_hopbudget.py` | Stdlib unit tests for mios_hopbudget (WS-4 hop-budget guard and effort scaling). |
@@ -843,6 +854,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/test_mios_portal_app.py` | Sibling unit test for portal_app (GET /portal/desktop, the phone's full-screen Guacamole desktop) and portal_guacamole.portal_desktop_href: the stream address and its refusals, [portal.app]... |
 | `usr/lib/mios/agent-pipe/test_mios_portal_edge.py` | Sibling unit test for portal_edge: term_css, the golden gate both ways, portal.py's --card-pad-* wiring, the patched ttyd page and its golden, and the bash web terminal's remote-logon shell. |
 | `usr/lib/mios/agent-pipe/test_mios_portal_home.py` | Sibling unit test for the portal_home python module: GET /portal/home/stats (counts only; CORS with credentials for an https page of this tailnet's MagicDNS suffix or the public host and never... |
+| `usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py` | Regression for the B550 installed-iPhone viewer patch |
 | `usr/lib/mios/agent-pipe/test_mios_portal_person.py` | Tests of the per-person MiOS Portal (mios_pipe/routing/portal_person.py, [desktop.portal.person]): which signed-in person gets a Portal of their own, that it runs as their own account and admits only... |
 | `usr/lib/mios/agent-pipe/test_mios_portal_pwa.py` | Sibling unit test for the Portal as an installed web app (portal_assets): the manifest from the SSOT (name, short_name, id, start_url, scope, display + display_override, [colors].bg theme/background,... |
 | `usr/lib/mios/agent-pipe/test_mios_preempt.py` | Standalone assert-script unit test for mios_preempt (WS-A12 RR-preemption state machine + snapshot contract, PLUS the task_19/... |
@@ -964,7 +976,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_people.py` | Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted,... |
 | `usr/lib/mios/test_mios_userdb_render.py` | Tests that mios-userdb-render makes the people of the login database resolve through nss-systemd: records written only when [accounts].apply names "userdb", never the owner, a local name, a service... |
 
-<!-- derived from the AI-hint headers of 548 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 552 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs

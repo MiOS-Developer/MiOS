@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use thiserror::Error;
 
+pub mod diagnostics;
+
 pub mod validator {
     use serde::{Deserialize, Serialize};
     use std::collections::HashMap;
