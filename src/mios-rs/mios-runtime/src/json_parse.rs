@@ -10,16 +10,31 @@ struct Reader<'a> {
     text: &'a str,
     at: usize,
     depth: usize,
+    /// A value was changed to fit `Json`.
+    lossy: bool,
 }
 
 type Parsed<T> = Result<T, String>;
 
 /// `json.loads(text)`. An integer beyond 64 bits becomes a float, and a lone surrogate U+FFFD.
 pub fn parse(text: &str) -> Parsed<Json> {
+    Ok(read(text)?.0)
+}
+
+/// `parse`, refusing a text that `Json` cannot hold unchanged: for a file that is written back.
+pub fn parse_exact(text: &str) -> Parsed<Json> {
+    match read(text)? {
+        (value, false) => Ok(value),
+        _ => Err("holds a lone surrogate or a number out of range".into()),
+    }
+}
+
+fn read(text: &str) -> Parsed<(Json, bool)> {
     let mut reader = Reader {
         text,
         at: 0,
         depth: 0,
+        lossy: false,
     };
     if text.starts_with('\u{feff}') {
         return Err(reader.fail("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0));
@@ -30,7 +45,7 @@ pub fn parse(text: &str) -> Parsed<Json> {
     if reader.at < text.len() {
         return Err(reader.fail("Extra data", reader.at));
     }
-    Ok(value)
+    Ok((value, reader.lossy))
 }
 
 impl Reader<'_> {
@@ -137,10 +152,13 @@ impl Reader<'_> {
             if let Ok(value) = text.parse() {
                 return Ok(Json::Int(value));
             }
+            self.lossy = true;
         }
-        text.parse()
-            .map(Json::Float)
-            .map_err(|_| self.fail("Expecting value", start))
+        let value: f64 = text
+            .parse()
+            .map_err(|_| self.fail("Expecting value", start))?;
+        self.lossy |= value.is_infinite();
+        Ok(Json::Float(value))
     }
 
     fn list(&mut self) -> Parsed<Json> {
@@ -272,7 +290,10 @@ impl Reader<'_> {
                     }
                     self.at = back;
                 }
-                char::from_u32(high).unwrap_or('\u{fffd}')
+                char::from_u32(high).unwrap_or_else(|| {
+                    self.lossy = true;
+                    '\u{fffd}'
+                })
             }
             _ => return Err(self.fail("Invalid \\escape", slash)),
         })
@@ -292,6 +313,14 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exact_reading_refuses_what_would_change() {
+        for text in [r#"["\ud800"]"#, "1e999", "9223372036854775808"] {
+            assert!(parse(text).is_ok() && parse_exact(text).is_err(), "{text}");
+        }
+        assert!(parse_exact(r#"{"a": ["\ud83d\ude00", 1.5, -7]}"#).is_ok());
+    }
 
     #[test]
     fn accepts_what_python_accepts() {

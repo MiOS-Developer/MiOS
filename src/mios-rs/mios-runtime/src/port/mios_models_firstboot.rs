@@ -1,4 +1,1039 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/mios-models-firstboot
+// AI-hint: First-boot model provisioner: downloads the configured GGUFs this host can serve, installs only bytes whose sha256 is proven, and records them; failures exit 0 and leave the run eligible for retry.
+// AI-related: usr/libexec/mios/mios-models-firstboot, usr/libexec/mios/mios-models, usr/lib/systemd/system/mios-models-firstboot.service, tools/native/mios-gen/src/light_tiers.rs
+use crate::support::{at, config, run, Outcome};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{ErrorKind, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{fchown, symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
+            process::ExitStatusExt,
+        },
+    },
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+    time::{Duration, SystemTime},
+};
+use toml::Value;
 
-pub const TOOLS: &[crate::Tool] = &[];
+pub const TOOLS: &[crate::Tool] = &[("mios-models-firstboot", main)];
+
+const LEDGER: &str = "models.tsv";
+const HUB: &str = "https://huggingface.co";
+
+struct Paths {
+    models: PathBuf,
+    sentinel: PathBuf,
+    progress: PathBuf,
+    hub: String,
+}
+
+/// A line on stdout; a reader that went away must not stop the provisioning.
+fn say(line: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+/// The result with the path in its error.
+fn on<T>(path: &Path, result: std::io::Result<T>) -> Outcome<T> {
+    result.map_err(|error| format!("{}: {error}", path.display()).into())
+}
+
+fn main(_: &[String]) -> i32 {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let state = set("MIOS_MODELS_STATE_DIR").unwrap_or_else(|| "/var/lib/mios".into());
+    let state = PathBuf::from(state);
+    let paths = Paths {
+        models: set("MIOS_MODELS_DIR")
+            .unwrap_or_else(|| "/var/lib/mios/llamacpp/models".into())
+            .into(),
+        sentinel: state.join(".models-firstboot-done-v2"),
+        progress: state.join(".models-firstboot-progress"),
+        hub: std::env::var("MIOS_HF_ENDPOINT")
+            .unwrap_or_else(|_| HUB.into())
+            .trim_end_matches('/')
+            .into(),
+    };
+    let lock = fs::create_dir_all(&state).and_then(|()| {
+        File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(state.join(".models-firstboot.lock"))
+    });
+    match lock {
+        Err(error) => say(format_args!(
+            "WARN: model provisioning could not acquire its state directory {}: {error}",
+            state.display()
+        )),
+        Ok(lock) if lock.try_lock().is_err() => {
+            say("Model provisioning is already running; leaving its state untouched.")
+        }
+        Ok(_held) => {
+            let mut ready = Some(paths.models.join(".ready"));
+            if let Err(error) = config().and_then(|cfg| provision(&cfg, &paths, &mut ready)) {
+                clear_marker(Some(&paths.sentinel));
+                clear_marker(ready.as_deref());
+                say(format_args!("WARN: model provisioning incomplete: {error}"));
+            }
+        }
+    }
+    0
+}
+
+/// The file's sha256, or None when it cannot be read.
+pub fn sha256_file(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut hash = Sha256::new();
+    let mut block = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => return Some(format!("{:x}", hash.finalize())),
+            Ok(count) => hash.update(&block[..count]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+fn is_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// (repository, revision, path) of a hub `resolve/<revision>` source.
+fn hub_source(source: &str) -> Option<(String, &str, &str)> {
+    let mut parts = source.strip_prefix(HUB)?.strip_prefix('/')?.splitn(5, '/');
+    let mut next = || parts.next().filter(|part| !part.is_empty());
+    let (owner, name, verb, revision, path) = (next()?, next()?, next()?, next()?, next()?);
+    (verb == "resolve").then(|| (format!("{owner}/{name}"), revision, path))
+}
+
+fn exit_code(status: ExitStatus) -> i32 {
+    status
+        .code()
+        .unwrap_or_else(|| -status.signal().unwrap_or(0))
+}
+
+struct Resolved {
+    url: String,
+    commit: String,
+    sha256: String,
+    size: Option<i64>,
+}
+
+/// The immutable URL and published digest behind a floating hub source. The outer error (no curl)
+/// ends the run; the inner one is a reason to refuse this model only.
+fn resolve_hub(hub: &str, source: &str) -> Outcome<Result<Resolved, String>> {
+    let Some((repo, revision, path)) = hub_source(source) else {
+        return Ok(Err(
+            "refusing an unverified weight: source publishes no digest".into(),
+        ));
+    };
+    let api = format!("{hub}/api/models/{repo}/revision/{revision}?blobs=true");
+    let done = Command::new("curl")
+        .args(["-fsSL", "--retry", "3", "--max-time", "60", &api])
+        .output()
+        .map_err(|error| format!("curl: {error}"))?;
+    if !done.status.success() {
+        let code = exit_code(done.status);
+        return Ok(Err(format!("revision API unreachable (curl exit {code})")));
+    }
+    Ok(
+        published(&done.stdout, &repo, path).map(|(commit, sha256, size)| Resolved {
+            url: format!("{hub}/{repo}/resolve/{commit}/{path}"),
+            commit,
+            sha256,
+            size,
+        }),
+    )
+}
+
+/// (commit, sha256, size) the revision API's reply publishes for `path` in `repo`.
+fn published(
+    reply: &[u8],
+    repo: &str,
+    path: &str,
+) -> Result<(String, String, Option<i64>), String> {
+    use serde_json::Value as Json;
+    let meta: Json =
+        serde_json::from_slice(reply).map_err(|_| "revision API returned no JSON".to_owned())?;
+    if !meta.is_object() {
+        return Err("revision API returned an invalid object".into());
+    }
+    let commit = meta["sha"]
+        .as_str()
+        .filter(|sha| is_hex(sha, 40))
+        .ok_or("revision API returned no commit id")?;
+    let files = match &meta["siblings"] {
+        Json::Null => &[],
+        Json::Array(files) => files.as_slice(),
+        _ => return Err("revision API returned invalid file metadata".into()),
+    };
+    let file = files
+        .iter()
+        .find(|file| file["rfilename"] == path)
+        .ok_or_else(|| format!("{path} is not in {repo}@{commit}"))?;
+    let digest = file["lfs"]["sha256"]
+        .as_str()
+        .unwrap_or_default()
+        .to_lowercase();
+    if !is_hex(&digest, 64) {
+        return Err(format!("{path} has no LFS sha256 at {commit}"));
+    }
+    let size = [&file["lfs"]["size"], &file["size"]]
+        .iter()
+        .find_map(|size| size.as_i64().filter(|size| *size > 0));
+    Ok((commit.into(), digest, size))
+}
+
+fn host_ram_mib() -> Option<i64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kib: i64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib / 1024)
+}
+
+/// A number the operator may also have written as a string; absent and empty are 0.
+fn number(table: Option<&Value>, key: &str) -> Outcome<f64> {
+    match table.and_then(|table| table.get(key)) {
+        None | Some(Value::Boolean(false)) => Ok(0.0),
+        Some(Value::Integer(value)) => Ok(*value as f64),
+        Some(Value::Float(value)) => Ok(*value),
+        Some(Value::String(text)) if text.is_empty() => Ok(0.0),
+        Some(Value::String(text)) => Ok(text.trim().parse()?),
+        Some(_) => Err(format!("{key} must be a number").into()),
+    }
+}
+
+fn mib(table: Option<&Value>, key: &str) -> Outcome<i64> {
+    Ok(number(table, key)? as i64)
+}
+
+/// The strings of an array, or `default` when it is absent or empty.
+fn strings<'a>(value: Option<&'a Value>, default: &[&'a str]) -> Vec<&'a str> {
+    match value.and_then(Value::as_array) {
+        Some(rows) if !rows.is_empty() => rows.iter().filter_map(Value::as_str).collect(),
+        _ => default.to_vec(),
+    }
+}
+
+struct Gpu {
+    vram: i64,
+    gtt: i64,
+    apu: bool,
+}
+
+/// The largest card's VRAM from the first nvidia-smi that answers.
+fn nvidia_vram_mib(policy: Option<&Value>) -> Option<i64> {
+    let default = ["/usr/lib/wsl/lib/nvidia-smi", "/usr/bin/nvidia-smi"];
+    let query = ["--query-gpu=memory.total", "--format=csv,noheader,nounits"];
+    strings(policy.and_then(|p| p.get("nvidia_smi")), &default)
+        .into_iter()
+        .find_map(|exe| {
+            let done = run(
+                &[exe, query[0], query[1]],
+                None,
+                Some(Duration::from_secs(10)),
+            );
+            let done = done.ok().filter(|done| done.code == 0)?;
+            String::from_utf8_lossy(&done.stdout)
+                .split_whitespace()
+                .filter_map(|word| word.parse::<u32>().ok())
+                .max()
+                .map(i64::from)
+        })
+}
+
+/// (VRAM, GTT) of the lowest-numbered DRM card on one of `drivers` that has a render node.
+fn amdgpu_mem_mib(drm: &Path, drivers: &[&str]) -> Option<(i64, i64)> {
+    let link = |path: PathBuf| fs::read_link(path).ok()?.file_name().map(|n| n.to_owned());
+    let size = |path: PathBuf| -> Option<i64> {
+        let bytes: i64 = fs::read_to_string(path).ok()?.trim().parse().ok()?;
+        Some(bytes >> 20)
+    };
+    let mut renders = Vec::new();
+    let mut cards: Vec<(u32, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(drm).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let device = entry.path().join("device");
+        if name.starts_with("renderD") {
+            renders.extend(link(device));
+        } else if let Some(Ok(index)) = name.strip_prefix("card").map(str::parse) {
+            cards.push((index, device));
+        }
+    }
+    cards.sort();
+    let device = cards.into_iter().map(|card| card.1).find(|device| {
+        link(device.clone()).is_some_and(|name| renders.contains(&name))
+            && link(device.join("driver")).is_some_and(|name| drivers.iter().any(|d| name == *d))
+    })?;
+    Some((
+        size(device.join("mem_info_vram_total"))?,
+        size(device.join("mem_info_gtt_total")).unwrap_or(0),
+    ))
+}
+
+/// The GPU [ai].heavy_engine serves on. Unlike `mios-gen model-tier`, detection falls through
+/// from a failing nvidia-smi to an amdgpu card.
+fn heavy_gpu(cfg: &Value, drm: &Path) -> Outcome<Option<Gpu>> {
+    let policy = at(cfg, "llamacpp.tier_policy");
+    let engine = match at(cfg, "ai.heavy_engine") {
+        Some(engine) => engine.as_str().unwrap_or_default(),
+        None => "auto",
+    };
+    let kind = match at(cfg, "llamacpp.tier_lanes.heavy.engines").and_then(Value::as_table) {
+        Some(engines) if !engines.is_empty() => engines.get(engine).and_then(Value::as_str),
+        _ => (engine == "auto").then_some("detect"),
+    };
+    let backends = match kind {
+        Some("detect") => strings(at(cfg, "llamacpp.heavy_auto.prefer"), &["cuda", "vulkan"]),
+        kind => kind.into_iter().collect(),
+    };
+    for backend in backends {
+        if backend == "cuda" {
+            if let Some(vram) = nvidia_vram_mib(policy) {
+                let (gtt, apu) = (0, false);
+                return Ok(Some(Gpu { vram, gtt, apu }));
+            }
+        } else if backend == "vulkan" {
+            let drivers = strings(at(cfg, "llamacpp.heavy_vulkan.drivers"), &["amdgpu"]);
+            if let Some((vram, gtt)) = amdgpu_mem_mib(drm, &drivers) {
+                let apu = vram <= mib(policy, "apu_max_vram_mib")?;
+                return Ok(Some(Gpu { vram, gtt, apu }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn enabled(row: &Value) -> bool {
+    row.get("enable").and_then(Value::as_bool) != Some(false)
+}
+
+fn model_file(row: &Value) -> Option<&str> {
+    row.get("model_file")?.as_str()
+}
+
+/// The first shards of the heavy rows' GGUFs this host can be given: every row that fits, else
+/// the first row (the picker's floor), and the pinned row.
+fn heavy_files(cfg: &Value, gpu: &Gpu, ram_mib: i64) -> Outcome<BTreeSet<String>> {
+    let policy = at(cfg, "llamacpp.tier_policy");
+    let budget = if gpu.apu {
+        let share = ram_mib as f64 * number(policy, "apu_gpu_ram_fraction")?;
+        (gpu.vram + gpu.gtt).min(share as i64)
+    } else {
+        (gpu.vram - mib(policy, "vram_reserve_mib")?).max(0)
+    };
+    let pin = at(cfg, "llamacpp.tier_pin.heavy")
+        .and_then(Value::as_str)
+        .filter(|pin| !pin.is_empty());
+    let rows = at(cfg, "llamacpp.tiers.heavy").and_then(Value::as_array);
+    let (mut chosen, mut floor, mut any_fits) = (BTreeSet::new(), None, false);
+    for row in rows.into_iter().flatten().filter(|row| enabled(row)) {
+        let Some(file) = model_file(row).map(first_shard) else {
+            continue;
+        };
+        if pin.is_some() && row.get("name").and_then(Value::as_str) == pin {
+            chosen.insert(file.clone());
+        }
+        if gpu.apu && row.get("discrete_only").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        floor.get_or_insert_with(|| file.clone());
+        if mib(Some(row), "need_mib")? <= budget && mib(Some(row), "min_ram_mib")? <= ram_mib {
+            any_fits = true;
+            chosen.insert(file);
+        }
+    }
+    if !any_fits {
+        chosen.extend(floor);
+    }
+    Ok(chosen)
+}
+
+/// The name tier rows use for a split GGUF's shard: its set's first; any other name as is.
+fn first_shard(name: &str) -> String {
+    let five = |text: &str| text.len() == 5 && text.bytes().all(|b| b.is_ascii_digit());
+    let first = || {
+        let (head, total) = name.strip_suffix(".gguf")?.rsplit_once("-of-")?;
+        let (base, index) = head.rsplit_once('-')?;
+        (five(total) && five(index)).then(|| format!("{base}-00001-of-{total}.gguf"))
+    };
+    first().unwrap_or_else(|| name.to_owned())
+}
+
+/// True when an enabled tier row naming this GGUF fits the host, or no tier row names it.
+fn eligible(
+    name: &str,
+    tiers: Option<&Value>,
+    ram_mib: Option<i64>,
+    heavy: &BTreeSet<String>,
+) -> Outcome<bool> {
+    let name = first_shard(name);
+    if heavy.contains(&name) {
+        return Ok(true);
+    }
+    let mut named = false;
+    for lane in ["heavy", "cpu_node", "micro", "embed"] {
+        let rows = tiers.and_then(|t| t.get(lane)).and_then(Value::as_array);
+        for row in rows.into_iter().flatten() {
+            if model_file(row).map(first_shard).as_ref() != Some(&name) {
+                continue;
+            }
+            named = true;
+            if lane != "heavy" && enabled(row) {
+                let need = mib(Some(row), "need_mib")?.max(mib(Some(row), "min_ram_mib")?);
+                if ram_mib.is_none_or(|ram| ram >= need) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(!named)
+}
+
+fn free_bytes(directory: &Path) -> Outcome<i64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes())?;
+    // SAFETY: statvfs is plain data, and `path` is NUL-terminated and outlives the call.
+    let (result, stat) = unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(path.as_ptr(), &mut stat), stat)
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok((stat.f_bavail as i64).saturating_mul(stat.f_frsize as i64))
+}
+
+/// Give an open model artifact the shared read-only container label; false without SELinux.
+fn publish_label(file: &File) -> std::io::Result<bool> {
+    if !Path::new("/sys/fs/selinux/enforce").is_file() {
+        return Ok(false);
+    }
+    let key = c"security.selinux".as_ptr();
+    let label = c"system_u:object_r:container_ro_file_t:s0".to_bytes_with_nul();
+    let mut held = [0u8; 4096];
+    // SAFETY: the descriptor is open, `key` is NUL-terminated and the length is the buffer's.
+    let size = unsafe { libc::fgetxattr(file.as_raw_fd(), key, held.as_mut_ptr().cast(), 4096) };
+    if size < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ENODATA) {
+            return Err(error);
+        }
+    }
+    let current = held[..size.max(0) as usize].split(|b| *b == 0).next();
+    if current != label.split_last().map(|(_, text)| text) {
+        // SAFETY: as above; `label` is valid for its whole length.
+        let result = unsafe {
+            libc::fsetxattr(file.as_raw_fd(), key, label.as_ptr().cast(), label.len(), 0)
+        };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(true)
+}
+
+/// A verified artifact gets its serving directory's owner, mode 0640 and the shared label.
+pub fn publish_access(path: &Path, directory: &Path) -> Outcome<()> {
+    let owner = on(directory, fs::metadata(directory))?;
+    let open = |path: &Path, flags| {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | flags)
+            .open(path)
+    };
+    let file = on(path, open(path, 0))?;
+    let current = file.metadata()?;
+    if !current.is_file() || current.nlink() != 1 {
+        return Err("refusing a linked or nonregular model artifact".into());
+    }
+    if (current.uid(), current.gid()) != (owner.uid(), owner.gid()) {
+        on(path, fchown(&file, Some(owner.uid()), Some(owner.gid())))?;
+    }
+    on(
+        path,
+        file.set_permissions(fs::Permissions::from_mode(0o640)),
+    )?;
+    if on(path, publish_label(&file))? {
+        publish_label(&open(&directory.canonicalize()?, libc::O_DIRECTORY)?)?;
+    }
+    Ok(())
+}
+
+/// Add a provenance row to `directory`'s ledger, once. The caller holds the provisioning lock.
+pub fn record(
+    name: &str,
+    source: &str,
+    commit: &str,
+    digest: &str,
+    directory: &Path,
+) -> Outcome<()> {
+    let ledger = directory.join(LEDGER);
+    if ledger.is_symlink() {
+        return Err("refusing symbolic-link provenance ledger".into());
+    }
+    let prior = match fs::read_to_string(&ledger) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            "name\tsource\tcommit\tsha256\trecorded_at\n".into()
+        }
+        read => on(&ledger, read)?,
+    };
+    let row = format!("{name}\t{source}\t{commit}\t{digest}\t");
+    if prior.lines().any(|line| line.starts_with(&row)) {
+        return publish_access(&ledger, directory);
+    }
+    let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%z");
+    let mut output = tempfile::Builder::new()
+        .prefix(".models-ledger-")
+        .tempfile_in(directory)?;
+    output.write_all(format!("{prior}{row}{now}\n").as_bytes())?;
+    output.as_file().sync_all()?;
+    publish_access(output.path(), directory)?;
+    output.persist(&ledger)?;
+    Ok(())
+}
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && !name.contains('/')
+        && !name.starts_with('.')
+        && name != LEDGER
+        && !name.ends_with(".part")
+}
+
+/// The digest a runtime ledger (name/source/commit/sha256/time) or a bake SBOM
+/// (name/format/repository/file/sha256) holds for this model from this source.
+fn seed_digest(directory: &Path, name: &str, source: &str) -> Option<String> {
+    let wanted = hub_source(source).map(|(repo, _, path)| (repo, path));
+    let bake = directory.parent().and_then(Path::parent);
+    let ledgers = [
+        Some(directory.join(LEDGER)),
+        bake.map(|root| root.join("artifacts/sbom/models.tsv")),
+    ];
+    for text in ledgers.iter().flatten().flat_map(fs::read_to_string) {
+        for row in text.lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            let (same, digest) = match fields[..] {
+                [n, "gguf", repo, file, digest, ..] if n == name => (
+                    wanted.as_ref().is_some_and(|w| w.0 == repo && w.1 == file),
+                    digest,
+                ),
+                [n, recorded, _, digest, ..] if n == name => {
+                    let held = hub_source(recorded).map(|(repo, _, path)| (repo, path));
+                    let same = recorded == source || (held.is_some() && held == wanted);
+                    (same, digest)
+                }
+                _ => continue,
+            };
+            if same && is_hex(digest, 64) {
+                return Some(digest.into());
+            }
+        }
+    }
+    None
+}
+
+struct Model {
+    name: String,
+    source: String,
+    sha256: String,
+    size: Option<i64>,
+}
+
+fn declared(entry: &Value) -> Option<Model> {
+    let sha256 = match entry.get("sha256") {
+        Some(value) => value.as_str()?.trim().to_lowercase(),
+        None => String::new(),
+    };
+    Some(Model {
+        name: entry
+            .get("name")?
+            .as_str()
+            .filter(|n| valid_name(n))?
+            .into(),
+        source: entry
+            .get("source")?
+            .as_str()
+            .filter(|s| !s.trim().is_empty())?
+            .into(),
+        sha256,
+        size: entry.get("size_bytes").and_then(Value::as_integer),
+    })
+}
+
+fn baked_spec(spec: &str) -> Option<Model> {
+    let (name, rest) = spec.split_once('=')?;
+    let (repo, file) = rest.split_once(':')?;
+    let (name, repo, file) = (name.trim(), repo.trim(), file.trim());
+    (valid_name(name) && !repo.is_empty() && !file.is_empty()).then(|| Model {
+        name: name.into(),
+        source: format!("{HUB}/{repo}/resolve/main/{file}"),
+        sha256: String::new(),
+        size: None,
+    })
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn clear_marker(path: Option<&Path>) {
+    if let Some(Err(error)) = path.map(remove_if_present) {
+        say(format_args!(
+            "WARN: could not invalidate provisioning marker: {error}"
+        ));
+    }
+}
+
+fn touch(path: &Path) -> std::io::Result<()> {
+    let file = File::options().create(true).append(true).open(path)?;
+    file.set_modified(SystemTime::now())
+}
+
+/// One run. `ready` becomes the marker an error must clear: None when the serving directory is
+/// a baked, immutable seed.
+fn provision(cfg: &Value, paths: &Paths, ready: &mut Option<PathBuf>) -> Outcome<()> {
+    let ai = cfg
+        .get("ai")
+        .filter(|ai| ai.is_table())
+        .ok_or("[ai] must be a table")?;
+    match ai.get("firstboot_pulls") {
+        None | Some(Value::Boolean(true)) => {}
+        Some(Value::Boolean(false)) => {
+            say("[ai].firstboot_pulls is false: no first-boot model is downloaded");
+            return Ok(());
+        }
+        Some(_) => return Err("[ai].firstboot_pulls must be a boolean".into()),
+    }
+    // The unit's ConditionPathExists must stay open until this run verifies everything again.
+    on(&paths.sentinel, remove_if_present(&paths.sentinel))?;
+    on(&paths.models, fs::create_dir_all(&paths.models))?;
+    let progress = |text: &str| on(&paths.progress, fs::write(&paths.progress, text));
+    progress("Parsing config...\n")?;
+
+    let mut failures: Vec<String> = Vec::new();
+    let mut models: Vec<Model> = Vec::new();
+    let entries = match ai.get("firstboot_models") {
+        None => &[],
+        Some(Value::Array(entries)) => entries.as_slice(),
+        Some(_) => return Err("[ai].firstboot_models must be an array".into()),
+    };
+    for entry in entries {
+        match declared(entry) {
+            None => failures.push("invalid firstboot_models entry".into()),
+            Some(model) => match models.iter_mut().find(|held| held.name == model.name) {
+                Some(held) => *held = model,
+                None => models.push(model),
+            },
+        }
+    }
+    let lane = cfg.get("llamacpp");
+    if lane.is_some_and(|lane| !lane.is_table()) {
+        return Err("[llamacpp] must be a table".into());
+    }
+    let lane = |key: &str| lane.and_then(|lane| lane.get(key));
+    let specs = match lane("bake_models") {
+        None => "",
+        Some(Value::String(specs)) => specs,
+        Some(_) => return Err("[llamacpp].bake_models must be a string".into()),
+    };
+    let mut required = BTreeSet::new();
+    let mut invalid_required = false;
+    for spec in specs.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(model) = baked_spec(spec) else {
+            failures.push("invalid [llamacpp].bake_models entry".into());
+            invalid_required = true;
+            continue;
+        };
+        required.insert(model.name.clone());
+        if !models.iter().any(|held| held.name == model.name) {
+            models.push(model);
+        }
+    }
+
+    let serving = match lane("models_dir") {
+        None => paths.models.clone(),
+        Some(Value::String(path)) if !path.trim().is_empty() => path.into(),
+        Some(_) => return Err("[llamacpp].models_dir must be a nonempty path".into()),
+    };
+    let same_directory = || serving.canonicalize().ok() == paths.models.canonicalize().ok();
+    let baked = serving.is_dir()
+        && !serving.is_symlink()
+        && !same_directory()
+        && serving.join(".ready").is_file();
+    if !required.is_empty() {
+        // A mutable overlay install may lack the image's link; an immutable /usr is never rewritten.
+        if serving != paths.models && !serving.exists() && !serving.is_symlink() {
+            match symlink(&paths.models, &serving) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists && same_directory() => {}
+                Err(e) => {
+                    return Err(format!("configured serving directory is unavailable: {e}").into())
+                }
+                Ok(()) => {}
+            }
+        }
+        if !serving.is_dir() {
+            return Err("configured serving directory is unavailable".into());
+        }
+    }
+    *ready = (!baked).then(|| serving.join(".ready"));
+
+    let tiers = lane("tiers").filter(|tiers| {
+        ["heavy", "cpu_node", "micro", "embed"]
+            .iter()
+            .any(|lane| tiers.get(lane).is_some_and(Value::is_array))
+    });
+    let (mut ram, mut gpu, mut heavy) = (None, None, BTreeSet::new());
+    if tiers.is_some() {
+        ram = host_ram_mib();
+        gpu = heavy_gpu(cfg, Path::new("/sys/class/drm"))?;
+        if let Some(gpu) = &gpu {
+            heavy = heavy_files(cfg, gpu, ram.unwrap_or(0))?;
+        }
+    }
+    let floor_gib = ai
+        .get("firstboot_min_free_gib")
+        .and_then(Value::as_integer)
+        .filter(|gib| *gib >= 0)
+        .unwrap_or(if tiers.is_some() { 25 } else { 0 });
+    let floor = floor_gib.saturating_mul(1 << 30);
+
+    let total = models.len();
+    let mut missing = BTreeSet::new();
+    let mut verified = BTreeSet::new();
+    for (index, model) in models.into_iter().enumerate() {
+        let Model {
+            name,
+            mut source,
+            sha256: mut digest,
+            mut size,
+        } = model;
+        let needed = required.contains(&name);
+        if !needed && !eligible(&name, tiers, ram, &heavy)? {
+            let ram = ram.map_or("unknown".into(), |mib| format!("{mib} MiB"));
+            let gpu = gpu.as_ref().map_or("none".into(), |gpu| {
+                format!("{}+{} MiB VRAM+GTT", gpu.vram, gpu.gtt)
+            });
+            say(format_args!("INFO: skipping {name}: host hardware (ram={ram}, gpu={gpu}) does not meet [llamacpp.tiers]"));
+            continue;
+        }
+        missing.insert(name.clone());
+        progress(&format!("{index}/{total}\n{name}\n"))?;
+        let directory = if needed { &serving } else { &paths.models };
+        let seeded = baked && needed;
+        let dest = directory.join(&name);
+        let mut commit = String::new();
+        // A pre-seeded weight's recorded digest spares an air-gapped boot the network.
+        if digest.is_empty() && (seeded || dest.is_file()) {
+            digest = seed_digest(directory, &name, &source).unwrap_or_default();
+        }
+        if dest.is_symlink() {
+            say(format_args!(
+                "ERROR: refusing symbolic-link model destination {name}"
+            ));
+            failures.push(name);
+            continue;
+        }
+        if digest.is_empty() {
+            match resolve_hub(&paths.hub, &source)? {
+                Ok(found) => {
+                    (source, commit, digest) = (found.url, found.commit, found.sha256);
+                    size = size.or(found.size);
+                }
+                Err(reason) => {
+                    say(format_args!("WARN: {name}: upstream digest unavailable ({reason}); not downloading an unverifiable weight"));
+                    failures.push(name);
+                    continue;
+                }
+            }
+        }
+        if !is_hex(&digest, 64) {
+            say(format_args!("ERROR: {name}: invalid sha256"));
+            failures.push(name);
+            continue;
+        }
+        if dest.is_file() && sha256_file(&dest).as_ref() == Some(&digest) {
+            if !seeded {
+                publish_access(&dest, directory)?;
+                record(&name, &source, &commit, &digest, directory)?;
+            }
+            verified.insert(name);
+            continue;
+        }
+        if seeded {
+            say(format_args!("WARN: baked model {name} is unavailable or fails verification; refusing immutable seed writes"));
+            failures.push(name);
+            continue;
+        }
+        if !needed && floor > 0 {
+            let free = free_bytes(directory)?;
+            if free <= floor || free.saturating_sub(size.unwrap_or(0)) < floor {
+                let free = free >> 30;
+                say(format_args!("INFO: skipping {name}: free space ({free} GiB) would breach {floor_gib} GiB safety floor"));
+                missing.remove(&name);
+                continue;
+            }
+        }
+        let part = directory.join(format!("{name}.part"));
+        if part.is_symlink() {
+            say(format_args!(
+                "ERROR: refusing symbolic-link partial destination {name}"
+            ));
+            failures.push(name);
+            continue;
+        }
+        let status = Command::new("curl")
+            .args(["--http1.1", "-fL", "-C", "-", "--retry", "3"])
+            .args(["--retry-all-errors", "--max-time", "1800", "-o"])
+            .arg(&part)
+            .arg(&source)
+            .status()
+            .map_err(|error| format!("curl: {error}"))?;
+        if !status.success() {
+            let code = exit_code(status);
+            say(format_args!(
+                "WARN: Failed to download {name} (curl exit {code})"
+            ));
+            failures.push(name);
+            continue;
+        }
+        if sha256_file(&part).as_ref() != Some(&digest) {
+            say(format_args!("ERROR: sha256 MISMATCH for {name}"));
+            on(&part, remove_if_present(&part))?;
+            failures.push(name);
+            continue;
+        }
+        publish_access(&part, directory)?;
+        on(&dest, fs::rename(&part, &dest))?;
+        record(&name, &source, &commit, &digest, directory)?;
+        say(format_args!("Successfully provisioned {name}"));
+        verified.insert(name);
+    }
+
+    if !required.is_empty() && required.is_subset(&verified) && !invalid_required {
+        if let Some(marker) = ready {
+            on(marker, touch(marker))?;
+            publish_access(marker, &serving)?;
+        }
+    } else if !required.is_empty() || !failures.is_empty() {
+        clear_marker(ready.as_deref());
+    }
+    let mut unfinished: Vec<_> = missing.difference(&verified).cloned().collect();
+    unfinished.append(&mut failures);
+    if unfinished.is_empty() {
+        on(&paths.sentinel, touch(&paths.sentinel))?;
+        progress("Complete\n")?;
+        say("First-boot model provisioning complete (sentinel written).");
+    } else {
+        let names = unfinished.join(", ");
+        progress(&format!("Incomplete: {names}\n"))?;
+        say("Sentinel NOT written -- the timer will retry.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn hex(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    /// A hub on loopback that publishes `digest` for the weight and serves `body`, until dropped.
+    struct Hub(
+        std::sync::Arc<tiny_http::Server>,
+        Option<std::thread::JoinHandle<()>>,
+    );
+
+    impl Hub {
+        fn start(digest: &str, body: &'static [u8]) -> Hub {
+            let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+            let api = format!(
+                r#"{{"sha":"{COMMIT}","siblings":[{{"rfilename":"w.gguf","lfs":{{"sha256":"{digest}","size":{}}}}}]}}"#,
+                body.len()
+            );
+            let held = server.clone();
+            let worker = std::thread::spawn(move || {
+                for request in held.incoming_requests() {
+                    let reply = match request.url() {
+                        "/api/models/acme/repo/revision/main?blobs=true" => api.clone().into(),
+                        url if url == format!("/acme/repo/resolve/{COMMIT}/w.gguf") => {
+                            body.to_vec()
+                        }
+                        _ => Vec::new(),
+                    };
+                    let _ = request.respond(tiny_http::Response::from_data(reply));
+                }
+            });
+            Hub(server, Some(worker))
+        }
+    }
+
+    impl Drop for Hub {
+        fn drop(&mut self) {
+            self.0.unblock();
+            let _ = self.1.take().map(|worker| worker.join());
+        }
+    }
+
+    fn paths(root: &Path, hub: &str) -> Paths {
+        Paths {
+            models: root.join("models"),
+            sentinel: root.join("done"),
+            progress: root.join("progress"),
+            hub: hub.into(),
+        }
+    }
+
+    fn ssot(root: &Path) -> Value {
+        let serving = root.join("models");
+        toml::from_str(&format!(
+            "[ai]\n[llamacpp]\nmodels_dir = {serving:?}\nbake_models = \"w.gguf=acme/repo:w.gguf\"\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_floating_source_is_verified_published_and_recorded_once() {
+        let root = tempfile::tempdir().unwrap();
+        let digest = hex(b"GGUF good");
+        let hub = Hub::start(&digest, b"GGUF good");
+        let paths = paths(root.path(), &format!("http://{}", hub.0.server_addr()));
+        for _ in 0..2 {
+            provision(&ssot(root.path()), &paths, &mut None).unwrap();
+        }
+        let weight = paths.models.join("w.gguf");
+        assert_eq!(fs::read(&weight).unwrap(), b"GGUF good");
+        assert_eq!(fs::metadata(&weight).unwrap().mode() & 0o777, 0o640);
+        let ledger = fs::read_to_string(paths.models.join(LEDGER)).unwrap();
+        let rows: Vec<_> = ledger.lines().collect();
+        let source = format!("{}/acme/repo/resolve/{COMMIT}/w.gguf", paths.hub);
+        assert_eq!(rows[0], "name\tsource\tcommit\tsha256\trecorded_at");
+        assert!(rows[1].starts_with(&format!("w.gguf\t{source}\t{COMMIT}\t{digest}\t")));
+        assert_eq!(rows.len(), 2);
+        assert!(paths.sentinel.is_file() && paths.models.join(".ready").is_file());
+        assert_eq!(fs::read_to_string(&paths.progress).unwrap(), "Complete\n");
+    }
+
+    #[test]
+    fn a_mismatch_or_unprovable_weight_is_refused_and_clears_readiness() {
+        for digest in [hex(b"GGUF good"), String::new()] {
+            let root = tempfile::tempdir().unwrap();
+            let hub = Hub::start(&digest, b"GGUF evil");
+            let paths = paths(root.path(), &format!("http://{}", hub.0.server_addr()));
+            fs::create_dir(&paths.models).unwrap();
+            touch(&paths.sentinel).unwrap();
+            touch(&paths.models.join(".ready")).unwrap();
+            provision(&ssot(root.path()), &paths, &mut None).unwrap();
+            assert_eq!(fs::read_dir(&paths.models).unwrap().count(), 0);
+            assert!(!paths.sentinel.exists());
+            assert_eq!(
+                fs::read_to_string(&paths.progress).unwrap(),
+                "Incomplete: w.gguf, w.gguf\n"
+            );
+        }
+    }
+
+    #[test]
+    fn linked_artifacts_and_ledgers_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (file, link) = (root.path().join("a"), root.path().join("b"));
+        fs::write(&file, "x").unwrap();
+        fs::hard_link(&file, &link).unwrap();
+        assert!(publish_access(&file, root.path()).is_err());
+        symlink(&file, root.path().join(LEDGER)).unwrap();
+        assert!(record("n", "s", "", "d", root.path()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+    }
+
+    #[test]
+    fn heavy_rows_follow_the_gpu_budget() {
+        let cfg: Value = toml::from_str(
+            r#"
+            [llamacpp.tier_policy]
+            vram_reserve_mib = 1000
+            apu_gpu_ram_fraction = 0.4
+            [llamacpp.tier_pin]
+            heavy = "big"
+            [[llamacpp.tiers.heavy]]
+            model_file = "small.gguf"
+            need_mib = 4000
+            [[llamacpp.tiers.heavy]]
+            model_file = "split-00002-of-00003.gguf"
+            need_mib = 9000
+            [[llamacpp.tiers.heavy]]
+            name = "big"
+            model_file = "big.gguf"
+            need_mib = 90000
+            discrete_only = true
+            [[llamacpp.tiers.cpu_node]]
+            model_file = "cpu.gguf"
+            min_ram_mib = 8000
+            "#,
+        )
+        .unwrap();
+        let files = |vram, gtt, apu, ram| {
+            let set = heavy_files(&cfg, &Gpu { vram, gtt, apu }, ram).unwrap();
+            set.into_iter().collect::<Vec<_>>().join(" ")
+        };
+        let split = "split-00001-of-00003.gguf";
+        assert_eq!(
+            files(12000, 0, false, 1),
+            format!("big.gguf small.gguf {split}")
+        );
+        assert_eq!(files(9999, 0, false, 1), "big.gguf small.gguf");
+        assert_eq!(files(500, 0, false, 1), "big.gguf small.gguf");
+        assert_eq!(
+            files(512, 9000, true, 22600),
+            format!("big.gguf small.gguf {split}")
+        );
+        assert_eq!(files(512, 9000, true, 20000), "big.gguf small.gguf");
+
+        let heavy = BTreeSet::from([split.to_owned()]);
+        let fits = |name, ram| eligible(name, at(&cfg, "llamacpp.tiers"), ram, &heavy).unwrap();
+        assert!(fits("split-00003-of-00003.gguf", Some(1)) && fits("unlisted.gguf", Some(1)));
+        assert!(!fits("small.gguf", Some(99999)) && !fits("cpu.gguf", Some(7999)));
+        assert!(fits("cpu.gguf", Some(8000)) && fits("cpu.gguf", None));
+    }
+
+    #[test]
+    fn the_first_amdgpu_card_with_a_render_node_is_measured() {
+        let root = tempfile::tempdir().unwrap();
+        for (node, pci, driver) in [
+            ("card10", "0000:0a", "amdgpu"),
+            ("card2", "0000:02", "amdgpu"),
+            ("card1", "0000:01", "amdgpu"),
+            ("card0", "0000:00", "other"),
+            ("renderD128", "0000:02", ""),
+            ("renderD129", "0000:0a", ""),
+            ("renderD130", "0000:00", ""),
+            ("card2-DP-1", "0000:02", ""),
+        ] {
+            let (device, node) = (root.path().join(pci), root.path().join(node));
+            fs::create_dir_all(&device).unwrap();
+            fs::create_dir(&node).unwrap();
+            symlink(&device, node.join("device")).unwrap();
+            if !driver.is_empty() {
+                symlink(format!("/drivers/{driver}"), device.join("driver")).unwrap();
+            }
+        }
+        let vram = root.path().join("0000:02/mem_info_vram_total");
+        assert_eq!(amdgpu_mem_mib(root.path(), &["amdgpu"]), None);
+        fs::write(vram, "536870912\n").unwrap();
+        assert_eq!(amdgpu_mem_mib(root.path(), &["amdgpu"]), Some((512, 0)));
+    }
+}
