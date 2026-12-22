@@ -173,9 +173,12 @@ async def _hitl_gate(tool: str, args: dict,
     try:
         if not _hitl_requires(tool, HITL_ENABLE, HITL_SCOPE):
             return None
-        ah = _action_hash(tool, args)
-        approved = (await _hitl_is_approved(session_id, ah)
-                    if HITL_MODE == "gate" else False)
+        # The stored hash: PostgreSQL refuses the NUL in _action_hash, so nothing could ever match it.
+        ah = _pending_hash(tool, args)
+        approved = False
+        if HITL_MODE == "gate":
+            in_chat = _hitl_approved_var.get() if _hitl_approved_var is not None else None
+            approved = in_chat == ah or await _hitl_is_approved(session_id, ah)
         verdict = mios_hitl.decide(in_name_scope=True, hitl_enable=HITL_ENABLE,
                                    hitl_mode=HITL_MODE, approved=approved)
         blocked = verdict == mios_hitl.BLOCK
