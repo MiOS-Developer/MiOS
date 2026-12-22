@@ -1020,7 +1020,7 @@ pub fn handoff(list: &Json, claim: bool) -> Res<Json> {
     // The claim is a compare-and-set outside the launch lock. The whole live
     // binding, owner and lease are checked again after it.
     let take = |item: &Json| {
-        let claim = ["claim", item.s("task_id"), item.s("worker_id"), "--exact"];
+        let claim = fleet::claim_args(item.s("task_id"), item.s("worker_id"));
         fleet::fleet_task(&root, &claim)?;
         handoff(&arr![item], false)
     };
@@ -1230,6 +1230,13 @@ mod tests {
             assert_eq!(!answer.list("waiting").is_empty(), waiting, "{case}");
             assert!(!answer.compact(false, true).contains("2222"), "{case}");
         }
+        // The registry may not know the reported task.
+        let unknown = brief(obj! { "task_id" => "old" }, "received");
+        assert_eq!(
+            unknown.get("waiting"),
+            Some(&parse(r#"[["w2",null,true,[]]]"#))
+        );
+        assert_eq!(unknown.get("candidates"), Some(&arr![5]));
         let row = |worker: &str, owned: Vec<&str>| {
             obj! { "launch_id" => "l", "worker_id" => worker, "from_task_id" => "old", "report_id" => "r", "owned" => owned }
         };
@@ -1380,6 +1387,13 @@ mod tests {
             r#"{"send":{"to":"w0","message_id":"dispatch-aabe58d459c1426cea30c2c02634282bbdced2fa4eda","message":"/goal T-0 implement it"}}"#
         );
         assert_eq!(amended, None);
+        // A token that only begins like the task's, or the other way round, is wrong too.
+        for wrong in ["T", "T-00"] {
+            let message = format!("/goal {wrong} implement it");
+            let near = original.clone().with(&obj! { "message" => message });
+            let preview = repair_proposal(&row, &[near], old).unwrap();
+            assert_eq!(preview, (answer.clone(), None), "{wrong}");
+        }
         let sent = original.clone().with(answer.get("send").unwrap());
         let (answer, amended) =
             repair_proposal(&row, &[original.clone(), sent.clone()], old).unwrap();

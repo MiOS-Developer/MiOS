@@ -1661,8 +1661,9 @@ mod tests {
         repo.write("é b", "new file");
         assert_eq!(repo.sync(&repo.new), ("changed", repo.old.clone()));
         assert_eq!(repo.sync(&repo.old), ("updated", repo.new.clone()));
-        let held = repo.read("a");
-        assert!(held.starts_with("local\n") && held.ends_with("published\n"));
+        let published = fs::read_to_string(repo.main.join("a")).unwrap();
+        assert_eq!(repo.read("a"), published.replace("base", "local"));
+        assert_eq!(repo.read("private"), "keep");
         let status = at(&repo.worker, "status --porcelain");
         assert_eq!(status, "M a\n?? private");
         let checkpoints = at(&repo.worker, "for-each-ref refs/mios/checkpoints");

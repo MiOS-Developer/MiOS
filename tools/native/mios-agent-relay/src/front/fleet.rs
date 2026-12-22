@@ -446,6 +446,10 @@ pub fn fleet_task(root: &Path, args: &[&str]) -> Res<String> {
     output(&argv, Duration::from_secs(30))
         .map_err(|_| Fail::Blocked("fleet_task_store_unavailable".into()))
 }
+/// Take exactly this task for this worker, or fail.
+pub fn claim_args<'a>(task: &'a str, worker: &'a str) -> [&'a str; 4] {
+    ["claim", task, worker, "--exact"]
+}
 /// Estimate effort from canonical size, preserving registry order on ties.
 pub fn roadmap_cost(task: &Json) -> Json {
     let (unlinked, size, priority) = cost(task);
@@ -1435,6 +1439,7 @@ mod tests {
         }
 
         pages_are_bounded_and_refill_only_what_is_verified();
+        assert_eq!(claim_args("new", "w"), ["claim", "new", "w", "--exact"]);
 
         // A dispatch is bound and read back exactly.
         let row = json(
@@ -1693,7 +1698,9 @@ mod tests {
         std::os::unix::fs::symlink(&root, root.with_file_name("link")).unwrap();
         let own = Ok(root.clone());
         let stray = obj! { "head_worktree" => other.to_str() };
+        let primary = obj! { "head_worktree" => root.to_str() };
         for (head, primary, bases, want) in [
+            (&primary, "main", arr!["~/none"], own.clone()),
             (&ctx, "main", arr!["~/none"], own.clone()),
             (&ctx, "elsewhere", arr!["~/none", "~/link"], own),
             (&stray, "main", arr!["~/link"], blocked(mismatch)),

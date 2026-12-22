@@ -1154,6 +1154,7 @@ mod tests {
                 "mail",
                 obj! { "message" => note.s("message").to_owned() + &"x".repeat(4096) },
             ),
+            ("mail", obj! { "from" => "other" }),
             ("mail", obj! { "from" => "../x" }),
             ("worker", obj! { "paused" => true }),
             ("worker", obj! { "native_goal" => "blocked" }),
