@@ -1,28 +1,24 @@
 #!/usr/bin/env python3
-# AI-hint: Task 1693 test: a compiled port with a sidecar [aihints] entry stays AI-hint tagged and template-conformant
-# AI-related: usr/libexec/mios/mios-ai-tag, usr/libexec/mios/mios-ai-hint-coverage, usr/libexec/mios/check-template-conformance
-# AI-functions: Fixture, test_registered_binary_is_tagged, test_unregistered_binary_not_counted
-import os, shutil, subprocess, sys, tempfile, unittest
+# AI-hint: Checks that a compiled port with a sidecar [aihints] entry stays AI-hint tagged and template-conformant
+# AI-related: tools/lib/miosd.sh, usr/libexec/mios/mios-ai-hint-coverage, usr/libexec/mios/check-template-conformance
+# AI-functions: make_root, run, cov, test_registered_binary_is_tagged, test_unregistered_binary_not_counted
+import json, os, shutil, subprocess, tempfile, unittest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-LIBEXEC = os.path.join(REPO, "usr/libexec/mios")
 BIN = "usr/libexec/mios/mios-ported"
 
 
 def make_root(registry):
     d = tempfile.mkdtemp(prefix="mios-t1693-")
+    unittest.addModuleCleanup(shutil.rmtree, d, True)
     os.makedirs(os.path.join(d, "usr/share/mios"))
     os.makedirs(os.path.join(d, "usr/libexec/mios"))
     with open(os.path.join(d, "usr/share/mios/mios.toml"), "w") as f:
         f.write('# AI-hint: fixture ssot\n[ai_tag]\nmax_untagged = 0\nmax_unconforming = 0\n\n'
                 '[templates.bash-tool]\nmatch = "^usr/libexec/mios/mios-[\\\\w-]+$"\n'
                 'required_header = true\nrequired_markers = ["set -e"]\n' + registry)
-    os.makedirs(os.path.join(d, "usr/lib/mios"))
-    shutil.copy(os.path.join(REPO, "usr/lib/mios/mios_toml.py"), os.path.join(d, "usr/lib/mios"))
-    shutil.copytree(os.path.join(REPO, "usr/libexec/mios"), os.path.join(d, "usr/libexec/mios"), dirs_exist_ok=True,
-                    ignore=lambda _d, names: [n for n in names if n not in ("mios-ai-tag",)])
-    shutil.copytree(os.path.join(REPO, "usr/lib/mios/mios_tools"), os.path.join(d, "usr/lib/mios/mios_tools"),
-                    dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    with open(os.path.join(d, "usr/libexec/mios/mios-script"), "w") as f:
+        f.write("#!/bin/bash\n# AI-hint: fixture tool\nset -e\n")
     with open(os.path.join(d, BIN), "wb") as f:
         f.write(b"\x7fELF\x00\x00\x00 compiled")
     os.chmod(os.path.join(d, BIN), 0o755)
@@ -30,10 +26,12 @@ def make_root(registry):
 
 
 def run(tool, root, *args):
-    env = dict(os.environ, MIOS_CONFORM_BIN="/nonexistent", MIOS_THEME_ROOT=root,
-               MIOS_TOML_ROOT=root, MIOS_NATIVE_BIN_DIR="/nonexistent")
-    return subprocess.run([sys.executable, "-I", os.path.join(LIBEXEC, tool), "--root", root, *args],
-                          capture_output=True, text=True, env=env)
+    env = dict(os.environ, MIOS_CONFORM_BIN="/nonexistent", MIOS_THEME_ROOT=root, MIOS_TOML_ROOT=root)
+    r = subprocess.run([os.path.join(REPO, "tools/lib/miosd.sh"), tool, "--root", root, *args],
+                       capture_output=True, text=True, env=env)
+    if r.returncode == 127:
+        raise unittest.SkipTest("no miosd build: cd src/mios-rs && cargo build -p miosd")
+    return r
 
 
 REG = ('\n[aihints.mios-ported]\npath = "%s"\nhint = "Ported tool"\n'
@@ -42,7 +40,6 @@ REG = ('\n[aihints.mios-ported]\npath = "%s"\nhint = "Ported tool"\n'
 
 def cov(root):
     r = run("mios-ai-hint-coverage", root, "--json")
-    import json
     return json.loads(r.stdout), r
 
 
