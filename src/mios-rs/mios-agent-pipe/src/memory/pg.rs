@@ -86,6 +86,25 @@ impl Part for Postgres {
     }
 }
 
+/// PostgreSQL stores no NUL. One in a tool's argument or a fetched page would lose the row, with the taint it records,
+/// and stop every other statement for `BACKOFF`: the firewall would then see no taint.
+fn without_nul(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
+        Value::Array(items) => items.iter_mut().for_each(without_nul),
+        Value::Object(fields) => {
+            if fields.keys().any(|name| name.contains('\0')) {
+                let named = std::mem::take(fields).into_iter();
+                *fields = named
+                    .map(|(name, value)| (name.replace('\0', "\u{fffd}"), value))
+                    .collect();
+            }
+            fields.values_mut().for_each(without_nul);
+        }
+        _ => {}
+    }
+}
+
 impl Postgres {
     fn is_down(&self) -> bool {
         held(&self.down_until).is_some_and(|until| Instant::now() < until)
@@ -95,10 +114,11 @@ impl Postgres {
         *held(&self.down_until) = Some(Instant::now() + BACKOFF);
     }
 
-    /// The parameters as they may be stored: texts of a statement on a covered table lose their secrets.
+    /// The parameters as they may be stored: no NUL, and texts of a statement on a covered table lose their secrets.
     fn clean(&self, sql: &str, params: &Value) -> Value {
         let sql = sql.to_lowercase();
         let mut params = params.clone();
+        without_nul(&mut params);
         if self.redacted_tables.iter().any(|table| sql.contains(table)) {
             let clean = |value: &mut Value| {
                 if let Value::String(text) = value {
@@ -827,7 +847,11 @@ pub fn insert<'a>(
 ) -> BoxFuture<'a, bool> {
     Box::pin(async move {
         let columns = table_columns(app, table).await;
-        let mut fields = fields.as_object().cloned().unwrap_or_default();
+        let mut fields = fields.clone();
+        without_nul(&mut fields); // before `build_insert` turns lists and objects into text
+        let Value::Object(mut fields) = fields else {
+            return false;
+        };
         if !columns.is_empty() {
             fields.retain(|name, _| columns.contains(name));
         }
@@ -1270,6 +1294,19 @@ mod tests {
         ] {
             assert!(bind(sql, &params).is_err(), "{sql} {params}");
         }
+    }
+
+    #[test]
+    fn a_nul_never_reaches_the_database() {
+        let mut row = json!({"a\0": ["x\0y", {"b\0": "\0"}, 1, null], "c": "plain"});
+        without_nul(&mut row);
+        assert_eq!(
+            row,
+            json!({"a\u{fffd}": ["x\u{fffd}y", {"b\u{fffd}": "\u{fffd}"}, 1, null], "c": "plain"})
+        );
+        let state = App::for_test("", &[]).part::<Postgres>();
+        let cleaned = state.clean("SELECT %s", &json!(["v\0{}"]));
+        assert_eq!(cleaned, json!(["v\u{fffd}{}"]));
     }
 
     #[test]
