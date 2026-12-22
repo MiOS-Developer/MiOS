@@ -2034,6 +2034,7 @@ mod tests {
         assert_eq!(password.len(), VNC_PASSWD_MAX);
         assert_eq!((mode(&path), mode(parent(&path))), (0o600, 0o700));
         assert_eq!(fs::read_dir(parent(&path)).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{password}\n"));
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(vnc_password(&cfg, true).unwrap(), Some(password));
         assert_eq!(mode(&path), 0o600);
@@ -2047,16 +2048,118 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::set_permissions(parent(&path), fs::Permissions::from_mode(0o777)).unwrap();
         assert!(vnc_password(&cfg, true).is_err());
-        assert_eq!(
-            vnc_password(&config("vnc_console = false"), true).unwrap(),
-            Some(String::new())
+        for off in ["vnc_console = false", "vnc_passwd_file = ''"] {
+            let none = vnc_password(&config(off), true).unwrap();
+            assert_eq!(none, Some(String::new()));
+        }
+    }
+
+    #[test]
+    fn runs_that_race_to_generate_the_password_agree_on_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vm/vnc.passwd");
+        let cfg = config(&format!("vnc_passwd_file = '{}'", path.display()));
+        let start = std::sync::Barrier::new(8);
+        let run = || {
+            start.wait();
+            vnc_password(&cfg, true).unwrap().unwrap()
+        };
+        let found: Vec<String> = std::thread::scope(|scope| {
+            let runs = [(); 8].map(|()| scope.spawn(run));
+            runs.map(|run| run.join().unwrap()).into()
+        });
+        let kept = fs::read_to_string(&path).unwrap();
+        assert!(found.iter().all(|one| *one == kept.trim()), "{found:?}");
+        assert_eq!(fs::read_dir(parent(&path)).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_flushed_is_not_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.xml");
+        write_atomic(&path, "old\n", 0o600).unwrap();
+        let failed = std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                // This thread's fsync calls fail from here on.
+                let step = |code: u32, jf, k: u32| libc::sock_filter {
+                    code: code as u16,
+                    jt: 0,
+                    jf,
+                    k,
+                };
+                let refuse = libc::SECCOMP_RET_ERRNO | libc::EIO as u32;
+                let mut steps = [
+                    step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+                    step(libc::BPF_JMP | libc::BPF_JEQ, 1, libc::SYS_fsync as u32),
+                    step(libc::BPF_RET, 0, refuse),
+                    step(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+                ];
+                let program = libc::sock_fprog {
+                    len: steps.len() as u16,
+                    filter: steps.as_mut_ptr(),
+                };
+                // SAFETY: the kernel copies the program; both settings end with this thread.
+                unsafe {
+                    assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+                    let mode = libc::SECCOMP_MODE_FILTER;
+                    assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, mode, &program), 0);
+                }
+                write_atomic(&path, "new\n", 0o600).is_err()
+            });
+            run.join().unwrap()
+        });
+        assert!(failed);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_shipped_guest_script_travels_in_bounded_commands() {
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/windows/mios-looking-glass-idd.ps1"
         );
+        let plan = Plan {
+            commit: "c".repeat(40),
+            version: "B7-1-cccccccc".into(),
+            url: "https://looking-glass.io/artifact/B7-1-cccccccc/idd".into(),
+            sha256: "a".repeat(64),
+            signer: "CN=HostFission".into(),
+        };
+        let commands = guest_commands(&config(&format!("guest_script = '{script}'")), &plan);
+        let commands = commands.unwrap();
+        // WinRM passes each as UTF-16 base64 on one cmd.exe line of at most 8191 characters.
+        assert!(commands.iter().all(|command| command.len() < 2800));
+        let bound = format!("-Sha256 '{}'", plan.sha256);
+        assert!(commands[commands.len() - 1].contains(&bound));
+        // The staging directory is secured before the first write into it.
+        let first = &commands[0];
+        assert!(first.contains("function Protect-MiOSDir"));
+        assert!(first.find("Protect-MiOSDir (Split-Path $f)") < first.find("Set-Content"));
+        assert!(first.contains("Protect-MiOSDir (Split-Path $f)"));
+        assert!(!first.contains("New-Item -ItemType Directory -Force -Path (Split-Path $f)"));
+        if which("pwsh").is_some() {
+            const PARSE: &str = "$e = $null; [void][Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$e); exit $e.Count";
+            let argv = ["pwsh", "-NoProfile", "-Command", PARSE];
+            let limit = Some(Duration::from_secs(60));
+            let done = support::run(&argv, Some(first.as_bytes()), limit).unwrap();
+            assert_eq!(done.code, 0);
+        }
     }
 
     #[test]
     fn framebuffer_sizes_match_upstream() {
-        let sizes = [(1920, 1080), (2560, 1440), (3840, 2160), (5120, 2880)];
-        assert_eq!(sizes.map(|s| idd_required_mb(s.0, s.1)), [32, 64, 128, 256]);
+        let sizes = [
+            (1920, 1080),
+            (2560, 1440),
+            (3440, 1440),
+            (3840, 2160),
+            (5120, 2880),
+        ];
+        assert_eq!(
+            sizes.map(|s| idd_required_mb(s.0, s.1)),
+            [32, 64, 64, 128, 256]
+        );
     }
 
     #[test]
