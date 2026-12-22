@@ -952,7 +952,7 @@ sys.exit({status})
         self.assertIn("MIOS_USER_TOML=/nonexistent", args)
         script = args[-1]
         self.assertLess(script.index("dnf install"), script.index("verify-run"))
-        self.assertIn("exec python3 ./usr/libexec/mios/mios-portal-tree verify-run --run /run/mios-portal", script)
+        self.assertIn("exec ./tools/lib/miosd.sh mios-portal-tree verify-run --run /run/mios-portal", script)
 
     def test_verifier_failure_is_fatal(self):
         result, args = self._verify(status=42)

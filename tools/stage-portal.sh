@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [[ ! -e .staged-portal && ! -L .staged-portal ]] || { echo "[FAIL] .staged-portal output already exists" >&2; exit 3; }
-stage_run() { python3 -I usr/libexec/mios/mios-portal-tree stage-run --run "$1" --out .staged-portal; }
+stage_run() { tools/lib/miosd.sh mios-portal-tree stage-run --run "$1" --out .staged-portal; }
 
 if [[ -n "${MIOS_PORTAL_ARTIFACT_DIR:-}" ]]; then
     stage_run "$MIOS_PORTAL_ARTIFACT_DIR"

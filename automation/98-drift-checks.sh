@@ -432,7 +432,7 @@ else:
        MIOS_TOML="$ROOT/usr/share/mios/mios.toml" \
        MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" \
        MIOS_PACKAGES_DIR="$ROOT/usr/share/mios/ai/v1/packages" \
-       python3 "$ROOT/usr/libexec/mios/mios-registry" verify >/dev/null 2>"$ROOT/.pkgreg.err"; then
+       "$ROOT/tools/lib/miosd.sh" mios-registry verify >/dev/null 2>"$ROOT/.pkgreg.err"; then
         rm -f "$ROOT/.pkgreg.err" 2>/dev/null || true
         echo "[98-drift-checks]   package registry in sync with mios.toml SSOT"
     else

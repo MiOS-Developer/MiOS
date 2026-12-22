@@ -646,7 +646,7 @@ rechunk-conv: build
 
 
 new type name:
-    python3 usr/libexec/mios/mios-new {{type}} {{name}}
+    tools/lib/miosd.sh mios-new {{type}} {{name}}
 
 vendored-size:
     @echo "[vendored-size] Reporting total size of usr/share/mios/vendored/"

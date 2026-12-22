@@ -249,7 +249,7 @@ done < <(/usr/libexec/mios/mios-unit-gen --root / --user --list)
 /usr/libexec/mios/mios-sync-theme --bridge-only
 /usr/libexec/mios/mios-dotfiles-render render rofi
 install -D -m 0644 /usr/share/mios/rofi/config.rasi /etc/skel/.config/rofi/config.rasi
-python3 /usr/libexec/mios/mios-theme-render --gtk --qt --config-root /etc/skel/.config
+/usr/libexec/mios/mios-theme-render --gtk --qt --config-root /etc/skel/.config
 /usr/libexec/mios/mios-gen render-tmux-theme --write-fixture /
 # The whole merged SSOT: the renderer reads [keybindings] and the tables it names ([theme.tmux.console], ...).
 python3 -c 'import json,sys; sys.path.insert(0,"/usr/lib/mios"); import mios_toml; json.dump(mios_toml.load_merged(),open("/tmp/mios-keybindings-build.json","w"))'

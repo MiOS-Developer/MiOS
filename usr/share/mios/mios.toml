@@ -1559,7 +1559,7 @@ Description = "'MiOS' model router (OpenAI /v1 lane failover and fan-out, port k
 Documentation = "file:///usr/libexec/mios/mios-model-router"
 After = "network-online.target mios-llm-light.service"
 Wants = "network-online.target"
-ConditionPathExists = ["/usr/lib/mios/agents/.venv/bin/python3", "/usr/libexec/mios/mios-model-router"]
+ConditionPathExists = ["/usr/libexec/mios/mios-model-router"]
 StartLimitIntervalSec = "300"
 StartLimitBurst = "5"
 
@@ -1569,7 +1569,7 @@ User = "mios-ai"
 Group = "mios-ai"
 comment = "# install.env carries MIOS_PORTS_MODEL_ROUTER, the lane ports and MIOS_NETWORK_LOOPBACK."
 EnvironmentFile = "-/etc/mios/install.env"
-ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 -u /usr/libexec/mios/mios-model-router"
+ExecStart = "/usr/libexec/mios/mios-model-router"
 Restart = "on-failure"
 RestartSec = "10s"
 NoNewPrivileges = "yes"
@@ -4564,7 +4564,7 @@ exec     = []
 unit     = "mios-policy-arbiter.service"
 port_key = "arbiter"
 image    = "localhost/mios-arbiter:latest"
-exec     = ["/usr/bin/python3", "/usr/libexec/mios/mios-policy-arbiter"]
+exec     = ["/usr/libexec/mios/mios-policy-arbiter"]
 
 [k3s.venv_images.services.mcp]
 unit     = "mios-mcp.service"
@@ -23623,7 +23623,7 @@ WantedBy = "multi-user.target default.target"
 
 [containers.mios-login-db.Service]
 Delegate = "yes"
-ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py server"
+ExecStartPre = "/usr/libexec/mios/db/mios-login-db.py server"
 Restart = "always"
 RestartSec = "10s"
 TimeoutStartSec = "180s"
@@ -23663,7 +23663,7 @@ WantedBy = "multi-user.target default.target"
 
 [containers.mios-login-vote.Service]
 Delegate = "yes"
-ExecCondition = "/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py vote"
+ExecCondition = "/usr/libexec/mios/db/mios-login-db.py vote"
 Restart = "always"
 RestartSec = "10s"
 TimeoutStartSec = "180s"
@@ -23710,9 +23710,9 @@ WantedBy = "multi-user.target default.target"
 [containers.mios-pgvector.Service]
 Delegate = "yes"
 EnvironmentFile = "/etc/mios/install.env"
-ExecStartPre = "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector"
+ExecStartPre = "/usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector"
 ExecReload = [
-  "/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector",
+  "/usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector",
   "/usr/bin/podman exec mios-pgvector psql -p ${MIOS_PORTS_PGVECTOR:-8600} -U ${MIOS_PGVECTOR_USER:-mios} -d ${MIOS_PGVECTOR_DB:-mios} -v ON_ERROR_STOP=1 -q -f /run/mios-pgvector/roles.sql -c 'SELECT pg_reload_conf()'"
 ]
 RuntimeDirectory = "mios-pgvector"
@@ -32886,7 +32886,7 @@ EnvironmentFile = ['-/etc/mios/install.env', '-/etc/mios/hermes/api.env']
 comment_8 = "# Guarantee the worker HERMES_HOME exists, owned by the run user, mode 0700\n# (mirror the primary unit's ExecStartPre pattern; the gateway tightens to 0700\n# itself on startup, so owner mios-ai is the decisive bit). `+` runs as root."
 ExecStartPre = '+/usr/bin/install -d -o mios-ai -g mios-ai -m 0700 /var/lib/mios/hermes-worker'
 comment_9 = "# Idempotently apply the same Discord-reactions patch + dashboard-auth stub the\n# primary unit applies (harmless; keeps the venv consistent if the primary unit\n# hasn't run yet). Leading - so a failure can't block worker startup."
-"ExecStartPre#2" = ['-/usr/bin/python3 /usr/libexec/mios/mios-hermes-discord-reactions-patch /usr/lib/mios/agents/.venv/lib/python3.14/site-packages/gateway/platforms/discord.py', '-+/usr/libexec/mios/mios-hermes-dashboard-auth-stub']
+"ExecStartPre#2" = ['-/usr/libexec/mios/mios-hermes-discord-reactions-patch /usr/lib/mios/agents/.venv/lib/python3.14/site-packages/gateway/platforms/discord.py', '-+/usr/libexec/mios/mios-hermes-dashboard-auth-stub']
 comment_10 = "# NO --replace (isolation; the worker recovers ONLY its own stale pidfile, which\n# `gateway run` does via its HERMES_HOME-scoped PID/lock check anyway)."
 ExecStart = '/usr/lib/mios/agents/.venv/bin/hermes gateway run'
 Restart = 'on-failure'
@@ -33298,7 +33298,7 @@ After = 'network.target mios-pgvector.service'
 [units."mios-backup-pgvector.service".Service]
 Type = 'oneshot'
 EnvironmentFile = ['-/etc/mios/userenv.sh', '-/etc/mios/install.env']
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/db/mios-backup-pgvector.py --retention-days 7'
+ExecStart = '/usr/libexec/mios/db/mios-backup-pgvector.py --retention-days 7'
 User = 'root'
 StandardOutput = 'journal'
 StandardError = 'journal'
@@ -33328,7 +33328,7 @@ Wants = 'network-online.target'
 
 [units."mios-backup-remote.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/storage/mios-backup-remote --source /var/lib/mios/backups --dest /var/lib/mios/remote-backups --verify --retention-count 7'
+ExecStart = '/usr/libexec/mios/storage/mios-backup-remote --source /var/lib/mios/backups --dest /var/lib/mios/remote-backups --verify --retention-count 7'
 User = 'root'
 StandardOutput = 'journal'
 StandardError = 'journal'
@@ -33628,7 +33628,7 @@ After = 'local-fs.target'
 
 [units."mios-container-gc.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/storage/container_gc.py --prune --threshold 85.0'
+ExecStart = '/usr/libexec/mios/storage/container_gc.py --prune --threshold 85.0'
 ProtectSystem = 'strict'
 ReadWritePaths = '/var/lib/containers/storage'
 
@@ -34680,7 +34680,7 @@ Wants = 'mios-pgvector.service mios-llm-light.service'
 
 [units."mios-log-streamer.service".Service]
 Type = 'simple'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/log/mios-log-streamer'
+ExecStart = '/usr/libexec/mios/log/mios-log-streamer'
 Restart = 'always'
 RestartSec = '5s'
 User = 'root'
@@ -34815,7 +34815,7 @@ StartLimitBurst = '5'
 
 [units."mios-mdns-mesh.service".Service]
 Type = 'simple'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/net/mdns_mesh.py --discover --render-config --output /etc/wireguard/wg0.conf'
+ExecStart = '/usr/libexec/mios/net/mdns_mesh.py --discover --render-config --output /etc/wireguard/wg0.conf'
 Restart = 'on-failure'
 RestartSec = '5s'
 ProtectSystem = 'strict'
@@ -35052,7 +35052,7 @@ ConditionPathExists = '/var/lib/mios/login/key'
 [units."mios-pgvector-copy.service".Service]
 Type = 'oneshot'
 comment_1 = "# Root reads the dump folder and the machine's key; it connects as the machine, so it changes only its own copies."
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-copy.py store'
+ExecStart = '/usr/libexec/mios/db/mios-pgvector-copy.py store'
 User = 'root'
 ProtectHome = 'true'
 PrivateTmp = 'true'
@@ -35108,7 +35108,7 @@ After = 'network.target mios-pgvector.service'
 
 [units."mios-pgvector-optimize.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/db/mios-pgvector-optimize.py --parallel 4'
+ExecStart = '/usr/libexec/mios/db/mios-pgvector-optimize.py --parallel 4'
 User = 'root'
 StandardOutput = 'journal'
 StandardError = 'journal'
@@ -35153,7 +35153,7 @@ User = 'mios-ai'
 Group = 'mios-ai'
 Environment = 'MIOS_AGENT_PIPE_DIR=/usr/lib/mios/agent-pipe'
 EnvironmentFile = '-/etc/mios/install.env'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/mios-policy-arbiter'
+ExecStart = '/usr/libexec/mios/mios-policy-arbiter'
 Restart = 'on-failure'
 RestartSec = '15s'
 comment_1 = '# Hardening: a stateless loopback decision service needs nothing but Python.'
@@ -35322,7 +35322,7 @@ NoNewPrivileges = 'yes'
 ProtectSystem = 'full'
 ProtectHome = 'read-only'
 PrivateTmp = 'yes'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/ai/self_heal.py --daemon'
+ExecStart = '/usr/libexec/mios/ai/self_heal.py --daemon'
 Restart = 'on-failure'
 RestartSec = '10s'
 StandardOutput = 'journal'
@@ -35524,7 +35524,7 @@ After = 'local-fs.target'
 
 [units."mios-tmpfs-spill.service".Service]
 Type = 'oneshot'
-ExecStart = '/usr/bin/python3 /usr/libexec/mios/mem/mios-tmpfs-spill --check --source-dir /tmp --target-dir /var/tmp/spill --psi-threshold 60.0'
+ExecStart = '/usr/libexec/mios/mem/mios-tmpfs-spill --check --source-dir /tmp --target-dir /var/tmp/spill --psi-threshold 60.0'
 User = 'root'
 StandardOutput = 'journal'
 StandardError = 'journal'
@@ -36364,7 +36364,7 @@ PartOf = 'graphical-session.target'
 
 [user_units."mios-wakeword.service".Service]
 Type = 'simple'
-ExecStart = '/usr/bin/python3 -u /usr/libexec/mios/audio/wakeword.py --daemon'
+ExecStart = '/usr/libexec/mios/audio/wakeword.py --daemon'
 Restart = 'on-failure'
 RestartSec = '3s'
 Environment = 'PYTHONUNBUFFERED=1'
@@ -36435,7 +36435,7 @@ ConditionPathExists = "%h/.config/mios/workspace-peer.env"
 
 [user_units."mios-workspace-peer.service".Service]
 EnvironmentFile = "%h/.config/mios/workspace-peer.env"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}"
+ExecStart = "/usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}"
 Restart = "on-failure"
 # A missing head is waited for in the program; this is for an unreachable peer.
 RestartSec = "15"
@@ -36454,7 +36454,7 @@ ConditionPathExists = "%h/.config/mios/workspace-peers/%i.env"
 
 [user_units."mios-workspace-peer@.service".Service]
 EnvironmentFile = "%h/.config/mios/workspace-peers/%i.env"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}"
+ExecStart = "/usr/libexec/mios/mios-workspace-peer ${LOCAL_HEAD} ${PEER_HEAD} --ssh ${SSH} --port ${PORT} --connect ${DESTINATION}"
 Restart = "on-failure"
 RestartSec = "15"
 RestartSteps = 6
@@ -36471,7 +36471,7 @@ ConditionGroup = "mios-ai"
 
 [user_units."mios-workspace-dispatch.service".Service]
 Type = "simple"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 -B /usr/libexec/mios/mios-workspace-dispatch"
+ExecStart = "/usr/libexec/mios/mios-workspace-dispatch"
 Restart = "on-failure"
 RestartSec = 20
 UMask = "0077"

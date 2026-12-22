@@ -2162,7 +2162,7 @@ test_template_conformance_generative() {
         cp "${ROOT}/usr/share/mios/mios.toml" "$scratch/usr/share/mios/"
         ln -s "${ROOT}/usr/share/mios/templates" "$scratch/usr/share/mios/templates"
         MIOS_TEMPLATES_DIR="${ROOT}/usr/share/mios/templates" MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$scratch" \
-            python3 "${ROOT}/usr/libexec/mios/mios-new" "$t" gen-probe >/dev/null 2>&1 || { log "scaffold failed: $t"; bad=1; }
+            "${ROOT}/tools/lib/miosd.sh" mios-new "$t" gen-probe >/dev/null 2>&1 || { log "scaffold failed: $t"; bad=1; }
         CI=true MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_DRIFT_ROOT="$scratch" \
             bash "$gate" check_template_conformance >/dev/null 2>&1 || { log "gate RED on clean scaffold: $t"; bad=1; }
         if [[ "$t" = bash-tool && -f "$scratch/usr/libexec/mios/mios-gen-probe" ]]; then
