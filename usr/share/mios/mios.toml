@@ -18504,6 +18504,11 @@ backend = "systemd-cryptenroll"
 recovery = true
 # A TPM2 PCR policy binds to ONE host, so a portable MiOS-Field drive also needs a
 # second (fido2) token. ADR-0016 D13.1. Not consumed by the enroll tool yet.
+# In-place encryption of an existing data disk (usr/libexec/mios/mios-disk-encrypt), run by hand
+# only: no unit starts it. `plan` and `backup-check` only read; `apply` is refused while this is
+# false, and then still needs a verified backup on other media and the owner typing the disk's name.
+in_place_apply   = false
+backup_max_age_h = 24       # apply needs a backup-check receipt younger than this many hours
 
 [greenboot]
 critical_services = ["agent-pipe", "llm-light", "pgvector", "hermes"]
