@@ -631,7 +631,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dicts_change_like_python_dicts() {
+    fn dicts_words_and_panes_read_like_the_python_ones() {
         let mut row = obj! { "b" => 1, "a" => arr!["x", 2.0], "n" => None::<i64> };
         row.put("b", true);
         row.put("c", "é");
@@ -642,28 +642,25 @@ mod tests {
         assert_eq!(row.take("a").map(|v| v.truthy()), Some(true));
         assert!(row.is_true("b") && row.int("b").is_none());
         assert_eq!(row.with(&obj! { "n" => 3 }).int("n"), Some(3));
-    }
-
-    #[test]
-    fn a_silent_command_is_stopped_and_words_are_quoted() {
-        let mut cmd = Command::new("sleep");
-        cmd.arg("9");
-        assert!(matches!(
-            capture(cmd, None, Duration::from_millis(40)),
-            Err(Fail::Timeout(_))
-        ));
         assert_eq!(
             sh_join(&["a b", "it's", "", "x=1"]),
             r#"'a b' 'it'"'"'s' '' x=1"#
         );
-        assert!(is_pane("%12") && !is_pane("%12\n") && !is_pane("12"));
+        for (pane, want) in [("%12", true), ("%12\n", false), ("12", false)] {
+            assert_eq!(is_pane(pane), want, "{pane:?}");
+        }
     }
+
     #[test]
-    fn output_held_by_a_left_behind_process_ends_at_the_timeout() {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 5 & echo done"]);
-        let start = Instant::now();
-        let end = capture(cmd, None, Duration::from_millis(300));
-        assert!(matches!(end, Err(Fail::Timeout(_))) && start.elapsed().as_secs() < 3);
+    fn a_command_that_holds_its_output_ends_at_the_timeout() {
+        // The second leaves a process behind that keeps the pipe open.
+        for (script, ms) in [("exec sleep 9", 40), ("sleep 5 & echo done", 300)] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let start = Instant::now();
+            let end = capture(cmd, None, Duration::from_millis(ms));
+            let timed_out = matches!(end, Err(Fail::Timeout(_)));
+            assert!(timed_out && start.elapsed().as_secs() < 3, "{script}");
+        }
     }
 }
