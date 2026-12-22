@@ -1267,32 +1267,20 @@ mod tests {
 
     #[test]
     fn a_wrong_policy_is_refused_and_a_disabled_one_starts_nothing() {
+        let positive = "must be a positive integer";
         for (field, value, needle) in [
-            (
-                "max_slots",
-                Json::Bool(true),
-                "max_slots must be a positive integer",
-            ),
-            (
-                "timeout_s",
-                Json::Float(3.0),
-                "timeout_s must be a positive integer",
-            ),
-            (
-                "allowed_tools",
-                arr![],
-                "allowed_tools must be a non-empty list",
-            ),
+            ("max_slots", Json::Bool(true), positive),
+            ("timeout_s", Json::Float(3.0), positive),
+            ("allowed_tools", arr![], "must be a non-empty list"),
             (
                 "completed_pane_timeout_s",
                 Json::Int(-1),
                 "must be a non-negative integer",
             ),
         ] {
-            let mut config = policy();
-            config.put(field, value);
-            let error = Bridge::new(config, false).err().unwrap().to_string();
-            assert!(error.contains(needle), "{error}");
+            let error = Bridge::new(policy().with(&obj! { field => value }), false);
+            let error = error.err().unwrap().to_string();
+            assert!(error.contains(&format!("{field} {needle}")), "{error}");
         }
         let off = Bridge::new(obj! {}, true).unwrap();
         off.start().unwrap();
@@ -1301,7 +1289,6 @@ mod tests {
         assert_eq!(message(&refused), "unknown or disallowed MiOS tmux tool");
     }
 
-    #[test]
     fn only_a_dead_owners_server_is_swept() {
         let base = tempfile::tempdir_in("/tmp").unwrap();
         let server = |name: &str| {
@@ -1342,6 +1329,7 @@ mod tests {
     /// bridge reads its directories and settings from the environment.
     #[test]
     fn private_sessions_run_commands_and_clean_up() {
+        only_a_dead_owners_server_is_swept();
         let top = tempfile::Builder::new()
             .prefix("bt")
             .tempdir_in("/tmp")
@@ -1364,35 +1352,26 @@ mod tests {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--ignored", "--exact", "--nocapture"]);
         child.arg("front::bridge::tests::private_session");
-        for (name, file) in [
-            ("HOME", "home"),
-            ("MIOS_TMUX_RUNTIME_DIR", "run"),
-            ("MIOS_AGENT_RELAY_STATE", "relay"),
-            ("MIOS_GEN", "mios-gen"),
-            ("MIOS_TMUX_MCP_BINARY", "tmux-mcp"),
-        ] {
-            child.env(name, top.path().join(file));
-        }
-        for name in [
-            "MIOS_TMUX_UI_SOCKET",
-            "MIOS_TMUX_UI_PANE",
-            "TMUX",
-            "TMUX_PANE",
-        ] {
+        let file = |name: &str| top.path().join(name).display().to_string();
+        // Together the two long values pass the size of one tmux command.
+        let long = "/a".repeat(5000);
+        child.envs([
+            ("HOME", file("home")),
+            ("MIOS_TMUX_RUNTIME_DIR", file("run")),
+            ("MIOS_AGENT_RELAY_STATE", file("relay")),
+            ("MIOS_GEN", file("mios-gen")),
+            ("MIOS_TMUX_MCP_BINARY", file("tmux-mcp")),
+            ("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1".into()),
+            ("MIOS_AI_MODEL", "m".into()),
+            ("MIOS_AGENT_NATIVE_PATHS", long.clone()),
+            ("MIOS_AGENT_NATIVE_BIN_LONG", long),
+            ("MIOS_PLANTED_SECRET", "planted".into()),
+            ("LANG", "C".into()),
+        ]);
+        let unset = "MIOS_TMUX_UI_SOCKET MIOS_TMUX_UI_PANE TMUX TMUX_PANE LC_ALL LC_CTYPE";
+        for name in unset.split(' ') {
             child.env_remove(name);
         }
-        child
-            .env("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1")
-            .env("MIOS_AI_MODEL", "m");
-        // Together these pass the size of one tmux command.
-        for name in ["MIOS_AGENT_NATIVE_PATHS", "MIOS_AGENT_NATIVE_BIN_LONG"] {
-            child.env(name, "/a".repeat(5000));
-        }
-        child
-            .env("MIOS_PLANTED_SECRET", "planted")
-            .env("LANG", "C")
-            .env_remove("LC_ALL")
-            .env_remove("LC_CTYPE");
         let done = capture(child, None, Duration::from_secs(90)).unwrap();
         assert_eq!(done.code, 0, "{}{}", text(&done.stdout), text(&done.stderr));
         assert!(text(&done.stdout).contains("1 passed"));
@@ -1444,29 +1423,20 @@ mod tests {
         assert_eq!(home.metadata().unwrap().mode() & 0o777, 0o700);
         assert_eq!((home.parent(), left()), (Some(run.as_path()), 2));
 
+        let slot = "tmux slot must be an integer in 1..4";
+        let timeout = "timeoutSeconds must be positive and <= [mcp.tmux].timeout_s";
+        let extra = "unsupported tmux arguments: isolated, paneId";
         for (args, needle) in [
-            (obj! { "slot" => 0 }, "tmux slot must be an integer in 1..4"),
-            (
-                obj! { "slot" => true },
-                "tmux slot must be an integer in 1..4",
-            ),
-            (
-                obj! { "slot" => "all" },
-                "tmux slot must be an integer in 1..4",
-            ),
-            (
-                obj! { "paneId" => "%0", "isolated" => false },
-                "unsupported tmux arguments: isolated, paneId",
-            ),
-            (
-                obj! { "timeoutSeconds" => 21 },
-                "timeoutSeconds must be positive and <= [mcp.tmux].timeout_s",
-            ),
+            (obj! { "slot" => 0 }, slot),
+            (obj! { "slot" => true }, slot),
+            (obj! { "slot" => "all" }, slot),
+            (obj! { "paneId" => "%0", "isolated" => false }, extra),
+            (obj! { "timeoutSeconds" => 21 }, timeout),
         ] {
             let args = obj! { "command" => "true" }.with(&args);
             let refused = bridge.call("mios_tmux_execute_command", &args).unwrap();
-            assert_eq!(message(&refused), needle);
-            assert!(refused.is_true("isError"));
+            assert_eq!(message(&refused), needle, "{args:?}");
+            assert!(refused.is_true("isError"), "{args:?}");
         }
 
         // A slot in use refuses a workflow; another one is found, and its shell is reclaimed.
