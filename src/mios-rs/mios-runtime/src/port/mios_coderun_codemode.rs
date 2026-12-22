@@ -49,14 +49,19 @@ fn main(args: &[String]) -> i32 {
             execute(options, &config, env, env::home_dir().as_deref())
         });
     done.unwrap_or_else(|(reason, code)| {
-        let reply = Json::Dict(vec![
-            ("ok".into(), Json::Bool(false)),
-            ("error".into(), Json::Str(reason)),
-            ("sandboxed".into(), Json::Bool(true)),
-        ]);
-        println!("{}", reply.dumps(false, true));
+        println!("{}", refusal(reason));
         code
     })
+}
+
+/// The reply on stdout when no code ran.
+fn refusal(reason: String) -> String {
+    let reply = Json::Dict(vec![
+        ("ok".into(), Json::Bool(false)),
+        ("error".into(), Json::Str(reason)),
+        ("sandboxed".into(), Json::Bool(true)),
+    ]);
+    reply.dumps(false, true)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -665,6 +670,11 @@ mod tests {
             let (why, status) = ended.unwrap_err();
             assert_eq!(status, code, "{vars:?}: {why}");
             assert!(why.contains(reason), "{vars:?}: {why}");
+            let reply: serde_json::Value = serde_json::from_str(&refusal(why.clone())).unwrap();
+            assert_eq!(
+                reply,
+                serde_json::json!({"ok": false, "error": why, "sandboxed": true})
+            );
             assert_eq!(fs::read_to_string(&shared).ok(), root, "{vars:?}");
             if let Some(root) = root {
                 let snippet = Path::new(&root)

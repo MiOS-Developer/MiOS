@@ -963,6 +963,19 @@ mod tests {
             assert!(settled(&doc).unwrap_err().contains(key), "{key}");
         }
 
+        // Optional keys left out keep the k3s defaults.
+        let mut bare = host("[k3s.cluster]\nrole = \"server-init\"");
+        bare["k3s"]["cluster"]
+            .as_table_mut()
+            .unwrap()
+            .retain(|key, _| {
+                !["etcd_", "lease_", "tls_san"]
+                    .iter()
+                    .any(|optional| key.starts_with(optional))
+            });
+        let bare = plan(&bare).unwrap().1.unwrap();
+        assert_eq!(bare.lines().count(), 4, "{bare}");
+
         let unset = "etcd_heartbeat_ms = 0\netcd_election_ms = 0\nlease_duration_s = 0\nlease_renew_s = 0\nlease_retry_s = 0";
         let joined = "server_url = \"https://h:8450\"";
         let timed = "etcd-arg+:\n  - \"heartbeat-interval=500\"\n  - \"election-timeout=5000\"\n";
@@ -1019,10 +1032,13 @@ mod tests {
             ("servers = 0", "odd positive"),
             ("storage_classes = []", "storage_classes"),
             ("storage_classes = [\"tape\"]", "outside storage_classes"),
+            ("server_storage = [\"tape\"]", "outside storage_classes"),
         ] {
             let why = refusal(&format!("[k3s.cluster]\nrole = \"server-init\"\n{keys}"));
             assert!(why.contains(reason), "{keys}: {why}");
         }
+        let why = refusal("[k3s]\nmachines = [\"a\"]\nagents = \"a\"");
+        assert!(why.contains("expected lists"), "{why}");
         for role in ["server-init", "server", "agent"] {
             for (keys, reason) in [
                 ("token_file = \"relative\"", "absolute path"),
