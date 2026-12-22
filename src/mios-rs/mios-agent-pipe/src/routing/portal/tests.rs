@@ -104,6 +104,20 @@ fn a_request_is_signed_in_by_cookie_bearer_or_gate() {
     let with_bearer = parts(&[("authorization", &bearer)], here());
     assert!(portal_authed(&app, &with_cookie) && websocket_authed(&app, &with_cookie));
     assert!(portal_authed(&app, &with_bearer) && !websocket_authed(&app, &with_bearer));
+    // Of several Cookie headers the last cookie counts; a quote in the header hides the cookie before it.
+    let own = format!("mios_portal={token}");
+    let quoted = format!("mios_portal=\"{}\"", token.replace('.', "\\056"));
+    let half = format!("a=\"x; {own}\"");
+    for (cookies, signed_in) in [
+        (["a=b", own.as_str()], true),
+        ([own.as_str(), "a=b"], true),
+        ([own.as_str(), "mios_portal=x"], false),
+        (["mios_portal=x", quoted.as_str()], true),
+        (["a=b", half.as_str()], false),
+    ] {
+        let asks = parts(&cookies.map(|value| ("cookie", value)), here());
+        assert_eq!(portal_authed(&app, &asks), signed_in, "{cookies:?}");
+    }
     assert!(!portal_authed(
         &app,
         &parts(&[("authorization", "bearer")], here())
@@ -218,7 +232,21 @@ async fn a_parameter_that_is_no_number_is_refused_as_fastapi_does() {
         text(refused).await,
         r#"{"detail":[{"type":"int_parsing","loc":["path","port"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"abc"}]}"#
     );
-    assert_eq!(ask(&app, "/login?e=", &[], "").await.status(), 422);
+    for (e, status) in [
+        ("", 422),
+        ("1.5", 422),
+        ("1.0", 200),
+        ("1_0", 200),
+        ("99999999999999999999", 200),
+    ] {
+        let page = ask(&app, &format!("/login?e={e}"), &[], "").await;
+        assert_eq!(page.status(), status, "{e}");
+        assert_eq!(
+            text(page).await.contains("Incorrect password"),
+            status == 200,
+            "{e}"
+        );
+    }
     let page = ask(&app, "/portal/term/9305", &[], "").await;
     assert_eq!(page.status(), 404); // the terminal is a websocket only
     assert_eq!(text(page).await, r#"{"detail":"Not Found"}"#);

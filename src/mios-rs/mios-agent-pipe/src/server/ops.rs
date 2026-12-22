@@ -568,6 +568,7 @@ fn base_url(conn: &Parts) -> String {
         .and_then(|host| host.to_str().ok())
         .filter(|host| {
             !host.contains('@')
+                && !(host.starts_with('[') && host.contains('%'))
                 && host
                     .parse::<Authority>()
                     .is_ok_and(|a| a.host() == *host || a.port_u16().is_some())
@@ -1375,7 +1376,7 @@ mod tests {
             base(Some("blade.lan:8640"), server, "https"),
             "https://blade.lan:8640"
         );
-        for bad in ["x:", "x:99999", "x:http"] {
+        for bad in ["x:", "x:99999", "x:http", "[fe80::1%eth0]:1"] {
             assert_eq!(base(Some(bad), server, "https"), "https://[::1]", "{bad}");
         }
         assert_eq!(
