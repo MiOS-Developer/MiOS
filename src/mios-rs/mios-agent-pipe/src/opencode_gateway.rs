@@ -3,6 +3,7 @@
 use crate::{
     app::{App, Part},
     py,
+    routing::jsonsalvage::whole_characters,
 };
 use axum::{
     body::Body,
@@ -11,16 +12,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures_util::future::BoxFuture;
-use regex::{Captures, Regex};
 use serde_json::{json, Value};
 use std::{
-    io::Write,
-    net::SocketAddr,
-    os::unix::process::ExitStatusExt,
-    path::Path,
-    process::Stdio,
-    sync::{Arc, LazyLock},
-    time::Duration,
+    io::Write, net::SocketAddr, os::unix::process::ExitStatusExt, path::Path, process::Stdio,
+    sync::Arc, time::Duration,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -229,16 +224,9 @@ impl Setup {
 /// One event line. Text that opencode cut inside an emoji carries half a pair, which only a lenient parser takes:
 /// that half becomes U+FFFD, so the rest of the answer is kept.
 fn event(line: &str) -> Option<Value> {
-    static ESCAPE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"\\\\|\\u[dD][89abAB]\w\w\\u[dD][c-fC-F]\w\w|(\\u[dD][89a-fA-F]\w\w)").ok()
-    });
-    serde_json::from_str(line).ok().or_else(|| {
-        let whole = ESCAPE.as_ref()?.replace_all(line, |found: &Captures| {
-            let half = found.get(1).is_some();
-            if half { r"\ufffd" } else { &found[0] }.to_owned()
-        });
-        serde_json::from_str(&whole).ok()
-    })
+    serde_json::from_str(line)
+        .or_else(|_| serde_json::from_str(&whole_characters(line)))
+        .ok()
 }
 
 /// The assistant text in opencode's event lines; output without any event is returned as it is.

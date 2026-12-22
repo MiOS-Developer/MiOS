@@ -1,11 +1,25 @@
 // AI-hint: Reads the JSON object out of a small model's answer, repairing the usual mistakes (comments, trailing commas, missing brackets).
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/jsonsalvage.py
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{map::Entry, Map, Value};
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
+}
+
+/// JSON text with each half of a surrogate pair as U+FFFD. A client that cuts a text inside an emoji sends such a half; no
+/// Rust string holds it, and refusing the whole document for it would lose the rest.
+pub fn whole_characters(json: &str) -> Cow<'_, str> {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r"\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|(\\u[dD][89a-fA-F][[:xdigit:]]{2})",
+        )
+    });
+    ESCAPE.replace_all(json, |found: &Captures| {
+        let half = found.get(1).is_some();
+        if half { r"\ufffd" } else { &found[0] }.to_owned()
+    })
 }
 
 /// The object found in `content`, always a `Value::Object`; None when nothing can be saved.
@@ -13,6 +27,8 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
     if content.is_empty() {
         return None;
     }
+    let content = whole_characters(content);
+    let content = content.as_ref();
     let base = match (content.find('{'), content.rfind('}')) {
         (Some(open), Some(close)) if open < close => &content[open..=close],
         _ => content,
@@ -202,6 +218,17 @@ mod tests {
         (r#"{"a": "he said \"hi\""}"#, r#"{"a": "he said \"hi\""}"#),
         (r#"{"u": "http://x/y", "b": [1,}"#, r#"{"u": "http://x/y"}"#),
     ];
+
+    #[test]
+    fn half_a_pair_does_not_cost_the_rest() {
+        let cut = r#"{"messages": [{"role": "user", "content": "\ud83e\uddea a \ud83d b \\ud83d c \udE00"}], "n": 1}"#;
+        let body = loads_lenient(cut).unwrap();
+        assert_eq!(
+            body["messages"][0]["content"],
+            "\u{1f9ea} a \u{fffd} b \\ud83d c \u{fffd}"
+        );
+        assert_eq!(body["n"], 1);
+    }
 
     #[test]
     fn answers_are_saved_as_the_python_saved_them() {
