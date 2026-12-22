@@ -12,7 +12,7 @@ Validates:
   2. Static Standing Gates:
      - python3 tests/test-design-language.py (100% design-token adherence)
      - python3 -m unittest tests/test-shell-reserve.py -k TestShellLifecycle (KillMode=process preserved)
-     - python3 /usr/libexec/mios/mios-dotfiles-render check quickshell (0 template drift)
+     - /usr/libexec/mios/mios-dotfiles-render check quickshell (0 template drift)
   3. Negative Control:
      - Identifies pre-fix defect where zoneFor(..., 0, ui) creates 0px TopBar-to-window gap
      - Asserts that pre-fix gap_top == 0 and fails symmetry requirements
@@ -103,7 +103,7 @@ def check_static_gates(worktree_root: Path | None = None) -> bool:
         all_ok = False
 
     # Gate 3: Theme Template Drift Gate
-    log("Checking Gate 3: python3 /usr/libexec/mios/mios-dotfiles-render check quickshell ...")
+    log("Checking Gate 3: /usr/libexec/mios/mios-dotfiles-render check quickshell ...")
     env = dict(os.environ)
     env["MIOS_THEME_ROOT"] = str(check_root)
     res3 = run_cmd([sys.executable, str(DOTFILES_RENDER), "check", "quickshell"], env=env, cwd=str(check_root))
