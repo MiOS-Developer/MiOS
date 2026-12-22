@@ -10,8 +10,13 @@ pub type Program = (&'static str, fn() -> ExitCode);
 
 /// Runs the program this process was started as, or returns None when that is the host itself.
 pub fn run(programs: &[Program]) -> Option<ExitCode> {
-    let argv0 = std::env::args_os().next()?;
-    let name = Path::new(&argv0).file_name()?;
+    // Windows names the file itself after the program: its callers often start it under another argv[0].
+    #[cfg(windows)]
+    let started = std::env::current_exe().ok()?.into_os_string();
+    #[cfg(not(windows))]
+    let started = std::env::args_os().next()?;
+    let started = Path::new(&started);
+    let name = if cfg!(windows) { started.file_stem() } else { started.file_name() }?;
     let (_, main) = programs.iter().find(|(program, _)| name == *program)?;
     Some(main())
 }
