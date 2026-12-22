@@ -45,7 +45,7 @@ use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version},
-    middleware::{from_fn, from_fn_with_state, map_request, map_response, Next},
+    middleware::{from_fn, from_fn_with_state, Next},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -75,8 +75,10 @@ use tokio::{
 use tower::{service_fn, ServiceExt};
 use wire::{Io, Stream, Wire};
 
-/// The longest request head.
-const HEAD_BYTES: usize = 16 * 1024;
+/// The longest request head: the cookies of every service on this host come along.
+const HEAD_BYTES: usize = 64 * 1024;
+/// More headers than any client sends. The parser reserves room for all of them.
+const HEADERS: usize = 1024;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -417,8 +419,7 @@ fn application(
     // axum writes Allow outside the layers of the router that refuses, so this needs one around it.
     let http = Router::new()
         .fallback_service(http)
-        .layer(map_response(tidy_allow))
-        .layer(map_request(refuse_head));
+        .layer(from_fn(head_rules));
     let http = gates(http);
     Router::new().fallback_service(service_fn(move |request: Request| {
         let router = if is_websocket(request.headers()) {
@@ -485,7 +486,7 @@ async fn http_routes_only(request: Request, next: Next) -> Response {
 
 /// HEAD is no part of GET, except for the documentation and what is passed on to another service. Under a method no route
 /// has, the router refuses it and names every method of the path.
-async fn refuse_head(mut request: Request) -> Request {
+async fn head_rules(mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let served = is_proxied(path)
         || matches!(path, "/openapi.json" | "/redoc")
@@ -493,7 +494,7 @@ async fn refuse_head(mut request: Request) -> Request {
     if request.method() == Method::HEAD && !served {
         *request.method_mut() = Method::TRACE;
     }
-    request
+    tidy_allow(next.run(request).await, served)
 }
 
 /// Tells the handlers who asks, as the gates found it: a proxy may have named the caller.
@@ -520,8 +521,8 @@ fn method_not_allowed() -> Response {
     response
 }
 
-/// axum writes "GET,HEAD" for every GET route; HEAD is refused on these, so it is not offered.
-async fn tidy_allow(mut response: Response) -> Response {
+/// axum writes "GET,HEAD" for every GET route; where HEAD is refused it is not offered.
+fn tidy_allow(mut response: Response, head: bool) -> Response {
     if response.extensions().get::<OwnRefusal>().is_none() {
         return response;
     }
@@ -533,7 +534,7 @@ async fn tidy_allow(mut response: Response) -> Response {
             methods
                 .split(',')
                 .map(str::trim)
-                .filter(|method| *method != "HEAD")
+                .filter(|method| head || *method != "HEAD")
                 .collect::<Vec<_>>()
                 .join(", ")
         })
@@ -766,6 +767,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(KEEP_ALIVE)
             .max_header_size(HEAD_BYTES)
+            .max_headers(HEADERS)
             .serve_connection(hyper_util::rt::TokioIo::new(io), service)
             .with_upgrades());
         let mut stopping = false;
@@ -814,7 +816,7 @@ async fn answer(
     }
     let mut request = request.map(Body::new);
     if let Some(uri) = plain_uri(request.uri()) {
-        *request.uri_mut() = uri;
+        scope.sent_uri = Some(std::mem::replace(request.uri_mut(), uri));
     }
     if websocket {
         scope.scheme = "ws".into();
@@ -853,8 +855,9 @@ async fn answer(
     response
 }
 
-/// The address the gates and routes see where it is not the one sent: an escaped letter, digit or `-._~:@` of the path
-/// is that character, and a whole URL is a path that nothing serves. An escaped `/`, `?`, `#` or `%` stays escaped.
+/// The address the gates and routes see where it is not the one sent. The path is decoded once, as the Python server did
+/// before anything looked at it, so an escaped `/` separates and bytes that are no UTF-8 become U+FFFD; what a path
+/// cannot hold is then escaped again. A whole URL is a path that nothing serves.
 fn plain_uri(uri: &Uri) -> Option<Uri> {
     if uri.scheme().is_some() {
         return format!("/{uri}").parse().ok();
@@ -863,23 +866,7 @@ fn plain_uri(uri: &Uri) -> Option<Uri> {
     if !path.contains('%') {
         return None;
     }
-    let mut pieces = path.split('%');
-    let mut plain = pieces.next()?.to_owned();
-    for piece in pieces {
-        let escaped = piece
-            .get(..2)
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escaped.map(char::from) {
-            Some(c) if c.is_ascii_alphanumeric() || "-._~:@".contains(c) => {
-                plain.push(c);
-                plain.push_str(&piece[2..]);
-            }
-            _ => {
-                plain.push('%');
-                plain.push_str(piece);
-            }
-        }
-    }
+    let mut plain = auth::quote(&auth::unquote(path, false), "/!$&'()*+,;=:@");
     if let Some(query) = uri.query() {
         plain = format!("{plain}?{query}");
     }
@@ -1085,6 +1072,8 @@ mod tests {
         }
         let (_, headers, _) = ask(&router, request("HEAD", "/portal/dock-pins")).await;
         assert_eq!(headers["allow"], "GET, PUT");
+        let (_, headers, _) = ask(&router, request("PUT", "/openapi.json")).await;
+        assert_eq!(headers["allow"], "GET, HEAD");
         let (_, headers, text) = ask(&router, request("GET", "/openapi.json")).await;
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(
@@ -1097,9 +1086,10 @@ mod tests {
     fn the_gates_and_routes_see_a_plain_path() {
         for (sent, seen) in [
             ("/%6cogin?a=%6c", "/login?a=%6c"),
-            ("/v1/%61gents%2F", "/v1/agents%2F"),
-            ("/%2541%3f%%4", "/%2541%3f%%4"),
-            ("/a%2e%2E/%+1/%é", "/a../%+1/%é"),
+            ("/v1/%61gents%2F", "/v1/agents/"),
+            ("/%2541%3f%%4", "/%2541%3F%25%254"),
+            ("/a%2e%2E/%+1/%é", "/a../%25+1/%25%C3%A9"),
+            ("/v1/trace/%ff%fe", "/v1/trace/%EF%BF%BD%EF%BF%BD"),
             (
                 "http://127.0.0.1:1/health?x=1",
                 "/http://127.0.0.1:1/health?x=1",
@@ -1557,6 +1547,13 @@ mod tests {
             .await;
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         }
+        let many = format!(
+            "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}Cookie: {}\r\n\r\n",
+            "X-Many: 1\r\n".repeat(150),
+            "x".repeat(20_000)
+        );
+        let answer = exchange(tcp().await.unwrap(), &many).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
         let long = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
             "x".repeat(HEAD_BYTES)

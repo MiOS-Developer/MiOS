@@ -227,8 +227,15 @@ fn own_pidfd_id() -> Option<u64> {
 fn adopt(start: RawFd, count: RawFd, names: &str) -> io::Result<Inherited> {
     let names: Vec<&str> = names.split(':').collect();
     let mut found = Inherited::default();
+    // All of them first: a copy takes the next free number, and would pass for a descriptor that is missing.
     for index in 0..count {
-        // SAFETY: borrowed only for this call; a number that is not open makes the copy fail with EBADF.
+        // SAFETY: only reads the descriptor's flags.
+        if unsafe { libc::fcntl(start + index, libc::F_GETFD) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    for index in 0..count {
+        // SAFETY: borrowed only for this call, and open.
         let mine =
             unsafe { BorrowedFd::borrow_raw(start.saturating_add(index)) }.try_clone_to_owned()?;
         if names.get(index as usize) == Some(&"login-key") {
@@ -373,5 +380,12 @@ mod tests {
             adopt(720, 1, "").unwrap_err().raw_os_error(),
             Some(libc::EBADF)
         );
+        // Of three announced only the first is there.
+        passed(700, &[&tcp]);
+        assert_eq!(
+            adopt(700, 3, "").unwrap_err().raw_os_error(),
+            Some(libc::EBADF)
+        );
+        assert!(is_open(700));
     }
 }
