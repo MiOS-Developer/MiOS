@@ -1,301 +1,301 @@
-=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:11:07Z ===
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> xtask/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-10 ~ toml.workspace = true
-11 + [lints]
-12 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-10 ~ toml.workspace = true
-11 + [lints]
-   |
-warning: `xtask` (manifest) generated 1 warning
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-inputd/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-32 ~ tempfile.workspace = true
-33 + [lints]
-34 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-32 ~ tempfile.workspace = true
-33 + [lints]
-   |
-warning: `mios-inputd` (manifest) generated 1 warning
-warning: mios-render-quadlets/Cargo.toml: file `/build/tools/native/mios-render-quadlets/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_render_quadlets`
-  * `bin` target `mios-render-quadlets`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-render-quadlets/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-21 ~ insta = "1.48"
-22 + [lints]
-23 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-21 ~ insta = "1.48"
-22 + [lints]
-   |
-warning: `mios-render-quadlets` (manifest) generated 2 warnings
-warning: mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_fanctl`
-  * `bin` target `mios-fanctl`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-fanctl/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-24 ~ toml = { workspace = true }
-25 + [lints]
-26 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-24 ~ toml = { workspace = true }
-25 + [lints]
-   |
-warning: `mios-fanctl` (manifest) generated 2 warnings
-   Compiling mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
-   Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
-   Compiling mios-agent-relay v0.3.0 (/build/tools/native/mios-agent-relay)
-    Finished `release` profile [optimized] target(s) in 29.26s
-[native-build] verified installed /out/usr/libexec/mios/mios-agent-relay
-[miosd] 10 native Linux artifacts built and installed
---> cc6b0804003d
-[3/3] STEP 1/28: FROM ghcr.io/ublue-os/ucore-hci:stable-nvidia
-[3/3] STEP 2/28: ARG MIOS_VERSION=0.3.0
---> 86f75704e24d
-[3/3] STEP 3/28: ARG SOURCE_DATE_EPOCH
---> 9e00b9988cac
-[3/3] STEP 4/28: LABEL org.opencontainers.image.title="MiOS"
---> 1889d0bafd91
-[3/3] STEP 5/28: LABEL org.opencontainers.image.description="MiOS is a user defined, customisable Linux distro based on Fedora/uBlue/uCore"
---> 672e4940c26b
-[3/3] STEP 6/28: LABEL org.opencontainers.image.licenses="Apache-2.0"
---> 958486510bc0
-[3/3] STEP 7/28: LABEL org.opencontainers.image.source="https://github.com/mios-dev/MiOS"
---> 2b6b8bbbb24d
-[3/3] STEP 8/28: LABEL org.opencontainers.image.version="v${MIOS_VERSION}"
---> a811698c705b
-[3/3] STEP 9/28: ARG MIOS_SOURCE_REVISION=
---> 6ba13208502c
-[3/3] STEP 10/28: LABEL org.opencontainers.image.revision="${MIOS_SOURCE_REVISION}"
---> 8eb203912e66
-[3/3] STEP 11/28: LABEL containers.bootc="1"
---> 684ac351d219
-[3/3] STEP 12/28: LABEL ostree.bootable="1"
---> 41698d938f28
-[3/3] STEP 13/28: COPY --from=rust-builder /out/usr/ /usr/
---> 436d49214612
-[3/3] STEP 14/28: ARG MIOS_IDENTITY_USERNAME
---> 2d2b4bb98f8f
-[3/3] STEP 15/28: ARG MIOS_IDENTITY_HOSTNAME
---> 9ad5108f81a8
-[3/3] STEP 16/28: ARG MIOS_DESKTOP_FLATPAKS=
---> 463a2fd3e7f8
-[3/3] STEP 17/28: ARG MIOS_AI_MODEL
---> 10192ffbab9e
-[3/3] STEP 18/28: ARG MIOS_AI_EMBED_MODEL
---> 3196137078ff
-[3/3] STEP 19/28: ARG MIOS_PROFILES_DEFAULT
---> bdb8329ff4ed
-[3/3] STEP 20/28: ARG MIOS_BAKE_BOUND_IMAGES=1
---> fa223f318496
-[3/3] STEP 21/28: RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro     --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked     --mount=type=cache,dst=/var/cache/dnf5,sharing=locked     --mount=type=cache,dst=/var/cache/dnf,sharing=locked     --mount=type=cache,target=/var/tmp/mios-bakescratch     --mount=type=cache,target=/var/tmp/mios-bake-cache     --mount=type=secret,id=mios_githu
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_AUDIT_CONTROL: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_AUDIT_READ: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_AUDIT_WRITE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_BLOCK_SUSPEND: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_BPF: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_CHECKPOINT_RESTORE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_CHOWN: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_DAC_OVERRIDE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_DAC_READ_SEARCH: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_FOWNER: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_FSETID: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_IPC_LOCK: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_IPC_OWNER: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_KILL: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_LEASE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_LINUX_IMMUTABLE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_MAC_ADMIN: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_MAC_OVERRIDE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_MKNOD: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_ADMIN: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_BIND_SERVICE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_BROADCAST: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_RAW: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_PERFMON: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETFCAP: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETGID: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETPCAP: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETUID: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYSLOG: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_ADMIN: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_BOOT: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_CHROOT: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_MODULE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_NICE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_PACCT: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_PTRACE: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_RAWIO: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_TIME: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_TTY_CONFIG: operation not permitted"
-time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_WAKE_ALARM: operation not permitted"
-[ctx] .git -> /tmp/build
-Removed 0 files, 0 directories (total of 0 B). 0 errors occurred.
-[packages.sh] Installing 'base' packages
+=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:11:53Z ===
+[40/48] Installing btop-0:1.4.7-2.fc45. 100% | 269.5 KiB/s |   1.8 MiB |  00m07s
+>>> Running %triggerin scriptlet: systemd-0:262.2-1.fc45.x86_64
+>>> Finished %triggerin scriptlet: systemd-0:262.2-1.fc45.x86_64
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+Complete!
+[packages.sh] Installing 'self-build' packages
 Updating and loading repositories:
- Fedora 45 - x86_64 - Updates           100% |   4.1 MiB/s |   8.5 MiB |  00m02s
- Fedora 45 - x86_64                     100% |  14.9 MiB/s |  36.7 MiB |  00m02s
- Fedora 45 - x86_64 - Updates Archive   100% |   7.4 MiB/s |  15.2 MiB |  00m02s
+Last metadata expiration check: 0:00:58 ago on 2026-12-22 02:10:51.
 Repositories loaded.
+Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
+Package "python3-3.15.3-1.fc45.x86_64" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "gnupg2-2.4.9-18.fc45.x86_64" is already installed.
+Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
+Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
+Package "ostree-2026.4-1.fc45.x86_64" is already installed.
+Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
+Package "bootupd-0.4.0-1.fc45.x86_64" is already installed.
+Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
+Package "crun-1.31-1.fc45.x86_64" is already installed.
+Package "netavark-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "aardvark-dns-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "slirp4netns-1.3.1-5.fc45.x86_64" is already installed.
+Package "passt-0^20261002.gcba3570-1.fc45.x86_64" is already installed.
+Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
+Package "shadow-utils-2:4.20.0-2.fc45.x86_64" is already installed.
+Package "util-linux-2.42.4-1.fc45.x86_64" is already installed.
+Package "procps-ng-4.0.6-2.fc45.x86_64" is already installed.
+Package "sudo-1.9.17-18.p2.fc45.x86_64" is already installed.
+Package "coreutils-9.11-6.fc45.x86_64" is already installed.
+Package "bash-5.3.15-2.fc45.x86_64" is already installed.
+Package "dnf5-5.4.10.0-1.fc45.x86_64" is already installed.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
 Package "curl-8.21.0-9.fc45.x86_64" is already installed.
+Package "ca-certificates-2026.2.92_v9.0.319-2.fc45.noarch" is already installed.
+Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
+Package "findutils-1:4.11.0-2.fc45.x86_64" is already installed.
+Package "grep-3.12-4.fc45.x86_64" is already installed.
+Package "sed-4.10-2.fc45.x86_64" is already installed.
+Package "gawk-5.4.1-1.fc45.x86_64" is already installed.
+Package "diffutils-3.12-6.fc45.x86_64" is already installed.
 Package "tar-2:1.35-10.fc45.x86_64" is already installed.
 Package "gzip-1.14-4.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.3-1.fc45.x86_64" is already installed.
-Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "bash-5.3.15-2.fc45.x86_64" is already installed.
-Package "coreutils-9.11-6.fc45.x86_64" is already installed.
-Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
-Package "policycoreutils-python-utils-3.11-2.fc45.noarch" is already installed.
-Package "selinux-policy-targeted-45.26-1.fc45.noarch" is already installed.
-Package "firewalld-2.5.2-1.fc45.noarch" is already installed.
-Package "audit-4.2.2-2.fc45.x86_64" is already installed.
-Package "man-db-2.13.1-4.fc45.x86_64" is already installed.
+Package "bzip2-1.0.8-24.fc45.x86_64" is already installed.
+Package "xz-1:5.8.3-2.fc45.x86_64" is already installed.
+Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
+Package "cpio-2.15-10.fc45.x86_64" is already installed.
+Package "jq-1.8.2-5.fc45.x86_64" is already installed.
+Package "qemu-img-2:11.1.3-1.fc45.x86_64" is already installed.
+Package "squashfs-tools-4.7.4-2.fc45.x86_64" is already installed.
+Package "attr-2.6.0-2.fc45.x86_64" is already installed.
+Package "python3-pyyaml-6.0.3-6.fc45.x86_64" is already installed.
 
-Package                         Arch   Version                   Repository      Size
+Package                              Arch   Version                      Repository      Size
 Changing reason:
- audit                          x86_64 0:4.2.2-2.fc45            @System    546.1 KiB
-   External User -> User                                                             
- bash                           x86_64 0:5.3.15-2.fc45           @System      8.5 MiB
-   External User -> User                                                             
- coreutils                      x86_64 0:9.11-6.fc45             @System      5.9 MiB
-   External User -> User                                                             
- curl                           x86_64 0:8.21.0-9.fc45           @System    487.9 KiB
-   External User -> User                                                             
- gzip                           x86_64 0:1.14-4.fc45             @System    401.6 KiB
-   External User -> User                                                             
- openssl                        x86_64 1:4.0.3-1.fc45            @System      1.9 MiB
-   External User -> User                                                             
- selinux-policy-targeted        noarch 0:45.26-1.fc45            @System     18.9 MiB
-   External User -> User                                                             
- tar                            x86_64 2:1.35-10.fc45            @System      3.0 MiB
-   External User -> User                                                             
+ aardvark-dns                        x86_64 2:2.1.0-1.fc45               @System      2.0 MiB
+   External User -> User                                                                     
+ attr                                x86_64 0:2.6.0-2.fc45               @System    182.3 KiB
+   External User -> User                                                                     
+ bootupd                             x86_64 0:0.4.0-1.fc45               @System      3.5 MiB
+   External User -> User                                                                     
+ bzip2                               x86_64 0:1.0.8-24.fc45              @System     95.0 KiB
+   External User -> User                                                                     
+ ca-certificates                     noarch 0:2026.2.92_v9.0.319-2.fc45  @System      2.7 MiB
+   External User -> User                                                                     
+ cpio                                x86_64 0:2.15-10.fc45               @System      1.1 MiB
+   External User -> User                                                                     
+ crun                                x86_64 0:1.31-1.fc45                @System    711.3 KiB
+   External User -> User                                                                     
+ diffutils                           x86_64 0:3.12-6.fc45                @System      1.6 MiB
+   External User -> User                                                                     
+ dnf5                                x86_64 0:5.4.10.0-1.fc45            @System      3.8 MiB
+   External User -> User                                                                     
+ findutils                           x86_64 1:4.11.0-2.fc45              @System      1.9 MiB
+   External User -> User                                                                     
+ fuse-overlayfs                      x86_64 0:1.17-1.fc45                @System    140.0 KiB
+   External User -> User                                                                     
+ gawk                                x86_64 0:5.4.1-1.fc45               @System      2.2 MiB
+   External User -> User                                                                     
+ gnupg2                              x86_64 0:2.4.9-18.fc45              @System      6.5 MiB
+   External User -> User                                                                     
+ grep                                x86_64 0:3.12-4.fc45                @System      1.0 MiB
+   External User -> User                                                                     
+ jq                                  x86_64 0:1.8.2-5.fc45               @System    472.4 KiB
+   External User -> User                                                                     
+ netavark                            x86_64 2:2.1.0-1.fc45               @System     12.3 MiB
+   External User -> User                                                                     
+ ostree                              x86_64 0:2026.4-1.fc45              @System    620.2 KiB
+   External User -> User                                                                     
+ passt                               x86_64 0:0^20261002.gcba3570-1.fc45 @System      1.6 MiB
+   External User -> User                                                                     
+ pkgconf-pkg-config                  x86_64 0:2.5.1-2.fc45               @System    989.0   B
+   External User -> User                                                                     
+ procps-ng                           x86_64 0:4.0.6-2.fc45               @System      1.1 MiB
+   External User -> User                                                                     
+ rpm-ostree                          x86_64 0:2026.3-2.fc45              @System     13.9 MiB
+   External User -> User                                                                     
+ rsync                               x86_64 0:3.5.2-2.fc45               @System    924.4 KiB
+   External User -> User                                                                     
+ sed                                 x86_64 0:4.10-2.fc45                @System    866.5 KiB
+   External User -> User                                                                     
+ shadow-utils                        x86_64 2:4.20.0-2.fc45              @System      3.9 MiB
+   External User -> User                                                                     
+ skopeo                              x86_64 1:1.25.1-2.fc45              @System     27.0 MiB
+   External User -> User                                                                     
+ slirp4netns                         x86_64 0:1.3.1-5.fc45               @System     89.1 KiB
+   External User -> User                                                                     
+ squashfs-tools                      x86_64 0:4.7.4-2.fc45               @System    617.4 KiB
+   External User -> User                                                                     
+ sudo                                x86_64 0:1.9.17-18.p2.fc45          @System      5.0 MiB
+   External User -> User                                                                     
+ util-linux                          x86_64 0:2.42.4-1.fc45              @System      3.7 MiB
+   External User -> User                                                                     
+ xz                                  x86_64 1:5.8.3-2.fc45               @System      1.4 MiB
+   External User -> User                                                                     
+ zstd                                x86_64 0:1.6.0-1.fc45               @System    531.4 KiB
+   External User -> User                                                                     
+Upgrading:
+ glibc                               x86_64 0:2.44-3.fc45                updates      7.2 MiB
+   replacing glibc                   x86_64 0:2.44-2.fc45                <unknown>    7.1 MiB
+ glibc-common                        x86_64 0:2.44-3.fc45                updates      1.0 MiB
+   replacing glibc-common            x86_64 0:2.44-2.fc45                <unknown>    1.0 MiB
+ glibc-gconv-extra                   x86_64 0:2.44-3.fc45                updates      7.7 MiB
+   replacing glibc-gconv-extra       x86_64 0:2.44-2.fc45                <unknown>    7.7 MiB
+ glibc-minimal-langpack              x86_64 0:2.44-3.fc45                updates      0.0   B
+   replacing glibc-minimal-langpack  x86_64 0:2.44-2.fc45                <unknown>    0.0   B
+ llvm-filesystem                     x86_64 0:23.1.8-2.fc45              updates      0.0   B
+   replacing llvm-filesystem         x86_64 0:23.1.6-1.fc45              updates      0.0   B
+ llvm-libs                           x86_64 0:23.1.8-2.fc45              updates    146.2 MiB
+   replacing llvm-libs               x86_64 0:23.1.6-1.fc45              updates    146.1 MiB
+ openssl                             x86_64 1:4.0.4-1.fc45               updates      1.9 MiB
+   replacing openssl                 x86_64 1:4.0.3-1.fc45               <unknown>    1.9 MiB
+ openssl-libs                        x86_64 1:4.0.4-1.fc45               updates      6.7 MiB
+   replacing openssl-libs            x86_64 1:4.0.3-1.fc45               <unknown>    6.7 MiB
+ selinux-policy                      noarch 0:45.34-1.fc45               updates     32.1 KiB
+   replacing selinux-policy          noarch 0:45.26-1.fc45               <unknown>   32.1 KiB
+ selinux-policy-targeted             noarch 0:45.34-1.fc45               updates     18.9 MiB
+   replacing selinux-policy-targeted noarch 0:45.26-1.fc45               <unknown>   18.9 MiB
 Installing:
- btop                           x86_64 0:1.4.7-2.fc45            fedora       1.7 MiB
- fapolicyd                      x86_64 0:2.0.2-1.fc45            updates    771.4 KiB
- fastfetch                      x86_64 0:2.68.1-1.fc45           fedora       2.0 MiB
- git                            x86_64 0:2.56.1-1.fc45           updates     57.7 KiB
- nodejs                         x86_64 1:22.23.4-5.fc45          updates    142.1 KiB
- nodejs22-npm                   noarch 2:10.9.9-1.22.23.4.5.fc45 updates      8.2 MiB
- oh-my-posh                     x86_64 0:30.5.0-1.fc45           fedora      13.4 MiB
- python3-pip                    noarch 0:26.1.2-5.fc45           fedora      12.1 MiB
- python3-psutil                 x86_64 0:7.2.2-10.fc45           fedora       1.4 MiB
- python3-rich                   noarch 0:15.0.0-4.fc45           fedora       3.5 MiB
- python3-textual                noarch 0:8.1.1-3.fc45            fedora       8.2 MiB
- python3.12                     x86_64 0:3.12.16-2.fc45          updates     27.2 KiB
- python3.13                     x86_64 0:3.13.18-1.fc45          updates     28.5 KiB
- ripgrep                        x86_64 0:15.2.0-1.fc45           fedora       4.6 MiB
- usbguard                       x86_64 0:1.1.4-7.fc45            fedora       1.3 MiB
+ ShellCheck                          x86_64 0:0.11.0-5.fc45              fedora      22.4 MiB
+ binutils                            x86_64 0:2.47-1.fc45                fedora      28.4 MiB
+ buildah                             x86_64 2:1.46.1-1.fc45              updates     33.4 MiB
+ cargo                               x86_64 0:1.100.1-1.fc45             updates     23.4 MiB
+ clang                               x86_64 0:23.1.8-2.fc45              updates     66.5 MiB
+ clippy                              x86_64 0:1.100.1-1.fc45             updates     12.3 MiB
+ cmake                               x86_64 0:4.3.0-7.fc45               updates     40.4 MiB
+ cmake-filesystem                    x86_64 0:4.3.0-7.fc45               updates      0.0   B
+ cpp                                 x86_64 0:16.2.1-3.fc45              updates     42.6 MiB
+ createrepo_c                        x86_64 0:1.2.6-1.fc45               updates    194.2 KiB
+ gcc                                 x86_64 0:16.2.1-3.fc45              updates    121.8 MiB
+ gcc-c++                             x86_64 0:16.2.1-3.fc45              updates     46.8 MiB
+ gh                                  x86_64 0:2.104.0-1.fc45             updates     40.0 MiB
+ git-lfs                             x86_64 0:3.7.1-6.fc45               fedora      14.0 MiB
+ glibc-devel                         x86_64 0:2.44-3.fc45                updates      2.3 MiB
+ golang                              x86_64 0:1.27.5-2.fc45              updates     10.3 MiB
+ golang-bin                          x86_64 0:1.27.5-2.fc45              updates     88.6 MiB
+ just                                x86_64 0:1.59.0-1.fc45              updates      5.8 MiB
+ libffi-devel                        x86_64 0:3.5.2-3.fc45               fedora      33.9 KiB
+ lld                                 x86_64 0:23.1.8-2.fc45              updates     42.5 KiB
+ make                                x86_64 1:4.4.1-13.fc45              fedora       1.8 MiB
+ mingw64-crt                         noarch 0:14.0.0-3.fc45              fedora     136.7 MiB
+ mingw64-gcc                         x86_64 0:16.2.1-3.fc45              updates    116.0 MiB
+ mingw64-headers                     noarch 0:14.0.0-2.fc45              fedora      91.2 MiB
+ musl-devel                          x86_64 0:1.2.6-2.fc45               fedora     597.0 KiB
+ musl-gcc                            x86_64 0:1.2.6-2.fc45               fedora       7.2 KiB
+ musl-libc-static                    x86_64 0:1.2.6-2.fc45               fedora      10.9 MiB
+ ninja-build                         x86_64 0:1.13.2-6.fc45              fedora     497.5 KiB
+ openssl-devel                       x86_64 1:4.0.4-1.fc45               updates      4.7 MiB
+ patch                               x86_64 0:2.8.1-1.fc45               updates    226.7 KiB
+ python3-aiohttp                     x86_64 0:3.14.3-7.fc45              updates      4.5 MiB
+ python3-cryptography                x86_64 0:50.0.0-1.fc45              fedora       7.0 MiB
+ python3-devel                       x86_64 0:3.15.3-1.fc45              updates      2.5 MiB
+ python3-jsonschema                  noarch 0:4.26.0-10.fc45             fedora     923.6 KiB
+ python3-pillow                      x86_64 0:12.3.0-8.fc45              updates      4.5 MiB
+ python3-pydantic                    noarch 0:2.13.5-4.fc45              updates      5.2 MiB
+ python3-pyflakes                    noarch 0:3.1.0-11.fc45              fedora     360.6 KiB
+ python3-pytest                      noarch 0:9.1.1-1.fc45               fedora      24.3 MiB
+ rpm-sign                            x86_64 0:6.1.0-1.fc45               fedora      18.9 KiB
+ rust                                x86_64 0:1.100.1-1.fc45             updates     97.4 MiB
+ rustfmt                             x86_64 0:1.100.1-1.fc45             updates      5.7 MiB
+ rustup                              x86_64 0:1.29.3-1.fc45              updates      9.8 MiB
+ selinux-policy-devel                noarch 0:45.34-1.fc45               updates     23.2 MiB
+ unzip                               x86_64 0:6.0-71.fc45                fedora     441.8 KiB
+ yq                                  x86_64 0:4.53.3-2.fc45              fedora      13.8 MiB
+ zip                                 x86_64 0:3.0-46.fc45                fedora     694.1 KiB
 Installing dependencies:
- git-core-doc                   noarch 0:2.56.1-1.fc45           updates     19.1 MiB
- libb2                          x86_64 0:0.98.1-16.fc45          fedora      41.9 KiB
- libqb                          x86_64 0:2.0.10-3.fc45           fedora     206.8 KiB
- nodejs-npm                     x86_64 2:10.9.9-1.22.23.4.5.fc45 updates     12.7 KiB
- nodejs22                       x86_64 1:22.23.4-5.fc45          updates    300.9 KiB
- nodejs22-libs                  x86_64 1:22.23.4-5.fc45          updates     79.2 MiB
- perl-Error                     noarch 1:0.17032-1.fc45          updates     77.8 KiB
- perl-Git                       noarch 0:2.56.1-1.fc45           updates     64.4 KiB
- perl-TermReadKey               x86_64 0:2.38-29.fc45            fedora      63.8 KiB
- perl-lib                       x86_64 0:0.65-527.fc45           fedora       8.5 KiB
- protobuf-cpp                   x86_64 0:6.33.5-7.fc45           fedora       4.4 MiB
- python3-linkify-it-py          noarch 0:2.2.0-1.fc45            fedora     151.2 KiB
- python3-markdown-it-py         noarch 0:4.2.0-2.fc45            fedora     577.0 KiB
- python3-markdown-it-py+linkify noarch 0:4.2.0-2.fc45            fedora       0.0   B
- python3-mdit-py-plugins        noarch 0:0.6.1-2.fc45            fedora     379.5 KiB
- python3-mdurl                  noarch 0:0.1.2-16.fc45           fedora      44.3 KiB
- python3-platformdirs           noarch 0:4.13.5-1.fc45           updates    359.5 KiB
- python3-pygments               noarch 0:2.20.0-5.fc45           fedora      11.3 MiB
- python3-typing-extensions      noarch 0:4.16.0-4.fc45           fedora     554.7 KiB
- python3.12-libs                x86_64 0:3.12.16-2.fc45          updates     41.4 MiB
- python3.13-libs                x86_64 0:3.13.18-1.fc45          updates     41.1 MiB
- usbguard-selinux               noarch 0:1.1.4-7.fc45            fedora      13.4 KiB
- yyjson                         x86_64 0:0.12.0-3.fc45           fedora     272.1 KiB
+ R-srpm-macros                       noarch 0:1.3.7-3.fc45               fedora       3.5 KiB
+ add-determinism                     x86_64 0:0.7.3-3.fc45               fedora       2.2 MiB
+ annobin-docs                        noarch 0:13.28-1.fc45               fedora      99.7 KiB
+ annobin-plugin-gcc                  x86_64 0:13.28-1.fc45               fedora     709.4 KiB
+ ansible-srpm-macros                 noarch 0:1-22.fc45                  fedora      35.7 KiB
+ build-reproducibility-srpm-macros   noarch 0:0.7.3-3.fc45               fedora       1.2 KiB
+ clang-libs                          x86_64 0:23.1.8-2.fc45              updates    110.5 MiB
+ clang-resource-filesystem           x86_64 0:23.1.8-2.fc45              updates     15.3 KiB
+ cmake-data                          noarch 0:4.3.0-7.fc45               updates      9.4 MiB
+ cmake-rpm-macros                    noarch 0:4.3.0-7.fc45               updates      8.4 KiB
+ cmake-srpm-macros                   noarch 0:4.3.0-7.fc45               updates    524.0   B
+ createrepo_c-libs                   x86_64 0:1.2.6-1.fc45               updates    273.6 KiB
+ dwz                                 x86_64 0:0.17-3.fc45                fedora     291.1 KiB
+ ed                                  x86_64 0:1.22.6-1.fc45              fedora     150.9 KiB
+ efi-srpm-macros                     noarch 0:6-9.fc45                   fedora      40.3 KiB
+ elfutils-debuginfod-client          x86_64 0:0.197-1.fc45               updates     79.9 KiB
+ emacs-filesystem                    x86_64 1:30.2-3.fc45                fedora       0.0   B
+ erlang-srpm-macros                  noarch 0:0.4.2-1.fc45               updates      2.0 KiB
+ filesystem-srpm-macros              noarch 0:3.18-59.fc45               fedora      38.2 KiB
+ fonts-srpm-macros                   noarch 1:5.0.0-4.fc45               fedora      55.8 KiB
+ forge-srpm-macros                   noarch 0:0.4.0-5.fc45               fedora      38.9 KiB
+ fpc-srpm-macros                     noarch 0:1.3-17.fc45                fedora     144.0   B
+ gap-srpm-macros                     noarch 0:2-3.fc45                   fedora       2.1 KiB
+ gcc-plugin-annobin                  x86_64 0:16.2.1-3.fc45              updates     57.0 KiB
+ ghc-srpm-macros                     noarch 0:1.10-2.fc45                fedora     792.0   B
+ gnat-srpm-macros                    noarch 0:7-3.fc45                   fedora       1.0 KiB
+ gnome-srpm-macros                   noarch 0:1.0-2.fc45                 fedora       3.5 KiB
+ go-filesystem                       x86_64 0:3.8.0-3.fc45               fedora       0.0   B
+ go-srpm-macros                      noarch 0:3.8.0-3.fc45               fedora      61.9 KiB
+ golang-src                          noarch 0:1.27.5-2.fc45              updates     90.9 MiB
+ gpgverify                           noarch 0:2.2-5.fc45                 fedora       8.7 KiB
+ java-srpm-macros                    noarch 0:1-9.fc45                   fedora     870.0   B
+ jsoncpp                             x86_64 0:1.9.6-3.fc44               fedora     285.6 KiB
+ kernel-headers                      x86_64 0:7.3.3-300.fc45             updates      7.1 MiB
+ kernel-srpm-macros                  noarch 0:1.0-30.fc45                fedora       1.9 KiB
+ libgit2_1.9                         x86_64 0:1.9.7-3.fc45               fedora       1.4 MiB
+ libimagequant                       x86_64 0:4.1.0-3.fc45               fedora     678.9 KiB
+ libmpc                              x86_64 0:1.4.1-2.fc45               fedora     168.8 KiB
+ libraqm                             x86_64 0:0.10.1-5.fc45              fedora      32.5 KiB
+ libstdc++-devel                     x86_64 0:16.2.1-3.fc45              updates     41.3 MiB
+ libxcrypt-devel                     x86_64 0:4.5.2-4.fc45               fedora      31.0 KiB
+ linkdupes                           x86_64 0:0.7.3-3.fc45               fedora     782.1 KiB
+ lld-libs                            x86_64 0:23.1.8-2.fc45              updates      6.3 MiB
+ llhttp                              x86_64 0:9.4.4-1.fc45               updates     97.2 KiB
+ lua-srpm-macros                     noarch 0:1-18.fc45                  fedora       1.3 KiB
+ m4                                  x86_64 0:1.4.21-3.fc45              fedora     881.1 KiB
+ meson-srpm-macros                   noarch 0:1.12.1-3.fc45              updates      1.7 KiB
+ mingw-binutils-generic              x86_64 0:2.46.0-2.fc45              fedora       5.8 MiB
+ mingw-filesystem-base               noarch 0:152-1.fc45                 fedora      36.2 KiB
+ mingw64-binutils                    x86_64 0:2.46.0-2.fc45              fedora      19.9 MiB
+ mingw64-cpp                         x86_64 0:16.2.1-3.fc45              updates     43.9 MiB
+ mingw64-filesystem                  noarch 0:152-1.fc45                 fedora      11.5 KiB
+ mingw64-libgcc                      x86_64 0:16.2.1-3.fc45              updates      1.4 MiB
+ mingw64-winpthreads                 noarch 0:14.0.0-3.fc45              updates    345.2 KiB
+ mingw64-winpthreads-static          noarch 0:14.0.0-3.fc45              updates    297.7 KiB
+ musl-filesystem                     x86_64 0:1.2.6-2.fc45               fedora       0.0   B
+ musl-libc                           x86_64 0:1.2.6-2.fc45               fedora     851.3 KiB
+ ocaml-srpm-macros                   noarch 0:11-4.fc45                  fedora       1.9 KiB
+ openblas-srpm-macros                noarch 0:2-22.fc45                  fedora     112.0   B
+ package-notes-srpm-macros           noarch 0:0.20-2.fc45                fedora       1.6 KiB
+ perl-srpm-macros                    noarch 0:1-65.fc45                  fedora     861.0   B
+ policycoreutils-devel               x86_64 0:3.11-2.fc45                fedora     341.4 KiB
+ pyproject-srpm-macros               noarch 0:1.24.2-1.fc45              updates      4.0 KiB
+ python-srpm-macros                  noarch 0:3.15-3.fc45                updates     51.8 KiB
+ python3-aiohappyeyeballs            noarch 0:2.7.1-2.fc45               fedora      88.8 KiB
+ python3-aiosignal                   noarch 0:1.4.0-9.fc45               fedora      25.0 KiB
+ python3-annotated-types             noarch 0:0.8.0-1.fc45               fedora      83.8 KiB
+ python3-attrs                       noarch 0:26.1.0-4.fc45              fedora     441.4 KiB
+ python3-frozenlist                  x86_64 0:1.8.0-9.fc45               fedora     154.7 KiB
+ python3-iniconfig                   noarch 0:2.3.0-5.fc45               fedora      49.6 KiB
+ python3-jsonschema-specifications   noarch 0:2025.9.1-4.fc45            fedora      46.1 KiB
+ python3-libdnf5                     x86_64 0:5.4.10.0-1.fc45            updates     10.3 MiB
+ python3-multidict                   x86_64 0:6.7.1-4.fc45               fedora     338.5 KiB
+ python3-olefile                     noarch 0:0.47-15.fc45               fedora     347.3 KiB
+ python3-packaging                   noarch 0:26.2-4.fc45                fedora       1.0 MiB
+ python3-pluggy                      noarch 0:1.6.0-8.fc45               fedora     216.0 KiB
+ python3-propcache                   x86_64 0:0.5.2-4.fc45               fedora     154.8 KiB
+ python3-pydantic-core               x86_64 0:2.46.5-8.fc45              updates      5.3 MiB
+ python3-referencing                 noarch 0:0.37.0-4.fc45              fedora     339.6 KiB
+ python3-rpds-py                     x86_64 0:2026.6.3-6.fc45            fedora     704.4 KiB
+ python3-typing-inspection           noarch 0:0.4.5-2.fc45               updates     95.8 KiB
+ python3-yarl                        x86_64 0:1.25.1-1.fc45              fedora     614.5 KiB
+ qt5-srpm-macros                     noarch 0:5.15.18-3.fc45             fedora     500.0   B
+ qt6-srpm-macros                     noarch 0:6.12.1-1.fc45              updates    472.0   B
+ redhat-rpm-config                   noarch 0:345-5.fc45                 updates    184.2 KiB
+ rhash                               x86_64 0:1.4.5-5.fc45               fedora     354.8 KiB
+ rust-srpm-macros                    noarch 0:28.5-2.fc45                fedora       5.5 KiB
+ rust-std-static                     x86_64 0:1.100.1-1.fc45             updates    176.2 MiB
+ tree-sitter-srpm-macros             noarch 0:0.4.6-2.fc45               fedora       8.6 KiB
+ vim-filesystem                      noarch 2:9.2.1514-1.fc45            updates     40.0   B
+ zig-srpm-macros                     noarch 0:1-9.fc45                   fedora       1.3 KiB
 
 Transaction Summary:
- Installing:        38 packages
- Changing reason:    8 packages
+ Installing:       137 packages
+ Upgrading:         10 packages
+ Replacing:         10 packages
+ Changing reason:   31 packages
 
-Total size of inbound packages is 63 MiB. Need to download 63 MiB.
-After this operation, 257 MiB extra will be used (install 257 MiB, remove 0 B).
-[ 1/38] python3-rich-0:15.0.0-4.fc45.no 100% |   4.1 MiB/s | 667.7 KiB |  00m00s
-[ 2/38] fastfetch-0:2.68.1-1.fc45.x86_6 100% |   4.1 MiB/s | 703.8 KiB |  00m00s
-[ 3/38] python3-markdown-it-py-0:4.2.0- 100% |   1.2 MiB/s | 213.0 KiB |  00m00s
-[ 4/38] yyjson-0:0.12.0-3.fc45.x86_64   100% | 596.3 KiB/s | 121.7 KiB |  00m00s
-[ 5/38] btop-0:1.4.7-2.fc45.x86_64      100% |   3.6 MiB/s | 653.1 KiB |  00m00s
-[ 6/38] python3-psutil-0:7.2.2-10.fc45. 100% |   1.3 MiB/s | 269.5 KiB |  00m00s
-[ 7/38] python3-pip-0:26.1.2-5.fc45.noa 100% |  12.3 MiB/s |   2.7 MiB |  00m00s
-[ 8/38] ripgrep-0:15.2.0-1.fc45.x86_64  100% |   6.6 MiB/s |   1.5 MiB |  00m00s
-[ 9/38] python3-linkify-it-py-0:2.2.0-1 100% |   2.0 MiB/s |  58.6 KiB |  00m00s
-[10/38] python3-typing-extensions-0:4.1 100% |   2.9 MiB/s | 114.2 KiB |  00m00s
-[11/38] python3-markdown-it-py+linkify- 100% | 136.5 KiB/s |   8.6 KiB |  00m00s
-[12/38] oh-my-posh-0:30.5.0-1.fc45.x86_ 100% |  16.8 MiB/s |   4.6 MiB |  00m00s
-[13/38] python3-textual-0:8.1.1-3.fc45. 100% |   5.5 MiB/s |   1.6 MiB |  00m00s
-[14/38] python3-mdurl-0:0.1.2-16.fc45.n 100% | 376.8 KiB/s |  31.3 KiB |  00m00s
-[15/38] perl-lib-0:0.65-527.fc45.x86_64 100% | 541.3 KiB/s |  14.6 KiB |  00m00s
-[16/38] perl-TermReadKey-0:2.38-29.fc45 100% | 418.1 KiB/s |  35.1 KiB |  00m00s
-[17/38] python3-mdit-py-plugins-0:0.6.1 100% |   1.0 MiB/s | 148.8 KiB |  00m00s
-[18/38] libqb-0:2.0.10-3.fc45.x86_64    100% |   3.1 MiB/s |  94.2 KiB |  00m00s
-[19/38] python3-pygments-0:2.20.0-5.fc4 100% |  13.4 MiB/s |   2.7 MiB |  00m00s
-[20/38] protobuf-cpp-0:6.33.5-7.fc45.x8 100% |  30.1 MiB/s |   1.3 MiB |  00m00s
-[21/38] usbguard-selinux-0:1.1.4-7.fc45 100% | 262.3 KiB/s |  23.6 KiB |  00m00s
-[22/38] usbguard-0:1.1.4-7.fc45.x86_64  100% |   3.2 MiB/s | 480.1 KiB |  00m00s
-[23/38] nodejs-1:22.23.4-5.fc45.x86_64  100% | 132.7 KiB/s |  31.6 KiB |  00m00s
-[24/38] python3.13-0:3.13.18-1.fc45.x86 100% | 159.9 KiB/s |  28.1 KiB |  00m00s
-[25/38] git-0:2.56.1-1.fc45.x86_64      100% | 192.4 KiB/s |  41.2 KiB |  00m00s
-[26/38] libb2-0:0.98.1-16.fc45.x86_64   100% | 321.5 KiB/s |  26.0 KiB |  00m00s
-[27/38] nodejs-npm-2:10.9.9-1.22.23.4.5 100% | 378.3 KiB/s |  27.2 KiB |  00m00s
-[28/38] perl-Git-0:2.56.1-1.fc45.noarch 100% | 483.1 KiB/s |  37.7 KiB |  00m00s
-[29/38] fapolicyd-0:2.0.2-1.fc45.x86_64 100% | 852.5 KiB/s | 317.1 KiB |  00m00s
-[30/38] python3.12-0:3.12.16-2.fc45.x86 100% |  61.4 KiB/s |  26.7 KiB |  00m00s
-[31/38] perl-Error-1:0.17032-1.fc45.noa 100% | 549.5 KiB/s |  41.2 KiB |  00m00s
-[32/38] nodejs22-1:22.23.4-5.fc45.x86_6 100% | 307.6 KiB/s |  72.3 KiB |  00m00s
-[33/38] nodejs22-npm-2:10.9.9-1.22.23.4 100% |   4.5 MiB/s |   2.3 MiB |  00m01s
-[34/38] python3-platformdirs-0:4.13.5-1 100% | 221.7 KiB/s |  86.0 KiB |  00m00s
-[35/38] git-core-doc-0:2.56.1-1.fc45.no 100% |  11.9 MiB/s |   3.2 MiB |  00m00s
-[36/38] python3.13-libs-0:3.13.18-1.fc4 100% |  17.1 MiB/s |   9.5 MiB |  00m01s
-[37/38] python3.12-libs-0:3.12.16-2.fc4 100% |  16.1 MiB/s |   9.3 MiB |  00m01s
-[38/38] nodejs22-libs-1:22.23.4-5.fc45. 100% |  21.1 MiB/s |  20.2 MiB |  00m01s
---------------------------------------------------------------------------------
-[38/38] Total                           100% |  44.1 MiB/s |  63.3 MiB |  00m01s
-Running transaction
-[ 1/48] Verify package files            100% | 154.0   B/s |  38.0   B |  00m00s
-[ 2/48] Prepare transaction             100% | 188.0   B/s |  38.0   B |  00m00s
-[ 3/48] Installing python3-pygments-0:2 100% | 109.9 MiB/s |  11.5 MiB |  00m00s
-[ 4/48] Installing libb2-0:0.98.1-16.fc 100% |   4.7 MiB/s |  43.0 KiB |  00m00s
-[ 5/48] Installing python3.12-libs-0:3. 100% | 181.8 MiB/s |  41.8 MiB |  00m00s
-[ 6/48] Installing python3.13-libs-0:3. 100% | 191.0 MiB/s |  41.4 MiB |  00m00s
-[ 7/48] Installing yyjson-0:0.12.0-3.fc 100% |  89.0 MiB/s | 273.5 KiB |  00m00s
-[ 8/48] Installing python3-typing-exten 100% | 181.3 MiB/s | 557.0 KiB |  00m00s
-[ 9/48] Installing python3-platformdirs 100% | 119.9 MiB/s | 368.4 KiB |  00m00s
-[10/48] Installing python3-mdurl-0:0.1. 100% |  16.2 MiB/s |  49.7 KiB |  00m00s
-[11/48] Installing python3-markdown-it- 100% |  18.4 MiB/s | 621.1 KiB |  00m00s
-[12/48] Installing python3-mdit-py-plug 100% |  36.7 MiB/s | 413.9 KiB |  00m00s
-[13/48] Installing python3-rich-0:15.0. 100% | 153.2 MiB/s |   3.5 MiB |  00m00s
-[14/48] Installing python3-linkify-it-p 100% |  50.8 MiB/s | 156.1 KiB |  00m00s
-[15/48] Installing python3-markdown-it- 100% | 121.1 KiB/s | 124.0   B |  00m00s
-[16/48] Installing protobuf-cpp-0:6.33. 100% | 229.1 MiB/s |   4.4 MiB |  00m00s
-[17/48] Installing perl-lib-0:0.65-527. 100% |   4.4 MiB/s |   8.9 KiB |  00m00s
-[18/48] Installing perl-TermReadKey-0:2 100% |  32.3 MiB/s |  66.1 KiB |  00m00s
+Total size of inbound packages is 454 MiB. Need to download 454 MiB.
+After this operation, 2 GiB extra will be used (install 2 GiB, remove 190 MiB).
+[  1/147] rpm-sign-0:6.1.0-1.fc45.x86_6 100% | 105.5 KiB/s |  20.8 KiB |  00m00s
