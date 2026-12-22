@@ -11,6 +11,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     io::{ErrorKind, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Condvar, Mutex},
@@ -117,14 +118,17 @@ fn fleet_plan(manifest: &Json, node: &str) -> Res<Json> {
         return blocked("fleet_manifest_mismatch");
     };
     let names: BTreeSet<&str> = nodes.iter().filter_map(Json::as_str).collect();
+    if !is_id(run) || !is_revision(release) || !names.contains(node) {
+        return blocked("fleet_manifest_mismatch");
+    }
+    if nodes.iter().any(|name| name.as_str().is_none()) {
+        return fail("a head node is not text");
+    }
     let mut ids = BTreeSet::new();
     for task in tasks {
         ids.insert(word(task, "id")?);
     }
-    if !is_id(run)
-        || !is_revision(release)
-        || !names.contains(node)
-        || names.len() != nodes.len()
+    if names.len() != nodes.len()
         || !names.iter().all(|name| is_id(name))
         || tasks.is_empty()
         || ids.len() != tasks.len()
@@ -133,24 +137,22 @@ fn fleet_plan(manifest: &Json, node: &str) -> Res<Json> {
     }
     let mut assigned = Vec::new();
     for task in tasks {
-        let (id, owner) = (word(task, "id")?, word(task, "node")?);
+        let (id, owner) = (word(task, "id")?, field(task, "node")?.as_str());
+        if !is_id(id) || !owner.is_some_and(|owner| names.contains(owner)) {
+            return blocked("fleet_task_invalid");
+        }
         let mut parts = [""; 3];
         for (part, key) in parts.iter_mut().zip(["title", "scope", "task"]) {
             *part = field(task, key)?.as_str().unwrap_or_default();
-        }
-        if !is_id(id)
-            || !names.contains(owner)
-            || parts
-                .iter()
-                .any(|p| p.trim().is_empty() || p.contains('\0'))
-        {
-            return blocked("fleet_task_invalid");
+            if part.trim().is_empty() || part.contains('\0') {
+                return blocked("fleet_task_invalid");
+            }
         }
         let brief = format!("{}\nOwned scope: {}\n{}", parts[0], parts[1], parts[2]);
         if brief.len() > 16384 {
             return blocked("fleet_brief_too_long");
         }
-        if owner == node {
+        if owner == Some(node) {
             let key = &digest(&arr![run, id])[..32];
             assigned.push(obj! {
                 "task_id" => id, "request_id" => format!("fleet-r-{key}"),
@@ -214,13 +216,14 @@ pub fn handoff_check(
     if get(agents, worker).s("parent_agent_id") != head {
         return blocked("handoff_parent_changed");
     }
-    let current = row
-        .get("current_task_id")
-        .unwrap_or_else(|| get(row, "task_id"));
+    let current = row.get("current_task_id").unwrap_or(field(row, "task_id")?);
     let target = get(item, "task_id");
     let (eligible, tasks) = registry_parts(registry)?;
     let task = get(tasks, item.s("task_id"));
     let owner = get(task, "owner");
+    fn holder(task: &Json) -> Option<&Json> {
+        Some(get(task, "owner")).filter(|owner| owner.truthy())
+    }
     let holds = get(tasks, current.as_str().unwrap_or_default()).s("status");
     if get(row, "paused").truthy()
         || matches!(holds, "paused" | "suspended")
@@ -228,7 +231,7 @@ pub fn handoff_check(
         || !(owner.as_str() == Some(worker) || (allow_claim && !owner.truthy()))
         || !eligible
             .iter()
-            .any(|t| get(t, "id") == target && t.s("owner") == task.s("owner"))
+            .any(|t| get(t, "id") == target && holder(t) == holder(task))
     {
         return blocked("handoff_claim_unavailable");
     }
@@ -261,6 +264,14 @@ pub fn handoff_check(
     {
         return blocked("handoff_mail_pending");
     }
+    // A damaged receipt must refuse, not pass for one that was never handed any work.
+    let since = row.get("handoff_at").unwrap_or(&Json::Int(0)).number();
+    let since = since.ok_or_else(|| Fail::Other("handoff_at is not a number".into()))?;
+    if get(row, "handoff_message_id").truthy() {
+        for key in DISPATCH_KEYS.iter().chain(&["handoff_at"]) {
+            field(row, key)?;
+        }
+    }
     let evidence = handoff_delivery(row, messages);
     if evidence.truthy() && !handoff_goal_verified(row, &evidence) {
         return blocked("handoff_goal_unverified");
@@ -273,7 +284,7 @@ pub fn handoff_check(
                 && m.s("to") == head
                 && m.s("message_id") == report
                 && m.s("status") == "received"
-                && number(m, "created") > number(row, "handoff_at")
+                && number(m, "created") > since
         })
     {
         return blocked("handoff_report_required");
@@ -358,16 +369,16 @@ pub fn worker_refill_blocker(
     }
     .to_json()
 }
+const DISPATCH_KEYS: [&str; 6] = [
+    "generation",
+    "head_id",
+    "worker_id",
+    "launch_id",
+    "current_task_id",
+    "handoff_digest",
+];
 pub fn handoff_message_id(row: &Json) -> Json {
-    let bound = [
-        "generation",
-        "head_id",
-        "worker_id",
-        "launch_id",
-        "current_task_id",
-        "handoff_digest",
-    ]
-    .map(|key| get(row, key));
+    let bound = DISPATCH_KEYS.map(|key| get(row, key));
     Json::Str(format!("dispatch-{}", &digest(&bound.to_json())[..44]))
 }
 /// Exact mailbox evidence, or null; absence cannot prove a send never ran.
@@ -398,24 +409,52 @@ pub fn handoff_goal_verified(row: &Json, evidence: &Json) -> bool {
         && intent.s("state") == "verified"
 }
 
-/// The sections `common::config` does not keep, from every layer.
-fn sections() -> Res<Json> {
+/// The sections `common::config` does not keep, from every layer; read again only when it is.
+fn sections() -> Res<Arc<Json>> {
+    static HELD: Mutex<Option<(Arc<Json>, Arc<Json>)>> = Mutex::new(None);
+    let config = config()?;
+    let mut held = lock(&HELD);
+    if let Some((from, data)) = &*held {
+        if Arc::ptr_eq(from, &config) {
+            return Ok(data.clone());
+        }
+    }
     let merged = support::config()?;
-    Ok(Json::Dict(
+    let data = Arc::new(Json::Dict(
         ["mcp", "shared_login", "workspace"]
             .iter()
             .filter_map(|name| Some((name.to_string(), from_toml(merged.get(name)?))))
             .collect(),
-    ))
+    ));
+    *held = Some((config, data.clone()));
+    Ok(data)
 }
 /// The authenticated head's primary checkout, shared by its worktrees:
 /// the first configured checkout that has the head worktree's Git common dir.
 pub fn fleet_registry(ctx: &Json) -> Res<PathBuf> {
-    registry_in(ctx, &sections()?, &account_home())
+    registry_in(ctx, &*sections()?, &account_home())
 }
 fn registry_in(ctx: &Json, data: &Json, home: &Path) -> Res<PathBuf> {
     let common = worktree_identity(word(ctx, "head_worktree")?)?.1;
-    trust::configured_checkouts(data, &home.to_string_lossy())
+    let checkouts = trust::configured_checkouts(data, &home.to_string_lossy());
+    if checkouts.is_empty() {
+        // Say why there are none: only a valid table without repositories is a mismatch.
+        let trees = data.at("mcp.tmux.workspace.worktrees").filter(|t| {
+            ["root", "base_repos", "base_fallback"]
+                .iter()
+                .all(|k| t.has(k))
+        });
+        let Some(trees) = trees else {
+            return blocked("missing [mcp.tmux.workspace.worktrees]");
+        };
+        if *get(trees, "base_repos") != Json::List(Vec::new())
+            || trees.s("root").is_empty()
+            || trees.s("base_fallback").is_empty()
+        {
+            return blocked("invalid [mcp.tmux.workspace.worktrees]");
+        }
+    }
+    checkouts
         .iter()
         .filter_map(|path| path.canonicalize().ok())
         .find(|root| worktree_identity(&root.to_string_lossy()).is_ok_and(|id| id.1 == common))
@@ -569,16 +608,17 @@ fn fleet_window(mut plan: Json, manifest: &Json, registry: &Json) -> Res<Json> {
         let row = *rows
             .get(id)
             .ok_or_else(|| Fail::Other(format!("{id} is not in the task store")))?;
-        let reviewed = match get(row, "verification_evidence") {
-            Json::Str(text) => !text.trim().is_empty(),
-            other if !other.truthy() => false,
-            _ => return fail("verification_evidence is not text"),
-        };
+        let reviewed = matches!(field(row, "status")?.as_str(), Some("completed" | "done"))
+            && match get(row, "verification_evidence") {
+                Json::Str(text) => !text.trim().is_empty(),
+                other if !other.truthy() => false,
+                _ => return fail("verification_evidence is not text"),
+            };
         let receipt = assignment.get("receipt");
         if receipt.is_none() {
             open.insert(id, assignment);
         }
-        if matches!(word(row, "status")?, "completed" | "done") && reviewed {
+        if reviewed {
             done += 1;
         } else if let Some(receipt) = receipt {
             occupied.insert(scope_of(id));
@@ -691,14 +731,11 @@ fn fleet_identity(ctx: &Json, manifest: &Json, data: &Json) -> Res<(String, Path
     let node = word(field(data, "shared_login")?, "machine")?;
     let mut nodes = BTreeSet::new();
     for task in items(manifest, "tasks")? {
-        nodes.insert(word(task, "node")?);
+        nodes.insert(field(task, "node")?.as_str());
     }
-    let heads: BTreeSet<&str> = manifest
-        .list("head_nodes")
-        .iter()
-        .filter_map(Json::as_str)
-        .collect();
-    if !heads.contains(node) || heads != nodes {
+    let heads = manifest.list("head_nodes").iter().map(Json::as_str);
+    let heads: BTreeSet<Option<&str>> = heads.collect();
+    if !heads.contains(&Some(node)) || heads != nodes {
         return blocked("fleet_head_node_unverified");
     }
     if !get(ctx, "visible").truthy() || !get(ctx, "head_worktree").truthy() {
@@ -808,7 +845,11 @@ fn fleet_refill(run: Arc<Run>, token: String, held: File) {
                 return Ok(state);
             }
             let config = headctx::settings()?;
-            let every = need(&config, "mcp.tmux.workspace.dispatch")?.int("head_interval_s");
+            let every = need(&config, "mcp.tmux.workspace.dispatch.head_interval_s")?;
+            let every = match every {
+                Json::Int(seconds) => Some(*seconds),
+                _ => None,
+            };
             match every.and_then(|seconds| u64::try_from(seconds).ok()) {
                 Some(seconds) if seconds > 0 => run.wait(Duration::from_secs(seconds)),
                 _ => return blocked("invalid_fleet_refill_interval"),
@@ -816,10 +857,11 @@ fn fleet_refill(run: Arc<Run>, token: String, held: File) {
         }
         Ok("stopped")
     };
-    let mut status = match rounds() {
-        Ok(state) => obj! { "state" => state },
-        Err(Fail::Blocked(code)) => obj! { "state" => "blocked", "blocker" => code },
-        Err(_) => obj! { "state" => "blocked", "blocker" => "fleet_refill_failed" },
+    // A panic must not leave the run marked active: this head could never start another.
+    let mut status = match catch_unwind(AssertUnwindSafe(rounds)) {
+        Ok(Ok(state)) => obj! { "state" => state },
+        Ok(Err(Fail::Blocked(code))) => obj! { "state" => "blocked", "blocker" => code },
+        _ => obj! { "state" => "blocked", "blocker" => "fleet_refill_failed" },
     };
     for key in ["run_id", "head_id"] {
         status.put(key, get(&run.data, key));
@@ -887,8 +929,11 @@ fn start_run(ctx: &Json, args: &Json, path: &Path) -> Res<Json> {
         return blocked("fleet_human_instruction_required");
     }
     let config = headctx::settings()?;
-    let slots = field(need(&config, "mcp.tmux")?, "max_slots")?;
-    let most = slots.number().unwrap_or(0.0).min(64.0) as i64;
+    // The launch refuses a bound that is not an integer, and by then the task is claimed.
+    let most = need(&config, "mcp.tmux")?
+        .int("max_slots")
+        .unwrap_or(0)
+        .min(64);
     let target = match args.int("target") {
         Some(target) if (1..=most).contains(&target) => target,
         _ => return blocked("fleet_target_out_of_range"),
@@ -897,7 +942,7 @@ fn start_run(ctx: &Json, args: &Json, path: &Path) -> Res<Json> {
     if field(&manifest, "run_id")? != get(args, "run_id") {
         return blocked("fleet_manifest_mismatch");
     }
-    let node = fleet_identity(ctx, &manifest, &sections()?)?.0;
+    let node = fleet_identity(ctx, &manifest, &*sections()?)?.0;
     fleet_plan(&manifest, &node)?;
     let revision = fleet_revision(ctx, word(&manifest, "release")?)?;
     let catalog = agent_cli_config()?;
@@ -1103,10 +1148,14 @@ fn page(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
     store.locked(|| {
         for entry in std::fs::read_dir(&store.root)? {
             let name = entry?.file_name();
-            let Some(launch) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+            let Some(launch) = name
+                .to_string_lossy()
+                .strip_suffix(".json")
+                .map(str::to_owned)
+            else {
                 continue;
             };
-            let Some(row) = store.get(launch)?.filter(Json::truthy) else {
+            let Some(row) = store.get(&launch)?.filter(Json::truthy) else {
                 continue;
             };
             let worker = word(&row, "worker_id")?;
@@ -1241,6 +1290,11 @@ mod tests {
             ),
             (
                 "tasks",
+                arr![arr![task(0).with(&obj! {"node" => true})]],
+                "fleet_task_invalid",
+            ),
+            (
+                "tasks",
                 arr![arr![task(0).with(&obj! {"task" => 3})]],
                 "fleet_task_invalid",
             ),
@@ -1291,6 +1345,12 @@ mod tests {
         let page = fleet_window(busy, &shared, &registry(&[])).unwrap();
         assert!(ids(&page, "assignments").is_empty());
         assert_eq!(page.int("eligible_count"), Some(2));
+        // Evidence counts only for finished work, whatever another record holds there.
+        let odd = obj! { "status" => None::<bool>, "verification_evidence" => arr!["x"] };
+        let page = fleet_window(plan(9), &manifest(), &registry(&[(2, odd)])).unwrap();
+        assert_eq!(page.int("verified_count"), Some(0));
+        let odd = obj! { "status" => "done", "verification_evidence" => arr!["x"] };
+        assert!(fleet_window(plan(9), &manifest(), &registry(&[(2, odd)])).is_err());
         let over = fleet_window(plan(65), &manifest(), &registry(&[]));
         assert_eq!(code(over), "fleet_target_out_of_range");
     }
@@ -1378,6 +1438,13 @@ mod tests {
                 "handoff_report_required",
             ),
             ("row", r#"{"handoff_at": 10}"#, "handoff_report_required"),
+            // A damaged receipt never reads as one without prior work.
+            ("row", r#"{"handoff_at": ""}"#, "handoff_at is not a number"),
+            (
+                "row",
+                r#"{"handoff_message_id": "x"}"#,
+                "current_task_id is missing",
+            ),
             (
                 "row",
                 r#"{"current_task_id": "new", "handoff_digest": "a86556a3b2d9be37ab20c547ce73f7ba2440274cf69a3eccc3ea6c8ea2c3a175"}"#,
@@ -1394,6 +1461,8 @@ mod tests {
         let free = [("task", r#"{"owner": ""}"#), ("open", r#"{"owner": null}"#)];
         assert_eq!(check(&free, true), "true");
         assert_eq!(check(&free, false), "handoff_claim_unavailable");
+        let taken = [("task", r#"{"owner": ""}"#), ("open", r#"{"owner": 7}"#)];
+        assert_eq!(check(&taken, true), "handoff_claim_unavailable");
     }
 
     #[test]
@@ -1568,6 +1637,13 @@ mod tests {
         };
         assert_eq!(bases(arr!["~/none", "~/main"]), Ok(root.clone()));
         assert_eq!(code(bases(arr!["~/none"])), "fleet_registry_mismatch");
+        assert_eq!(code(bases(arr![])), "fleet_registry_mismatch");
+        let invalid = "invalid [mcp.tmux.workspace.worktrees]";
+        assert_eq!(code(bases(arr![1])), invalid);
+        assert_eq!(
+            code(registry_in(&ctx, &obj! {}, dir.path())),
+            "missing [mcp.tmux.workspace.worktrees]"
+        );
     }
 
     #[test]
@@ -1602,7 +1678,26 @@ mod tests {
             code(fleet_authorized(&ctx, "c", None)),
             "fleet_explicit_start_required"
         );
-        lock(&FLEET).run = None;
+
+        // Whatever ends the loop, the run and its lock are given up and the reason is kept.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Ledger {
+            root: dir.path().into(),
+            capacity: 1,
+        };
+        let run = Arc::new(Run {
+            data: run.data.clone(),
+            stopped: Mutex::new(false),
+            stop: Condvar::new(),
+        });
+        lock(&FLEET).run = Some(run.clone());
+        fleet_refill(run, "t".repeat(32), run_lock(&store).unwrap());
+        let last = std::mem::replace(&mut lock(&FLEET).last, Json::Null);
+        assert_eq!(
+            (last.s("state"), last.s("head_id"), last.s("run_id")),
+            ("blocked", "h", "r")
+        );
+        assert!(lock(&FLEET).run.is_none() && run_lock(&store).is_ok());
     }
 
     #[test]
