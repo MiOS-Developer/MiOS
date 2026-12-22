@@ -1934,6 +1934,9 @@ mod tests {
         let full = tool.replace(r#""params":{"#, full);
         let named = format!("{calls}|mcp-name==?base64?ZWNobw==?=");
         let mirroring = format!("{named}|mcp-param-x=a");
+        let plain = format!("{calls}|mcp-name=echo|mcp-param-x=a");
+        let [listing, renamed] = [("tools/call", "tools/list"), ("=echo", "=y")]
+            .map(|(from, to)| plain.replace(from, to));
         for (version, more, body, status, code) in [
             (now, discover, DISCOVER, 200, None),
             (now, discover, &marked, 200, None),
@@ -1952,6 +1955,9 @@ mod tests {
             (now, calls, &full, 400, Some(-32020)),
             (now, &mirroring, &full, 200, None),
             (now, &named, &full, 400, Some(-32020)),
+            (now, &plain, &full, 200, None),
+            (now, &listing, &full, 400, Some(-32020)),
+            (now, &renamed, &full, 400, Some(-32020)),
         ] {
             let call = call(&Method::POST, &format!("{VERSION}={version}|{more}"));
             let reply = front.modern(&call, &front.handler, body.as_bytes());
@@ -2115,6 +2121,7 @@ mod tests {
         sessions();
         least_worth();
         connections();
+        strangers();
         sign_in();
     }
 
@@ -2312,6 +2319,32 @@ mod tests {
         assert!(lock(&front.lines).open.len() <= 16);
         let ended = idle[0].read(&mut [0; 9]).is_ok_and(|size| size == 0);
         assert!(ended, "the first one made room");
+    }
+
+    /// Nothing that a caller without an account here sends gets it further than the refusal.
+    fn strangers() {
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        let front = Arc::new(front()); // it looks for its callers at another address, where nobody holds one
+        let (server, taken) = (front.clone(), listener.clone());
+        std::thread::spawn(move || server.accept(&taken));
+        let forged =
+            "X-Forwarded-For: 127.0.0.1\r\nForwarded: for=127.0.0.1\r\nX-Forwarded-User: root\r\n\
+            X-MiOS-User: user\r\nAuthorization: Bearer x\r\nCookie: mios_portal=x\r\n\
+            Tailscale-User-Login: owner@example.com\r\n";
+        let session = "Mcp-Session-Id: s1\r\nAccept: text/event-stream\r\n";
+        for path in ["/mcp", "/health", "/a2a", "/input/click", AGENTS] {
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] {
+                for headers in ["", forged, session] {
+                    let mut caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}");
+                    let text = format!("{head}Content-Length: 2\r\n\r\n{{}}");
+                    caller.write_all(text.as_bytes()).unwrap();
+                    let mut start = [0; 13];
+                    caller.read_exact(&mut start).unwrap();
+                    assert_eq!(&start, b"HTTP/1.1 401 ", "{head}");
+                }
+            }
+        }
     }
 
     /// Only the portal says who controls the agents.

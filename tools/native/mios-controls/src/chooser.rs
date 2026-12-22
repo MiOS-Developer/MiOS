@@ -1043,7 +1043,9 @@ mod tests {
         // The rows are the ones the previous program drew for the same clients, sizes and keys.
         let drawn = |lean, w, h, downs: usize| {
             let mut c = chooser(lean);
-            frame(&mut c, w, h);
+            if downs > 0 {
+                frame(&mut c, w, h);
+            }
             for _ in 0..downs {
                 press(&mut c, K::Down);
             }

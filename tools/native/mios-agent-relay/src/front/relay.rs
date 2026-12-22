@@ -477,6 +477,10 @@ mod tests {
             obj! { "name" => "other" },
         ];
         annotate_static(&mut rows);
+        let context = translation_tools()[0]
+            .at("inputSchema.properties.context_id")
+            .cloned();
+        assert_eq!(context, Some(typed("string")));
         assert_eq!(
             rows[0].dumps(false, true),
             r#"{"name": "mios_agent_ack", "description": "Acknowledge a message after reading it: its exact message_id and the recipient identity used for mios_agent_receive (agent_id = the message's to, never its from). Confirms reading only.", "inputSchema": {"type": "object", "properties": {"agent_id": {"type": "string"}, "token": {"type": "string"}, "message_id": {"type": "string"}, "workspace_id": {"type": "string"}}, "required": ["agent_id", "token", "message_id"], "additionalProperties": false}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false, "idempotentHint": true}}"#

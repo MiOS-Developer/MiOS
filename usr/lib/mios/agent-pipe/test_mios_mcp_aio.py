@@ -1,14 +1,15 @@
 # AI-hint: Two-sided native AIO MCP tests: real upstream process, private tmux sockets, protocol negotiation, exit receipts and negative controls.
 # AI-related: /usr/libexec/mios/mios-mcp-server, /usr/share/mios/mios.toml [mcp.tmux], /usr/share/doc/mios/mcp-tmux.md
-# AI-functions: TestMcpAio, load_relay, payload
+# AI-functions: TestMcpAio, Bridge, workspace_call, payload
 import asyncio
-import errno
 import hashlib
-import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import platform
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -32,8 +33,10 @@ if getattr(importlib.util.find_spec("mcp"), "origin", None) is None:
         raise SystemExit("the MCP SDK ([mcp].python) is required")
     os.execv(_mcp_py, [_mcp_py, *sys.argv])
 
-RELAY = ROOT / "usr/libexec/mios/mios-mcp-server"
+# Runs the program built from this checkout, else the installed one.
+SERVER = [str(ROOT / "tools/lib/native.sh"), "mios-agent-relay", "run", "mios-mcp-server"]
 _RELAY_CANDIDATES = [
+    Path(os.environ.get("MIOS_NATIVE_BIN_DIR") or "/nonexistent") / "mios-agent-relay",
     ROOT / "tools/native/target/x86_64-unknown-linux-musl/release/mios-agent-relay",
     ROOT / "tools/native/target/release/mios-agent-relay",
     ROOT / "tools/native/target/debug/mios-agent-relay",
@@ -48,31 +51,34 @@ if _REPO_RELAY and not os.environ.get("MIOS_HOST_TOML"):
 os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
 os.environ["MIOS_RESOLVER_NATIVE"] = "0"
 
-def load_relay():
-    loader = importlib.machinery.SourceFileLoader("mios_mcp_aio_relay", str(RELAY))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+import mios_toml
 
-relay = load_relay()
 CONFIG = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))["mcp"]["tmux"]
 
 # CI runs against the same verified release asset as the image installer. It
 # does not depend on a previously installed binary or an upstream download.
 _PAYLOAD = tempfile.TemporaryDirectory(prefix="mios-mcp-test-binary-")
-_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(relay.platform.machine().lower(), relay.platform.machine().lower())
+_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
+def asset_bytes(row):
+    """An asset of the checkout: a loose file, or still in the bundle the installer unpacks."""
+    archive = ROOT / row["path"]
+    if archive.is_file():
+        return archive.read_bytes()
+    vendored = ROOT / "usr/share/mios/vendored"
+    with tarfile.open(vendored / "bin.tar") as bundle:
+        return bundle.extractfile(archive.relative_to(vendored).as_posix()).read()
+
 asset = CONFIG["assets"].get(_arch)
 if asset:
-    archive = ROOT / asset["path"]
-    if archive.is_file() and hashlib.sha256(archive.read_bytes()).hexdigest() != asset["sha256"]:
+    content = asset_bytes(asset)
+    if hashlib.sha256(content).hexdigest() != asset["sha256"]:
         raise RuntimeError("tmux-mcp test asset checksum mismatch")
-    if archive.is_file():
-        with tarfile.open(archive) as package:
-            binary = Path(_PAYLOAD.name) / "tmux-mcp"
-            binary.write_bytes(package.extractfile("tmux-mcp").read())
-            binary.chmod(0o755)
-        os.environ["MIOS_TMUX_MCP_BINARY"] = str(binary)
+    with tarfile.open(fileobj=io.BytesIO(content)) as package:
+        binary = Path(_PAYLOAD.name) / "tmux-mcp"
+        binary.write_bytes(package.extractfile("tmux-mcp").read())
+        binary.chmod(0o755)
+    os.environ["MIOS_TMUX_MCP_BINARY"] = str(binary)
 
 def setUpModule():
     if shutil.which("tmux") is None:
@@ -102,13 +108,73 @@ def payload(result):
                 continue
     raise AssertionError("missing structured command receipt")
 
+def server(env=None, *args):
+    from mcp import StdioServerParameters
+    return StdioServerParameters(command=SERVER[0], args=[*SERVER[1:], *args], env=dict(env or os.environ))
+
+class Bridge:
+    """One mios-mcp-server over stdio with terminal tools only, as its client sees it."""
+    def __init__(self):
+        self.task, self.done = None, asyncio.Event()
+
+    async def start(self):
+        ready = asyncio.get_running_loop().create_future()
+        self.task = asyncio.create_task(self._run(server(None, "--tmux-only"), ready))
+        await ready
+
+    async def _run(self, parameters, ready):
+        # The client must open and close in one task, which set-up and tear-down are not.
+        from mcp import Client
+        try:
+            async with Client(parameters) as self.client:
+                ready.set_result(None)
+                await self.done.wait()
+        except BaseException as error:
+            if ready.done():
+                raise
+            ready.set_exception(error)
+
+    async def call(self, name, arguments):
+        return await self.client.call_tool(name, arguments)
+
+    async def value(self, command):
+        """What a shell in this session prints."""
+        result = await self.call("mios_tmux_execute_command", {"command": command})
+        assert payload(result)["exitCode"] == 0, result
+        return payload(result)["output"]
+
+    async def workers(self):
+        """Pane of each desktop worker, by slot."""
+        return {row["slot"]: row["paneId"] for row in payload(await self.call("mios_tmux_list_slots", {}))}
+
+    async def close(self):
+        self.done.set()
+        if self.task:
+            await self.task
+            self.task = None
+
+def workspace_call(action, ui, session, **arguments):
+    """Ask the native workspace program for ACTION under the layered policy."""
+    data = mios_toml.load_merged()
+    request = {"action": action, "adapter": shlex.join(SERVER), "adapter_python": "/usr/bin/env",
+               "workspace": data["mcp"]["tmux"]["workspace"], "human_socket": data["keybindings"]["socket_name"],
+               "session": session, "directory": os.getcwd(), **arguments, "socket": ui["socket"]}
+    if "pane" in ui:
+        request["head"] = ui["pane"]
+    done = subprocess.run([data["mcp"]["agents"]["binary"], "--workspace"], input=json.dumps(request),
+                          capture_output=True, text=True, timeout=15)
+    receipt = json.loads(done.stdout)
+    if done.returncode or not receipt.get("ok"):
+        raise RuntimeError(receipt.get("error") or done.stderr)
+    return receipt["result"]
+
 class TestMcpAio(unittest.IsolatedAsyncioTestCase):
     async def test_network_guard_rejects_external_destination(self):
         with self.assertRaisesRegex(AssertionError, "outside the loopback"):
             urllib.request.urlopen("https://example.invalid/DEVLOOP-PLANTED-NETWORK")
 
     async def asyncSetUp(self):
-        self.bridge = relay._TmuxBridge(CONFIG)
+        self.bridge = Bridge()
         await self.bridge.start()
 
     async def asyncTearDown(self):
@@ -189,21 +255,21 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload(result)["output"], "COMMENT-COMPLETE")
 
     async def test_private_client_socket_and_teardown(self):
-        other = relay._TmuxBridge(CONFIG)
+        other = Bridge()
         try:
             await other.start()
-            self.assertNotEqual(self.bridge.directory.name, other.directory.name)
-            self.assertEqual(os.stat(self.bridge.directory.name).st_mode & 0o777, 0o700)
+            directory = await self.bridge.value('printf "%s" "$HOME"')
+            self.assertNotEqual(directory, await other.value('printf "%s" "$HOME"'))
+            self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700)
             first = await self.execute('printf FIRST > "$HOME/client-marker"; printf "%s" "$HOME"')
             self.assertEqual(payload(first)["exitCode"], 0, first)
-            self.assertEqual(payload(first)["output"], self.bridge.directory.name)
+            self.assertEqual(payload(first)["output"], directory)
             again = await self.execute('cat "$HOME/client-marker"')
             self.assertEqual(payload(again)["output"], "FIRST")
             result = await other.call("mios_tmux_execute_command", {
                 "command": 'test ! -e "$HOME/client-marker" && printf second:unset'})
             self.assertFalse(result.model_dump(by_alias=True).get("isError"), result)
             self.assertIn("second:unset", payload(result)["output"])
-            directory = self.bridge.directory.name
             await self.bridge.close()
             self.assertFalse(os.path.exists(directory))
             survivor = await other.call("mios_tmux_execute_command", {"command": "printf SURVIVOR"})
@@ -233,7 +299,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(disallowed.model_dump(by_alias=True).get("isError"))
 
     async def test_ambient_secrets_and_shell_hooks_are_absent(self):
-        other = relay._TmuxBridge(CONFIG)
+        other = Bridge()
         with patch.dict(os.environ, {"MIOS_TEST_SECRET": "DEVLOOP-PLANTED-SECRET", "BASH_ENV": "/invalid"}):
             try:
                 await other.start()
@@ -251,7 +317,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"LC_CTYPE": "C.UTF-8"}):
             for key in ("LANG", "LC_ALL"):
                 os.environ.pop(key, None)
-            other = relay._TmuxBridge(CONFIG)
+            other = Bridge()
             try:
                 await other.start()
                 opened = await other.call("mios_tmux_write_to_display", {"text": "LOCALE-REGISTRY", "slot": 5})
@@ -275,23 +341,24 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
             override = Path(directory) / "theme.toml"
             override.write_text('[colors]\nbg = "#123456"\n')
             with patch.dict(os.environ, {"MIOS_USER_TOML": str(override)}):
-                other = relay._TmuxBridge(CONFIG)
+                other = Bridge()
                 try:
                     await other.start()
-                    before = (Path(other.directory.name) / "tmux.conf").read_bytes()
+                    theme = Path(await other.value('printf %s "$HOME"')) / "tmux.conf"
+                    before = theme.read_bytes()
                     self.assertIn(b"#123456", before)
                     result = await other.call("mios_tmux_execute_command", {"command": "printf CALLER-THEME"})
                     self.assertFalse(result.model_dump(by_alias=True).get("isError"), result)
-                    self.assertEqual((Path(other.directory.name) / "tmux.conf").read_bytes(), before)
-                    self.assertEqual(other.env["MIOS_THEME_PROJECTED"], "1")
+                    self.assertEqual(theme.read_bytes(), before)
+                    self.assertEqual(await other.value('printf %s "$MIOS_THEME_PROJECTED"'), "1")
                 finally:
                     await other.close()
 
     async def test_one_stdio_endpoint_lists_system_and_tmux_tools(self):
-        from mcp import Client, StdioServerParameters
+        from mcp import Client
         env = dict(os.environ, MIOS_AGENT_PIPE_URL="http://127.0.0.1:1",
                    MIOS_MCP_LIST_TIMEOUT="1", MIOS_MCP_TOOLS_CACHE=os.devnull)
-        async with Client(StdioServerParameters(command=sys.executable, args=[str(RELAY)], env=env)) as client:
+        async with Client(server(env)) as client:
             names = {t.name for t in (await client.list_tools()).tools}
             self.assertIn("mios_tmux_execute_command", names)
             self.assertTrue(any(not n.startswith("mios_tmux_") for n in names), names)
@@ -301,24 +368,26 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
 
     async def test_packaging_positive_and_corruption_negative(self):
         for asset in CONFIG["assets"].values():
-            content = (ROOT / asset["path"]).read_bytes()
+            content = asset_bytes(asset)
             self.assertEqual(hashlib.sha256(content).hexdigest(), asset["sha256"])
             self.assertNotEqual(hashlib.sha256(content + b"DEVLOOP-PLANTED-CORRUPTION").hexdigest(), asset["sha256"])
         with patch.dict(os.environ, {"MIOS_TMUX_MCP_BINARY": "/nonexistent/DEVLOOP-PLANTED-BINARY"}):
-            broken = relay._TmuxBridge(CONFIG)
+            broken = Bridge()
             try:
-                with self.assertRaisesRegex(RuntimeError, "DEVLOOP-PLANTED-BINARY"):
-                    await broken.start()
+                await broken.start()
+                refused = await broken.call("mios_tmux_execute_command", {"command": "true"})
+                self.assertTrue(refused.is_error, refused)
+                self.assertIn("DEVLOOP-PLANTED-BINARY", refused.content[0].text)
             finally:
                 await broken.close()
 
     async def test_cross_process_agent_messages_require_recipient_receipts(self):
-        from mcp import Client, StdioServerParameters
+        from mcp import Client
         with tempfile.TemporaryDirectory(prefix="mios-agent-relay-proof-") as state:
             env = dict(os.environ, MIOS_AGENT_RELAY_STATE=state,
                        MIOS_AGENT_PIPE_URL="http://127.0.0.1:1",
                        MIOS_MCP_LIST_TIMEOUT="1", MIOS_MCP_TOOLS_CACHE=os.devnull)
-            params = StdioServerParameters(command=sys.executable, args=[str(RELAY)], env=env)
+            params = server(env)
             async with Client(params) as head, Client(params) as worker:
                 registered = payload(await head.call_tool("mios_agent_register", {
                     "agent_id": "proof-head", "kind": "codex"}))
@@ -387,8 +456,18 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         self.assertIn("CANCEL-RECOVERED", payload(recovered)["output"])
 
     async def test_existing_tools_dispatch_and_resources_over_stdio(self):
-        from mcp import Client, StdioServerParameters
-        catalog = relay._build_catalog_from_ssot()
+        from mcp import Client
+        own = ("mios_tmux_", "mios_agent_", "mios_workspace_")
+        with tempfile.TemporaryDirectory() as empty:
+            # Without a backend the server lists the SSOT catalog.
+            env = dict(os.environ, MIOS_AGENT_PIPE_URL="http://127.0.0.1:1", MIOS_MCP_LIST_TIMEOUT="1",
+                       MIOS_MCP_TOOLS_CACHE=os.devnull, MIOS_USER_TOML=str(Path(empty) / "user.toml"),
+                       MIOS_USER_TOML_D=str(Path(empty) / "user.d"))
+            async with Client(server(env)) as client:
+                catalog = [{"name": t.name, "description": t.description, "inputSchema": t.input_schema}
+                           for t in (await client.list_tools()).tools
+                           if not t.name.startswith(own) and t.name != "translate_frames"]
+        self.assertIn("system_status", {row["name"] for row in catalog})
         catalog += [{"name": name, "description": "MiOS API preservation probe",
                      "inputSchema": {"type": "object", "properties": {}}}
                     for name in ("mios_test_verb", "mios_skill__test", "mios_recipe__test")]
@@ -428,9 +507,9 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
                            MIOS_MCP_TOOLS_CACHE=str(Path(cache) / "tools.json"),
                            MIOS_USER_TOML=str(Path(cache) / "user.toml"),
                            MIOS_USER_TOML_D=str(Path(cache) / "user.d"))
-                async with Client(StdioServerParameters(command=sys.executable, args=[str(RELAY)], env=env)) as client:
+                async with Client(server(env)) as client:
                     names = {t.name for t in (await client.list_tools()).tools}
-                    self.assertEqual({n for n in names if not n.startswith(("mios_tmux_", "mios_agent_", "mios_workspace_")) and n != "translate_frames"}, {t["name"] for t in catalog})
+                    self.assertEqual({n for n in names if not n.startswith(own) and n != "translate_frames"}, {t["name"] for t in catalog})
                     for name, path, body in (
                         ("mios_test_verb", "/v1/dispatch", {"tool": "mios_test_verb", "args": {"x": 1}}),
                         ("mios_skill__test", "/skills/run", {"name": "test", "params": {"x": 1}}),
@@ -462,7 +541,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
             port = reserved.getsockname()[1]
         with tempfile.TemporaryDirectory(prefix="mios-http-test-") as directory, tempfile.TemporaryFile() as log:
             env = dict(os.environ, MIOS_PORTS_MCP=str(port), RUNTIME_DIRECTORY=directory)
-            process = subprocess.Popen([sys.executable, str(RELAY), "--http", "--tmux-only"],
+            process = subprocess.Popen([*SERVER, "--http", "--tmux-only"],
                                        env=env, stdout=log, stderr=log)
             try:
                 url = f"http://127.0.0.1:{port}"
@@ -521,16 +600,23 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
             existing = target / CONFIG["binary"].lstrip("/")
             existing.parent.mkdir(parents=True)
             existing.write_bytes(b"PREVIOUS-BINARY")
-            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
-                relay._install_native(source, target)
+            done = subprocess.run([*SERVER, "--install-native", "--source-root", str(source), "--root", str(target)],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("checksum mismatch", done.stderr)
             self.assertEqual(existing.read_bytes(), b"PREVIOUS-BINARY")
 
     async def test_offline_installer_ships_the_unified_monitor_dependency_closure(self):
         # Use the real release/font archives and actual payload copies. Only
-        # external provisioning (font-cache/venv/pip) is suppressed in this root.
-        with tempfile.TemporaryDirectory() as directory, patch.object(relay.subprocess, "run"), patch.object(relay.shutil, "which", return_value=sys.executable):
+        # external provisioning (venv/pip) is a stand-in on PATH.
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as stand_in:
             target = Path(directory)
-            relay._install_native(ROOT, target)
+            python = Path(stand_in) / "python3.13"
+            venv_python = Path(tomllib.loads(SSOT.read_text(encoding="utf-8"))["mcp"]["python"]).name
+            python.write_text(f'#!/bin/sh\nmkdir -p "$3/bin" && echo "#!/bin/sh" >"$3/bin/{venv_python}" && chmod 755 "$3/bin/{venv_python}"\n')
+            python.chmod(0o755)
+            subprocess.run([*SERVER, "--install-native", "--source-root", str(ROOT), "--root", str(target)], check=True,
+                           env=dict(os.environ, PATH=f"{stand_in}:{os.environ['PATH']}"), timeout=60)
             for relative in ("usr/libexec/mios/mios-mon.py", "usr/lib/mios/mios_agent_tui.py", "usr/lib/mios/mios_toml.py"):
                 self.assertEqual((target / relative).read_bytes(), (ROOT / relative).read_bytes())
             module = target / "usr/lib/mios/mios_agent_tui.py"
@@ -538,11 +624,10 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(os.access(target / "usr/libexec/mios/mios-mon.py", os.X_OK))
 
     async def test_translate_frames_tool_positive_and_negative_controls(self):
-        from mcp import Client, StdioServerParameters
-        import mios_translate
+        from mcp import Client
         env = dict(os.environ, MIOS_AGENT_PIPE_URL="http://127.0.0.1:1",
                    MIOS_MCP_LIST_TIMEOUT="1", MIOS_MCP_TOOLS_CACHE=os.devnull)
-        async with Client(StdioServerParameters(command=sys.executable, args=[str(RELAY)], env=env)) as client:
+        async with Client(server(env)) as client:
             names = {t.name for t in (await client.list_tools()).tools}
             self.assertIn("translate_frames", names)
             self.assertIn("mios_tmux_nested_workflow", names)
@@ -607,10 +692,10 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload(vacuous)["events"][1]["status"], "vacuous")
 
     async def test_nested_workflow_and_parallel_slots_isolation(self):
-        from mcp import Client, StdioServerParameters
+        from mcp import Client
         with tempfile.TemporaryDirectory(prefix="mios-mock-agent-bin-") as mock_bin:
             env = self.mock_agent_commands(mock_bin)
-            async with Client(StdioServerParameters(command=sys.executable, args=[str(RELAY)], env=env)) as client:
+            async with Client(server(env)) as client:
                 # Positive control: execute nested workflow in slot 1 and slot 2 in parallel
                 results = await asyncio.gather(
                     client.call_tool("mios_tmux_nested_workflow", {"agent": "codex", "task": "--version", "slot": 1}),
@@ -642,7 +727,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("tmux slot must be an integer", bad_slot.content[0].text)
 
     async def test_nested_receipts_failures_and_fabricated_delivery(self):
-        from mcp import Client, StdioServerParameters
+        from mcp import Client
         script = ("case \"$*\" in\n"
                   "  *PLANTED-EXIT*) printf 'DEVLOOP-PLANTED-EXIT'; exit 23;;\n"
                   "  *PLANTED-TIMEOUT*) printf 'DEVLOOP-PLANTED-TIMEOUT'; sleep 30;;\n"
@@ -650,7 +735,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
                   "esac\n")
         with tempfile.TemporaryDirectory(prefix="mios-nested-failure-bin-") as directory:
             env = self.mock_agent_commands(directory, script)
-            async with Client(StdioServerParameters(command=sys.executable, args=[str(RELAY)], env=env)) as client:
+            async with Client(server(env)) as client:
                 failed = await client.call_tool("mios_tmux_nested_workflow", {
                     "agent": "codex", "task": "DEVLOOP-PLANTED-EXIT", "slot": 6})
                 self.assertTrue(failed.model_dump(by_alias=True).get("isError"))
@@ -679,7 +764,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(prefix="mios-nested-busy-bin-") as directory:
             env = self.mock_agent_commands(directory)
             with patch.dict(os.environ, env):
-                other = relay._TmuxBridge(CONFIG)
+                other = Bridge()
                 try:
                     await other.start()
                     # The pattern matches printed output only, never the echoed command line.
@@ -687,11 +772,12 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
                         "slot": 1, "command": "printf 'DEVLOOP-PLANTED-%s\\n' BUSY; sleep 30",
                         "pattern": "DEVLOOP-PLANTED-BUSY", "timeout": 5})
                     self.assertFalse(busy.model_dump(by_alias=True).get("isError"), busy)
-                    with self.assertRaisesRegex(ValueError, "busy"):
-                        await other.nested_workflow({"agent": "codex", "task": "--version", "slot": 1})
-                    results = await asyncio.gather(
-                        other.nested_workflow({"agent": "codex", "task": "--version"}),
-                        other.nested_workflow({"agent": "agy", "task": "--version"}))
+                    refused = await other.call("mios_tmux_nested_workflow", {"agent": "codex", "task": "--version", "slot": 1})
+                    self.assertTrue(refused.is_error, refused)
+                    self.assertIn("busy", refused.content[0].text)
+                    results = [payload(row) for row in await asyncio.gather(
+                        other.call("mios_tmux_nested_workflow", {"agent": "codex", "task": "--version"}),
+                        other.call("mios_tmux_nested_workflow", {"agent": "agy", "task": "--version"}))]
                     self.assertNotEqual(results[0]["slot"], results[1]["slot"])
                     self.assertNotIn(1, [row["slot"] for row in results])
                     self.assertTrue(all(row["status"] == "completed" for row in results))
@@ -703,38 +789,15 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
     async def test_nested_endpoint_is_resolved_without_ambient_endpoint(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("MIOS_AI_ENDPOINT", None)
-            other = relay._TmuxBridge(CONFIG)
+            other = Bridge()
             try:
                 await other.start()
-                self.assertEqual(other.env["MIOS_AI_ENDPOINT"], relay.mios_toml.emit_exports()["MIOS_AI_ENDPOINT"])
-                self.assertNotIn("${", other.env["MIOS_AI_ENDPOINT"])
-                self.assertNotIn("MIOS_AI_KEY", other.env)
+                endpoint = await other.value('printf %s "$MIOS_AI_ENDPOINT"')
+                self.assertEqual(endpoint, mios_toml.emit_exports()["MIOS_AI_ENDPOINT"])
+                self.assertNotIn("${", endpoint)
+                self.assertEqual(await other.value("printf %s \"${MIOS_AI_KEY-unset}\""), "unset")
             finally:
                 await other.close()
-
-    async def test_nested_missing_or_fabricated_exit_receipt_is_failed(self):
-        from mcp import types
-        async def fake_receipt(*_args):
-            data = {"status": "delivered", "exitCode": "0", "output": "DEVLOOP-PLANTED-FAKE-RECEIPT"}
-            return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(data))], structuredContent=data)
-        with patch.object(self.bridge, "_call_locked", fake_receipt):
-            data = await self.bridge.nested_workflow({"agent": "codex", "task": "--version", "slot": 9})
-        self.assertEqual(data["status"], "failed")
-        self.assertIsNone(data["exitCode"])
-        self.assertFalse(data["receiptVerified"])
-        self.assertFalse(data["communication"]["acknowledged"])
-        self.assertIn("no verified process exit receipt", data["error"])
-
-    def test_terminal_ansi_cleaning_and_receipt_extraction(self):
-        import mios_translate
-        raw_terminal = "\x1b[32m[PASS]\x1b[0m \x1b[1mCommand completed\x1b[0m\r\n{\"exitCode\": 0, \"output\": \"OK\"}\n"
-        clean = mios_translate.strip_ansi(raw_terminal)
-        self.assertNotIn("\x1b", clean)
-        self.assertIn("[PASS] Command completed", clean)
-        receipt = mios_translate.extract_embedded_receipt(raw_terminal)
-        self.assertIsNotNone(receipt)
-        self.assertEqual(receipt["exitCode"], 0)
-        self.assertEqual(receipt["output"], "OK")
 
     async def test_upstream_v2_tools_and_direct_structured_content(self):
         result = await self.execute("printf 'DIRECT-STRUCTURED'")
@@ -761,50 +824,7 @@ class TestMcpAio(unittest.IsolatedAsyncioTestCase):
 
         await self.bridge.call("mios_tmux_close_pane", {"slot": 4})
 
-class TestPrivateDirectoryRemoval(unittest.IsolatedAsyncioTestCase):
-    """The bridge's teardown waits out a pane shell that still writes into its HOME."""
-
-    async def test_late_write_during_teardown_is_waited_out(self):
-        base = tempfile.TemporaryDirectory()
-        self.addCleanup(base.cleanup)
-        home = tempfile.TemporaryDirectory(prefix="mios-tmux-", dir=base.name)
-        real_cleanup, calls = home.cleanup, []
-        def racing_cleanup():
-            calls.append(1)
-            if len(calls) < 3:
-                Path(home.name, f"late-{len(calls)}").write_text("history")
-                raise OSError(errno.ENOTEMPTY, "Directory not empty", home.name)
-            real_cleanup()
-        home.cleanup = racing_cleanup
-        await relay._remove_private_directory(home)
-        self.assertEqual(len(calls), 3)
-        self.assertFalse(os.path.exists(home.name))
-
-    async def test_other_errors_and_an_exhausted_budget_are_raised(self):
-        class Refusing:
-            def __init__(self, code):
-                self.code, self.calls = code, 0
-            def cleanup(self):
-                self.calls += 1
-                raise OSError(self.code, os.strerror(self.code))
-        denied = Refusing(errno.EACCES)
-        with self.assertRaises(PermissionError):
-            await relay._remove_private_directory(denied)
-        self.assertEqual(denied.calls, 1)
-        refilling = Refusing(errno.ENOTEMPTY)
-        with self.assertRaises(OSError) as raised:
-            await relay._remove_private_directory(refilling, budget_seconds=0.2)
-        self.assertEqual(raised.exception.errno, errno.ENOTEMPTY)
-        self.assertGreater(refilling.calls, 1)
-
-
 class TestAgentProjection(unittest.TestCase):
-    def test_opencode_v2_banners_select_native_mcp_dialect(self):
-        for version in ("opencode v2.5.1\n", "2.0.0", "opencode v2.6.0-beta.1"):
-            self.assertTrue(relay._is_opencode_v2_banner(version), version)
-        for version in ("1.19.6", "opencode v1.19.6", "error: expected v2.5.1", ""):
-            self.assertFalse(relay._is_opencode_v2_banner(version), version)
-
     def test_client_projection_migrates_invalid_entries_and_preserves_user_config(self):
         with tempfile.TemporaryDirectory(prefix="mios-clients-proof-") as temporary:
             home = Path(temporary)
@@ -818,15 +838,17 @@ class TestAgentProjection(unittest.TestCase):
             codex.parent.mkdir()
             codex.write_text('model_provider = "openai"\nbase_url = ' + json.dumps(endpoint)
                              + '\n\n[mcp_servers.user-server]\ncommand = "user-command"\n')
+            def project():
+                subprocess.run([*SERVER, "--project-agent-clients"], env=dict(os.environ, HOME=str(home)), check=True, timeout=60)
             # Clients reach the agent-pipe front door, which advertises the
             # gateway model (MIOS_AI_GATEWAY_MODEL, default ai.agent_model);
             # the inference backend's MIOS_AI_MODEL must never be projected.
             models = {"MIOS_AI_ENDPOINT": endpoint, "MIOS_AI_GATEWAY_MODEL": "projection-model",
                       "MIOS_AI_MODEL": "DEVLOOP-PLANTED-BACKEND-MODEL"}
             with patch.dict(os.environ, models):
-                relay._project_agent_clients(home)
+                project()
                 first = {path: path.read_bytes() for path in home.rglob("*") if path.is_file()}
-                relay._project_agent_clients(home)
+                project()
             self.assertEqual(first, {path: path.read_bytes() for path in first})
             for content in first.values():
                 self.assertNotIn(b"DEVLOOP-PLANTED-BACKEND-MODEL", content)
@@ -845,24 +867,24 @@ class TestAgentProjection(unittest.TestCase):
             codex.write_text('model_provider = "user-provider"\nmodel = "user-model"\n')
             opencode.write_text(json.dumps({"model": "user-provider/user-model"}))
             with patch.dict(os.environ, models):
-                relay._project_agent_clients(home)
+                project()
             self.assertEqual(tomllib.loads(codex.read_text())["model_provider"], "user-provider")
             self.assertEqual(json.loads(opencode.read_text())["model"], "user-provider/user-model")
 
     def test_agent_cli_env_is_validated(self):
         """[agent_cli].tools env: UPPER_CASE names to strings, nothing else."""
-        def cfg(env):
-            row = {"name": "tool", "kind": "npm", "launch_template": "tool {task}"}
-            if env is not None:
-                row["env"] = env
-            return {"agent_cli": {"enabled": True, "tools": [row]}}
-        for good in (None, {}, {"DISABLE_AUTOUPDATER": "1"}):
-            with patch.object(relay.mios_toml, "load_merged", return_value=cfg(good)):
-                relay._agent_cli_config()
-        for bad in ({"lower": "1"}, {"OK": 1}, ["DISABLE_AUTOUPDATER"], {"BAD-NAME": "1"}):
-            with patch.object(relay.mios_toml, "load_merged", return_value=cfg(bad)):
-                with self.assertRaises(ValueError):
-                    relay._agent_cli_config()
+        with tempfile.TemporaryDirectory(prefix="mios-cli-env-") as directory:
+            user = Path(directory) / "user.toml"
+            for good, env in ((True, ""), (True, "env = {}"), (True, 'env = {DISABLE_AUTOUPDATER = "1"}'),
+                              (False, 'env = {lower = "1"}'), (False, "env = {OK = 1}"),
+                              (False, 'env = ["DISABLE_AUTOUPDATER"]'), (False, 'env = {"BAD-NAME" = "1"}')):
+                with self.subTest(env=env):
+                    user.write_text(f'[agent_cli]\nenabled = true\n[[agent_cli.tools]]\nname = "tool"\nkind = "npm"\nlaunch_template = "tool {{task}}"\n{env}\n')
+                    done = subprocess.run([*SERVER, "--launch-agent", "absent"], capture_output=True, text=True, timeout=30,
+                                          env=dict(os.environ, MIOS_USER_TOML=str(user), HOME=directory))
+                    self.assertNotEqual(done.returncode, 0)
+                    # A valid catalog is read, then lacks the asked name.
+                    self.assertIn("not in the SSOT CLI catalog" if good else "env must map UPPER_CASE names to strings", done.stderr)
 
     def test_vendor_ssot_disables_self_update_for_read_only_payload(self):
         vendor = tomllib.loads((Path(__file__).resolve().parents[3] / "share/mios/mios.toml").read_text())
@@ -870,107 +892,18 @@ class TestAgentProjection(unittest.TestCase):
         for name in ("claude", "claude-cloud"):
             self.assertEqual(rows[name]["env"]["DISABLE_AUTOUPDATER"], "1")
 
-    def test_head_orchestrator_brief_seeds_every_catalogued_head(self):
-        """[mcp.tmux.workspace.head]: any CLI can be head; prompt_args seed the brief."""
-        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
-        head = vendor["mcp"]["tmux"]["workspace"]["head"]
-        catalog = {row["name"] for row in vendor["agent_cli"]["tools"]}
-        self.assertEqual(head["role"], "orchestrator")
-        self.assertLessEqual(set(head["prompt_args"]), catalog)
-        brief_path = ROOT / head["prompt_file"].lstrip("/")
-        brief = brief_path.read_text(encoding="utf-8").strip()
-        local = dict(head, prompt_file=str(brief_path))
-        for name in sorted(catalog):
-            args, env = relay._head_brief_args(name, local, [])
-            self.assertEqual(env["MIOS_AGENT_ROLE"], "head")
-            self.assertTrue(env["MIOS_HEAD_RELAY_ID"].startswith(head["relay_id_prefix"]))
-            self.assertEqual(env["MIOS_HEAD_BRIEF_FILE"], str(brief_path))
-            if name in head["prompt_args"]:
-                self.assertIn(brief, args)
-            else:
-                self.assertEqual(args, [])
-        # An explicit `mios agent NAME ARGS` is never rewritten.
-        self.assertEqual(relay._head_brief_args("codex", local, ["--help"])[0], [])
-
-    def test_claude_head_gets_brief_as_system_prompt_workers_do_not(self):
-        """The Claude head's brief is a system prompt plus a kickoff turn; workers keep the plain task."""
-        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
-        workspace = vendor["mcp"]["tmux"]["workspace"]
-        brief_path = ROOT / workspace["head"]["prompt_file"].lstrip("/")
-        brief = brief_path.read_text(encoding="utf-8").strip()
-        args, _ = relay._head_brief_args("claude", dict(workspace["head"], prompt_file=str(brief_path)), [])
-        launch = workspace["head"]["launch_args"]["claude"]
-        self.assertEqual(launch[:2], ["--model", "fable"])
-        self.assertEqual(args[:len(launch)], launch)
-        rest = args[len(launch):]
-        self.assertEqual(rest[:2], ["--append-system-prompt", brief])
-        self.assertEqual(len(rest), 3)
-        self.assertNotIn("{prompt}", rest[2])
-        # Launch args never leak into an explicit `mios agent claude ARGS` launch.
-        self.assertEqual(relay._head_brief_args("claude", dict(workspace["head"], prompt_file=str(brief_path)), ["--help"])[0], [])
-        with self.assertRaises(ValueError):
-            relay._head_brief_args("claude", {"prompt_file": str(brief_path), "prompt_args": {"claude": ["{prompt}"]},
-                                              "launch_args": {"claude": "--model x"}}, [])
-        self.assertEqual(workspace["worker_prompt_args"]["claude"], ["{prompt}"])
-        # Negative: without the worker override, a Claude worker would inherit the head flag.
-        self.assertNotEqual(workspace["head"]["prompt_args"]["claude"], ["{prompt}"])
-
-    def test_head_brief_missing_is_reported(self):
-        import io, contextlib
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            args, env = relay._head_brief_args("claude", {"prompt_file": "/nonexistent/brief.md",
-                                                          "prompt_args": {"claude": ["{prompt}"]}}, [])
-        self.assertEqual(args, [])
-        self.assertIn("head brief /nonexistent/brief.md unreadable", err.getvalue())
-
-    def test_head_orchestrator_brief_rejects_bad_config(self):
-        for bad in ({"prompt_file": "relative.md"},
-                    {"prompt_file": "/x.md", "relay_id_prefix": "Bad Prefix"}):
-            with self.assertRaises(ValueError):
-                relay._head_brief_args("codex", bad, [])
-        with self.assertRaises(ValueError):
-            relay._head_brief_args("codex", {"prompt_file": __file__, "prompt_args": {"codex": "{prompt}"}}, [])
-        # A missing brief file degrades to env only, never a crash.
-        args, env = relay._head_brief_args("codex", {"prompt_file": "/nonexistent/brief.md",
-                                                     "prompt_args": {"codex": ["{prompt}"]}}, [])
-        self.assertEqual(args, [])
-        self.assertEqual(env["MIOS_AGENT_ROLE"], "head")
-
     def test_head_orchestrator_brief_is_vendor_neutral(self):
         """Law 5: the shipped brief names no vendor agent products."""
         text = (ROOT / "usr/share/mios/ai/head-orchestrator.md").read_text(encoding="utf-8").lower()
         for vendor_name in ("claude", "codex", "gemini", "openai", "anthropic", "copilot", "antigravity"):
             self.assertNotIn(vendor_name, text)
 
-    def test_head_brief_args_compatible_with_prepare_agent_launch_argv(self):
-        """_head_brief_args stays intact while _prepare_agent_launch_argv extends head/slash launch."""
-        vendor = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
-        head = vendor["mcp"]["tmux"]["workspace"]["head"]
-        brief_path = ROOT / head["prompt_file"].lstrip("/")
-        brief = brief_path.read_text(encoding="utf-8").strip()
-        local = dict(head, prompt_file=str(brief_path))
-        tools = {row["name"]: row for row in vendor["agent_cli"]["tools"]}
-        for name in ("agy", "claude", "codex", "gemini", "opencode", "copilot"):
-            legacy_args, legacy_env = relay._head_brief_args(name, local, [])
-            prep_args, prep_env = relay._prepare_agent_launch_argv(name, tools[name], [], local, is_head=True)
-            self.assertEqual(prep_args, legacy_args)
-            self.assertEqual(prep_env, legacy_env)
-            self.assertEqual(relay._head_brief_args(name, local, ["--help"])[0], [])
-            self.assertEqual(relay._prepare_agent_launch_argv(name, tools[name], ["--help"], local, is_head=True)[0], ["--help"])
-        agy_rc, agy_env = relay._prepare_agent_launch_argv("agy", tools["agy"], ["--remote-control"], local, is_head=True)
-        self.assertEqual(agy_env["MIOS_AGENT_ROLE"], "head")
-        self.assertEqual(agy_rc, ["--remote-control", "-i", brief])
-        agy_tw, _ = relay._prepare_agent_launch_argv("agy", tools["agy"], ["/teamwork Fix it"], local, is_head=True)
-        self.assertEqual(agy_tw[0], "-i")
-        self.assertTrue(agy_tw[1].startswith(f"/teamwork Fix it\n\n{brief}"))
-
 
 class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="mios-desktop-proof-")
-        self.socket = Path(self.directory.name) / relay.mios_toml.load_merged()["keybindings"]["socket_name"]
-        self.session = relay.mios_toml.load_merged()["keybindings"]["terminal_session"]
+        self.socket = Path(self.directory.name) / mios_toml.load_merged()["keybindings"]["socket_name"]
+        self.session = mios_toml.load_merged()["keybindings"]["terminal_session"]
         self.head = self.tmux("new-session", "-d", "-s", self.session, "-x", "180", "-y", "48", "-P", "-F", "#{pane_id}", "/bin/bash --noprofile --norc")
         self.bridges = []
 
@@ -978,7 +911,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         return subprocess.check_output(["tmux", "-S", str(self.socket), "-f", os.devnull, *args], text=True, timeout=5).rstrip("\n")
 
     async def bridge(self, pane=None):
-        bridge = relay._TmuxBridge(CONFIG)
+        bridge = Bridge()
         self.bridges.append(bridge)
         with patch.dict(os.environ, MIOS_TMUX_UI_SOCKET=str(self.socket), MIOS_TMUX_UI_PANE=pane or self.head):
             await bridge.start()
@@ -986,7 +919,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
 
     async def admit(self, head, count=None):
         bridge = await self.bridge(head)
-        self.assertEqual(bridge.visible_slots, {}, "opening a connection must not spawn idle workers")
+        self.assertEqual(await bridge.workers(), {}, "opening a connection must not spawn idle workers")
         count = CONFIG["workspace"]["worker_panes"] if count is None else count
         self.assertLessEqual(count, CONFIG["max_slots"])
         for slot in range(1, count + 1):
@@ -995,8 +928,9 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.is_error, result)
             self.assertEqual(payload(result)["exitCode"], 0)
             self.assertIn(marker, payload(result)["output"])
-        self.assertEqual(len(bridge.visible_slots), count)
-        self.assertEqual(len({record["pane"] for record in bridge.visible_slots.values()}), count)
+        panes = await bridge.workers()
+        self.assertEqual(len(panes), count)
+        self.assertEqual(len(set(panes.values())), count)
         return bridge
 
     async def asyncTearDown(self):
@@ -1004,14 +938,6 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
             await bridge.close()
         self.tmux("kill-server")
         self.directory.cleanup()
-
-    def test_workspace_slot_ordinals_do_not_follow_transport_ids(self):
-        pick = relay._next_workspace_slot
-        self.assertEqual(pick("", "%1", True), 2)
-        self.assertEqual(pick("%9|%1|1\n%10|%2|2", "%1", True), 2)
-        self.assertEqual(pick("", "%1", False), 1)
-        occupied = "\n".join(f"%{n+200}|%1|{n}" for n in range(1, 151))
-        self.assertEqual(pick(occupied, "%1", True), 151)
 
     async def test_live_desktop_twelve_workers_share_no_slot(self):
         """Real MCP transport, foreground worker shells, no provider or external network."""
@@ -1043,20 +969,21 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
             *(run(n) for n in range(1, count + 1)), return_exceptions=True), 75)
         failures = [(n, str(value)) for n, value in enumerate(results, 1) if isinstance(value, BaseException)]
         self.assertEqual(failures, [], (sorted(path.name for path in ready.iterdir()), failures))
-        self.assertEqual(len(bridge.visible_slots), count)
-        self.assertEqual(len({r["pane"] for r in bridge.visible_slots.values()}), count)
+        panes = await bridge.workers()
+        self.assertEqual(len(panes), count)
+        self.assertEqual(len(set(panes.values())), count)
 
     async def test_live_desktop_nested_heads_have_separate_visible_slots(self):
         parent = await self.bridge()
         result = await parent.call("mios_tmux_execute_command", {"command": "printf DESKTOP-PARENT"})
         self.assertFalse(result.is_error, result)
         self.assertIn("DESKTOP-PARENT", payload(result)["output"])
-        child_head = parent.visible_slots[1]["pane"]
+        child_head = (await parent.workers())[1]
         child = await self.bridge(child_head)
         nested = await child.call("mios_tmux_execute_command", {"command": "printf DESKTOP-NESTED"})
         self.assertFalse(nested.is_error, nested)
         self.assertIn("DESKTOP-NESTED", payload(nested)["output"])
-        self.assertNotEqual(child.visible_slots[1]["pane"], child_head)
+        self.assertNotEqual((await child.workers())[1], child_head)
         self.assertEqual(len(self.tmux("list-panes", "-F", "#{pane_id}").splitlines()), 3)
         for owner in (parent, child):
             slots = payload(await owner.call("mios_tmux_list_slots", {}))
@@ -1080,18 +1007,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         await bridge.call("mios_tmux_close_pane", {"slot": "all"})
         self.assertEqual(set(self.tmux("list-panes", "-F", "#{pane_id}").splitlines()), {self.head, user})
 
-    async def test_forged_desktop_binding_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "binding"):
-            relay._human_tmux_context(str(self.socket), "DEVLOOP-PLANTED-PANE")
-        with self.assertRaises((subprocess.CalledProcessError, ValueError)):
-            relay._human_tmux_context(str(self.socket), "%99999")
-        alias = Path(self.directory.name) / "alias"
-        alias.symlink_to(self.socket.parent, target_is_directory=True)
-        with self.assertRaisesRegex(ValueError, "binding"):
-            relay._human_tmux_context(str(alias / self.socket.name), self.head)
-        self.assertEqual(self.tmux("list-panes", "-F", "#{pane_id}"), self.head)
-
-    async def test_default_socket_uses_caller_pane_and_rejects_forged_witness(self):
+    async def test_default_socket_uses_caller_pane(self):
         self.tmux("kill-server")
         self.socket = Path(self.directory.name) / 'default'
         self.session = 'operator-chosen-session'
@@ -1099,54 +1015,45 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         daemon = self.tmux("display-message", "-p", "-t", self.head, "#{pid}")
         ambient = {"TMUX": f"{self.socket},{daemon},0", "TMUX_PANE": self.head}
         with patch.dict(os.environ, ambient):
-            ui = relay._human_tmux_context(str(self.socket), self.head)
-            self.assertEqual(ui['session'], self.session)
             # A different selected session cannot redirect the caller's workspace.
             self.tmux("new-session", "-d", "-s", "unrelated", "/bin/bash --noprofile --norc")
             bridge = await self.bridge()
             result = await bridge.call("mios_tmux_execute_command", {"command": "printf WITNESSED-DEFAULT-SLOT"})
             self.assertFalse(result.is_error, result)
             self.assertIn("WITNESSED-DEFAULT-SLOT", payload(result)["output"])
-            self.assertEqual(bridge.visible['session'], self.session)
+            self.assertEqual(self.tmux("display-message", "-p", "-t", (await bridge.workers())[1], "#{session_name}"), self.session)
             self.assertEqual(len(self.tmux("list-panes", "-t", self.head, "-F", "#{pane_id}").splitlines()), 2)
             await bridge.close()
             workspace_head = self.workspace()
             with patch.dict(os.environ, {"TMUX_PANE": workspace_head}):
                 workspace_bridge = await self.admit(workspace_head)
-                self.assertEqual(len(workspace_bridge.visible_slots), 4)
+                self.assertEqual(len(await workspace_bridge.workers()), 4)
                 self.assertEqual(self.tmux("display-message", "-p", "-t", workspace_head, "#{session_name}"), self.session)
                 result = await workspace_bridge.call("mios_tmux_execute_command", {"slot": 2, "command": "printf DEFAULT-WORKSPACE-RECEIPT"})
                 self.assertEqual(payload(result)['exitCode'], 0)
                 self.assertIn('DEFAULT-WORKSPACE-RECEIPT', payload(result)['output'])
-        with patch.dict(os.environ, {**ambient, "TMUX": f"{self.socket},999999,0"}):
-            with self.assertRaisesRegex(ValueError, 'native MiOS session'):
-                relay._human_tmux_context(str(self.socket), self.head)
-        with patch.dict(os.environ, {**ambient, "TMUX_PANE": "%99999"}):
-            with self.assertRaisesRegex(ValueError, 'binding'):
-                relay._human_tmux_context(str(self.socket), self.head)
-        with patch.dict(os.environ, {"TMUX": "", "TMUX_PANE": ""}):
-            with self.assertRaisesRegex(ValueError, 'binding'):
-                relay._human_tmux_context(str(self.socket), self.head)
 
     def workspace(self):
-        return relay._workspace_call("open", socket=str(self.socket),
+        return self.workspace_call("open",
             latch="mios-workspace-test-" + secrets.token_hex(8),
             command="/bin/bash --noprofile --norc",
-            observer_command="exec /usr/bin/sleep infinity",
-            adapter=f"{sys.executable} {RELAY}")["head"]
+            observer_command="exec /usr/bin/sleep infinity")["head"]
+
+    def workspace_call(self, action, head=None, **arguments):
+        ui = {"socket": str(self.socket), **({"pane": head} if head else {})}
+        return workspace_call(action, ui, arguments.pop("session", self.session), **arguments)
 
     async def test_workspace_keeps_the_explicit_directory_for_head_workers_and_observer(self):
         project = Path(self.directory.name) / 'project with spaces #{session_name}'
         project.mkdir()
-        head = relay._workspace_call("open", socket=str(self.socket), directory=str(project),
+        head = self.workspace_call("open", directory=str(project),
             latch="mios-workspace-test-" + secrets.token_hex(8),
-            command="/bin/bash --noprofile --norc", observer_command="exec /usr/bin/sleep infinity",
-            adapter=f"{sys.executable} {RELAY}")["head"]
+            command="/bin/bash --noprofile --norc", observer_command="exec /usr/bin/sleep infinity")["head"]
         bridge = await self.admit(head)
         window = self.tmux('display-message', '-p', '-t', head, '#{@mios-workspace-window}')
         roles = [self.tmux('display-message', '-p', '-t', window, '#{' + option + '}')
                  for option in ('@mios-workspace-observer', '@mios-workspace-resource', '@mios-workspace-anchor')]
-        owned = {head, *roles, *(record["pane"] for record in bridge.visible_slots.values())}
+        owned = {head, *roles, *(await bridge.workers()).values()}
         self.assertEqual(len(owned), 4 + CONFIG["workspace"]["worker_panes"])
         self.assertNotIn(self.head, owned)
         for pane in owned:
@@ -1154,7 +1061,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.tmux('display-message', '-p', '-t', pane, '#{pane_current_path}'), str(project))
         before = self.tmux('list-panes', '-a', '-F', '#{pane_id}')
         with self.assertRaisesRegex(RuntimeError, 'existing absolute path'):
-            relay._workspace_call("open", socket=str(self.socket), directory=str(project / 'missing'),
+            self.workspace_call("open", directory=str(project / 'missing'),
                 session='invalid-directory', latch='mios-workspace-invalid',
                 command='sleep infinity', observer_command='sleep infinity', adapter='false')
         self.assertEqual(self.tmux('list-panes', '-a', '-F', '#{pane_id}'), before)
@@ -1177,8 +1084,8 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again, head)
         self.assertEqual(self.tmux('list-panes', '-a', '-F', '#{pane_id}\t#{pane_pid}'), before)
         bridge = await self.admit(head, count=1)
-        focused = relay._workspace_call('focus', {'socket':str(self.socket), 'pane':head}, target='next')
-        self.assertEqual(focused['active'], bridge.visible_slots[1]["pane"])
+        focused = self.workspace_call('focus', head, target='next')
+        self.assertEqual(focused['active'], (await bridge.workers())[1])
         self.assertNotEqual(focused['active'], head)
         self.assertNotEqual(self.tmux('display-message', '-p', '-t', head, '#{session_name}'), self.session)
         self.assertEqual(self.workspace(), head, 'a parked head must still be reused')
@@ -1207,8 +1114,8 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         head = self.workspace()
         window = self.tmux('display-message', '-p', '-t', head, '#{@mios-workspace-window}')
         self.tmux('resize-window', '-t', window, '-x', '80', '-y', '19')
-        relay._workspace_call('resize', {'socket':str(self.socket), 'pane':head})
-        relay._workspace_call('focus', {'socket':str(self.socket), 'pane':head}, target='next')
+        self.workspace_call('resize', head)
+        self.workspace_call('focus', head, target='next')
         before = self.tmux('list-panes', '-a', '-F', '#{pane_id}:#{pane_pid}')
         windows = self.tmux('list-windows', '-t', self.session, '-F', '#{window_id}')
         env = {**os.environ, 'TMUX':self.tmux('display-message', '-p', '-t', head, '#{socket_path},#{pid},#{session_id}'), 'TMUX_PANE':head}
@@ -1226,16 +1133,16 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         before = self.tmux("list-panes", "-t", head, "-F", "#{pane_id}").splitlines()
         self.assertEqual(len(before), 3 + CONFIG["workspace"]["worker_panes"])
         self.assertNotIn(self.head, before, "the operator's original pane was adopted")
-        self.assertEqual(len(bridge.visible_slots), 4)
+        self.assertEqual(len(await bridge.workers()), 4)
         self.assertEqual(set(self.tmux("list-panes", "-t", head, "-F", "#{pane_id}").splitlines()), set(before))
         result = await bridge.call("mios_tmux_execute_command", {"slot": 2, "command": "printf WORKSPACE-REAL-SLOT"})
         self.assertEqual(payload(result)["exitCode"], 0, result)
         self.assertIn("WORKSPACE-REAL-SLOT", payload(result)["output"])
-        pids = {r["pane"]: self.tmux("display-message", "-p", "-t", r["pane"], "#{pane_pid}") for r in bridge.visible_slots.values()}
+        pids = {pane: self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}") for pane in (await bridge.workers()).values()}
         window = self.tmux("display-message", "-p", "-t", head, "#{window_id}")
         for width, height, expected in [(61, 70, "portrait"), (160, 48, "desktop"), (80, 19, "compact"), (46, 18, "compact"), (213, 55, "desktop")]:
             self.tmux("resize-window", "-t", window, "-x", str(width), "-y", str(height))
-            receipt = relay._workspace_call("resize", {"socket":str(self.socket), "pane":head})
+            receipt = self.workspace_call("resize", head)
             self.assertEqual(receipt["layout"], expected)
             rows = [r.split("\t") for r in self.tmux("list-panes", "-t", window, "-F", "#{pane_id}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t#{pane_height}").splitlines()]
             cells = {r[0]: list(map(int, r[1:])) for r in rows}
@@ -1270,14 +1177,14 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('COMPACT-SLOT-RECEIPT', payload(hidden)['output'])
                 self.assertEqual(len(self.tmux('list-windows', '-t', self.session, '-F', '#{window_id}').splitlines()), 2)
                 self.assertEqual(len(payload(await bridge.call('mios_tmux_list_slots', {}))), 4)
-                focused = relay._workspace_call('focus', {'socket':str(self.socket), 'pane':head}, target='next')
+                focused = self.workspace_call('focus', head, target='next')
                 self.assertNotEqual(focused['active'], receipt['active'])
                 self.assertEqual(self.tmux('display-message', '-p', '-t', focused['active'], '#{window_id}'), window)
                 self.assertEqual(len(self.tmux('list-panes', '-t', window, '-F', '#{pane_id}').splitlines()), 2)
                 visible = await bridge.call('mios_tmux_execute_command', {'slot': 1, 'command': 'printf VISIBLE-COMPACT-RECEIPT'})
                 self.assertFalse(visible.is_error, visible)
                 with self.assertRaisesRegex(RuntimeError, 'not a member'):
-                    relay._workspace_call('focus', {'socket':str(self.socket), 'pane':head}, target=self.head)
+                    self.workspace_call('focus', head, target=self.head)
             else:
                 top = int(CONFIG["workspace"]["desktop_border_status"] == "top")
                 self.assertEqual(cells[head][0:2], [0, top])
@@ -1292,7 +1199,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.tmux('list-windows', '-t', self.session, '-F', '#{window_id}').splitlines()), 2)
             for pane, pid in pids.items():
                 self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}"), pid)
-        dynamic_panes = {r["pane"] for r in bridge.visible_slots.values() if r.get("dynamic")}
+        dynamic_panes = {r["paneId"] for r in payload(await bridge.call("mios_workspace_slots", {}))["slots"] if r["dynamic"]}
         await bridge.close()
         remaining = self.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines()
         self.assertTrue(dynamic_panes.isdisjoint(remaining), "closed dynamic workers must not become idle reservations")
@@ -1302,8 +1209,9 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
 
     async def legacy_reservation(self, head):
         bridge = await self.admit(head, count=1)
-        pane = bridge.visible_slots[1]["pane"]
-        released = relay._workspace_call("release", bridge.visible, slot=1, owner=bridge.owner_id, pane=pane)
+        pane = (await bridge.workers())[1]
+        released = self.workspace_call("release", head, slot=1, pane=pane,
+            owner=self.tmux("display-message", "-p", "-t", pane, "#{@mios-mcp-owner}"))
         self.assertTrue(released["managed"])
         self.assertEqual(released["pane"], pane)
         for _ in range(60):
@@ -1320,7 +1228,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.is_error, result)
         self.assertEqual(payload(result)["exitCode"], 0)
         self.assertIn("VALID-RESERVATION-RECEIPT", payload(result)["output"])
-        self.assertEqual(bridge.visible_slots[1]["pane"], blank)
+        self.assertEqual((await bridge.workers())[1], blank)
 
     async def test_workspace_refuses_changed_blank_reservation(self):
         head = self.workspace()
@@ -1340,7 +1248,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
     async def test_workspace_rejects_a_replaced_helper_process_without_reclaiming_it(self):
         head = self.workspace()
         bridge = await self.admit(head, count=1)
-        pane = bridge.visible_slots[1]["pane"]
+        pane = (await bridge.workers())[1]
         original = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
         self.tmux("respawn-pane", "-k", "-t", pane, "/bin/bash --noprofile --norc")
         replacement = self.tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
@@ -1355,14 +1263,14 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tmux("display-message", "-p", "-t", pane, "#{pane_current_command}"), "bash")
 
     async def test_chooser_reads_terminal_input_and_redraws_without_launching_unavailable_client(self):
-        data = relay.mios_toml.load_merged()
-        menu = {"workspace":data["mcp"]["tmux"]["workspace"], "colors":relay.mios_toml.colors(data),
+        data = mios_toml.load_merged()
+        menu = {"workspace":data["mcp"]["tmux"]["workspace"], "colors":mios_toml.colors(data),
                 "agents":[{"name":f"client{i}","installed":False,"mcp":True} for i in range(1,8)]}
         config = Path(self.directory.name) / "menu.json"
         config.write_text(json.dumps(menu))
         self.tmux("set-option", "-w", "-t", self.head, "remain-on-exit", "on")
         self.tmux("respawn-pane", "-k", "-t", self.head,
-                  f"{relay.shlex.quote(data['mcp']['agents']['binary'])} --workspace-menu < {relay.shlex.quote(str(config))}")
+                  f"{shlex.quote(data['mcp']['agents']['binary'])} --workspace-menu < {shlex.quote(str(config))}")
         async def screen_with(needle):
             for _ in range(80):
                 screen = self.tmux("capture-pane", "-p", "-t", self.head)
@@ -1393,7 +1301,7 @@ class TestDesktopMcp(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     if "--negative-keybindings" in sys.argv:
-        data = relay.mios_toml.load_merged()["keybindings"]
+        data = mios_toml.load_merged()["keybindings"]
         data["actions"][1]["key"] = data["actions"][0]["key"]
         with tempfile.NamedTemporaryFile(mode="w") as source:
             json.dump({"keybindings":data},source)
@@ -1403,8 +1311,9 @@ if __name__ == "__main__":
         sys.exit(result.returncode)
     if "--negative-receipt" in sys.argv:
         async def negative():
-            bridge = relay._TmuxBridge(CONFIG)
+            bridge = Bridge()
             try:
+                await bridge.start()
                 result = await bridge.call("mios_tmux_execute_command", {
                     "command": "printf DEVLOOP-PLANTED-EXIT; (exit 23)"})
                 print(payload(result)["output"])

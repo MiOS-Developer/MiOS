@@ -91,6 +91,17 @@ fn stop_pane_witness(row: &Json, ctx: &Json) -> Res<()> {
     Ok(())
 }
 
+/// Process `pid`, found by `verify` before and after it is opened, so a reused number is refused.
+fn verified_process(pid: i64, verify: impl Fn() -> Res<()>) -> Res<File> {
+    let process = verify()
+        .and_then(|()| Ok(pidfd_open(pid)?))
+        .map_err(|error| match error {
+            Fail::Blocked(_) => error,
+            _ => Fail::Blocked("pidfd_open_failed".into()),
+        })?;
+    verify()?;
+    Ok(process)
+}
 /// SIGTERM to process `pid`, still the `start`ed child of this receipt's bootstrap. The intent is
 /// recorded before the signal, so an interrupted stop is never replayed. Holds the store lock.
 fn signal_child(
@@ -109,13 +120,7 @@ fn signal_child(
         same.then_some(())
             .ok_or_else(|| Fail::Blocked(unverified.into()))
     };
-    let process = verify()
-        .and_then(|()| Ok(pidfd_open(pid)?))
-        .map_err(|error| match error {
-            Fail::Blocked(_) => error,
-            _ => Fail::Blocked("pidfd_open_failed".into()),
-        })?;
-    verify()?;
+    let process = verified_process(pid, verify)?;
     recheck(row)?;
     let mut stop = obj! { "request_id" => request_id, "state" => "stop_outcome_unknown", "requested_ns" => now_ns() };
     row.put("stop", &stop);
@@ -704,7 +709,8 @@ poll_s = 30
     const RELAY: &str = r#"body=$(cat)
 field() { printf '%s' "$body" | sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p"; }
 [ -z "$(field action)" ] || echo "$(field action)" >> DIR/calls
-case "$1 $(field action)" in
+case "$1 $(field action)$(field token)" in
+--state*refused*) echo '{"ok": false, "error": "denied"}' ;;
 --state*) echo "{\"ok\": true, \"result\": {\"agent_id\": \"$(field agent_id)\"}}" ;;
 *launch-context) echo '{"ok": true, "result": {"managed": true, "head": "%0", "window": "@0", "generation": "g1", "visible": true}}' ;;
 *resize) echo '{"ok": true, "result": {"managed": true}}' ;;
@@ -1118,8 +1124,53 @@ esac"#;
         other.wait().unwrap();
     }
 
+    /// What happens between the last check of a process and its signal.
+    fn a_signal_needs_its_process_and_a_recorded_intent() {
+        let root = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(&root.path().join("l"), 5).unwrap();
+        let mut child = sleeper("/");
+        let (pid, me) = (i64::from(child.id()), i64::from(std::process::id()));
+        let start = |pid| process_identity(pid).unwrap().1 as i64;
+        let target = (pid, me, start(pid));
+        let mut row = obj! { "launch_id" => "a".repeat(64), "bootstrap_start" => start(me) };
+
+        // Its number was given to another process while it was opened.
+        let looks = std::cell::Cell::new(0);
+        let reused = verified_process(pid, || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 1 {
+                Ok(())
+            } else {
+                blocked("reused")
+            }
+        });
+        assert_eq!(
+            (reused.err(), looks.get()),
+            (Some(Fail::Blocked("reused".into())), 2)
+        );
+
+        // No signal without a receipt of the intent.
+        let store = ledger.root.clone();
+        let lost = signal_child(&ledger, &mut row, "r", target, "x", |_| {
+            Ok(fs::rename(&store, store.with_extension("gone"))?)
+        });
+        assert!(lost.is_err());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(child.try_wait().unwrap().is_none());
+        fs::rename(store.with_extension("gone"), &store).unwrap();
+
+        // A worker that ended first was not signalled.
+        let ended = signal_child(&ledger, &mut row, "r", target, "x", |_| {
+            child.kill()?;
+            child.wait()?;
+            Ok(())
+        });
+        assert_eq!(ended.unwrap().s("state"), "target_exited_before_signal");
+    }
+
     #[test]
     fn one_owned_worker_is_stopped_once() {
+        a_signal_needs_its_process_and_a_recorded_intent();
         let mut fleet = Fleet::new();
         let launch = "a".repeat(64);
         let made = fleet.ask("adopt", &[fleet.lane_args(obj! {})]).remove(0);
@@ -1138,6 +1189,10 @@ esac"#;
             ),
             (obj! { "generation" => "old" }, "stale_generation"),
             (
+                obj! { "head_token" => "refused".repeat(5) },
+                "head_relay_auth_required",
+            ),
+            (
                 obj! { "launch_id" => "b".repeat(64) },
                 "receipt_not_in_workspace",
             ),
@@ -1148,13 +1203,22 @@ esac"#;
         for tag in ["worker-launch-id", "mcp-owner"] {
             fleet.tmux(&format!("set-option -p -t %1 @mios-{tag} {launch}"));
         }
-        // A reused PID has another start time.
-        fleet
-            .ledger()
-            .write(&row.clone().with(&obj! { "cli_start" => 1 }))
-            .unwrap();
-        assert_eq!(one(obj! {}), "worker_stop_identity_unverified".to_json());
-        assert!(!fleet.ledger().get(&launch).unwrap().unwrap().has("stop"));
+        // A reused PID has another start time, and an old receipt has none.
+        for start in [Json::Int(1), Json::Null] {
+            let old = row.clone().with(&obj! { "cli_start" => start });
+            fleet.ledger().write(&old).unwrap();
+            assert_eq!(one(obj! {}), "worker_stop_identity_unverified".to_json());
+            assert!(!fleet.ledger().get(&launch).unwrap().unwrap().has("stop"));
+        }
+        // A stop whose outcome was never recorded is not sent again; the signal below finds the worker.
+        let unknown = obj! { "request_id" => "stop-1", "state" => "stop_outcome_unknown" };
+        let pending = row.clone().with(&obj! { "stop" => unknown });
+        fleet.ledger().write(&pending).unwrap();
+        assert_eq!(one(obj! {}).s("state"), "stop_outcome_unknown");
+        assert_eq!(
+            one(obj! { "request_id" => "stop-2" }),
+            "stop_already_recorded".to_json()
+        );
         fleet.ledger().write(&row).unwrap();
         let stopped = one(obj! {});
         assert_eq!(stopped.s("state"), "signal_requested", "{stopped:?}");

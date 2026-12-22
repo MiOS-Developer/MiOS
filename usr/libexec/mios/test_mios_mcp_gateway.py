@@ -5,13 +5,11 @@
 """WHEN a request reaches https://ai.<tailnet>/mcp THE SYSTEM SHALL serve it only for a person the Portal names."""
 import asyncio
 import contextlib
-import importlib.machinery
 import importlib.util
 import json
 import logging
 import os
 import posixpath
-import platform
 import re
 import socket
 import subprocess
@@ -22,7 +20,6 @@ import time
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,9 +44,8 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.responses import JSONResponse, StreamingResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 
-loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync", str(ROOT / "usr/libexec/mios/mios-tailscale-sync"))
-SYNC = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-loader.exec_module(SYNC)
+sys.path.insert(0, str(ROOT / "usr/lib/mios"))
+import mios_toml  # noqa: E402
 
 logging.getLogger("asyncio").setLevel(logging.ERROR)
 SUFFIX = "tail0000.ts.net"
@@ -67,11 +63,27 @@ def ssot(**ports):
 
 
 def routes(**ports):
-    """{host name: {path: target}}: the HTTPS routes the sync gives `tailscale serve` for each service's bare name."""
-    services, errors, _settings = SYNC.render_services(ssot(**ports))
-    assert not errors, errors
-    return {f"{s['key']}.{SUFFIX}": {ep["path"]: ep["target"] for ep in s["endpoints"] if ep["port"] == 443}
-            for s in services}
+    """{host name: {path: target}}: the HTTPS routes the sync gives `tailscale serve` for the bare name of a
+    web service (mios_tailscale_sync.rs)."""
+    data = ssot(**ports)
+    named, out = data["tailscale"]["serve"]["routes"], {}
+    for key, service in data["tailscale"]["services"].items():
+        for route in (named[name] for name in service["routes"]) if isinstance(service, dict) else ():
+            if route.get("proto", "https") == "https":      # the first one under a path has the bare name
+                target = f"http://127.0.0.1:{data['ports'][route['upstream']]}{route.get('target_path', '')}"
+                out.setdefault(f"{key}.{SUFFIX}", {}).setdefault(route.get("path", "/"), target)
+    return out
+
+
+def write_settings(data):
+    """The gateway's settings file, as the sync writes it on a machine that offers the name (mios_tailscale_sync.rs)."""
+    gateway = data["mcp"]["gateway"]
+    Path(gateway["settings"]).write_text(json.dumps({
+        "host": f"{gateway['service']}.{SUFFIX}", "sign_in": f"https://{gateway['sign_in']}.{SUFFIX}",
+        "portal": mios_toml.expand_refs(data, gateway["portal"]),
+        "backends": {"/mcp" if name == "mcp" else f"/mcp/{name}": mios_toml.expand_refs(data, url)
+                     for name, url in gateway["backends"].items()},
+        "remote": data["mcp"]["agents"]["remote"], "hosted": True}))
 
 
 class Tailnet(httpx2.AsyncBaseTransport):
@@ -113,6 +125,21 @@ def serve(app):
     return sock.getsockname()[1], stop
 
 
+def start(argv, port, log, **env):
+    """The running program, once it listens on this port."""
+    kept = {k: v for k, v in os.environ.items() if k in ("PATH", "MIOS_NATIVE_BIN_DIR", "MIOS_MIOSD_BIN")}
+    process = subprocess.Popen([str(arg) for arg in argv], env={**kept, **env}, stdout=log, stderr=subprocess.STDOUT)
+    for _ in range(300):
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port)):
+            return process
+        if process.poll() is not None:
+            break
+        time.sleep(0.05)
+    process.kill()
+    process.wait()
+    raise AssertionError(f"{argv[0]} did not start: " + Path(log.name).read_text())
+
+
 class Machine:
     """One MiOS machine: MiOS-MCP (an SDK server set up as mios-mcp-server does it), a desktop control stand-in that
     answers with the headers it got, and the gateway program."""
@@ -128,17 +155,10 @@ class Machine:
         self.ports = {"mcp_gateway": self.port, "mcp": self.mcp, "computer": self.computer, "agent_pipe": portal}
         data = ssot(**self.ports)
         data["mcp"]["gateway"].update(settings=f"{self.dir.name}/settings.json", service=service)
-        SYNC.write_gateway_settings(data, SUFFIX, {f"svc:{service}|https:443:/mcp/": "x"})
+        write_settings(data)
         self.log = open(f"{self.dir.name}/log", "w+", encoding="utf-8")
-        self.process = subprocess.Popen(
-            [sys.executable, str(ROOT / "usr/libexec/mios/mios-mcp-gateway"), f"{self.dir.name}/settings.json"],
-            env={"MIOS_PORTS_MCP_GATEWAY": str(self.port), "PATH": os.environ.get("PATH", "")},
-            stdout=self.log, stderr=subprocess.STDOUT)
-        for _ in range(300):
-            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port)):
-                return
-            time.sleep(0.05)
-        raise AssertionError("the gateway did not start: " + Path(self.log.name).read_text())
+        self.process = start([ROOT / "tools/lib/miosd.sh", "mios-mcp-gateway", f"{self.dir.name}/settings.json"],
+                             self.port, self.log, MIOS_PORTS_MCP_GATEWAY=str(self.port))
 
     def control(self):
         async def tools(_ctx, _params):
@@ -500,7 +520,7 @@ class TestGateway(GatewayCase):
         data = tomllib.loads(SSOT.read_text())
         unit = data["units"]["mios-mcp-gateway.service"]["Service"]
         self.assertEqual(unit["ExecStart"].split(), [
-            data["mcp"]["python"], "/usr/libexec/mios/mios-mcp-gateway", data["mcp"]["gateway"]["settings"].replace("/run", "%t", 1)])
+            "/usr/libexec/mios/mios-mcp-gateway", data["mcp"]["gateway"]["settings"].replace("/run", "%t", 1)])
         self.assertEqual((unit["DynamicUser"], unit["IPAddressDeny"], unit["IPAddressAllow"]), ("yes", "any", "localhost"))
 
 
@@ -585,23 +605,15 @@ class TestRemoteAgentControl(unittest.IsolatedAsyncioTestCase):
     """Real HTTP SDK, resource-token validation and native relay in a private fixture."""
 
     async def asyncSetUp(self):
-        loader = importlib.machinery.SourceFileLoader("mios_remote_test_server", str(ROOT / "usr/libexec/mios/mios-mcp-server"))
-        self.server = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(self.server)
         self.tmp = tempfile.TemporaryDirectory(prefix="mios-remote-control-")
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name) / "relay"
-        self.data = ssot()
-        target = self.data["build"]["native"]["linux"]["targets"][platform.machine()]
-        candidates = [
-            ROOT / "tools/native/target" / target / "debug/mios-agent-relay",
-            ROOT / "tools/native/target" / target / "release/mios-agent-relay",
-            Path("/usr/libexec/mios/mios-agent-relay"),  # the image build tests the relay it has just installed
-        ]
-        binary = Path(os.environ["MIOS_TEST_AGENT_RELAY"]) if os.environ.get("MIOS_TEST_AGENT_RELAY") else next((p for p in candidates if p.is_file()), candidates[0])
-        self.assertTrue(binary.is_file(), "build the native relay or set MIOS_TEST_AGENT_RELAY")
-        self.config = self.data["mcp"]["agents"]
-        self.config["binary"] = str(binary)
+        # [mcp.agents].binary names one file, so a wrapper starts the built program.
+        relay = Path(self.tmp.name) / "mios-agent-relay"
+        relay.write_text(f'#!/bin/sh\nexec "{ROOT}/tools/lib/native.sh" mios-agent-relay "$@"\n')
+        relay.chmod(0o755)
+        self.config = ssot()["mcp"]["agents"]
+        self.config["binary"] = str(relay)
         self.config["remote"].update(enabled=True, users=["owner"], head_agent_id="test-head",
             lanes=[{"name": "one", "agent_id": "test-one", "supervisor": "test-head"},
                    {"name": "two", "agent_id": "test-two", "supervisor": "test-head"}])
@@ -620,18 +632,26 @@ class TestRemoteAgentControl(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(stop)
         settings = Path(self.tmp.name) / "gateway.json"
         settings.write_text(json.dumps({"host": HOST, "portal": f"http://127.0.0.1:{portal}", "hosted": True}))
-        self.data["mcp"]["gateway"]["settings"] = str(settings)
-        for mocker in (patch.object(self.server.mios_toml, "load_merged", return_value=self.data),
-                       patch.object(self.server, "_agent_relay_directory", return_value=self.directory)):
-            mocker.start()
-            self.addCleanup(mocker.stop)
-        app = self.server._sdk_server(http=True, agent_control=True).streamable_http_app(
-            streamable_http_path="/mcp/agents", json_response=True, stateless_http=True, host="127.0.0.1")
-        self.auth = self.server._AgentControlAuth(app)
-        self.port, stop = serve(self.auth)
-        self.addCleanup(stop)
-        self.addAsyncCleanup(self.auth.gateway.http.aclose)
-        self.url = f"http://127.0.0.1:{self.port}/mcp/agents"
+        self.url = self.server(settings)
+
+    def server(self, settings):
+        """The address of remote control on an MCP server that starts with the present self.config."""
+        remote = self.config["remote"]
+        lanes = ", ".join("{%s}" % ", ".join(f"{k} = {json.dumps(v)}" for k, v in lane.items()) for lane in remote["lanes"])
+        host = Path(self.tmp.name) / "host.toml"
+        host.write_text(f'[mcp.gateway]\nsettings = "{settings}"\n[mcp.agents]\nbinary = "{self.config["binary"]}"\n'
+                        f'[mcp.agents.remote]\nenabled = {json.dumps(remote["enabled"])}\nusers = {json.dumps(remote["users"])}\n'
+                        f'head_agent_id = "{remote["head_agent_id"]}"\nlanes = [{lanes}]\n')
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        log = open(f"{self.tmp.name}/log", "a+", encoding="utf-8")
+        self.addCleanup(log.close)
+        process = start([ROOT / "tools/lib/native.sh", "mios-agent-relay", "run", "mios-mcp-server", "--http", "--port", port],
+                        port, log, HOME=self.tmp.name, MIOS_TOML=str(SSOT), MIOS_HOST_TOML=str(host),
+                        MIOS_AGENT_RELAY_STATE=str(self.directory), MIOS_MCP_TOOLS_CACHE=f"{self.tmp.name}/tools")
+        self.addCleanup(process.wait, 20)
+        self.addCleanup(process.terminate)
+        return f"http://127.0.0.1:{port}/mcp/agents"
 
     def native(self, action, **fields):
         proc = subprocess.run([self.config["binary"], "--state", str(self.directory)],
@@ -656,7 +676,8 @@ class TestRemoteAgentControl(unittest.IsolatedAsyncioTestCase):
                 reply = await http.post(self.url, headers=headers)
                 self.assertEqual(reply.status_code, status)
             self.config["remote"]["enabled"] = False
-            reply = await http.post(self.url, headers={"Authorization": "Bearer fixture-owner"})
+            url = self.server(Path(self.tmp.name) / "gateway.json")
+            reply = await http.post(url, headers={"Authorization": "Bearer fixture-owner"})
             self.assertEqual(reply.status_code, 403)
 
     async def test_catalog_and_unlisted_tool(self):
