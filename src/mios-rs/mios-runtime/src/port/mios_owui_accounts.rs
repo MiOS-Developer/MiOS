@@ -1,4 +1,814 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/mios-owui-accounts, usr/libexec/mios/mios-owui-apply-suggestions, usr/libexec/mios/mios-owui-apply-websearch, usr/libexec/mios/mios-people
+// AI-hint: Makes the login database follow the people mios.toml declares and Open WebUI's accounts follow the login database; also turns on Open WebUI's web search through the local SearXNG and clears its stored prompt suggestions.
+// AI-related: usr/libexec/mios/mios-owui-accounts, usr/libexec/mios/mios-owui-apply-suggestions, usr/libexec/mios/mios-owui-apply-websearch, usr/libexec/mios/mios-people, src/mios-rs/mios-runtime/src/shared/mios_owui_accounts.rs, src/mios-rs/mios-runtime/src/shared/mios_people.rs
+use crate::{
+    shared::{
+        mios_credentials,
+        mios_owui_accounts::{self as accounts, OpenWebUi, Refused},
+        mios_people as people,
+    },
+    support::{at, config, http, quiet_pipe, run, standard_flags, Json, Outcome},
+};
+use mios_resolver::{emit, layers, names, stack_offset_of};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
-pub const TOOLS: &[crate::Tool] = &[];
+pub const TOOLS: &[crate::Tool] = &[
+    ("mios-owui-accounts", accounts_main),
+    ("mios-owui-apply-suggestions", suggestions_main),
+    ("mios-owui-apply-websearch", websearch_main),
+    ("mios-people", people_main),
+];
+
+/// The lines to print and the exit status.
+type Report = (Vec<String>, i32);
+
+/// Answers --help, --version, -h and anything not in `modes`; None when the call is one of them.
+fn usage(program: &str, doc: &str, args: &[String], modes: &[&str]) -> Option<i32> {
+    quiet_pipe();
+    standard_flags(program, doc, args).or_else(|| match args {
+        [] => None,
+        [mode] if modes.contains(&mode.as_str()) => None,
+        _ => {
+            println!("{doc}");
+            Some(if args == ["-h"] { 0 } else { 2 })
+        }
+    })
+}
+
+fn print(program: &str, report: Outcome<Report>) -> i32 {
+    match report {
+        Ok((lines, status)) => {
+            println!("{}", lines.join("\n"));
+            status
+        }
+        Err(wrong) => {
+            eprintln!("{program}: {wrong}");
+            1
+        }
+    }
+}
+
+fn or_nothing(lines: Vec<String>) -> Vec<String> {
+    if lines.is_empty() {
+        vec!["Nothing to change".into()]
+    } else {
+        lines
+    }
+}
+
+// ---------------------------------------------------------------- mios-owui-accounts
+
+const ACCOUNTS_DOC: &str = "Makes Open WebUI's accounts follow the MiOS accounts of this machine.
+
+  mios-owui-accounts            one pass: changes what differs, after a copy of Open WebUI's database
+  mios-owui-accounts --check    prints what a pass would change, and changes nothing
+
+Every enabled person in PostgreSQL ([accounts]) and the owner ([identity].username) has an account
+<name>@[owui.accounts].email_domain in Open WebUI. Only the owner and the people PostgreSQL makes administrators
+(account.is_admin) are administrators there; everybody else gets [owui.accounts].role. An account that is no MiOS
+account gets [owui.accounts].others_role and keeps its chats: nothing is deleted. The owner's account from before
+([identity].email) becomes the owner's account, with its id and so with its chats.
+
+It signs in to Open WebUI through the trusted header like a person, so Open WebUI's own rules apply to every change.
+Run it as root: it reads the header's secret name and copies Open WebUI's database.";
+
+fn accounts_main(args: &[String]) -> i32 {
+    let program = "mios-owui-accounts";
+    if let Some(status) = usage(program, ACCOUNTS_DOC, args, &["--check"]) {
+        return status;
+    }
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{program} reads the secret sign-in header and copies Open WebUI's database: run it with sudo");
+        return 1;
+    }
+    let report = accounts::settings(&accounts::host_config())
+        .and_then(|cfg| accounts_pass(&cfg, !args.is_empty(), accounts::people));
+    print(program, report)
+}
+
+fn accounts_pass(
+    cfg: &accounts::Settings,
+    check: bool,
+    people: impl FnOnce(&accounts::Settings) -> (Vec<accounts::Person>, bool),
+) -> Outcome<Report> {
+    let only = |line: String, status| Ok((vec![line], status));
+    if !cfg.enabled {
+        let off = "[owui.accounts].enabled is off: Open WebUI keeps its own accounts";
+        return only(off.into(), 0);
+    }
+    let header = accounts::read_header_name(&cfg.signin_secret);
+    if header.is_empty() {
+        let secret = &cfg.signin_secret;
+        return only(
+            format!(
+                "No sign-in header in {secret} yet (mios-secret-init makes it): nothing changes"
+            ),
+            3,
+        );
+    }
+    let (persons, complete) = people(cfg);
+    // First, so that a person who was disabled is nobody to mios-owui-signin also while Open WebUI does not answer.
+    accounts::write_people_map(&cfg.people_map, &persons, cfg)
+        .map_err(|why| format!("{}: {why}", cfg.people_map))?;
+    let mut client = OpenWebUi::new(&cfg.url, &header);
+    let mut plan = || -> Result<_, Refused> {
+        client.ready()?;
+        let emails = [
+            &*accounts::email_for(&cfg.owner, cfg),
+            &cfg.legacy_owner_email,
+        ];
+        client.sign_in(&emails, &accounts::admins_in(&cfg.database)?)?;
+        Ok(accounts::plan(&persons, &client.users()?, cfg, complete))
+    };
+    let (steps, mut lines) = match plan() {
+        Ok(planned) => planned,
+        // At boot the timer can come before Open WebUI: the next pass tries again.
+        Err(Refused::NotAnswering(why)) => {
+            return only(format!("{why}: nothing changes until it answers"), 3)
+        }
+        Err(Refused::Because(why)) => return only(why, 4),
+    };
+    if check {
+        lines.extend(steps.iter().map(|step| format!("would {step}")));
+        return Ok((or_nothing(lines), 0));
+    }
+    if !steps.is_empty() {
+        let copy = accounts::backup(&cfg.database, &cfg.backup_dir, cfg.backups)
+            .map_err(|why| format!("no copy in {}: {why}", cfg.backup_dir))?;
+        lines.push(format!("copied Open WebUI's database to {copy}"));
+    }
+    let mut status = 0;
+    for step in &steps {
+        lines.push(match client.apply(step) {
+            Ok(()) => step.to_string(),
+            Err(refused) => {
+                status = 5;
+                refused.to_string()
+            }
+        });
+    }
+    match client.keep_defaults(&cfg.default_role) {
+        Ok(line) => lines.extend(line),
+        Err(refused) => {
+            lines.push(refused.to_string());
+            status = if status == 0 { 4 } else { status };
+        }
+    }
+    Ok((or_nothing(lines), status))
+}
+
+// ---------------------------------------------------------------- mios-people
+
+const PEOPLE_DOC: &str = "Makes the login database of this machine follow the people mios.toml declares.
+
+  mios-people              one pass: changes what differs (mios-people.timer runs it every minute)
+  mios-people --check      prints what a pass would change, and changes nothing
+  mios-people --validate   only checks the [users.<name>] entries of mios.toml; needs no database (build, overlay)
+
+A person is a [users.<name>] entry of the vendor or host tier, checked against [accounts.people]. The owner is
+[identity] and never changes here. A person who is removed, switched off (enabled = false) or not meant for this
+machine (machines) is switched off in the login database; a row is never deleted and a user number never changes.
+A row mios.toml never declared is never changed (--check names it), nor is an administrator mios.toml did not make.
+No password is read or written: a person sets their own (mios-first-password).
+
+Exit status: 0 done (or nothing to do), 4 the login database does not answer or does not know the owner yet,
+5 an entry of mios.toml was refused (the others were done), 6 mios.toml cannot say who the people are, 7 the login
+database refused the change (nothing of this pass was saved).";
+
+fn people_main(args: &[String]) -> i32 {
+    let program = "mios-people";
+    if let Some(status) = usage(program, PEOPLE_DOC, args, &["--check", "--validate"]) {
+        return status;
+    }
+    let report = match base_view() {
+        Err(wrong) => Ok((
+            vec![format!(
+                "mios.toml cannot be read ({wrong}): nothing changes"
+            )],
+            6,
+        )),
+        Ok(data) if args == ["--validate"] => Ok(validate(&data)),
+        Ok(data) => people_pass(&data, !args.is_empty()),
+    };
+    print(program, report)
+}
+
+/// The vendor and host tiers, which only root writes. A layer that is there but cannot be read is an error: without
+/// it, the people it declares would be switched off.
+fn base_view() -> Outcome<toml::Value> {
+    let (vendor, vendor_d, host, host_d, ..) = layers::resolve_tier_dirs(None);
+    let entries = [vendor_d, host_d].into_iter().flat_map(fs::read_dir);
+    let dropins = entries.flatten().flatten().map(|entry| entry.path());
+    let dropins = dropins.filter(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.ends_with(".toml") && !name.starts_with('.')
+    });
+    for path in [vendor, host].into_iter().chain(dropins) {
+        if fs::symlink_metadata(&path).is_ok() && !path.is_file() {
+            return Err(format!("{}: not a regular file", path.display()).into());
+        }
+    }
+    let data = mios_resolver::resolve_below_user(None)?;
+    if data.as_table().is_none_or(toml::Table::is_empty) {
+        return Err("no vendor/host mios.toml layer could be read".into());
+    }
+    Ok(data)
+}
+
+fn refusals(refused: &BTreeMap<String, String>) -> impl Iterator<Item = String> + '_ {
+    let line = |(name, why): (&String, &String)| format!("refused [users.{name}]: {why}");
+    refused.iter().map(line)
+}
+
+fn validate(data: &toml::Value) -> Report {
+    let cfg = match people::settings(data) {
+        Ok(cfg) => cfg,
+        Err(why) => return (vec![why], 6),
+    };
+    let (declared, refused) = people::declared(data, &cfg);
+    let names = |names: &[String]| match names {
+        [] => "none".into(),
+        names => names.join(", "),
+    };
+    let line = |p: &people::Person| {
+        format!(
+            "{}: uid {}, {}administrator, machines {}, os {}, services {}{}",
+            p.name,
+            p.uid,
+            if p.admin { "" } else { "not an " },
+            p.machines.join(", "),
+            names(&p.os),
+            names(&p.services),
+            if p.enabled { "" } else { ", switched off" }
+        )
+    };
+    let mut lines: Vec<_> = declared.iter().map(line).collect();
+    lines.extend(refusals(&refused));
+    if lines.is_empty() {
+        lines.push("mios.toml declares no person besides the owner".into());
+    }
+    (lines, if refused.is_empty() { 0 } else { 5 })
+}
+
+fn people_pass(data: &toml::Value, check: bool) -> Outcome<Report> {
+    let only = |line: &str, status| Ok((vec![line.to_owned()], status));
+    let cfg = match people::settings(data) {
+        Ok(cfg) => cfg,
+        Err(why) => return only(&format!("{why}: nothing changes"), 6),
+    };
+    let (declared, mut refused) = people::declared(data, &cfg);
+    let enabled = declared.iter().filter(|person| person.enabled);
+    let (here, unknown) = people::for_machine(enabled, &people::this_machine());
+    let database = people::Database::portal(data)?;
+    if database.is_copy() {
+        return only(
+            "This machine holds a copy of the shared login database: the machine in charge writes the people",
+            0,
+        );
+    }
+    let Some(rows) = database.read_rows() else {
+        return only(
+            "The login database does not answer or does not know the owner yet: nothing changes",
+            4,
+        );
+    };
+    refused.extend(unknown);
+    let (steps, not_placed) = people::plan(&here, &rows, &cfg, &refused);
+    refused.extend(not_placed);
+    let mut lines: Vec<_> = refusals(&refused).collect();
+    let status = if refused.is_empty() { 0 } else { 5 };
+    if check {
+        lines.extend(people::others(&rows, &cfg, &declared).iter().map(|name| {
+            format!("left as it is: {name} (in the login database, not declared in mios.toml and not made from it)")
+        }));
+        lines.extend(
+            steps
+                .iter()
+                .map(|s| format!("would {}", people::describe(s))),
+        );
+        return Ok((or_nothing(lines), status));
+    }
+    if let Err(why) = database.write(people::statements(&steps, &cfg)) {
+        lines.push(format!(
+            "the login database refused the change ({why}): nothing was saved"
+        ));
+        return Ok((lines, 7));
+    }
+    lines.extend(steps.iter().map(people::describe));
+    Ok((or_nothing(lines), status))
+}
+
+// ---------------------------------------------------------------- mios-owui-apply-websearch
+
+/// No error text below repeats what a server or a dependency said: that may hold a credential.
+fn websearch_main(_: &[String]) -> i32 {
+    let configure = || -> Outcome<Vec<String>> {
+        let (base, session) = accounts::admin_session(password_sign_in)?;
+        let token = session.get("token").and_then(Json::as_str);
+        let token = token.filter(|token| !token.is_empty());
+        let token = token.ok_or("authentication returned no session")?;
+        apply_websearch(&base, token, searxng_query_url)
+    };
+    let (line, status) = match configure() {
+        Ok(set) if set.is_empty() => ("web search already configured".into(), 0),
+        Ok(set) => (format!("updated: {}", set.join(", ")), 0),
+        Err(why) => {
+            let failed = "web search configuration failed";
+            (format!("{failed} ({why}); existing account preserved"), 1)
+        }
+    };
+    eprintln!("[mios-owui-apply-websearch] {line}");
+    status
+}
+
+/// `name` as the resolver renders it into install.env, this process's own inputs applied. A layer that does not parse
+/// is left out.
+fn setting(name: &str) -> Outcome<String> {
+    let mut data = config()?;
+    names::overlay_inputs(&mut data, |key| std::env::var(key).ok())?;
+    let mut exports = emit::build_exports_map(&data, stack_offset_of(&data));
+    emit::resolve_cross_references(&mut exports);
+    let value = exports.remove(name);
+    let value = value.filter(|value| !value.is_empty() && !value.contains("${"));
+    Ok(value.ok_or_else(|| format!("{name} does not resolve from mios.toml"))?)
+}
+
+fn password_sign_in() -> Outcome<(String, Json)> {
+    let base = setting("MIOS_URLS_OPEN_WEBUI")?;
+    let login = || {
+        let data = mios_credentials::operator_load().ok()?.data;
+        let login = mios_credentials::surface_password("owui", &data).ok()?;
+        let email = at(&data, "identity.email")?.as_str()?.to_owned();
+        Some((email, login.value))
+    };
+    let (email, password) = login()
+        .filter(|login| !login.1.is_empty() && login.1 != mios_credentials::RANDOM_OPT_IN)
+        .ok_or("existing Open WebUI credential unavailable")?;
+    let form = [("email", email), ("password", password)];
+    let form = Json::Dict(form.map(|(k, v)| (k.into(), Json::Str(v))).into());
+    let session = request(&base, "/api/v1/auths/signin", "", Some(&form))?;
+    Ok((base, session))
+}
+
+/// The address Open WebUI asks. Its container shares this host's loopback, where SearXNG listens, so it is the SSOT's
+/// own address and not the one of the container host.
+fn searxng_query_url() -> Outcome<String> {
+    let set = std::env::var("MIOS_OWUI_SEARXNG_QUERY").unwrap_or_default();
+    if !set.trim().is_empty() {
+        return Ok(set.trim().into());
+    }
+    let endpoint = setting("MIOS_SEARCH_ENDPOINT")?;
+    Ok(endpoint.trim_end_matches('/').to_owned() + "/search?q=<query>")
+}
+
+fn request(base: &str, path: &str, token: &str, form: Option<&Json>) -> Outcome<Json> {
+    let bearer = format!("Bearer {token}");
+    let mut headers = vec![("Content-Type", "application/json")];
+    if !token.is_empty() {
+        headers.push(("Authorization", &bearer));
+    }
+    let method = if form.is_some() { "POST" } else { "GET" };
+    let body = form.map(|form| form.dumps(false, true));
+    let url = base.trim_end_matches('/').to_owned() + path;
+    let body = body.as_deref().map(str::as_bytes);
+    let answer = http(method, &url, &headers, body, Duration::from_secs(20))
+        .map_err(|_| "Open WebUI does not answer")?;
+    if !(200..300).contains(&answer.status) {
+        return Err(format!("HTTP {}", answer.status).into());
+    }
+    let text = String::from_utf8_lossy(&answer.body);
+    Ok(Json::parse(&text).map_err(|_| "Open WebUI's answer is no JSON")?)
+}
+
+/// Turns web search on and fills in what the operator has not set; returns the names of what it set, once Open WebUI
+/// shows exactly that change.
+fn apply_websearch(
+    base: &str,
+    token: &str,
+    query_url: impl FnOnce() -> Outcome<String>,
+) -> Outcome<Vec<String>> {
+    let read = || request(base, "/api/v1/retrieval/config", token, None);
+    let config = read()?;
+    let (Json::Dict(mut expected), Some(Json::Dict(mut web))) =
+        (config.clone(), config.get("web").cloned())
+    else {
+        return Err("unsupported retrieval config response".into());
+    };
+    let searxng = || Json::Str("searxng".into());
+    let mut patch = vec![
+        (
+            "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL".to_owned(),
+            Json::Bool(true),
+        ),
+        ("ENABLE_WEB_SEARCH".into(), Json::Bool(true)),
+        ("SEARXNG_QUERY_URL".into(), Json::Str(query_url()?)),
+        ("WEB_SEARCH_CONCURRENT_REQUESTS".into(), Json::Int(10)),
+        ("WEB_SEARCH_ENGINE".into(), searxng()),
+        ("WEB_SEARCH_RESULT_COUNT".into(), Json::Int(5)),
+        ("WEB_SEARCH_TRUST_ENV".into(), Json::Bool(true)),
+    ];
+    let has = |key: &str| {
+        let value = web.iter().find(|row| row.0 == key).map(|row| &row.1);
+        value.filter(|value| **value != Json::Null && value.as_str() != Some(""))
+    };
+    let own_engine = has("WEB_SEARCH_ENGINE").is_some_and(|engine| *engine != searxng());
+    patch.retain(|(key, wanted)| match key.as_str() {
+        "ENABLE_WEB_SEARCH" => has(key) != Some(wanted),
+        "SEARXNG_QUERY_URL" if own_engine => false,
+        _ => has(key).is_none(),
+    });
+    let names: Vec<_> = patch.iter().map(|row| row.0.clone()).collect();
+    if names.is_empty() {
+        return Ok(names);
+    }
+    let change = Json::Dict(vec![("web".into(), Json::Dict(patch.clone()))]);
+    request(
+        base,
+        "/api/v1/retrieval/config/update",
+        token,
+        Some(&change),
+    )?;
+    web.retain(|row| !names.contains(&row.0));
+    web.extend(patch);
+    expected.retain(|row| row.0 != "web");
+    expected.push(("web".into(), Json::Dict(web)));
+    if read()?.dumps(true, true) != Json::Dict(expected).dumps(true, true) {
+        return Err("web search update verification failed".into());
+    }
+    Ok(names)
+}
+
+// ---------------------------------------------------------------- mios-owui-apply-suggestions
+
+/// Stands in for the sqlite3 command where that is not installed: DATABASE STATEMENT.
+const SQLITE_MODULE: &str = "import sqlite3, sys
+for row in sqlite3.connect(sys.argv[1], isolation_level=None).execute(sys.argv[2]):
+    print(row[0])";
+
+fn suggestions_main(_: &[String]) -> i32 {
+    quiet_pipe();
+    let database = std::env::var("MIOS_OWUI_DB");
+    let database = database.unwrap_or_else(|_| "/var/lib/mios/open-webui/webui.db".into());
+    let (line, status) = clear_suggestions(&database).unwrap_or_else(|why| (why.to_string(), 1));
+    println!("  [mios-owui-apply-suggestions] {line}");
+    status
+}
+
+/// Open WebUI has its task model write the suggestions of each session only while none are stored.
+fn clear_suggestions(database: &str) -> Outcome<(String, i32)> {
+    if !Path::new(database).is_file() {
+        let line = format!("{database} not present yet -- skipping (OWUI hasn't bootstrapped)");
+        return Ok((line, 0));
+    }
+    let stored = sqlite(
+        database,
+        "SELECT CASE WHEN json_valid(data) THEN coalesce(json_array_length(data, '$.ui.prompt_suggestions'), 0) \
+         ELSE 'corrupt' END FROM config WHERE id = 1",
+    );
+    let (line, status) = match stored {
+        Err(why)
+            if ["id", "data"]
+                .iter()
+                .any(|c| why.to_string().contains(&format!("no such column: {c}"))) =>
+        {
+            (
+                "config schema likely changed -- no hardcoded suggestions to clear",
+                0,
+            )
+        }
+        Err(why) => return Err(why),
+        Ok(stored) => match stored.trim() {
+            "" => ("no config row yet -- nothing to clear", 0),
+            "corrupt" => ("existing config JSON is corrupt -- aborting", 1),
+            "0" => (
+                "no stale prompt_suggestions present -- OWUI is already on LLM-generated path",
+                0,
+            ),
+            count => {
+                // Only this key changes, so a setting that Open WebUI saves meanwhile is kept.
+                sqlite(
+                    database,
+                    "UPDATE config SET data = json_set(data, '$.ui.prompt_suggestions', json('[]')), \
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%f000', 'now') WHERE id = 1",
+                )?;
+                let line = format!(
+                    "cleared {count} hardcoded prompt_suggestion(s); OWUI will now generate them per session via \
+                     TASK_MODEL_EXTERNAL"
+                );
+                return Ok((line, 0));
+            }
+        },
+    };
+    Ok((line.into(), status))
+}
+
+fn sqlite(database: &str, statement: &str) -> Outcome<String> {
+    let mut shell = vec!["sqlite3", "-batch", "-bail", "-init", "/dev/null"];
+    shell.extend(["-cmd", ".timeout 5000", database, statement]);
+    let module = ["python3", "-I", "-c", SQLITE_MODULE, database, statement];
+    let done = run(&shell, Some(b""), None)
+        .or_else(|_| run(&module, Some(b""), None))
+        .map_err(|why| format!("neither sqlite3 nor python3 can be run: {why}"))?;
+    if done.code != 0 {
+        let said = String::from_utf8_lossy(&done.stderr);
+        return Err(format!("{database}: {}", sqlite_reason(&said)).into());
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+}
+
+/// The line that says why: the command shows the statement and a pointer after it, Python's traceback ends with it.
+fn sqlite_reason(said: &str) -> &str {
+    let named = |line: &&str| {
+        ["Error: ", "Parse error", "Runtime error"]
+            .iter()
+            .any(|start| line.starts_with(start))
+    };
+    let mut lines = said.trim().lines();
+    let last = lines.clone().last().unwrap_or("no message");
+    lines.find(named).unwrap_or(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Answers "METHOD path body" with `reply` and keeps every request but GET; null is a 403.
+    fn serve(
+        mut reply: impl FnMut(&str, &str) -> String + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&log);
+        std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let asked = format!("{} {}", request.method(), request.url());
+                if !asked.starts_with("GET") {
+                    kept.lock().unwrap().push(format!("{asked} {body}"));
+                }
+                let text = reply(&asked, &body);
+                let status = if text == "null" { 403 } else { 200 };
+                let answer = tiny_http::Response::from_string(text).with_status_code(status);
+                request.respond(answer).unwrap();
+            }
+        });
+        (url, log)
+    }
+
+    fn json(text: &str) -> Json {
+        Json::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_pass_reports_and_changes_what_the_python_did() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().to_str().unwrap();
+        let database = format!("{dir}/webui.db");
+        for statement in [
+            "CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT)",
+            "INSERT INTO user VALUES ('u1', 'mios@localhost', 'admin')",
+        ] {
+            sqlite(&database, statement).unwrap();
+        }
+        let (url, log) = serve(|asked, _| {
+            match asked {
+                "GET /api/config" => r#"{"features": {"auth_trusted_header": true}}"#,
+                "POST /api/v1/auths/signin" => r#"{"token": "t", "role": "admin"}"#,
+                "GET /api/v1/users/all" => {
+                    r#"[{"id": "u1", "email": "mios@localhost", "name": "k", "role": "admin"},
+                        {"id": "u2", "email": "Old@localhost", "name": "old", "role": "user"}]"#
+                }
+                "POST /api/v1/users/u2/update" => "null",
+                "GET /api/v1/auths/admin/config" => {
+                    r#"{"ENABLE_SIGNUP": false, "DEFAULT_USER_ROLE": "admin"}"#
+                }
+                _ => "{}",
+            }
+            .into()
+        });
+        let port = url.rsplit(':').next().unwrap();
+        let data = format!(
+            r#"
+            identity = {{ username = "user", email = "mios@localhost" }}
+            network.loopback = "127.0.0.1"
+            ports.open_webui_app = {port}
+            [owui.accounts]
+            enabled = true
+            email_domain = "localhost"
+            role = "user"
+            others_role = "pending"
+            default_role = "pending"
+            signin_paths = []
+            signin_secret = "{dir}/signin.env"
+            tailnet_portal_paths = []
+            people_map = "{dir}/run/people.json"
+            database = "{database}"
+            backup_dir = "{dir}/copies"
+            backups = 2"#
+        );
+        let cfg = accounts::settings(&data.parse::<toml::Table>().unwrap().into()).unwrap();
+        let ana = || accounts::Person {
+            name: "ana".into(),
+            uid: 1001,
+            is_admin: false,
+        };
+        let owner = || accounts::Person {
+            name: "user".into(),
+            uid: 1000,
+            is_admin: true,
+        };
+        let pass =
+            |cfg: &_, check| accounts_pass(cfg, check, |_| (vec![ana(), owner()], true)).unwrap();
+
+        assert_eq!(pass(&cfg, false).1, 3, "no sign-in header yet");
+        assert!(!Path::new(&cfg.people_map).exists());
+        fs::write(
+            &cfg.signin_secret,
+            "WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Signin\n",
+        )
+        .unwrap();
+        let steps = [
+            "make mios@localhost the owner's account user@localhost (its chats stay with it)",
+            "create ana@localhost (user)",
+            "give Old@localhost the role pending",
+        ];
+        let (lines, status) = pass(&cfg, true);
+        assert_eq!(
+            (lines, status),
+            (steps.map(|s| format!("would {s}")).to_vec(), 0)
+        );
+        assert_eq!(log.lock().unwrap().len(), 1, "--check only signs in");
+        assert!(!Path::new(&cfg.backup_dir).exists());
+
+        let (lines, status) = pass(&cfg, false);
+        assert_eq!(status, 5);
+        assert!(lines[0].starts_with("copied Open WebUI's database to "));
+        assert_eq!(lines[1..3], steps[..2]);
+        assert_eq!(
+            lines[3..],
+            [
+                "Open WebUI refused to give Old@localhost the role pending: 403",
+                "set DEFAULT_USER_ROLE = pending"
+            ]
+        );
+        assert_eq!(fs::read_dir(&cfg.backup_dir).unwrap().count(), 1);
+
+        // Nobody listens: a person who was disabled is still gone from the map at once.
+        let down = accounts::Settings {
+            url: "http://127.0.0.1:9".into(),
+            ..cfg
+        };
+        let (lines, status) = accounts_pass(&down, false, |_| (vec![owner()], true)).unwrap();
+        assert_eq!(status, 3);
+        assert!(lines[0].ends_with(": nothing changes until it answers"));
+        assert_eq!(accounts::read_people_map(&down.people_map).len(), 1);
+    }
+
+    #[test]
+    fn declared_people_are_listed_and_a_refused_one_is_named() {
+        let data = |text: &str| toml::Value::Table(text.parse().unwrap());
+        let config = r#"
+            identity.username = "user"
+            accounts.groups = ["video"]
+            accounts.people = { uids = [2000, 2999], targets = ["linux"], admin_groups = ["wheel"], admin_services = [], reserved_prefixes = [] }
+            tailscale.services = { portal = {} }
+        "#;
+        let users = r#"
+            [users]
+            bert = { uid = 2002, admin = true, services = ["portal"], machines = ["m1", "m9"] }
+            carl = { uid = 2003, groups = ["wheel"] }
+            fred = { uid = 2005, os = ["linux"], enabled = false }"#;
+        let (lines, status) = validate(&data(&format!("{config}{users}")));
+        assert_eq!(status, 5);
+        assert_eq!(
+            lines,
+            [
+                "bert: uid 2002, administrator, machines m1, m9, os none, services portal",
+                "fred: uid 2005, not an administrator, machines *, os linux, services none, switched off",
+                "refused [users.carl]: groups wheel make an administrator: that needs admin = true",
+            ]
+        );
+        assert_eq!(
+            validate(&data(config)),
+            (
+                vec!["mios.toml declares no person besides the owner".into()],
+                0
+            )
+        );
+        let (lines, status) = people_pass(&data(users), false).unwrap();
+        assert_eq!(status, 6);
+        assert!(lines[0].ends_with("mios.toml cannot say who the people are: nothing changes"));
+    }
+
+    /// The settings of a server that keeps what is written to it, unless `deaf`.
+    fn websearch(web: &str, deaf: bool) -> (Outcome<Vec<String>>, Vec<String>) {
+        let mut stored = json(&format!(r#"{{"TOP_K": 7, "web": {web}, "z": 1.5}}"#));
+        let (url, log) = serve(move |asked, body| {
+            if asked.ends_with("/update") && !deaf {
+                let Json::Dict(change) = json(body).get("web").unwrap().clone() else {
+                    panic!("{body}")
+                };
+                let Json::Dict(rows) = &mut stored else {
+                    unreachable!()
+                };
+                if let Json::Dict(web) = &mut rows[1].1 {
+                    web.retain(|row| !change.iter().any(|new| new.0 == row.0));
+                    web.splice(0..0, change);
+                }
+            }
+            stored.dumps(false, true)
+        });
+        let done = apply_websearch(&url, "t", || Ok("http://s/search?q=<query>".into()));
+        let log = log.lock().unwrap().clone();
+        (done, log)
+    }
+
+    #[test]
+    fn web_search_is_filled_in_around_the_operators_own_settings() {
+        let unset = r#"{"ENABLE_WEB_SEARCH": false, "WEB_SEARCH_ENGINE": "", "WEB_SEARCH_RESULT_COUNT": 3,
+            "WEB_SEARCH_CONCURRENT_REQUESTS": 0, "WEB_SEARCH_TRUST_ENV": null,
+            "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL": false}"#;
+        let (done, log) = websearch(unset, false);
+        let set = [
+            "ENABLE_WEB_SEARCH",
+            "SEARXNG_QUERY_URL",
+            "WEB_SEARCH_ENGINE",
+            "WEB_SEARCH_TRUST_ENV",
+        ];
+        assert_eq!(done.unwrap(), set);
+        assert_eq!(
+            log,
+            [
+                r#"POST /api/v1/retrieval/config/update {"web": {"ENABLE_WEB_SEARCH": true, "SEARXNG_QUERY_URL": "http://s/search?q=<query>", "WEB_SEARCH_ENGINE": "searxng", "WEB_SEARCH_TRUST_ENV": true}}"#
+            ]
+        );
+        let why = websearch(unset, true).0.unwrap_err().to_string();
+        assert_eq!(why, "web search update verification failed");
+
+        let own = unset.replace(
+            "false, \"WEB_SEARCH_ENGINE\": \"\"",
+            "true, \"WEB_SEARCH_ENGINE\": \"mine\"",
+        );
+        let (done, log) = websearch(&own.replace("null", "false"), false);
+        assert!(done.unwrap().is_empty() && log.is_empty());
+
+        let (done, log) = websearch("[]", false);
+        assert!(done.is_err() && log.is_empty());
+        let (url, _) = serve(|_, _| "null".into());
+        let refused = request(&url, "/x", "t", None).unwrap_err();
+        assert_eq!(refused.to_string(), "HTTP 403");
+    }
+
+    #[test]
+    fn only_the_stored_suggestions_are_cleared() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("webui.db");
+        let database = path.to_str().unwrap();
+        let clear = || clear_suggestions(database).unwrap();
+        assert!(clear().0.contains("not present yet"));
+        let sql = |statement: &str| sqlite(database, statement).unwrap();
+        sql("CREATE TABLE config (id INTEGER PRIMARY KEY, data JSON, updated_at DATETIME)");
+        assert_eq!(clear(), ("no config row yet -- nothing to clear".into(), 0));
+        let data =
+            r#"{"version":0,"ui":{"é":"ü","prompt_suggestions":[{"a":1},{"b":2}],"z":1.50}}"#;
+        sql(&format!(
+            "INSERT INTO config VALUES (1, '{data}', 'before')"
+        ));
+        let (line, status) = clear();
+        assert!(status == 0 && line.starts_with("cleared 2 hardcoded prompt_suggestion(s); "));
+        assert_eq!(
+            sql("SELECT data FROM config").trim(),
+            data.replace(r#"{"a":1},{"b":2}"#, "")
+        );
+        let stamp = sql("SELECT updated_at FROM config");
+        assert!(
+            chrono::NaiveDateTime::parse_from_str(stamp.trim(), "%Y-%m-%dT%H:%M:%S%.6f").is_ok()
+        );
+        assert!(clear().0.starts_with("no stale prompt_suggestions present"));
+
+        sql("UPDATE config SET data = '{nope'");
+        assert_eq!(clear().1, 1);
+        sql("ALTER TABLE config RENAME COLUMN data TO value");
+        assert!(clear().0.starts_with("config schema likely changed"));
+        sql("DROP TABLE config");
+        assert!(clear_suggestions(database).is_err());
+    }
+
+    #[test]
+    fn the_reason_is_found_in_what_either_sqlite_says() {
+        let shell = "Error: in prepare, no such column: data\n  SELECT CASE WHEN json_valid(data) THEN\n                         error here ---^\n";
+        assert_eq!(
+            sqlite_reason(shell),
+            "Error: in prepare, no such column: data"
+        );
+        let module = "Traceback (most recent call last):\n  File \"<string>\", line 2\nsqlite3.OperationalError: no such column: id\n";
+        assert_eq!(
+            sqlite_reason(module),
+            "sqlite3.OperationalError: no such column: id"
+        );
+        assert_eq!(sqlite_reason(""), "no message");
+    }
+}
