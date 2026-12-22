@@ -110,8 +110,8 @@ stage_scaffold() {
 
 stage_conform() {
     local tool="$ROOT/usr/libexec/mios/check-template-conformance" bin
-    if [ -f "$tool" ]; then
-        MIOS_STRICT="${MIOS_STRICT:-0}" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" python3 "$tool" --root "$ROOT"
+    if [ -L "$tool" ]; then
+        MIOS_STRICT="${MIOS_STRICT:-0}" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" "$ROOT/tools/lib/miosd.sh" check-template-conformance --root "$ROOT"
     else
         bin="$(find_bin mios-template-conform)" || { echo "[template-gate] FAIL: no conformance checker (python producer gone, mios-template-conform not built)" >&2; return 1; }
         "$bin" --root "$ROOT"

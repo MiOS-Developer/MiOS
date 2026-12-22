@@ -2,20 +2,14 @@
 """task_3530: `mios build` names the package and SSOT key of a missing build dependency."""
 import os
 import pathlib
+import shutil
 import subprocess
-import sys
 import tempfile
 import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOOL = ROOT / "usr/libexec/mios/mios-build-deps"
 TOML = ROOT / "usr/share/mios/mios.toml"
-
-
-def run(toml, path):
-    return subprocess.run([sys.executable, str(TOOL), str(toml)], capture_output=True, text=True,
-                          env={"PATH": path})
 
 
 class BuildDeps(unittest.TestCase):
@@ -24,6 +18,18 @@ class BuildDeps(unittest.TestCase):
         self.bin = pathlib.Path(self.tmp.name, "bin")
         self.bin.mkdir()
         self.addCleanup(self.tmp.cleanup)
+
+    def run_tool(self, toml):
+        # PATH holds only the stubs and what the runner itself calls; none of these is a build tool.
+        for n in ("dirname", "grep"):
+            (self.bin / n).symlink_to(shutil.which(n))
+        env = {n: os.environ[n] for n in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR") if n in os.environ}
+        env["PATH"] = str(self.bin)
+        r = subprocess.run([shutil.which("bash"), str(ROOT / "tools/lib/miosd.sh"), "mios-build-deps", str(toml)],
+                           capture_output=True, text=True, env=env)
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())
+        return r
 
     def stub(self, names):
         for n in names:
@@ -42,13 +48,13 @@ class BuildDeps(unittest.TestCase):
     def test_all_present_passes(self):
         d = tomllib.loads(TOML.read_text())
         self.stub(d["build"]["selfhost"]["tools"])
-        r = run(TOML, str(self.bin))
+        r = self.run_tool(TOML)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_missing_names_package_and_key(self):
         d = tomllib.loads(TOML.read_text())
         self.stub(t for t in d["build"]["selfhost"]["tools"] if t != "buildah")
-        r = run(TOML, str(self.bin))
+        r = self.run_tool(TOML)
         self.assertEqual(r.returncode, 1)
         self.assertRegex(r.stderr, r"missing build dependency: buildah \(package buildah\)")
         self.assertIn("packages.self-build.pkgs", r.stderr)
@@ -59,7 +65,7 @@ class BuildDeps(unittest.TestCase):
         scratch = pathlib.Path(self.tmp.name, "mios.toml")
         scratch.write_text(TOML.read_text().replace('"rpm-sign", "createrepo_c", "gnupg2", "buildah",',
                                                     '"rpm-sign", "createrepo_c", "gnupg2",'))
-        r = run(scratch, str(self.bin))
+        r = self.run_tool(scratch)
         self.assertEqual(r.returncode, 1)
         self.assertIn("add it", r.stderr)
 

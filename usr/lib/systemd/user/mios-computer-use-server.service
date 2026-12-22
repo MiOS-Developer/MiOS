@@ -44,7 +44,7 @@ Type=simple
 # mios-computer-use (system python3 with gi/evdev), so the venv stays minimal.
 # Falls back to a dnf python3-fastapi/python3-uvicorn + /usr/bin/python3 deploy
 # by editing this line.
-ExecStart=/usr/lib/mios/agents/.venv/bin/python3 -u /usr/libexec/mios/mios-computer-use-server
+ExecStart=/usr/libexec/mios/mios-computer-use-server
 Restart=on-failure
 RestartSec=3s
 Environment=PYTHONUNBUFFERED=1

@@ -12,15 +12,21 @@ PY_IMAGE="${MIOS_TEST_PY_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 VENV="${MIOS_TEST_VENV:-}"      # this machine's own Python libraries for PY_IMAGE, read only: /usr/lib/mios/agents/.venv
 SITE="${MIOS_TEST_SITE:-}"      # or, for a PY_IMAGE with the same Python version in another place, the venv as its user site
 ETCD_IMAGE="${MIOS_TEST_ETCD_IMAGE:-}"
+# The tools compiled into miosd: a static build runs in every image, a local debug build only with a new enough glibc.
+MIOSD=
+for bin in "${MIOS_MIOSD_BIN:-}" src/mios-rs/target/{x86_64-unknown-linux-musl/release,aarch64-unknown-linux-musl/release,release,debug}/miosd /usr/bin/miosd; do
+    [ -x "$bin" ] && { MIOSD=$(realpath "$bin"); break; }
+done
 hosts=()
 for host in ${MIOS_TEST_HOSTS:-}; do hosts+=(--add-host "${host%%=*}:${host#*=}"); done
 
-git ls-files -co --exclude-standard -z usr/lib/mios usr/share/mios usr/libexec/mios usr/share/containers/systemd tests ':!usr/share/mios/vendored' ':!usr/lib/mios/portal' |
+git ls-files -co --exclude-standard -z usr/lib/mios usr/share/mios usr/libexec/mios usr/share/containers/systemd tests tools/lib/miosd.sh ':!usr/share/mios/vendored' ':!usr/lib/mios/portal' |
   tar --null --ignore-failed-read -T - -cf - 2>/dev/null |
   podman run --name mios-test-postgres --rm -i --init --timeout "${MIOS_TEST_TIMEOUT_S:-600}" --pull never --network none \
     --read-only --image-volume ignore --user 65534:65534 --cap-drop all --security-opt no-new-privileges \
     --memory 2g --memory-swap 2g --cpus 2 --pids-limit 1000 ${VENV:+--volume "$VENV:$VENV:ro" --env "PATH=$VENV/bin:/usr/bin:/usr/sbin"} \
     ${SITE:+--volume "$SITE:$SITE:ro" --env "PYTHONUSERBASE=$SITE"} ${ETCD_IMAGE:+--mount "type=image,source=$ETCD_IMAGE,destination=/etcd"} "${hosts[@]}" \
+    ${MIOSD:+--volume "$MIOSD:/usr/bin/miosd:ro"} \
     --tmpfs /tmp:rw,exec,size=1g,mode=1777 --mount "type=image,source=$PG_IMAGE,destination=/pg" \
     --entrypoint /bin/bash "$PY_IMAGE" -c '
 set -euo pipefail

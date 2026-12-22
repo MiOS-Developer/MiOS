@@ -5,14 +5,14 @@
 # online MiOS lane hosts (Blades first, lane_tags filter, svc: names via MagicDNS). Negative controls: a status with no
 # lane hosts yields no host endpoints, a tampered token table is detected, an unknown [ports] key is refused.
 # AI-related: usr/libexec/mios/mios-nanokvm-render, usr/share/mios/mios.toml, usr/libexec/mios/mios-sync-theme
-# AI-functions: load_renderer, design_expected, panel_glass_expected, RenderTests
+# AI-functions: render, toml_text, design_expected, panel_glass_expected, RenderTests
 """Usage: python3 tests/test-nanokvm-render.py"""
 import copy
-import importlib.machinery
-import importlib.util
-import os
-import sys
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,14 +22,41 @@ sys.path.insert(0, str(TREE / "usr/lib/mios"))
 import mios_toml  # noqa: E402
 
 
-def load_renderer():
-    # MIOS_NANOKVM_RENDER: a broken copy, to show a check failing on it (two-sided).
-    path = Path(os.environ.get("MIOS_NANOKVM_RENDER") or TREE / "usr/libexec/mios/mios-nanokvm-render")
-    loader = importlib.machinery.SourceFileLoader("mios_nanokvm_render", str(path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+RENDER = [str(TREE / "tools/lib/miosd.sh"), "mios-nanokvm-render"]
+
+
+def setUpModule():
+    probe = subprocess.run([*RENDER, "--help"], capture_output=True, text=True)
+    if probe.returncode == 127:
+        raise unittest.SkipTest(probe.stderr.strip())
+
+
+class Refused(Exception):
+    """The renderer exited with an error; the text is what it wrote to stderr."""
+
+
+def toml_text(value):
+    """`value` as an inline TOML value."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{json.dumps(k, ensure_ascii=False)} = {toml_text(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(toml_text, value)) + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def render(merged, status):
+    """The config the renderer prints when `merged` is its whole SSOT and `status` the tailnet view."""
+    with tempfile.TemporaryDirectory(prefix="mios-nanokvm-test-") as tmp:
+        ssot, view = Path(tmp, "mios.toml"), Path(tmp, "status.json")
+        ssot.write_text("".join(f"{json.dumps(k)} = {toml_text(v)}\n" for k, v in merged.items()), encoding="utf-8")
+        view.write_text(json.dumps(status), encoding="utf-8")
+        absent = {f"MIOS_{layer}": str(Path(tmp, "absent", layer))
+                  for layer in ("VENDOR_TOML_D", "HOST_TOML", "HOST_TOML_D", "USER_TOML", "USER_TOML_D")}
+        done = subprocess.run([*RENDER, "--status", str(view)], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, **absent, "MIOS_VENDOR_TOML": str(ssot)})
+    if done.returncode:
+        raise Refused(done.stderr)
+    return json.loads(done.stdout)
 
 
 def design_expected(merged):
@@ -81,9 +108,8 @@ STATUS = {
 class RenderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.r = load_renderer()
         cls.merged = mios_toml.load_merged()
-        cls.cfg = cls.r.render(cls.merged, STATUS)
+        cls.cfg = render(cls.merged, STATUS)
 
     def test_design_tokens_match_language(self):
         got = self.cfg["ui"]["design"]
@@ -105,11 +131,11 @@ class RenderTests(unittest.TestCase):
     def test_negative_bad_effort_tiers_refused(self):
         bad = copy.deepcopy(self.merged)
         mios_toml.section(bad, "nanokvm.ai_mode")["ask_tool_rounds"] = {"low": 6, "high": 0}
-        with self.assertRaises(SystemExit):
-            self.r.render(bad, STATUS)
+        with self.assertRaisesRegex(Refused, r"ask_tool_rounds"):
+            render(bad, STATUS)
         bad = copy.deepcopy(self.merged)
         mios_toml.section(bad, "nanokvm.ai_mode")["access"] = "root"
-        self.assertNotIn("access", self.r.render(bad, STATUS))
+        self.assertNotIn("access", render(bad, STATUS))
 
     def test_palette_from_colors(self):
         colors = mios_toml.section(self.merged, "colors")
@@ -128,14 +154,14 @@ class RenderTests(unittest.TestCase):
 
     def test_no_lane_hosts_negative(self):
         status = {"Self": STATUS["Self"], "Peer": {}}
-        eps = self.r.render(self.merged, status)["endpoints"]
+        eps = render(self.merged, status)["endpoints"]
         self.assertEqual([e for e in eps if e.startswith("http://")], [])
 
     def test_unknown_port_key_refused(self):
         merged = copy.deepcopy(self.merged)
         merged["nanokvm"]["ai_mode"]["endpoints"] = ["no_such_port_key"]
-        with self.assertRaises(SystemExit):
-            self.r.endpoints(merged, STATUS)
+        with self.assertRaisesRegex(Refused, r"no_such_port_key"):
+            render(merged, STATUS)
 
     def test_layout_derived_from_language(self):
         lay = self.cfg["ui"]["layout"]
@@ -183,7 +209,7 @@ class RenderTests(unittest.TestCase):
         m = copy.deepcopy(self.merged)
         m["desktop"]["hyprland"]["hyprglass"]["presets"]["mios"]["blur_strength"] = 0.5
         m["desktop"]["hyprland"]["config"]["decoration"]["shadow"]["color_inactive"] = "rgba(11223344)"
-        got = self.r.render(m, STATUS)["ui"]["panel_glass"]
+        got = render(m, STATUS)["ui"]["panel_glass"]
         self.assertAlmostEqual(float(got["blur_px"]), panel_glass_expected(m)["blur_px"], places=6)
         self.assertNotAlmostEqual(float(got["blur_px"]), float(self.cfg["ui"]["panel_glass"]["blur_px"]), places=6)
         self.assertEqual(got["shadow_color"], "#11223344")
@@ -205,12 +231,12 @@ class RenderTests(unittest.TestCase):
         m = copy.deepcopy(self.merged)
         m["colors"]["cursor"] = "#00FF00"
         m["desktop"]["dock"]["capture"]["border_glow"]["period_ms"] = 900
-        got = self.r.render(m, STATUS)["ui"]["agent_glow"]
+        got = render(m, STATUS)["ui"]["agent_glow"]
         self.assertEqual(got["colors"][0], "#00FF00")
         self.assertEqual(got["period_ms"], 900)
         m["nanokvm"]["ai_mode"]["agent_glow"]["palette"] = ["cursor", "no_such_colour"]
-        with self.assertRaises(SystemExit):
-            self.r.render(m, STATUS)
+        with self.assertRaisesRegex(Refused, r"no_such_colour"):
+            render(m, STATUS)
 
     def test_portal_glass_is_the_portals_own_stylesheet(self):
         """The viewer loads the Portal's /portal/glass.css over svc:portal, so its overlays draw the Portal glass."""
@@ -221,12 +247,12 @@ class RenderTests(unittest.TestCase):
         """"" or no MagicDNS view leaves the key out (the viewer keeps its own glass); a plain-http URL is refused."""
         m = copy.deepcopy(self.merged)
         m["nanokvm"]["ai_mode"]["portal_glass"] = ""
-        self.assertNotIn("portal_glass_css", self.r.render(m, STATUS)["ui"])
+        self.assertNotIn("portal_glass_css", render(m, STATUS)["ui"])
         m["nanokvm"]["ai_mode"]["portal_glass"] = "svc:portal/portal/glass.css"
-        self.assertNotIn("portal_glass_css", self.r.render(m, dict(STATUS, MagicDNSSuffix=""))["ui"])
+        self.assertNotIn("portal_glass_css", render(m, dict(STATUS, MagicDNSSuffix=""))["ui"])
         m["nanokvm"]["ai_mode"]["portal_glass"] = "http://100.64.0.3:8700/portal/glass.css"
-        with self.assertRaises(SystemExit):
-            self.r.render(m, STATUS)
+        with self.assertRaisesRegex(Refused, r"portal_glass"):
+            render(m, STATUS)
 
     def test_terminal_shipped_nodes_are_b550_only(self):
         # X570 MiOS-DEV has no mesh sshd for mios-editor yet, so the SSOT names b550 alone
@@ -234,10 +260,9 @@ class RenderTests(unittest.TestCase):
         self.assertEqual([n["host"] for n in self.cfg["terminal"]["nodes"]], ["mios-b550"])
 
     def test_terminal_thin_client_targets_lane_nodes(self):
-        import copy
         m = copy.deepcopy(self.merged)
         m["nanokvm"]["ai_mode"]["terminal"]["nodes"] = []  # empty = auto-pick online lane hosts
-        t = self.r.render(m, STATUS)["terminal"]
+        t = render(m, STATUS)["terminal"]
         self.assertTrue(t["enabled"])
         # online lane hosts only, Blades first; never the KVM itself, never an offline node
         self.assertEqual([n["host"] for n in t["nodes"]], ["mios-b550", "mios-x570"])
@@ -249,11 +274,10 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("PRIVATE KEY", blob)
 
     def test_negative_terminal_bad_host_key_policy_refused(self):
-        import copy
         m = copy.deepcopy(self.merged)
         m["nanokvm"]["ai_mode"]["terminal"]["host_key_policy"] = "no"
-        with self.assertRaises(SystemExit):
-            self.r.render(m, STATUS)
+        with self.assertRaisesRegex(Refused, r"host_key_policy"):
+            render(m, STATUS)
 
     def test_mcp_servers_svc_address_becomes_the_tailnet_gateway(self):
         servers = self.cfg["mcp_servers"]
@@ -265,24 +289,22 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(servers[1]["url"], f"https://ai.{suffix}/mcp/computer")
 
     def test_negative_mcp_server_without_table_or_bad_address_refused(self):
-        import copy
         m = copy.deepcopy(self.merged)
         m["nanokvm"]["ai_mode"]["mcp"]["servers"] = ["ghost"]
-        with self.assertRaises(SystemExit):
-            self.r.render(m, STATUS)
+        with self.assertRaisesRegex(Refused, r"ghost"):
+            render(m, STATUS)
         m = copy.deepcopy(self.merged)
         m["nanokvm"]["ai_mode"]["mcp"]["mios"]["address"] = "http://plain/mcp"
-        with self.assertRaises(SystemExit):
-            self.r.render(m, STATUS)
+        with self.assertRaisesRegex(Refused, r"mcp\.mios"):
+            render(m, STATUS)
 
     def test_negative_mcp_svc_without_tailnet_view_is_left_out(self):
-        self.assertEqual(self.r.render(self.merged, {})["mcp_servers"], [])
+        self.assertEqual(render(self.merged, {})["mcp_servers"], [])
 
     def test_negative_terminal_disabled_renders_nothing_to_reach(self):
-        import copy
         m = copy.deepcopy(self.merged)
         m["nanokvm"]["ai_mode"]["terminal"]["enabled"] = False
-        self.assertEqual(self.r.render(m, STATUS)["terminal"], {"enabled": False})
+        self.assertEqual(render(m, STATUS)["terminal"], {"enabled": False})
 
 
 if __name__ == "__main__":

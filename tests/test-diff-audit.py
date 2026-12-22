@@ -1,29 +1,28 @@
 #!/usr/bin/env python3
-# AI-hint: Suite for the operator diff auditor (task_3213): the `mios diff audit` entry point and verb wiring, the engine's fail-closed rules (unknown path refused, unreadable ledger is an error, rejection recorded, stale decisions dropped, secrets redacted in patches), the scripted terminal session (high-risk needs a typed yes; quit/EOF write nothing) and DiffReview.qml -- statically (linked into the shell, loaded by Config.qml, calls only flags the back-end accepts) and, where cage and quickshell exist, driven for real in a headless compositor against the real back-end. Negative controls: the pre-fix path normaliser and a back-end that cannot start.
-# AI-related: usr/libexec/mios/mios-diff-audit, usr/libexec/mios/ux/diff_auditor.py, usr/share/mios/shell/components/DiffReview.qml, usr/share/mios/quickshell/Config.qml, usr/bin/mios
+# AI-hint: Suite for the operator diff auditor (task_3213): the `mios diff audit` entry point and verb wiring, the engine's fail-closed rules (unknown path refused, unreadable ledger is an error, rejection recorded, stale decisions dropped, secrets redacted in patches), the scripted terminal session (high-risk needs a typed yes; quit/EOF write nothing) and DiffReview.qml -- statically (linked into the shell, loaded by Config.qml, calls only flags the back-end accepts) and, where cage and quickshell exist, driven for real in a headless compositor against the real back-end. The back-end is compiled into miosd and is started through tools/lib/miosd.sh. Negative controls: the pre-fix path normaliser and a back-end that cannot start.
+# AI-related: tools/lib/miosd.sh, usr/libexec/mios/mios-diff-audit, usr/libexec/mios/ux/diff_auditor.py, usr/share/mios/shell/components/DiffReview.qml, usr/share/mios/quickshell/Config.qml, usr/bin/mios
 """Unit, integration and live tests of the accrued-diff auditor (CLI and Quickshell)."""
 
-import importlib.util
-import io
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-ENGINE = os.path.join(ROOT, "usr", "libexec", "mios", "ux", "diff_auditor.py")
-TOOL = os.path.join(ROOT, "usr", "libexec", "mios", "mios-diff-audit")
+MIOSD = os.path.join(ROOT, "tools", "lib", "miosd.sh")
+TOOL = [MIOSD, "mios-diff-audit"]
 QML = os.path.join(ROOT, "usr", "share", "mios", "shell", "components", "DiffReview.qml")
 QS_DIR = os.path.join(ROOT, "usr", "share", "mios", "quickshell")
 
-spec = importlib.util.spec_from_file_location("diff_auditor_under_test", ENGINE)
-auditor = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = auditor
-spec.loader.exec_module(auditor)
+
+def setUpModule():
+    probe = subprocess.run([*TOOL, "--help"], capture_output=True, text=True, timeout=60)
+    if probe.returncode == 127:
+        raise unittest.SkipTest(probe.stderr.strip())
+
 
 LEDGER = {
     "schema_version": "1.0",
@@ -59,16 +58,30 @@ class Sandbox:
         with open(self.ledger, "w", encoding="utf-8") as f:
             json.dump(ledger, f)
 
-    def engine(self, **kw):
-        return auditor.DiffAuditorEngine(ledger_path=self.ledger, staged_out=self.staged, root=self.dir, **kw)
-
     def argv(self, *args):
         # `mios diff audit ...` passes the subcommand first; the sandbox paths follow it.
         sub, rest = (["audit"], args[1:]) if args[:1] == ("audit",) else ([], args)
-        return [sys.executable, TOOL, *sub, "--ledger", self.ledger, "--staged-out", self.staged, "--root", self.dir, *rest]
+        return [*TOOL, *sub, "--ledger", self.ledger, "--staged-out", self.staged, "--root", self.dir, *rest]
 
-    def run(self, *args):
-        return subprocess.run(self.argv(*args), capture_output=True, text=True, timeout=60)
+    def run(self, *args, stdin=""):
+        return subprocess.run(self.argv(*args), capture_output=True, text=True, timeout=60, input=stdin)
+
+    def json(self, *args):
+        """The JSON reply of a call that must succeed."""
+        result = self.run(*args, "--json")
+        if result.returncode != 0:
+            raise AssertionError(f"{args} exited {result.returncode}: {result.stdout}{result.stderr}")
+        return json.loads(result.stdout)
+
+    def decide(self, *args):
+        return self.json(*args)["staged_manifest"]
+
+    def decisions(self):
+        """The earlier decisions that still stand."""
+        return {e["path"]: e["audit_state"] for e in self.json("--list")["entries"] if e["audit_state"] != "pending"}
+
+    def patch(self, path):
+        return self.json("--show", path)
 
     def staged_manifest(self):
         with open(self.staged, "r", encoding="utf-8") as f:
@@ -84,32 +97,23 @@ class SandboxCase(unittest.TestCase):
         self.addCleanup(self.box.close)
 
 
-def scripted(answers):
-    """An input() that plays the given answers, then behaves like a closed terminal."""
-    queue = list(answers)
-
-    def ask(_prompt):
-        if not queue:
-            raise EOFError
-        return queue.pop(0)
-
-    return ask
-
-
 class TestEngine(SandboxCase):
+    def assert_unknown(self, paths, *args):
+        result = self.box.run(*args, "--json")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["unknown_paths"], paths)
+
     def test_review_order_is_high_risk_first_and_all_pending(self):
-        entries = self.box.engine().review_entries()
+        entries = self.box.json("--list")["entries"]
         self.assertEqual([e["risk"] for e in entries], ["high-risk", "review", "safe", "safe"])
         self.assertEqual({e["audit_state"] for e in entries}, {"pending"})
 
     def test_unknown_path_is_refused_and_nothing_is_written(self):
-        with self.assertRaises(auditor.UnknownPathError) as ctx:
-            self.box.engine().process_decisions(approve_paths=["etc/skel/.bashrc", "usr/bin/not-accrued"])
-        self.assertEqual(ctx.exception.paths, ["usr/bin/not-accrued"])
+        self.assert_unknown(["usr/bin/not-accrued"], "--approve", "etc/skel/.bashrc", "usr/bin/not-accrued")
         self.assertFalse(os.path.exists(self.box.staged))
 
     def test_dotted_path_is_matched(self):
-        manifest = self.box.engine().process_decisions(approve_paths=["./.config/mios/theme.toml"])
+        manifest = self.box.decide("--approve", "./.config/mios/theme.toml")
         self.assertEqual([d["path"] for d in manifest["approved_diffs"]], [".config/mios/theme.toml"])
 
     def test_negative_control_old_normaliser_loses_the_dotted_path(self):
@@ -117,58 +121,59 @@ class TestEngine(SandboxCase):
         # so the same approval named a path that is not in the ledger and was silently dropped.
         old = "./.config/mios/theme.toml".replace("\\", "/").lstrip("./").lstrip("/")
         self.assertNotIn(old, {e["path"] for e in LEDGER["entries"]})
-        self.assertIn(auditor.normalize_path("./.config/mios/theme.toml"), {e["path"] for e in LEDGER["entries"]})
+        self.assert_unknown([old], "--approve", old)
 
     def test_rejection_alone_is_recorded_and_not_bake_ready(self):
-        manifest = self.box.engine().process_decisions(reject_paths=["etc/pam.d/system-auth"])
+        manifest = self.box.decide("--reject", "etc/pam.d/system-auth")
         self.assertFalse(manifest["bake_ready"])
         self.assertEqual([d["path"] for d in self.box.staged_manifest()["rejected_diffs"]], ["etc/pam.d/system-auth"])
 
     def test_rejection_wins_over_approval(self):
-        manifest = self.box.engine().process_decisions(approve_all=True, reject_paths=["etc/pam.d/system-auth"])
+        manifest = self.box.decide("--approve-all", "--reject", "etc/pam.d/system-auth")
         self.assertNotIn("etc/pam.d/system-auth", [d["path"] for d in manifest["approved_diffs"]])
         self.assertEqual(manifest["total_rejected"], 1)
 
     def test_approve_safe_never_approves_other_tiers(self):
-        manifest = self.box.engine().process_decisions(approve_safe=True)
+        manifest = self.box.decide("--approve-safe")
         self.assertEqual({d["risk"] for d in manifest["approved_diffs"]}, {"safe"})
         self.assertEqual(manifest["total_pending"], 2)
 
     def test_dry_run_writes_nothing(self):
-        self.box.engine(dry_run=True).process_decisions(approve_all=True)
+        self.box.decide("--approve-all", "--dry-run")
         self.assertFalse(os.path.exists(self.box.staged))
 
     def test_prior_decision_is_dropped_when_the_diff_was_observed_again(self):
-        self.box.engine().process_decisions(approve_paths=["etc/skel/.bashrc"], reject_paths=["srv/x.conf"])
-        self.assertEqual(self.box.engine().prior_decisions(), {"etc/skel/.bashrc": "approved", "srv/x.conf": "rejected"})
+        self.box.decide("--approve", "etc/skel/.bashrc", "--reject", "srv/x.conf")
+        self.assertEqual(self.box.decisions(), {"etc/skel/.bashrc": "approved", "srv/x.conf": "rejected"})
         changed = json.loads(json.dumps(LEDGER))
         changed["entries"][0]["last_observed"] = "t2"   # the approved file changed after the approval
         self.box.write_ledger(changed)
-        self.assertEqual(self.box.engine().prior_decisions(), {"srv/x.conf": "rejected"})
+        self.assertEqual(self.box.decisions(), {"srv/x.conf": "rejected"})
 
     def test_keep_prior_keeps_only_what_this_call_does_not_decide(self):
-        self.box.engine().process_decisions(approve_paths=["etc/skel/.bashrc"], reject_paths=["srv/x.conf"])
-        manifest = self.box.engine().process_decisions(approve_paths=["srv/x.conf"], keep_prior=True)
+        self.box.decide("--approve", "etc/skel/.bashrc", "--reject", "srv/x.conf")
+        manifest = self.box.decide("--approve", "srv/x.conf", "--keep-prior")
         self.assertEqual(sorted(d["path"] for d in manifest["approved_diffs"]), ["etc/skel/.bashrc", "srv/x.conf"])
-        without = self.box.engine().process_decisions(approve_paths=["srv/x.conf"])
+        without = self.box.decide("--approve", "srv/x.conf")
         self.assertEqual([d["path"] for d in without["approved_diffs"]], ["srv/x.conf"])
 
     def test_reset_withdraws_every_decision(self):
-        self.box.engine().process_decisions(approve_all=True)
-        self.assertTrue(self.box.engine().reset()["removed"])
+        self.box.decide("--approve-all")
+        self.assertTrue(self.box.json("--reset")["reset"]["removed"])
         self.assertFalse(os.path.exists(self.box.staged))
-        self.assertEqual(self.box.engine().prior_decisions(), {})
+        self.assertEqual(self.box.decisions(), {})
 
     def test_unreadable_ledger_is_an_error_not_an_empty_review(self):
         with open(self.box.ledger, "w", encoding="utf-8") as f:
             f.write("{ not json")
-        with self.assertRaises(RuntimeError):
-            self.box.engine().list_entries()
+        result = self.box.run("--list", "--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["status"], "error")
         os.remove(self.box.ledger)
-        self.assertEqual(self.box.engine().list_entries(), [])   # absent: nothing accrued yet
+        self.assertEqual(self.box.json("--list")["entries"], [])   # absent: nothing accrued yet
 
     def test_patch_is_redacted(self):
-        patch = self.box.engine().entry_patch("etc/skel/.bashrc")
+        patch = self.box.patch("etc/skel/.bashrc")
         self.assertTrue(patch["available"])
         self.assertIn('+alias ll="ls -l"', patch["patch"])
         self.assertNotIn("hunter2", patch["patch"])
@@ -183,7 +188,7 @@ class TestEngine(SandboxCase):
         os.makedirs(os.path.dirname(target))
         with open(target, "w", encoding="utf-8") as f:
             f.write("[wifi-security]\nkey-mgmt=wpa-psk\npsk=correct horse battery\n")
-        patch = self.box.engine().entry_patch(rel)["patch"]
+        patch = self.box.patch(rel)["patch"]
         self.assertNotIn("correct horse", patch)
         self.assertIn("key-mgmt=wpa-psk", patch)
 
@@ -194,7 +199,7 @@ class TestEngine(SandboxCase):
         subprocess.run(git + ["commit", "-q", "-m", "init"], check=True)
         with open(os.path.join(self.box.dir, "etc/pam.d/system-auth"), "a", encoding="utf-8") as f:
             f.write("auth sufficient pam_rootok.so\n")
-        patch = self.box.engine().entry_patch("etc/pam.d/system-auth")["patch"]
+        patch = self.box.patch("etc/pam.d/system-auth")["patch"]
         self.assertIn("+auth sufficient pam_rootok.so", patch)
         self.assertNotIn("+auth required pam_permit.so", patch)   # unchanged line is context, not an addition
 
@@ -202,22 +207,21 @@ class TestEngine(SandboxCase):
         with open(os.path.join(self.box.dir, "secret.txt"), "w", encoding="utf-8") as f:
             f.write("not accrued\n")
         for path in ("secret.txt", "../../etc/shadow", "/etc/shadow"):
-            with self.assertRaises(auditor.UnknownPathError):
-                self.box.engine().entry_patch(path)
+            self.assert_unknown([path.lstrip("/")], "--show", path)
 
     def test_binary_file_has_no_patch(self):
         with open(os.path.join(self.box.dir, "srv/x.conf"), "wb") as f:
             f.write(b"\x00\x01\x02")
-        patch = self.box.engine().entry_patch("srv/x.conf")
+        patch = self.box.patch("srv/x.conf")
         self.assertFalse(patch["available"])
         self.assertEqual(patch["reason"], "binary file")
 
 
 class TestInteractiveSession(SandboxCase):
-    def session(self, answers, **kw):
-        out = io.StringIO()
-        rc = auditor.interactive_session(self.box.engine(**kw), input_fn=scripted(answers), out=out)
-        return rc, out.getvalue()
+    def session(self, answers):
+        """A review that is given these answers, then a closed terminal."""
+        result = self.box.run("--interactive", stdin="".join(f"{answer}\n" for answer in answers))
+        return result.returncode, result.stdout
 
     def test_full_review_stages_the_decisions(self):
         # order: pam (high-risk), srv/x.conf (review), .config (safe), .bashrc (safe)
@@ -257,7 +261,7 @@ class TestInteractiveSession(SandboxCase):
         self.assertFalse(os.path.exists(self.box.staged))   # no decision made
 
     def test_skip_keeps_and_undecide_withdraws_an_earlier_decision(self):
-        self.box.engine().process_decisions(approve_paths=["etc/skel/.bashrc"], reject_paths=["srv/x.conf"])
+        self.box.decide("--approve", "etc/skel/.bashrc", "--reject", "srv/x.conf")
         rc, text = self.session(["s", "u", "s", "s", "y"])   # srv/x.conf back to pending, .bashrc kept
         self.assertEqual(rc, 0, text)
         manifest = self.box.staged_manifest()
@@ -281,7 +285,7 @@ class TestCli(SandboxCase):
 
     def test_subcommand_is_optional_and_unknown_one_is_refused(self):
         self.assertEqual(self.box.run("--list").returncode, 0)
-        bogus = subprocess.run([sys.executable, TOOL, "bake"], capture_output=True, text=True, timeout=60)
+        bogus = subprocess.run([*TOOL, "bake"], capture_output=True, text=True, timeout=60)
         self.assertEqual(bogus.returncode, 2)
         self.assertIn("unknown subcommand", bogus.stderr)
 
@@ -317,13 +321,15 @@ class TestCli(SandboxCase):
             source = f.read()
         self.assertRegex(source, r'"diff":\s*\["/usr/libexec/mios/mios-diff-audit"\]')
         self.assertIn("mios diff audit", source)
-        self.assertTrue(os.access(TOOL, os.X_OK), "mios-diff-audit must be executable")
+        link = os.path.join(ROOT, "usr", "libexec", "mios", "mios-diff-audit")
+        self.assertEqual(os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link))),
+                         os.path.join(ROOT, "usr", "bin", "miosd"), "mios-diff-audit must start miosd")
 
 
 def cli_flags():
     """Every long option the back-end's parser accepts."""
-    with open(ENGINE, "r", encoding="utf-8") as f:
-        return set(re.findall(r'"(--[a-z][a-z-]*)"', f.read()))
+    text = subprocess.run([*TOOL, "--help"], capture_output=True, text=True, timeout=60, check=True).stdout
+    return {flag for line in re.findall(r"^  (-.*)", text, re.M) for flag in re.findall(r"--[a-z][a-z-]*", line.split("  ")[0])}
 
 
 class TestQuickshellComponent(unittest.TestCase):
@@ -367,7 +373,7 @@ ShellRoot {
     DiffReview {
         id: r
         backend: Quickshell.env("PROBE_BAD") ? ["/nonexistent/mios-diff-audit"]
-            : [Quickshell.env("PROBE_PYTHON"), Quickshell.env("PROBE_TOOL"), "--ledger", root.st + "/ledger.json",
+            : [Quickshell.env("PROBE_MIOSD"), "mios-diff-audit", "--ledger", root.st + "/ledger.json",
                "--staged-out", root.st + "/staged.json", "--root", root.st]
     }
     Process { id: out; onRunningChanged: if (!running && root.step >= 5) Qt.quit() }
@@ -418,7 +424,7 @@ class TestQuickshellLive(SandboxCase):
             f.write(HARNESS)
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE")}
         env.update(WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman",
-                   PROBE_STATE=self.box.dir, PROBE_TOOL=TOOL, PROBE_PYTHON=sys.executable)
+                   PROBE_STATE=self.box.dir, PROBE_MIOSD=MIOSD)
         if bad:
             env["PROBE_BAD"] = "1"
         try:

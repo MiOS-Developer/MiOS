@@ -255,6 +255,25 @@ mod tests {
     }
 
     #[test]
+    fn a_thousand_records_are_archived_smaller_than_they_were() {
+        let temp = tempfile::tempdir().unwrap();
+        let lines: Vec<_> = (0..1000)
+            .map(|i| {
+                let stamp = 1787830000000000_i64 + i;
+                let bus = i % 16;
+                format!(r#"{{"MESSAGE": "PCIe link error: Correctable error detected on bus {bus}", "PRIORITY": "3", "__REALTIME_TIMESTAMP": "{stamp}", "_PID": "0"}}"#)
+            })
+            .collect();
+        let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+        let (records, errors) = parse(&lines).unwrap();
+        assert_eq!(errors, 1000);
+        let report = compact(&records, &temp.path().join("x.parquet"), false).unwrap();
+        assert_eq!(report.get("records_count"), Some(&Json::Int(1000)));
+        let bytes = |name| int(report.get(name), 0).unwrap();
+        assert!((1..bytes("raw_bytes")).contains(&bytes("parquet_bytes")));
+    }
+
+    #[test]
     fn unusable_directories_and_arguments_are_refused() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let run = |args: &[&str]| main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());

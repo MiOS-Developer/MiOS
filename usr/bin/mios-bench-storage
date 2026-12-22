@@ -16,4 +16,4 @@ if [[ ! -f "$BENCH_BIN" ]]; then
     exit 1
 fi
 
-exec /usr/bin/python3 "$BENCH_BIN" "$@"
+exec "$BENCH_BIN" "$@"

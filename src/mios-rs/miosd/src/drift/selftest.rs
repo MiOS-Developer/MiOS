@@ -2,6 +2,7 @@
 // AI-related: tests/drift-gate-negatives.sh, .github/workflows/mios-ci.yml
 
 use super::{Check, DriftCtx, Verdict};
+use std::collections::BTreeSet;
 
 pub struct NegativeTestCoverageCheck;
 impl Check for NegativeTestCoverageCheck {
@@ -9,11 +10,84 @@ impl Check for NegativeTestCoverageCheck {
         "check_negative_test_coverage"
     }
     fn describe(&self) -> &'static str {
-        "Assert every registered check has a corresponding test in drift-gate-negatives.sh"
+        "Assert every defined check has a negative test in drift-gate-negatives.sh or an exemption"
     }
     fn run(&self, ctx: &DriftCtx) -> Verdict {
-        super::audit::native(ctx, "mios-gate", &["negative-coverage"])
+        super::audit::verdict(negative_coverage(ctx))
     }
+}
+
+const CHECKS_SH: &str = "automation/98-drift-checks.sh";
+const NEGATIVES_SH: &str = "tests/drift-gate-negatives.sh";
+const EXEMPT: &str = "testing.negative_coverage_exempt";
+
+/// The required set is every check DEFINED in the gate script, not only those main()
+/// dispatches: a check nobody calls yet must not dodge its negative test.
+fn negative_coverage(ctx: &DriftCtx) -> super::audit::Audit {
+    let read = |path: &str| {
+        std::fs::read(ctx.root.join(path))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(|e| format!("{path}: {e}"))
+    };
+    let names = |pattern: &str, text: &str| -> Result<BTreeSet<String>, String> {
+        let pattern = regex::Regex::new(pattern).map_err(|e| e.to_string())?;
+        Ok(pattern
+            .captures_iter(text)
+            .filter_map(|c| c.get(1).map(|m| m.as_str().to_owned()))
+            .collect())
+    };
+    let covered = names(r"(check_[a-z0-9_]+)\b", &read(NEGATIVES_SH)?)?;
+    let defined = names(
+        r"(?m)^(check_[a-z0-9_]+)\(\)\s*\{",
+        &read(CHECKS_SH)?.replace('\r', "\n"),
+    )?;
+    let doc = super::audit::ssot(ctx)?;
+    let register = super::audit::at(&doc, EXEMPT).ok();
+    let exempt: BTreeSet<String> = match register.and_then(|r| r.get("exempt")) {
+        Some(_) => super::audit::strings(&doc, &format!("{EXEMPT}.exempt"))?
+            .into_iter()
+            .collect(),
+        None => BTreeSet::new(),
+    };
+
+    let mut errors = Vec::new();
+    if defined.is_empty() {
+        errors.push(format!(
+            "no check_*() definitions found in {CHECKS_SH}; an empty required set proves nothing"
+        ));
+    }
+    match register
+        .and_then(|r| r.get("max_exempt"))
+        .and_then(toml::Value::as_integer)
+    {
+        None => errors.push(format!(
+            "[{EXEMPT}].max_exempt is missing; the exemption roster needs a shrink-only ceiling"
+        )),
+        Some(ceiling) if i64::try_from(exempt.len()).map_or(true, |held| held > ceiling) => errors
+            .push(format!(
+            "exemption roster holds {} checks, above its shrink-only ceiling max_exempt={ceiling}",
+            exempt.len()
+        )),
+        Some(_) => {}
+    }
+    for check in exempt.difference(&defined) {
+        errors.push(format!(
+            "exempt entry '{check}' is not a defined check; remove it from the roster"
+        ));
+    }
+    for check in &defined {
+        if !exempt.contains(check) && !covered.contains(check) {
+            errors.push(format!(
+                "Required check '{check}' has no negative test in {NEGATIVES_SH} and is not exempt"
+            ));
+        }
+    }
+    // An empty required set already has its own finding above.
+    super::audit::finish(
+        defined.len().max(1),
+        errors,
+        "defined drift checks with a negative test or an exemption",
+    )
 }
 
 pub struct SoftModeNotCommittedCheck;
@@ -203,43 +277,44 @@ set -eu
         }
     }
 
-    /// `mios-gate negative-coverage` is a native tool. A stand-in at the
-    /// checkout path the resolver tries for the fixture root accepts only
-    /// `negative-coverage --root <root>`, records that it ran, and fails when a
-    /// planted uncovered check is present -- the tool's exit contract.
-    #[cfg(unix)]
     #[test]
-    fn negative_test_coverage_maps_native_exit_both_ways() {
-        use std::os::unix::fs::PermissionsExt;
+    fn every_defined_check_needs_a_negative_test_or_an_exemption() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let rel = "tools/native/target/release/mios-gate";
-        put(
-            root,
-            rel,
-            "#!/bin/sh\n\
-             if [ \"$#\" -ne 3 ] || [ \"$1\" != negative-coverage ] || [ \"$2\" != --root ]; then echo \"unexpected arguments: $*\" >&2; exit 64; fi\n\
-             : > \"$3/.fake-ran\"\n\
-             if [ -e \"$3/uncovered\" ]; then echo 'check_planted: no negative test'; exit 1; fi\n\
-             echo 'negative-coverage: 2 check(s) covered'\n",
-        );
-        std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut ctx = DriftCtx::new(root.into(), false);
-        ctx.tool_dir = Some(root.join("tools/native/target/release"));
-        let verdict = NegativeTestCoverageCheck.run(&ctx);
-        assert!(
-            root.join(".fake-ran").exists(),
-            "fixture tool shadowed (MIOS_GATE_BIN / MIOS_NATIVE_BIN_DIR or a built tool?): {verdict:?}"
-        );
-        assert!(
-            matches!(verdict, Verdict::Pass(ref t) if t.contains("2 check(s) covered")),
-            "{verdict:?}"
-        );
-        put(root, "uncovered", "x\n");
-        let verdict = NegativeTestCoverageCheck.run(&ctx);
-        assert!(
-            matches!(verdict, Verdict::Fail(ref t) if t.contains("check_planted: no negative test")),
-            "{verdict:?}"
-        );
+        let defs = "check_alpha() {\n  :\n}\ncheck_beta()  {\n  :\n}\nmain() {\n  _run_check check_alpha\n}\n";
+        let roster = |max: &str, exempt: &str| {
+            format!("[testing.negative_coverage_exempt]\n{max}exempt = [{exempt}]\n")
+        };
+        let run = |checks: &str, negatives: &str, toml: &str| {
+            put(root, CHECKS_SH, checks);
+            put(root, NEGATIVES_SH, negatives);
+            put(root, "usr/share/mios/mios.toml", toml);
+            NegativeTestCoverageCheck.run(&DriftCtx::new(root.into(), false))
+        };
+        let one = "max_exempt = 1\n";
+        for (negatives, exempt) in [
+            ("check_alpha\ncheck_beta\n", ""),
+            ("check_alpha\n", "\"check_beta\""),
+        ] {
+            let verdict = run(defs, negatives, &roster(one, exempt));
+            assert!(
+                matches!(verdict, Verdict::Pass(ref t) if t.contains("2 subject")),
+                "{verdict:?}"
+            );
+        }
+        let both = "\"check_alpha\", \"check_beta\"";
+        for (checks, negatives, toml, want) in [
+            // check_beta is defined but never dispatched, and check_beta_x is another name.
+            (defs, "check_alpha\ncheck_beta_x\n", roster(one, ""), "Required check 'check_beta' has no negative test in tests/drift-gate-negatives.sh and is not exempt"),
+            (defs, "", roster(one, both), "exemption roster holds 2 checks, above its shrink-only ceiling max_exempt=1"),
+            (defs, "check_alpha check_beta", roster("", ""), "[testing.negative_coverage_exempt].max_exempt is missing; the exemption roster needs a shrink-only ceiling"),
+            (defs, "check_alpha check_beta", roster(one, "\"check_gone\""), "exempt entry 'check_gone' is not a defined check; remove it from the roster"),
+            ("echo\n", "check_alpha\n", roster(one, ""), "no check_*() definitions found in automation/98-drift-checks.sh; an empty required set proves nothing"),
+        ] {
+            let verdict = run(checks, negatives, &toml);
+            assert!(matches!(verdict, Verdict::Fail(ref t) if t == want), "{want}: {verdict:?}");
+        }
+        std::fs::remove_file(root.join(NEGATIVES_SH)).unwrap();
+        assert!(!passes(&NegativeTestCoverageCheck, root));
     }
 }

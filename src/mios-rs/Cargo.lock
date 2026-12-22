@@ -2934,6 +2934,7 @@ name = "mios-gate"
 version = "0.3.0"
 dependencies = [
  "flate2",
+ "glob",
  "mios-aiplane-lint",
  "mios-ascii-sweep",
  "mios-build",
@@ -3037,8 +3038,10 @@ dependencies = [
  "libc",
  "miette 5.10.0",
  "mios-ssot-walk",
+ "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "shlex 2.0.1",
  "tempfile",
  "thiserror 1.0.69",
