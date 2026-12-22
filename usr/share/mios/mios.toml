@@ -90,6 +90,7 @@ root = [
   "mios-registry-config.service",
   "mios-sigpolicy-firstboot.service",
   "mios-userdb-render.service",
+  "mios-sign-in-helper@.service",
   "mios-stateful-backup-pgvector.service",
   "mios-stateful-backup-forge.service",
 ]
@@ -235,6 +236,7 @@ legacy_root = [
 "mios-registry-config.service" = "Writes the registry mirror and pull-retry drop-ins under /etc/containers, the root-owned configuration every container engine on the host reads."
 "mios-sigpolicy-firstboot.service" = "Runs bootc switch --enforce-container-sigpolicy once on the booted image; bootc changes the deployment only as root."
 "mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
+"mios-sign-in-helper@.service" = "ADR-0033: answers a lock screen or VNC server that runs as the person; it reads PAM's root-only TOTP code file and reaches the Portal's root-only sign-in socket, both root's alone. One answer per connection, only for the caller's own account (SO_PEERCRED) and only after that account's right password; no network, ProtectSystem=strict, capabilities bounded to CAP_DAC_READ_SEARCH. Its socket ships disabled."
 "mios-diff-snapshot.service" = "Reads root-only files under /etc/mios and the root-owned git tree at / during shutdown; it keeps only CAP_DAC_READ_SEARCH and writes only under /var/lib/mios."
 "k3s.service" = "Kubelet and embedded etcd mount volumes, create network namespaces and manage cgroups; cannot run unprivileged."
 "mios-stateful-backup-pgvector.service" = "Archives the root-owned pgvector dump directory and prunes the root-owned snapshot store under /var/lib/mios; an unprivileged account cannot read either."
@@ -2692,6 +2694,15 @@ CREATE TABLE IF NOT EXISTS desktop_dock_pins (
     pins         text NOT NULL CHECK (octet_length(pins) <= 8385)
 );
 GRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;
+-- ADR-0033 D2: one TOTP secret per person for all machines, kept here with the password hashes and copied to each
+-- machine's Portal store (`mios-credential apply second_factor`) only while [security.sign_in].mode is not "off". Every
+-- machine's root can read it, as it can read the hashes; it never goes into mios.toml.
+CREATE TABLE IF NOT EXISTS second_factor (
+    name   text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,
+    secret text NOT NULL CHECK (secret ~ '^[A-Z2-7]{16,128}$'),
+    since  double precision NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
 '''
 
 [shared_login.settings]   # postgresql.conf
@@ -5703,10 +5714,36 @@ paths = [
 # operator-set value, ttyd its own login, and none returns to a default. ssh keeps one managed
 # block of the login's authorized_keys equal to the operator tier's [auth].existing_ssh_key;
 # ssh_ca keeps [ssh.ca].ca_file equal to the vendor/host [ssh.ca].public_key (or removes it).
+# second_factor (ADR-0033 D2) copies the one code app per person from the shared login database into PAM's root-only
+# code files; it does nothing while [security.sign_in].mode is "off".
 [security.credential_apply]
-surfaces = ["portal", "forge", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
+surfaces = ["portal", "forge", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust", "second_factor"]
 retry_backoff_s     = 300   # a failed surface backs off, doubling to retry_backoff_max_s
 retry_backoff_max_s = 86400
+
+# [security.sign_in] -- ADR-0033 D2/D3: a sign-in needs the password AND a second factor: the FIDO2 key touched on this
+# machine, a code of the owner's authenticator app, or the owner's yes on another MiOS screen (ApprovalPrompt.qml).
+# Vendor and host tiers only (no user tier, no Portal save): `mios-credential sign-in render` builds the PAM substack
+# mios-second-factor and points the listed services' stacks (greetd, login, hyprlock, cockpit, mios-rdp, wayvnc,
+# mios-remote-login) at it, and the Portal asks the same for "portal". mode: "off" (vendor default) leaves every stack as
+# it is and the Portal asks the password alone; "dry-run" asks for the second factor, lets in anyway and logs "this
+# sign-in would have been refused"; "on" refuses. Only the owner switches a machine on, one machine at a time, with an
+# SSH session open, after `systemctl enable --now mios-sign-in.socket mios-sign-in-helper.socket` and a restart of
+# mios-agent-pipe.service (both sockets ship disabled). "on" also needs pam_u2f / pam_google_authenticator and
+# pam_mios_approve.so (usr/lib/mios/pam/pam_mios_approve.c) installed, and hyprlock's placeholder_text = $PAMPROMPT so
+# its code question shows. system-auth, password-auth, sudo and sshd never change; SSH keeps public keys only
+# (ssh_password = true is refused until it is built).
+[security.sign_in]
+mode       = "off"               # off | dry-run | on, per machine, host tier
+services   = ["login", "greetd", "hyprlock", "cockpit", "mios-rdp", "wayvnc", "mios-remote-login", "portal"]
+methods    = ["fido2", "totp", "approval"]
+ssh_password = false
+approval_timeout_s = 60          # how long a sign-in waits for a yes on another screen
+approval_max_pending = 3         # waiting requests per source
+approval_without_number = true   # RDP/VNC clients show no text: ask the other screens without a number
+notify_connections = true        # remote connections show on the owner's other screens (while mode is not "off")
+totp = { digits = 6, period_s = 30, window = 1 }
+fido2 = { origin = "pam://mios", user_presence = true, pin = false }
 
 # [security.operator_tier] -- the ONLY keys root code (mios-credential apply,
 # mios-tailscale-sync, mios-vpn-killswitch) takes from the operator's user tier, a
@@ -29010,6 +29047,7 @@ unit = [
     "tests/test-portal-settings.py",
     "tests/test-portal-terminal-init.py",
     "tests/test-credential-ssot.py",
+    "tests/test-sign-in-pam.py",
     "tests/test-build-github-secret.py",
     "tests/test-windows-credential-pure-render.py",
     "tests/test-windows-login-credential.py",
@@ -31790,6 +31828,68 @@ Service = 'mios-agent-pipe.service'
 
 [units."mios-agent-pipe.socket".Install]
 WantedBy = 'sockets.target'
+
+# ADR-0033: the Portal's root-only sign-in socket, and the small root helper for sign-ins that run as the person. Both
+# ship disabled ([security.sign_in].mode = "off"); the owner enables them before switching a machine to dry-run or on.
+[units."mios-sign-in.socket".Unit]
+comment = "# AI-hint: ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here and `mios-credential apply second_factor` asks the Portal to copy the code apps; only root can connect, and the module refuses a socket or folder anyone else could have made. Disabled by default; mios-agent-pipe.service takes it at its next start once enabled.\n# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service"
+Description = "'MiOS' sign-in approvals (root only)"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+
+[units."mios-sign-in.socket".Socket]
+ListenStream = "/run/mios-sign-in/sign-in.sock"
+SocketUser = "root"
+SocketGroup = "root"
+SocketMode = "0600"
+DirectoryMode = "0700"
+Service = "mios-agent-pipe.service"
+
+[units."mios-sign-in.socket".Install]
+WantedBy = "sockets.target"
+
+[units."mios-sign-in-helper.socket".Unit]
+comment = "# AI-hint: ADR-0033: the root helper's socket for sign-ins that run as the person (hyprlock, wayvnc). Everybody may connect; mios-sign-in-helper answers each caller only for its own account and only with its right password. The folder is root's, so nobody else can put a socket there. Disabled by default.\n# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper@.service, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py"
+Description = "'MiOS' sign-in helper for lock screens and VNC"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+
+[units."mios-sign-in-helper.socket".Socket]
+ListenStream = "/run/mios-sign-in-person/helper.sock"
+SocketUser = "root"
+SocketGroup = "root"
+SocketMode = "0666"
+DirectoryMode = "0755"
+Accept = "yes"
+MaxConnections = "16"
+MaxConnectionsPerSource = "4"
+
+[units."mios-sign-in-helper.socket".Install]
+WantedBy = "sockets.target"
+
+[units."mios-sign-in-helper@.service".Unit]
+comment = "# AI-hint: ADR-0033: one answer of the sign-in helper per connection (Accept=yes): a code or an approval for the caller's own account. Root, because PAM's code file and the Portal's socket are root's alone; it writes only its own state folder.\n# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper.socket"
+Description = "'MiOS' sign-in helper (one answer)"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+CollectMode = "inactive-or-failed"
+
+[units."mios-sign-in-helper@.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-sign-in-helper"
+StandardInput = "socket"
+StandardOutput = "journal"
+StandardError = "journal"
+User = "root"
+StateDirectory = "mios/sign-in-helper"
+StateDirectoryMode = "0700"
+RuntimeMaxSec = "900"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+PrivateNetwork = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+ProtectKernelTunables = "yes"
+ProtectControlGroups = "yes"
+RestrictAddressFamilies = "AF_UNIX"
+CapabilityBoundingSet = "CAP_DAC_READ_SEARCH"
 
 # The IDE's port. A socket of its own: if something else holds the port, only the IDE is missing and not the Portal.
 [units."mios-ide-web.socket".Unit]
@@ -38181,6 +38281,15 @@ enable = true
 
 [units."mios-self-heal.service"]
 enable = true
+
+[units."mios-sign-in.socket"]
+enable = false
+preset_comment = '''
+# ADR-0033 sign-in second factor: off until the owner switches [security.sign_in].mode on a machine.
+'''
+
+[units."mios-sign-in-helper.socket"]
+enable = false
 
 [units."mios-ssh-ca.service"]
 enable = true
