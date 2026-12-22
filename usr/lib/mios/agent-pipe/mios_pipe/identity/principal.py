@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Callable, Optional, Tuple
 
@@ -149,10 +150,16 @@ def _passport_kid() -> str:
     except Exception:
         return f"{PASSPORT_AGENT_NAME}-v1"
 
+# The names `mios-passport provision` accepts. A name becomes a directory under
+# PASSPORT_KEY_DIR, and callers send it, so "/" and "." must never reach the path.
+_AGENT_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+
 def _passport_load_public(agent: str) -> Any:
     """Resolve an agent's public key. Filesystem first; the
     agent_keypair row as the offline fallback so a verifier
     without filesystem access can still validate."""
+    if not _AGENT_NAME_RE.fullmatch(agent):
+        return None
     if agent in _passport_pub_cache:
         return _passport_pub_cache[agent]
     try:

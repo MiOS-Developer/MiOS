@@ -275,6 +275,7 @@ if (Test-Path $buildModuleDir) {
 }
 
 Import-Module (Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1') -Force -DisableNameChecking -ErrorAction Stop
+$script:MiosTomlSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'automation\lib\MiOS.Toml.psm1'))   # compiled into the elevated worker
 $script:_MiosTomlCache = @{}
 function Resolve-MiosTomlLayers {
     if ($script:_MiosTomlCache.ContainsKey('_layers')) { return $script:_MiosTomlCache['_layers'] }
@@ -5166,6 +5167,93 @@ function Register-MiosLanPortProxyRefresh {
     Write-Log "portproxy refresh: $($want.Path)$($want.Name) keeps the forwards of $($want.Ports -join ',') on the MiOS-DEV VM address (every 5 minutes, as SYSTEM)"
 }
 
+function Update-MiosTetherMetric {
+    # Body of the SYSTEM tether task: gives every USB phone network (Android NCM/RNDIS, iPhone) the interface metric
+    # Metric, so Windows, and a mirrored MiOS-DEV with it, keeps Wi-Fi or a wired link as the default route. The phone's
+    # network and its ADB interface stay usable. Matched by driver, as 30-mios-tether-metric.conf does on Linux.
+    param([Parameter(Mandatory)][int]$Metric)
+    $changed = @(); $failed = @()
+    foreach ($nic in @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceDescription -match '^(UsbNcm Host Device|Remote NDIS|Apple Mobile Device Ethernet)' })) {
+        foreach ($if in @(Get-NetIPInterface -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue)) {
+            if ([string]$if.AutomaticMetric -eq 'Disabled' -and [int]$if.InterfaceMetric -eq $Metric) { continue }
+            try {
+                Set-NetIPInterface -InterfaceIndex $nic.ifIndex -AddressFamily $if.AddressFamily -InterfaceMetric $Metric -ErrorAction Stop
+                $changed += "$($nic.Name) $($if.AddressFamily)"
+            } catch { $failed += "$($nic.Name) $($if.AddressFamily)" }
+        }
+    }
+    $status = if ($failed.Count) { 'failed' } elseif ($changed.Count) { 'changed' } else { 'current' }
+    return [pscustomobject]@{ Status = $status; Changed = $changed; Failed = $failed }
+}
+
+function Get-MiosTetherMetricTask {
+    # The tether task this build keeps for one account. Metric 0 ([wsl2].tether_route_metric off or invalid) means none.
+    param([Parameter(Mandatory)][string]$OperatorSid)
+    $metric = 0
+    if (-not [int]::TryParse([string](Get-MiosTomlValue -Section 'wsl2' -Key 'tether_route_metric' -Default 0), [ref]$metric) -or $metric -lt 0 -or $metric -gt 9999) { $metric = 0 }
+    $script = ("function Update-MiosTetherMetric {$((Get-Item 'function:Update-MiosTetherMetric').ScriptBlock.ToString())}`n" +
+        "`$r = Update-MiosTetherMetric -Metric $metric`nexit [int](`$r.Status -eq 'failed')`n").Replace("`r`n", "`n")
+    [pscustomobject]@{
+        Path = '\MiOS\'; Name = 'MiOS-Tether-Metric'; Metric = $metric
+        Execute = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        Argument = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+        # Event 10000: a network connected. It fires when a phone is plugged in, whatever port or adapter instance it gets.
+        Subscription = '<QueryList><Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational"><Select Path="Microsoft-Windows-NetworkProfile/Operational">*[System[EventID=10000]]</Select></Query></QueryList>'
+        Sddl = "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$OperatorSid)"
+    }
+}
+
+function New-MiosEventTrigger {
+    # New-ScheduledTaskTrigger has no event trigger.
+    param([Parameter(Mandatory)][string]$Subscription)
+    $class = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+    New-CimInstance -CimClass $class -ClientOnly -Property @{ Enabled = $true; Subscription = $Subscription }
+}
+
+function Test-MiosWifiKept {
+    # Whether Windows keeps Wi-Fi beside an Ethernet link. By default it drops Wi-Fi once traffic falls, and a USB phone
+    # counts as Ethernet, so the route metric alone leaves the phone as the only connection.
+    0 -eq (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy' -Name fMinimizeConnections -ErrorAction SilentlyContinue).fMinimizeConnections
+}
+
+function Set-MiosWifiKept {
+    param([Parameter(Mandatory)][bool]$Keep)
+    if ((Test-MiosWifiKept) -eq $Keep) { return }
+    $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy'
+    if ($Keep) {
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force -ErrorAction Stop | Out-Null }
+        New-ItemProperty -Path $key -Name fMinimizeConnections -PropertyType DWord -Value 0 -Force -ErrorAction Stop | Out-Null
+    } else { Remove-ItemProperty -Path $key -Name fMinimizeConnections -ErrorAction Stop }
+    & gpupdate.exe /target:computer /force 2>&1 | Out-Null
+    Write-Log "tether metric: Windows $(if ($Keep) { 'keeps Wi-Fi connected beside a USB phone or wired link' } else { 'default Wi-Fi handling restored' })"
+}
+
+function Register-MiosTetherMetric {
+    # Update-MiosTetherMetric as a SYSTEM task at startup and at each network connection, and once now.
+    param([Parameter(Mandatory)][string]$OperatorSid)
+    if ($OperatorSid -notmatch '^S-1-5-21(-[0-9]+){4}$') { throw "tether metric: '$OperatorSid' is not an account SID" }
+    $want = Get-MiosTetherMetricTask -OperatorSid $OperatorSid
+    if (-not $want.Metric) {
+        # The policy is MiOS's only where its task is, so an operator's own setting stays.
+        if (Get-ScheduledTask -TaskPath $want.Path -TaskName $want.Name -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskPath $want.Path -TaskName $want.Name -Confirm:$false -ErrorAction Stop
+            Write-Log "tether metric: removed $($want.Path)$($want.Name) ([wsl2].tether_route_metric is off)"
+            Set-MiosWifiKept -Keep $false
+        }
+        return
+    }
+    $task = New-ScheduledTask -Action (New-ScheduledTaskAction -Execute $want.Execute -Argument $want.Argument) `
+        -Trigger @((New-ScheduledTaskTrigger -AtStartup), (New-MiosEventTrigger -Subscription $want.Subscription)) `
+        -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest) `
+        -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances Queue -ExecutionTimeLimit (New-TimeSpan -Minutes 2)) `
+        -Description "MiOS (mios-bootstrap): keeps USB phone networks at route metric $($want.Metric), below Wi-Fi and wired links"
+    $task.SecurityDescriptor = $want.Sddl
+    Register-ScheduledTask -TaskPath $want.Path -TaskName $want.Name -InputObject $task -Force -ErrorAction Stop | Out-Null
+    $r = Update-MiosTetherMetric -Metric $want.Metric
+    Write-Log "tether metric: $($want.Path)$($want.Name) keeps USB phone networks at metric $($want.Metric) (now: $($r.Status))"
+    Set-MiosWifiKept -Keep $true
+}
+
 function Get-MiosLanExposureDrift {
     # Read-only: each change Set-MiosLanFirewallRules, Set-MiosLanPortProxy and Register-MiosLanPortProxyRefresh would
     # make here, one line per difference, against the plan they apply. All three read back without elevation, so
@@ -5248,6 +5336,16 @@ function Get-MiosLanExposureDrift {
             $drift.Add('register the portproxy refresh task')
         }
     } elseif ($task) { $drift.Add('remove the portproxy refresh task') }
+    # Tether task: this build's exact command line while [wsl2].tether_route_metric is on, absent otherwise.
+    $tether = Get-MiosTetherMetricTask -OperatorSid (Get-MiosTokenSid)
+    $task = Get-ScheduledTask -TaskPath $tether.Path -TaskName $tether.Name -ErrorAction SilentlyContinue
+    if ($tether.Metric) {
+        if (-not $task -or @($task.Actions).Count -ne 1 -or [string]$task.Actions[0].Execute -ne $tether.Execute -or
+            [string]$task.Actions[0].Arguments -cne $tether.Argument -or [string]$task.Principal.UserId -notin @('SYSTEM', 'S-1-5-18')) {
+            $drift.Add('register the USB tether metric task')
+        }
+        if (-not (Test-MiosWifiKept)) { $drift.Add('keep Wi-Fi connected beside a USB phone or wired link') }
+    } elseif ($task) { $drift.Add('remove the USB tether metric task') }
     return $drift.ToArray()
 }
 
@@ -5324,6 +5422,7 @@ function Invoke-MiosLanExposureRequest {
     Set-MiosLanPortProxy -WslAddress $address
     if (-not $OperatorSid) { Log-Warn 'portproxy refresh: the originating account is unknown; the forwards are not kept current between builds'; return }
     try { Register-MiosLanPortProxyRefresh -OperatorSid $OperatorSid } catch { Log-Warn "portproxy refresh: $($_.Exception.Message)" }
+    try { Register-MiosTetherMetric -OperatorSid $OperatorSid } catch { Log-Warn "tether metric: $($_.Exception.Message)" }
 }
 
 function ConvertTo-MiosLanExposureReply {
@@ -5369,19 +5468,26 @@ function Invoke-MiosLanExposureWorker {
 function Get-MiosLanExposureWorkerScript {
     # The elevated Phase-4 worker: only these fixed functions of this script, compiled from its source by the AST, the
     # shape of Get-MiOS.ps1's machine worker. This script's top level never runs elevated; the worker's log lines
-    # return in its reply.
-    param([Parameter(Mandatory)][string]$Source)
+    # return in its reply. The mios.toml reader comes from TomlSource (automation\lib\MiOS.Toml.psm1), its one home.
+    param([Parameter(Mandatory)][string]$Source, [string]$TomlSource = $script:MiosTomlSource)
     $tokens = $null; $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseInput($Source, [ref]$tokens, [ref]$errors)
     if ($errors.Count) { throw 'Cannot prepare the exposure worker from an invalid build-mios.ps1 source.' }
-    $names = @('Resolve-MiosTomlLayers', 'Get-MiosTomlValue', 'Get-MiosVendorTomlValue', 'Get-MiosSsotPort', 'ConvertTo-MiosNetworkPrefix',
+    $names = @('Resolve-MiosTomlLayers', 'Get-MiosVendorTomlValue', 'Get-MiosSsotPort', 'ConvertTo-MiosNetworkPrefix',
         'Test-MiosPrefixWithin', 'Resolve-MiosWslNetworkingMode', 'Get-MiosLanExposurePlan', 'Get-MiosVendorPortSet',
         'Resolve-MiosBuilderDistribution', 'Resolve-MiosWslVmAddress', 'Set-MiosLanFirewallRules', 'Set-MiosLanPortProxy',
         'Update-MiosLanPortProxyTarget', 'Get-MiosLanPortProxyRefreshTask', 'Register-MiosLanPortProxyRefresh',
+        'Update-MiosTetherMetric', 'Get-MiosTetherMetricTask', 'New-MiosEventTrigger', 'Test-MiosWifiKept', 'Set-MiosWifiKept', 'Register-MiosTetherMetric',
         'Test-MiosWslNatAddress', 'Test-MiosLanExposureLayerText', 'Initialize-MiosPipePeerApi', 'Read-MiosPipeLine',
         'Invoke-MiosLanExposureRequest', 'ConvertTo-MiosLanExposureReply', 'Invoke-MiosLanExposureWorker')
     $functions = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names }, $true))
     foreach ($name in $names) { if (@($functions | Where-Object { $_.Name -eq $name }).Count -ne 1) { throw "Missing or duplicate exposure worker function: $name" } }
+    $tomlNames = @('Set-MiosTomlLayerProvider', 'Get-MiosTomlLayers', 'Get-MiosTomlValue', 'Get-MiosTomlValueFromLayers')
+    $tomlAst = [Management.Automation.Language.Parser]::ParseInput([string]$TomlSource, [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw 'Cannot prepare the exposure worker from an invalid MiOS.Toml.psm1 source.' }
+    $reader = @($tomlAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $tomlNames }, $true))
+    foreach ($name in $tomlNames) { if (@($reader | Where-Object { $_.Name -eq $name }).Count -ne 1) { throw "Missing or duplicate exposure worker function: $name" } }
+    $functions = $reader + $functions
     $shims = @'
 $script:MiosWorkerLines = New-Object System.Collections.Generic.List[object]
 function Write-Log { param([string]$M, [string]$L = 'INFO') $script:MiosWorkerLines.Add([pscustomobject]@{ L = $L; M = $M }) }
@@ -5391,6 +5497,7 @@ function Log-Warn([string]$T) { Write-Log $T 'WARN' }
 '@
     return "param([string]`$PipeName, [int]`$OriginProcessId)`r`n`$ErrorActionPreference = 'Stop'`r`n" + $shims + "`r`n" +
         (($functions | ForEach-Object { $_.Extent.Text }) -join "`r`n") +
+        "`r`nSet-MiosTomlLayerProvider { Resolve-MiosTomlLayers }" +
         "`r`nInvoke-MiosLanExposureWorker -PipeName `$PipeName -OriginProcessId `$OriginProcessId`r`n"
 }
 
@@ -5502,6 +5609,7 @@ function Invoke-MiosLanExposure {
         try { Set-MiosLanFirewallRules } catch { Log-Warn "Set-MiosLanFirewallRules: $($_.Exception.Message)" }
         try { Set-MiosLanPortProxy -WslAddress $address } catch { Log-Warn "Set-MiosLanPortProxy: $($_.Exception.Message)" }
         try { Register-MiosLanPortProxyRefresh -OperatorSid (Get-MiosTokenSid) } catch { Log-Warn "portproxy refresh: $($_.Exception.Message)" }
+        try { Register-MiosTetherMetric -OperatorSid (Get-MiosTokenSid) } catch { Log-Warn "tether metric: $($_.Exception.Message)" }
         return
     }
     $null = Invoke-MiosElevatedLanExposure -WslAddress $address
