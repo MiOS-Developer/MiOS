@@ -1,301 +1,301 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:29:17Z ===
-Package "python3-3.15.3-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
-Package "openssl-devel-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libffi-devel-3.5.2-3.fc45.x86_64" is already installed.
-Package "mingw64-gcc-16.2.1-3.fc45.x86_64" is already installed.
-Package "mingw64-crt-14.0.0-3.fc45.noarch" is already installed.
-Package "mingw64-headers-14.0.0-2.fc45.noarch" is already installed.
-Package "clang-23.1.8-2.fc45.x86_64" is already installed.
-Package "lld-23.1.8-2.fc45.x86_64" is already installed.
-Package "rpm-sign-6.1.0-1.fc45.x86_64" is already installed.
-Package "createrepo_c-1.2.6-1.fc45.x86_64" is already installed.
-Package "gnupg2-2.4.9-18.fc45.x86_64" is already installed.
-Package "buildah-2:1.46.1-1.fc45.x86_64" is already installed.
-Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
-Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
-Package "ostree-2026.4-1.fc45.x86_64" is already installed.
-Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
-Package "bootupd-0.4.0-1.fc45.x86_64" is already installed.
-Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
-Package "crun-1.31-1.fc45.x86_64" is already installed.
-Package "netavark-2:2.1.0-1.fc45.x86_64" is already installed.
-Package "aardvark-dns-2:2.1.0-1.fc45.x86_64" is already installed.
-Package "slirp4netns-1.3.1-5.fc45.x86_64" is already installed.
-Package "passt-0^20261002.gcba3570-1.fc45.x86_64" is already installed.
-Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
-Package "shadow-utils-2:4.20.0-2.fc45.x86_64" is already installed.
-Package "util-linux-2.42.4-1.fc45.x86_64" is already installed.
-Package "procps-ng-4.0.6-2.fc45.x86_64" is already installed.
-Package "sudo-1.9.17-18.p2.fc45.x86_64" is already installed.
-Package "coreutils-9.11-6.fc45.x86_64" is already installed.
-Package "bash-5.3.15-2.fc45.x86_64" is already installed.
-Package "dnf5-5.4.10.0-1.fc45.x86_64" is already installed.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "git-lfs-3.7.1-6.fc45.x86_64" is already installed.
-Package "gh-2.104.0-1.fc45.x86_64" is already installed.
-Package "curl-8.21.0-9.fc45.x86_64" is already installed.
-Package "ca-certificates-2026.2.92_v9.0.319-2.fc45.noarch" is already installed.
-Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
-Package "findutils-1:4.11.0-2.fc45.x86_64" is already installed.
-Package "grep-3.12-4.fc45.x86_64" is already installed.
-Package "sed-4.10-2.fc45.x86_64" is already installed.
-Package "gawk-5.4.1-1.fc45.x86_64" is already installed.
-Package "diffutils-3.12-6.fc45.x86_64" is already installed.
-Package "patch-2.8.1-1.fc45.x86_64" is already installed.
-Package "tar-2:1.35-10.fc45.x86_64" is already installed.
-Package "gzip-1.14-4.fc45.x86_64" is already installed.
-Package "bzip2-1.0.8-24.fc45.x86_64" is already installed.
-Package "xz-1:5.8.3-2.fc45.x86_64" is already installed.
-Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
-Package "unzip-6.0-71.fc45.x86_64" is already installed.
-Package "zip-3.0-46.fc45.x86_64" is already installed.
-Package "cpio-2.15-10.fc45.x86_64" is already installed.
-Package "jq-1.8.2-5.fc45.x86_64" is already installed.
-Package "yq-4.53.3-2.fc45.x86_64" is already installed.
-Package "qemu-img-2:11.1.3-1.fc45.x86_64" is already installed.
-Package "squashfs-tools-4.7.4-2.fc45.x86_64" is already installed.
-Package "attr-2.6.0-2.fc45.x86_64" is already installed.
-Package "just-1.59.0-1.fc45.x86_64" is already installed.
-Package "python3-pillow-12.3.0-8.fc45.x86_64" is already installed.
-Package "ShellCheck-0.11.0-5.fc45.x86_64" is already installed.
-Package "python3-pytest-9.1.1-1.fc45.noarch" is already installed.
-Package "python3-jsonschema-4.26.0-10.fc45.noarch" is already installed.
-Package "python3-pyyaml-6.0.3-6.fc45.x86_64" is already installed.
-Package "python3-pyflakes-3.1.0-11.fc45.noarch" is already installed.
-Package "python3-cryptography-50.0.0-1.fc45.x86_64" is already installed.
-Package "python3-aiohttp-3.14.3-7.fc45.x86_64" is already installed.
-Package "python3-pydantic-2.13.5-4.fc45.noarch" is already installed.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:30:47Z ===
+ udisks2-btrfs                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 603.3 KiB
+   replacing udisks2-btrfs                 x86_64 0:2.11.2-1.fc45                         fedora            594.9 KiB
+ udisks2-iscsi                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 615.6 KiB
+   replacing udisks2-iscsi                 x86_64 0:2.11.2-1.fc45                         fedora            607.2 KiB
+ udisks2-lvm2                              x86_64 0:2.12.0-1.fc45                         fedora-45-updates 664.6 KiB
+   replacing udisks2-lvm2                  x86_64 0:2.11.2-1.fc45                         fedora            656.0 KiB
+ vim-data                                  noarch 2:9.2.1514-1.fc45                       fedora-45-updates  10.2 KiB
+   replacing vim-data                      noarch 2:9.2.1302-3.fc45                       <unknown>          10.2 KiB
+ vim-minimal                               x86_64 2:9.2.1514-1.fc45                       fedora-45-updates   1.8 MiB
+   replacing vim-minimal                   x86_64 2:9.2.1302-3.fc45                       <unknown>           1.8 MiB
+ which                                     x86_64 0:2.26-1.fc45                           fedora-45-updates  83.4 KiB
+   replacing which                         x86_64 0:2.25-2.fc45                           <unknown>          83.6 KiB
 
-Nothing to do.
-warn: It looks like you have an existing installation of Rust at:
-warn: /usr/sbin
-warn: This could mean one of the following:
-warn: - You have already installed rustup: you can quit the installer right now.
-warn: - You haven't installed rustup yet, but have Rust installed from elsewhere.
-warn: In the latter case, rustup can coexist with and adopt your existing Rust.
-warn: To adopt, please reply `yes`, or set RUSTUP_INIT_SKIP_PATH_CHECK to yes,
-warn: or pass `-y` to ignore all ignorable checks, then follow the instructions at:
-warn: <https://rust-lang.github.io/rustup/installation/already-installed-rust.html>
-error: cannot install while Rust is installed
-warn: continuing (because the -y flag is set and the error is ignorable)
-warn: it looks like you have an existing rustup settings file at:
-warn: /usr/lib/mios/rustup/settings.toml
-info: profile set to minimal
-info: default host tuple is x86_64-unknown-linux-gnu
-warn: Updating existing toolchain, profile choice will be ignored
-info: syncing channel updates for stable-x86_64-unknown-linux-gnu
-info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
-info: component clippy is up to date
-info: component llvm-tools is up to date
-info: component rust-std for target x86_64-unknown-linux-musl is up to date
-info: component rustfmt is up to date
-info: default toolchain set to stable-x86_64-unknown-linux-gnu
+Transaction Summary:
+ Upgrading:         63 packages
+ Replacing:         63 packages
 
-  stable-x86_64-unknown-linux-gnu unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
-
-
-Rust is installed now. Great!
-
-To get started you need Cargo's bin directory (/usr/lib/mios/cargo/bin) in your
-PATH
-environment variable. This has not been done automatically.
-
-To configure your current shell, you need to source
-the corresponding env file under /usr/lib/mios/cargo.
-
-Consider running the right command for your shell (note the leading DOT):
-. "/usr/lib/mios/cargo/env" # For sh/ash/dash/pdksh
-cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
-CC_x86_64-unknown-linux-gnu = None
-cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
-CC_x86_64_unknown_linux_gnu = None
-cargo:rerun-if-env-changed=HOST_CC
-HOST_CC = None
-cargo:rerun-if-env-changed=CC
-CC = None
-cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
-cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
-CRATE_CC_NO_DEFAULTS = None
-cargo:rerun-if-env-changed=CFLAGS
-CFLAGS = None
-cargo:rerun-if-env-changed=HOST_CFLAGS
-HOST_CFLAGS = None
-cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
-CFLAGS_x86_64_unknown_linux_gnu = None
-cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
-CFLAGS_x86_64-unknown-linux-gnu = None
-[55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
-[build] MIOS_IDENTITY_USERNAME=mios
-[build] MIOS_IDENTITY_HOSTNAME=user
-[build] MIOS_AI_MODEL=granite4.1:8b
-[build] MIOS_AI_EMBED_MODEL=nomic-embed-text
-[build] MIOS_BAKE_BOUND_IMAGES=0
-[mios-gen sync] 1/41 [index.untracked]
-[mios-gen sync] registered intent-to-add: usr/share/mios/flatpak-list
-[mios-gen sync] 2/41 [metrics.ceiling]
-[mios-gen sync] 3/41 [ports.projection]
-[mios-gen sync] 4/41 [globals.projection]
-[mios-gen sync] 5/41 [agent-interaction.projection]
-[mios-gen sync] 6/41 [ide-agents.catalog]
-[mios-gen sync] 7/41 [host-tuning.projection]
-[mios-gen sync] 8/41 [flatpak-overrides.projection]
-[mios-gen sync] 9/41 [hyprland.projection]
-[mios-gen sync] 10/41 [desktop.projection]
-[mios-gen sync] 11/41 [manpages.projection]
-[mios-gen sync] 12/41 [dotfiles.projection]
-[mios-gen sync] 13/41 [portal.projection]
-[mios-gen sync] 14/41 [wsl.reference]
-[mios-gen sync] 15/41 [llamacpp.light-tiers]
-[mios-gen sync] 16/41 [k3s.workloads]
-[mios-gen sync] 17/41 [k3s.tailscale-frontdoors]
-[mios-gen sync] 18/41 [udev.usb-storage]
-[mios-gen sync] 19/41 [firewalld.streaming]
-[mios-gen sync] 20/41 [chrony.projection]
-[mios-gen sync] 21/41 [nut.projection]
-[mios-gen sync] 22/41 [quadlets.projection]
-[mios-gen sync] 23/41 [names.registry]
-[mios-gen sync] 24/41 [topology.matrix]
-[mios-gen sync] 25/41 [atlas.projection]
-[mios-gen sync] 26/41 [indexes.projection]
-[mios-gen sync] 27/41 [boundaries.manifest]
-[mios-gen sync] 28/41 [workspace.manifest]
-[mios-gen sync] 29/41 [deployment.projection]
-[mios-gen sync] 30/41 [security.policy]
-[mios-gen sync] 31/41 [artifacts.prompt]
-[mios-gen sync] 32/41 [toolchain.pin]
-[mios-gen sync] 33/41 [ai.config]
-[mios-gen sync] 34/41 [env.baseline]
-[mios-gen sync] 35/41 [agents.projection]
-[mios-gen sync] 36/41 [ai.manifests]
-[mios-gen sync] 37/41 [ai.verb-catalog]
-[mios-gen sync] 38/41 [ai.surface]
-[mios-gen sync] 39/41 [ai.metadata]
-[mios-gen sync] 40/41 [corpus.ledger]
-[mios-gen sync] 41/41 [skills.archive]
-[mios-gen sync] completed 41 declared stages
-[01-system-files-overlay] STEP Rootfs-native overlay
-[01-system-files-overlay] OK Staged /usr/share/mios/VERSION -> $
-[01-system-files-overlay] OK Staged /usr/share/pixmaps/mios.png and /usr/share/icons/hicolor/256x256/apps/mios.png
-[01-system-files-overlay] Stage 1: overlay usr
-[01-system-files-overlay] Stage 3: overlay etc
-[01-system-files-overlay] OK Stage 3a: force-installed /etc/wsl.conf
-[01-system-files-overlay] OK Stage 3a: force-installed /usr/lib/wsl.conf reference
-[01-system-files-overlay] Stage 5b: deploy .dotfiles to /usr/share/mios/dotfiles and /etc/skel
-[01-system-files-overlay] STEP Normalize systemd file permissions
-[01-system-files-overlay] STEP Normalize udev/tmpfiles/sysusers/modprobe permissions
-[miosd] LBI: bound bootc-image-builder.image (/usr/share/containers/systemd/bootc-image-builder.image)
-[miosd] LBI: bound cockpit-ws.container (/usr/share/containers/systemd/cockpit-ws.container)
-[miosd] LBI: bound mios-adguard.container (/usr/share/containers/systemd/mios-adguard.container)
-[miosd] LBI: bound mios-agent-bridge.container (/usr/share/containers/systemd/mios-agent-bridge.container)
-[miosd] LBI: bound mios-cpu-node.container (/usr/share/containers/systemd/mios-cpu-node.container)
-[miosd] LBI: bound mios-enforcer.container (/usr/share/containers/systemd/mios-enforcer.container)
-[miosd] LBI: bound mios-forge.container (/usr/share/containers/systemd/mios-forge.container)
-[miosd] LBI: bound mios-forgejo-runner.container (/usr/share/containers/systemd/mios-forgejo-runner.container)
-[miosd] LBI: bound mios-guacamole.container (/usr/share/containers/systemd/mios-guacamole.container)
-[miosd] LBI: bound mios-guacd.container (/usr/share/containers/systemd/mios-guacd.container)
-[miosd] LBI: bound mios-headscale.container (/usr/share/containers/systemd/mios-headscale.container)
-[miosd] LBI: bound mios-k3s.container (/usr/share/containers/systemd/mios-k3s.container)
-[miosd] LBI: bound mios-llm-heavy.container (/usr/share/containers/systemd/mios-llm-heavy.container)
-[miosd] LBI: bound mios-llm-heavy.image (/usr/share/containers/systemd/mios-llm-heavy.image)
-[miosd] LBI: bound mios-llm-igpu.container (/usr/share/containers/systemd/mios-llm-igpu.container)
-[miosd] LBI: bound mios-llm-light.container (/usr/share/containers/systemd/mios-llm-light.container)
-[miosd] LBI: bound mios-llm-worker@.container (/usr/share/containers/systemd/mios-llm-worker@.container)
-[miosd] LBI: bound mios-login-db.container (/usr/share/containers/systemd/mios-login-db.container)
-[miosd] LBI: bound mios-login-vote.container (/usr/share/containers/systemd/mios-login-vote.container)
-[miosd] LBI: mios-micro.image (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: bound mios-node-container.container (/usr/share/containers/systemd/mios-node-container.container)
-[miosd] LBI: bound mios-open-webui.container (/usr/share/containers/systemd/mios-open-webui.container)
-[miosd] LBI: bound mios-otelcol.container (/usr/share/containers/systemd/mios-otelcol.container)
-[miosd] LBI: bound mios-pgvector.container (/usr/share/containers/systemd/mios-pgvector.container)
-[miosd] LBI: bound mios-piper.container (/usr/share/containers/systemd/mios-piper.container)
-[miosd] LBI: bound mios-pxe-hub.container (/usr/share/containers/systemd/mios-pxe-hub.container)
-[miosd] LBI: bound mios-radosgw.container (/usr/share/containers/systemd/mios-radosgw.container)
-[miosd] LBI: bound mios-searxng.container (/usr/share/containers/systemd/mios-searxng.container)
-[miosd] LBI: mios-webtools-crawl4ai.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-webtools-firecrawl-api.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-webtools-firecrawl-worker.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: bound mios-webtools-redis.container (/usr/share/containers/systemd/mios-webtools-redis.container)
-[miosd] LBI: bound mios-whisper.container (/usr/share/containers/systemd/mios-whisper.container)
-[miosd] LBI: mios-coderun-sandbox@.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-ide.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-microvm-krun@.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: bound mios-sunshine.container (/usr/share/containers/systemd/users/mios-sunshine.container)
-[miosd] LBI: stripped git-tracking .gitkeep
-[01-system-files-overlay] OK LBI binding completed via miosd
-[01-system-files-overlay] STEP Pathing compatibility symlinks
-[01-system-files-overlay] OK Path: created /home -> /var/home symlink
-[01-system-files-overlay] Set executable bit on /usr/libexec/mios/*
-[01-system-files-overlay] STEP Relabel overlaid files
-[01-system-files-overlay] OK Overlay complete
-[packages.sh] Installing 'mcp' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:18:06 ago on 2026-12-22 02:10:51.
-Repositories loaded.
-Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
-Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
-Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
-Package "python3.12-3.12.16-2.fc45.x86_64" is already installed.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "ripgrep-15.2.0-1.fc45.x86_64" is already installed.
-Package "curl-8.21.0-9.fc45.x86_64" is already installed.
-Package "tar-2:1.35-10.fc45.x86_64" is already installed.
-Package "gzip-1.14-4.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "bash-5.3.15-2.fc45.x86_64" is already installed.
-Package "coreutils-9.11-6.fc45.x86_64" is already installed.
-Package "python3.13-3.13.18-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
-Package "oh-my-posh-30.5.0-1.fc45.x86_64" is already installed.
-Package "btop-1.4.7-2.fc45.x86_64" is already installed.
-Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
-Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
-Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
-Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
-
-Nothing to do.
-Looking in links: /tmp/build/usr/share/mios/vendored/wheels
-Processing ./tmp/build/usr/share/mios/vendored/wheels/mcp-2.1.1-py3-none-any.whl
-Processing ./tmp/build/usr/share/mios/vendored/wheels/uvicorn-0.52.4-py3-none-any.whl
-Processing ./tmp/build/usr/share/mios/vendored/wheels/openai-2.54.0-py3-none-any.whl
-Processing ./tmp/build/usr/share/mios/vendored/wheels/anyio-4.14.2-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/httpx2-2.12.0-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/jsonschema-4.26.0-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/mcp_types-2.1.1-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/opentelemetry_api-1.46.2-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/pydantic-2.13.4-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/pyjwt-2.15.1-py3-none-any.whl (from pyjwt[crypto]>=2.10.1->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/python_multipart-0.0.32-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/sse_starlette-3.4.8-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/starlette-1.6.0-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/typing_extensions-4.16.0-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/typing_inspection-0.4.4-py3-none-any.whl (from mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/click-8.4.2-py3-none-any.whl (from uvicorn)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/h11-0.16.0-py3-none-any.whl (from uvicorn)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/distro-1.9.0-py3-none-any.whl (from openai)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/httpx-0.28.1-py3-none-any.whl (from openai)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/jiter-0.16.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (from openai)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/sniffio-1.3.1-py3-none-any.whl (from openai)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/tqdm-4.70.0-py3-none-any.whl (from openai)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/idna-3.19-py3-none-any.whl (from anyio>=4.9->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/certifi-2026.7.22-py3-none-any.whl (from httpx<1,>=0.23.0->openai)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/httpcore-1.0.9-py3-none-any.whl (from httpx<1,>=0.23.0->openai)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/annotated_types-0.8.0-py3-none-any.whl (from pydantic>=2.12.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/pydantic_core-2.46.4-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (from pydantic>=2.12.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/httpcore2-2.12.0-py3-none-any.whl (from httpx2>=2.5.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/truststore-0.10.4-py3-none-any.whl (from httpx2>=2.5.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/attrs-26.1.0-py3-none-any.whl (from jsonschema>=4.20.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/jsonschema_specifications-2025.9.1-py3-none-any.whl (from jsonschema>=4.20.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/referencing-0.37.0-py3-none-any.whl (from jsonschema>=4.20.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/rpds_py-2026.6.3-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (from jsonschema>=4.20.0->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/cryptography-50.0.1-cp311-abi3-manylinux_2_28_x86_64.whl (from pyjwt[crypto]>=2.10.1->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/cffi-2.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (from cryptography>=3.4.0->pyjwt[crypto]>=2.10.1->mcp)
-Processing ./tmp/build/usr/share/mios/vendored/wheels/pycparser-3.0-py3-none-any.whl (from cffi>=2.0.0->cryptography>=3.4.0->pyjwt[crypto]>=2.10.1->mcp)
-Installing collected packages: typing-extensions, truststore, tqdm, sniffio, rpds-py, python-multipart, pyjwt, pycparser, jiter, idna, h11, distro, click, certifi, attrs, annotated-types, uvicorn, typing-inspection, referencing, pydantic-core, opentelemetry-api, httpcore2, httpcore, cffi, anyio, starlette, pydantic, jsonschema-specifications, httpx2, httpx, cryptography, sse-starlette, openai, mcp
-
-Successfully installed annotated-types-0.8.0 anyio-4.14.2 attrs-26.1.0 certifi-2026.7.22 cffi-2.1.1 click-8.4.2 cryptography-50.0.1 distro-1.9.0 h11-0.16.0 httpcore-1.0.9 httpcore2-2.12.0 httpx-0.28.1 httpx2-2.12.0 idna-3.19 jiter-0.16.0 jsonschema-4.26.0 jsonschema-specifications-2025.9.1 mcp-2.1.1 mcp-types-2.1.1 openai-2.54.0 opentelemetry-api-1.46.2 pycparser-3.0 pydantic-2.13.4 pydantic-core-
-Installed native MiOS-MCP + tmux-mcp in /
+Total size of inbound packages is 94 MiB. Need to download 94 MiB.
+After this operation, 635 KiB extra will be used (install 339 MiB, remove 338 MiB).
+[ 1/63] clevis-systemd-0:25-1.fc45.x86_ 100% |  93.4 KiB/s |  10.0 KiB |  00m00s
+[ 2/63] clevis-dracut-0:25-1.fc45.x86_6 100% |  91.4 KiB/s |  14.7 KiB |  00m00s
+[ 3/63] clevis-luks-0:25-1.fc45.x86_64  100% | 196.3 KiB/s |  35.9 KiB |  00m00s
+[ 4/63] dbus-1:1.16.6-1.fc45.x86_64     100% |  38.0 KiB/s |   7.9 KiB |  00m00s
+[ 5/63] dbus-common-1:1.16.6-1.fc45.noa 100% | 114.5 KiB/s |  14.7 KiB |  00m00s
+[ 6/63] clevis-0:25-1.fc45.x86_64       100% | 259.6 KiB/s |  59.7 KiB |  00m00s
+[ 7/63] curl-0:8.21.0-13.fc45.x86_64    100% | 902.9 KiB/s | 245.6 KiB |  00m00s
+[ 8/63] bind-utils-32:9.18.51^git202611 100% | 615.5 KiB/s | 233.3 KiB |  00m00s
+[ 9/63] gettext-envsubst-0:1.0-6.fc45.x 100% | 255.0 KiB/s |  38.8 KiB |  00m00s
+[10/63] ca-certificates-0:2026.2.94_v10 100% |   2.1 MiB/s | 954.1 KiB |  00m00s
+[11/63] dnsmasq-0:2.93-4.fc45.x86_64    100% |   1.6 MiB/s | 390.8 KiB |  00m00s
+[12/63] dbus-libs-1:1.16.6-1.fc45.x86_6 100% | 536.9 KiB/s | 156.2 KiB |  00m00s
+[13/63] bind-libs-32:9.18.51^git2026110 100% |   2.8 MiB/s |   1.3 MiB |  00m00s
+[14/63] gpgme-0:2.3.1-1.fc45.x86_64     100% |   3.8 MiB/s | 233.9 KiB |  00m00s
+[15/63] grub2-pc-1:2.12-84.fc45.x86_64  100% | 363.6 KiB/s |  18.5 KiB |  00m00s
+[16/63] gettext-libs-0:1.0-6.fc45.x86_6 100% |   5.3 MiB/s | 829.5 KiB |  00m00s
+[17/63] expat-0:2.11.0-1.fc45.x86_64    100% | 497.3 KiB/s | 145.7 KiB |  00m00s
+[18/63] grub2-common-1:2.12-84.fc45.noa 100% |   7.2 MiB/s |   1.0 MiB |  00m00s
+[19/63] grub2-pc-modules-1:2.12-84.fc45 100% |  11.4 MiB/s |   1.1 MiB |  00m00s
+[20/63] grub2-tools-minimal-1:2.12-84.f 100% |   9.0 MiB/s | 702.1 KiB |  00m00s
+[21/63] device-mapper-persistent-data-0 100% |   2.7 MiB/s |   1.1 MiB |  00m00s
+[22/63] grub2-tools-1:2.12-84.fc45.x86_ 100% |  16.9 MiB/s |   1.8 MiB |  00m00s
+[23/63] ipcalc-0:1.2.1-1.fc45.x86_64    100% | 983.1 KiB/s |  60.0 KiB |  00m00s
+[24/63] irqbalance-2:1.9.5-4.fc45.x86_6 100% |   1.3 MiB/s |  68.8 KiB |  00m00s
+[25/63] gettext-runtime-0:1.0-6.fc45.x8 100% | 742.8 KiB/s | 179.8 KiB |  00m00s
+[26/63] libcap-ng-python3-0:1.0-1.fc45. 100% | 755.6 KiB/s |  37.0 KiB |  00m00s
+[27/63] kmscon-0:10.1.3-3.fc45.x86_64   100% |  14.9 MiB/s |   1.3 MiB |  00m00s
+[28/63] libpathrs-0:0.2.7-1.fc45.x86_64 100% |   4.7 MiB/s | 278.8 KiB |  00m00s
+[29/63] libcurl-0:8.21.0-13.fc45.x86_64 100% |   7.1 MiB/s | 484.2 KiB |  00m00s
+[30/63] libtextstyle-0:1.0-6.fc45.x86_6 100% |   1.8 MiB/s |  96.5 KiB |  00m00s
+[31/63] libtsm-0:4.8.1-1.fc45.x86_64    100% | 957.1 KiB/s |  50.7 KiB |  00m00s
+[32/63] containerd-0:2.4.3-1.fc45.x86_6 100% |  34.7 MiB/s |  27.6 MiB |  00m01s
+[33/63] libudisks2-0:2.12.0-1.fc45.x86_ 100% |   2.6 MiB/s | 220.4 KiB |  00m00s
+[34/63] makedumpfile-0:1.8.0-1.fc45.x86 100% |   3.8 MiB/s | 321.8 KiB |  00m00s
+[35/63] moby-filesystem-0:29.10.2-1.fc4 100% | 343.4 KiB/s |  18.5 KiB |  00m00s
+[36/63] libcap-ng-0:1.0-1.fc45.x86_64   100% | 195.4 KiB/s |  35.8 KiB |  00m00s
+[37/63] docker-cli-0:29.10.2-1.fc45.x86 100% |  14.8 MiB/s |   8.7 MiB |  00m01s
+[38/63] nss-softokn-0:3.135.0-1.fc45.x8 100% |   6.9 MiB/s | 454.1 KiB |  00m00s
+[39/63] nss-softokn-freebl-0:3.135.0-1. 100% |   5.7 MiB/s | 391.3 KiB |  00m00s
+[40/63] nss-0:3.135.0-1.fc45.x86_64     100% |   8.9 MiB/s | 769.7 KiB |  00m00s
+[41/63] libpcap-14:1.11.1-1.fc45.x86_64 100% | 810.2 KiB/s | 199.3 KiB |  00m00s
+[42/63] passt-selinux-0:0^20261204.ga39 100% | 599.1 KiB/s |  30.6 KiB |  00m00s
+[43/63] passt-0:0^20261204.ga39d958-1.f 100% |   5.7 MiB/s | 352.8 KiB |  00m00s
+[44/63] grub2-efi-x64-1:2.12-84.fc45.x8 100% |   4.6 MiB/s |   2.1 MiB |  00m00s
+[45/63] publicsuffix-list-dafsa-0:20261 100% |   1.2 MiB/s |  62.8 KiB |  00m00s
+[46/63] nss-sysinit-0:3.135.0-1.fc45.x8 100% | 123.1 KiB/s |  21.1 KiB |  00m00s
+[47/63] hwdata-0:0.414-1.fc45.noarch    100% |   3.9 MiB/s |   1.7 MiB |  00m00s
+[48/63] shadow-utils-2:4.20.5-1.fc45.x8 100% |  14.4 MiB/s |   1.4 MiB |  00m00s
+[49/63] nss-util-0:3.135.0-1.fc45.x86_6 100% | 450.7 KiB/s |  91.9 KiB |  00m00s
+[50/63] nspr-0:4.41.0-2.fc45.x86_64     100% | 629.2 KiB/s | 145.4 KiB |  00m00s
+[51/63] sudo-0:1.9.17-19.p2.fc45.x86_64 100% |  14.0 MiB/s |   1.3 MiB |  00m00s
+[52/63] runc-2:1.6.1-1.fc45.x86_64      100% |  24.9 MiB/s |   2.9 MiB |  00m00s
+[53/63] udisks2-btrfs-0:2.12.0-1.fc45.x 100% |   3.9 MiB/s | 210.5 KiB |  00m00s
+[54/63] vim-data-2:9.2.1514-1.fc45.noar 100% | 353.0 KiB/s |  17.6 KiB |  00m00s
+[55/63] vim-minimal-2:9.2.1514-1.fc45.x 100% |  14.4 MiB/s | 899.5 KiB |  00m00s
+[56/63] shadow-utils-subid-2:4.20.5-1.f 100% | 172.4 KiB/s |  30.9 KiB |  00m00s
+[57/63] which-0:2.26-1.fc45.x86_64      100% | 826.8 KiB/s |  42.2 KiB |  00m00s
+[58/63] rpm-sequoia-0:1.10.3-2.fc45.x86 100% |   2.7 MiB/s | 946.9 KiB |  00m00s
+[59/63] udisks2-iscsi-0:2.12.0-1.fc45.x 100% | 791.3 KiB/s | 212.9 KiB |  00m00s
+[60/63] moby-engine-0:29.10.2-1.fc45.x8 100% |  41.0 MiB/s |  24.9 MiB |  00m01s
+[61/63] udisks2-lvm2-0:2.12.0-1.fc45.x8 100% | 736.0 KiB/s | 228.9 KiB |  00m00s
+[62/63] udisks2-0:2.12.0-1.fc45.x86_64  100% |   1.5 MiB/s | 591.3 KiB |  00m00s
+[63/63] toolbox-0:0.4-1.fc45.x86_64     100% |   6.8 MiB/s |   3.8 MiB |  00m01s
+--------------------------------------------------------------------------------
+[63/63] Total                           100% |  60.8 MiB/s |  93.5 MiB |  00m02s
+Running transaction
+[  1/128] Verify package files          100% | 176.0   B/s |  63.0   B |  00m00s
+[  2/128] Prepare transaction           100% | 597.0   B/s | 126.0   B |  00m00s
+[  3/128] Upgrading nspr-0:4.41.0-2.fc4 100% |  53.5 MiB/s | 329.0 KiB |  00m00s
+[  4/128] Upgrading grub2-common-1:2.12 100% |  45.3 MiB/s |   6.3 MiB |  00m00s
+[  5/128] Upgrading nss-util-0:3.135.0- 100% |  68.3 MiB/s | 209.8 KiB |  00m00s
+[  6/128] Upgrading libudisks2-0:2.12.0 100% | 101.2 MiB/s |   1.0 MiB |  00m00s
+[  7/128] Upgrading moby-filesystem-0:2 100% |   0.0   B/s | 400.0   B |  00m00s
+[  8/128] Upgrading libcap-ng-0:1.0-1.f 100% |  18.2 MiB/s |  74.6 KiB |  00m00s
+[  9/128] Upgrading dbus-libs-1:1.16.6- 100% |  70.1 MiB/s | 358.7 KiB |  00m00s
+[ 10/128] Upgrading docker-cli-0:29.10. 100% | 120.8 MiB/s |  29.7 MiB |  00m00s
+[ 11/128] Upgrading nss-softokn-freebl- 100% |  89.5 MiB/s |   1.1 MiB |  00m00s
+[ 12/128] Upgrading nss-softokn-0:3.135 100% | 231.8 MiB/s |   2.1 MiB |  00m00s
+[ 13/128] Upgrading nss-sysinit-0:3.135 100% | 923.0 KiB/s |  23.1 KiB |  00m00s
+[ 14/128] Upgrading nss-0:3.135.0-1.fc4 100% |   5.5 MiB/s |   2.0 MiB |  00m00s
+[ 15/128] Upgrading grub2-pc-modules-1: 100% | 126.3 MiB/s |   3.3 MiB |  00m00s
+[ 16/128] Upgrading vim-data-2:9.2.1514 100% |   2.8 MiB/s |  11.3 KiB |  00m00s
+[ 17/128] Upgrading shadow-utils-subid- 100% | 120.1 KiB/s |  51.5 KiB |  00m00s
+[ 18/128] Upgrading passt-selinux-0:0^2 100% |  24.8 KiB/s | 381.2 KiB |  00m15s
+>>> Running %post scriptlet: passt-selinux-0:0^20261204.ga39d958-1.fc45.noarch
+>>> Finished %post scriptlet: passt-selinux-0:0^20261204.ga39d958-1.fc45.noarch
+>>> Scriptlet output:
+>>> libsemanage.semanage_rename: WARNING: rename(/etc/selinux/targeted/active, /etc/selinux/targeted/previous) failed: Invalid cross-device link, fall back to non-atomic semanage_copy_dir_flags()
+>>> 
+[ 19/128] Upgrading libtsm-0:4.8.1-1.fc 100% |  21.4 MiB/s | 109.8 KiB |  00m00s
+[ 20/128] Upgrading libtextstyle-0:1.0- 100% |  69.1 MiB/s | 212.2 KiB |  00m00s
+[ 21/128] Upgrading gettext-libs-0:1.0- 100% | 115.1 MiB/s |   2.3 MiB |  00m00s
+[ 22/128] Upgrading libpathrs-0:0.2.7-1 100% |  82.4 MiB/s | 675.4 KiB |  00m00s
+[ 23/128] Upgrading runc-2:1.6.1-1.fc45 100% | 108.9 MiB/s |   8.4 MiB |  00m00s
+[ 24/128] Upgrading containerd-0:2.4.3- 100% | 123.8 MiB/s |  90.6 MiB |  00m01s
+[ 25/128] Upgrading libcurl-0:8.21.0-13 100% | 132.3 MiB/s |   1.1 MiB |  00m00s
+[ 26/128] Upgrading curl-0:8.21.0-13.fc 100% |   1.0 MiB/s | 490.6 KiB |  00m00s
+>>> Running sysusers scriptlet: clevis-0:25-1.fc45.x86_64
+>>> Finished sysusers scriptlet: clevis-0:25-1.fc45.x86_64
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> Creating group 'nixbld' with GID 961.
+>>> Creating group 'mios' with GID 798.
+>>> Creating group 'core' with GID 1001.
+>>> Creating group 'cockpit' with GID 960.
+>>> Suggested group ID 977 for cockpit-systemd-service already used.
+>>> Creating group 'cockpit-systemd-service' with GID 959.
+>>> Suggested group ID 976 for cockpit-wsinstance-socket already used.
+>>> Creating group 'cockpit-wsinstance-socket' with GID 958.
+>>> Suggested group ID 975 for cockpit-wsinstance-http already used.
+>>> Creating group 'cockpit-wsinstance-http' with GID 957.
+>>> Suggested group ID 974 for cockpit-session-socket already used.
+>>> Creating group 'cockpit-session-socket' with GID 956.
+>>> Suggested group ID 973 for cockpit-wsinstance-https already used.
+>>> Creating group 'cockpit-wsinstance-https' with GID 955.
+>>> Creating group 'mios-ai' with GID 850.
+>>> Creating group 'mios-sys' with GID 860.
+>>> Creating group 'mios-guacamole' with GID 810.
+>>> Creating group 'mios-guacd' with GID 811.
+>>> Creating group 'mios-postgres' with GID 812.
+>>> Creating group 'mios-pxe-hub' with GID 813.
+>>> Creating group 'mios-crowdsec' with GID 814.
+>>> Creating group 'mios-forge' with GID 816.
+>>> Creating group 'mios-open-webui' with GID 817.
+>>> Creating group 'mios-searxng' with GID 818.
+>>> Creating group 'mios-hermes' with GID 820.
+>>> Creating group 'mios-agent-pipe' with GID 822.
+>>> Creating group 'mios-crawl4ai' with GID 824.
+>>> Creating group 'mios-adguard' with GID 825.
+>>> Creating group 'mios-pgvector' with GID 826.
+>>> Creating group 'mios-llamacpp' with GID 827.
+>>> Creating group 'mios-codemode' with GID 828.
+>>> Creating group 'mios-otelcol' with GID 829.
+>>> Creating group 'mios-piper' with GID 831.
+>>> Creating group 'mios-whisper' with GID 832.
+>>> Creating group 'mios-headscale' with GID 833.
+>>> Creating group 'mios-virt' with GID 800.
+>>> Creating group 'agent' with GID 870.
+>>> Creating group 'cephadm' with GID 1005.
+>>> Creating group 'greetd' with GID 954.
+>>> Creating user 'greetd' (greetd daemon) with UID 954 and GID 954.
+>>> Creating user 'mios' ('MiOS' system account) with UID 799 and GID 798.
+>>> Creating user 'core' (Podman Machine User) with UID 1001 and GID 1001.
+>>> Suggested user ID 977 for cockpit-systemd-service already used.
+>>> Creating user 'cockpit-systemd-service' ('MiOS' Cockpit systemd-service helper) with UID 959 and GID 959.
+>>> Suggested user ID 976 for cockpit-wsinstance-socket already used.
+>>> Creating user 'cockpit-wsinstance-socket' ('MiOS' Cockpit wsinstance socket helper) with UID 958 and GID 958.
+>>> Suggested user ID 975 for cockpit-wsinstance-http already used.
+>>> Creating user 'cockpit-wsinstance-http' ('MiOS' Cockpit wsinstance http worker) with UID 957 and GID 957.
+>>> Suggested user ID 974 for cockpit-session-socket already used.
+>>> Creating user 'cockpit-session-socket' ('MiOS' Cockpit session socket helper) with UID 956 and GID 956.
+>>> Creating user 'cockpit-wsinstance-https' ('MiOS' Cockpit wsinstance https worker) with UID 973 and GID 955.
+>>> Creating user 'mios-ai' ('MiOS' core AI-agent user) with UID 850 and GID 850.
+>>> Creating user 'mios-guacamole' ('MiOS' Guacamole web) with UID 810 and GID 810.
+>>> Creating user 'mios-guacd' ('MiOS' Guacamole daemon) with UID 811 and GID 811.
+>>> Creating user 'mios-postgres' ('MiOS' Guacamole Postgres) with UID 812 and GID 812.
+>>> Creating user 'mios-pxe-hub' ('MiOS' PXE hub) with UID 813 and GID 813.
+>>> Creating user 'mios-crowdsec' ('MiOS' CrowdSec dashboard) with UID 814 and GID 814.
+>>> Creating user 'mios-forge' ('MiOS' Forge (Forgejo)) with UID 816 and GID 816.
+>>> Creating user 'mios-open-webui' ('MiOS' Open WebUI) with UID 817 and GID 817.
+>>> Creating user 'mios-searxng' ('MiOS' SearXNG metasearch) with UID 818 and GID 818.
+>>> Creating user 'mios-hermes' ('MiOS' Hermes-Agent gateway) with UID 820 and GID 820.
+>>> Creating user 'mios-agent-pipe' ('MiOS' Agent Pipe (router + refine + critic FastAPI)) with UID 822 and GID 822.
+>>> Creating user 'mios-crawl4ai' ('MiOS' crawl4ai web crawler (fetch -> markdown)) with UID 824 and GID 824.
+>>> Creating user 'mios-adguard' ('MiOS' AdGuard Home DNS resolver) with UID 825 and GID 825.
+>>> Creating user 'mios-pgvector' ('MiOS' PostgreSQL+pgvector unified agent DB) with UID 826 and GID 826.
+>>> Creating user 'mios-llamacpp' ('MiOS' mios-llm-light llama.cpp lane) with UID 827 and GID 827.
+>>> Creating user 'mios-codemode' ('MiOS' Code Mode sandbox workspace) with UID 828 and GID 828.
+>>> Creating user 'mios-otelcol' ('MiOS' OTelCol collector) with UID 829 and GID 829.
+>>> Creating user 'mios-piper' ('MiOS' Piper streaming TTS engine) with UID 831 and GID 831.
+>>> Creating user 'mios-whisper' ('MiOS' whisper.cpp streaming STT engine) with UID 832 and GID 832.
+>>> Creating user 'mios-headscale' ('MiOS' Headscale mesh VPN coordinator) with UID 833 and GID 833.
+>>> Creating user 'mios-virt' ('MiOS' Virtualization Service) with UID 800 and GID 800.
+>>> Creating user 'agent' ('MiOS' agent login (user-CA certificates)) with UID 870 and GID 870.
+>>> Creating user 'cephadm' (cephadm user for mgr/cephadm) with UID 1005 and GID 1005.
+>>> 
+[ 27/128] Upgrading clevis-0:25-1.fc45. 100% |   3.9 MiB/s | 140.3 KiB |  00m00s
+[ 28/128] Upgrading clevis-luks-0:25-1. 100% |   3.1 MiB/s |  81.9 KiB |  00m00s
+[ 29/128] Upgrading clevis-systemd-0:25 100% |   8.6 KiB/s |   3.6 KiB |  00m00s
+[ 30/128] Upgrading gettext-envsubst-0: 100% |   2.6 MiB/s |  72.0 KiB |  00m00s
+[ 31/128] Upgrading gettext-runtime-0:1 100% | 880.7 KiB/s | 726.6 KiB |  00m01s
+[ 32/128] Upgrading grub2-tools-1:2.12- 100% |  19.0 MiB/s |   7.8 MiB |  00m00s
+[ 33/128] Upgrading grub2-tools-minimal 100% | 120.7 MiB/s |   4.1 MiB |  00m00s
+[ 34/128] Upgrading dbus-1:1.16.6-1.fc4 100% | 121.1 KiB/s | 124.0   B |  00m00s
+[ 35/128] Upgrading udisks2-0:2.12.0-1. 100% |   3.6 MiB/s |   3.2 MiB |  00m01s
+[ 36/128] Upgrading bind-libs-32:9.18.5 100% | 161.0 MiB/s |   3.7 MiB |  00m00s
+[ 37/128] Upgrading bind-utils-32:9.18. 100% |  15.3 MiB/s | 672.3 KiB |  00m00s
+[ 38/128] Upgrading udisks2-btrfs-0:2.1 100% |  65.6 MiB/s | 604.2 KiB |  00m00s
+[ 39/128] Upgrading udisks2-iscsi-0:2.1 100% | 200.7 MiB/s | 616.5 KiB |  00m00s
+[ 40/128] Upgrading udisks2-lvm2-0:2.12 100% | 216.6 MiB/s | 665.4 KiB |  00m00s
+[ 41/128] Upgrading grub2-efi-x64-1:2.1 100% | 173.8 MiB/s |   6.3 MiB |  00m00s
+[ 42/128] Upgrading grub2-pc-1:2.12-84. 100% | 425.8 KiB/s | 436.0   B |  00m00s
+[ 43/128] Upgrading clevis-dracut-0:25- 100% |  60.9 KiB/s |  23.1 KiB |  00m00s
+>>> Running sysusers scriptlet: moby-engine-0:29.10.2-1.fc45.x86_64
+>>> Finished sysusers scriptlet: moby-engine-0:29.10.2-1.fc45.x86_64
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+[ 44/128] Upgrading moby-engine-0:29.10 100% | 143.0 MiB/s | 111.7 MiB |  00m01s
+[ 45/128] Upgrading kmscon-0:10.1.3-3.f 100% |   3.3 MiB/s |   1.5 MiB |  00m00s
+[ 46/128] Upgrading passt-0:0^20261204. 100% |  50.8 MiB/s |   1.7 MiB |  00m00s
+[ 47/128] Upgrading toolbox-0:0.4-1.fc4 100% | 200.9 MiB/s |  12.5 MiB |  00m00s
+[ 48/128] Upgrading vim-minimal-2:9.2.1 100% |   3.9 MiB/s |   1.8 MiB |  00m00s
+>>> Running sysusers scriptlet: dnsmasq-0:2.93-4.fc45.x86_64
+>>> Finished sysusers scriptlet: dnsmasq-0:2.93-4.fc45.x86_64
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+[ 49/128] Upgrading dnsmasq-0:2.93-4.fc 100% |   1.8 MiB/s | 834.7 KiB |  00m00s
+[ 50/128] Upgrading irqbalance-2:1.9.5- 100% | 329.8 KiB/s | 142.8 KiB |  00m00s
+[ 51/128] Upgrading libcap-ng-python3-0 100% |  18.9 MiB/s |  96.8 KiB |  00m00s
+[ 52/128] Upgrading which-0:2.26-1.fc45 100% |   3.3 MiB/s |  85.6 KiB |  00m00s
+[ 53/128] Upgrading sudo-0:1.9.17-19.p2 100% |  68.4 MiB/s |   5.1 MiB |  00m00s
+[ 54/128] Upgrading shadow-utils-2:4.20 100% |  22.0 MiB/s |   3.9 MiB |  00m00s
+[ 55/128] Upgrading rpm-sequoia-0:1.10. 100% | 246.0 MiB/s |   2.5 MiB |  00m00s
+[ 56/128] Upgrading publicsuffix-list-d 100% |  24.2 MiB/s |  74.2 KiB |  00m00s
+[ 57/128] Upgrading makedumpfile-0:1.8. 100% |  28.4 MiB/s | 843.8 KiB |  00m00s
+[ 58/128] Upgrading libpcap-14:1.11.1-1 100% |  64.0 MiB/s | 459.0 KiB |  00m00s
+[ 59/128] Upgrading ipcalc-0:1.2.1-1.fc 100% |   4.4 MiB/s | 111.8 KiB |  00m00s
+[ 60/128] Upgrading hwdata-0:0.414-1.fc 100% | 364.4 MiB/s |  10.2 MiB |  00m00s
+[ 61/128] Upgrading gpgme-0:2.3.1-1.fc4 100% |  20.6 MiB/s | 632.2 KiB |  00m00s
+[ 62/128] Upgrading expat-0:2.11.0-1.fc 100% |  13.1 MiB/s | 374.8 KiB |  00m00s
+[ 63/128] Upgrading device-mapper-persi 100% |   6.8 MiB/s |   3.0 MiB |  00m00s
+>>> Running sysusers scriptlet: dbus-common-1:1.16.6-1.fc45.noarch
+>>> Finished sysusers scriptlet: dbus-common-1:1.16.6-1.fc45.noarch
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> <stdin>:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+[ 64/128] Upgrading dbus-common-1:1.16. 100% |  10.6 KiB/s |  13.6 KiB |  00m01s
