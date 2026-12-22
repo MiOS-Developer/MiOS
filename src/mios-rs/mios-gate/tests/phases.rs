@@ -1,304 +1,317 @@
-// AI-hint: Integration tests for mios-gate's phase-registry check against synthetic automation trees.
+// AI-hint: Table tests for mios-gate's phase-registry and phase-ratchet checks over fixture automation trees.
 // AI-related: src/mios-rs/mios-gate/src/phases.rs, usr/share/mios/mios.toml, automation/build.sh
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_mios-gate")
+const SSOT: &str = "usr/share/mios/mios.toml";
+
+fn put(dir: &Path, rel: &str, body: impl AsRef<[u8]>) {
+    let path = dir.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
 }
 
-/// A minimal tree: the phase scripts on disk, the [build.phases] register, and
-/// nothing else the check reads.
-fn tree(dir: &Path, on_disk: &[&str], listed: &[(&str, &str)], exceptions: &[&str], ceiling: i64) {
-    fs::create_dir_all(dir.join("automation")).unwrap();
-    fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
-    for s in on_disk {
-        fs::write(
-            dir.join("automation").join(s),
-            "#!/usr/bin/env bash\ntrue\n",
-        )
+/// Replaces text that must be there, so a plant that lands nowhere fails.
+fn edit(dir: &Path, rel: &str, from: &str, to: &str) {
+    let text = fs::read_to_string(dir.join(rel)).unwrap();
+    assert!(text.contains(from), "{rel} does not hold {from}");
+    put(dir, rel, text.replacen(from, to, 1));
+}
+
+/// Runs the check and returns its exit code, findings and summary; the tree's path reads ROOT.
+fn gate(dir: &Path, check: &str) -> (i32, Vec<String>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_mios-gate"))
+        .args([check, "--format", "json", "--root"])
+        .arg(dir)
+        .env_remove("MIOS_TOML")
+        .output()
         .unwrap();
-    }
-    let rows: String = listed
-        .iter()
-        .map(|(ord, script)| {
-            format!(
-                "  {{ ordinal = \"{ord}\", name = \"x\", script = \"{script}\", fatal = true }},\n"
-            )
-        })
+    let text = String::from_utf8_lossy(&out.stdout).replace(&*dir.to_string_lossy(), "ROOT");
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let code = out.status.code().unwrap_or(-1);
+    let status = ["clean", "violations", "could_not_run"].get(code as usize);
+    let listed = report["findings"].as_array().into_iter().flatten();
+    let mut findings: Vec<String> = listed
+        .map(|f| f.as_str().unwrap_or("not a string").to_string())
         .collect();
-    let exc: String = exceptions.iter().map(|e| format!("  \"{e}\",\n")).collect();
-    fs::write(
-        dir.join("usr/share/mios/mios.toml"),
-        format!(
-            "[build.phases]\nunregistered = [\n{exc}]\nmax_unregistered = {ceiling}\nlist = [\n{rows}]\n"
-        ),
-    )
-    .unwrap();
+    if report["check"] != check || report["status"].as_str() != status.copied() {
+        findings.push(format!("no {check} report for exit {code}: {text:?}"));
+    }
+    let summary = report["summary"].as_str().unwrap_or_default();
+    (code, findings, summary.to_string())
 }
 
-fn run(dir: &Path) -> (i32, String) {
-    let out = Command::new(bin())
-        .args(["phase-registry", "--root"])
-        .arg(dir)
-        .output()
-        .unwrap();
-    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    (out.status.code().unwrap_or(-1), text)
-}
-
-#[test]
-fn a_fully_registered_tree_is_clean() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["01-a.sh", "02-b.sh"],
-        &[("01", "01-a.sh"), ("02", "02-b.sh")],
-        &[],
-        0,
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 0, "{out}");
-}
-
-/// The defect this check exists for: a script on disk that build.sh never runs.
-#[test]
-fn an_unregistered_script_on_disk_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["01-a.sh", "55-native-build.sh"],
-        &[("01", "01-a.sh")],
-        &[],
-        0,
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("55-native-build.sh"), "{out}");
-}
-
-/// Naming it on the register is the sanctioned escape, and only then.
-#[test]
-fn a_registered_exception_is_accepted() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["01-a.sh", "55-native-build.sh"],
-        &[("01", "01-a.sh")],
-        &["55-native-build.sh"],
-        1,
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 0, "{out}");
-}
-
-/// Raising the ceiling must never absorb a plant: the file is still missing
-/// from the register, which is a finding on its own.
-#[test]
-fn a_raised_ceiling_does_not_absorb_an_unregistered_script() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["01-a.sh", "55-native-build.sh"],
-        &[("01", "01-a.sh")],
-        &[],
-        999,
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("NOT in [build.phases].list"), "{out}");
-}
-
-/// Shrink-only means the ceiling tracks the measurement downward.
-#[test]
-fn a_ceiling_above_the_measurement_is_itself_a_finding() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &["01-a.sh"], &[("01", "01-a.sh")], &[], 3);
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("lower the ceiling"), "{out}");
-}
-
-/// build.sh drops a listed-but-absent script with no else branch, so the
-/// pipeline runs one stage short and exits 0.
-#[test]
-fn a_registered_script_missing_from_disk_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["01-a.sh"],
-        &[("01", "01-a.sh"), ("38", "38-selinuxx.sh")],
-        &[],
-        0,
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("38-selinuxx.sh"), "{out}");
-}
-
-#[test]
-fn an_ordinal_that_disagrees_with_its_filename_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &["01-a.sh"], &[("99", "01-a.sh")], &[], 0);
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("does not match"), "{out}");
-}
-
-/// A stale exception is debt nobody is paying: it must be dropped, not left.
-#[test]
-fn an_exception_for_a_registered_script_fails() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["01-a.sh"],
-        &[("01", "01-a.sh")],
-        &["01-a.sh"],
-        1,
-    );
-    let (code, out) = run(d.path());
-    assert_eq!(code, 1, "{out}");
-}
-
-/// Empty-Set Pass guards. An absent list, an empty list, a missing ceiling and
-/// an empty automation/ must each be "could not run", never "clean".
-#[test]
-fn an_empty_or_absent_register_cannot_run() {
-    for body in [
-        "[build.phases]\nmax_unregistered = 0\nlist = []\n",
-        "[build.phases]\nmax_unregistered = 0\n",
-        "[build.phases]\nlist = [\n  { ordinal = \"01\", name = \"x\", script = \"01-a.sh\" },\n]\n",
-        "[other]\nk = 1\n",
-    ] {
-        let d = tempfile::tempdir().unwrap();
-        fs::create_dir_all(d.path().join("automation")).unwrap();
-        fs::create_dir_all(d.path().join("usr/share/mios")).unwrap();
-        fs::write(d.path().join("automation/01-a.sh"), "true\n").unwrap();
-        fs::write(d.path().join("usr/share/mios/mios.toml"), body).unwrap();
-        let (code, out) = run(d.path());
-        assert_eq!(code, 2, "body {body:?} should not run: {out}");
+/// Exit 1 wants exactly these findings; exit 0 and 2 want no finding and a summary holding each text.
+fn judge(
+    bad: &mut Vec<String>,
+    name: &str,
+    got: (i32, Vec<String>, String),
+    code: i32,
+    want: &[&str],
+) {
+    let as_wanted = got.0 == code
+        && if code == 1 {
+            got.1 == want
+        } else {
+            got.1.is_empty() && want.iter().all(|w| got.2.contains(w))
+        };
+    if !as_wanted {
+        bad.push(format!("{name}: want exit {code} {want:?}, got {got:#?}"));
     }
 }
 
-#[test]
-fn an_automation_dir_with_no_phase_scripts_cannot_run() {
-    let d = tempfile::tempdir().unwrap();
-    tree(d.path(), &[], &[("01", "01-a.sh")], &[], 0);
-    let (code, out) = run(d.path());
-    assert_eq!(code, 2, "{out}");
-    assert!(out.contains("nothing was compared"), "{out}");
+/// Two registered phases with their headers, a script that is no phase, and exact ceilings.
+fn tree(dir: &Path) {
+    put(
+        dir,
+        "automation/01-a.sh",
+        "#!/usr/bin/env bash\n# MIOS_APPLY_CLASS=universal\ntrue\n",
+    );
+    put(
+        dir,
+        "automation/02-b.sh",
+        "#!/usr/bin/env bash\n#MIOS_APPLY_CLASS=bake-only\ntrue\n",
+    );
+    put(dir, "automation/lint-x.sh", "true\n");
+    put(
+        dir,
+        SSOT,
+        "[legibility]\nmax_automation_phases = 2\n[build.phases]\nunregistered = []\nmax_unregistered = 0\nlist = [\n  \
+         { ordinal = \"01\", name = \"a\", script = \"01-a.sh\", fatal = true, apply_class = \"universal\" },\n  \
+         { ordinal = \"02\", name = \"b\", script = \"02-b.sh\", fatal = true, apply_class = \"bake-only\" },\n]\n",
+    );
 }
 
-#[test]
-fn a_missing_ssot_or_automation_dir_cannot_run() {
-    let d = tempfile::tempdir().unwrap();
-    let (code, _) = run(d.path());
-    assert_eq!(code, 2);
+/// Registers one more phase, as the last row of the list.
+fn register(dir: &Path, row: &str) {
+    edit(dir, SSOT, "},\n]\n", &format!("}},\n  {{ {row} }},\n]\n"));
 }
 
-/// phase-ratchet: `scripts` on disk against `[legibility].max_automation_phases`.
-fn ratchet(dir: &Path, scripts: &[&str], ceiling: Option<i64>) -> (i32, String) {
-    fs::create_dir_all(dir.join("automation")).unwrap();
-    fs::create_dir_all(dir.join("usr/share/mios")).unwrap();
-    for s in scripts {
-        fs::write(dir.join("automation").join(s), "true\n").unwrap();
+fn native(dir: &Path, handler: &str) {
+    register(
+        dir,
+        &format!("ordinal = \"42\", name = \"n\", script = \"42-chrony-render.sh\", native = {handler:?}, apply_class = \"universal\""),
+    );
+}
+
+fn rogue(dir: &Path) {
+    put(dir, "automation/55-rogue.sh", "#!/bin/bash\nexit 0\n");
+}
+
+const ROGUE: &str = "55-rogue.sh: on disk but NOT in [build.phases].list, so build.sh never runs it -- register the phase, or name it in [build.phases].unregistered with a reason";
+const OVER_0: &str = "1 unregistered phase script(s) exceeds the register ceiling 0 -- register the phase instead of raising max_unregistered";
+const STALE: &str = "01-a.sh: named in [build.phases].unregistered but it is registered (or gone) -- drop it from the register";
+const ABSENT: &str =
+    "42-chrony-render.sh: registered in [build.phases].list but absent from automation/";
+
+type Row = (&'static str, fn(&Path), i32, &'static [&'static str]);
+
+fn run(check: &str, rows: &[Row]) {
+    let mut bad = Vec::new();
+    for (name, plant, code, want) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        tree(dir.path());
+        plant(dir.path());
+        judge(&mut bad, name, gate(dir.path(), check), *code, want);
     }
-    let body = ceiling.map_or("[other]\nk = 1\n".into(), |c| {
-        format!("[legibility]\nmax_automation_phases = {c}\n")
-    });
-    fs::write(dir.join("usr/share/mios/mios.toml"), body).unwrap();
-    let out = Command::new(bin())
-        .args(["phase-ratchet", "--root"])
-        .arg(dir)
-        .output()
-        .unwrap();
-    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    (out.status.code().unwrap_or(-1), text)
-}
-
-/// Both directions of the ratchet, and the exact fit between them. A non-phase
-/// name (lib-, no ordinal) is not counted.
-#[test]
-fn the_phase_ratchet_fails_above_and_below_its_ceiling() {
-    let two = ["01-a.sh", "02-b.sh", "lint-x.sh"];
-    let (code, out) = ratchet(tempfile::tempdir().unwrap().path(), &two, Some(2));
-    assert_eq!(code, 0, "{out}");
-    let (code, out) = ratchet(tempfile::tempdir().unwrap().path(), &two, Some(1));
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("fold a phase"), "{out}");
-    let (code, out) = ratchet(tempfile::tempdir().unwrap().path(), &two, Some(4));
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("lower the ceiling to 2"), "{out}");
-}
-
-/// An absent ceiling is not a default of 71, and no scripts is not zero debt.
-#[test]
-fn the_phase_ratchet_cannot_run_without_a_ceiling_or_a_subject() {
-    let (code, out) = ratchet(tempfile::tempdir().unwrap().path(), &["01-a.sh"], None);
-    assert_eq!(code, 2, "{out}");
-    let (code, out) = ratchet(tempfile::tempdir().unwrap().path(), &[], Some(0));
-    assert_eq!(code, 2, "{out}");
-}
-
-#[test]
-fn known_native_phases_preserve_logical_registration_without_shell_files() {
-    let d = tempfile::tempdir().unwrap();
-    tree(
-        d.path(),
-        &["01-a.sh"],
-        &[("01", "01-a.sh"), ("42", "42-chrony-render.sh")],
-        &[],
+    let shipped = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+    let before = fs::read(shipped.join(SSOT)).unwrap();
+    judge(
+        &mut bad,
+        "shipped tree",
+        gate(shipped, check),
         0,
+        &["phase script(s) on disk"],
     );
-    let ssot = d.path().join("usr/share/mios/mios.toml");
-    let text = fs::read_to_string(&ssot).unwrap();
-    fs::write(
-        &ssot,
-        text.replace(
-            "script = \"42-chrony-render.sh\"",
-            "script = \"42-chrony-render.sh\", native = \"chrony\"",
-        ),
-    )
-    .unwrap();
-    let (code, output) = run(d.path());
-    assert_eq!(code, 0, "{output}");
-    fs::write(d.path().join("automation/42-chrony-render.sh"), "exit 0\n").unwrap();
-    let (code, output) = run(d.path());
-    assert_eq!(code, 1, "{output}");
-    assert!(
-        output.contains("competing shell implementation"),
-        "{output}"
-    );
+    if fs::read(shipped.join(SSOT)).unwrap() != before {
+        bad.push("shipped tree: the check changed the SSOT".to_string());
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[test]
-fn unknown_native_handler_cannot_excuse_a_missing_shell_phase() {
-    for handler in ["unknown", "Chrony", ""] {
-        let d = tempfile::tempdir().unwrap();
-        tree(
-            d.path(),
-            &["01-a.sh"],
-            &[("01", "01-a.sh"), ("42", "42-chrony-render.sh")],
-            &[],
+fn every_phase_script_is_registered_and_agrees_with_its_row() {
+    run("phase-registry", &[
+        ("registered in full", |_| {}, 0, &["2 phase script(s) on disk, 2 registered, 0 on the shrink-only register (ceiling 0)"]),
+        ("a script nobody registered", rogue, 1, &[ROGUE, OVER_0]),
+        (
+            "named on the register at its ceiling",
+            |d| {
+                rogue(d);
+                edit(d, SSOT, "unregistered = []\nmax_unregistered = 0", "unregistered = [\"55-rogue.sh\"]\nmax_unregistered = 1");
+            },
             0,
-        );
-        let ssot = d.path().join("usr/share/mios/mios.toml");
-        let text = fs::read_to_string(&ssot).unwrap();
-        fs::write(
-            &ssot,
-            text.replace(
-                "script = \"42-chrony-render.sh\"",
-                &format!("script = \"42-chrony-render.sh\", native = {handler:?}"),
-            ),
-        )
-        .unwrap();
-        let (code, output) = run(d.path());
-        assert_eq!(code, 1, "{output}");
-        assert!(output.contains("invalid native phase handler"), "{output}");
-        assert!(output.contains("absent from automation"), "{output}");
-    }
+            &["3 phase script(s) on disk, 2 registered, 1 on the shrink-only register (ceiling 1)"],
+        ),
+        (
+            "a raised ceiling does not absorb it",
+            |d| {
+                rogue(d);
+                edit(d, SSOT, "max_unregistered = 0", "max_unregistered = 999");
+            },
+            1,
+            &[ROGUE, "[build.phases].max_unregistered is 999 but only 1 script(s) are unregistered -- lower the ceiling to 1"],
+        ),
+        (
+            "a ceiling above the measurement",
+            |d| edit(d, SSOT, "max_unregistered = 0", "max_unregistered = 3"),
+            1,
+            &["[build.phases].max_unregistered is 3 but only 0 script(s) are unregistered -- lower the ceiling to 0"],
+        ),
+        (
+            "an exception for a registered script",
+            |d| edit(d, SSOT, "unregistered = []\nmax_unregistered = 0", "unregistered = [\"01-a.sh\"]\nmax_unregistered = 1"),
+            1,
+            &[STALE, "[build.phases].max_unregistered is 1 but only 0 script(s) are unregistered -- lower the ceiling to 0"],
+        ),
+        (
+            "a registered script that is gone",
+            |d| fs::remove_file(d.join("automation/02-b.sh")).unwrap(),
+            1,
+            &["02-b.sh: registered in [build.phases].list but absent from automation/"],
+        ),
+        (
+            "an ordinal that is not the script's",
+            |d| edit(d, SSOT, "ordinal = \"01\"", "ordinal = \"99\""),
+            1,
+            &["01-a.sh: ordinal \"99\" does not match the script's own numeric prefix"],
+        ),
+        (
+            "a row that names no script",
+            |d| register(d, "ordinal = \"03\", name = \"c\""),
+            1,
+            &["a [build.phases].list entry has no `script` key"],
+        ),
+        (
+            "a script registered twice",
+            |d| register(d, "ordinal = \"01\", name = \"c\", script = \"01-a.sh\", apply_class = \"universal\""),
+            1,
+            &["01-a.sh: duplicate phase identity"],
+        ),
+        (
+            "a name that is no phase",
+            |d| register(d, "name = \"x\", script = \"lint-x.sh\", apply_class = \"universal\""),
+            1,
+            &["lint-x.sh: invalid phase identity", "lint-x.sh: registered in [build.phases].list but absent from automation/"],
+        ),
+        (
+            "a phase with a space in its name",
+            |d| {
+                register(d, "ordinal = \"03\", name = \"c\", script = \"03-c d.sh\", apply_class = \"universal\"");
+                put(d, "automation/03-c d.sh", "# MIOS_APPLY_CLASS=universal\n");
+            },
+            1,
+            &["03-c d.sh: invalid phase identity"],
+        ),
+        (
+            "an empty script",
+            |d| put(d, "automation/01-a.sh", ""),
+            1,
+            &["01-a.sh: missing `# MIOS_APPLY_CLASS` header in automation/01-a.sh"],
+        ),
+        (
+            "a row without a class",
+            |d| edit(d, SSOT, ", apply_class = \"universal\"", ""),
+            1,
+            &["01-a.sh: [build.phases].list entry is missing `apply_class`"],
+        ),
+        (
+            "a header of another class",
+            |d| edit(d, "automation/01-a.sh", "=universal", "=bake-only"),
+            1,
+            &["01-a.sh: header MIOS_APPLY_CLASS=bake-only disagrees with SSOT apply_class=universal"],
+        ),
+        (
+            "no header",
+            |d| put(d, "automation/01-a.sh", "true\n"),
+            1,
+            &["01-a.sh: missing `# MIOS_APPLY_CLASS` header in automation/01-a.sh"],
+        ),
+        (
+            "a header far below the top",
+            |d| put(d, "automation/01-a.sh", format!("{}# MIOS_APPLY_CLASS=universal\n", "true\n".repeat(20))),
+            1,
+            &["01-a.sh: missing `# MIOS_APPLY_CLASS` header in automation/01-a.sh"],
+        ),
+        (
+            "a script that cannot be read",
+            |d| put(d, "automation/01-a.sh", b"\xff\n"),
+            1,
+            &["01-a.sh: could not read script to check apply_class: stream did not contain valid UTF-8"],
+        ),
+        ("a native phase needs no script", |d| native(d, "chrony"), 0, &["2 phase script(s) on disk, 3 registered"]),
+        (
+            "a native phase with a script",
+            |d| {
+                native(d, "chrony");
+                put(d, "automation/42-chrony-render.sh", "exit 0\n");
+            },
+            1,
+            &["42-chrony-render.sh: native phase has a competing shell implementation"],
+        ),
+        ("an unknown native handler", |d| native(d, "unknown"), 1, &["42-chrony-render.sh: invalid native phase handler: unknown variant `unknown`, expected one of `chrony`, `nut`, `enable-wants`", ABSENT]),
+        ("a native handler in capitals", |d| native(d, "Chrony"), 1, &["42-chrony-render.sh: invalid native phase handler: unknown variant `Chrony`, expected one of `chrony`, `nut`, `enable-wants`", ABSENT]),
+        ("an empty native handler", |d| native(d, ""), 1, &["42-chrony-render.sh: invalid native phase handler: unknown variant ``, expected one of `chrony`, `nut`, `enable-wants`", ABSENT]),
+        ("an empty list", |d| put(d, SSOT, "[build.phases]\nmax_unregistered = 0\nlist = []\n"), 2, &["mios.toml [build.phases].list is absent or empty"]),
+        ("no list", |d| put(d, SSOT, "[build.phases]\nmax_unregistered = 0\n"), 2, &["mios.toml [build.phases].list is absent or empty"]),
+        ("no ceiling", |d| edit(d, SSOT, "max_unregistered = 0\n", ""), 2, &["mios.toml [build.phases].max_unregistered is absent"]),
+        ("no table", |d| put(d, SSOT, "[other]\nk = 1\n"), 2, &["mios.toml [build.phases].list is absent or empty"]),
+        ("an SSOT that does not parse", |d| put(d, SSOT, "[[["), 2, &["usr/share/mios/mios.toml did not parse"]),
+        (
+            "no phase script",
+            |d| {
+                fs::remove_file(d.join("automation/01-a.sh")).unwrap();
+                fs::remove_file(d.join("automation/02-b.sh")).unwrap();
+            },
+            2,
+            &["automation/ holds no NN-*.sh phase scripts, so nothing was compared"],
+        ),
+        ("no automation directory", |d| fs::remove_dir_all(d.join("automation")).unwrap(), 2, &["ROOT/automation is missing"]),
+        ("no SSOT", |d| fs::remove_file(d.join(SSOT)).unwrap(), 2, &["ROOT/usr/share/mios/mios.toml is missing"]),
+    ]);
+}
+
+#[test]
+fn the_phase_count_equals_its_ceiling() {
+    const NO_CEILING: &[&str] =
+        &["mios.toml [legibility].max_automation_phases is absent, unreadable or not a count"];
+    const NO_SCRIPT: &[&str] =
+        &["automation/ holds no NN-*.sh phase script, so nothing was counted"];
+    run("phase-ratchet", &[
+        ("at the ceiling, other scripts not counted", |_| {}, 0, &["2 phase script(s) on disk (ceiling 2)"]),
+        (
+            "above the ceiling",
+            |d| edit(d, SSOT, "max_automation_phases = 2", "max_automation_phases = 1"),
+            1,
+            &["2 phase script(s) exceed [legibility].max_automation_phases = 1 -- fold a phase instead of raising the ceiling"],
+        ),
+        (
+            "below the ceiling",
+            |d| edit(d, SSOT, "max_automation_phases = 2", "max_automation_phases = 4"),
+            1,
+            &["[legibility].max_automation_phases is 4 but only 2 phase script(s) exist -- lower the ceiling to 2"],
+        ),
+        ("no ceiling", |d| edit(d, SSOT, "max_automation_phases = 2", "k = 1"), 2, NO_CEILING),
+        ("a ceiling that is no count", |d| edit(d, SSOT, "max_automation_phases = 2", "max_automation_phases = true"), 2, NO_CEILING),
+        (
+            "the ceiling under its former name",
+            |d| edit(d, SSOT, "max_automation_phases = 2", "k = 1\n[build.ratchet]\nmax_phase_scripts = 2"),
+            2,
+            NO_CEILING,
+        ),
+        ("no SSOT", |d| fs::remove_file(d.join(SSOT)).unwrap(), 2, NO_CEILING),
+        (
+            "no script, and a ceiling of none",
+            |d| {
+                fs::remove_file(d.join("automation/01-a.sh")).unwrap();
+                fs::remove_file(d.join("automation/02-b.sh")).unwrap();
+                edit(d, SSOT, "max_automation_phases = 2", "max_automation_phases = 0");
+            },
+            2,
+            NO_SCRIPT,
+        ),
+        ("no automation directory", |d| fs::remove_dir_all(d.join("automation")).unwrap(), 2, NO_SCRIPT),
+    ]);
 }
