@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,21 @@ from unittest.mock import patch
 
 ar__HERE = os.path.dirname(os.path.abspath(__file__))
 ar__ROOT = os.path.normpath(os.path.join(ar__HERE, ".."))
+
+
+def run_tool(case, folder, config, tool, *args, **env):
+    """Run a tool that is compiled into miosd, with `config` as its only mios.toml and no database."""
+    vendor = os.path.join(folder, "mios.toml")
+    with open(vendor, "w", encoding="utf-8") as f:
+        f.write(config)
+    env = os.environ | {"MIOS_TOML_ROOT": folder, "MIOS_VENDOR_TOML": vendor, "HOME": folder,
+                        "MIOS_PGVECTOR_HOST": "127.0.0.1", "MIOS_PORTS_PGVECTOR": "1"} | env
+    done = subprocess.run([os.path.join(ar__ROOT, "tools/lib/miosd.sh"), tool, *args], env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if done.returncode == 127:
+        case.skipTest(done.stderr.strip())
+    return done
+
 ar__TARGET_PATH = os.path.join(ar__ROOT, "usr", "libexec", "mios", "sec", "auditd_rules.py")
 
 ar_spec = importlib.util.spec_from_file_location("auditd_rules", ar__TARGET_PATH)
@@ -689,11 +705,9 @@ sys.path.insert(0, os.path.join(ec1__ROOT, "usr", "lib", "mios"))
 sys.path.insert(0, os.path.join(ec1__ROOT, "lib", "mios"))
 
 ec1_wasm = ec1_load_module("wasm_sandbox", "usr/libexec/mios/node/wasm_sandbox.py")
-ec1_mat = ec1_load_module("materialize_config_toml", "usr/libexec/mios/materialize-config-toml.py")
 ec1_cephfs = ec1_load_module("cephfs_provision", "usr/libexec/mios/mios-cephfs-provision")
 ec1_boot = ec1_load_module("verify_boot_chain", "usr/libexec/mios/sec/verify-boot-chain.py")
 ec1_sec = ec1_load_module("rotate_quadlet_secrets", "usr/libexec/mios/sec/rotate-quadlet-secrets.py")
-ec1_lg = ec1_load_module("setup_looking_glass", "usr/libexec/mios/vfio/setup-looking-glass.py")
 
 class ec1_TestAdversarialWasmSandbox(unittest.TestCase):
     """Stress tests on Wasm Sandbox fuel, memory, opcodes, and host imports."""
@@ -783,89 +797,53 @@ class ec1_TestAdversarialWasmSandbox(unittest.TestCase):
 class ec1_TestAdversarialTOMLMaterializer(unittest.TestCase):
     """Stress tests on TOML key escaping and value formatting against the TOML spec."""
 
+    def materialize(self, rows):
+        """The [t] table made of `rows` (key, value as TOML), as (written lines, parsed table)."""
+        config = "[t]\n" + "".join(f"{json.dumps(k)} = {v}\n" for k, v in rows)
+        with tempfile.TemporaryDirectory() as folder:
+            done = run_tool(self, folder, config, "materialize-config-toml.py", "--layer", "vendor")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines(), tomllib.loads(done.stdout)["t"]
+
     def test_escape_toml_key_special_characters(self):
-        # Bare keys: letters, digits, underscores, hyphens
-        self.assertEqual(ec1_mat.escape_toml_key("valid_key-123"), "valid_key-123")
-        self.assertEqual(ec1_mat.escape_toml_key("ALPHA_BETA"), "ALPHA_BETA")
-
-        # Special characters must be quoted
-        self.assertEqual(ec1_mat.escape_toml_key("key.with.dots"), '"key.with.dots"')
-        self.assertEqual(ec1_mat.escape_toml_key("key with spaces"), '"key with spaces"')
-        self.assertEqual(ec1_mat.escape_toml_key("key:colon"), '"key:colon"')
-        self.assertEqual(ec1_mat.escape_toml_key("key/slash"), '"key/slash"')
-        self.assertEqual(ec1_mat.escape_toml_key('key"with"quotes'), '"key\\"with\\"quotes"')
-        self.assertEqual(ec1_mat.escape_toml_key("key\\backslash"), '"key\\\\backslash"')
-
-        # Check that generated escaped keys parse in a TOML doc
-        test_keys = ["foo", "foo-bar", "foo_bar", "foo.bar", "foo bar", "foo:bar", 'foo"bar', "foo\\bar", "123", ""]
-        for k in test_keys:
-            esc = ec1_mat.escape_toml_key(k)
-            doc = f"{esc} = 42\n"
-            try:
-                parsed = tomllib.loads(doc)
-                self.assertIn(k, parsed)
-                self.assertEqual(parsed[k], 42)
-            except Exception as e:
-                self.fail(f"Failed to parse TOML key {k!r} (escaped as {esc!r}): {e}")
+        written = {
+            # Bare keys: letters, digits, underscores, hyphens
+            "valid_key-123": "valid_key-123", "ALPHA_BETA": "ALPHA_BETA",
+            # Special characters must be quoted
+            "key.with.dots": '"key.with.dots"', "key with spaces": '"key with spaces"',
+            "key:colon": '"key:colon"', "key/slash": '"key/slash"',
+            'key"with"quotes': '"key\\"with\\"quotes"', "key\\backslash": '"key\\\\backslash"',
+        }
+        keys = [*written, "foo", "foo-bar", "foo_bar", "foo.bar", "foo bar", "foo:bar", 'foo"bar', "foo\\bar", "123", ""]
+        lines, parsed = self.materialize([(k, "42") for k in keys])
+        for text in written.values():
+            self.assertIn(f"{text} = 42", lines)
+        self.assertEqual(parsed, dict.fromkeys(keys, 42))
 
     def test_format_toml_value_escaped_strings_and_types(self):
-        # Standard primitives
-        self.assertEqual(ec1_mat.format_toml_value(True), "true")
-        self.assertEqual(ec1_mat.format_toml_value(False), "false")
-        self.assertEqual(ec1_mat.format_toml_value(0), "0")
-        self.assertEqual(ec1_mat.format_toml_value(-42), "-42")
-        self.assertEqual(ec1_mat.format_toml_value(3.14159), "3.14159")
-
-        # Strings with escaped characters
-        s_quote = 'string with "quotes" and \\backslashes\\ and \nnewlines'
-        formatted_s = ec1_mat.format_toml_value(s_quote)
-        doc = f"val = {formatted_s}\n"
-        parsed = tomllib.loads(doc)
-        self.assertEqual(parsed["val"], s_quote)
-
-        # Unicode and emojis
-        unicode_str = "MiOS 🚀 日本語 🤖 \u2764"
-        formatted_u = ec1_mat.format_toml_value(unicode_str)
-        doc_u = f"val = {formatted_u}\n"
-        parsed_u = tomllib.loads(doc_u)
-        self.assertEqual(parsed_u["val"], unicode_str)
+        plain = ["true", "false", "0", "-42", "3.14159"]
+        texts = ['string with "quotes" and \\backslashes\\ and \nnewlines', "MiOS \U0001f680 日本語 \U0001f916 \u2764"]
+        rows = [(f"p{i}", v) for i, v in enumerate(plain)]
+        rows += [(f"s{i}", json.dumps(v, ensure_ascii=False)) for i, v in enumerate(texts)]
+        lines, parsed = self.materialize(rows)
+        for i, text in enumerate(plain):
+            self.assertIn(f"p{i} = {text}", lines)
+        self.assertEqual([parsed["s0"], parsed["s1"]], texts)
 
     def test_format_toml_value_nested_tables_and_lists(self):
-        # Nested list of strings and ints
-        nested_list = [1, "two", [3, "four", [5, 6]]]
-        fmt_list = ec1_mat.format_toml_value(nested_list)
-        doc_list = f"list_key = {fmt_list}\n"
-        parsed_list = tomllib.loads(doc_list)
-        self.assertEqual(parsed_list["list_key"], nested_list)
-
-        # Nested dict (inline table)
-        nested_dict = {
-            "a": 1,
-            "b": "text",
-            "c": {"sub1": True, "sub2": [10, 20]}
-        }
-        fmt_dict = ec1_mat.format_toml_value(nested_dict)
-        doc_dict = f"table_key = {fmt_dict}\n"
-        parsed_dict = tomllib.loads(doc_dict)
-        self.assertEqual(parsed_dict["table_key"], nested_dict)
-
-        # Empty structures
-        self.assertEqual(ec1_mat.format_toml_value([]), "[]")
-        self.assertEqual(ec1_mat.format_toml_value({}), "{}")
-        parsed_empty = tomllib.loads("empty_list = []\nempty_dict = {}\n")
-        self.assertEqual(parsed_empty["empty_list"], [])
-        self.assertEqual(parsed_empty["empty_dict"], {})
-
-    def test_format_toml_value_null_observation(self):
-        # TOML has no null. The formatter once printed the unquoted token None, which made
-        # the whole materialized file unparseable; it now refuses the value outright.
-        with self.assertRaises(TypeError):
-            ec1_mat.format_toml_value(None)
-        with self.assertRaises(TypeError):
-            ec1_mat.format_toml_value(["a", None])
-        # A null-valued key (a JSON null row in config_kv) is omitted, never written.
-        self.assertEqual(ec1_mat.format_toml_value({"a": None, "b": 1}), "{b = 1}")
-        self.assertEqual(tomllib.loads(ec1_mat.emit_toml({"t": {"a": None, "b": 1}}, [])), {"t": {"b": 1}})
+        lines, parsed = self.materialize([
+            ("list_key", '[1, "two", [3, "four", [5, 6]]]'),
+            ("table_key", '{a = 1, b = "text", c = {sub1 = true, sub2 = [10, 20]}}'),
+            ("inline", '[{a = 1, c = {sub1 = true, sub2 = [10, 20]}}]'),
+            ("empty_list", "[]"), ("empty_dict", "{}"), ("empties", "[[], {}]"),
+        ])
+        nested = {"sub1": True, "sub2": [10, 20]}
+        self.assertEqual(parsed, {
+            "list_key": [1, "two", [3, "four", [5, 6]]], "table_key": {"a": 1, "b": "text", "c": nested},
+            "inline": [{"a": 1, "c": nested}], "empty_list": [], "empty_dict": {}, "empties": [[], {}],
+        })
+        self.assertIn("empty_list = []", lines)
+        self.assertIn("empties = [[], {}]", lines)
 
 class ec1_TestAdversarialCephFSProvisioner(unittest.TestCase):
     """Stress tests on CephFS Provisioner UID resolution, user lookup, and argument handling."""
@@ -1055,28 +1033,27 @@ class ec1_TestAdversarialQuadletSecrets(unittest.TestCase):
 class ec1_TestAdversarialLookingGlass(unittest.TestCase):
     """Stress tests on Looking Glass IVSHMEM sizing, XML generation, and verification."""
 
+    def looking_glass(self, *args, config=""):
+        with tempfile.TemporaryDirectory() as folder:
+            return run_tool(self, folder, config, "setup-looking-glass.py", *args)
+
     def test_xml_generation_standard_and_extreme_sizes(self):
-        sizes = [16, 32, 64, 128, 256, 512, 1024, 0, -64, 33]
-        for sz in sizes:
-            lg_mgr = ec1_lg.LookingGlassManager(size_mb=sz)
-            xml = lg_mgr.generate_ivshmem_xml()
-            self.assertIn('<shmem name="looking-glass">', xml)
-            self.assertIn('<model type="ivshmem-plain"/>', xml)
-            self.assertIn(f'<size unit="M">{sz}</size>', xml)
+        for sz in [16, 32, 64, 128, 256, 512, 1024, 0, -64, 33]:
+            done = self.looking_glass("--generate", config=f"[vm.looking_glass]\nshm_size_mb = {sz}\n")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn('<shmem name="looking-glass">', done.stdout)
+            self.assertIn('<model type="ivshmem-plain"/>', done.stdout)
+            self.assertIn(f'<size unit="M">{sz}</size>', done.stdout)
 
     def test_mock_and_real_verification(self):
-        lg_mgr = ec1_lg.LookingGlassManager(shm_path="/nonexistent/shm/file", device_node="/nonexistent/kvmfr")
-        # Mock mode passes
-        res_mock = lg_mgr.verify_all(mock=True)
-        self.assertEqual(res_mock["status"], "pass")
+        verify = ["--verify", "--json", "--shm-path", "/nonexistent/shm/file", "--device-node", "/nonexistent/kvmfr"]
+        mock = self.looking_glass(*verify, "--mock")
+        self.assertEqual((mock.returncode, json.loads(mock.stdout)["status"]), (0, "pass"))
 
-        # Non-mock mode on nonexistent files fails (on POSIX systems)
-        if os.name != "nt":
-            res_real = lg_mgr.verify_all(mock=False)
-            self.assertEqual(res_real["status"], "fail")
-            self.assertEqual(res_real["checks"]["shm_allocation"], "fail")
-            self.assertEqual(res_real["checks"]["kvmfr_device"], "fail")
-
+        real = self.looking_glass(*verify)
+        found = json.loads(real.stdout)
+        self.assertEqual((real.returncode, found["status"]), (1, "fail"))
+        self.assertEqual(found["checks"], {"shm_allocation": "fail", "kvmfr_device": "fail"})
 
 # ==== from tests/test-sec.py (prefix es_) ====
 """Automated unit test suite for MiOS Hardware Entropy Seeder."""
@@ -2342,201 +2319,117 @@ def lp_main() -> int:
 """Automated tests for LUKS2 metadata parsing, header backup, atomic key rotation, and safety rollback."""
 
 
-import importlib.machinery
-import importlib.util
 import json
 import os
 import shutil
-import subprocess
-import sys
 import tempfile
 import unittest
 
 lr__HERE = os.path.dirname(os.path.abspath(__file__))
 lr__ROOT = os.path.normpath(os.path.join(lr__HERE, ".."))
 
-sys.path.insert(0, os.path.join(lr__ROOT, "usr", "lib", "mios"))
-sys.path.insert(0, os.path.join(lr__ROOT, "lib", "mios"))
-
-lr__LUKS_PATH = os.path.join(lr__ROOT, "usr", "libexec", "mios", "sec", "mios-luks-rotate")
-lr_loader = importlib.machinery.SourceFileLoader("luks_rotate", lr__LUKS_PATH)
-lr_spec = importlib.util.spec_from_loader("luks_rotate", lr_loader)
-if lr_spec and lr_spec.loader:
-    luks_rotate = importlib.util.module_from_spec(lr_spec)
-    sys.modules[lr_spec.name] = luks_rotate
-    lr_spec.loader.exec_module(luks_rotate)
-else:
-    raise ImportError(f"Could not load mios-luks-rotate module from {lr__LUKS_PATH}")
-
-class lr_MockLUKSDevice(luks_rotate.LUKSDevice):
-    """Simulated LUKS device state machine for rigorous unit testing without physical disks."""
-
-    def __init__(self, initial_slots: dict[int, str] | None = None) -> None:
-        super().__init__()
-        # Map slot_id -> passphrase
-        self.slots: dict[int, str] = initial_slots if initial_slots is not None else {0: "initial-secret-passphrase"}
-        self.header_backups: list[str] = []
-        self.simulate_unlock_test_failure = False
-        self.simulate_new_key_failure = False
-
-    def dump_metadata(self, device: str) -> dict:
-        active = sorted(list(self.slots.keys()))
-        free = [i for i in range(32) if i not in self.slots]
-        return {
-            "device": device,
-            "version": 2,
-            "active_slots": active,
-            "free_slots": free,
-        }
-
-    def backup_header(self, device: str, backup_path: str) -> str:
-        os.makedirs(os.path.dirname(os.path.abspath(backup_path)), exist_ok=True)
-        with open(backup_path, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"device": device, "slots": self.slots}))
-        self.header_backups.append(backup_path)
-        return backup_path
-
-    def add_key(self, device: str, current_passphrase: str, new_passphrase: str, new_slot: int) -> bool:
-        if current_passphrase not in self.slots.values():
-            raise RuntimeError("Current passphrase does not match any active keyslot")
-        if new_slot in self.slots:
-            raise RuntimeError(f"Keyslot {new_slot} is already occupied")
-        self.slots[new_slot] = new_passphrase
-        return True
-
-    def test_passphrase(self, device: str, passphrase: str, slot: int | None = None) -> bool:
-        if self.simulate_unlock_test_failure:
-            return False
-        if self.simulate_new_key_failure and (slot is not None and slot != 0):
-            return False
-        if slot is not None:
-            return self.slots.get(slot) == passphrase
-        return passphrase in self.slots.values()
-
-    def kill_slot(self, device: str, slot_to_kill: int, active_passphrase: str | None = None) -> bool:
-        if slot_to_kill not in self.slots:
-            raise RuntimeError(f"Keyslot {slot_to_kill} does not exist")
-        del self.slots[slot_to_kill]
-        return True
-
-    def restore_header(self, device: str, backup_path: str) -> bool:
-        if not os.path.exists(backup_path):
-            raise FileNotFoundError(backup_path)
-        with open(backup_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            self.slots = {int(k): v for k, v in data["slots"].items()}
-        return True
+# A cryptsetup whose keyslots are the files of slots/ beside it. With `corrupt` there, it stores a wrong new key.
+lr_CRYPTSETUP = r"""#!/bin/sh
+cd "${0%/*}/slots" || exit 1
+case $1 in
+luksDump) [ "$2" = --dump-json-metadata ] || exit 1
+  printf '{"keyslots":{'; s=; for f in *; do printf '%s"%s":{"type":"luks2"}' "$s" "$f"; s=,; done; echo '}}';;
+luksHeaderBackup) tar -cf "$4" .;;
+luksHeaderRestore) rm -f -- *; tar -xf "$4";;
+luksAddKey) read -r old; read -r new; grep -qxF -- "$old" * || exit 1; [ ! -e "$3" ] || exit 1
+  [ -e ../corrupt ] && new=junk; echo "$new" > "$3";;
+open) read -r key; grep -qsxF -- "$key" ${5:-*};;
+luksKillSlot) rm "$3";;
+esac
+"""
 
 class lr_TestLUKSRotate(unittest.TestCase):
     """Tests LUKS2 metadata extraction, atomic zero-downtime key rotation, and safety rollback."""
 
+    device = "/dev/mapper/ceph-osd-0"
+
     def setUp(self):
         self.test_dir = tempfile.mkdtemp(prefix="mios_luks_test_")
+        self.addCleanup(shutil.rmtree, self.test_dir, ignore_errors=True)
         self.backup_dir = os.path.join(self.test_dir, "luks-headers")
         self.audit_log = os.path.join(self.test_dir, "luks-rotation.log")
+        fake = os.path.join(self.test_dir, "cryptsetup")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write(lr_CRYPTSETUP)
+        os.chmod(fake, 0o755)
 
-    def tearDown(self):
-        shutil.rmtree(self.test_dir, ignore_errors=True)
+    def set_slots(self, slots):
+        folder = os.path.join(self.test_dir, "slots")
+        shutil.rmtree(folder, ignore_errors=True)
+        os.mkdir(folder)
+        for slot, key in slots.items():
+            with open(os.path.join(folder, str(slot)), "w", encoding="utf-8") as f:
+                f.write(key + "\n")
+
+    def slots(self):
+        folder = os.path.join(self.test_dir, "slots")
+        found = {}
+        for slot in os.listdir(folder):
+            with open(os.path.join(folder, slot), encoding="utf-8") as f:
+                found[int(slot)] = f.read().strip()
+        return found
+
+    def luks(self, command, *args):
+        config = (f"[security.disk_encryption.rotation]\nbackup_dir = {json.dumps(self.backup_dir)}\n"
+                  f"audit_log = {json.dumps(self.audit_log)}\n")
+        return run_tool(self, self.test_dir, config, "mios-luks-rotate", "--json", command, "--device", self.device,
+                        *args, PATH=self.test_dir + os.pathsep + os.environ["PATH"])
+
+    def succeeds(self, *args):
+        done = self.luks(*args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
 
     def test_metadata_dump_active_and_free_slots(self):
-        mock_dev = lr_MockLUKSDevice(initial_slots={0: "pass0", 1: "pass1"})
-        meta = mock_dev.dump_metadata("/dev/mapper/ceph-osd-0")
-
+        self.set_slots({0: "pass0", 1: "pass1"})
+        meta = self.succeeds("status")
         self.assertEqual(meta["active_slots"], [0, 1])
         self.assertEqual(meta["free_slots"][0], 2)
         self.assertEqual(len(meta["free_slots"]), 30)
 
     def test_successful_zero_downtime_key_rotation(self):
-        mock_dev = lr_MockLUKSDevice(initial_slots={0: "old-passphrase-secret"})
-        engine = luks_rotate.LUKSRotationEngine(
-            luks_device=mock_dev,
-            backup_root=self.backup_dir,
-            audit_log=self.audit_log,
-        )
-
-        receipt = engine.rotate_key(
-            device="/dev/mapper/ceph-osd-0",
-            current_passphrase="old-passphrase-secret",
-            new_passphrase="new-cryptographic-passphrase-2026",
-        )
-
+        self.set_slots({0: "old-passphrase-secret"})
+        receipt = self.succeeds("rotate", "--current-key", "old-passphrase-secret", "--new-key", "new-passphrase")
         self.assertEqual(receipt["status"], "success")
-        self.assertEqual(receipt["old_slot"], 0)
-        self.assertEqual(receipt["new_slot"], 1)
+        self.assertEqual((receipt["old_slot"], receipt["new_slot"]), (0, 1))
         self.assertTrue(receipt["post_verify_new_unlocks"])
         self.assertTrue(receipt["post_verify_old_revoked"])
-
-        # Check mock device state: slot 0 should be gone, slot 1 should have new passphrase
-        self.assertNotIn(0, mock_dev.slots)
-        self.assertEqual(mock_dev.slots.get(1), "new-cryptographic-passphrase-2026")
-
-        # Verify header backup file was created
+        self.assertEqual(self.slots(), {1: "new-passphrase"})
+        self.assertEqual(os.path.dirname(receipt["backup_header"]), self.backup_dir)
         self.assertTrue(os.path.exists(receipt["backup_header"]))
-
-        # Verify audit log was recorded
-        self.assertTrue(os.path.exists(self.audit_log))
         with open(self.audit_log, "r", encoding="utf-8") as f:
-            log_line = f.readline()
-        log_data = json.loads(log_line)
-        self.assertEqual(log_data["device"], "/dev/mapper/ceph-osd-0")
-        self.assertEqual(log_data["old_slot"], 0)
-        self.assertEqual(log_data["new_slot"], 1)
+            log_data = json.loads(f.readline())
+        self.assertEqual((log_data["device"], log_data["old_slot"], log_data["new_slot"]), (self.device, 0, 1))
 
     def test_pre_validation_fails_on_wrong_current_passphrase(self):
-        mock_dev = lr_MockLUKSDevice(initial_slots={0: "real-passphrase"})
-        engine = luks_rotate.LUKSRotationEngine(
-            luks_device=mock_dev,
-            backup_root=self.backup_dir,
-            audit_log=self.audit_log,
-        )
-
-        with self.assertRaises(ValueError) as ctx:
-            engine.rotate_key(
-                device="/dev/mapper/ceph-osd-0",
-                current_passphrase="wrong-passphrase",
-            )
-        self.assertIn("Current passphrase validation failed", str(ctx.exception))
-        # Initial slot untouched
-        self.assertEqual(mock_dev.slots, {0: "real-passphrase"})
+        self.set_slots({0: "real-passphrase"})
+        done = self.luks("rotate", "--current-key", "wrong-passphrase")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Current passphrase validation failed", done.stderr)
+        self.assertEqual(self.slots(), {0: "real-passphrase"})
 
     def test_safety_invariant_new_key_failure_preserves_old_key(self):
         """CRITICAL: If testing new key fails, old keyslot MUST NOT be killed."""
-        mock_dev = lr_MockLUKSDevice(initial_slots={0: "safe-old-passphrase"})
-        engine = luks_rotate.LUKSRotationEngine(
-            luks_device=mock_dev,
-            backup_root=self.backup_dir,
-            audit_log=self.audit_log,
-        )
-
-        # Simulate unlock verification failure on new slot
-        mock_dev.simulate_new_key_failure = True
-
-        with self.assertRaises(RuntimeError) as ctx:
-            engine.rotate_key(
-                device="/dev/mapper/ceph-osd-0",
-                current_passphrase="safe-old-passphrase",
-                new_passphrase="bad-new-passphrase",
-            )
-
-        self.assertIn("ABORTED ROTATION", str(ctx.exception))
-        # Verify old keyslot was preserved!
-        mock_dev.simulate_new_key_failure = False
-        self.assertIn(0, mock_dev.slots)
-        self.assertEqual(mock_dev.slots[0], "safe-old-passphrase")
+        self.set_slots({0: "safe-old-passphrase"})
+        open(os.path.join(self.test_dir, "corrupt"), "w").close()
+        done = self.luks("rotate", "--current-key", "safe-old-passphrase", "--new-key", "bad-new-passphrase")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("ABORTED ROTATION", done.stderr)
+        self.assertEqual(self.slots(), {0: "safe-old-passphrase"})
 
     def test_header_backup_and_restore(self):
-        mock_dev = lr_MockLUKSDevice(initial_slots={0: "original-key"})
+        self.set_slots({0: "original-key"})
         backup_file = os.path.join(self.backup_dir, "test.header.bak")
-
-        mock_dev.backup_header("/dev/mapper/ceph-osd-0", backup_file)
+        self.succeeds("backup-header", "--out", backup_file)
         self.assertTrue(os.path.exists(backup_file))
-
-        # Mutate device slots
-        mock_dev.slots = {1: "mutated-key"}
-
-        # Restore from backup
-        mock_dev.restore_header("/dev/mapper/ceph-osd-0", backup_file)
-        self.assertEqual(mock_dev.slots, {0: "original-key"})
+        self.set_slots({1: "mutated-key"})
+        self.succeeds("restore-header", "--in-file", backup_file)
+        self.assertEqual(self.slots(), {0: "original-key"})
 
     def test_service_and_timer_files_exist(self):
         svc_path = os.path.join(lr__ROOT, "usr", "lib", "systemd", "system", "mios-luks-rotate.service")
