@@ -61,7 +61,7 @@
     <item name="mios_blur_brightness" format="float" type="dimen">0.88</item>
     <item name="mios_inactive_opacity" format="float" type="dimen">0.93</item>
     <item name="mios_dim_strength" format="float" type="dimen">0.05</item>
-    <item name="mios_drawer_fill_pct" format="integer" type="integer">55</item>
+    <item name="mios_drawer_fill_pct" format="integer" type="integer">75</item>
     <item name="mios_shell_scrim_pct" format="integer" type="integer">60</item>
     <item name="mios_glass_frost_sigma" format="float" type="dimen">1.4142</item>
     <item name="mios_glass_saturation" format="float" type="dimen">0.85</item>
