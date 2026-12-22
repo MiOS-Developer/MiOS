@@ -1,0 +1,333 @@
+// AI-hint: Second opinions on a question: the chosen agents think along while the main lane answers, and may finish a thought once it is done.
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/native_loop.py, src/mios-rs/mios-agent-pipe/src/routing/agent_call.rs, src/mios-rs/mios-agent-pipe/src/streaming.rs, src/mios-rs/mios-agent-pipe/src/routing/native_loop.rs
+use super::{bare, failed, json_headers, prompt, seconds, CouncilLimits, Voice};
+use crate::{
+    app::App,
+    ctx, info, py,
+    routing::{
+        agent_call::call_agent_complete,
+        agentreg::{agent_lane, AgentRegistry},
+        lanes_resolver::{cpu_node_base, should_bypass_light_cpu_proxy},
+        sse::{visible_thinking_payload, EventParts, EventSink, ParticipantStream},
+        turn::live_agent_names,
+    },
+    streaming::{call_agent_stream, StreamEvent, StreamSink, StreamTag},
+};
+use futures_util::future::{select_all, BoxFuture};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, PoisonError},
+};
+use tokio::{
+    sync::oneshot,
+    time::{sleep_until, timeout_at, Instant},
+};
+
+/// What the reviewers are asked.
+pub(super) struct Question {
+    pub names: Vec<String>,
+    pub text: String,
+    /// The address of the lane that answers; it is not asked again.
+    pub main_endpoint: String,
+    pub max_tokens: Option<i64>,
+    pub messages: Value,
+    pub turn_id: String,
+    pub caller_template: Option<Value>,
+    /// Some shows what each reviewer says as it says it.
+    pub on_event: Option<EventSink>,
+}
+
+type Heard = Arc<Mutex<Option<Instant>>>;
+
+struct Review {
+    task: ctx::Owned<(String, String)>,
+    /// When it last said a word.
+    heard: Heard,
+    /// Its name and text once it has ended; the inner None when it failed or was cancelled.
+    outcome: Option<Option<(String, String)>>,
+}
+
+/// Wait until one more review ends.
+async fn next(reviews: &mut [Review]) {
+    let open: Vec<BoxFuture<()>> = reviews
+        .iter_mut()
+        .filter(|review| review.outcome.is_none())
+        .map(|review| -> BoxFuture<()> {
+            Box::pin(async move { review.outcome = Some((&mut review.task).await.ok()) })
+        })
+        .collect();
+    if !open.is_empty() {
+        select_all(open).await;
+    }
+}
+
+fn thinking(reviews: &[Review]) -> bool {
+    reviews.iter().any(|review| review.outcome.is_none())
+}
+
+/// Wait for the reviews until `until`; past it, keep waiting while one of them said a word within `quiet_s`
+/// and `end` is not reached. True when some are still thinking.
+async fn while_talking(reviews: &mut [Review], until: Instant, quiet_s: f64, end: Instant) -> bool {
+    let quiet = seconds(quiet_s);
+    while thinking(reviews) {
+        let now = Instant::now();
+        let wait = if now < until {
+            until
+        } else {
+            let talking = reviews.iter().any(|review| {
+                let heard = *review.heard.lock().unwrap_or_else(PoisonError::into_inner);
+                review.outcome.is_none() && heard.is_some_and(|at| now - at < quiet)
+            });
+            if !talking || now >= end {
+                return true;
+            }
+            end.min(now + quiet)
+        };
+        let _ = timeout_at(wait, next(reviews)).await;
+    }
+    false
+}
+
+/// Shows a streaming reviewer's words, and notes when it spoke.
+struct Words {
+    voice: Arc<Voice>,
+    heard: Heard,
+}
+
+impl StreamSink for Words {
+    fn put<'a>(&'a self, event: StreamEvent) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.tag == StreamTag::Fragment {
+                *self.heard.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            }
+            if matches!(event.tag, StreamTag::Fragment | StreamTag::End) {
+                self.voice.relay(&event.data).await;
+            }
+        })
+    }
+
+    /// Optional tool progress is not something the model said.
+    fn put_nowait(&self, _: StreamEvent) {}
+}
+
+/// The body for one reviewer.
+fn request(question: &Question, cfg: &Value, limit: i64) -> Value {
+    let mut talk = vec![prompt::note(prompt::REVIEW)];
+    talk.extend(
+        question
+            .messages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|message| {
+                (message["role"] == "user" || message["role"] == "assistant")
+                    && message["content"].is_string()
+            })
+            .map(|message| json!({"role": message["role"], "content": message["content"]})),
+    );
+    if talk.len() == 1 {
+        talk.push(json!({"role": "user", "content": question.text}));
+    }
+    let mut body = json!({
+        "model": cfg["model"], "messages": talk, "max_tokens": limit, "stream": false,
+        "tool_choice": "none", "store": false,
+    });
+    if question.on_event.is_some() {
+        return visible_thinking_payload(body, Some(cfg), question.caller_template.as_ref());
+    }
+    body["chat_template_kwargs"] = json!({"enable_thinking": false});
+    body
+}
+
+async fn review(
+    app: Arc<App>,
+    name: String,
+    cfg: Value,
+    body: Value,
+    turn_id: String,
+    on_event: Option<EventSink>,
+    heard: Heard,
+) -> (String, String) {
+    let Some(send) = on_event else {
+        return call_agent_complete(&app, &name, &cfg, &body, &json_headers(), false)
+            .await
+            .unwrap_or((name, String::new()));
+    };
+    let stream = ParticipantStream::new(
+        &app,
+        &turn_id,
+        &name,
+        &py::str(&cfg["model"]),
+        &agent_lane(&app, &cfg),
+        "council",
+        &py::str_or_empty(&cfg["endpoint"]),
+    );
+    let voice = Arc::new(Voice::new(&app, send, stream));
+    voice.say("start", EventParts::default()).await;
+    let words = Arc::new(Words {
+        voice: voice.clone(),
+        heard,
+    });
+    let said = call_agent_stream(
+        &app,
+        &name,
+        &cfg,
+        &body,
+        &json_headers(),
+        words,
+        false,
+        None,
+    )
+    .await;
+    if said.1.is_empty() {
+        voice.say("error", failed("review_unavailable")).await;
+    } else {
+        let parts = EventParts {
+            finish_reason: Some("stop"),
+            ..Default::default()
+        };
+        voice.say("done", parts).await;
+    }
+    said
+}
+
+/// Start a review on every named agent that is ready, one per address.
+async fn start(app: &Arc<App>, question: &Question, reviews: &mut Vec<Review>) {
+    let configured = app.part::<CouncilLimits>().review_max_tokens.max(1);
+    let limit = question
+        .max_tokens
+        .map_or(configured, |asked| configured.min(asked.max(1)));
+    let live = live_agent_names(app).await;
+    let registry = app.part::<AgentRegistry>().all();
+    let mut seen = HashSet::from([bare(&question.main_endpoint).to_owned()]);
+    for name in &question.names {
+        let Some(cfg) = registry.get(name).filter(|cfg| {
+            live.contains(name)
+                && cfg["enabled"] != false
+                && cfg["fanout"] != false
+                && !py::str_or_empty(&cfg["model"]).trim().is_empty()
+        }) else {
+            continue;
+        };
+        let endpoint = py::str_or_empty(&cfg["endpoint"]).trim().to_owned();
+        let key = bare(&endpoint).to_owned();
+        if key.is_empty() || seen.contains(&key) {
+            continue;
+        }
+        // The light proxy may only pass this model on to a processor that already takes part.
+        if should_bypass_light_cpu_proxy(app, &endpoint, &py::str(&cfg["model"])).await
+            && seen.contains(bare(&cpu_node_base(app)))
+        {
+            continue;
+        }
+        seen.insert(key);
+        let heard = Heard::default();
+        let task = ctx::spawn_owned(review(
+            app.clone(),
+            name.clone(),
+            cfg.clone(),
+            request(question, cfg, limit),
+            question.turn_id.clone(),
+            question.on_event.clone(),
+            heard.clone(),
+        ));
+        reviews.push(Review {
+            task,
+            heard,
+            outcome: None,
+        });
+    }
+}
+
+/// Read-only second opinions beside the main tool loop, as (agent, text). Once `answered` fires they have
+/// `[dispatch].council_settle_s` to finish.
+pub(super) async fn reviews(
+    app: Arc<App>,
+    question: Question,
+    mut answered: oneshot::Receiver<()>,
+) -> Vec<(String, String)> {
+    if question.names.is_empty() {
+        return Vec::new();
+    }
+    let limits = app.part::<CouncilLimits>();
+    let started = Instant::now();
+    let review_end = started + seconds(limits.review_timeout_s);
+    let talk_end = started + seconds(limits.review_timeout_s.max(limits.talk_max_s));
+    let mut reviews = Vec::new();
+    let ready = timeout_at(review_end, start(&app, &question, &mut reviews)).await;
+    let mut late = ready.is_err();
+    if !late && !reviews.is_empty() {
+        // A lane that is still talking is never cut off by the window alone.
+        let mut until = review_end;
+        while thinking(&reviews) && Instant::now() < review_end {
+            tokio::select! {
+                biased;
+                _ = &mut answered => {
+                    until = review_end.min(Instant::now() + seconds(limits.settle_s));
+                    break;
+                }
+                () = next(&mut reviews) => {}
+                () = sleep_until(review_end) => {}
+            }
+        }
+        late = while_talking(&mut reviews, until, limits.quiet_s, talk_end).await;
+    }
+    if late {
+        info!("council: review deadline reached; using completed perspectives");
+    }
+    for review in reviews.iter().filter(|review| review.outcome.is_none()) {
+        review.task.cancel();
+    }
+    while thinking(&reviews) {
+        next(&mut reviews).await;
+    }
+    reviews
+        .into_iter()
+        .filter_map(|review| review.outcome.flatten())
+        .map(|(name, text)| (name, text.trim().to_owned()))
+        .filter(|(_, text)| !text.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Says a word every 10 ms, `words` times, then ends.
+    fn talker(name: &'static str, words: u32) -> Review {
+        let heard = Heard::default();
+        let word = heard.clone();
+        let task = ctx::spawn_owned(async move {
+            for _ in 0..words {
+                *word.lock().unwrap() = Some(Instant::now());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            (name.to_owned(), "done".to_owned())
+        });
+        Review {
+            task,
+            heard,
+            outcome: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_talks_is_not_cut_off_before_the_end() {
+        let soon = |ms| Instant::now() + Duration::from_millis(ms);
+        let mut reviews = [talker("a", 15)];
+        assert!(!while_talking(&mut reviews, soon(20), 0.1, soon(5000)).await);
+        assert_eq!(
+            reviews[0].outcome.as_ref().unwrap().as_ref().unwrap().0,
+            "a"
+        );
+        let mut reviews = [talker("b", 500)];
+        assert!(while_talking(&mut reviews, soon(20), 0.1, soon(80)).await);
+        let mut reviews = [talker("c", 500)];
+        assert!(while_talking(&mut reviews, soon(20), 0.0, soon(5000)).await);
+        reviews[0].task.cancel();
+        next(&mut reviews).await;
+        assert!(reviews[0].outcome.as_ref().unwrap().is_none());
+    }
+}
