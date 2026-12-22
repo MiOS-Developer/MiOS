@@ -17,7 +17,10 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, DirBuilder, File, OpenOptions},
     io::{BufRead, BufReader, Write},
-    os::unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+    },
     path::{Component, Path, PathBuf},
     process::Command,
     thread::sleep,
@@ -119,7 +122,6 @@ type Alert = (String, String, String);
 struct Service {
     state: PathBuf,
     socket: String,
-    log: Option<File>,
     idle_prompt: Vec<Regex>,
     busy: Vec<String>,
     caption: [Regex; 2],
@@ -192,6 +194,11 @@ fn created(message: &Json) -> i64 {
 fn is_report(message: &Json) -> bool {
     let id = message.s("message_id");
     !id.starts_with("startup-") && !id.starts_with("attached-")
+}
+/// A registry number as text; some registries hold it as a string.
+fn plain(number: &Json) -> String {
+    let text = number.as_str().map(str::to_owned);
+    text.unwrap_or_else(|| number.dumps(false, false))
 }
 fn is_name(text: &str) -> bool {
     matches(r"[A-Za-z0-9][A-Za-z0-9 .+/-]{1,17}", text)
@@ -769,10 +776,12 @@ impl Service {
         }
         let socket = need(data, "keybindings")?.s("socket_name");
         let relative = Path::new(need(data, "mcp.agents")?.s("state_directory"));
-        let mut parts = relative.components().peekable();
+        let named = |part| matches!(part, Component::Normal(_));
         if !matches("[A-Za-z0-9_-]+", socket)
-            || parts.peek().is_none()
-            || parts.any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+            || !relative.components().any(named)
+            || !relative
+                .components()
+                .all(|part| named(part) || part == Component::CurDir)
         {
             return fail("invalid workspace socket or relay directory");
         }
@@ -782,12 +791,9 @@ impl Service {
             policy.s("wake_text"),
             policy.s("undeliverable_text"),
         );
-        let printable = |text: &str| {
-            !text.trim().is_empty()
-                && !text
-                    .chars()
-                    .any(|c| c != ' ' && (c.is_control() || c.is_whitespace()))
-        };
+        // Also refuses invisible characters, such as a direction override.
+        let printable =
+            |text: &str| !text.trim().is_empty() && matches(r"(?:[^\p{C}\p{Z}]| )+", text);
         let methods = wake.rows().iter().map(|row| row.1.as_str());
         if !matches!(wake, Json::Dict(_))
             || methods
@@ -803,7 +809,6 @@ impl Service {
         Ok(Service {
             state: state_home.join(relative),
             socket: socket.into(),
-            log: None,
             idle_prompt: prompts.iter().map(|p| regex(p)).collect::<Result<_, _>>()?,
             busy: busy.iter().map(|m| m.to_lowercase()).collect(),
             caption: [
@@ -833,10 +838,7 @@ impl Service {
     }
     fn say(&self, text: &str) {
         let line = format!("{text}\n");
-        let _ = match &self.log {
-            Some(log) => (&*log).write_all(line.as_bytes()),
-            None => std::io::stdout().write_all(line.as_bytes()),
-        };
+        let _ = std::io::stdout().write_all(line.as_bytes());
     }
     /// `-u`: without a UTF-8 locale tmux would print the glyphs these checks look for as "_".
     fn tm(&self, args: &[&str]) -> Res<String> {
@@ -929,7 +931,7 @@ impl Service {
             .collect();
         let name = match (words.is_empty(), number.filter(|n| n.truthy())) {
             (false, _) => words.join(" "),
-            (_, Some(number)) => format!("Task {}", number.dumps(false, false)),
+            (_, Some(number)) => format!("Task {}", plain(number)),
             _ => "Worker".into(),
         };
         cut(&name, 18).trim_end().into()
@@ -957,7 +959,7 @@ impl Service {
             };
             let numbered = |row: &&(String, Json)| {
                 let number = row.1.get("number").filter(|n| n.truthy());
-                number.is_some_and(|n| task.strip_prefix("task_") == Some(&n.dumps(false, false)))
+                number.is_some_and(|n| task.strip_prefix("task_") == Some(&plain(n)))
             };
             let row = registry.get(task);
             let row = row
@@ -2209,7 +2211,11 @@ impl Service {
     fn run(mut self, check: bool, self_exit: bool) -> Res<()> {
         if !self.state.is_dir() && !check {
             fs::create_dir_all(self.state.parent().unwrap_or(&self.state))?;
-            DirBuilder::new().mode(0o700).create(&self.state)?;
+            let made = DirBuilder::new().mode(0o700).create(&self.state);
+            // Another program may have made it since; who owns it is checked below.
+            if made.is_err() && !self.state.is_dir() {
+                made?;
+            }
         }
         let meta = fs::metadata(&self.state)?;
         if meta.uid() != uid() || meta.mode() & 0o077 != 0 {
@@ -2228,20 +2234,23 @@ impl Service {
         }
         if self_exit {
             // Started by a head's server, not by a service manager: it keeps a private log
-            // and leaves when the last head pane has gone.
+            // and leaves when the last head pane has gone. A panic lands there too.
             let log = OpenOptions::new()
                 .append(true)
                 .create(true)
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(self.state.join("workspace-delivery.log"))?;
-            self.log = Some(log);
+            for to in [1, 2] {
+                // SAFETY: both descriptors are open, and dup2 touches no memory.
+                if unsafe { libc::dup2(log.as_raw_fd(), to) } < 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
         }
         let mut headed = Instant::now();
-        if let Err(error) = self.replay() {
-            self.say(&format!("delivery journal unreadable: {error}"));
-            return Err(error);
-        }
+        self.replay()
+            .map_err(|error| format!("delivery journal unreadable: {error}"))?;
         if !check {
             self.say(&format!(
                 "workspace cadence poll={}s head={}s worker={}s busy={}s health={}s",
@@ -2436,11 +2445,8 @@ fn column(record: &[u8], wanted: usize) -> Res<Json> {
 }
 /// The position of NAME among the columns a CREATE TABLE statement declares.
 fn column_index(sql: &str, name: &str) -> Option<usize> {
-    let bare: Vec<&str> = sql
-        .lines()
-        .map(|line| line.split("--").next().unwrap_or(line))
-        .collect();
-    let bare = bare.join(" ");
+    let comment = Regex::new(r"(?s)--[^\n]*|/\*.*?\*/").ok()?;
+    let bare = comment.replace_all(sql, " ");
     let (mut depth, mut quoted) = (0, false);
     let body = bare.split_once('(')?.1;
     let mut parts = body.split(|c| {
@@ -2785,6 +2791,10 @@ mod tests {
                 "{title}"
             );
         }
+        assert_eq!(
+            service.task_caption("Keep MiOS", Some(&"R7".to_json())),
+            "Task R7"
+        );
     }
 
     const RELAY: &str = r##"[{"agents": {"h": {}, "w": {}, "x": {}, "y": {}, "z": {}}, "messages": [{"from": "h", "to": "w", "created": 10, "status": "received", "message_id": "m10"}, {"from": "w", "to": "h", "created": 20, "status": "received", "message_id": "m20"}, {"from": "h", "to": "x", "created": 1000, "status": "received", "message_id": "m1000"}, {"from": "x", "to": "h", "created": 1004, "status": "received", "message_id": "m1004"}, {"from": "x", "to": "h", "created": 1003, "status": "queued", "message_id": "m1003"}, {"from": "h", "to": "y", "created": 30, "status": "queued", "message_id": "m30", "message": "/goal t4 [Ship it] now"}, {"from": "y", "to": "h", "created": 40, "status": "received", "message_id": "startup-1"}, {"from": "h", "to": "z", "created": 990, "status": "received", "message_id": "m990"}]}, [[{"id": "t5"}, {"id": "t6"}, {"id": "t7"}, {"id": "gone"}], {"t1": {"id": "t1", "number": 1, "status": "done", "owner": "w", "verification_evidence": "ok"}, "t2": {"id": "t2", "number": 2, "status": "pending", "owner": "x"}, "t3": {"id": "t3", "number": 3, "status": "done", "owner": "x"}, "t4": {"id": "t4", "number": 4, "status": "pending", "owner": "y", "title": "Task title"}, "t5": {"id": "t5", "number": 5, "status": "pending", "owner": null, "priority": "P1", "size": "S", "title": "private"}, "t6": {"id": "t6", "number": 6, "status": "pending", "owner": "x"}, "t7": {"id": "t7", "number": "n", "status": "pending"}}]]"##;
@@ -2864,6 +2874,9 @@ mod tests {
     const LOG: &str = "377f0682002de21800000200*4 01385e34ab00dda3a580ff614bdf7d15f00000000100*4 385e34ab00dda3a59ab7af778a4e2d9c53514c69746520666f726d61742033000200020200402020000000020000000700*11 010000000400*11 0100*35 02002e9d980d00000001014a00014a00*220 813301071725250182297461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420696e7465676572207072696d617279206b65792c20626f647920746578742064656661756c742027612c2862272c202d2d206e6f74652c20780a207468726561645f696420746578742c20757064617465645f61745f6d7320696e74656765722c207072696d6172795f782074657874290000000200*4 385e34ab00dda3a5861e9af8a5eb805e050000000301f100*4 0701fb01f601f100*69 8151020700831d0f010079*200 6f02854a0107008b050f050078*188 0000000606000000050400000004020000000400*4 385e34ab00dda3a5b5981b92238637be0d00000002005700012b005700*75 8151020700831d0f010079*200 6f02854a0107008b050f050078*199 000000030000000500*4 385e34ab00dda3a5e1e984e55d00baa10d00000002005800012c005800*76 8151040700831d0f010079*200 6f048151030700831d0f010079*200 6f030000000600*4 385e34ab00dda3a554eb9f4095fb2a410d00000002005800012c005800*76 8151060700831d0f010079*200 6f068151050700831d0f010079*200 6f050000000700000007385e34ab00dda3a5be35e53aaf28ec880d00000001012c00012c00*290 8151070700831d0f010079*200 6f070000000700000007385e34ab00dda3a58bae68409e884c770d00000002011b00012c011b00*271 0f0906000f0f050f6e68018bcfe573b87a8151070700831d0f010079*200 6f07";
     #[test]
     fn the_clients_queue_is_read_through_its_log() {
+        let sql = "create table q(a text default ',(', /* b, */ [B] int, -- c,\n c int)";
+        assert_eq!(column_index(sql, "b"), Some(1));
+        assert_eq!(column_index(sql, "c"), Some(2));
         let (dir, _service) = service();
         let busy = |thread, before| queued_in(dir.path(), thread, before).unwrap();
         assert!(!busy("h", None));
@@ -3092,7 +3105,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
 
     #[test]
     fn captions_follow_the_assignment_and_only_in_bound_panes() {
-        let mut desk = Desk::new();
+        let desk = Desk::new();
         for pane in ["%1", "%2", "%3"] {
             desk.client("any", pane, ["Thinking...", "", ""]);
         }
@@ -3143,7 +3156,8 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             .sync_titles("%0", "h", &team, &registry, &[])
             .unwrap();
         assert!(names(&desk)[3].starts_with("Task title|"));
-        desk.service.socket += "gone";
+        assert!(desk.service.head_alive());
+        desk.service.tm(&["kill-server"]).unwrap();
         assert!(!desk.service.head_alive());
     }
 
@@ -3164,6 +3178,16 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
                 r#""relay""#,
                 r#""../relay""#,
                 "invalid workspace socket or relay directory",
+            ),
+            (
+                r#""relay""#,
+                r#"".""#,
+                "invalid workspace socket or relay directory",
+            ),
+            (
+                "Read your",
+                "Read\u{202e} your",
+                "invalid [mcp.tmux.workspace.dispatch] wake policy",
             ),
             (
                 r#""type""#,
@@ -3192,5 +3216,45 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             "private relay directory required"
         );
         drop(dir);
+    }
+
+    #[test]
+    fn a_self_started_service_keeps_every_message_in_its_private_log() {
+        if env("MIOS_WSD_CHILD").is_some() {
+            assert_eq!(main(&[NAME.into(), "--self-exit".into()]), 1);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("mios.toml");
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        fs::write(&toml, "[mcp.agents]\nstate_directory = \"a/relay\"\n").unwrap();
+        let start = || {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", "front::wsd::tests::a_self_started_service_keeps_every_message_in_its_private_log"])
+                .env("MIOS_WSD_CHILD", "1")
+                .env("XDG_STATE_HOME", dir.path())
+                .env("MIOS_VENDOR_TOML", vendor)
+                .env("MIOS_HOST_TOML", dir.path().join("absent"))
+                .env("MIOS_USER_TOML", &toml)
+                .output()
+                .unwrap()
+        };
+        let state = dir.path().join("a/relay");
+        DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&state)
+            .unwrap();
+        fs::write(state.join("workspace-delivery.jsonl"), "{\"at\"").unwrap();
+        let done = start();
+        let log = state.join("workspace-delivery.log");
+        let said = fs::read_to_string(&log).unwrap();
+        assert!(done.status.success(), "{said}{}", text(&done.stderr));
+        assert!(said.contains(&format!("{NAME}: delivery journal unreadable: ")));
+        assert!(!text(&done.stderr).contains("journal"));
+        assert_eq!(fs::metadata(&log).unwrap().mode() & 0o777, 0o600);
     }
 }
