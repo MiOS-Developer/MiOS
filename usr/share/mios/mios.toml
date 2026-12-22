@@ -78,6 +78,7 @@ unconfined = [
 # counterpart of [security.privileged_quadlets].root.
 root = [
   "k3s.service",
+  "mios-keys.service",
   "mios-k3s-init.service",
   "mios-libvirtd-setup.service",
   "mios-ha-bootstrap.service",
@@ -247,6 +248,7 @@ legacy_root = [
 "mios-ceph-bootstrap.service" = "Runs cephadm/ceph bootstrap: creates monitors and OSDs on raw block devices and manages containers as root."
 "mios-freeipa-enroll.service" = "Runs ipa-client-install, which rewrites sssd, krb5 and PAM configuration and the host keytab."
 "mios-hermes-worker.service" = "Agent worker that execs operator-requested system commands under the broker; legacy, pending migration to a confined unit."
+"mios-keys.service" = "Locks sessions through logind LockSessions and powers the machine off, and signs presence records with the SSH host key; all three are root-only. USBGuard is asked as the mios-keys group, which may only list and listen."
 "mios-gdm-remote.service" = "GDM authenticates through PAM and starts the greeter and each user session as root, as the stock gdm.service does."
 
 # [security.sandbox_baseline] -- deny-by-default Service directives baked into every long-running
@@ -503,6 +505,42 @@ PrivateTmp = "yes"
 NoNewPrivileges = "yes"
 
 [units."mios-storage-link.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-keys.service".Unit]
+comment = "# AI-hint: The trusted USB key watch: locks every screen when the last key leaves, powers off after the grace time, runs the 48-hour mesh rule. Preset-disabled and [security.keys].mode = \"off\" by default.\n# AI-related: /usr/libexec/mios/mios-keys, /etc/usbguard/IPCAccessControl.d/:mios-keys, usr/share/mios/quickshell/KeyWarning.qml"
+Description = "'MiOS' trusted USB key watch"
+# USBGuard is not ordered here: until it answers, the watch only says that it cannot see USB devices.
+After = ["tailscaled.service", "systemd-logind.service", "network-online.target"]
+
+[units."mios-keys.service".Service]
+Type = "simple"
+# Root: logind's LockSessions, poweroff and the SSH host key. USBGuard is asked as the mios-keys group (list, listen).
+ExecStart = "/usr/libexec/mios/mios-keys watch"
+ExecStopPost = "/usr/libexec/mios/mios-keys stopped"
+Restart = "on-failure"
+RestartSec = 10
+StateDirectory = "mios/key-presence"
+StateDirectoryMode = "0755"
+RuntimeDirectory = "mios-keys"
+RuntimeDirectoryMode = "0755"
+RuntimeDirectoryPreserve = "yes"
+ProtectSystem = "full"
+ProtectHome = "read-only"
+PrivateTmp = "yes"
+NoNewPrivileges = "yes"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectKernelLogs = "yes"
+ProtectControlGroups = "yes"
+ProtectClock = "yes"
+RestrictRealtime = "yes"
+RestrictSUIDSGID = "yes"
+LockPersonality = "yes"
+SystemCallArchitectures = "native"
+MemoryMax = "256M"
+
+[units."mios-keys.service".Install]
 WantedBy = "multi-user.target"
 
 [units."mios-k3s.service.d/40-boot-order.conf".Unit]
@@ -5981,6 +6019,39 @@ forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 # How it works, and how to add a machine: usr/share/doc/mios/guides/security.md, "USBGuard". A list older than max_age_s is refused.
 machines  = ["mios-b550", "mios-x870e"]
 max_age_s = 3600
+
+[security.keys]
+# Trusted USB keys and the 48-hour mesh rule (/usr/libexec/mios/mios-keys, mios-keys.service).
+# Removing the last key locks every screen at once and powers the machine off after removal_grace_min; when no
+# machine has seen a key for mesh_absence_h, every machine powers off. Countdowns run on the boot clock.
+# OFF by default: mios-keys.service is preset-disabled too. To try it: `mios-keys enrol fido2|stick`, set
+# mode = "dry-run" in the host tier, then `systemctl enable --now mios-keys.service`. Dry run locks and powers off nothing.
+mode     = "off"                 # off | dry-run | on, per machine, host tier
+presence = ["fido2", "stick"]    # which enrolled keys count as "a key is here"
+machines = []                    # like [security.usb_approvals].machines: whose signed records count
+witness  = true                  # false on a Windows host running MiOS in WSL: a key Windows sees does not reset the count
+removal_grace_min   = 15
+mesh_absence_h      = 48
+warn_before_min     = [1440, 720, 360, 60, 10]
+boot_grace_min      = 30
+postpone_h          = 24
+exchange_interval_s = 60
+max_record_age_s    = 600
+# A removed key locks only screens a person can sit at: sessions of these logind types (a desktop on a seat) or PAM
+# services (greetd starts only desktops, also as type "tty" when nothing names the type, as an autologin; a remote
+# desktop of its own). A screen that does not lock is ended. Console, Cockpit, SSH and a remote desktop that is
+# already locked are left as they are until the shutdown.
+screen_types    = ["wayland", "x11", "mir"]
+screen_services = ["greetd", "mios-remote-login"]
+# The keys' exact USBGuard rules (id, serial, hash, label), written by `mios-keys enrol`: root:<the owner's own group>
+# 0640, so the serial and the hash are readable by the owner's login only. The rules reach the other machines through
+# [security.usb_approvals]; `mios-keys enrol --copy` reads this file of another machine as the owner's login.
+usb_rules_file  = "/etc/mios/keys/usb-rules.toml"
+
+[security.keys.fido2]
+# Host tier, written by `mios-keys enrol fido2`; not secrets (the presence credential's ID and public key).
+credential_id = ""
+public_key = ""
 
 [security.mcp_sandbox]
 enable = false
@@ -24302,6 +24373,7 @@ seat_side = [
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
   "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
   "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
+  "mios-keys",                  # trusted USB keys: screens lock, the 48-hour rule; preset off until a key is enrolled ([security.keys])
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -38430,6 +38502,13 @@ enable = true
 [units."mios-usb-approvals.service"]
 enable = false
 
+[units."mios-keys.service"]
+enable = false
+preset_comment = '''
+# mios-keys (trusted USB key watch) ships off: enable it per machine after
+# `mios-keys enrol` and setting [security.keys].mode in the host tier.
+'''
+
 [units."mios-tailscale-sync.service"]
 enable = false
 
@@ -38925,6 +39004,7 @@ order = [
   "mios-mesh-lanes.service",
   "mios-usb-approvals.timer",
   "mios-usb-approvals.service",
+  "mios-keys.service",
   "mios-tailscale-sync.service",
   "mios-agent-share-config.service",
   "mios-operator-identity.service",

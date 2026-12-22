@@ -436,6 +436,9 @@ enable mios-mesh-lanes.timer
 disable mios-mesh-lanes.service
 enable mios-usb-approvals.timer
 disable mios-usb-approvals.service
+# mios-keys (trusted USB key watch) ships off: enable it per machine after
+# `mios-keys enrol` and setting [security.keys].mode in the host tier.
+disable mios-keys.service
 disable mios-tailscale-sync.service
 # Static oneshots their consumers Require before each start; never on their own.
 disable mios-agent-share-config.service

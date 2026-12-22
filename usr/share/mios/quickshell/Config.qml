@@ -431,6 +431,8 @@ QS.ShellRoot {
     // Accrued boot-diff review (`quickshell ipc call diffreview open`, the desktop side of `mios diff audit`). By URL:
     // a fault in the overlay then costs only the overlay. Not on a desktop without a screen: nobody is there to decide.
     QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("DiffReview.qml") }
+    // Trusted-key countdown (mios-keys.service): shows nothing while /run/mios-keys/status.json is absent (service off).
+    QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("KeyWarning.qml") }
     // Notification bus: the shell's org.freedesktop.Notifications server and its own toasts (Shot.qml `shot toast`,
     // the "notifications" IPC post) post here; the Notifications surface of the focused output grows them out of its
     // status island (Notifications.qml, [desktop.notifications]).
