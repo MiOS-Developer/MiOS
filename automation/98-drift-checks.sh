@@ -119,6 +119,18 @@ _need_python() {
     return 1
 }
 
+_need_postgres() {
+    local bin
+    for bin in "$(command -v initdb || true)" /usr/lib/postgresql/*/bin/initdb; do [[ -x "$bin" ]] && return 0; done
+    if _template_conformance_is_strict; then
+        _violation "PostgreSQL server programs (initdb, postgres) are required under MIOS_DRIFT_REQUIRE_TOOLS=1 and are not installed"
+    else
+        echo "[98-drift-checks]   WARNING: PostgreSQL server programs missing" >&2
+        SKIPPED_CHECKS+=("${FUNCNAME[1]} (PostgreSQL server programs missing)")
+    fi
+    return 1
+}
+
 # Summary line shared by both exit paths: skips are counted and named so a
 # run that skipped checks never reads as a run that executed them all.
 _skip_summary() {
@@ -350,11 +362,12 @@ check_structured() {
 check_hint_coverage() {
     local tool="$ROOT/usr/libexec/mios/mios-ai-hint-coverage"
     _need_python || return 0
-    if [[ ! -L "$tool" ]]; then
+    # In a checkout the tool is a link whose target exists only once installed.
+    if [[ ! -e "$tool" && ! -L "$tool" ]]; then
         _violation "usr/libexec/mios/mios-ai-hint-coverage absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if "$ROOT/tools/lib/miosd.sh" mios-ai-hint-coverage --root "$ROOT"; then
+    if "$_self_dir/../tools/lib/miosd.sh" mios-ai-hint-coverage --root "$ROOT"; then
         echo "[98-drift-checks]   AI-hint coverage within ratchet ceiling"
     else
         _violation "AI-hint coverage regressed: a new taggable file lacks an AI-hint header (run mios-ai-tag, or raise [ai_tag].max_untagged only for prompt/data files)"
@@ -1271,7 +1284,7 @@ check_edge_generators() {
             continue
         fi
         local -a run=(python3 "$gen")
-        [[ ! -L "$ROOT/$gen" ]] || run=("$ROOT/tools/lib/miosd.sh" "${gen##*/}")
+        [[ ! -L "$ROOT/$gen" ]] || run=("$_self_dir/../tools/lib/miosd.sh" "${gen##*/}")
         if [[ ! -f "$ROOT/$gen" && ! -L "$ROOT/$gen" ]]; then
             _violation "$gen absent -- a tracked generator is missing, so its golden cannot be regenerated" || :
             continue

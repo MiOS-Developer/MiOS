@@ -20,6 +20,15 @@ try:
 except ModuleNotFoundError:  # pragma: no cover -- py<3.11
     import tomli as tomllib  # type: ignore
 
+def _tool_source(root: str, rel: str) -> str:
+    """The source of a tool in usr/libexec/mios. A tool compiled into miosd is a link there; its module is the source."""
+    path = os.path.join(root, rel)
+    if os.path.islink(path):
+        module = os.path.splitext(os.path.basename(rel))[0].replace("-", "_") + ".rs"
+        path = os.path.join(root, "src/mios-rs/mios-runtime/src/port", module)
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
 cn_TOML = "usr/share/mios/mios.toml"
 cn_QUADLET_GLOB = "usr/share/containers/systemd/*.container"
 
@@ -362,7 +371,7 @@ import sys
 import tomllib
 
 dg_ROOT = os.environ.get("MIOS_ROOT", ".")
-dg_DAEMON = os.path.join(dg_ROOT, "usr/libexec/mios/mios-daemon")
+dg_DAEMON = "usr/libexec/mios/mios-daemon"
 dg_SSOT = os.path.join(dg_ROOT, "usr/share/mios/mios.toml")
 dg_CHAT = os.path.join(dg_ROOT, "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py")
 
@@ -390,20 +399,24 @@ def dg__consumer_sources(root: str) -> list:
     """Code that may consume a knob: no test_* files, no comment lines -- a knob
     merely NAMED in a docstring or an AI-hint is not a consumer."""
     out = []
-    for base in ("usr/libexec/mios", "usr/lib/mios"):
+    for base in ("usr/libexec/mios", "usr/lib/mios", "src/mios-rs/mios-runtime/src"):
         for dirpath, _, names in os.walk(os.path.join(root, base)):
             if "__pycache__" in dirpath:
                 continue
             for n in names:
-                if n.startswith("test_") or not (n.endswith(".py") or n.startswith("mios-")):
+                if n.startswith("test_") or not (n.endswith((".py", ".rs")) or n.startswith("mios-")):
+                    continue
+                if os.path.islink(os.path.join(dirpath, n)):
                     continue
                 try:
                     text = open(os.path.join(dirpath, n), encoding="utf-8",
                                 errors="replace").read()
                 except OSError:
                     continue
+                if n.endswith(".rs"):
+                    text = text.split("\n#[cfg(test)]\nmod tests", 1)[0]
                 code = "\n".join(l for l in text.split("\n")
-                                 if not l.lstrip().startswith("#"))
+                                 if not l.lstrip().startswith(("#", "//")))
                 out.append(code)
     return out
 
@@ -429,7 +442,7 @@ def dg_drifted_fallbacks(ssot: dict) -> list:
     return out
 
 def dg_main() -> int:
-    src = open(dg_DAEMON, encoding="utf-8").read()
+    src = _tool_source(dg_ROOT, dg_DAEMON)
     data = tomllib.load(open(dg_SSOT, "rb"))
     daemon_keys = [k for k, v in data.get("daemon", {}).items() if not isinstance(v, dict)]
     budget_keys = [k for k, v in data.get("budget", {}).items() if not isinstance(v, dict)]
@@ -444,7 +457,10 @@ def dg_main() -> int:
         print("\n".join(bad), file=sys.stderr)
         return 1
     total = len(re.findall(r"^def \w+_loop\(", src, re.M))
-    print(f"daemon governor complete ({total - len(dg_EXEMPT_LOOPS)} autonomous loops gated, "
+    # In miosd the module's own test runs every task of the daemon under host pressure.
+    loops = ("loops gated by the module test" if os.path.islink(os.path.join(dg_ROOT, dg_DAEMON))
+             else f"{total - len(dg_EXEMPT_LOOPS)} autonomous loops gated")
+    print(f"daemon governor complete ({loops}, "
           f"{len(daemon_keys)} [daemon] + {len(budget_keys)} [budget] knobs consumed)")
     return 0
 
@@ -596,9 +612,10 @@ def fp_unit_field(text: str, key: str):
 def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
     bad = []
     unit_path = os.path.join(root, fp_UNIT_DIR, unit_name)
-    fetcher_path = os.path.join(root, fetcher_rel)
 
-    if not os.path.isfile(fetcher_path):
+    try:
+        fetcher = _tool_source(root, fetcher_rel)
+    except OSError:
         bad.append(f"{unit_name}: fetcher {fetcher_rel} does not exist")
         return bad
     if not os.path.isfile(unit_path):
@@ -606,7 +623,6 @@ def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
         return bad
 
     unit = open(unit_path, encoding="utf-8", errors="replace").read()
-    fetcher = open(fetcher_path, encoding="utf-8", errors="replace").read()
 
     execstart = fp_unit_field(unit, "ExecStart") or ""
     if "/" + fetcher_rel.split("usr/", 1)[-1] not in execstart.replace("/usr/", "/"):
@@ -620,7 +636,8 @@ def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
                    f"(got {cond!r}) -- the oneshot would re-run every boot")
     else:
         sentinel = cond[1:].strip()
-        if sentinel not in fetcher:
+        # The module joins the state directory and the marker's name.
+        if sentinel not in fetcher and not all(f'"{part}"' in fetcher for part in os.path.split(sentinel)):
             bad.append(f"{unit_name}: gates on {sentinel} but the fetcher never "
                        f"names that path -- the sentinel is never written, so the "
                        f"unit runs forever")

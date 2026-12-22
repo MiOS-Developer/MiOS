@@ -6,7 +6,8 @@ set -euo pipefail
 [[ $# -gt 0 ]] || { echo "usage: $0 TOOL [ARG...]" >&2; exit 2; }
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 target="$root/src/mios-rs/target"
-for bin in "${MIOS_MIOSD_BIN:-}" "${MIOS_NATIVE_BIN_DIR:+$MIOS_NATIVE_BIN_DIR/miosd}" \
+native="${MIOS_NATIVE_BIN_DIR:-}"
+for bin in "${MIOS_MIOSD_BIN:-}" "${native:+$native/miosd}" \
     "$target"/{release,x86_64-unknown-linux-musl/release,aarch64-unknown-linux-musl/release,debug}/miosd /usr/bin/miosd; do
     # An older miosd does not know every tool, so ask before using it.
     [[ -n "$bin" && -x "$bin" ]] && grep -qxF -- "$1" <("$bin" run 2>/dev/null) || continue

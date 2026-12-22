@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: The three largest drift checks, lifted out of their shell heredocs so they can be imported, linted and tested.
-# AI-related: mios_manifest, mios_capreg, mios_surface, mios_comments, /usr/libexec/mios/mios-resolver, /usr/share/mios/mios.toml, mios-resolver, mios-env-snapshot, mios-drift-ctx-test, mios-bootstrap
+# AI-related: mios_manifest, mios_capreg, mios_surface, mios_comments, /usr/libexec/mios/mios-resolver, /usr/share/mios/mios.toml, mios-resolver, mios-env-snapshot, mios-bootstrap
 # AI-functions: check_ratchet_ceilings_present, check_resolver_differential_parity, check_legibility_ratchet, lines, _is_generated, check_no_inert_ssot_tables, check_no_duplicate_value_key, emit, esc, unesc, _shape, check_unwired_modules
 """Each subcommand is one check: it prints violations and exits non-zero.
 
@@ -1011,211 +1011,127 @@ def check_header_integrity() -> int:
           % inspected)
     sys.exit(0)
 
-def check_drift_projection() -> int:
-    """Lifted out of a shell heredoc so it can be imported and linted."""
-    import sys
-    import os
-    import json
-    import collections
-    import io
-    import contextlib
+def _run_miosd_tool(name: str, *args: str, **env: str):
+    """Run a tool that is compiled into miosd. Without a build the check fails, and the output names the build command."""
+    import subprocess
+    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "miosd.sh")
+    done = subprocess.run([runner, name, *args], capture_output=True, text=True, env={**os.environ, **env})
+    if done.returncode == 127:
+        sys.exit(done.stderr.strip())
+    return done
 
-    class MockCursor:
-        def __init__(self, db_store):
-            self.db_store = db_store
-            self.results = []
-            self.index = 0
 
-        def execute(self, query, params=None):
-            query_upper = " ".join(query.upper().split())
-            self.results = []
-            self.index = 0
-            fail = self.db_store.get("fail")
-            if fail and fail in query_upper:
-                raise RuntimeError("injected database failure")
-            if "INSERT INTO SYSTEM_CONFIG" in query_upper:
-                pass
-            elif "INSERT INTO PACKAGE_SET" in query_upper:
-                self.db_store["package_set"][params[0]] = tuple(params)
-            elif "FROM PACKAGE_SET" in query_upper:
-                self.results = [self.db_store["package_set"][n] for n in sorted(self.db_store["package_set"])]
-            elif "INSERT INTO BUILD_PHASE" in query_upper:
-                pass
-            elif "INSERT INTO CONFIG_KV" in query_upper:
-                if len(params) == 1:
-                    val_json = params[0]
-                    scope = "verbs"
-                    key = "_defaults"
-                    layer = 0
-                else:
-                    scope, key, val_json, desc = params
-                    layer = 0
-                self.db_store["config_kv"][(scope, key, layer)] = {
-                    "scope": scope,
-                    "key": key,
-                    "value": json.loads(val_json) if isinstance(val_json, str) else val_json,
-                    "layer": layer
-                }
-            elif "INSERT INTO VERB" in query_upper:
-                name, sig, desc, tier, perm, cmd, params_json, section, examples_json, model_name, hidden, aliases_json, conflict_group, parallel_limit, max_result_chars = params
-                self.db_store["verb"][name] = {
-                    "name": name,
-                    "sig": sig,
-                    "desc_default": desc,
-                    "tier": tier,
-                    "permission": perm,
-                    "cmd": cmd,
-                    "params": json.loads(params_json) if isinstance(params_json, str) else params_json,
-                    "section": section,
-                    "examples": json.loads(examples_json) if isinstance(examples_json, str) else examples_json,
-                    "model_name": model_name,
-                    "hidden": hidden,
-                    "aliases": json.loads(aliases_json) if isinstance(aliases_json, str) else aliases_json,
-                    "conflict_group": conflict_group,
-                    "parallel_limit": parallel_limit,
-                    "max_result_chars": max_result_chars
-                }
-            elif "TRUNCATE TABLE DOMAIN_VERB" in query_upper:
-                self.db_store["domain_verb"] = []
-            elif "INSERT INTO DOMAIN_VERB" in query_upper:
-                domain, verb_name, description = params
-                self.db_store["domain_verb"].append({
-                    "domain": domain,
-                    "verb_name": verb_name,
-                    "description": description
-                })
-            elif "SELECT 1 FROM VERB WHERE NAME =" in query_upper:
-                name = params[0]
-                if name in self.db_store["verb"]:
-                    self.results = [(1,)]
-                else:
-                    self.results = []
-                self.index = 0
-            elif "SELECT SCOPE, KEY, VALUE::TEXT, LAYER FROM CONFIG_KV" in query_upper:
-                rows = []
-                for (scope, key, layer), item in sorted(self.db_store["config_kv"].items()):
-                    if layer == 0:
-                        rows.append((scope, key, json.dumps(item["value"]), layer))
-                self.results = rows
-                self.index = 0
-            elif "SELECT DOMAIN, DESCRIPTION, ARRAY_AGG(VERB_NAME" in query_upper or "SELECT DOMAIN, DESCRIPTION, ARRAY_AGG" in query_upper:
-                by_domain = collections.defaultdict(list)
-                descs = {}
-                for item in self.db_store["domain_verb"]:
-                    dom = item["domain"]
-                    by_domain[dom].append(item["verb_name"])
-                    descs[dom] = item["description"]
+class _ScratchDatabase:
+    """A PostgreSQL server that only this check can reach, holding the configuration tables of schema-init.sql."""
 
-                rows = []
-                for dom in sorted(by_domain.keys()):
-                    rows.append((dom, descs[dom], sorted(by_domain[dom])))
-                self.results = rows
-                self.index = 0
-            elif "SELECT VALUE FROM CONFIG_KV WHERE SCOPE = 'VERBS' AND KEY = '_DEFAULTS'" in query_upper:
-                item = self.db_store["config_kv"].get(('verbs', '_defaults', 0))
-                if item:
-                    self.results = [(item["value"],)]
-                else:
-                    self.results = []
-                self.index = 0
-            elif "SELECT NAME, SIG, DESC_DEFAULT, TIER, PERMISSION, CMD, PARAMS" in query_upper:
-                rows = []
-                for name in sorted(self.db_store["verb"].keys()):
-                    v = self.db_store["verb"][name]
-                    rows.append((
-                        v["name"], v["sig"], v["desc_default"], v["tier"], v["permission"], v["cmd"],
-                        v["params"], v["section"], v["examples"], v["model_name"], v["hidden"],
-                        v["aliases"], v["conflict_group"], v["parallel_limit"], v["max_result_chars"]
-                    ))
-                self.results = rows
-                self.index = 0
+    def __init__(self, root: str):
+        self.root = root
 
-        def fetchall(self):
-            return self.results
-
-        def fetchone(self):
-            if self.index < len(self.results):
-                r = self.results[self.index]
-                self.index += 1
-                return r
-            return None
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    class MockConnection:
-        def __init__(self, db_store):
-            self.db_store = db_store
-
-        def cursor(self):
-            return MockCursor(self.db_store)
-
-        def commit(self):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    class MockPsycopgModule:
-        def __init__(self, db_store):
-            self.db_store = db_store
-
-        def connect(self, *args, **kwargs):
-            if self.db_store.get("unreachable"):
-                raise RuntimeError("injected connection failure")
-            return MockConnection(self.db_store)
-
-    def check_roundtrip(root):
-        db_store = {
-            "config_kv": {},
-            "verb": {},
-            "domain_verb": [],
-            "package_set": {}
+    def __enter__(self):
+        import glob
+        import shutil
+        import subprocess
+        import tempfile
+        import time
+        found = shutil.which("initdb") or next(iter(sorted(glob.glob("/usr/lib/postgresql/*/bin/initdb"), reverse=True)), None)
+        if not found:
+            sys.exit("no PostgreSQL server programs (initdb, postgres) on this machine")
+        self.dir = tempfile.mkdtemp(prefix="mios-drift-db-")
+        self.server = None
+        self.env = {
+            "PATH": os.path.dirname(found) + os.pathsep + os.environ.get("PATH", ""), "LC_ALL": "C",
+            "MIOS_PGVECTOR_HOST": self.dir, "MIOS_PORTS_PGVECTOR": "5432", "MIOS_PGVECTOR_USER": "mios",
+            "MIOS_PGVECTOR_DB": "mios", "MIOS_PGVECTOR_PASS": "",
+            "MIOS_TOML": os.path.join(self.root, "usr/share/mios/mios.toml"),
+            "MIOS_VENDOR_TOML": os.path.join(self.root, "usr/share/mios/mios.toml"),
         }
-        mock_psycopg = MockPsycopgModule(db_store)
-        sys.modules["psycopg"] = mock_psycopg
-
-        seed_path = os.path.join(root, "usr/libexec/mios/seed-db-config.py")
-        os.environ["MIOS_TOML"] = os.path.join(root, "usr/share/mios/mios.toml")
-        os.environ["MIOS_VENDOR_TOML"] = os.environ["MIOS_TOML"]
-
-        seed_globals = {"__name__": "__main__", "psycopg": mock_psycopg, "__file__": seed_path}
+        # PostgreSQL refuses to run as root.
+        user = {"user": 65534, "group": 65534, "extra_groups": []} if os.geteuid() == 0 else {}
+        if user:
+            os.chown(self.dir, 65534, 65534)
+        data, env = os.path.join(self.dir, "data"), {**os.environ, **self.env}
         try:
-            with open(seed_path, "r", encoding="utf-8") as f:
-                exec(f.read(), seed_globals)
-        except SystemExit as e:
-            if e.code != 0:
-                print(f"Seed script exited with code {e.code}")
-                sys.exit(1)
+            made = subprocess.run(["initdb", "-D", data, "-U", "mios", "--auth=trust", "-E", "UTF8", "--no-sync"],
+                                  capture_output=True, text=True, env=env, cwd=self.dir, **user)
+            if made.returncode:
+                sys.exit(f"initdb failed: {made.stderr.strip()}")
+            self.server = subprocess.Popen(
+                ["postgres", "-D", data, "-k", self.dir, "-p", "5432", "-c", "listen_addresses=", "-c", "fsync=off"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=self.dir, **user)
+            for _ in range(150):
+                if subprocess.run(["pg_isready", "-q", "-h", self.dir], env=env).returncode == 0:
+                    break
+                time.sleep(0.1)
+            self.sql("CREATE DATABASE mios", "postgres")
+            # Without the vector extension its columns become plain arrays and their indexes fail; the
+            # configuration tables hold no vector that a tool here reads.
+            with open(os.path.join(self.root, "usr/share/mios/postgres/schema-init.sql"), encoding="utf-8") as fh:
+                schema = re.sub(r"\bvector\(\d+\)", "real[]", fh.read())
+            subprocess.run(["psql", "-qX", "-h", self.dir, "-U", "mios", "-d", "mios"], input=schema,
+                           capture_output=True, text=True, env=env)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
 
-        materialize_path = os.path.join(root, "usr/libexec/mios/materialize-config-toml.py")
-        mat_globals = {"__name__": "__main__", "psycopg": mock_psycopg, "__file__": materialize_path}
+    def __exit__(self, *_exc):
+        import shutil
+        if self.server:
+            self.server.terminate()
+            self.server.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
 
-        stdout_capture = io.StringIO()
-        original_argv = sys.argv
-        try:
-            sys.argv = [materialize_path]
-            with contextlib.redirect_stdout(stdout_capture):
-                with open(materialize_path, "r", encoding="utf-8") as f:
-                    exec(f.read(), mat_globals)
-        except SystemExit as e:
-            if e.code != 0:
-                print(f"Materialize script exited with code {e.code}")
-                sys.exit(1)
-        finally:
-            sys.argv = original_argv
+    def sql(self, text: str, database: str = "mios") -> str:
+        import subprocess
+        done = subprocess.run(["psql", "-qXAt", "-v", "ON_ERROR_STOP=1", "-h", self.dir, "-U", "mios", "-d", database],
+                              input=text, capture_output=True, text=True, env={**os.environ, **self.env})
+        if done.returncode:
+            sys.exit(f"the scratch database refused a statement: {done.stderr.strip()}")
+        return done.stdout.strip()
 
-        materialized_toml_str = stdout_capture.getvalue()
+    def tool(self, name: str, *args: str, **env: str):
+        return _run_miosd_tool(name, *args, **{**self.env, **env})
+
+    def seed(self):
+        done = self.tool("seed-db-config.py")
+        if done.returncode:
+            sys.exit(f"seed-db-config.py exited {done.returncode}: {done.stderr.strip()}")
+
+
+def _toml_diff(want, got, prefix: str = "") -> list:
+    """(path, kind wanted, kind found) where two documents differ, type-strictly. Never a value: it could be a secret."""
+    def kind(value):
+        return {int: "integer", str: "string", list: "array"}.get(type(value), type(value).__name__)
+
+    if isinstance(want, dict) and isinstance(got, dict):
+        out = []
+        for key in sorted(set(want) | set(got)):
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if key not in want:
+                out.append((path, "absent", kind(got[key])))
+            elif key not in got:
+                out.append((path, kind(want[key]), "absent"))
+            else:
+                out.extend(_toml_diff(want[key], got[key], path))
+        return out
+    if isinstance(want, list) and isinstance(got, list) and len(want) == len(got):
+        return [(prefix, "array", "array")] if any(_toml_diff(w, g) for w, g in zip(want, got)) else []
+    return [] if type(want) is type(got) and want == got else [(prefix, kind(want), kind(got))]
+
+
+def check_drift_projection() -> int:
+    """seed-db-config.py and materialize-config-toml.py against a real server: the database reproduces mios.toml."""
+    def check_roundtrip(db):
+        db.seed()
+        done = db.tool("materialize-config-toml.py")
+        if done.returncode or "falling back" in done.stderr:
+            print(f"materialize-config-toml.py did not read the database (exit {done.returncode}): {done.stderr.strip()}")
+            sys.exit(1)
+        materialized_toml_str = done.stdout
 
         import tomllib
 
-        with open(os.environ["MIOS_TOML"], "rb") as f:
+        with open(db.env["MIOS_TOML"], "rb") as f:
             orig_data = tomllib.load(f)
 
         try:
@@ -1331,10 +1247,9 @@ def check_drift_projection() -> int:
                     print(f"  Got:      {mat_val}")
                     sys.exit(1)
 
-        check_authority(root, db_store, orig_data)
-        sys.exit(0)
+        check_authority(db, orig_data)
 
-    def check_authority(root, db_store, orig_data):
+    def check_authority(db, orig_data):
         """Authority inversion (task_3236): the database alone must reproduce mios.toml.
 
         The comparisons above tolerate lost keys the verb and package_set tables have no
@@ -1344,28 +1259,16 @@ def check_drift_projection() -> int:
         path (type-strict), the replace is atomic (mode kept, no temporary file left, a
         failed or unreachable database leaves the bytes alone), an unchanged database
         rewrites nothing, and --check goes red for exactly the key a database edit changed."""
-        import importlib.util
-        import logging
         import shutil
         import tempfile
         import tomllib
-
-        materialize_path = os.path.join(root, "usr/libexec/mios/materialize-config-toml.py")
-        spec = importlib.util.spec_from_file_location("mios_materialize_config_toml", materialize_path)
-        mat = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mat)
 
         def fail(message):
             print(message)
             sys.exit(1)
 
-        def run(*argv):
-            # Expected-red runs log the drift they find; keep that out of a green gate.
-            logging.disable(logging.CRITICAL)
-            try:
-                return mat.main(list(argv))
-            finally:
-                logging.disable(logging.NOTSET)
+        def run(*argv, **env):
+            return db.tool("materialize-config-toml.py", *argv, **env).returncode
 
         def load(path):
             with open(path, "rb") as fh:
@@ -1374,8 +1277,9 @@ def check_drift_projection() -> int:
         scratch = tempfile.mkdtemp(prefix="mios-authority-")
         try:
             artifact = os.path.join(scratch, "mios.toml")
-            shutil.copyfile(os.path.join(root, "usr/share/mios/mios.toml"), artifact)
+            shutil.copyfile(db.env["MIOS_TOML"], artifact)
             os.chmod(artifact, 0o640)
+            written = os.stat(artifact).st_ino
 
             rc = run("--output", artifact)
             if rc != 0:
@@ -1384,11 +1288,13 @@ def check_drift_projection() -> int:
                 materialized = load(artifact)
             except Exception as parse_err:
                 fail(f"The materialized artifact is not valid TOML: {type(parse_err).__name__}")
-            diffs = mat.diff_paths(orig_data, materialized)
+            diffs = _toml_diff(orig_data, materialized)
             for path, want, got in diffs[:40]:
                 print(f"Drift in materialized artifact at {path}: SSOT {want} -> artifact {got}")
             if diffs:
                 fail(f"The database does not reproduce mios.toml: {len(diffs)} path(s) differ")
+            if os.stat(artifact).st_ino == written:
+                fail("The artifact was overwritten in place, so a reader can see part of it")
             if os.stat(artifact).st_mode & 0o777 != 0o640:
                 fail("Atomic replace changed the artifact's mode")
             if os.listdir(scratch) != ["mios.toml"]:
@@ -1402,25 +1308,28 @@ def check_drift_projection() -> int:
 
             # A table that cannot be read, or a database that cannot be reached, must
             # never reach the artifact (and must never be papered over from the file).
-            for fault, value in (("fail", "FROM VERB"), ("unreachable", True)):
-                db_store[fault] = value
+            for fault, env in (("fail", {}), ("unreachable", {"MIOS_PGVECTOR_HOST": scratch})):
+                if fault == "fail":
+                    db.sql("ALTER TABLE verb RENAME TO verb_away")
                 try:
-                    if run("--output", artifact) == 0:
+                    if run("--output", artifact, **env) == 0:
                         fail(f"--output reported success with the database {fault} injected")
-                    if run("--check", artifact) == 0:
+                    if run("--check", artifact, **env) == 0:
                         fail(f"--check passed with the database {fault} injected")
                 finally:
-                    del db_store[fault]
+                    if fault == "fail":
+                        db.sql("ALTER TABLE verb_away RENAME TO verb")
                 if open(artifact, "rb").read() != pristine or os.listdir(scratch) != ["mios.toml"]:
                     fail(f"A failed materialization ({fault}) modified the artifact or left a temporary file")
 
             # The database is the authority: edit one row there and the artifact follows.
-            scope, key = next(((s, k) for (s, k, layer), item in sorted(db_store["config_kv"].items())
-                               if layer == 0 and s != "verbs" and type(item["value"]) is int), (None, None))
-            if scope is None:
+            row = "layer = 0 AND scope <> 'verbs' AND value::text ~ '^[0-9]+$'"
+            found = db.sql(f"SELECT scope, key FROM config_kv WHERE {row} ORDER BY scope, key LIMIT 1")
+            if not found:
                 fail("No integer config_kv row to edit, so drift detection could not be exercised")
-            db_store["config_kv"][(scope, key, 0)]["value"] += 1
-            edited = db_store["config_kv"][(scope, key, 0)]["value"]
+            scope, key = found.split("|")
+            edited = int(db.sql(f"UPDATE config_kv SET value = to_jsonb(value::text::bigint + 1) "
+                                f"WHERE {row} AND scope = '{scope}' AND key = '{key}' RETURNING value"))
             if run("--check", artifact) == 0:
                 fail(f"--check passed an artifact that differs from the database at {scope}.{key}")
             if open(artifact, "rb").read() != pristine:
@@ -1428,7 +1337,7 @@ def check_drift_projection() -> int:
             if run("--output", artifact) != 0:
                 fail("--output failed after a database edit")
             after = load(artifact)
-            changed = [path for path, _w, _g in mat.diff_paths(orig_data, after)]
+            changed = [path for path, _w, _g in _toml_diff(orig_data, after)]
             if changed != [f"{scope}.{key}"] or after[scope][key] != edited:
                 fail(f"A database edit of {scope}.{key} materialized as a change at {changed}")
             if run("--check", artifact) != 0:
@@ -1436,245 +1345,27 @@ def check_drift_projection() -> int:
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
 
-    if __name__ == "__main__":
-        check_roundtrip(os.environ["MIOS_DRIFT_ROOT"])
+    with _ScratchDatabase(os.environ["MIOS_DRIFT_ROOT"]) as db:
+        check_roundtrip(db)
+    return 0
 
 def check_drift_build_catalog() -> int:
-    """Lifted out of a shell heredoc so it can be imported and linted."""
-    import sys
-    import os
+    """seed-db-config.py and materialize-build-ctx.py against a real server: the build catalog comes back whole."""
     import json
-    import collections
-    import io
-    import contextlib
 
-    class MockCursor:
-        def __init__(self, db_store):
-            self.db_store = db_store
-            self.results = []
-            self.index = 0
-
-        def execute(self, query, params=None):
-            query_upper = " ".join(query.upper().split())
-
-            if "INSERT INTO SYSTEM_CONFIG" in query_upper:
-                pass
-            elif "INSERT INTO CONFIG_KV" in query_upper:
-                pass
-            elif "INSERT INTO VERB" in query_upper:
-                pass
-            elif "TRUNCATE TABLE DOMAIN_VERB" in query_upper:
-                pass
-            elif "INSERT INTO DOMAIN_VERB" in query_upper:
-                pass
-            elif "SELECT 1 FROM VERB" in query_upper:
-                self.results = []
-                self.index = 0
-            elif "INSERT INTO PACKAGE_SET" in query_upper:
-                name, section, pkgs_json, enable, layer, base_image_ref = params
-                self.db_store["package_set"][name] = {
-                    "name": name,
-                    "section": section,
-                    "pkgs": pkgs_json,
-                    "enable": enable,
-                    "layer": layer,
-                    "base_image_ref": base_image_ref
-                }
-            elif "INSERT INTO BUILD_PHASE" in query_upper:
-                if len(params) == 3:
-                    ordinal, script, deps_json = params
-                    stage = "container"
-                else:
-                    script = params[0]
-                    ordinal = None
-                    stage = "firstboot"
-                    deps_json = "[]"
-                self.db_store["build_phase"][script] = {
-                    "ordinal": ordinal,
-                    "script": script,
-                    "stage": stage,
-                    "deps": deps_json
-                }
-            elif "INSERT INTO DEBLOAT_POLICY" in query_upper:
-                name, policy_type, rules_json = params
-                self.db_store["debloat_policy"][name] = {
-                    "name": name,
-                    "policy_type": policy_type,
-                    "rules": rules_json
-                }
-            elif "INSERT INTO DEBLOAT_PROFILE" in query_upper:
-                self.db_store["debloat_profile"]["default"] = {
-                    "name": "default",
-                    "description": "Default debloat profile"
-                }
-            elif "INSERT INTO PRESET" in query_upper:
-                features_json = params[0]
-                self.db_store["preset"]["default"] = {
-                    "name": "default",
-                    "description": "Default preset",
-                    "features": features_json,
-                    "debloat_profile_name": "default"
-                }
-            elif "SELECT NAME, SECTION, PKGS, ENABLE, LAYER, BASE_IMAGE_REF FROM PACKAGE_SET" in query_upper:
-                rows = []
-                for name in sorted(self.db_store["package_set"].keys()):
-                    p = self.db_store["package_set"][name]
-                    rows.append({
-                        "name": p["name"],
-                        "section": p["section"],
-                        "pkgs": p["pkgs"],
-                        "enable": p["enable"],
-                        "layer": p["layer"],
-                        "base_image_ref": p["base_image_ref"]
-                    })
-                self.results = rows
-                self.index = 0
-            elif "SELECT ORDINAL, SCRIPT, STAGE, DEPS FROM BUILD_PHASE" in query_upper:
-                rows = []
-                def sort_key(item):
-                    o = item["ordinal"]
-                    return (item["stage"], o if o is not None else 999999, item["script"])
-                for script in sorted(self.db_store["build_phase"].keys()):
-                    p = self.db_store["build_phase"][script]
-                    rows.append(p)
-                rows.sort(key=sort_key)
-                self.results = [{
-                    "ordinal": r["ordinal"],
-                    "script": r["script"],
-                    "stage": r["stage"],
-                    "deps": r["deps"]
-                } for r in rows]
-                self.index = 0
-            elif "SELECT NAME, POLICY_TYPE, RULES FROM DEBLOAT_POLICY" in query_upper:
-                rows = []
-                for name in sorted(self.db_store["debloat_policy"].keys()):
-                    p = self.db_store["debloat_policy"][name]
-                    rows.append({
-                        "name": p["name"],
-                        "policy_type": p["policy_type"],
-                        "rules": p["rules"]
-                    })
-                self.results = rows
-                self.index = 0
-            elif "SELECT NAME, DESCRIPTION FROM DEBLOAT_PROFILE" in query_upper:
-                rows = []
-                for name in sorted(self.db_store["debloat_profile"].keys()):
-                    p = self.db_store["debloat_profile"][name]
-                    rows.append({
-                        "name": p["name"],
-                        "description": p["description"]
-                    })
-                self.results = rows
-                self.index = 0
-            elif "SELECT NAME, DESCRIPTION, FEATURES, DEBLOAT_PROFILE_NAME FROM PRESET" in query_upper:
-                rows = []
-                for name in sorted(self.db_store["preset"].keys()):
-                    p = self.db_store["preset"][name]
-                    rows.append({
-                        "name": p["name"],
-                        "description": p["description"],
-                        "features": p["features"],
-                        "debloat_profile_name": p["debloat_profile_name"]
-                    })
-                self.results = rows
-                self.index = 0
-
-        def fetchall(self):
-            return self.results
-
-        def fetchone(self):
-            if self.index < len(self.results):
-                r = self.results[self.index]
-                self.index += 1
-                return r
-            return None
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    class MockConnection:
-        def __init__(self, db_store):
-            self.db_store = db_store
-
-        def cursor(self, row_factory=None):
-            return MockCursor(self.db_store)
-
-        def commit(self):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    class MockPsycopgModule:
-        def __init__(self, db_store):
-            self.db_store = db_store
-
-        def connect(self, *args, **kwargs):
-            return MockConnection(self.db_store)
-
-    def check_roundtrip(root):
-        db_store = {
-            "package_set": {},
-            "build_phase": {},
-            "debloat_policy": {},
-            "debloat_profile": {},
-            "preset": {}
-        }
-        mock_psycopg = MockPsycopgModule(db_store)
-        mock_psycopg.__path__ = []
-        class DictRowMock:
-            pass
-        mock_psycopg.rows = DictRowMock()
-        mock_psycopg.rows.dict_row = DictRowMock
-
-        sys.modules["psycopg"] = mock_psycopg
-        sys.modules["psycopg.rows"] = mock_psycopg.rows
-
-        seed_path = os.path.join(root, "usr/libexec/mios/seed-db-config.py")
-        os.environ["MIOS_TOML"] = os.path.join(root, "usr/share/mios/mios.toml")
-        os.environ["MIOS_VENDOR_TOML"] = os.environ["MIOS_TOML"]
-
-        seed_globals = {"__name__": "__main__", "psycopg": mock_psycopg, "__file__": seed_path}
-        try:
-            with open(seed_path, "r", encoding="utf-8") as f:
-                exec(f.read(), seed_globals)
-        except SystemExit as e:
-            if e.code != 0:
-                print(f"Seed script exited with code {e.code}")
-                sys.exit(1)
-
-        materialize_path = os.path.join(root, "usr/libexec/mios/materialize-build-ctx.py")
-        temp_ctx_dir = "/tmp/mios-drift-ctx-test"
-        os.makedirs(temp_ctx_dir, exist_ok=True)
-        os.environ["MIOS_BUILD_CTX"] = temp_ctx_dir
-        # The materializer also writes build_phases.json beside TOML_PATH (else MIOS_TOML,
-        # the tracked SSOT dir); aim it at the scratch ctx so the check never rewrites the tree.
-        saved_toml_path = os.environ.get("TOML_PATH")
-        os.environ["TOML_PATH"] = os.path.join(temp_ctx_dir, "mios.toml")
-
-        mat_globals = {"__name__": "__main__", "psycopg": mock_psycopg, "__file__": materialize_path}
-        try:
-            with open(materialize_path, "r", encoding="utf-8") as f:
-                exec(f.read(), mat_globals)
-        except SystemExit as e:
-            if e.code != 0:
-                print(f"Materialize script exited with code {e.code}")
-                sys.exit(1)
-        finally:
-            if saved_toml_path is None:
-                os.environ.pop("TOML_PATH", None)
-            else:
-                os.environ["TOML_PATH"] = saved_toml_path
+    def check_roundtrip(root, db):
+        db.seed()
+        temp_ctx_dir = os.path.join(db.dir, "ctx")
+        # TOML_PATH as well: build_phases.json is also written beside it, and the tree must not change.
+        done = db.tool("materialize-build-ctx.py", MIOS_BUILD_CTX=temp_ctx_dir,
+                       TOML_PATH=os.path.join(temp_ctx_dir, "mios.toml"))
+        if done.returncode:
+            print(f"materialize-build-ctx.py exited {done.returncode}: {done.stderr.strip()}")
+            sys.exit(1)
 
         import tomllib
 
-        with open(os.environ["MIOS_TOML"], "rb") as f:
+        with open(db.env["MIOS_TOML"], "rb") as f:
             toml_data = tomllib.load(f)
 
         with open(os.path.join(temp_ctx_dir, "package_sets.json"), "r", encoding="utf-8") as f:
@@ -1779,10 +1470,10 @@ def check_drift_build_catalog() -> int:
                 print("Drift: Default debloat profile description does not match")
                 sys.exit(1)
 
-        sys.exit(0)
-
-    if __name__ == "__main__":
-        check_roundtrip(os.environ["MIOS_DRIFT_ROOT"])
+    root = os.environ["MIOS_DRIFT_ROOT"]
+    with _ScratchDatabase(root) as db:
+        check_roundtrip(root, db)
+    return 0
 
 def check_structured() -> int:
     """A [nodes.local-*] lane with no server, or an ai/v1 manifest that does not resolve.
@@ -3700,7 +3391,8 @@ def check_smoke_manifest() -> int:
                 bad.append(f"[testing.smoke_components{at}].{key} is not a list of strings")
                 continue
             for item in val:
-                if key in file_kinds and not os.path.exists(os.path.join(root, item)):
+                # lexists: a tool in miosd is a link whose target exists only once installed.
+                if key in file_kinds and not os.path.lexists(os.path.join(root, item)):
                     missing.append(item)
                 elif key == "manpages" and item not in valid_manpages:
                     missing.append(f"{item} (not a declared or core manpage)")
@@ -3926,17 +3618,13 @@ def check_win11_vm_template_xml() -> int:
     return 0
 
 def check_db_seed_coverage() -> int:
-    import os, sys, importlib.util
     import tomllib
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
     toml_path = os.path.join(root, "usr/share/mios/mios.toml")
-    seed_script = os.path.join(root, "usr/libexec/mios/seed-db-config.py")
-
-    for label, path in (("SSOT file", toml_path), ("db seeder script", seed_script)):
-        if not os.path.isfile(path):
-            sys.stderr.write(f"    Missing {label}: {path}\n")
-            return 1
+    if not os.path.isfile(toml_path):
+        sys.stderr.write(f"    Missing SSOT file: {toml_path}\n")
+        return 1
 
     try:
         with open(toml_path, "rb") as f:
@@ -3945,30 +3633,16 @@ def check_db_seed_coverage() -> int:
         sys.stderr.write(f"    Failed to parse mios.toml: {e}\n")
         return 1
 
-    # One failure path, not four: an unloadable spec, a module that raises on
-    # import and a missing entry point are one outcome to the caller.
-    spec = importlib.util.spec_from_file_location("seed_db_config", seed_script)
-    seed_mod = importlib.util.module_from_spec(spec) if spec and spec.loader else None
-    try:
-        spec.loader.exec_module(seed_mod)
-        get_seeded_sections = seed_mod.get_seeded_sections
-    except Exception as e:
-        sys.stderr.write(f"    Failed to import get_seeded_sections from {seed_script}: {e}\n")
-        return 1
-
-    seeded_set = set(get_seeded_sections(data))
-    handled_separately = {"verbs", "packages"}
-
-    # The allowlist is checked BOTH ways: a name only in the SSOT never reaches
-    # the database; a name only in the allowlist is a rotted entry from a dropped
-    # table. An absent or empty allowlist is reported, or a rename goes vacuous.
-    known = getattr(seed_mod, "_CANONICAL_SECTIONS", None)
-    if not isinstance(known, (set, frozenset)) or not known:
-        sys.stderr.write(f"    _CANONICAL_SECTIONS absent or empty in {seed_script};"
-                         f" the allowlist half of this check would prove nothing\n")
+    # The list is checked BOTH ways: a name only in the SSOT never reaches
+    # the database; a name only in the list is a rotted entry from a dropped
+    # table. An empty list is reported, or a failing seeder goes vacuous.
+    done = _run_miosd_tool("seed-db-config.py", "--sections")
+    known = set(done.stdout.split())
+    if done.returncode or not known:
+        sys.stderr.write(f"    seed-db-config.py --sections named no section (exit {done.returncode}): {done.stderr.strip()}\n")
         return 1
     uncovered = [f"Section '{s}' is not handled by seed-db-config.py"
-                 for s in data if s not in seeded_set and s not in handled_separately]
+                 for s in data if s not in known]
     uncovered += [f"Section '{s}' is listed in seed-db-config.py but mios.toml no"
                   f" longer has it" for s in sorted(known) if s not in data]
     if uncovered:
@@ -4308,7 +3982,7 @@ def check_skip_list_covered() -> int:
     return 0
 
 def check_template_self_conformance() -> int:
-    import os, sys, subprocess, tempfile
+    import os, sys, tempfile
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
     tmpl_dir = os.path.join(root, "usr/share/mios/templates")
@@ -4316,10 +3990,11 @@ def check_template_self_conformance() -> int:
     conform_tool = os.path.join(root, "usr/libexec/mios/check-template-conformance")
 
     # All three are tracked deliverables (Law 16); returning 0 here asserted that
-    # "every template scaffolds" while scaffolding none of them.
+    # "every template scaffolds" while scaffolding none of them. The two tools are
+    # links whose target exists only once installed.
     subjects = ((tmpl_dir, os.path.isdir(tmpl_dir)),
-                (scaffold_script, os.path.isfile(scaffold_script)),
-                (conform_tool, os.path.isfile(conform_tool)))
+                (scaffold_script, os.path.lexists(scaffold_script)),
+                (conform_tool, os.path.lexists(conform_tool)))
     missing = [p for p, ok in subjects if not ok]
     if missing:
         print("template self-conformance subject missing: %s" % ", ".join(
@@ -4340,20 +4015,17 @@ def check_template_self_conformance() -> int:
     # One root per template -- match regexes anchor at the root, and the
     # `quadlet` umbrella and `quadlet-container` claim the same destination.
     scaffolded = 0
-    walk_env = dict(os.environ, MIOS_THEME_ROOT=os.path.abspath(root),
-                    MIOS_TOML_ROOT=os.path.abspath(root))
+    walk_env = dict(MIOS_THEME_ROOT=os.path.abspath(root), MIOS_TOML_ROOT=os.path.abspath(root))
     for t in sorted(templates):
         if t in ("conformance-grandfathered.list", "PLACEHOLDERS.md"):
             continue
         with tempfile.TemporaryDirectory() as scaffold_root:
             # mios-new prefers installed templates; grade the tree's own.
-            env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=scaffold_root,
+            env = dict(MIOS_DRIFT_CHECK_ROOT=scaffold_root,
                        MIOS_THEME_ROOT=scaffold_root,
                        MIOS_TEMPLATES_DIR=os.path.join(os.path.abspath(root),
                                                        "usr/share/mios/templates"))
-            res = subprocess.run(
-                [sys.executable, scaffold_script, t, "testmock"],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            res = _run_miosd_tool("mios-new", t, "testmock", **env)
             if res.returncode != 0:
                 failures.append("Template %r failed to scaffold: %s"
                                 % (t, (res.stderr or res.stdout or "").strip()
@@ -4361,10 +4033,7 @@ def check_template_self_conformance() -> int:
                 continue
             scaffolded += 1
 
-            res = subprocess.run(
-                [sys.executable, conform_tool, "--root", scaffold_root],
-                env=walk_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True)
+            res = _run_miosd_tool("check-template-conformance", "--root", scaffold_root, **walk_env)
             if res.returncode == 0:
                 continue
             out = ((res.stdout or "") + (res.stderr or "")).strip()
@@ -5257,7 +4926,7 @@ def check_doc_port_scheme() -> int:
     for f in code_exemptions:
         if not os.path.isfile(os.path.join(root, f)):
             viol.append(f"[docs].retired_code_exemptions names a missing file: {f}")
-    for c_dir in ("usr/libexec/mios", "usr/lib/mios"):
+    for c_dir in ("usr/libexec/mios", "usr/lib/mios", "src/mios-rs/mios-runtime/src"):
         full_c = os.path.join(root, c_dir)
         if not os.path.isdir(full_c):
             continue
@@ -5272,6 +4941,9 @@ def check_doc_port_scheme() -> int:
                     continue
                 rel_path = os.path.relpath(full_path, root).replace("\\", "/")
                 for idx, line in enumerate(text_lines(full_path, binary_ok=True), 1):
+                    # A module's tests end its file; the ports there are test data.
+                    if fname.endswith(".rs") and line.startswith("#[cfg(test)]"):
+                        break
                     m = pat.search(line)
                     if m:
                         if rel_path in code_exemptions:
