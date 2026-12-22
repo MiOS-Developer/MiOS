@@ -218,7 +218,8 @@ class ClientToolResponseError(ValueError):
     """An engine returned a tool outside the caller's declared tool set."""
 
 
-_GRAMMAR_LIMITS = {"client_grammar_max_bytes": 16384, "client_grammar_lexer_fuel": 20000}
+_GRAMMAR_LIMITS = {"client_grammar_max_bytes": 16384, "client_grammar_lexer_fuel": 20000,
+                   "client_grammar_cpu_seconds": 2, "client_grammar_memory_mb": 1024}
 
 
 def _grammar_limits():
@@ -236,12 +237,87 @@ def _grammar_limits():
     return limits
 
 
+def _engine_check(grammars, fuel):
+    """Child side: {"status": "ok"}, or which grammar is invalid, or whose input does not match."""
+    try:
+        from llguidance import LLMatcher, LLParserLimits, LLTokenizer, TokenizerWrapper
+    except ImportError:
+        return {"status": "unavailable"}
+
+    class ByteTokenizer:
+        # Grammar acceptance uses bytes, independent of the inference vocabulary.
+        eos_token_id = 256
+        bos_token_id = None
+        tokens = [bytes([i]) for i in range(256)] + [b"<eos>"]
+        special_token_ids = [256]
+
+        def __call__(self, value):
+            return list(value.encode("utf-8") if isinstance(value, str) else value)
+
+    tokenizer = LLTokenizer(TokenizerWrapper(ByteTokenizer()), slices=[])
+    limits = LLParserLimits(verbose_errors=False, initial_lexer_fuel=fuel, step_lexer_fuel=fuel)
+    for index, item in enumerate(grammars):
+        try:
+            compiled = getattr(LLMatcher, "grammar_from_" + item["syntax"])(item["definition"])
+            matcher = LLMatcher(tokenizer, compiled, log_level=0, limits=limits)
+            if matcher.is_error():
+                raise ValueError("invalid grammar")
+        except Exception:  # noqa: BLE001 -- the engine raises its own types
+            return {"status": "grammar", "index": index}
+        for value in item["inputs"]:
+            run = matcher.deep_copy()
+            if not (run.consume_tokens(list(value.encode("utf-8"))) and run.is_accepting()):
+                return {"status": "input", "index": index}
+    return {"status": "ok"}
+
+
+def _grammar_child():
+    """Entry point of the child: read one request, limit this process, answer on stdout."""
+    import ctypes
+    import json
+    import resource
+    import sys
+    request = json.load(sys.stdin)
+    # PR_SET_DUMPABLE=0: a refused grammar must not leave a core dump behind.
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+    seconds, size = request["seconds"], request["memory_mb"] * 1024 * 1024
+    resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
+    resource.setrlimit(resource.RLIMIT_AS, (size, size))
+    json.dump(_engine_check(request["grammars"], request["fuel"]), sys.stdout)
+
+
+def _check_grammars(grammars, limits):
+    """Compile [{syntax, definition, inputs}] and match the inputs in one bounded child.
+
+    A caller's grammar never runs in this process. The engine's own fuel does not
+    bound every grammar: a few hundred bytes of terminals joined with "&" run for
+    minutes and take gigabytes, so the kernel bounds the child. Returns the child's reply; a child
+    that hit a limit or died counts as an invalid grammar."""
+    import json
+    import subprocess
+    import sys
+    if not grammars:
+        return {"status": "ok"}
+    seconds = limits["client_grammar_cpu_seconds"]
+    request = {"grammars": grammars, "fuel": limits["client_grammar_lexer_fuel"],
+               "seconds": seconds, "memory_mb": limits["client_grammar_memory_mb"]}
+    try:
+        # CPU time is the budget; the wall clock only ends a child that is stuck or starved.
+        child = subprocess.run([sys.executable, "-I", __file__], input=json.dumps(request).encode(), env={},
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=seconds * 5 + 5)
+        reply = json.loads(child.stdout) if child.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        reply = None
+    return reply if isinstance(reply, dict) else {"status": "grammar"}
+
+
 class _CustomToolFormat:
-    """Validate official custom formats with the upstream Rust CFG engine."""
+    """The shape of an official custom format; _check_grammars runs the engine on it."""
 
     def __init__(self, value, limits=None):
-        limits = limits or _grammar_limits()
-        self.matcher, self.definition_bytes = None, 0
+        self.limits = dict(limits or _grammar_limits())
+        limits = self.limits
+        self.grammar, self.definition_bytes = None, 0
         if value is None:
             return
         if not isinstance(value, dict):
@@ -263,45 +339,20 @@ class _CustomToolFormat:
         self.definition_bytes = len(grammar["definition"].encode("utf-8", "surrogatepass"))
         if self.definition_bytes > limits["client_grammar_max_bytes"]:
             raise ClientToolSchemaError("custom grammars exceed the size limit")
+        self.grammar = {"syntax": grammar["syntax"], "definition": grammar["definition"]}
+
+    @staticmethod
+    def is_text(value):
         try:
-            from llguidance import LLMatcher, LLParserLimits, LLTokenizer, TokenizerWrapper
-        except ImportError:
-            raise ClientToolSchemaError("the declared grammar validator dependency is unavailable") from None
-
-        class ByteTokenizer:
-            # Grammar acceptance uses bytes, independent of the inference vocabulary.
-            eos_token_id = 256
-            bos_token_id = None
-            tokens = [bytes([i]) for i in range(256)] + [b"<eos>"]
-            special_token_ids = [256]
-
-            def __call__(self, value):
-                return list(value.encode("utf-8") if isinstance(value, str) else value)
-
-        try:
-            compiled = getattr(LLMatcher, "grammar_from_" + grammar["syntax"])(grammar["definition"])
-            tokenizer = LLTokenizer(TokenizerWrapper(ByteTokenizer()), slices=[])
-            self.matcher = LLMatcher(tokenizer, compiled, log_level=0,
-                                     limits=LLParserLimits(
-                                         verbose_errors=False,
-                                         initial_lexer_fuel=limits["client_grammar_lexer_fuel"],
-                                         step_lexer_fuel=limits["client_grammar_lexer_fuel"]))
-            if self.matcher.is_error():
-                raise ValueError("invalid grammar")
-        except Exception:
-            raise ClientToolSchemaError("custom grammar is invalid, unsupported or exceeds parser limits") from None
-
-    def accepts(self, value):
-        if not isinstance(value, str):
-            return False
-        try:
-            data = value.encode("utf-8")
+            return isinstance(value, str) and value.encode("utf-8") is not None
         except UnicodeError:
             return False
-        if self.matcher is None:
-            return True
-        matcher = self.matcher.deep_copy()
-        return matcher.consume_tokens(list(data)) and matcher.is_accepting()
+
+    def accepts(self, value):
+        if not self.is_text(value):
+            return False
+        return self.grammar is None or _check_grammars(
+            [{**self.grammar, "inputs": [value]}], self.limits)["status"] == "ok"
 
 
 class ClientToolProjection:
@@ -402,6 +453,7 @@ class ClientToolProjection:
         self.body["tools"] = flat
         if "tool_choice" in self.body:
             self.body["tool_choice"] = self._choice(self.body["tool_choice"])
+        history = {}
         for msg in self.body.get("messages") or []:
             if not isinstance(msg, dict):
                 raise ClientToolSchemaError("messages must contain objects")
@@ -422,13 +474,23 @@ class ClientToolProjection:
                     raise ClientToolSchemaError("history tool type does not match its declaration")
                 if kind == "custom":
                     value = payload.get("input")
-                    if not self.formats[alias].accepts(value):
+                    if not _CustomToolFormat.is_text(value):
                         raise ClientToolSchemaError("history custom input does not satisfy its declared format")
+                    history.setdefault(alias, []).append(value)
                     call.pop("custom")
                     call.update(type="function", function={"name": alias,
                         "arguments": json.dumps({"input": value}, ensure_ascii=False)})
                 else:
                     payload["name"] = alias
+        # One child, so one CPU and memory budget, for the whole request.
+        reply = _check_grammars([{**fmt.grammar, "inputs": history.get(alias, [])}
+                                 for alias, fmt in self.formats.items() if fmt.grammar], limits)
+        if reply["status"] == "input":
+            raise ClientToolSchemaError("history custom input does not satisfy its declared format")
+        if reply["status"] == "unavailable":
+            raise ClientToolSchemaError("the declared grammar validator dependency is unavailable")
+        if reply["status"] != "ok":
+            raise ClientToolSchemaError("custom grammar is invalid, unsupported or exceeds parser limits")
         _log_client_tool_inventory(self.names, self.body["tools"], self.body.get("tool_choice", "auto"))
 
     @staticmethod
@@ -674,3 +736,7 @@ class ClientToolProjection:
             if value:
                 yield value
         self.validate_stream_end()
+
+
+if __name__ == "__main__":
+    _grammar_child()
