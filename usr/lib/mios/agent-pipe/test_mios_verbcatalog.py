@@ -3,10 +3,12 @@
 """Offline unit tests for ``mios_verbcatalog`` (no network, no DB)."""
 
 import os
-import tempfile
+import sys
 import tomllib
 import unittest
 from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # mios_toml
 
 import mios_verbcatalog as VC
 
@@ -53,23 +55,18 @@ permission = "read"
 class VerbCatalogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.NamedTemporaryFile(
-            "w", suffix=".toml", delete=False, encoding="utf-8")
-        cls._tmp.write(SYNTH_TOML)
-        cls._tmp.close()
-        os.environ["MIOS_TOML"] = cls._tmp.name
-        VC.configure(CATALOG_FAIL_MODE="warn")
+        VC.configure(CATALOG_FAIL_MODE="warn")  # loads the package, which reads the real ports
+        # That caches the real mios.toml, so pointing MIOS_TOML at a synthetic
+        # file would be ignored: hand the loader the data.
+        import mios_toml
+        patcher = mock.patch.object(
+            mios_toml, "load_merged", side_effect=lambda *_a: tomllib.loads(SYNTH_TOML))
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
         VC._DB_UNREACHABLE = True
         cls.cat = VC._load_verb_catalog()
         cls.model_map = VC._build_model_name_map(cls.cat)
         VC.configure(_VERB_CATALOG=cls.cat, _MODEL_NAME_TO_VERB=cls.model_map)
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            os.unlink(cls._tmp.name)
-        except OSError:
-            pass
 
     def test_load_parses_only_agent_verbs(self):
         self.assertIn("open_app", self.cat)
