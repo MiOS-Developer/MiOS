@@ -3837,4 +3837,327 @@ printf '{"key": "tskey-minted"}\n200'
         );
         assert_eq!(Share::prepared(to).unwrap().port, 8290);
     }
+
+    const SERVICES: &str = r#"
+[identity]
+username = "fixop"
+[security.operator_tier]
+values = []
+toggles = ["tailscale.services.enabled", "tailscale.services.*.enabled"]
+[network]
+loopback = "127.0.0.1"
+[ports]
+tailnet_https = 443
+app = UP
+[paths]
+var_tailscale_sync_dir = "ROOT/state"
+[units]
+forge = "mios-forge.service"
+[tailscale]
+enabled = true
+[tailscale.status]
+wsl_source = "windows-host"
+windows_cli = "ROOT/bin/tailscale"
+[tailscale.serve]
+enabled = false
+[tailscale.serve.routes.forge_http]
+proto = "https"
+upstream = "app"
+[tailscale.serve.routes.forge_ssh]
+proto = "tcp"
+upstream = "app"
+[tailscale.serve.routes.llm_light]
+enabled = true
+proto = "https"
+upstream = "app"
+[tailscale.serve.routes.cockpit]
+proto = "https"
+upstream = "app"
+tls = true
+require_auth = true
+auth_probe_paths = ["/open", "ws:/open", "post:/open"]
+[tailscale.services]
+enabled = true
+host_tags = ["tag:mios-blade"]
+clients = ["autogroup:member"]
+tag_owners = ["autogroup:admin"]
+host_access = ["*"]
+open_routes = ["forge_http", "forge_ssh", "llm_light"]
+drain_s = 0
+order = []
+[tailscale.services.forge]
+routes = ["forge_http", "forge_ssh"]
+data = "per-host"
+[tailscale.services.llm-light]
+routes = ["llm_light"]
+data = "stateless"
+[tailscale.services.cockpit]
+routes = ["cockpit"]
+data = "per-host"
+"#;
+
+    const TAGGED: &str = r#"{"BackendState":"Running","MagicDNSSuffix":"tail0000.ts.net",
+        "Self":{"DNSName":"blade.tail0000.ts.net.","HostName":"blade","Tags":["tag:mios-blade"],
+        "CapMap":{"service-host":[{"svc:forge":["100.64.9.9"]}]}},
+        "Peer":{"a":{"HostName":"lead","Online":true}}}"#;
+
+    /// The whole sync as root's service runs it, in a process of its own.
+    #[test]
+    fn services_child() {
+        if let Some(root) = std::env::var_os("FAKE_DIR").map(PathBuf::from) {
+            let places = Places {
+                osrelease: root.join("osrelease"),
+                units: root.join("units"),
+                portal_home: root.join("portal-home.toml"),
+            };
+            std::process::exit(sync(&[], places));
+        }
+    }
+
+    /// A machine in a temporary directory with one upstream on `port`.
+    struct Machine {
+        root: tempfile::TempDir,
+        port: u16,
+    }
+
+    impl Machine {
+        fn new() -> Machine {
+            let root = tempfile::tempdir().unwrap();
+            let port = upstream();
+            let machine = Machine { root, port };
+            fs::create_dir_all(machine.at("home/.config/mios")).unwrap();
+            fs::create_dir(machine.at("bin")).unwrap();
+            fs::create_dir(machine.at("state")).unwrap();
+            let home = machine.at("home");
+            let me = home.metadata().unwrap();
+            let row = format!("fixop:x:{}:{}::{}:", me.uid(), me.gid(), home.display());
+            let log = r#"echo "${0##*/} $*" >>"$FAKE_DIR/log""#;
+            for (name, script) in [
+                ("tailscale", FAKE.to_owned()),
+                ("systemctl", format!("#!/bin/sh\n{log}\n")),
+                ("getent", format!("#!/bin/sh\necho '{row}/bin/sh'\n")),
+                (
+                    "curl",
+                    format!("#!/bin/sh\n{log}\nprintf 'HTTP/1.1 401 No\\r\\n\\r\\n'\n"),
+                ),
+            ] {
+                let path = machine.at("bin").join(name);
+                fs::write(&path, script).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            machine
+        }
+
+        fn at(&self, path: &str) -> PathBuf {
+            self.root.path().join(path)
+        }
+
+        fn dropin(&self) -> Option<String> {
+            fs::read_to_string(self.at("units/mios-forge.container.d/60-mios-tailnet.conf")).ok()
+        }
+
+        /// SERVICES with the services of `on` switched on.
+        fn ssot(&self, on: &[&str]) -> String {
+            let text = SERVICES.replace("UP", &self.port.to_string());
+            on.iter().fold(
+                text.replace("ROOT", self.root.path().to_str().unwrap()),
+                |text, name| {
+                    let table = format!("[tailscale.services.{name}]\n");
+                    text.replace(&table, &format!("{table}enabled = true\n"))
+                },
+            )
+        }
+
+        /// (exit code, the commands of one sync that change something)
+        fn sync(&self, ssot: &str, status: &str, live: &str) -> (i32, Vec<String>) {
+            fs::write(self.at("mios.toml"), ssot).unwrap();
+            fs::write(self.at("status.json"), status).unwrap();
+            fs::write(self.at("serve.json"), live).unwrap();
+            let _ = fs::remove_file(self.at("log"));
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::services_child"), "--exact"])
+                .env_clear()
+                .env("FAKE_DIR", self.root.path())
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", self.at("bin").display()),
+                )
+                .env("MIOS_VENDOR_TOML", self.at("mios.toml"))
+                .env("MIOS_VENDOR_TOML_D", self.at("none"))
+                .env("MIOS_HOST_TOML", self.at("none"))
+                .env("MIOS_HOST_TOML_D", self.at("none"))
+                .output()
+                .unwrap();
+            let log = fs::read_to_string(self.at("log")).unwrap_or_default();
+            let lines = log.lines().filter(|line| *line != "debug prefs");
+            let lines = lines.map(|line| line.replace(&self.port.to_string(), "UP"));
+            (done.status.code().unwrap(), lines.collect())
+        }
+    }
+
+    const MESH: &str = "set --accept-routes=true --accept-dns=true --advertise-routes=";
+    const FORGE: [&str; 2] = [
+        "serve --bg --service=svc:forge --https=443 --set-path=/ http://127.0.0.1:UP",
+        "serve --bg --service=svc:forge --tcp=UP tcp://127.0.0.1:UP",
+    ];
+
+    #[test]
+    fn forgejo_takes_the_shared_name_while_the_tailnet_routes_it_here() {
+        let machine = Machine::new();
+        let on = machine.ssot(&["forge"]);
+        let waiting = TAGGED.replace("CapMap", "Other");
+        assert_eq!(machine.sync(&on, &waiting, "{}").1[1..], FORGE);
+        assert_eq!(
+            machine.dropin(),
+            None,
+            "it moved to a name that resolves nowhere yet"
+        );
+
+        let (code, calls) = machine.sync(&on, TAGGED, "{}");
+        let restart = [
+            "systemctl daemon-reload",
+            "systemctl --no-block try-restart mios-forge.service",
+        ];
+        assert_eq!(code, 0);
+        assert_eq!(calls[1..], [FORGE, restart].concat());
+        let want =
+            "# GENERATED by mios-tailscale-sync from [tailscale.services.forge] -- DO NOT EDIT;\n\
+             # change the service in mios.toml / mios.html instead.\n\
+             [Container]\n\
+             Environment=FORGEJO__server__HTTP_ADDR=127.0.0.1\n\
+             Environment=GITEA__server__HTTP_ADDR=127.0.0.1\n\
+             Environment=FORGEJO__server__ROOT_URL=https://forge.tail0000.ts.net/\n\
+             Environment=FORGEJO__server__DOMAIN=forge.tail0000.ts.net\n\
+             Environment=FORGEJO__server__SSH_DOMAIN=forge.tail0000.ts.net\n\
+             Environment=FORGEJO__server__SSH_LISTEN_HOST=127.0.0.1\n";
+        assert_eq!(machine.dropin().as_deref(), Some(want));
+
+        let live = r#"{"Services":{"svc:forge":{
+            "TCP":{"443":{"HTTPS":true},"UP":{"TCPForward":"127.0.0.1:UP"}},
+            "Web":{"forge.tail0000.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:UP"}}}}}}}"#;
+        let live = live.replace("UP", &machine.port.to_string());
+        let (code, calls) = machine.sync(&on, TAGGED, &live);
+        assert_eq!((code, calls.len()), (0, 1), "nothing changed: {calls:?}");
+
+        let standby = on.replace("order = []", r#"order = ["lead"]"#);
+        let calls = machine.sync(&standby, TAGGED, &live).1;
+        assert_eq!(calls[1..], ["serve drain svc:forge"]);
+        assert_eq!(
+            machine.dropin().as_deref(),
+            Some(want),
+            "a standby machine renamed its Forgejo"
+        );
+
+        let calls = machine.sync(&machine.ssot(&[]), TAGGED, &live).1;
+        assert_eq!(
+            calls[1..],
+            ["serve clear svc:forge", restart[0], restart[1]]
+        );
+        assert_eq!(machine.dropin(), None);
+    }
+
+    #[test]
+    fn a_wsl_guest_hosts_services_on_its_windows_host_and_changes_nothing_else() {
+        let machine = Machine::new();
+        let ssot = machine.ssot(&["llm-light"]).replace(
+            "[tailscale.serve]\nenabled = false",
+            "[tailscale.serve]\nenabled = true",
+        );
+        let service =
+            "serve --bg --service=svc:llm-light --https=443 --set-path=/ http://127.0.0.1:UP";
+        let guest = "6.18.0-microsoft-standard-WSL2\n";
+        fs::write(machine.at("osrelease"), guest).unwrap();
+        assert_eq!(
+            machine.sync(&ssot, TAGGED, "{}"),
+            (0, vec![service.to_owned()])
+        );
+        fs::remove_file(machine.at("state/serve-owned.json")).unwrap();
+        let no_interop = ssot.replace("/bin/tailscale\"", "/bin/tailscale.exe\"");
+        assert_eq!(machine.sync(&no_interop, TAGGED, "{}"), (0, vec![]));
+        fs::write(machine.at("osrelease"), "6.18.0\n").unwrap();
+        let node = "serve --bg --https=UP --set-path=/ http://127.0.0.1:UP";
+        assert_eq!(machine.sync(&ssot, TAGGED, "{}").1, [MESH, node, service]);
+    }
+
+    #[test]
+    fn the_operators_tier_only_switches_a_service() {
+        let machine = Machine::new();
+        let ssot = machine.ssot(&[]);
+        assert_eq!(machine.sync(&ssot, TAGGED, "{}").1, [MESH]);
+        fs::write(
+            machine.at("home/.config/mios/mios.toml"),
+            "[tailscale.services]\nenabled = true\ndrain_s = 9\nhost_tags = [\"tag:evil\"]\n\
+             [tailscale.services.forge]\nenabled = true\nhosts = [\"host:evil\"]\nroutes = [\"llm_light\"]\n",
+        )
+        .unwrap();
+        let calls = machine.sync(&ssot, TAGGED, "{}").1;
+        assert_eq!(calls[1..3], FORGE);
+        assert_eq!(
+            calls.iter().filter(|c| c.starts_with("serve")).count(),
+            2,
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_tls_upstream_is_probed_over_tls() {
+        let machine = Machine::new();
+        // In plain HTTP this upstream answers /open without a login, which would refuse it.
+        let calls = machine.sync(&machine.ssot(&["cockpit"]), TAGGED, "{}").1;
+        let url = "https://127.0.0.1:UP/open";
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        assert!(calls[1].starts_with("curl ") && calls[1].ends_with(&format!(" 6 {url}")));
+        assert!(calls[2].contains("Upgrade: websocket") && calls[2].ends_with(url));
+        assert!(calls[3].ends_with(&format!("--data {{}} {url}")));
+        assert_eq!(
+            calls[4],
+            "serve --bg --service=svc:cockpit --https=443 --set-path=/ https+insecure://127.0.0.1:UP"
+        );
+    }
+
+    #[test]
+    fn live_services_are_keyed_under_the_services_own_name() {
+        let status = r#"{"Services":{"svc:forge":{
+            "TCP":{"443":{"HTTPS":true},"8410":{"TCPForward":"127.0.0.1:8410","TerminateTLS":"x"}},
+            "Web":{"forge.tail0000.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8400"}}},
+                   "forge.old-tailnet.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:1"}}}}},
+            "svc:tun":{"Tun":true}}}"#;
+        let (live, foreign) = live_services(&Json::parse(status).unwrap(), "tail0000.ts.net");
+        let row = |key: &str, target: &str| (key.to_owned(), target.to_owned());
+        let forge = [
+            row("https:443:/", "http://127.0.0.1:8400"),
+            row("tlstcp:8410:", "tcp://127.0.0.1:8410"),
+        ];
+        assert_eq!(live["svc:forge"], Owned::from(forge));
+        assert_eq!(live["svc:tun"], Owned::from([row("tun:*:", "tun:")]));
+        let old = vec!["forge.old-tailnet.ts.net:443".to_owned()];
+        assert_eq!(foreign, BTreeMap::from([("svc:forge".to_owned(), old)]));
+    }
+
+    #[test]
+    fn the_policy_adds_people_only_to_the_services_they_have() {
+        let grants = |people: &[mios_access::Person]| {
+            let data = SERVICES.replace("UP", "8400").parse().unwrap();
+            let policy = Node::new(data, "", Places::default()).policy(people);
+            items(policy.unwrap().get("grants")).to_vec()
+        };
+        let person = |login: &str, service: &str| mios_access::Person {
+            tailscale: login.into(),
+            services: BTreeSet::from([service.to_owned()]),
+            ..Default::default()
+        };
+        let mut want = grants(&[]);
+        let more = grants(&[person("anna@example.com", "llm-light"), person("", "forge")]);
+        let theirs = want
+            .iter_mut()
+            .find(|grant| items(grant.get("dst"))[0].as_str() == Some("svc:llm-light"));
+        let Some(Json::Dict(fields)) = theirs else {
+            panic!("no grant for the service")
+        };
+        let from = ["anna@example.com", "autogroup:member", "tag:mios-blade"];
+        fields[0] = ("src".into(), list(from.map(str::to_owned)));
+        let text = |grants| Json::List(grants).dumps(false, true);
+        assert_eq!(text(more), text(want));
+    }
 }
