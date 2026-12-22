@@ -67,9 +67,19 @@ PASSPORT_ALGO: Optional[str] = None
 PASSPORT_KEY_DIR: str = ""
 PASSPORT_AGENT_NAME: str = ""
 
+# Keys are cached with the state of their file, so `mios-passport rotate` takes
+# effect at once: an old key must stop verifying when its kid is replaced.
 _passport_priv: Any = None  # cached private key object
-_passport_pub_cache: dict[str, Any] = {}
-_passport_load_attempted = False
+_passport_pub_cache: dict[str, Any] = {}  # agent -> (file state, key)
+_passport_load_attempted: Any = False  # False, or the file state of the last attempt
+
+def _file_state(path: str) -> Tuple[int, ...]:
+    """Identity of a file's content; () when it cannot be read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return ()
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 def configure(*, passport_enable: Optional[bool] = None,
               passport_algo: Optional[str] = None,
@@ -109,18 +119,17 @@ def _passport_op_hash(table: str, fields: dict[str, Any]) -> str:
 def _passport_load_priv() -> Any:
     """Best-effort load of this service's Ed25519 private key.
     Returns the key object on success; sets _passport_priv to a
-    sentinel False on failure so we don't retry repeatedly."""
+    sentinel False on failure so we don't retry until the file changes."""
     global _passport_priv, _passport_load_attempted
-    if _passport_load_attempted:
-        return _passport_priv if _passport_priv else None
-    _passport_load_attempted = True
     if not PASSPORT_ENABLE:
-        _passport_priv = False
         return None
+    path = os.path.join(PASSPORT_KEY_DIR, PASSPORT_AGENT_NAME, "private.key")
+    state = (path, _file_state(path))
+    if _passport_load_attempted == state:
+        return _passport_priv if _passport_priv else None
+    _passport_load_attempted = state
     try:
         from cryptography.hazmat.primitives import serialization
-        path = os.path.join(
-            PASSPORT_KEY_DIR, PASSPORT_AGENT_NAME, "private.key")
         with open(path, "rb") as f:
             _passport_priv = serialization.load_pem_private_key(
                 f.read(), password=None)
@@ -133,9 +142,7 @@ def _passport_load_priv() -> Any:
             "passport: no private key at %s for agent %s -- "
             "writes will be unsigned until "
             "`mios-passport provision` runs",
-            os.path.join(PASSPORT_KEY_DIR, PASSPORT_AGENT_NAME,
-                         "private.key"),
-            PASSPORT_AGENT_NAME)
+            path, PASSPORT_AGENT_NAME)
         _passport_priv = False
         return None
     except Exception as e:
@@ -163,14 +170,16 @@ def _passport_load_public(agent: str) -> Any:
     without filesystem access can still validate."""
     if not _AGENT_NAME_RE.fullmatch(agent):
         return None
-    if agent in _passport_pub_cache:
-        return _passport_pub_cache[agent]
+    path = os.path.join(PASSPORT_KEY_DIR, agent, "public.key")
+    state = (path, _file_state(path))
+    cached = _passport_pub_cache.get(agent)
+    if cached and cached[0] == state:
+        return cached[1]
     try:
         from cryptography.hazmat.primitives import serialization
-        path = os.path.join(PASSPORT_KEY_DIR, agent, "public.key")
         with open(path, "rb") as f:
             key = serialization.load_pem_public_key(f.read())
-        _passport_pub_cache[agent] = key
+        _passport_pub_cache[agent] = (state, key)
         return key
     except FileNotFoundError:
         pass
