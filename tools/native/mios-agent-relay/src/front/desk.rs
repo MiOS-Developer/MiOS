@@ -253,10 +253,6 @@ pub fn start_workspace_delivery() -> Res<Delivery> {
     // setsid execs in place, so the child keeps this pid. The delivery lock keeps
     // one instance; a second start exits at once.
     let child = Command::new("setsid")
-        .args([
-            need(&data, "mcp.python")?.as_str().unwrap_or_default(),
-            "-B",
-        ])
         .arg(program)
         .arg("--self-exit")
         .stdin(Stdio::null())
@@ -408,6 +404,7 @@ pub fn workspace_call(action: &str, ui: Option<&Json>, arguments: Json) -> Res<J
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
     use std::{fs, os::unix::fs::PermissionsExt};
 
     const POLICY: &str = r#"
@@ -417,7 +414,6 @@ socket_name = "mios-human"
 [terminal]
 start_directory = "/"
 [mcp]
-python = "PYTHON"
 [mcp.agents]
 binary = "RELAY"
 [mcp.tmux.workspace]
@@ -477,12 +473,10 @@ self_start = true
             desk.stub("relay", "cat > \"$DESK_SENT\"; printf '%s' \"$DESK_REPLY\"; echo oops >&2; exit ${DESK_EXIT:-0}");
             desk.stub("systemctl", "exit ${DESK_MANAGER:-1}");
             desk.stub(
-                "python",
+                "mios-workspace-dispatch",
                 "trap 'exit 0' TERM; echo \"$@\" $$ $(ps -o sid= -p $$) > \"$DESK_READY\"; while :; do sleep .05; done",
             );
-            let policy = POLICY
-                .replace("RELAY", &desk.file("bin/relay"))
-                .replace("PYTHON", &desk.file("bin/python"));
+            let policy = POLICY.replace("RELAY", &desk.file("bin/relay"));
             fs::write(desk.file("mios.toml"), policy).unwrap();
             desk
         }
@@ -500,30 +494,32 @@ self_start = true
         fn ask(&self, ask: Json, vars: &[(&str, &str)]) -> Json {
             let mut cmd = Command::new(std::env::current_exe().unwrap());
             let path = format!("{}:{}", self.file("bin"), env("PATH").unwrap());
-            cmd.args([
-                "--ignored",
-                "--exact",
-                "--nocapture",
-                "front::desk::tests::call",
-            ])
-            .current_dir(self.root.path())
-            .env_clear()
-            .envs([
-                ("PATH", path),
-                ("HOME", self.file("home")),
-                ("DESK_CALL", ask.dumps(false, true)),
-                ("DESK_SENT", self.file("sent")),
-                ("DESK_READY", self.file("ready")),
-                (
-                    "DESK_REPLY",
-                    r#"{"ok": true, "result": {"managed": true}}"#.into(),
-                ),
-                ("MIOS_VENDOR_TOML", self.file("mios.toml")),
-                ("MIOS_VENDOR_TOML_D", self.file("none")),
-                ("MIOS_HOST_TOML", self.file("host.toml")),
-                ("MIOS_USER_TOML", self.file("user.toml")),
-            ])
-            .envs(vars.iter().copied());
+            // The delivery program is the one beside the server.
+            cmd.arg0(self.file("bin/mios-mcp-server"))
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "--nocapture",
+                    "front::desk::tests::call",
+                ])
+                .current_dir(self.root.path())
+                .env_clear()
+                .envs([
+                    ("PATH", path),
+                    ("HOME", self.file("home")),
+                    ("DESK_CALL", ask.dumps(false, true)),
+                    ("DESK_SENT", self.file("sent")),
+                    ("DESK_READY", self.file("ready")),
+                    (
+                        "DESK_REPLY",
+                        r#"{"ok": true, "result": {"managed": true}}"#.into(),
+                    ),
+                    ("MIOS_VENDOR_TOML", self.file("mios.toml")),
+                    ("MIOS_VENDOR_TOML_D", self.file("none")),
+                    ("MIOS_HOST_TOML", self.file("host.toml")),
+                    ("MIOS_USER_TOML", self.file("user.toml")),
+                ])
+                .envs(vars.iter().copied());
             let done = capture(cmd, None, Duration::from_secs(30)).unwrap();
             let out = text(&done.stdout);
             let line = out.lines().find_map(|line| line.strip_prefix("ANSWER "));
@@ -652,7 +648,7 @@ self_start = true
         assert!(answer.is_true("managed"));
         let sent = desk.sent();
         let workspace = obj! { "worker_panes" => 4, "dispatch" => obj! { "self_start" => true } };
-        let (python, adapter) = server_command();
+        let (python, adapter) = ("/usr/bin/env", desk.file("bin/mios-mcp-server"));
         let want = obj! {
             "action" => "claim", "adapter" => adapter, "adapter_python" => python,
             "workspace" => sent.get("workspace"), "human_socket" => "mios-human", "session" => "kept",
@@ -786,7 +782,7 @@ free = 2
         assert!(run.is_true("gone"));
         assert_eq!(
             fs::read_to_string(desk.file("ready")).unwrap().trim(),
-            format!("-B /usr/libexec/mios/mios-workspace-dispatch --self-exit {pid} {pid}")
+            format!("--self-exit {pid} {pid}")
         );
         fs::write(
             desk.file("user.toml"),
