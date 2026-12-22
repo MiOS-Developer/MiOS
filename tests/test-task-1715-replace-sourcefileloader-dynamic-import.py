@@ -115,10 +115,10 @@ class TestMiosToolsImports(unittest.TestCase):
 
     def test_conformance_fails_closed_without_templates(self):
         with tempfile.TemporaryDirectory() as d:
-            write(d, "a.sh", b"#!/bin/bash\n# AI-hint: tagged\n")
-            r = tool("check-template-conformance", d, CI="true")
+            write(d, "usr/share/mios/mios.toml", b"# AI-hint: ssot\n[ai_tag]\nmax_unconforming = 0\n")
+            r = tool("check-template-conformance", d)
             self.assertEqual(r.returncode, 1, r.stderr)
-            self.assertIn("FAIL:", r.stderr)
+            self.assertIn("FAIL: [templates] section in mios.toml is missing or empty", r.stderr)
 
     def test_discover_degrades_open_without_mdns_module(self):
         code = ("import sys, importlib.machinery as m, importlib.util as u\n"
