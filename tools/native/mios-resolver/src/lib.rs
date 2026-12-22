@@ -13,6 +13,7 @@ pub mod names;
 pub mod popup;
 // Public compatibility path; all name definitions live in the same module.
 pub use names as aliases;
+pub mod comments;
 pub mod db_overlay;
 pub mod folded;
 pub mod emit;

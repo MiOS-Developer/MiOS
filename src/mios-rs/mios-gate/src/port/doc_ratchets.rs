@@ -1,7 +1,7 @@
 // AI-hint: Documentation ratchets: comment, header, reference and component counts held under the [docs] ceilings, and no retired port number left in documentation or code.
 // AI-related: src/mios-rs/mios-gate/src/port/comments.rs, usr/share/mios/mios.toml, usr/share/mios/reference/manual-corpus.tsv, automation/98-drift-checks.sh
-use super::comments::{self, Class, Policy, RefIndex};
 use super::support::{self, Check, WALK_SKIP_DIRS};
+use mios_resolver::comments::{self, Policy, RefIndex};
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -36,7 +36,7 @@ const CEILINGS: [&str; 4] = [
 
 fn docs_ratchet(root: &Path) -> Result<Vec<String>, String> {
     let ssot = support::ssot(root)?;
-    let policy = Policy::from_toml(&ssot)?;
+    let policy = Policy::from_toml(&ssot).map_err(|e| e.to_string())?;
     let mut ceilings = [0; 4];
     let mut absent = Vec::new();
     for (ceiling, key) in ceilings.iter_mut().zip(CEILINGS) {
@@ -54,20 +54,28 @@ fn docs_ratchet(root: &Path) -> Result<Vec<String>, String> {
     if !absent.is_empty() {
         return Ok(absent);
     }
-    let refs = RefIndex::build(root).map_err(|e| {
-        format!("stale references were not measured, so that ceiling proves nothing: {e}")
-    })?;
+    let headers = crate::doc_refs::headers(root);
+    if let Some(why) = headers.could_not_run {
+        return Err(format!(
+            "stale references were not measured, so that ceiling proves nothing: doc-refs-headers could not run: {why}"
+        ));
+    }
+    let refs = RefIndex::from_findings(headers.findings.iter().map(String::as_str));
     let ledger = ledger(root)?;
-    let sources = comments::source_files(root)?;
+    let shown = root.to_string_lossy();
+    let sources = comments::iter_source_files(&shown).map_err(|e| e.to_string())?;
     if sources.is_empty() {
         return Err("no tracked source file, so no comment block was classified".into());
     }
 
     let (mut narrative, mut hints, mut stale) = (0, 0, 0);
     for (rel, full) in sources {
-        for block in comments::lex(&rel, &full)? {
-            let verdict = comments::classify(&block, &policy, &refs);
-            let counted = matches!(verdict.class, Class::Migrate | Class::MigrateHeader);
+        // Read here: `lex` takes a file it cannot read as one without comments.
+        let source = std::fs::read(&full).map_err(|e| format!("{full}: {e}"))?;
+        for mut block in comments::lex(&full, Some(&source)).0 {
+            block.path.clone_from(&rel);
+            let verdict = comments::classify(&block, &policy, Some(&refs));
+            let counted = matches!(verdict.cls, "MIGRATE" | "MIGRATE_HEADER");
             if !counted && !verdict.stale {
                 continue;
             }
@@ -76,8 +84,8 @@ fn docs_ratchet(root: &Path) -> Result<Vec<String>, String> {
             {
                 continue;
             }
-            narrative += i64::from(verdict.class == Class::Migrate);
-            hints += i64::from(verdict.class == Class::MigrateHeader);
+            narrative += i64::from(verdict.cls == "MIGRATE");
+            hints += i64::from(verdict.cls == "MIGRATE_HEADER");
             stale += i64::from(verdict.stale);
         }
     }
@@ -507,7 +515,7 @@ mod tests {
         let root = tmp.path();
         write(root, "automation/b.sh", NARRATIVE);
         track(root);
-        let blocks = comments::lex("automation/b.sh", &root.join("automation/b.sh")).unwrap();
+        let blocks = comments::lex(&root.join("automation/b.sh").to_string_lossy(), None).0;
         let sha = &blocks[0].sha12;
         let ledger =
             |kept: u32| format!("#\nb.sh\t4\t9\t6\t27\t{sha}\tc\tr\t\t\tdoc.md\tx\t{kept}\t0\n");

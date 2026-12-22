@@ -3,7 +3,6 @@
 mod artifact_tools;
 mod build_catalog;
 mod ci_suites;
-mod comments;
 mod cross_repo;
 mod data_safety;
 mod disk_recipes;
@@ -53,7 +52,6 @@ const CHECKS: &[&[Named]] = &[
     artifact_tools::CHECKS,
     build_catalog::CHECKS,
     ci_suites::CHECKS,
-    comments::CHECKS,
     cross_repo::CHECKS,
     data_safety::CHECKS,
     disk_recipes::CHECKS,
@@ -95,7 +93,6 @@ const TOOLS: &[&[Tool]] = &[
     artifact_tools::TOOLS,
     build_catalog::TOOLS,
     ci_suites::TOOLS,
-    comments::TOOLS,
     cross_repo::TOOLS,
     data_safety::TOOLS,
     disk_recipes::TOOLS,
