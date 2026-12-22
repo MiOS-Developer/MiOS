@@ -297,15 +297,15 @@ fn idle_hint(line: &str) -> Outcome<bool> {
     .is_match(line))
 }
 
-/// The one chat a codex client holds open in `cwd`, never its guardian reviewer's.
-fn chat(pid: i64, cwd: &str) -> Outcome<Option<String>> {
+/// The one chat a codex client of `home` holds open in `cwd`, never its guardian reviewer's.
+fn chat(home: &Path, pid: i64, cwd: &str) -> Outcome<Option<String>> {
     let proc = PathBuf::from(format!("/proc/{pid}"));
     if proc.metadata()?.uid() != uid()
         || fs::canonicalize(proc.join("cwd"))? != fs::canonicalize(cwd)?
     {
         return Ok(None);
     }
-    let sessions = home()?.join(".codex/sessions");
+    let sessions = home.join(".codex/sessions");
     let rollout = pattern!(r"^rollout-.*-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$")?;
     let mut chats = BTreeSet::new();
     for link in fs::read_dir(proc.join("fd"))? {
@@ -1231,6 +1231,9 @@ struct Dispatcher {
     undeliverable_text: String,
     task_cli: PathBuf,
     cli_root: PathBuf,
+    cli_owner: u32,
+    home: PathBuf,
+    client_home: PathBuf,
     dry: bool,
 }
 
@@ -1319,6 +1322,8 @@ impl Dispatcher {
         {
             return Err(WAKE.into());
         }
+        // Without a home no chat is found, so nothing is queued.
+        let home = home().unwrap_or_default();
         Ok(Dispatcher {
             idle_prompt: (prompts.iter().map(|p| Regex::new(p))).collect::<Result<_, _>>()?,
             busy_markers: markers.iter().map(|m| m.to_lowercase()).collect(),
@@ -1339,12 +1344,16 @@ impl Dispatcher {
             socket,
             task_cli: TASK_CLI.into(),
             cli_root: CLI_ROOT.into(),
+            cli_owner: 0,
+            client_home: from_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+            home,
             dry: false,
             config,
         })
     }
     fn tm(&self, args: &[&str]) -> Outcome<String> {
-        check(&[&["tmux", "-L", &self.socket], args].concat(), 3)
+        // -u: titles must survive a service environment without a locale.
+        check(&[&["tmux", "-u", "-L", &self.socket], args].concat(), 3)
     }
     fn show(&self, pane: &str, format: &str) -> Outcome<String> {
         Ok((self.tm(&["display-message", "-pt", pane, format])?.trim()).to_owned())
@@ -2271,7 +2280,7 @@ impl Dispatcher {
         }
         let parent = parent.parse()?;
         if !descendant(*pid, parent)
-            || codex && chat(*pid, cwd)?.is_none()
+            || codex && self.chat(*pid, cwd)?.is_none()
             || !codex && fs::canonicalize(format!("/proc/{pid}/cwd"))? != fs::canonicalize(cwd)?
         {
             return Ok(None);
@@ -2526,18 +2535,19 @@ impl Dispatcher {
             .map(|w| w.id.clone())
             .collect()
     }
+    fn chat(&self, pid: i64, cwd: &str) -> Outcome<Option<String>> {
+        chat(&self.home, pid, cwd)
+    }
     /// The installed client binary a process runs, when root owns it.
     fn client(&self, pid: i64, kind: &str) -> Outcome<Option<PathBuf>> {
         let exe = fs::canonicalize(format!("/proc/{pid}/exe"))?;
         let trusted = exe.file_name().is_some_and(|n| n == kind)
-            && exe.metadata()?.uid() == 0
+            && exe.metadata()?.uid() == self.cli_owner
             && exe.starts_with(&self.cli_root);
         Ok(trusted.then_some(exe))
     }
-    fn queue_busy(&self, thread: &str, stale_before: Option<i64>) -> Outcome<bool> {
-        let home =
-            from_env("CODEX_HOME").map_or_else(|| Ok(home()?.join(".codex")), Outcome::Ok)?;
-        Ok(queue_busy(thread, &home, stale_before).unwrap_or(false))
+    fn queue_busy(&self, thread: &str, stale_before: Option<i64>) -> bool {
+        queue_busy(thread, &self.client_home, stale_before).unwrap_or(false)
     }
     /// A client may leave its own queued notice unread for a whole turn: type a fixed wake into the verified head.
     fn wake_stalled(
@@ -2565,10 +2575,10 @@ impl Dispatcher {
         if waiting.is_empty() {
             return Ok(());
         }
-        let Some(thread) = chat(pid, &head.cwd)? else {
+        let Some(thread) = self.chat(pid, &head.cwd)? else {
             return Ok(());
         };
-        if !self.queue_busy(&thread, Some(now - self.busy_interval))?
+        if !self.queue_busy(&thread, Some(now - self.busy_interval))
             || self.client(pid, "codex")?.is_none()
         {
             return Ok(());
@@ -2587,7 +2597,7 @@ impl Dispatcher {
                 && owner == pane
                 && width.parse::<usize>()? > REFILL_WAKE.len() + 4
                 && descendant(pid, parent.parse()?)
-                && chat(pid, &head.cwd)?.as_ref() == Some(&thread)
+                && self.chat(pid, &head.cwd)?.as_ref() == Some(&thread)
                 && self.unchanged(key, state)?.is_some())
         };
         if !witnessed()? || held.as_ref().is_some_and(|d| d.2 != thread) {
@@ -2879,7 +2889,7 @@ impl Dispatcher {
         let (key, workers) = (&group.key, &group.workers);
         let (pane, is_head) = (&slot.pane, dest == key);
         let elapsed = now - memory.last(dest);
-        let Some(thread) = chat(slot.pid, &slot.cwd)? else {
+        let Some(thread) = self.chat(slot.pid, &slot.cwd)? else {
             return Ok(());
         };
         let capture = || self.tm(&["capture-pane", "-ept", pane]);
@@ -2890,7 +2900,7 @@ impl Dispatcher {
         let news = ids.iter().any(|id| !memory.seen.contains(id));
         if is_head && !urgent && !news && !self.idle(&screen)?
             || !self.can_notify(&screen, is_head, urgent, elapsed)?
-            || is_head && self.queue_busy(&thread, None)?
+            || is_head && self.queue_busy(&thread, None)
         {
             return Ok(());
         }
@@ -2977,7 +2987,7 @@ impl Dispatcher {
                 ],
             );
         }
-        if chat(slot.pid, &slot.cwd)?.as_ref() != Some(&thread)
+        if self.chat(slot.pid, &slot.cwd)?.as_ref() != Some(&thread)
             || !self.can_notify(&capture()?, is_head, urgent, elapsed)?
         {
             return Ok(());
@@ -2985,7 +2995,7 @@ impl Dispatcher {
         let Some(exe) = self.client(slot.pid, &slot.kind)? else {
             return Ok(());
         };
-        if is_head && self.queue_busy(&thread, None)? {
+        if is_head && self.queue_busy(&thread, None) {
             return Ok(());
         }
         self.record(&with(&event, [("status", string("attempt"))]))?;
@@ -3349,7 +3359,8 @@ mod tests {
             "dispatch":{"poll_s":5,"head_interval_s":30,"worker_interval_s":10,"busy_interval_s":120,"health_interval_s":300,
             "evidence_s":300,"deliverable_s":900,"wake_retry_s":120,"wake_attempts":1,"idle_exit_s":600,
             "wake_text":"Read your inbox.","undeliverable_text":" Undeliverable: {panes}.",
-            "wake":{"codex":"queue","claude":"type"},"busy_markers":["esc to interrupt","would you like","do you want to"]}}}}}"#;
+            "wake":{"codex":"queue","claude":"type"},"busy_markers":["esc to interrupt","would you like","do you want to","conversation interrupted"]},"worktrees":{"base_repos":[]}}}},
+            "workspace":{"root":"/srv/checkouts","primary":"repo"}}"#;
         let mut d = Dispatcher::configure(Json::parse(config).unwrap()).unwrap();
         d.state = state.into();
         d
@@ -3368,6 +3379,1030 @@ mod tests {
             checkout: Some(string("current")),
             ..Worker::default()
         }
+    }
+
+    fn json(text: &str) -> Json {
+        Json::parse(text).unwrap()
+    }
+    /// A registry of `rows`, in which `eligible` can be claimed.
+    fn registry(eligible: &[&str], rows: &str) -> Registry {
+        let Json::List(rows) = json(rows) else {
+            panic!("rows")
+        };
+        let free = eligible.iter().map(|id| dict([("id", string(*id))]));
+        Registry::new(free.collect(), rows)
+    }
+    /// One message as (id, from, to, created, status).
+    fn mail(rows: &[(&str, &str, &str, i64, &str)]) -> Vec<Json> {
+        let row = |(id, from, to, at, status): &(&str, &str, &str, i64, &str)| {
+            dict([
+                ("message_id", string(*id)),
+                ("from", string(*from)),
+                ("to", string(*to)),
+                ("created", Json::Int(*at)),
+                ("status", string(*status)),
+            ])
+        };
+        rows.iter().map(row).collect()
+    }
+    fn relay(agents: &str, messages: Vec<Json>) -> Json {
+        dict([("agents", json(agents)), ("messages", Json::List(messages))])
+    }
+    fn panes(review: &Json, key: &str) -> Vec<String> {
+        let rows = list(review, key).iter();
+        rows.map(|r| text(r, "worker_id").to_owned()).collect()
+    }
+
+    /// Copied by another process, so no thread here holds the file open for writing when it runs.
+    fn install(from: &Path, to: &Path) {
+        let done = Command::new("install")
+            .args(["-Dm755"])
+            .args([from, to])
+            .status();
+        assert!(done.unwrap().success());
+    }
+    fn program(path: &Path, body: &str) {
+        let draft = beside(path, ".draft");
+        fs::write(&draft, body).unwrap();
+        install(&draft, path);
+    }
+
+    const CHAT: &str = "01234567-1234-4321-a123-000000000001";
+    const OTHER: &str = "01234567-1234-4321-a123-000000000002";
+    // A queue client: one input line (@@), hints that depend on it, one open chat, a log of the keys it was sent.
+    const CLIENT: &str = r#"
+stty -echo -icanon min 0 time 1
+dir=$1 name=$2
+while :; do
+    chat=$(<"$dir/$name.chat")
+    if [ "$chat" != "$open" ]; then
+        exec 3<"$dir/home/.codex/sessions/rollout-t-$chat.jsonl"
+        open=$chat
+    fi
+    screen=$(<"$dir/$name.screen")
+    screen=${screen//@@/"${buf:-Ask Codex to do anything}"}
+    hint='← for agents'; [ -z "$buf" ] || hint='tab to queue message'
+    screen=${screen//HINT/"$hint"}
+    screen=${screen//COMPACT/"${buf:+Compacting context$'\n'Making room to continue.}"}
+    # Drawn over the old screen, so a capture never finds it blank.
+    [ "$screen" = "$seen" ] || printf '\033[H%s\033[K\033[J' "${screen//$'\n'/$'\033[K\r\n'}"
+    seen=$screen
+    # All that is typed so far; the builtin read can lose a key when it times out.
+    keys=$(dd bs=4096 count=1 2>/dev/null; echo .)
+    keys=${keys%.}
+    while [ -n "$keys" ]; do
+        key=${keys:0:1} keys=${keys:1}
+        case $key in
+            $'\n') echo "Enter $buf" >>"$dir/$name.keys"; buf= ;;
+            $'\t') echo "Tab $buf" >>"$dir/$name.keys"; buf= ;;
+            *) buf+=$key ;;
+        esac
+    done
+done
+"#;
+
+    /// A private tmux server with stub clients, and a dispatcher that trusts them.
+    struct Desk {
+        root: tempfile::TempDir,
+        d: Dispatcher,
+    }
+    impl Desk {
+        fn new(name: &str) -> Option<Desk> {
+            if !support::run(&["tmux", "-V"], None, None).is_ok_and(|v| v.code == 0) {
+                eprintln!("no tmux here: not exercised");
+                return None;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let at = root.path();
+            for part in ["state", "work", "home/.codex/sessions"] {
+                fs::create_dir_all(at.join(part)).unwrap();
+            }
+            let mut d = dispatcher(&at.join("state"));
+            d.socket = format!("mios-dispatch-{name}-{}", std::process::id());
+            d.home = at.join("home");
+            d.client_home = at.join("home/.codex");
+            d.cli_root = fs::canonicalize(at).unwrap().join("cli");
+            d.cli_owner = uid();
+            install(Path::new("/bin/bash"), &at.join("cli/codex"));
+            fs::write(at.join("client"), CLIENT).unwrap();
+            // `codex queue ...` runs this file.
+            let queued = at.join("queued");
+            let body = format!(
+                "printf '%s|' \"$PWD\" \"$@\" >> '{0}'; echo >> '{0}'",
+                queued.display()
+            );
+            fs::write(at.join("work/queue"), body).unwrap();
+            Some(Desk { root, d })
+        }
+        fn path(&self, name: &str) -> PathBuf {
+            fs::canonicalize(self.root.path()).unwrap().join(name)
+        }
+        fn put(&self, name: &str, body: &str) {
+            fs::write(self.path("draft"), body).unwrap();
+            fs::rename(self.path("draft"), self.path(name)).unwrap();
+        }
+        fn chat(&self, name: &str, id: &str) {
+            let work = self.path("work");
+            let head = format!(
+                r#"{{"payload":{{"id":"{id}","cwd":"{}"}}}}"#,
+                work.display()
+            );
+            let file = format!("home/.codex/sessions/rollout-t-{id}.jsonl");
+            // A client may hold it open already.
+            if !self.path("").join(&file).exists() {
+                self.put(&file, &head);
+            }
+            self.put(&format!("{name}.chat"), id);
+        }
+        fn open(&self, name: &str, kind: &str, chat: &str, screen: &str) -> Slot {
+            self.chat(name, chat);
+            self.put(&format!("{name}.screen"), screen);
+            let (work, dir) = (self.path("work"), self.path(""));
+            let (work, dir) = (work.to_str().unwrap(), dir.to_str().unwrap());
+            let new: &[&str] = if self.d.tm(&["has-session"]).is_ok() {
+                &["new-window", "-d"]
+            } else {
+                &["-f", "/dev/null", "new-session", "-d", "-x", "120"]
+            };
+            let (exe, client) = (self.path("cli/codex"), self.path("client"));
+            let run = [
+                "-c",
+                work,
+                "-PF",
+                "#{pane_id}",
+                exe.to_str().unwrap(),
+                client.to_str().unwrap(),
+                dir,
+                name,
+            ];
+            let pane = self.d.tm(&[new, &run].concat()).unwrap().trim().to_owned();
+            let pid = self.d.show(&pane, "#{pane_pid}").unwrap();
+            let slot = Slot {
+                pid: pid.parse().unwrap(),
+                kind: kind.into(),
+                cwd: work.into(),
+                task: "first".into(),
+                pane,
+            };
+            self.screen(name, &slot, screen);
+            slot
+        }
+        /// Show `screen` and wait until its first words are up.
+        fn screen(&self, name: &str, slot: &Slot, screen: &str) {
+            self.put(&format!("{name}.screen"), &format!("{screen}\n"));
+            let wanted = screen.replace("@@", "Ask Codex to do anything");
+            let wanted = joined(
+                &wanted
+                    .replace("HINT", "← for agents")
+                    .replace("COMPACT", ""),
+            );
+            self.until(|| {
+                joined(&self.d.tm(&["capture-pane", "-pt", &slot.pane]).unwrap()) == wanted
+            });
+        }
+        #[track_caller]
+        fn until(&self, done: impl Fn() -> bool) {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < end, "a stub client did not follow");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        /// The lines a client logged: at least `least`, and time for one more.
+        #[track_caller]
+        fn lines(&self, name: &str, least: usize) -> Vec<String> {
+            let read = || fs::read_to_string(self.path(name)).unwrap_or_default();
+            self.until(|| read().lines().count() >= least);
+            std::thread::sleep(Duration::from_millis(200));
+            read().lines().map(str::to_owned).collect()
+        }
+        fn tag(&self, slot: &Slot, role: &str, head: &str) {
+            let marker = format!("@mios-workspace-{role}");
+            self.d.mark(&slot.pane, "@mios-agent-role", role).unwrap();
+            self.d.mark(&slot.pane, &marker, head).unwrap();
+        }
+        fn journal(&self) -> Vec<Json> {
+            let rows = fs::read_to_string(self.path("state/workspace-delivery.jsonl"));
+            rows.unwrap_or_default().lines().map(json).collect()
+        }
+    }
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            let socket = self.d.show("%0", "#{socket_path}");
+            let _ = self.d.tm(&["kill-server"]);
+            let _ = fs::remove_file(socket.unwrap_or_default());
+        }
+    }
+
+    #[test]
+    fn a_stalled_head_gets_one_wake_and_only_our_own_draft_is_sent() {
+        let Some(desk) = Desk::new("stall") else {
+            return;
+        };
+        let head = desk.open("h", "codex", CHAT, "› @@\nPursuing goal");
+        desk.tag(&head, "head", &head.pane);
+        fs::write(desk.path("home/.codex/queue_1.sqlite"), unpack(HELD)).unwrap();
+        let group = Group {
+            key: "h".into(),
+            workers: vec![
+                member("w", "%8", "headless-waiting"),
+                member("b", "%9", "headless"),
+            ],
+            head: head.clone(),
+        };
+        let quiet = relay(r#"{"h":{},"w":{}}"#, vec![]);
+        let tick = |state: &Json, memory: &mut Memory| {
+            desk.put("state/state.json", &state.dumps(false, false));
+            desk.d.wake_stalled(&group, state, memory, 10_000).unwrap();
+        };
+        let mut memory = Memory::default();
+        for (agents, status, at) in [
+            (r#"{"h":{"paused":true},"w":{}}"#, "received", 1),
+            (r#"{"h":{},"w":{"paused":true}}"#, "received", 1),
+            (r#"{"h":{},"w":{}}"#, "queued", 1),
+            (r#"{"h":{},"w":{}}"#, "received", 9_999),
+        ] {
+            tick(
+                &relay(agents, mail(&[("m", "h", "w", at, status)])),
+                &mut memory,
+            );
+        }
+        assert!(desk.journal().is_empty() && memory.last("wake:h") == 0);
+        // Another worker's fresh mail does not hold this one back, and one wake is enough.
+        let busy = relay(
+            r#"{"h":{},"w":{}}"#,
+            mail(&[("m", "h", "b", 9_999, "received")]),
+        );
+        tick(&busy, &mut memory);
+        tick(&busy, &mut memory);
+        let entered = format!("Enter {REFILL_WAKE}");
+        assert_eq!(desk.lines("h.keys", 1), [entered.as_str()]);
+        // In a busy turn Enter would steer the turn.
+        desk.screen(
+            "h",
+            &head,
+            "› @@\nModel · /work · MiOS AI\nworkspace\nHINT   Pursuing goal",
+        );
+        tick(&quiet, &mut Memory::default());
+        let queued = format!("Tab {REFILL_WAKE}");
+        assert_eq!(desk.lines("h.keys", 2), [entered.as_str(), &queued]);
+        // A redraw may hide our draft: it is sent later, unless the text or the chat changed meanwhile.
+        for change in ["", " edited", OTHER] {
+            desk.screen("h", &head, "COMPACT\n› @@\nPursuing goal");
+            let mut memory = Memory::default();
+            tick(&quiet, &mut memory);
+            assert!(memory.drafts.contains_key("h"));
+            match change {
+                "" => {}
+                OTHER => {
+                    // The new chat has stale work too: only the changed chat stops the draft.
+                    let queue = desk.path("home/.codex/queue_1.sqlite");
+                    fs::write(queue, held_by(OTHER)).unwrap();
+                    desk.chat("h", OTHER);
+                }
+                edit => {
+                    let args = ["send-keys", "-t", &head.pane, "-l", edit];
+                    desk.d.tm(&args).unwrap();
+                }
+            }
+            desk.put("h.screen", "› @@\nPursuing goal");
+            let shown = || desk.d.tm(&["capture-pane", "-pt", &head.pane]).unwrap();
+            desk.until(|| {
+                !shown().contains("Compacting") && (change != " edited" || shown().contains(change))
+            });
+            tick(&quiet, &mut memory);
+            assert_eq!(desk.lines("h.keys", 3).len(), 3, "{change}");
+            assert!(memory.drafts.is_empty());
+            if !change.is_empty() {
+                desk.d
+                    .tm(&["send-keys", "-t", &head.pane, "Enter"])
+                    .unwrap();
+                desk.lines("h.keys", 4);
+                let kept = [entered.as_str(), &queued, &entered].join("\n") + "\n";
+                fs::write(desk.path("h.keys"), kept).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn each_client_gets_new_mail_and_alerts_once() {
+        let Some(desk) = Desk::new("queue") else {
+            return;
+        };
+        let stalled = "› @@\nGoal stalled (/goal resume)";
+        let head = desk.open("h", "codex", CHAT, "Working (esc to interrupt)\n› @@");
+        let slots = [
+            ("queued", desk.open("queued", "codex", OTHER, stalled)),
+            (
+                "typed",
+                desk.open("typed", "claude", OTHER, "last reply\n> @@"),
+            ),
+            (
+                "own",
+                Slot {
+                    kind: "headless-waiting".into(),
+                    ..Slot::default()
+                },
+            ),
+        ];
+        let stalled = &slots[0].1.pane.clone();
+        desk.tag(&head, "head", &head.pane);
+        desk.tag(&slots[1].1, "worker", &head.pane);
+        let now = 10_000;
+        let messages = ["queued", "typed", "own"].map(|to| (to, "h", to, now - 5, "queued"));
+        let state = relay(r#"{"h":{"kind":"codex"}}"#, mail(&messages));
+        desk.put("state/state.json", &state.dumps(false, false));
+        let group = Group {
+            key: "h".into(),
+            workers: slots
+                .map(|(id, slot)| Worker {
+                    slot,
+                    ..member(id, "", "")
+                })
+                .into(),
+            head,
+        };
+        let mut memory = Memory::default();
+        memory.last.insert("health:h".into(), now);
+        let mut serve = |queue| {
+            fs::write(desk.path("home/.codex/queue_1.sqlite"), queue).unwrap();
+            for id in ["h", "queued", "typed"] {
+                memory.last.remove(id);
+            }
+            desk.d.serve(&group, &state, &mut memory, now).unwrap();
+            desk.lines("queued", 1)
+        };
+        let work = desk.path("work");
+        let line = |chat, message: &str| {
+            format!("{}|--thread|{chat}|--message|{message}|", work.display())
+        };
+        // The head's own queue still holds an item, so only the workers hear.
+        let mailed = line(OTHER, &prompt(false, 1));
+        assert_eq!(serve(unpack(HELD)), std::slice::from_ref(&mailed));
+        let told = serve(emptied());
+        let review = format!(
+            "{} Native slot lookup unavailable. Task registry unavailable. Keep existing claims. Resolve blockers first. \
+             Claim the next eligible task only within operator scope. {stalled} goal-stalled.",
+            prompt(true, 0)
+        );
+        assert_eq!(told, [mailed, line(CHAT, &review)]);
+        assert_eq!(serve(emptied()), told);
+        let journal = desk.journal();
+        let typed = journal.iter().filter(|e| text(e, "recipient") == "typed");
+        let typed: Vec<_> = typed.map(|e| text(e, "status")).collect();
+        assert_eq!(typed, ["wake-attempt", "wake-submitted"]);
+        assert_eq!(desk.lines("typed.keys", 1), ["Enter Read your inbox."]);
+        assert!(desk.lines("queued.keys", 0).is_empty() && desk.lines("h.keys", 0).is_empty());
+        let report = journal
+            .iter()
+            .rfind(|e| text(e, "recipient") == "h")
+            .unwrap();
+        assert_eq!(text(report, "status"), "queued");
+        assert_eq!(text(report, "inventory"), NO_INVENTORY);
+        assert_eq!(
+            text(report, "registry"),
+            "Task registry unavailable. Keep existing claims."
+        );
+        assert_eq!(
+            list(report, "checks"),
+            [string(format!("{stalled} goal-stalled"))]
+        );
+        assert!(!journal.iter().any(|e| text(e, "recipient") == "own"));
+    }
+
+    #[test]
+    fn a_blocked_pane_is_reported_and_only_a_routine_dialog_answered() {
+        let Some(desk) = Desk::new("block") else {
+            return;
+        };
+        let mut slot = desk.open("w", "codex", CHAT, "› @@\nGoal stalled (/goal resume)");
+        let found = |slot: &Slot| desk.d.blocker(slot).unwrap().map(|b| (b.0, b.1));
+        let alert = |check: &str| Some((slot.pane.clone(), check.to_owned()));
+        let stalled = alert("goal-stalled");
+        let (review, routine) = (alert("run_in_shell"), alert("system_status"));
+        let other = desk.open("other", "codex", OTHER, "› @@").pid;
+        for kind in ["codex", "claude", "opencode"] {
+            slot.kind = kind.into();
+            assert_eq!(found(&slot), stalled, "{kind}");
+            assert_eq!(
+                found(&Slot {
+                    pid: other,
+                    ..slot.clone()
+                }),
+                None,
+                "{kind}"
+            );
+            assert_eq!(
+                found(&Slot {
+                    cwd: "/".into(),
+                    ..slot.clone()
+                }),
+                None,
+                "{kind}"
+            );
+        }
+        desk.screen(
+            "w",
+            &slot,
+            "Conversation interrupted\n› @@\nGoal stalled (/goal resume)",
+        );
+        assert_eq!(found(&slot), None);
+        desk.screen("w", &slot, "› @@\nGoal paused (/goal resume)");
+        assert_eq!(found(&slot), None);
+        let title = "[ ! ] Action Required | Worker";
+        desk.d
+            .tm(&["select-pane", "-t", &slot.pane, "-T", title])
+            .unwrap();
+        let dialog = "Field 1/1\nAllow the mios-control MCP server to run tool \"system_status\"?\n\
+                      › 1. Allow Run the tool and continue\noption 1/4 | enter to submit | esc to cancel";
+        desk.screen("w", &slot, dialog);
+        assert_eq!(
+            found(&slot),
+            routine,
+            "another client answers its own dialogs"
+        );
+        slot.kind = "codex".into();
+        assert_eq!(
+            found(&Slot {
+                pid: other,
+                ..slot.clone()
+            }),
+            None
+        );
+        assert!(desk.lines("w.keys", 0).is_empty() && desk.journal().is_empty());
+        assert_eq!(found(&slot), None);
+        assert_eq!(desk.lines("w.keys", 1), ["Enter "]);
+        assert_eq!(text(&desk.journal()[0], "status"), "routine-tool");
+        desk.screen("w", &slot, &dialog.replace("system_status", "run_in_shell"));
+        assert_eq!(found(&slot), review);
+        assert_eq!(desk.lines("w.keys", 1).len(), 1);
+    }
+
+    #[test]
+    fn panes_carry_their_task_and_state() {
+        let Some(desk) = Desk::new("title") else {
+            return;
+        };
+        let head = desk.open("h", "agy", CHAT, "> @@");
+        let bound = desk.open("w", "codex", OTHER, "> @@");
+        let stale = desk.open("s", "codex", OTHER, "> @@");
+        desk.d.mark(&head.pane, "@mios-agent-role", "head").unwrap();
+        for (slot, launch) in [(&bound, "run"), (&stale, "older")] {
+            desk.d
+                .mark(&slot.pane, "@mios-agent-role", "worker")
+                .unwrap();
+            desk.d
+                .mark(&slot.pane, "@mios-worker-launch-id", launch)
+                .unwrap();
+        }
+        let team = [("w", &bound), ("s", &stale)].map(|(id, slot)| {
+            let mut w = member(id, &slot.pane, "codex");
+            w.slot.task = "task_9".into();
+            w.activity = "waiting";
+            w
+        });
+        let tasks = registry(
+            &[],
+            r#"[{"id":"X","number":9,"title":"Tune portal navigation"}]"#,
+        );
+        let sync = || {
+            let state = relay("{}", vec![]);
+            desk.d
+                .sync_titles(&head.pane, "h", &team, &tasks, &state)
+                .unwrap();
+        };
+        let shown = |slot: &Slot| {
+            let format = "#{pane_title}|#{@mios-workspace-task-tag}|#{@mios-agent-state}";
+            desk.d.show(&slot.pane, format).unwrap()
+        };
+        let untouched = shown(&stale);
+        sync();
+        assert_eq!(
+            shown(&head),
+            "MiOS Head · Orchestrator|MiOS Head · Orchestrator|waiting"
+        );
+        assert_eq!(
+            shown(&bound),
+            "Tune portal naviga|Tune portal naviga|waiting"
+        );
+        assert_eq!(shown(&stale), untouched);
+        for (screen, state) in [
+            ("Thinking...\n>", "running"),
+            ("Running tool read_file\n│ > │", "running"),
+            ("Streaming · Press Esc", "running"),
+            ("Allow once\n> Type your message", "blocked"),
+            ("Allow always\n> Enter a prompt", "blocked"),
+            ("Waiting for permission\n❯", "blocked"),
+            ("Goal stalled (/goal resume)\n│ > │", "blocked"),
+            ("│ > Type your message... │", "waiting"),
+            ("❯ Try \"refactor\"", "waiting"),
+            ("> Ask anything", "waiting"),
+        ] {
+            desk.screen("h", &head, screen);
+            sync();
+            assert!(shown(&head).ends_with(&format!("|{state}")), "{screen}");
+        }
+        for (goal, state) in [
+            ("complete", "done"),
+            ("blocked", "blocked"),
+            ("goal_dispatch_deferred_blocked", "blocked"),
+            ("paused", "parked"),
+            ("active", "waiting"),
+        ] {
+            let row = dict([
+                ("mcp_verified", Json::Bool(true)),
+                ("native_goal", string(goal)),
+            ]);
+            assert_eq!(activity(&row), state);
+        }
+        assert_eq!(
+            activity(&dict([("native_goal", string("active"))])),
+            "error"
+        );
+    }
+
+    #[test]
+    fn the_refill_sample_is_private_and_taken_once_per_interval() {
+        let root = tempfile::tempdir().unwrap();
+        let at = fs::canonicalize(root.path()).unwrap();
+        let (repo, state) = (at.join("repo"), at.join("state"));
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        let cwd = repo.to_str().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "t",
+            ],
+        ] {
+            check(&[&["git", "-C", cwd], args].concat(), 10).unwrap();
+        }
+        let rows = [
+            r#"{"id":"first","number":1,"owner":"w","status":"pending","title":"private text"}"#,
+            r#"{"id":"held","number":2,"status":"pending","title":"private text"}"#,
+            r#"{"id":"next","number":3,"status":"pending","title":"private text","size":"S"}"#,
+            r#"{"id":"taken","number":4,"status":"pending","title":"private text"}"#,
+        ];
+        let tasks = rows.join("\n");
+        fs::write(repo.join("tasks.jsonl"), &tasks).unwrap();
+        let held = "<!-- overrides:begin -->\n- {\"id\":\"task_2\",\"status\":\"paused\"}\n<!-- overrides:end -->";
+        fs::write(repo.join("TASKS.md"), held).unwrap();
+        let mut d = dispatcher(&state);
+        let config = d
+            .config
+            .dumps(false, false)
+            .replace("/srv/checkouts", at.to_str().unwrap());
+        d.config = json(&config);
+        d.task_cli = at.join("task");
+        let calls = at.join("calls");
+        let answer = format!(
+            "#!/bin/sh\necho x >> '{}'\necho '[{}]'\n",
+            calls.display(),
+            rows[1..].join(",")
+        );
+        program(&d.task_cli, &answer);
+        // A worker of another head already holds one of the tasks.
+        let peer = state.join("peer-x-members.json");
+        fs::write(
+            &peer,
+            r#"{"peer":"x","node":"n","members":{"x":"head","y":"task_4"}}"#,
+        )
+        .unwrap();
+        fs::set_permissions(&peer, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let group = Group {
+            key: "h".into(),
+            workers: vec![
+                member("w", "%3", "headless-waiting"),
+                member("v", "%4", "headless-waiting"),
+            ],
+            head: Slot {
+                cwd: cwd.into(),
+                ..Slot::default()
+            },
+        };
+        let state_now = relay(
+            r#"{"h":{},"w":{}}"#,
+            mail(&[("r", "w", "h", 9, "received")]),
+        );
+        let mut memory = Memory::default();
+        let review = d
+            .refresh_review(&group, &state_now, &mut memory, 100)
+            .unwrap();
+        assert!(
+            d.refresh_review(&group, &state_now, &mut memory, 101)
+                .is_none()
+        );
+        assert_eq!(fs::read_to_string(calls).unwrap(), "x\n");
+        let ids: Vec<_> = list(&review, "candidates")
+            .iter()
+            .map(|t| text(t, "id"))
+            .collect();
+        assert_eq!(ids, ["next"]);
+        assert_eq!(panes(&review, "waiting"), ["w"]);
+        let sample = state.join(format!("refill-{}.json", hash("h")));
+        assert_eq!(sample.metadata().unwrap().mode() & 0o777, 0o600);
+        let saved = fs::read_to_string(sample).unwrap();
+        assert_eq!(saved, review.compact(false, true));
+        assert!(!saved.contains("private text"));
+        assert_eq!(fs::read_to_string(repo.join("tasks.jsonl")).unwrap(), tasks);
+        // Without a registry there is no sample, and delivery goes on.
+        fs::remove_file(repo.join("TASKS.md")).unwrap();
+        assert!(
+            d.refresh_review(&group, &state_now, &mut memory, 200)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_guardian_reviewer_does_not_hide_the_one_open_chat() {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join(".codex/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let found = || {
+            chat(
+                &fs::canonicalize(home.path()).unwrap(),
+                std::process::id().into(),
+                cwd,
+            )
+            .unwrap()
+        };
+        let open = |n: u8, source: &str| {
+            let id = format!("{}{n}", &CHAT[..CHAT.len() - 1]);
+            let path = sessions.join(format!("rollout-test-{id}.jsonl"));
+            let head = format!(r#"{{"payload":{{"id":"{id}","cwd":"{cwd}",{source}}}}}"#);
+            fs::write(&path, head + "\n").unwrap();
+            (File::open(path).unwrap(), id)
+        };
+        let user = r#""thread_source":"user","source":"cli""#;
+        let _guardian = open(
+            1,
+            r#""thread_source":"guardian_review","source":{"subagent":{"other":"guardian"}}"#,
+        );
+        assert_eq!(found(), None);
+        let (_first, id) = open(2, user);
+        assert_eq!(found(), Some(id));
+        let _second = open(3, user);
+        assert_eq!(found(), None);
+    }
+
+    #[test]
+    fn overdue_mail_and_reports_are_named_by_stage() {
+        let mut d = dispatcher(Path::new("/x"));
+        let checks = |d: &Dispatcher, kind: &str, rows: &[(&str, &str, &str, i64, &str)], now| {
+            let found = d.deadlines(&mail(rows), "h", &[member("w", "%5", kind)], now);
+            assert!(found.iter().all(|f| f.0 == "%5"));
+            let named = found.into_iter().map(|f| format!("{} {}", f.1, f.2));
+            named.collect::<Vec<_>>().join(", ")
+        };
+        let sent = ("a", "h", "w", 10, "received");
+        let unread = ("a", "h", "w", 10, "queued");
+        let (reply, attached) = (("r", "w", "h", 11, ""), ("attached-1", "w", "h", 15, ""));
+        let waiting = "headless-waiting";
+        for (kind, rows, now, wanted) in [
+            (waiting, &[sent, reply][..], 15, "refill-review w-10"),
+            (waiting, &[sent, ("startup-a", "w", "h", 11, "")], 15, ""),
+            (waiting, &[unread, reply], 15, ""),
+            (
+                waiting,
+                &[sent, reply, ("b", "h", "w", 12, "received")],
+                15,
+                "",
+            ),
+            ("headless", &[sent, reply], 15, ""),
+            // Only a report ends the wait for one.
+            ("codex", &[sent], 309, ""),
+            ("codex", &[sent], 310, "5m-no-report w-10"),
+            ("codex", &[sent], 910, "15m-no-report w-10"),
+            (
+                waiting,
+                &[unread, attached],
+                310,
+                "5m-receipt-pending w-10, 5m-no-report w-10",
+            ),
+            // Later mail and an answer to it do not hide the first, unread assignment.
+            (
+                waiting,
+                &[
+                    unread,
+                    ("b", "h", "w", 900, "received"),
+                    ("r", "w", "h", 901, ""),
+                ],
+                910,
+                "15m-receipt-pending w-10",
+            ),
+            (
+                waiting,
+                &[
+                    sent,
+                    ("b", "h", "w", 900, "received"),
+                    ("r", "w", "h", 901, ""),
+                ],
+                910,
+                "refill-review w-900",
+            ),
+            ("headless", &[sent, reply], 909, ""),
+            ("headless", &[sent, reply], 910, "15m-verify-delivery w-10"),
+            ("claude", &[sent, reply], 910, "15m-verify-delivery w-10"),
+            ("", &[sent, reply], 910, ""),
+        ] {
+            assert_eq!(checks(&d, kind, rows, now), wanted, "{kind} {now} {rows:?}");
+        }
+        d.evidence = 65;
+        assert_eq!(checks(&d, "codex", &[sent], 75), "65s-no-report w-10");
+    }
+
+    #[test]
+    fn claims_and_evidence_count_only_for_their_owner() {
+        let mut team = vec![member("w", "%3", waiting()), member("v", "%4", waiting())];
+        team[1].slot.task = "second".into();
+        let tasks = |first: &str| {
+            let rows = format!(
+                r#"[{{"id":"first","status":"done",{first}}},{{"id":"second","owner":"v","status":"done"}},
+                {{"id":"next","owner":"w","status":"pending","title":"private"}},{{"id":"hold","owner":"w","status":"paused"}},
+                {{"id":"old","owner":"w","status":"completed"}},{{"id":"peer","owner":"p","status":"pending"}},
+                {{"id":"free","status":"pending"}}]"#
+            );
+            registry(&["next", "peer", "free"], &rows)
+        };
+        let progress = |first| task_progress(&team, &tasks(first));
+        assert!(progress(r#""owner":"w""#).contains(
+            ": 0 attached tasks marked done with evidence, 2 missing evidence, 1 unowned"
+        ));
+        let proven = r#""owner":"w","verification_evidence":"receipts""#;
+        assert!(
+            progress(proven).contains(": 1 attached tasks marked done with evidence, 1 missing")
+        );
+        let lost = r#""owner":"p","verification_evidence":"receipts""#;
+        assert!(progress(lost).contains(": 0 attached tasks marked done with evidence, 1 missing"));
+        // Extra claims are listed; they do not move the worker.
+        let review = claim_review(&team, &tasks(proven));
+        let one = r#"{"w":{"pane":"%3","launch":"first","claims":[{"id":"next","number":null,"status":"pending","eligible":true},{"id":"hold","number":null,"status":"paused","eligible":false}]}}"#;
+        assert_eq!(review.compact(false, true), one);
+        assert!(review_hint(&review).starts_with(
+            " 2 additional claims across 1 workers (1 with multiple). 0 explicitly bound."
+        ));
+        assert_eq!(review_hint(&Json::Dict(vec![])), "");
+
+        // A handoff counts only when the bound adapter of this head can take one.
+        let receipt = r#"{"worker_id":"w","current_task_id":"next","cli_pid":12,"execution":"headless","mcp_verified":true,"verified_reviewer_pid":12,"handoff_capable_pid":12}"#;
+        let state = json(r#"{"agents":{"w":{"parent_agent_id":"h","expires":99999999999}}}"#);
+        let slot = Slot {
+            pid: 12,
+            ..team[0].slot.clone()
+        };
+        let moved = |receipt: &str, key| bind(&json(receipt), slot.clone(), &state, key);
+        let incapable =
+            receipt.replace(r#""handoff_capable_pid":12"#, r#""handoff_capable_pid":11"#);
+        assert_eq!(moved(&incapable, "h").current, None);
+        assert_eq!(moved(receipt, "other").current, None);
+        team[0] = moved(receipt, "h");
+        assert_eq!(
+            (team[0].task(), team[0].slot.task.as_str()),
+            ("next", "first")
+        );
+        let review = claim_review(&team, &tasks(proven));
+        assert_eq!(review.get("w").map(|w| text(w, "current")), Some("next"));
+        assert!(review_hint(&review).contains(" 1 explicitly bound."));
+        let next = |owner: &str| {
+            let rows = format!(
+                r#"[{{"id":"next","owner":"{owner}","status":"done","verification_evidence":"new"}}]"#
+            );
+            task_progress(&team, &registry(&[], &rows))
+        };
+        assert!(
+            next("w").contains(": 1 attached tasks") && next("").contains(": 0 attached tasks")
+        );
+    }
+    fn waiting() -> &'static str {
+        "headless-waiting"
+    }
+
+    #[test]
+    fn reports_wait_in_order_until_the_head_answers() {
+        let d = dispatcher(Path::new("/x"));
+        let mut team = [
+            member("later", "%0", waiting()),
+            member("first", "%1", waiting()),
+        ];
+        for w in &mut team {
+            w.activity = "waiting";
+        }
+        let tasks = |status: &str| {
+            let rows = format!(
+                r#"[{{"id":"first","owner":"later","status":"{status}"}},{{"id":"mine","owner":"first","status":"pending"}},
+                {{"id":"next","number":110,"status":"pending","title":"private"}}]"#
+            );
+            registry(&["mine", "next"], &rows)
+        };
+        let mut rows = vec![
+            ("1", "later", "h", 1, "received"),
+            ("2", "first", "h", 2, "received"),
+            ("3", "h", "later", 3, "received"),
+            ("4", "later", "h", 4, "received"),
+            ("5", "first", "h", 5, "received"),
+        ];
+        let agents = r#"{"h":{}}"#;
+        let sample = |team: &[Worker], agents, rows: &[_], tasks: &Registry| {
+            d.review_snapshot("h", team, &relay(agents, mail(rows)), tasks, 10)
+        };
+        let review = sample(&team, agents, &rows, &tasks("pending"));
+        let order: Vec<_> = (list(&review, "waiting").iter())
+            .map(|r| {
+                (
+                    text(r, "worker_id"),
+                    need(r, "waiting_since").unwrap(),
+                    text(r, "report_id"),
+                )
+            })
+            .collect();
+        assert_eq!(order, [("first", 2, "5"), ("later", 4, "4")]);
+        // The shortlist names numbers of unowned work only.
+        assert_eq!(roadmap_hint(&review).0, "");
+        assert!(
+            roadmap_hint(&review)
+                .1
+                .starts_with(" Roadmap shortlist 110.")
+        );
+        let waits = |review: Json| panes(&review, "waiting").join(",");
+        assert_eq!(waits(sample(&team, agents, &rows, &tasks("paused"))), "");
+        assert_eq!(
+            waits(sample(
+                &team,
+                r#"{"h":{},"first":{"paused":true}}"#,
+                &rows,
+                &tasks("pending")
+            )),
+            "later"
+        );
+        assert_eq!(
+            waits(sample(
+                &team,
+                r#"{"h":{"paused":true}}"#,
+                &rows,
+                &tasks("pending")
+            )),
+            ""
+        );
+        team[0].changed = 4;
+        assert_eq!(
+            waits(sample(&team, agents, &rows, &tasks("pending"))),
+            "first"
+        );
+        // A bound handoff is judged by its current task, not the launch task.
+        team[1].current = Some("mine".into());
+        let review = sample(&team, agents, &rows, &tasks("paused"));
+        assert_eq!(text(&list(&review, "waiting")[0], "from_task_id"), "mine");
+        for status in ["queued", "received"] {
+            rows.push(("6", "h", "first", 6, status));
+            assert_eq!(waits(sample(&team, agents, &rows, &tasks("pending"))), "");
+            rows.pop();
+        }
+        // A finished worker without mail makes one receipt per shortlist.
+        let done = |agents, row: &str| {
+            let state = relay(agents, vec![]);
+            let tasks = registry(
+                &["next"],
+                &format!(r#"[{{"id":"next","status":"pending",{row}}}]"#),
+            );
+            roadmap_hint(&d.review_snapshot(
+                "h",
+                &[member("w", "%3", waiting())],
+                &state,
+                &tasks,
+                10,
+            ))
+        };
+        let (tag, hint) = done(agents, r#""number":110,"title":"private""#);
+        assert!(tag.starts_with("rotation:") && hint.contains("110") && !hint.contains("private"));
+        assert_eq!(done(agents, r#""number":110"#).0, tag);
+        assert_ne!(done(agents, r#""number":120"#).0, tag);
+        let none = (String::new(), String::new());
+        assert_eq!(
+            done(r#"{"h":{},"w":{"paused":true}}"#, r#""number":110"#),
+            none
+        );
+        assert_eq!(done(agents, r#""number":110,"owner":"p""#), none);
+        assert_eq!(done(agents, r#""number":"untrusted""#), none);
+    }
+
+    #[test]
+    fn a_wake_names_ready_blockers_and_acknowledged_completions() {
+        let mut team: Vec<_> = (0..20)
+            .map(|n| member(&n.to_string(), &format!("%{n}"), waiting()))
+            .collect();
+        for w in &mut team {
+            w.activity = "blocked";
+        }
+        team[0].activity = "running";
+        let ready: BTreeSet<_> = team
+            .iter()
+            .map(|w| w.id.clone())
+            .filter(|id| id != "1")
+            .collect();
+        let wake = recovery_prompt(&team, &ready, 2, 4, "");
+        assert!(wake.len() < 400);
+        assert!(!wake.contains("%0,") && !wake.contains("%1,") && wake.contains(" +6."));
+        for part in [
+            "--worker-recovery",
+            "mios_agent_plan",
+            "Honor pauses",
+            "cheapest roadmap",
+            "Only reply with new resolutions",
+        ] {
+            assert!(wake.contains(part), "{part}");
+        }
+
+        let team = [
+            member("w", "%9", waiting()),
+            Worker {
+                activity: "blocked",
+                ..member("b", "%4", waiting())
+            },
+        ];
+        let all = BTreeSet::from(["w".to_owned(), "b".to_owned()]);
+        let review = |from: &str, to: &str| {
+            let sample = r#"{"waiting":[{"worker_id":"w","pane":"%9","launch_id":"run","from_task_id":"first","checkout":"updated","acknowledged":true}],"completed":[["w","first","run"]]}"#;
+            assert!(sample.contains(from));
+            json(&sample.replacen(from, to, 1))
+        };
+        let hint = rotation_review(Some(&review("", "")), &team, &all);
+        let wake = recovery_prompt(&team, &all, 1, 2, &hint);
+        assert!(
+            wake.contains("Review %9")
+                && wake.contains("Blocked %4")
+                && wake.contains("before release")
+        );
+        assert!(!wake.contains("first"));
+        for (from, to) in [
+            ("updated", "edit-conflict"),
+            ("true", "false"),
+            (r#""run""#, r#""stale""#),
+            (r#""first""#, r#""other""#),
+            ("%9", "%44"),
+        ] {
+            assert_eq!(
+                rotation_review(Some(&review(from, to)), &team, &all),
+                "",
+                "{to}"
+            );
+        }
+        let blocked = BTreeSet::from(["b".to_owned()]);
+        assert_eq!(rotation_review(Some(&review("", "")), &team, &blocked), "");
+        assert_eq!(rotation_review(None, &team, &all), "");
+
+        for message in [REFILL_WAKE, &prompt(true, 1)] {
+            assert!(
+                message.contains("/goal <current_task_id> <objective>")
+                    && message.contains("Honor pauses")
+            );
+        }
+        assert!(
+            prompt(true, 0).contains("No new authority") && !prompt(false, 0).contains("/goal")
+        );
+        let mut notices: Vec<_> = (0..25)
+            .map(|n| (String::new(), format!("%{n} refill-review")))
+            .collect();
+        notices.push((String::new(), "%3 5m-receipt-pending".into()));
+        let checks = compact_checks(&notices);
+        let idle: Vec<_> = (0..25).map(|n| format!("%{n}")).collect();
+        assert!(checks.len() < 220 && checks.contains(&idle.join(",")));
+        assert!(checks.contains("%3 5m-receipt-pending") && checks.contains("Never replay"));
+        let sample = slot_summary("%1", &(0..24).collect(), 25);
+        assert_eq!(
+            compact_sample(&sample, "Task registry unavailable. Keep existing claims.").unwrap(),
+            "Bound 24/25. Task registry unavailable. Keep existing claims."
+        );
+    }
+
+    #[test]
+    fn only_quiet_unpaused_workers_and_queued_mail_are_due() {
+        let d = dispatcher(Path::new("/x"));
+        let ids = ["fresh", "queued", "paused", "overdue", "busy"];
+        let team =
+            ids.map(|id| member(id, "%3", if id == "busy" { "headless" } else { waiting() }));
+        let messages = mail(&[
+            ("a", "h", "fresh", 9_999, "received"),
+            ("b", "h", "queued", 1, "queued"),
+            ("c", "h", "overdue", 1, "received"),
+        ]);
+        let state = relay(r#"{"paused":{"paused":true}}"#, messages);
+        assert_eq!(
+            d.wake_candidates("h", &team, &state, 10_000),
+            BTreeSet::from(["overdue".to_owned()])
+        );
+        let count = |to, from| pending(&state, to, &[from]).len();
+        assert_eq!((count("queued", "h"), count("queued", "p")), (1, 0));
+        assert_eq!((count("h", "queued"), count("fresh", "h")), (0, 0));
     }
 
     #[test]
@@ -3401,9 +4436,24 @@ mod tests {
             "Ready\n│ > What would you like to do? │",
             "│ > │",
             "› Ask Codex to do anything",
+            "> Ask anything",
+            "> Enter a prompt",
             "› \x1b[2mUse a skill\x1b[0m",
+            "out\n\x1b[38;5;248m❯\u{a0}\x1b[39m\x1b[2mrefactor the parser\x1b[22m",
         ] {
             assert!(d.idle(screen).unwrap(), "{screen}");
+        }
+        for marker in CLIENT_BUSY
+            .iter()
+            .copied()
+            .chain(d.busy_markers.iter().map(String::as_str))
+        {
+            for screen in [
+                "{}\n│ > Type your message... │",
+                "\x1b[2m{}\x1b[0m\n❯\u{a0}\x1b[2mhint\x1b[22m",
+            ] {
+                assert!(!d.idle(&screen.replace("{}", marker)).unwrap(), "{marker}");
+            }
         }
         for screen in [
             "thinking\n│ > Type your message... │",
@@ -3413,6 +4463,11 @@ mod tests {
             "Would you like to run shell?\n│ > │",
             "What would you like to run?\n│ > What would you like to do? │",
             "› \x1b[38;5;2mtyped\x1b[0m",
+            "› draft text",
+            "out\n❯ refactor the parser",
+            "\x1b[1m❯\u{a0}\x1b[0mTry \"fix lint errors\"",
+            "❯\u{a0}typed\x1b[2m ghost\x1b[0m",
+            "❯\u{a0}\x1b[2mghost\x1b[22m typed",
         ] {
             assert!(!d.idle(screen).unwrap(), "{screen}");
         }
@@ -3420,8 +4475,26 @@ mod tests {
         assert!(d.can_notify(busy, true, false, 120).unwrap());
         assert!(!d.can_notify(busy, true, false, 119).unwrap());
         assert!(!d.can_notify(busy, false, true, 999).unwrap());
-        let queued = format!("Queued message {busy}");
-        assert!(!d.can_notify(&queued, true, true, 999).unwrap());
+        assert!(d.can_notify(busy, true, true, 0).unwrap());
+        let styled =
+            "\x1b[1mWorking\x1b[0m (esc to interrupt)\n\x1b[2m› Ask Codex to do anything\x1b[0m";
+        assert!(d.can_notify(styled, true, true, 0).unwrap());
+        assert!(!d.can_notify(styled, false, true, 999).unwrap());
+        let draft = busy.replace("Ask Codex to do anything", "draft");
+        assert!(!d.can_notify(&draft, true, true, 999).unwrap());
+        for veto in [
+            "Conversation interrupted",
+            "esc to cancel",
+            "Enter to submit",
+            "Queued message",
+            "Compacting context",
+        ] {
+            let screen = format!("{veto} {busy}");
+            assert!(!d.can_notify(&screen, true, true, 999).unwrap(), "{veto}");
+        }
+        let raw = "\x1b[38;5;2mgreen\x1b[0m \x1b[38;2;1;2;3;2mdim\x1b[22m plain\u{a0}end";
+        let both = ("green dim plain end".into(), "green  plain end".into());
+        assert_eq!(decode(raw, false).unwrap(), both);
     }
 
     #[test]
@@ -3434,13 +4507,14 @@ mod tests {
         assert_eq!(answer("Worker", dialog), None);
         for (from, to) in [
             ("system_status", "run_in_shell"),
+            ("system_status", "powershell_run"),
             ("mios-control", "foreign"),
             ("› 1.", "› 2."),
             ("Field", "Log Field"),
         ] {
             assert_eq!(answer(title, &dialog.replace(from, to)), None, "{to}");
         }
-        let screen = "Reviewing (5m • esc to interrupt)\nshift+← edit last queued message\n\
+        let screen = "Reviewing (5m • esc to interrupt)\n• Queued follow-up inputs\nshift+← edit last queued message\n\
                       › Ask Codex to do anything\nGPT · ~/work · Investigate\nleases\n← for agents · ? for shortcuts";
         assert!(wake_screen(screen, false));
         assert!(!wake_screen(screen, true));
@@ -3453,8 +4527,38 @@ mod tests {
             false
         ));
         assert!(!wake_screen(&format!("Approval request\n{screen}"), false));
+        assert!(!wake_screen(
+            &screen.replace("← for agents", "unknown footer"),
+            false
+        ));
+        assert!(!wake_screen("› Ask Codex to do anything", false));
         let draft = format!("› {REFILL_WAKE}\nPursuing goal");
         assert!(wake_screen(&draft, true));
+        assert!(!wake_screen(
+            &draft.replace("Pursuing", "extra line\nPursuing"),
+            true
+        ));
+        let wrapped = draft.replace(
+            "Pursuing",
+            "Model · /work · MiOS AI\nworkspace\ntab to queue message   Pursuing",
+        );
+        assert!(wake_screen(&wrapped, true));
+        assert!(!wake_screen(
+            &wrapped.replace("Model · /work · MiOS AI", "user draft"),
+            true
+        ));
+        for veto in [
+            "Compacting context",
+            "Reviewing approval request",
+            "Goal paused",
+            "Queued message",
+            "Messages to be submitted",
+            "Conversation interrupted",
+            "Esc to cancel",
+        ] {
+            let screen = format!("{veto}\n› Ask Codex to do anything\nPursuing goal");
+            assert!(!wake_screen(&screen, false), "{veto}");
+        }
         assert!(!wake_screen(&draft.replace("pauses.", "pauses. x"), true));
     }
 
@@ -3512,6 +4616,41 @@ mod tests {
         ],
     );
 
+    // One item of CHAT, and what the client's DELETE of it changed.
+    const HELD: (usize, &[(usize, &str)]) = (
+        1024,
+        &[
+            (
+                0,
+                "53514c69746520666f726d617420330002000101004020200000000200000002",
+            ),
+            (43, "0100000004"),
+            (59, "01"),
+            (95, "02002e9d980d00000001019a00019a"),
+            (
+                410,
+                "64010717252501810b7461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d73287468726561645f696420544558542c757064617465645f61745f6d7320494e5445474552290d0000000101d50001d5",
+            ),
+            (
+                981,
+                "290103550230313233343536372d313233342d343332312d613132332d30303030303030303030303103e8",
+            ),
+        ],
+    );
+    fn held_by(chat: &str) -> Vec<u8> {
+        let mut bytes = unpack(HELD);
+        let at = (bytes.windows(CHAT.len()).position(|w| w == CHAT.as_bytes())).unwrap();
+        bytes[at..at + chat.len()].copy_from_slice(chat.as_bytes());
+        bytes
+    }
+    fn emptied() -> Vec<u8> {
+        let mut bytes = unpack(HELD);
+        bytes[27] = 3;
+        bytes[95] = 3;
+        bytes[516..519].copy_from_slice(&[0, 2, 0]);
+        bytes
+    }
+
     fn unpack((size, parts): (usize, &[(usize, &str)])) -> Vec<u8> {
         let mut bytes = vec![0; size];
         for (at, hex) in parts {
@@ -3539,6 +4678,11 @@ mod tests {
         *torn.last_mut().unwrap() ^= 1;
         fs::write(beside(&path, "-wal"), torn).unwrap();
         assert!(!busy("late", None));
+        fs::remove_file(beside(&path, "-wal")).unwrap();
+        fs::write(&path, unpack(HELD)).unwrap();
+        assert!(busy(CHAT, None) && !busy(OTHER, None));
+        fs::write(&path, emptied()).unwrap();
+        assert!(!busy(CHAT, None));
         fs::write(&path, b"another format").unwrap();
         assert!(!busy("h", None));
     }
