@@ -715,7 +715,7 @@ mod tests {
 ["gemini", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
 ["copilot", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
 ["gemini", false, ["--include-directories", "/tmp", "/go x"], ["--include-directories", "/tmp", "-i", "/go x"]],
-["gemini", false, ["--policy", "/tmp", "/go x"], ["--policy", "/tmp", "-i", "/go x"]],
+["gemini", false, ["--policy", "/dev/null", "/go x"], ["--policy", "/dev/null", "-i", "/go x"]],
 ["agy", false, ["--model", "x", "fix", "--mode", "y", "it"], ["--model", "x", "-i", "fix it", "--mode", "y"]],
 ["copilot", true, ["--interactive=/go x"], ["--interactive=/go x\n\nBRIEF"]],
 ["copilot", true, ["-i", "fix"], ["-i", "BRIEF\n\nOperator instruction:\nfix"]],
@@ -776,15 +776,18 @@ codex|-m|x|--|--help";
     /// [key of the head's table, value, why it is refused]
     const REFUSED: &str = r#"[
 ["prompt_file", ["x"], "prompt_file must be an absolute path"],
+["prompt_file", "relative.md", "prompt_file must be an absolute path"],
 ["relay_id_prefix", "Bad x", "relay_id_prefix is invalid"],
 ["prompt_args", {"agy": "{prompt}"}, "prompt_args.agy must be a list of strings"],
 ["prompt_args", ["-i"], "prompt_args must be a table"],
 ["launch_args", ["--x"], "launch_args must be a table"],
+["launch_args", {"agy": "--model x"}, "launch_args.agy must be a list of strings without {prompt}"],
 ["launch_args", {"agy": ["{prompt}"]}, "launch_args.agy must be a list of strings without {prompt}"]
 ]"#;
 
     #[test]
     fn launches_match_the_python_and_a_bad_head_is_refused() {
+        the_shipped_head_settings_seed_every_catalogued_cli();
         let root = tempfile::tempdir().unwrap();
         let stray = root.path().join("head.md");
         std::fs::write(&stray, " BRIEF\r\n").unwrap();
@@ -912,6 +915,61 @@ codex|-m|x|--|--help";
         assert!(launch("agy", &fix, &odd, true).is_err(), "NUL in the path");
     }
 
+    /// Any catalogued CLI can be the head, and the shipped settings give each its brief.
+    fn the_shipped_head_settings_seed_every_catalogued_cli() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let text = std::fs::read_to_string(root.join("usr/share/mios/mios.toml")).unwrap();
+        let vendor = from_toml(&toml::from_str(&text).unwrap());
+        let space = vendor.at("mcp.tmux.workspace").unwrap();
+        let mut head = space.get("head").unwrap().clone();
+        let file = root.join(head.s("prompt_file").trim_start_matches('/'));
+        let brief = std::fs::read_to_string(&file).unwrap().trim().to_owned();
+        head.put("prompt_file", file.display().to_string());
+        assert_eq!(head.s("role"), "orchestrator");
+        let tools = vendor.at("agent_cli").unwrap().list("tools");
+        let seeded = head.get("prompt_args").unwrap();
+        for (name, _) in seeded.rows() {
+            assert!(tools.iter().any(|row| row.s("name") == name), "{name}");
+        }
+        let help = words("--help");
+        for row in tools {
+            let name = row.s("name");
+            let bare = head_brief_args(name, &head, &[]).unwrap();
+            let get = |key: &str| &bare.1.iter().find(|(k, _)| k == key).unwrap().1;
+            assert_eq!(get("MIOS_AGENT_ROLE"), "head", "{name}");
+            assert!(get("MIOS_HEAD_RELAY_ID").starts_with(head.s("relay_id_prefix")));
+            assert_eq!(get("MIOS_HEAD_BRIEF_FILE"), head.s("prompt_file"), "{name}");
+            assert_eq!(bare.0.contains(&brief), seeded.has(name), "{name}");
+            assert_eq!(bare.0.is_empty(), !seeded.has(name), "{name}");
+            let launch = |args: &[String]| prepare_agent_launch_argv(name, row, args, &head, true);
+            assert_eq!(launch(&[]).unwrap(), bare, "{name}");
+            // An explicit `mios agent NAME ARGS` is never rewritten.
+            assert!(head_brief_args(name, &head, &help).unwrap().0.is_empty());
+            assert_eq!(launch(&help).unwrap().0, help, "{name}");
+        }
+        let launch = |args: &[String]| {
+            let (args, _) =
+                prepare_agent_launch_argv("agy", &Json::Null, args, &head, true).unwrap();
+            args
+        };
+        let connected = launch(&words("--remote-control"));
+        assert_eq!(connected, ["--remote-control", "-i", &brief]);
+        let team = launch(&words("/teamwork Fix it"));
+        assert_eq!(team[0], "-i");
+        assert!(team[1].starts_with(&format!("/teamwork Fix it\n\n{brief}")));
+
+        // This head takes its brief as a system prompt and then a first turn; its workers do not.
+        let (args, _) = head_brief_args("claude", &head, &[]).unwrap();
+        let flags = launch_args(&head, "claude").unwrap();
+        assert_eq!(flags[..2], ["--model", "fable"]);
+        let rest = args.strip_prefix(&flags[..]).unwrap();
+        assert_eq!(rest[..2], ["--append-system-prompt", &brief]);
+        assert!(rest.len() == 3 && !rest[2].contains("{prompt}"));
+        let worker = strings(space.at("worker_prompt_args.claude").unwrap()).unwrap();
+        assert_eq!(worker, ["{prompt}"]);
+        assert_ne!(prompt_args(&head, "claude").unwrap(), worker);
+    }
+
     /// Runs again in a child of its own for the last part, which changes the process environment.
     #[test]
     fn arguments_choose_the_mode_and_the_route() {
@@ -920,6 +978,8 @@ codex|-m|x|--|--help";
             assert_eq!(env("OPENAI_BASE_URL"), None);
             let other = env("OPENAI_API_BASE");
             assert_eq!(other.as_deref(), Some("http://127.0.0.1:2/v1"));
+            let gone = head(Path::new("/nonexistent/brief.md"));
+            head_brief_args("claude", &gone, &[]).unwrap();
             return;
         }
         for (name, args, headless, inspection) in [
@@ -979,5 +1039,10 @@ codex|-m|x|--|--help";
             .unwrap();
         let text = String::from_utf8_lossy(&done.stdout);
         assert!(done.status.success() && text.contains("1 passed"), "{text}");
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(
+            said.contains("head brief /nonexistent/brief.md unreadable"),
+            "{said}"
+        );
     }
 }

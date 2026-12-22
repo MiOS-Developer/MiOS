@@ -314,11 +314,10 @@ fn probe_os() -> Json {
     ])
 }
 
-fn main(_: &[String]) -> i32 {
-    support::quiet_pipe();
+fn status() -> Json {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let port = std::env::var("MIOS_PORTS_LLM_LIGHT").unwrap_or_else(|_| "8500".into());
-    let status = dict(vec![
+    dict(vec![
         ("ts", Json::Float(now.unwrap_or_default().as_secs_f64())),
         ("uptime_s", or_null(uptime())),
         ("os", probe_os()),
@@ -331,9 +330,13 @@ fn main(_: &[String]) -> i32 {
         ("disk", probe_disk()),
         ("services", probe_services()),
         ("models", Json::List(models(&port).unwrap_or_default())),
-    ]);
+    ])
+}
+
+fn main(_: &[String]) -> i32 {
+    support::quiet_pipe();
     let mut out = std::io::stdout();
-    let written = out.write_all(status.compact(false, true).as_bytes());
+    let written = out.write_all(status().compact(false, true).as_bytes());
     i32::from(written.and_then(|()| out.flush()).is_err())
 }
 
@@ -426,5 +429,13 @@ mod tests {
         );
         assert!(models(&port).is_err());
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn the_live_status_has_every_part() {
+        let found = status();
+        for part in ["os", "cpu", "memory", "services"] {
+            assert!(matches!(found.get(part), Some(Json::Dict(_))), "{part}");
+        }
     }
 }

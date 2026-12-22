@@ -989,6 +989,12 @@ mod tests {
                 "error",
                 r#"nested workflow returned no verified process exit receipt: {"exitCode": "0", "output": 5}"#,
             ),
+            (
+                r#"{"status":"delivered","exitCode":"0","output":"DEVLOOP-PLANTED-FAKE-RECEIPT"}"#,
+                "failed",
+                "error",
+                r#"nested workflow returned no verified process exit receipt: {"status": "delivered", "exitCode": "0", "output": "DEVLOOP-PLANTED-FAKE-RECEIPT"}"#,
+            ),
         ] {
             let block = obj! { "type" => "text", "text" => args(data).dumps(false, true) };
             let answer = plan.report(3, &obj! { "content" => arr![block] }, false);
@@ -998,6 +1004,12 @@ mod tests {
                 "{data}"
             );
             assert_eq!(answer.has("error"), key == "error", "{data}");
+            // Only a real exit code is a receipt, and no output is an acknowledgement.
+            let real = !data.contains(r#":"0""#);
+            assert_eq!(answer.is_true("receiptVerified"), real, "{data}");
+            assert_eq!(answer.int("exitCode").is_some(), real, "{data}");
+            let talk = answer.get("communication").unwrap();
+            assert_eq!(talk.get("acknowledged"), Some(&Json::Bool(false)));
         }
         let broken = plan.report(3, &error_result("slot is gone"), true);
         assert_eq!(broken.get("exitCode"), Some(&Json::Null));
@@ -1031,12 +1043,18 @@ mod tests {
         assert_eq!(reserved, [row]);
     }
 
-    /// Only an owned, clean folder that the caller's CLI trusts gets a plan. HOME belongs to the
-    /// process, so this runs again in a child of its own.
+    /// Only an owned, clean folder that the caller's CLI trusts gets a plan, and a refused run starts
+    /// no terminal. HOME belongs to the process, so this runs again in a child of its own.
     #[test]
     fn a_worktree_needs_the_trust_of_its_cli() {
         if let Some(repo) = env("NESTED_TEST_REPO") {
             let cli = vendor("agent_cli");
+            // The caller's own branch never stands in for the one that is missing.
+            let call = obj! { "agent" => "codex-cloud", "task" => "do task" };
+            let why = plan(&call, &cli).err().unwrap().to_string();
+            assert!(why.ends_with("; got 'none'"), "{why}");
+            let config = vendor("mcp.tmux").with(&obj! { "binary" => "/nonexistent/tmux-mcp" });
+            let bridge = Bridge::new(config, false).unwrap();
             let link = format!("{repo}-link");
             std::os::unix::fs::symlink(&repo, &link).unwrap();
             let dirt = format!("{repo}/dirty.txt");
@@ -1054,6 +1072,12 @@ mod tests {
                 }
                 let call = obj! { "agent" => agent, "task" => "run", "worktree" => folder.clone() };
                 let row = format!("{agent} {folder} dirty={dirty}");
+                let ran = nested_workflow(&bridge, &call).unwrap_err().to_string();
+                let stopped = match trusted {
+                    true => "tmux-mcp unavailable: ",
+                    false => "folder_trust_unverified: ",
+                };
+                assert!(ran.starts_with(stopped), "{row}: {ran}");
                 match plan(&call, &cli) {
                     Ok(plan) => {
                         let command = plan.command(1, "/usr/bin/mios agent", None);
@@ -1072,14 +1096,27 @@ mod tests {
         let base = std::fs::canonicalize(root.path()).unwrap();
         let (home, repo) = (base.join("home"), base.join("repo"));
         let mut made = Command::new("sh");
-        made.args(["-c", r#"set -e; umask 022; mkdir "$2"; git init -q "$2"
+        made.args(["-c", r#"set -e; umask 022; mkdir "$2"; git init -q -b cloud/fallback "$2"
 git -C "$2" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m base
 umask 077; mkdir -p "$1/.codex"; printf '[projects."%s"]\ntrust_level = "trusted"\n' "$2" > "$1/.codex/config.toml""#, "sh"]);
         assert!(made.arg(&home).arg(&repo).status().unwrap().success());
         let own = "front::nested::tests::a_worktree_needs_the_trust_of_its_cli";
         let done = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", own])
+            .current_dir(&repo)
             .envs([("HOME", &home), ("NESTED_TEST_REPO", &repo)])
+            .env_remove("MIOS_TMUX_MCP_BINARY")
+            .env("MIOS_VENDOR_TOML", VENDOR_TOML)
+            .envs(
+                [
+                    "VENDOR_TOML_D",
+                    "HOST_TOML",
+                    "HOST_TOML_D",
+                    "USER_TOML",
+                    "USER_TOML_D",
+                ]
+                .map(|name| (format!("MIOS_{name}"), "/nonexistent")),
+            )
             .output()
             .unwrap();
         let told = text(&done.stdout);
