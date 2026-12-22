@@ -131,12 +131,15 @@ fn head_mail_over(
     match name {
         "mios_agent_receive" => return Ok(head_inbox_page(receipt, INBOX_PAGE_BYTES)),
         "mios_agent_register" => {
-            let private = string(&receipt, "token")?;
-            receipt.take("token");
-            if receipt.get("agent_id").is_none_or(other) || private.chars().count() < 32 {
+            let private = receipt.take("token").ok_or("'token'")?;
+            if receipt.get("agent_id").is_none_or(other) {
                 return blocked("head_registration_unverified");
             }
-            leases.insert(binding.clone(), private);
+            let private = private.as_str().ok_or("'token' is not a string")?;
+            if private.chars().count() < 32 {
+                return blocked("head_registration_unverified");
+            }
+            leases.insert(binding.clone(), private.to_owned());
             receipt.put("bound", true);
         }
         "mios_agent_unregister" => {
@@ -278,6 +281,11 @@ fn required_within(schema: &Json) -> Vec<Json> {
 }
 
 pub fn peer_rosters(directory: &Path, head: Option<&str>) -> Res<Json> {
+    let kept: Res<Vec<Json>> = rosters(directory, head)?.collect();
+    Ok(Json::List(kept?))
+}
+/// Each roster is judged as it is reached, so a caller that has its answer never meets a later bad one.
+fn rosters(directory: &Path, head: Option<&str>) -> Res<impl Iterator<Item = Res<Json>>> {
     let mut records = Vec::new();
     for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
         let name = entry.file_name();
@@ -307,10 +315,21 @@ pub fn peer_rosters(directory: &Path, head: Option<&str>) -> Res<Json> {
             records.push(record);
         }
     }
-    // A previous head's final snapshot survives handover. Only supersede a stale roster when
-    // the same local head has a fresh, same-node witness containing every prior worker.
-    // Age or link loss alone releases nothing.
-    let now = now();
+    let (now, mut at) = (now(), 0);
+    Ok(std::iter::from_fn(move || loop {
+        let old = records.get(at)?;
+        at += 1;
+        match superseded(old, &records, now) {
+            Ok(true) => {}
+            Ok(false) => return Some(Ok(old.clone())),
+            Err(error) => return Some(Err(error)),
+        }
+    }))
+}
+/// A previous head's final snapshot survives handover. Only supersede a stale roster when
+/// the same local head has a fresh, same-node witness containing every prior worker.
+/// Age or link loss alone releases nothing.
+fn superseded(old: &Json, records: &[Json], now: f64) -> Res<bool> {
     let workers = |roster: &Json| -> BTreeSet<String> {
         let names = optional(roster, "members").rows().iter();
         names
@@ -318,31 +337,27 @@ pub fn peer_rosters(directory: &Path, head: Option<&str>) -> Res<Json> {
             .map(|(name, _)| name.clone())
             .collect()
     };
-    let mut kept = Vec::new();
-    for old in &records {
-        let held = workers(old);
-        let mut superseded = false;
-        if !held.is_empty() && age(old, now)? > 60.0 {
-            for new in &records {
-                let node = new.s("node");
-                let prefix = format!("head-{node}-");
-                superseded |= field(new, "head")? == field(old, "head")?
-                    && new.s("peer") != old.s("peer")
-                    && !node.is_empty()
-                    && old
-                        .get("node")
-                        .is_none_or(|prior| prior.as_str() == Some(node))
-                    && old.s("peer").starts_with(&prefix)
-                    && new.s("peer").starts_with(&prefix)
-                    && (0.0..=60.0).contains(&age(new, now)?)
-                    && held.is_subset(&workers(new));
-            }
-        }
-        if !superseded {
-            kept.push(old.clone());
+    let held = workers(old);
+    if held.is_empty() || age(old, now)? <= 60.0 {
+        return Ok(false);
+    }
+    for new in records {
+        let node = new.s("node");
+        let prefix = format!("head-{node}-");
+        let same_node = |prior: &Json| prior.as_str() == Some(node);
+        if field(new, "head")? == field(old, "head")?
+            && new.s("peer") != old.s("peer")
+            && !node.is_empty()
+            && old.get("node").is_none_or(same_node)
+            && old.s("peer").starts_with(&prefix)
+            && new.s("peer").starts_with(&prefix)
+            && (0.0..=60.0).contains(&age(new, now)?)
+            && held.is_subset(&workers(new))
+        {
+            return Ok(true);
         }
     }
-    Ok(Json::List(kept))
+    Ok(false)
 }
 
 /// Only a fresh local gateway witness can wake the recipient for a data read.
@@ -432,22 +447,20 @@ pub fn peer_note(directory: &Path, row: &Json, args: &Json, now: f64) -> Res<Jso
     if target == Some(&head) {
         return Ok(args.clone());
     }
-    if let Json::List(peers) = peer_rosters(directory, Some(&head))? {
-        for peer in &peers {
-            let fresh = (0.0..=60.0).contains(&age(peer, now)?);
-            let Some(target) = target.filter(|to| fresh && optional(peer, "members").has(to))
-            else {
-                continue;
-            };
-            let body = args.s("message");
-            if blank(body) || body.len() > PEER_NOTE_BYTES {
-                return blocked("invalid_peer_note");
-            }
-            let message = format!("@peer {target} {body}");
-            return Ok(args
-                .clone()
-                .with(&obj! { "to" => head, "message" => message }));
+    for peer in rosters(directory, Some(&head))? {
+        let peer = peer?;
+        let fresh = (0.0..=60.0).contains(&age(&peer, now)?);
+        let Some(target) = target.filter(|to| fresh && optional(&peer, "members").has(to)) else {
+            continue;
+        };
+        let body = args.s("message");
+        if blank(body) || body.len() > PEER_NOTE_BYTES {
+            return blocked("invalid_peer_note");
         }
+        let message = format!("@peer {target} {body}");
+        return Ok(args
+            .clone()
+            .with(&obj! { "to" => head, "message" => message }));
     }
     blocked("worker_recipient_not_head")
 }
@@ -733,6 +746,10 @@ mod tests {
             );
         }
 
+        // Too long for a request: it stays an ordinary message.
+        let long = request.dumps(false, true) + &" ".repeat(1024);
+        assert_eq!(send(long.clone()).unwrap().s("message"), long);
+
         let item = |status: &str| {
             obj! {
                 "from" => "agy-w", "to" => "head", "status" => status, "created" => 30, "message" => &canonical, "message_id" => id,
@@ -888,6 +905,10 @@ mod tests {
         let short = |_: &str, _: &Json| Ok(obj! { "agent_id" => "head-test", "token" => "short" });
         let refused = head_mail_over(short, &key("g-short"), "mios_agent_register", &obj! {});
         assert_eq!(code(refused), "head_registration_unverified");
+        // Another agent's answer is refused by name even when its token is unreadable.
+        let other = |_: &str, _: &Json| Ok(obj! { "agent_id" => "other", "token" => None::<&str> });
+        let refused = head_mail_over(other, &key("g-short"), "mios_agent_register", &obj! {});
+        assert_eq!(code(refused), "head_registration_unverified");
         assert!(!lock(&HEAD_LEASES).contains_key(&key("g-short")));
     }
 
@@ -926,6 +947,16 @@ mod tests {
         roster("new", 1.0, "a", "local", &["w", "z"]);
         assert!(!has_old());
         assert_eq!(peer_rosters(dir.path(), Some("other")).unwrap(), arr![]);
+        // The first complete successor settles it, before a later damaged roster is read.
+        let seen = |peer: &str, at: i64| {
+            obj! {
+                "head" => "h", "peer" => peer, "node" => "a", "sampled" => at, "members" => obj! { peer => "head", "w" => "t" },
+            }
+        };
+        let mut rows = vec![seen("head-a-1", 1), seen("head-a-2", 100), obj! {}];
+        assert_eq!(superseded(&rows[0], &rows, 100.0), Ok(true));
+        rows.remove(1);
+        assert!(superseded(&rows[0], &rows, 100.0).is_err());
         fs::write(dir.path().join("peer-bad-members.json"), "{").unwrap();
         fs::set_permissions(
             dir.path().join("peer-bad-members.json"),
@@ -955,6 +986,13 @@ mod tests {
         );
         assert_eq!(code(note("h", "x", 90.0)), "worker_recipient_not_head");
         assert_eq!(code(note("wrong", "x", 11.0)), "worker_recipient_not_head");
+        // A link is not a roster, whatever it names.
+        let path = dir.path().join("peer-test-members.json");
+        let target = dir.path().join("target");
+        fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert_eq!(code(note("h", "x", 11.0)), "worker_recipient_not_head");
+        fs::remove_file(&path).unwrap();
         save(dir.path(), "peer-test", &roster, 0o644);
         assert_eq!(code(note("h", "x", 11.0)), "worker_recipient_not_head");
     }
@@ -1002,6 +1040,9 @@ mod tests {
             obj! { "local_members" => obj! { "h" => "head", "w" => "old" } },
             obj! { "members" => obj! { peer => "head" } },
             obj! { "local_members" => Json::Null },
+            obj! { "local_members" => obj! { "w" => "current" } },
+            obj! { "peer" => "head-else", "members" => obj! { "head-else" => "head", "author" => "task" } },
+            obj! { "padding" => "x".repeat(1 << 20) },
         ] {
             assert!(woken(&bad, &none, &none, 0o600).is_empty(), "{bad:?}");
         }
@@ -1010,6 +1051,7 @@ mod tests {
             obj! { "status" => "received" },
             obj! { "message_id" => "bad" },
             obj! { "message" => "/goal w untrusted" },
+            obj! { "message" => note.s("message").to_owned() + &"x".repeat(4096) },
             obj! { "from" => "../x" },
         ] {
             assert!(woken(&none, &none, &bad, 0o600).is_empty(), "{bad:?}");
@@ -1021,6 +1063,13 @@ mod tests {
         ] {
             assert!(woken(&none, &bad, &none, 0o600).is_empty(), "{bad:?}");
         }
+        let path = dir.path().join(format!("{gateway}-members.json"));
+        let target = dir.path().join("target");
+        save(dir.path(), &gateway, &record, 0o600);
+        fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let ids = peer_wake_ids(dir.path(), &row, &arr![note], 100.0);
+        assert_eq!(ids, Ok(vec![]));
     }
 
     #[test]
