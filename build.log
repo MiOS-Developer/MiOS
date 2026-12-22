@@ -1,4 +1,155 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:04:16Z ===
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:05:01Z ===
+
+Nothing to do.
+[05-repos] STEP Phase 2: distro-upgrade and userspace alignment
+Updating and loading repositories:
+ Fedora 45 - x86_64 - Updates Archive   100% |   8.3 KiB/s |   3.4 KiB |  00m00s
+ Fedora 45 - x86_64 - Updates           100% |  12.7 KiB/s |  10.3 KiB |  00m01s
+ Fedora 45 Updates - x86_64             100% |  12.7 KiB/s |  10.3 KiB |  00m01s
+ Fedora 45 - x86_64                     100% |  25.7 KiB/s |  21.0 KiB |  00m01s
+ Fedora 45 - x86_64                     100% |  25.7 KiB/s |  21.0 KiB |  00m01s
+Repositories loaded.
+Nothing to do.
+Updating and loading repositories:
+Last metadata expiration check: 0:00:02 ago on 2026-12-22 03:04:14.
+Repositories loaded.
+Nothing to do.
+Removed 0 files, 0 directories (total of 0 B). 0 errors occurred.
+[05-repos] Query installed versions of systemd glibc dbus-broker filesystem via rpm -q
+systemd-262.2-1.fc45.x86_64
+glibc-2.44-3.fc45.x86_64
+dbus-broker-37-9.fc45.x86_64
+filesystem-3.18-59.fc45.x86_64
+[05-repos] Install selected MiOS self-development dependencies
+[packages.sh] Installing 'containers' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:00:05 ago on 2026-12-22 03:04:14.
+Repositories loaded.
+Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
+Package "podman-compose-1.6.0-2.fc45.noarch" is already installed.
+Package "buildah-2:1.46.1-1.fc45.x86_64" is already installed.
+Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
+Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
+Package "osbuild-198-1.fc45.x86_64" is already installed.
+Package "osbuild-composer-183-1.fc45.x86_64" is already installed.
+Package "osbuild-selinux-198-1.fc45.x86_64" is already installed.
+Package "weldr-client-36.2-3.fc45.x86_64" is already installed.
+Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
+Package "crun-1.31-1.fc45.x86_64" is already installed.
+Package "crun-krun-1.31-1.fc45.x86_64" is already installed.
+Package "netavark-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "aardvark-dns-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "slirp4netns-1.3.1-5.fc45.x86_64" is already installed.
+Package "composefs-1.0.8-7.fc45.x86_64" is already installed.
+Package "container-selinux-4:2.251.0-1.fc45.noarch" is already installed.
+Package "qemu-img-2:11.1.3-1.fc45.x86_64" is already installed.
+Package "image-builder-92.0.0-1.fc45.x86_64" is already installed.
+Package "dracut-live-111-5.fc45.x86_64" is already installed.
+Package "squashfs-tools-4.7.4-2.fc45.x86_64" is already installed.
+Package "containers-common-5:0.70.0-1.fc45.noarch" is already installed.
+Package "toolbox-0.4-1.fc45.x86_64" is already installed.
+Package "kubernetes1.37-client-1.37.4-2.fc45.x86_64" is already installed.
+Package "helm-4.2.2-1.fc45.x86_64" is already installed.
+
+Nothing to do.
+[packages.sh] Installing 'build-toolchain' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:00:09 ago on 2026-12-22 03:04:14.
+Repositories loaded.
+Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
+Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
+Package "gcc-c++-16.2.1-3.fc45.x86_64" is already installed.
+Package "cpp-16.2.1-3.fc45.x86_64" is already installed.
+Package "cmake-4.3.0-7.fc45.x86_64" is already installed.
+Package "cmake-filesystem-4.3.0-7.fc45.x86_64" is already installed.
+Package "golang-1.27.5-2.fc45.x86_64" is already installed.
+Package "golang-bin-1.27.5-2.fc45.x86_64" is already installed.
+Package "selinux-policy-devel-45.34-1.fc45.noarch" is already installed.
+Package "binutils-2.47-1.fc45.x86_64" is already installed.
+Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
+Package "rust-1.100.1-1.fc45.x86_64" is already installed.
+Package "cargo-1.100.1-1.fc45.x86_64" is already installed.
+Package "rustup-1.29.3-1.fc45.x86_64" is already installed.
+Package "clippy-1.100.1-1.fc45.x86_64" is already installed.
+Package "rustfmt-1.100.1-1.fc45.x86_64" is already installed.
+Package "glibc-devel-2.44-3.fc45.x86_64" is already installed.
+Package "musl-devel-1.2.6-2.fc45.x86_64" is already installed.
+Package "musl-gcc-1.2.6-2.fc45.x86_64" is already installed.
+Package "musl-libc-static-1.2.6-2.fc45.x86_64" is already installed.
+Package "ninja-build-1.13.2-6.fc45.x86_64" is already installed.
+Package "python3-3.15.3-1.fc45.x86_64" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
+Package "openssl-devel-1:4.0.4-1.fc45.x86_64" is already installed.
+Package "libffi-devel-3.5.2-3.fc45.x86_64" is already installed.
+
+Nothing to do.
+[packages.sh] Installing 'self-build' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:00:13 ago on 2026-12-22 03:04:14.
+Repositories loaded.
+Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
+Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
+Package "gcc-c++-16.2.1-3.fc45.x86_64" is already installed.
+Package "cpp-16.2.1-3.fc45.x86_64" is already installed.
+Package "cmake-4.3.0-7.fc45.x86_64" is already installed.
+Package "cmake-filesystem-4.3.0-7.fc45.x86_64" is already installed.
+Package "golang-1.27.5-2.fc45.x86_64" is already installed.
+Package "golang-bin-1.27.5-2.fc45.x86_64" is already installed.
+Package "selinux-policy-devel-45.34-1.fc45.noarch" is already installed.
+Package "binutils-2.47-1.fc45.x86_64" is already installed.
+Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
+Package "rust-1.100.1-1.fc45.x86_64" is already installed.
+Package "cargo-1.100.1-1.fc45.x86_64" is already installed.
+Package "rustup-1.29.3-1.fc45.x86_64" is already installed.
+Package "clippy-1.100.1-1.fc45.x86_64" is already installed.
+Package "rustfmt-1.100.1-1.fc45.x86_64" is already installed.
+Package "glibc-devel-2.44-3.fc45.x86_64" is already installed.
+Package "musl-devel-1.2.6-2.fc45.x86_64" is already installed.
+Package "musl-gcc-1.2.6-2.fc45.x86_64" is already installed.
+Package "musl-libc-static-1.2.6-2.fc45.x86_64" is already installed.
+Package "ninja-build-1.13.2-6.fc45.x86_64" is already installed.
+Package "python3-3.15.3-1.fc45.x86_64" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
+Package "openssl-devel-1:4.0.4-1.fc45.x86_64" is already installed.
+Package "libffi-devel-3.5.2-3.fc45.x86_64" is already installed.
+Package "mingw64-gcc-16.2.1-3.fc45.x86_64" is already installed.
+Package "mingw64-crt-14.0.0-3.fc45.noarch" is already installed.
+Package "mingw64-headers-14.0.0-2.fc45.noarch" is already installed.
+Package "clang-23.1.8-2.fc45.x86_64" is already installed.
+Package "lld-23.1.8-2.fc45.x86_64" is already installed.
+Package "rpm-sign-6.1.0-1.fc45.x86_64" is already installed.
+Package "createrepo_c-1.2.6-1.fc45.x86_64" is already installed.
+Package "gnupg2-2.4.9-18.fc45.x86_64" is already installed.
+Package "buildah-2:1.46.1-1.fc45.x86_64" is already installed.
+Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
+Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
+Package "ostree-2026.4-1.fc45.x86_64" is already installed.
+Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
+Package "bootupd-0.3.2-1.fc45.x86_64" is already installed.
+Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
+Package "crun-1.31-1.fc45.x86_64" is already installed.
+Package "netavark-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "aardvark-dns-2:2.1.0-1.fc45.x86_64" is already installed.
+Package "slirp4netns-1.3.1-5.fc45.x86_64" is already installed.
+Package "passt-0^20261204.ga39d958-1.fc45.x86_64" is already installed.
+Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
+Package "shadow-utils-2:4.20.5-1.fc45.x86_64" is already installed.
+Package "util-linux-2.42.4-1.fc45.x86_64" is already installed.
+Package "procps-ng-4.0.6-2.fc45.x86_64" is already installed.
+Package "sudo-1.9.17-19.p2.fc45.x86_64" is already installed.
+Package "coreutils-9.11-6.fc45.x86_64" is already installed.
+Package "bash-5.3.15-2.fc45.x86_64" is already installed.
+Package "dnf5-5.4.10.0-1.fc45.x86_64" is already installed.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
+Package "git-lfs-3.7.1-6.fc45.x86_64" is already installed.
+Package "gh-2.104.0-1.fc45.x86_64" is already installed.
+Package "curl-8.21.0-13.fc45.x86_64" is already installed.
+Package "ca-certificates-2026.2.94_v10.0.405-1.fc45.noarch" is already installed.
+Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
+Package "findutils-1:4.11.0-2.fc45.x86_64" is already installed.
+Package "grep-3.12-4.fc45.x86_64" is already installed.
 Package "sed-4.10-2.fc45.x86_64" is already installed.
 Package "gawk-5.4.1-1.fc45.x86_64" is already installed.
 Package "diffutils-3.12-6.fc45.x86_64" is already installed.
@@ -28,274 +179,123 @@ Package "python3-aiohttp-3.14.3-7.fc45.x86_64" is already installed.
 Package "python3-pydantic-2.13.5-4.fc45.noarch" is already installed.
 
 Nothing to do.
-warn: It looks like you have an existing installation of Rust at:
-warn: /usr/sbin
-warn: This could mean one of the following:
-warn: - You have already installed rustup: you can quit the installer right now.
-warn: - You haven't installed rustup yet, but have Rust installed from elsewhere.
-warn: In the latter case, rustup can coexist with and adopt your existing Rust.
-warn: To adopt, please reply `yes`, or set RUSTUP_INIT_SKIP_PATH_CHECK to yes,
-warn: or pass `-y` to ignore all ignorable checks, then follow the instructions at:
-warn: <https://rust-lang.github.io/rustup/installation/already-installed-rust.html>
-error: cannot install while Rust is installed
-warn: continuing (because the -y flag is set and the error is ignorable)
-warn: it looks like you have an existing rustup settings file at:
-warn: /usr/lib/mios/rustup/settings.toml
-info: profile set to minimal
-info: default host tuple is x86_64-unknown-linux-gnu
-warn: Updating existing toolchain, profile choice will be ignored
-info: syncing channel updates for stable-x86_64-unknown-linux-gnu
-info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
-info: component clippy is up to date
-info: component llvm-tools is up to date
-info: component rust-std for target x86_64-unknown-linux-musl is up to date
-info: component rustfmt is up to date
-info: default toolchain set to stable-x86_64-unknown-linux-gnu
-
-  stable-x86_64-unknown-linux-gnu unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
-
-
-Rust is installed now. Great!
-
-To get started you need Cargo's bin directory (/usr/lib/mios/cargo/bin) in your
-PATH
-environment variable. This has not been done automatically.
-
-To configure your current shell, you need to source
-the corresponding env file under /usr/lib/mios/cargo.
-
-Consider running the right command for your shell (note the leading DOT):
-. "/usr/lib/mios/cargo/env" # For sh/ash/dash/pdksh
-cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
-CC_x86_64-unknown-linux-gnu = None
-cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
-CC_x86_64_unknown_linux_gnu = None
-cargo:rerun-if-env-changed=HOST_CC
-HOST_CC = None
-cargo:rerun-if-env-changed=CC
-CC = None
-cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
-cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
-CRATE_CC_NO_DEFAULTS = None
-cargo:rerun-if-env-changed=CFLAGS
-CFLAGS = None
-cargo:rerun-if-env-changed=HOST_CFLAGS
-HOST_CFLAGS = None
-cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
-CFLAGS_x86_64_unknown_linux_gnu = None
-cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
-CFLAGS_x86_64-unknown-linux-gnu = None
-[55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
-[build] MIOS_IDENTITY_USERNAME=user
-[build] MIOS_IDENTITY_HOSTNAME=user
-[build] MIOS_AI_MODEL=granite4.1:8b
-[build] MIOS_AI_EMBED_MODEL=nomic-embed-text
-[build] MIOS_BAKE_BOUND_IMAGES=0
-[mios-gen sync] 1/41 [index.untracked]
-[mios-gen sync] registered intent-to-add: usr/share/mios/flatpak-list
-[mios-gen sync] 2/41 [metrics.ceiling]
-[mios-gen sync] 3/41 [ports.projection]
-[mios-gen sync] 4/41 [globals.projection]
-[mios-gen sync] 5/41 [agent-interaction.projection]
-[mios-gen sync] 6/41 [ide-agents.catalog]
-[mios-gen sync] 7/41 [host-tuning.projection]
-[mios-gen sync] 8/41 [flatpak-overrides.projection]
-[mios-gen sync] 9/41 [hyprland.projection]
-[mios-gen sync] 10/41 [desktop.projection]
-[mios-gen sync] 11/41 [manpages.projection]
-[mios-gen sync] 12/41 [dotfiles.projection]
-[mios-gen sync] 13/41 [portal.projection]
-[mios-gen sync] 14/41 [wsl.reference]
-[mios-gen sync] 15/41 [llamacpp.light-tiers]
-[mios-gen sync] 16/41 [k3s.workloads]
-[mios-gen sync] 17/41 [k3s.tailscale-frontdoors]
-[mios-gen sync] 18/41 [udev.usb-storage]
-[mios-gen sync] 19/41 [firewalld.streaming]
-[mios-gen sync] 20/41 [chrony.projection]
-[mios-gen sync] 21/41 [nut.projection]
-[mios-gen sync] 22/41 [quadlets.projection]
-[mios-gen sync] 23/41 [names.registry]
-[mios-gen sync] 24/41 [topology.matrix]
-[mios-gen sync] 25/41 [atlas.projection]
-[mios-gen sync] 26/41 [indexes.projection]
-[mios-gen sync] 27/41 [boundaries.manifest]
-[mios-gen sync] 28/41 [workspace.manifest]
-[mios-gen sync] 29/41 [deployment.projection]
-[mios-gen sync] 30/41 [security.policy]
-[mios-gen sync] 31/41 [artifacts.prompt]
-[mios-gen sync] 32/41 [toolchain.pin]
-[mios-gen sync] 33/41 [ai.config]
-[mios-gen sync] 34/41 [env.baseline]
-[mios-gen sync] 35/41 [agents.projection]
-[mios-gen sync] 36/41 [ai.manifests]
-[mios-gen sync] 37/41 [ai.verb-catalog]
-[mios-gen sync] 38/41 [ai.surface]
-[mios-gen sync] 39/41 [ai.metadata]
-[mios-gen sync] 40/41 [corpus.ledger]
-[mios-gen sync] 41/41 [skills.archive]
-[mios-gen sync] completed 41 declared stages
-[01-system-files-overlay] STEP Rootfs-native overlay
-[01-system-files-overlay] OK Staged /usr/share/mios/VERSION -> $
-[01-system-files-overlay] OK Staged /usr/share/pixmaps/mios.png and /usr/share/icons/hicolor/256x256/apps/mios.png
-[01-system-files-overlay] Stage 1: overlay usr
-[01-system-files-overlay] Stage 3: overlay etc
-[01-system-files-overlay] OK Stage 3a: force-installed /etc/wsl.conf
-[01-system-files-overlay] OK Stage 3a: force-installed /usr/lib/wsl.conf reference
-[01-system-files-overlay] Stage 5b: deploy .dotfiles to /usr/share/mios/dotfiles and /etc/skel
-[01-system-files-overlay] STEP Normalize systemd file permissions
-[01-system-files-overlay] STEP Normalize udev/tmpfiles/sysusers/modprobe permissions
-[miosd] LBI: bound bootc-image-builder.image (/usr/share/containers/systemd/bootc-image-builder.image)
-[miosd] LBI: bound mios-adguard.container (/usr/share/containers/systemd/mios-adguard.container)
-[miosd] LBI: bound mios-agent-bridge.container (/usr/share/containers/systemd/mios-agent-bridge.container)
-[miosd] LBI: bound mios-cpu-node.container (/usr/share/containers/systemd/mios-cpu-node.container)
-[miosd] LBI: bound mios-enforcer.container (/usr/share/containers/systemd/mios-enforcer.container)
-[miosd] LBI: bound mios-forge.container (/usr/share/containers/systemd/mios-forge.container)
-[miosd] LBI: bound mios-forgejo-runner.container (/usr/share/containers/systemd/mios-forgejo-runner.container)
-[miosd] LBI: bound mios-guacamole.container (/usr/share/containers/systemd/mios-guacamole.container)
-[miosd] LBI: bound mios-guacd.container (/usr/share/containers/systemd/mios-guacd.container)
-[miosd] LBI: bound mios-headscale.container (/usr/share/containers/systemd/mios-headscale.container)
-[miosd] LBI: bound mios-k3s.container (/usr/share/containers/systemd/mios-k3s.container)
-[miosd] LBI: bound mios-llm-heavy.container (/usr/share/containers/systemd/mios-llm-heavy.container)
-[miosd] LBI: bound mios-llm-heavy.image (/usr/share/containers/systemd/mios-llm-heavy.image)
-[miosd] LBI: bound mios-llm-igpu.container (/usr/share/containers/systemd/mios-llm-igpu.container)
-[miosd] LBI: bound mios-llm-light.container (/usr/share/containers/systemd/mios-llm-light.container)
-[miosd] LBI: bound mios-llm-worker@.container (/usr/share/containers/systemd/mios-llm-worker@.container)
-[miosd] LBI: bound mios-login-db.container (/usr/share/containers/systemd/mios-login-db.container)
-[miosd] LBI: bound mios-login-vote.container (/usr/share/containers/systemd/mios-login-vote.container)
-[miosd] LBI: mios-micro.image (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: bound mios-node-container.container (/usr/share/containers/systemd/mios-node-container.container)
-[miosd] LBI: bound mios-open-webui.container (/usr/share/containers/systemd/mios-open-webui.container)
-[miosd] LBI: bound mios-otelcol.container (/usr/share/containers/systemd/mios-otelcol.container)
-[miosd] LBI: bound mios-pgvector.container (/usr/share/containers/systemd/mios-pgvector.container)
-[miosd] LBI: bound mios-piper.container (/usr/share/containers/systemd/mios-piper.container)
-[miosd] LBI: bound mios-pxe-hub.container (/usr/share/containers/systemd/mios-pxe-hub.container)
-[miosd] LBI: bound mios-radosgw.container (/usr/share/containers/systemd/mios-radosgw.container)
-[miosd] LBI: bound mios-searxng.container (/usr/share/containers/systemd/mios-searxng.container)
-[miosd] LBI: mios-webtools-crawl4ai.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-webtools-firecrawl-api.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-webtools-firecrawl-worker.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: bound mios-webtools-redis.container (/usr/share/containers/systemd/mios-webtools-redis.container)
-[miosd] LBI: bound mios-whisper.container (/usr/share/containers/systemd/mios-whisper.container)
-[miosd] LBI: mios-coderun-sandbox@.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-ide.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: mios-microvm-krun@.container (firstboot tier -- web-pulled at first boot, not bound)
-[miosd] LBI: bound mios-sunshine.container (/usr/share/containers/systemd/users/mios-sunshine.container)
-[miosd] LBI: stripped git-tracking .gitkeep
-[01-system-files-overlay] OK LBI binding completed via miosd
-[01-system-files-overlay] STEP Pathing compatibility symlinks
-[01-system-files-overlay] OK Path: created /home -> /var/home symlink
-[01-system-files-overlay] Set executable bit on /usr/libexec/mios/*
-[01-system-files-overlay] STEP Relabel overlaid files
-[01-system-files-overlay] OK Overlay complete
-[packages.sh] Installing 'mcp' packages
+[packages.sh] 'devcontainer' is outside the build profile; skipped
+[packages.sh] Installing 'ai' packages
 Updating and loading repositories:
-Last metadata expiration check: 0:10:21 ago on 2026-12-22 02:52:51.
+Last metadata expiration check: 0:00:17 ago on 2026-12-22 03:04:14.
 Repositories loaded.
-Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
-Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
-Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
-Package "python3.12-3.12.16-2.fc45.x86_64" is already installed.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "ripgrep-15.2.0-1.fc45.x86_64" is already installed.
-Package "curl-8.21.0-13.fc45.x86_64" is already installed.
-Package "tar-2:1.35-10.fc45.x86_64" is already installed.
-Package "gzip-1.14-4.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "bash-5.3.15-2.fc45.x86_64" is already installed.
-Package "coreutils-9.11-6.fc45.x86_64" is already installed.
-Package "python3.13-3.13.18-1.fc45.x86_64" is already installed.
+Package "python3-openai-2.24.0-3.fc45.noarch" is already installed.
+Package "python3-httpx-0.28.1-14.fc45.noarch" is already installed.
+Package "python3-3.15.3-1.fc45.x86_64" is already installed.
 Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
-Package "oh-my-posh-30.5.0-1.fc45.x86_64" is already installed.
-Package "btop-1.4.7-2.fc45.x86_64" is already installed.
-Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
+Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
+Package "python3-requests-2.34.2-2.fc45.noarch" is already installed.
 Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
 Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
 Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
+Package "python3-jsonschema-4.26.0-10.fc45.noarch" is already installed.
+Package "python3-pyyaml-6.0.3-6.fc45.x86_64" is already installed.
+Package "python3-cryptography-50.0.0-1.fc45.x86_64" is already installed.
+Package "python3-psycopg3-3.3.10-2.fc45.noarch" is already installed.
+Package "python3-psycopg2-2.9.12-3.fc45.x86_64" is already installed.
+Package "python3-zstandard-0.26.0-1.fc45.x86_64" is already installed.
+Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
+Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
+Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
+Package "nano-9.2-1.fc45.x86_64" is already installed.
 
 Nothing to do.
-Looking in links: /tmp/build/usr/share/mios/vendored/wheels
-Requirement already satisfied: mcp in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (2.1.1)
-Requirement already satisfied: uvicorn in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (0.52.4)
-Requirement already satisfied: openai in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (2.54.0)
-Requirement already satisfied: anyio>=4.9 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (4.14.2)
-Requirement already satisfied: httpx2>=2.5.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (2.12.0)
-Requirement already satisfied: jsonschema>=4.20.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (4.26.0)
-Requirement already satisfied: mcp-types==2.1.1 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (2.1.1)
-Requirement already satisfied: opentelemetry-api>=1.28.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (1.46.2)
-Requirement already satisfied: pydantic>=2.12.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (2.13.4)
-Requirement already satisfied: pyjwt>=2.10.1 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pyjwt[crypto]>=2.10.1->mcp) (2.15.1)
-Requirement already satisfied: python-multipart>=0.0.9 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (0.0.32)
-Requirement already satisfied: sse-starlette>=3.0.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (3.4.8)
-Requirement already satisfied: starlette>=0.27 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (1.6.0)
-Requirement already satisfied: typing-extensions>=4.13.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (4.16.0)
-Requirement already satisfied: typing-inspection>=0.4.1 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from mcp) (0.4.4)
-Requirement already satisfied: click>=7.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from uvicorn) (8.4.2)
-Requirement already satisfied: h11>=0.8 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from uvicorn) (0.16.0)
-Requirement already satisfied: distro<2,>=1.7.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (1.9.0)
-Requirement already satisfied: httpx<1,>=0.23.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (0.28.1)
-Requirement already satisfied: jiter<1,>=0.10.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (0.16.0)
-Requirement already satisfied: sniffio in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (1.3.1)
-Requirement already satisfied: tqdm>4 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from openai) (4.70.0)
-Requirement already satisfied: idna>=2.8 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from anyio>=4.9->mcp) (3.19)
-Requirement already satisfied: certifi in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx<1,>=0.23.0->openai) (2026.7.22)
-Requirement already satisfied: httpcore==1.* in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx<1,>=0.23.0->openai) (1.0.9)
-Requirement already satisfied: annotated-types>=0.6.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pydantic>=2.12.0->mcp) (0.8.0)
-Requirement already satisfied: pydantic-core==2.46.4 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pydantic>=2.12.0->mcp) (2.46.4)
-Requirement already satisfied: httpcore2==2.12.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx2>=2.5.0->mcp) (2.12.0)
-Requirement already satisfied: truststore>=0.10 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from httpx2>=2.5.0->mcp) (0.10.4)
-Requirement already satisfied: attrs>=22.2.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (26.1.0)
-Requirement already satisfied: jsonschema-specifications>=2023.03.6 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (2025.9.1)
-Requirement already satisfied: referencing>=0.28.4 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (0.37.0)
-Requirement already satisfied: rpds-py>=0.25.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from jsonschema>=4.20.0->mcp) (2026.6.3)
-Requirement already satisfied: cryptography>=3.4.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from pyjwt[crypto]>=2.10.1->mcp) (50.0.1)
-Requirement already satisfied: cffi>=2.0.0 in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from cryptography>=3.4.0->pyjwt[crypto]>=2.10.1->mcp) (2.1.1)
-Requirement already satisfied: pycparser in ./usr/lib/mios/mcp/.venv/lib64/python3.13/site-packages (from cffi>=2.0.0->cryptography>=3.4.0->pyjwt[crypto]>=2.10.1->mcp) (3.0)
-Installed native MiOS-MCP + tmux-mcp in /
-[2026-12-22 03:03:38] ==> Version: mios = 0.3.0
-[2026-12-22 03:03:39] ==> Version: base-image = ghcr.io/ublue-os/ucore-hci:stable-nvidia
-[2026-12-22 03:03:40] ==> Version: kernel = 7.3.9-300.fc45.x86_64
-[PLAN] 0/21   0% [........................] total 00:00:00 stage 00:00:00
-  MiOS build execution plan
-  Stages: PASS 0 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 21
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[BUILD] MiOS 0.3.0 | base ghcr.io/ublue-os/ucore-hci:stable-nvidia | started 2026-12-22T03:03:42Z | log /tmp/mios-build.log | receipt /tmp/mios-build-progress.CODgiB/state.json
-[RUN] 0/21   0% [........................] total 00:00:01 stage 00:00:00
-  02-materialize-build-ctx.sh
-  Stages: PASS 0 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 21
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[PASS] 1/21   4% [=.......................] total 00:00:14 stage 00:00:13
-  02-materialize-build-ctx.sh
-  Stages: PASS 1 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 20
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 1/21   4% [=.......................] total 00:00:15 stage 00:00:00
+[packages.sh] Installing 'utils' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:00:20 ago on 2026-12-22 03:04:14.
+Repositories loaded.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
+Package "tmux-3.8-2.fc45.x86_64" is already installed.
+Package "vim-enhanced-2:9.2.1514-1.fc45.x86_64" is already installed.
+Package "wget2-wget-2.3.0-3.fc45.x86_64" is already installed.
+Package "curl-8.21.0-13.fc45.x86_64" is already installed.
+Package "btop-1.4.7-2.fc45.x86_64" is already installed.
+Package "nvtop-3.4.0-1.fc45.x86_64" is already installed.
+Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
+Package "lm_sensors-3.6.0-25.fc45.x86_64" is already installed.
+Package "smartmontools-1:7.5-11.fc45.x86_64" is already installed.
+Package "rasdaemon-0.8.0-10.fc45.x86_64" is already installed.
+Package "tuned-2.29.0-1.fc45.noarch" is already installed.
+Package "tuned-ppd-2.29.0-1.fc45.noarch" is already installed.
+Package "fuse-2.9.9-26.fc45.x86_64" is already installed.
+Package "fuse3-3.18.3-1.fc45.x86_64" is already installed.
+Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
+Package "7zip-standalone-26.06-1.fc45.x86_64" is already installed.
+Package "unzip-6.0-71.fc45.x86_64" is already installed.
+Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
+Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
+Package "tree-2.3.1-2.fc45.x86_64" is already installed.
+Package "plocate-1.1.25-4.fc45.x86_64" is already installed.
+Package "jq-1.8.2-5.fc45.x86_64" is already installed.
+Package "yq-4.53.3-2.fc45.x86_64" is already installed.
+Package "bc-1.08.2-5.fc45.x86_64" is already installed.
+Package "patch-2.8.1-1.fc45.x86_64" is already installed.
+Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
+Package "distrobox-1.8.2.6-1.fc45.noarch" is already installed.
+Package "just-1.59.0-1.fc45.x86_64" is already installed.
+Package "driverctl-0.121-3.fc45.noarch" is already installed.
+Package "tmt-1.81.0-1.fc45.noarch" is already installed.
+Package "ansible-core-2.22.1-1.fc45.noarch" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "python3-requests-2.34.2-2.fc45.noarch" is already installed.
+Package "ruby-4.0.10-41.fc45.x86_64" is already installed.
+Package "ruby-devel-4.0.10-41.fc45.x86_64" is already installed.
+Package "cloud-init-26.2-2.fc45.noarch" is already installed.
+Package "libei-1.6.0-3.fc45.x86_64" is already installed.
+Package "strace-7.3-1.fc45.x86_64" is already installed.
+Package "lsof-4.99.6-2.fc45.x86_64" is already installed.
+Package "iotop-c-1.33-1.fc45.x86_64" is already installed.
+Package "socat-1.8.1.3-1.fc45.x86_64" is already installed.
+
+Nothing to do.
+[PASS] 2/21   9% [==......................] total 00:00:54 stage 00:00:39
   05-repos.sh
-  Stages: PASS 1 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 20
+  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
   Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[05-repos] Remove ephemeral packit COPR repos
-[05-repos] Elevate base repos to priority 98
-[05-repos] OK Pinned dnf $releasever to 45 (/etc/dnf/vars/releasever)
-[05-repos] Import Fedora 45 GPG key
-[05-repos] Add Fedora 45 repository
-[miosd] rendered repo file at /etc/yum.repos.d/fedora-45.repo
-[05-repos] OK Rendered fedora-45.repo via miosd
-[05-repos] STEP Phase 1: pre-upgrade core systemd/filesystem
-Updating and loading repositories:
- Fedora 45 Updates - x86_64             100% |  17.8 KiB/s |  10.3 KiB |  00m01s
- Fedora 45 - x86_64                     100% |  36.2 KiB/s |  21.0 KiB |  00m01s
-Repositories loaded.
-Packages for argument 'fedora-release' available, but not installed.
-
-Nothing to do.
-[05-repos] STEP Phase 2: distro-upgrade and userspace alignment
-Updating and loading repositories:
- Fedora 45 - x86_64 - Updates Archive   100% |   8.3 KiB/s |   3.4 KiB |  00m00s
- Fedora 45 - x86_64 - Updates           100% |  12.7 KiB/s |  10.3 KiB |  00m01s
- Fedora 45 Updates - x86_64             100% |  12.7 KiB/s |  10.3 KiB |  00m01s
- Fedora 45 - x86_64                     100% |  25.7 KiB/s |  21.0 KiB |  00m01s
- Fedora 45 - x86_64                     100% |  25.7 KiB/s |  21.0 KiB |  00m01s
-Repositories loaded.
-Nothing to do.
-Updating and loading repositories:
+[RUN] 2/21   9% [==......................] total 00:00:54 stage 00:00:00
+  10-locale-theme.sh
+  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[10-locale-theme] 'MiOS' 0.3.0 locale + dark theme
+[10-locale-theme] Flatpak global dark theme + cursor overrides
+[10-locale-theme] OK System Flatpak overrides, gschema overrides, dconf update applied
+[PASS] 3/21  14% [===.....................] total 00:00:58 stage 00:00:04
+  10-locale-theme.sh
+  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 3/21  14% [===.....................] total 00:00:58 stage 00:00:00
+  11-user.sh
+  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[11-user] 'MiOS' 0.3.0 user & authentication
+[11-user] Configuring PAM via authselect
+Backup stored at /var/lib/authselect/backups/2026-12-22-03-04-40.4U7tyC
+Profile "local" was selected.
+[11-user] Creating login user (UID 1000) via sysusers
+[11-user] OK Account user made with a locked password; it takes its password at runtime (mios-owner-password)
+[11-user] Fixing home directory ownership
+[11-user] OK User & authentication configured
+[PASS] 4/21  19% [====....................] total 00:01:05 stage 00:00:07
+  11-user.sh
+  Stages: PASS 4 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 17
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 4/21  19% [====....................] total 00:01:06 stage 00:00:00
+  12-hostname.sh
+  Stages: PASS 4 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 17
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[12-hostname] Set default hostname template
+[render-hostname] wrote /usr/lib/mios/hostname.default: user
+[12-hostname] OK hostname.default rendered via miosd
+[PASS] 5/21  23% [=====...................] total 00:01:13 stage 00:00:07
+  12-hostname.sh
+  Stages: PASS 5 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 16
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 5/21  23% [=====...................] total 00:01:14 stage 00:00:00
+  31-subuid-alloc.sh
+  Stages: PASS 5 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 16
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
