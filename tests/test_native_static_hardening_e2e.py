@@ -840,7 +840,11 @@ class TestTier1FeatureCoverage(unittest.TestCase):
         plan = json.loads(result.stdout)
         self.assertTrue(plan, "an empty Windows catalog proves nothing")
         self.assertEqual({entry["platform"] for entry in plan}, {"windows"})
-        self.assertIn("mios-wallpaperd", {entry["binary"] for entry in plan})
+        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+            folded = tomllib.load(fh)["build"]["native"]["folded_windows"]
+        hosts = {name: host for host, names in folded.items() for name in names}
+        # The wallpaper program ships inside the program that carries it on Windows.
+        self.assertIn(hosts["mios-wallpaperd"], {entry["binary"] for entry in plan})
         content = Path(_ROOT, "build-mios.ps1").read_text(encoding="utf-8")
         self.assertIn("native-windows-build", content)
         self.assertIn("native-artifact-check", content)
