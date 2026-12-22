@@ -3,6 +3,7 @@
 use crate::{
     access::policy::{match_user_cfg, user_rbac_filter},
     app::App,
+    argval::strip,
     context::promptver::PromptRegistry,
     ctx, db,
     federation::a2a_client::A2aPeers,
@@ -126,7 +127,7 @@ fn include_rare(query: &[(String, String)]) -> Result<bool, Box<Response>> {
 
 /// An integer as the Python service's query parser reads it: single underscores between digits and a zero
 /// fraction are allowed. A value too large for i64 saturates.
-fn query_int(text: &str) -> Option<i64> {
+pub(crate) fn query_int(text: &str) -> Option<i64> {
     let text = text.trim();
     let (negative, text) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -147,8 +148,47 @@ fn query_int(text: &str) -> Option<i64> {
     Some(if negative { -size } else { size })
 }
 
+/// A request body as JSON; like the Python service it may be UTF-8, UTF-16 or UTF-32, told apart by its first bytes.
 fn parse_json(body: &[u8]) -> Option<Value> {
+    if let Some(text) = wide_text(body) {
+        return serde_json::from_str(&text?).ok();
+    }
     serde_json::from_slice(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body)).ok()
+}
+
+/// The text of a UTF-16 or UTF-32 body, Some(None) when it is a broken one, and None for any other body.
+fn wide_text(body: &[u8]) -> Option<Option<String>> {
+    let (wide, big, skip) = match *body {
+        [0, 0, 0xfe, 0xff, ..] => (true, true, 4),
+        [0xff, 0xfe, 0, 0, ..] => (true, false, 4),
+        [0xfe, 0xff, ..] => (false, true, 2),
+        [0xff, 0xfe, ..] => (false, false, 2),
+        [0, second, _, _, ..] => (second == 0, true, 0),
+        [_, 0, third, fourth, ..] => (third == 0 && fourth == 0, false, 0),
+        [0, _] => (false, true, 0),
+        [_, 0] => (false, false, 0),
+        _ => return None,
+    };
+    let size = if wide { 4 } else { 2 };
+    let units = body[skip..].chunks_exact(size);
+    if !units.remainder().is_empty() {
+        return Some(None);
+    }
+    let mut codes = units.map(|unit| {
+        let join = |all: u32, byte: &u8| all << 8 | u32::from(*byte);
+        if big {
+            unit.iter().fold(0, join)
+        } else {
+            unit.iter().rev().fold(0, join)
+        }
+    });
+    Some(if wide {
+        codes.map(char::from_u32).collect()
+    } else {
+        char::decode_utf16(codes.by_ref().map(|code| code as u16))
+            .collect::<Result<_, _>>()
+            .ok()
+    })
 }
 
 /// The text of a body that is valid JSON.
@@ -170,7 +210,7 @@ fn json_object(body: &[u8]) -> Result<Map<String, Value>, Box<Response>> {
 
 /// `str(body.get(key, "")).strip()`
 fn text_field(body: &Map<String, Value>, key: &str) -> String {
-    body.get(key).map(py::str).unwrap_or_default().trim().into()
+    strip(&body.get(key).map(py::str).unwrap_or_default()).into()
 }
 
 /// `body.get(key) or {}`; None when it is something else than an object.
@@ -916,9 +956,41 @@ mod tests {
         let body = json_object(b"\xef\xbb\xbf{\"name\": null, \"params\": [], \"session_id\": 5}")
             .unwrap();
         assert_eq!(text_field(&body, "name"), "None");
+        let blank = json_object(br#"{"name": " \u001f\u00a0"}"#).unwrap();
+        assert_eq!(text_field(&blank, "name"), "");
         assert_eq!(object_field(&body, "params"), Some(json!({})));
         assert_eq!(session_field(&body).as_deref(), Some("5"));
         assert_eq!(session_field(&Map::new()), None);
+    }
+
+    #[test]
+    fn a_body_may_be_utf16_or_utf32() {
+        let text = "{\"name\": \"é\u{1f600}\"}";
+        let sixteen = |mark: bool, bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            let mark = mark.then_some(0xfeff);
+            mark.into_iter()
+                .chain(text.encode_utf16())
+                .flat_map(bytes)
+                .collect()
+        };
+        let wide = |bytes: fn(u32) -> [u8; 4]| -> Vec<u8> {
+            text.chars().flat_map(|c| bytes(c.into())).collect()
+        };
+        for body in [
+            text.as_bytes().to_vec(),
+            sixteen(true, u16::to_le_bytes),
+            sixteen(true, u16::to_be_bytes),
+            sixteen(false, u16::to_le_bytes),
+            sixteen(false, u16::to_be_bytes),
+            wide(u32::to_le_bytes),
+            wide(u32::to_be_bytes),
+        ] {
+            assert_eq!(parse_json(&body), Some(json!({"name": "é\u{1f600}"})));
+        }
+        assert_eq!(parse_json(b"5\0"), Some(json!(5)));
+        for broken in [&b"{\0}"[..], b"\xff\xfe{\0\0\xd8", b"\0", b""] {
+            assert_eq!(parse_json(broken), None);
+        }
     }
 
     #[tokio::test]

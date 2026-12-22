@@ -14,7 +14,7 @@ use crate::{
 use axum::{
     extract::{Request, State},
     http::{
-        header::{CACHE_CONTROL, COOKIE as COOKIE_HEADER, HOST, LOCATION, REFRESH, SET_COOKIE},
+        header::{CACHE_CONTROL, HOST, LOCATION, REFRESH, SET_COOKIE},
         request::Parts,
         HeaderValue, Method, StatusCode,
     },
@@ -51,18 +51,6 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#x27;")
-}
-
-/// The fields of a query or a form; the last one of a name counts, and an empty one is left out.
-fn fields(text: &str) -> HashMap<String, String> {
-    let Ok(mut url) = reqwest::Url::parse("http://localhost/") else {
-        return HashMap::new();
-    };
-    url.set_query(Some(text));
-    url.query_pairs()
-        .into_owned()
-        .filter(|(_, value)| !value.is_empty())
-        .collect()
 }
 
 fn text<'a>(row: &'a Value, column: &str) -> &'a str {
@@ -120,7 +108,7 @@ fn same_tab_url(app: &Arc<App>, parts: &Parts, back: bool) -> Option<String> {
     let approval = format!("{node}.{suffix}");
     let host = header(parts, HOST.as_str()).to_lowercase();
     if back {
-        let from = fields(parts.uri.query().unwrap_or_default()).remove("from");
+        let from = auth::query(parts).remove("from");
         return (host == approval && from.as_deref() == Some("open-webui"))
             .then(|| format!("https://open-webui.{suffix}/portal/device"));
     }
@@ -135,16 +123,8 @@ fn header<'a>(parts: &'a Parts, name: &str) -> &'a str {
 
 /// The number and the secret in the cookie of a device that waits.
 fn request_cookie(parts: &Parts) -> (String, String) {
-    let name = auth::own_cookie(parts, COOKIE);
-    let headers = parts.headers.get_all(COOKIE_HEADER).iter();
-    let found = headers
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .filter_map(|part| part.split_once('='))
-        .rfind(|(key, _)| key.trim() == name)
-        .map(|(_, value)| value.trim())
-        .unwrap_or_default();
-    let (number, secret) = found.split_once('.').unwrap_or((found, ""));
+    let found = auth::cookie(parts, &auth::own_cookie(parts, COOKIE)).unwrap_or_default();
+    let (number, secret) = found.split_once('.').unwrap_or((&found, ""));
     (number.into(), secret.into())
 }
 
@@ -407,10 +387,10 @@ async fn devices(State(app): State<Arc<App>>, request: Request) -> Response {
         };
     }
     let form = if parts.method == Method::POST {
-        let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        fields(&String::from_utf8_lossy(&body))
+        match auth::form(&parts, body).await {
+            Ok(form) => form,
+            Err(refused) => return refused,
+        }
     } else {
         HashMap::new()
     };
@@ -560,6 +540,7 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::pg::{self, testing::Database};
 
     // The pages are what the Python module makes from the same values.
     #[test]
@@ -600,7 +581,7 @@ mod tests {
         let request = Request::builder()
             .uri(path)
             .header(HOST, host)
-            .header(COOKIE_HEADER, cookie)
+            .header("cookie", cookie.as_bytes())
             .extension(scope);
         request
             .body(axum::body::Body::empty())
@@ -662,8 +643,8 @@ mod tests {
         assert_eq!(same_tab_url(&good, &plain, false), None);
     }
 
-    #[test]
-    fn the_cookie_and_the_form_are_read_as_browsers_write_them() {
+    #[tokio::test]
+    async fn the_cookie_and_the_form_are_read_as_browsers_write_them() {
         let cookie = |text| request_cookie(&request("h", "/", text));
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         assert_eq!(
@@ -671,25 +652,32 @@ mod tests {
             pair("012345", "s~1.2")
         );
         assert_eq!(cookie("mios_device=012345.s"), pair("", ""));
-        let form = fields("number=012+345&number=1%262&allow=&end=%C3%A9#x");
+        // Another program's cookie may hold bytes that are no ASCII, and a value may be quoted.
+        assert_eq!(
+            cookie("x=é; __Host-mios_device=\"012345.s\""),
+            pair("012345", "s")
+        );
+        let conn = request("h", "/", "");
+        let sent = axum::body::Body::from("number=012+345&number=1%262&allow=&end=%C3%A9#x\t");
+        let form = auth::form(&conn, sent).await.unwrap();
         assert_eq!(
             (form["number"].as_str(), form["end"].as_str()),
-            ("1&2", "é#x")
+            ("1&2", "é#x\t")
         );
         assert!(!form.contains_key("allow"));
     }
 
-    /// Run it with a new, empty database: it makes the tables of mios.toml there.
     #[tokio::test]
-    #[ignore = "needs a PostgreSQL superuser in MIOS_TEST_PG (host=... port=... user=... dbname=...)"]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn a_device_gets_in_once_and_only_after_the_person_allowed_it() {
         use axum::body::Body;
         use tower::ServiceExt;
-        let url = std::env::var("MIOS_TEST_PG").unwrap();
-        let (sql, link) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        let database = Database::empty("devices").await;
+        let sql = &database.client;
+        // Roles belong to the server, not to the database that was dropped.
+        sql.batch_execute("DROP ROLE IF EXISTS portal")
             .await
             .unwrap();
-        tokio::spawn(link);
         let file = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"
@@ -702,21 +690,10 @@ mod tests {
         }
         let owner = "INSERT INTO account (name, uid, is_admin, password_hash) VALUES ('owner', 1000, true, '$y$x')";
         sql.batch_execute(owner).await.unwrap();
-        let config: tokio_postgres::Config = url.parse().unwrap();
-        let tokio_postgres::config::Host::Tcp(host) = &config.get_hosts()[0] else {
-            panic!("a TCP address")
-        };
-        let port = config.get_ports()[0].to_string();
-        let env = [
-            ("MIOS_PGVECTOR_HOST", host.as_str()),
-            ("MIOS_PORTS_PGVECTOR", port.as_str()),
-            ("MIOS_PGVECTOR_USER", config.get_user().unwrap()),
-            ("MIOS_PGVECTOR_DB", config.get_dbname().unwrap()),
-        ];
         for shared in [true, false] {
-            let app = App::for_test("[portal]\ndevice_ttl = 7776000", &env);
+            let app = database.app("[portal]\ndevice_ttl = 7776000", &[]);
             let servers = if shared {
-                vec![url.clone()]
+                vec![pg::dsn(&app).unwrap()]
             } else {
                 Vec::new()
             };

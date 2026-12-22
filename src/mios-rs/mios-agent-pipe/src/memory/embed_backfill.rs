@@ -288,7 +288,7 @@ impl Lane {
 }
 
 /// Rows written per table; empty when the embedding lane is not ready.
-async fn run_backfill(app: &Arc<App>) -> Result<Map<String, Value>, String> {
+pub(super) async fn run_backfill(app: &Arc<App>) -> Result<Map<String, Value>, String> {
     let lane = Lane::of(app);
     let mut results = Map::new();
     if !lane.ready().await {

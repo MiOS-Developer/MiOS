@@ -727,7 +727,7 @@ async fn quarantine_gate(
 }
 
 /// An I/O error as Python words it.
-fn os_error(error: &io::Error) -> String {
+pub(crate) fn os_error(error: &io::Error) -> String {
     let text = error.to_string();
     match error.raw_os_error() {
         Some(code) => {
@@ -1383,5 +1383,9 @@ mod tests {
         let headers = [person[0], ("mios-without", "desktop")];
         let (_, answer) = send(&host.app, desktop, &headers, Some(Scope::default())).await;
         assert!(answer.contains("but not operate the desktop"), "{answer}");
+        // The last header counts, as in the gate.
+        let headers = [person[0], headers[1], ("mios-without", "")];
+        let (_, answer) = send(&host.app, desktop, &headers, Some(Scope::default())).await;
+        assert!(!answer.contains("but not operate the desktop"), "{answer}");
     }
 }

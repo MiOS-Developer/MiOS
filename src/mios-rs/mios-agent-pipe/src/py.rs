@@ -2,7 +2,7 @@
 // AI-related: src/mios-rs/mios-runtime/src/support.rs
 use mios_runtime::support::Json;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{borrow::Cow, num::IntErrorKind, sync::LazyLock};
 
 /// `bool(value)`
 pub fn truthy(value: &Value) -> bool {
@@ -111,7 +111,7 @@ pub fn repr_str(text: &str) -> String {
     out
 }
 
-/// `int(value)`, or None where Python raises.
+/// `int(value)`, or None where Python raises; beyond 64 bits it is the nearest number there.
 pub fn int(value: &Value) -> Option<i64> {
     match value {
         Value::Bool(b) => Some(i64::from(*b)),
@@ -120,7 +120,12 @@ pub fn int(value: &Value) -> Option<i64> {
                 .filter(|f| f.is_finite())
                 .map(|f| f.trunc() as i64)
         }),
-        Value::String(s) => digits(s)?.parse().ok(),
+        Value::String(s) => match digits(s)?.parse::<i64>() {
+            Ok(number) => Some(number),
+            Err(e) if *e.kind() == IntErrorKind::PosOverflow => Some(i64::MAX),
+            Err(e) if *e.kind() == IntErrorKind::NegOverflow => Some(i64::MIN),
+            Err(_) => None,
+        },
         _ => None,
     }
 }
@@ -209,6 +214,68 @@ pub fn json(value: &Value) -> Json {
     ordered(value)
 }
 
+/// The text of `json.loads(bytes)`, decoded the way the first bytes tell: UTF-8, UTF-16 or UTF-32.
+fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
+    let wide = |rest: &[u8], code: fn([u8; 4]) -> u32| -> Option<String> {
+        let words = rest.chunks(4).map(|four| four.try_into().ok());
+        words.map(|four| char::from_u32(code(four?))).collect()
+    };
+    let halves = |rest: &[u8], code: fn([u8; 2]) -> u16| -> Option<String> {
+        let words = rest.chunks(2).map(|two| Some(code(two.try_into().ok()?)));
+        String::from_utf16(&words.collect::<Option<Vec<_>>>()?).ok()
+    };
+    let (name, text) = match bytes {
+        [0xff, 0xfe, 0, 0, rest @ ..] => ("utf-32-le", wide(rest, u32::from_le_bytes)),
+        [0, 0, 0xfe, 0xff, rest @ ..] => ("utf-32-be", wide(rest, u32::from_be_bytes)),
+        [0xff, 0xfe, rest @ ..] => ("utf-16-le", halves(rest, u16::from_le_bytes)),
+        [0xfe, 0xff, rest @ ..] => ("utf-16-be", halves(rest, u16::from_be_bytes)),
+        [0, 0, _, _, ..] => ("utf-32-be", wide(bytes, u32::from_be_bytes)),
+        [_, 0, 0, 0, ..] => ("utf-32-le", wide(bytes, u32::from_le_bytes)),
+        [0, _] | [0, _, _, _, ..] => ("utf-16-be", halves(bytes, u16::from_be_bytes)),
+        [_, 0] | [_, 0, _, _, ..] => ("utf-16-le", halves(bytes, u16::from_le_bytes)),
+        _ => {
+            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            return std::str::from_utf8(bytes).map(Cow::from).map_err(|e| {
+                let at = e.valid_up_to();
+                let last = e.error_len().map_or(bytes.len(), |n| at + n) - 1;
+                let first = bytes[at];
+                let place = if last == at {
+                    format!("byte {first:#04x} in position {at}")
+                } else {
+                    format!("bytes in position {at}-{last}")
+                };
+                let why = match (e.error_len(), first) {
+                    (None, _) => "unexpected end of data",
+                    (_, 0xc2..=0xf4) => "invalid continuation byte",
+                    _ => "invalid start byte",
+                };
+                format!("'utf-8' codec can't decode {place}: {why}")
+            });
+        }
+    };
+    text.map(Cow::from)
+        .ok_or_else(|| format!("'{name}' codec can't decode the text"))
+}
+
+/// `json.loads(text)`, with Python's error text. What a `Value` cannot hold changes: NaN and infinities become null, a
+/// lone surrogate U+FFFD.
+pub fn loads(text: &str) -> Result<Value, String> {
+    let value = match Json::parse_exact(text) {
+        Ok(value) => value,
+        Err(_) => match serde_json::from_str(text) {
+            // `Json` has no whole number above i64::MAX.
+            Ok(value) => return Ok(value),
+            Err(_) => Json::parse(text).map_err(|e| e.to_string())?,
+        },
+    };
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+
+/// `json.loads(bytes)`, as `loads`.
+pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
+    loads(&json_text(bytes)?)
+}
+
 /// A TOML value as JSON; dates become their text.
 pub fn from_toml(value: &toml::Value) -> Value {
     match value {
@@ -262,6 +329,44 @@ macro_rules! error { ($($t:tt)*) => { $crate::py::log("ERROR", format_args!($($t
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_body_is_read_as_python_reads_it() {
+        for (body, value) in [
+            (&b"\xef\xbb\xbf{\"a\": -0}"[..], json!({"a": 0})),
+            (b"12345678901234567890", json!(12345678901234567890u64)),
+            (b"\xff\xfe[\x001\0]\0", json!([1])),
+            (b"\0[\x001\0]", json!([1])),
+            (b"[\0\0\0]\0\0\0", json!([])),
+            (
+                b"[NaN, 1e999, \"\\ud800\"]",
+                json!([null, null, "\u{fffd}"]),
+            ),
+        ] {
+            assert_eq!(loads_bytes(body), Ok(value));
+        }
+        for (body, why) in [
+            (&b""[..], "Expecting value: line 1 column 1 (char 0)"),
+            (
+                b"{\"a\": 1,}",
+                "Illegal trailing comma before end of object: line 1 column 8 (char 7)",
+            ),
+            (
+                b"\"\xff",
+                "'utf-8' codec can't decode byte 0xff in position 1: invalid start byte",
+            ),
+            (
+                b"\"\xc3x",
+                "'utf-8' codec can't decode byte 0xc3 in position 1: invalid continuation byte",
+            ),
+            (
+                b"\"\xe2\x82",
+                "'utf-8' codec can't decode bytes in position 1-2: unexpected end of data",
+            ),
+        ] {
+            assert_eq!(loads_bytes(body), Err(why.into()));
+        }
+    }
 
     #[test]
     fn values_print_as_python_prints_them() {

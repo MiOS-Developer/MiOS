@@ -680,35 +680,22 @@ mod tests {
         );
     }
 
-    /// Replaces the tables it uses, so give it a database of its own.
     #[tokio::test]
-    #[ignore = "needs an empty PostgreSQL named by MIOS_PGVECTOR_HOST, _USER, _DB and MIOS_PORTS_PGVECTOR"]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn the_database_parts_work_together() {
-        let env: Vec<(String, String)> = std::env::vars()
-            .filter(|(name, _)| name.contains("PGVECTOR"))
-            .collect();
-        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (&**k, &**v)).collect();
-        let app = App::for_test("[pgvector]\nenable = true", &env);
+        let database = pg::testing::Database::with_schema("daemons").await;
+        let app = database.app("", &[]);
         let run = |sql: &'static str| {
             let app = app.clone();
             async move { pg::execute(&app, sql, &Value::Null).await.expect(sql) }
         };
         for sql in [
-            "DROP TABLE IF EXISTS knowledge, event, tool_call, peer_reputation",
-            "CREATE TABLE knowledge (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, q text NOT NULL, \
-             access_count integer DEFAULT 0, recall_hits integer DEFAULT 0, pinned boolean DEFAULT false, \
-             last_access timestamptz, ts timestamptz)",
-            "CREATE TABLE event (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, kind text, severity text, \
-             summary text, payload jsonb, ts timestamptz)",
-            "CREATE TABLE tool_call (tool text, success boolean, exit_code integer, latency_ms integer, \
-             tainted boolean, ts timestamptz DEFAULT now())",
-            "CREATE TABLE peer_reputation (peer_id text PRIMARY KEY, ok integer, bad integer, streak_bad integer, \
-             ts timestamptz)",
-            "INSERT INTO knowledge (q, access_count, recall_hits, pinned, last_access, ts) VALUES \
-             ('A?', 1, 10, false, '2026-03-01', '2026-01-01'), (' a? ', 2, NULL, NULL, NULL, '2026-01-02'), \
-             ('p', 1, 1, true, NULL, '2026-01-01'), ('p', 1, 1, false, NULL, '2026-01-02'), \
-             ('p', 1, 1, false, NULL, '2026-01-03'), ('single', 1, 1, false, NULL, '2026-01-01'), \
-             ('', 1, 1, false, NULL, '2026-01-01'), ('', 1, 1, false, NULL, '2026-01-02')",
+            "INSERT INTO knowledge (q, answer, access_count, recall_hits, pinned, last_access, ts) VALUES \
+             ('A?', '', 1, 10, false, '2026-03-01', '2026-01-01'), \
+             (' a? ', '', 2, NULL, NULL, NULL, '2026-01-02'), \
+             ('p', '', 1, 1, true, NULL, '2026-01-01'), ('p', '', 1, 1, false, NULL, '2026-01-02'), \
+             ('p', '', 1, 1, false, NULL, '2026-01-03'), ('single', '', 1, 1, false, NULL, '2026-01-01'), \
+             ('', '', 1, 1, false, NULL, '2026-01-01'), ('', '', 1, 1, false, NULL, '2026-01-02')",
             "INSERT INTO event (kind, severity, summary, payload, ts) VALUES \
              ('self_improve_proposal', 'info', 's', '{\"status\": \"pending_review\"}', '2026-01-01+00'), \
              ('other', 'info', 't', '{}', '2026-01-02+00')",

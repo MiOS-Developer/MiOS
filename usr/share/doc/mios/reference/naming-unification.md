@@ -75,13 +75,13 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14570 keys.
+Registry total: 14639 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
 | `migration` | 29 | `MIOS_MIGRATION_` |
 | `tune` | 3 | `MIOS_TUNE_` |
-| `security` | 200 | `MIOS_SECURITY_` |
+| `security` | 234 | `MIOS_SECURITY_` |
 | `firewall` | 12 | `MIOS_FIREWALL_` |
 | `ssot_consumers` | 3 | `MIOS_SSOT_CONSUMERS_` |
 | `ssot_tables` | 3 | `MIOS_SSOT_TABLES_` |
@@ -167,21 +167,21 @@ Registry total: 14570 keys.
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
 | `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 55 | `MIOS_IDE_` |
+| `ide` | 58 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
-| `keybindings` | 585 | `MIOS_KEYBINDINGS_` |
+| `keybindings` | 589 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |
 | `recipes` | 90 | `MIOS_RECIPES_` |
 | `skills` | 11 | `MIOS_SKILLS_` |
 | `reliability` | 3 | `MIOS_RELIABILITY_` |
-| `agent_pipe` | 35 | `MIOS_AGENT_PIPE_` |
+| `agent_pipe` | 39 | `MIOS_AGENT_PIPE_` |
 | `lsfs` | 4 | `MIOS_LSFS_` |
 | `offline` | 3 | `MIOS_OFFLINE_` |
 | `llamacpp` | 283 | `MIOS_LLAMACPP_` |
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
-| `remote` | 281 | `MIOS_REMOTE_` |
+| `remote` | 282 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
 | `containers` | 827 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
@@ -191,7 +191,7 @@ Registry total: 14570 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1272 | `MIOS_DESKTOP_` |
+| `desktop` | 1274 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -205,7 +205,7 @@ Registry total: 14570 keys.
 | `gaming` | 14 | `MIOS_GAMING_` |
 | `boot` | 38 | `MIOS_BOOT_` |
 | `sbom` | 8 | `MIOS_SBOM_` |
-| `ports` | 173 | `MIOS_PORTS_` |
+| `ports` | 174 | `MIOS_PORTS_` |
 | `urls` | 2 | `MIOS_URLS_` |
 | `generator` | 1 | `MIOS_GENERATOR_` |
 | `services` | 1 | `MIOS_SERVICES_` |
@@ -218,7 +218,7 @@ Registry total: 14570 keys.
 | `vfio` | 8 | `MIOS_VFIO_` |
 | `cockpit` | 3 | `MIOS_COCKPIT_` |
 | `headscale` | 5 | `MIOS_HEADSCALE_` |
-| `tailscale` | 225 | `MIOS_TAILSCALE_` |
+| `tailscale` | 228 | `MIOS_TAILSCALE_` |
 | `greenboot` | 13 | `MIOS_GREENBOOT_` |
 | `aliases` | 2 | `MIOS_ALIASES_` |
 | `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |
@@ -306,7 +306,7 @@ Registry total: 14570 keys.
 | `presets` | 4 | `MIOS_PRESETS_` |
 | `devcontainer` | 6 | `MIOS_DEVCONTAINER_` |
 | `scripts` | 7 | `MIOS_SCRIPTS_` |
-| `user_units` | 538 | `MIOS_USER_UNITS_` |
+| `user_units` | 555 | `MIOS_USER_UNITS_` |
 | `unit_templates` | 6 | `MIOS_UNIT_TEMPLATES_` |
 
 <!-- END GENERATED: names-registry -->

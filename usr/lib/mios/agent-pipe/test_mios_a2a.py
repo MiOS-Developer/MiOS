@@ -25,6 +25,7 @@ def _mkdtemp_cleaned(*a, **kw):
 tempfile.mkdtemp = _mkdtemp_cleaned
 
 import unittest
+from unittest import mock
 
 import mios_a2a
 
@@ -635,6 +636,25 @@ class TestCallerKeyRevoke(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertTrue(mios_a2a._load_crl().is_revoked("peer-agent-9"))
         self.assertTrue(mios_a2a._caller_key_revoked("", {"principal": "peer-agent-9"}))
+
+    def test_revoked_kid_refuses_a_signed_message(self):
+        from mios_pipe.federation import a2a
+        from mios_pipe.identity import principal as pp
+        keys = tempfile.TemporaryDirectory()
+        self.addCleanup(keys.cleanup)
+        os.mkdir(os.path.join(keys.name, "peer-a"))
+        with open(os.path.join(keys.name, "peer-a", "kid"), "w", encoding="utf-8") as fh:
+            fh.write("peer-a-v3")
+        meta = {pp.METADATA_KEY: {
+            "claims": pp.build_claims("peer-a", "", "", "", "hi"),
+            "passport": {"agent": "peer-a", "kid": "peer-a-v9"}}}
+        msg = {"metadata": meta, "parts": [{"kind": "text", "text": "hi"}]}
+        with mock.patch.object(pp, "PASSPORT_KEY_DIR", keys.name), \
+                mock.patch.object(a2a, "_passport_verify", lambda *_: (True, "ok")):
+            self._seed(["other"])
+            self.assertEqual(mios_a2a._a2a_verify_principal(msg)[:2], (True, "ok"))
+            self._seed(["peer-a-v3"])
+            self.assertEqual(mios_a2a._a2a_verify_principal(msg)[0], False)
 
     def test_revoke_unauthorized(self):
         res = asyncio.run(mios_a2a.caller_key_revoke_logic(

@@ -35,6 +35,8 @@ const CONNECT_TIMEOUT_S: f64 = 5.0;
 const EF_SEARCH: u32 = 100;
 /// The setting the database's row policies read the principal from.
 const OWNER_SETTING: &str = "mios.owner_user";
+/// Texts settle after two or three; the bound only makes sure that it ends.
+const REDACT_PASSES: usize = 16;
 const NOBODY: &str = "__unauthenticated__";
 
 fn regex(pattern: &str) -> Regex {
@@ -86,6 +88,25 @@ impl Part for Postgres {
     }
 }
 
+/// PostgreSQL stores no NUL. One in a tool's argument or a fetched page would lose the row, with the taint it records,
+/// and stop every other statement for `BACKOFF`: the firewall would then see no taint.
+fn without_nul(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
+        Value::Array(items) => items.iter_mut().for_each(without_nul),
+        Value::Object(fields) => {
+            if fields.keys().any(|name| name.contains('\0')) {
+                let named = std::mem::take(fields).into_iter();
+                *fields = named
+                    .map(|(name, value)| (name.replace('\0', "\u{fffd}"), value))
+                    .collect();
+            }
+            fields.values_mut().for_each(without_nul);
+        }
+        _ => {}
+    }
+}
+
 impl Postgres {
     fn is_down(&self) -> bool {
         held(&self.down_until).is_some_and(|until| Instant::now() < until)
@@ -95,14 +116,20 @@ impl Postgres {
         *held(&self.down_until) = Some(Instant::now() + BACKOFF);
     }
 
-    /// The parameters as they may be stored: texts of a statement on a covered table lose their secrets.
+    fn covers(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        let mut tables = self.redacted_tables.iter();
+        tables.any(|table| text.contains(table))
+    }
+
+    /// The parameters as they may be stored: no NUL, and texts of a statement on a covered table lose their secrets.
     fn clean(&self, sql: &str, params: &Value) -> Value {
-        let sql = sql.to_lowercase();
         let mut params = params.clone();
-        if self.redacted_tables.iter().any(|table| sql.contains(table)) {
+        without_nul(&mut params);
+        if self.covers(sql) {
             let clean = |value: &mut Value| {
                 if let Value::String(text) = value {
-                    *text = redact(text).0;
+                    *text = clean_text(text);
                 }
             };
             match &mut params {
@@ -113,6 +140,70 @@ impl Postgres {
         }
         params
     }
+}
+
+/// JSON is cleaned inside its strings: a mark in place of a value and the quote behind it would make the database
+/// refuse the row, and leave every other statement to wait out the pause after a failure.
+fn clean_text(text: &str) -> String {
+    if text.starts_with(['{', '[']) {
+        if let Ok(mut value) = serde_json::from_str(text) {
+            return match clean_json(&mut value) {
+                true => py::dumps(&value),
+                false => text.to_owned(),
+            };
+        }
+    }
+    redact(text).0
+}
+
+/// Whether it held a secret.
+fn clean_json(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let (clean, found) = redact(text);
+            *text = clean;
+            found
+        }
+        Value::Array(rows) => rows
+            .iter_mut()
+            .fold(false, |found, row| clean_json(row) | found),
+        Value::Object(fields) => {
+            let mut found = false;
+            let mut clean = Map::new();
+            for (name, mut value) in std::mem::take(fields) {
+                let (name, secret) = redact(&name);
+                found |= clean_json(&mut value) | secret;
+                clean.insert(name, value);
+            }
+            *fields = clean;
+            found
+        }
+        _ => false,
+    }
+}
+
+/// A row as its table will hold it, for a caller that signs or chains it: a signature over a secret that is then
+/// removed would never match.
+pub fn redacted(app: &App, table: &str, fields: &Value) -> Value {
+    let mut fields = fields.clone();
+    if !app.part::<Postgres>().covers(table) {
+        return fields;
+    }
+    // The write removes secrets once more, and that may still take a character right behind a mark. So go on until
+    // it has nothing left to change.
+    for _ in 0..REDACT_PASSES {
+        let before = fields.clone();
+        for value in fields.as_object_mut().into_iter().flat_map(Map::values_mut) {
+            match value {
+                Value::String(text) => *text = clean_text(text),
+                value => _ = clean_json(value),
+            }
+        }
+        if fields == before {
+            break;
+        }
+    }
+    fields
 }
 
 fn switch(app: &App, name: &str) -> bool {
@@ -832,7 +923,11 @@ pub fn insert<'a>(
 ) -> BoxFuture<'a, bool> {
     Box::pin(async move {
         let columns = table_columns(app, table).await;
-        let mut fields = fields.as_object().cloned().unwrap_or_default();
+        let mut fields = fields.clone();
+        without_nul(&mut fields); // before `build_insert` turns lists and objects into text
+        let Value::Object(mut fields) = fields else {
+            return false;
+        };
         if !columns.is_empty() {
             fields.retain(|name, _| columns.contains(name));
         }
@@ -1156,9 +1251,93 @@ pub fn humanize_age(seconds: Option<f64>) -> String {
     format!("{}{unit} ago", count as i64)
 }
 
+/// Databases for the tests that are ignored without a server: MIOS_TEST_POSTGRES names a throwaway one as HOST:PORT,
+/// whose superuser `mios` needs no password.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub(crate) struct Database {
+        /// How the test itself looks at the database.
+        pub client: Client,
+        env: [(&'static str, String); 4],
+    }
+
+    impl Database {
+        /// A new, empty database; one a test of this name left behind is dropped.
+        pub(crate) async fn empty(test: &str) -> Database {
+            let server = std::env::var("MIOS_TEST_POSTGRES").expect("MIOS_TEST_POSTGRES");
+            let (host, port) = server.rsplit_once(':').unwrap();
+            let name = format!("mios_test_{test}");
+            let url = |name: &str| format!("postgresql://mios@{server}/{name}");
+            let admin = connect(&url("postgres"), 10.0).await.unwrap();
+            for sql in ["DROP DATABASE IF EXISTS", "CREATE DATABASE"] {
+                let end = if sql.starts_with("DROP") {
+                    " WITH (FORCE)"
+                } else {
+                    ""
+                };
+                let sql = format!("{sql} {name}{end}");
+                admin.batch_execute(&sql).await.unwrap();
+            }
+            Database {
+                client: connect(&url(&name), 10.0).await.unwrap(),
+                env: [
+                    ("MIOS_PGVECTOR_HOST", host.into()),
+                    ("MIOS_PORTS_PGVECTOR", port.into()),
+                    ("MIOS_PGVECTOR_USER", "mios".into()),
+                    ("MIOS_PGVECTOR_DB", name),
+                ],
+            }
+        }
+
+        /// A new database with the tables a machine has.
+        pub(crate) async fn with_schema(test: &str) -> Database {
+            let database = Database::empty(test).await;
+            let schema = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../usr/share/mios/postgres/schema-init.sql"
+            );
+            let schema = std::fs::read_to_string(schema).unwrap();
+            database.client.batch_execute(&schema).await.unwrap();
+            database
+        }
+
+        pub(crate) fn app(&self, toml: &str, more: &[(&str, &str)]) -> Arc<App> {
+            let mut env: Vec<_> = self.env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            env.extend(more);
+            App::for_test(toml, &env)
+        }
+
+        pub(crate) async fn rows(&self, sql: &str) -> Vec<Value> {
+            run(&self.client, sql, &[]).await.expect(sql)
+        }
+
+        /// Wait for writes made in the background: until the first column of the first row is `want`.
+        pub(crate) async fn until(&self, sql: &str, want: i64) {
+            let mut seen = Value::Null;
+            for _ in 0..400 {
+                let rows = self.rows(sql).await;
+                seen = rows[0]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .next()
+                    .unwrap()
+                    .clone();
+                if seen == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("{sql}: {seen}, not {want}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{testing::Database, *};
 
     fn app(address: &str, more: &[(&str, &str)]) -> Arc<App> {
         let (host, port) = address.rsplit_once(':').unwrap();
@@ -1291,6 +1470,19 @@ mod tests {
     }
 
     #[test]
+    fn a_nul_never_reaches_the_database() {
+        let mut row = json!({"a\0": ["x\0y", {"b\0": "\0"}, 1, null], "c": "plain"});
+        without_nul(&mut row);
+        assert_eq!(
+            row,
+            json!({"a\u{fffd}": ["x\u{fffd}y", {"b\u{fffd}": "\u{fffd}"}, 1, null], "c": "plain"})
+        );
+        let state = App::for_test("", &[]).part::<Postgres>();
+        let cleaned = state.clean("SELECT %s", &json!(["v\0{}"]));
+        assert_eq!(cleaned, json!(["v\u{fffd}{}"]));
+    }
+
+    #[test]
     fn secrets_are_removed_for_the_covered_tables() {
         let clean = |toml: &str, sql: &str| {
             let state = App::for_test(toml, &[]).part::<Postgres>();
@@ -1304,6 +1496,15 @@ mod tests {
         assert_eq!(clean(on, "INSERT INTO event"), json!("pass=x"));
         let off = "[security.redact]\nenable = false\ntables = ['verb']";
         assert_eq!(clean(off, "INSERT INTO verb"), json!("pass=x"));
+        // A statement gets JSON as text, and it is JSON afterwards.
+        let state = App::for_test("", &[]).part::<Postgres>();
+        let json = |text: &str| state.clean("event", &json!([text]))[0].clone();
+        assert_eq!(
+            json(r#"{"a": ["é pass=x", 1e-7], "pass=y": "token=z"}"#),
+            r#"{"a": ["\u00e9 pass=[REDACTED_SECRET]", 1e-07], "pass=[REDACTED_SECRET]": "token=[REDACTED_SECRET]"}"#
+        );
+        assert_eq!(json(r#"{"a":1,"b":"é"}"#), r#"{"a":1,"b":"é"}"#);
+        assert_eq!(json("[1] pass=x"), "[1] pass=[REDACTED_SECRET]");
         // Switched off without a list counts as unreadable.
         assert_eq!(clean("[security.redact]\nenable = false", "event"), marked);
     }
@@ -1402,17 +1603,11 @@ mod tests {
         assert!(!insert(&app, "event", &json!({"kind": "x"}), None).await);
     }
 
-    // The tests below change the server they are given.
-    const SERVER: &str = "MIOS_TEST_POSTGRES";
-
-    fn server(more: &[(&str, &str)]) -> Arc<App> {
-        app(&std::env::var(SERVER).unwrap(), more)
-    }
-
     #[tokio::test]
-    #[ignore = "MIOS_TEST_POSTGRES names a throwaway server as HOST:PORT"]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn values_come_back_as_the_python_driver_gave_them() {
-        let app = server(&[]);
+        let database = Database::empty("values").await;
+        let app = database.app("", &[]);
         execute(&app, "CREATE EXTENSION IF NOT EXISTS vector", &Value::Null).await;
         for (sql, params, row) in [
             (
@@ -1460,7 +1655,7 @@ mod tests {
             assert_eq!(execute(&app, sql, &params).await, Some(vec![row]), "{sql}");
         }
         // On a connection that has not met the vector type yet, more rows than its buffers hold.
-        let fresh = server(&[]);
+        let fresh = database.app("", &[]);
         let many = "SELECT (SELECT array_agg(n + m) FROM generate_series(1, 768) m)::vector v FROM generate_series(1, 2000) n";
         let rows = execute(&fresh, many, &Value::Null);
         let rows = tokio::time::timeout(Duration::from_secs(20), rows)
@@ -1476,12 +1671,12 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "MIOS_TEST_POSTGRES names a throwaway server as HOST:PORT"]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn rows_are_written_without_unknown_fields_and_recalled() {
-        let app = server(&[]);
+        let database = Database::empty("recall").await;
+        let app = database.app("", &[]);
         for sql in [
             "CREATE EXTENSION IF NOT EXISTS vector",
-            "DROP TABLE IF EXISTS knowledge",
             "CREATE TABLE knowledge (id bigserial PRIMARY KEY, q text, answer text, tier text, satisfied boolean, \
              access_count int, ts timestamptz DEFAULT now(), last_access timestamptz, owner_user text, \
              emb_version text, emb vector(2), \
@@ -1533,6 +1728,59 @@ mod tests {
         assert!(app.part::<Postgres>().is_down());
     }
 
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn the_database_itself_hides_the_rows_of_others() {
+        let database = Database::with_schema("owners").await;
+        // Row policies do not bind a superuser.
+        let role = "DROP ROLE IF EXISTS mios_test_owners; CREATE ROLE mios_test_owners LOGIN;
+            GRANT SELECT, INSERT ON knowledge TO mios_test_owners;
+            INSERT INTO knowledge (q, answer, emb, owner_user) SELECT q, '', array_fill(1, ARRAY[768])::vector, o
+            FROM (VALUES ('hers', 'a'), ('his', 'b'), ('ours', NULL)) v (q, o)";
+        database.client.batch_execute(role).await.unwrap();
+        let vector = [1.0; 768];
+        let sees = async |mode: &str, closed: &str, owner: Option<&str>| {
+            let env = [
+                ("MIOS_PGVECTOR_USER", "mios_test_owners"),
+                ("MIOS_PGVECTOR_RLS_ENABLE", "1"),
+                ("MIOS_PGVECTOR_RLS_FAIL_CLOSED", closed),
+            ];
+            let app = database.app(&format!("[security]\nprincipal_bind_mode = '{mode}'"), &env);
+            let options = Recall {
+                rls_owner: owner,
+                k: 9,
+                ..Recall::default()
+            };
+            let rows = recall(&app, &vector, options).await;
+            let mut names: Vec<_> = rows.iter().map(|row| py::str(&row["q"])).collect();
+            names.sort();
+            let row = json!({"q": "new", "answer": "", "owner_user": "b"});
+            (
+                names.join(" "),
+                insert(&app, "knowledge", &row, owner).await,
+            )
+        };
+        let seen = |names: &str, written: bool| (names.to_owned(), written);
+        assert_eq!(
+            sees("enforce", "", Some("a")).await,
+            seen("hers ours", false)
+        );
+        assert_eq!(sees("enforce", "1", None).await, seen("ours", false));
+        assert_eq!(sees("verify", "1", Some("a")).await, seen("ours", false));
+        // Without a principal that was checked, nothing is hidden.
+        assert_eq!(
+            sees("verify", "", Some("a")).await,
+            seen("hers his ours", true)
+        );
+        let all = seen("hers his ours", true);
+        assert_eq!(
+            sees("enforce", "", None).await,
+            all,
+            "the new rows have no embedding"
+        );
+        assert_eq!(sees("enforce", "", Some("b")).await, seen("his ours", true));
+    }
+
     async fn pid(conn: &Conn) -> Value {
         query(conn, "SELECT pg_backend_pid() pid", &Value::Null)
             .await
@@ -1541,14 +1789,16 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "MIOS_TEST_POSTGRES names a throwaway server as HOST:PORT"]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn the_pool_reuses_only_clean_connections() {
         let on = ("MIOS_PGVECTOR_POOL_ENABLE", "1");
-        let app = server(&[
+        let limits = [
             on,
             ("MIOS_PGVECTOR_POOL_MIN", "2"),
             ("MIOS_PGVECTOR_POOL_MAX", "2"),
-        ]);
+        ];
+        let database = Database::empty("pool").await;
+        let app = database.app("", &limits);
         let idle = || held(&app.part::<Postgres>().pool.as_ref().unwrap().free).len();
         let wait = |count: usize| async move {
             while idle() != count {

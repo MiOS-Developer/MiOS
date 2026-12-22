@@ -97,6 +97,9 @@ pub fn db_create(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_
     let mut fields = fields.clone();
     if table == "event" {
         trace(&mut fields);
+    }
+    fields = pg::redacted(app, table, &fields);
+    if table == "event" {
         fields = audit::stamp(app, fields);
     } else if table == "session" {
         fields = audit::stamp_session(app, fields);

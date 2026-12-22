@@ -306,13 +306,17 @@ async fn ending_a_session_ends_the_whole_process_group() {
 
 #[tokio::test]
 async fn a_command_that_cannot_start_is_reported() {
-    let mut launch = shell("");
-    launch.command = "/nowhere/server".into();
-    let why = Session::stdio(launch, None).err().unwrap();
+    let why = |command: &str, cwd| {
+        let mut launch = shell("");
+        launch.command = command.into();
+        Session::stdio(launch, cwd).err().unwrap().message
+    };
+    let missing = "[Errno 2] No such file or directory: ";
     assert_eq!(
-        why.message,
-        "No such file or directory (os error 2): '/nowhere/server'"
+        why("/nowhere/server", None),
+        format!("{missing}'/nowhere/server'")
     );
+    assert_eq!(why("sh", Some("/nowhere")), format!("{missing}'/nowhere'"));
 }
 
 #[test]

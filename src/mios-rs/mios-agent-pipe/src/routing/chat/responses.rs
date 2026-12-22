@@ -1301,7 +1301,7 @@ mod tests {
         let cut = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]});
         for (sent, end) in [
             (frames(&[text.clone(), cut]), "response.incomplete"),
-            (frames(&[text.clone()]), "response.failed"),
+            (frames(std::slice::from_ref(&text)), "response.failed"),
             (
                 frames(&[text, json!({"error": {"message": "boom"}})]),
                 "response.failed",
