@@ -122,6 +122,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-hybrid.target` | `usr/lib/systemd/system` | MiOS' Hybrid role (desktop + k3s-worker + ceph-osd) |
 | `mios-hyperv-enhanced.service` | `usr/lib/systemd/system` | MiOS' Hyper-V Enhanced Session Setup (gnome-remote-desktop) |
 | `mios-ibus.service` | `usr/lib/systemd/user` | MiOS input methods (IBus daemon) |
+| `mios-ide-ssh.socket` | `usr/lib/systemd/user` | MiOS IDE container over ssh (keys only) |
+| `mios-ide-ssh@.service` | `usr/lib/systemd/user` | MiOS IDE container over ssh: one connection |
 | `mios-ide-web.socket` | `usr/lib/systemd/system` | MiOS' IDE address behind the MiOS sign-in |
 | `mios-inputd.service` | `usr/lib/systemd/user` | MiOS native global input controller bridge |
 | `mios-k3s-cluster-config.service` | `usr/lib/systemd/system` | MiOS' K3s cluster role projection ([k3s.cluster]) |
@@ -129,6 +131,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-k3s-worker.target` | `usr/lib/systemd/system` | MiOS' K3s worker role (agent) |
 | `mios-k3s.container` | `usr/share/containers/systemd` | MiOS' K3s Service (Podman-native) |
 | `mios-keyring-autounlock.service` | `usr/lib/systemd/user` | MiOS' gnome-keyring auto-unlock with mios.toml password |
+| `mios-keys.service` | `usr/lib/systemd/system` | MiOS' trusted USB key watch |
 | `mios-kvmfr-load.service` | `usr/lib/systemd/system` | Load kvmfr kernel module (Looking Glass shared memory device) |
 | `mios-launcher.service` | `usr/lib/systemd/user` | MiOS' launcher broker (operator-side) |
 | `mios-ledger-sync.service` | `usr/lib/systemd/system` | MiOS CephFS Transactional Ledger Replication Service |
@@ -235,6 +238,9 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-shell-settings.service` | `usr/lib/systemd/user` | Write the MiOS desktop shell settings |
 | `mios-shell-watchdog.service` | `usr/lib/systemd/user` | MiOS desktop shell watchdog (restart a hung Quickshell) |
 | `mios-shell.service` | `usr/lib/systemd/user` | MiOS Quickshell desktop surfaces |
+| `mios-sign-in-helper.socket` | `usr/lib/systemd/system` | MiOS' sign-in helper for lock screens and VNC |
+| `mios-sign-in-helper@.service` | `usr/lib/systemd/system` | MiOS' sign-in helper (one answer) |
+| `mios-sign-in.socket` | `usr/lib/systemd/system` | MiOS' sign-in approvals (root only) |
 | `mios-sigpolicy-firstboot.service` | `usr/lib/systemd/system` | First-boot container signature-policy enforcement bootstrap |
 | `mios-skills-miner.service` | `usr/lib/systemd/system` | MiOS' Phase C.2 Sequential Pattern Mining over tool_call history |
 | `mios-skills-miner.timer` | `usr/lib/systemd/system` | MiOS' Phase C.2 skill-miner cadence (sequential pattern mining) |
@@ -321,5 +327,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (313 unit(s)) -->
+<!-- derived from tracked unit files (319 unit(s)) -->
 <!-- /MIOS-GEN:units -->
