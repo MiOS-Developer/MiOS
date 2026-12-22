@@ -49,7 +49,7 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// What this client keeps between calls.
 struct Postgres {
-    /// After a failure nothing is tried until then.
+    /// After the server could not be reached nothing is tried until then.
     down_until: Mutex<Option<Instant>>,
     /// The columns of each table asked for so far.
     columns: Mutex<HashMap<String, Arc<HashSet<String>>>>,
@@ -763,12 +763,16 @@ fn owner_scope(app: &Arc<App>, rls_owner: Option<&str>) -> Option<String> {
 
 /// Run these statements on one connection and give the rows of the last. With an owner they are one transaction,
 /// which is as long as the database remembers the owner.
+///
+/// Only a lost or refused connection counts as a server that is down. Python also paused after a refused statement, and
+/// every chat sends one (its session row has no id), so the rows of the next 30 seconds were lost.
 async fn run_as(
     app: &Arc<App>,
     owner: Option<&str>,
     statements: &[(&str, &Value)],
 ) -> Result<Vec<Value>, String> {
-    let mut conn = conn(app).await?;
+    let state = app.part::<Postgres>();
+    let mut conn = conn(app).await.inspect_err(|_| state.mark_down())?;
     conn.left = Left::Running;
     let work = async {
         if let Some(owner) = owner {
@@ -789,6 +793,9 @@ async fn run_as(
     conn.left = if result.is_ok() {
         Left::Clean
     } else {
+        if conn.is_closed() {
+            state.mark_down();
+        }
         Left::Failed
     };
     result
@@ -806,11 +813,7 @@ async fn execute_as(
     }
     let params = state.clean(sql, params);
     let owner = owner_scope(app, rls_owner);
-    let rows = run_as(app, owner.as_deref(), &[(sql, &params)]).await.ok();
-    if rows.is_none() {
-        state.mark_down();
-    }
-    rows
+    run_as(app, owner.as_deref(), &[(sql, &params)]).await.ok()
 }
 
 /// None when the statement failed or the server counts as down; otherwise its rows, empty when it returns none
@@ -824,7 +827,7 @@ pub fn execute<'a>(
 }
 
 /// The columns of a table, empty when the database does not say. A field without a column is then left out of a
-/// write, instead of failing it and every other write for a while.
+/// write, instead of failing it.
 async fn table_columns(app: &Arc<App>, table: &str) -> Arc<HashSet<String>> {
     let state = app.part::<Postgres>();
     if let Some(known) = held(&state.columns).get(table) {
@@ -1150,15 +1153,10 @@ pub fn recall<'a>(
     options: Recall<'a>,
 ) -> BoxFuture<'a, Vec<Value>> {
     Box::pin(async move {
-        let state = app.part::<Postgres>();
-        if state.is_down() {
+        if app.part::<Postgres>().is_down() {
             return Vec::new();
         }
-        let rows = find(app, qvec, &options).await;
-        rows.unwrap_or_else(|_| {
-            state.mark_down();
-            Vec::new()
-        })
+        find(app, qvec, &options).await.unwrap_or_default()
     })
 }
 
@@ -1612,7 +1610,13 @@ mod tests {
         let rows = query_blocking(&app, "SELECT 'a%' a").unwrap();
         assert_eq!(rows, [json!({"a": "a%"})]);
         assert_eq!(execute(&app, "SELECT no_such", &Value::Null).await, None);
-        assert_eq!(execute(&app, "SELECT 1", &Value::Null).await, None); // it rests now
+        // The server refused that one and still answers, so the next statement is tried.
+        assert_eq!(
+            execute(&app, "SELECT 1", &Value::Null)
+                .await
+                .map(|rows| rows.len()),
+            Some(1)
+        );
     }
 
     #[tokio::test]
@@ -1670,7 +1674,7 @@ mod tests {
             ["hers", "near"]
         );
         assert!(recall(&app, &[1.0], all).await.is_empty()); // the wrong length is an error
-        assert!(app.part::<Postgres>().is_down());
+        assert!(!app.part::<Postgres>().is_down());
     }
 
     #[tokio::test]
