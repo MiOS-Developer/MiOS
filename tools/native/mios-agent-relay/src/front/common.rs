@@ -269,7 +269,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The merged sections a long-lived server keeps; the rest of mios.toml is megabytes it never reads.
-const KEPT: [&str; 9] = [
+const KEPT: [&str; 11] = [
     "agent_cli",
     "ai",
     "colors",

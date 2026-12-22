@@ -4,7 +4,7 @@ use super::common::*;
 use super::ledger::{canonical, digest, public, worktree_identity, Ledger};
 use super::{headctx, ledger, mail, names, relay, trust, worker};
 use crate::{arr, obj};
-use mios_runtime::support::{self, Json};
+use mios_runtime::support::Json;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -922,7 +922,7 @@ fn start_run(ctx: &Json, args: &Json, path: &Path) -> Res<Json> {
     if field(&manifest, "run_id")? != get(args, "run_id") {
         return blocked("fleet_manifest_mismatch");
     }
-    let node = fleet_identity(ctx, &manifest, &*config()?)?.0;
+    let node = fleet_identity(ctx, &manifest, &config)?.0;
     fleet_plan(&manifest, &node)?;
     let revision = fleet_revision(ctx, word(&manifest, "release")?)?;
     let catalog = agent_cli_config()?;
@@ -1067,7 +1067,7 @@ fn page(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
         }
     }
     let config = headctx::settings()?;
-    let data = sections()?;
+    let data = config.clone();
     let node = field(field(&data, "shared_login")?, "machine")?;
     if !items(&manifest, "head_nodes")?.contains(node) {
         return blocked("fleet_head_node_unverified");
