@@ -1,4 +1,392 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/mios-crash-parse, usr/libexec/mios/mios-crawl
+// AI-hint: Reads one web page through the local crawl service, or the page reader when that is down, and prints it as markdown in JSON.
+// AI-related: usr/libexec/mios/mios-crawl, usr/lib/mios/crawl4ai/mios-crawl4ai-service.py, usr/libexec/mios/mios-web-extract
+use crate::support::{self, Json, Outcome};
+use std::time::Duration;
 
-pub const TOOLS: &[crate::Tool] = &[];
+pub const TOOLS: &[crate::Tool] = &[("mios-crawl", main)];
+
+const USAGE: &str =
+    "usage: mios-crawl [-h] [--max-chars MAX_CHARS] [--camoufox] [--json] [--timeout TIMEOUT] url";
+const HELP: &str = "
+Fetch a URL via local Chrome (CDP) with Camoufox fallback -> LLM-ready markdown JSON.
+
+  url                    absolute http(s) URL to fetch
+  -h, --help             show this help message and exit
+  --max-chars MAX_CHARS  truncate returned markdown to N chars (0 = no limit)
+  --camoufox             force the Camoufox stealth path (skip Chrome CDP)
+  --json                 emit JSON (always on)
+  --timeout TIMEOUT      HTTP timeout to the crawl service (camoufox is slow)";
+
+struct Args {
+    url: String,
+    max_chars: i64,
+    camoufox: bool,
+    timeout: f64,
+}
+
+fn is_negative_number(arg: &str) -> bool {
+    let digits = arg.trim_start_matches('-');
+    let (whole, part) = digits.split_once('.').unwrap_or(("", digits));
+    let all_digits = |text: &str| text.chars().all(|c| c.is_ascii_digit());
+    digits.len() + 1 == arg.len() && !part.is_empty() && all_digits(whole) && all_digits(part)
+}
+
+/// None when help was asked for. Options may be shortened, as `--max=5`.
+fn parse(args: &[String], max_chars: i64) -> Result<Option<Args>, String> {
+    let (mut urls, mut unknown) = (Vec::new(), Vec::new());
+    let (mut max_chars, mut camoufox, mut timeout) = (max_chars, false, 90.0);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            urls.extend(rest.by_ref().cloned());
+            break;
+        }
+        if arg == "-h" {
+            return Ok(None);
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            urls.push(arg.clone());
+            continue;
+        }
+        let (name, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        let known = ["--help", "--max-chars", "--camoufox", "--json", "--timeout"]
+            .into_iter()
+            .find(|option| name.len() > 2 && option.starts_with(name));
+        match (known, inline) {
+            (Some(option @ ("--max-chars" | "--timeout")), _) => {
+                let value = inline
+                    .or_else(|| rest.next().map(String::as_str))
+                    .ok_or_else(|| format!("argument {option}: expected one argument"))?;
+                let bad = || format!("argument {option}: invalid value: '{value}'");
+                if option == "--timeout" {
+                    timeout = value.trim().parse().map_err(|_| bad())?;
+                } else {
+                    max_chars = value.trim().parse().map_err(|_| bad())?;
+                }
+            }
+            (Some(option), Some(value)) => {
+                return Err(format!(
+                    "argument {option}: ignored explicit argument '{value}'"
+                ))
+            }
+            (Some("--help"), None) => return Ok(None),
+            (Some("--camoufox"), None) => camoufox = true,
+            (Some(_), None) => {}
+            // As argparse reads it: text with a space, or a negative number, is not an option.
+            (None, _) if arg.contains(' ') || is_negative_number(arg) => urls.push(arg.clone()),
+            (None, _) => unknown.push(arg.clone()),
+        }
+    }
+    if urls.is_empty() {
+        return Err("the following arguments are required: url".into());
+    }
+    unknown.extend(urls.drain(1..));
+    if !unknown.is_empty() {
+        return Err(format!("unrecognized arguments: {}", unknown.join(" ")));
+    }
+    Ok(Some(Args {
+        url: urls.remove(0).trim().to_owned(),
+        max_chars,
+        camoufox,
+        timeout,
+    }))
+}
+
+fn ask_service(service: &str, args: &Args) -> Outcome<Json> {
+    let mut payload = vec![("url".to_owned(), Json::Str(args.url.clone()))];
+    if args.camoufox {
+        payload.push(("force_camoufox".into(), Json::Bool(true)));
+    }
+    let payload = Json::Dict(payload).dumps(false, true);
+    let headers = [
+        ("Content-Type", "application/json"),
+        ("User-Agent", "mios-crawl/2 (+local crawl service)"),
+    ];
+    let timeout = Duration::try_from_secs_f64(args.timeout)?;
+    let url = format!("{service}/crawl");
+    let (status, body) = if url.starts_with("https://") {
+        let reply = support::http("POST", &url, &headers, Some(payload.as_bytes()), timeout)?;
+        (reply.status, reply.body)
+    } else {
+        // support::http would send this loopback call to the proxy HTTPS_PROXY names.
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .proxy(None)
+            .build()
+            .into();
+        let mut request = agent.post(&url);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let mut reply = request.send(&payload)?;
+        let status = reply.status().as_u16();
+        let body = reply.body_mut().with_config().limit(256 << 20);
+        (status, body.read_to_vec()?)
+    };
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP Error {status}").into());
+    }
+    Json::parse(&String::from_utf8_lossy(&body))
+}
+
+/// The page as the lighter single-page reader sees it, or None when that fails too.
+fn read_page(url: &str, max_chars: i64) -> Option<String> {
+    let limit = if max_chars > 0 { max_chars } else { 4000 }.to_string();
+    let argv = ["mios-web-extract", "-n", &limit, url];
+    let done = support::run(&argv, None, Some(Duration::from_secs(60))).ok()?;
+    let text = String::from_utf8(done.stdout).ok()?.trim().to_owned();
+    if done.code != 0 || text.is_empty() {
+        return None;
+    }
+    Some(page_text(text))
+}
+
+/// The reader answers in JSON or in plain text.
+fn page_text(text: String) -> String {
+    let Ok(page) = Json::parse(&text) else {
+        return text;
+    };
+    let first = |from: &Json, keys: &[&str]| {
+        keys.iter()
+            .filter_map(|key| from.get(key)?.as_str())
+            .find(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let results = match page.get("results") {
+        Some(Json::List(rows)) if rows.iter().all(|row| matches!(row, Json::Dict(_))) => rows,
+        _ => &Vec::new(),
+    };
+    if !results.is_empty() {
+        let rows = results
+            .iter()
+            .map(|row| first(row, &["text", "content"]).unwrap_or_default());
+        let joined = rows.collect::<Vec<_>>().join("\n\n");
+        if !joined.is_empty() {
+            return joined;
+        }
+    }
+    first(&page, &["text", "markdown", "content"]).unwrap_or(text)
+}
+
+fn clip(mut text: String, max_chars: i64) -> String {
+    let limit = usize::try_from(max_chars).unwrap_or(0);
+    if limit > 0 {
+        if let Some((end, _)) = text.char_indices().nth(limit) {
+            text.truncate(end);
+            text.push_str("\n\n[...truncated...]");
+        }
+    }
+    text
+}
+
+fn truthy(value: &Json) -> bool {
+    match value {
+        Json::Null => false,
+        Json::Bool(value) => *value,
+        Json::Int(value) => *value != 0,
+        Json::Float(value) => *value != 0.0,
+        Json::Str(value) => !value.is_empty(),
+        Json::List(rows) => !rows.is_empty(),
+        Json::Dict(rows) => !rows.is_empty(),
+    }
+}
+
+fn crawl(service: &str, args: &Args) -> (Json, i32) {
+    let text = |value: &str| Json::Str(value.to_owned());
+    let dict = |rows: Vec<(&str, Json)>| {
+        Json::Dict(rows.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    };
+    let refused = |error: String| {
+        dict(vec![
+            ("success", Json::Bool(false)),
+            ("engine", text("none")),
+            ("url", text(&args.url)),
+            ("markdown", text("")),
+            ("error", Json::Str(error)),
+        ])
+    };
+    let lower = args.url.to_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        let error = "crawl needs an absolute http(s) URL, not a query \
+                     (use web_search to find a URL first)";
+        return (refused(error.into()), 64);
+    }
+    let reply = match ask_service(service, args) {
+        Ok(reply) => reply,
+        Err(error) => {
+            let Some(page) = read_page(&args.url, args.max_chars) else {
+                return (
+                    refused(format!(
+                        "crawl service unavailable: {error} (mios-crawl4ai.service down on \
+                         {service}; web_extract fallback also returned nothing)"
+                    )),
+                    1,
+                );
+            };
+            let page = dict(vec![
+                ("success", Json::Bool(true)),
+                ("engine", text("web_extract_fallback")),
+                ("url", text(&args.url)),
+                ("title", text("")),
+                ("markdown", Json::Str(clip(page, args.max_chars))),
+                ("links", Json::Int(0)),
+            ]);
+            return (page, 0);
+        }
+    };
+    let field = |key: &str, default: &str| {
+        let value = reply.get(key).filter(|value| truthy(value));
+        value.cloned().unwrap_or_else(|| text(default))
+    };
+    let markdown = reply.get("markdown").and_then(Json::as_str).unwrap_or("");
+    let success = reply.get("success").is_some_and(truthy);
+    let mut out = vec![
+        ("success", Json::Bool(success)),
+        ("engine", field("engine", "none")),
+        ("url", field("url", &args.url)),
+        ("title", field("title", "")),
+        (
+            "markdown",
+            Json::Str(clip(markdown.to_owned(), args.max_chars)),
+        ),
+        ("links", reply.get("links").cloned().unwrap_or(Json::Int(0))),
+    ];
+    if !success {
+        let error = field("error", "page returned no extractable content");
+        out.push(("error", error));
+    }
+    (dict(out), i32::from(!success))
+}
+
+fn main(args: &[String]) -> i32 {
+    support::quiet_pipe();
+    let max_chars = std::env::var("MIOS_CRAWL_MAX_CHARS").unwrap_or_else(|_| "20000".into());
+    let Ok(max_chars) = max_chars.trim().parse() else {
+        eprintln!("mios-crawl: MIOS_CRAWL_MAX_CHARS is not a whole number: '{max_chars}'");
+        return 1;
+    };
+    let args = match parse(args, max_chars) {
+        Ok(Some(args)) => args,
+        Ok(None) => {
+            println!("{USAGE}\n{HELP}");
+            return 0;
+        }
+        Err(error) => {
+            eprintln!("{USAGE}\nmios-crawl: error: {error}");
+            return 2;
+        }
+    };
+    let service = std::env::var("MIOS_CRAWL_SERVICE_URL").unwrap_or_else(|_| {
+        let port = std::env::var("MIOS_PORTS_CRAWL4AI").unwrap_or_default();
+        let port = Some(port.trim()).filter(|port| !port.is_empty());
+        format!("http://127.0.0.1:{}", port.unwrap_or("8810"))
+    });
+    let (page, code) = crawl(service.trim_end_matches('/'), &args);
+    // Only the refusal of a non-URL is written as ASCII.
+    println!("{}", page.dumps(false, code == 64));
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &[&str]) -> Result<Option<Args>, String> {
+        let line: Vec<_> = line.iter().map(|arg| arg.to_string()).collect();
+        parse(&line, 20000)
+    }
+
+    /// Crawl against a service that answers `status` and `body`; returns the request body too.
+    fn served(line: &[&str], status: u16, body: &str) -> (String, i32, String) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let service = format!("http://{}", server.server_addr());
+        let reply = tiny_http::Response::from_string(body).with_status_code(status);
+        let worker = std::thread::spawn(move || {
+            let mut request = server.recv().unwrap();
+            let mut asked = String::new();
+            request.as_reader().read_to_string(&mut asked).unwrap();
+            request.respond(reply).unwrap();
+            asked
+        });
+        let (page, code) = crawl(&service, &args(line).unwrap().unwrap());
+        (page.dumps(false, false), code, worker.join().unwrap())
+    }
+
+    #[test]
+    fn a_page_is_clipped_by_characters() {
+        let reply = r#"{"success":true,"engine":"chrome-cdp","url":"http://h/ok?r","title":"Tïtle","markdown":"abc€def","links":3}"#;
+        let (page, code, asked) = served(&[" http://h/ok ", "--max=4", "--cam"], 200, reply);
+        assert_eq!(asked, r#"{"url": "http://h/ok", "force_camoufox": true}"#);
+        assert_eq!(code, 0);
+        assert_eq!(
+            page,
+            r#"{"success": true, "engine": "chrome-cdp", "url": "http://h/ok?r", "title": "Tïtle", "markdown": "abc€\n\n[...truncated...]", "links": 3}"#
+        );
+    }
+
+    #[test]
+    fn a_failed_crawl_says_so() {
+        let reply = r#"{"success":false,"engine":"none","title":null,"markdown":null,"error":""}"#;
+        let (page, code, _) = served(&["http://h/fail"], 200, reply);
+        assert_eq!(code, 1);
+        assert_eq!(
+            page,
+            r#"{"success": false, "engine": "none", "url": "http://h/fail", "title": "", "markdown": "", "links": 0, "error": "page returned no extractable content"}"#
+        );
+    }
+
+    #[test]
+    fn a_query_is_refused_before_any_request() {
+        let (page, code) = crawl("", &args(&["é query"]).unwrap().unwrap());
+        assert_eq!(code, 64);
+        assert_eq!(
+            page.dumps(false, true),
+            r#"{"success": false, "engine": "none", "url": "\u00e9 query", "markdown": "", "error": "crawl needs an absolute http(s) URL, not a query (use web_search to find a URL first)"}"#
+        );
+    }
+
+    #[test]
+    fn the_reader_answers_in_json_or_text() {
+        let read = |text: &str| page_text(text.to_owned());
+        assert_eq!(read("plain é"), "plain é");
+        assert_eq!(read(r#"{"text":"","markdown":"m","content":"c"}"#), "m");
+        assert_eq!(
+            read(r#"{"results":[{"text":"a"},{"content":"b"}],"text":"t"}"#),
+            "a\n\nb"
+        );
+        assert_eq!(read(r#"{"results":[{}],"text":"t"}"#), "t");
+        assert_eq!(read(r#"{"results":["a","b"],"text":"t"}"#), "t");
+        assert_eq!(read(r#"{"other":1}"#), r#"{"other":1}"#);
+    }
+
+    #[test]
+    fn a_dash_can_start_a_query() {
+        for query in ["-5", "-1.5", "-.5", "-site:x some words"] {
+            assert_eq!(args(&[query]).unwrap().unwrap().url, query);
+        }
+        for option in ["-x", "--5", "-5.", "-", "-1.2.3"] {
+            assert_eq!(args(&[option]).is_ok(), option == "-", "{option}");
+        }
+    }
+
+    #[test]
+    fn bad_command_lines_are_refused() {
+        let error = |line: &[&str]| args(line).err().unwrap_or_default();
+        assert_eq!(error(&[]), "the following arguments are required: url");
+        assert_eq!(
+            error(&["a", "--bogus", "b"]),
+            "unrecognized arguments: --bogus b"
+        );
+        assert_eq!(
+            error(&["a", "--max-chars"]),
+            "argument --max-chars: expected one argument"
+        );
+        assert_eq!(
+            error(&["--json=1", "a"]),
+            "argument --json: ignored explicit argument '1'"
+        );
+    }
+}
