@@ -269,7 +269,10 @@ use aiplane::{
 use bake::{BakeBudgetCheck, BakePlanCheck};
 use boot::{FirstbootDegradeOpenCheck, GreenbootEnablementCheck};
 use converge::{ConvergeSSOTCheck, GuacamoleConsistencyCheck, RouterParityCheck};
-use db::{CLISQLSafetyCheck, DBSeedCoverageCheck, DriftProjectionCheck, RBACTiersCheck};
+use db::{
+    CLISQLSafetyCheck, DBSeedCoverageCheck, DriftBuildCatalogCheck, DriftProjectionCheck,
+    RBACTiersCheck,
+};
 use deploy::{
     BIBConfigCheck, DeployPlaneCheck, InstallerRolesCheck, OCIArchivePathCheck,
     OfflineInstallCheck, Win11VMTemplateCheck,
@@ -370,6 +373,7 @@ impl Registry {
             Box::new(RBACTiersCheck),
             Box::new(CLISQLSafetyCheck),
             Box::new(DriftProjectionCheck),
+            Box::new(DriftBuildCatalogCheck),
             Box::new(ModuleBoundaryCheck),
             Box::new(ModuleLengthCheck),
             Box::new(UnwiredModulesCheck),
