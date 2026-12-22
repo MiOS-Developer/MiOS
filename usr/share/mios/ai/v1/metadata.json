@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5764,
-  "total_metadata_entries": 4377,
-  "total_hints": 4371,
+  "total_files_scanned": 5767,
+  "total_metadata_entries": 4380,
+  "total_hints": 4374,
   "total_functions_indexed": 3565,
-  "total_related_links": 9723,
+  "total_related_links": 9733,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -8545,6 +8545,19 @@
         "build-mios.ps1",
         "usr/libexec/mios/mios-tailscale-sync",
         "usr/share/mios/mios.toml [tailscale]"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/powershell/TetherMetric.Tests.ps1",
+      "hint": "Pester unit tests for the USB tether task of build-mios.ps1 ([wsl2].tether_route_metric): Update-MiosTetherMetric raises the metric of phone networks only, on both address families, and changes nothing twice; Get-MiosTetherMetricTask carries that function and the SSOT value; Register-MiosTetherMetric triggers it at startup and at each network connection, and removes the task when the value is 0. Mocks only: no network interface or task of the host is read or written.",
+      "related": [
+        "build-mios.ps1",
+        "usr/share/mios/mios.toml [wsl2]",
+        "usr/lib/NetworkManager/conf.d/30-mios-tether-metric.conf"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
@@ -17243,6 +17256,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch16-immutable-root-and-composefs-sealing.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test_wsl_mirrored_net.py",
+      "hint": "Checks usr/lib/udev/rules.d/99-mios-wsl-mirrored-net.rules (reply rules for a WSL2 mirrored interface that appears after boot) and that Windows and Linux give a USB phone network the same route metric.",
+      "related": [
+        "usr/lib/udev/rules.d/99-mios-wsl-mirrored-net.rules",
+        "usr/lib/NetworkManager/conf.d/30-mios-tether-metric.conf",
+        "usr/share/mios/mios.toml",
+        "build-mios.ps1"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -36418,6 +36445,19 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/udev/rules.d/99-mios-wsl-mirrored-net.rules",
+      "hint": "WSL2 mirrored networking only: gives a network interface that appears after boot (a phone's USB network) the two reply rules WSL adds only for interfaces present at start. Without them TCP and UDP replies go back to Windows and the guest loses its internet.",
+      "related": [
+        "usr/lib/systemd/system/mios-wsl-firewall-loopback.service",
+        "build-mios.ps1 (Update-MiosTetherMetric)",
+        "tests/test_wsl_mirrored_net.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/system.md",
       "comment_style": "hash",
       "has_shebang": false
     },
