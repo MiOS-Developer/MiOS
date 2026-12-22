@@ -1313,6 +1313,7 @@ if __name__ == "__main__":
         async def negative():
             bridge = Bridge()
             try:
+                await bridge.start()
                 result = await bridge.call("mios_tmux_execute_command", {
                     "command": "printf DEVLOOP-PLANTED-EXIT; (exit 23)"})
                 print(payload(result)["output"])
