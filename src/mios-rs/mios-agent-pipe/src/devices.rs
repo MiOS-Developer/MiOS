@@ -540,6 +540,7 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::pg::{self, testing::Database};
 
     // The pages are what the Python module makes from the same values.
     #[test]
@@ -666,17 +667,17 @@ mod tests {
         assert!(!form.contains_key("allow"));
     }
 
-    /// Run it with a new, empty database: it makes the tables of mios.toml there.
     #[tokio::test]
-    #[ignore = "needs a PostgreSQL superuser in MIOS_TEST_PG (host=... port=... user=... dbname=...)"]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
     async fn a_device_gets_in_once_and_only_after_the_person_allowed_it() {
         use axum::body::Body;
         use tower::ServiceExt;
-        let url = std::env::var("MIOS_TEST_PG").unwrap();
-        let (sql, link) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        let database = Database::empty("devices").await;
+        let sql = &database.client;
+        // Roles belong to the server, not to the database that was dropped.
+        sql.batch_execute("DROP ROLE IF EXISTS portal")
             .await
             .unwrap();
-        tokio::spawn(link);
         let file = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"
@@ -689,21 +690,10 @@ mod tests {
         }
         let owner = "INSERT INTO account (name, uid, is_admin, password_hash) VALUES ('owner', 1000, true, '$y$x')";
         sql.batch_execute(owner).await.unwrap();
-        let config: tokio_postgres::Config = url.parse().unwrap();
-        let tokio_postgres::config::Host::Tcp(host) = &config.get_hosts()[0] else {
-            panic!("a TCP address")
-        };
-        let port = config.get_ports()[0].to_string();
-        let env = [
-            ("MIOS_PGVECTOR_HOST", host.as_str()),
-            ("MIOS_PORTS_PGVECTOR", port.as_str()),
-            ("MIOS_PGVECTOR_USER", config.get_user().unwrap()),
-            ("MIOS_PGVECTOR_DB", config.get_dbname().unwrap()),
-        ];
         for shared in [true, false] {
-            let app = App::for_test("[portal]\ndevice_ttl = 7776000", &env);
+            let app = database.app("[portal]\ndevice_ttl = 7776000", &[]);
             let servers = if shared {
-                vec![url.clone()]
+                vec![pg::dsn(&app).unwrap()]
             } else {
                 Vec::new()
             };
