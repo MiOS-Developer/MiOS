@@ -27,7 +27,7 @@ use axum::{
         ws::{rejection::WebSocketUpgradeRejection, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, Path, Query, Request, State,
     },
-    http::{header, request::Parts, uri::Authority, HeaderMap, Method, StatusCode},
+    http::{header, request::Parts, HeaderMap, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -557,18 +557,13 @@ fn drift_alert(report: &Value) -> Value {
 // Agent directory
 
 /// `str(request.base_url).rstrip("/")`
-fn base_url(conn: &Parts) -> String {
+pub(super) fn base_url(conn: &Parts) -> String {
     let scope = auth::scope(conn);
     let named = conn
         .headers
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
-        .filter(|host| {
-            !host.contains('@')
-                && host
-                    .parse::<Authority>()
-                    .is_ok_and(|a| a.host() == *host || a.port_u16().is_some())
-        })
+        .filter(|host| super::run::is_host(host))
         .map(str::to_owned);
     let host = named.or_else(|| {
         let server = scope.server?;
@@ -1370,7 +1365,7 @@ mod tests {
             base(Some("blade.lan:8640"), server, "https"),
             "https://blade.lan:8640"
         );
-        for bad in ["x:", "x:99999", "x:http"] {
+        for bad in ["x:", "x:99999", "x:http", "[fe80::1%25eth0]:1"] {
             assert_eq!(base(Some(bad), server, "https"), "https://[::1]", "{bad}");
         }
         assert_eq!(

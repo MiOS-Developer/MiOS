@@ -45,7 +45,7 @@ use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version},
-    middleware::{from_fn, from_fn_with_state, map_response, Next},
+    middleware::{from_fn, from_fn_with_state, map_request, map_response, Next},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -382,6 +382,7 @@ fn documentation() -> Router<Arc<App>> {
 fn gates(app: &Arc<App>, router: Router) -> Router {
     router
         .layer(from_fn_with_state(app.clone(), auth::usage_completeness_mw))
+        .layer(map_request(auth::route_decoded_path))
         .layer(from_fn_with_state(app.clone(), auth::inbound_auth_mw))
         .layer(from_fn_with_state(app.clone(), auth::peercred_auth_mw))
         .layer(from_fn_with_state(app.clone(), host_guard::host_guard_mw))
@@ -543,7 +544,7 @@ fn nothing_here() -> Response {
 }
 
 /// Whether a Host header is a host and a port, and nothing that would lead a redirect elsewhere.
-fn is_host(text: &str) -> bool {
+pub(super) fn is_host(text: &str) -> bool {
     static HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?xi)^ (?: [a-z0-9._~%!$&'()*+,;=-]+
@@ -571,7 +572,6 @@ async fn not_found(known: Router, request: Request) -> Response {
         Some(_) => path.trim_end_matches('/').to_owned(),
         None => format!("{path}/"),
     };
-    let scope = auth::scope(&parts);
     if other.is_empty() || is_websocket_only(&other) {
         return nothing_here();
     }
@@ -585,24 +585,10 @@ async fn not_found(known: Router, request: Request) -> Response {
     let query = parts
         .uri
         .query()
+        .filter(|query| !query.is_empty())
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let host = parts.headers.get(header::HOST);
-    let host = host.and_then(|host| host.to_str().ok());
-    let place = match (host.filter(|host| is_host(host)), scope.server) {
-        (Some(host), _) => format!("{}://{host}", scope.scheme),
-        // No host, or one that could change the path: the address the caller reached.
-        (None, Some(here)) => match (scope.scheme.as_str(), here.port()) {
-            ("http", 80) | ("https", 443) => match here.ip() {
-                IpAddr::V6(ip) => format!("{}://[{ip}]", scope.scheme),
-                ip => format!("{}://{ip}", scope.scheme),
-            },
-            (scheme, _) => format!("{scheme}://{here}"),
-        },
-        // A unix socket has no address.
-        (None, None) => String::new(),
-    };
-    let location = format!("{place}{other}{query}");
+    let location = format!("{}{other}{query}", ops::base_url(&parts));
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -802,11 +788,21 @@ async fn answer(
     if hosts.next().is_none() && request.version() == Version::HTTP_11 || hosts.next().is_some() {
         return refused("Invalid HTTP request received.");
     }
+    // Only plain characters may stand in a request line.
+    if !request.uri().to_string().is_ascii() {
+        return refused("Invalid HTTP request received.");
+    }
     let websocket = is_websocket(request.headers());
     if websocket && !is_handshake(&request) {
         return refused("Failed to open a WebSocket connection.");
     }
     let mut request = request.map(Body::new);
+    if request.uri().authority().is_some() {
+        // This is no proxy: a target with an address in it is a path that no route has.
+        if let Ok(path) = format!("/{}", request.uri()).parse() {
+            *request.uri_mut() = path;
+        }
+    }
     if websocket {
         scope.scheme = "ws".into();
     }
@@ -1393,6 +1389,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_encoded_path_finds_its_route_only_past_the_gates() {
+        let app = App::for_test(
+            "[security]\napi_require_auth = true\nallowlist_hosts = [\"localhost\"]\n[ports]\nagent_pipe = 1\npgvector = 2",
+            &[],
+        );
+        let gated = application(&app, stub_routes(), |router| gates(&app, router));
+        let open = application(&app, stub_routes(), |router| {
+            router.layer(map_request(auth::route_decoded_path))
+        });
+        for (path, behind_gates, without) in [
+            ("/v1%2fmodels", 401, 200),
+            ("/%76%31/model%73?a=%41", 401, 200),
+            ("/healt%68", 200, 200),
+            ("/healt%68/", 307, 307),
+            ("/healt%2568", 404, 404),
+            // The gates know these by name, so they must be written out.
+            ("/portal/dock-pin%73", 404, 404),
+        ] {
+            assert_eq!(
+                ask(&gated, request("GET", path)).await.0,
+                behind_gates,
+                "{path}"
+            );
+            assert_eq!(ask(&open, request("GET", path)).await.0, without, "{path}");
+        }
+    }
+
     async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, text: &str) -> String {
         stream.write_all(text.as_bytes()).await.unwrap();
         let mut answer = String::new();
@@ -1485,6 +1509,13 @@ mod tests {
             )
             .await;
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+        }
+        for (target, status) in [("http://x/who", "404"), ("x:80", "404"), ("/who?é", "400")] {
+            let answer = exchange(tcp().await.unwrap(), &ask(target)).await;
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{target}: {answer}"
+            );
         }
         let long = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",

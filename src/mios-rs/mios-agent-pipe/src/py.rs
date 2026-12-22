@@ -33,6 +33,11 @@ pub fn str_or_empty(value: &Value) -> String {
     }
 }
 
+/// `text.strip()`, which also takes the control characters 0x1c to 0x1f.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
 /// `repr(value)`
 pub fn repr(value: &Value) -> String {
     match value {
@@ -262,6 +267,12 @@ macro_rules! error { ($($t:tt)*) => { $crate::py::log("ERROR", format_args!($($t
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn strip_takes_what_python_calls_space() {
+        assert_eq!(strip("\u{1c}\u{a0} a\u{0} b\t\u{85}\u{1f}"), "a\u{0} b");
+        assert_eq!(strip("\u{200b}a\u{7f}"), "\u{200b}a\u{7f}");
+    }
 
     #[test]
     fn values_print_as_python_prints_them() {

@@ -155,9 +155,28 @@ pub(super) fn is_websocket(headers: &HeaderMap) -> bool {
     has("connection", "upgrade") && has("upgrade", "websocket")
 }
 
-/// The path without percent-encoding. Only refusals go by it: the routes match the path as it was sent.
+/// The path without percent-encoding. In the gates only refusals go by it.
 pub(super) fn decoded_path(conn: &Parts) -> String {
     unquote(conn.uri.path(), false)
+}
+
+/// Lets the routes match the path without its percent-encoding, once every gate has passed the request. A path the gates
+/// know by name stays as it was sent and so finds no route: they did not recognise it.
+pub async fn route_decoded_path(mut request: Request) -> Request {
+    let sent = request.uri();
+    if !sent.path().contains('%') {
+        return request;
+    }
+    let path = unquote(sent.path(), false);
+    if path.starts_with("/portal/") || SIGN_IN_PATHS.contains(&path.as_str()) {
+        return request;
+    }
+    let query = sent.query().map(|query| format!("?{query}"));
+    let target = quote(&path, "/:@!$&'()*+,;=") + &query.unwrap_or_default();
+    if let Ok(uri) = target.parse() {
+        *request.uri_mut() = uri;
+    }
+    request
 }
 
 // ---- answers -----------------------------------------------------------------------------------

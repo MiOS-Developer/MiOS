@@ -338,7 +338,7 @@ async fn list_resources(State(app): Here) -> Response {
 }
 
 async fn read_resource(State(app): Here, Query(query): Params) -> Response {
-    let uri = param(&query, "uri").unwrap_or_default().trim();
+    let uri = py::strip(param(&query, "uri").unwrap_or_default());
     let missing = |why: String| reply(StatusCode::NOT_FOUND, json!({"error": why}));
     let definition = |cfg: &Value| ("application/json", py::json(cfg).pretty(2, false, false));
     let (mime, text) = if let Some(name) = uri.strip_prefix("mios://skill/") {
