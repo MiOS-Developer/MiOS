@@ -11513,6 +11513,8 @@ backend        = "http://localhost:${MIOS_PORTS_HERMES}/v1"   # hermes-agent Ope
 backend_model  = "hermes-agent"               # the model id hermes-agent advertises
 enable         = true
 client_tools_passthrough = true
+client_grammar_max_bytes  = 16384   # all custom tool grammars in one request together; bigger ones cost seconds and gigabytes
+client_grammar_lexer_fuel = 20000   # work allowed per grammar step before it is refused
 tool_backend             = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
 tool_backend_model       = "granite4.1:8b"
 ingress_key              = ""
@@ -22271,9 +22273,9 @@ desc = "Perform window operations: op='focus' (bring to front), 'move-region' (s
 tier = "core"
 permission = "write"
 cmd = "mios-window {op} {title}"
-cmd_positioned = "mios-window {op} '{title}' {position}"
-cmd_pixel = "mios-window {op} '{title}' {x} {y}"
-cmd_resize = "mios-window {op} '{title}' {width} {height}"
+cmd_positioned = "mios-window {op} {title} {position}"
+cmd_pixel = "mios-window {op} {title} {x} {y}"
+cmd_resize = "mios-window {op} {title} {width} {height}"
   [verbs.window_op.params.op]
   type = "string"
   enum = ["focus", "move-region", "move-pixel", "resize", "min", "max", "restore", "close"]
