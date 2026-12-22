@@ -117,45 +117,44 @@ COPY --from=go-base /app/src/lib/go-html-to-md/html-to-markdown.so /app/dist/src
 
 
 # Koffi 2.9.0's pinned x86_64 prebuild incorrectly requests an executable
-# stack. Fedora's loader refuses it before Node can load the module. Clear
-# only that ELF permission bit on the exact audited binary; never silently
-# rewrite an unknown dependency or suppress a failed native-module load.
+# stack, which Fedora's loader refuses. Clear only that ELF permission bit on
+# the exact audited binary. The arm64 prebuild needs no repair and is only
+# checked. Never accept or silently rewrite an unknown binary.
 RUN python3 - <<'MIOS_KOFFI_ELF'
 import hashlib,pathlib,platform,struct,sys
 ORIGINAL="4730b4b7f07e0cc55105e7caa7d35f667da895cb12a47ff5434321b409327b39"
 PREPARED="fb36dd973735edc2259c2ea44f865facf3382904d7230675aa0b914d19c76696"
+ARM64="e903ede9b2e0c555183708a73cfc5e8b0279227daa6af138a604b962aa2b2031"
+def stacks(data,machine):
+    if data[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<H",data,18)[0]!=machine:raise ValueError(f"requires ELF64 little endian, machine {machine}")
+    offset=struct.unpack_from("<Q",data,32)[0]
+    entry_size,count=struct.unpack_from("<HH",data,54)
+    if entry_size<56 or offset+entry_size*count>len(data):raise ValueError("invalid program headers")
+    headers=[(offset+i*entry_size+4,*struct.unpack_from("<II",data,offset+i*entry_size)) for i in range(count)]
+    return [(pos,flags) for pos,kind,flags in headers if kind==0x6474e551]
 def prepare(data):
     digest=hashlib.sha256(data).hexdigest()
     if digest==PREPARED:return data
     if digest!=ORIGINAL:raise ValueError("unrecognized Koffi artifact; inspect and validate separately")
-    if data[:6]!=b"\x7fELF\x02\x01" or struct.unpack_from("<H",data,18)[0]!=62:raise ValueError("requires x86_64 ELF64 little endian")
-    offset=struct.unpack_from("<Q",data,32)[0]
-    entry_size,count=struct.unpack_from("<HH",data,54)
-    if entry_size<56 or offset+entry_size*count>len(data):raise ValueError("invalid program headers")
-    result=bytearray(data);found=0
-    for i in range(count):
-        pos=offset+i*entry_size
-        kind,flags=struct.unpack_from("<II",data,pos)
-        if kind==0x6474e551:
-            found+=1
-            struct.pack_into("<I",result,pos+4,flags&~1)
-    if found!=1 or hashlib.sha256(result).hexdigest()!=PREPARED:raise ValueError("unexpected GNU_STACK layout")
+    result=bytearray(data);found=stacks(data,62)
+    for pos,flags in found:struct.pack_into("<I",result,pos,flags&~1)
+    if len(found)!=1 or hashlib.sha256(result).hexdigest()!=PREPARED:raise ValueError("unexpected GNU_STACK layout")
     return bytes(result)
+def check_arm64(data):
+    if hashlib.sha256(data).hexdigest()!=ARM64:raise ValueError("unrecognized Koffi arm64 artifact; inspect and validate separately")
+    found=stacks(data,183)
+    if len(found)!=1 or found[0][1]&1:raise ValueError("unexpected GNU_STACK layout")
+    return data
 arch=platform.machine()
-if arch=="x86_64":
-    paths=list(pathlib.Path("/app/node_modules/.pnpm").glob("koffi@2.9.0/node_modules/koffi/build/koffi/linux_x64/koffi.node"))
-    if len(paths)!=1:
-        raise SystemExit("expected exactly one pinned Koffi 2.9.0 x86_64 artifact")
-    p=paths[0]
-    p.write_bytes(prepare(p.read_bytes()))
-    print("Verified pinned Koffi GNU_STACK repair:", hashlib.sha256(p.read_bytes()).hexdigest())
-elif arch in ("aarch64","arm64"):
-    paths=list(pathlib.Path("/app/node_modules/.pnpm").glob("koffi@2.9.0/node_modules/koffi/build/koffi/linux_arm64/koffi.node"))
-    if len(paths)!=1:
-        raise SystemExit("expected exactly one Koffi 2.9.0 arm64 artifact")
-    print("Verified Koffi arm64 artifact:", paths[0])
-else:
-    raise SystemExit(f"unsupported architecture for Koffi: {arch}")
+if arch=="x86_64":directory,verify="linux_x64",prepare
+elif arch in ("aarch64","arm64"):directory,verify="linux_arm64",check_arm64
+else:raise SystemExit(f"unsupported architecture for Koffi: {arch}")
+paths=list(pathlib.Path("/app/node_modules/.pnpm").glob(f"koffi@2.9.0/node_modules/koffi/build/koffi/{directory}/koffi.node"))
+if len(paths)!=1:
+    raise SystemExit(f"expected exactly one pinned Koffi 2.9.0 {arch} artifact")
+p=paths[0]
+p.write_bytes(verify(p.read_bytes()))
+print("Verified pinned Koffi artifact:", arch, hashlib.sha256(p.read_bytes()).hexdigest())
 MIOS_KOFFI_ELF
 
 # Exercise both native calls and callbacks on the final Fedora runtime.

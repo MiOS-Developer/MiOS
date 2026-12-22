@@ -21,7 +21,16 @@ RUN pip install --no-cache-dir \
 
 RUN playwright install firefox
 
-RUN python -m camoufox fetch
+# aarch64 alone may lack a stealth build: the service then uses Playwright Firefox. Any other failure stops the build.
+RUN if out="$(python -m camoufox fetch 2>&1)"; then printf '%s\n' "$out"; else rc=$?; printf '%s\n' "$out" >&2; \
+        [ "$(uname -m)" = aarch64 ] || exit "$rc"; \
+        case "$(printf '%s' "$out" | tr -s '[:space:]' ' ')" in \
+            *" for url"*|*"Max retries"*|*"timed out"*) exit "$rc" ;; \
+            *"No matching release found"*|*"is not supported for lin"*|*"'s releases. Run"*|*"not found in cache"*) \
+                echo "WARN: no aarch64 stealth build; the crawl fallback is Playwright Firefox" >&2 ;; \
+            *) exit "$rc" ;; \
+        esac; \
+    fi
 
 WORKDIR /app
 EXPOSE 11235

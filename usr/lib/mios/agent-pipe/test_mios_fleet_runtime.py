@@ -1,6 +1,6 @@
 # AI-hint: Regression checks for fleet image runtime ownership, service recipes and the bounded Firecrawl ELF repair.
-# AI-related: /usr/share/mios/mios.toml, /usr/share/mios/webtools/firecrawl.Containerfile, /usr/libexec/mios/mios-os-recipe
-# AI-functions: TestRuntimeSsot, TestServiceStatus, TestFirecrawlRepair, TestCodemodePaths
+# AI-related: /usr/share/mios/mios.toml, /usr/share/mios/webtools/firecrawl.Containerfile, /usr/share/mios/crawl4ai/Containerfile, /usr/libexec/mios/mios-os-recipe
+# AI-functions: TestRuntimeSsot, TestServiceStatus, TestFirecrawlRepair, TestStealthBrowserFetch, TestCodemodePaths
 from __future__ import annotations
 
 import hashlib
@@ -98,8 +98,37 @@ class TestFirecrawlRepair(unittest.TestCase):
     def setUp(self):
         container = (ROOT / "usr/share/mios/webtools/firecrawl.Containerfile").read_text()
         code = container.split("RUN python3 - <<'MIOS_KOFFI_ELF'\n", 1)[1].split("\nMIOS_KOFFI_ELF", 1)[0]
+        self.code = code
         self.space = {}
-        exec(compile(code.split("paths=list(", 1)[0], "firecrawl.Containerfile", "exec"), self.space)
+        exec(compile(code.split("\narch=platform.machine()", 1)[0], "firecrawl.Containerfile", "exec"), self.space)
+
+    @staticmethod
+    def elf(machine, flags, kind=0x6474e551):
+        # A miniature ELF tests the real parser, without shipping a native artifact.
+        data = bytearray(120)
+        data[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", data, 18, machine)
+        struct.pack_into("<Q", data, 32, 64)
+        struct.pack_into("<HH", data, 54, 56, 1)
+        struct.pack_into("<II", data, 64, kind, flags)
+        return bytes(data)
+
+    def build_step(self, machine, artifacts, **pins):
+        """Runs the whole build script on a fixture tree; returns the bytes it leaves behind."""
+        code = self.code
+        for name, data in pins.items():
+            self.assertEqual(code.count(name + '="'), 1)
+            code = code.replace(f'{name}="{self.space[name]}"', f'{name}="{hashlib.sha256(data).hexdigest()}"')
+        with tempfile.TemporaryDirectory(prefix="mios-koffi-test-") as tmp:
+            paths = []
+            for version, directory, data in artifacts:
+                paths.append(Path(tmp) / f"koffi@{version}/node_modules/koffi/build/koffi/{directory}/koffi.node")
+                paths[-1].parent.mkdir(parents=True)
+                paths[-1].write_bytes(data)
+            self.assertIn("/app/node_modules/.pnpm", code)
+            with patch("platform.machine", return_value=machine), patch("builtins.print"):
+                exec(compile(code.replace("/app/node_modules/.pnpm", tmp), "firecrawl.Containerfile", "exec"), {})
+            return [p.read_bytes() for p in paths]
 
     def test_unknown_and_corrupt_artifacts_are_rejected(self):
         for data in (b"", b"not ELF", b"\x7fELF\x02\x01" + bytes(400)):
@@ -107,15 +136,7 @@ class TestFirecrawlRepair(unittest.TestCase):
                 self.space["prepare"](data)
 
     def test_exact_elf_permission_change_and_idempotence(self):
-        # A miniature ELF tests the real parser, without shipping a native artifact.
-        source = bytearray(120)
-        source[:6] = b"\x7fELF\x02\x01"
-        struct.pack_into("<H", source, 18, 62)
-        struct.pack_into("<Q", source, 32, 64)
-        struct.pack_into("<HH", source, 54, 56, 1)
-        struct.pack_into("<II", source, 64, 0x6474e551, 7)
-        target = bytearray(source)
-        struct.pack_into("<I", target, 68, 6)
+        source, target = self.elf(62, 7), self.elf(62, 6)
         self.space["ORIGINAL"] = hashlib.sha256(source).hexdigest()
         self.space["PREPARED"] = hashlib.sha256(target).hexdigest()
         self.assertEqual(self.space["prepare"](bytes(source)), bytes(target))
@@ -127,6 +148,62 @@ class TestFirecrawlRepair(unittest.TestCase):
             self.space["ORIGINAL"] = hashlib.sha256(source).hexdigest()
             with self.assertRaises(ValueError):
                 self.space["prepare"](source)
+
+    def test_build_step_accepts_only_the_pinned_binary_of_each_architecture(self):
+        x64, fixed, arm = self.elf(62, 7), self.elf(62, 6), self.elf(183, 6)
+        pins = {"ORIGINAL": x64, "PREPARED": fixed, "ARM64": arm}
+        both = [("2.9.0", "linux_x64", x64), ("2.9.0", "linux_arm64", arm)]
+        self.assertEqual(self.build_step("x86_64", both, **pins), [fixed, arm])
+        for machine in ("aarch64", "arm64"):
+            self.assertEqual(self.build_step(machine, both, **pins), [x64, arm])
+        # Negative controls: another version, a missing or doubled artifact, an unknown host.
+        for machine, artifacts in (("aarch64", [("2.9.1", "linux_arm64", arm)]), ("aarch64", both[:1]), ("x86_64", both[1:]),
+                                   ("x86_64", [("2.9.1", "linux_x64", x64)]), ("riscv64", both), ("aarch64", [])):
+            with self.subTest(machine=machine, artifacts=[a[:2] for a in artifacts]), self.assertRaises(SystemExit):
+                self.build_step(machine, artifacts, **pins)
+        # An unpinned binary is refused even when its ELF header is right.
+        for machine, directory, data in (("aarch64", "linux_arm64", arm), ("x86_64", "linux_x64", x64)):
+            with self.assertRaisesRegex(ValueError, "unrecognized"):
+                self.build_step(machine, [("2.9.0", directory, data)])
+
+    def test_pinned_arm64_binary_still_needs_the_right_header(self):
+        for data, reason in ((self.elf(62, 6), "machine 183"), (self.elf(183, 7), "GNU_STACK"), (self.elf(183, 6, kind=1), "GNU_STACK"),
+                             (b"\x7fELF\x01\x01" + bytes(114), "ELF64"), (self.elf(183, 6)[:100], "program headers")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.build_step("aarch64", [("2.9.0", "linux_arm64", data)], ARM64=data)
+
+
+class TestStealthBrowserFetch(unittest.TestCase):
+    def fetch(self, machine, output, code):
+        """Runs the crawl4ai image's fetch instruction with a stub `python` and `uname`."""
+        text = (ROOT / "usr/share/mios/crawl4ai/Containerfile").read_text()
+        step = next(part for part in text.replace("\\\n", " ").splitlines() if part.startswith("RUN ") and "camoufox fetch" in part)
+        with tempfile.TemporaryDirectory(prefix="mios-fetch-test-") as tmp:
+            for name, body in (("python", 'printf "%s\\n" "$FETCH_OUTPUT"; exit "$FETCH_CODE"'), ("uname", 'echo "$FETCH_MACHINE"')):
+                (Path(tmp) / name).write_text("#!/bin/sh\n" + body + "\n")
+                (Path(tmp) / name).chmod(0o755)
+            env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], FETCH_OUTPUT=output, FETCH_CODE=str(code), FETCH_MACHINE=machine)
+            return subprocess.run(["/bin/sh", "-c", step[4:]], env=env, capture_output=True, text=True)
+
+    def test_only_a_missing_aarch64_build_is_tolerated(self):
+        missing = ("MissingRelease: No matching release found for lin arm64 in the supported range.",
+                   "UnsupportedArchitecture: Architecture arm64 is not supported for lin",
+                   "v159.0-beta.48, the browser this camoufox release pairs with, is not in\nOfficial's releases. Run 'camoufox sync' and try again.")
+        broken = ("Error: 403 Client Error: Forbidden for url: https://example.invalid", "Traceback: disk full",
+                  "Error: 502 Server Error for url: https://example.invalid\nVersion 'official' not found in cache.")
+        for output in missing:
+            result = self.fetch("aarch64", output, 1)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("WARN: no aarch64 stealth build", result.stderr)
+        for machine, outputs in (("x86_64", missing + broken), ("aarch64", broken)):
+            for output in outputs:
+                with self.subTest(machine=machine, output=output):
+                    result = self.fetch(machine, output, 3)
+                    self.assertEqual(result.returncode, 3)
+                    self.assertIn(output, result.stderr)
+        for machine in ("x86_64", "aarch64"):
+            result = self.fetch(machine, "installed", 0)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "installed\n", ""))
 
 
 class TestCodemodePaths(unittest.TestCase):
