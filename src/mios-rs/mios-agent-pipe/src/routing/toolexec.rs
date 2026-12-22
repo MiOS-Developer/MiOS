@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn a_result_is_cut_to_the_limit_of_its_verb() {
         let app = App::for_test(
-            "[verbs.web_extract]\npermission = \"read\"\nmax_result_chars = 4000\n",
+            "[verbs.web_extract]\nsection = \"Web\"\npermission = \"read\"\nmax_result_chars = 4000\n",
             &[],
         );
         let text = "x".repeat(3000);
@@ -1028,7 +1028,7 @@ mod tests {
     #[tokio::test]
     async fn verbs_and_recipes_that_write_are_refused_when_writes_are_off() {
         let app = App::for_test(
-            "[verbs.delete_file]\npermission = \"write\"\n[recipes.shut-down]\npermission = \"write\"\n",
+            "[verbs.delete_file]\nsection = \"Files\"\npermission = \"write\"\n[recipes.shut-down]\npermission = \"write\"\n",
             &[],
         );
         for (name, shown) in [
@@ -1045,7 +1045,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_search_engine_page_is_refused_without_running_the_verb() {
-        let app = App::for_test("[verbs.fetch_page]\npermission = \"read\"\n", &[]);
+        let app = App::for_test(
+            "[verbs.fetch_page]\nsection = \"Web\"\npermission = \"read\"\n",
+            &[],
+        );
         let args = json!({"url": "https://www.google.com/search?q=x"});
         let (content, attempted, pushed) = exec(&app, call("fetch_page", args), false).await;
         let error = &serde_json::from_str::<Value>(&content).unwrap()["error"];

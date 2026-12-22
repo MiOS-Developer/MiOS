@@ -423,15 +423,36 @@ pub fn build_dispatch_cmd(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::routing::verbcatalog::VerbCatalog;
     use serde_json::json;
+
+    /// An App whose catalog also holds the fields of `[verbs]` that the loader leaves out of a row, as the Python's
+    /// does (`sensitive`, `sandbox_profile`, `cmd_args`...), to reach the code that reads them.
+    pub(crate) fn app_with_every_field(toml: &str, env: &[(&str, &str)]) -> Arc<App> {
+        let app = App::for_test(toml, env);
+        let loaded = App::for_test(toml, env).part::<VerbCatalog>();
+        let Ok(mut catalog) = Arc::try_unwrap(loaded) else {
+            panic!("the catalog is still in use");
+        };
+        let declared = &app.test_toml().unwrap()["verbs"];
+        for (name, row) in catalog.verbs.as_object_mut().unwrap() {
+            for (key, value) in declared[name].as_object().unwrap() {
+                let row = row.as_object_mut().unwrap();
+                row.entry(key).or_insert_with(|| value.clone());
+            }
+        }
+        assert!(app.preset(catalog));
+        app
+    }
 
     #[test]
     fn commands_are_those_of_the_python_builder() {
-        let app = App::for_test(
+        let app = app_with_every_field(
             r#"
             [verbs]
+            _defaults.section = "Test"
             web_search.cmd = "mios-web-search -n {limit=5} {query!}"
             open_app = {cmd = "mios-launch {name!}", cmd_args = "mios-launch {name!}{args*}"}
             mios_apps.cmd = "mios-apps"
@@ -548,11 +569,12 @@ mod tests {
     async fn only_a_verb_that_asks_for_it_is_confined() {
         let toml = r#"
             [verbs]
+            _defaults.section = "Test"
             own = {cmd = "x", permission = "write", sandbox_profile = "strict"}
             tier = {cmd = "x", permission = "write"}
         "#;
-        let on = App::for_test(toml, &[("MIOS_SANDBOX_ENFORCE", "1")]);
-        let off = App::for_test(toml, &[]);
+        let on = app_with_every_field(toml, &[("MIOS_SANDBOX_ENFORCE", "1")]);
+        let off = app_with_every_field(toml, &[]);
         for (app, tool, cmd, confined) in [
             (&on, "own", "echo hi", true),
             (&on, "own", "mios-coderun hi", false),
