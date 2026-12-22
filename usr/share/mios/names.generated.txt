@@ -937,6 +937,8 @@ laws.projection_registry.consumers.containers-policy.enums.type  MIOS_LAWS_PROJE
 laws.projection_registry.consumers.containers-policy.skip  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_CONTAINERS_POLICY_SKIP
 laws.projection_registry.consumers.nft.kind  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_NFT_KIND
 laws.projection_registry.consumers.nft.argv  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_NFT_ARGV
+laws.projection_registry.consumers.udev-rules.kind  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_UDEV_RULES_KIND
+laws.projection_registry.consumers.udev-rules.argv  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_UDEV_RULES_ARGV
 laws.projection_registry.consumers.quadlet.kind  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_QUADLET_KIND
 laws.projection_registry.consumers.quadlet.argv  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_QUADLET_ARGV
 laws.projection_registry.consumers.quadlet.env.QUADLET_UNIT_DIRS  MIOS_LAWS_PROJECTION_REGISTRY_CONSUMERS_QUADLET_ENV_QUADLET_UNIT_DIRS
@@ -1322,6 +1324,7 @@ drift.bounded_capacities.legibility.file_budget.domains.etc.max_files.reason  MI
 drift.bounded_capacities.mcp.agents.max_agents.limit  MIOS_DRIFT_BOUNDED_CAPACITIES_MCP_AGENTS_MAX_AGENTS_LIMIT
 drift.bounded_capacities.mcp.agents.max_agents.reason  MIOS_DRIFT_BOUNDED_CAPACITIES_MCP_AGENTS_MAX_AGENTS_REASON
 drift.denylist  MIOS_DRIFT_DENYLIST
+drift.powershell_analyzer  MIOS_DRIFT_POWERSHELL_ANALYZER
 dispatch.enable  MIOS_DISPATCH_ENABLE
 dispatch.default_hop_budget  MIOS_DISPATCH_DEFAULT_HOP_BUDGET
 dispatch.mode  MIOS_DISPATCH_MODE
@@ -5221,6 +5224,7 @@ image.base_no_nvidia  MIOS_IMAGE_BASE_NO_NVIDIA
 image.bib  MIOS_IMAGE_BIB  MIOS_BIB_IMAGE
 image.rust_builder  MIOS_IMAGE_RUST_BUILDER
 image.name  MIOS_IMAGE_NAME
+image.released  MIOS_IMAGE_RELEASED
 image.tag  MIOS_IMAGE_TAG
 image.local_tag  MIOS_IMAGE_LOCAL_TAG  MIOS_LOCAL_TAG
 image.dev_local_tag  MIOS_IMAGE_DEV_LOCAL_TAG

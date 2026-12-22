@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5767,
-  "total_metadata_entries": 4380,
-  "total_hints": 4374,
-  "total_functions_indexed": 3565,
-  "total_related_links": 9733,
+  "total_files_scanned": 5784,
+  "total_metadata_entries": 4394,
+  "total_hints": 4388,
+  "total_functions_indexed": 3566,
+  "total_related_links": 9752,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -599,6 +599,18 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": ".githooks/pre-commit",
+      "hint": "Pre-commit refusal of a whole-file rewrite that silently drops a gate registration (task 2346); runs tools/check-registrations.py against the index. Deliberate removals are named in MIOS_ALLOW_UNREGISTER.",
+      "related": [
+        "../tools/check-registrations.py",
+        "../automation/98-drift-checks.sh"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": ".github/ai-instructions.md",
@@ -4879,6 +4891,19 @@
       "has_shebang": false
     },
     {
+      "path": "src/mios-rs/mios-config/src/diagnostics.rs",
+      "hint": "Span diagnostics for mios.toml: thiserror enum wrapped by miette, byte-offset spans, help text per kind.",
+      "related": [
+        "src/mios-rs/mios-config/src/lib.rs",
+        "usr/share/mios/mios.toml",
+        "src/mios-rs/miosd/src/main.rs"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "src/mios-rs/mios-config/src/lib.rs",
       "hint": "Typed config resolver deserializing mios.toml via Figment into typed models + generic TOML table.",
       "related": [
@@ -5195,7 +5220,7 @@
     },
     {
       "path": "src/mios-rs/mios-gate/src/projreg.rs",
-      "hint": "Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find, and every module a [generation.sync] step dispatches to, is registered or itemised exempt, and every registered entry names a check that exists.",
+      "hint": "Asserts the Law 8 projection registry is complete in BOTH directions -- every generator the discovery globs find, and every module a [generation.sync] step dispatches to, is registered or itemised exempt, and every registered entry names a check that exists. Also runs each row's declared `self_check` (the generator's own compare mode) and names the row it fails.",
       "related": [
         "usr/share/mios/mios.toml",
         "automation/98-drift-checks.sh",
@@ -17797,6 +17822,42 @@
       "has_shebang": true
     },
     {
+      "path": "tools/mios-owui-migration/plan.py",
+      "hint": "Pure, fail-closed manifest planner for Open WebUI consolidation.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/mios-owui-migration/sqlite_inventory.py",
+      "hint": "Read-only Open WebUI SQLite inventory for consolidation planning; opens the DB read-only and the CLI emits aggregate counts, never records or credentials.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/mios-owui-migration/test_plan.py",
+      "hint": "Synthetic checks for fail-closed Open WebUI consolidation planning.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/mios-owui-migration/test_sqlite_inventory.py",
+      "hint": "Synthetic SQLite fixtures checking the read-only Open WebUI inventory: stale grant principals rejected, counts only.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/mios-portal-app/.gitignore",
       "hint": "Defines excluded files and directories for the mios-portal-app project, ensuring build artifacts, IDE configurations, and local properties are ignored by version control.",
       "related": [
@@ -23681,6 +23742,53 @@
       "has_shebang": false
     },
     {
+      "path": "tools/patches/portal/phone_mode.py",
+      "hint": "Reference tooling (never applied by the build): plans a capped, aspect-matched, even-sized private desktop mode from a measured phone CSS viewport and device pixel ratio, budgeted by orientation and a pixel ceiling, at 15 Hz.",
+      "related": [
+        "tools/patches/portal/private_output_apply.py",
+        "tools/patches/portal/test_phone_mode.py"
+      ],
+      "functions": [],
+      "doc": "tools/patches/portal/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/patches/portal/private_output_apply.py",
+      "hint": "Reference tooling (source-only, no CLI or production hook): guard that applies a phone_mode plan to the owner's private HEADLESS-MIOS output only after verifying the owner's sockets, a private monitor layout and no connected WayVNC client, rolling back on an unverified result.",
+      "related": [
+        "tools/patches/portal/phone_mode.py",
+        "tools/patches/portal/test_private_output_apply.py"
+      ],
+      "functions": [],
+      "doc": "tools/patches/portal/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/patches/portal/test_phone_mode.py",
+      "hint": "Unit tests for the reference phone_mode planner: aspect, pixel budget, even sizes, no upsampling and input validation.",
+      "related": [
+        "tools/patches/portal/phone_mode.py"
+      ],
+      "functions": [],
+      "doc": "tools/patches/portal/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/patches/portal/test_private_output_apply.py",
+      "hint": "Unit tests for the reference private-output guard against a fake output: refusals for changed sockets, another UID, non-private layouts, ambiguous status and live clients, and rollback only to a verified idle target.",
+      "related": [
+        "tools/patches/portal/private_output_apply.py",
+        "tools/patches/portal/phone_mode.py"
+      ],
+      "functions": [],
+      "doc": "tools/patches/portal/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/pipe-parity-check.py",
       "hint": "Drift check helper for verifying surface parity and one-way imports.",
       "related": [],
@@ -29451,6 +29559,42 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/agent-pipe/test_mios_guac_backpressure.py",
+      "hint": "Offline regression for the Guacamole tunnel backpressure counters in portal_proxy.bridge_ws (start_write/finish_write, payload units, slowest and pending write time), logged only when trace_desktop is on. A browser that closes while a desktop frame write is still pending must be reported as the first close with the pending write age, and no payload may reach the log.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "usr/lib/mios/agent-pipe/test_mios_portal.py"
+      ],
+      "functions": [],
+      "doc": "tools/patches/portal/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_guac_mobile_fill.py",
+      "hint": "Regression for the reference-only B550 mobile-fill viewer patch (tools/patches/portal/b550-installed-mobile-fill-20261208.patch): runs its coverFit geometry in node against portrait and landscape phones and proves it covers the screen without stretching, stays within the output cap, and maps the screen centre to the desktop centre. Skips when node is absent.",
+      "related": [
+        "tools/patches/portal/b550-installed-mobile-fill-20261208.patch",
+        "usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py"
+      ],
+      "functions": [],
+      "doc": "tools/patches/portal/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_guac_relay_loopback.py",
+      "hint": "Loopback regression for the Portal Guacamole WebSocket relay (portal_proxy.proxy_ws/bridge_ws): a real uvicorn ASGI server and a real upstream WebSocket carry 20 synthetic 64 KiB text packets per round plus sync and pointer round trips, paced so the relay is exercised under sustained traffic. MIOS_GUAC_RELAY_ROUNDS (1..30) sets the rounds. No desktop data, credentials or live nodes are used.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py",
+        "usr/lib/mios/agent-pipe/test_mios_guac_backpressure.py"
+      ],
+      "functions": [],
+      "doc": "tools/patches/portal/README.md",
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/test_mios_hitl.py",
       "hint": "Stdlib unit tests for mios_hitl (WS-6 HITL decision gating and scope parsing).",
       "related": [
@@ -29902,6 +30046,19 @@
         "TestPortalHome",
         "TestStaleVendorStyle",
         "TestPortalMeshStats"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py",
+      "hint": "Regression for the B550 installed-iPhone viewer patch",
+      "related": [
+        "/tools/patches/portal/b550-installed-ios-frame-20261208.patch"
+      ],
+      "functions": [
+        "TestInstalledIosFramePatch"
       ],
       "doc": null,
       "comment_style": "hash",
