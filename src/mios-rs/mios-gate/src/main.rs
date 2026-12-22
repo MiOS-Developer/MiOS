@@ -35,6 +35,7 @@ mod single_loader;
 mod sigpolicy;
 mod static_linkage;
 mod stubs;
+mod unwired_tools;
 mod version_literals;
 
 use std::process::ExitCode;
@@ -110,7 +111,7 @@ const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\
                              no-inert-ssot-tables, phase-ratchet, phase-registry, profile-integrity,\n\
                              powershell-parse, powershell-analyze, projection-coverage, protected-refs,\n\
                              ratchet-direction, render-coverage, root-fhs-overlay, rust-categories, shared-address-ha, shell-lint,\n\
-                             signature-policy, single-layered-loader, static-linkage, version-literals-ssot\n";
+                             signature-policy, single-layered-loader, static-linkage, unwired-tools, version-literals-ssot\n";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -241,6 +242,7 @@ fn main() -> ExitCode {
         "doc-refs-resolve" => doc_refs::check(&root),
         "doc-ssot-citations" => doc_ssot_citations::check(&root),
         "drift-stubs" => stubs::check(&root),
+        "unwired-tools" => unwired_tools::check(&root),
         "gate-registry" => gate_registry::check(&root),
         "generator-host-parity" => host_parity::check(&root),
         "image-equivalence" => image_equivalence::check(&image_equivalence::Options {

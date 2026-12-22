@@ -46,7 +46,13 @@ if command -v fagenrules &>/dev/null; then
     # fapolicyd. A daemon-owned tree would let fapolicyd rewrite its own rules, and miosd harden
     # refuses to write the native trust manifest under it.
     chown -R root:fapolicyd /etc/fapolicyd 2>/dev/null || true
-    fagenrules --load 2>/dev/null || true
+    # fapolicyd.service runs fagenrules before every start and fails with it, so a rule set it
+    # refuses must fail the bake, not each boot.
+    _frules=/etc/fapolicyd/fapolicyd.rules; [[ -f "$_frules" ]] || _frules=/etc/fapolicyd/compiled.rules
+    if ! _fout="$(fagenrules 2>&1 && fapolicyd-cli --check-rules "$_frules" 2>&1)"; then
+        mios_err "fapolicyd refuses its rules and could never start: ${_fout//$'\n'/ }"
+        exit 1
+    fi
     fapolicyd-cli --update 2>/dev/null || true
 fi
 
