@@ -611,20 +611,33 @@ self_start = true
         let private = ("MIOS_TMUX_PRIVATE_SOCKET", desk.socket.as_str());
         let ui_socket = ("MIOS_TMUX_UI_SOCKET", desk.socket.as_str());
         let ui_pane = ("MIOS_TMUX_UI_PANE", "%0");
+        let gone = ("MIOS_TMUX_UI_SOCKET", "/nonexistent/mios-invalid");
         for (vars, key, want) in [
             (&[here, pane][..], "session", "ops"),
             (&[here], "", ""),
             (&[forged, pane], "error", FOREIGN),
             (&[here, pane, helper, private], "", ""),
             (&[here, pane, helper], "session", "ops"),
+            (&[here, pane, private], "session", "ops"),
             (&[forged, pane, helper, private], "error", FOREIGN),
             (
                 &[here, pane, helper, private, ui_socket, ui_pane],
                 "session",
                 "ops",
             ),
+            (
+                &[here, pane, helper, private, gone, ui_pane],
+                "error",
+                INVALID,
+            ),
         ] {
             let answer = desk.ask(obj! { "do" => "agent" }, vars);
+            if key == "session" {
+                assert_eq!(
+                    (answer.s("socket"), answer.s("pane")),
+                    (&*desk.socket, "%0")
+                );
+            }
             assert_eq!(answer == Json::Null, key.is_empty(), "{vars:?}");
             assert_eq!(answer.s(key), want, "{vars:?}");
         }
