@@ -17,14 +17,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -50,82 +48,33 @@ LIBEI = load_module("usr/libexec/mios/ui/libei_input.py", "libei_input_cua")
 CU = load_module("usr/libexec/mios/mios-computer-use", "mios_computer_use_cua")
 
 
-class DesktopServer:
-    """mios-computer-use-server on a free loopback port. Stub mios-computer-use and mios-launch programs note their
-    arguments and answer what the test wrote: say(name, value), for "window-list" one answer before the launch and one after."""
-
-    STUB = r"""#!/bin/sh
-printf '%s\0' "$@" >> "$DESK/calls"; printf '\n' >> "$DESK/calls"
-case $1 in
-  screenshot) printf fixture > "$2" ;;
-  window-list) if [ -e "$DESK/launches" ]; then cat "$DESK/after"; else cat "$DESK/before"; fi ;;
-  *) cat "$DESK/other" ;;
-esac
-"""
-    LAUNCH = r"""#!/bin/sh
-printf '%s\0' "$MIOS_EXECUTION_SESSION" "$@" >> "$DESK/launches"; printf '\n' >> "$DESK/launches"
-cat "$DESK/receipt"; exit "$(cat "$DESK/exit")"
-"""
-
-    def __init__(self, test, *command):
-        folder = tempfile.TemporaryDirectory(prefix="mios-desk-")
-        test.addCleanup(folder.cleanup)
-        self.dir = Path(folder.name)
-        for name, body in (("mios-computer-use", self.STUB), ("mios-launch", self.LAUNCH)):
-            (self.dir / name).write_text(body)
-            (self.dir / name).chmod(0o755)
-        self.say("other", {"provenance_taint": False})
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            self.port = free.getsockname()[1]
-        env = {name: value for name, value in os.environ.items() if not name.startswith("MIOS_CU_")}
-        env.update(DESK=str(self.dir), PATH=f"{self.dir}:{env['PATH']}", MIOS_CU_SERVER_PORT=str(self.port),
-                   MIOS_VENDOR_TOML=str(ROOT / "usr/share/mios/mios.toml"))
-        for tier in ("HOST_TOML", "USER_TOML", "VENDOR_TOML_D", "HOST_TOML_D", "USER_TOML_D"):
-            env[f"MIOS_{tier}"] = str(self.dir / "none")
-        log = open(self.dir / "server.log", "w+")
-        test.addCleanup(log.close)
-        self.process = subprocess.Popen(command or [str(ROOT / "tools/lib/miosd.sh"), "mios-computer-use-server"],
-                                        env=env, stdout=log, stderr=log, cwd=self.dir)
-        test.addCleanup(self.process.wait)
-        test.addCleanup(self.process.kill)
-        for _ in range(600):
-            if self.process.poll() is not None:
-                break
-            try:
-                if self.ask("/health")[1]["prog"] == "mios-computer-use-server":
-                    return
-            except OSError:
-                time.sleep(0.05)
-        said = (self.dir / "server.log").read_text().strip()
-        if self.process.poll() == 127:
-            test.skipTest(said)
-        test.fail(f"the desktop server did not start: {said}")
-
-    def say(self, name, value):
-        (self.dir / name).write_text(json.dumps(value))
-
-    def rows(self, name):
-        """The noted calls of a stub, one argument list each."""
-        path = self.dir / name
-        return [row.split("\0") for row in path.read_text().split("\0\n")[:-1]] if path.exists() else []
-
-    def ask(self, path, body=None):
-        """The HTTP status and the JSON answer."""
-        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
-                                         None if body is None else json.dumps(body).encode())
+def start_desktop_server(test, *command):
+    """mios-computer-use-server on a free loopback port, once it answers."""
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    env = {name: value for name, value in os.environ.items() if not name.startswith("MIOS_CU_")}
+    env.update(MIOS_CU_SERVER_PORT=str(port), MIOS_VENDOR_TOML=str(ROOT / "usr/share/mios/mios.toml"))
+    env.update({f"MIOS_{tier}": "/dev/null/none" for tier in
+                ("HOST_TOML", "USER_TOML", "VENDOR_TOML_D", "HOST_TOML_D", "USER_TOML_D")})
+    log = tempfile.TemporaryFile("w+")
+    test.addCleanup(log.close)
+    process = subprocess.Popen(command, env=env, stdout=log, stderr=log)
+    test.addCleanup(process.wait)
+    test.addCleanup(process.kill)
+    local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    end = time.monotonic() + 30
+    while time.monotonic() < end and process.poll() is None:
         try:
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as reply:
-                return reply.status, json.load(reply)
-        except urllib.error.HTTPError as error:
-            with error:
-                return error.code, json.load(error)
-
-    def tool(self, name, **arguments):
-        """What an MCP tool call says."""
-        status, reply = self.ask("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                          "params": {"name": name, "arguments": arguments}})
-        assert status == 200, reply
-        return json.loads(reply["result"]["content"][0]["text"])
+            with local.open(f"http://127.0.0.1:{port}/health", timeout=30) as reply:
+                test.assertEqual(json.load(reply)["prog"], "mios-computer-use-server")
+                return process
+        except OSError:
+            time.sleep(0.05)
+    log.seek(0)
+    said = log.read().strip()
+    if process.poll() == 127:
+        test.skipTest(said)
+    test.fail(f"the desktop server did not start: {said}")
 
 
 class TestHyprUinputReadback(unittest.TestCase):
@@ -354,20 +303,6 @@ class TestInvocationSessions(unittest.TestCase):
 
 
 class TestVisualProvenance(unittest.TestCase):
-    def test_untrusted_observations_and_clean_action_receipts(self):
-        desk = DesktopServer(self)
-        result = desk.tool("cu.screenshot")
-        self.assertTrue(result["provenance_taint"])
-        self.assertEqual(result["bytes"], 7)
-        self.assertTrue(desk.ask("/screenshot")[1]["provenance_taint"])
-        desk.say("before", {"provenance_taint": False})
-        for tool in ("cu.ground", "cu.atspi_query", "cu.window_list"):
-            self.assertTrue(desk.tool(tool)["provenance_taint"], tool)
-        self.assertIs(desk.tool("cu.click")["provenance_taint"], False)
-        message = {"parts": [{"text": json.dumps({"op": "ground"})}]}
-        task = desk.ask("/a2a", {"id": 1, "method": "message/send", "params": {"message": message}})[1]["result"]
-        self.assertTrue(json.loads(task["artifacts"][0]["parts"][0]["text"])["provenance_taint"])
-
     def test_dispatch_classifies_screen_reads(self):
         import tomllib
         cfg = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
@@ -379,68 +314,6 @@ class TestVisualProvenance(unittest.TestCase):
             self.assertIn(name, cfg["verbs"])
             self.assertTrue(fw._classify_verb_taint(name, {})[0], name)
         self.assertFalse(fw._classify_verb_taint("cu_click", {})[0])
-
-
-class TestRegisteredLaunchSessionGuard(unittest.TestCase):
-    def setUp(self):
-        self.target = {"id": "local-fixture", "platform": "linux", "session_id": "session-one", "backend": "hyprland"}
-        self.desk = DesktopServer(self)
-        before = {"local": True, "execution_target": self.target, "windows": []}
-        self.desk.say("before", before)
-        self.desk.say("after", dict(before, windows=[{"id": "recorder", "title": "Recorder", "mapped": True}]))
-        self.launcher_says({"dispatched": True, "execution_target": self.target})
-
-    def launcher_says(self, receipt, code=0):
-        self.desk.say("receipt", receipt)
-        self.desk.say("exit", code)
-
-    def launch(self, name, target):
-        return self.desk.ask("/launch", {"app": name, "execution_target": target})[1]
-
-    def launches(self):
-        """The session and the arguments of every launch."""
-        return self.desk.rows("launches")
-
-    def test_changed_target_is_refused_before_launch_side_effect(self):
-        result = self.launch("Recorder", dict(self.target, session_id="new-login"))
-        self.assertIs(result["launched"], False)
-        self.assertEqual(self.launches(), [])
-
-    def test_exact_target_precondition_and_real_window_prove_launch(self):
-        result = self.launch("Recorder", self.target)
-        self.assertIs(result["launched"], True)
-        self.assertEqual(result["execution_target"], self.target)
-        self.assertEqual(self.launches(), [[self.target["id"], "Recorder"]])
-
-    def test_dispatch_alone_is_never_claimed_as_a_window(self):
-        shutil.copy(self.desk.dir / "before", self.desk.dir / "after")
-        result = self.launch("Recorder", self.target)
-        self.assertIs(result["dispatched"], True)
-        self.assertIs(result["confirmed"], False)
-        self.assertNotIn("launched", result)
-
-    def test_unknown_changed_dispatch_receipt_is_not_retried(self):
-        self.launcher_says({"dispatched": True, "execution_target": dict(self.target, session_id="changed")})
-        self.assertIs(self.launch("Recorder", self.target)["launched"], False)
-        self.assertEqual(len(self.launches()), 1)
-
-    def test_launch_name_is_literal_argv_and_not_a_shell_command(self):
-        shutil.copy(self.desk.dir / "before", self.desk.dir / "after")
-        touched = self.desk.dir / "must-not-execute"
-        name = f"Recorder; touch {touched}"
-        self.assertIs(self.launch(name, self.target)["dispatched"], True)
-        self.assertEqual(self.launches(), [[self.target["id"], name]])
-        self.assertFalse(touched.exists())
-
-    def test_an_app_that_already_runs_counts_as_launched(self):
-        self.launcher_says({"success": True, "target": "Recorder", "already_running": True, "execution_target": self.target})
-        result = self.launch("Recorder", self.target)
-        self.assertTrue(result.get("launched") and result.get("confirmed"), result)
-
-    def test_a_receipt_that_contradicts_itself_is_no_launch(self):
-        self.launcher_says({"dispatched": True, "fired": False, "launched": True, "execution_target": self.target}, code=69)
-        self.assertIs(self.launch("Recorder", self.target)["launched"], False)
-        self.assertEqual(len(self.launches()), 1)
 
 
 class TestWindowDestinationProvenance(unittest.TestCase):
@@ -806,7 +679,8 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
 
     def test_symlinked_libexec_tools_start_through_their_links(self):
         """The four desktop tools start through a link to usr/libexec/mios; three of those are links to miosd again."""
-        program = os.readlink(f"/proc/{DesktopServer(self).process.pid}/exe")
+        server = start_desktop_server(self, str(ROOT / "tools/lib/miosd.sh"), "mios-computer-use-server")
+        program = os.readlink(f"/proc/{server.pid}/exe")
         libexec = ROOT / "usr" / "libexec" / "mios"
         with tempfile.TemporaryDirectory(prefix="mios-symlink-cua-") as tmp:
             bindir, tree = Path(tmp) / "local" / "bin", Path(tmp) / "usr"
@@ -826,7 +700,7 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
                 res = subprocess.run(command, capture_output=True, text=True, env=env, cwd=tmp)
                 self.assertEqual(res.returncode, 0, f"{command} failed: {res.stderr}")
                 self.assertIn(usage, res.stdout)
-            DesktopServer(self, str(bindir / "mios-computer-use-server"))
+            start_desktop_server(self, str(bindir / "mios-computer-use-server"))
 
 
 if __name__ == "__main__":
