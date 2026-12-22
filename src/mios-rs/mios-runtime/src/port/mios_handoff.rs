@@ -633,4 +633,42 @@ mod tests {
         assert_eq!(boot(&["--force"]), 1);
         assert_eq!(fs::read_to_string(&config).unwrap(), yaml);
     }
+
+    #[test]
+    fn the_addresses_come_from_the_shipped_settings_unless_set() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Table = fs::read_to_string(path).unwrap().parse().unwrap();
+        let shipped = toml::Value::Table(shipped);
+        let addresses = |changes: &str| {
+            let mut settings = shipped.clone();
+            let changes = toml::Value::Table(changes.parse().unwrap());
+            merge::deep_merge(&mut settings, changes);
+            let yaml = render(&settings).unwrap();
+            ["server_url: ", "listen_addr: "].map(|key| {
+                let value = yaml.lines().find_map(|line| line.strip_prefix(key));
+                value.unwrap().to_owned()
+            })
+        };
+        let port = at(&shipped, "ports.headscale").unwrap();
+        let domain = at(&shipped, "metal.mesh.headscale_domain").unwrap();
+        let domain = domain.as_str().unwrap();
+        let derived = [
+            format!("http://control.{domain}:{port}"),
+            format!("0.0.0.0:{port}"),
+        ];
+        assert_eq!(addresses(""), derived);
+        assert_eq!(
+            addresses(
+                "ports.headscale = 9123\nmetal.mesh.headscale_domain = \"tail.example.test\""
+            ),
+            ["http://control.tail.example.test:9123", "0.0.0.0:9123"]
+        );
+        assert_eq!(
+            addresses("[headscale]\nserver_url = \"https://hs.example.test\"\nlisten_addr = \"127.0.0.1:1\""),
+            ["https://hs.example.test", "127.0.0.1:1"]
+        );
+    }
 }

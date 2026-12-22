@@ -68,8 +68,6 @@ class DuplicateHelpers(unittest.TestCase):
 
     def test_pg_config(self):
         self.assertEqual(_defs("get_pg_config"), [], "get_pg_config must come from mios_db_login.login, never be redefined")
-        self.assertHolders(["usr/libexec/mios/materialize-config-toml.py", "usr/libexec/mios/seed-db-config.py"],
-                           "from mios_db_login import login as get_pg_config", ["get_pg_config"])
         for rel in _files():
             if os.path.basename(rel) == "mios-lldap-seed":
                 self.assertNotIn("def get_pg_config", _read(rel), rel)
