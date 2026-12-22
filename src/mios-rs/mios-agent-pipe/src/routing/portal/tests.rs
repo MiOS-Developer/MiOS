@@ -103,6 +103,14 @@ fn a_request_is_signed_in_by_cookie_bearer_or_gate() {
     let with_cookie = parts(&[("cookie", &cookie)], here());
     let with_bearer = parts(&[("authorization", &bearer)], here());
     assert!(portal_authed(&app, &with_cookie) && websocket_authed(&app, &with_cookie));
+    // A proxy may pass the cookies on in several headers.
+    let several = [("cookie", "a=1; mios_portal=old"), ("cookie", &cookie)];
+    assert!(portal_authed(&app, &parts(&several, here())));
+    let unclosed = cookie.replace("mios_portal=", "mios_portal=\"");
+    assert!(!portal_authed(
+        &app,
+        &parts(&[("cookie", &unclosed)], here())
+    ));
     assert!(portal_authed(&app, &with_bearer) && !websocket_authed(&app, &with_bearer));
     assert!(!portal_authed(
         &app,

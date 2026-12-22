@@ -217,7 +217,9 @@ impl Response {
         Ok(String::from_utf8_lossy(&self.bytes().await?).into_owned())
     }
     pub async fn json(self) -> Result<Value, Error> {
-        serde_json::from_slice(&self.bytes().await?).map_err(|e| Error::Other(e.to_string()))
+        let bytes = self.bytes().await?;
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        serde_json::from_slice(text).map_err(|e| Error::Other(e.to_string()))
     }
     /// The body's lines without their ends, as `aiter_lines()`.
     pub fn lines(self) -> Pin<Box<dyn Stream<Item = Result<String, Error>> + Send>> {
@@ -552,6 +554,7 @@ mod tests {
                     )
                 }),
             )
+            .route("/bom", any(|| async { "\u{feff}{\"a\": 1}" }))
             .route(
                 "/drip",
                 any(|| async {
@@ -567,6 +570,12 @@ mod tests {
         let at = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         at
+    }
+
+    #[tokio::test]
+    async fn a_byte_order_mark_before_json_is_no_error() {
+        let reply = Request::new("GET", format!("{}/bom", server().await)).send();
+        assert_eq!(reply.await.unwrap().json().await.unwrap(), json!({"a": 1}));
     }
 
     #[tokio::test]

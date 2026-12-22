@@ -767,6 +767,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(KEEP_ALIVE)
             .max_header_size(HEAD_BYTES)
+            .max_headers(HEAD_BYTES / 4) // the size alone limits them
             .serve_connection(hyper_util::rt::TokioIo::new(io), service)
             .with_upgrades());
         let mut stopping = false;
@@ -1533,6 +1534,13 @@ mod tests {
             .await;
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         }
+        let many = format!(
+            "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}\r\n",
+            "X-Many: 1\r\n".repeat(500)
+        );
+        assert!(exchange(tcp().await.unwrap(), &many)
+            .await
+            .starts_with("HTTP/1.1 200 "));
         let long = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
             "x".repeat(HEAD_BYTES)

@@ -488,7 +488,7 @@ pub fn portal_token_ok(app: &Arc<App>, token: Option<&str>) -> bool {
 /// Signed in by the gate in front of the server, or by the Portal's own cookie.
 fn cookie_ok(app: &Arc<App>, request: &Parts) -> bool {
     auth::scope(request).signed_in
-        || portal_token_ok(app, portal_term::cookie(request, PORTAL_COOKIE).as_deref())
+        || portal_token_ok(app, auth::cookie(request, PORTAL_COOKIE).as_deref())
 }
 
 /// Whether this request or websocket is signed in; reads its headers and its `auth::Scope`.
