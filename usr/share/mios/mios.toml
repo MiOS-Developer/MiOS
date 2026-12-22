@@ -7913,8 +7913,9 @@ agy = "type"
 # prompt (a line matching idle_prompt near the bottom), it types one nudge: the
 # global goal, live agent panes vs target_agents, agent panes quiet for
 # dispatch.evidence_s, and the next open tasks from tasks_file (relative to the
-# head's directory). Never types over prompt text; the same nudge repeats only
-# after dispatch.busy_interval_s. Operator ask, Dec 17: "all agents should have a global goal".
+# head's directory). Never types over prompt text. Every nudge costs the head a
+# turn, so an unchanged one is never typed again and a changed one waits for
+# dispatch.busy_interval_s. Panes with no agent in them are not counted. Operator ask, Dec 17: "all agents should have a global goal".
 [mcp.tmux.workspace.feed]
 enabled = true
 socket_name = "mios-human"
@@ -19969,7 +19970,7 @@ dock_hide_delay_ms       = 600  # dock stays up this long after the pointer leav
 dock_fullscreen_reveal   = true # under a fullscreen window the dock hides; true = the bottom-edge hot zone reveals it as an overlay above the window (reserves nothing)
 drawer_full_pane         = true # app drawer morphs out of the dock to the full glass pane; false = to drawer_*_fraction size
 drawer_pane_margin_px    = 48   # full-pane drawer inset from the usable screen area on every side
-drawer_fill_opacity_pct  = 55   # full-pane drawer glass fill: the dock fill morphs to bg at this alpha (legible over busy windows)
+drawer_fill_opacity_pct  = 75   # full-pane drawer glass fill: the dock fill morphs to bg at this alpha (legible over busy windows; 55 let windows read through it on the PS5, Kabu chose 75 on Dec 22)
 
 # Glass opacity per window state (operator 2026-10-30: "Glass layers get GLOBAL opacity levels per state"). The colour
 # layer of every shell glass surface (status island, app-menu pills, dock, popups, notifications -- Glass.fill) takes the

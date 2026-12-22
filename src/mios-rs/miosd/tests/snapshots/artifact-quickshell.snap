@@ -62,7 +62,7 @@ QtObject {
     property bool dockFullscreenReveal: "True" === "True"
     property bool drawerFullPane: "True" === "True"
     property int drawerPaneMargin: 48
-    property real drawerOpacity: 55 / 100
+    property real drawerOpacity: 75 / 100
     property int notificationWidth: 310
     property real notificationOpacity: 92 / 100
     property string notificationPosition: "island"

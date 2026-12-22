@@ -653,9 +653,10 @@ BEGIN
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('DROP POLICY IF EXISTS %I_owner_rls ON %I', t, t);
-    -- USING clause: unset session var -> permissive (single-user / pre-wiring);
+    -- USING clause: unset session var -> permissive (single-user / pre-wiring). On a reused
+    -- connection a SET LOCAL leaves the var as '' rather than unset, so '' counts as unset;
     -- shared (NULL-owner) rows always visible; else only the caller's own rows.
-    EXECUTE format('CREATE POLICY %I_owner_rls ON %I USING (current_setting(''mios.owner_user'', true) IS NULL OR owner_user IS NULL OR owner_user = current_setting(''mios.owner_user'', true))', t, t);
+    EXECUTE format('CREATE POLICY %I_owner_rls ON %I USING (NULLIF(current_setting(''mios.owner_user'', true), '''') IS NULL OR owner_user IS NULL OR owner_user = current_setting(''mios.owner_user'', true))', t, t);
   END LOOP;
 END
 $mios_rls$;
