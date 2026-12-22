@@ -39,6 +39,12 @@ class PanelData(unittest.TestCase):
         """Run the service's command; it must write the panel's theme.json below MIOS_THEME_OUT_DIR."""
         env = dict(env, MIOS_VENDOR_TOML=f"{ROOT}/usr/share/mios/mios.toml", MIOS_HOST_TOML="/nonexistent",
                    MIOS_USER_TOML="/nonexistent")
+        tool("mios-dotfiles-render", "--help")
+        engine = os.path.join(env["MIOS_THEME_OUT_DIR"], "engine")
+        with open(engine, "w") as f:
+            f.write(f'#!/bin/sh\nexec "{ROOT}/tools/lib/miosd.sh" mios-dotfiles-render "$@"\n')
+        os.chmod(engine, 0o755)
+        env["MIOS_DOTFILES_RENDER"] = engine
         command = service["ExecStart"].split()
         r = subprocess.run(["bash", ROOT + command[0], *command[1:]], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)

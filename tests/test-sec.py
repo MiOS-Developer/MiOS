@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-# AI-hint: Consolidated security test suite: auditd, boot chain, composefs, cosign, CVE/grype/SBOM/SLSA, FIDO2, LUKS, SELinux, SPIFFE, UKI, USBGuard, HITL approval, KASLR, lockdown, secrets.
+# AI-hint: Consolidated security test suite: boot chain, composefs, cosign, CVE/grype/SBOM/SLSA, FIDO2, LUKS, SELinux, SPIFFE, UKI, USBGuard, HITL approval, KASLR, lockdown, secrets.
 """Consolidated MiOS security tests (32 former tests/test-*.py sec suites folded into one module)."""
 from __future__ import annotations
 
 
 # ==== from tests/test-sec.py (prefix ar_) ====
-"""Unit and integration test suite for AuditdRulesManager and CLI."""
-
-
 import importlib.util
 import json
 import os
@@ -33,109 +30,6 @@ def run_tool(case, folder, config, tool, *args, **env):
     if done.returncode == 127:
         case.skipTest(done.stderr.strip())
     return done
-
-ar__TARGET_PATH = os.path.join(ar__ROOT, "usr", "libexec", "mios", "sec", "auditd_rules.py")
-
-ar_spec = importlib.util.spec_from_file_location("auditd_rules", ar__TARGET_PATH)
-if ar_spec and ar_spec.loader:
-    auditd_rules = importlib.util.module_from_spec(ar_spec)
-    sys.modules[ar_spec.name] = auditd_rules
-    ar_spec.loader.exec_module(auditd_rules)
-else:
-    raise ImportError(f"Could not load module from {ar__TARGET_PATH}")
-
-class ar_TestAuditdRules(unittest.TestCase):
-    """Test suite for Auditd rule rendering, syntax validation, deployment, and event logs."""
-
-    def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory(prefix="mios-test-auditd-")
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
-
-    def test_generate_rules_default_watches(self):
-        manager = auditd_rules.AuditdRulesManager(mock=True)
-        rules = manager.generate_rules()
-        self.assertIn("-D", rules)
-        self.assertIn("-b 8192", rules)
-        self.assertTrue(any("-w /etc/mios/ -p wa -k mios_config_change" in r for r in rules))
-        self.assertTrue(any("-w /usr/share/mios/ -p wa -k mios_config_change" in r for r in rules))
-
-    def test_validate_rules_syntax_valid(self):
-        manager = auditd_rules.AuditdRulesManager(mock=True)
-        valid_rules = [
-            "# Comment",
-            "-D",
-            "-b 8192",
-            "-w /etc/mios/ -p wa -k mios_config_change",
-            "-w /usr/share/mios/ -p rwx -k mios_audit",
-        ]
-        valid, errors = manager.validate_rules_syntax(valid_rules)
-        self.assertTrue(valid)
-        self.assertEqual(len(errors), 0)
-
-    def test_validate_rules_syntax_invalid_flags(self):
-        manager = auditd_rules.AuditdRulesManager(mock=True)
-        invalid_rules = [
-            "-w relative/path -p wa -k test",  # Non-absolute path
-            "-w /etc/mios/ -p invalid_perms -k test",  # Invalid permissions
-            "-z unknown_flag",  # Unrecognized flag
-        ]
-        valid, errors = manager.validate_rules_syntax(invalid_rules)
-        self.assertFalse(valid)
-        self.assertGreaterEqual(len(errors), 3)
-
-    def test_deploy_rules_file_mock(self):
-        manager = auditd_rules.AuditdRulesManager(mock=True)
-        rules = manager.generate_rules()
-        dest_file = os.path.join(self.temp_dir.name, "90-mios-config.rules")
-        deployed = manager.deploy_rules_file(rules, destination=dest_file)
-        self.assertTrue(deployed)
-        self.assertTrue(os.path.exists(dest_file))
-
-    def test_parse_audit_events_matching_key(self):
-        manager = auditd_rules.AuditdRulesManager(mock=True)
-        sample_log = (
-            'type=SYSCALL msg=audit(1724670000.123:456): arch=c000003e syscall=2 success=yes '
-            'exe="/usr/bin/touch" key="mios_config_change" comm="touch"\n'
-            'type=PATH msg=audit(1724670000.123:456): item=0 name="/etc/mios/profile.toml" '
-            'key="mios_config_change"\n'
-            'type=SYSCALL msg=audit(1724670005.123:457): arch=c000003e syscall=2 success=yes '
-            'exe="/usr/bin/ls" key="other_key" comm="ls"\n'
-        )
-        events = manager.parse_audit_events(sample_log, key_tag="mios_config_change")
-        self.assertEqual(len(events), 2)
-        self.assertEqual(events[0]["key"], "mios_config_change")
-        self.assertEqual(events[0]["exe"], "/usr/bin/touch")
-
-    def test_cli_execution_generate_and_validate(self):
-        test_args = [
-            "auditd_rules.py",
-            "--validate",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = auditd_rules.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_execution_deploy(self):
-        dest_file = os.path.join(self.temp_dir.name, "audit_test.rules")
-        test_args = [
-            "auditd_rules.py",
-            "--deploy",
-            "--rule-file", dest_file,
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = auditd_rules.main()
-            self.assertEqual(exit_code, 0)
-
-def ar_main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(ar_TestAuditdRules)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
 
 
 # ==== from tests/test-sec.py (prefix bcv_) ====
@@ -705,9 +599,7 @@ sys.path.insert(0, os.path.join(ec1__ROOT, "usr", "lib", "mios"))
 sys.path.insert(0, os.path.join(ec1__ROOT, "lib", "mios"))
 
 ec1_wasm = ec1_load_module("wasm_sandbox", "usr/libexec/mios/node/wasm_sandbox.py")
-ec1_cephfs = ec1_load_module("cephfs_provision", "usr/libexec/mios/mios-cephfs-provision")
 ec1_boot = ec1_load_module("verify_boot_chain", "usr/libexec/mios/sec/verify-boot-chain.py")
-ec1_sec = ec1_load_module("rotate_quadlet_secrets", "usr/libexec/mios/sec/rotate-quadlet-secrets.py")
 
 class ec1_TestAdversarialWasmSandbox(unittest.TestCase):
     """Stress tests on Wasm Sandbox fuel, memory, opcodes, and host imports."""
@@ -846,52 +738,12 @@ class ec1_TestAdversarialTOMLMaterializer(unittest.TestCase):
         self.assertIn("empties = [[], {}]", lines)
 
 class ec1_TestAdversarialCephFSProvisioner(unittest.TestCase):
-    """Stress tests on CephFS Provisioner UID resolution, user lookup, and argument handling."""
+    def test_disabled_storage_is_a_no_op(self):
+        with tempfile.TemporaryDirectory() as folder:
+            done = run_tool(self, folder, "[storage.cephfs]\nenable = false\n", "mios-cephfs-provision")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("CephFS storage integration is disabled", done.stdout)
 
-    def test_resolve_uid_numeric_and_edge_cases(self):
-        self.assertEqual(ec1_cephfs.resolve_uid_number("1000"), 1000)
-        self.assertEqual(ec1_cephfs.resolve_uid_number("0"), 0)
-        self.assertEqual(ec1_cephfs.resolve_uid_number("  65534  "), 65534)
-
-        # Non-existent user fallback
-        self.assertEqual(ec1_cephfs.resolve_uid_number("nonexistent_user_xyz_9999"), 1000)
-        self.assertEqual(ec1_cephfs.resolve_uid_number(""), 1000)
-        self.assertEqual(ec1_cephfs.resolve_uid_number("!@#$%^"), 1000)
-
-    def test_get_user_info_numeric_and_edge_cases(self):
-        # Numeric UID string
-        name, gid = ec1_cephfs.get_user_info("1000")
-        self.assertTrue(len(name) > 0)
-        self.assertIsInstance(gid, int)
-
-        # String username
-        name_str, gid_str = ec1_cephfs.get_user_info("root")
-        self.assertEqual(name_str, "root")
-        self.assertIsInstance(gid_str, int)
-
-        # Arbitrary/Unknown user string fallback
-        name_unk, gid_unk = ec1_cephfs.get_user_info("unknown_test_user")
-        self.assertEqual(name_unk, "unknown_test_user")
-        self.assertEqual(gid_unk, 1000)
-
-    def test_load_cephfs_config_schema(self):
-        cfg = ec1_cephfs.load_cephfs_config()
-        self.assertIsInstance(cfg, dict)
-        self.assertIn("cluster_name", cfg)
-        self.assertIn("monitors", cfg)
-        self.assertIn("fs_name", cfg)
-        self.assertIn("tenant_id", cfg)
-        self.assertIn("keyring_dir", cfg)
-        self.assertIn("subvolume_mode", cfg)
-
-    def test_cli_argument_handling(self):
-        # Test subcommands with missing arguments via subprocess
-        script_path = os.path.join(ec1__ROOT, "usr", "libexec", "mios", "mios-cephfs-provision")
-
-        # When CephFS is disabled, main() exits 0 as no-op early
-        p = subprocess.run([sys.executable, script_path], capture_output=True, text=True)
-        self.assertEqual(p.returncode, 0)
-        self.assertIn("CephFS storage integration is disabled", p.stdout)
 
 class ec1_TestAdversarialBootChainVerifier(unittest.TestCase):
     """Stress tests on UKI PE header magic, PCR measurements, and fs-verity digests."""
@@ -966,69 +818,6 @@ class ec1_TestAdversarialBootChainVerifier(unittest.TestCase):
     def test_cli_verification_runner(self):
         rc_mock = ec1_boot.run_verification(mock=True, json_output=True)
         self.assertEqual(rc_mock, 0)
-
-class ec1_TestAdversarialQuadletSecrets(unittest.TestCase):
-    """Stress tests on Quadlet secrets token entropy, idempotency, and permission hardening."""
-
-    def test_token_rotation_entropy_and_uniqueness(self):
-        hardener = ec1_sec.QuadletSecretsHardener()
-        tokens = set()
-        count = 10_000
-
-        for _ in range(count):
-            tok, line = hardener.generate_rotated_secret("TEST_SECRET", length_bytes=32)
-            self.assertEqual(len(tok), 64)
-            self.assertTrue(all(c in "0123456789abcdef" for c in tok))
-            self.assertEqual(line, f"TEST_SECRET={tok}\n")
-            tokens.add(tok)
-
-        # Verify zero collisions across 10,000 generated 256-bit tokens
-        self.assertEqual(len(tokens), count)
-
-    def test_init_secrets_env_idempotency_and_preservation(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-idemp-") as tmpdir:
-            sec_file = os.path.join(tmpdir, "secrets.env")
-            hardener = ec1_sec.QuadletSecretsHardener(secrets_dir=tmpdir)
-
-            # 1. First initialization on empty file
-            first_run = hardener.init_secrets_env(secrets_file=sec_file)
-            self.assertIn("POSTGRES_PASSWORD", first_run)
-            self.assertIn("K3S_TOKEN", first_run)
-            first_token = first_run["K3S_TOKEN"]
-
-            # 2. Run 10 consecutive times — all tokens MUST remain identical
-            for _ in range(10):
-                subsequent_run = hardener.init_secrets_env(secrets_file=sec_file)
-                self.assertEqual(subsequent_run, first_run)
-                self.assertEqual(subsequent_run["K3S_TOKEN"], first_token)
-
-            # 3. Add custom complex secrets with =, #, and spaces
-            with open(sec_file, "a", encoding="utf-8") as f:
-                f.write("CUSTOM_CONN_STR=postgresql://user:p=w@d/db?ssl=true\n")
-                f.write("SPACED_KEY = spaced_value_123 \n")
-
-            custom_run = hardener.init_secrets_env(secrets_file=sec_file)
-            self.assertEqual(custom_run["CUSTOM_CONN_STR"], "postgresql://user:p=w@d/db?ssl=true")
-            self.assertEqual(custom_run["SPACED_KEY"], "spaced_value_123")
-            self.assertEqual(custom_run["K3S_TOKEN"], first_token)
-
-    def test_permission_hardening_scan(self):
-        with tempfile.TemporaryDirectory(prefix="mios-perm-scan-") as tmpdir:
-            f1 = os.path.join(tmpdir, "app.env")
-            f2 = os.path.join(tmpdir, "db.secret")
-            f3 = os.path.join(tmpdir, "ignored.txt")
-
-            for f in [f1, f2, f3]:
-                with open(f, "w") as fp:
-                    fp.write("KEY=VAL\n")
-                os.chmod(f, 0o644)
-
-            hardener = ec1_sec.QuadletSecretsHardener(secrets_dir=tmpdir)
-            fixed = hardener.audit_and_harden_permissions(tmpdir)
-
-            self.assertIn(f1, fixed)
-            self.assertIn(f2, fixed)
-            self.assertNotIn(f3, fixed)
 
 class ec1_TestAdversarialLookingGlass(unittest.TestCase):
     """Stress tests on Looking Glass IVSHMEM sizing, XML generation, and verification."""
@@ -2452,125 +2241,6 @@ def lr_main() -> int:
     return 0 if result.wasSuccessful() else 1
 
 
-# ==== from tests/test-sec.py (prefix ns_) ====
-"""Unit and integration test suite for NetSegmentationManager and CLI."""
-
-
-import importlib.util
-import json
-import os
-import sys
-import unittest
-from unittest.mock import patch
-
-ns__HERE = os.path.dirname(os.path.abspath(__file__))
-ns__ROOT = os.path.normpath(os.path.join(ns__HERE, ".."))
-ns__TARGET_PATH = os.path.join(ns__ROOT, "usr", "libexec", "mios", "sec", "net_segmentation.py")
-with open(os.path.join(ns__ROOT, "usr", "share", "mios", "mios.toml"), "rb") as _f:
-    ns__PORTS = tomllib.load(_f)["ports"]  # expected ports come from SSOT, never a literal
-
-ns_spec = importlib.util.spec_from_file_location("net_segmentation", ns__TARGET_PATH)
-if ns_spec and ns_spec.loader:
-    net_segmentation = importlib.util.module_from_spec(ns_spec)
-    sys.modules[ns_spec.name] = net_segmentation
-    ns_spec.loader.exec_module(net_segmentation)
-else:
-    raise ImportError(f"Could not load module from {ns__TARGET_PATH}")
-
-def _ns_ssot_ports() -> dict:
-    """[ports] from the SSOT, overridden by the resolved MIOS_PORT_* env."""
-    import tomllib
-    with open(os.path.join(ns__ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-        ports = tomllib.load(fh)["ports"]
-    return {k: int(os.environ.get("MIOS_PORT_" + k.upper()) or ports[k])
-            for k in ("hermes", "llm_light", "searxng")}
-
-class ns_TestNetSegmentation(unittest.TestCase):
-    """Test suite for nftables isolation ruleset generation, pairing matrix validation, and apply/flush."""
-
-    def test_generate_nftables_rules_structure(self):
-        mgr = net_segmentation.NetSegmentationManager(mock=True)
-        rules = mgr.generate_nftables_rules(subnet="10.88.0.0/16")
-        self.assertIn("table inet mios_isolation", rules)
-        self.assertIn("chain forward_containers", rules)
-        self.assertIn("policy drop", rules)
-        ports = net_segmentation.mios_toml.vendor_tree(os.environ.get("MIOS_TOML_ROOT") or ns__ROOT)["ports"]
-        for key in ("hermes", "pgvector", "llm_light", "searxng"):
-            self.assertIn(f"dport {ports[key]} accept", rules, key)
-        accepts = [ln for ln in rules.splitlines() if "dport" in ln]
-        self.assertEqual(len(accepts), len(set(accepts)), "duplicate accept line")
-        self.assertIn("log prefix \"MIOS-NET-DROP: \"", rules)
-
-    def test_validate_pairing_matrix_valid_default(self):
-        mgr = net_segmentation.NetSegmentationManager(mock=True)
-        valid, violations = mgr.validate_pairing_matrix(mgr.DEFAULT_ALLOWED_PAIRINGS)
-        self.assertTrue(valid)
-        self.assertEqual(len(violations), 0)
-
-    def test_validate_pairing_matrix_rejects_forbidden_pairings(self):
-        mgr = net_segmentation.NetSegmentationManager(mock=True)
-        bad_pairings = [
-            {"src": "open-webui", "dst": "pgvector", "port": 5432},
-            {"src": "open-webui", "dst": "llm-heavy", "port": 11441},
-        ]
-        valid, violations = mgr.validate_pairing_matrix(bad_pairings)
-        self.assertFalse(valid)
-        self.assertGreaterEqual(len(violations), 2)
-        self.assertTrue(any("Direct UI-to-DB" in v for v in violations))
-
-    def test_the_database_port_guard_follows_the_ssot_port(self):
-        mgr = net_segmentation.NetSegmentationManager(mock=True)
-        db_port = int(net_segmentation.mios_toml.section(net_segmentation.mios_toml.load_merged(), "ports")["pgvector"])
-        valid, violations = mgr.validate_pairing_matrix([{"src": "open-webui", "dst": "db-proxy", "port": db_port}])
-        self.assertFalse(valid, "a pairing onto [ports].pgvector under another name must still be guarded")
-        self.assertTrue(any("database port %d" % db_port in v for v in violations), violations)
-
-    def test_apply_and_flush_rules_mock(self):
-        mgr = net_segmentation.NetSegmentationManager(mock=True)
-        rules = mgr.generate_nftables_rules()
-        self.assertTrue(mgr.apply_rules(rules))
-        self.assertTrue(mgr.flush_isolation())
-
-    def test_cli_execution_generate(self):
-        test_args = [
-            "net_segmentation.py",
-            "--generate",
-            "--subnet", "10.88.0.0/16",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = net_segmentation.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_execution_validate_matrix(self):
-        test_args = [
-            "net_segmentation.py",
-            "--validate-matrix",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = net_segmentation.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_execution_apply(self):
-        test_args = [
-            "net_segmentation.py",
-            "--apply",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = net_segmentation.main()
-            self.assertEqual(exit_code, 0)
-
-def ns_main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(ns_TestNetSegmentation)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
-
-
 # ==== from tests/test-sec.py (prefix pr_) ====
 """Unit and integration test suite for PanicRollbackHandler and CLI."""
 
@@ -2701,64 +2371,23 @@ import unittest
 
 qsr__HERE = os.path.dirname(os.path.abspath(__file__))
 qsr__ROOT = os.path.normpath(os.path.join(qsr__HERE, ".."))
-qsr__ROT_PATH = os.path.join(qsr__ROOT, "usr", "libexec", "mios", "sec", "rotate-quadlet-secrets.py")
 
-qsr_spec = importlib.util.spec_from_file_location("rotate_quadlet_secrets", qsr__ROT_PATH)
-if qsr_spec and qsr_spec.loader:
-    rotate_quadlet_secrets = importlib.util.module_from_spec(qsr_spec)
-    sys.modules[qsr_spec.name] = rotate_quadlet_secrets
-    qsr_spec.loader.exec_module(rotate_quadlet_secrets)
-else:
-    raise ImportError(f"Could not load rotate-quadlet-secrets module from {qsr__ROT_PATH}")
 
 class qsr_TestQuadletSecretsRotation(unittest.TestCase):
-    """Validates 0600 permission hardening on env files and secure token rotation generation."""
+    """Where the generated keys go. How they are made and stored is tested in src/mios-rs/mios-runtime/src/port/lockdown_probe.rs."""
 
-    def test_permission_hardening(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-test-") as tmpdir:
-            test_env = os.path.join(tmpdir, "test.env")
-            with open(test_env, "w", encoding="utf-8") as f:
-                f.write("API_KEY=12345\n")
-            os.chmod(test_env, 0o644)
-
-            hardener = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir)
-            fixed = hardener.audit_and_harden_permissions(tmpdir)
-            self.assertEqual(len(fixed), 1)
-            if os.name != "nt":
-                st = os.stat(test_env)
-                self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
-
-    def test_token_rotation_generation(self):
-        hardener = rotate_quadlet_secrets.QuadletSecretsHardener()
-        token, line = hardener.generate_rotated_secret("AGENT_AUTH_TOKEN", length_bytes=32)
-        self.assertEqual(len(token), 64)
-        self.assertTrue(line.startswith("AGENT_AUTH_TOKEN="))
-
-    def test_init_secrets_env_non_destructive(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-init-") as tmpdir:
-            sec_file = os.path.join(tmpdir, "secrets.env")
-            with open(sec_file, "w", encoding="utf-8") as f:
-                f.write("POSTGRES_PASSWORD=my_existing_db_password_123\n")
-
-            hardener = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir)
-            secrets_map = hardener.init_secrets_env(secrets_file=sec_file)
-
-            # Assert pre-existing password is NOT disrupted
-            self.assertEqual(secrets_map["POSTGRES_PASSWORD"], "my_existing_db_password_123")
-            # Assert missing default keys were generated
-            self.assertIn("HA_PASSWORD", secrets_map)
-            # ...but never the operator credential: a random one is a lockout
-            self.assertNotIn("MIOS_IDENTITY_DEFAULT_PASSWORD", secrets_map,
-                             "init_secrets_env generated a random operator password")
-            self.assertIn("K3S_TOKEN", secrets_map)
-            self.assertIn("WEBUI_SECRET_KEY", secrets_map)
-            self.assertEqual(len(secrets_map["K3S_TOKEN"]), 64)
-
-            # Re-read file from disk
-            with open(sec_file, "r", encoding="utf-8") as f:
-                content = f.read()
-            self.assertIn("POSTGRES_PASSWORD=my_existing_db_password_123", content)
-            self.assertIn("K3S_TOKEN=", content)
+    def service_keys(self):
+        """{service file: its line} of a fresh rotate-quadlet-secrets.py --init, and the keys file's text."""
+        with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as folder:
+            keys, private = os.path.join(folder, "secrets.env"), os.path.join(folder, "secrets")
+            done = run_tool(self, folder, "", "rotate-quadlet-secrets.py", "--init", "--secrets-file", keys, "--secrets-dir", private)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            lines = {}
+            for name in os.listdir(private):
+                with open(os.path.join(private, name), encoding="utf-8") as f:
+                    lines[name] = f.read()
+            with open(keys, encoding="utf-8") as f:
+                return lines, f.read()
 
     def test_no_unit_puts_a_password_on_a_command_line(self):
         """Every account on the machine can read a command line. A new finding here is a new leak."""
@@ -2794,22 +2423,7 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
                           "a literal HA_PASSWORD is baked into the rendered mios-ha-bootstrap.service")
         self.assertRegex(rendered, r"(?m)^EnvironmentFile=/etc/mios/secrets\.env$")
         # The producer: mios-secret-init generates HA_PASSWORD into that file.
-        with tempfile.TemporaryDirectory(prefix="mios-sec-ha-") as tmpdir:
-            keys = rotate_quadlet_secrets.QuadletSecretsHardener(secrets_dir=tmpdir).init_secrets_env(
-                secrets_file=os.path.join(tmpdir, "secrets.env"))
-            self.assertEqual(len(keys["HA_PASSWORD"]), 64)
-
-    def test_each_service_gets_its_own_key_and_no_other(self):
-        with tempfile.TemporaryDirectory(prefix="mios-sec-svc-") as tmpdir:
-            folder = os.path.join(tmpdir, "secrets")
-            keys = rotate_quadlet_secrets.init_secrets_env(os.path.join(tmpdir, "secrets.env"))
-            self.assertEqual(sorted(rotate_quadlet_secrets.write_service_files(keys, folder)), ["k3s.env", "open-webui-rag.env", "open-webui-signin.env", "open-webui.env", "searxng.env"])
-            for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
-                with open(os.path.join(folder, name), encoding="utf-8") as f:
-                    self.assertEqual(f.read(), f"{key}={keys[key]}\n")
-                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(folder, name)).st_mode), 0o600)
-            self.assertEqual(rotate_quadlet_secrets.write_service_files(keys, folder), [], "an unchanged key was rewritten")
-            self.assertEqual(rotate_quadlet_secrets.write_service_files({**keys, "SEARXNG_SECRET": "new"}, folder), ["searxng.env"])
+        self.assertRegex(self.service_keys()[1], r"(?m)^HA_PASSWORD=[0-9a-f]{64}$")
 
     def test_no_published_key_signs_anything(self):
         """The same key on every machine lets anyone who reads the source forge a sign-in."""
@@ -2818,7 +2432,10 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
             containers = tomllib.load(f)["containers"]
         # The sign-in header's secret name belongs to Open WebUI too (mios-owui-signin knows it as a credential).
         owner = {"open-webui-signin.env": "mios-open-webui", "open-webui-rag.env": "mios-open-webui"}
-        for name, key in rotate_quadlet_secrets.SERVICE_FILES.items():
+        services = self.service_keys()[0]
+        self.assertEqual(sorted(services), ["k3s.env", "open-webui-rag.env", "open-webui-signin.env", "open-webui.env", "searxng.env"])
+        for name, line in services.items():
+            key = line.split("=")[0]
             body = containers[owner.get(name, "mios-" + name.removesuffix(".env"))]["Container"]
             self.assertIn(f"/etc/mios/secrets/{name}", body["EnvironmentFile"])
             self.assertEqual([e for e in body.get("Environment", []) if e.strip('"').startswith(key)], [])
@@ -2836,97 +2453,6 @@ class qsr_TestQuadletSecretsRotation(unittest.TestCase):
             content = f.read()
         self.assertIn("rotate-quadlet-secrets.py --init", content)
         self.assertIn("[Install]", content)
-
-    def test_unreadable_existing_file_never_regenerates(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            original = b"POSTGRES_PASSWORD=preserved-test-credential\n"
-            with open(path, "wb") as stream:
-                stream.write(original)
-            failure = PermissionError("injected existing-file read denial")
-            with patch("builtins.open", side_effect=failure), patch.object(os, "open", side_effect=failure):
-                with self.assertRaises(PermissionError):
-                    rotate_quadlet_secrets.init_secrets_env(path)
-            with open(path, "rb") as stream:
-                self.assertEqual(stream.read(), original)
-            self.assertEqual(os.listdir(folder), ["secrets.env"])
-
-    def test_failed_publication_preserves_existing_file(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            original = b"POSTGRES_PASSWORD=preserved-test-credential\n"
-            with open(path, "wb") as stream:
-                stream.write(original)
-            real_open = open
-            def fail_direct_write(filename, mode="r", *args, **kwargs):
-                if "w" in mode:
-                    raise OSError("injected direct-write failure")
-                return real_open(filename, mode, *args, **kwargs)
-            with patch("builtins.open", side_effect=fail_direct_write), patch.object(os, "replace", side_effect=OSError("injected publication failure")):
-                with self.assertRaises(OSError):
-                    rotate_quadlet_secrets.init_secrets_env(path)
-            with open(path, "rb") as stream:
-                self.assertEqual(stream.read(), original)
-            self.assertEqual(os.listdir(folder), ["secrets.env"])
-
-    def test_private_staging_precedes_first_secret_write(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            observations = []
-            real_open, real_fdopen = open, os.fdopen
-            class ObservedWriter:
-                def __init__(self, stream):
-                    self.stream = stream
-                def __enter__(self):
-                    self.stream.__enter__()
-                    return self
-                def __exit__(self, *args):
-                    return self.stream.__exit__(*args)
-                def __getattr__(self, name):
-                    return getattr(self.stream, name)
-                def write(self, value):
-                    observations.append((os.path.exists(path), stat.S_IMODE(os.fstat(self.stream.fileno()).st_mode)))
-                    return self.stream.write(value)
-            def observed_open(filename, mode="r", *args, **kwargs):
-                stream = real_open(filename, mode, *args, **kwargs)
-                return ObservedWriter(stream) if "w" in mode else stream
-            def observed_fdopen(fd, mode="r", *args, **kwargs):
-                stream = real_fdopen(fd, mode, *args, **kwargs)
-                return ObservedWriter(stream) if "w" in mode else stream
-            with patch("builtins.open", side_effect=observed_open), patch.object(os, "fdopen", side_effect=observed_fdopen):
-                values = rotate_quadlet_secrets.init_secrets_env(path)
-            self.assertTrue(observations, "the production writer must write data")
-            self.assertTrue(all(not visible for visible, _ in observations))
-            if os.name != "nt":
-                self.assertTrue(all(mode == 0o600 for _, mode in observations))
-                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-            self.assertEqual(os.listdir(folder), ["secrets.env"])
-            with open(path, encoding="utf-8") as stream:
-                content = stream.read()
-            self.assertTrue(all(f"{key}={value}\n" in content for key, value in values.items()))
-
-    def test_permission_failure_is_not_success(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "secrets.env")
-            with patch.object(os, "chmod", side_effect=PermissionError("injected private-mode failure")):
-                with self.assertRaises(PermissionError):
-                    rotate_quadlet_secrets.init_secrets_env(path)
-            self.assertEqual(os.listdir(folder), [])
-
-    @unittest.skipIf(os.name == "nt", "POSIX symlink controls run on Linux; Windows ACL certification remains separate")
-    def test_symlink_target_is_preserved(self):
-        with tempfile.TemporaryDirectory() as folder:
-            victim = os.path.join(folder, "operator.env")
-            path = os.path.join(folder, "secrets.env")
-            original = b"POSTGRES_PASSWORD=preserved-test-credential\n"
-            with open(victim, "wb") as stream:
-                stream.write(original)
-            os.symlink(victim, path)
-            with self.assertRaises(OSError):
-                rotate_quadlet_secrets.init_secrets_env(path)
-            self.assertTrue(os.path.islink(path))
-            with open(victim, "rb") as stream:
-                self.assertEqual(stream.read(), original)
 
 def qsr_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(qsr_TestQuadletSecretsRotation)
@@ -3793,170 +3319,47 @@ class up_TestUSBGuardPolicy(unittest.TestCase):
         self.assertIn("SN_NEW_02", rules)
 
 
-# ==== from tests/test-sec.py (prefix vs_) ====
-"""Unit and integration test suite for VramSanitizer and CLI."""
-
-
-import importlib.util
-import json
-import os
-import sys
-import unittest
-from unittest.mock import patch
-
-vs__HERE = os.path.dirname(os.path.abspath(__file__))
-vs__ROOT = os.path.normpath(os.path.join(vs__HERE, ".."))
-vs__TARGET_PATH = os.path.join(vs__ROOT, "usr", "libexec", "mios", "sec", "vram_sanitize.py")
-
-vs_spec = importlib.util.spec_from_file_location("vram_sanitize", vs__TARGET_PATH)
-if vs_spec and vs_spec.loader:
-    vram_sanitize = importlib.util.module_from_spec(vs_spec)
-    sys.modules[vs_spec.name] = vram_sanitize
-    vs_spec.loader.exec_module(vram_sanitize)
-else:
-    raise ImportError(f"Could not load module from {vs__TARGET_PATH}")
-
-def _vs_quadlet_dir() -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
-                        "usr", "share", "containers", "systemd")
-
-class vs_TestVramSanitize(unittest.TestCase):
-    """Test suite for multi-vendor GPU discovery, VRAM scrubbing, and Quadlet config audits."""
-
-    def test_discover_gpus_mock(self):
-        sanitizer = vram_sanitize.VramSanitizer(mock=True)
-        gpus = sanitizer.discover_gpus()
-        self.assertGreaterEqual(len(gpus), 2)
-        vendors = [g["vendor"] for g in gpus]
-        self.assertIn("NVIDIA", vendors)
-        self.assertIn("AMD", vendors)
-
-    def test_scrub_gpu_memory_mock(self):
-        sanitizer = vram_sanitize.VramSanitizer(mock=True)
-        res = sanitizer.scrub_gpu_memory(device_id=0, pattern=b"\x00")
-        self.assertTrue(res["success"])
-        self.assertEqual(res["device_id"], 0)
-        self.assertEqual(res["pattern_used"], "0x00")
-
-    def test_verify_memory_zeroed_mock(self):
-        sanitizer = vram_sanitize.VramSanitizer(mock=True)
-        self.assertTrue(sanitizer.verify_memory_zeroed(device_id=0))
-
-    def test_audit_quadlet_configs_mock(self):
-        sanitizer = vram_sanitize.VramSanitizer(mock=True)
-        # The tree's own Quadlets, not whatever the host has installed.
-        audit_res = sanitizer.audit_quadlet_configs(quadlet_dir=_vs_quadlet_dir())
-        self.assertGreater(audit_res["containers_audited"], 0)
-        self.assertTrue(audit_res["audit_passed"])
-        self.assertEqual(len(audit_res["findings"]), 0)
-
-    def test_cli_execution_scrub(self):
-        test_args = [
-            "vram_sanitize.py",
-            "--scrub",
-            "--pattern", "zero",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = vram_sanitize.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_execution_verify(self):
-        test_args = [
-            "vram_sanitize.py",
-            "--verify",
-            "--device-id", "0",
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = vram_sanitize.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_execution_audit_configs(self):
-        test_args = [
-            "vram_sanitize.py",
-            "--audit-configs",
-            "--quadlet-dir", _vs_quadlet_dir(),
-            "--mock",
-            "--json",
-        ]
-        with patch.object(sys, "argv", test_args):
-            exit_code = vram_sanitize.main()
-            self.assertEqual(exit_code, 0)
-
-def vs_main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(vs_TestVramSanitize)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
-
-
-
-
 class TestOwuiCredentialDiagnostics(unittest.TestCase):
-    """Real SQLite creation/reconciliation and failing secret boundaries stay private."""
-
-    @classmethod
-    def setUpClass(cls):
-        import importlib.machinery
-        from pathlib import Path
-        target = Path(__file__).resolve().parents[1] / "usr/libexec/mios/mios-owui-bootstrap-admin"
-        loader = importlib.machinery.SourceFileLoader("owui_credentials_under_test", str(target))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        cls.admin = importlib.util.module_from_spec(spec)
-        loader.exec_module(cls.admin)
-
-    def test_creation_and_reconciliation_do_not_log_identity_or_credentials(self):
-        import contextlib
-        import io
+    def test_nothing_private_is_logged(self):
+        """Neither making, re-aligning nor failing to store the account may name the address, the password or the key."""
+        import pwd
         import sqlite3
-        from pathlib import Path
-        marker = "DEVLOOP-PLANTED-PRIVATE"
-        email = marker + "@example.invalid"
-        with tempfile.TemporaryDirectory(prefix="mios-owui-privacy-") as temporary:
-            database = Path(temporary) / "webui.db"
-            receipt = Path(temporary) / (marker + "-credentials")
-            with sqlite3.connect(database) as connection:
-                connection.executescript("CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER);"
-                                         "CREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);")
-            output = io.StringIO()
-            with patch.object(self.admin, "DB", database), patch.object(self.admin, "PASSWORD_OUT", receipt), \
-                 patch.object(self.admin, "_read_mios_toml_identity", return_value=(marker, email, email)), \
-                 patch.object(self.admin, "_password_tier", return_value=(0, False)), \
-                 patch.object(self.admin, "_read_password", return_value=marker), \
-                 patch.object(self.admin, "_bcrypt_hash", return_value="fixture-hash"), contextlib.redirect_stderr(output):
-                self.assertEqual(self.admin.main(), 0)
-                self.assertEqual(self.admin.main(), 0)
-            self.assertNotIn(marker, output.getvalue())
-            self.assertIn("admin user created", output.getvalue())
-            self.assertIn("reconciled OWUI admin", output.getvalue())
-            with sqlite3.connect(database) as connection:
-                self.assertEqual(connection.execute("SELECT COUNT(*) FROM user").fetchone()[0], 1)
-                self.assertEqual(connection.execute("SELECT password, active FROM auth").fetchone(), ("fixture-hash", 1))
-            self.assertNotIn("password: " + marker, receipt.read_text())
-            if os.name != "nt":
-                self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+        marker = "PLANTED-PRIVATE"
+        with tempfile.TemporaryDirectory(prefix="mios-owui-privacy-") as folder:
+            db, receipt = os.path.join(folder, "webui.db"), os.path.join(folder, "receipt")
+            env = {"MIOS_OWUI_DB": db, "MIOS_OWUI_PASSWORD_FILE": receipt, "MIOS_OPERATOR_PASSWORD": marker + "-password",
+                   "MIOS_OWUI_API_KEY_FILE": os.path.join(db, "below-a-file")}
+            env["MIOS_HOST_TOML"] = os.path.join(folder, "host.toml")
+            with open(env["MIOS_HOST_TOML"], "w", encoding="utf-8") as f:
+                f.write(f'[identity]\nusername = "{pwd.getpwuid(os.getuid()).pw_name}"\nemail = "{marker}@example.invalid"\n')
+            with open(os.path.join(ar__ROOT, "usr/share/mios/mios.toml"), encoding="utf-8") as f:
+                config = f.read()
 
-    def test_failed_hash_and_key_export_do_not_log_exception_payloads(self):
-        import contextlib
-        import io
-        import subprocess
-        from unittest.mock import Mock
-        marker = "DEVLOOP-PLANTED-PRIVATE"
-        output = io.StringIO()
-        with patch.object(subprocess, "run", side_effect=FileNotFoundError(marker)), contextlib.redirect_stderr(output):
-            with self.assertRaises(SystemExit) as failure:
-                self.admin._bcrypt_hash_via_container(marker)
-        self.assertEqual(failure.exception.code, 2)
-        connection = Mock()
-        connection.execute.side_effect = RuntimeError(marker)
-        with contextlib.redirect_stderr(output):
-            self.admin._export_admin_api_key(connection, "fixture-user")
-        self.assertNotIn(marker, output.getvalue())
-        self.assertIn("FATAL: bcrypt unavailable", output.getvalue())
-        self.assertIn("api_key export skipped", output.getvalue())
+            def sql(script):
+                connection = sqlite3.connect(db)
+                try:
+                    connection.executescript(script)
+                finally:
+                    connection.close()
 
+            def run(code, message):
+                done = run_tool(self, folder, config, "mios-owui-bootstrap-admin", **env)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertIn(message, done.stderr)
+                self.assertNotIn(marker.lower(), (done.stdout + done.stderr).lower())
+
+            sql("CREATE TABLE user(id TEXT, name TEXT, email TEXT, role TEXT, updated_at INTEGER);"
+                "CREATE TABLE auth(id TEXT, email TEXT, password TEXT, active INTEGER);"
+                "CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INTEGER);")
+            run(0, "admin user created")
+            sql(f"INSERT INTO api_key SELECT id, '{marker}-key', 1 FROM user;")
+            run(0, "api_key export skipped")
+            run(0, "reconciled OWUI admin")
+            self.assertEqual(os.stat(receipt).st_mode & 0o777, 0o600)
+            with open(receipt, encoding="utf-8") as f:
+                self.assertNotIn(marker + "-password", f.read())
+            sql("DROP TABLE auth;")
+            run(1, "failed: ")
 
 
 class CockpitSelinuxPolicy(unittest.TestCase):

@@ -135,13 +135,17 @@ const SYSCALLS: &[(&str, u32, bool)] = &[
     ("name_to_handle_at", 303, true),
 ];
 
-/// The classic BPF program: a wrong architecture and every denied number jump to the last instruction.
+/// x32 calls carry the x86_64 architecture and this bit in their number.
+const X32_BIT: u32 = 0x4000_0000;
+
+/// The classic BPF program: a wrong architecture, an x32 call and every denied number jump to the last instruction.
 fn seccomp_program(denied: &[u32], kill: bool) -> Vec<u8> {
     let count = denied.len() as u8;
     let mut program = vec![
         (0x20u16, 0, 0, 4),
-        (0x15, 0, count + 1, AUDIT_ARCH_X86_64),
+        (0x15, 0, count + 3, AUDIT_ARCH_X86_64),
         (0x20, 0, 0, 0),
+        (0x35, count + 1, 0, X32_BIT),
     ];
     program.extend(
         (0..count)
@@ -859,8 +863,9 @@ mod tests {
         // Captured from the Python generator for mount and ptrace.
         let expected = [
             [0x20, 0, 0, 0, 4, 0, 0, 0],
-            [0x15, 0, 0, 3, 0x3e, 0, 0, 0xc0],
+            [0x15, 0, 0, 5, 0x3e, 0, 0, 0xc0],
             [0x20, 0, 0, 0, 0, 0, 0, 0],
+            [0x35, 0, 3, 0, 0, 0, 0, 0x40],
             [0x15, 0, 2, 0, 101, 0, 0, 0],
             [0x15, 0, 1, 0, 165, 0, 0, 0],
             [6, 0, 0, 0, 0, 0, 0xff, 0x7f],

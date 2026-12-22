@@ -16,13 +16,7 @@ SCAN = ("usr/libexec/mios", "usr/lib/mios", "automation", "tools")
 SKIP_DIRS = {"__pycache__", "target", "node_modules"}
 
 PY_COPIES = {            # helper name -> the scripts that used to define their own
-    "_kb_embed": ["usr/libexec/mios/mios-knowledge-search"],
-    "_pg_rows": ["usr/libexec/mios/mios-skills", "usr/libexec/mios/mios-viking"],
-    "_admin_user_id": ["usr/libexec/mios/mios-knowledge-add",
-                       "usr/libexec/mios/mios-owui-install-computer-use",
-                       "usr/libexec/mios/mios-owui-apply-knowledge"],
-    "_extract_artifact_text": ["usr/libexec/mios/mios-a2a-delegate", "usr/libexec/mios/mios-handoff",
-                               "usr/libexec/mios/mios-a2a-test"],
+    "_extract_artifact_text": ["usr/libexec/mios/mios-a2a-test"],
     "load_cfg": ["usr/libexec/mios/mios-finetune", "usr/libexec/mios/mios-finetune-dataset"],
     "su_port_keys": ["tools/check-runtime.py"],
     "pb_port_keys": ["tools/check-ssot.py"],
@@ -176,11 +170,11 @@ class SharedHelpersTest(unittest.TestCase):
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
                     shutil.copy(os.path.join(ROOT, rel), dst)
             self.assertEqual(audit(d), [])
-            plant = os.path.join(d, "usr/libexec/mios/mios-skills")
+            plant = os.path.join(d, "usr/libexec/mios/mios-finetune")
             with open(plant, "a") as f:
-                f.write("\ndef _pg_rows():\n    return []\n")
-            self.assertTrue(any("mios-skills" in p and "_pg_rows" in p for p in audit(d)))
-            shutil.copy(os.path.join(ROOT, "usr/libexec/mios/mios-skills"), plant)
+                f.write("\ndef load_cfg():\n    return {}\n")
+            self.assertTrue(any("mios-finetune:" in p and "load_cfg" in p for p in audit(d)))
+            shutil.copy(os.path.join(ROOT, "usr/libexec/mios/mios-finetune"), plant)
             plant = os.path.join(d, "usr/libexec/mios/mios-flatpak-init")
             with open(plant, "a") as f:
                 f.write("\n_toml_get() { echo x; }\n")

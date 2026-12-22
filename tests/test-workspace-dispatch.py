@@ -20,7 +20,7 @@ from unittest.mock import Mock, patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 os.environ.setdefault("MIOS_TOML_ROOT", str(ROOT))
-DISPATCH = [str(ROOT/"tools/lib/miosd.sh"), "mios-workspace-dispatch"]
+DISPATCH = [str(ROOT/"tools/lib/native.sh"), "mios-agent-relay", "run", "mios-workspace-dispatch"]
 cfg = tomllib.loads((ROOT/"usr/share/mios/mios.toml").read_text(encoding="utf-8"))
 
 sys.path.insert(0, str(ROOT/"usr/lib/mios"))

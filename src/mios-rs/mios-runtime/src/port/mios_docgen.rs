@@ -90,7 +90,11 @@ fn cfg_text(key: &str, default: &str) -> String {
 }
 
 fn cfg_int(key: &str, default: i64) -> i64 {
-    match cfg(key) {
+    integer(cfg(key), default)
+}
+
+fn integer(value: Option<Value>, default: i64) -> i64 {
+    match value {
         Some(Value::Integer(n)) => n,
         Some(Value::Float(n)) => n as i64,
         Some(Value::Boolean(on)) => on.into(),
@@ -100,7 +104,11 @@ fn cfg_int(key: &str, default: i64) -> i64 {
 }
 
 fn enabled() -> bool {
-    let text = cfg_text("enable", "false").trim().to_lowercase();
+    truthy(&cfg_text("enable", "false"))
+}
+
+fn truthy(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
     ["1", "true", "yes", "on"].contains(&text.as_str())
 }
 
@@ -222,17 +230,22 @@ fn make_parent(out: &Path) -> Result<(), String> {
     })
 }
 
-fn soffice(src: &Path, out: &Path, target: &str) -> Result<(), String> {
-    let program = which(&cfg_text("soffice", "soffice"))
-        .ok_or("LibreOffice (soffice) not installed -- add [packages.docgen]")?;
-    let filter = match target {
+/// The export filter LibreOffice needs for `target`.
+fn soffice_filter(target: &str) -> &str {
+    match target {
         "xlsx" => "xlsx:Calc MS Excel 2007 XML",
         "ods" => "ods:calc8",
         "docx" => "docx:MS Word 2007 XML",
         "pptx" => "pptx:Impress MS PowerPoint 2007 XML",
         "csv" => "csv:Text - txt - csv (StarCalc)",
         other => other,
-    };
+    }
+}
+
+fn soffice(src: &Path, out: &Path, target: &str) -> Result<(), String> {
+    let program = which(&cfg_text("soffice", "soffice"))
+        .ok_or("LibreOffice (soffice) not installed -- add [packages.docgen]")?;
+    let filter = soffice_filter(target);
     let failed = |e: std::io::Error| format!("{}: {e}", out.display());
     let work = temporary(|dir| {
         tempfile::Builder::new()
@@ -553,7 +566,15 @@ mod tests {
     #[test]
     fn formats_and_paths_match_python() {
         for (path, format) in [
+            ("/tmp/x.docx", "docx"),
             ("/tmp/x.PPTX", "pptx"),
+            ("/a/b.xlsx", "xlsx"),
+            ("/x.md", "markdown"),
+            ("/x.markdown", "markdown"),
+            ("/x.csv", "csv"),
+            ("/x.pdf", "pdf"),
+            ("/x.html", "html"),
+            ("/x.htm", "html"),
             ("/x.txt", "plain"),
             ("/x.unknown", ""),
             (".docx", ""),
@@ -566,7 +587,48 @@ mod tests {
     }
 
     #[test]
+    fn settings_are_read_as_python_reads_them() {
+        for on in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(truthy(on), "{on}");
+        }
+        for off in ["0", "false", "no", "off", "", "None"] {
+            assert!(!truthy(off), "{off}");
+        }
+        assert!(truthy(&Value::Boolean(true).to_string()));
+        assert!(!truthy(&Value::Boolean(false).to_string()));
+        assert_eq!(integer(Some("42".into()), 0), 42);
+        assert_eq!(integer(Some("nope".into()), 7), 7);
+        assert_eq!(integer(None, 9), 9);
+    }
+
+    #[test]
+    fn each_target_has_a_backend_and_a_filter() {
+        for target in ["pptx", "docx", "pdf"] {
+            assert!(PANDOC_TARGETS.contains(&target), "{target}");
+        }
+        assert!(SOFFICE_TARGETS.contains(&"xlsx") && !PANDOC_TARGETS.contains(&"xlsx"));
+        for (target, filter) in [
+            ("xlsx", "xlsx:Calc MS Excel 2007 XML"),
+            ("docx", "docx:MS Word 2007 XML"),
+            ("pptx", "pptx:Impress MS PowerPoint 2007 XML"),
+            ("ods", "ods:calc8"),
+            ("csv", "csv:Text - txt - csv (StarCalc)"),
+            ("html", "html"),
+            ("pdf", "pdf"),
+        ] {
+            assert_eq!(soffice_filter(target), filter);
+        }
+    }
+
+    #[test]
     fn answers_print_as_python_prints_them() {
+        assert_eq!(
+            render(Ok(vec![
+                ("output", text("/tmp/x.docx")),
+                ("target", text("docx"))
+            ])),
+            r#"{"ok": true, "prog": "mios-docgen", "output": "/tmp/x.docx", "target": "docx"}"#
+        );
         assert_eq!(
             render(Err(("é".into(), vec![("target", text("pdf"))]))),
             r#"{"ok": false, "prog": "mios-docgen", "error": "\u00e9", "target": "pdf"}"#
@@ -602,14 +664,33 @@ mod tests {
             let options = Options(vec![("--content", content.into())]);
             render(build("/no/such/x.qq", &options))
         };
-        // SAFETY: no other test reads or sets these two variables.
+        let refused = r#"{"ok": false, "prog": "mios-docgen", "error": "#;
+        // SAFETY: no other test reads or sets these variables.
         unsafe {
             std::env::set_var("MIOS_DOCGEN_ENABLE", "0");
             std::env::set_var("MIOS_DOCGEN_MAX_BYTES", "3");
+            std::env::set_var("MIOS_DOCGEN_PANDOC", "/bin/sh");
+            std::env::set_var("MIOS_DOCGEN_SOFFICE", "/no/such/soffice");
         }
+        assert!(!enabled());
+        assert!(ask("abc").starts_with(refused));
+        assert_eq!(main(&args(&["convert", "/tmp/in.md", "/tmp/out.docx"])), 0);
+        assert_eq!(main(&args(&["build", "/tmp/out.docx"])), 0);
         assert!(ask("abc").contains("mios-docgen disabled"));
         assert!(render(convert("/etc/passwd", "x.pdf", "")).contains("mios-docgen disabled"));
         unsafe { std::env::set_var("MIOS_DOCGEN_ENABLE", "1") };
+        assert!(enabled());
+        let probe = render(formats());
+        assert!(probe.contains(r#""enabled": true, "pandoc": true, "soffice": false"#));
+        assert!(probe.contains(r#""pandoc_targets": ["docx", "html""#));
+        let gone = render(convert("/no/such/input.md", "/tmp/o.docx", ""));
+        assert!(gone.starts_with(refused) && gone.contains("input not found: /no/such/input.md"));
+        assert_eq!(
+            main(&args(&["convert", "/no/such/input.md", "/tmp/o.docx"])),
+            0
+        );
+        let empty = render(build("/tmp/o.docx", &Options::default()));
+        assert!(empty.starts_with(refused) && empty.contains("--content-file"));
         assert!(ask("abc").contains("cannot determine output format"));
         assert!(ask("ab\u{e9}").contains("content exceeds max_bytes (3)"));
         assert!(render(convert("/etc/passwd", "x.pdf", "")).contains("input exceeds max_bytes (3)"));

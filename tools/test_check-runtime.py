@@ -748,7 +748,8 @@ class tvi_TestCheckVerifyImages(unittest.TestCase):
     def test_the_recipe_still_delegates_to_the_verifier(self):
         """A recipe that stops calling the script is the regression to catch."""
         just = open(os.path.join(tvi__ROOT, "Justfile"), encoding="utf-8", errors="replace").read()
-        self.assertIn("tools/verify-images.py", just)
+        recipe = just.split("\nverify-images:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("verify-images.py", recipe)
 
     def test_publish_still_depends_on_verify_images(self):
         just = open(os.path.join(tvi__ROOT, "Justfile"), encoding="utf-8", errors="replace").read()

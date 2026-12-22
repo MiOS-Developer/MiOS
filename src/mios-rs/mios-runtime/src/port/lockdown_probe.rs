@@ -462,4 +462,33 @@ mod tests {
             assert!(call(args).is_err());
         }
     }
+
+    #[test]
+    fn from_test_sec() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("secrets");
+        // A changed key replaces its own service's file only.
+        let mut keys = init(&home.path().join("s.env")).unwrap();
+        assert!(!keys.iter().any(|row| row.0.contains("IDENTITY")));
+        write_service_files(&keys, &folder).unwrap();
+        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+        let before = SERVICE_FILES.map(|(name, _)| read(name));
+        set(&mut keys, "SEARXNG_SECRET", "new".into());
+        write_service_files(&keys, &folder).unwrap();
+        for ((name, _), old) in SERVICE_FILES.iter().zip(&before) {
+            assert_eq!(read(name) != *old, *name == "searxng.env", "{name}");
+        }
+        assert_eq!(read("searxng.env"), "SEARXNG_SECRET=new\n");
+
+        // A key that cannot be put in place leaves what was there, and no draft.
+        let taken = home.path().join("taken");
+        fs::create_dir_all(taken.join("kept")).unwrap();
+        assert!(publish(&taken, "SECRET=1\n").is_err());
+        assert!(taken.join("kept").is_dir());
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
+
+        let made: std::collections::HashSet<_> =
+            (0..1000).map(|_| random_hex(32).unwrap()).collect();
+        assert_eq!(made.len(), 1000);
+    }
 }

@@ -75,7 +75,7 @@ class TestBackupRemote(ToolTest):
         """A PATH holding what the launcher needs, no transport, and `zstd` as the encoder's script."""
         tools = self.path("bin")
         os.mkdir(tools)
-        for name in ("bash", "sh", "dirname", "grep", "cat", "tail"):
+        for name in ("bash", "sh", "dirname", "find", "grep", "cat", "tail"):
             os.symlink(shutil.which(name), os.path.join(tools, name))
         if zstd:
             write(os.path.join(tools, "zstd"), f"#!/bin/sh\n{zstd}\n".encode())

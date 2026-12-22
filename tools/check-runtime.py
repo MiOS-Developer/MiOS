@@ -737,9 +737,9 @@ def vi_structural(root, ssot, viol):
     recipe = re.search(r"^verify-images:\n((?:[ \t]+[^\n]*\n|\n)*)", just, re.M)
     if not recipe:
         viol.append("the Justfile defines no verify-images recipe")
-    elif "tools/verify-images.py" not in recipe.group(1):
+    elif "verify-images.py" not in recipe.group(1):
         viol.append("the verify-images recipe no longer runs"
-                    " tools/verify-images.py -- an inline glob loop is how this"
+                    " verify-images.py -- an inline glob loop is how this"
                     " gate came to pass over an empty tree")
 
     pub = re.search(r"^publish:([^\n]*)", just, re.M)

@@ -312,8 +312,8 @@ fn wiring(root: &Path, ssot: &toml::Value) -> Result<Vec<String>, String> {
     let mut findings = Vec::new();
     match first(r"(?m)^verify-images:\n((?:[ \t]+[^\n]*\n|\n)*)")? {
         None => findings.push("the Justfile defines no verify-images recipe".to_owned()),
-        Some(recipe) if !recipe.contains("tools/verify-images.py") => findings.push(
-            "the verify-images recipe no longer runs tools/verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree".to_owned(),
+        Some(recipe) if !recipe.contains("verify-images.py") => findings.push(
+            "the verify-images recipe no longer runs verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree".to_owned(),
         ),
         Some(_) => {}
     }
@@ -490,7 +490,7 @@ mod tests {
         let just = JUST.replace("@python3 ./tools/verify-images.py", "@true");
         assert_eq!(
             check(&tree(&just, "")).findings,
-            ["the verify-images recipe no longer runs tools/verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree"]
+            ["the verify-images recipe no longer runs verify-images.py -- an inline glob loop is how this gate came to pass over an empty tree"]
         );
     }
 

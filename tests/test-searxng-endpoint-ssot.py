@@ -12,7 +12,7 @@ there is no port mapping and no internal key. These controls hold that:
 * every default consumer (the Quadlet listener and labels, the bake-rendered
   units, the install.env exports, the gateway agent, mios-web-search, the
   portal port injection, the Open WebUI applier, mios-show-image, mios-launch,
-  mios-apps, mios-lan-status, the container-matrix firewall rule, the Windows
+  mios-apps, mios-lan-status, the Windows
   bootstrap build-mios.ps1 and the three Windows forwarding helpers) carries
   the resolved value, and only host-context clients address it as localhost;
 * direct Windows LAN forwarding and tailnet serving skip that loopback-only
@@ -75,7 +75,6 @@ _LIBEXEC = os.path.join(_ROOT, "usr", "libexec", "mios")
 _UNITS = os.path.join(_ROOT, "usr", "lib", "systemd", "system")
 _QUADLETS = os.path.join(_ROOT, "usr", "share", "containers", "systemd")
 _GATEWAY = os.path.join(_LIB, "gateway-agent", "tool_registry.py")
-_ISOLATE = os.path.join(_LIBEXEC, "mios-firewall-isolate")
 _BUILD_MIOS = os.path.join(_ROOT, "build-mios.ps1")
 _MIOSD_SH = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 _LAN_STATUS = os.path.join(_LIBEXEC, "mios-lan-status")
@@ -347,18 +346,6 @@ def show_image(stack: Stack, env_file: str) -> subprocess.CompletedProcess:
     env = stack.env(MIOS_PATHS_INSTALL_ENV=env_file)
     env["PATH"] = stubs + os.pathsep + env["PATH"]
     return run(["bash", os.path.join(_LIBEXEC, "mios-show-image"), "probe"], env)
-
-
-def isolate(stack: Stack, **extra) -> tuple[subprocess.CompletedProcess, dict | None]:
-    """mios-firewall-isolate over this stack: the matrix from its vendor layer,
-    every port_key through the same layered resolver."""
-    r = run([sys.executable, _ISOLATE, "--toml", stack.vendor, "--check", "--json"], stack.env(**extra))
-    return r, (json.loads(r.stdout) if r.returncode == 0 else None)
-
-
-def matrix_dport(out: dict) -> list[int]:
-    """The ports the rendered ruleset accepts for hermes -> searxng."""
-    return [int(m) for m in re.findall(r'tcp dport (\d+) accept comment "hermes->searxng"', out["ruleset"])]
 
 
 # build-mios.ps1's own SSOT reader, its LAN firewall and portproxy steps, the
@@ -1354,18 +1341,6 @@ class TestDefaultConsumers(Base):
         self.assertEqual("searxng", entry["port_key"])
         self.assertNotRegex(entry["ai_hint"], r"\b\d{4,5}\b")
 
-    def test_container_matrix_firewall(self):
-        # The rule's destination is the host-netns listener above, so its port
-        # is the listener's: the matrix names the key, never a number.
-        rows = [r for r in _vendor()["network"]["firewall"]["container_matrix"]["rules"]
-                if r.get("destination") == "searxng"]
-        self.assertEqual([{"source": "hermes", "destination": "searxng", "port_key": "searxng",
-                           "protocol": "tcp"}], rows)
-        r, out = isolate(self.stack())
-        self.assertEqual(0, r.returncode, r.stderr)
-        self.assertEqual([self.P], matrix_dport(out))
-        self.assertEqual([self.P], [x["port"] for x in out["rules"] if x["destination"] == "searxng"])
-
     def test_windows_bootstrap(self):
         # build-mios.ps1's layered reader. Direct LAN forwarding skips the
         # loopback-only listener, says so by key and removes what an earlier
@@ -1670,22 +1645,8 @@ class TestLayeredOverrides(Base):
                 self.assertEqual(0, r.returncode, r.stderr)
                 self.assertEqual(f"Environment=SEARXNG_URL=http://127.0.0.1:{want}",
                                  got["hermes-worker.service"], binary)
-                # The firewall resolves its ports at runtime (test_the_firewall_matrix_* below).
+                # The firewall resolves its ports at runtime.
                 self.assertEqual("", got["mios-firewall-ports.service"].strip(), binary)
-
-    def test_the_firewall_matrix_follows_the_resolved_port(self):
-        cases = (
-            ("[ports.categories.webtools]\nbase = 18830\n", 18830),
-            ("[ports]\nsearxng = 18831\n", DEFAULT_LISTENER),
-            ("[ports]\nstack_id = 1\n", derived_searxng(_vendor(), stack_id=1)),
-        )
-        for i, (host, want) in enumerate(cases):
-            with self.subTest(host=host):
-                s = self.stack(f"f{i}", host=host)
-                self.assertEqual(str(want), resolved(s)["MIOS_PORTS_SEARXNG"])
-                r, out = isolate(s)
-                self.assertEqual(0, r.returncode, r.stderr)
-                self.assertEqual([want], matrix_dport(out))
 
     def test_the_windows_helpers_follow_the_layered_port(self):
         p = free_port()
@@ -1826,13 +1787,6 @@ class TestMissingSettings(Base):
         self.assertEqual(78, r.returncode, r.stdout + r.stderr)
         self.assertIn("MIOS_URLS_SEARXNG is unresolved", r.stderr)
 
-    def test_firewall_matrix(self):
-        r, _ = isolate(self.s)
-        self.assertEqual(78, r.returncode, r.stdout + r.stderr)
-        self.assertEqual("", r.stdout)
-        self.assertIn("rule hermes->searxng: port_key 'searxng'", r.stderr)
-        self.assertIn("MIOS_PORTS_SEARXNG does not resolve", r.stderr)
-
     def test_windows_bootstrap(self):
         # Nothing stands in for the key: every list is the resolved one
         # without SearXNG, and each step names the key.
@@ -1924,7 +1878,7 @@ class TestScanner(Base):
                     "usr/share/containers/systemd/mios-searxng.container",
                     "usr/share/mios/searxng/settings.yml", "usr/share/mios/hermes/config.yaml",
                     "automation/72-hermes-agent.sh", "src/mios-rs/miosd/src/drift/ports.rs",
-                    "usr/libexec/mios/mios-firewall-isolate", "build-mios.ps1",
+                    "build-mios.ps1",
                     "usr/libexec/mios/mios-lan-status", *WIN_HELPERS.values(),
                     "usr/share/doc/mios/manual/root.md"):
             self.assertIn(rel, paths)

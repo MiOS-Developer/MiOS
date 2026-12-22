@@ -62,6 +62,14 @@ fn owner_session(loginuid: &str, session: &str) -> Result<(), String> {
     )
 }
 
+/// Err when the password would not be typed: a pipe would do for reading, so it is refused here.
+fn at_a_terminal(input: &impl IsTerminal, output: &impl IsTerminal) -> Result<(), String> {
+    check(
+        input.is_terminal() && output.is_terminal(),
+        "only typed at a terminal: a password from a pipe or a file is one someone else wrote down",
+    )
+}
+
 fn logind_session(id: &str) -> String {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return String::new();
@@ -142,6 +150,11 @@ fn query(sql: &str, params: &[&str]) -> Option<String> {
     (done.code == 0)
         .then(|| String::from_utf8(done.stdout).ok())
         .flatten()
+}
+
+/// Writes the hash once: false when the person has a password by now, or the database did not take it.
+fn save(name: &str, hashed: &str, query: impl FnOnce(&str, &[&str]) -> Option<String>) -> bool {
+    query(SQL_SAVE, &[hashed, name]).is_some_and(|saved| saved.trim() == name)
 }
 
 /// One line from `tty`; Err when `stop` has a signal waiting first.
@@ -271,11 +284,7 @@ fn first_password(name: &str) -> Result<bool, String> {
         unsafe { libc::geteuid() } == 0,
         "mios-first-password writes the login database: run it with sudo, from your own desktop",
     )?;
-    // A pipe would do for reading, so it is refused here.
-    check(
-        io::stdin().is_terminal() && io::stdout().is_terminal(),
-        "only typed at a terminal: a password from a pipe or a file is one someone else wrote down",
-    )?;
+    at_a_terminal(&io::stdin(), &io::stdout())?;
     let read = |path| std::fs::read_to_string(path).unwrap_or_default();
     let session = logind_session(read("/proc/self/sessionid").trim());
     owner_session(read("/proc/self/loginuid").trim(), &session)?;
@@ -306,9 +315,8 @@ fn first_password(name: &str) -> Result<bool, String> {
             continue;
         }
         let hashed = mios_credentials::sha512_crypt(&first).map_err(|e| e.to_string())?;
-        let saved = query(SQL_SAVE, &[&hashed, name]);
         check(
-            saved.is_some_and(|saved| saved.trim() == name),
+            save(name, &hashed, query),
             format!("The login database did not take it (did {name} get a password meanwhile?)"),
         )?;
         let _ = writeln!(
@@ -350,6 +358,20 @@ mod tests {
 
     const DESK: &str = "Uid=1000\nRemote=no\nActive=yes\nLockedHint=no\nType=wayland\nClass=user\n";
 
+    /// The two ends of a new terminal.
+    fn terminal() -> (File, File) {
+        let (mut person, mut tty) = (0, 0);
+        let none = std::ptr::null_mut();
+        // SAFETY: openpty fills both descriptors, which the Files then own.
+        unsafe {
+            assert_eq!(
+                libc::openpty(&mut person, &mut tty, none, none.cast(), none.cast()),
+                0
+            );
+            (File::from_raw_fd(person), File::from_raw_fd(tty))
+        }
+    }
+
     #[test]
     fn only_the_owners_own_unlocked_desktop() {
         assert_eq!(owner_session("1000", DESK), Ok(()));
@@ -372,7 +394,39 @@ mod tests {
         assert!(owner_session("1000", "").is_err());
         let why = owner_session("4294967295", DESK).unwrap_err();
         assert!(why.starts_with("only the owner"), "{why}");
+        assert!(owner_session("2000", &DESK.replace("Uid=1000", "Uid=2000")).is_err());
         assert_eq!(logind_session("1; true"), "");
+    }
+
+    #[test]
+    fn a_password_is_only_typed_at_a_terminal() {
+        let (person, tty) = terminal();
+        let (from, to) = io::pipe().unwrap();
+        let (from, to) = (OwnedFd::from(from), OwnedFd::from(to));
+        assert_eq!(at_a_terminal(&tty, &tty), Ok(()));
+        for refused in [
+            at_a_terminal(&from, &to),
+            at_a_terminal(&from, &tty),
+            at_a_terminal(&tty, &to),
+        ] {
+            assert!(refused.unwrap_err().contains("only typed at a terminal"));
+        }
+        drop(person);
+    }
+
+    #[test]
+    fn the_hash_is_a_value_and_only_a_first_password_is_saved() {
+        let hash = "$6$fake$fake";
+        let saved = save("gaboo", hash, |sql, params| {
+            assert_eq!(params, [hash, "gaboo"]);
+            assert!(!sql.contains("$6$"));
+            assert!(sql.contains("password_hash IS NULL"));
+            assert!(sql.contains("coalesce(uid, 0) <> 1000"));
+            Some("gaboo\n".into())
+        });
+        assert!(saved);
+        assert!(!save("gaboo", hash, |_, _| Some(String::new())));
+        assert!(!save("gaboo", hash, |_, _| None));
     }
 
     #[test]
@@ -411,6 +465,7 @@ mod tests {
             ("gaboo", Some(r#"[{"first": true, "enabled": false}]"#), "the login database has no switched-on gaboo yet (mios-people adds them within a minute)"),
             ("gaboo", Some(r#"[{"first": false, "enabled": true}]"#), "gaboo has a password already: only they can change it, with the old one"),
             ("user", ready, "user is no person of this machine in mios.toml ([users.user])"),
+            ("anna", ready, "anna is no person of this machine in mios.toml ([users.anna])"),
             ("off", ready, "off is no person of this machine in mios.toml ([users.off])"),
             ("away", ready, "away is no person of this machine in mios.toml ([users.away])"),
             ("wrong", ready, "[users.wrong] is refused: uid 5 is outside [accounts.people].uids 2000..29999"),
@@ -485,16 +540,7 @@ mod tests {
 
     #[test]
     fn typing_is_not_shown_and_the_terminal_gets_its_echo_back() {
-        let (mut person, mut tty) = (0, 0);
-        let none = std::ptr::null_mut();
-        // SAFETY: openpty fills both descriptors, which the Files then own.
-        let (mut person, tty) = unsafe {
-            assert_eq!(
-                libc::openpty(&mut person, &mut tty, none, none.cast(), none.cast()),
-                0
-            );
-            (File::from_raw_fd(person), File::from_raw_fd(tty))
-        };
+        let (mut person, tty) = terminal();
         let echoes = |tty: &File| unsafe {
             let mut mode: libc::termios = std::mem::zeroed();
             libc::tcgetattr(tty.as_raw_fd(), &mut mode);
