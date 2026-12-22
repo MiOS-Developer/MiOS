@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Storage test suite: remote backup, storage bench, Ceph heal/CephFS quota/cockpit, container GC, ledger sync, tmpfs spill, OPAL LUKS, SMART evacuation, scrubd.
-# AI-related: tools/lib/miosd.sh, usr/libexec/mios/storage/mios-backup-remote, usr/libexec/mios/storage/mios-bench-storage, usr/libexec/mios/storage/mios-cephfs-quota, usr/libexec/mios/storage/mios-ledger-sync, usr/libexec/mios/storage/container_gc.py, usr/libexec/mios/mem/mios-tmpfs-spill
+# AI-hint: Storage test suite: remote backup, storage bench, Ceph heal/CephFS quota/cockpit, container GC, ledger sync, OPAL LUKS, SMART evacuation, scrubd.
+# AI-related: tools/lib/miosd.sh, usr/libexec/mios/storage/mios-backup-remote, usr/libexec/mios/storage/mios-bench-storage, usr/libexec/mios/storage/mios-cephfs-quota, usr/libexec/mios/storage/mios-ledger-sync, usr/libexec/mios/storage/container_gc.py
 """Consolidated MiOS storage tests. The compiled tools run through tools/lib/miosd.sh; the rest load as modules."""
 from __future__ import annotations
 
@@ -323,53 +323,6 @@ class TestContainerGC(ToolTest):
         self.assertEqual(command[1:4], ["image", "prune", "-f"])
         self.assertIn("until=168h", command)
         self.assertFalse({"-a", "--all", "system"} & set(command))
-
-
-class TestTmpfsSpill(ToolTest):
-    """Secrets stay in tmpfs, the quota is a limit, and a spilled file can be brought back."""
-
-    def setUp(self):
-        super().setUp()
-        self.target = self.path("nvme")
-
-    def spill(self, *args):
-        return self.report("mios-tmpfs-spill", "--json", "--source-dir", self.path("tmp"), "--target-dir", self.target,
-                           "--min-idle-seconds", 0, "--mock-psi", 75.0, "--mock-ram-ratio", 0.5, *args)
-
-    def test_secrets_sockets_and_locks_are_never_moved(self):
-        sensitive = ["id_rsa", "id_ed25519", "server.key", "ca.crt", "tls.pem", "access_token.jwt",
-                     "bearer_token", "admin.password", "app.secret", "ssh-agent.1234", "gpg-agent.socket",
-                     "X11-unix.sock", "systemd.lock"]
-        for name in [*sensitive, "large_cache.bin"]:
-            write(self.path("tmp", name), bytes(1 << 20))
-        res = self.spill()
-        self.assertTrue(res["spill_action_taken"])
-        self.assertEqual(res["files_spilled"], 1)
-        self.assertEqual(res["spilled_details"][0]["source"], self.path("tmp", "large_cache.bin"))
-        for name in sensitive:
-            self.assertTrue(os.path.isfile(self.path("tmp", name)))
-            self.assertFalse(os.path.islink(self.path("tmp", name)), name)
-
-    def test_the_quota_leaves_files_where_they_are(self):
-        """A file that no longer fits stays in tmpfs; nothing that was moved is deleted for it."""
-        files = [self.path("tmp", f"file{i}.dat") for i in range(3)]
-        for path in files:
-            write(path, bytes(1 << 20))
-        room = 5 << 19
-        res = self.spill("--max-spill-bytes", room)
-        self.assertEqual((res["files_spilled"], res["evicted_files"]), (2, 0))
-        self.assertEqual(sum(map(os.path.islink, files)), 2)
-        self.assertTrue(all(len(read(path)) == 1 << 20 for path in files))
-        self.assertLessEqual(self.spill("--status")["total_spilled_bytes"], room)
-
-    def test_unspill_restores_the_file(self):
-        path, content = self.path("tmp", "workload.dat"), b"RESTORATION_INTEGRITY_CHECK_" * 50000
-        write(path, content)
-        self.spill()
-        self.assertTrue(os.path.islink(path))
-        self.assertEqual(self.spill("--unspill"), {"unspill_count": 1, "unspill_bytes": len(content)})
-        self.assertFalse(os.path.islink(path))
-        self.assertEqual(read(path), content)
 
 
 class TestLedgerSync(ToolTest):

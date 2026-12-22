@@ -267,9 +267,8 @@ fn sensitive(name: &str, path: &str) -> bool {
 }
 
 /// `[memory.tmpfs_spill]`: idle seconds, and name patterns of directories in-flight producers write to.
-fn spill_policy() -> Outcome<(f64, Vec<String>)> {
-    let merged = config()?;
-    let table = at(&merged, "memory.tmpfs_spill").ok_or("[memory.tmpfs_spill] is missing")?;
+fn spill_policy(merged: &toml::Value) -> Outcome<(f64, Vec<String>)> {
+    let table = at(merged, "memory.tmpfs_spill").ok_or("[memory.tmpfs_spill] is missing")?;
     let idle = table
         .get("min_idle_seconds")
         .and_then(|v| v.as_float().or(v.as_integer().map(|n| n as f64)))
@@ -493,7 +492,7 @@ fn dict<const N: usize>(rows: [(&str, Json); N]) -> Json {
 }
 
 /// One look at memory pressure, moving files when it is high. Without a readable policy nothing moves.
-fn evaluate(o: &Options, policy: fn() -> Outcome<(f64, Vec<String>)>) -> Outcome<Pass> {
+fn evaluate(o: &Options, policy: impl Fn() -> Outcome<(f64, Vec<String>)>) -> Outcome<Pass> {
     let (psi, ram) = (pressure(o), available_ram(o));
     let mut pass = Pass {
         timestamp: timestamp(),
@@ -563,7 +562,7 @@ fn watch(o: &Options) -> Outcome<()> {
         float_repr(o.threshold)
     );
     loop {
-        let pass = evaluate(o, spill_policy)?;
+        let pass = evaluate(o, || spill_policy(&config()?))?;
         if !pass.moved.is_empty() {
             println!(
                 "[{}] Spilled {} files ({} bytes) to NVMe (PSI={}%)",
@@ -615,7 +614,7 @@ fn act(o: &Options) -> Outcome<()> {
     } else if o.watch {
         watch(o)?;
     } else {
-        let pass = evaluate(o, spill_policy)?;
+        let pass = evaluate(o, || spill_policy(&config()?))?;
         let psi = float_repr(pass.psi);
         if o.json {
             println!("{}", pass.json(o.threshold).pretty(2, false, true));
@@ -801,5 +800,93 @@ mod tests {
         }
         // Python: round(0.03125, 4), round(0.12345, 4)
         assert_eq!((round4(0.03125), round4(0.12345)), (0.0312, 0.1235));
+    }
+
+    #[test]
+    fn from_test_tmpfs_spill() {
+        // Files as (name, seconds idle), extra options, settings, and what leaves, in order.
+        let shipped = r#"min_idle_seconds = 900
+            active_tree_exclusions = ["operator-*"]"#;
+        let open = "min_idle_seconds = 30\nactive_tree_exclusions = []";
+        type Row<'a> = (&'a [(&'a str, u64)], &'a str, &'a str, &'a [&'a str]);
+        let rows: [Row; 8] = [
+            // The least recently used goes first.
+            (
+                &[("new.o", 10), ("old.o", 500)],
+                "--min-idle-seconds 0",
+                shipped,
+                &["old.o", "new.o"],
+            ),
+            (&[("small.o", 5000)], "--min-file-size 4097", shipped, &[]),
+            // Pressure must pass the threshold.
+            (&[("a.o", 5000)], "--psi-threshold 80", shipped, &[]),
+            (&[("a.o", 5000)], "--psi-threshold 60", shipped, &["a.o"]),
+            // The settings decide what is in use.
+            (&[("operator-tree/a.bin", 60)], "", shipped, &[]),
+            (&[("operator-tree/a.bin", 5000)], "", shipped, &[]),
+            (
+                &[("operator-tree/a.bin", 60)],
+                "",
+                open,
+                &["operator-tree/a.bin"],
+            ),
+            (
+                &[
+                    ("plain.bin", 5000),
+                    ("id_rsa", 5000),
+                    ("id_ed25519", 5000),
+                    ("ca.crt", 5000),
+                    ("tls.pem", 5000),
+                    ("token.jwt", 5000),
+                    ("db_password.txt", 5000),
+                    ("app.secret", 5000),
+                    ("ssh-agent.1234", 5000),
+                    ("gpg-agent.socket", 5000),
+                    ("daemon.sock", 5000),
+                    ("systemd.lock", 5000),
+                ],
+                "",
+                shipped,
+                &["plain.bin"],
+            ),
+        ];
+        for (files, options, settings, expected) in rows {
+            let (_dir, base) = setup();
+            let args = format!("--mock-psi 75 --mock-ram-ratio 0.5 --min-file-size 1000 {options}");
+            let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+            let o = Options {
+                source: base.source.clone(),
+                target: base.target.clone(),
+                ..Options::parse(&args).unwrap()
+            };
+            for (name, age) in files {
+                file(&o, name, *age);
+            }
+            let settings = format!("[memory.tmpfs_spill]\n{settings}").parse().unwrap();
+            let settings = toml::Value::Table(settings);
+            let pass = evaluate(&o, || spill_policy(&settings)).unwrap();
+            let left = Ledger::load(&o.target);
+            let link = |name: &str| fs::read_link(o.source.join(name)).ok();
+            let moved: Vec<_> = pass
+                .moved
+                .iter()
+                .map(|row| {
+                    Path::new(&row.0)
+                        .strip_prefix(&o.source)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(moved, expected, "{files:?} {options}");
+            assert_eq!(left.spilled_files.len(), expected.len());
+            for (name, _) in files {
+                assert_eq!(link(name).is_some(), expected.contains(name), "{name}");
+            }
+        }
+        let missing = toml::Value::Table("[mios]\nname = 'x'".parse().unwrap());
+        let error = spill_policy(&missing).unwrap_err().to_string();
+        assert!(error.contains("memory.tmpfs_spill"), "{error}");
     }
 }

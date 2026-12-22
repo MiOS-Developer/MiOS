@@ -28944,7 +28944,6 @@ unit = [
     "tests/test-wsl-guest.py",
     "tests/test-node.py",
     "tests/test-storage.py",
-    "tests/test-tmpfs-spill.py",
     "tests/test-log-streamer.py",
     "tests/test-adversarial-t401-t406.py",
     "tests/test-multimonitor-sync.py",

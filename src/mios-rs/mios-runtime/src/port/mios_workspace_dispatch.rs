@@ -541,7 +541,11 @@ impl Database {
             size
         } else {
             let spill = least + (size - least) % (self.usable - 4);
-            if spill <= most { spill } else { least }
+            if spill <= most {
+                spill
+            } else {
+                least
+            }
         };
         let mut data = page
             .get(at..at + local)
@@ -1945,19 +1949,8 @@ impl Dispatcher {
             let mut generation = None;
             for line in listed.lines() {
                 let fields: Vec<_> = line.split('|').collect();
-                let [
-                    id,
-                    owner,
-                    head,
-                    slot,
-                    dead,
-                    pid,
-                    launch,
-                    window,
-                    session,
-                    storage,
-                    total,
-                ] = fields[..]
+                let [id, owner, head, slot, dead, pid, launch, window, session, storage, total] =
+                    fields[..]
                 else {
                     continue;
                 };
@@ -3996,10 +3989,9 @@ done
         let review = d
             .refresh_review(&group, &state_now, &mut memory, 100)
             .unwrap();
-        assert!(
-            d.refresh_review(&group, &state_now, &mut memory, 101)
-                .is_none()
-        );
+        assert!(d
+            .refresh_review(&group, &state_now, &mut memory, 101)
+            .is_none());
         assert_eq!(fs::read_to_string(calls).unwrap(), "x\n");
         let ids: Vec<_> = list(&review, "candidates")
             .iter()
@@ -4015,10 +4007,9 @@ done
         assert_eq!(fs::read_to_string(repo.join("tasks.jsonl")).unwrap(), tasks);
         // Without a registry there is no sample, and delivery goes on.
         fs::remove_file(repo.join("TASKS.md")).unwrap();
-        assert!(
-            d.refresh_review(&group, &state_now, &mut memory, 200)
-                .is_none()
-        );
+        assert!(d
+            .refresh_review(&group, &state_now, &mut memory, 200)
+            .is_none());
     }
 
     #[test]
@@ -4228,11 +4219,9 @@ done
         assert_eq!(order, [("first", 2, "5"), ("later", 4, "4")]);
         // The shortlist names numbers of unowned work only.
         assert_eq!(roadmap_hint(&review).0, "");
-        assert!(
-            roadmap_hint(&review)
-                .1
-                .starts_with(" Roadmap shortlist 110.")
-        );
+        assert!(roadmap_hint(&review)
+            .1
+            .starts_with(" Roadmap shortlist 110."));
         let waits = |review: Json| panes(&review, "waiting").join(",");
         assert_eq!(waits(sample(&team, agents, &rows, &tasks("paused"))), "");
         assert_eq!(

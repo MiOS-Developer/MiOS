@@ -640,4 +640,32 @@ mod tests {
             "{sent}"
         );
     }
+
+    #[test]
+    fn from_test_mios_lsfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs_ = store(dir.path());
+        let hit = |word: &str| {
+            call(&fs_, &["search", word])
+                .0
+                .contains(r#""path": "n/a.md""#)
+        };
+        // Each step, and which of the two texts a search then finds: only the current one.
+        for (step, firewall, backup) in [
+            (
+                &["write", "n/a.md", "firewall blocks port 8080"][..],
+                true,
+                false,
+            ),
+            (&["write", "n/a.md", "nightly database backup"], false, true),
+            (&["rollback", "n/a.md"], true, false),
+        ] {
+            assert_eq!(call(&fs_, step).1, 0, "{step:?}");
+            assert_eq!(
+                (hit("firewall"), hit("backup")),
+                (firewall, backup),
+                "{step:?}"
+            );
+        }
+    }
 }
