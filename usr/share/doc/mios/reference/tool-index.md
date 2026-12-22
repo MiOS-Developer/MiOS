@@ -108,6 +108,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-directory-lookup` | Provides high-speed (<100ms) retrieval of the pgvector-cached directory map (parameterized pg via mios-db --pg-json) to allow agents to perform rapid file/directory lookups and navigation instead of... |
 | `usr/libexec/mios/mios-discord-send` | Python script for sending deterministic Discord messages or DMs to specific users/channels, providing the orchestrator with real-time success/failure JSON results instead of hallucinated outcomes. |
 | `usr/libexec/mios/mios-discord-status` | Diagnostic script for the Hermes-Agent Discord integration that validates token validity, API connectivity, and configuration completeness to help agents and operators troubleshoot Discord... |
+| `usr/libexec/mios/mios-disk-encrypt` | In-place LUKS2 encryption, run by hand only: read-only plan per disk, backup-check, and apply for one disk at a time after the owner's yes and a fresh verified backup. apply is refused unless... |
 | `usr/libexec/mios/mios-doc-distill` | Day-N+1 runner -- distils source comments into the manual and re-renders every derived section, refusing to touch a read-only tree so a booted immutable host no-ops instead of failing. |
 | `usr/libexec/mios/mios-docgen` | A headless document generation engine using Pandoc and LibreOffice to convert markdown/text into office binaries (docx, pptx, xlsx, pdf) or perform format conversions, gated by the... |
 | `usr/libexec/mios/mios-docs-index` | Generates a unified index of all system documentation (.md files) across MiOS directories to allow agents to discover and selectively load specific documentation into context via grep or direct path... |
@@ -163,6 +164,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-host-launch` | Wraps host GUI binaries (e.g., gnome-software) to inject the operator's session environment (DISPLAY, WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS) via systemd-run when invoked by service-level agents. |
 | `usr/libexec/mios/mios-html` | A shim script that resolves and opens the mios.html configurator in the operator's default browser via a WSL UNC path, mapping "configurator" and "settings" commands to the UI for editing mios.toml. |
 | `usr/libexec/mios/mios-ide-agents` | The IDE's one agent hook. `mios-ide-agents start -- CMD...` prepares the [ide.agents] CLIs, sign-in |
+| `usr/libexec/mios/mios-ide-ssh` | ssh into the IDE container ([ide.ssh], off by default: [ide.ssh].enabled and the user socket): one connection of the operator's mios-ide-ssh.socket (stdin and stdout are the socket) becomes sshd in... |
 | `usr/libexec/mios/mios-ingest` | Python script for offline ingestion of local files (md, txt, rst, org) into the Postgres+pgvector knowledge table via parameterized mios-pg-query (extended-protocol bound params), utilizing... |
 | `usr/libexec/mios/mios-install-provenance` | Install-provenance record and check. `record` stores the digest of the media an install actually came from (read from the local media, never the registry); `verify` compares the running image digest... |
 | `usr/libexec/mios/mios-installer` | Unified cross-platform package manager entry point that abstracts winget, dnf, and flatpak into a single interface for installing, searching, and listing software across Windows and Linux... |
@@ -172,6 +174,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-k3s-tailscale-frontdoors` | Projects SSOT [k3s.tailscale_operator] into k3s auto-deploy manifests (the Tailscale Kubernetes operator HelmChart, one HA ingress ProxyGroup, one Ingress or LoadBalancer Service per svc: name) under... |
 | `usr/libexec/mios/mios-kdump` | Kdump status manager and automated zstd crash dump extractor (task_459). |
 | `usr/libexec/mios/mios-keyring-autounlock` | A dual-mode helper that unlocks the gnome-keyring-daemon using credentials from mios.toml, supporting both proactive systemd startup and D-Bus activation to provide libsecret and xdg-desktop-portal... |
+| `usr/libexec/mios/mios-keys` | Trusted USB keys (ADR-0033 D4-D9): enrol, the key watch service (lock on removal, power off after grace, 48-hour mesh rule from signed records), status, cancel, records. Off by default... |
 | `usr/libexec/mios/mios-kg` | CLI for the PostgreSQL/pgvector Personal Knowledge Graph (PKG) that resolves ambiguous user phrases into concrete app targets via the kg_lookup() helper in the agent-pipe. WS-A3: every read + write... |
 | `usr/libexec/mios/mios-knowledge-add` | Registers markdown files or directories into the OWUI `file` table and links them to a named Knowledge collection to enable RAG capabilities for the MiOS-Agent model via meta.knowledge binding. |
 | `usr/libexec/mios/mios-knowledge-search` | Python shim providing sub-agents with a tool to query OWUI RAG knowledge collections via the /api/v1/retrieval/process/query endpoint, with a fallback to local pgvector storage if the OWUI API is... |
@@ -258,6 +261,7 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-shell-ready` | Non-blocking ExecCondition for mios-shell.service; checks that WAYLAND_DISPLAY socket exists and this user's Hyprland process is alive without calling blocking hyprctl IPC. |
 | `usr/libexec/mios/mios-shell-session` | SHELL-01 runner for the persistent PTY substrate. Drives tmux with the pure protocol in mios_pipe.routing.pty: `exec` sends one nonce-framed command into the chat's session (creating it under the... |
 | `usr/libexec/mios/mios-show-image` | Executes a SearXNG image search and opens the top result's URL in the system's default browser, optionally moving the resulting window to a specified screen position. |
+| `usr/libexec/mios/mios-sign-in-helper` | ADR-0033 D2/D3, the owner's choice of 5 December 04:50: the small root helper for sign-ins that run as the person (hyprlock, wayvnc). pam_mios_approve.so asks it on mios-sign-in-helper.socket; it... |
 | `usr/libexec/mios/mios-sigpolicy-firstboot` | First-boot signature-policy enforcement bootstrap. When [security.sigstore] opts in (policy_mode = sigstoreSigned or enforce_on_disk = true) run the one-time `bootc switch... |
 | `usr/libexec/mios/mios-skill-clone` | Copies system-provided Hermes skills from /usr/share/mios/hermes/skills/ to the agent's writable home directory to allow local modification and overriding of system-wide skill definitions. |
 | `usr/libexec/mios/mios-skills` | CLI tool for mining repetitive tool_call sequences into typed-verb DAGs in parameterized Postgres/pgvector, providing a unified skill catalog for mios-agent-pipe, Hermes, and OpenCode to share... |
@@ -325,10 +329,11 @@ generators and the agent-facing CLIs.
 | `usr/libexec/mios/mios-wsl-export` | The one WSL exporter: turns an exported rootfs tar into mios.wsl (gzip tar) with /etc/wsl-distribution.conf rendered from [wsl2.distribution], and gates an archive (no kernel, no resolv.conf, [oobe]... |
 | `usr/libexec/mios/mios-wsl-flatpak-export-sync.sh` | Mirror flatpak's `.desktop` + icon exports into the system XDG dirs so |
 | `usr/libexec/mios/mios-wsl-flatpak-heal` | Ensures the flatpak-portal and xdg-desktop-portal services are active and responsive on the user bus to prevent sandbox credential failures in WSL2 environments. |
+| `usr/libexec/mios/mios-wsl-sshd-ports` | Writes the sshd port arguments of a WSL guest before sshd starts (sshd.service ExecStartPre). Off unless [remote.transports.ssh].wsl_mirrored_drop_admin is true. Then, under WSL mirrored networking... |
 | `usr/libexec/mios/mios-wslg-env-import` | Injects WSLg display, Wayland, and PulseAudio environment variables into the systemd --user manager and D-Bus activation environment to ensure GUI applications and Flatpaks can reach the WSLg... |
 | `usr/libexec/mios/mios-xdp` | Native eBPF XDP network fastpath and WireGuard packet router manager (task_746). |
 
-<!-- derived from the AI-hint headers of 298 file(s) matching usr/libexec/mios/mios-* -->
+<!-- derived from the AI-hint headers of 303 file(s) matching usr/libexec/mios/mios-* -->
 <!-- /MIOS-GEN:index:usr/libexec/mios/mios-* -->
 
 ## Generators and repo tooling (`tools/`)
@@ -520,6 +525,7 @@ is generated, its generator is here.
 | `usr/lib/mios/agent-pipe/mios_pipe/access/sandbox.py` | WS-A13 risk-tier dispatch-sandbox profile resolver. Pure-stdlib core that maps a verb's permission tier (read|write|interactive) to a Sandb... |
 | `usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py` | task_210 seccomp filter builder for the risk-tier dispatch sandbox. |
 | `usr/lib/mios/agent-pipe/mios_pipe/access/secset.py` | WS-A14 SSOT-derived security sets. Pure-stdlib resolver that derives the agent-pipe's high-privilege verb set (the taint-firewall + HITL gat... |
+| `usr/lib/mios/agent-pipe/mios_pipe/approvals.py` | ADR-0033 D2/D3 in the Portal: approval requests of sign-ins (opened by pam_mios_approve.so or the Portal's own second step, shown on the person's unlocked MiOS desktops by ApprovalPrompt.qml,... |
 | `usr/lib/mios/agent-pipe/mios_pipe/auth.py` | Extracted module for auth.py. |
 | `usr/lib/mios/agent-pipe/mios_pipe/context/__init__.py` | context manager package |
 | `usr/lib/mios/agent-pipe/mios_pipe/context/compact.py` | WS-A5 rolling-summary compaction planner for the agent-pipe. When a conversation's message history exceeds a token budget, plan_compaction... |
@@ -960,6 +966,7 @@ is generated, its generator is here.
 | `usr/lib/mios/mios_oscontrol_client.py` | Shared layered SSOT endpoint and fail-closed HTTP verdict contract for Windows OS-control clients. |
 | `usr/lib/mios/mios_owui_accounts.py` | Open WebUI's accounts are the MiOS accounts: who they are (the people in PostgreSQL and the owner), their address and role in Open WebUI, the plan that makes Open WebUI follow them, and Open WebUI's... |
 | `usr/lib/mios/mios_people.py` | The people of MiOS as mios.toml declares them ([users.<name>], checked against [accounts.people]) and the plan that makes the login database (the account table) follow them on this machine. No... |
+| `usr/lib/mios/mios_sign_in.py` | ADR-0033 D2: the second factor of every MiOS sign-in, built from [security.sign_in]. It checks the settings, renders the PAM substack mios-second-factor and switches the listed services' stacks to it... |
 | `usr/lib/mios/mios_theme_bridge.py` | bridge.* tokens for mios-dotfiles-render (registry surfaces theme-bridge-json, theme-bridge-css); the geometry is the |
 | `usr/lib/mios/mios_toml.py` | The single shared Python resolver for the layered mios.toml SSOT -- the Python peer of tools/lib/userenv.sh. |
 | `usr/lib/mios/mios_tools/__init__.py` | Package of MiOS Python tool implementations (the hyphenated CLIs under usr/libexec/mios are thin wrappers over these modules) and typed pydantic v2 views of the layered mios.toml SSOT. |
@@ -976,7 +983,7 @@ is generated, its generator is here.
 | `usr/lib/mios/test_mios_people.py` | Tests that the people of MiOS come from mios.toml (SSOT ADDS USERS): [users.<name>] is checked against [accounts.people], the login database follows it (added, updated, switched off, never deleted,... |
 | `usr/lib/mios/test_mios_userdb_render.py` | Tests that mios-userdb-render makes the people of the login database resolve through nss-systemd: records written only when [accounts].apply names "userdb", never the owner, a local name, a service... |
 
-<!-- derived from the AI-hint headers of 552 file(s) matching usr/lib/mios/*.py -->
+<!-- derived from the AI-hint headers of 554 file(s) matching usr/lib/mios/*.py -->
 <!-- /MIOS-GEN:index:usr/lib/mios/*.py -->
 
 ## Cross-refs

@@ -246,9 +246,10 @@ decision is always a new record, never a rewrite of the old one.
 | `usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md` | ADR-0031 (accepted 2026-12-10) decides how non-hardware MiOS services move to k3s across 2-6 Blades with failover, and how each gets a tailnet MagicDNS name; the reasoning, inventory and open... |
 | `usr/share/doc/mios/adr/0032-compiled-resolver-continuation-and-rollback-contract.md` | ADR-0032 records the compiled continuation of the 6-phase lossless-gated GUP: which four pieces are load-bearing and why the [migration] toggles are the rollback contract. |
 | `usr/share/doc/mios/adr/0032-strangler-fig-native-cutover.md` | ADR-0032 declares the cutover order for porting build phases and libexec tools to native miosd, and the per-phase MIOS_NATIVE toggle that runs native and bash side by side. |
+| `usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md` | ADR-0033 (accepted; on main only the second factor of task auth, shipped off by [security.sign_in].mode = "off"): one password for every MiOS sign-in on every machine, always with a second factor... |
 | `usr/share/doc/mios/adr/README.md` | Index + process spec for MiOS Architecture Decision Records; read this first to learn the ADR format, status lifecycle, and which ADR governs the workstream you are implementing. |
 
-<!-- derived from the AI-hint headers of 34 file(s) matching usr/share/doc/mios/adr/*.md -->
+<!-- derived from the AI-hint headers of 35 file(s) matching usr/share/doc/mios/adr/*.md -->
 <!-- /MIOS-GEN:index:usr/share/doc/mios/adr/*.md -->
 
 ## manual
