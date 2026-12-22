@@ -208,19 +208,9 @@ pub fn tail(text: &str, n: usize) -> &str {
         .map_or(if len == 0 { "" } else { text }, |(at, _)| &text[at..])
 }
 
-/// `text.strip()`; Rust's `trim` keeps U+001C to U+001F.
-pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
-}
-
 /// `len(text)`
 pub fn len(text: &str) -> usize {
     text.chars().count()
-}
-
-/// `text.strip()`: Python also takes the separators U+001C to U+001F for white space.
-pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 
 /// `" ".join(text.split())`

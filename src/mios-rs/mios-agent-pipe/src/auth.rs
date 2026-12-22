@@ -54,7 +54,7 @@ use crypt::crypt_accepts;
 pub use gate::{local_caller, local_callers, tailnet_sign_in};
 pub use oauth::router;
 use web::*;
-pub(crate) use web::{cookie, form, query, quote, requested_host, same, unquote};
+pub(crate) use web::{cookie, form, query, quote, requested_host, same};
 pub use web::{own_page, page, url_hostname};
 
 /// The owner's login on every machine.

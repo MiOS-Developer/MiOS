@@ -47,7 +47,6 @@ use futures_util::{future::BoxFuture, StreamExt};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
-    borrow::Cow,
     collections::HashMap,
     convert::Infallible,
     future::Future,
