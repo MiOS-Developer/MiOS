@@ -4,13 +4,17 @@ use super::{client::Client, common::*, desk::human_tmux_context, panes::Desktop,
 use crate::{arr, obj};
 use mios_runtime::support::{Finished, Json};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions, Permissions},
     io::ErrorKind,
     os::unix::fs::{symlink, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -46,6 +50,28 @@ const OWNER_LOCK: &str = ".owner.lock";
 const SOCKET_NAME: &str = "mcp-headless";
 const CONNECT: Duration = Duration::from_secs(30);
 const PROBE: Duration = Duration::from_secs(10);
+/// tmux refuses a command of 16 KiB; settings are sent in parts well below it.
+const TMUX_BATCH: usize = 8 << 10;
+/// How often a waiting call looks whether its request was cancelled.
+const WATCH: Duration = Duration::from_millis(50);
+const CANCELLED: &str = "Request cancelled";
+
+thread_local! {
+    /// The cancellation mark of the request this thread works on.
+    static REQUEST: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+/// Run F for a request that ends once CANCELLED is set: its terminal call then returns at once, and the
+/// pane of an unfinished command is closed. Without it, a call runs to its own end.
+pub fn for_request<T>(cancelled: &Arc<AtomicBool>, f: impl FnOnce() -> T) -> T {
+    struct Before(Option<Arc<AtomicBool>>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            REQUEST.set(self.0.take());
+        }
+    }
+    let _before = Before(REQUEST.replace(Some(cancelled.clone())));
+    f()
+}
 
 /// Terminal access has the caller's own permissions; the tool list is not a sandbox for shell code.
 pub struct Bridge {
@@ -483,13 +509,22 @@ impl Bridge {
             .env
             .push(("MIOS_TMUX_PRIVATE_SOCKET".into(), socket));
         // tmux keeps a global and a per-session environment; new sessions start from the global one.
-        let theme = format!("{home}/tmux.conf");
         let mut setup = Vec::new();
+        let mut size = 0;
         for (key, value) in &private.env {
-            setup.extend(["set-environment", "-g", key, value, ";"]);
+            if size + key.len() + value.len() > TMUX_BATCH && !setup.is_empty() {
+                private.must(&setup)?;
+                setup.clear();
+                size = 0;
+            }
+            size += key.len() + value.len() + 32;
+            if !setup.is_empty() {
+                setup.push(";");
+            }
+            setup.extend(["set-environment", "-g", key, value]);
         }
-        setup.extend(["source-file", &theme]);
         private.must(&setup)?;
+        private.must(&["source-file", &format!("{home}/tmux.conf")])?;
         let pane = ui.as_ref().map(|ui| (ui.s("tmux"), ui.s("pane")));
         let client = connect(config, &private.env, pane)?;
         let allowed: BTreeSet<&str> = config
@@ -736,6 +771,10 @@ impl Bridge {
             Json::Int(slot) => Some(*slot),
             _ => None,
         };
+        let request = REQUEST.with_borrow(Option::clone);
+        if request.as_ref().is_some_and(|mark| mark.load(SeqCst)) {
+            return fail(CANCELLED);
+        }
         let creator = CREATORS.contains(&upstream);
         let retained =
             number.is_some_and(|slot| lock(&self.retention).waiting.remove(&slot).is_some());
@@ -748,14 +787,18 @@ impl Bridge {
                 .unsigned_abs()
                 + 15,
         );
-        let mut result = match self.upstream_call(upstream, args, Some(limit)) {
+        // A failed or cancelled request cannot certify that its command ended.
+        let unproven =
+            number.filter(|_| upstream != "close-pane" && (creator || self.desktop().is_some()));
+        let called = match request {
+            None => self.upstream_call(upstream, args, Some(limit)),
+            Some(mark) => self.watched_call(upstream, args, limit, &mark, unproven),
+        };
+        let mut result = match called {
             Ok(result) => result,
             Err(error) => {
-                // A failed request cannot certify that its command ended.
-                if let Some(slot) = number.filter(|_| creator || self.desktop().is_some()) {
-                    if upstream != "close-pane" {
-                        let _ = close(slot);
-                    }
+                if let Some(slot) = unproven {
+                    let _ = close(slot);
                 }
                 return Err(error);
             }
@@ -783,6 +826,43 @@ impl Bridge {
             write_text(&mut result, &data, true);
         }
         Ok(self.finish(upstream, result, data, number, retained))
+    }
+    /// `upstream_call` until MARK is set. Upstream may open the slot after the first close, so
+    /// UNPROVEN is closed again for a second. A call that has not ended by then is left to its own
+    /// limit: upstream waits it out even when the pane is gone.
+    fn watched_call(
+        self: &Arc<Self>,
+        upstream: &str,
+        args: Json,
+        limit: Duration,
+        mark: &AtomicBool,
+        unproven: Option<i64>,
+    ) -> Res<Json> {
+        let (sender, answer) = mpsc::channel();
+        let (bridge, upstream) = (self.clone(), upstream.to_owned());
+        thread::Builder::new()
+            .name("mios-tmux-call".into())
+            .spawn(move || {
+                let _ = sender.send(bridge.upstream_call(&upstream, args, Some(limit)));
+            })?;
+        while !mark.load(SeqCst) {
+            match answer.recv_timeout(WATCH) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return fail("terminal call failed"),
+            }
+        }
+        if let Some(slot) = unproven {
+            let end = Instant::now() + WATCH * 20;
+            while Instant::now() < end {
+                let _ = self.upstream_call("close-pane", obj! { "slot" => slot }, Some(PROBE));
+                match answer.recv_timeout(WATCH * 4) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => break,
+                }
+            }
+        }
+        fail(CANCELLED)
     }
     /// Keep a used pane for its retention time and put DATA where clients read it.
     fn finish(
@@ -1280,6 +1360,10 @@ mod tests {
         child
             .env("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1")
             .env("MIOS_AI_MODEL", "m");
+        // Together these pass the size of one tmux command.
+        for name in ["MIOS_AGENT_NATIVE_PATHS", "MIOS_AGENT_NATIVE_BIN_LONG"] {
+            child.env(name, "/a".repeat(5000));
+        }
         child
             .env("MIOS_PLANTED_SECRET", "planted")
             .env("LC_ALL", "C.UTF-8");
@@ -1321,11 +1405,11 @@ mod tests {
         assert_eq!(Bridge::payload(&bad).int("exitCode"), Some(23));
         let seen = run_in(
             1,
-            "echo ${MIOS_PLANTED_SECRET-unset} $TERM; tmux show -gv @themed; echo $HOME",
+            "echo ${MIOS_PLANTED_SECRET-unset} $TERM ${#MIOS_AGENT_NATIVE_BIN_LONG}; tmux show -gv @themed; echo $HOME",
         );
         let seen = Bridge::payload(&seen);
         let lines: Vec<&str> = seen.s("output").lines().collect();
-        assert_eq!(lines[..2], ["unset tmux-256color", "yes"]);
+        assert_eq!(lines[..2], ["unset tmux-256color 10000", "yes"]);
         let home = Path::new(lines[2]);
         assert_eq!(home.metadata().unwrap().mode() & 0o777, 0o700);
         assert_eq!((home.parent(), left()), (Some(run.as_path()), 2));
@@ -1378,6 +1462,28 @@ mod tests {
         let timed = bridge.call("mios_tmux_execute_command", &timed).unwrap();
         assert!(timed.is_true("isError") && Bridge::payload(&timed).is_true("timedOut"));
         assert!(!slots().contains(&3));
+        // A cancelled request returns at once and takes its unfinished command's pane along; one that was
+        // cancelled before it ran touches nothing.
+        let mark = Arc::new(AtomicBool::new(false));
+        let since = Instant::now();
+        let ended = thread::scope(|scope| {
+            let call = scope.spawn(|| for_request(&mark, || run_in(3, "sleep 15")));
+            while !slots().contains(&3) && since.elapsed() < Duration::from_secs(8) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            assert!(bridge.busy(3));
+            mark.store(true, SeqCst);
+            call.join().unwrap()
+        });
+        assert_eq!(message(&ended), CANCELLED);
+        assert!(since.elapsed() < Duration::from_secs(14) && !bridge.busy(3));
+        assert!(!slots().contains(&3));
+        run_in(3, "true");
+        let ran = run.join("ran").display().to_string();
+        let late = for_request(&mark, || run_in(3, &format!("touch {ran}")));
+        assert_eq!(message(&late), CANCELLED);
+        assert!(!Path::new(&ran).exists());
+        assert_eq!(Bridge::payload(&run_in(3, "echo on")).s("output"), "on");
         let pid = Bridge::payload(&run_in(4, "echo $PPID"));
         let server = pid.s("output").trim().parse::<i64>().unwrap();
         // Reading wchan needs a kernel that shows it; without it no shell counts as idle.
