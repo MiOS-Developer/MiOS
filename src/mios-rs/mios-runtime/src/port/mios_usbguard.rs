@@ -1,4 +1,1152 @@
-// AI-hint: Not ported yet.
-// AI-related: usr/libexec/mios/mios-usbguard
+// AI-hint: Lists USB devices with their policy verdict, and shares the owner's USBGuard approvals between their machines as lists signed with each SSH host key.
+// AI-related: usr/lib/systemd/system/mios-usb-approvals.service, src/mios-rs/mios-runtime/src/shared/mios_fleet_peers.rs, usr/share/mios/mios.toml
+use crate::{
+    shared::mios_fleet_peers::{eligible_peer, load_policy},
+    support::{at, Json, Outcome},
+};
+use mios_resolver::layers::resolve_tier_dirs;
+use regex::Regex;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, ErrorKind, Read, Write},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
-pub const TOOLS: &[crate::Tool] = &[];
+pub const TOOLS: &[crate::Tool] = &[("mios-usbguard", main)];
+
+const RULES: &str = "/etc/usbguard/rules.conf";
+const MOUNT_OPTIONS: &str = "/etc/udisks2/mount_options.conf";
+const SECURITY_LOG: &str = "/var/log/mios/security_events.jsonl";
+/// This machine's signed list, read by the others.
+const APPROVALS: &str = "/var/lib/mios/usb-approvals/list.json";
+const NAMESPACE: &str = "mios-usb-approvals";
+const COMMAND_LIMIT: Duration = Duration::from_secs(40);
+const MAX_OUTPUT: u64 = 16 << 20;
+/// Room for a thousand devices. Reading a hostile list of many megabytes would hold up the others.
+const MAX_LIST: usize = 256 << 10;
+
+const USAGE: &str = "usage: mios-usbguard [-h] [--status] [--evaluate] [--vendor VENDOR]
+                     [--product PRODUCT] [--interfaces INTERFACES]
+                     [--name NAME] [--rules-file RULES_FILE]
+                     [--udisks-file UDISKS_FILE] [--json] [--sync-peers]";
+const OPTIONS: &str = "
+MiOS USB device policy and approvals
+
+options:
+  -h, --help                 show this help message and exit
+  --status                   List connected USB devices and authorization status (default)
+  --evaluate                 Evaluate arbitrary device against security policy
+  --vendor VENDOR            Device Vendor ID in hex (e.g. 1050, 046d)
+  --product PRODUCT          Device Product ID in hex
+  --interfaces INTERFACES    Comma-separated interface classes in hex (e.g. 03,08)
+  --name NAME                Device manufacturer or product description
+  --rules-file RULES_FILE    Path to USBGuard rules.conf
+  --udisks-file UDISKS_FILE  Path to udisks mount options
+  --json                     Output results in JSON format
+  --sync-peers               Share USB approvals with the owner's other machines";
+
+/// Rule to (when it was approved, the machine it was approved on; empty for this one).
+type Approved = BTreeMap<String, (i64, String)>;
+/// Device to when it was removed.
+type Removed = BTreeMap<String, i64>;
+
+// Unlike println!, a closed pipe does not stop a sync between changing the rules and noting it.
+macro_rules! out { ($($line:tt)*) => {{ let _ = writeln!(io::stdout(), $($line)*); }} }
+macro_rules! err { ($($line:tt)*) => {{ let _ = writeln!(io::stderr(), $($line)*); }} }
+
+fn dict<const N: usize>(rows: [(&str, Json); N]) -> Json {
+    Json::Dict(rows.map(|(key, value)| (key.into(), value)).into())
+}
+
+fn text(value: &str) -> Json {
+    Json::Str(value.into())
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Verdict, rule and reason for a device; the first row that applies. `name` is its manufacturer and product.
+fn policy(vendor: &str, interfaces: &[String], name: &str) -> [&'static str; 3] {
+    let has = |class: &str| interfaces.iter().any(|i| i == class);
+    let (vendor, name) = (vendor.to_lowercase(), name.to_lowercase());
+    let made_by = |maker: &&str| name.contains(maker);
+    let token = ["1050", "20a0"].contains(&vendor.as_str())
+        || ["yubico", "nitrokey", "mios-usb"].iter().any(made_by);
+    #[rustfmt::skip]
+    let rows = [
+        (has("09"), ["allow", "hub", "Authorized built-in or external USB hub"]),
+        (token, ["allow", "security_token", "Authorized cryptographic hardware security token"]),
+        (has("03") && has("08"), ["block", "badusb_compound", "Rejected compound HID+Storage device (BadUSB signature)"]),
+        (has("03"), ["allow", "hid_input", "Authorized human interface device (keyboard/mouse)"]),
+        (has("08"), ["allow", "mass_storage_readonly", "Allowed mass storage; subject to udisks2 read-only policy"]),
+        (has("0b"), ["allow", "smartcard", "Authorized Smart Card security interface"]),
+    ];
+    let mut found = rows
+        .into_iter()
+        .filter_map(|(applies, row)| applies.then_some(row));
+    let other = ["allow", "generic", "Allowed non-HID peripheral"];
+    found.next().unwrap_or(other)
+}
+
+fn policy_json([verdict, rule, reason]: [&str; 3]) -> Json {
+    dict([
+        ("verdict", text(verdict)),
+        ("rule", text(rule)),
+        ("reason", text(reason)),
+        ("is_badusb", Json::Bool(verdict == "block")),
+    ])
+}
+
+/// A sysfs USB entry with its verdict, as JSON and as a line. None when it is no device or cannot be read.
+fn device(dir: &Path) -> Option<(Json, String)> {
+    let read = |name: &str| match fs::read(dir.join(name)) {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).trim().to_owned()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    };
+    let vendor = read("idVendor")?.to_lowercase();
+    let product = read("idProduct")?.to_lowercase();
+    if vendor.is_empty() || product.is_empty() {
+        return None;
+    }
+    let (maker, name) = (read("manufacturer")?, read("product")?);
+    let mut interfaces = Vec::new();
+    // As in 1-7:1.0
+    for interface in names(dir).iter().filter(|name| name.contains(':')) {
+        interfaces.push(read(&format!("{interface}/bInterfaceClass"))?);
+    }
+    interfaces.retain(|class| !class.is_empty());
+    let found @ [verdict, _, reason] = policy(&vendor, &interfaces, &format!("{maker} {name}"));
+    let shown = verdict.to_uppercase();
+    let line = format!("  - [{vendor}:{product}] {maker} {name} -> {shown} ({reason})");
+    let device = dict([
+        ("bus_id", text(&dir.file_name()?.to_string_lossy())),
+        ("vendor_id", Json::Str(vendor)),
+        ("product_id", Json::Str(product)),
+        ("manufacturer", Json::Str(maker)),
+        ("product", Json::Str(name)),
+        ("serial", Json::Str(read("serial")?)),
+        ("device_class", Json::Str(read("bDeviceClass")?)),
+        ("interfaces", strings(interfaces)),
+        ("policy", policy_json(found)),
+    ]);
+    Some((device, line))
+}
+
+fn strings(rows: Vec<String>) -> Json {
+    Json::List(rows.into_iter().map(Json::Str).collect())
+}
+
+/// The sorted names in a directory; none when it is missing.
+fn names(dir: &Path) -> BTreeSet<String> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
+}
+
+/// Add an event to the log the database reads in. A log that cannot be written stops nothing.
+fn log_event(log: &Path, event: &str, details: Json) {
+    let record = dict([
+        ("event_type", text(event)),
+        ("subsystem", text("usbguard")),
+        ("timestamp", Json::Float(now())),
+        ("details", details),
+    ]);
+    if let Some(folder) = log.parent().filter(|folder| !folder.exists()) {
+        let _ = fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o750)
+            .create(folder);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(log) {
+        let _ = file.write_all((record.dumps(false, true) + "\n").as_bytes());
+    }
+}
+
+/// What a command printed. An exit status other than 0 is ErrorKind::Other.
+///
+/// A killed command can leave a child behind that still holds the pipe, so the reader is not waited for.
+fn run(argv: &[&str], input: &str) -> io::Result<String> {
+    run_within(COMMAND_LIMIT, argv, input)
+}
+
+fn run_within(limit: Duration, argv: &[&str], input: &str) -> io::Result<String> {
+    let deadline = Instant::now() + limit;
+    let failed = |kind, how: &str| Err(io::Error::new(kind, format!("{} {how}", argv[0])));
+    let mut child = Command::new(argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (feed, pipe) = (child.stdin.take(), child.stdout.take());
+    let input = input.to_owned();
+    std::thread::spawn(move || feed.map(|mut feed| feed.write_all(input.as_bytes())));
+    let (send, output) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.map(|pipe| pipe.take(MAX_OUTPUT + 1).read_to_end(&mut bytes));
+        send.send(read.transpose().map(|_| bytes))
+    });
+    let output = output.recv_timeout(limit).ok();
+    // A command can close its output long before it ends.
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if output.is_none() || Instant::now() >= deadline => {
+                child.kill()?;
+                child.wait()?;
+                return failed(ErrorKind::TimedOut, "did not finish in time");
+            }
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    };
+    let Some(output) = output else {
+        return failed(ErrorKind::TimedOut, "did not finish in time");
+    };
+    let output = output?;
+    if output.len() as u64 > MAX_OUTPUT {
+        return failed(ErrorKind::InvalidData, "printed too much");
+    }
+    if !status.success() {
+        return failed(ErrorKind::Other, &format!("failed: {status}"));
+    }
+    String::from_utf8(output).or_else(|_| failed(ErrorKind::InvalidData, "did not print UTF-8"))
+}
+
+/// The settings root wrote; the user's own are never read. A layer that is there but no file is an error.
+fn root_config() -> Outcome<toml::Value> {
+    let (vendor, vendor_d, host, host_d, ..) = resolve_tier_dirs(None);
+    let mut layers = vec![vendor, host];
+    for dir in [vendor_d, host_d] {
+        let mut fragments = names(&dir);
+        fragments.retain(|name| name.ends_with(".toml") && !name.starts_with('.'));
+        layers.extend(fragments.iter().map(|name| dir.join(name)));
+    }
+    let broken = |path: &&std::path::PathBuf| path.symlink_metadata().is_ok() && !path.is_file();
+    if let Some(path) = layers.iter().find(broken) {
+        return Err(format!("{}: not a regular file", path.display()).into());
+    }
+    Ok(mios_resolver::resolve_below_user(None)?)
+}
+
+fn setting<'a>(config: &'a toml::Value, name: &str) -> Outcome<&'a str> {
+    let value = at(config, name).and_then(toml::Value::as_str);
+    value.ok_or_else(|| format!("{name} is not set").into())
+}
+
+/// Matches a rule as `usbguard list-rules` prints it for one device that can move to another machine.
+fn one_device() -> Outcome<Regex> {
+    let quoted = r##""(?:[ !#-\[\]-~]|\\[ -~])*""##;
+    Ok(Regex::new(&format!(
+        r##"\Aallow (id [0-9a-f]{{4}}:[0-9a-f]{{4}} serial {quoted})(?: name {quoted})?( hash "[A-Za-z0-9+/]{{43}}=")(?: parent-hash {quoted})?(?: via-port {quoted})?(?: with-interface (?:[a-z-]+ )?(?:\{{[^}}]*\}}|\S+))?(?: with-connect-type "(?:hotplug|unknown)")?\z"##
+    ))?)
+}
+
+/// The rule reduced to id, serial and hash, or None when it is not for exactly one device.
+///
+/// Nothing about the port: the same device is "hotplug" in one machine and "unknown" behind a hub of the next.
+fn exact(one_device: &Regex, rule: &str) -> Option<String> {
+    let found = one_device.captures(rule)?;
+    Some(format!("allow {}{}", &found[1], &found[2]))
+}
+
+/// The id and serial of an exact rule. A removal counts for every hash of the device.
+fn id_and_serial(rule: &str) -> &str {
+    let rule = rule.strip_prefix("allow ").unwrap_or(rule);
+    rule.rsplit_once(" hash ").map_or("", |(device, _)| device)
+}
+
+fn parse_list(list: &Json) -> Outcome<(Approved, Removed)> {
+    let rows = |key: &str| match list.get(key) {
+        Some(Json::Dict(rows)) => Ok(rows.iter()),
+        _ => Err(format!("the list has no {key} table")),
+    };
+    let (mut approved, mut removed) = (Approved::new(), Removed::new());
+    for (rule, entry) in rows("approved")? {
+        let Json::List(entry) = entry else {
+            return Err("an approval is not a list".into());
+        };
+        let [Json::Int(when), Json::Str(source)] = &entry[..] else {
+            return Err("an approval is not a time and a machine".into());
+        };
+        approved.insert(rule.clone(), (*when, source.clone()));
+    }
+    for (device, when) in rows("removed")? {
+        let Json::Int(when) = when else {
+            return Err("a removal has no time".into());
+        };
+        removed.insert(device.clone(), *when);
+    }
+    Ok((approved, removed))
+}
+
+struct Machine<'a> {
+    config: &'a toml::Value,
+    trusted_tags: BTreeSet<String>,
+    approvals: &'a Path,
+    log: &'a Path,
+    now: i64,
+    run: &'a dyn Fn(&[&str], &str) -> io::Result<String>,
+}
+
+impl Machine<'_> {
+    fn ssh_port(&self) -> Outcome<i64> {
+        let port = at(self.config, "ports.ssh").and_then(toml::Value::as_integer);
+        port.ok_or_else(|| "ports.ssh is not set".into())
+    }
+
+    /// The signed list of another machine, read with the login's mesh SSH key.
+    fn read_peer(&self, address: &str) -> Outcome<String> {
+        let known_hosts = setting(self.config, "terminal.sessions.known_hosts_file")?;
+        let known_hosts = format!("GlobalKnownHostsFile={known_hosts}");
+        let login = setting(self.config, "identity.username")?;
+        let key = setting(self.config, "terminal.sessions.mesh_identity_file")?;
+        let (port, command) = (self.ssh_port()?.to_string(), format!("cat {APPROVALS}"));
+        #[rustfmt::skip]
+        let argv = [
+            "runuser", "-u", login, "--", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+            "-o", "StrictHostKeyChecking=yes", "-o", &known_hosts, "-o", "UserKnownHostsFile=/dev/null",
+            "-p", &port, "-i", key, address, &command,
+        ];
+        Ok((self.run)(&argv, "")?)
+    }
+
+    /// What a machine approved and removed. The list must be recent and signed with the SSH host key
+    /// this machine knows it by.
+    fn checked(&self, name: &str, address: &str, signed: &str) -> Outcome<(Approved, Removed)> {
+        if signed.len() > MAX_LIST {
+            return Err("the list is too long".into());
+        }
+        let envelope = Json::parse(signed)?;
+        let part = |key: &str| {
+            let part = envelope.get(key).and_then(Json::as_str);
+            part.ok_or_else(|| format!("the list has no {key}"))
+        };
+        let (payload, signature) = (part("payload")?, part("signature")?);
+        let keygen = |argv: &[&str], input: &str| -> Outcome<String> {
+            (self.run)(argv, input).map_err(|e| match e.kind() {
+                ErrorKind::Other => "not signed with the SSH host key of this machine".into(),
+                _ => e.into(),
+            })
+        };
+        let host = format!("[{address}]:{}", self.ssh_port()?);
+        let known_hosts = setting(self.config, "terminal.sessions.known_hosts_file")?;
+        let mut signers = String::new();
+        for line in keygen(&["ssh-keygen", "-F", &host, "-f", known_hosts], "")?.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let (false, [_, kind, key, ..]) = (line.starts_with(['#', '@']), &words[..]) {
+                signers.push_str(&format!("{name} {kind} {key}\n"));
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let file = |name: &str, body: &str| -> Outcome<String> {
+            let path = folder.path().join(name);
+            fs::write(&path, body)?;
+            Ok(path.to_string_lossy().into_owned())
+        };
+        let (signers, signature) = (file("signers", &signers)?, file("signature", signature)?);
+        #[rustfmt::skip]
+        let argv = [
+            "ssh-keygen", "-Y", "verify", "-f", &signers, "-I", name, "-n", NAMESPACE, "-s", &signature,
+        ];
+        keygen(&argv, payload)?;
+
+        let theirs = Json::parse(payload)?;
+        let Some(Json::Int(time)) = theirs.get("time") else {
+            return Err("the list has no time".into());
+        };
+        let max_age = at(self.config, "security.usb_approvals.max_age_s")
+            .and_then(toml::Value::as_integer)
+            .and_then(|age| u64::try_from(age).ok())
+            .ok_or("security.usb_approvals.max_age_s is not set")?;
+        if self.now.abs_diff(*time) > max_age {
+            return Err("signed too long ago".into());
+        }
+        // A machine speaks only for what was approved on it, but passes on every removal it knows.
+        let (mut approved, removed) = parse_list(&theirs)?;
+        approved.retain(|_, (_, source)| source.is_empty());
+        Ok((approved, removed))
+    }
+
+    fn refuse(&self, machine: &str, reason: &str) {
+        let reason: String = reason.chars().take(300).collect();
+        err!("[mios-usbguard] refused USB approvals of {machine}: {reason}");
+        let details = dict([("machine", text(machine)), ("reason", Json::Str(reason))]);
+        log_event(self.log, "usb_approval_refused", details);
+    }
+
+    /// The checked lists of the owner's machines that are named in [security.usb_approvals] and online.
+    fn peer_lists(&self) -> Outcome<Vec<(String, Approved, Removed)>> {
+        let status = Json::parse(&(self.run)(&["tailscale", "status", "--json"], "")?)?;
+        let own = status.get("Self").ok_or("tailscale names no own machine")?;
+        let dns_name = |node: &Json| -> Outcome<(String, String)> {
+            let name = node.get("DNSName").and_then(Json::as_str);
+            let name = name.ok_or("tailscale lists a machine without DNSName")?;
+            let (host, tailnet) = name.split_once('.').unwrap_or((name, ""));
+            Ok((host.into(), tailnet.into()))
+        };
+        let own_tailnet = dns_name(own)?.1;
+        let machines = at(self.config, "security.usb_approvals.machines")
+            .and_then(toml::Value::as_array)
+            .ok_or("security.usb_approvals.machines is not set")?;
+        let peers = match status.get("Peer") {
+            Some(Json::Dict(peers)) => &peers[..],
+            _ => &[],
+        };
+        let mut lists = Vec::new();
+        for (_, peer) in peers {
+            let (name, tailnet) = dns_name(peer)?;
+            let named = machines.iter().any(|m| m.as_str() == Some(&name));
+            let owned = tailnet == own_tailnet && eligible_peer(own, peer, &self.trusted_tags);
+            let on = peer.get("Online") == Some(&Json::Bool(true))
+                && peer.get("OS").and_then(Json::as_str) == Some("linux");
+            if !on || !(named || owned) {
+                continue;
+            }
+            let list = if !owned {
+                Err("not in this tailnet or not the owner's".into())
+            } else if !named {
+                Err("not named in [security.usb_approvals].machines".into())
+            } else {
+                self.peer_list(&name, peer)
+            };
+            match list {
+                Ok((approved, removed)) => lists.push((name, approved, removed)),
+                // InvalidData is what the machine sent; any other I/O error is about reaching it.
+                Err(e) => match e.downcast_ref::<io::Error>().map(io::Error::kind) {
+                    None | Some(ErrorKind::InvalidData) => self.refuse(&name, &e.to_string()),
+                    _ => err!("[mios-usbguard] {name} has no list or cannot be reached"),
+                },
+            }
+        }
+        Ok(lists)
+    }
+
+    fn peer_list(&self, name: &str, peer: &Json) -> Outcome<(Approved, Removed)> {
+        let addresses = match peer.get("TailscaleIPs") {
+            Some(Json::List(addresses)) => &addresses[..],
+            _ => &[],
+        };
+        let mut addresses = addresses.iter().filter_map(Json::as_str);
+        let address = addresses.find(|address| address.contains('.'));
+        let address = address.ok_or("it has no IPv4 address in the tailnet")?;
+        self.checked(name, address, &self.read_peer(address)?)
+    }
+
+    fn last_list(&self) -> Outcome<(Approved, Removed)> {
+        let envelope = Json::parse(&fs::read_to_string(self.approvals)?)?;
+        let payload = envelope.get("payload").and_then(Json::as_str);
+        parse_list(&Json::parse(payload.ok_or("no payload")?)?)
+    }
+
+    /// Note what was approved or removed here since the last run, take over the signed lists of the other
+    /// machines, and sign the own list again. The newest decision about a device wins, and a removal wins a tie.
+    fn sync(&self) -> Outcome<()> {
+        let one_device = one_device()?;
+        let printed = (self.run)(&["usbguard", "list-rules"], "")?;
+        let listed: Vec<(&str, &str)> = printed
+            .lines()
+            .filter_map(|line| line.trim_start().split_once(": "))
+            .filter(|(number, _)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+            .collect();
+        let blocked: BTreeSet<&str> = listed
+            .iter()
+            .filter(|(_, rule)| rule.starts_with("block id ") || rule.starts_with("reject id "))
+            .filter_map(|(_, rule)| rule.split_whitespace().nth(2))
+            .collect();
+        let mut here: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for (number, rule) in &listed {
+            if let Some(rule) = exact(&one_device, rule) {
+                here.entry(rule).or_default().push(number);
+            }
+        }
+
+        // Without a list of its own, what is approved here is older than any removal elsewhere.
+        let (mut approved, mut removed, since) = match self.last_list() {
+            Ok((approved, removed)) => (approved, removed, self.now),
+            Err(_) => Default::default(),
+        };
+        if !approved.is_empty() && listed.is_empty() {
+            // MiOS ships rules, and a crash can leave an empty file.
+            return Err("USBGuard has no rules at all. That does not count as removing every device: restore its rules first.".into());
+        }
+        let known: BTreeSet<&str> = here.keys().map(|rule| id_and_serial(rule)).collect();
+        // Never older than the decision it changes, whatever the clocks of the machines say.
+        approved.retain(|rule, (when, _)| {
+            let device = id_and_serial(rule);
+            // A known device only got a new rule: its hash is another one on a slower port.
+            if !here.contains_key(rule) && !known.contains(device) {
+                let at = removed.entry(device.into()).or_default();
+                *at = self.now.max(*when).max(*at);
+            }
+            here.contains_key(rule)
+        });
+        for rule in here.keys() {
+            let last = removed.get(id_and_serial(rule)).copied().unwrap_or(-1);
+            approved
+                .entry(rule.clone())
+                .or_insert_with(|| (since.max(last.saturating_add(1)), String::new()));
+        }
+
+        let lists = self.peer_lists()?;
+        for (device, when) in lists.iter().flat_map(|(_, _, removed)| removed) {
+            let at = removed.entry(device.clone()).or_default();
+            *at = (*at).max(*when);
+        }
+        let removed_at = |rule: &str| removed.get(id_and_serial(rule)).copied().unwrap_or(-1);
+        for (rule, numbers) in &here {
+            if approved[rule].0 > removed_at(rule) {
+                continue;
+            }
+            for number in numbers {
+                (self.run)(&["usbguard", "remove-rule", number], "")?;
+            }
+            approved.remove(rule);
+            out!("[mios-usbguard] removed: {}", id_and_serial(rule));
+        }
+        for (name, theirs, _) in &lists {
+            for (rule, (when, _)) in theirs {
+                if exact(&one_device, rule).as_ref() != Some(rule) {
+                    let reason = format!("not a rule for exactly one device: {rule:?}");
+                    self.refuse(name, &reason);
+                    continue;
+                }
+                let device = id_and_serial(rule);
+                let is_blocked = device
+                    .split(' ')
+                    .nth(1)
+                    .is_some_and(|id| blocked.contains(id));
+                if approved.contains_key(rule) || *when <= removed_at(rule) || is_blocked {
+                    continue;
+                }
+                match (self.run)(&["usbguard", "append-rule", rule], "") {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::TimedOut => return Err(e.into()),
+                    Err(_) => {
+                        self.refuse(name, &format!("USBGuard does not take the rule: {rule:?}"));
+                        continue;
+                    }
+                }
+                approved.insert(rule.clone(), (*when, name.clone()));
+                out!("[mios-usbguard] approved as on {name}: {device}");
+            }
+        }
+        self.sign(approved, removed)
+    }
+
+    fn sign(&self, approved: Approved, removed: Removed) -> Outcome<()> {
+        let approved = approved
+            .into_iter()
+            .map(|(rule, (when, from))| (rule, Json::List(vec![Json::Int(when), Json::Str(from)])));
+        let removed = removed.into_iter().map(|(d, when)| (d, Json::Int(when)));
+        let payload = dict([
+            ("time", Json::Int(self.now)),
+            ("approved", Json::Dict(approved.collect())),
+            ("removed", Json::Dict(removed.collect())),
+        ])
+        .dumps(true, true);
+        let key = setting(self.config, "ssh.host_ca.host_key_file")?;
+        let key = key.strip_suffix(".pub").unwrap_or(key);
+        let argv = ["ssh-keygen", "-Y", "sign", "-f", key, "-n", NAMESPACE];
+        let signature = (self.run)(&argv, &payload)?;
+        let envelope = dict([
+            ("payload", Json::Str(payload)),
+            ("signature", Json::Str(signature)),
+        ]);
+
+        let folder = self.approvals.parent().ok_or("the list has no folder")?;
+        fs::create_dir_all(folder)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".mios-write.")
+            .suffix(".tmp")
+            .tempfile_in(folder)?;
+        file.write_all(envelope.dumps(false, true).as_bytes())?;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))?;
+        file.as_file().sync_all()?;
+        file.persist(self.approvals)?;
+        Ok(fs::File::open(folder)?.sync_all()?)
+    }
+}
+
+fn sync_peers() -> Outcome<()> {
+    Machine {
+        config: &root_config()?,
+        trusted_tags: load_policy()?,
+        approvals: Path::new(APPROVALS),
+        log: Path::new(SECURITY_LOG),
+        now: now() as i64,
+        run: &run,
+    }
+    .sync()
+}
+
+fn main(args: &[String]) -> i32 {
+    let wrong = |problem: &str| {
+        err!("{USAGE}\nmios-usbguard: error: {problem}");
+        2
+    };
+    let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let (name, value) = arg
+            .split_once('=')
+            .map_or((arg, None), |(name, value)| (name, Some(value)));
+        match name {
+            "-h" | "--help" => {
+                out!("{USAGE}\n{OPTIONS}");
+                return 0;
+            }
+            "--status" | "--evaluate" | "--json" | "--sync-peers" if value.is_none() => {
+                given.insert(name, "");
+            }
+            "--vendor" | "--product" | "--interfaces" | "--name" | "--rules-file"
+            | "--udisks-file" => {
+                match value.or_else(|| args.next().filter(|v| !v.starts_with('-'))) {
+                    Some(value) => given.insert(name, value),
+                    None => return wrong(&format!("argument {name}: expected one argument")),
+                };
+            }
+            _ => return wrong(&format!("unrecognized arguments: {arg}")),
+        }
+    }
+    let is_set = |name: &str| given.contains_key(name);
+    let value = |name: &str, default| given.get(name).copied().unwrap_or(default);
+    if is_set("--sync-peers") {
+        if let Err(e) = sync_peers() {
+            err!("[mios-usbguard] {e}");
+            return 1;
+        }
+    } else if is_set("--evaluate") {
+        let [vendor, product, interfaces, name] =
+            ["--vendor", "--product", "--interfaces", "--name"].map(|name| value(name, ""));
+        return evaluate(vendor, product, interfaces, name, is_set("--json"));
+    } else {
+        let options = value("--udisks-file", MOUNT_OPTIONS);
+        status(value("--rules-file", RULES), options, is_set("--json"));
+    }
+    0
+}
+
+fn evaluate(vendor: &str, product: &str, interfaces: &str, name: &str, json: bool) -> i32 {
+    let interfaces = interfaces.split(',').map(|i| i.trim().to_owned());
+    let interfaces: Vec<String> = interfaces.filter(|i| !i.is_empty()).collect();
+    let found @ [verdict, _, reason] = policy(vendor, &interfaces, name);
+    let blocked = verdict == "block";
+    if blocked {
+        let details = dict([
+            ("vendor_id", text(vendor)),
+            ("product_id", text(product)),
+            ("interfaces", strings(interfaces)),
+            ("reason", text(reason)),
+        ]);
+        log_event(Path::new(SECURITY_LOG), "badusb_blocked", details);
+    }
+    if json {
+        out!("{}", policy_json(found).pretty(2, false, true));
+    } else {
+        let shown = verdict.to_uppercase();
+        out!("Device [{vendor}:{product}] Verdict: {shown}");
+        out!("Reason: {reason} (BadUSB={})", yes(blocked));
+    }
+    i32::from(blocked)
+}
+
+fn yes(on: bool) -> &'static str {
+    ["False", "True"][usize::from(on)]
+}
+
+fn status(rules: &str, options: &str, json: bool) {
+    let root = Path::new("/sys/bus/usb/devices");
+    let found = names(root);
+    let found = found.iter().filter_map(|name| device(&root.join(name)));
+    let (devices, lines): (Vec<Json>, Vec<String>) = found.unzip();
+    let (has_rules, has_options) = (Path::new(rules).is_file(), Path::new(options).is_file());
+    let count = devices.len();
+    if json {
+        let answer = dict([
+            ("status", text("success")),
+            ("rules_file", text(rules)),
+            ("rules_present", Json::Bool(has_rules)),
+            ("udisks_file", text(options)),
+            ("udisks_present", Json::Bool(has_options)),
+            ("devices_count", Json::Int(count as i64)),
+            ("devices", Json::List(devices)),
+        ]);
+        out!("{}", answer.pretty(2, false, true));
+        return;
+    }
+    let (has_rules, has_options) = (yes(has_rules), yes(has_options));
+    out!("[mios-usbguard] USBGuard rules: {rules} (exists={has_rules})");
+    out!("[mios-usbguard] Udisks2 options: {options} (exists={has_options})");
+    out!("[mios-usbguard] Connected Devices ({count}):");
+    for line in lines {
+        out!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const GENERAL: &str = "allow with-interface match-all { 03:*:* }";
+    const DEVICE: &str =
+        r#"allow id 1111:0001 serial "S1" hash "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=""#;
+    /// As `usbguard allow-device -p` writes it; the name must not be mistaken for attributes.
+    const NATIVE: &str = r#"allow id 1111:0001 serial "S1" name "x serial \"S2\" hash " hash "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" parent-hash "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" via-port "1-7" with-interface { 01:01:20 03:00:00 } with-connect-type "hotplug""#;
+
+    #[test]
+    fn policy_matches_the_python() {
+        let rule = |vendor, classes: &str, name| {
+            let classes: Vec<String> = classes.split(',').map(String::from).collect();
+            let [verdict, rule, _] = policy(vendor, &classes, name);
+            format!("{verdict} {rule}")
+        };
+        assert_eq!(rule("046d", "03,08", "x"), "block badusb_compound");
+        assert_eq!(rule("046d", "09,03,08", "x"), "allow hub");
+        assert_eq!(rule("20A0", "03,08", ""), "allow security_token");
+        assert_eq!(
+            rule("046d", "03,08", "A YubiCo key"),
+            "allow security_token"
+        );
+        assert_eq!(rule("046d", "03,0b", ""), "allow hid_input");
+        assert_eq!(rule("046d", "08,0b", ""), "allow mass_storage_readonly");
+        assert_eq!(rule("046d", "0b", ""), "allow smartcard");
+        assert_eq!(rule("046d", "", ""), "allow generic");
+    }
+
+    #[test]
+    fn a_device_reads_as_in_the_python() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("1-7");
+        for (name, body) in [
+            ("1-7:1.0/bInterfaceClass", "03\n"),
+            ("1-7:1.1/bInterfaceClass", "08\n"),
+            ("1-7:1.2/bInterfaceClass", "\n"),
+            ("1-7:1.3/other", ""),
+            ("idVendor", "046D\n"),
+            ("manufacturer", "Müller \n"),
+            ("product", "Stick\n"),
+            ("bDeviceClass", "00\n"),
+        ] {
+            fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+            fs::write(dir.join(name), body).unwrap();
+        }
+        assert_eq!(device(&dir), None, "no idProduct");
+        fs::write(dir.join("idProduct"), "C52B\n").unwrap();
+        let (json, line) = device(&dir).unwrap();
+        assert_eq!(
+            json.dumps(false, true),
+            r#"{"bus_id": "1-7", "vendor_id": "046d", "product_id": "c52b", "manufacturer": "M\u00fcller", "product": "Stick", "serial": "", "device_class": "00", "interfaces": ["03", "08"], "policy": {"verdict": "block", "rule": "badusb_compound", "reason": "Rejected compound HID+Storage device (BadUSB signature)", "is_badusb": true}}"#
+        );
+        assert_eq!(
+            line,
+            "  - [046d:c52b] Müller Stick -> BLOCK (Rejected compound HID+Storage device (BadUSB signature))"
+        );
+    }
+
+    #[test]
+    fn only_rules_for_one_movable_device_are_shared() {
+        let one_device = one_device().unwrap();
+        for rule in [DEVICE, NATIVE, &NATIVE.replace("hotplug", "unknown")] {
+            assert_eq!(exact(&one_device, rule).as_deref(), Some(DEVICE), "{rule}");
+        }
+        for rule in [
+            GENERAL.into(),
+            "allow id 1111:0002".into(),
+            r#"allow id 1111:0004 serial "S""#.into(),
+            NATIVE.replace("hotplug", "hardwired"),
+            NATIVE.replace("hotplug", "not used"),
+            DEVICE.replace("allow", "block"),
+            DEVICE.replace("1111:0001", "*:*"),
+            format!("{DEVICE} if true"),
+            format!("{DEVICE}\nallow"),
+            format!("{DEVICE}\n"),
+        ] {
+            assert_eq!(exact(&one_device, &rule), None, "{rule}");
+        }
+        assert_eq!(id_and_serial(DEVICE), r#"id 1111:0001 serial "S1""#);
+    }
+
+    #[test]
+    fn a_failed_command_is_told_from_an_unreachable_one() {
+        let kind = |argv: &[&str]| run(argv, "in").map_err(|e| e.kind());
+        assert_eq!(kind(&["sh", "-c", "cat; echo out"]), Ok("inout\n".into()));
+        assert_eq!(kind(&["sh", "-c", "exit 1"]), Err(ErrorKind::Other));
+        assert_eq!(kind(&["/no/such"]), Err(ErrorKind::NotFound));
+        let bad = kind(&["printf", r"\377"]);
+        assert_eq!(bad, Err(ErrorKind::InvalidData));
+    }
+
+    #[test]
+    fn a_command_that_does_not_end_is_stopped_in_time() {
+        let start = Instant::now();
+        for script in [
+            "exec sleep 20",
+            "exec >&-; exec sleep 20",
+            "sleep 20 & exit 0",
+        ] {
+            let ended = run_within(Duration::from_millis(300), &["sh", "-c", script], "");
+            let kind = ended.map_err(|e| e.kind());
+            assert_eq!(kind, Err(ErrorKind::TimedOut), "{script}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Three machines with real SSH host keys. USBGuard, the tailnet and the way between them are simulated.
+    struct Fleet {
+        dir: tempfile::TempDir,
+        now: i64,
+        off: Vec<&'static str>,
+        named: &'static str,
+        /// What tailscale says of mios-a.
+        node_a: &'static str,
+        rules: BTreeMap<&'static str, RefCell<BTreeMap<u32, String>>>,
+    }
+
+    const NODE_A: &str =
+        r#""DNSName": "mios-a.example.ts.net.", "Tags": ["tag:mios-blade"], "UserID": 9"#;
+    const MACHINES: [&str; 3] = ["mios-a", "mios-b", "mios-c"];
+
+    impl Fleet {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut known_hosts = String::new();
+            for (number, name) in MACHINES.iter().enumerate() {
+                let key = dir.path().join(name).display().to_string();
+                let argv = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", ""];
+                run(&[&argv[..], &["-f", &key]].concat(), "").unwrap();
+                let public = fs::read_to_string(key + ".pub").unwrap();
+                known_hosts.push_str(&format!("[100.64.0.{number}]:8100 {public}"));
+            }
+            fs::write(dir.path().join("known_hosts"), known_hosts).unwrap();
+            let rules = || RefCell::new(BTreeMap::from([(1, GENERAL.to_owned())]));
+            Fleet {
+                dir,
+                now: 1_800_000_000,
+                off: vec![],
+                named: r#"["mios-a", "mios-b", "mios-c"]"#,
+                node_a: NODE_A,
+                rules: MACHINES.map(|name| (name, rules())).into(),
+            }
+        }
+
+        fn list(&self, name: &str) -> std::path::PathBuf {
+            self.dir.path().join(format!("{name}.json"))
+        }
+
+        fn node(&self, name: &str) -> String {
+            let number = MACHINES.iter().position(|n| *n == name).unwrap();
+            let on = !self.off.contains(&name);
+            let node = match name {
+                "mios-a" => self.node_a.to_owned(),
+                _ => NODE_A.replace("mios-a", name),
+            };
+            format!(
+                r#"{{{node}, "OS": "linux", "Online": {on}, "TailscaleIPs": ["fd7a::1", "100.64.0.{number}"]}}"#
+            )
+        }
+
+        fn command(&self, name: &str, argv: &[&str], input: &str) -> io::Result<String> {
+            let mut rules = self.rules[name].borrow_mut();
+            match argv {
+                ["ssh-keygen", ..] => return run(argv, input),
+                ["usbguard", "list-rules"] => {
+                    return Ok(rules
+                        .iter()
+                        .map(|(n, rule)| format!("{n}: {rule}\n"))
+                        .collect());
+                }
+                ["usbguard", "append-rule", rule] => {
+                    let next = rules.keys().max().unwrap() + 1;
+                    rules.insert(next, rule.to_string());
+                }
+                ["usbguard", "remove-rule", number] => {
+                    rules.remove(&number.parse().unwrap()).unwrap();
+                }
+                ["tailscale", ..] => {
+                    let peers = MACHINES.iter().filter(|peer| **peer != name);
+                    let peers: Vec<_> = peers
+                        .map(|peer| format!(r#""{peer}": {}"#, self.node(peer)))
+                        .collect();
+                    let (own, peers) = (self.node(name), peers.join(", "));
+                    return Ok(format!(r#"{{"Self": {own}, "Peer": {{{peers}}}}}"#));
+                }
+                ["runuser", "-u", "user", "--", "ssh", .., address, _] => {
+                    let number: usize = address.rsplit('.').next().unwrap().parse().unwrap();
+                    return fs::read_to_string(self.list(MACHINES[number]));
+                }
+                _ => panic!("{argv:?}"),
+            }
+            Ok(String::new())
+        }
+
+        fn try_sync(&mut self, name: &str) -> Outcome<()> {
+            self.now += 60;
+            let dir = self.dir.path().display();
+            let config = format!(
+                "identity.username = 'user'\nports.ssh = 8100\n\
+                 security.usb_approvals = {{ machines = {}, max_age_s = 3600 }}\n\
+                 ssh.host_ca.host_key_file = '{dir}/{name}.pub'\n\
+                 terminal.sessions = {{ known_hosts_file = '{dir}/known_hosts', mesh_identity_file = '~/k' }}",
+                self.named
+            );
+            Machine {
+                config: &toml::Value::Table(config.parse().unwrap()),
+                trusted_tags: ["tag:mios-blade".to_owned()].into(),
+                approvals: &self.list(name),
+                log: &self.dir.path().join("log/events.jsonl"),
+                now: self.now,
+                run: &|argv, input| self.command(name, argv, input),
+            }
+            .sync()
+        }
+
+        /// One run on each machine, in this order.
+        fn sync(&mut self, names: &str) {
+            for name in names.chars() {
+                self.try_sync(&format!("mios-{name}")).unwrap();
+            }
+        }
+
+        fn set(&self, name: &str, number: u32, rule: &str) {
+            self.rules[name].borrow_mut().insert(number, rule.into());
+        }
+
+        /// The rules each machine has besides the general one.
+        fn has(&self) -> [Vec<String>; 3] {
+            MACHINES.map(|name| {
+                self.rules[name]
+                    .borrow()
+                    .values()
+                    .skip(1)
+                    .cloned()
+                    .collect()
+            })
+        }
+
+        /// The machines refused since the last call.
+        fn refused(&self) -> Vec<String> {
+            let log = self.dir.path().join("log/events.jsonl");
+            let written = fs::read_to_string(&log).unwrap_or_default();
+            let _ = fs::remove_file(log);
+            let events = written.lines().map(|line| Json::parse(line).unwrap());
+            events
+                .map(|event| {
+                    assert_eq!(
+                        event.get("event_type"),
+                        Some(&Json::Str("usb_approval_refused".into()))
+                    );
+                    let machine = event.get("details").unwrap().get("machine").unwrap();
+                    machine.as_str().unwrap().to_owned()
+                })
+                .collect()
+        }
+
+        /// Replace the list of mios-a.
+        fn write_list(&self, signer: &str, payload: &str) {
+            let key = self.dir.path().join(signer).display().to_string();
+            let argv = ["ssh-keygen", "-Y", "sign", "-f", &key, "-n", NAMESPACE];
+            let signature = Json::Str(run(&argv, payload).unwrap());
+            let envelope = dict([("payload", text(payload)), ("signature", signature)]);
+            fs::write(self.list("mios-a"), envelope.dumps(false, true)).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_approval_becomes_one_exact_rule_on_the_others_and_a_removal_counts_everywhere() {
+        let mut fleet = Fleet::new();
+        let device = || vec![DEVICE.to_owned()];
+        fleet.set("mios-a", 2, NATIVE);
+        fleet.sync("abcab");
+        assert_eq!(fleet.has(), [vec![NATIVE.to_owned()], device(), device()]);
+        let mode = fs::metadata(fleet.list("mios-a"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o644);
+
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        fleet.sync("bc");
+        fleet.off = vec!["mios-b"]; // the third one passes the removal on
+        fleet.sync("a");
+        assert!(fleet.has().iter().all(Vec::is_empty));
+
+        fleet.off.clear();
+        fleet.set("mios-c", 9, DEVICE);
+        fleet.sync("cab");
+        assert_eq!(fleet.has(), [device(), device(), device()]);
+        assert_eq!(fleet.refused(), [""; 0]);
+    }
+
+    #[test]
+    fn a_new_hash_removes_nothing_and_a_blocked_device_stays_blocked() {
+        let mut fleet = Fleet::new();
+        let other = DEVICE.replace("AAAA", "BBBB");
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.set("mios-c", 2, "block id 1111:0001");
+        fleet.sync("ab");
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        fleet.set("mios-b", 3, &other);
+        fleet.sync("bac");
+        let [a, _, c] = fleet.has();
+        assert_eq!(a, [DEVICE, &other]);
+        assert_eq!(c, ["block id 1111:0001"]);
+    }
+
+    #[test]
+    fn the_newest_decision_wins_a_removal_wins_a_tie_and_approvals_are_not_passed_on() {
+        let mut fleet = Fleet::new();
+        // The list of mios-a, then a run on mios-b: does that have the device?
+        let taken = |fleet: &mut Fleet, approved: Option<(i64, &str)>, removed: Option<i64>| {
+            let entry = |(when, from)| Json::List(vec![Json::Int(when), text(from)]);
+            let approved = approved.map(|at| (DEVICE.to_owned(), entry(at)));
+            let removed = removed.map(|at| (id_and_serial(DEVICE).to_owned(), Json::Int(at)));
+            let list = dict([
+                ("time", Json::Int(fleet.now)),
+                ("approved", Json::Dict(approved.into_iter().collect())),
+                ("removed", Json::Dict(removed.into_iter().collect())),
+            ]);
+            fleet.write_list("mios-a", &list.dumps(true, true));
+            fleet.sync("b");
+            !fleet.has()[1].is_empty()
+        };
+        let now = fleet.now;
+        assert!(!taken(&mut fleet, Some((now, "mios-c")), None), "passed on");
+        assert!(!taken(&mut fleet, Some((5, "")), Some(5)), "a tie");
+        assert!(taken(&mut fleet, Some((6, "")), Some(5)), "newer");
+        assert!(!taken(&mut fleet, None, Some(6)), "a tie removes it again");
+
+        // The clock of mios-a is ahead; what the owner does on mios-b still counts.
+        assert!(!taken(&mut fleet, None, Some(now + 900)));
+        fleet.set("mios-b", 2, DEVICE);
+        assert!(taken(&mut fleet, None, Some(now + 900)), "approved anew");
+        assert!(taken(&mut fleet, Some((now + 2000, "")), None));
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        assert!(!taken(&mut fleet, Some((now + 901, "")), None), "removed");
+
+        assert!(taken(&mut fleet, Some((now + 3000, "")), None));
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        assert!(!taken(&mut fleet, Some((now + 3000, "")), None), "removed");
+    }
+
+    #[test]
+    fn an_empty_rules_file_changes_nothing() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-b", 2, DEVICE);
+        fleet.sync("b");
+        let before = fs::read(fleet.list("mios-b")).unwrap();
+        fleet.rules["mios-b"].borrow_mut().clear();
+        let e = fleet.try_sync("mios-b").unwrap_err().to_string();
+        assert!(e.starts_with("USBGuard has no rules at all."), "{e}");
+        assert_eq!(fs::read(fleet.list("mios-b")).unwrap(), before);
+    }
+
+    #[test]
+    fn only_named_machines_of_this_owner_and_tailnet_count() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.sync("a");
+        for node in [
+            r#""DNSName": "mios-a.other.ts.net.", "Tags": ["tag:mios-blade"], "UserID": 9"#,
+            r#""DNSName": "mios-a.example.ts.net.", "Tags": ["tag:mios"], "UserID": 9"#,
+            r#""DNSName": "mios-a.example.ts.net.", "Tags": null, "UserID": 8"#,
+        ] {
+            fleet.node_a = node;
+            fleet.sync("b");
+            assert_eq!(fleet.refused(), ["mios-a"], "{node}");
+        }
+        fleet.node_a = NODE_A;
+        fleet.named = r#"["mios-b", "mios-c"]"#;
+        fleet.sync("b");
+        assert_eq!(fleet.refused(), ["mios-a"]);
+        assert!(fleet.has()[1].is_empty());
+    }
+
+    #[test]
+    fn unsigned_old_broken_and_general_lists_are_refused_and_the_others_still_count() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-c", 2, &DEVICE.replace("S1", "C"));
+        fleet.sync("cb");
+        let list = |fleet: &Fleet, rule: &str, age: i64| {
+            let entry = Json::List(vec![Json::Int(fleet.now), text("")]);
+            dict([
+                ("time", Json::Int(fleet.now - age)),
+                ("approved", dict([(rule, entry)])),
+                ("removed", dict([])),
+            ])
+            .dumps(true, true)
+        };
+        for (signer, payload) in [
+            ("mios-c", list(&fleet, DEVICE, 0)),
+            ("mios-a", list(&fleet, DEVICE, 7200)),
+            ("mios-a", list(&fleet, DEVICE, -7200)),
+            ("mios-a", list(&fleet, "allow id 1111:0001", 0)),
+            ("mios-a", list(&fleet, NATIVE, 0)),
+            ("mios-a", "[]".into()),
+            ("mios-a", " ".repeat(MAX_LIST)),
+            ("mios-a", "[".repeat(100_000)),
+            (
+                "mios-a",
+                format!(
+                    r#"{{"time": {}, "approved": {{}}, "removed": {{"d": Infinity}}}}"#,
+                    fleet.now
+                ),
+            ),
+        ] {
+            fleet.write_list(signer, &payload);
+            fleet.sync("b");
+            assert_eq!(fleet.refused(), ["mios-a"], "{payload:.200}");
+            assert_eq!(fleet.has()[1], [DEVICE.replace("S1", "C")]);
+        }
+        fleet.write_list("mios-a", &list(&fleet, DEVICE, 0));
+        let path = fleet.list("mios-a");
+        let good = fs::read_to_string(&path).unwrap();
+        fs::write(&path, good.replace("S1", "S2")).unwrap();
+        fleet.sync("b");
+        assert_eq!((fleet.refused().len(), fleet.has()[1].len()), (1, 1));
+        fs::write(&path, good).unwrap();
+        fleet.sync("b");
+        assert_eq!((fleet.refused().len(), fleet.has()[1].len()), (0, 2));
+    }
+
+    /// The machines of a fleet are updated one at a time, so each program must take the other's list.
+    #[test]
+    fn a_list_the_python_signed_is_accepted_and_written_the_same_way() {
+        const RULE: &str = r#"allow id 1111:0001 serial "S\"1" hash "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=""#;
+        const PAYLOAD: &str = r#"{"approved": {"allow id 1111:0001 serial \"S\\\"1\" hash \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"": [0, ""]}, "removed": {}, "time": 1800000000}"#;
+        const SIGNATURE: &str = "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgaPomPddYwbeNllZLsS+OFnXUUW\nJozn1LIJk8cRyKiwEAAAASbWlvcy11c2ItYXBwcm92YWxzAAAAAAAAAAZzaGE1MTIAAABT\nAAAAC3NzaC1lZDI1NTE5AAAAQA5RpOXXOGcGyceB5MpnVMTGC/wzWhbDOOqXOXqYSG5snt\nAR3nBuKefzifaxRwCd8DW6/qmj+UdTO2YZKgsspgQ=\n-----END SSH SIGNATURE-----\n";
+        const KEY: &str =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGj6Jj3XWMG3jZZWS7EvjhZ11FFiaM59SyCZPHEciosB";
+        let mut fleet = Fleet::new();
+        let known_hosts = fleet.dir.path().join("known_hosts");
+        let hosts = fs::read_to_string(&known_hosts).unwrap();
+        let hosts = hosts.lines().skip(1).collect::<Vec<_>>().join("\n");
+        fs::write(&known_hosts, format!("[100.64.0.0]:8100 {KEY}\n{hosts}\n")).unwrap();
+        let envelope = dict([("payload", text(PAYLOAD)), ("signature", text(SIGNATURE))]);
+        fs::write(fleet.list("mios-a"), envelope.dumps(false, true)).unwrap();
+        fleet.sync("b");
+        assert_eq!(
+            (fleet.refused().len(), &fleet.has()[1][..]),
+            (0, &[RULE.to_owned()][..])
+        );
+
+        let mut fleet = Fleet::new();
+        fleet.set("mios-a", 2, RULE);
+        fleet.now -= 60;
+        fleet.sync("a");
+        let written = Json::parse(&fs::read_to_string(fleet.list("mios-a")).unwrap()).unwrap();
+        assert_eq!(written.get("payload"), Some(&text(PAYLOAD)));
+    }
+}
