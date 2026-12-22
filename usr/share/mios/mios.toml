@@ -8953,6 +8953,27 @@ enabled = false                      # stays off until the P1 acceptance passes;
 # value the pad is named weakly by phys, else by its event node ("port:/dev/input/eventN").
 identity_sources = ["usb_serial", "uniq", "phys"]
 
+# --- The glass keyboard over a focused text field. `mios-inputd osk serve` (run by the shell's keyboard, OskBridge.qml)
+# holds the seat's input method (zwp_input_method_v2) and answers on $XDG_RUNTIME_DIR/<socket> whether a press belongs
+# to the keyboard: only while the keyboard is shown, a text field has the input method, and this user's graphical
+# session is the active one on its seat. Then the buttons below (the HAT folds into BTN_DPAD_*) drive the keyboard and
+# their releases follow them; a captured app, the Guide layer, an explicit session route and the console keep theirs.
+# No answer within request_timeout_ms leaves the button to the desktop. Plain arrow keys are never sent instead.
+[keybindings.global.controller.osk]
+enabled = true
+socket = "mios/osk.sock"             # under $XDG_RUNTIME_DIR
+request_timeout_ms = 40
+
+[keybindings.global.controller.osk.controls]
+BTN_DPAD_UP = "up"
+BTN_DPAD_DOWN = "down"
+BTN_DPAD_LEFT = "left"
+BTN_DPAD_RIGHT = "right"
+BTN_SOUTH = "activate"               # press the highlighted key
+BTN_EAST = "close"                   # hide the keyboard; A clicks again (the text field keeps its focus)
+BTN_WEST = "backspace"
+BTN_NORTH = "space"
+
 [routing]
 router_enable = true   # master switch; false = legacy full-surface behaviour
 # Context window mios-model-router advertises for every logical model on its /v1/models
@@ -14064,7 +14085,7 @@ config_dropin = "/etc/ssh/ssh_config.d/50-mios-user-ca.conf"
 #                             so no credential is ever in metadata. "" = anonymous.
 [deployment.cloud.gce]
 project        = ""
-instance       = "mios"
+instance       = "mios-gce"
 zone           = "us-central1-a"
 machine_type   = "n2-standard-8"
 boot_disk_gb   = 250
@@ -14097,7 +14118,7 @@ nm_mac_dropin  = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
 # [tailscale].auth_key_file = node_auth_key_file when it was given a key.
 [deployment.cloud.gce.overlay.tailscale]
 mode                = "kernel"
-hostname            = "mios-cloud-gce"
+hostname            = "mios-gce"
 accept_dns          = true
 advertise_exit_node = false
 shields_up          = false
@@ -28115,7 +28136,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 388
+max_tracked_mb    = 390
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -31584,10 +31605,12 @@ card_width_px = 300               # one window card in the hover preview (16:10 
 dismiss_ms = 220                  # the hover preview stays this long after the pointer leaves the icon and the preview
 
 [desktop.dock.osk]
-enabled = true                    # the Phosh on-screen keyboard (stevia) nested at the bottom of the expanded dock, behind a toggle
+enabled = true                    # the MiOS glass keyboard (KeyboardLayout.qml, the one the Portal Android app ports), always in the dock: behind its toggle, on mobile outputs, and over a focused text field (it slides out of the dock bar, which reserves its height so tiled windows shrink above it)
 show = "expanded+touch"           # default of the toggle per output until the user flips it (remembered per output in $XDG_STATE_HOME/mios/dock-state.json): expanded | touch | expanded+touch
 height_px = 220                   # keyboard height inside the dock
-command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # run through `mios-gen dock osk`, which places its layer surface inside the dock
+auto = true                       # open the dock keyboard when a text field takes focus on the local seat and no typing keyboard is attached (live controller test passed on the PS5 2026-12-21; `quickshell ipc call osk toggle` works either way)
+nav_repeat_ms = [450, 45]         # a held d-pad direction on the keyboard: first repeat after, then every
+command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # retired: `mios-gen dock osk` (Stevia nested in the dock) is no longer started by the shell
 layer = "overlay"                 # the dock's layer
 namespace = "mios-dock"           # the dock's layer namespace: the dock's glass and yield rules apply to the keyboard too
 
@@ -35124,15 +35147,15 @@ RandomizedDelaySec = '600'
 WantedBy = 'timers.target'
 
 [units."mios-podman-gc.service".Unit]
-comment = '# AI-hint: Systemd unit that executes a forced Podman system prune to reclaim disk space from unused images and containers, specifically targeting WSL and non-containerized environments.'
+comment = '# AI-hint: Weekly removal of untagged leftover images older than a week. Tagged images, containers and networks are never touched.'
 Description = "'MiOS' Podman Garbage Collection"
 comment_1 = "# Podman runs on every MiOS shape including WSL -- garbage collection\n# must run too. systemd treats wsl as a container variant, so a plain\n# `!container` would silently skip WSL."
 ConditionVirtualization = ['|!container', '|wsl']
 
 [units."mios-podman-gc.service".Service]
 Type = 'oneshot'
-comment_1 = "# The Ceph image stays: without it CephFS cannot start when the internet is down"
-ExecStart = '/usr/bin/podman system prune -a -f --filter label!=ceph=True'
+comment_1 = "# Only untagged leftovers of rebuilds. `system prune -a` also took the images and the network of every\n# service that happened to be stopped, locally built ones included, and nothing could bring those back.\n# The Ceph image stays: without it CephFS cannot start when the internet is down"
+ExecStart = '/usr/bin/podman image prune -f --filter until=168h --filter label!=ceph=True'
 
 [units."mios-policy-arbiter.service".Unit]
 comment = "# AI-hint: Systemd unit for the WS-9 out-of-process HITL policy arbiter -- runs /usr/libexec/mios/mios-policy-arbiter (a stdlib loopback HTTP service) as the mios-ai user, answering the agent-pipe's HITL arbiter client with allow/deny...\n# AI-doc: usr/share/doc/mios/manual/system.md"

@@ -8,6 +8,8 @@ pub mod linux;
 pub mod nav;
 #[cfg(target_os = "linux")]
 pub mod nested;
+#[cfg(target_os = "linux")]
+pub mod osk;
 pub mod router;
 #[cfg(target_os = "linux")]
 pub mod runtime;

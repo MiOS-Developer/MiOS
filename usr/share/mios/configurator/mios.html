@@ -2030,10 +2030,14 @@ fields = [
 { key = "desktop.dock.label_lines", label = "App name lines", min = 1, max = 4 },
 { key = "desktop.dock.label_min_font_px", label = "App name smallest font (pixels)", min = 1, max = 32 },
 { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
+{ key = "desktop.dock.hover_scale", label = "Hovered icon size (x)", min = 1, max = 2 },
+{ key = "desktop.dock.hover_ms", label = "Icon hover animation (ms)", min = 0, max = 1000 },
 { key = "desktop.dock.previews.include", label = "Window previews show", options = ["all", "minimized"] },
 { key = "desktop.dock.previews.height_px", min = 32 },
 { key = "desktop.dock.previews.live", label = "Live window previews (off: last frame)" },
 { key = "desktop.dock.previews.max", label = "Window previews at most", min = 1 },
+{ key = "desktop.dock.previews.card_width_px", label = "Hover preview card width (pixels)", min = 160, max = 640 },
+{ key = "desktop.dock.previews.dismiss_ms", label = "Hover preview stays after leaving (ms)", min = 0, max = 2000 },
 { key = "desktop.dock.osk.enabled", label = "On-screen keyboard in the expanded dock" },
 { key = "desktop.dock.osk.show", label = "On-screen keyboard default", options = ["expanded+touch", "expanded", "touch"] },
 { key = "desktop.dock.osk.height_px", label = "On-screen keyboard height (pixels)", min = 80 },
@@ -4554,6 +4558,19 @@ socket_dir = "mios-inputd/vpad"
 [keybindings.global.controller.teleport]
 enabled = false
 identity_sources = ["usb_serial", "uniq", "phys"]
+[keybindings.global.controller.osk]
+enabled = true
+socket = "mios/osk.sock"
+request_timeout_ms = 40
+[keybindings.global.controller.osk.controls]
+BTN_DPAD_UP = "up"
+BTN_DPAD_DOWN = "down"
+BTN_DPAD_LEFT = "left"
+BTN_DPAD_RIGHT = "right"
+BTN_SOUTH = "activate"
+BTN_EAST = "close"
+BTN_WEST = "backspace"
+BTN_NORTH = "space"
 [routing]
 router_enable = true
 router_ctx = 16384
@@ -7526,6 +7543,8 @@ expand_ms = 220
 label_lines = 2
 label_min_font_px = 9
 tooltip_delay_ms = 450
+hover_scale = 1.15
+hover_ms = 120
 pins_sync_ms = 30000
 reorder_idle_ms = 8000
 [desktop.dock.model_provision]
@@ -7548,10 +7567,14 @@ include = "all"
 height_px = 96
 live = true
 max = 16
+card_width_px = 300
+dismiss_ms = 220
 [desktop.dock.osk]
 enabled = true
 show = "expanded+touch"
 height_px = 220
+auto = true
+nav_repeat_ms = [450, 45]
 command = ["/usr/bin/phosh-osk-stevia", "--replace"]
 layer = "overlay"
 namespace = "mios-dock"
@@ -7750,7 +7773,7 @@ dnf_package = "openssh-clients"
 config_dropin = "/etc/ssh/ssh_config.d/50-mios-user-ca.conf"
 [deployment.cloud.gce]
 project = ""
-instance = "mios"
+instance = "mios-gce"
 zone = "us-central1-a"
 machine_type = "n2-standard-8"
 boot_disk_gb = 250
@@ -7770,7 +7793,7 @@ dropin = "/etc/mios/mios.d/55-cloud-gce.toml"
 nm_mac_dropin = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
 [deployment.cloud.gce.overlay.tailscale]
 mode = "kernel"
-hostname = "mios-cloud-gce"
+hostname = "mios-gce"
 accept_dns = true
 advertise_exit_node = false
 shields_up = false
@@ -11557,7 +11580,7 @@ allow_orphans = []
 [legibility]
 max_tracked_files = 4508
 max_bootstrap_files = 224
-max_tracked_mb = 388
+max_tracked_mb = 390
 tracked_mb_headroom = 1
 ratchet_headroom_files = 5
 ratchet_headroom_lines_pct = 1
