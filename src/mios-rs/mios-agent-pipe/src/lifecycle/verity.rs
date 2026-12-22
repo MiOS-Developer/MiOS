@@ -1861,7 +1861,7 @@ mod tests {
         ];
         env.extend(more);
         App::for_test(
-            "[ports]\nagent_pipe = 1\nhermes = 2\nllm_light = 3\npgvector = 4\nsearxng = 5\n",
+            "[ports]\nagent_pipe = 1\nhermes = 2\nllm_light = 3\nllm_heavy = 6\npgvector = 4\nsearxng = 5\n",
             &env,
         )
     }
