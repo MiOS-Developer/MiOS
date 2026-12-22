@@ -12591,15 +12591,17 @@ tests/test-design-language.py			1	8	ced2f10ca013	STAY	inline-scoped		0				0
 tests/test-design-language.py			1	4	f90c60ff15b2	STAY	local-scoped		0				0
 tests/test-desktop-session-features.py			1	15	0d29a814cb9a	STAY	local-scoped		0				0
 tests/test-desktop-session-features.py			1	19	0e97c80e0a0b	STAY	local-scoped		0				0
+tests/test-desktop-session-features.py			3	54	13a9b2e4e357	STAY	midsize-why		0				0
 tests/test-desktop-session-features.py			1	12	1af1afd05db4	STAY	local-scoped		0				0
 tests/test-desktop-session-features.py			1	16	2ec7c2ada1fb	STAY	local-scoped		0				0
 tests/test-desktop-session-features.py			1	20	40c1602cc528	STAY	local-scoped		0				0
 tests/test-desktop-session-features.py			2	39	485ee29a0a29	STAY	midsize-why		0				0
 tests/test-desktop-session-features.py			1	17	4ffca3f112f9	STAY	local-scoped		0				0
 tests/test-desktop-session-features.py			1	16	626b436e2705	STAY	local-scoped		0				0
+tests/test-desktop-session-features.py			1	16	6eebf3819957	STAY	local-scoped		0				0
+tests/test-desktop-session-features.py			7	101	70f2927737d8	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-desktop-session-features.py			1	13	742b96b03491	STAY	inline-scoped		0				0
 tests/test-desktop-session-features.py			1	18	7605bb6e8671	STAY	local-scoped		0				0
-tests/test-desktop-session-features.py			7	100	7eb22ffc882b	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-desktop-session-features.py			1	5	814dcfe02353	STAY	inline-scoped		0				0
 tests/test-desktop-session-features.py			1	21	83bcc09f0491	STAY	local-scoped		0				0
 tests/test-desktop-session-features.py			1	8	861eed9417af	STAY	inline-scoped		0				0
@@ -13559,6 +13561,7 @@ tests/test-greenboot-rollback.py			3	17	cca9e50f74d6	STAY	ai-header		0				0
 tests/test-greeter.py			1	10	10780044adc6	STAY	inline-scoped		0				0
 tests/test-greeter.py			9	97	172b77a09c83	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-greeter.py			1	13	1dea68f036c8	STAY	local-scoped		0				0
+tests/test-greeter.py			1	19	34bc3c00cf3a	STAY	local-scoped		0				0
 tests/test-greeter.py			1	12	4bab2e7c93a4	STAY	local-scoped		0				0
 tests/test-greeter.py			1	13	690f1a3d40d8	STAY	local-scoped		0				0
 tests/test-greeter.py			1	4	70834b3d5099	STAY	inline-scoped		0				0
@@ -13568,7 +13571,6 @@ tests/test-greeter.py			1	9	a7c03508cf51	STAY	local-scoped		0				0
 tests/test-greeter.py			1	10	ac8b15851570	STAY	inline-scoped		0				0
 tests/test-greeter.py			1	7	af4ac6811f52	STAY	inline-scoped		0				0
 tests/test-greeter.py			1	9	c5569e0f0b47	STAY	local-scoped		0				0
-tests/test-greeter.py			1	16	db23f7814743	STAY	local-scoped		0				0
 tests/test-greeter.py			1	11	f5a117740e51	STAY	local-scoped		0				0
 tests/test-greeter.py			1	6	f63628003629	STAY	inline-scoped		0				0
 tests/test-gui-shell-unify.py			1	11	014335c47f4e	STAY	local-scoped		0				0
