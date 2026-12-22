@@ -6656,6 +6656,10 @@ denylist = [
     "mios_smartroute",
     "mios_worker_tools"
 ]
+# check_powershell_parse also runs PSScriptAnalyzer at Error severity
+# (automation/lint-ps-analyzer.sh, rules in automation/PSScriptAnalyzerSettings.psd1).
+# false turns it off; a host without pwsh, the module or mios-gate skips it by name.
+powershell_analyzer = true
 
 # ----------------------------------------------------------------------------
 [dispatch]

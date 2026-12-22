@@ -5837,6 +5837,32 @@ check_powershell_parse() {
     else
         _violation "automation/lint-powershell.sh missing"
     fi
+    # PSScriptAnalyzer at Error severity (automation/PSScriptAnalyzerSettings.psd1), switched by
+    # mios.toml [drift].powershell_analyzer. Exit 2 means mios-gate, pwsh or the module is absent:
+    # a named skip, and a violation only under MIOS_DRIFT_REQUIRE_TOOLS=1.
+    local analyzer="${MIOS_DRIFT_POWERSHELL_ANALYZER:-}" rc=0
+    if [[ -z "$analyzer" ]]; then
+        analyzer="$(. "$ROOT/automation/lib/globals.sh" >/dev/null 2>&1
+            printf '%s' "${MIOS_DRIFT_POWERSHELL_ANALYZER:-true}")"
+    fi
+    case "${analyzer,,}" in
+        false|0|no|off)
+            echo "[98-drift-checks]   PSScriptAnalyzer gate disabled ([drift].powershell_analyzer = $analyzer)"
+            return 0 ;;
+    esac
+    if [[ ! -f "$ROOT/automation/lint-ps-analyzer.sh" ]]; then
+        _violation "automation/lint-ps-analyzer.sh missing"
+        return 0
+    fi
+    bash "$ROOT/automation/lint-ps-analyzer.sh" || rc=$?
+    if (( rc == 0 )); then
+        echo "[98-drift-checks]   PSScriptAnalyzer: no Error-severity findings"
+    elif (( rc == 2 )) && [[ "${MIOS_DRIFT_REQUIRE_TOOLS:-0}" != "1" ]]; then
+        echo "[98-drift-checks]   WARNING: PSScriptAnalyzer gate could not run (mios-gate, pwsh or PSScriptAnalyzer absent)" >&2
+        SKIPPED_CHECKS+=("check_powershell_parse: PSScriptAnalyzer (mios-gate, pwsh or PSScriptAnalyzer absent)")
+    else
+        _violation "PSScriptAnalyzer Error-severity check failed (exit $rc) -- run automation/lint-ps-analyzer.sh for the findings"
+    fi
 }
 
 check_ps_redirectors() {
