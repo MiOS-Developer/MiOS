@@ -1,6 +1,7 @@
 // AI-hint: The MiOS MCP application: which tools each session sees and where every call goes.
 // AI-related: usr/libexec/mios/mios-mcp-server
 use super::{
+    bridge::for_request,
     catalog,
     common::*,
     dispatch, ext, federation, headctx, mail,
@@ -169,18 +170,14 @@ impl App {
         app.sessions = Some(Sessions::new(tmux)?);
         // Caller-owned servers run as this caller, never from the agent-pipe's terminal-only child.
         if let Some(members) = (!terminal_only).then(|| federation::open(http)).flatten() {
-            let bound = |key: &str| match need(&data, key)? {
-                Json::Int(value) if *value > 0 => Ok(*value as u64),
-                _ => fail(format!("[{key}] must be a positive integer")),
-            };
-            let cache = ObservationCache::new(
-                Some(members.clone()),
-                bound("mcp.agents.observation.refresh_s")?,
-                bound("mcp.agents.max_state_bytes")? as usize,
-            );
+            let (refresh, max) = observation_bounds(&data)?;
             members.start_background();
-            cache.start_background();
-            (app.federation, app.inventory) = (Some(members), Some(cache));
+            if let Some(refresh) = refresh {
+                let cache = ObservationCache::new(Some(members.clone()), refresh, max);
+                cache.start_background();
+                app.inventory = Some(cache);
+            }
+            app.federation = Some(members);
         }
         Ok(Arc::new(app))
     }
@@ -266,6 +263,17 @@ impl App {
         }
         Ok(answer(data.compact(false, false), data, false))
     }
+}
+
+/// Seconds between observations of the members and the largest answer. Bad values cost only the
+/// observation: the relay call refuses such a refresh_s by itself, and no answer fits a bad size.
+fn observation_bounds(data: &Json) -> Res<(Option<u64>, usize)> {
+    let refresh = match need(data, "mcp.agents.observation.refresh_s")? {
+        Json::Int(seconds @ 1..) => Some(*seconds as u64),
+        _ => None,
+    };
+    let max = need(data, "mcp.agents.max_state_bytes")?;
+    Ok((refresh, max.number().unwrap_or_default() as usize))
 }
 
 /// Terminal calls; the capability they need over HTTP is described once, by mios_tmux_session_open.
@@ -402,7 +410,9 @@ impl Handler for App {
         if name.starts_with("mios_tmux_")
             || ["mios_workspace_slots", "mios_workspace_release_slot"].contains(&name)
         {
-            let done = terminal_tool(sessions, name, &args, ctx.http.is_some());
+            let done = for_request(&ctx.cancelled, || {
+                terminal_tool(sessions, name, &args, ctx.http.is_some())
+            });
             return Ok(done.unwrap_or_else(refused));
         }
         if self.terminal_only {
@@ -528,6 +538,20 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_observation_bound_does_not_stop_the_server() {
+        let bounds = |refresh: Json, max: Json| {
+            observation_bounds(&obj! { "mcp" => obj! { "agents" => obj! {
+                "observation" => obj! { "refresh_s" => refresh }, "max_state_bytes" => max,
+            } } })
+        };
+        assert_eq!(bounds(Json::Int(2), Json::Int(9)), Ok((Some(2), 9)));
+        for bad in [Json::Int(0), Json::Float(1.5), "x".to_json()] {
+            assert_eq!(bounds(bad, Json::Int(-1)), Ok((None, 0)));
+        }
+        assert!(observation_bounds(&obj! {}).is_err());
+    }
+
+    #[test]
     fn a_terminal_row_gains_the_session_argument() {
         let bare = obj! { "name" => "t", "inputSchema" => obj! { "type" => "object" } };
         assert_eq!(
@@ -564,5 +588,82 @@ mod tests {
             assert_eq!(reply.dumps(false, false), denied);
         }
         assert!(!app(false).has_resources());
+    }
+
+    /// Runs in a child with its own environment: a command whose request is cancelled does not go on.
+    #[test]
+    #[ignore = "started by a_cancelled_command_ends"]
+    fn cancelled_command() {
+        let policy = obj! {
+            "enabled" => true, "max_slots" => 1, "timeout_s" => 30, "history_limit" => 900,
+            "max_sessions" => 1, "session_idle_s" => 60, "helper_prompt" => "> ",
+            "helper_term" => "tmux-256color", "binary" => "", "allowed_tools" => ["execute-command", "close-pane"],
+        };
+        let mut app = app(true);
+        app.sessions = Some(Sessions::new(policy).unwrap());
+        let run = |ctx: &Ctx, command: &str| {
+            let args = obj! { "command" => command };
+            let reply = app.call_tool(ctx, "mios_tmux_execute_command", args);
+            reply.unwrap().list("content")[0].s("text").to_owned()
+        };
+        assert!(run(&ctx(None), "echo on").contains(r#""output": "on""#));
+        let (stopped, since) = (ctx(None), std::time::Instant::now());
+        std::thread::scope(|scope| {
+            let call = scope.spawn(|| run(&stopped, "touch began; sleep 25"));
+            while !Path::new("began").exists() {
+                assert!(!call.is_finished());
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            stopped
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(call.join().unwrap(), "Request cancelled");
+        });
+        assert!(since.elapsed().as_secs() < 20);
+        app.close();
+    }
+    #[test]
+    fn a_cancelled_command_ends() {
+        let top = tempfile::Builder::new().prefix("sv").tempdir().unwrap();
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        let bundle = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/vendored/bin.tar"
+        );
+        let script = format!(
+            "mkdir run; tar xOf {bundle} tmux-mcp/tmux-mcp_linux_{arch}.tar.gz | tar xz tmux-mcp
+             printf '%s\n' '#!/bin/sh' 'for d; do :; done; : > \"$d/tmux.conf\"' > mios-gen; chmod +x mios-gen
+             exec \"$0\" --ignored --exact --nocapture front::server::tests::cancelled_command"
+        );
+        let mut child = std::process::Command::new("sh");
+        child.args(["-c", &script]).current_dir(top.path());
+        child.arg(std::env::current_exe().unwrap());
+        for (name, file) in [
+            ("HOME", ""),
+            ("MIOS_TMUX_RUNTIME_DIR", "run"),
+            ("MIOS_AGENT_RELAY_STATE", "relay"),
+            ("MIOS_GEN", "mios-gen"),
+            ("MIOS_TMUX_MCP_BINARY", "tmux-mcp"),
+        ] {
+            child.env(name, top.path().join(file));
+        }
+        for name in [
+            "MIOS_TMUX_UI_SOCKET",
+            "MIOS_TMUX_UI_PANE",
+            "MIOS_MCP_TOOL_SCOPE",
+            "TMUX",
+            "TMUX_PANE",
+        ] {
+            child.env_remove(name);
+        }
+        child.env("LC_ALL", "C.UTF-8").env("MIOS_AI_MODEL", "m");
+        child.env("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1");
+        let done = capture(child, None, std::time::Duration::from_secs(90)).unwrap();
+        let told = text(&done.stdout) + &text(&done.stderr);
+        assert!(done.code == 0 && told.contains("1 passed"), "{told}");
     }
 }
