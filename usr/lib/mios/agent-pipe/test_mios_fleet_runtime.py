@@ -1,5 +1,5 @@
 # AI-hint: Regression checks for fleet image runtime ownership, service recipes and the bounded Firecrawl ELF repair.
-# AI-related: /usr/share/mios/mios.toml, /usr/share/mios/webtools/firecrawl.Containerfile, /usr/share/mios/crawl4ai/Containerfile, /usr/libexec/mios/mios-os-recipe
+# AI-related: /usr/share/mios/mios.toml, /usr/share/mios/webtools/firecrawl.Containerfile, /usr/share/mios/crawl4ai/Containerfile, /usr/share/mios/sys/Containerfile, /usr/libexec/mios/mios-os-recipe
 # AI-functions: TestRuntimeSsot, TestServiceStatus, TestFirecrawlRepair, TestStealthBrowserFetch, TestCodemodePaths
 from __future__ import annotations
 
@@ -174,23 +174,31 @@ class TestFirecrawlRepair(unittest.TestCase):
 
 
 class TestStealthBrowserFetch(unittest.TestCase):
+    @staticmethod
+    def steps(image, text):
+        lines = (ROOT / f"usr/share/mios/{image}/Containerfile").read_text().replace("\\\n", " ").splitlines()
+        return [line[4:] for line in lines if line.startswith("RUN ") and text in line]
+
     def fetch(self, machine, output, code):
         """Runs the crawl4ai image's fetch instruction with a stub `python` and `uname`."""
-        text = (ROOT / "usr/share/mios/crawl4ai/Containerfile").read_text()
-        step = next(part for part in text.replace("\\\n", " ").splitlines() if part.startswith("RUN ") and "camoufox fetch" in part)
+        step, = self.steps("crawl4ai", "camoufox fetch")
         with tempfile.TemporaryDirectory(prefix="mios-fetch-test-") as tmp:
             for name, body in (("python", 'printf "%s\\n" "$FETCH_OUTPUT"; exit "$FETCH_CODE"'), ("uname", 'echo "$FETCH_MACHINE"')):
                 (Path(tmp) / name).write_text("#!/bin/sh\n" + body + "\n")
                 (Path(tmp) / name).chmod(0o755)
             env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], FETCH_OUTPUT=output, FETCH_CODE=str(code), FETCH_MACHINE=machine)
-            return subprocess.run(["/bin/sh", "-c", step[4:]], env=env, capture_output=True, text=True)
+            return subprocess.run(["/bin/sh", "-c", step], env=env, capture_output=True, text=True)
 
     def test_only_a_missing_aarch64_build_is_tolerated(self):
         missing = ("MissingRelease: No matching release found for lin arm64 in the supported range.",
                    "UnsupportedArchitecture: Architecture arm64 is not supported for lin",
-                   "v159.0-beta.48, the browser this camoufox release pairs with, is not in\nOfficial's releases. Run 'camoufox sync' and try again.")
+                   "v159.0-beta.48, the browser this camoufox release pairs with, is not in\nOfficial's releases. Run 'camoufox sync' and try again.",
+                   "Official... Error: Architecture arm64 is not supported\nfor lin\nSynced 0 versions from 0 repos.\nVersion 'official' not found in cache.")
         broken = ("Error: 403 Client Error: Forbidden for url: https://example.invalid", "Traceback: disk full",
-                  "Error: 502 Server Error for url: https://example.invalid\nVersion 'official' not found in cache.")
+                  "Error: 502 Server Error for url: https://example.invalid\nVersion 'official' not found in cache.",
+                  *(f"Official... Error: {error}\nSynced 0 versions from 0 repos.\n{missing[2]}" for error in (
+                      "('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))",
+                      "Response ended prematurely", "Expecting value: line 1 column 1 (char 0)")))
         for output in missing:
             result = self.fetch("aarch64", output, 1)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -204,6 +212,19 @@ class TestStealthBrowserFetch(unittest.TestCase):
         for machine in ("x86_64", "aarch64"):
             result = self.fetch(machine, "installed", 0)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "installed\n", ""))
+
+    def test_the_combined_image_fetches_the_same_way_and_has_the_fallback(self):
+        step, = self.steps("sys", "camoufox fetch")
+        self.assertEqual([step.removeprefix('PATH="/opt/crawl4ai-venv/bin:$PATH"; ')], self.steps("crawl4ai", "camoufox fetch"))
+        fallback, = self.steps("sys", "playwright install firefox")
+        with tempfile.TemporaryDirectory(prefix="mios-fallback-test-") as tmp:
+            for name, body in (("playwright", 'echo "$@"; exit 7'), ("uname", 'echo "$FETCH_MACHINE"')):
+                (Path(tmp) / name).write_text("#!/bin/sh\n" + body + "\n")
+                (Path(tmp) / name).chmod(0o755)
+            for machine, expected in (("x86_64", (0, "")), ("aarch64", (7, "install firefox\n"))):
+                env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], FETCH_MACHINE=machine)
+                result = subprocess.run(["/bin/sh", "-c", fallback.replace("/opt/crawl4ai-venv/bin", tmp)], env=env, capture_output=True, text=True)
+                self.assertEqual((result.returncode, result.stdout), expected)
 
 
 class TestCodemodePaths(unittest.TestCase):

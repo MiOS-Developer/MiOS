@@ -4,7 +4,7 @@
   "total_metadata_entries": 4420,
   "total_hints": 4414,
   "total_functions_indexed": 3597,
-  "total_related_links": 9874,
+  "total_related_links": 9875,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -29634,6 +29634,7 @@
         "/usr/share/mios/mios.toml",
         "/usr/share/mios/webtools/firecrawl.Containerfile",
         "/usr/share/mios/crawl4ai/Containerfile",
+        "/usr/share/mios/sys/Containerfile",
         "/usr/libexec/mios/mios-os-recipe"
       ],
       "functions": [

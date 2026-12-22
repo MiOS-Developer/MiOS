@@ -13694,7 +13694,7 @@ tests/test-http-error-safety.py			1	6	4e8fe7611fea	STAY	inline-scoped		0				0
 tests/test-http-error-safety.py			2	25	5431079d2802	STAY	local-scoped		0				0
 tests/test-http-error-safety.py			1	1	59b685c860ca	STAY	inline-scoped		0				0
 tests/test-http-error-safety.py			2	25	71d05dc31027	STAY	local-scoped		0				0
-tests/test-http-error-safety.py			1	15	81ca7b2b0f37	STAY	local-scoped		0				0
+tests/test-http-error-safety.py			2	26	8a056fd7ee27	STAY	midsize-why		0				0
 tests/test-http-error-safety.py			1	4	b175e2d63371	STAY	inline-scoped		0				0
 tests/test-http-error-safety.py			1	8	ea25fa7830d5	STAY	local-scoped		0				0
 tests/test-http-error-safety.py			1	11	f6d27d5781c5	STAY	local-scoped		0				0
@@ -37176,8 +37176,8 @@ usr/lib/mios/agent-pipe/test_mios_firewall.py			5	24	1485484a9833	STAY	midsize-w
 usr/lib/mios/agent-pipe/test_mios_firewall.py			5	40	628528a46503	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/test_mios_firewall.py			3	14	af93951f0056	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_firewall.py			1	1	f329e3a317ee	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py			3	28	1649cc962bff	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py			1	15	3761d4dd68e1	STAY	local-scoped		0				0
-usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py			3	27	53245ab273e1	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py			1	13	db6812d19e9f	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py			1	12	e0ccb4f5d7cc	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py			1	12	e9c82a5f5796	STAY	local-scoped		0				0
@@ -38477,11 +38477,9 @@ usr/lib/mios/cli/plugin_loader.py			1	2	fe633c784b4d	STAY	local-scoped		0				0
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			39	260	0001d7419fb9	MIGRATE	narrative-history	adr-candidate	0	usr/share/doc/mios/manual/crawl4ai.md	mios-src:0001d7419fb9	260	0
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			3	21	0302b48cfa46	STAY	ai-header		0				0
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			3	28	1b7f202017b6	STAY	midsize-why		0				0
-usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			1	8	52a286fcc0df	STAY	inline-scoped		0				0
-usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			2	29	700ea34e5b96	STAY	midsize-why		0				0
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			11	101	7d159965b05f	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/crawl4ai.md	mios-src:7d159965b05f	101	0
-usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			1	6	865aac3e2dab	STAY	inline-scoped		0				0
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			1	7	bd502256ab33	STAY	inline-scoped		0				0
+usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			2	35	f2d71244f4a3	STAY	midsize-why		0				0
 usr/lib/mios/envelope.sh			4	31	5a75e7742a56	STAY	ai-header		0				0
 usr/lib/mios/gateway-agent/__init__.py			1	9	9b13d0f9845c	STAY	ai-header		0				0
 usr/lib/mios/gateway-agent/mcp_client.py			1	14	42dada3d4f58	STAY	local-scoped		0				0
