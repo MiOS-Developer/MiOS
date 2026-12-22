@@ -877,7 +877,11 @@ pub fn run() -> io::Result<u8> {
     });
     let start = std::env::var("MIOS_MONITOR_START").unwrap_or_default();
     let journal = std::env::var_os("MIOS_MONITOR_JOURNAL");
-    show(rx, &start, journal.filter(|s| !s.is_empty()).map(Into::into))
+    show(
+        rx,
+        &start,
+        journal.filter(|s| !s.is_empty()).map(Into::into),
+    )
 }
 /// Draw frames until the operator leaves or the sender goes away. START is agents, system or build.
 pub fn show(

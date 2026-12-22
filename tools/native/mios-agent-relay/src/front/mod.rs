@@ -58,7 +58,9 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
     match args.get(2).and_then(|name| find(name)) {
         Some(program) => Some(program(&args[2..])),
         None => {
-            eprintln!("usage: mios-agent-relay run mios-mcp-server|mios|mios-workspace-dispatch [ARGS]");
+            eprintln!(
+                "usage: mios-agent-relay run mios-mcp-server|mios|mios-workspace-dispatch [ARGS]"
+            );
             Some(2)
         }
     }

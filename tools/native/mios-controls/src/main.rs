@@ -734,7 +734,9 @@ fn main() -> ExitCode {
         return ExitCode::from(code);
     }
     if std::env::args().nth(1).as_deref() == Some("--workspace-monitor") {
-        return workspace::run().map(ExitCode::from).unwrap_or(ExitCode::FAILURE);
+        return workspace::run()
+            .map(ExitCode::from)
+            .unwrap_or(ExitCode::FAILURE);
     }
     let args = match parse_args(std::env::args().skip(1).collect()) {
         Ok(a) => a,

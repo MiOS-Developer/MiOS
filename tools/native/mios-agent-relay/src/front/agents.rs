@@ -755,12 +755,12 @@ mod tests {
         stop.set_read_timeout(Some(Duration::from_millis(400)))
             .unwrap();
         // SAFETY: pthread_self has no preconditions; the thread below outlives the signal sent to it.
-        let waiter = unsafe { libc::pthread_self() };
+        let waiter = unsafe { libc::pthread_self() } as usize;
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 // SAFETY: the scope's owner is WAITER and is still blocked in the wait.
-                unsafe { libc::pthread_kill(waiter, libc::SIGUSR2) }
+                unsafe { libc::pthread_kill(waiter as libc::pthread_t, libc::SIGUSR2) }
             });
             assert!(!stopped(&mut stop));
         });
