@@ -4,8 +4,25 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import sys
 import unittest
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+
+def run_tool(case, tool, *args, **env):
+    """Run a tool compiled into miosd and return its completed process."""
+    proc = subprocess.run(
+        ["bash", os.path.join(ROOT, "tools", "lib", "miosd.sh"), tool, *args],
+        capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60,
+        env={**os.environ, "MIOS_TOML_ROOT": ROOT, **env},
+    )
+    if proc.returncode == 127:
+        case.skipTest(proc.stderr.strip())
+    return proc
 
 
 # ======================================================================
@@ -410,93 +427,66 @@ def cs_main() -> int:
 # ======================================================================
 # from tests/test-ux.py  (prefix da_)
 # ======================================================================
-"""Unit and integration test suite for DiffAuditorEngine and diff_auditor CLI."""
+"""Program tests for diff_auditor, run through miosd."""
 
 
-import importlib.util
 import json
 import os
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
-
-da__HERE = os.path.dirname(os.path.abspath(__file__))
-da__ROOT = os.path.normpath(os.path.join(da__HERE, ".."))
-da__TARGET_PATH = os.path.join(da__ROOT, "usr", "libexec", "mios", "ux", "diff_auditor.py")
-
-da_spec = importlib.util.spec_from_file_location("diff_auditor", da__TARGET_PATH)
-if da_spec and da_spec.loader:
-    diff_auditor = importlib.util.module_from_spec(da_spec)
-    sys.modules[da_spec.name] = diff_auditor
-    da_spec.loader.exec_module(diff_auditor)
-else:
-    raise ImportError(f"Could not load module from {da__TARGET_PATH}")
 
 class da_TestDiffAuditor(unittest.TestCase):
     """Test suite for accrued diff auditing, operator approval/rejection, and manifest staging."""
 
-    def test_load_ledger_mock(self):
-        engine = diff_auditor.DiffAuditorEngine(mock=True)
-        ledger = engine.load_ledger()
-        self.assertEqual(ledger["total_accrued"], 3)
-        self.assertEqual(ledger["safe_count"], 1)
-        self.assertEqual(ledger["high_risk_count"], 2)
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mios-audit-test-")
+        self.addCleanup(tmp.cleanup)
+        self.staged_file = os.path.join(tmp.name, "staged.json")
+        self.absent_ledger = os.path.join(tmp.name, "ledger.json")
+
+    def audit(self, *args):
+        """The JSON reply of a mock run on the built-in ledger."""
+        proc = run_tool(self, "diff_auditor.py", *args, "--ledger", self.absent_ledger,
+                        "--staged-out", self.staged_file, "--mock", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        reply = json.loads(proc.stdout)
+        self.assertEqual(reply["status"], "ok")
+        return reply
 
     def test_list_entries_mock(self):
-        engine = diff_auditor.DiffAuditorEngine(mock=True)
-        entries = engine.list_entries()
+        reply = self.audit("--list")
+        entries = reply["entries"]
+        self.assertEqual(reply["total"], 3)
         self.assertEqual(len(entries), 3)
+        risks = [e["risk"] for e in entries]
+        self.assertEqual(risks.count("safe"), 1)
+        self.assertEqual(risks.count("high-risk"), 2)
         paths = [e["path"] for e in entries]
         self.assertIn("var/lib/mios/ai/skills/custom-agent.md", paths)
         self.assertIn("etc/pam.d/system-auth", paths)
+        self.assertFalse(os.path.exists(self.staged_file))
 
     def test_process_decisions_approve_safe(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-test-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            engine = diff_auditor.DiffAuditorEngine(staged_out=staged_file, mock=True)
-            manifest = engine.process_decisions(approve_safe=True)
-            self.assertEqual(manifest["total_approved"], 1)
-            self.assertEqual(manifest["approved_diffs"][0]["path"], "var/lib/mios/ai/skills/custom-agent.md")
-            self.assertTrue(manifest["bake_ready"])
-            self.assertTrue(os.path.isfile(staged_file))
+        manifest = self.audit("--approve-safe")["staged_manifest"]
+        self.assertEqual(manifest["total_approved"], 1)
+        self.assertEqual(manifest["approved_diffs"][0]["path"], "var/lib/mios/ai/skills/custom-agent.md")
+        self.assertTrue(manifest["bake_ready"])
+        self.assertTrue(os.path.isfile(self.staged_file))
 
     def test_process_decisions_approve_paths_and_reject(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-test-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            engine = diff_auditor.DiffAuditorEngine(staged_out=staged_file, mock=True)
-            manifest = engine.process_decisions(
-                approve_paths=["etc/mios/profile.toml"],
-                reject_paths=["etc/pam.d/system-auth"],
-            )
-            self.assertEqual(manifest["total_approved"], 1)
-            self.assertEqual(manifest["total_rejected"], 1)
-            self.assertEqual(manifest["total_pending"], 1)
-            self.assertEqual(manifest["approved_diffs"][0]["path"], "etc/mios/profile.toml")
-            self.assertEqual(manifest["rejected_diffs"][0]["path"], "etc/pam.d/system-auth")
+        manifest = self.audit("--approve", "etc/mios/profile.toml",
+                              "--reject", "etc/pam.d/system-auth")["staged_manifest"]
+        self.assertEqual(manifest["total_approved"], 1)
+        self.assertEqual(manifest["total_rejected"], 1)
+        self.assertEqual(manifest["total_pending"], 1)
+        self.assertEqual(manifest["approved_diffs"][0]["path"], "etc/mios/profile.toml")
+        self.assertEqual(manifest["rejected_diffs"][0]["path"], "etc/pam.d/system-auth")
 
     def test_process_decisions_approve_all(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-test-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            engine = diff_auditor.DiffAuditorEngine(staged_out=staged_file, mock=True)
-            manifest = engine.process_decisions(approve_all=True)
-            self.assertEqual(manifest["total_approved"], 3)
-            self.assertEqual(manifest["total_rejected"], 0)
-            self.assertEqual(manifest["total_pending"], 0)
-
-    def test_cli_list_mock(self):
-        test_args = ["diff_auditor.py", "--list", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = diff_auditor.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_approve_safe_mock(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-cli-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            test_args = ["diff_auditor.py", "--approve-safe", "--staged-out", staged_file, "--mock", "--json"]
-            with patch.object(sys, "argv", test_args):
-                exit_code = diff_auditor.main()
-                self.assertEqual(exit_code, 0)
+        manifest = self.audit("--approve-all")["staged_manifest"]
+        self.assertEqual(manifest["total_approved"], 3)
+        self.assertEqual(manifest["total_rejected"], 0)
+        self.assertEqual(manifest["total_pending"], 0)
 
 def da_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(da_TestDiffAuditor)
@@ -1470,53 +1460,55 @@ def sb_main() -> int:
 # ======================================================================
 # from tests/test-ux.py  (prefix ts_)
 # ======================================================================
-"""Unit and integration test suite for ThemeSyncEngine and theme_sync CLI."""
+"""Program tests for theme_sync, run through miosd."""
 
 
-import importlib.util
 import json
 import os
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
-
-ts__HERE = os.path.dirname(os.path.abspath(__file__))
-ts__ROOT = os.path.normpath(os.path.join(ts__HERE, ".."))
-ts__TARGET_PATH = os.path.join(ts__ROOT, "usr", "libexec", "mios", "ux", "theme_sync.py")
-
-ts_spec = importlib.util.spec_from_file_location("theme_sync", ts__TARGET_PATH)
-if ts_spec and ts_spec.loader:
-    theme_sync = importlib.util.module_from_spec(ts_spec)
-    sys.modules[ts_spec.name] = theme_sync
-    ts_spec.loader.exec_module(theme_sync)
-else:
-    raise ImportError(f"Could not load module from {ts__TARGET_PATH}")
 
 class ts_TestThemeSync(unittest.TestCase):
     """Test suite for Windows Registry, GTK3, and GTK4 theme generation and synchronization."""
 
-    def test_hex_to_dword_conversions(self):
-        # 0x00BBGGRR for Windows Console
-        # Blue=#1A407F -> r=0x1A, g=0x40, b=0x7F -> (0x7F << 16) | (0x40 << 8) | 0x1A
-        bgr = theme_sync.hex_to_dword_bgr("#1A407F")
-        self.assertEqual(bgr, (0x7F << 16) | (0x40 << 8) | 0x1A)
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mios-theme-test-")
+        self.addCleanup(tmp.cleanup)
+        self.tmpdir = tmp.name
 
+    def sync(self, *args, **env):
+        proc = run_tool(self, "theme_sync.py", *args, "--json", **env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def export(self, option, **env):
+        """The file that one export option writes, line ends as written."""
+        path = os.path.join(self.tmpdir, "export")
+        self.assertEqual(self.sync(option, path, **env)["written_files"], [path])
+        with open(path, encoding="utf-8", newline="") as handle:
+            return handle.read()
+
+    def test_hex_to_dword_conversions(self):
+        user = os.path.join(self.tmpdir, "user.toml")
+        with open(user, "w", encoding="utf-8") as handle:
+            handle.write('[colors]\naccent = "#1A407F"\nansi_4_blue = "#1A407F"\n')
+        reg = self.export("--export-reg", MIOS_USER_TOML=user)
+        # 0x00BBGGRR for Windows Console, whose slot 1 is blue
+        bgr = (0x7F << 16) | (0x40 << 8) | 0x1A
+        self.assertIn(f'"ColorTable01"=dword:{bgr:08x}\r\n', reg)
         # 0xAABBGGRR for Windows DWM
-        abgr = theme_sync.hex_to_dword_abgr("#1A407F", alpha=0xFF)
-        self.assertEqual(abgr, (0xFF << 24) | (0x7F << 16) | (0x40 << 8) | 0x1A)
+        self.assertIn(f'"AccentColor"=dword:{(0xFF << 24) | bgr:08x}\r\n', reg)
 
     def test_engine_init_and_palette(self):
-        engine = theme_sync.ThemeSyncEngine(target="all", dark_mode=True, mock=True)
-        self.assertEqual(engine.target, "all")
-        self.assertTrue(engine.dark_mode)
-        self.assertIn("bg", engine.palette)
-        self.assertIn("accent", engine.palette)
-        self.assertIn("ansi_0_black", engine.palette)
+        res = self.sync("--target", "all", "--mock")
+        self.assertEqual(res["target"], "all")
+        self.assertTrue(res["dark_mode"])
+        self.assertIn("bg", res["palette"])
+        self.assertIn("accent", res["palette"])
+        self.assertIn("ansi_0_black", res["palette"])
 
     def test_generate_windows_reg(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        reg = engine.generate_windows_reg()
+        reg = self.export("--export-reg")
         self.assertIn("Windows Registry Editor Version 5.00", reg)
         self.assertIn("[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize]", reg)
         self.assertIn("[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\DWM]", reg)
@@ -1525,8 +1517,7 @@ class ts_TestThemeSync(unittest.TestCase):
         self.assertIn('"ColorTable15"=', reg)
 
     def test_generate_gtk3_css(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        css = engine.generate_gtk3_css()
+        css = self.export("--export-gtk3")
         self.assertIn("/* MiOS GTK3 Theme Definitions", css)
         self.assertIn("@define-color mios_bg", css)
         self.assertIn("@define-color mios_accent", css)
@@ -1534,8 +1525,7 @@ class ts_TestThemeSync(unittest.TestCase):
         self.assertIn("window {", css)
 
     def test_generate_gtk4_css(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        css = engine.generate_gtk4_css()
+        css = self.export("--export-gtk4")
         self.assertIn("/* MiOS GTK4 Theme Definitions", css)
         self.assertIn(":root {", css)
         self.assertIn("--mios-bg:", css)
@@ -1543,31 +1533,17 @@ class ts_TestThemeSync(unittest.TestCase):
         self.assertIn("--window-bg-color:", css)
 
     def test_run_sync_pipeline(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        res = engine.run()
+        res = self.sync("--sync", "--mock")
         self.assertEqual(res["status"], "success")
         self.assertGreater(res["windows_reg_lines"], 10)
         self.assertGreater(res["gtk3_lines"], 10)
         self.assertGreater(res["gtk4_lines"], 10)
         self.assertTrue(res["mock"])
 
-    def test_cli_sync_mock(self):
-        test_args = ["theme_sync.py", "--sync", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = theme_sync.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_target_windows_mock(self):
-        test_args = ["theme_sync.py", "--target", "windows", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = theme_sync.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_target_gtk_mock(self):
-        test_args = ["theme_sync.py", "--target", "gtk3", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = theme_sync.main()
-            self.assertEqual(exit_code, 0)
+    def test_cli_target_mock(self):
+        for target in ("windows", "gtk3"):
+            with self.subTest(target=target):
+                self.assertEqual(self.sync("--target", target, "--mock")["target"], target)
 
 def ts_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(ts_TestThemeSync)
@@ -2119,67 +2095,57 @@ def wot_main() -> int:
 # ======================================================================
 # from tests/test-ux.py  (prefix wcg_)
 # ======================================================================
-"""Unit and integration test suite for WmConfigGenEngine and wm_config_gen CLI."""
+"""Program tests for wm_config_gen, run through miosd; its Rust tests hold the exact bytes and the refusals."""
 
-
-import importlib.util
-import json
-import os
-import sys
-import unittest
-from unittest.mock import patch
-
-wcg__HERE = os.path.dirname(os.path.abspath(__file__))
-wcg__ROOT = os.path.normpath(os.path.join(wcg__HERE, ".."))
-wcg__TARGET_PATH = os.path.join(wcg__ROOT, "usr", "libexec", "mios", "ux", "wm_config_gen.py")
-
-wcg_spec = importlib.util.spec_from_file_location("wm_config_gen", wcg__TARGET_PATH)
-if wcg_spec and wcg_spec.loader:
-    wm_config_gen = importlib.util.module_from_spec(wcg_spec)
-    sys.modules[wcg_spec.name] = wm_config_gen
-    wcg_spec.loader.exec_module(wm_config_gen)
-else:
-    raise ImportError(f"Could not load module from {wcg__TARGET_PATH}")
-
-import contextlib
 import re
-import io
-import shutil
 import tempfile
 import tomllib
 
+wcg__ROOT = ROOT
 wcg__VENDOR = os.path.join(wcg__ROOT, "usr", "share", "mios", "mios.toml")
 
-def wcg_env(user_toml: str = "", vendor: str = wcg__VENDOR):
-    """The overlay pinned to this tree's vendor tier plus an optional user tier; no host tier."""
-    return patch.dict(os.environ, {
-        "MIOS_VENDOR_TOML": vendor, "MIOS_VENDOR_TOML_D": os.path.join(wcg__ROOT, "usr", "lib", "mios", "mios.d"),
-        "MIOS_HOST_TOML": "/nonexistent/mios.toml", "MIOS_USER_TOML": user_toml or "/nonexistent/user/mios.toml"})
+def wcg_vendor():
+    with open(wcg__VENDOR, "rb") as fh:
+        return tomllib.load(fh)
 
 def wcg_vendor_edge():
-    with open(wcg__VENDOR, "rb") as fh:
-        return tomllib.load(fh)["theme"]["edge"]
+    return wcg_vendor()["theme"]["edge"]
 
 class wcg_TestWmConfigGen(unittest.TestCase):
-    """Test suite for Hyprland and Sway compositor config generation and hot-reloading."""
+    """Hyprland and Sway compositor config generation and hot-reloading."""
 
     def setUp(self):
-        self._env = wcg_env()
-        self._env.start()
-        self.addCleanup(self._env.stop)
+        folder = tempfile.TemporaryDirectory(prefix="mios-test-wcg-")
+        self.addCleanup(folder.cleanup)
+        self.tmp = folder.name
 
-    def test_engine_init_and_palette(self):
-        engine = wm_config_gen.WmConfigGenEngine(gaps_inner=6, gaps_outer=12, border_size=3, mock=True)
-        self.assertEqual(engine.gaps_inner, 6)
-        self.assertEqual(engine.gaps_outer, 12)
-        self.assertEqual(engine.border_size, 3)
-        self.assertIn("bg", engine.palette)
-        self.assertIn("accent", engine.palette)
-        self.assertIn("cursor", engine.palette)
+    def gen(self, *args, user="", vendor=wcg__VENDOR):
+        """The overlay pinned to this tree's vendor tier plus an optional user tier; no host tier."""
+        user_toml = os.path.join(self.tmp, "user.toml")
+        with open(user_toml, "w", encoding="utf-8") as fh:
+            fh.write(user)
+        return run_tool(self, "wm_config_gen.py", *args, MIOS_VENDOR_TOML=vendor,
+                        MIOS_VENDOR_TOML_D=os.path.join(wcg__ROOT, "usr", "lib", "mios", "mios.d"),
+                        MIOS_HOST_TOML="/nonexistent/mios.toml", MIOS_USER_TOML=user_toml)
+
+    def render(self, user=""):
+        """(hyprland.conf, sway config) for the vendor tier under `user`."""
+        out = os.path.join(self.tmp, "out")
+        done = self.gen("--out-dir", out, user=user)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        texts = []
+        for name in ("hyprland/hyprland.conf", "sway/config"):
+            with open(os.path.join(out, name), encoding="utf-8") as fh:
+                texts.append(fh.read())
+        return texts
+
+    def test_arguments_override_the_edge_geometry(self):
+        done = self.gen("--gaps-in", "6", "--gaps-out", "12", "--border-size", "3", "--mock", "--json")
+        got = json.loads(done.stdout)
+        self.assertEqual((got["gaps_inner"], got["gaps_outer"], got["border_size"]), (6, 12, 3))
 
     def test_generate_hyprland_conf(self):
-        engine = wm_config_gen.WmConfigGenEngine(mock=True)
-        conf = engine.generate_hyprland_conf()
+        conf, _ = self.render()
         edge = wcg_vendor_edge()
         self.assertIn("monitor=,preferred,auto,1", conf)
         self.assertIn("exec-once = quickshell --config /usr/share/mios/quickshell/Config.qml", conf)
@@ -2193,160 +2159,119 @@ class wcg_TestWmConfigGen(unittest.TestCase):
         self.assertIn("animations {", conf)
 
     def test_generate_sway_config(self):
-        engine = wm_config_gen.WmConfigGenEngine(mock=True)
-        conf = engine.generate_sway_config()
+        _, conf = self.render()
+        font, edge = wcg_vendor()["theme"]["font"], wcg_vendor_edge()
         self.assertIn("# MiOS Sway Configuration", conf)
         self.assertIn("set $mod Mod4", conf)
-        self.assertIn(f"font pango:{engine.data['theme']['font']['family']} {engine.data['theme']['font']['size']}", conf)
-        edge = wcg_vendor_edge()
+        self.assertIn(f"font pango:{font['family']} {font['size']}", conf)
         self.assertIn(f"gaps inner {edge['wm_gaps_inner_px']}\n", conf)
         self.assertIn(f"gaps outer {edge['wm_gaps_outer_px']}\n", conf)
         self.assertIn(f"default_border pixel {edge['wm_border_px']}\n", conf)
         self.assertIn("client.focused", conf)
         self.assertIn("bindsym $mod+Return exec alacritty", conf)
 
-    def test_trigger_reload_mock(self):
-        engine = wm_config_gen.WmConfigGenEngine(mock=True)
-        res_h = engine.trigger_reload("hyprland")
-        self.assertTrue(res_h["reloaded"])
-        res_s = engine.trigger_reload("sway")
-        self.assertTrue(res_s["reloaded"])
-
-    def test_run_pipeline(self):
-        engine = wm_config_gen.WmConfigGenEngine(mock=True)
-        res = engine.run(wm="all", reload_active=True)
+    def test_cli_mock_targets_and_reload(self):
+        for wm in ("hyprland", "sway"):
+            done = self.gen("--wm", wm, "--mock", "--json")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout)["wm"], wm)
+        done = self.gen("--wm", "all", "--reload", "--mock", "--json")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        res = json.loads(done.stdout)
         self.assertEqual(res["status"], "success")
         self.assertGreater(res["hyprland_lines"], 20)
         self.assertGreater(res["sway_lines"], 20)
-        self.assertIn("hyprland", res["reload"])
-        self.assertIn("sway", res["reload"])
+        self.assertTrue(res["reload"]["hyprland"]["reloaded"])
+        self.assertTrue(res["reload"]["sway"]["reloaded"])
         self.assertTrue(res["mock"])
 
-    def test_cli_hyprland_mock(self):
-        test_args = ["wm_config_gen.py", "--wm", "hyprland", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = wm_config_gen.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_sway_mock(self):
-        test_args = ["wm_config_gen.py", "--wm", "sway", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = wm_config_gen.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_all_reload_mock(self):
-        test_args = ["wm_config_gen.py", "--wm", "all", "--reload", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = wm_config_gen.main()
-            self.assertEqual(exit_code, 0)
-
     def test_user_tier_overrides_edge_geometry(self):
-        with tempfile.TemporaryDirectory(prefix="mios-test-wcg-") as tmp:
-            user = os.path.join(tmp, "mios.toml")
-            with open(user, "w", encoding="utf-8") as fh:
-                fh.write('[theme]\npadding = "3"\n[theme.edge]\nwm_gaps_outer_px = 7\n')
-            with wcg_env(user_toml=user):
-                engine = wm_config_gen.WmConfigGenEngine(mock=True)
-                self.assertIn("    gaps_out = 7\n", engine.generate_hyprland_conf())
-                self.assertIn("gaps outer 7\n", engine.generate_sway_config())
-                self.assertEqual(engine.gaps_inner, wcg_vendor_edge()["wm_gaps_inner_px"])
-
+        conf, sway = self.render('[theme]\npadding = "3"\n[theme.edge]\nwm_gaps_outer_px = 7\n')
+        self.assertIn("    gaps_out = 7\n", conf)
+        self.assertIn("gaps outer 7\n", sway)
+        self.assertIn(f"    gaps_in = {wcg_vendor_edge()['wm_gaps_inner_px']}\n", conf)
 
     def test_toolkit_environment_follows_ssot_without_literal_theme_overrides(self):
-        import copy
-        data = wm_config_gen.mios_toml.vendor_tree(wcg__ROOT)
-        data = copy.deepcopy(data)
-        data["appearance"]["gtk_theme"] = "operator-gtk"
-        data["desktop"]["hyprland"]["environment"]["QT_QPA_PLATFORMTHEME"] = "operator-qt"
-        conf = wm_config_gen.WmConfigGenEngine(mock=True, data=data).generate_hyprland_conf()
+        user = ('[appearance]\ngtk_theme = "operator-gtk"\n'
+                '[desktop.hyprland.environment]\nQT_QPA_PLATFORMTHEME = "operator-qt"\n')
+        conf, _ = self.render(user)
         self.assertIn("env = GTK_THEME,operator-gtk\n", conf)
         self.assertIn("env = QT_QPA_PLATFORMTHEME,operator-qt\n", conf)
         self.assertNotIn("GTK_THEME,Adwaita:dark", conf)
-        data["desktop"]["hyprland"]["environment"]["GTK_THEME"] = "explicit-gtk"
-        self.assertIn("env = GTK_THEME,explicit-gtk\n",
-                      wm_config_gen.WmConfigGenEngine(mock=True, data=data).generate_hyprland_conf())
-        for key, value in (("BAD-NAME", "value"), ("SAFE", "one\nexec = injected")):
-            altered = copy.deepcopy(data)
-            altered["desktop"]["hyprland"]["environment"][key] = value
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                wm_config_gen.WmConfigGenEngine(mock=True, data=altered).generate_hyprland_conf()
+        self.assertIn("env = GTK_THEME,explicit-gtk\n", self.render(user + 'GTK_THEME = "explicit-gtk"\n')[0])
+        for line in ('"BAD-NAME" = "value"', 'SAFE = "one\\nexec = injected"'):
+            with self.subTest(line=line):
+                done = self.gen("--mock", user=user + line + "\n")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("safe environment names", done.stderr)
 
     def test_shell_layer_alpha_follows_user_overlay(self):
-        with tempfile.TemporaryDirectory(prefix="mios-test-wcg-") as tmp:
-            user = os.path.join(tmp, "mios.toml")
-            with open(user, "w", encoding="utf-8") as fh:
-                fh.write("[desktop.hyprland]\nshell_layer_alpha = 0.37\n")
-            with wcg_env(user_toml=user):
-                conf = wm_config_gen.WmConfigGenEngine(mock=True).generate_hyprland_conf()
-                self.assertIn("layerrule = ignorealpha 0.37, quickshell", conf)
-                self.assertIn("layerrule = ignorealpha 0.37, ^(mios-.*)$", conf)
+        conf, _ = self.render("[desktop.hyprland]\nshell_layer_alpha = 0.37\n")
+        self.assertIn("layerrule = ignorealpha 0.37, quickshell", conf)
+        self.assertIn("layerrule = ignorealpha 0.37, ^(mios-.*)$", conf)
 
     def test_shell_layer_alpha_rejects_invalid_values(self):
-        import copy
-        data = wm_config_gen.mios_toml.vendor_tree(wcg__ROOT)
-        for value in (-0.1, 1.1, True, "0.2", float("nan")):
-            altered = copy.deepcopy(data)
-            altered["desktop"]["hyprland"]["shell_layer_alpha"] = value
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "shell_layer_alpha"):
-                wm_config_gen.WmConfigGenEngine(mock=True, data=altered).generate_hyprland_conf()
+        for value in ("-0.1", "1.1", "true", '"0.2"', "nan"):
+            with self.subTest(value=value):
+                done = self.gen("--mock", user=f"[desktop.hyprland]\nshell_layer_alpha = {value}\n")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("shell_layer_alpha", done.stderr)
 
     def test_missing_edge_key_names_it(self):
-        with tempfile.TemporaryDirectory(prefix="mios-test-wcg-") as tmp:
-            vendor = os.path.join(tmp, "mios.toml")
-            with open(vendor, "w", encoding="utf-8") as fh:
-                fh.write("[theme.edge]\nwm_gaps_inner_px = 0\nwm_border_px = 0\n")
-            with wcg_env(vendor=vendor):
-                with self.assertRaisesRegex(ValueError, r"\[theme\.edge\]\.wm_gaps_outer_px"):
-                    wm_config_gen.WmConfigGenEngine(mock=True)
-                self.assertEqual(wm_config_gen.WmConfigGenEngine(gaps_inner=1, gaps_outer=2, border_size=3, mock=True).gaps_outer, 2)
+        vendor = os.path.join(self.tmp, "vendor.toml")
+        with open(vendor, "w", encoding="utf-8") as fh:
+            fh.write("[theme.edge]\nwm_gaps_inner_px = 0\nwm_border_px = 0\n")
+        done = self.gen("--mock", vendor=vendor)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("[theme.edge].wm_gaps_outer_px", done.stderr)
 
-    def test_installed_goldens_both_sides(self):
-        self.assertEqual(wm_config_gen.check_fixture(wcg__ROOT), 0)
-        with tempfile.TemporaryDirectory(prefix="mios-test-wcg-") as tmp:
-            self.assertEqual(wm_config_gen.write_fixture(tmp), 0)
-            conf = os.path.join(tmp, "usr/share/mios/hyprland/hyprland.conf")
-            os.chmod(conf, 0o640)
-            with open(conf, encoding="utf-8") as fh:
-                text = fh.read()
-            with open(conf, "w", encoding="utf-8") as fh:
-                fh.write(text.replace(f"    gaps_out = {wcg_vendor_edge()['wm_gaps_outer_px']}\n", "    gaps_out = 10\n"))
-            with contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(wm_config_gen.check_fixture(tmp), 1)
-            self.assertIn("hyprland.conf:", err.getvalue())
-            self.assertIn("'    gaps_out = 10'", err.getvalue())
-            self.assertNotIn("sway/config", err.getvalue())
-            with patch.object(sys, "argv", ["wm_config_gen.py", "--write-fixture", tmp]):
-                self.assertEqual(wm_config_gen.main(), 0)
-            if os.name != "nt":
-                self.assertEqual(os.stat(conf).st_mode & 0o777, 0o640)
-            os.unlink(os.path.join(tmp, "usr/share/mios/sway/config"))
-            with contextlib.redirect_stderr(io.StringIO()) as err2:
-                self.assertEqual(wm_config_gen.check_fixture(tmp), 1)
-            self.assertIn("sway/config: cannot read", err2.getvalue())
+    def test_installed_goldens_match_the_vendor_tier(self):
+        done = self.gen("--check-fixture", wcg__ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_changed_or_missing_golden_is_named(self):
+        root = os.path.join(self.tmp, "img")
+        self.assertEqual(self.gen("--write-fixture", root).returncode, 0)
+        conf = os.path.join(root, "usr/share/mios/hyprland/hyprland.conf")
+        os.chmod(conf, 0o640)
+        with open(conf, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(conf, "w", encoding="utf-8") as fh:
+            fh.write(text.replace(f"    gaps_out = {wcg_vendor_edge()['wm_gaps_outer_px']}\n", "    gaps_out = 10\n"))
+        done = self.gen("--check-fixture", root)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("hyprland.conf:", done.stderr)
+        self.assertIn("'    gaps_out = 10'", done.stderr)
+        self.assertNotIn("sway/config", done.stderr)
+        self.assertEqual(self.gen("--write-fixture", root).returncode, 0)
+        self.assertEqual(os.stat(conf).st_mode & 0o777, 0o640)
+        os.unlink(os.path.join(root, "usr/share/mios/sway/config"))
+        done = self.gen("--check-fixture", root)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("sway/config: cannot read", done.stderr)
 
     def test_bake_renders_operator_edit(self):
         """65-bake-hyprland.sh renders from the build SSOT: an operator-tuned gap ships, not a build failure."""
         with open(os.path.join(wcg__ROOT, "automation", "65-bake-hyprland.sh"), encoding="utf-8") as fh:
             bake = fh.read()
-        self.assertIn("for _gen in ux/wm_config_gen.py ", bake)
+        self.assertIn("ux/wm_config_gen.py", bake)
         self.assertIn('--write-fixture /\n', bake)
         self.assertNotIn("--check-fixture", bake)
         want = int(wcg_vendor_edge()["wm_gaps_outer_px"]) + 7
-        with tempfile.TemporaryDirectory(prefix="mios-test-bake-") as tmp:
-            with open(wcg__VENDOR, encoding="utf-8") as fh:
-                text = fh.read()
-            op = os.path.join(tmp, "op.toml")
-            edited = re.sub(r"(?m)^(wm_gaps_outer_px\s*=\s*)\d+", rf"\g<1>{want}", text, count=1)
-            self.assertNotEqual(edited, text)
-            with open(op, "w", encoding="utf-8") as fh:
-                fh.write(edited)
-            with patch.dict(os.environ, {"MIOS_VENDOR_TOML": op}):
-                self.assertEqual(wm_config_gen.write_fixture(os.path.join(tmp, "img")), 0)
-                with open(os.path.join(tmp, "img/usr/share/mios/hyprland/hyprland.conf"), encoding="utf-8") as fh:
-                    self.assertIn(f"    gaps_out = {want}\n", fh.read())
-                with contextlib.redirect_stderr(io.StringIO()) as err:
-                    self.assertEqual(wm_config_gen.check_fixture(wcg__ROOT), 1)
-            self.assertIn("hyprland/hyprland.conf:", err.getvalue())
+        with open(wcg__VENDOR, encoding="utf-8") as fh:
+            text = fh.read()
+        edited = re.sub(r"(?m)^(wm_gaps_outer_px\s*=\s*)\d+", rf"\g<1>{want}", text, count=1)
+        self.assertNotEqual(edited, text)
+        op = os.path.join(self.tmp, "op.toml")
+        with open(op, "w", encoding="utf-8") as fh:
+            fh.write(edited)
+        img = os.path.join(self.tmp, "img")
+        self.assertEqual(self.gen("--write-fixture", img, vendor=op).returncode, 0)
+        with open(os.path.join(img, "usr/share/mios/hyprland/hyprland.conf"), encoding="utf-8") as fh:
+            self.assertIn(f"    gaps_out = {want}\n", fh.read())
+        done = self.gen("--check-fixture", wcg__ROOT, vendor=op)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("hyprland/hyprland.conf:", done.stderr)
 
     def test_bake_user_unit_ratchet_measures_source_tree(self):
         """65-bake-hyprland.sh: the user-unit coverage ratchet measures the MiOS source tree, not the image root.

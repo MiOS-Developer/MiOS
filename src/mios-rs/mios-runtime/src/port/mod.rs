@@ -64,7 +64,6 @@ pub mod iommu_parser;
 pub mod iso_generate;
 pub mod lfs_pull;
 pub mod libei_input;
-pub mod liveiso;
 pub mod livepatch_mgr;
 pub mod lockdown_probe;
 pub mod log_archiver;
@@ -180,6 +179,7 @@ pub mod mios_portal_tree;
 pub mod mios_portal_winpack;
 pub mod mios_pstore;
 pub mod mios_rdp_rfb_bridge;
+pub mod mios_rechunk;
 pub mod mios_registry;
 pub mod mios_registry_config;
 pub mod mios_screen_stream;
@@ -214,7 +214,6 @@ pub mod mios_web_search;
 pub mod mios_win_scan;
 pub mod mios_window_region;
 pub mod mios_wol_proxy;
-pub mod mios_workspace_dispatch;
 pub mod mios_workspace_guard;
 pub mod mios_workspace_peer;
 pub mod model_matrix_alloc;
@@ -356,7 +355,6 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     iso_generate::TOOLS,
     lfs_pull::TOOLS,
     libei_input::TOOLS,
-    liveiso::TOOLS,
     livepatch_mgr::TOOLS,
     lockdown_probe::TOOLS,
     log_archiver::TOOLS,
@@ -472,6 +470,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_portal_winpack::TOOLS,
     mios_pstore::TOOLS,
     mios_rdp_rfb_bridge::TOOLS,
+    mios_rechunk::TOOLS,
     mios_registry::TOOLS,
     mios_registry_config::TOOLS,
     mios_screen_stream::TOOLS,
@@ -506,7 +505,6 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_win_scan::TOOLS,
     mios_window_region::TOOLS,
     mios_wol_proxy::TOOLS,
-    mios_workspace_dispatch::TOOLS,
     mios_workspace_guard::TOOLS,
     mios_workspace_peer::TOOLS,
     model_matrix_alloc::TOOLS,

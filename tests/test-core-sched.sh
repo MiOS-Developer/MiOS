@@ -5,25 +5,23 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="${ROOT}/usr/libexec/mios/mios-core-sched"
+MIOSD="${ROOT}/tools/lib/miosd.sh"
+core_sched() { "$MIOSD" mios-core-sched "$@"; }
 AUTO_SCRIPT="${ROOT}/automation/24-cpu-affinity.sh"
 
 log() { printf '[test-core-sched] %s\n' "$*"; }
 ok()  { printf '[test-core-sched]   [ OK ] %s\n' "$*"; }
 die() { printf '[test-core-sched] ERROR: %s\n' "$*" >&2; exit 1; }
 
-[[ -f "$BIN" ]] || die "Core scheduling utility not found at $BIN"
+rc=0; "$MIOSD" mios-core-sched --help >/dev/null 2>&1 || rc=$?
+if [[ "$rc" -eq 127 ]]; then
+    echo "[SKIP] mios-core-sched needs miosd: cd src/mios-rs && cargo build -p miosd"
+    exit 77
+fi
 [[ -f "$AUTO_SCRIPT" ]] || die "Automation script not found at $AUTO_SCRIPT"
 
 TMP="$(mktemp -d /tmp/mios-core-sched-test.XXXXXX 2>/dev/null || mktemp -d -t mios-core-sched-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
-
-# Normalize binary path for Windows Python if cygpath is available
-if command -v cygpath &>/dev/null; then
-    PY_BIN="$(cygpath -w "$BIN")"
-else
-    PY_BIN="$BIN"
-fi
 
 TESTS_RUN=0
 TESTS_PASSED=0
@@ -46,21 +44,21 @@ log "Running Linux Core Scheduling & CPU Affinity Test Suite (task_802)"
 # ==============================================================================
 log "--- Tier 1: CLI Help and Basic Inspection ---"
 
-help_out="$(python3 "$BIN" --help)"
+help_out="$(core_sched --help)"
 if grep -q "exec" <<<"$help_out" && grep -q "tag-pid" <<<"$help_out" && grep -q "status" <<<"$help_out"; then
     pass_test "CLI --help lists all required subcommands (exec, tag-pid, tag-cgroup, status)"
 else
     fail_test "CLI --help missing expected subcommands"
 fi
 
-status_out="$(python3 "$BIN" status)"
+status_out="$(core_sched status)"
 if grep -q "MiOS Linux Core Scheduling Status" <<<"$status_out"; then
     pass_test "CLI status returns standard summary header"
 else
     fail_test "CLI status output missing summary header"
 fi
 
-status_json="$(python3 "$BIN" status --json)"
+status_json="$(core_sched status --json)"
 python3 - "$status_json" <<'PYEOF' || fail_test "CLI status --json schema validation failed"
 import json, sys
 data = json.loads(sys.argv[1])
@@ -80,7 +78,7 @@ export MIOS_CORE_SCHED_MOCK=1
 export MIOS_MOCK_COOKIE_FILE="${TMP}/mock_cookies.json"
 
 # Test 2.1: Basic exec command execution
-exec_out="$(python3 "$BIN" exec -- echo "coresched-exec-ok")"
+exec_out="$(core_sched exec -- echo "coresched-exec-ok")"
 if [[ "$exec_out" == *"coresched-exec-ok"* ]]; then
     pass_test "exec executes simple command and captures stdout"
 else
@@ -88,7 +86,7 @@ else
 fi
 
 # Test 2.2: Mock cookie creation and environment inheritance
-cookie_check=$(python3 "$BIN" exec -- python3 -c 'import os; print(os.environ.get("MIOS_CORE_SCHED_COOKIE", "NONE"))')
+cookie_check=$(core_sched exec -- python3 -c 'import os; print(os.environ.get("MIOS_CORE_SCHED_COOKIE", "NONE"))')
 if [[ "$cookie_check" != "NONE" && "$cookie_check" == 0x* ]]; then
     pass_test "exec assigns core scheduling cookie and sets MIOS_CORE_SCHED_COOKIE ($cookie_check)"
 else
@@ -96,7 +94,7 @@ else
 fi
 
 # Test 2.3: Child process inheritance across process fork/clone
-python3 "$BIN" exec -- python3 -c '
+core_sched exec -- python3 -c '
 import subprocess, sys
 res = subprocess.run([sys.executable, "-c", "import os; print(os.environ.get(\"MIOS_CORE_SCHED_COOKIE\", \"NONE\"))"], capture_output=True, text=True)
 sys.exit(0 if res.stdout.strip().startswith("0x") else 1)
@@ -104,8 +102,8 @@ sys.exit(0 if res.stdout.strip().startswith("0x") else 1)
 pass_test "Cookie environment is inherited by grandchild subprocesses"
 
 # Test 2.4: Distinct isolation cookies across independent exec runs
-cookie1=$(python3 "$BIN" exec -- python3 -c 'import os; print(os.environ.get("MIOS_CORE_SCHED_COOKIE", "NONE"))')
-cookie2=$(python3 "$BIN" exec -- python3 -c 'import os; print(os.environ.get("MIOS_CORE_SCHED_COOKIE", "NONE"))')
+cookie1=$(core_sched exec -- python3 -c 'import os; print(os.environ.get("MIOS_CORE_SCHED_COOKIE", "NONE"))')
+cookie2=$(core_sched exec -- python3 -c 'import os; print(os.environ.get("MIOS_CORE_SCHED_COOKIE", "NONE"))')
 if [[ "$cookie1" != "$cookie2" ]]; then
     pass_test "Independent exec invocations receive distinct isolated cookies ($cookie1 vs $cookie2)"
 else
@@ -113,12 +111,12 @@ else
 fi
 
 # Test 2.5: tag-pid on running process
-python3 - "$PY_BIN" <<'PYEOF' || fail_test "tag-pid failed to tag a valid running process"
+python3 - "$MIOSD" <<'PYEOF' || fail_test "tag-pid failed to tag a valid running process"
 import subprocess, sys, time
 bin_path = sys.argv[1]
 proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
 pid = proc.pid
-res = subprocess.run([sys.executable, bin_path, "tag-pid", str(pid)], capture_output=True, text=True)
+res = subprocess.run([bin_path, "mios-core-sched", "tag-pid", str(pid)], capture_output=True, text=True)
 proc.terminate()
 proc.wait()
 if res.returncode != 0:
@@ -135,7 +133,7 @@ else
     PY_MOCK_CG="$MOCK_CG"
 fi
 
-python3 - "$PY_BIN" "$PY_MOCK_CG" <<'PYEOF' || fail_test "tag-cgroup failed to tag cgroup.procs members"
+python3 - "$MIOSD" "$PY_MOCK_CG" <<'PYEOF' || fail_test "tag-cgroup failed to tag cgroup.procs members"
 import subprocess, sys, time, os
 bin_path = sys.argv[1]
 mock_cg = sys.argv[2]
@@ -144,7 +142,7 @@ p2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
 procs_path = os.path.join(mock_cg, "cgroup.procs")
 with open(procs_path, "w") as f:
     f.write(f"{p1.pid}\n{p2.pid}\n")
-res = subprocess.run([sys.executable, bin_path, "tag-cgroup", mock_cg], capture_output=True, text=True)
+res = subprocess.run([bin_path, "mios-core-sched", "tag-cgroup", mock_cg], capture_output=True, text=True)
 p1.terminate()
 p2.terminate()
 p1.wait()
@@ -163,7 +161,7 @@ log "--- Tier 3: Negative Verification Controls ---"
 
 # Test 3.1: exec with missing command must fail
 set +e
-python3 "$BIN" exec 2>"${TMP}/err_exec_empty.log"
+core_sched exec 2>"${TMP}/err_exec_empty.log"
 rc_exec_empty=$?
 set -e
 if [[ "$rc_exec_empty" -ne 0 ]]; then
@@ -174,7 +172,7 @@ fi
 
 # Test 3.2: tag-pid with non-existent PID must fail with ESRCH
 set +e
-python3 "$BIN" tag-pid 999999999 2>"${TMP}/err_nonexistent_pid.log"
+core_sched tag-pid 999999999 2>"${TMP}/err_nonexistent_pid.log"
 rc_bad_pid=$?
 set -e
 if [[ "$rc_bad_pid" -ne 0 ]] && grep -q "ESRCH" "${TMP}/err_nonexistent_pid.log"; then
@@ -187,7 +185,7 @@ fi
 unset MIOS_CORE_SCHED_MOCK
 export MIOS_CORE_SCHED_FORCE_UNSUPPORTED=1
 
-fallback_stdout="$(python3 "$BIN" exec -- echo "fallback-success" 2>"${TMP}/err_fallback.log")"
+fallback_stdout="$(core_sched exec -- echo "fallback-success" 2>"${TMP}/err_fallback.log")"
 rc_fallback=$?
 if [[ "$rc_fallback" -eq 0 && "$fallback_stdout" == *"fallback-success"* ]]; then
     if grep -q "WARNING.*not supported" "${TMP}/err_fallback.log"; then
@@ -201,7 +199,7 @@ fi
 
 # Test 3.4: Strict mode refuses execution on unsupported kernel
 set +e
-python3 "$BIN" exec --strict -- echo "should-not-run" 2>"${TMP}/err_strict.log"
+core_sched exec --strict -- echo "should-not-run" 2>"${TMP}/err_strict.log"
 rc_strict=$?
 set -e
 if [[ "$rc_strict" -ne 0 ]] && grep -q "ERROR: core scheduling is unsupported" "${TMP}/err_strict.log"; then
@@ -211,7 +209,7 @@ else
 fi
 
 # Test 3.5: status reports supported=False when unsupported
-status_unsupp="$(python3 "$BIN" status --json)"
+status_unsupp="$(core_sched status --json)"
 python3 - "$status_unsupp" <<'PYEOF' || fail_test "status did not report supported=False when unsupported"
 import json, sys
 data = json.loads(sys.argv[1])
@@ -222,7 +220,7 @@ pass_test "status cleanly reports supported=False under unsupported kernel"
 
 # Test 3.6: tag-cgroup with non-existent path handles missing directory
 set +e
-python3 "$BIN" tag-cgroup "/nonexistent/path/for/cgroup" --strict 2>"${TMP}/err_cg_missing.log"
+core_sched tag-cgroup "/nonexistent/path/for/cgroup" --strict 2>"${TMP}/err_cg_missing.log"
 rc_cg_missing=$?
 set -e
 if [[ "$rc_cg_missing" -ne 0 ]] && grep -q "does not exist or has no cgroup.procs" "${TMP}/err_cg_missing.log"; then

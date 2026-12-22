@@ -36,7 +36,7 @@ const COMMANDS: [(&str, &[&str], &[&str]); 6] = [
     ),
 ];
 
-type Files = BTreeMap<String, Vec<u8>>;
+pub(super) type Files = BTreeMap<String, Vec<u8>>;
 type Versions = BTreeMap<String, String>;
 type Options = BTreeMap<String, String>;
 
@@ -184,6 +184,17 @@ fn say(line: String) -> Outcome<()> {
 }
 
 /// Name the path an I/O error is about.
+/// `root`'s mios-dotfiles-render. In a source checkout that is a link to a miosd which is not there: then this one.
+pub(super) fn renderer(root: &Path) -> Result<Command, String> {
+    let own = root.join("usr/libexec/mios/mios-dotfiles-render");
+    if own.is_file() {
+        return Ok(Command::new(own));
+    }
+    let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    command.args(["run", "mios-dotfiles-render"]);
+    Ok(command)
+}
+
 fn on<T>(path: &Path, result: io::Result<T>) -> Outcome<T> {
     result.map_err(|error| format!("{}: {error}", path.display()).into())
 }
@@ -361,8 +372,7 @@ fn stage(root: &Path, out: &Path, versions: &Path, options: &Options) -> Outcome
     }
     // The committed render must be current: a stale tree would build an older SSOT. It is the vendor
     // layer's render, so the host and user layers stay out of the comparison.
-    let renderer = root.join("usr/libexec/mios/mios-dotfiles-render");
-    let current = Command::new(&renderer)
+    let current = renderer(root)?
         .arg("check")
         .args(surfaces)
         .env("MIOS_THEME_ROOT", root)
@@ -372,7 +382,7 @@ fn stage(root: &Path, out: &Path, versions: &Path, options: &Options) -> Outcome
         .env("MIOS_USER_TOML", "/nonexistent.toml")
         .env_remove("MIOS_TOML")
         .status();
-    if !on(&renderer, current)?.success() {
+    if !on(Path::new("mios-dotfiles-render"), current)?.success() {
         return Err(
             "the committed product tree drifted from the SSOT (mios-dotfiles-render check)".into(),
         );
@@ -944,10 +954,10 @@ fn check_import(project: &Path, engine: Option<&String>) -> Outcome<()> {
 }
 
 /// Width, height and 8-bit RGBA pixels.
-type Image = (usize, usize, Vec<u8>);
+pub(super) type Image = (usize, usize, Vec<u8>);
 
 /// The branding icon set as {file name: bytes}.
-fn icons(source: &Path) -> Outcome<Files> {
+pub(super) fn icons(source: &Path) -> Outcome<Files> {
     if !source.is_file() {
         return Err(format!(
             "[desktop.portal.gecko].icon_source {} does not exist",
@@ -985,7 +995,7 @@ fn icons(source: &Path) -> Outcome<Files> {
 }
 
 /// Lanczos over premultiplied alpha, in the fixed-point steps the committed icons were always made with.
-fn resize(image: &Image, width: usize, height: usize) -> Image {
+pub(super) fn resize(image: &Image, width: usize, height: usize) -> Image {
     let (w, h, pixels) = image;
     if (*w, *h) == (width, height) {
         return image.clone();
@@ -1090,7 +1100,7 @@ fn gzip(option: &str, data: &[u8]) -> Outcome<support::Finished> {
 }
 
 /// An 8-bit RGB or RGBA PNG without interlacing.
-fn decode(png: &[u8]) -> Outcome<Image> {
+pub(super) fn decode(png: &[u8]) -> Outcome<Image> {
     let mut rest = png
         .strip_prefix(b"\x89PNG\r\n\x1a\n")
         .ok_or("not a PNG image")?;
@@ -1143,7 +1153,7 @@ fn decode(png: &[u8]) -> Outcome<Image> {
     Ok((width, height, pixels))
 }
 
-fn encode((width, height, pixels): &Image) -> Outcome<Vec<u8>> {
+pub(super) fn encode((width, height, pixels): &Image) -> Outcome<Vec<u8>> {
     // Unfiltered rows: a flat mark packs smaller without PNG's row prediction.
     let raw: Vec<u8> = pixels
         .chunks_exact(width * 4)

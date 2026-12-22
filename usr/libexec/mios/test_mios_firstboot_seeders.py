@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided verification test suite for firstboot seeder ordering and degradation reporting (task_3434).
-# AI-related: usr/lib/systemd/system/mios-ai-firstboot.service, usr/lib/systemd/system/mios-forgejo-runner-firstboot.service, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/mios-ai-firstboot, usr/libexec/mios/mios-forgejo-runner-firstboot.sh
-# AI-functions: check_ordering, check_seed_db_config, check_seed_rows_secret_free, check_runner, check_ai_firstboot, check_no_dev_fallbacks, check_missing_venv, TestFirstbootSeedersTwoSided, TestAiFirstbootBakeNotFetch
+# AI-related: usr/libexec/mios/test_seed_db_config.py, usr/lib/systemd/system/mios-ai-firstboot.service, usr/lib/systemd/system/mios-forgejo-runner-firstboot.service, usr/libexec/mios/seed-db-config.py, usr/libexec/mios/mios-ai-firstboot, usr/libexec/mios/mios-forgejo-runner-firstboot.sh
+# AI-functions: check_ordering, check_seed_db_config, check_seed_rows_secret_free, check_seed_section_coverage, check_runner, check_ai_firstboot, check_no_dev_fallbacks, check_missing_venv, TestFirstbootSeedersTwoSided, TestAiFirstbootBakeNotFetch
 """Two-sided verification controls for Task task_3434.
 
 WHEN forgejo/pgvector/psycopg are unavailable THE SYSTEM SHALL order firstboot
@@ -13,8 +13,10 @@ list from the shipped files; every negative control plants the pre-fix defect
 in a scratch copy and requires the SAME function to name it. Nothing reads the
 host: scripts run with their host paths rewritten into the scratch directory,
 an empty PATH where they would otherwise find host tools, ambient MIOS_*
-scrubbed, psycopg shadowed by a module that refuses to import, and pgvector
-pointed at a port nobody listens on.
+scrubbed, and pgvector pointed at a port nobody listens on or at the loopback
+server of test_seed_db_config.py. A compiled seeder has no source to plant a
+defect in, so its negative controls give it an input that has the defect, or
+put a program that has it in its place.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import json
 from pathlib import Path
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -32,11 +35,14 @@ import tomllib
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+from test_seed_db_config import HOST, FakePostgres, seed, seeded  # noqa: E402
+
 _ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
 _UNITS = os.path.join(_ROOT, "usr", "lib", "systemd", "system")
 _LIB = os.path.join(_ROOT, "usr", "lib", "mios")
 _TOML = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
-_SEED_DB = os.path.join(_HERE, "seed-db-config.py")
+_SEED_DB = (os.path.join(_ROOT, "tools", "lib", "miosd.sh"), "seed-db-config.py")
 _RUNNER = os.path.join(_HERE, "mios-forgejo-runner-firstboot.sh")
 _AI_FIRSTBOOT = os.path.join(_HERE, "mios-ai-firstboot")
 _GIT_ROOT_INIT = os.path.join(_HERE, "git-root-init.sh")
@@ -87,24 +93,16 @@ def check_ordering(units: dict[str, str], toml_units: dict) -> list[str]:
     return errors
 
 
-def _no_psycopg(scratch: str) -> str:
-    """A module dir whose psycopg refuses to import, as on a host without it."""
-    d = os.path.join(scratch, "nopsycopg")
-    os.makedirs(d, exist_ok=True)
-    _write(os.path.join(d, "psycopg.py"), 'raise ImportError("psycopg shadowed by the task_3434 fixture")\n')
-    return d
-
-
-def check_seed_db_config(script: str, scratch: str) -> list[str]:
-    """Without psycopg, seed-db-config must exit 2 and say DEGRADED."""
-    r = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=60,
-                       env=_clean_env(PYTHONPATH=_no_psycopg(scratch)))
-    out = r.stdout + r.stderr
+def check_seed_db_config(case: unittest.TestCase, *command: str) -> list[str]:
+    """Without a database, the seeder must fail and say DEGRADED."""
+    with FakePostgres() as server:
+        pass        # nothing listens on its port any more
+    r = seed(case, server, _TOML, *command)
     errors = []
-    if r.returncode != 2:
-        errors.append(f"seed-db-config exited {r.returncode} without psycopg, want 2")
-    if "DEGRADED: psycopg not installed" not in out:
-        errors.append("seed-db-config did not report DEGRADED without psycopg")
+    if r.returncode != 1:
+        errors.append(f"seed-db-config exited {r.returncode} without a database, want 1")
+    if "DEGRADED: database seeding failed" not in r.stdout + r.stderr:
+        errors.append("seed-db-config did not report DEGRADED without a database")
     return errors
 
 
@@ -143,7 +141,7 @@ def check_runner(script: str, scratch: str) -> list[str]:
 
 def _closed_port() -> int:
     s = socket.socket()
-    s.bind(("127.0.0.1", 0))
+    s.bind((HOST, 0))
     port = s.getsockname()[1]
     s.close()
     return port
@@ -154,8 +152,11 @@ def _ai_fixture(script: str, scratch: str, db_block: bool) -> str:
     text = _read(script)
     seed = text[text.index("_db_seed_ok=1\n"):text.index('FBLIST="')]
     decide = text[text.index("_db_ok=1\n"):]
+    seeder = _write(os.path.join(scratch, "seed-db-config.py"),
+                    f'#!/bin/sh\nexec {shlex.join(("bash", *_SEED_DB))}\n')
+    os.chmod(seeder, 0o755)
     seed = (seed.replace('"$(cd "$(dirname "$0")" && pwd)/../../lib/mios"', '"' + _LIB + '"')
-                .replace("/usr/libexec/mios/seed-db-config.py", _SEED_DB))
+                .replace("/usr/libexec/mios/seed-db-config.py", seeder))
     venv = os.path.join(scratch, "venv")
     os.makedirs(os.path.join(venv, "bin"), exist_ok=True)
     hermes = _write(os.path.join(venv, "bin", "hermes"), "#!/bin/sh\n")
@@ -173,7 +174,7 @@ def check_ai_firstboot(script: str, scratch: str) -> list[str]:
     errors = []
     sentinel = os.path.join(scratch, ".ai-firstboot-done")
     env = _clean_env(MIOS_PORTS_PGVECTOR=str(_closed_port()), MIOS_PG_WAIT_RETRIES="1",
-                     PYTHONPATH=_no_psycopg(scratch))
+                     MIOS_PGVECTOR_HOST=HOST, MIOS_TOML=_TOML)
 
     # Fixture sanity: with the DB healthy the same decision block DOES write it.
     if os.path.exists(sentinel):
@@ -192,6 +193,8 @@ def check_ai_firstboot(script: str, scratch: str) -> list[str]:
         errors.append(f"ai-firstboot exited {r.returncode} with pgvector down; it must degrade open")
     if "DEGRADED: pgvector port not ready" not in out:
         errors.append("ai-firstboot did not report pgvector DEGRADED")
+    if "DEGRADED: database seeding failed" not in out:
+        errors.append("ai-firstboot did not pass on that seed-db-config is DEGRADED")
     if "db=skipped/degraded" not in out:
         errors.append("ai-firstboot's summary did not name the degraded database")
     if os.path.exists(sentinel):
@@ -264,7 +267,7 @@ def _digest(paths: list[str]) -> str:
 class TestFirstbootSeedersTwoSided(unittest.TestCase):
     def setUp(self) -> None:
         self.unit_paths = {u: os.path.join(_UNITS, u) for u in _ORDERING}
-        self.watched = list(self.unit_paths.values()) + [_TOML, _SEED_DB, _RUNNER, _AI_FIRSTBOOT]
+        self.watched = list(self.unit_paths.values()) + [_TOML, _RUNNER, _AI_FIRSTBOOT]
         self.before = _digest(self.watched)
         with open(_TOML, "rb") as f:
             self.toml_units = tomllib.load(f)["units"]
@@ -287,12 +290,13 @@ class TestFirstbootSeedersTwoSided(unittest.TestCase):
         self.assertEqual(check_ordering(self.units, self.toml_units), [])
 
     def test_positive_seed_db_config(self) -> None:
-        self.assertEqual(check_seed_db_config(_SEED_DB, self.scratch), [])
+        self.assertEqual(check_seed_db_config(self), [])
 
     def test_positive_runner(self) -> None:
         self.assertEqual(check_runner(_RUNNER, self.scratch), [])
 
     def test_positive_ai_firstboot(self) -> None:
+        check_seed_db_config(self)      # skips without a build, which would look like a failed seeder
         self.assertEqual(check_ai_firstboot(_AI_FIRSTBOOT, self.scratch), [])
 
     # -- negative controls: each pre-fix defect, named by the same check -----
@@ -304,9 +308,9 @@ class TestFirstbootSeedersTwoSided(unittest.TestCase):
                           "mios-ai-firstboot.service: Wants= lacks mios-pgvector.service"])
 
     def test_negative_seed_db_config_silent(self) -> None:
-        planted = self._plant(_SEED_DB, "return 2", "return 0")
-        self.assertIn("seed-db-config exited 0 without psycopg, want 2",
-                      check_seed_db_config(planted, self.scratch))
+        self.assertEqual(check_seed_db_config(self, "true"),
+                         ["seed-db-config exited 0 without a database, want 1",
+                          "seed-db-config did not report DEGRADED without a database"])
 
     def test_negative_runner_silent(self) -> None:
         text = _read(_RUNNER)
@@ -373,18 +377,21 @@ class TestAiFirstbootBakeNotFetch(unittest.TestCase):
                       check_missing_venv(planted, self.scratch))
 
 
-def check_seed_rows_secret_free(script: str, toml: str = _TOML) -> list[str]:
-    """Load `script` and compute the config_kv rows it seeds from `toml`: every SSOT path that
-    projects to a [security.secret_keys] name (read from that same SSOT) must be absent."""
-    import importlib.util
+def _seeded_rows(case: unittest.TestCase, toml: str) -> dict:
+    """{(scope, key): value} of the config_kv rows the seeder commits from the file `toml`."""
+    with FakePostgres() as server:
+        done = seed(case, server, toml)
+    case.assertEqual(done.returncode, 0, done.stderr)
+    return server.config_kv()
+
+
+def check_seed_rows_secret_free(rows: dict) -> list[str]:
+    """Every path of the vendor SSOT that projects to a [security.secret_keys] name (read from
+    that same SSOT) must be absent from the config_kv `rows`."""
     sys.path.insert(0, _LIB)
     import mios_toml
-    spec = importlib.util.spec_from_file_location("seed_db_config_under_test", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    with open(toml, "rb") as fh:
+    with open(_TOML, "rb") as fh:
         data = tomllib.load(fh)
-    rows = {(scope, key): json.loads(value) for scope, key, value in module.config_kv_rows(data)}
     errors = []
     for dotted in sorted(mios_toml.secret_projection(data)[0]):
         scope, key, *rest = dotted.split(".")
@@ -400,61 +407,59 @@ class TestSeedNoSecret(unittest.TestCase):
     """[security.secret_keys] credentials never become config_kv rows."""
 
     def test_positive_repo_ssot(self) -> None:
-        self.assertEqual(check_seed_rows_secret_free(_SEED_DB), [])
+        rows = _seeded_rows(self, _TOML)
+        self.assertEqual(check_seed_rows_secret_free(rows), [])
         sys.path.insert(0, _LIB)
-        import importlib.util
         import mios_toml
         with open(_TOML, "rb") as fh:
             data = tomllib.load(fh)
         paths = mios_toml.secret_projection(data)[0]
         self.assertIn("identity.default_password", paths, "the check would be vacuous")
-        spec = importlib.util.spec_from_file_location("seed_db_config_paths", _SEED_DB)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        # The seeder cannot import mios_toml (the DB round-trip gate withholds it): its lexical
-        # projection must still name exactly the resolver's paths.
-        self.assertEqual(module.secret_paths(data), set(paths))
+        # The seeder withholds exactly the resolver's paths: every other value of a seeded section is there.
+        for dotted in paths:
+            *parents, leaf = dotted.split(".")
+            node = data
+            for part in parents:
+                node = node[part]
+            node.pop(leaf, None)
+        scopes = {scope for scope, _ in rows}
+        self.assertEqual(rows, {(scope, key): value for scope in scopes for key, value in data[scope].items()})
 
     def test_negative_filter_dropped(self) -> None:
+        # An empty list of credentials is the seeder without its filter.
+        text = _read(_TOML)
+        table = text.index("\n[security.secret_keys]\n")
+        self.assertIn("\nkeys = [", text[table:])
         with tempfile.TemporaryDirectory() as d:
-            planted = os.path.join(d, "seed-db-config.py")
-            src = _read(_SEED_DB)
-            self.assertIn("    data = without_secrets(data)\n", src)
-            _write(planted, src.replace("    data = without_secrets(data)\n", ""))
+            planted = _write(os.path.join(d, "mios.toml"),
+                             text[:table] + text[table:].replace("\nkeys = [", "\nkeys = []\nunused = [", 1))
             self.assertIn("config_kv seeds the secret identity.default_password",
-                          check_seed_rows_secret_free(planted))
+                          check_seed_rows_secret_free(_seeded_rows(self, planted)))
 
 
-def check_seed_section_coverage(script: str, toml: str = _TOML) -> list[str]:
-    """Every top-level SSOT section must reach the database: seeded into config_kv by
-    get_seeded_sections, or seeded by name by a dedicated path (verbs, packages)."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("seed_db_config_coverage", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    with open(toml, "rb") as fh:
-        data = tomllib.load(fh)
-    seeded = set(module.get_seeded_sections(data)) | {"verbs", "packages"}
-    return [f"Section '{s}' is not handled by seed-db-config.py" for s in data if s not in seeded]
+def check_seed_section_coverage(case: unittest.TestCase, sections: list[str]) -> list[str]:
+    """Each of these top-level SSOT sections must reach the database: seeded into config_kv, or
+    seeded by a dedicated path (verbs, packages)."""
+    server, _ = seeded(case, "".join(f"[{json.dumps(name)}]\nprobe = 1\n" for name in sections))
+    reached = {scope for scope, _ in server.config_kv()} | {"verbs", "packages"}
+    return [f"Section '{s}' is not handled by seed-db-config.py" for s in sections if s not in reached]
 
 
 class TestSeedSectionCoverage(unittest.TestCase):
     """[shared_login], [k3s] and [ide] were SSOT sections the seeder never reached."""
 
-    def test_positive_repo_ssot(self) -> None:
-        self.assertEqual(check_seed_section_coverage(_SEED_DB), [])
+    def setUp(self) -> None:
+        with open(_TOML, "rb") as fh:
+            self.sections = list(tomllib.load(fh))
 
-    def test_negative_ide_dropped(self) -> None:
-        with tempfile.TemporaryDirectory() as d:
-            planted = os.path.join(d, "seed-db-config.py")
-            src = _read(_SEED_DB)
-            # Drop the 'ide' entry wherever it sits in _CANONICAL_SECTIONS: sections added
-            # after it (#808 appended 'layers', 'atlas') must not break the plant.
-            dropped, n = re.subn(r"'ide',\s*|,\s*'ide'(?=\s*\n)", "", src, count=1)
-            self.assertEqual(n, 1, "seed-db-config.py lists 'ide' in _CANONICAL_SECTIONS")
-            _write(planted, dropped)
-            self.assertIn("Section 'ide' is not handled by seed-db-config.py",
-                          check_seed_section_coverage(planted))
+    def test_positive_repo_ssot(self) -> None:
+        self.assertEqual(check_seed_section_coverage(self, self.sections), [])
+
+    def test_negative_unlisted_section_is_named(self) -> None:
+        self.assertIn("ide", self.sections)
+        errors = check_seed_section_coverage(self, [*self.sections, "ide_unlisted"])
+        self.assertIn("Section 'ide_unlisted' is not handled by seed-db-config.py", errors)
+        self.assertNotIn("Section 'ide' is not handled by seed-db-config.py", errors)
 
 
 class TestPeopleSeed(unittest.TestCase):

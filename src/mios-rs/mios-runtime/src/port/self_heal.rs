@@ -795,6 +795,16 @@ mod tests {
                 "create_var_dir",
             ),
             (
+                &format!(
+                    "\0{} /etc/mios/config.toml syntax error",
+                    "A".repeat(50_000)
+                ),
+                "CONFIG_SYNTAX_ERROR",
+                "Syntax or parsing error in configuration file: /etc/mios/config.toml",
+                "/etc/mios/config.toml",
+                "patch_config",
+            ),
+            (
                 "",
                 "PROCESS_NONZERO_EXIT",
                 "Process exited with non-zero status 1.",
@@ -817,46 +827,61 @@ mod tests {
         }
     }
 
-    thread_local! {
-        /// The invocation ids successive `systemctl show` calls report, last first, and the commands run.
-        static UNIT: RefCell<(Vec<&'static str>, Vec<String>)> = const { RefCell::new((vec![], vec![])) };
+    #[derive(Default)]
+    struct Stub {
+        /// How each `systemctl show` in turn differs from a repairable failure; the last one repeats.
+        /// "Job=5" replaces that line, and "Job" leaves it out.
+        shows: Vec<&'static str>,
+        journal: String,
+        calls: Vec<String>,
     }
 
-    /// A failed unit whose start succeeds, and whose journal names a missing directory for var.service.
+    thread_local! {
+        static STUB: RefCell<Stub> = RefCell::default();
+    }
+
     fn stub(argv: &[&str], _: Option<&[u8]>, _: Option<Duration>) -> std::io::Result<Finished> {
-        let stdout = UNIT.with_borrow_mut(|(ids, calls)| {
-            calls.push(argv.join(" "));
+        let stdout = STUB.with_borrow_mut(|stub| {
+            stub.calls.push(argv.join(" "));
             match argv {
                 ["systemctl", "--failed", ..] => "usr.service x\nb.mount x\nc.timer x\n".into(),
                 ["systemctl", "show", _, "--property=Accept", ..] => "Accept=yes\n".into(),
                 ["systemctl", "show", ..] => {
-                    let id = ids.pop().unwrap_or("same");
-                    let state = format!("LoadState=loaded\nActiveState=failed\nInvocationID={id}\nStateChangeTimestampMonotonic=9\nJob=\nTransient=no\n");
-                    // A unit named like "Job=5" reports that line instead of its usual one.
-                    match argv[argv.len() - 1].split_once('=') {
-                        Some((key, _)) => state
-                            .lines()
-                            .filter(|line| !line.starts_with(&format!("{key}=")))
-                            .chain([argv[argv.len() - 1]])
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                        None => state,
-                    }
+                    let change = match stub.shows.len() {
+                        0 => "",
+                        1 => stub.shows[0],
+                        _ => stub.shows.remove(0),
+                    };
+                    let key = change.split('=').next().unwrap_or_default();
+                    "LoadState=loaded\nActiveState=failed\nInvocationID=old\nStateChangeTimestampMonotonic=9\nJob=\nTransient=no"
+                        .lines()
+                        .filter(|line| line.split('=').next() != Some(key))
+                        .chain([change].into_iter().filter(|line| line.contains('=')))
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 }
-                ["journalctl", "-u", "usr.service", ..] => "cp: /usr/bin/x: Read-only file system".into(),
+                ["journalctl", "-u", "usr.service", ..] => {
+                    "cp: /usr/bin/x: Read-only file system".into()
+                }
+                ["journalctl", ..] => stub.journal.clone(),
                 _ => String::new(),
             }
         });
+        let unit = argv[argv.len() - 1];
+        let starting = argv.contains(&"start");
+        if starting && unit == "missing.service" {
+            return Err(ErrorKind::NotFound.into());
+        }
         Ok(Finished {
-            code: i32::from(argv.contains(&"broken.service") && argv.contains(&"start")),
+            code: i32::from(starting && unit == "broken.service"),
             stdout: stdout.into_bytes(),
             stderr: vec![],
-            timed_out: false,
+            timed_out: starting && unit == "slow.service" || unit == "unreadable.service",
         })
     }
 
     fn healer(dir: &Path) -> Healer {
-        UNIT.set((vec![], vec![]));
+        STUB.set(Stub::default());
         Healer {
             breaker: Breaker::load(dir.join("state/circuit.json")),
             log_file: dir.join("log/heal.log"),
@@ -864,8 +889,130 @@ mod tests {
         }
     }
 
+    fn calls(word: &str) -> Vec<String> {
+        STUB.with_borrow(|stub| {
+            let calls = stub.calls.iter().filter(|call| call.contains(word));
+            calls.cloned().collect()
+        })
+    }
+
     fn starts() -> usize {
-        UNIT.with_borrow(|(_, calls)| calls.iter().filter(|c| c.contains(" start ")).count())
+        calls(" start ").len()
+    }
+
+    /// One log per recommended action; the first names a missing directory.
+    fn journals(missing: &Path) -> [String; 4] {
+        [
+            format!("No such file or directory: {}", missing.display()),
+            "exit 1".into(),
+            "bind :8642 Address already in use".into(),
+            "Failed to parse /etc/mios/g.toml".into(),
+        ]
+    }
+
+    #[test]
+    fn every_kind_of_failure_is_started_once_and_logged() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("var/lib/store");
+        for journal in journals(&missing) {
+            let mut healer = healer(dir.path());
+            healer.breaker.reset(None);
+            STUB.with_borrow_mut(|stub| stub.journal = journal);
+            assert!(healer.process_unit("a.service").unwrap().success);
+            assert_eq!(
+                calls(" start "),
+                ["systemctl --job-mode=fail start -- a.service"]
+            );
+            assert_eq!(healer.breaker.attempts["a.service"].len(), 1);
+        }
+        assert!(missing.is_dir());
+        let log = fs::read_to_string(dir.path().join("log/heal.log")).unwrap();
+        let first: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert_eq!(first["unit_name"], "a.service");
+        assert_eq!(first["failure_type"], "MISSING_VAR_DIRECTORY");
+        assert_eq!(first["success"], true);
+    }
+
+    #[test]
+    fn a_start_that_fails_is_reported_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut healer = healer(dir.path());
+        for unit in ["broken.service", "slow.service", "missing.service"] {
+            let report = healer.process_unit(unit).unwrap();
+            assert!(!report.success, "{unit}");
+            assert!(report.message.starts_with("Remediation failed: "), "{unit}");
+            assert_eq!(healer.breaker.attempts[unit].len(), 1, "{unit}");
+        }
+        assert_eq!(starts(), 3);
+    }
+
+    #[test]
+    fn a_unit_whose_state_cannot_be_read_is_not_started_or_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut healer = healer(dir.path());
+        let report = healer.process_unit("unreadable.service").unwrap();
+        assert!(!report.success);
+        assert!(report.message.starts_with("Cannot verify failure state: "));
+        assert_eq!((starts(), healer.breaker.attempts.len()), (0, 0));
+    }
+
+    #[test]
+    fn attempts_and_quarantine_are_counted_per_unit_and_expire() {
+        let mut breaker = Breaker::default();
+        for success in [true, false] {
+            breaker.reset(None);
+            for at in [100.0, 200.0, 300.0] {
+                assert!(breaker.admit("a.service", at));
+                breaker.record("a.service", success, at);
+            }
+            assert_eq!(breaker.is_quarantined("a.service", 300.0), !success);
+            if success {
+                assert_eq!(breaker.recent("a.service", 1000.0), 3);
+                assert_eq!(breaker.recent("a.service", 1001.0), 2);
+                assert!(breaker.admit("a.service", 1001.0));
+                assert_eq!(breaker.recent("a.service", 1201.0), 0);
+                assert!(!breaker.attempts.contains_key("a.service"));
+            } else {
+                for i in 0..97 {
+                    assert!(!breaker.admit("a.service", 300.0 + f64::from(i) / 1000.0));
+                }
+            }
+        }
+
+        breaker.reset(None);
+        for (unit, failures) in [("one", 1), ("two", 2), ("three", 3)] {
+            for _ in 0..failures {
+                breaker.record(unit, false, 50.0);
+            }
+        }
+        assert!(!breaker.admit("three", 50.0));
+        for unit in ["one", "two", "none"] {
+            assert!(!breaker.is_quarantined(unit, 50.0) && breaker.admit(unit, 50.0));
+        }
+        assert_eq!(
+            breaker.status(Some("two"), 951.0).dumps(false, true),
+            "{\"unit_name\": \"two\", \"quarantined\": false, \"recent_attempts\": 0, \"max_attempts\": 3, \"window_seconds\": 900.0}"
+        );
+    }
+
+    #[test]
+    fn a_reset_restores_the_budget_of_that_unit_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state/circuit.json");
+        let mut breaker = Breaker::load(file.clone());
+        for unit in ["a.service", "b.service"] {
+            for at in [100.0, 200.0, 300.0] {
+                breaker.record(unit, false, at);
+            }
+        }
+        let mut breaker = Breaker::load(file.clone());
+        assert!(!breaker.admit("a.service", 301.0));
+        breaker.reset(Some("a.service"));
+        let mut breaker = Breaker::load(file);
+        assert!(breaker.admit("a.service", 301.0));
+        assert!(!breaker.admit("b.service", 301.0));
+        breaker.reset(None);
+        assert!(breaker.admit("b.service", 301.0));
     }
 
     #[test]
@@ -889,18 +1036,33 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_that_moved_on_or_cannot_be_started_is_left_alone() {
+    fn a_failure_that_moved_on_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
         let mut healer = healer(dir.path());
-        for ids in [vec!["new", "old"], vec!["new", "old", "old"]] {
-            UNIT.with_borrow_mut(|unit| unit.0 = ids);
-            let report = healer.process_unit("a.service").unwrap();
-            assert_eq!(
-                report.message,
-                "Skipping 'a.service': failure changed since observation."
-            );
+        for journal in journals(&dir.path().join("var")) {
+            for (change, why) in [
+                ("InvocationID=new", "failure changed since observation."),
+                (
+                    "StateChangeTimestampMonotonic=200",
+                    "failure changed since observation.",
+                ),
+                (
+                    "ActiveState=active",
+                    "unit is not an idle, verified failed unit.",
+                ),
+            ] {
+                // Changed while the journal was read, then between the check and the start.
+                for shows in [vec!["", change], vec!["", "", change]] {
+                    STUB.with_borrow_mut(|stub| {
+                        stub.shows = shows;
+                        stub.journal = journal.clone();
+                    });
+                    let report = healer.process_unit("a.service").unwrap();
+                    assert_eq!(report.action, "skip");
+                    assert_eq!(report.message, format!("Skipping 'a.service': {why}"));
+                }
+            }
         }
-        assert_eq!(healer.process_unit("rdp@1.service").unwrap().action, "skip");
         assert_eq!((starts(), healer.breaker.attempts.len()), (0, 0));
     }
 
@@ -908,19 +1070,32 @@ mod tests {
     fn only_an_idle_persistent_failed_unit_is_started() {
         let dir = tempfile::tempdir().unwrap();
         let mut healer = healer(dir.path());
-        for unit in [
+        for change in [
             "Transient=yes",
             "Transient=",
+            "Transient",
             "LoadState=not-found",
             "ActiveState=active",
+            "ActiveState=activating",
+            "ActiveState=deactivating",
+            "ActiveState=inactive",
+            "ActiveState=reloading",
             "Job=5",
             "StateChangeTimestampMonotonic=",
             "StateChangeTimestampMonotonic=9x",
+            "StateChangeTimestampMonotonic",
         ] {
-            assert_eq!(healer.process_unit(unit).unwrap().action, "skip", "{unit}");
+            STUB.with_borrow_mut(|stub| stub.shows = vec![change]);
+            let report = healer.process_unit("a.service").unwrap();
+            assert_eq!(report.action, "skip", "{change}");
         }
+        STUB.with_borrow_mut(|stub| stub.shows.clear());
+        // The stub's sockets are all Accept=yes.
+        let instance = "rdp@1-28695-21372_52793-0.service";
+        assert_eq!(healer.process_unit(instance).unwrap().action, "skip");
         assert_eq!((starts(), healer.breaker.attempts.len()), (0, 0));
-        assert!(healer.process_unit("Job=").unwrap().success);
+        assert_eq!(calls("journalctl").len(), 0);
+        assert!(healer.process_unit("a.service").unwrap().success);
     }
 
     #[test]
@@ -931,6 +1106,9 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(healer.run_once().unwrap_err(), message);
         }
+        STUB.with_borrow_mut(|stub| stub.journal = "directory does not exist: /usr/data".into());
+        assert!(healer.process_unit("a.service").is_err());
+        STUB.with_borrow_mut(|stub| stub.journal.clear());
         assert_eq!(starts(), 0);
         // Quarantined now, so the pass reaches the timer behind it.
         assert_eq!((healer.run_once().unwrap().len(), starts()), (2, 1));
@@ -944,10 +1122,14 @@ mod tests {
     fn only_configuration_state_and_temporary_paths_are_safe() {
         for path in [
             "/usr",
+            "/usr/",
+            "usr",
+            "/usr/share/mios/profile.toml",
             "usr/lib/x",
             "//usr/etc/x",
             "\\usr\\bin",
             "C:\\usr\\bin",
+            "D:/usr/share/doc/mios",
             "/srv/data",
             "",
             "é",
@@ -957,7 +1139,9 @@ mod tests {
         for path in [
             "/etc/mios/a.toml",
             "var/lib/x",
+            "/var/log/mios/self-heal.log",
             "/run/x",
+            "/tmp/x",
             "/tmp/usr/x",
             "C:\\Users\\AppData\\x",
         ] {

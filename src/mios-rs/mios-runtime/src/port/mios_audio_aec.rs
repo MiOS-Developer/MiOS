@@ -28,15 +28,17 @@ macro_rules! say {
     ($($part:tt)*) => { let _ = writeln!(io::stdout(), $($part)*); };
 }
 
-const SENTINEL: &str = "/var/lib/mios/.bound-images-firstboot-done";
-
 /// Always 0: a missing registry, runtime or invalid configuration must never block boot.
 fn bound_images(_: &[String]) -> i32 {
     let input =
         |name, fallback: &str| PathBuf::from(env::var_os(name).unwrap_or_else(|| fallback.into()));
-    let sentinel = Path::new(SENTINEL);
+    let sentinel =
+        input("MIOS_BOUND_IMAGES_STATE_DIR", "/var/lib/mios").join(".bound-images-firstboot-done");
     if sentinel.exists() {
-        say!("Sentinel {SENTINEL} exists. Bound images provisioner already completed.");
+        say!(
+            "Sentinel {} exists. Bound images provisioner already completed.",
+            sentinel.display()
+        );
         return 0;
     }
     let tsv = input(
@@ -44,7 +46,7 @@ fn bound_images(_: &[String]) -> i32 {
         "/usr/share/mios/artifacts/sbom/bound-images.tsv",
     );
     let policy = input("MIOS_CONTAINERS_POLICY", "/usr/lib/containers/policy.json");
-    if let Err(error) = config().and_then(|cfg| provision(&cfg, "podman", &tsv, &policy, sentinel))
+    if let Err(error) = config().and_then(|cfg| provision(&cfg, "podman", &tsv, &policy, &sentinel))
     {
         say!("WARN: bound image provisioning incomplete: {error}; sentinel NOT written.");
     }
@@ -576,8 +578,9 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// The podman calls made for a one-image fleet, and whether the sentinel was written.
-    fn provisioned(pin: bool, recorded: &str, pulled: &str) -> (Vec<String>, bool) {
+    /// The podman calls made for a one-image fleet and whether the sentinel was written; `signed` puts
+    /// a signature policy on disk.
+    fn provisioned(pin: bool, signed: bool, recorded: &str, pulled: &str) -> (Vec<String>, bool) {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str| dir.path().join(name);
         script(
@@ -599,28 +602,33 @@ mod tests {
              security.sigstore.firstboot_digest_pin = {pin}"
         ))
         .unwrap();
-        let sentinel = file("state/done");
+        let (policy, sentinel) = (file("policy.json"), file("state/done"));
+        if signed {
+            fs::write(&policy, "{}").unwrap();
+        }
         let podman = file("podman").display().to_string();
-        provision(&cfg, &podman, &file("tsv"), &file("no-policy"), &sentinel).unwrap();
+        provision(&cfg, &podman, &file("tsv"), &policy, &sentinel).unwrap();
         let log = fs::read_to_string(file("log")).unwrap();
+        let log = log.replace(&policy.display().to_string(), "POLICY");
         (log.lines().map(str::to_owned).collect(), sentinel.exists())
     }
 
     #[test]
     fn a_pinned_image_is_pulled_by_digest_verified_and_tagged() {
         let reference = format!("r.x:5000/v@{GOOD}");
-        let (log, done) = provisioned(true, GOOD, GOOD);
+        let (log, done) = provisioned(true, true, GOOD, GOOD);
         assert_eq!(
             log,
             [
                 "image exists r.x:5000/v:l".to_owned(),
-                format!("pull {reference}"),
+                format!("pull --signature-policy POLICY {reference}"),
                 format!("image inspect {reference} --format {{{{.Digest}}}}"),
                 format!("tag {reference} r.x:5000/v:l"),
             ]
         );
         assert!(done);
-        let (log, done) = provisioned(true, GOOD, "sha256:other");
+        let (log, done) = provisioned(true, false, GOOD, "sha256:other");
+        assert_eq!(log[1], format!("pull {reference}"));
         assert_eq!(log[3..], [format!("rmi --force {reference}")]);
         assert!(!done);
     }
@@ -628,7 +636,7 @@ mod tests {
     #[test]
     fn an_unpinned_or_unrecorded_image_is_pulled_by_tag() {
         for (pin, recorded) in [(false, GOOD), (true, "local")] {
-            let (log, done) = provisioned(pin, recorded, "");
+            let (log, done) = provisioned(pin, true, recorded, "");
             assert_eq!(log[1], "pull r.x:5000/v:l");
             assert!(done);
         }
