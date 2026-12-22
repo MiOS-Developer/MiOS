@@ -590,10 +590,23 @@ mod tests {
         assert!(!app(false).has_resources());
     }
 
-    /// Runs in a child with its own environment: a command whose request is cancelled does not go on.
+    /// A federation member that never answers a call and keeps the reason it was cancelled for.
+    const MEMBER: &str = r#"while IFS= read -r line; do
+  id=${line#*'"id":'}; id=${id%%[,\}]*}
+  case $line in
+  *'"initialize"'*) result='{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"m","version":"1"}}' ;;
+  *'"tools/list"'*) result='{"tools":[{"name":"wait","inputSchema":{"type":"object"}}]}' ;;
+  *'"tools/call"'*) : > "$TOP/asked"; continue ;;
+  *notifications/cancelled*) printf '%s' "$line" > "$TOP/withdrawn"; continue ;;
+  *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#;
+
+    /// Runs in a child with its own environment: a call whose request is cancelled does not go on.
     #[test]
-    #[ignore = "started by a_cancelled_command_ends"]
-    fn cancelled_command() {
+    #[ignore = "started by a_cancelled_call_ends"]
+    fn cancelled_call() {
         let policy = obj! {
             "enabled" => true, "max_slots" => 1, "timeout_s" => 30, "history_limit" => 900,
             "max_sessions" => 1, "session_idle_s" => 60, "helper_prompt" => "> ",
@@ -601,29 +614,40 @@ mod tests {
         };
         let mut app = app(true);
         app.sessions = Some(Sessions::new(policy).unwrap());
-        let run = |ctx: &Ctx, command: &str| {
-            let args = obj! { "command" => command };
-            let reply = app.call_tool(ctx, "mios_tmux_execute_command", args);
+        app.federation = federation::open(false);
+        let members = app.federation.as_ref().unwrap();
+        assert_eq!(members.tool_rows(&BTreeSet::new(), true).len(), 1);
+        let run = |ctx: &Ctx, name: &str, command: &str| {
+            let reply = app.call_tool(ctx, name, obj! { "command" => command });
             reply.unwrap().list("content")[0].s("text").to_owned()
         };
-        assert!(run(&ctx(None), "echo on").contains(r#""output": "on""#));
-        let (stopped, since) = (ctx(None), std::time::Instant::now());
-        std::thread::scope(|scope| {
-            let call = scope.spawn(|| run(&stopped, "touch began; sleep 25"));
-            while !Path::new("began").exists() {
-                assert!(!call.is_finished());
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            stopped
-                .cancelled
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(call.join().unwrap(), "Request cancelled");
-        });
-        assert!(since.elapsed().as_secs() < 20);
+        let execute = "mios_tmux_execute_command";
+        assert!(run(&ctx(None), execute, "echo on").contains(r#""output": "on""#));
+        for (name, command, sign) in [
+            (execute, "touch began; sleep 25", "began"),
+            ("fx_wait", "", "asked"),
+        ] {
+            let (stopped, since) = (ctx(None), std::time::Instant::now());
+            std::thread::scope(|scope| {
+                let call = scope.spawn(|| run(&stopped, name, command));
+                while !Path::new(sign).exists() {
+                    assert!(!call.is_finished());
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                stopped
+                    .cancelled
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(call.join().unwrap(), "Request cancelled");
+            });
+            assert!(since.elapsed().as_secs() < 20);
+        }
+        let member = members.status().list("servers")[0].clone();
+        assert_eq!(member.s("status"), "ready");
+        assert_eq!(member.get("failures"), Some(&Json::Int(0)));
         app.close();
     }
     #[test]
-    fn a_cancelled_command_ends() {
+    fn a_cancelled_call_ends() {
         let top = tempfile::Builder::new().prefix("sv").tempdir().unwrap();
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
@@ -637,7 +661,17 @@ mod tests {
         let script = format!(
             "mkdir run; tar xOf {bundle} tmux-mcp/tmux-mcp_linux_{arch}.tar.gz | tar xz tmux-mcp
              printf '%s\n' '#!/bin/sh' 'for d; do :; done; : > \"$d/tmux.conf\"' > mios-gen; chmod +x mios-gen
-             exec \"$0\" --ignored --exact --nocapture front::server::tests::cancelled_command"
+             exec \"$0\" --ignored --exact --nocapture front::server::tests::cancelled_call"
+        );
+        let file = |name: &str, text: &str| std::fs::write(top.path().join(name), text).unwrap();
+        file("member.sh", MEMBER);
+        file(
+            "user.toml",
+            &format!(
+                "[mcp.servers.one]\ncommand = \"/bin/bash\"\nargs = [{:?}]\nnamespace = \"fx_\"\nenv = {{ TOP = {:?} }}\n",
+                top.path().join("member.sh"),
+                top.path(),
+            ),
         );
         let mut child = std::process::Command::new("sh");
         child.args(["-c", &script]).current_dir(top.path());
@@ -646,6 +680,8 @@ mod tests {
             ("HOME", ""),
             ("MIOS_TMUX_RUNTIME_DIR", "run"),
             ("MIOS_AGENT_RELAY_STATE", "relay"),
+            ("XDG_STATE_HOME", "state"),
+            ("MIOS_USER_TOML", "user.toml"),
             ("MIOS_GEN", "mios-gen"),
             ("MIOS_TMUX_MCP_BINARY", "tmux-mcp"),
         ] {
@@ -660,10 +696,18 @@ mod tests {
         ] {
             child.env_remove(name);
         }
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        child.env("MIOS_TOML", vendor);
         child.env("LC_ALL", "C.UTF-8").env("MIOS_AI_MODEL", "m");
         child.env("MIOS_AI_ENDPOINT", "http://127.0.0.1:1/v1");
         let done = capture(child, None, std::time::Duration::from_secs(90)).unwrap();
         let told = text(&done.stdout) + &text(&done.stderr);
         assert!(done.code == 0 && told.contains("1 passed"), "{told}");
+        // Written before the member saw its input end.
+        let withdrawn = std::fs::read_to_string(top.path().join("withdrawn")).unwrap();
+        assert!(withdrawn.contains("caller cancelled"), "{withdrawn}");
     }
 }
