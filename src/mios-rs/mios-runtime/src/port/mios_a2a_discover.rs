@@ -376,6 +376,12 @@ fn advertise(cfg: &Value) -> Outcome<()> {
 /// Candidate URLs from one avahi browse, or from the last one while it is younger than
 /// [a2a].mdns_refresh_sec. They are unverified: discovery probes each for a card.
 fn browse(cfg: &Value) -> Vec<String> {
+    let cache = env_or("MIOS_A2A_MDNS_CACHE", "/run/mios/a2a-mdns-candidates.json");
+    browse_with(cfg, &cache)
+}
+
+/// `browse`, with the last answer kept in the file `cache`.
+fn browse_with(cfg: &Value, cache: &str) -> Vec<String> {
     if !flag(cfg, "mdns_discovery").unwrap_or(false) {
         return Vec::new();
     }
@@ -384,9 +390,8 @@ fn browse(cfg: &Value) -> Vec<String> {
         say("  mdns browse: [a2a].mdns_service_type empty -- skipping");
         return Vec::new();
     }
-    let cache = env_or("MIOS_A2A_MDNS_CACHE", "/run/mios/a2a-mdns-candidates.json");
     let floor = text(cfg, "a2a.mdns_refresh_sec").parse().unwrap_or(0);
-    if let Some(urls) = cached(&cache, &kind, floor) {
+    if let Some(urls) = cached(cache, &kind, floor) {
         say(&format!(
             "  mdns browse: {} cached candidate(s) reused (< {floor}s since last live browse)",
             urls.len()
@@ -425,7 +430,7 @@ fn browse(cfg: &Value) -> Vec<String> {
             Json::List(urls.iter().cloned().map(Json::Str).collect()),
         ),
     ]);
-    let _ = replace(&cache, &kept.dumps(false, true));
+    let _ = replace(cache, &kept.dumps(false, true));
     say(&format!(
         "  mdns browse: {} candidate(s) resolved for {kind}",
         urls.len()
@@ -597,5 +602,25 @@ mod tests {
         );
         assert_eq!(cached(path, "_other", 300), None);
         assert_eq!(cached(path, "_t", 0), None);
+    }
+
+    #[test]
+    fn from_test_task_1715_replace_sourcefileloader_dynamic_import() {
+        // A fresh cached answer makes a browse that should not have run visible.
+        let folder = tempfile::tempdir().unwrap();
+        let cache = folder.path().join("c.json").display().to_string();
+        replace(&cache, r#"{"type": "_t", "urls": ["http://1.2.3.4:5"]}"#).unwrap();
+        let on = "mdns_discovery = true";
+        let kept = "mdns_service_type = '_t'\nmdns_refresh_sec = 300";
+        for (config, want) in [
+            (String::new(), &[][..]),
+            (format!("[a2a]\n{kept}"), &[]),
+            (format!("[a2a]\nmdns_discovery = false\n{kept}"), &[]),
+            (format!("[a2a]\n{on}\nmdns_refresh_sec = 300"), &[]),
+            (format!("[a2a]\n{on}\n{kept}"), &["http://1.2.3.4:5"]),
+        ] {
+            let got = browse_with(&config.parse().unwrap(), &cache);
+            assert_eq!(got, want, "{config}");
+        }
     }
 }
