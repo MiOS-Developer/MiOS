@@ -1149,4 +1149,35 @@ mod tests {
         let written = Json::parse(&fs::read_to_string(fleet.list("mios-a")).unwrap()).unwrap();
         assert_eq!(written.get("payload"), Some(&text(PAYLOAD)));
     }
+
+    #[test]
+    fn from_test_new_machine() {
+        // A new hash at one machine: mios-b gets the first approval back from mios-a.
+        let mut fleet = Fleet::new();
+        let other = DEVICE.replace("AAAA", "BBBB");
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.sync("ab");
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        fleet.set("mios-b", 3, &other);
+        fleet.sync("bab");
+        let [a, b, _] = fleet.has();
+        assert_eq!(
+            (a, b),
+            (
+                vec![DEVICE.into(), other.clone()],
+                vec![other, DEVICE.into()]
+            )
+        );
+
+        // A refused list, and a good one that is new in the same pass.
+        for (signer, payload) in [("mios-c", "{}"), ("mios-a", "[]"), ("mios-a", "{")] {
+            let mut fleet = Fleet::new();
+            fleet.set("mios-c", 2, DEVICE);
+            fleet.sync("c");
+            fleet.write_list(signer, payload);
+            fleet.sync("b");
+            assert_eq!(fleet.refused(), ["mios-a"], "{signer} {payload}");
+            assert_eq!(fleet.has()[1], [DEVICE], "{signer} {payload}");
+        }
+    }
 }

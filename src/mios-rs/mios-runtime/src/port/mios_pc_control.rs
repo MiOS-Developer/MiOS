@@ -1,7 +1,7 @@
 // AI-hint: Drives the Windows desktop (windows, mouse, keyboard, UI elements, screenshots) through the verified OS-control executor.
 // AI-related: usr/libexec/mios/mios-pc-control, usr/libexec/mios/mios-window, usr/libexec/mios/mios-windows, usr/share/mios/windows/mios-pc-control.ps1
 use crate::{
-    shared::mios_oscontrol_client::{executor_endpoint, request_json},
+    shared::mios_oscontrol_client::{executor_endpoint, request_json, Failure},
     support::{float_repr, Json},
 };
 use base64::{
@@ -246,11 +246,15 @@ fn hand_over(sub: &str, json: bool, args: &[String]) -> Refusal {
     (1, format!("mios-windows: {error}"))
 }
 
-fn perform(sub: &str, args: &[String]) -> Result<String, Refusal> {
+fn perform(
+    sub: &str,
+    args: &[String],
+    endpoint: Result<String, Failure>,
+    request: impl Fn(&str, &str, Option<&Json>, Duration, Option<&str>) -> Result<Json, Failure>,
+) -> Result<String, Refusal> {
     let json = args.first().is_some_and(|arg| arg == "--json");
     let args = &args[usize::from(json)..];
-    let endpoint =
-        executor_endpoint().map_err(|_| (2, "invalid executor configuration".to_owned()))?;
+    let endpoint = endpoint.map_err(|_| (2, "invalid executor configuration".to_owned()))?;
     let planned = plan(sub, args);
     if planned == Ok(None) {
         return Err(hand_over(sub, json, args));
@@ -259,7 +263,7 @@ fn perform(sub: &str, args: &[String]) -> Result<String, Refusal> {
         let method = if body.is_some() { "POST" } else { "GET" };
         let limit = Duration::from_secs(seconds);
         // The kind alone: the message can hold a path or a remote value.
-        request_json(&format!("{endpoint}/{path}"), method, body, limit, required)
+        request(&format!("{endpoint}/{path}"), method, body, limit, required)
             .map_err(|error| (1, format!("executor request failed ({})", error.kind)))
     };
     act(sub, json, args, planned, ask)
@@ -294,7 +298,7 @@ fn main(args: &[String]) -> i32 {
     let done = match args.split_first() {
         None => Ok(USAGE.to_owned()),
         Some((sub, _)) if ["-h", "--help", "help"].contains(&sub.as_str()) => Ok(USAGE.to_owned()),
-        Some((sub, rest)) => perform(sub, rest),
+        Some((sub, rest)) => perform(sub, rest, executor_endpoint(), request_json),
     };
     match done {
         Ok(text) => i32::from(writeln!(std::io::stdout(), "{text}").is_err()),
@@ -500,5 +504,51 @@ mod tests {
             powershell(r"W:\x", "a'b", true, &[]),
             r"& 'W:\x' -Action 'a''b' -Json"
         );
+    }
+
+    #[test]
+    fn from_test_mios_oscontrol() {
+        use crate::shared::mios_oscontrol_client::require_verdict;
+        let run = |line: &[&str], body: &str| {
+            let args: Vec<String> = line[1..].iter().map(|arg| arg.to_string()).collect();
+            let done = perform(
+                line[0],
+                &args,
+                Ok("http://a".into()),
+                |url, _, _, _, required| {
+                    let reply = [body, r#"{"ok":true}"#][usize::from(url == "http://a/health")];
+                    require_verdict(Json::parse(reply).unwrap(), required)
+                },
+            );
+            done.map_or_else(|refusal| refusal.0, |_| 0)
+        };
+        let unproven = &[r#"{"ok":false}"#, r#"{"status":"ok"}"#][..];
+        let no_launch = &[
+            r#"{"received":true}"#,
+            r#"{"fired":true,"launched":false}"#,
+            r#"{"ok":true}"#,
+            r#"{"launched":"false"}"#,
+        ][..];
+        for (line, good, bad) in [
+            (
+                &["window-list", "--json"][..],
+                r#"{"ok":true,"windows":[]}"#,
+                unproven,
+            ),
+            (&["ui-list"], r#"{"ok":true,"elements":[]}"#, unproven),
+            (&["ui-tree"], r#"{"ok":true,"tree":{}}"#, unproven),
+            (&["screen-layout"], r#"{"ok":true,"screens":[]}"#, unproven),
+            (&["mouse-move", "1", "2"], r#"{"ok":true}"#, unproven),
+            (
+                &["launch", "a"],
+                r#"{"launched":true,"fired":true}"#,
+                no_launch,
+            ),
+        ] {
+            assert_eq!(run(line, good), 0, "{line:?}");
+            for body in bad {
+                assert_eq!(run(line, body), 1, "{line:?} {body}");
+            }
+        }
     }
 }
