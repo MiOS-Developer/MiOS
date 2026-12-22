@@ -43,20 +43,47 @@ fn start(args: &[String]) -> Outcome<i32> {
     scaffold(args, &support::config()?, &root, &templates, &date)
 }
 
-/// The tree this program was started from: a checkout, or / once installed.
+/// The tree to work in: a checkout, or / once installed.
 fn tree() -> PathBuf {
-    let invoked = env::args_os()
-        .next()
-        .map(PathBuf::from)
+    let invoked = env::args_os().next().map(PathBuf::from);
+    let shared = invoked.as_ref().is_some_and(|path| path.ends_with("miosd"));
+    let invoked = invoked
         .filter(|path| path.components().count() > 1)
         .and_then(|path| std::path::absolute(path).ok());
-    [invoked, env::current_exe().ok()]
-        .iter()
-        .flatten()
-        .flat_map(|path| path.ancestors())
-        .find(|dir| dir.join(TEMPLATES).is_dir())
-        .unwrap_or(Path::new("/"))
-        .into()
+    let running = env::current_exe().ok();
+    let named = [("MIOS_MIOSD_BIN", ""), ("MIOS_NATIVE_BIN_DIR", "miosd")]
+        .into_iter()
+        .filter_map(|(name, file)| {
+            let path = env::var_os(name).filter(|value| !value.is_empty())?;
+            let path = PathBuf::from(path);
+            let path = if file.is_empty() {
+                path
+            } else {
+                path.join(file)
+            };
+            path.canonicalize().ok()
+        })
+        .any(|path| running.as_ref() == Some(&path));
+    let here = env::current_dir().ok().filter(|_| shared);
+    tree_of(here, &[invoked, running], named)
+}
+
+/// The checkout one of `programs` is in, else the one around `here`, which is given when miosd itself
+/// was started. A miosd the environment `named` can serve any checkout, so there `here` goes first.
+fn tree_of(here: Option<PathBuf>, programs: &[Option<PathBuf>], named: bool) -> PathBuf {
+    let checkout = |path: &PathBuf| {
+        path.ancestors()
+            .find(|dir| dir.parent().is_some() && dir.join(TEMPLATES).is_dir())
+            .map(PathBuf::from)
+    };
+    let around = here.as_ref().and_then(checkout);
+    let own = programs.iter().flatten().find_map(checkout);
+    let found = if named {
+        around.or(own)
+    } else {
+        own.or(around)
+    };
+    found.unwrap_or_else(|| "/".into())
 }
 
 /// None for a positional; else the option's letter ('?' when unknown) and its attached value.
@@ -506,6 +533,51 @@ emit = "directory"
             0
         );
         assert!(read("0002-taken.md").starts_with("5|B|"));
+    }
+
+    #[test]
+    fn the_next_number_is_the_first_the_listing_leaves_free() {
+        for (listing, width, want) in [
+            (&[][..], 4, 1),
+            (&["0001-a.md", "0002-b.md", "0003-c.md"], 4, 4),
+            (&["0001-a.md", "0003-c.md"], 4, 2),
+            (&["README.md", "0001-a.md"], 4, 2),
+            (&["0001-a.md"], 2, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            for name in listing {
+                fs::write(dir.path().join(name), "").unwrap();
+            }
+            assert_eq!(next_ordinal(dir.path(), width), want, "{listing:?} {width}");
+            assert_eq!(next_ordinal(&dir.path().join("absent"), width), 1);
+        }
+    }
+
+    #[test]
+    fn a_miosd_built_in_a_checkout_works_there_and_any_other_where_it_is_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        for tree in [&a, &b] {
+            fs::create_dir_all(tree.join(TEMPLATES)).unwrap();
+        }
+        let built = [None, Some(b.join("src/target/debug/miosd"))];
+        let outside = [Some(dir.path().join("bin/miosd")), None];
+        let (inside, elsewhere) = (Some(a.join("src")), Some(dir.path().to_path_buf()));
+        for (here, programs, named, want) in [
+            (&inside, &built, false, b.as_path()),
+            (&inside, &built, true, &a),
+            (&elsewhere, &built, true, &b),
+            (&None, &built, false, &b),
+            (&inside, &outside, false, &a),
+            (&inside, &outside, true, &a),
+            (&elsewhere, &outside, false, Path::new("/")),
+        ] {
+            assert_eq!(
+                tree_of(here.clone(), programs, named),
+                want,
+                "{here:?} {programs:?} {named}"
+            );
+        }
     }
 
     #[test]
