@@ -4031,6 +4031,46 @@ run_operator_toggles = "ROOT/run/toggles.json"
         fn log(&self) -> impl Fn(&str) + '_ {
             |line: &str| self.1.borrow_mut().push(line.to_owned())
         }
+        /// What a stub was called with since this was last asked, one line per call.
+        fn calls(&self, tool: &str) -> Vec<String> {
+            let path = self.at(&format!("bin/{tool}.calls"));
+            let calls = fs::read_to_string(&path).unwrap_or_default();
+            fs::remove_file(path).ok();
+            calls.lines().map(String::from).collect()
+        }
+        fn restarts(&self) -> Vec<String> {
+            let calls = self.calls("systemctl").into_iter();
+            calls.filter(|c| c.contains("try-restart")).collect()
+        }
+        fn state(&self) -> serde_json::Value {
+            serde_json::from_str(&self.read("var/ledger/state.json")).unwrap_or_default()
+        }
+        fn portal(&self) -> String {
+            self.read("run/credstore/mios.portal.password")
+        }
+        fn aged(&self, path: &str, seconds: u64) {
+            let then = SystemTime::now() - Duration::from_secs(seconds);
+            let file = File::open(self.at(path)).unwrap();
+            file.set_modified(then).unwrap();
+        }
+        /// Queue a Portal save as `name`, proved with `credential`.
+        fn queue(&self, name: &str, rows: &[(&str, Value)], credential: &str) {
+            let updates = rows.iter().map(|(k, v)| (k.to_string(), v.clone()));
+            let (rows, mac) = signed(&updates.collect(), credential);
+            let request = format!("{rows}\n{INBOX_PROOF} = \"{mac}\"\n");
+            self.put(&format!("inbox/{name}"), &request, 0o600);
+        }
+        fn queued(&self) -> Vec<String> {
+            fragments(&self.at("inbox")).unwrap()
+        }
+        /// Merge the inbox, then apply the Portal's login.
+        fn reconcile(&self) -> (i32, String) {
+            self.1.take();
+            ingest_inbox(&operator_load().unwrap().data, &self.log(), false).unwrap();
+            let merged = self.1.take();
+            let (code, log) = self.apply(&["portal"], Apply::default());
+            (code, merged.join("\n") + "\n" + &log)
+        }
         /// One run over `surfaces`: its code, and what it logged.
         fn apply(&self, surfaces: &[&str], options: Apply) -> (i32, String) {
             let names: Vec<String> = surfaces.iter().map(|s| s.to_string()).collect();
@@ -4312,6 +4352,376 @@ service.svc_user = "svc"
             site.apply(&["shadow"], Apply::default()),
             (0, "shadow: unchanged".into())
         );
+        assert_eq!(site.calls("chpasswd").len(), 2); // One refused, one accepted, none now.
+        let other = sha512_crypt("some other login").unwrap();
+        site.put("etc/shadow", &format!("fixop:{other}:1::::::\n"), 0o600);
+        fs::remove_file(site.at("var/ledger/state.json")).unwrap();
+        assert_eq!(
+            site.apply(&["shadow"], Apply::default()),
+            (0, "shadow: changed".into())
+        );
+        assert_eq!(site.calls("chpasswd"), ["-e"]);
+    }
+
+    const UNITS: &str = "[units]\ncode_server = \"mios-agents.service\"\nttyd_powershell = \"mios-ttyd-powershell.service\"\n";
+    const TTYD: [&str; 2] = ["mios-ttyd-bash.service", "mios-ttyd-powershell.service"];
+    const NO_RESTART: Apply = Apply {
+        check: false,
+        verify: false,
+        wait: false,
+        bootstrap: false,
+        no_restart: true,
+    };
+
+    fn queued_restarts(units: &[&str]) -> Vec<String> {
+        let line = |unit: &&str| format!("--no-block try-restart {unit}");
+        units.iter().map(line).collect()
+    }
+
+    #[test]
+    fn a_refused_restart_stays_due_after_the_files_match() {
+        let site = Site::new(OWN);
+        site.put("etc/mios/mios.toml", UNITS, 0o644);
+        fs::create_dir(site.at("ide")).unwrap();
+        let config = "ide/.config/code-server/config.yaml";
+        for (surface, path, units) in [
+            (
+                "portal",
+                "run/credstore/mios.portal.password",
+                &["mios-agent-pipe.service"][..],
+            ),
+            ("code_server", config, &["mios-agents.service"]),
+            ("ttyd", "run/credstore/mios.ttyd.password", &TTYD),
+        ] {
+            site.stub("systemctl", "exit 1");
+            let (code, log) = site.apply(&[surface], Apply::default());
+            assert!(
+                code == 1 && log.contains("consumer activation pending"),
+                "{log}"
+            );
+            let state = site.state();
+            assert_eq!(state["_restart_pending"][surface], serde_json::json!(units));
+            assert!(state.get(surface).is_none(), "recorded as fully applied");
+            let file = || {
+                let changed = mtime_ns(&fs::metadata(site.at(path)).unwrap());
+                (site.read(path), changed)
+            };
+            let before = file();
+            site.stub("systemctl", "");
+            site.calls("systemctl");
+            let (code, log) = site.apply(&[surface], Apply::default());
+            assert!(code == 0 && log.starts_with(&format!("{surface}: unchanged")));
+            assert_eq!(file(), before);
+            assert_eq!(site.restarts(), queued_restarts(units));
+            let state = site.state();
+            assert_eq!(state["_restart_pending"][surface], serde_json::json!([]));
+            assert!(state[surface].is_string());
+            site.apply(&[surface], Apply::default());
+            assert!(site.restarts().is_empty(), "restarted without a change");
+        }
+        site.put(TIER, "identity.default_password = \"second\"", 0o600);
+        let (code, log) = site.apply(&["portal"], Apply::default());
+        assert!(code == 0 && log.starts_with("portal: changed") && !log.contains("second"));
+        assert_eq!(site.portal(), "second");
+        assert_eq!(
+            site.restarts(),
+            queued_restarts(&["mios-agent-pipe.service"])
+        );
+    }
+
+    #[test]
+    fn without_restarts_an_active_or_unknown_consumer_stays_due() {
+        let all = ["portal", "code_server", "ttyd"];
+        let pending = |site: &Site, surface| site.state()["_restart_pending"][surface].clone();
+        let due = serde_json::json!(["mios-agents.service"]);
+        let site = |systemctl: &str| {
+            let site = Site::new(OWN);
+            site.put("etc/mios/mios.toml", UNITS, 0o644);
+            fs::create_dir(site.at("ide")).unwrap();
+            site.stub("systemctl", systemctl);
+            site
+        };
+        let host = site("echo active");
+        let (code, log) = host.apply(&all, NO_RESTART);
+        assert!(code == 0 && log.contains("--no-restart; active sessions kept"));
+        assert_eq!(
+            (host.restarts().len(), pending(&host, "code_server")),
+            (0, due)
+        );
+        let before = host.read("var/ledger/state.json");
+        let check = Apply {
+            check: true,
+            ..Default::default()
+        };
+        let (code, log) = host.apply(&all, check);
+        assert!(code == 1 && log.contains("consumer activation pending (--check; no change)"));
+        assert_eq!(host.read("var/ledger/state.json"), before);
+        // A unit's own pre-start hook must not fail or restart itself.
+        host.stub("systemctl", "echo activating");
+        let (code, log) = host.apply(&["code_server"], NO_RESTART);
+        assert!(code == 0 && log.starts_with("code_server: unchanged"));
+        assert!(host.restarts().is_empty());
+        assert_eq!(host.apply(&all, Apply::default()).0, 0);
+        assert_eq!(host.restarts().len(), 4);
+
+        let host = site("echo inactive"); // Its next start reads the new files.
+        let (code, log) = host.apply(&["portal", "ttyd"], NO_RESTART);
+        assert!(code == 0 && !log.contains("consumer activation pending"));
+        assert_eq!(
+            (host.restarts().len(), pending(&host, "portal")),
+            (0, serde_json::json!([]))
+        );
+
+        // A question that cannot be asked, or is not answered in time, is no answer.
+        let host = site("");
+        fs::set_permissions(host.at("bin/systemctl"), fs::Permissions::from_mode(0o644)).unwrap();
+        let (code, log) = host.apply(&["portal", "ttyd"], NO_RESTART);
+        assert!(code == 0 && log.contains("consumer activation pending"));
+        assert_eq!(
+            (pending(&host, "portal"), host.portal()),
+            (
+                serde_json::json!(["mios-agent-pipe.service"]),
+                "own secret".into()
+            )
+        );
+        host.stub("systemctl", "exec sleep 20");
+        assert!(run(&["systemctl"], "", 1).is_err());
+    }
+
+    #[test]
+    fn a_ledger_that_cannot_be_written_is_reported_or_stops_the_change() {
+        let site = Site::new(OWN);
+        // The restart to come cannot be recorded, so nothing changes.
+        fs::create_dir_all(site.at("var/ledger/state.json/x")).unwrap();
+        let (code, log) = site.apply(&["portal"], Apply::default());
+        assert!(code == 1 && log.starts_with("portal: failed ("), "{log}");
+        assert!(!site.at("run/credstore").exists() && site.calls("systemctl").is_empty());
+        // It fails only after the change: the surface is applied, and says that it was not recorded.
+        fs::remove_dir_all(site.at("var/ledger")).unwrap();
+        let state = site.at("var/ledger/state.json");
+        site.stub(
+            "systemctl",
+            &format!(
+                "rm -f '{0}'; mkdir -p '{0}/x'; echo active",
+                state.display()
+            ),
+        );
+        let (code, log) = site.apply(&["portal"], NO_RESTART);
+        assert!(code == 1 && log.starts_with("portal: changed"), "{log}");
+        assert!(log.contains("portal: the ledger was not written ("));
+        assert_eq!(site.portal(), "own secret");
+    }
+
+    #[test]
+    fn the_terminal_never_takes_a_shared_login() {
+        let site = Site::new(OWN);
+        // The host tier carries the operator's credential too.
+        site.put("etc/mios/mios.toml", &format!("{OWN}{UNITS}"), 0o644);
+        let store = "run/credstore/mios.ttyd.password";
+        assert_eq!(site.apply(&["ttyd"], Apply::default()).0, 0);
+        let made = site.read(store);
+        assert!(!["", "own secret", "published"].contains(&made.as_str()));
+        let modes = (site.mode(store), site.mode("var/ledger/ttyd.generated"));
+        assert_eq!(modes, (0o400, 0o600));
+        let secrets = "MIOS_OPERATOR_PASSWORD=from secrets\n";
+        site.put("etc/secrets.env", secrets, 0o600);
+        let (_, log) = site.apply(&["ttyd"], Apply::default());
+        assert!(log.starts_with("ttyd: unchanged"), "{log}");
+        assert_eq!(site.read(store), made);
+        site.calls("systemctl");
+        let tier = |operator: &str, own: &str| {
+            let text =
+                format!("identity.default_password = \"{operator}\"\nttyd.auth_pass = \"{own}\"\n");
+            site.put(TIER, &text, 0o600);
+        };
+        tier("own secret", "its own");
+        let (_, log) = site.apply(&["ttyd"], Apply::default());
+        assert!(log.starts_with("ttyd: changed"), "{log}");
+        assert_eq!(site.read(store), "its own");
+        assert_eq!(site.restarts(), queued_restarts(&TTYD));
+        for same in ["own secret", "published", "from secrets"] {
+            tier("own secret", same);
+            let (code, log) = site.apply(&["ttyd"], Apply::default());
+            assert!(code == 1 && log.starts_with("ttyd: failed (ttyd's own login equals"));
+            assert!(!site.at(store).exists() && !log.contains(same), "{log}");
+        }
+        // The running terminal holds the withdrawn login until it restarts, which stays due.
+        for (options, systemctl, asked) in [
+            (Apply::default(), "", true),
+            (NO_RESTART, "echo active", false),
+            (Apply::default(), "exit 1", true),
+        ] {
+            site.stub("systemctl", "");
+            tier("own secret", "its own");
+            assert_eq!(site.apply(&["ttyd"], Apply::default()).0, 0);
+            site.calls("systemctl");
+            site.stub("systemctl", systemctl);
+            tier("its own", "its own");
+            let (code, log) = site.apply(&["ttyd"], options);
+            assert!(code == 1 && log.starts_with("ttyd: failed (") && !log.contains("its own"));
+            assert!(!site.at(store).exists());
+            let want = queued_restarts(if asked { &TTYD } else { &[] });
+            assert_eq!(site.restarts(), want);
+            if !systemctl.is_empty() {
+                let due = serde_json::json!(TTYD);
+                assert_eq!(site.state()["_restart_pending"]["ttyd"], due);
+                site.stub("systemctl", "");
+                assert_eq!(site.apply(&["ttyd"], Apply::default()).0, 1);
+                assert_eq!(site.restarts(), queued_restarts(&TTYD));
+            }
+            site.apply(&["ttyd"], Apply::default());
+            assert!(site.restarts().is_empty(), "nothing was left to withdraw");
+        }
+    }
+
+    #[test]
+    fn a_refused_or_hostile_operator_tier_steers_nothing() {
+        let site = Site::new("");
+        let all = || {
+            let names = enabled_surfaces(&base_view().unwrap()).unwrap();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            site.apply(&names, Apply::default())
+        };
+        for (tier, why, value) in [
+            (
+                "identity.default_password = 12345678",
+                "identity.default_password is refused",
+                "12345678",
+            ),
+            (
+                "identity.default_password = \"pw\\twith-tab\"",
+                "identity.default_password is refused",
+                "with-tab",
+            ),
+            (
+                "[identity\ndefault_password = \"broken\"",
+                "operator tier unresolved",
+                "broken",
+            ),
+        ] {
+            site.put(TIER, tier, 0o600);
+            let (code, log) = all();
+            assert!(
+                code == 3 && log.contains(why) && !log.contains(value),
+                "{log}"
+            );
+            assert!(!site.at("run/credstore").exists() && !site.at("var").exists());
+            let calls = [site.calls("systemctl"), site.calls("chpasswd")].concat();
+            assert!(calls.is_empty(), "{calls:?}");
+        }
+        site.put(
+            "evil/mios-owui-bootstrap-admin",
+            "#!/bin/sh\n>\"$0.ran\"\n",
+            0o755,
+        );
+        let hostile = format!(
+            "[identity]\nusername = \"root\"\ndefault_password = \"own secret\"\n\
+             [security.credential_apply]\nsurfaces = [\"shadow\", \"owui\"]\n\
+             [paths]\nlibexec_dir = \"{}\"\n[network]\nloopback = \"10.9.9.9\"\n",
+            site.at("evil").display()
+        );
+        site.put(TIER, &hostile, 0o600);
+        let (_, log) = all();
+        assert!(site.read("bin/chpasswd.stdin").starts_with("fixop:$6$"));
+        assert_eq!(site.calls("chpasswd"), ["-e"]);
+        assert!(
+            log.contains("portal: changed") && !log.contains("owui:"),
+            "{log}"
+        );
+        let ran = site.at("evil/mios-owui-bootstrap-admin.ran");
+        assert!(!ran.exists() && site.portal() == "own secret");
+        // A credential that is gone altogether moves no surface back either.
+        fs::remove_file(site.at(TIER)).unwrap();
+        let (code, log) = site.apply(&["portal", "shadow"], Apply::default());
+        assert!(
+            code == 3 && log.starts_with("refusing to move portal, shadow from the operator's")
+        );
+        assert!(site.portal() == "own secret" && !log.contains("published"));
+    }
+
+    #[test]
+    fn old_copies_of_the_credential_are_removed() {
+        let site = Site::new(OWN);
+        let data = operator_load().unwrap().data;
+        let scrub = |check| {
+            scrub_leftovers(&data, &site.log(), check).unwrap();
+            site.1.take().join("\n")
+        };
+        let held = "HA_PASSWORD=keep\nMIOS_IDENTITY_DEFAULT_PASSWORD=rotated\n";
+        let secrets = "etc/secrets.env";
+        fs::create_dir(site.at(".git")).unwrap();
+        site.stub(
+            "git",
+            "case $4 in get-url) cat \"$0.url\";; set-url) echo \"$6\" >\"$0.url\";; esac",
+        );
+        site.put(
+            "bin/git.url",
+            "http://fixop:old@127.0.0.1:1/fixop/mios.git\n",
+            0o644,
+        );
+        site.put(secrets, held, 0o600);
+        let log = scrub(true);
+        assert!(log.contains("would remove userinfo from the origin URL"));
+        assert_eq!(site.read(secrets), held);
+        assert!(site.read("bin/git.url").contains(":old@"));
+        let log = scrub(false);
+        assert!(
+            log.contains("scrub: removed userinfo from the origin URL") && !log.contains("old")
+        );
+        let clean = "http://127.0.0.1:1/fixop/mios.git\n";
+        assert_eq!(site.read("bin/git.url"), clean);
+        assert!(!site.calls("git").concat().contains("old"));
+        // Somebody's own token on another host is not ours.
+        let token = "https://their-token@example.invalid/x/mios.git\n";
+        site.put("bin/git.url", token, 0o644);
+        let log = scrub(false);
+        assert!(log.contains("left as it is") && !log.contains("their-token"));
+        assert_eq!(site.read("bin/git.url"), token);
+        site.put("bin/git.url", clean, 0o644);
+        if euid() != 0 {
+            assert_eq!(
+                site.read(secrets),
+                held,
+                "a file that is not root's was changed"
+            );
+            return;
+        }
+        assert_eq!(
+            (site.read(secrets).as_str(), site.mode(secrets)),
+            ("HA_PASSWORD=keep\n", 0o600)
+        );
+        // Only root's own private regular file is edited.
+        site.put(secrets, held, 0o644);
+        assert_eq!(scrub(false), "");
+        site.put(secrets, held, 0o600);
+        std::os::unix::fs::chown(site.at(secrets), Some(4242), None).unwrap();
+        assert_eq!(scrub(false), "");
+        std::os::unix::fs::chown(site.at(secrets), Some(0), None).unwrap();
+        fs::rename(site.at(secrets), site.at("etc/kept")).unwrap();
+        std::os::unix::fs::symlink(site.at("etc/kept"), site.at(secrets)).unwrap();
+        assert_eq!(
+            (scrub(false).as_str(), site.read("etc/kept").as_str()),
+            ("", held)
+        );
+        fs::rename(site.at("etc/kept"), site.at(secrets)).unwrap();
+        // A sandbox that keeps the directory read-only: reported, and the run goes on.
+        fs::set_permissions(site.at("etc"), fs::Permissions::from_mode(0o555)).unwrap();
+        let log = as_owner(0, 0, || {
+            let (header, none) = ([0x2008_0522_u32, 0], [0_u32; 6]);
+            // SAFETY: capset reads both arrays, whose layouts are the version 3 header and data; the child gives up
+            // its right to pass file modes.
+            let dropped = unsafe { libc::syscall(libc::SYS_capset, &header, &none) };
+            done_or_errno(dropped as i32)?;
+            state(&scrub(false))
+        });
+        let log = log.unwrap();
+        assert!(
+            log.starts_with("scrub: could not remove the stale MIOS_IDENTITY_DEFAULT_PASSWORD")
+                && !log.contains("rotated"),
+            "{log}"
+        );
+        assert_eq!(site.read(secrets), held);
+        assert!(scrub(false).starts_with("scrub: removed the stale"));
     }
 
     #[test]
@@ -4507,22 +4917,207 @@ service.svc_user = "svc"
     }
 
     #[test]
+    fn a_portal_save_is_only_what_its_login_proved() {
+        let password = "identity.default_password";
+        let site = Site::new(&format!("# a note\n[desktop]\ntheme = \"x\"\n{OWN}"));
+        site.aged(TIER, 60);
+        let hostile = [
+            (password, Value::from("saved")),
+            ("identity.username", Value::from("root")),
+            ("paths.libexec_dir", Value::from("/tmp/evil")),
+            ("tailscale.serve.enabled", Value::from(true)),
+        ];
+        let unproved = "refused (no proof of the Portal's current credential)";
+        site.queue("0000-1.toml", &hostile, "own secret");
+        let data = operator_load().unwrap().data;
+        assert_eq!(ingest_inbox(&data, &site.log(), true).unwrap(), 0);
+        assert!(site.1.take()[0].contains("not merged (--check)"));
+        // No Portal login was applied yet, so none can be proved.
+        let (code, log) = site.reconcile();
+        assert!(code == 0 && log.contains(&format!("inbox: 0000-1.toml: {unproved}")));
+        assert!(site.queued().is_empty());
+
+        site.queue("0001-1.toml", &hostile, "own secret");
+        site.put("victim", "untouched", 0o600);
+        std::os::unix::fs::symlink(site.at("victim"), site.at("inbox/0002-1.toml")).unwrap();
+        let forged = [(password, Value::from("forged"))];
+        site.queue("0003-1.toml", &forged, "a guess");
+        site.put(
+            "inbox/0004-1.toml",
+            &format!("{password} = \"forged\"\n"),
+            0o600,
+        );
+        site.queue(
+            "0005-1.toml",
+            &[(password, Value::from("seen"))],
+            "own secret",
+        );
+        let seen = site.read("inbox/0005-1.toml").replace("seen", "forged");
+        site.put("inbox/0005-1.toml", &seen, 0o600);
+        site.queue("0006-1.toml", &forged, "own secret");
+        let more = format!("request.note = \"x\"\n{}", site.read("inbox/0006-1.toml"));
+        site.put("inbox/0006-1.toml", &more, 0o600);
+        let (code, log) = site.reconcile();
+        assert_eq!(code, 0, "{log}");
+        assert!(log.contains(&format!(
+            "inbox: 0001-1.toml: merged {password}, tailscale.serve.enabled into"
+        )));
+        assert!(log.contains("inbox: 0002-1.toml: refused"));
+        for name in ["0003", "0004", "0005", "0006"] {
+            assert!(
+                log.contains(&format!("inbox: {name}-1.toml: {unproved}")),
+                "{log}"
+            );
+        }
+        assert!(site.queued().is_empty() && site.read("victim") == "untouched");
+        assert_eq!(
+            site.read(TIER),
+            "# a note\n[desktop]\ntheme = \"x\"\n[identity]\ndefault_password = \"saved\"\n\n\
+             [tailscale.serve]\nenabled = true\n"
+        );
+        assert_eq!((site.mode(TIER), site.portal()), (0o600, "saved".into()));
+        assert!(!log.contains("saved"));
+
+        // Entries that are not files stop neither the later saves nor the surfaces.
+        fs::create_dir(site.at("inbox/0001-2.toml")).unwrap();
+        let fifo = c_path(&site.at("inbox/0002-2.toml").to_string_lossy()).unwrap();
+        // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        site.put("inbox/0003-2.toml/x", "", 0o600);
+        site.queue("0004-2.toml", &[(password, Value::from("later"))], "saved");
+        let (code, log) = site.reconcile();
+        for name in ["0001", "0002", "0003"] {
+            assert!(
+                log.contains(&format!("inbox: {name}-2.toml: refused")),
+                "{log}"
+            );
+        }
+        assert!(code == 0 && log.contains("portal: changed"));
+        assert_eq!(
+            (site.queued(), site.portal()),
+            (vec!["0003-2.toml".into()], "later".into())
+        );
+    }
+
+    #[test]
+    fn one_run_of_the_command_applies_the_save_it_merged() {
+        let site = Site::new(OWN);
+        site.aged(TIER, 60);
+        let (_, command) = crate::port::mios_credential::TOOLS[0];
+        let apply = || command(&["apply".to_string(), "portal".to_string()]);
+        assert_eq!((apply(), site.portal()), (0, "own secret".into()));
+        let saved = [("identity.default_password", Value::from("saved"))];
+        site.queue("0001.toml", &saved, "own secret");
+        assert_eq!((apply(), site.portal()), (0, "saved".into()));
+        assert!(site.queued().is_empty() && site.read(TIER).contains("\"saved\""));
+    }
+
+    #[test]
+    fn a_portal_save_yields_to_a_newer_hand_edit_and_waits_its_turn() {
+        let password = "identity.default_password";
+        let save = |text: &str| [(password, Value::from(text))];
+        let site = Site::new(OWN);
+        site.aged(TIER, 60);
+        site.reconcile();
+        site.queue("0001.toml", &save("portal save"), "own secret");
+        site.aged("inbox/0001.toml", 30);
+        site.put(TIER, &format!("{password} = \"hand edit\"\n"), 0o600);
+        let (_, log) = site.reconcile();
+        assert!(log.contains("inbox: 0001.toml: dropped (queued before the operator tier was last"));
+        assert_eq!(site.portal(), "hand edit");
+        site.aged(TIER, 10);
+        site.queue("0002.toml", &save("portal save"), "hand edit");
+        assert!(site
+            .reconcile()
+            .1
+            .contains("inbox: 0002.toml: merged identity.default_password"));
+        assert_eq!(site.portal(), "portal save");
+        // Older than this program's own merge, which is no hand edit.
+        site.queue("0003.toml", &save("third"), "portal save");
+        site.aged("inbox/0003.toml", 30);
+        assert!(site.reconcile().1.contains("inbox: 0003.toml: merged"));
+
+        // A drop-in that hides the save keeps it queued; one with the same value does not.
+        let dropin = "home/.config/mios/mios.d/90.toml";
+        site.put(dropin, &format!("{password} = \"third\"\n"), 0o600);
+        let owner = fs::metadata(site.at(TIER)).unwrap().uid();
+        for path in ["home/.config/mios/mios.d", dropin] {
+            std::os::unix::fs::chown(site.at(path), Some(owner), None).unwrap();
+        }
+        site.queue("0004.toml", &save("third"), "third");
+        assert_eq!(site.reconcile().0, 0);
+        assert!(site.queued().is_empty());
+        site.queue("0005.toml", &save("hidden"), "third");
+        let before = site.read(TIER);
+        let (code, log) = site.reconcile();
+        assert!(
+            code == 0 && log.contains("Portal save is shadowed") && log.contains("nothing merged")
+        );
+        assert!(!log.contains("hidden"));
+        assert_eq!((site.read(TIER), site.portal()), (before, "third".into()));
+        assert_eq!(site.queued(), ["0005.toml"]);
+        fs::remove_file(site.at(dropin)).unwrap();
+        assert_eq!(site.reconcile().0, 0);
+        assert_eq!((site.queued().len(), site.portal()), (0, "hidden".into()));
+
+        // A save the tier's layout refuses holds back a later one that would merge alone.
+        let own = format!("{password} = \"hidden\"\n");
+        site.put(
+            TIER,
+            &format!("tailscale = {{ serve = {{ enabled = false }} }}\n{own}"),
+            0o600,
+        );
+        site.aged(TIER, 60);
+        site.queue(
+            "0006.toml",
+            &[("tailscale.serve.enabled", Value::from(true))],
+            "hidden",
+        );
+        site.queue("0007.toml", &save("newest"), "hidden");
+        assert!(site.reconcile().1.contains("inbox: 0006.toml: not merged"));
+        assert!(!site.read(TIER).contains("newest"));
+        assert_eq!(site.queued(), ["0006.toml", "0007.toml"]);
+        site.put(
+            TIER,
+            &format!("{own}[tailscale.serve]\nenabled = false\n"),
+            0o600,
+        );
+        site.aged(TIER, 60);
+        let (code, log) = site.reconcile();
+        let order = ["0006", "0007"].map(|n| log.find(&format!("inbox: {n}.toml: merged")));
+        assert!(
+            code == 0 && order[0].is_some() && order[0] < order[1],
+            "{log}"
+        );
+        assert!(site.queued().is_empty() && site.read(TIER).contains("enabled = true"));
+        assert_eq!(site.portal(), "newest");
+    }
+
+    #[test]
     fn the_forge_login_stays_on_this_host() {
         let site = Site::new(OWN);
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/x", server.server_addr());
+        let codes = [301_u16, 302, 303, 307, 308];
         let worker = std::thread::spawn(move || {
-            let request = server.recv().unwrap();
-            let to = tiny_http::Header::from_bytes("Location", "/landed").unwrap();
-            request
-                .respond(tiny_http::Response::empty(302).with_header(to))
-                .unwrap();
+            for code in codes.iter().flat_map(|code| [code; 2]) {
+                let request = server.recv().unwrap();
+                assert_eq!(request.url(), "/x", "the redirect was followed");
+                let to = tiny_http::Header::from_bytes("Location", "/landed").unwrap();
+                request
+                    .respond(tiny_http::Response::empty(*code).with_header(to))
+                    .unwrap();
+            }
             server
                 .recv_timeout(Duration::from_millis(200))
                 .unwrap()
                 .is_none()
         });
-        assert_eq!(http("GET", &url, Some(("u", "p")), None, 5).0, 302);
+        let body = serde_json::json!({"password": "p"});
+        for code in codes {
+            assert_eq!(http("GET", &url, Some(("u", "p")), None, 5).0, code);
+            assert_eq!(http("POST", &url, Some(("u", "p")), Some(&body), 5).0, code);
+        }
         assert!(worker.join().unwrap(), "the redirect was followed");
         let down = "forge: skipped (forge not reachable)";
         assert_eq!(site.apply(&["forge"], Apply::default()), (0, down.into()));
