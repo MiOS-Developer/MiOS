@@ -325,9 +325,9 @@ fn in_homes(homes: &[PathBuf], patterns: &str, present: fn(&Path) -> bool) -> Ve
         .collect()
 }
 
-fn extension_dirs(homes: &[PathBuf]) -> Vec<PathBuf> {
+fn extension_dirs(homes: &[PathBuf], global: &str) -> Vec<PathBuf> {
     let mut dirs = in_homes(homes, HOME_EXTENSION_DIRS, Path::is_dir);
-    let global = GLOBAL_EXTENSION_DIRS.split(' ').map(PathBuf::from);
+    let global = global.split(' ').map(PathBuf::from);
     dirs.extend(global.filter(|dir| dir.is_dir()));
     sorted(dirs)
 }
@@ -709,7 +709,7 @@ fn status() -> Result<i32, Failure> {
         say(format_args!("  {label}: {path} ({state})"));
     }
     say("\n  Extensions directories detected:");
-    for dir in extension_dirs(&homes) {
+    for dir in extension_dirs(&homes, GLOBAL_EXTENSION_DIRS) {
         let [css, theme] = [CSS_EXTENSION, THEME_EXTENSION]
             .map(|name| pick(installed(&dir, name).is_dir(), "INSTALLED", "missing"));
         let dir = dir.display();
@@ -747,7 +747,9 @@ fn run(args: &Args) -> Result<i32, Failure> {
     }
     if args.command == "install" {
         let homes = homes()?;
-        let dirs = args.paths("--extensions-dir", || extension_dirs(&homes));
+        let dirs = args.paths("--extensions-dir", || {
+            extension_dirs(&homes, GLOBAL_EXTENSION_DIRS)
+        });
         let files = args.paths("--settings-file", || settings_files(&homes));
         return Ok(install(&dirs, &files, dry_run, verbose));
     }
@@ -765,6 +767,11 @@ fn run(args: &Args) -> Result<i32, Failure> {
         }
         return Ok(status);
     }
+    workbench(args, &targets)
+}
+
+/// Patch or verify every target.
+fn workbench(args: &Args, targets: &[PathBuf]) -> Result<i32, Failure> {
     if targets.is_empty() {
         let why = "no code-server workbench.html to bake (empty target list)";
         return Err((2, why.into()));
@@ -775,9 +782,9 @@ fn run(args: &Args) -> Result<i32, Failure> {
         edge_pixels(args, "--perimeter-px", "code_server_perimeter_px")?,
     ];
     let mut violations = Vec::new();
-    for html in &targets {
+    for html in targets {
         if args.command == "patch" {
-            bake(html, css, &wanted, dry_run)?;
+            bake(html, css, &wanted, args.has("--dry-run"))?;
         } else {
             violations.extend(differences(html, css, &wanted)?);
         }
@@ -911,17 +918,15 @@ mod tests {
     fn detection_needs_a_parent_and_skips_dependency_trees() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_owned();
-        for path in [".vscode", "app/node_modules/x"] {
+        for path in [".local/share/code-server", "app/node_modules/x"] {
             fs::create_dir_all(home.join(path)).unwrap();
         }
-        assert_eq!(
-            in_homes(
-                std::slice::from_ref(&home),
-                HOME_EXTENSION_DIRS,
-                Path::is_dir
-            ),
-            [home.join(".vscode/extensions")]
-        );
+        let user = home.join(".local/share/code-server/extensions");
+        let global = home.join("app/extensions");
+        let dirs = || extension_dirs(std::slice::from_ref(&home), global.to_str().unwrap());
+        assert_eq!(dirs(), [user.clone()]);
+        fs::create_dir(&global).unwrap();
+        assert_eq!(dirs(), [user.clone(), global.clone()]);
         for path in [
             "app/workbench-dev.html",
             "app/node_modules/x/workbench.html",
@@ -931,6 +936,15 @@ mod tests {
         let mut found = Vec::new();
         search(&home, &mut found);
         assert_eq!(found, [home.join("app/workbench-dev.html")]);
+    }
+
+    #[test]
+    fn nothing_to_bake_is_an_error() {
+        for command in ["patch", "verify"] {
+            let line = [command, "--scrollbar-px=0", "--perimeter-px=0"].map(String::from);
+            let args = parse(&line).unwrap().unwrap();
+            assert_eq!(workbench(&args, &[]).unwrap_err().0, 2);
+        }
     }
 
     #[test]

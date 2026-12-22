@@ -1,5 +1,5 @@
 # AI-hint: Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the IDE image layer (the one image that serves code-server) and its builder.
-# AI-related: /usr/libexec/mios/mios-vscode-custom-css, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/ide/Containerfile, /src/mios-rs/miosd/src/main.rs
+# AI-related: /usr/libexec/mios/mios-vscode-custom-css, /tools/lib/miosd.sh, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/ide/Containerfile, /src/mios-rs/miosd/src/main.rs
 # AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestIdeContainerfile, TestBuilders, TestHermesInstallSafety, TestHermesDashboardArtifact
 
 import hashlib
@@ -23,7 +23,7 @@ import unittest
 import venv
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-TOOL = os.path.join(ROOT, "usr/libexec/mios/mios-vscode-custom-css")
+MIOSD_SH = os.path.join(ROOT, "tools/lib/miosd.sh")
 CSS = os.path.join(ROOT, "usr/share/mios/themes/code-server-terminal.css")
 CF = os.path.join(ROOT, "usr/share/mios/ide/Containerfile")
 MAIN_RS = os.path.join(ROOT, "src/mios-rs/miosd/src/main.rs")
@@ -59,14 +59,6 @@ def _bash_directory(path):
     """Let Bash name the directory: Windows may dispatch Bash through WSL."""
     return subprocess.run(["bash", "-c", "pwd"], cwd=path, check=True,
                           capture_output=True, text=True).stdout.strip()
-
-
-def _load_tool():
-    loader = importlib.machinery.SourceFileLoader("mios_vscode_custom_css", TOOL)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
 
 
 class TestDevcontainerLifecycle(unittest.TestCase):
@@ -263,7 +255,10 @@ class TestCodeServerBake(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def run_tool(self, *args, env=None):
-        return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env)
+        r = subprocess.run(["bash", MIOSD_SH, "mios-vscode-custom-css", *args], capture_output=True, text=True, env=env)
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())  # names the build command
+        return r
 
     def bake(self, cmd="patch", sb="0", pm="0"):
         return self.run_tool(cmd, "--target", self.html, "--css", self.css, "--scrollbar-px", sb, "--perimeter-px", pm)
@@ -369,16 +364,6 @@ class TestCodeServerBake(unittest.TestCase):
                 f.write(body)
             self._assert_anchor_failure(": </head>")
 
-    def test_empty_target_list_exits_2(self):
-        mod = _load_tool()
-        mod.locate_workbench_html_files = lambda: []
-        argv = sys.argv
-        sys.argv = ["mios-vscode-custom-css", "patch", "--scrollbar-px", "0", "--perimeter-px", "0"]
-        try:
-            self.assertEqual(mod.main(), 2)
-        finally:
-            sys.argv = argv
-
     def test_defaults_resolve_from_theme_edge(self):
         toml = os.path.join(self.tmp, "mios.toml")
         with open(toml, "w") as f:
@@ -394,47 +379,29 @@ class TestCodeServerBake(unittest.TestCase):
     def test_unpatch_restores_upstream(self):
         before = (_sha(self.html), _sha(self.js))
         self.assertEqual(self.bake().returncode, 0)
+        self.assertNotEqual((_sha(self.html), _sha(self.js)), before)
         r = self.run_tool("unpatch", "--target", self.html)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((_sha(self.html), _sha(self.js)), before)
 
     def test_retired_fallbacks_are_gone(self):
-        src = _read(TOOL)
-        for gone in ("ALT_CSS_FILE", "patch_xterm_css", 'href="file://'):
-            self.assertNotIn(gone, src)
+        """No other stylesheet stands in for a missing one, and no xterm.css is patched."""
         self.assertFalse(os.path.exists(os.path.join(ROOT, "usr/share/mios/theme/code-server-terminal.css")))
-
-
-class TestExtensionDirs(unittest.TestCase):
-    """A global extensions dir is used only when it exists; it is never invented under an install root."""
-
-    def setUp(self):
-        self.tool = _load_tool()
-        self.tmp = tempfile.mkdtemp(prefix="ext-dirs-")
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.install_root = os.path.join(self.tmp, "usr/lib/code-server")
-        os.makedirs(self.install_root)
-        self.home = os.path.join(self.tmp, "home")
-        os.makedirs(os.path.join(self.home, ".local/share/code-server"))
-        self.tool.GLOBAL_EXT_DIRS = [os.path.join(self.install_root, "extensions")]
-        # The repo's own extension sources, not whatever a host overlay installed.
-        self.tool.EXT_SRC_DIR = os.path.join(ROOT, "usr/share/mios/extensions/be5invis.vscode-custom-css")
-        self.tool.THEME_SRC_DIR = os.path.join(ROOT, "usr/share/mios/extensions/mios-theme-mobile")
-
-    def test_missing_global_dir_is_not_a_target(self):
-        dirs = self.tool.locate_ext_dirs([self.home])
-        self.assertNotIn(os.path.join(self.install_root, "extensions"), dirs)
-        self.assertIn(os.path.join(self.home, ".local/share/code-server/extensions"), dirs)
-
-    def test_existing_global_dir_is_a_target(self):
-        os.makedirs(os.path.join(self.install_root, "extensions"))
-        self.assertIn(os.path.join(self.install_root, "extensions"), self.tool.locate_ext_dirs([self.home]))
-
-    def test_user_install_succeeds_beside_an_unwritable_install_root(self):
-        os.chmod(self.install_root, 0o555)
-        self.addCleanup(os.chmod, self.install_root, 0o755)
-        dirs = self.tool.locate_ext_dirs([self.home])
-        self.assertTrue(self.tool.install_extension(dirs), dirs)
+        xterm = os.path.join(self.tmp, "xterm.css")
+        with open(xterm, "w") as f:
+            f.write(".xterm{padding:4px}")
+        paths = (self.html, self.js, xterm)
+        before = [_sha(p) for p in paths]
+        css = _read(self.css)
+        os.unlink(self.css)
+        r = self.bake()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(f"stylesheet not found: {self.css}", r.stdout + r.stderr)
+        self.assertEqual([_sha(p) for p in paths], before)
+        with open(self.css, "w") as f:
+            f.write(css)
+        self.assertEqual(self.bake().returncode, 0)
+        self.assertEqual(_sha(xterm), before[2])
 
 
 def _load_ci_suites():
@@ -886,7 +853,7 @@ class TestOsImageProvides(unittest.TestCase):
     def test_code_server_mutants_fail(self):
         sh = _read(TOOLS_PHASE)
         mutants = {
-            "no verify": sh.replace('mios-vscode-custom-css" verify "${_cs_bake[@]}"', 'mios-vscode-custom-css" true'),
+            "no verify": sh.replace(f'{IMG_TOOL} verify', f'{IMG_TOOL} true'),
             "masked patch": sh.replace('patch "${_cs_bake[@]}"', 'patch "${_cs_bake[@]}" || true'),
             "a version literal": sh.replace('dnf install -y "$_cs_rpm"',
                                             'dnf install -y "${_cs_dl}/code-server-4.139.1-amd64.rpm"'),
@@ -1020,8 +987,8 @@ def code_server_violations(text):
         if key not in text:
             errs.append(f"59-tools.sh: no read of {key}")
     lines = text.splitlines()
-    patch = [i for i, ln in enumerate(lines) if 'mios-vscode-custom-css" patch "${_cs_bake[@]}"' in ln]
-    verify = [i for i, ln in enumerate(lines) if 'mios-vscode-custom-css" verify "${_cs_bake[@]}"' in ln]
+    patch = [i for i, ln in enumerate(lines) if ln.startswith(f'{IMG_TOOL} patch "${{_cs_bake[@]}}"')]
+    verify = [i for i, ln in enumerate(lines) if ln.startswith(f'{IMG_TOOL} verify "${{_cs_bake[@]}}"')]
     if len(patch) != 1 or len(verify) != 1 or patch[0] > verify[0]:
         errs.append("59-tools.sh: the workbench is not patched, then verified, once each")
     for i in patch + verify:
@@ -1089,7 +1056,7 @@ def containerfile_violations(text):
         if not re.search(rf'{flag} "\$\{{{arg}:\?\}}"', runs):
             errs.append(f"ide/Containerfile: {flag} not fed by a required ${{{arg}}}")
     for verb in ("patch", "verify"):
-        if not re.search(rf'python3 {re.escape(IMG_TOOL)} {verb} "\$@"', runs):
+        if not re.search(rf';\s+{re.escape(IMG_TOOL)} {verb} "\$@"', runs):
             errs.append(f"ide/Containerfile: {IMG_TOOL} {verb} not run")
     return errs
 
