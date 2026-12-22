@@ -14086,6 +14086,62 @@ config_dropin = "/etc/ssh/ssh_config.d/50-mios-user-ca.conf"
 #                             for a private [image].ref; the node fetches it with
 #                             its service-account token into auth_file (0600),
 #                             so no credential is ever in metadata. "" = anonymous.
+
+# MiOS-Edge: a small Node or Blade that holds the mesh, the cluster and the accounts and
+# nothing else (a k3s voter on a 2-vCPU cloud VM, an old laptop). Every unit is kept unless
+# named here. `masked` drops the AI plane, the datastore, web tools, desktop/remote access,
+# the infrastructure services and monitoring; `masked_vm` drops hardware a virtual machine
+# does not have and is applied only when the node is virtualized (a physical edge node keeps
+# usbguard, LUKS, sensors and the rest). Never mask the permission fixers
+# (mios-libexec-perms, mios-additionalimagestores-perms) or mios-operator-identity: at boot
+# the tailnet firewall unit waits on them, and an edge VM then never opens SSH (Dec 22).
+# Consumers: bootstrap.sh gce-ignition (Ignition masks on first boot, when
+# [deployment.cloud.gce].profile = "edge").
+[edge]
+masked = [
+  # AI plane
+  "mios-ai-pod.service", "mios-agents.service", "mios-agent-pipe.socket", "mios-agent-pipe.service",
+  "mios-mcp.service", "mios-mcp-gateway.service", "mios-policy-arbiter.service", "mios-hermes-tail.service",
+  "mios-hermes-firstboot.service", "hermes-worker-firstboot.service", "mios-primary-inference-proof.service",
+  "mios-primary-inference-proof.timer", "mios-whisper.service", "mios-piper.service",
+  "mios-models-firstboot.service", "mios-models-firstboot.timer", "mios-ai-firstboot.service",
+  "mios-embed-backfill.timer", "mios-skills-miner.timer", "mios-doc-distill.timer", "mios-aios-refresh.service",
+  "mios-suggestion-refresh.timer", "mios-agent-share.service", "mios-cron-director.service", "miosd.service",
+  # datastore
+  "mios-pgvector.service", "mios-pgvector-copy.timer", "mios-pgvector-optimize.timer",
+  "mios-pgvector-backup.timer", "mios-backup-pgvector.timer",
+  # web tools
+  "mios-webtools-pod.service", "mios-webtools-redis.service", "mios-webtools-crawl4ai.service",
+  "mios-webtools-firecrawl-api.service", "mios-webtools-firecrawl-worker.service", "mios-webtools-firstboot.service",
+  # desktop and remote access
+  "mios-guacd.service", "mios-guacamole.service", "mios-rdp-firewall.service", "mios-vnc-firewall.service",
+  "mios-stream-firewall.service", "mios-sunshine-login.timer", "mios-compositor.service", "mios-sync-theme.service",
+  "mios-console-theme.service", "mios-dashboard-issue.service", "mios-dashboard-issue.timer",
+  # infrastructure services an edge node does not host
+  "mios-adguard.service", "mios-adguard-firstboot.service", "mios-registry.service", "mios-registry-config.service",
+  "mios-forge.service", "mios-forge-firstboot.service", "mios-forgejo-runner-firstboot.service",
+  "mios-git-root-init.service", "mios-pxe-hub.service", "mios-headscale.service", "mios-headscale-firstboot.service",
+  "mios-otelcol.service", "mios-micro-image.service", "mios-sys-env-refresh.service", "mios-sys-env-refresh.timer",
+  # monitoring
+  "pmcd.service", "pmlogger.service", "pmie.service", "pmproxy.service", "pmlogger_farm.service", "pmie_farm.service",
+  "sysstat.service", "sysstat-collect.timer", "sysstat-summary.timer", "sysstat-rotate.timer",
+  "plocate-updatedb.timer",
+]
+masked_vm = [
+  "usbguard.service", "mios-usb-approvals.timer", "mios-vfio-setup.service", "mios-sriov-init.service",
+  "mios-gpu-detect.service", "mios-gpu-roles.service", "mios-gpu-status.service", "mios-cdi-detect.service",
+  "mios-thermald.service", "mios-luks-enroll.service", "mios-luks-rotate.timer", "mios-mok-enroll.service",
+  "mios-module-signing-cert.service", "rasdaemon.service", "lm_sensors.service", "mios-ras-check.timer",
+  "raid-check.timer", "mios-libvirtd-setup.service", "ublue-os-libvirt-workarounds.service",
+  "virtqemud.service", "virtqemud.socket", "virtnetworkd.service", "virtnetworkd.socket",
+  "virtnodedevd.service", "virtnodedevd.socket", "virtnwfilterd.service", "virtnwfilterd.socket",
+  "virtsecretd.service", "virtsecretd.socket", "virtstoraged.service", "virtstoraged.socket",
+  "virtinterfaced.service", "virtinterfaced.socket", "virtproxyd.service", "virtproxyd.socket",
+  "virtlogd.service", "virtlogd.socket", "virtlockd.service", "virtlockd.socket",
+  "iscsid.service", "iscsid.socket", "iscsiuio.socket", "multipathd.service", "multipathd.socket",
+  "mios-cephfs-quota.timer", "mios-ceph-snap.timer",
+]
+
 [deployment.cloud.gce]
 project        = ""
 instance       = "mios-gce"
@@ -14111,6 +14167,11 @@ dropin         = "/etc/mios/mios.d/55-cloud-gce.toml"
 # stable random wired MAC, which a cloud VPC drops (no DHCP lease, no route). NetworkManager
 # reads conf.d files from /usr/lib and /etc in one name order, so this name must sort after it.
 nm_mac_dropin  = "/etc/NetworkManager/conf.d/zz-mios-cloud-permanent-mac.conf"
+# "edge": Ignition masks [edge].masked and [edge].masked_vm on first boot (a GCE node is a VM).
+# "" keeps every unit. mask_extra is masked on top, for units broken in the image itself:
+# fapolicyd fails every start on the core image (old fapolicyd.rules next to rules.d, Dec 22).
+profile        = "edge"
+mask_extra     = ["fapolicyd.service"]
 
 # The VM's host drop-in, written after [deployment.cloud.overlay] (50-cloud.toml).
 # A Compute Engine VM has a TUN device and no egress proxy, so its tailnet node runs
