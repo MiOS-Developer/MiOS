@@ -91,6 +91,14 @@ impl Portal {
     fn setting(&self, section: &str, key: &str) -> Value {
         setting(&self.toml, section, key)
     }
+
+    /// Whose password a password alone is: the applied login's, else, with none applied, the machine's owner.
+    fn owner(&self) -> String {
+        match self.user.as_str() {
+            "" => py::str_or_empty(&self.setting("identity", "username")),
+            user => user.to_owned(),
+        }
+    }
 }
 
 impl Part for Portal {
@@ -1037,7 +1045,7 @@ async fn login(State(app): State<Arc<App>>, request: Request) -> Response {
     let mut user = portal.user.clone();
     if portal.require_login && (portal.password.is_empty() || !cteq(&password, &portal.password)) {
         // The shared login database: an administrator's own password.
-        let name = field("username").unwrap_or_else(|| portal.user.clone());
+        let name = field("username").unwrap_or_else(|| portal.owner());
         let found = match password.as_str() {
             "" => Some(String::new()),
             password => auth::local_admin_login(&app, &name, password).await,
