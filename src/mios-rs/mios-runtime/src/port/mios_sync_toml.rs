@@ -1,6 +1,6 @@
 // AI-hint: Copies the canonical-owned mios.toml sections into the root and bootstrap copies, and answers the journal, process and container inspection verbs.
 // AI-related: usr/libexec/mios/mios-sync-toml, usr/libexec/mios/mios-sysview, usr/share/mios/mios.toml
-use crate::support::{run, standard_flags, Json, Outcome};
+use crate::support::{run, standard_flags, Finished, Json, Outcome};
 use std::{
     ffi::OsString,
     fs, io,
@@ -248,6 +248,17 @@ fn logs(unit: &str, since: &str, lines: usize, level: &str) -> Outcome<i32> {
     shell(&script, Stdio::inherit(), Stdio::inherit(), COMMAND_TIMEOUT)
 }
 
+/// Run `argv` in the time left before `deadline`; with none left it is not started.
+fn step(argv: &[&str], input: Option<&[u8]>, deadline: Instant) -> Outcome<Finished> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let done = (!left.is_zero()).then(|| run(argv, input, Some(left)));
+    match done {
+        Some(Ok(done)) if !done.timed_out => Ok(done),
+        Some(Err(error)) => Err(format!("process snapshot failed ({}: {error})", argv[0]).into()),
+        _ => Err("process snapshot failed (TimeoutExpired)".into()),
+    }
+}
+
 /// No shell here: start-up files must not delay a process snapshot.
 fn processes(filter: &str, sort: &str, limit: usize) -> Outcome<i32> {
     let sort = match sort.to_lowercase().as_str() {
@@ -256,16 +267,6 @@ fn processes(filter: &str, sort: &str, limit: usize) -> Outcome<i32> {
         _ => "--sort=-rss",
     };
     let deadline = Instant::now() + COMMAND_TIMEOUT;
-    let step = |argv: &[&str], input: Option<&[u8]>| {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match run(argv, input, Some(left)) {
-            Ok(done) if done.timed_out => {
-                Err("process snapshot failed (TimeoutExpired)".to_owned())
-            }
-            Ok(done) => Ok(done),
-            Err(error) => Err(format!("process snapshot failed ({}: {error})", argv[0])),
-        }
-    };
     let failed = |code: i32, stderr: &[u8], what: &str| {
         if stderr.is_empty() {
             eprintln!("mios-sysview: {what} failed");
@@ -274,12 +275,20 @@ fn processes(filter: &str, sort: &str, limit: usize) -> Outcome<i32> {
         Ok(code)
     };
     let columns = "pid,user,rss,pcpu,comm,args";
-    let mut done = step(&["ps", "-eo", columns, sort, "--no-headers"], None)?;
+    let mut done = step(
+        &["ps", "-eo", columns, sort, "--no-headers"],
+        None,
+        deadline,
+    )?;
     if done.code != 0 {
         return failed(done.code, &done.stderr, "ps");
     }
     if !filter.trim().is_empty() {
-        done = step(&["grep", "-i", "--", filter.trim()], Some(&done.stdout))?;
+        done = step(
+            &["grep", "-i", "--", filter.trim()],
+            Some(&done.stdout),
+            deadline,
+        )?;
         if !matches!(done.code, 0 | 1) {
             return failed(done.code, &done.stderr, "process filter");
         }
@@ -570,5 +579,18 @@ mod tests {
         let limit = Duration::from_millis(300);
         assert!(shell("sleep 9", Stdio::null(), Stdio::null(), limit).is_err());
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_snapshot_step_ends_at_the_deadline_and_never_starts_after_it() {
+        let error = |argv: &[&str], deadline| step(argv, None, deadline).err().unwrap().to_string();
+        let started = Instant::now();
+        let soon = started + Duration::from_millis(30);
+        assert!(error(&["sleep", "9"], soon).contains("TimeoutExpired"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        // A program that does not exist can only be reported as missing when it was started.
+        assert!(error(&["/nonexistent/ps"], started).contains("TimeoutExpired"));
+        let later = Instant::now() + Duration::from_secs(9);
+        assert!(!error(&["/nonexistent/ps"], later).contains("TimeoutExpired"));
     }
 }

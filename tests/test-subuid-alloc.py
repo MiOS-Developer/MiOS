@@ -13,8 +13,18 @@ import unittest
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
 _ALLOC_BIN = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-subuid-alloc")
+_MIOSD = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 _AUTO_SCRIPT = os.path.join(_ROOT, "automation", "31-subuid-alloc.sh")
 _SYSUSERS_CONF = os.path.join(_ROOT, "usr", "lib", "sysusers.d", "50-mios.conf")
+
+
+def _alloc(*args) -> dict:
+    """The tool's JSON output; skips the test when no miosd is built."""
+    res = subprocess.run([_MIOSD, "mios-subuid-alloc", *args, "--json"], capture_output=True, text=True)
+    if res.returncode == 127:
+        raise unittest.SkipTest(res.stderr.strip())
+    res.check_returncode()
+    return json.loads(res.stdout)
 
 
 class TestSubuidAlloc(unittest.TestCase):
@@ -27,9 +37,9 @@ class TestSubuidAlloc(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def test_files_exist(self):
-        self.assertTrue(os.path.isfile(_ALLOC_BIN), f"Missing {_ALLOC_BIN}")
+        # A link to a program the checkout does not hold: miosd is built into the image.
+        self.assertEqual(os.path.realpath(_ALLOC_BIN), os.path.join(os.path.realpath(_ROOT), "usr", "bin", "miosd"))
         if sys.platform != "win32":
-            self.assertTrue(os.access(_ALLOC_BIN, os.X_OK), f"Not executable: {_ALLOC_BIN}")
             self.assertTrue(os.access(_AUTO_SCRIPT, os.X_OK), f"Not executable: {_AUTO_SCRIPT}")
         self.assertTrue(os.path.isfile(_AUTO_SCRIPT), f"Missing {_AUTO_SCRIPT}")
         self.assertTrue(os.path.isfile(_SYSUSERS_CONF), f"Missing {_SYSUSERS_CONF}")
@@ -42,13 +52,7 @@ class TestSubuidAlloc(unittest.TestCase):
             (1005, 427680, 65536),
         ]
         for uid, expected_base, expected_count in test_cases:
-            res = subprocess.run(
-                [sys.executable, _ALLOC_BIN, "--user", f"u{uid}", "--uid", str(uid), "--json"],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            data = json.loads(res.stdout)
+            data = _alloc("--user", f"u{uid}", "--uid", str(uid))
             self.assertEqual(data["base"], expected_base)
             self.assertEqual(data["count"], expected_count)
 
@@ -56,22 +60,10 @@ class TestSubuidAlloc(unittest.TestCase):
         subuid_f = os.path.join(self.tmpdir.name, "subuid")
         subgid_f = os.path.join(self.tmpdir.name, "subgid")
 
-        res_sync = subprocess.run(
-            [sys.executable, _ALLOC_BIN, "--sync", "--subuid", subuid_f, "--subgid", subgid_f, "--json"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        sync_data = json.loads(res_sync.stdout)
+        sync_data = _alloc("--sync", "--subuid", subuid_f, "--subgid", subgid_f)
         self.assertEqual(sync_data["status"], "synchronized")
 
-        res_check = subprocess.run(
-            [sys.executable, _ALLOC_BIN, "--check", "--subuid", subuid_f, "--subgid", subgid_f, "--json"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        check_data = json.loads(res_check.stdout)
+        check_data = _alloc("--check", "--subuid", subuid_f, "--subgid", subgid_f)
         self.assertEqual(check_data["status"], "valid")
         self.assertTrue(check_data["subuid_collision_free"])
         self.assertTrue(check_data["subgid_collision_free"])

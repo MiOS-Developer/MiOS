@@ -778,8 +778,9 @@ use_pg_rewind = false
         assert_eq!(vote_settings(&fourth, INSIDE).unwrap(), None);
     }
 
-    /// What `firewall` said, and the rules it changed in the running firewall and for good.
-    fn opened(view: &Value) -> (String, Vec<String>, Vec<String>) {
+    /// What `firewall` said, and the rules it changed in the running firewall and for good. firewalld
+    /// knows the `ipset`, or not.
+    fn opened(view: &Value, ipset: bool) -> (String, Vec<String>, Vec<String>) {
         let (now, always) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let said = firewall(view, |args| {
             let last = args[args.len() - 1];
@@ -793,7 +794,7 @@ use_pg_rewind = false
             }
             let zone = "tailnet\n".to_owned();
             Ok((
-                true,
+                ipset || !last.starts_with("--info-ipset="),
                 if last == "--list-rich-rules" {
                     format!("{OLD}\n{OTHER}\n")
                 } else {
@@ -812,19 +813,32 @@ use_pg_rewind = false
         let mut expected = vec![format!("--remove-rich-rule={OLD}")];
         expected
             .extend([8610, 8660, 8670, 8680].map(|port| add("ipv4", "ipset=\"cluster\"", port)));
-        let (said, now, always) = opened(&view("", ""));
+        let (said, now, always) = opened(&view("", ""), true);
         assert_eq!((&now, &always), (&expected, &expected));
         assert_eq!(
             said,
             "The login database's ports 8610, 8660, 8670, 8680 are open in zone tailnet to ipset=\"cluster\"."
         );
 
-        expected.truncate(1);
-        expected.push(add("ipv4", "address=\"100.64.0.1\"", 8610));
-        expected.push(add("ipv4", "address=\"100.64.0.2\"", 8610));
-        expected.push(add("ipv6", "address=\"fd7a::3\"", 8610));
-        let (_, now, always) = opened(&view("\"c\", \"d\"", ""));
-        assert_eq!((&now, &always), (&expected, &expected));
+        let machines = [
+            ("ipv4", "address=\"100.64.0.1\""),
+            ("ipv4", "address=\"100.64.0.2\""),
+            ("ipv6", "address=\"fd7a::3\""),
+        ];
+        let all = "\"a\", \"b\", \"c\", \"d\"";
+        // c is not in the list, nobody is, and firewalld does not know the ipset.
+        for (cluster, ipset, ports) in [
+            ("\"a\", \"b\"", true, &[8610][..]),
+            ("", true, &[8610]),
+            (all, false, &[8610, 8660, 8670, 8680]),
+        ] {
+            expected.truncate(1);
+            for (family, source) in machines {
+                expected.extend(ports.iter().map(|port| add(family, source, *port)));
+            }
+            let (_, now, always) = opened(&view(all, cluster), ipset);
+            assert_eq!((&now, &always), (&expected, &expected), "[{cluster}]");
+        }
     }
 
     #[test]

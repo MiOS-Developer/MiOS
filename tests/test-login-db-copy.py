@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: mios-pgvector-copy against a real login database: a machine's nightly dumps go in and come back byte for byte, only the last [pgvector].copies stay, a machine can change only its own copies but read every one, and nothing happens without shared machines.
 # AI-related: usr/libexec/mios/db/mios-pgvector-copy.py, usr/share/mios/mios.toml [pgvector], [shared_login], usr/share/mios/postgres/login-db.sh, tests/fixtures/with-postgres.sh
-"""Needs psycopg2, so it runs in the login database's own image:
-
-    MIOS_TEST_PG_IMAGE=localhost/mios-login-db MIOS_TEST_PY_IMAGE=localhost/mios-login-db \\
-        tests/fixtures/with-postgres.sh '$PY tests/test-login-db-copy.py'
-"""
+"""usage: tests/fixtures/with-postgres.sh '$PY tests/test-login-db-copy.py'"""
 import atexit
 import os
 import pathlib
@@ -23,8 +19,8 @@ if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="login-db-copy-"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
-LOGIN_DB, SERVER = ROOT / "usr/libexec/mios/db/mios-login-db.py", ROOT / "usr/share/mios/postgres/login-db.sh"
-COPY = ROOT / "usr/libexec/mios/db/mios-pgvector-copy.py"
+MIOSD, SERVER = str(ROOT / "tools/lib/miosd.sh"), ROOT / "usr/share/mios/postgres/login-db.sh"
+LOGIN_DB, COPY = [MIOSD, "mios-login-db.py"], [MIOSD, "mios-pgvector-copy.py"]
 ADDRESS = {"a": "127.0.0.2", "b": "127.0.0.3"}
 os.environ["MIOS_TOML"] = str(ROOT / "usr/share/mios/mios.toml")
 failed = []
@@ -57,14 +53,14 @@ class Machine:
             f'[pgvector]\nbackup_dir = "{self.backups}"\ncopies = 2\n')
         self.env = {**os.environ, "MIOS_HOST_TOML": str(self.dir / "host.toml"), "LOGIN_DIR": str(self.dir), "LOGIN_CHECK_S": "1",
                     "MIOS_LOGIN_FOLDER": str(self.dir)}
-        subprocess.run([sys.executable, LOGIN_DB, "certificate", self.dir, name], env=self.env, check=True)
+        subprocess.run([*LOGIN_DB, "certificate", self.dir, name], env=self.env, check=True)
         (self.dir / "known").mkdir()
 
     def prepare(self):
-        subprocess.run([sys.executable, LOGIN_DB, "server", self.dir, self.dir], env=self.env, check=True, capture_output=True)
+        subprocess.run([*LOGIN_DB, "server", self.dir, self.dir], env=self.env, check=True, capture_output=True)
 
     def copy(self, *args, env=None):
-        done = subprocess.run([sys.executable, COPY, *args], env=env or self.env, capture_output=True, text=True, cwd=self.dir)
+        done = subprocess.run([*COPY, *args], env=env or self.env, capture_output=True, text=True, cwd=self.dir)
         return done.returncode, (done.stdout + done.stderr).strip()
 
     def night(self, stamp):
@@ -80,35 +76,26 @@ class Machine:
 
     def as_machine(self, sql):
         """The same SQL as this machine, signed in with its certificate, at the server of a."""
-        import psycopg2
         link = f"host=a hostaddr={ADDRESS['a']} port=8610 dbname=login user={self.name} sslmode=verify-full " \
                f"sslcert={self.dir}/crt sslrootcert={self.dir}/machines sslkey={self.dir}/key"
-        conn = psycopg2.connect(link)
-        try:
-            with conn, conn.cursor() as cur:
-                cur.execute(sql)
-                return cur.rowcount
-        except psycopg2.Error as e:
-            return f"error: {e.pgerror or e}"
-        finally:
-            conn.close()
+        done = subprocess.run(["psql", "-XAtc", sql, link], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else f"error: {done.stderr.strip()}"
 
 
 def main():
     if not shutil.which("initdb"):
         print("NOT RUN: there is no PostgreSQL server here. Use tests/fixtures/with-postgres.sh")
         return 77
-    try:
-        import psycopg2  # noqa: F401
-    except ImportError:
-        print("NOT RUN: psycopg2 is missing. Use the login database's image, see the top of this file.")
+    built = subprocess.run([*LOGIN_DB, "first-account"], input="", capture_output=True, text=True)
+    if built.returncode == 127:
+        print(f"NOT RUN: {built.stderr.strip()}")
         return 77
     a, b = Machine("a"), Machine("b")
     for one, other in ((a, b), (b, a)):
         shutil.copy(one.dir / "crt", other.dir / "known" / f"{one.name}.crt")
     a.prepare()
     b.prepare()
-    (a.dir / "server/first.sql").write_text(subprocess.run([sys.executable, LOGIN_DB, "first-account"], env=a.env, input="$6$salt$hash",
+    (a.dir / "server/first.sql").write_text(subprocess.run([*LOGIN_DB, "first-account"], env=a.env, input="$6$salt$hash",
                                                            capture_output=True, text=True).stdout)
     on = [True]
 
@@ -155,11 +142,11 @@ def main():
     check("b stores its own copy through the server of a", code == 0 and a.sql("SELECT count(*) FROM machine_copy WHERE machine = 'b'") == "1", out)
     code, out = b.copy("restore", "a", "20261204T003000Z", str(TMP / "from-b"))
     check("and can read a's to restore it", code == 0 and (TMP / "from-b").read_bytes() == nights["20261204T003000Z"], out)
-    check("but cannot remove a's copies", b.as_machine("DELETE FROM machine_copy WHERE machine = 'a'") == 0
+    check("but cannot remove a's copies", b.as_machine("DELETE FROM machine_copy WHERE machine = 'a'") == "DELETE 0"
           and a.sql("SELECT count(*) FROM machine_copy WHERE machine = 'a'") == "2")
-    check("nor add one in a's name", str(b.as_machine("INSERT INTO machine_copy VALUES ('a', now(), '\\x00')")).startswith("error")
+    check("nor add one in a's name", "row-level security" in b.as_machine("INSERT INTO machine_copy VALUES ('a', now(), '\\x00')")
           and a.sql("SELECT count(*) FROM machine_copy WHERE machine = 'a'") == "2")
-    check("nor change one", str(b.as_machine("UPDATE machine_copy SET dump = '\\x00' WHERE machine = 'b'")).startswith("error"))
+    check("nor change one", "permission denied" in b.as_machine("UPDATE machine_copy SET dump = '\\x00' WHERE machine = 'b'"))
     code, out = b.copy("list")
     check("list shows every machine's copies", code == 0 and out.count("\n") == 2 and f"{len(mine)} bytes" in out, out)
 

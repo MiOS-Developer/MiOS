@@ -169,10 +169,12 @@ struct Render {
 }
 
 struct Host {
-    /// Prefix of /dev, /sys and /proc: empty except in tests.
+    /// Prefix of /dev, /sys and /proc: MIOS_CDI_GEN_ROOT, which only tests set.
     root: String,
     toolkit: String,
     scope: Scope,
+    /// The only user whose lock, ledger and specs are trusted.
+    uid: u32,
 }
 
 impl Host {
@@ -486,25 +488,20 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn is_ours(info: &fs::Metadata) -> bool {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    info.uid() == unsafe { libc::geteuid() }
-}
-
-/// The bytes of a regular file this user owns; a link is refused, not followed.
-fn read_owned(path: &Path, what: &str) -> Outcome<Vec<u8>> {
+/// The bytes of a regular file that `uid` owns; a link is refused, not followed.
+fn read_owned(path: &Path, what: &str, uid: u32) -> Outcome<Vec<u8>> {
     let info = path.symlink_metadata()?;
     if !info.is_file() {
         return Err(format!("refusing non-regular {what}: {}", path.display()).into());
     }
-    if !is_ours(&info) {
+    if info.uid() != uid {
         return Err(format!("refusing foreign-owned {what}: {}", path.display()).into());
     }
     Ok(fs::read(path)?)
 }
 
-fn digest(path: &Path) -> Outcome<String> {
-    let bytes = read_owned(path, "CDI target")?;
+fn digest(path: &Path, uid: u32) -> Outcome<String> {
+    let bytes = read_owned(path, "CDI target", uid)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -526,11 +523,11 @@ fn publish(dir: &Path, name: &str, spec: &Json) -> Outcome<()> {
 }
 
 /// The digest of every file this tool published, by name.
-fn load_state(path: &Path) -> Outcome<BTreeMap<String, String>> {
+fn load_state(path: &Path, uid: u32) -> Outcome<BTreeMap<String, String>> {
     if !present(path) {
         return Ok(BTreeMap::new());
     }
-    let bytes = read_owned(path, "CDI ownership state")?;
+    let bytes = read_owned(path, "CDI ownership state", uid)?;
     let state = Json::parse(std::str::from_utf8(&bytes)?)?;
     let ours = state.get("owner").and_then(Json::as_str) == Some(OWNER)
         && state.get("version") == Some(&Json::Int(1));
@@ -564,6 +561,7 @@ fn reconcile(
     dir: &Path,
     selected: &[&'static str],
     generated: &[(&'static str, Json)],
+    uid: u32,
 ) -> Outcome<Vec<Json>> {
     if generated.is_empty() && !dir.exists() {
         return Ok(Vec::new());
@@ -585,12 +583,12 @@ fn reconcile(
         .open(dir.join(".mios-cdi-lock"))
         .map_err(named)?;
     let info = lock.metadata()?;
-    if !info.is_file() || !is_ours(&info) {
+    if !info.is_file() || info.uid() != uid {
         return Err("CDI lock must be a regular file owned by the current user".into());
     }
     lock.lock()?;
     let state_name = ".mios-cdi-state";
-    let mut files = load_state(&dir.join(state_name))?;
+    let mut files = load_state(&dir.join(state_name), uid)?;
     // Every affected file is checked before any changes: an unrecorded or edited one needs a person.
     for vendor in selected {
         for name in [filename(vendor), LEGACY] {
@@ -600,7 +598,7 @@ fn reconcile(
             }
             let refusal = match files.get(name) {
                 None => "refusing unmanaged",
-                Some(recorded) if digest(&target)? != *recorded => "preserving modified",
+                Some(recorded) if digest(&target, uid)? != *recorded => "preserving modified",
                 _ => continue,
             };
             return Err(format!("{refusal} CDI target: {}", target.display()).into());
@@ -612,7 +610,7 @@ fn reconcile(
         let target = dir.join(name);
         if let Some((_, spec)) = generated.iter().find(|row| row.0 == *vendor) {
             publish(dir, name, spec)?;
-            files.insert(name.into(), digest(&target)?);
+            files.insert(name.into(), digest(&target, uid)?);
             published.push(text(target.to_string_lossy()));
         } else {
             remove(&target)?;
@@ -727,7 +725,7 @@ fn refresh(host: &Host, options: &Options) -> (i32, Json) {
     }
     let mut published = Vec::new();
     if !options.dry_run {
-        match reconcile(dir, &selected, &generated) {
+        match reconcile(dir, &selected, &generated, host.uid) {
             Ok(paths) => published = paths,
             Err(error) => errors.push(("output".into(), text(error.to_string()))),
         }
@@ -760,9 +758,11 @@ fn main(args: &[String]) -> i32 {
         Err(status) => return status,
     };
     let host = Host {
-        root: String::new(),
+        root: std::env::var("MIOS_CDI_GEN_ROOT").unwrap_or_default(),
         toolkit: "nvidia-ctk".into(),
         scope: scope(&layers()),
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        uid: unsafe { libc::geteuid() },
     };
     if options.check_owner {
         let owned = host.nvidia_owned();
@@ -816,6 +816,7 @@ mod tests {
                 toolkit: format!("{root}/ctk"),
                 root,
                 scope: scope(&[config, "/nonexistent".into()]),
+                uid: dir.path().metadata().unwrap().uid(),
             };
             Fixture { host, dir }
         }
@@ -950,6 +951,25 @@ mod tests {
         assert!(f.error("amd", "output").starts_with("refusing non-regular"));
         f.link("/out/.mios-cdi-lock", "amd.json");
         assert!(f.error("amd", "output").contains("symbolic links"));
+    }
+
+    #[test]
+    fn a_foreign_lock_and_ledger_are_refused_and_kept() {
+        let mut f = Fixture::new();
+        f.amd();
+        let state = f.out(".mios-cdi-state");
+        let ledger = r#"{"owner":"mios-cdi-gen","version":1,"files":{}}"#;
+        f.write("/out/.mios-cdi-state", ledger);
+        let mine = f.host.uid;
+        assert!(load_state(&state, mine).is_ok());
+        let error = load_state(&state, mine + 1).unwrap_err().to_string();
+        assert!(error.starts_with("refusing foreign-owned"), "{error}");
+        f.host.uid = mine + 1;
+        assert!(f
+            .error("amd", "output")
+            .contains("owned by the current user"));
+        assert!(!f.out("amd.json").exists());
+        assert_eq!(fs::read_to_string(state).unwrap(), ledger);
     }
 
     #[test]

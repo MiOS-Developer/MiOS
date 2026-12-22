@@ -2,8 +2,6 @@
 # AI-related: usr/libexec/mios/mios-theme-render, usr/libexec/mios/mios-dotfiles-render, usr/lib/mios/mios_toml.py, usr/share/mios/theme/fixtures/edge/padding-cases.tsv, usr/share/mios/configurator/mios.html
 # AI-functions: TestThemeMerge, TestEdgeInsets, TestEdgeRender, TestEdgePolicy, TestGtkImport, TestConfigurator, main
 
-import importlib.machinery
-import importlib.util
 import json
 import os
 import re
@@ -14,6 +12,17 @@ import tempfile
 import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings_page import fields  # noqa: E402
+
+MIOSD = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "lib", "miosd.sh"))
+
+
+def theme_render(args, env):
+    """Run mios-theme-render from the built miosd; skip when there is no build."""
+    res = subprocess.run([MIOSD, "mios-theme-render", *args], env=env, capture_output=True, text=True)
+    if res.returncode == 127:
+        raise unittest.SkipTest(res.stderr.strip())
+    return res
+
 
 class TestThemeMerge(unittest.TestCase):
 
@@ -37,9 +46,8 @@ class TestThemeMerge(unittest.TestCase):
             os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "mios-dotfiles-render")
         )
 
-        self.render_script = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "mios-theme-render")
-        )
+        # mios-theme-render hands its dotfiles verbs to the engine under MIOS_TOML_ROOT.
+        os.symlink(self.dotfiles_render, os.path.join(self.root, "usr/libexec/mios/mios-dotfiles-render"))
 
         self.write_vendor_toml({
             "meta": {"mios_version": "0.3.0"},
@@ -104,8 +112,7 @@ class TestThemeMerge(unittest.TestCase):
                     f.write("\n")
 
     def run_cmd(self, args, user_toml=None):
-        cmd = [sys.executable, self.render_script] + args
-        return subprocess.run(cmd, env=self.get_env(user_toml), capture_output=True, text=True)
+        return theme_render(args, self.get_env(user_toml))
 
     def test_unknown_kind_aborts(self):
         self.write_vendor_toml({
@@ -624,13 +631,12 @@ class TestEdgePolicy(unittest.TestCase):
 
 class TestGtkImport(unittest.TestCase):
     def test_import_line(self):
-        path = os.path.join(REPO, "usr/libexec/mios/mios-theme-render")
-        loader = importlib.machinery.SourceFileLoader("mios_theme_render", path)
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("mios_theme_render", loader))
-        loader.exec_module(mod)
-        colors = mios_toml.colors({})
-        self.assertEqual(mod.render_gtk_css(colors).splitlines()[1], '@import url("mios-edge.css");')
-        self.assertNotIn("@import", mod.render_gtk_css(colors, edge_import=False))
+        with tempfile.TemporaryDirectory() as out:
+            res = theme_render(["--gtk", "--config-root", out], dict(os.environ, MIOS_TOML_ROOT=REPO))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            css = _read(os.path.join(out, "gtk-4.0/mios-colors.css"))
+            self.assertEqual(css.splitlines()[1], '@import url("mios-edge.css");')
+            self.assertNotIn("@import", _read(os.path.join(out, "gtk-3.0/mios-colors.css")))
         # The skel layering apply_gtk writes: gtk.css imports the generated palette (user rules below it stay the
         # user's), and the palette imports the edge stylesheet first, so the edge rules still lead the cascade.
         def first_rule(rel):
