@@ -606,6 +606,8 @@ mod tests {
 
     #[test]
     fn a_child_is_bounded_in_output_and_time() {
+        // SAFETY: no handler is installed. A shell starts background jobs with SIGINT ignored, and children inherit that.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
         let long = Duration::from_secs(20);
         let Ended::Exited(code, [out, err]) =
             sh("yes | head -c 300000; echo e >&2; exit 3", long, 4)
