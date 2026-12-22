@@ -1,187 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:17:04Z ===
-Package "cmake-4.3.0-7.fc45.x86_64" is already installed.
-Package "cmake-filesystem-4.3.0-7.fc45.x86_64" is already installed.
-Package "golang-1.27.5-2.fc45.x86_64" is already installed.
-Package "golang-bin-1.27.5-2.fc45.x86_64" is already installed.
-Package "selinux-policy-devel-45.34-1.fc45.noarch" is already installed.
-Package "binutils-2.47-1.fc45.x86_64" is already installed.
-Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
-Package "rust-1.100.1-1.fc45.x86_64" is already installed.
-Package "cargo-1.100.1-1.fc45.x86_64" is already installed.
-Package "rustup-1.29.3-1.fc45.x86_64" is already installed.
-Package "clippy-1.100.1-1.fc45.x86_64" is already installed.
-Package "rustfmt-1.100.1-1.fc45.x86_64" is already installed.
-Package "glibc-devel-2.44-3.fc45.x86_64" is already installed.
-Package "musl-devel-1.2.6-2.fc45.x86_64" is already installed.
-Package "musl-gcc-1.2.6-2.fc45.x86_64" is already installed.
-Package "musl-libc-static-1.2.6-2.fc45.x86_64" is already installed.
-Package "ninja-build-1.13.2-6.fc45.x86_64" is already installed.
-Package "python3-3.15.3-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
-Package "openssl-devel-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libffi-devel-3.5.2-3.fc45.x86_64" is already installed.
-Package "mingw64-gcc-16.2.1-3.fc45.x86_64" is already installed.
-Package "mingw64-crt-14.0.0-3.fc45.noarch" is already installed.
-Package "mingw64-headers-14.0.0-2.fc45.noarch" is already installed.
-Package "clang-23.1.8-2.fc45.x86_64" is already installed.
-Package "lld-23.1.8-2.fc45.x86_64" is already installed.
-Package "rpm-sign-6.1.0-1.fc45.x86_64" is already installed.
-Package "createrepo_c-1.2.6-1.fc45.x86_64" is already installed.
-Package "gnupg2-2.4.9-18.fc45.x86_64" is already installed.
-Package "buildah-2:1.46.1-1.fc45.x86_64" is already installed.
-Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
-Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
-Package "ostree-2026.4-1.fc45.x86_64" is already installed.
-Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
-Package "bootupd-0.3.2-1.fc45.x86_64" is already installed.
-Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
-Package "crun-1.31-1.fc45.x86_64" is already installed.
-Package "netavark-2:2.1.0-1.fc45.x86_64" is already installed.
-Package "aardvark-dns-2:2.1.0-1.fc45.x86_64" is already installed.
-Package "slirp4netns-1.3.1-5.fc45.x86_64" is already installed.
-Package "passt-0^20261204.ga39d958-1.fc45.x86_64" is already installed.
-Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
-Package "shadow-utils-2:4.20.5-1.fc45.x86_64" is already installed.
-Package "util-linux-2.42.4-1.fc45.x86_64" is already installed.
-Package "procps-ng-4.0.6-2.fc45.x86_64" is already installed.
-Package "sudo-1.9.17-19.p2.fc45.x86_64" is already installed.
-Package "coreutils-9.11-6.fc45.x86_64" is already installed.
-Package "bash-5.3.15-2.fc45.x86_64" is already installed.
-Package "dnf5-5.4.10.0-1.fc45.x86_64" is already installed.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "git-lfs-3.7.1-6.fc45.x86_64" is already installed.
-Package "gh-2.104.0-1.fc45.x86_64" is already installed.
-Package "curl-8.21.0-13.fc45.x86_64" is already installed.
-Package "ca-certificates-2026.2.94_v10.0.405-1.fc45.noarch" is already installed.
-Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
-Package "findutils-1:4.11.0-2.fc45.x86_64" is already installed.
-Package "grep-3.12-4.fc45.x86_64" is already installed.
-Package "sed-4.10-2.fc45.x86_64" is already installed.
-Package "gawk-5.4.1-1.fc45.x86_64" is already installed.
-Package "diffutils-3.12-6.fc45.x86_64" is already installed.
-Package "patch-2.8.1-1.fc45.x86_64" is already installed.
-Package "tar-2:1.35-10.fc45.x86_64" is already installed.
-Package "gzip-1.14-4.fc45.x86_64" is already installed.
-Package "bzip2-1.0.8-24.fc45.x86_64" is already installed.
-Package "xz-1:5.8.3-2.fc45.x86_64" is already installed.
-Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
-Package "unzip-6.0-71.fc45.x86_64" is already installed.
-Package "zip-3.0-46.fc45.x86_64" is already installed.
-Package "cpio-2.15-10.fc45.x86_64" is already installed.
-Package "jq-1.8.2-5.fc45.x86_64" is already installed.
-Package "yq-4.53.3-2.fc45.x86_64" is already installed.
-Package "qemu-img-2:11.1.3-1.fc45.x86_64" is already installed.
-Package "squashfs-tools-4.7.4-2.fc45.x86_64" is already installed.
-Package "attr-2.6.0-2.fc45.x86_64" is already installed.
-Package "just-1.59.0-1.fc45.x86_64" is already installed.
-Package "python3-pillow-12.3.0-8.fc45.x86_64" is already installed.
-Package "ShellCheck-0.11.0-5.fc45.x86_64" is already installed.
-Package "python3-pytest-9.1.1-1.fc45.noarch" is already installed.
-Package "python3-jsonschema-4.26.0-10.fc45.noarch" is already installed.
-Package "python3-pyyaml-6.0.3-6.fc45.x86_64" is already installed.
-Package "python3-pyflakes-3.1.0-11.fc45.noarch" is already installed.
-Package "python3-cryptography-50.0.0-1.fc45.x86_64" is already installed.
-Package "python3-aiohttp-3.14.3-7.fc45.x86_64" is already installed.
-Package "python3-pydantic-2.13.5-4.fc45.noarch" is already installed.
-
-Nothing to do.
-[packages.sh] 'devcontainer' is outside the build profile; skipped
-[packages.sh] Installing 'ai' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:00:19 ago on 2026-12-22 03:12:37.
-Repositories loaded.
-Package "python3-openai-2.24.0-3.fc45.noarch" is already installed.
-Package "python3-httpx-0.28.1-14.fc45.noarch" is already installed.
-Package "python3-3.15.3-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
-Package "python3-requests-2.34.2-2.fc45.noarch" is already installed.
-Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
-Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
-Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
-Package "python3-jsonschema-4.26.0-10.fc45.noarch" is already installed.
-Package "python3-pyyaml-6.0.3-6.fc45.x86_64" is already installed.
-Package "python3-cryptography-50.0.0-1.fc45.x86_64" is already installed.
-Package "python3-psycopg3-3.3.10-2.fc45.noarch" is already installed.
-Package "python3-psycopg2-2.9.12-3.fc45.x86_64" is already installed.
-Package "python3-zstandard-0.26.0-1.fc45.x86_64" is already installed.
-Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
-Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
-Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
-Package "nano-9.2-1.fc45.x86_64" is already installed.
-
-Nothing to do.
-[packages.sh] Installing 'utils' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:00:23 ago on 2026-12-22 03:12:37.
-Repositories loaded.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "vim-enhanced-2:9.2.1514-1.fc45.x86_64" is already installed.
-Package "wget2-wget-2.3.0-3.fc45.x86_64" is already installed.
-Package "curl-8.21.0-13.fc45.x86_64" is already installed.
-Package "btop-1.4.7-2.fc45.x86_64" is already installed.
-Package "nvtop-3.4.0-1.fc45.x86_64" is already installed.
-Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
-Package "lm_sensors-3.6.0-25.fc45.x86_64" is already installed.
-Package "smartmontools-1:7.5-11.fc45.x86_64" is already installed.
-Package "rasdaemon-0.8.0-10.fc45.x86_64" is already installed.
-Package "tuned-2.29.0-1.fc45.noarch" is already installed.
-Package "tuned-ppd-2.29.0-1.fc45.noarch" is already installed.
-Package "fuse-2.9.9-26.fc45.x86_64" is already installed.
-Package "fuse3-3.18.3-1.fc45.x86_64" is already installed.
-Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
-Package "7zip-standalone-26.06-1.fc45.x86_64" is already installed.
-Package "unzip-6.0-71.fc45.x86_64" is already installed.
-Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
-Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
-Package "tree-2.3.1-2.fc45.x86_64" is already installed.
-Package "plocate-1.1.25-4.fc45.x86_64" is already installed.
-Package "jq-1.8.2-5.fc45.x86_64" is already installed.
-Package "yq-4.53.3-2.fc45.x86_64" is already installed.
-Package "bc-1.08.2-5.fc45.x86_64" is already installed.
-Package "patch-2.8.1-1.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "distrobox-1.8.2.6-1.fc45.noarch" is already installed.
-Package "just-1.59.0-1.fc45.x86_64" is already installed.
-Package "driverctl-0.121-3.fc45.noarch" is already installed.
-Package "tmt-1.81.0-1.fc45.noarch" is already installed.
-Package "ansible-core-2.22.1-1.fc45.noarch" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-requests-2.34.2-2.fc45.noarch" is already installed.
-Package "ruby-4.0.10-41.fc45.x86_64" is already installed.
-Package "ruby-devel-4.0.10-41.fc45.x86_64" is already installed.
-Package "cloud-init-26.2-2.fc45.noarch" is already installed.
-Package "libei-1.6.0-3.fc45.x86_64" is already installed.
-Package "strace-7.3-1.fc45.x86_64" is already installed.
-Package "lsof-4.99.6-2.fc45.x86_64" is already installed.
-Package "iotop-c-1.33-1.fc45.x86_64" is already installed.
-Package "socat-1.8.1.3-1.fc45.x86_64" is already installed.
-
-Nothing to do.
-[PASS] 2/21   9% [==......................] total 00:01:00 stage 00:00:44
-  05-repos.sh
-  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 2/21   9% [==......................] total 00:01:00 stage 00:00:00
-  10-locale-theme.sh
-  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[10-locale-theme] 'MiOS' 0.3.0 locale + dark theme
-[10-locale-theme] Flatpak global dark theme + cursor overrides
-[10-locale-theme] OK System Flatpak overrides, gschema overrides, dconf update applied
-[PASS] 3/21  14% [===.....................] total 00:01:05 stage 00:00:05
-  10-locale-theme.sh
-  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 3/21  14% [===.....................] total 00:01:05 stage 00:00:00
-  11-user.sh
-  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[11-user] 'MiOS' 0.3.0 user & authentication
-[11-user] Configuring PAM via authselect
-Backup stored at /var/lib/authselect/backups/2026-12-22-03-13-06.YeAZuM
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:18:34Z ===
 Profile "local" was selected.
 [11-user] Creating login user (UID 1000) via sysusers
 [11-user] OK Account user made with a locked password; it takes its password at runtime (mios-owner-password)
@@ -299,3 +116,186 @@ mios-render-quadlets: checked 44 file(s), updated 41, unchanged 3; no unresolved
   Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
 [41-services] Service configuration 0.3.0
 [20-services] Fixed systemd unit file permissions
+[mios-unit-gen] cockpit: 1 projection(s) written
+[mios-unit-gen] ha-backend-preset: 1 projection(s) written
+[20-services] projected /etc/cockpit/cockpit.conf from mios.toml [cockpit] SSOT
+[20-services] WSL2/OCI service-skip drop-ins delivered via system_files overlay
+[20-services] SKIP ttyd page: [packages.cockpit] outside profile core
+Trying to (re)start tuned...
+[20-services] chmod 644 applied to unit files; TuneD profile: 
+[PASS] 10/21  47% [===========.............] total 00:05:06 stage 00:00:09
+  41-services.sh
+  Stages: PASS 10 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 11
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 10/21  47% [===========.............] total 00:05:06 stage 00:00:00
+  48-mios-dropin-fanout.sh
+  Stages: PASS 10 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 11
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-gpu-serving.conf -> /usr/lib/systemd/system/mios-llm-heavy.service.d/50-blade-gpu-serving.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-llm-heavy.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-gpu-serving.conf -> /usr/lib/systemd/system/mios-llm-worker@.service.d/50-blade-gpu-serving.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-llm-worker@.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-adguard.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-cockpit-link.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-cpu-node.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forge.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forgejo-runner.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-headscale.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-guacamole.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-guacd.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-node-container.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-node.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-open-terminal.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-k3s.service.d/50-blade-controller.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-k3s.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/llama-rpc-server.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-llm-distributed.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-primary-inference-proof.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-log-archiver.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-log-streamer.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-mdns-mesh.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-open-webui.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-owui-signin.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-owui-accounts.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-otelcol.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-login-db.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-login-vote.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-pgvector.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-piper.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-agent-bridge.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-powerd.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-pxe-hub.service.d/50-blade-controller.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-pxe-hub.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-radosgw.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-self-heal.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/user/mios-sunshine.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-stream-host.conf -> /usr/lib/systemd/user/mios-sunshine.service.d/50-blade-stream-host.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-whisper.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-crawl4ai.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/miosd.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-firecrawl-api.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-firecrawl-worker.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-webtools-redis.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-enforcer.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/hermes-worker.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-searxng.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-hermes-browser-worker.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-agent-browser.conf -> /usr/lib/systemd/system/mios-hermes-browser-worker.service.d/50-blade-agent-browser.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/k3s.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/k3s-agent.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-account-sync.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-agent-share.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-ssh-ca.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-agents.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/user/mios-ide.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-cron-director.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-daemon.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-finetune-serve.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-mcp.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-mcp-gateway.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-opencode-gateway.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-model-router.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-policy-arbiter.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-attest.service.d/50-blade-controller.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-attest.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-registry.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-thermald.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-power-sampler.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/ventulusd.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-fhs-sync.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-wol-proxy.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-embed-backfill.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forge-firstboot.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-forgejo-runner-firstboot.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-git-root-init.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-controller.conf -> /usr/lib/systemd/system/mios-k3s-master.service.d/50-blade-controller.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-k3s-master.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-passport-provision.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-pgvector-backup.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-skills-miner.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-service-plane.conf -> /usr/lib/systemd/system/mios-sys-env-refresh.service.d/50-blade-service-plane.conf
+[dropin-fanout] Mapped /usr/share/mios/dropins/blade-any-mios-llm-light.conf -> /usr/lib/systemd/system/mios-llm-light.service.d/50-blade-any.conf
+[PASS] 11/21  52% [============............] total 00:05:08 stage 00:00:02
+  48-mios-dropin-fanout.sh
+  Stages: PASS 11 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 10
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 11/21  52% [============............] total 00:05:08 stage 00:00:00
+  59-tools.sh
+  Stages: PASS 11 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 10
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[59-tools] Configure MiOS CLI tools
+[59-tools] Install and bake code-server
+[59-tools] OK Open Terminal 0.17.21 already baked in /usr/lib/mios/open-terminal/.venv
+[59-tools] code-server 4.139.1: sha256 verified (e0153c46676e0fc8...)
+Updating and loading repositories:
+ Fedora 45 - x86_64 - Updates Archive   100% |  11.3 MiB/s |  15.3 MiB |  00m01s
+ Fedora 45 - x86_64 - Updates           100% |   4.0 MiB/s |   8.6 MiB |  00m02s
+ Fedora 45 Updates - x86_64             100% | 735.6 KiB/s |   2.8 MiB |  00m04s
+ Fedora 45 - x86_64                     100% |   8.0 MiB/s |  35.2 MiB |  00m04s
+ Fedora 45 - x86_64                     100% |   6.8 MiB/s |  36.8 MiB |  00m05s
+Repositories loaded.
+Package "code-server-4.139.1-1.x86_64" is already installed.
+
+Nothing to do.
+[59-tools] resolved code-server = 4.139.1 (https://github.com/coder/code-server/releases/tag/v4.139.1)
+[mios-vscode-custom-css] Baked /usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html (scrollbar 0px, perimeter 0px)
+[59-tools] OK code-server 4.139.1 baked and verified
+[59-tools] Install satty (latest release)
+mios-bake-plan: https://github.com/Satty-org/Satty.git: no forge release; [build.float] shape -> v0.23.1
+[59-tools] ERR GitHub API https://api.github.com/repos/Satty-org/Satty/releases/tags/v0.23.1: HTTP 403 (GitHub access to this repository is not enabled for this session. If this is the new name of a repository that this session has, use the old name. For any other repository: If this session has an add_repo tool (it may be a deferred tool that has to be loaded first), use it to request access to t
+[59-tools] ERR satty 0.23.1: release v0.23.1 metadata unavailable from the GitHub API; not downloading satty-x86_64-unknown-linux-gnu.tar.gz
+[59-tools] WARN MIOS-PIN-FALLBACK: satty 0.23.1: GitHub published no reachable digest; baking pinned 0.23.0
+[59-tools] satty 0.23.0: sha256 verified (96bb0951186a8654...)
+[59-tools] resolved satty = 0.23.0 (https://github.com/Satty-org/Satty/releases/tag/v0.23.0)
+[59-tools] OK satty 0.23.0 installed (mios-shot annotation editor)
+[mios-vscode-custom-css]   Installed /etc/skel/.local/share/code-server/extensions/be5invis.vscode-custom-css
+[mios-vscode-custom-css]   Installed /etc/skel/.local/share/code-server/extensions/mios-theme-mobile
+[mios-vscode-custom-css]   Installed /etc/skel/.vscode/extensions/be5invis.vscode-custom-css
+[mios-vscode-custom-css]   Installed /etc/skel/.vscode/extensions/mios-theme-mobile
+[mios-vscode-custom-css]   Updated settings in /etc/skel/.config/Code/User/settings.json
+[mios-vscode-custom-css]   Updated settings in /etc/skel/.local/share/code-server/User/settings.json
+[59-tools] OK Configured VS Code and code-server custom CSS extension across environments
+[59-tools] Install mios-toggle-headless
+[59-tools] OK Installed userenv.sh resolver to /usr/lib/mios/userenv.sh
+[59-tools] Configure multi-user Nix subsystem
+[59-tools] Bake the MiOS desktop tmux ([keybindings.tmux.desktop.source])
+[packages.sh] Installing 'tmux-desktop-build' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:05:43 ago on 2026-12-22 03:12:37.
+Repositories loaded.
+Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
+Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
+Package "libevent-devel-2.1.13-1.fc45.x86_64" is already installed.
+Package "ncurses-devel-6.6-3.fc45.x86_64" is already installed.
+Package "bison-3.8.2-16.fc45.x86_64" is already installed.
+Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
+Package "patch-2.8.1-1.fc45.x86_64" is already installed.
+Package "binutils-2.47-1.fc45.x86_64" is already installed.
+Package "curl-8.21.0-13.fc45.x86_64" is already installed.
+Package "tar-2:1.35-10.fc45.x86_64" is already installed.
+Package "gzip-1.14-4.fc45.x86_64" is already installed.
+Package "jq-1.8.2-5.fc45.x86_64" is already installed.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
+
+Nothing to do.
+[upstream-latest] mios-tmux 3.8a: sha256 verified (fabf29af2d69e276...)
+patching file client.c
+patching file cmd-display-menu.c
+patching file cmd-queue.c
+patching file cmd-resize-pane.c
+patching file cmd-send-keys.c
+patching file cmd.c
+patching file compat/imsg-buffer.c
+patching file compat/imsg.c
+patching file format.c
+patching file input-keys.c
+patching file layout.c
+patching file menu.c
+patching file popup.c
+patching file screen-redraw.c
+patching file server-client.c
+patching file tmux.1
+patching file tmux.h
+patching file tty-keys.c
+patching file window-copy.c
+patching file window-visible.c
