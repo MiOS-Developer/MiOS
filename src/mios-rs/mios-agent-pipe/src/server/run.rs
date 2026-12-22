@@ -45,7 +45,7 @@ use crate::{
 use axum::{
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Request},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version},
     middleware::{from_fn, from_fn_with_state, map_request, map_response, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -1600,6 +1600,24 @@ mod tests {
         for header in ["connection: close", "content-type: text/plain"] {
             assert!(answer.lines().any(|line| line == header), "{answer}");
         }
+        running.stop().await;
+    }
+
+    /// The client waits for the end of the connection it wanted to turn into a websocket.
+    #[tokio::test]
+    async fn a_refused_websocket_ends_its_connection() {
+        let router = application(&app(), stub_routes(), |router| router);
+        let running = Running::new(router, |_| {}).await;
+        let stream = TcpStream::connect(running.address).await.unwrap();
+        let text = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                    Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        let answer = timeout(KEEP_ALIVE / 2, exchange(stream, text))
+            .await
+            .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        assert!(
+            answer.contains("connection: close") && answer.contains("content-type: text/plain")
+        );
         running.stop().await;
     }
 

@@ -554,7 +554,7 @@ fn kernel_agent_handler<'a>(
             target_agents: targets,
             explicit_route: Some(explicit),
             max_tokens: turn.field("max_tokens"),
-            requested_model: turn.body["model"].as_str().map(str::to_owned),
+            requested_model: Some(py::str_or_empty(&turn.body["model"])),
             chat_template_kwargs: turn.field("chat_template_kwargs"),
             ..turn.native()
         };

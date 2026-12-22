@@ -637,7 +637,11 @@ async fn key_revoke(State(app): State<Arc<App>>, headers: HeaderMap, body: Body)
     if !admitted(&app, &headers) {
         return unauthorized();
     }
-    let Some(body) = json_body(body).await else {
+    let bytes = axum::body::to_bytes(body, usize::MAX).await;
+    let body = bytes
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| py::loads_ids(&py::json_text(&bytes)?));
+    let Ok(body) = body else {
         return error(StatusCode::BAD_REQUEST, "invalid json");
     };
     let ids = revoke_ids_from_body(&body);
@@ -1275,6 +1279,55 @@ mod tests {
         ];
         env.extend(more);
         (App::for_test("", &env), dir)
+    }
+
+    #[tokio::test]
+    async fn a_revoked_id_stops_the_key_it_names_however_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (keys, crl) = (dir.path().join("keys.json"), dir.path().join("crl.json"));
+        std::fs::write(
+            &keys,
+            r#"{"text": {"id": "123456789012345678901234567890"}, "bare": {"id": 18446744073709551616}, "k1": {"id": "k1"}}"#,
+        )
+        .unwrap();
+        let app = App::for_test(
+            "",
+            &[
+                ("MIOS_AGENT_PIPE_BACKEND_KEY", "admin"),
+                ("MIOS_CALLER_KEYS_PATH", keys.to_str().unwrap()),
+                ("MIOS_CRL_PATH", crl.to_str().unwrap()),
+            ],
+        );
+        for (key, body, id) in [
+            (
+                "text",
+                r#"{"id": 123456789012345678901234567890}"#,
+                "123456789012345678901234567890",
+            ),
+            (
+                "bare",
+                r#"{"kid": "18446744073709551616"}"#,
+                "18446744073709551616",
+            ),
+            ("k1", r#"{"id": "\u001fk1"}"#, "k1"),
+        ] {
+            assert!(check_inbound_principal(&app, key).is_some(), "{key}");
+            let revoke =
+                Call::post("/v1/admin/keys/revoke").header("Authorization", "Bearer admin");
+            let (status, _, text) = call(&app, revoke, body).await;
+            assert_eq!(status, 200);
+            assert!(text.contains(&format!(r#""revoked":["{id}"]"#)), "{text}");
+            assert_eq!(check_inbound_principal(&app, key), None, "{key}");
+        }
+        // The same list written by hand with bare numbers.
+        std::fs::write(&crl, r#"{"revoked": [123456789012345678901234567890]}"#).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&crl)
+            .and_then(|file| file.set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .unwrap();
+        assert_eq!(check_inbound_principal(&app, "text"), None);
+        assert!(check_inbound_principal(&app, "bare").is_some());
     }
 
     #[tokio::test]

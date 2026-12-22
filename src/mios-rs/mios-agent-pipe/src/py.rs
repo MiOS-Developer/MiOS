@@ -1,6 +1,7 @@
 // AI-hint: Python value rules the ported modules rely on: truthiness, str(), int(), slicing by character, json.dumps text.
 // AI-related: src/mios-rs/mios-runtime/src/support.rs
 use mios_runtime::support::Json;
+use regex::Regex;
 use serde_json::Value;
 use std::{borrow::Cow, num::IntErrorKind, sync::LazyLock};
 
@@ -331,6 +332,34 @@ pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
     loads(&json_text(bytes)?)
 }
 
+/// `text` with the words of `words` replaced where they stand outside a string: for what Python's JSON has and serde_json
+/// has not.
+pub fn reworded<'a>(text: &'a str, words: &[(&str, &str)]) -> Cow<'a, str> {
+    static TOKEN: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|[-+.\w]+"#).ok());
+    let mut out = String::new();
+    let mut done = 0;
+    if words.iter().any(|(word, _)| text.contains(word)) {
+        for token in TOKEN.iter().flat_map(|re| re.find_iter(text)) {
+            if let Some((_, new)) = words.iter().find(|(word, _)| *word == token.as_str()) {
+                out.push_str(&text[done..token.start()]);
+                out.push_str(new);
+                done = token.end();
+            }
+        }
+    }
+    if done == 0 {
+        return text.into();
+    }
+    out.push_str(&text[done..]);
+    out.into()
+}
+
+/// `json.loads(bytes)` for a request that must arrive unchanged: what a `Value` cannot hold is refused.
+pub fn loads_unchanged(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_str(&reworded(&json_text(bytes).ok()?, &[("-0", "0")])).ok()
+}
+
 /// A TOML value as JSON; dates become their text.
 pub fn from_toml(value: &toml::Value) -> Value {
     match value {
@@ -438,6 +467,20 @@ mod tests {
         }
         let all = (0..=u32::from(char::MAX)).filter_map(char::from_u32);
         assert!(all.filter_map(digit).count() >= 670);
+    }
+
+    #[test]
+    fn a_body_that_must_arrive_unchanged_is_refused_when_it_cannot() {
+        let read = |text: &str| loads_unchanged(text.as_bytes()).map(|value| dumps(&value));
+        let text = r#"{"a": [-0, -0.0, -01e-0], "b": "-0 \" -0", "c": 18446744073709551615}"#;
+        assert_eq!(
+            read(&text.replace("-01e-0", "-1e-0")).as_deref(),
+            Some(r#"{"a": [0, -0.0, -1.0], "b": "-0 \" -0", "c": 18446744073709551615}"#)
+        );
+        for refused in [text, "[--0]", "[1-0]", "[NaN]", "[1e999]", r#""\ud800""#] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+        assert_eq!(loads_unchanged(b"\xff\xfe5\0"), Some(json!(5)));
     }
 
     #[test]

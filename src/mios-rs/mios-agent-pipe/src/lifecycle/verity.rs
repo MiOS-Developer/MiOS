@@ -406,6 +406,14 @@ async fn complete(
     response.json().await.map_err(|e| e.to_string())
 }
 
+/// The text of a reply; "" when it has none. None when it is not text (a list of parts, a number): not usable.
+fn reply_text(content: &Value) -> Option<&str> {
+    match content {
+        Value::String(text) => Some(text),
+        other => (!py::truthy(other)).then_some(""),
+    }
+}
+
 /// The question the person must answer before the request can be done, or "" when the reply is not blocked.
 async fn clarify_question(app: &Arc<App>, user_text: &str, answer: &str) -> String {
     const SYSTEM: &str =
@@ -462,8 +470,8 @@ CONSERVATIVE: when uncertain, return an empty string.";
     let Ok(reply) = reply else {
         return String::new();
     };
-    let content = py::str_or_empty(&reply["choices"][0]["message"]["content"]);
-    loads_lenient(&content)
+    let content = reply_text(&reply["choices"][0]["message"]["content"]).unwrap_or_default();
+    loads_lenient(content)
         .map(|found| py::str_or_empty(&found["question"]).trim().to_owned())
         .unwrap_or_default()
 }
@@ -553,16 +561,21 @@ async fn factcheck(app: &Arc<App>, draft: &str, user_q: &str, refined: &mut Valu
         return String::new();
     };
     let message = &reply["choices"][0]["message"];
-    let mut content = py::str_or_empty(&message["content"]);
-    if content.is_empty() {
-        content = py::str_or_empty(&message["reasoning_content"]);
-    }
-    let found = loads_lenient(&THINKING.replace_all(&content, "")).unwrap_or_default();
-    let queries: Vec<String> = found["queries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|query| py::str(query).trim().to_owned())
+    let content = match reply_text(&message["content"]) {
+        Some("") => reply_text(&message["reasoning_content"]),
+        text => text,
+    };
+    let found =
+        loads_lenient(&THINKING.replace_all(content.unwrap_or_default(), "")).unwrap_or_default();
+    let queries: Vec<String> = match &found["queries"] {
+        Value::Array(queries) => queries.iter().map(py::str).collect(),
+        // Queries given as the names of an object count too.
+        Value::Object(queries) => queries.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let queries: Vec<String> = queries
+        .iter()
+        .map(|query| query.trim().to_owned())
         .filter(|query| !query.is_empty())
         .take(settings.factcheck_max_q)
         .collect();
@@ -897,7 +910,11 @@ async fn polish(
     };
     info!("polish: {took:.1}s");
     let message = &reply["choices"][0]["message"];
-    let polished = py::str_or_empty(&message["content"]).trim().to_owned();
+    let Some(polished) = reply_text(&message["content"]) else {
+        warning!("polish: the reply is not text");
+        return None;
+    };
+    let polished = polished.trim().to_owned();
     if polished.is_empty()
         || py::truthy(&message["tool_calls"])
         || unfinished_tool_text(app, &polished, &[])
@@ -1920,9 +1937,18 @@ mod tests {
             says("Costs $184. Or $999."),
             says("Which one do you mean?"),
             says("{\"question\": \"Which day?\"}"),
+            says("{\"queries\": {\"fare price\": 1, \" \": 2}}"),
+            says("Costs $184."),
+            says("{}"),
         ])
         .await;
-        let app = polishing(&url, &[("PATH", &path), ("MIOS_ASK_CLARIFY_JUDGE", "true")]);
+        let skills = tempfile::tempdir().unwrap();
+        let env = [
+            ("PATH", path.as_str()),
+            ("MIOS_ASK_CLARIFY_JUDGE", "true"),
+            ("MIOS_SKILLS_EPISODIC_DIR", skills.path().to_str().unwrap()),
+        ];
+        let app = polishing(&url, &env);
         let mut refined = json!({"intended_outcome": "a price", "hint_tools": ["Web_Search "]});
         let options = PolishOptions {
             original_user_text: " fare? ",
@@ -1943,11 +1969,17 @@ mod tests {
              Raw answer from sub-agent:\ndraft"
         ));
         let mut refined = json!({"intended_outcome": "a price"});
-        let answer = polish_response(&app, "draft", Some(&mut refined), options).await;
+        let answer = polish_response(&app, "draft", Some(&mut refined), options.clone()).await;
         assert_eq!(
             answer.as_deref(),
             Some("Which one do you mean?\n\n```json\n{\"mios_clarification\": {\"question\": \"Which day?\"}}\n```")
         );
+        // Queries given as an object: its names are searched.
+        let mut refined = json!({"intended_outcome": "a price", "hint_tools": ["web_search"]});
+        let answer = polish_response(&app, "draft", Some(&mut refined), options).await;
+        assert_eq!(answer.as_deref(), Some("Costs $184."));
+        assert_eq!(refined["_verity_steps"][0]["detail"], "fare price");
+        assert_eq!(refined["_verity_steps"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -1969,6 +2001,28 @@ mod tests {
             polish_response(&off, "raw", Some(&mut refined), PolishOptions::default()).await,
             None
         );
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_not_text_is_no_answer() {
+        let parts = |content: Value| json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]});
+        let (url, asked) = model(vec![
+            parts(json!([{"type": "text", "text": "a list"}])),
+            parts(json!(42)),
+            parts(json!({"queries": ["never searched"]})),
+            says("Done."),
+        ])
+        .await;
+        let app = polishing(&url, &[]);
+        for hints in [json!([]), json!([]), json!(["web_search"])] {
+            let mut refined = json!({"intended_outcome": "x", "hint_tools": hints});
+            let options = PolishOptions::default();
+            let answer = polish_response(&app, "raw", Some(&mut refined), options).await;
+            let expect = (hints != json!([])).then_some("Done.");
+            assert_eq!(answer.as_deref(), expect);
+            assert_eq!(refined.get("_verity_steps"), None);
+        }
+        assert_eq!(asked.lock().unwrap().len(), 4);
     }
 
     #[tokio::test]

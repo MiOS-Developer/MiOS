@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
-    http::{header::CONTENT_TYPE, request::Parts, HeaderMap, StatusCode},
+    http::{header::CONTENT_TYPE, request::Parts, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Json,
@@ -24,11 +24,14 @@ use crate::{
     server::registries::ConvKey,
 };
 
-/// A header as the Python server reads it, one character for each byte; "" when missing.
+/// A header's text as the Python server reads it, one character for each byte.
+fn latin1(value: &HeaderValue) -> String {
+    value.as_bytes().iter().map(|byte| *byte as char).collect()
+}
+
+/// The first header of this name; "" when missing.
 fn header(headers: &HeaderMap, name: &str) -> String {
-    headers.get(name).map_or_else(String::new, |value| {
-        value.as_bytes().iter().map(|byte| *byte as char).collect()
-    })
+    headers.get(name).map_or_else(String::new, latin1)
 }
 
 /// `urllib.parse.unquote`
@@ -191,9 +194,9 @@ async fn dispatch_verb(app: Arc<App>, request: Request) -> Response {
     if !session.is_empty() && !is_session_key(&session) {
         return bad("session id");
     }
-    let without = header(&conn.headers, mios_callers::WITHOUT);
-    if !scope(&conn).tailnet && !without.is_empty() {
-        ctx::set(Without(without));
+    let without = conn.headers.get_all(mios_callers::WITHOUT);
+    if let (false, Some(without)) = (scope(&conn).tailnet, without.iter().next_back()) {
+        ctx::set(Without(latin1(without)));
     }
     let session = if session.is_empty() {
         conversation.clone()

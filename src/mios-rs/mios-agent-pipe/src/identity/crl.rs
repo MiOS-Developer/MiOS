@@ -17,14 +17,14 @@ impl Crl {
         Crl {
             revoked: ids
                 .iter()
-                .map(|id| id.trim().to_owned())
+                .map(|id| py::strip(id).to_owned())
                 .filter(|id| !id.is_empty())
                 .collect(),
         }
     }
 
     pub fn is_revoked(&self, tid: &str) -> bool {
-        self.revoked.contains(tid.trim())
+        self.revoked.contains(py::strip(tid))
     }
 
     pub fn len(&self) -> usize {
@@ -65,6 +65,7 @@ mod tests {
         let crl = Crl::load(&json!(["  pad  ", "dup", "dup", "", "   ", 123]));
         assert_eq!(crl.len(), 3);
         assert!(crl.is_revoked("pad") && crl.is_revoked(" pad ") && crl.is_revoked("123"));
+        assert!(crl.is_revoked("\u{1f}pad") && Crl::load(&json!(["\u{1c}k1"])).is_revoked("k1"));
         assert!(!crl.is_revoked("") && !crl.is_revoked("other"));
     }
 

@@ -56,7 +56,7 @@ impl CrlStore {
 }
 
 fn read_document(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    py::loads_ids(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// The current list, read again when the file changed; without a readable file, the last one or an empty one.
@@ -74,7 +74,10 @@ fn crl_fingerprint(token: &str) -> String {
 
 /// Adds ids to the file and reloads it; returns how many were new, or why the file could not be written.
 pub fn crl_persist_revoke(app: &Arc<App>, ids: &[String]) -> io::Result<usize> {
-    let wanted = ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty());
+    let wanted = ids
+        .iter()
+        .map(|id| py::strip(id))
+        .filter(|id| !id.is_empty());
     if wanted.clone().next().is_none() {
         return Ok(0);
     }
@@ -122,7 +125,7 @@ pub fn caller_key_revoked(app: &Arc<App>, token: &str, entry: Option<&Value>) ->
     if crl.is_empty() {
         return false;
     }
-    let token = token.trim();
+    let token = py::strip(token);
     (!token.is_empty() && crl.is_revoked(&crl_fingerprint(token)))
         || entry.is_some_and(|entry| {
             ["id", "kid", "fingerprint", "principal"]
@@ -134,7 +137,7 @@ pub fn caller_key_revoked(app: &Arc<App>, token: &str, entry: Option<&Value>) ->
 /// The ids a revoke request names; a raw token becomes its fingerprint.
 pub fn revoke_ids_from_body(body: &Value) -> Vec<String> {
     let named = |key: &str| {
-        let text = py::str_or_empty(&body[key]).trim().to_owned();
+        let text = py::strip(&py::str_or_empty(&body[key])).to_owned();
         (!text.is_empty()).then_some(text)
     };
     let mut ids: Vec<_> = named("token")
@@ -224,6 +227,8 @@ mod tests {
         assert!(load_crl(&app).is_revoked("a"));
         assert_eq!(crl_persist_revoke(&app, &ids(&["b"])).unwrap(), 1);
         assert!(load_crl(&app).is_revoked("b") && !load_crl(&app).is_revoked("a"));
+        std::fs::write(&path, r#"{"revoked": ["c"], "made": NaN}"#).unwrap();
+        assert!(load_crl(&app_at(&path)).is_revoked("c"));
     }
 
     #[test]

@@ -17,9 +17,7 @@ use axum::{
         FromRequestParts, Path as UrlPath, Request, State,
     },
     http::{
-        header::{
-            ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
-        },
+        header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOKIE},
         request::Parts,
         HeaderMap, StatusCode,
     },
@@ -46,7 +44,9 @@ use super::{
 use crate::{
     access::authn::probe_auth_headers,
     app::{App, Part},
-    auth, ctx, http,
+    auth, ctx,
+    federation::http_caps::query_int,
+    http,
     kernel::config::{self, env_set, env_str, Config, TierDirs},
     observability::session_events::sanitize_tool_text,
     py,
@@ -90,6 +90,14 @@ impl Portal {
 
     fn setting(&self, section: &str, key: &str) -> Value {
         setting(&self.toml, section, key)
+    }
+
+    /// Whose password a password alone is: the applied login's, else, with none applied, the machine's owner.
+    fn owner(&self) -> String {
+        match self.user.as_str() {
+            "" => py::str_or_empty(&self.setting("identity", "username")),
+            user => user.to_owned(),
+        }
     }
 }
 
@@ -487,20 +495,10 @@ pub fn portal_token_ok(app: &Arc<App>, token: Option<&str>) -> bool {
         .is_some_and(|expires| expires > py::now() as i64)
 }
 
-/// The value of a cookie, the last one of that name.
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let all = headers.get(COOKIE)?;
-    String::from_utf8_lossy(all.as_bytes())
-        .rsplit(';')
-        .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| key.trim() == name)
-        .map(|(_, value)| value.trim().trim_matches('"').to_owned())
-}
-
 /// Signed in by the gate in front of the server, or by the Portal's own cookie.
 fn cookie_ok(app: &Arc<App>, request: &Parts) -> bool {
     auth::scope(request).signed_in
-        || portal_token_ok(app, cookie(&request.headers, PORTAL_COOKIE).as_deref())
+        || portal_token_ok(app, auth::cookie(request, PORTAL_COOKIE).as_deref())
 }
 
 /// Whether this request or websocket is signed in; reads its headers and its `auth::Scope`.
@@ -561,7 +559,7 @@ fn html(text: String, cache: &'static str) -> Response {
 
 /// FastAPI's answer to a parameter that is no whole number.
 fn whole_number(text: &str, place: &str, name: &str) -> Result<i64, Box<Response>> {
-    py::int(&Value::String(text.to_owned())).ok_or_else(|| {
+    query_int(text).ok_or_else(|| {
         let why = "Input should be a valid integer, unable to parse string as an integer";
         Box::new(answer(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1037,7 +1035,7 @@ async fn login(State(app): State<Arc<App>>, request: Request) -> Response {
     let mut user = portal.user.clone();
     if portal.require_login && (portal.password.is_empty() || !cteq(&password, &portal.password)) {
         // The shared login database: an administrator's own password.
-        let name = field("username").unwrap_or_else(|| portal.user.clone());
+        let name = field("username").unwrap_or_else(|| portal.owner());
         let found = match password.as_str() {
             "" => Some(String::new()),
             password => auth::local_admin_login(&app, &name, password).await,

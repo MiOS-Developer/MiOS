@@ -100,7 +100,8 @@ impl Request {
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Request {
         // `post` sets a content type; a caller's own takes its place.
         if name.eq_ignore_ascii_case("content-type") {
-            self.headers.retain(|(have, _)| !have.eq_ignore_ascii_case(name));
+            self.headers
+                .retain(|(have, _)| !have.eq_ignore_ascii_case(name));
         }
         self.headers.push((name.into(), value.into()));
         self
@@ -215,7 +216,7 @@ impl Response {
         Ok(String::from_utf8_lossy(&self.bytes().await?).into_owned())
     }
     pub async fn json(self) -> Result<Value, Error> {
-        serde_json::from_slice(&self.bytes().await?).map_err(|e| Error::Other(e.to_string()))
+        crate::py::loads_bytes(&self.bytes().await?).map_err(Error::Other)
     }
     /// The body's lines without their ends, as `aiter_lines()`.
     pub fn lines(self) -> Pin<Box<dyn Stream<Item = Result<String, Error>> + Send>> {
