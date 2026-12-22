@@ -70,7 +70,7 @@ fn message_content(content: &Value, tool_output: bool) -> Result<Value, &'static
                 let detail = detail.map_or(Some("auto"), Value::as_str);
                 match (url.as_str(), detail) {
                     (Some(url), Some(detail @ ("auto" | "low" | "high")))
-                        if !url.trim().is_empty() && !py::truthy(&part["file_id"]) =>
+                        if !py::strip(url).is_empty() && !py::truthy(&part["file_id"]) =>
                     {
                         images = true;
                         parts.push(json!({"type": "image_url",
@@ -106,7 +106,7 @@ fn chat_messages(body: &Value) -> Result<Vec<Value>, &'static str> {
     let items = match &body["input"] {
         Value::Null => return Ok(messages),
         Value::String(text) => {
-            if !text.trim().is_empty() {
+            if !py::strip(text).is_empty() {
                 messages.push(json!({"role": "user", "content": text}));
             }
             return Ok(messages);
@@ -368,7 +368,7 @@ fn valid_call(call: &Value) -> bool {
         && ["function", "custom"].contains(&kind)
         && call[kind]["name"]
             .as_str()
-            .is_some_and(|name| !name.trim().is_empty())
+            .is_some_and(|name| !py::strip(name).is_empty())
         && (kind == "function" || call["custom"]["input"].is_string())
 }
 
@@ -405,7 +405,9 @@ async fn complete(request: http::Request) -> Result<Value, Failure> {
     let message = &choices[0]["message"];
     let calls = &message["tool_calls"];
     let content = &message["content"];
-    let answers = content.as_str().is_some_and(|text| !text.trim().is_empty())
+    let answers = content
+        .as_str()
+        .is_some_and(|text| !py::strip(text).is_empty())
         || py::truthy(calls)
         || cut_short(choices[0]["finish_reason"].as_str()).is_some();
     if !message.is_object() || !answers {
@@ -796,7 +798,7 @@ impl Events {
             if !choice.is_object()
                 || choice
                     .get("index")
-                    .is_some_and(|at| at.as_f64() != Some(0.0))
+                    .is_some_and(|at| at.as_f64() != Some(0.0) && at != false)
             {
                 return Err(Invalid);
             }
@@ -878,6 +880,7 @@ impl Events {
         let id = optional_text(&call["id"])?;
         let index = match call.get("index") {
             None => 0,
+            Some(Value::Bool(index)) => u64::from(*index),
             Some(index) => index.as_u64().ok_or(Invalid)?,
         };
         let at = self.calls.iter().position(|have| have.index == index);
@@ -1228,6 +1231,10 @@ mod tests {
 
     #[test]
     fn unusable_input_is_refused() {
+        // Python's strip() also takes away the separators U+001C to U+001F.
+        assert!(chat_messages(&json!({"input": "\u{1c} \u{85}"}))
+            .unwrap()
+            .is_empty());
         for (input, why) in [
             (json!(5), "input must be a string or a list"),
             (json!(["a"]), "input items must be objects"),
@@ -1246,6 +1253,10 @@ mod tests {
             (
                 json!([{"role": "user", "content": [{"type": "input_image", "image_url": "u",
                 "detail": "big"}]}]),
+                "input_image requires an image_url and a valid detail",
+            ),
+            (
+                json!([{"role": "user", "content": [{"type": "input_image", "image_url": "\u{1f}"}]}]),
                 "input_image requires an image_url and a valid detail",
             ),
         ] {
@@ -1313,6 +1324,17 @@ mod tests {
         }
     }
 
+    /// Python counts true and false among the whole numbers.
+    #[tokio::test]
+    async fn an_index_may_be_a_bool() {
+        let chunk = json!({"choices": [{"index": false, "finish_reason": "tool_calls", "delta": {
+            "tool_calls": [{"index": true, "id": "a", "function": {"name": "f", "arguments": "{}"}}]}}]});
+        let events = events(&answer(200, frames(&[chunk]), true).await.1);
+        let response = &events.last().unwrap()["response"];
+        assert_eq!(response["status"], "completed");
+        assert_eq!(response["output"][0]["name"], "f");
+    }
+
     #[tokio::test]
     async fn a_whole_completion_is_checked_first() {
         let reply = |message: Value, usage: Value| {
@@ -1332,6 +1354,21 @@ mod tests {
                 reply(json!({"content": " "}), Value::Null),
                 503,
                 "returned no output",
+            ),
+            (
+                200,
+                reply(json!({"content": "\u{a0}\u{1c}"}), Value::Null),
+                503,
+                "returned no output",
+            ),
+            (
+                200,
+                reply(
+                    json!({"tool_calls": [{"function": {"name": "\u{1c}"}}]}),
+                    Value::Null,
+                ),
+                502,
+                "malformed tool calls",
             ),
             (
                 200,

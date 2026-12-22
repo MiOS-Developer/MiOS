@@ -522,15 +522,10 @@ pub fn proxy_http<'a>(
         let sent = async {
             let url = target(&scheme, port, path, parts.uri.query()).ok_or("InvalidURL")?;
             let origin = format!("{scheme}://127.0.0.1:{port}");
-            let mut headers =
-                upstream_headers(&parts.headers, &origin, port).ok_or("InvalidHeader")?;
+            let headers = upstream_headers(&parts.headers, &origin, port).ok_or("InvalidHeader")?;
             let body = to_bytes(body, usize::MAX)
                 .await
                 .map_err(|_| "ClientDisconnect")?;
-            if body.is_empty() && matches!(parts.method.as_str(), "POST" | "PUT" | "PATCH") {
-                // Some servers refuse such a request without a length.
-                headers.push(("content-length".into(), "0".into()));
-            }
             let reply = http::Request::new(parts.method.as_str(), url)
                 .headers(headers)
                 .body(body)

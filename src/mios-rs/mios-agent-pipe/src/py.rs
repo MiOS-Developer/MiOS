@@ -160,6 +160,11 @@ pub fn len(text: &str) -> usize {
     text.chars().count()
 }
 
+/// `text.strip()`, whose blanks include the four separators U+001C to U+001F.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c))
+}
+
 /// `" ".join(text.split())`
 pub fn squeeze(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
