@@ -15,7 +15,6 @@ are scratch files.
 """
 from __future__ import annotations
 
-import inspect
 import json
 import os
 import re
@@ -1455,7 +1454,8 @@ mcp = "http://127.0.0.1:1/mcp"
 
 
 # ---------------------------------------------------------------- the read-only agent share
-import pwd  # noqa: E402
+import shutil  # noqa: E402
+import time  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -1467,6 +1467,21 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _share_command(*args, **tiers) -> dict:
+    """The Popen arguments that run a share mode on nothing but the given MIOS_* tiers."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
+    absent = os.path.join(_HERE, "absent")
+    env.update({f"MIOS_{tier}_TOML{d}": absent for tier in ("VENDOR", "HOST", "USER") for d in ("", "_D")}, **tiers)
+    return {"args": ["bash", _MIOSD_SH, "mios-tailscale-sync", *args], "env": env, "text": True}
+
+
+def run_share(*args, **tiers) -> subprocess.CompletedProcess:
+    done = subprocess.run(**_share_command(*args, **tiers), capture_output=True, timeout=30)
+    if done.returncode == 127:
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
+
+
 class TestAgentShare(unittest.TestCase):
     """--share-serve as an unprivileged uid: world-readable regular files only, no link of
     any kind followed, sandboxed content types. Each refusal is the live exploit shape:
@@ -1475,6 +1490,7 @@ class TestAgentShare(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.base = tempfile.mkdtemp(prefix="mios-share-")
+        cls.addClassCleanup(shutil.rmtree, cls.base)
         os.chmod(cls.base, 0o755)
         root = cls.root = os.path.join(cls.base, "share")
         os.mkdir(root, 0o755)
@@ -1503,40 +1519,24 @@ class TestAgentShare(unittest.TestCase):
         cls.big = "".join(f"{i:07d}\n" for i in range(40000))          # 320 kB: several chunks
         put(os.path.join(sub, "big.txt"), cls.big, 0o644)
         cls.port = _free_port()
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
-        user = None
-        if os.geteuid() == 0:
-            user = pwd.getpwnam("nobody").pw_uid
-            can_read = subprocess.run([sys.executable, "-c", "import sys; open(sys.argv[1]).close(); "
-                                       "open(sys.argv[2]).close()", _SCRIPT, os.path.join(root, "ok.txt")],
-                                      user=user, group=user, extra_groups=[], capture_output=True)
-            if can_read.returncode != 0:
-                import shutil
-                shutil.rmtree(cls.base, ignore_errors=True)
-                raise unittest.SkipTest("this tree or TMPDIR is not readable by uid nobody "
-                                        "(the share server never runs as root)")
         cls.proc = subprocess.Popen(
-            [sys.executable, _SCRIPT, "--share-serve", "--root", root, "--bind", "127.0.0.1",
-             "--port", str(cls.port), "--prefix", "/share/"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            user=user, group=user, extra_groups=[] if user is not None else None)
-        import time
+            **_share_command("--share-serve", "--root", root, "--bind", "127.0.0.1",
+                             "--port", str(cls.port), "--prefix", "/share/"),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        cls.addClassCleanup(cls.proc.communicate, timeout=10)
+        cls.addClassCleanup(cls.proc.terminate)
         for _ in range(100):
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/share/ok.txt", timeout=1).read()
-                break
+                return
             except OSError:
                 if cls.proc.poll() is not None:
-                    raise AssertionError(f"the share server exited {cls.proc.returncode}: "
-                                         f"{cls.proc.stdout.read().decode(errors='replace')[-400:]}") from None
+                    said = cls.proc.stdout.read()
+                    if cls.proc.returncode == 127:
+                        raise unittest.SkipTest(said.strip()) from None
+                    raise AssertionError(f"the share server exited {cls.proc.returncode}: {said[-400:]}") from None
                 time.sleep(0.1)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.proc.terminate()
-        cls.proc.wait(timeout=10)
-        import shutil
-        shutil.rmtree(cls.base, ignore_errors=True)
+        raise AssertionError("the share server never served /share/ok.txt")
 
     def _get(self, path):
         try:
@@ -1563,7 +1563,6 @@ class TestAgentShare(unittest.TestCase):
     def test_shipped_unit_route_and_tmpfiles_keep_the_share_behind_a_proxy(self):
         """The share is reached only as: tailnet route -> loopback proxy -> a DynamicUser
         process. Negative: no route carries a directory, and the unit names no User=/root."""
-        import tomllib
         with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as f:
             ssot = tomllib.load(f)
         with open(os.path.join(_ROOT, "usr/lib/systemd/system/mios-agent-share.service")) as f:
@@ -1583,18 +1582,17 @@ class TestAgentShare(unittest.TestCase):
         # reads both from the vendor + host tiers.
         for copy in (share, route["path"]):
             self.assertNotIn(copy, unit.split("\n[Service]", 1)[1], f"the unit restates {copy}")
-        mod = load_sync(_SCRIPT)
-        env = {"MIOS_VENDOR_TOML": os.path.join(_ROOT, "usr/share/mios/mios.toml"),
-               "MIOS_VENDOR_TOML_D": os.path.join(self.base, "none.d"),
-               "MIOS_HOST_TOML": os.path.join(self.base, "none.toml"), "MIOS_HOST_TOML_D": os.path.join(self.base, "none.d")}
-        import unittest.mock as um
-        with um.patch.dict(os.environ, env):
-            self.assertEqual(mod._share_defaults(), (share, route["path"]))
-            host = os.path.join(self.base, "host.toml")
-            with open(host, "w") as f:
-                f.write('[paths]\nsrv_agent_share_dir = "/srv/elsewhere"\n[tailscale.serve.routes.agent_share]\npath = "/s/"\n')
-            with um.patch.dict(os.environ, {"MIOS_HOST_TOML": host}):
-                self.assertEqual(mod._share_defaults(), ("/srv/elsewhere", "/s/"), "a host override is not followed")
+        host = os.path.join(self.base, "host.toml")
+        with open(host, "w") as f:
+            f.write('[paths]\nsrv_agent_share_dir = "/srv/elsewhere"\n[tailscale.serve.routes.agent_share]\npath = "/s/"\n')
+        with tempfile.TemporaryDirectory() as private:
+            out = os.path.join(private, "share.json")
+            for tiers, want in (({}, (share, route["path"])), ({"MIOS_HOST_TOML": host}, ("/srv/elsewhere", "/s/"))):
+                done = run_share("--share-project", out, MIOS_VENDOR_TOML=os.path.join(_ROOT, "usr/share/mios/mios.toml"), **tiers)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                with open(out) as f:
+                    got = json.load(f)
+                self.assertEqual((got["root"], got["prefix"]), want, "the vendor value or a host override is not followed")
         with open(os.path.join(_ROOT, "usr/lib/tmpfiles.d/50-mios.conf")) as f:
             tmpfiles = [ln.split() for ln in f if ln.startswith("d ")]
         self.assertIn(["d", share, "2775", "1000", "mios-ai", "-"], tmpfiles, "Law 2: the share is not declared")
@@ -1615,19 +1613,11 @@ class TestAgentShare(unittest.TestCase):
         self.assertEqual(headers.get("Content-Type"), "application/octet-stream")
         self.assertIn("sandbox", headers.get("Content-Security-Policy", ""))
 
-    def test_negative_never_serves_as_root(self):
-        if os.geteuid() != 0:
-            self.skipTest("needs root to prove the refusal")
-        r = subprocess.run([sys.executable, _SCRIPT, "--share-serve", "--root", self.root,
-                            "--bind", "127.0.0.1", "--port", str(_free_port())],
-                           capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("refusing to serve as root", r.stdout + r.stderr)
-        r = subprocess.run([sys.executable, _SCRIPT, "--share-serve", "--root", self.root,
-                            "--bind", "0.0.0.0", "--port", str(_free_port())],
-                           capture_output=True, text=True, timeout=30, user=pwd.getpwnam("nobody").pw_uid)
-        self.assertEqual(r.returncode, 2, "a non-loopback bind was accepted")
-
+    def test_negative_only_a_loopback_address_is_bound(self):
+        done = run_share("--share-serve", "--root", self.root, "--prefix", "/share/",
+                         "--bind", "0.0.0.0", "--port", str(_free_port()))
+        self.assertEqual(done.returncode, 2, "a non-loopback bind was accepted")
+        self.assertIn("--bind must be a loopback address", done.stdout)
 
 
 # ------------------------------------------------------------------ the portal's probe list
@@ -1752,156 +1742,85 @@ class TestPortalProbeCoverage(unittest.TestCase):
         self.assertIn("websocket /v1/events/ws", uncovered_routes(self.routes, no_ws, self.gated, self.open))
 
 
-
 class TestShareProjection(unittest.TestCase):
+    """--share-project, and --share-serve --share-config reading what it wrote."""
+
+    CONFIG = {"root": "/srv/fixture", "prefix": "/fixture/", "bind": "127.0.0.1", "port": 19876}
+    HOST = """[paths]
+srv_agent_share_dir = "/srv/fixture"
+[network]
+loopback = "127.0.0.1"
+[ports]
+agent_share = 19876
+[tailscale.serve.routes.agent_share]
+path = "/fixture/"
+[auth]
+password = "synthetic-must-not-be-exported"
+"""
+
     def setUp(self):
-        self.mod = load_sync(_SCRIPT)
-        self.temp = tempfile.TemporaryDirectory(prefix="mios-share-projection-")
-        self.addCleanup(self.temp.cleanup)
-        self.path = os.path.join(self.temp.name, "config.json")
-        self.config = {"root": "/srv/fixture", "prefix": "/fixture/", "bind": "127.0.0.1", "port": 19876}
+        temp = tempfile.TemporaryDirectory(prefix="mios-share-projection-")
+        self.addCleanup(temp.cleanup)
+        self.dir, self.path = temp.name, os.path.join(temp.name, "config.json")
+        self.host = os.path.join(temp.name, "host.toml")
+        with open(self.host, "w") as stream:
+            stream.write(self.HOST)
+        os.chmod(self.host, 0o600)
+
+    def _project(self):
+        done = run_share("--share-project", self.path, MIOS_HOST_TOML=self.host)
+        return done.returncode, done.stdout
+
+    def _refuses_to_serve(self):
+        done = run_share("--share-serve", "--share-config", self.path)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn("invalid prepared configuration", done.stdout)
 
     def test_private_host_layers_project_only_the_allowlist(self):
-        import unittest.mock as mock
-        base = {"paths": {"srv_agent_share_dir": "/srv/fixture"}, "network": {"loopback": "127.0.0.1"},
-                "ports": {"agent_share": 19876}, "tailscale": {"serve": {"routes": {"agent_share": {"path": "/fixture/"}}}},
-                "auth": {"password": "synthetic-must-not-be-exported"}}
-        with mock.patch.object(self.mod.mios_toml, "base_view", return_value=base):
-            with mock.patch.object(self.mod.mios_toml, "derive_ports", side_effect=lambda value: value):
-                self.mod._write_share_projection(self.path)
-        self.assertEqual(self.mod._read_share_projection(self.path), self.config)
+        self.assertEqual(self._project(), (0, ""))
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         with open(self.path) as stream:
-            self.assertNotIn("synthetic", stream.read())
+            self.assertEqual(json.load(stream), self.CONFIG)
+        done = run_share("--share-serve", "--share-config", self.path)
+        self.assertEqual(done.returncode, 2, "the server refused the settings, not the absent folder")
+        self.assertIn("share: /srv/fixture is not a readable directory", done.stdout)
 
     def test_unreadable_host_layer_does_not_publish_or_skip(self):
-        import unittest.mock as mock
-        with mock.patch.object(self.mod.mios_toml, "base_view", side_effect=PermissionError("restricted host layer")):
-            with self.assertRaises(PermissionError):
-                self.mod._write_share_projection(self.path)
+        os.chmod(self.host, 0)
+        code, said = self._project()
+        self.assertEqual(code, 3, said)
+        self.assertIn(self.host, said)
         self.assertFalse(os.path.exists(self.path))
 
     def test_projection_does_not_follow_destination_link(self):
-        import unittest.mock as mock
-        victim = os.path.join(self.temp.name, "victim")
+        victim = os.path.join(self.dir, "victim")
         with open(victim, "w") as stream:
             stream.write("keep")
         os.symlink(victim, self.path)
-        with mock.patch.object(self.mod, "_share_projection", return_value=self.config):
-            self.mod._write_share_projection(self.path)
+        self.assertEqual(self._project(), (0, ""))
         with open(victim) as stream:
             self.assertEqual(stream.read(), "keep")
         self.assertFalse(os.path.islink(self.path))
-        self.assertEqual(self.mod._read_share_projection(self.path), self.config)
+        with open(self.path) as stream:
+            self.assertEqual(json.load(stream), self.CONFIG)
 
     def test_public_directory_and_invalid_config_are_rejected(self):
-        import unittest.mock as mock
-        os.chmod(self.temp.name, 0o755)
-        with mock.patch.object(self.mod, "_share_projection", return_value=self.config):
-            with self.assertRaises(ValueError):
-                self.mod._write_share_projection(self.path)
+        os.chmod(self.dir, 0o755)
+        code, said = self._project()
+        self.assertEqual(code, 3, said)
+        self.assertIn("private owned directory", said)
+        self.assertFalse(os.path.exists(self.path))
+        os.chmod(self.dir, 0o700)
         for patch in ({"bind": "0.0.0.0"}, {"port": 0}, {"port": True},
                       {"root": "relative"}, {"prefix": "relative"}, {"password": "secret"}):
-            with self.assertRaises(ValueError):
-                self.mod._validate_share_config(dict(self.config, **patch))
-        os.chmod(self.temp.name, 0o700)
-        os.symlink("/dev/null", self.path)
-        with self.assertRaises(OSError):
-            self.mod._read_share_projection(self.path)
-        os.unlink(self.path)
-        os.mkfifo(self.path)
-        with self.assertRaises(ValueError):
-            self.mod._read_share_projection(self.path)
-
-
-class TestPortalHome(unittest.TestCase):
-    """WHEN this node hosts svc:portal THE SYSTEM SHALL point the Portal app's home and new-tab pages at
-    https://portal.<tailnet>/ through a host fragment it generated, keep that fragment while another host answers the
-    name, retire it once the service is off, and never write an unvalidated URL or touch a file it did not make."""
-
-    SUFFIX = "tail0000.ts.net"
-
-    def setUp(self):
-        self.mod = load_sync(_SCRIPT)
-        self.mod._log = lambda *_a, **_k: None
-        self.d = tempfile.mkdtemp(prefix="mios-portal-home-")
-        self.path = os.path.join(self.d, "mios.d", "66-portal-home.toml")
-        self.hosting = {"svc:portal|https:443:/": "http://127.0.0.1:8730"}
-
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.d, ignore_errors=True)
-
-    def _data(self, enabled=True, form="https://{label}.{suffix}/", service="portal"):
-        return {"desktop": {"portal": {"gecko": {"home_url": "http://localhost:8700/",
-                                                 "windows": {"home_service": service, "home_url_form": form}}}},
-                "tailscale": {"services": {"portal": {"enabled": enabled, "routes": ["portal"]}}}}
-
-    def _sync(self, data, owned, suffix=SUFFIX, check=False):
-        return self.mod.sync_portal_home(data, suffix, owned, check, self.path)
-
-    def _read(self):
-        with open(self.path) as f:
-            return tomllib.loads(f.read())
-
-    def test_shipped_ssot_names_the_portal_service(self):
-        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-            ssot = tomllib.load(fh)
-        self.assertIn(f"https://portal.{self.SUFFIX}/", self.mod.portal_home_toml(ssot, self.SUFFIX))
-
-    def test_hosting_node_writes_the_tailnet_home(self):
-        self.assertTrue(self._sync(self._data(), self.hosting))
-        want = f"https://portal.{self.SUFFIX}/"
-        self.assertEqual(self._read()["desktop"]["portal"]["gecko"], {"home_url": want, "newtab_url": want})
-        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o644)
-        self.assertFalse(self._sync(self._data(), self.hosting), "a second run changed nothing and says so")
-
-    def test_check_reports_without_writing(self):
-        self.assertTrue(self._sync(self._data(), self.hosting, check=True))
-        self.assertFalse(os.path.exists(self.path))
-
-    def test_written_while_another_host_answers_the_name(self):
-        """localhost serves only this machine's administrators: every other person needs the tailnet name, wherever
-        the service is hosted."""
-        self.assertTrue(self._sync(self._data(), {}))
-        want = f"https://portal.{self.SUFFIX}/"
-        self.assertEqual(self._read()["desktop"]["portal"]["gecko"], {"home_url": want, "newtab_url": want})
-
-    def test_kept_while_this_node_stops_hosting(self):
-        self._sync(self._data(), self.hosting)
-        before = open(self.path).read()
-        self.assertFalse(self._sync(self._data(), {}))
-        self.assertEqual(open(self.path).read(), before)
-
-    def test_retired_when_the_service_is_off(self):
-        self._sync(self._data(), self.hosting)
-        self.assertTrue(self._sync(self._data(enabled=False), {}))
-        self.assertFalse(os.path.exists(self.path))
-
-    def test_no_tailnet_name_leaves_the_local_default(self):
-        for suffix in ("", "not a name", "bad..name"):
-            self.assertEqual(self.mod.portal_home_toml(self._data(), suffix), "", suffix)
-        self.assertFalse(self._sync(self._data(), self.hosting, suffix=""))
-        self.assertFalse(os.path.exists(self.path))
-
-    def test_unvalidated_urls_are_never_written(self):
-        for form in ("http://{label}.{suffix}/", "https://{label}.{suffix}/x", "https://evil.example/",
-                     "https://{label}.{suffix}/\nhome_url = 1", "https://{nope}/", ""):
-            self.assertEqual(self.mod.portal_home_toml(self._data(form=form), self.SUFFIX), "", form)
-        for service in ("", "Portal", "por tal", "missing"):
-            self.assertEqual(self.mod.portal_home_toml(self._data(service=service), self.SUFFIX), "", service)
-
-    def test_a_hand_made_file_is_left_alone(self):
-        os.makedirs(os.path.dirname(self.path))
-        with open(self.path, "w") as f:
-            f.write("[desktop.portal.gecko]\nhome_url = \"https://mine.example/\"\n")
-        self.assertFalse(self._sync(self._data(), self.hosting))
-        self.assertFalse(self._sync(self._data(enabled=False), {}))
-        self.assertIn("mine.example", open(self.path).read())
-
-    def test_sync_serve_calls_it(self):
-        src = inspect.getsource(self.mod.sync_serve)
-        self.assertIn("sync_portal_home(data, tailnet_suffix(status), owned, check or dry_run)", src)
+            with self.subTest(patch):
+                with open(self.path, "w") as stream:
+                    json.dump(dict(self.CONFIG, **patch), stream)
+                self._refuses_to_serve()
+        for plant in (lambda: os.symlink("/dev/null", self.path), lambda: os.mkfifo(self.path)):
+            os.unlink(self.path)
+            plant()
+            self._refuses_to_serve()
 
 
 if __name__ == "__main__":

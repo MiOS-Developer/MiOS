@@ -2937,17 +2937,28 @@ impl Share {
         Ok(Share::read(&Json::parse(&text)?)?)
     }
 
-    fn serve(&self) -> i32 {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        if unsafe { libc::geteuid() } == 0 {
-            log!("share: refusing to serve as root (run it as mios-agent-share.service's DynamicUser)");
-            return 2;
+    /// Where `uid` may serve it.
+    fn address(&self, uid: u32) -> Result<SocketAddr, &'static str> {
+        if uid == 0 {
+            return Err(
+                "refusing to serve as root (run it as mios-agent-share.service's DynamicUser)",
+            );
         }
         let ip = self.bind.parse().ok().filter(IpAddr::is_loopback);
         let port = u16::try_from(self.port).ok().filter(|port| *port > 0);
-        let Some(address) = ip.zip(port).map(SocketAddr::from) else {
-            log!("share: --bind must be a loopback address and --port a port");
-            return 2;
+        ip.zip(port)
+            .map(SocketAddr::from)
+            .ok_or("--bind must be a loopback address and --port a port")
+    }
+
+    fn serve(&self) -> i32 {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let address = match self.address(unsafe { libc::geteuid() }) {
+            Ok(address) => address,
+            Err(why) => {
+                log!("share: {why}");
+                return 2;
+            }
         };
         let opened = fs::canonicalize(&self.root).and_then(|root| {
             let folder = OpenOptions::new()
@@ -3589,6 +3600,149 @@ printf '{"key": "tskey-minted"}\n200'
             fs::read_to_string(root.path().join("key")).unwrap(),
             "600\ntskey-x"
         );
+    }
+
+    const PORTAL: &str = "[desktop.portal.gecko.windows]\nhome_service = \"portal\"\n\
+                          home_url_form = \"https://{label}.{suffix}/\"\n\
+                          [tailscale.services.portal]\nenabled = true\n";
+
+    /// The routes and names of `the_portal_home_follows_the_service`, in a process of its own.
+    #[test]
+    fn portal_child() {
+        let Some(root) = std::env::var_os("PORTAL_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let data = fs::read_to_string(root.join("mios.toml")).unwrap();
+        let places = Places {
+            osrelease: root.join("osrelease"),
+            units: root.join("units"),
+            portal_home: root.join("mios.d/home.toml"),
+        };
+        let mode = std::env::var("PORTAL_MODE").unwrap();
+        let mut node = Node::new(data.parse().unwrap(), "", places);
+        let _ = node.sync_serve(mode == "check", mode == "dry-run").unwrap();
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn the_portal_home_follows_the_service() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        let home = at("mios.d/home.toml");
+        let fake = "#!/bin/sh\nif [ \"$1\" = status ]; then cat \"$PORTAL_DIR/status\"; else echo {}; fi\n";
+        fs::write(at("tailscale"), fake).unwrap();
+        fs::set_permissions(at("tailscale"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        // What it says about the fragment, on a node that hosts the service or leaves it to another.
+        let sync = |mode: &str, services: &str, status: &str, hosts: bool| {
+            let folder = format!("[paths]\nvar_tailscale_sync_dir = {:?}\n", root.path());
+            let owned = r#"{"svc:portal|https:443:/": "http://127.0.0.1:8730"}"#;
+            fs::write(at("mios.toml"), services.to_owned() + &folder).unwrap();
+            fs::write(at("status"), status).unwrap();
+            fs::write(at(OWNED_NAME), if hosts { owned } else { "{}" }).unwrap();
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([&format!("{module}::portal_child"), "--exact", "--nocapture"])
+                .env("PORTAL_DIR", root.path())
+                .env("PORTAL_MODE", mode)
+                .env("PATH", format!("{}:/usr/bin:/bin", root.path().display()))
+                .output()
+                .unwrap();
+            let said = String::from_utf8(done.stdout).unwrap();
+            assert!(done.status.success(), "{said}");
+            let kept = fs::read_to_string(at(OWNED_NAME)).unwrap();
+            assert_eq!(kept.contains("svc:portal"), hosts, "{said}");
+            let said = said.replace(home.to_str().unwrap(), "HOME");
+            let said = said.lines().filter(|line| line.contains("HOME"));
+            said.filter_map(|line| Some(line.split_once("serve: ")?.1.to_owned()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let off = PORTAL.replace("true", "false");
+        let updated = "Portal home fragment updated (HOME)";
+        let url = "https://portal.tail0000.ts.net/";
+        let want =
+            format!("[desktop.portal.gecko]\nhome_url = \"{url}\"\nnewtab_url = \"{url}\"\n");
+        for hosts in [true, false] {
+            for mode in ["check", "dry-run"] {
+                assert_eq!(
+                    sync(mode, PORTAL, RUNNING, hosts),
+                    "Portal home fragment would change (HOME)"
+                );
+                assert!(!home.exists());
+            }
+            let unnamed = RUNNING.replace("tail0000.ts.net\"", "\"");
+            assert_eq!(sync("", PORTAL, &unnamed, hosts), "");
+            assert!(!home.exists());
+            assert_eq!(sync("", PORTAL, RUNNING, hosts), updated);
+            let written = fs::read_to_string(&home).unwrap();
+            let read: toml::Table = written.parse().unwrap();
+            assert_eq!(read, want.parse().unwrap());
+            assert_eq!(home.metadata().unwrap().mode() & 0o777, 0o644);
+            for hosts in [true, false] {
+                assert_eq!(sync("", PORTAL, RUNNING, hosts), "");
+                assert_eq!(fs::read_to_string(&home).unwrap(), written);
+            }
+            assert_eq!(sync("", &off, RUNNING, false), updated);
+            assert!(!home.exists());
+        }
+        fs::write(&home, "[desktop.portal.gecko]\nhome_url = \"mine\"\n").unwrap();
+        for services in [PORTAL, &off] {
+            assert_eq!(
+                sync("", services, RUNNING, true),
+                "HOME is not generated by this sync -- left alone"
+            );
+            assert!(fs::read_to_string(&home).unwrap().contains("mine"));
+        }
+    }
+
+    #[test]
+    fn the_portal_home_is_exactly_the_services_https_root() {
+        let home = |data: &str, suffix: &str| {
+            Node::new(data.parse().unwrap(), "", Places::default()).portal_home(suffix)
+        };
+        let suffix = "tail0000.ts.net";
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        for data in [PORTAL, &fs::read_to_string(vendor).unwrap()] {
+            assert!(home(data, suffix).contains("\"https://portal.tail0000.ts.net/\""));
+        }
+        for suffix in ["", "not a name", "bad..name"] {
+            assert_eq!(home(PORTAL, suffix), "", "{suffix}");
+        }
+        for form in [
+            "http://{label}.{suffix}/",
+            "https://{label}.{suffix}/x",
+            "https://evil.example/",
+            "https://{label}.{suffix}/\\nhome_url = 1",
+            "https://{nope}/",
+            "",
+        ] {
+            let data = PORTAL.replace("https://{label}.{suffix}/", form);
+            assert_eq!(home(&data, suffix), "", "{form}");
+        }
+        for service in ["", "Portal", "por tal", "missing"] {
+            let data = PORTAL.replace("\"portal\"", &format!("{service:?}"));
+            assert_eq!(home(&data, suffix), "", "{service}");
+        }
+    }
+
+    #[test]
+    fn share_is_served_on_loopback_and_never_by_root() {
+        let share = |bind: &str, port| Share {
+            root: "/".into(),
+            prefix: "/".into(),
+            bind: bind.into(),
+            port,
+        };
+        let v6 = share("::1", 8290).address(1000).unwrap();
+        assert_eq!(v6.to_string(), "[::1]:8290");
+        let refused = share("127.0.0.1", 8290).address(0).unwrap_err();
+        assert!(refused.starts_with("refusing to serve as root"));
+        for (bind, port) in [("0.0.0.0", 8290), ("127.0.0.1", 0), ("127.0.0.1", 65536)] {
+            assert!(share(bind, port).address(1000).is_err(), "{bind} {port}");
+        }
     }
 
     #[test]
