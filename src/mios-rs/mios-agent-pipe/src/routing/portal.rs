@@ -1246,7 +1246,7 @@ async fn terminal_socket_route(
                 }
                 match connect.await {
                     Ok(upstream) => {
-                        portal_proxy::bridge_ws(browser, upstream, true, false).await;
+                        portal_proxy::bridge_ws(&app, browser, upstream, true, false).await;
                     }
                     Err(why) => {
                         crate::warning!(
