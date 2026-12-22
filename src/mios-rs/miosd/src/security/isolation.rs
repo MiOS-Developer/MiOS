@@ -177,6 +177,19 @@ fn remove() -> Result<(), String> {
     tool("nft", &["-f", "-"], &rules).map(drop)
 }
 
+/// Why no rule can be loaded on this machine at all, or None when the kernel can tell which service
+/// opens a connection. The WSL kernel is built without that check (CONFIG_NFT_SOCKET).
+pub fn impossible() -> Option<&'static str> {
+    let accepts = |rule: &str| {
+        let rules =
+            format!("table inet {TABLE}_probe {{\n  chain c {{\n    {rule} counter\n  }}\n}}\n");
+        tool("nft", &["-c", "-f", "-"], &rules).is_ok()
+    };
+    // Without the first test, a missing right to use nft would read as a missing kernel feature.
+    (accepts("tcp dport 1") && !accepts("socket transparent 1"))
+        .then_some("not possible here: this kernel cannot tell which service opens a connection")
+}
+
 pub fn run(doc: &toml::Value, action: Action) -> Result<i32, String> {
     match action {
         Action::Remove => {
@@ -186,7 +199,16 @@ pub fn run(doc: &toml::Value, action: Action) -> Result<i32, String> {
         Action::Render => print!("{}", render(&parse(doc)?, &is_running)),
         Action::Apply => {
             let m = parse(doc)?;
-            tool("nft", &["-f", "-"], &render(&m, &is_running))?;
+            if let Err(e) = tool("nft", &["-f", "-"], &render(&m, &is_running)) {
+                return match impossible() {
+                    Some(why) if m.mode == Mode::Observe => {
+                        println!("[isolation] {why}; nothing is logged");
+                        Ok(0)
+                    }
+                    Some(why) => Err(why.into()),
+                    None => Err(e),
+                };
+            }
             let n = m.allow.len();
             println!(
                 "[isolation] {}",
