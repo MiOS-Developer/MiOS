@@ -3,8 +3,8 @@
   "total_files_scanned": 5756,
   "total_metadata_entries": 4370,
   "total_hints": 4364,
-  "total_functions_indexed": 3573,
-  "total_related_links": 9693,
+  "total_functions_indexed": 3574,
+  "total_related_links": 9694,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -29288,12 +29288,14 @@
       "related": [
         "/usr/share/mios/mios.toml",
         "/usr/share/mios/webtools/firecrawl.Containerfile",
+        "/usr/share/mios/crawl4ai/Containerfile",
         "/usr/libexec/mios/mios-os-recipe"
       ],
       "functions": [
         "TestRuntimeSsot",
         "TestServiceStatus",
         "TestFirecrawlRepair",
+        "TestStealthBrowserFetch",
         "TestCodemodePaths"
       ],
       "doc": null,

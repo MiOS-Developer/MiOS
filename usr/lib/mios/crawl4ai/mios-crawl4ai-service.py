@@ -46,7 +46,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+import platform
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 from pydantic import BaseModel
@@ -151,16 +152,32 @@ async def _crawl_cdp(url: str) -> dict:
         "external_links": 0,
     }
 
+async def _open_firefox(stack: AsyncExitStack) -> tuple:
+    """Open the stealth browser on `stack`, as (browser, engine). Only aarch64, which has no
+    stealth build in every release, falls back to plain Playwright Firefox; the engine says so."""
+    try:
+        from camoufox.async_api import AsyncCamoufox
+        return await stack.enter_async_context(AsyncCamoufox(headless=True, geoip=True)), "camoufox"
+    except Exception as e:
+        if platform.machine() not in ("aarch64", "arm64"):
+            raise
+        log.warning("Camoufox does not start on this architecture, using Playwright Firefox: %s", e)
+    from playwright.async_api import async_playwright
+    pw = await stack.enter_async_context(async_playwright())
+    browser = await pw.firefox.launch(headless=True)
+    stack.push_async_callback(browser.close)
+    return browser, "playwright-firefox"
+
 async def _crawl_camoufox(url: str) -> dict:
     """FAIL-RETRY: stealth Firefox via camoufox -> rendered HTML -> markdown.
     camoufox is imported lazily so the service runs even before
     `python -m camoufox fetch` has pulled its Firefox (CDP-only mode)."""
-    from camoufox.async_api import AsyncCamoufox
     from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
     html = ""
     title = ""
-    async with AsyncCamoufox(headless=True, geoip=True) as browser:
+    async with AsyncExitStack() as stack:
+        browser, engine = await _open_firefox(stack)
         page = await browser.new_page()
         await page.goto(url, wait_until="domcontentloaded", timeout=45000)
         html = await page.content()
@@ -173,6 +190,7 @@ async def _crawl_camoufox(url: str) -> dict:
     markdown = (getattr(md_res, "raw_markdown", None) or "").strip()
     return {
         "ok": bool(markdown),
+        "engine": engine,
         "url": url,
         "title": title or "",
         "markdown": markdown,
@@ -211,7 +229,7 @@ async def crawl(req: CrawlReq) -> dict:
         try:
             r = await _crawl_camoufox(url)
             if r["ok"] and _md_ok(r["markdown"]):
-                return {"success": True, "engine": "camoufox", "url": r["url"],
+                return {"success": True, "engine": r.get("engine", "camoufox"), "url": r["url"],
                         "title": r["title"], "markdown": r["markdown"],
                         "links": r["internal_links"] + r["external_links"],
                         "primary_error": cdp_err}
