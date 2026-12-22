@@ -1,4 +1,22 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:39:41Z ===
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:40:26Z ===
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+23 ~ toml = { workspace = true }
+24 + [lints]
+25 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+23 ~ toml = { workspace = true }
+24 + [lints]
+   |
+warning: `mios-displays` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-controls/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
 28 ~ tempfile = { workspace = true }
 29 + [lints]
 30 + workspace = true
@@ -276,26 +294,8 @@ help: to clarify your intent to not inherit, add:
 25 + [lints]
    |
 warning: `mios-fanctl` (manifest) generated 2 warnings
-   Compiling serde v1.0.229
    Compiling rustix v1.1.4
-   Compiling serde_spanned v0.6.9
-   Compiling toml_datetime v0.6.3
-   Compiling toml_edit v0.20.2
-   Compiling toml v0.8.2
-   Compiling serde_json v1.0.151
-   Compiling clap v4.6.5
    Compiling tempfile v3.27.0
-   Compiling figment v0.10.19
-   Compiling mios-ssot-walk v0.3.0 (/build/tools/native/mios-ssot-walk)
    Compiling mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
-   Compiling unsafe-libyaml v0.2.11
-   Compiling serde_yaml v0.9.34+deprecated
-   Compiling crc32fast v1.5.2
-   Compiling mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
-   Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
-   Compiling flate2 v1.1.10
-   Compiling mios-bake-plan v0.3.0 (/build/tools/native/mios-bake-plan)
-   Compiling mios-template-compile v0.3.0 (/build/tools/native/mios-template-compile)
-   Compiling mios-render-quadlets v0.3.0 (/build/tools/native/mios-render-quadlets)
-   Compiling mios-ai-config v0.3.0 (/build/tools/native/mios-ai-config)
-   Compiling mios-gen v0.3.0 (/build/tools/native/mios-gen)
+   Compiling xattr v1.6.1
+   Compiling mios-install v0.3.0 (/build/tools/native/mios-install)
