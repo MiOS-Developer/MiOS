@@ -21,7 +21,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 jsonschema = { version = "0.33", default-features = false }
 libc.workspace = true
 # The grammar engine behind custom tools' lark and regex formats, at the version the Python used.
-llguidance = { version = "=1.9.1", default-features = false, features = ["lark"] }
+llguidance = { version = "=1.9.1", default-features = false, features = ["lark", "referencing"] }
 minijinja = { version = "2", features = ["json", "loader"] }
 rand = "0.8"
 regex.workspace = true
