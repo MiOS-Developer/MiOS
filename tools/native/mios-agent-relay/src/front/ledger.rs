@@ -801,6 +801,20 @@ mod tests {
                 "{title} {tool} {detail:?} {middle:?}"
             );
         }
+        // Another tool, server, choice or anything before the question is not routine.
+        let asked = screen("system_status", "", "option 1/4 | ");
+        for (from, to, routine) in [
+            ("", "", true),
+            ("system_status", "run_in_shell", false),
+            ("system_status", "powershell_run", false),
+            ("mios-control", "foreign", false),
+            ("› 1.", "› 2.", false),
+            ("Field 1/1", "Log text Field 1/1", false),
+        ] {
+            let found = routine_prompt(title, &asked.replacen(from, to, 1));
+            assert_eq!(found == Some("system_status"), routine, "{to}");
+        }
+        assert_eq!(routine_prompt("Worker", &asked), None);
     }
 
     fn chmod(path: &Path, bits: u32) {
