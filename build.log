@@ -1,167 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:24:35Z ===
-Created symlink '/etc/systemd/system/multi-user.target.wants/hermes-worker.path' → '/usr/lib/systemd/system/hermes-worker.path'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ttyd-bash.service' → '/usr/lib/systemd/system/mios-ttyd-bash.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-userdb-render.timer' → '/usr/lib/systemd/system/mios-userdb-render.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-usb-approvals.timer' → '/usr/lib/systemd/system/mios-usb-approvals.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/hermes-worker-firstboot.service' → '/usr/lib/systemd/system/hermes-worker-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-adguard-firstboot.service' → '/usr/lib/systemd/system/mios-adguard-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ai.target' → '/usr/lib/systemd/system/mios-ai.target'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-models-firstboot.timer' → '/usr/lib/systemd/system/mios-models-firstboot.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ssh-host-cert.service' → '/usr/lib/systemd/system/mios-ssh-host-cert.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-libexec-perms.service' → '/usr/lib/systemd/system/mios-libexec-perms.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-owui-accounts.timer' → '/usr/lib/systemd/system/mios-owui-accounts.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-flatpak-export-sync.service' → '/usr/lib/systemd/system/mios-wsl-flatpak-export-sync.service'.
-Created symlink '/etc/systemd/system/default.target.wants/mios-wsl-flatpak-export-sync.service' → '/usr/lib/systemd/system/mios-wsl-flatpak-export-sync.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-aios-refresh.timer' → '/usr/lib/systemd/system/mios-aios-refresh.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-gpu-nvidia.service' → '/usr/lib/systemd/system/mios-gpu-nvidia.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/pmproxy.service' → '/usr/lib/systemd/system/pmproxy.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-vfio-setup.service' → '/usr/lib/systemd/system/mios-vfio-setup.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-agents.service' → '/usr/lib/systemd/system/mios-agents.service'.
-Created symlink '/etc/systemd/system/default.target.wants/mios-agents.service' → '/usr/lib/systemd/system/mios-agents.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-owner-password.timer' → '/usr/lib/systemd/system/mios-owner-password.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-flatpak-install.service' → '/usr/lib/systemd/system/mios-flatpak-install.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-power-sampler.service' → '/usr/lib/systemd/system/mios-power-sampler.service'.
-Created symlink '/etc/systemd/system/k3s.service.wants/mios-k3s-cluster-config.service' → '/usr/lib/systemd/system/mios-k3s-cluster-config.service'.
-Created symlink '/etc/systemd/system/k3s-agent.service.wants/mios-k3s-cluster-config.service' → '/usr/lib/systemd/system/mios-k3s-cluster-config.service'.
-Created symlink '/etc/systemd/system/mios-k3s.service.wants/mios-k3s-cluster-config.service' → '/usr/lib/systemd/system/mios-k3s-cluster-config.service'.
-Unit /usr/lib/systemd/system/mios-k3s-cluster-config.service is added as a dependency to a non-existent unit mios-k3s.service.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-powerd.service' → '/usr/lib/systemd/system/mios-powerd.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-mok-enroll.service' → '/usr/lib/systemd/system/mios-mok-enroll.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-rdp-firewall.service' → '/usr/lib/systemd/system/mios-rdp-firewall.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-firstboot.target' → '/usr/lib/systemd/system/mios-firstboot.target'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-kms.service' → '/usr/lib/systemd/system/mios-wsl-kms.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-mdns-mesh.service' → '/usr/lib/systemd/system/mios-mdns-mesh.service'.
-Created symlink '/etc/systemd/system/sockets.target.wants/mios-cockpit-link.socket' → '/usr/lib/systemd/system/mios-cockpit-link.socket'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-chrony-ptp.service' → '/usr/lib/systemd/system/mios-chrony-ptp.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-bootc-switch.path' → '/usr/lib/systemd/system/mios-bootc-switch.path'.
-Unit /usr/lib/systemd/system/qemu-guest-agent.service is added as a dependency to a non-existent unit dev-virtio\x2dports-org.qemu.guest_agent.0.device.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-sunshine-login.timer' → '/usr/lib/systemd/system/mios-sunshine-login.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-sriov-init.service' → '/usr/lib/systemd/system/mios-sriov-init.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/podman-auto-update.timer' → '/usr/lib/systemd/system/podman-auto-update.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-log-archiver.timer' → '/usr/lib/systemd/system/mios-log-archiver.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-runtime-dir.service' → '/usr/lib/systemd/system/mios-wsl-runtime-dir.service'.
-Created symlink '/etc/systemd/system/basic.target.wants/usbguard.service' → '/usr/lib/systemd/system/usbguard.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-owner-password.service' → '/usr/lib/systemd/system/mios-owner-password.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-luks-rotate.timer' → '/usr/lib/systemd/system/mios-luks-rotate.timer'.
-Created symlink '/etc/systemd/system/graphical.target.wants/mios-boot-diag.service' → '/usr/lib/systemd/system/mios-boot-diag.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-opencode-gateway.service' → '/usr/lib/systemd/system/mios-opencode-gateway.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-vnc-firewall.service' → '/usr/lib/systemd/system/mios-vnc-firewall.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-flatpak-init.service' → '/usr/lib/systemd/system/mios-flatpak-init.service'.
-Created symlink '/etc/systemd/system/sockets.target.wants/podman.socket' → '/usr/lib/systemd/system/podman.socket'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-sigpolicy-firstboot.service' → '/usr/lib/systemd/system/mios-sigpolicy-firstboot.service'.
-Created symlink '/etc/systemd/system/sockets.target.wants/systemd-resolved-varlink.socket' → '/usr/lib/systemd/system/systemd-resolved-varlink.socket'.
-Created symlink '/etc/systemd/system/sockets.target.wants/mios-agent-pipe.socket' → '/usr/lib/systemd/system/mios-agent-pipe.socket'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ai-firstboot.service' → '/usr/lib/systemd/system/mios-ai-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-swarm-pack-firstboot.service' → '/usr/lib/systemd/system/mios-swarm-pack-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/k3s-agent.service' → '/usr/lib/systemd/system/k3s-agent.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/llama-rpc-server.service' → '/usr/lib/systemd/system/llama-rpc-server.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-dashboard-issue.timer' → '/usr/lib/systemd/system/mios-dashboard-issue.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-mcp-gateway.service' → '/usr/lib/systemd/system/mios-mcp-gateway.service'.
-Created symlink '/etc/systemd/system/default.target.wants/mios-xdg-userdir-init.service' → '/usr/lib/systemd/system/mios-xdg-userdir-init.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-gpu-roles.service' → '/usr/lib/systemd/system/mios-gpu-roles.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-dashboard-issue.service' → '/usr/lib/systemd/system/mios-dashboard-issue.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-people.service' → '/usr/lib/systemd/system/mios-people.service'.
-Created symlink '/etc/systemd/system/sockets.target.wants/mios-rdp-usb.socket' → '/usr/lib/systemd/system/mios-rdp-usb.socket'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-additionalimagestores-perms.service' → '/usr/lib/systemd/system/mios-additionalimagestores-perms.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-skills-miner.timer' → '/usr/lib/systemd/system/mios-skills-miner.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-models-firstboot.service' → '/usr/lib/systemd/system/mios-models-firstboot.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-ras-check.timer' → '/usr/lib/systemd/system/mios-ras-check.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-policy-arbiter.service' → '/usr/lib/systemd/system/mios-policy-arbiter.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-agent-share.service' → '/usr/lib/systemd/system/mios-agent-share.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-log-streamer.service' → '/usr/lib/systemd/system/mios-log-streamer.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/miosd.service' → '/usr/lib/systemd/system/miosd.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ttyd-powershell.service' → '/usr/lib/systemd/system/mios-ttyd-powershell.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-thermald.service' → '/usr/lib/systemd/system/mios-thermald.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-webtools-firstboot.service' → '/usr/lib/systemd/system/mios-webtools-firstboot.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-tmpfs-spill.timer' → '/usr/lib/systemd/system/mios-tmpfs-spill.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-embed-backfill.timer' → '/usr/lib/systemd/system/mios-embed-backfill.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-firstboot.service' → '/usr/lib/systemd/system/mios-wsl-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-cpu-isolate.service' → '/usr/lib/systemd/system/mios-cpu-isolate.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-firewall-ports.service' → '/usr/lib/systemd/system/mios-firewall-ports.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-passport-provision.service' → '/usr/lib/systemd/system/mios-passport-provision.service'.
-Created symlink '/etc/systemd/system/sysinit.target.wants/mios-module-signing-cert.service' → '/usr/lib/systemd/system/mios-module-signing-cert.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/hermes-dashboard.service' → '/usr/lib/systemd/system/hermes-dashboard.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-credential-apply.service' → '/usr/lib/systemd/system/mios-credential-apply.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-backup-remote.timer' → '/usr/lib/systemd/system/mios-backup-remote.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-primary-inference-proof.timer' → '/usr/lib/systemd/system/mios-primary-inference-proof.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-sys-env-refresh.timer' → '/usr/lib/systemd/system/mios-sys-env-refresh.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-model-router.service' → '/usr/lib/systemd/system/mios-model-router.service'.
-Created symlink '/etc/systemd/system/mios-firstboot.target.wants/mios-libvirtd-setup.service' → '/usr/lib/systemd/system/mios-libvirtd-setup.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-pgvector-optimize.timer' → '/usr/lib/systemd/system/mios-pgvector-optimize.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-ssh-host-cert.timer' → '/usr/lib/systemd/system/mios-ssh-host-cert.timer'.
-Created symlink '/etc/systemd/system/mios-fan-control.service' → '/usr/lib/systemd/system/ventulusd.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/ventulusd.service' → '/usr/lib/systemd/system/ventulusd.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-registry-config.service' → '/usr/lib/systemd/system/mios-registry-config.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-sync-theme.service' → '/usr/lib/systemd/system/mios-sync-theme.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/hermes-worker.service' → '/usr/lib/systemd/system/hermes-worker.service'.
-Created symlink '/etc/systemd/system/graphical.target.wants/mios-owner-password-console.service' → '/usr/lib/systemd/system/mios-owner-password-console.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-role.service' → '/usr/lib/systemd/system/mios-role.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-hermes-browser-worker.service' → '/usr/lib/systemd/system/mios-hermes-browser-worker.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-vpn-killswitch.service' → '/usr/lib/systemd/system/mios-vpn-killswitch.service'.
-Created symlink '/etc/systemd/system/sockets.target.wants/mios-ide-web.socket' → '/usr/lib/systemd/system/mios-ide-web.socket'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-console-theme.service' → '/usr/lib/systemd/system/mios-console-theme.service'.
-Created symlink '/etc/systemd/system/sysinit.target.wants/mios-wsl-early.service' → '/usr/lib/systemd/system/mios-wsl-early.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-copy-build-log.service' → '/usr/lib/systemd/system/mios-copy-build-log.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-fhs-sync.service' → '/usr/lib/systemd/system/mios-fhs-sync.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ledger-sync.service' → '/usr/lib/systemd/system/mios-ledger-sync.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-backup-pgvector.timer' → '/usr/lib/systemd/system/mios-backup-pgvector.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-boot-display-report.service' → '/usr/lib/systemd/system/mios-boot-display-report.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wslg-permissions-fix.service' → '/usr/lib/systemd/system/mios-wslg-permissions-fix.service'.
-Created symlink '/etc/systemd/system/default.target.wants/mios-wslg-permissions-fix.service' → '/usr/lib/systemd/system/mios-wslg-permissions-fix.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-hermes-tail.service' → '/usr/lib/systemd/system/mios-hermes-tail.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-suggestion-refresh.timer' → '/usr/lib/systemd/system/mios-suggestion-refresh.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-firewall.service' → '/usr/lib/systemd/system/mios-firewall.service'.
-Created symlink '/etc/systemd/system/initrd-root-fs.target.wants/mios-verify.service' → '/usr/lib/systemd/system/mios-verify.service'.
-Created symlink '/etc/systemd/system/sockets.target.wants/libvirtd.socket' → '/usr/lib/systemd/system/libvirtd.socket'.
-Created symlink '/etc/systemd/system/sockets.target.wants/libvirtd-ro.socket' → '/usr/lib/systemd/system/libvirtd-ro.socket'.
-Created symlink '/etc/systemd/system/sockets.target.wants/libvirtd-admin.socket' → '/usr/lib/systemd/system/libvirtd-admin.socket'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-cephfs-quota.timer' → '/usr/lib/systemd/system/mios-cephfs-quota.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-cron-director.service' → '/usr/lib/systemd/system/mios-cron-director.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-pstore.service' → '/usr/lib/systemd/system/mios-pstore.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-interop-priority.service' → '/usr/lib/systemd/system/mios-wsl-interop-priority.service'.
-Created symlink '/etc/systemd/system/default.target.wants/mios-wsl-interop-priority.service' → '/usr/lib/systemd/system/mios-wsl-interop-priority.service'.
-Created symlink '/etc/systemd/system/sysinit.target.wants/mios-gpu-detect.service' → '/usr/lib/systemd/system/mios-gpu-detect.service'.
-Created symlink '/etc/systemd/system/graphical.target.wants/mios-hyperv-enhanced.service' → '/usr/lib/systemd/system/mios-hyperv-enhanced.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-hermes-browser.service' → '/usr/lib/systemd/system/mios-hermes-browser.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-ai-firstboot.timer' → '/usr/lib/systemd/system/mios-ai-firstboot.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-luks-enroll.service' → '/usr/lib/systemd/system/mios-luks-enroll.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/nftables.service' → '/usr/lib/systemd/system/nftables.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-compositor.service' → '/usr/lib/systemd/system/mios-compositor.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-cdi-detect.service' → '/usr/lib/systemd/system/mios-cdi-detect.service'.
-Created symlink '/etc/systemd/system/mios-pgvector.service.wants/mios-pgvector-major-upgrade.service' → '/usr/lib/systemd/system/mios-pgvector-major-upgrade.service'.
-Unit /usr/lib/systemd/system/mios-pgvector-major-upgrade.service is added as a dependency to a non-existent unit mios-pgvector.service.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-pgvector-major-upgrade.service' → '/usr/lib/systemd/system/mios-pgvector-major-upgrade.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-pgvector-copy.timer' → '/usr/lib/systemd/system/mios-pgvector-copy.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-mesh-lanes.timer' → '/usr/lib/systemd/system/mios-mesh-lanes.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-libexec-perms.path' → '/usr/lib/systemd/system/mios-libexec-perms.path'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-gpu-intel.service' → '/usr/lib/systemd/system/mios-gpu-intel.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/rasdaemon.service' → '/usr/lib/systemd/system/rasdaemon.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-gpu-amd.service' → '/usr/lib/systemd/system/mios-gpu-amd.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-mcp.service' → '/usr/lib/systemd/system/mios-mcp.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-container-gc.service' → '/usr/lib/systemd/system/mios-container-gc.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-llm-distributed.service' → '/usr/lib/systemd/system/mios-llm-distributed.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-doc-distill.timer' → '/usr/lib/systemd/system/mios-doc-distill.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-self-heal.service' → '/usr/lib/systemd/system/mios-self-heal.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-forgejo-runner-firstboot.service' → '/usr/lib/systemd/system/mios-forgejo-runner-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-oci-delta-apply.service' → '/usr/lib/systemd/system/mios-oci-delta-apply.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-gpu-pv-detect.service' → '/usr/lib/systemd/system/mios-gpu-pv-detect.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-ceph-snap.timer' → '/usr/lib/systemd/system/mios-ceph-snap.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-init.service' → '/usr/lib/systemd/system/mios-wsl-init.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-forge-firstboot.service' → '/usr/lib/systemd/system/mios-forge-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-agent-pipe.service' → '/usr/lib/systemd/system/mios-agent-pipe.service'.
-Created symlink '/etc/systemd/system/sysinit.target.wants/mios-selinux-init.service' → '/usr/lib/systemd/system/mios-selinux-init.service'.
-Created symlink '/etc/systemd/system/sysstat.service.wants/sysstat-rotate.timer' → '/usr/lib/systemd/system/sysstat-rotate.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-registry.service' → '/usr/lib/systemd/system/mios-registry.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-account-sync.service' → '/usr/lib/systemd/system/mios-account-sync.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-owui-accounts.service' → '/usr/lib/systemd/system/mios-owui-accounts.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-people.timer' → '/usr/lib/systemd/system/mios-people.timer'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-credential-apply.timer' → '/usr/lib/systemd/system/mios-credential-apply.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ssh-mesh-identity.service' → '/usr/lib/systemd/system/mios-ssh-mesh-identity.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-ssh-ca.service' → '/usr/lib/systemd/system/mios-ssh-ca.service'.
-Created symlink '/etc/systemd/system/timers.target.wants/mios-shell-session-gc.timer' → '/usr/lib/systemd/system/mios-shell-session-gc.timer'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-hermes-firstboot.service' → '/usr/lib/systemd/system/mios-hermes-firstboot.service'.
-Created symlink '/etc/systemd/system/multi-user.target.wants/mios-wsl-flatpak-export-sync.path' → '/usr/lib/systemd/system/mios-wsl-flatpak-export-sync.path'.
-Created symlink '/etc/systemd/system/default.target.wants/mios-wsl-flatpak-export-sync.path' → '/usr/lib/systemd/system/mios-wsl-flatpak-export-sync.path'.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:26:05Z ===
 Created symlink '/etc/systemd/system/timers.target.wants/mios-podman-ps.timer' → '/usr/lib/systemd/system/mios-podman-ps.timer'.
 Created symlink '/etc/systemd/system/multi-user.target.wants/mios-git-root-init.service' → '/usr/lib/systemd/system/mios-git-root-init.service'.
 Created symlink '/etc/systemd/system/default.target.wants/mios-git-root-init.service' → '/usr/lib/systemd/system/mios-git-root-init.service'.
@@ -299,3 +136,166 @@ Nothing to do.
 [99-postcheck] Validate tmpfiles.d uses /run
 [99-postcheck] OK Tmpfiles.d entries use canonical /run paths
 [99-postcheck] Validate MiOS systemd unit syntax
+[99-postcheck] OK MiOS units lint clean
+[99-postcheck] Validate MiOS tmpfiles.d syntax
+[99-postcheck] OK MiOS tmpfiles.d configs parse clean
+[99-postcheck] Validate UNIFIED-AI-REDIRECTS: no vendor URLs in active config
+[99-postcheck] OK No vendor URLs in active config
+[99-postcheck] Validate UNIFIED-AI-REDIRECTS: no retired :11434 lane in active config
+[99-postcheck] OK No retired :11434 lane in active config
+[99-postcheck] Validate UNIFIED-AI-REDIRECTS: no [agents.*] dispatch target loops to the orchestrator/gateway
+[99-postcheck] orchestrator=: gateway=:8720 agents=6 clean
+[99-postcheck] Validate UNPRIVILEGED-QUADLETS (Law 6, native check_quadlet_privilege): every Quadlet declares User=
+[miosd:drift] Running native drift checks at root: /
+[miosd:drift] [1/1 PASS +0s] check_quadlet_privilege: Quadlet privilege roster: 33 subject(s) examined
+[miosd:drift] Summary: 1/1 | PASS 1 FAIL 0 MISSING 0 SKIP 0 | elapsed 0s | COMPLETE
+[mios-drift-runner] Law 6 UNPRIVILEGED-QUADLETS PASSED
+[99-postcheck] OK UNPRIVILEGED-QUADLETS holds
+[99-postcheck] Validate BOUND-IMAGES (Law 3, native check_bound_images): Quadlet -> bound-images.d/ coverage
+[miosd:drift] Running native drift checks at root: /
+[miosd:drift] [1/1 PASS +0s] check_bound_images: Bound-image coverage: 33 subject(s) examined
+[miosd:drift] Summary: 1/1 | PASS 1 FAIL 0 MISSING 0 SKIP 0 | elapsed 0s | COMPLETE
+[mios-drift-runner] Law 3 BOUND-IMAGES PASSED
+[99-postcheck] OK BOUND-IMAGES holds
+[99-postcheck] Run build-time capability benchmark
+==========================================
+  MiOS Agent-Pipe Benchmark Results
+==========================================
+  k:          1
+  Tasks:      2
+  Trials:     2
+------------------------------------------
+  pass@1:     0.0000
+  pass@k:     0.0000
+  pass^k:     0.0000
+  pass^k_rate: 0.0000
+  throughput: 1450.6072 trials/s
+  avg_wait:   0.0006 s
+==========================================
+[99-postcheck] OK Benchmark harness executed
+[99-postcheck] Validate BARE-SAFE-ENV: system-sync-env
+[99-postcheck] OK BARE-SAFE-ENV: 5/5 keys declared non-bare
+[99-postcheck] OK Install.env render is bare KEY=value, secret-free, and set -u clean
+[99-postcheck] Validate SECRETS-NEVER-IN-ENV: secret-bearing env files are 0600
+[99-postcheck] OK Every secret-bearing env file is mode 0600
+[99-postcheck] SKIP MIOS_BAKE_BOUND_IMAGES=0 (sidecar bake skipped for CI validation build) -- BOUND-IMAGES-RESOLVE
+[99-postcheck] Validate QUADLET-RENDERED: image units carry no unbaked placeholders
+[99-postcheck] OK QUADLET-RENDERED: 0 unrendered units on /
+[99-postcheck] OK PRESET-ENABLE: mios-secret-init.service is enabled
+[99-postcheck] OK Validation successful
+[PASS] 17/21  80% [===================.....] total 00:13:27 stage 00:01:51
+  99-postcheck.sh
+  Stages: PASS 17 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 4
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 17/21  80% [===================.....] total 00:13:27 stage 00:00:00
+  post-libexec-tests
+  Stages: PASS 17 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 4
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+  [FAIL] test_mios_account_sync.py
+      E
+      ======================================================================
+      ERROR: setUpClass (__main__.AccountSyncContainmentTests)
+      ----------------------------------------------------------------------
+      Traceback (most recent call last):
+        File "/tmp/build/usr/libexec/mios/test_mios_account_sync.py", line 62, in setUpClass
+          cls.sync = load_sync()
+                     ~~~~~~~~~^^
+        File "/tmp/build/usr/libexec/mios/test_mios_account_sync.py", line 28, in load_sync
+          loader.exec_module(mod)
+          ~~~~~~~~~~~~~~~~~~^^^^^
+        File "<frozen importlib._bootstrap_external>", line 747, in exec_module
+        File "<frozen importlib._bootstrap_external>", line 880, in get_code
+        File "<frozen importlib._bootstrap_external>", line 926, in get_data
+      FileNotFoundError: [Errno 2] No such file or directory: '/tmp/build/usr/libexec/mios/mios-account-sync'
+      
+      ----------------------------------------------------------------------
+      Ran 0 tests in 0.002s
+      
+      FAILED (errors=1)
+  [ OK ] test_mios_ai_metadata.py
+  [ OK ] test_mios_buildctx.py
+  [FAIL] test_mios_cli_sqlsafety.py
+      Traceback (most recent call last):
+        File "/tmp/build/usr/libexec/mios/test_mios_cli_sqlsafety.py", line 265, in <module>
+          sys.exit(main())
+                   ~~~~^^
+        File "/tmp/build/usr/libexec/mios/test_mios_cli_sqlsafety.py", line 256, in main
+          t_kg()
+          ~~~~^^
+        File "/tmp/build/usr/libexec/mios/test_mios_cli_sqlsafety.py", line 52, in t_kg
+          kg = _load("mios-kg")
+        File "/tmp/build/usr/libexec/mios/test_mios_cli_sqlsafety.py", line 29, in _load
+          loader.exec_module(mod)
+          ~~~~~~~~~~~~~~~~~~^^^^^
+        File "<frozen importlib._bootstrap_external>", line 747, in exec_module
+        File "<frozen importlib._bootstrap_external>", line 880, in get_code
+        File "<frozen importlib._bootstrap_external>", line 926, in get_data
+      FileNotFoundError: [Errno 2] No such file or directory: '/tmp/build/usr/libexec/mios/mios-kg'
+  [FAIL] test_mios_daemon_escalation.py
+      Traceback (most recent call last):
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_escalation.py", line 30, in <module>
+          d = load()
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_escalation.py", line 21, in load
+          loader.exec_module(mod)
+          ~~~~~~~~~~~~~~~~~~^^^^^
+        File "<frozen importlib._bootstrap_external>", line 747, in exec_module
+        File "<frozen importlib._bootstrap_external>", line 880, in get_code
+        File "<frozen importlib._bootstrap_external>", line 926, in get_data
+      FileNotFoundError: [Errno 2] No such file or directory: '/tmp/build/usr/libexec/mios/mios-daemon'
+  [FAIL] test_mios_daemon_heavy_gate.py
+      Traceback (most recent call last):
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_heavy_gate.py", line 128, in <module>
+          sys.exit(main())
+                   ~~~~^^
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_heavy_gate.py", line 76, in main
+          mod = _load("mios-daemon")
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_heavy_gate.py", line 40, in _load
+          loader.exec_module(mod)
+          ~~~~~~~~~~~~~~~~~~^^^^^
+        File "<frozen importlib._bootstrap_external>", line 747, in exec_module
+        File "<frozen importlib._bootstrap_external>", line 880, in get_code
+        File "<frozen importlib._bootstrap_external>", line 926, in get_data
+      FileNotFoundError: [Errno 2] No such file or directory: '/tmp/build/usr/libexec/mios/mios-daemon'
+  [FAIL] test_mios_daemon_launchclaim.py
+      Traceback (most recent call last):
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_launchclaim.py", line 110, in <module>
+          sys.exit(main())
+                   ~~~~^^
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_launchclaim.py", line 49, in main
+          mod = _load("mios-daemon")
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_launchclaim.py", line 43, in _load
+          loader.exec_module(mod)
+          ~~~~~~~~~~~~~~~~~~^^^^^
+        File "<frozen importlib._bootstrap_external>", line 747, in exec_module
+        File "<frozen importlib._bootstrap_external>", line 880, in get_code
+        File "<frozen importlib._bootstrap_external>", line 926, in get_data
+      FileNotFoundError: [Errno 2] No such file or directory: '/tmp/build/usr/libexec/mios/mios-daemon'
+  [FAIL] test_mios_daemon_postcheck.py
+      Traceback (most recent call last):
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_postcheck.py", line 127, in <module>
+          sys.exit(main())
+                   ~~~~^^
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_postcheck.py", line 53, in main
+          mod = _load("mios-daemon")
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_postcheck.py", line 41, in _load
+          loader.exec_module(mod)
+          ~~~~~~~~~~~~~~~~~~^^^^^
+        File "<frozen importlib._bootstrap_external>", line 747, in exec_module
+        File "<frozen importlib._bootstrap_external>", line 880, in get_code
+        File "<frozen importlib._bootstrap_external>", line 926, in get_data
+      FileNotFoundError: [Errno 2] No such file or directory: '/tmp/build/usr/libexec/mios/mios-daemon'
+  [FAIL] test_mios_daemon_refusal.py
+      Traceback (most recent call last):
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_refusal.py", line 118, in <module>
+          sys.exit(main())
+                   ~~~~^^
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_refusal.py", line 49, in main
+          mod = _load("mios-daemon")
+        File "/tmp/build/usr/libexec/mios/test_mios_daemon_refusal.py", line 43, in _load
+          loader.exec_module(mod)
+          ~~~~~~~~~~~~~~~~~~^^^^^
+        File "<frozen importlib._bootstrap_external>", line 747, in exec_module
+        File "<frozen importlib._bootstrap_external>", line 880, in get_code
+        File "<frozen importlib._bootstrap_external>", line 926, in get_data
+      FileNotFoundError: [Errno 2] No such file or directory: '/tmp/build/usr/libexec/mios/mios-daemon'
+  [ OK ] test_mios_find_ranker.py
