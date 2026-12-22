@@ -493,29 +493,28 @@ async fn council(app: &Arc<App>, messages: &Value, mut turn: CouncilTurn, window
         Vec::new()
     };
     let limits = app.part::<CouncilLimits>();
-    let mut members: Vec<Member> = lanes
-        .into_iter()
-        .zip(people)
-        .map(|((name, cfg), (who, label))| {
-            let payload = council_payload(&cfg, &prompt, &read_tools, &limits, &turn);
-            let (app, sink, lane) = (app.clone(), sink.clone(), name.clone());
-            let call = ctx::spawn_owned(async move {
-                let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
-                call_agent_stream(&app, &lane, &cfg, &payload, &headers, sink, false, None).await
-            });
-            Member {
-                name,
-                who,
-                label,
-                started: false,
-                headed: false,
-                closed: false,
-                heard: None,
-                call,
-                result: None,
-            }
-        })
-        .collect();
+    let mut members: Vec<Member> = Vec::with_capacity(lanes.len());
+    for ((name, cfg), (who, label)) in lanes.into_iter().zip(people) {
+        let payload = council_payload(&cfg, &prompt, &read_tools, &limits, &turn);
+        let (app, sink, lane) = (app.clone(), sink.clone(), name.clone());
+        let call = ctx::spawn_owned(async move {
+            let headers = [("Content-Type".to_owned(), "application/json".to_owned())];
+            call_agent_stream(&app, &lane, &cfg, &payload, &headers, sink, false, None).await
+        });
+        members.push(Member {
+            name,
+            who,
+            label,
+            started: false,
+            headed: false,
+            closed: false,
+            heard: None,
+            call,
+            result: None,
+        });
+        // The lanes queue for their hardware in this order. Without a pause the newest task would run first.
+        tokio::task::yield_now().await;
+    }
 
     let mut window = window.unwrap_or_else(|| Window::new(&limits));
     let emit = &turn.emit;
