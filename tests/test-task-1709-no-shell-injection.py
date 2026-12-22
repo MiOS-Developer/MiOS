@@ -1,29 +1,19 @@
 #!/usr/bin/env python3
 """Task 1709: mios-models and mios-v2v-import never pass values through a shell."""
-from unittest import mock
-import importlib.machinery, importlib.util, os, pathlib, re, stat, subprocess, sys, tempfile, unittest
+import os, pathlib, shutil, stat, subprocess, tempfile, tomllib, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "usr/libexec/mios"))  # mios_cli sits beside the tool
-MODELS = ROOT / "usr/libexec/mios/mios-models"
+MIOSD = ROOT / "tools/lib/miosd.sh"
+BUILD_ENV = ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")
 V2V = ROOT / "usr/libexec/mios/mios-v2v-import"
-
-
-def load_models():
-    loader = importlib.machinery.SourceFileLoader("mios_models_t1709", str(MODELS))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
 
 
 class StaticChecks(unittest.TestCase):
     def test_no_shell_constructs(self):
-        for f in (MODELS, V2V):
-            text = f.read_text()
-            self.assertNotRegex(text, r"os\.system\s*\(", f.name)
-            self.assertNotRegex(text, r"shell\s*=\s*True", f.name)
-            self.assertNotRegex(text, r"os\.popen\s*\(", f.name)
+        text = V2V.read_text()
+        self.assertNotRegex(text, r"os\.system\s*\(")
+        self.assertNotRegex(text, r"shell\s*=\s*True")
+        self.assertNotRegex(text, r"os\.popen\s*\(")
 
 
 class V2VLive(unittest.TestCase):
@@ -71,45 +61,39 @@ class V2VLive(unittest.TestCase):
 class ModelsPath(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="t1709m-"))
+        self.addCleanup(shutil.rmtree, self.tmp)
         self.marker = self.tmp / "PWNED"
-        os.environ["MIOS_USER_TOML"] = str(self.tmp / "user.toml")
-        self.m = load_models()
-        self.m.MODELS_DIR = self.tmp / "models"
-        self.m.MODELS_DIR.mkdir()
+        self.user = self.tmp / "user.toml"
+        vendor = self.tmp / "vendor.toml"
+        vendor.write_text("[ai]\n")
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k in BUILD_ENV}
+        self.env.update(MIOS_VENDOR_TOML=str(vendor), MIOS_HOST_TOML=str(self.tmp / "no-host.toml"),
+                        MIOS_USER_TOML=str(self.user), MIOS_VENDOR_TOML_D=str(self.tmp / "no-vendor.d"),
+                        MIOS_HOST_TOML_D=str(self.tmp / "no-host.d"), MIOS_USER_TOML_D=str(self.tmp / "no-user.d"))
 
-    def test_sync_uses_argv_list_without_shell(self):
-        calls = []
-        class R: returncode = 0
-        def fake(*a, **k):
-            calls.append((a, k)); return R()
-        # Redirect the sentinel/firstboot paths into the temp dir so the real
-        # /var/lib/mios state is never touched.
-        tmp = self.tmp
-        class FakePathlib:
-            Path = staticmethod(lambda p: pathlib.Path(tmp) / pathlib.Path(str(p)).name)
-        self.m.pathlib = FakePathlib
-        # Patch through a scoped shim so the global subprocess/os modules are
-        # restored afterwards (other tests rely on the real ones).
-        class FakeSub:
-            run = staticmethod(fake)
-        self.m.subprocess = FakeSub
-        with mock.patch.object(os, "system", lambda *_: self.fail("os.system used")):
-            self.assertEqual(self.m.do_sync(), 0)
-        (args, kw), = calls
-        self.assertIsInstance(args[0], list)
-        self.assertFalse(kw.get("shell"))
+    def models(self, *args):
+        r = subprocess.run([str(MIOSD), "mios-models", *args], env=self.env, capture_output=True, text=True)
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())
+        return r
 
     def test_hostile_names_rejected(self):
         for evil in (f"x; touch {self.marker}", f"$(touch {self.marker})", "../etc/passwd", "a/b", "-x", ".."):
-            self.assertEqual(self.m.do_add(evil, "http://h/x"), 2, evil)
-            self.assertEqual(self.m.do_rm(evil), 2, evil)
+            for args in (("add", evil, "http://h/x"), ("rm", evil)):
+                r = self.models(*args)
+                self.assertEqual(r.returncode, 2, (args, r.stdout, r.stderr))
+                self.assertIn("Invalid model name", r.stdout)
         self.assertFalse(self.marker.exists())
-        self.assertFalse((self.tmp / "user.toml").exists())
+        self.assertFalse(self.user.exists())
 
     def test_hostile_source_cannot_break_toml(self):
-        self.assertEqual(self.m.do_add("ok.gguf", 'http://h/"\nname="evil'), 2)
-        self.assertEqual(self.m.do_add("ok.gguf", f"http://h/$(touch {self.marker})"), 0)
-        self.assertIn("$(touch", (self.tmp / "user.toml").read_text())
+        self.assertEqual(self.models("add", "ok.gguf", 'http://h/"\nname="evil').returncode, 2)
+        self.assertFalse(self.user.exists())
+        source = f"http://h/$(touch {self.marker})"
+        r = self.models("add", "ok.gguf", source)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(tomllib.loads(self.user.read_text())["ai"]["firstboot_models"],
+                         [{"name": "ok.gguf", "source": source}])
         self.assertFalse(self.marker.exists())
 
 

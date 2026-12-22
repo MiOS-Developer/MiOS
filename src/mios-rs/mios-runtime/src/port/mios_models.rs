@@ -305,7 +305,11 @@ fn remove(path: &Path, models: &Path, name: &str) -> Outcome<i32> {
 
 /// Copy each declared GGUF found in `from` into `models`, checked against the declared sha256, else the
 /// mirror's ledger, else recorded as the operator's own word, so first boot needs no network.
-fn cache(from: &Path, models: &Path, declared: &[(String, toml::Value)]) -> Outcome<i32> {
+pub(super) fn cache(
+    from: &Path,
+    models: &Path,
+    declared: &[(String, toml::Value)],
+) -> Outcome<i32> {
     let shown = from.display();
     if !from.is_dir() {
         println!("Error: {shown} is not a valid directory.");
@@ -689,5 +693,11 @@ On disk but not declared ({}):
         assert!(sync(&tool, &sentinel).is_err());
         assert!(!sentinel.exists());
         assert_eq!(sync(Path::new("/bin/false"), &sentinel).unwrap(), 1);
+
+        // A shell would split this path and make the marker.
+        let tool = dir.path().join("fb; touch PWNED $(touch PWNED)");
+        std::os::unix::fs::symlink("/bin/true", &tool).unwrap();
+        assert_eq!(sync(&tool, &sentinel).unwrap(), 0);
+        assert!(!Path::new("PWNED").exists());
     }
 }
