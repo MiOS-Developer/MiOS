@@ -3,6 +3,7 @@
 use crate::{
     access::{authn::check_inbound_principal, policy::match_user_cfg},
     app::{App, Part},
+    auth::unquote,
     context::grounding::get_client_env,
     ctx,
     federation::{
@@ -36,8 +37,8 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    extract::{Query, State},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -45,7 +46,7 @@ use axum::{
 use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
 use futures_util::{future::BoxFuture, StreamExt};
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, convert::Infallible, future::Future, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, convert::Infallible, future::Future, sync::Arc};
 use tokio::sync::Mutex;
 
 /// What to do with an incoming message whose signed principal is missing or wrong.
@@ -473,8 +474,42 @@ fn unauthorized() -> Response {
 /// The body as JSON, of any size, as the Python reads it.
 async fn json_body(body: Body) -> Option<Value> {
     let bytes = axum::body::to_bytes(body, usize::MAX).await.ok()?;
-    // A byte order mark is allowed, as Python's reader has it.
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+    serde_json::from_slice(&as_utf8(&bytes)?).ok()
+}
+
+/// JSON text as UTF-8 without a byte order mark. Python's reader also takes UTF-16 and UTF-32, which
+/// it tells by their mark or by where the first characters have zero bytes.
+fn as_utf8(raw: &[u8]) -> Option<Cow<'_, [u8]>> {
+    let zero = |at: usize| raw.get(at) == Some(&0);
+    let (width, big) = match raw {
+        [0, 0, 0xfe, 0xff, ..] => (4, true),
+        [0xff, 0xfe, 0, 0, ..] => (4, false),
+        [0xfe, 0xff, ..] => (2, true),
+        [0xff, 0xfe, ..] => (2, false),
+        [0xef, 0xbb, 0xbf, text @ ..] => return Some(text.into()),
+        [_, _, _, _, ..] if zero(0) => (if zero(1) { 4 } else { 2 }, true),
+        [_, _, _, _, ..] if zero(1) => (if zero(2) && zero(3) { 4 } else { 2 }, false),
+        _ => return Some(raw.into()),
+    };
+    if raw.len() % width != 0 {
+        return None;
+    }
+    let units = raw.chunks(width).map(|unit| {
+        let add = |sum: u32, byte: &u8| sum << 8 | u32::from(*byte);
+        if big {
+            unit.iter().fold(0, add)
+        } else {
+            unit.iter().rev().fold(0, add)
+        }
+    });
+    let text: String = if width == 4 {
+        units.map(char::from_u32).collect::<Option<_>>()?
+    } else {
+        let read: Result<_, _> = char::decode_utf16(units.map(|unit| unit as u16)).collect();
+        read.ok()?
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    Some(text.as_bytes().to_vec().into())
 }
 
 /// Work that goes on when the caller hangs up, so that a task does not stay in the working state.
@@ -608,12 +643,20 @@ async fn skill_directory(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 /// The messages stay empty: server.py hands this route a note store that nothing fills.
-async fn context(State(app): State<Arc<App>>, Path(context_id): Path<String>) -> Json<Value> {
+async fn context(State(app): State<Arc<App>>, uri: Uri) -> Response {
+    // Not axum's Path, which refuses bytes that are not UTF-8.
+    let context_id = unquote(uri.path().rsplit('/').next().unwrap_or_default(), false);
+    if context_id.contains('/') {
+        // The Python looks its routes up by the decoded path, where this is two segments.
+        let why = json!({"detail": "Not Found"});
+        return (StatusCode::NOT_FOUND, Json(why)).into_response();
+    }
     Json(json!({
         "contextId": context_id,
         "protocolVersion": app.part::<A2a>().protocol_version,
         "messages": [],
     }))
+    .into_response()
 }
 
 async fn peers_reload(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -1015,6 +1058,38 @@ mod tests {
         let shared = r#"{"contextId":"a b","protocolVersion":"1.0","messages":[]}"#;
         for path in ["/a2a/contexts/a%20b", "/v1/contexts/a%20b"] {
             assert_eq!(get(&app, path).await, (200, shared.to_owned()));
+        }
+        let odd = r#"{"contextId":"@%zz","protocolVersion":"1.0","messages":[]}"#;
+        let odd = odd.replace('@', "\u{fffd}");
+        assert_eq!(get(&app, "/a2a/contexts/%ff%zz").await, (200, odd));
+        let split = (404, r#"{"detail":"Not Found"}"#.to_owned());
+        assert_eq!(get(&app, "/v1/contexts/a%2Fb").await, split);
+    }
+
+    #[test]
+    fn json_is_read_in_every_unicode_encoding() {
+        let text = r#"{"é":"😀"}"#;
+        for mark in ["", "\u{feff}"] {
+            let marked = format!("{mark}{text}");
+            let two = || marked.encode_utf16();
+            let four = || marked.chars().map(u32::from);
+            for sent in [
+                two().flat_map(u16::to_le_bytes).collect::<Vec<u8>>(),
+                two().flat_map(u16::to_be_bytes).collect(),
+                four().flat_map(u32::to_le_bytes).collect(),
+                four().flat_map(u32::to_be_bytes).collect(),
+                marked.clone().into_bytes(),
+            ] {
+                let read = as_utf8(&sent);
+                assert_eq!(read.as_deref(), Some(text.as_bytes()), "{sent:x?}");
+            }
+        }
+        for damaged in [
+            &b"\xff\xfe{\0}"[..],
+            b"\xff\xfe\x00\xd8",
+            b"\0\0\0{\0\x11\0\0",
+        ] {
+            assert_eq!(as_utf8(damaged), None, "{damaged:x?}");
         }
     }
 

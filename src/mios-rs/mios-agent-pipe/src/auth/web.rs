@@ -86,7 +86,7 @@ pub(super) fn quote_cookie(value: &str) -> String {
 }
 
 /// Undoes percent-encoding, in a form also "+" for a space.
-pub(super) fn unquote(text: &str, form: bool) -> String {
+pub(crate) fn unquote(text: &str, form: bool) -> String {
     let (mut bytes, mut rest) = (Vec::new(), text.as_bytes());
     while let [first, after @ ..] = rest {
         rest = after;
