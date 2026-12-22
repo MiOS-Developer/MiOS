@@ -712,4 +712,34 @@ mod tests {
         lane.join().unwrap();
         assert!(ingest(client, &url, &["/nonexistent".into()], 700).is_err());
     }
+
+    #[test]
+    fn from_test_pstore_crash_py() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("pstore");
+        fs::create_dir(&source).unwrap();
+        for (flags, kept, archived) in [
+            ("--extract --purge --dry-run", 1, 0),
+            ("--extract --json", 1, 1),
+            ("--extract --purge --json", 0, 1),
+            ("--extract --purge", 0, 1),
+        ] {
+            fs::write(source.join("dmesg-ramoops-0"), PANIC).unwrap();
+            let archive_dir = tempfile::tempdir_in(root.path()).unwrap();
+            let mut args = vec![
+                format!("--pstore-dir={}", source.display()),
+                "--archive-dir".into(),
+                archive_dir.path().display().to_string(),
+            ];
+            args.extend(flags.split(' ').map(str::to_owned));
+            assert_eq!(pstore(&args), 0, "{flags}");
+            assert_eq!(fs::read_dir(&source).unwrap().count(), kept, "{flags}");
+            let names: Vec<_> = fs::read_dir(archive_dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            assert_eq!(names.len(), archived, "{flags}");
+            assert!(names.iter().all(|name| name.ends_with("-dmesg-ramoops-0")));
+        }
+    }
 }
