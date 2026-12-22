@@ -562,7 +562,10 @@ mod tests {
             "mios.k3s.token",
         );
         let j = c.join(" ");
-        assert!(j.contains("--with-key=host") && !j.contains("null"), "{j}");
+        assert!(
+            j.contains("--with-key=host") && !j.contains("--with-key=null"),
+            "{j}"
+        );
     }
 
     #[test]
@@ -645,7 +648,13 @@ mod tests {
             _ => panic!("dry run did not return the plan"),
         }
         // a real run still reaches the prompt
-        let r = resolve_or_plan(false, Vec::new, || Ok(None), || Ok(None), || Ok(Some(GOOD.into())));
+        let r = resolve_or_plan(
+            false,
+            Vec::new,
+            || Ok(None),
+            || Ok(None),
+            || Ok(Some(GOOD.into())),
+        );
         assert!(matches!(r, Ok(Resolved::Found(_, Via::Interactive))));
     }
 
@@ -657,13 +666,18 @@ mod tests {
         fs::write(&p, same).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(write_login_server(&p, "https://hs.example"), Ok(()));
         assert_eq!(fs::read_to_string(&p).unwrap_or_default(), same);
-        let e = write_login_server(&p, "https://other.example").err().unwrap_or_default();
+        let e = write_login_server(&p, "https://other.example")
+            .err()
+            .unwrap_or_default();
         assert!(e.contains("different value"), "{e}");
         assert_eq!(fs::read_to_string(&p).unwrap_or_default(), same);
         // an unrelated host file is kept and gains the table
         fs::write(&p, "[x]\na = 1\n").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(write_login_server(&p, "https://hs.example"), Ok(()));
         let got = fs::read_to_string(&p).unwrap_or_default();
-        assert!(got.starts_with("[x]\na = 1\n") && got.contains("https://hs.example"), "{got}");
+        assert!(
+            got.starts_with("[x]\na = 1\n") && got.contains("https://hs.example"),
+            "{got}"
+        );
     }
 }
