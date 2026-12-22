@@ -38,7 +38,13 @@ fn main(args: &[String]) -> i32 {
         (Some(flag @ ("--check-fixture" | "--write-fixture")), Some(root), None)
             if !root.is_empty() && !root.starts_with('-') =>
         {
-            fixture(&Path::new(root).join(GOLDEN), flag == "--write-fixture")
+            vendor().and_then(|data| {
+                fixture(
+                    &data,
+                    &Path::new(root).join(GOLDEN),
+                    flag == "--write-fixture",
+                )
+            })
         }
         _ => {
             eprintln!("{USAGE}\ngpu_terminal.py: error: expected one option with its ROOT");
@@ -51,8 +57,8 @@ fn main(args: &[String]) -> i32 {
     })
 }
 
-fn fixture(path: &Path, write: bool) -> Outcome<i32> {
-    let text = render(&vendor()?)?;
+fn fixture(data: &Value, path: &Path, write: bool) -> Outcome<i32> {
+    let text = render(data)?;
     if write {
         write_atomic(path, &text).map_err(|error| format!("{}: {error}", path.display()))?;
     } else if let Some(drift) = diff(path, &text)? {
@@ -353,5 +359,62 @@ white = "#FFFFFF"
         write_atomic(&path, RENDERED).unwrap();
         assert_eq!(mode(), 0o600);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn from_test_gpu_terminal_py() {
+        let root = tempfile::tempdir().unwrap();
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let merged = |user: &str| {
+            let own = root.path().join("user.toml");
+            fs::write(&own, user).unwrap();
+            layers::merge_layer_files(&[Path::new(vendor), &own]).unwrap()
+        };
+        let shipped = merged("");
+        let size = number(&shipped, "theme.font.size", None).unwrap();
+        let opacity = number(&shipped, "theme.opacity", Some(50.0)).unwrap() / 100.0;
+        let family = at(&shipped, "theme.font.family");
+        for (user, padding) in [
+            ("", None),
+            (
+                "[theme]\npadding = '3'\n[theme.edge]\nwm_gaps_outer_px = 7",
+                Some((3, 3)),
+            ),
+            ("[theme]\npadding = '4, 2'", Some((4, 2))),
+        ] {
+            let text = render(&merged(user)).unwrap();
+            let config: Value = toml::from_str(&text).unwrap();
+            let is = |key: &str, value: Value| assert_eq!(at(&config, key), Some(&value), "{key}");
+            assert!(text.contains(&format!("\nopacity = {opacity:.2}\n")));
+            assert_eq!(at(&config, "font.normal.family"), family);
+            is("font.size", Value::Float(size));
+            is("window.dynamic_padding", Value::Boolean(false));
+            if let Some((x, y)) = padding {
+                is("window.padding.x", Value::Integer(x));
+                is("window.padding.y", Value::Integer(y));
+            }
+        }
+
+        let path = root.path().join(GOLDEN);
+        assert_eq!(fixture(&shipped, &path, false).unwrap(), 1, "missing");
+        assert_eq!(fixture(&shipped, &path, true).unwrap(), 0);
+        assert_eq!(fixture(&shipped, &path, false).unwrap(), 0);
+        let text = fs::read_to_string(&path).unwrap();
+        let edited = text.replace("dynamic_padding = false", "dynamic_padding = true");
+        fs::write(&path, &edited).unwrap();
+        assert_eq!(fixture(&shipped, &path, false).unwrap(), 1, "edited");
+        let uneven = merged("[theme]\npadding = '1, 2, 3, 4'\nscrollbar_state = 'hidden'");
+        for write in [false, true] {
+            let error = fixture(&uneven, &path, write).unwrap_err().to_string();
+            assert!(error.starts_with("alacritty: asymmetric [theme].padding '1, 2, 3, 4'"));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+        // Fails whatever the vendor tier holds.
+        let refused = ["--write-fixture".to_owned(), "/dev/null".to_owned()];
+        assert_eq!(main(&refused), 1);
     }
 }
