@@ -1097,6 +1097,7 @@ mod tests {
         assert_eq!(windows[..3], [WSL_TAILSCALE, "ssh", to]);
         assert_eq!(windows[9..12], ["-F", "NUL", "-oGlobalKnownHostsFile=NUL"]);
         let plain = ssh_command("/usr/bin/ssh", 8100, "user@node", None).unwrap();
+        assert_eq!(plain[..3], ["/usr/bin/ssh", "-T", "-oBatchMode=yes"]);
         assert_eq!(plain[7..], ["-p", "8100", "user@node", REMOTE]);
         let refused = |port, to: &str, status: Value| {
             let built = ssh_command(TAILSCALE, port, to, Some(status.clone()));
@@ -1212,19 +1213,41 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let (a, b, c) = ("head-a-11111111", "head-b-22222222", "head-c-33333333");
-        for (script, expected) in [
-            ("echo head-b-12345678", Ok("head-b-12345678")),
-            ("echo head-other-12345678", Err("unexpected peer identity")),
-            ("exit 75", Err("the peer has no live workspace head")),
+        let none = "the peer has no live workspace head";
+        let hidden = "native workspace peer authorization or head resolution failed";
+        // Status 75 alone means the peer has no head yet; any other failure must end the wait.
+        for (script, native, expected, no_head) in [
+            ("echo head-b-12345678", true, Ok("head-b-12345678"), false),
             (
-                "echo private >&2; exit 255",
-                Err("native workspace peer authorization or head resolution failed"),
+                "echo head-other-12345678",
+                true,
+                Err("unexpected peer identity"),
+                false,
+            ),
+            ("exit 75", true, Err(none), true),
+            ("exit 75", false, Err(none), true),
+            ("exit 1", true, Err(hidden), false),
+            (
+                "exit 1",
+                false,
+                Err("workspace peer head resolution failed: status 1"),
+                false,
+            ),
+            ("echo private >&2; exit 255", true, Err(hidden), false),
+            (
+                "exit 255",
+                false,
+                Err("workspace peer head resolution failed: status 255"),
+                false,
             ),
         ] {
             let command = ["sh", "-c", script].map(String::from);
-            let found = resolve_remote(&command, b, true).map_err(|e| e.to_string());
+            let found = resolve_remote(&command, b, native);
+            let missing = matches!(&found, Err(error) if error.is::<HeadMissing>());
+            assert_eq!(missing, no_head, "{script} native={native}");
+            let found = found.map_err(|e| e.to_string());
             let expected = expected.map(String::from).map_err(String::from);
-            assert_eq!(found, expected, "{script}");
+            assert_eq!(found, expected, "{script} native={native}");
         }
 
         let missing = || resolve(a, root).unwrap_err().is::<HeadMissing>();
@@ -1297,18 +1320,5 @@ mod tests {
         assert_eq!(read_json(&record).unwrap()["members"], json!({b: "head"}));
         assert_eq!(endpoint.targets, [b]);
         assert_eq!(mode(&record), 0o600);
-    }
-
-    #[test]
-    fn from_test_workspace_peer() {
-        // 75 alone means the peer has no head yet; any other failure must end the wait.
-        for (code, native) in [(75, true), (75, false), (1, true), (1, false), (255, false)] {
-            let command = ["sh", "-c", &format!("exit {code}")].map(String::from);
-            let error = resolve_remote(&command, "head-test-01234567", native).unwrap_err();
-            let missing = error.is::<HeadMissing>();
-            assert_eq!(missing, code == NO_HEAD, "{code} {native}");
-        }
-        let plain = ssh_command("/usr/bin/ssh", 8100, "user@node", None).unwrap();
-        assert_eq!(plain[..3], ["/usr/bin/ssh", "-T", "-oBatchMode=yes"]);
     }
 }

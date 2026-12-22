@@ -664,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn arguments_read_as_the_python_read_them() {
+    fn arguments_and_the_query_limit_read_as_the_python_read_them() {
         for (argv, expected) in [
             (
                 &["--js", "-q w", "--top=2", "--collection", "MiOS Docs"][..],
@@ -700,6 +700,14 @@ mod tests {
         ] {
             assert_eq!(parsed(argv).err().as_deref(), Some(why), "{argv:?}");
         }
+        for (set, want) in [
+            (None, 4000),
+            (Some("120"), 120),
+            (Some("x"), 4000),
+            (Some("0"), 1),
+        ] {
+            assert_eq!(longest(set.map(str::to_owned)), want, "{set:?}");
+        }
     }
 
     #[test]
@@ -708,16 +716,18 @@ mod tests {
         let found = r#"{"documents":[["  a\nb ","third","no meta"]],
             "metadatas":[[{"source":"s.md"},{"source":"","file_id":"f"}]],"distances":[[0.1234567,1]]}"#;
         let long = "é".repeat(500);
-        let replies: [(u16, &str); 5] = [
+        let replies: [(u16, &str); 6] = [
             (200, known),
             (200, found),
             (500, long.as_str()),
             (200, "<html>"),
             (200, "[1]"),
+            (200, "{}"),
         ];
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let args = parsed(&["hello", "--threshold", "0.25"]).unwrap();
+        let wordy = parsed(&["x".repeat(10000).as_str()]).unwrap();
         let (reply, failed, sent) = std::thread::scope(|scope| {
             let ui = scope.spawn(|| {
                 replies.map(|(status, body)| {
@@ -743,6 +753,7 @@ mod tests {
             let ask = || query(&url, "tok", &[text("c1")], &args);
             let reply = ask().unwrap();
             let failed = [ask(), ask(), ask()].map(Result::unwrap_err);
+            query(&url, "tok", &[], &wordy).unwrap();
             (reply, failed, ui.join().unwrap())
         });
         assert_eq!(
@@ -752,6 +763,7 @@ mod tests {
                 r#"POST /api/v1/retrieval/query/collection Bearer tok {"collection_names": ["c1"], "query": "hello", "k": 5, "r": 0.25}"#
             ]
         );
+        assert!(sent[5].contains(&format!(r#""query": "{}""#, "x".repeat(4000))));
         assert_eq!(
             Json::List(hits(&reply, 5)).dumps(false, true),
             r#"[{"score": 0.877, "source": "s.md", "snippet": "a\nb"}, {"score": 0.0, "source": "f", "snippet": "third"}, {"score": null, "source": "(unknown)", "snippet": "no meta"}]"#
@@ -765,20 +777,5 @@ mod tests {
         assert_eq!(failed[0], (text("http 500"), "é".repeat(400)));
         assert!(plain(&failed[1].0).starts_with("Expecting value"));
         assert!(plain(&failed[2].0).contains("object"));
-    }
-
-    #[test]
-    fn from_test_owui_live_tools() {
-        for (set, want) in [
-            (None, 4000),
-            (Some("120"), 120),
-            (Some("x"), 4000),
-            (Some("0"), 1),
-        ] {
-            assert_eq!(longest(set.map(str::to_owned)), want, "{set:?}");
-        }
-        let args = parsed(&["x".repeat(10000).as_str()]).unwrap();
-        let (_, sent) = with_ui(&[(200, "{}")], |url| query(url, "tok", &[], &args));
-        assert!(sent[0].contains(&format!(r#""query": "{}""#, "x".repeat(4000))));
     }
 }
