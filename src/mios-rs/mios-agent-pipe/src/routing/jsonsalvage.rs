@@ -1,8 +1,8 @@
 // AI-hint: Reads the JSON object out of a small model's answer, repairing the usual mistakes (comments, trailing commas, missing brackets).
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/jsonsalvage.py
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{map::Entry, Map, Value};
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
@@ -17,6 +17,7 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         (Some(open), Some(close)) if open < close => &content[open..=close],
         _ => content,
     };
+    let base = &paired(base);
     let known = fields(base);
     let Some(mut object) = object(base).or_else(|| repaired(base)) else {
         return (!known.is_empty()).then_some(Value::Object(known));
@@ -27,6 +28,22 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         }
     }
     Some(Value::Object(object))
+}
+
+/// `text` with U+FFFD for each half of a surrogate pair standing alone. A Rust string cannot hold one, and refusing it would
+/// lose the whole field, so that a tool ran on its default instead.
+fn paired(text: &str) -> Cow<'_, str> {
+    static HALVES: LazyLock<Regex> = LazyLock::new(|| {
+        regex(
+            r"(\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2})|\\u[dD][89a-fA-F][[:xdigit:]]{2}",
+        )
+    });
+    HALVES.replace_all(text, |found: &Captures| {
+        found
+            .get(1)
+            .map_or(r"\ufffd", |kept| kept.as_str())
+            .to_owned()
+    })
 }
 
 fn object(text: &str) -> Option<Map<String, Value>> {
@@ -133,7 +150,7 @@ mod tests {
     use super::*;
 
     /// Each answer with what the Python gives for it, as JSON.
-    const CASES: [(&str, &str); 31] = [
+    const CASES: [(&str, &str); 32] = [
         (
             "{\"a\": [[1]], \"b\": [\"x\", \"\\u00\u{2028}e9\"]}",
             r#"{"a": [[1]], "b": ["x"]}"#,
@@ -147,6 +164,10 @@ mod tests {
             r#"{"a": 1, "b": "two", "c": true, "d": null}"#,
         ),
         (r#"{}"#, r#"{}"#),
+        (
+            r#"{"a": "/x\ud800b", "b": "\ud83d\ude00 \uDE00", "c": "\\ud800"}"#,
+            r#"{"a": "/x\ufffdb", "b": "\ud83d\ude00 \ufffd", "c": "\\ud800"}"#,
+        ),
         (r#"{"a": {"b": 9}, "b": 1}"#, r#"{"a": {"b": 9}, "b": 1}"#),
         (r#"{"a": {"x": 1}}"#, r#"{"a": {"x": 1}, "x": 1}"#),
         (r#"{"a": 1, "a": 2}"#, r#"{"a": 2}"#),
