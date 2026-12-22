@@ -64,7 +64,7 @@ pub mod iommu_parser;
 pub mod iso_generate;
 pub mod lfs_pull;
 pub mod libei_input;
-pub mod liveiso;
+pub mod mios_rechunk;
 pub mod livepatch_mgr;
 pub mod lockdown_probe;
 pub mod log_archiver;
@@ -355,7 +355,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     iso_generate::TOOLS,
     lfs_pull::TOOLS,
     libei_input::TOOLS,
-    liveiso::TOOLS,
+    mios_rechunk::TOOLS,
     livepatch_mgr::TOOLS,
     lockdown_probe::TOOLS,
     log_archiver::TOOLS,

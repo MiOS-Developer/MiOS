@@ -10,6 +10,7 @@ mios-resolver = { path = "../../../tools/native/mios-resolver" }
 base64 = "0.22"
 bcrypt = "0.17"
 chrono.workspace = true
+ed25519-dalek = { version = "2.1", features = ["pem"] }
 hmac = "0.12"
 libc.workspace = true
 # No TLS here: `support::http` sends https through curl, so the static musl binary carries no C crypto.
