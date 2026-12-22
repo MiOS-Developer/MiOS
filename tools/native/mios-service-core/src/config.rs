@@ -39,7 +39,7 @@ pub fn validate_no_cloud_endpoints(url: &str) -> Result<(), ConfigError> {
 /// The merged layered SSOT, through the resolver.
 fn merged() -> Result<toml::Value, ConfigError> {
     mios_resolver::resolve_merged(None, false).map_err(|e| match e {
-        mios_resolver::error::ResolverError::LayerParse { .. } => {
+        mios_resolver::error::ResolverError::Located(_) => {
             ConfigError::ParseError(e.to_string())
         }
         other => ConfigError::NotFound(other.to_string()),
