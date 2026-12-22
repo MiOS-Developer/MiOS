@@ -141,7 +141,7 @@ fn cookie_user(token: &str) -> Option<String> {
 }
 
 /// The last cookie of this name.
-fn cookie(request: &Parts, name: &str) -> Option<String> {
+pub(super) fn cookie(request: &Parts, name: &str) -> Option<String> {
     let lines = request.headers.get_all(COOKIE).iter();
     let lines: Vec<_> = lines.map(portal_person::latin1).collect();
     let mut pairs = lines

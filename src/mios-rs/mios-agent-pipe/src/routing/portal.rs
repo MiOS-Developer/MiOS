@@ -17,11 +17,9 @@ use axum::{
         FromRequestParts, Path as UrlPath, Request, State,
     },
     http::{
-        header::{
-            ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE,
-        },
+        header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOKIE},
         request::Parts,
-        HeaderMap, StatusCode,
+        StatusCode,
     },
     response::{IntoResponse, Response},
     routing::{get, on, post, MethodFilter},
@@ -487,20 +485,10 @@ pub fn portal_token_ok(app: &Arc<App>, token: Option<&str>) -> bool {
         .is_some_and(|expires| expires > py::now() as i64)
 }
 
-/// The value of a cookie, the last one of that name.
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let all = headers.get(COOKIE)?;
-    String::from_utf8_lossy(all.as_bytes())
-        .rsplit(';')
-        .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| key.trim() == name)
-        .map(|(_, value)| value.trim().trim_matches('"').to_owned())
-}
-
 /// Signed in by the gate in front of the server, or by the Portal's own cookie.
 fn cookie_ok(app: &Arc<App>, request: &Parts) -> bool {
     auth::scope(request).signed_in
-        || portal_token_ok(app, cookie(&request.headers, PORTAL_COOKIE).as_deref())
+        || portal_token_ok(app, portal_term::cookie(request, PORTAL_COOKIE).as_deref())
 }
 
 /// Whether this request or websocket is signed in; reads its headers and its `auth::Scope`.
@@ -561,7 +549,18 @@ fn html(text: String, cache: &'static str) -> Response {
 
 /// FastAPI's answer to a parameter that is no whole number.
 fn whole_number(text: &str, place: &str, name: &str) -> Result<i64, Box<Response>> {
-    py::int(&Value::String(text.to_owned())).ok_or_else(|| {
+    // "80.0" is a whole number too.
+    let whole = match text.trim().split_once('.') {
+        Some((whole, zeros))
+            if whole.ends_with(|c: char| c.is_ascii_digit())
+                && !zeros.is_empty()
+                && zeros.bytes().all(|b| b == b'0') =>
+        {
+            whole
+        }
+        _ => text,
+    };
+    py::int(&Value::String(whole.to_owned())).ok_or_else(|| {
         let why = "Input should be a valid integer, unable to parse string as an integer";
         Box::new(answer(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1246,7 +1245,7 @@ async fn terminal_socket_route(
                 }
                 match connect.await {
                     Ok(upstream) => {
-                        portal_proxy::bridge_ws(&app, browser, upstream, true, false).await;
+                        portal_proxy::bridge_ws(browser, upstream, true, false).await;
                     }
                     Err(why) => {
                         crate::warning!(
@@ -1291,17 +1290,20 @@ async fn proxy_root(
 /// /portal/proxy/{port}/{path}, HTTP and websocket.
 async fn proxy(app: Arc<App>, port: String, path: String, request: Request) -> Response {
     let (mut parts, body) = request.into_parts();
+    // No part of a route is empty or has a line break.
+    let found = !port.is_empty() && !path.contains('\n');
     let port = whole_number(&port, "path", "port");
     let services = app.part::<PortalServices>();
     if let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &app).await {
         return match port {
-            Ok(port) if websocket_authed(&app, &parts) => {
-                portal_proxy::proxy_ws(&app, upgrade, &parts, port, &path, &services.0)
+            Ok(port) if found && websocket_authed(&app, &parts) => {
+                portal_proxy::proxy_ws(upgrade, &parts, port, &path, &services.0)
             }
             _ => StatusCode::FORBIDDEN.into_response(),
         };
     }
     match port {
+        _ if !found => answer(StatusCode::NOT_FOUND, json!({"detail": "Not Found"})),
         Err(refused) => *refused,
         Ok(_) if !portal_authed(&app, &parts) => login_needed(),
         Ok(port) => {

@@ -551,7 +551,7 @@ mod tests {
         async fn post(&self, body: &str, read_only: bool) -> (u16, String) {
             let mut request =
                 http::Request::new("POST", format!("{}/v1/chat/completions", self.at))
-                    .body(body)
+                    .body(body.to_owned())
                     .timeout(20.0);
             if read_only {
                 request = request.header("x-mios-read-only", "0");

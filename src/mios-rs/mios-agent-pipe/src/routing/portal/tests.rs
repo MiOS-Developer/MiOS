@@ -198,6 +198,24 @@ async fn nothing_private_opens_without_a_sign_in() {
         place(&ask(&app, "/portal/proxy/9302", &own, "").await),
         (307, "/portal/proxy/9302/")
     );
+    assert_eq!(
+        place(&ask(&app, "/portal/proxy/9302.0", &own, "").await),
+        (307, "/portal/proxy/9302/")
+    );
+    // The last cookie of a name counts, in whichever Cookie header it is.
+    let good = format!("mios_portal={}", portal_make_token(&app, "op", None));
+    for (cookies, status) in [
+        ([good.as_str(), "mios_portal=x"], 401),
+        (["mios_portal=x", &good], 404),
+    ] {
+        let own = cookies.map(|cookie| ("cookie", cookie));
+        let answer = ask(&app, "/portal/proxy/1/x", &own, "").await;
+        assert_eq!(answer.status(), status);
+    }
+    for path in ["/portal/proxy//x", "/portal/proxy/9302/a%0Ab"] {
+        let nothing = ask(&app, path, &own, "").await;
+        assert_eq!(text(nothing).await, r#"{"detail":"Not Found"}"#, "{path}");
+    }
     assert_eq!(place(&ask(&app, "/login?e=1", &own, "").await), (303, "/"));
     for path in ["/portal/terminal/9302", "/portal/service/1"] {
         assert_eq!(ask(&app, path, &own, "").await.status(), 404, "{path}");

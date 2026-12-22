@@ -917,7 +917,7 @@ mod tests {
         let (at, serving) = portal(dir.path()).await;
         let mut upload = crate::http::Request::new("PUT", format!("http://{at}/echo?a=%20b&c"));
         upload = upload.header("cookie", "mios_portal=SECRET");
-        upload.body = vec![7; 3 << 20];
+        upload.body = vec![7; 3 << 20].into();
         let reply = upload.send().await.unwrap();
         assert_eq!((reply.status, reply.header("x-theirs")), (418, Some("1")));
         assert_eq!(reply.header("te"), None);
