@@ -87,11 +87,19 @@ fn scratch(prefix: &str) -> Res<tempfile::TempDir> {
 /// Save URL to DESTINATION; STALL seconds without data end it.
 fn fetch(url: &str, destination: &Path, stall: &str) -> Res<()> {
     let mut curl = Command::new("curl");
-    curl.args(["-q", "-fsSL", "-A", "MiOS-build", "--max-redirs", "10"])
-        .args(["--proto-redir", "=http,https", "--connect-timeout", stall])
-        .args(["--speed-limit", "1", "--speed-time", stall, "--url", url])
-        .arg("-o")
-        .arg(destination);
+    curl.args([
+        "-q",
+        "-g",
+        "-fsSL",
+        "-A",
+        "MiOS-build",
+        "--max-redirs",
+        "10",
+    ])
+    .args(["--proto-redir", "=http,https", "--connect-timeout", stall])
+    .args(["--speed-limit", "1", "--speed-time", stall, "--url", url])
+    .arg("-o")
+    .arg(destination);
     let done = near(Path::new("curl"), curl.output())?;
     if !done.status.success() {
         return fail(format!("{url}: {}", text(&done.stderr).trim()));
@@ -181,20 +189,30 @@ struct Member {
     link: String,
 }
 
+/// An archive's own name for a log line: control characters cannot reach the terminal.
+fn printable(name: &str) -> String {
+    name.chars()
+        .map(|ch| match ch.is_control() {
+            true => ch.escape_default().to_string(),
+            false => ch.into(),
+        })
+        .collect()
+}
 fn c_text(bytes: &[u8]) -> String {
     text(bytes.split(|b| *b == 0).next().unwrap_or_default())
 }
-fn number(field: &[u8]) -> Option<u64> {
-    if field[0] == 0o200 {
-        let high = field.len().saturating_sub(8).max(1);
-        return field[1..high]
+fn number(field: &[u8]) -> Option<i64> {
+    // A first byte of 0o200 or 0o377 starts a big-endian two's complement number.
+    if matches!(field[0], 0o200 | 0o377) {
+        let sign = if field[0] == 0o377 { -1i128 } else { 0 };
+        let value = field[1..]
             .iter()
-            .all(|b| *b == 0)
-            .then(|| field[high..].iter().fold(0, |n, b| n << 8 | u64::from(*b)));
+            .fold(sign, |n, b| n.saturating_mul(256) + i128::from(*b));
+        return value.try_into().ok();
     }
     match c_text(field).trim() {
         "" => Some(0),
-        digits => u64::from_str_radix(digits, 8).ok(),
+        digits => i64::from_str_radix(digits, 8).ok(),
     }
 }
 /// The header block at AT, or why there is none; an all-zero block is the archive's end.
@@ -211,7 +229,7 @@ fn header(file: &File, at: u64, follows: bool) -> Res<Result<Member, &'static st
     let unsigned: i64 = 256 + counted().map(|b| i64::from(*b)).sum::<i64>();
     let signed: i64 = 256 + counted().map(|b| i64::from(*b as i8)).sum::<i64>();
     let parsed = || {
-        let sum = number(&block[148..156])? as i64;
+        let sum = number(&block[148..156])?;
         let mut name = c_text(&block[..100]);
         let mut kind = block[156];
         if kind == 0 && name.ends_with('/') && !follows {
@@ -226,7 +244,7 @@ fn header(file: &File, at: u64, follows: bool) -> Res<Result<Member, &'static st
             kind: if matches!(kind, 0 | b'7') { b'0' } else { kind },
             mode: number(&block[100..108])? as u32,
             mtime: number(&block[136..148])? as f64,
-            size: number(&block[124..136])?,
+            size: number(&block[124..136])?.try_into().ok()?,
             offset: at + 512,
             link: c_text(&block[157..257]),
         })
@@ -278,8 +296,10 @@ fn tar_members(file: &File) -> Res<Vec<Member>> {
             at += blocks(member.size);
             follows = true;
             match member.kind {
-                b'L' => name = Some(c_text(&bytes)),
-                b'K' => link = Some(c_text(&bytes)),
+                // Of two names for one member, the first one read counts.
+                b'L' if !pax.contains_key("path") => name = Some(c_text(&bytes)),
+                b'K' if !pax.contains_key("linkpath") => link = Some(c_text(&bytes)),
+                b'L' | b'K' => {}
                 b'g' => pax_rows(&bytes, &mut global).ok_or("invalid header")?,
                 _ => pax_rows(&bytes, &mut pax).ok_or("invalid header")?,
             }
@@ -288,8 +308,12 @@ fn tar_members(file: &File) -> Res<Vec<Member>> {
         if member.kind == b'S' || pax.keys().any(|key| key.starts_with("GNU.sparse.")) {
             return fail(format!("'{}' is a sparse member", member.name));
         }
-        member.name = field("path").cloned().or(name).unwrap_or(member.name);
-        member.link = field("linkpath").cloned().or(link).unwrap_or(member.link);
+        member.name = name
+            .or_else(|| field("path").cloned())
+            .unwrap_or(member.name);
+        member.link = link
+            .or_else(|| field("linkpath").cloned())
+            .unwrap_or(member.link);
         if let Some(size) = field("size") {
             member.size = size.parse().unwrap_or(0);
         }
@@ -310,7 +334,7 @@ fn tar_members(file: &File) -> Res<Vec<Member>> {
 /// Python's tar "data" filter: the member as it may be written under ROOT, or why it may not.
 fn data_filter(member: &Member, root: &Path) -> Res<Member> {
     let mut safe = member.clone();
-    let shown = &member.name;
+    let shown = printable(&member.name);
     safe.name = member.name.trim_start_matches('/').to_owned();
     // Parents are made from the name as given, so it must not leave ROOT part-way either.
     if safe.name.split('/').any(|part| part == "..") {
@@ -391,7 +415,12 @@ fn extract(mut file: &File, safe: &Member, root: &Path) -> Res<()> {
     if safe.kind != b'5' {
         set_mode(&target, safe.mode)?;
     }
-    let mtime = UNIX_EPOCH + Duration::try_from_secs_f64(safe.mtime).unwrap_or_default();
+    let age = Duration::try_from_secs_f64(safe.mtime.abs()).unwrap_or_default();
+    let mtime = match safe.mtime < 0.0 {
+        true => UNIX_EPOCH.checked_sub(age),
+        false => UNIX_EPOCH.checked_add(age),
+    }
+    .unwrap_or(UNIX_EPOCH);
     let times = FileTimes::new().set_accessed(mtime).set_modified(mtime);
     near(
         &target,
@@ -404,6 +433,7 @@ fn open_tar(path: &Path) -> Res<File> {
     let mut magic = [0; 6];
     let tool = match file.read_at(&mut magic, 0)? {
         2.. if magic.starts_with(b"\x1f\x8b") => "gzip",
+        3.. if magic.starts_with(b"BZh") => "bzip2",
         6 if magic == *b"\xfd7zXZ\0" => "xz",
         _ => return Ok(file),
     };
@@ -723,7 +753,10 @@ fn install_payloads(cfg: &Json, links: &Path) -> Res<Vec<String>> {
     let major: i64 = major
         .parse()
         .map_err(|_| format!("node reported version {}", node.trim()))?;
-    if Some(major) < cfg.int("node_min_major") {
+    let least = cfg
+        .int("node_min_major")
+        .ok_or("[agent_cli].node_min_major is not an integer")?;
+    if major < least {
         return fail("Node is older than [agent_cli].node_min_major");
     }
     let mut failed: Vec<String> = Vec::new();
@@ -739,8 +772,9 @@ fn install_payloads(cfg: &Json, links: &Path) -> Res<Vec<String>> {
         .iter()
         .filter(|row| row.s("kind") == "npm" && row.has("package"))
     {
-        if !packages.contains(&row.s("package")) {
-            packages.push(row.s("package"));
+        let package = word(row, "package")?;
+        if !packages.contains(&package) {
+            packages.push(package);
         }
     }
     // A cloud row's own package installs beside them and its command is linked, never into /usr/local.
@@ -749,12 +783,12 @@ fn install_payloads(cfg: &Json, links: &Path) -> Res<Vec<String>> {
         .iter()
         .filter(|row| row.s("kind") == "cloud" && row.has("package"))
     {
-        let package = row.s("package");
-        let command = word(row, "launch_template")?
-            .split_whitespace()
-            .next()
-            .unwrap_or_default();
+        let package = word(row, "package")?;
         if !packages.contains(&package) {
+            let command = word(row, "launch_template")?
+                .split_whitespace()
+                .next()
+                .ok_or("a cloud agent's launch_template is empty")?;
             match cloud.iter_mut().find(|row| row.0 == command) {
                 Some(row) => row.1 = package,
                 None => cloud.push((command, package)),
@@ -875,7 +909,7 @@ fn unpack_vendored_bundles(vendored: &Path) -> Res<()> {
                 Err(error) => {
                     eprintln!(
                         "[mios-mcp] vendored {shown}: refused '{}': {error}",
-                        member.name
+                        printable(&member.name)
                     );
                     continue;
                 }
@@ -890,7 +924,7 @@ fn unpack_vendored_bundles(vendored: &Path) -> Res<()> {
             {
                 eprintln!(
                     "[mios-mcp] vendored {shown}: '{}' not unpacked: {error}",
-                    member.name
+                    printable(&member.name)
                 );
             }
         }
@@ -1019,6 +1053,11 @@ pub fn install_native(source_root: &Path, target_root: &Path) -> Res<()> {
     if !wheels.starts_with(&source) || !wheels.is_dir() {
         return fail("MCP wheelhouse is missing or outside source root");
     }
+    let rows = config.list("python_packages");
+    let packages: Vec<&str> = rows.iter().filter_map(Json::as_str).collect();
+    if packages.is_empty() || packages.len() != rows.len() {
+        return fail("[mcp].python_packages must be a list of requirements");
+    }
     let python = target.join(word(&config, "python")?.trim_start_matches('/'));
     if !realpath(&python)?.starts_with(&target) {
         return fail("MCP Python is outside install root");
@@ -1096,12 +1135,7 @@ pub fn install_native(source_root: &Path, target_root: &Path) -> Res<()> {
     run(Command::new(&python)
         .args(["-m", "pip", "install", "--no-index", "--find-links"])
         .arg(&wheels)
-        .args(
-            config
-                .list("python_packages")
-                .iter()
-                .filter_map(Json::as_str),
-        ))?;
+        .args(packages))?;
     println!(
         "Installed native MiOS-MCP + tmux-mcp in {}",
         target.display()
@@ -1118,7 +1152,8 @@ pub fn validate_native_executable(raw: &str, source: &str, name: &str) -> Res<St
     if raw.chars().any(|ch| (ch as u32) < 32 || ch as u32 == 127) {
         return refuse("contains control characters".into());
     }
-    let candidate = Path::new(raw);
+    // As pathlib reads it: "x/" and "x/." name the entry x itself.
+    let candidate: PathBuf = Path::new(raw).components().collect();
     if !candidate.is_absolute() {
         return refuse("must be an absolute path".into());
     }
@@ -1270,7 +1305,7 @@ cat > cfg.json <<X
 {"linux_prefix": "$1/pre fix", "node_min_major": 22, "python": "py3", "uv_package": "uv", "aider_package": "aider-chat",
  "antigravity_linux_installer": "$2/agy.sh",
  "tools": [{"name": "one", "kind": "npm", "package": "@a/one"}, {"name": "two", "kind": "npm", "package": "bad"},
-  {"name": "one-cloud", "kind": "cloud", "package": "@a/one", "launch_template": "one --cloud"},
+  {"name": "one-cloud", "kind": "cloud", "package": "@a/one"},
   {"name": "jules", "kind": "cloud", "package": "@g/jules", "launch_template": "jules new"},
   {"name": "gh", "kind": "cloud", "launch_template": "gh x"},
   {"name": "aider", "kind": "python"}, {"name": "agy", "kind": "native"}, {"name": "zcode", "kind": "native"}],
@@ -1279,7 +1314,41 @@ cat > cfg.json <<X
   "node_assets": {"linux-x64": {"url": "$2/node", "sha256": "$(sha node)"}, "linux-arm64": {"url": "$2/node", "sha256": "$(sha node)"}}}}
 X
 mkdir links; ln -s nowhere links/jules
+cp stub/py3 stub/python3.13
+mkdir -p src/usr/share/mios/vendored/tmux-mcp src/usr/bin src/wheels target
+echo new > tmux-mcp; tar -czf src/asset.tgz tmux-mcp; mv font.zip src
+echo mios > src/usr/bin/mios; touch -d @1000000 src/usr/bin/mios; echo notice > src/usr/share/mios/vendored/tmux-mcp/THIRD-PARTY-NOTICES.txt
+tar -cf src/usr/share/mios/vendored/one.tar --transform s,tmux-mcp,bundled, tmux-mcp
+sum() { sha256sum < "src/$1" | cut -d' ' -f1; }
+cat > src/usr/share/mios/mios.toml <<X
+[mcp]
+wheelhouse = "wheels"
+python = "/opt/venv/bin/python"
+python_packages = ["mcp", "openai"]
+[mcp.tmux]
+binary = "/usr/libexec/mios/tmux-mcp"
+[mcp.tmux.assets]
+x86_64 = {path = "asset.tgz", sha256 = "$(sum asset.tgz)"}
+aarch64 = {path = "asset.tgz", sha256 = "$(sum asset.tgz)"}
+[theme.font]
+native_archive = "font.zip"
+native_sha256 = "$(sum font.zip)"
+X
 "#;
+    /// zipfile's own output for a stored "s.ttf" ("hi") and a deflated "d/LICENSE" (40 times "a").
+    fn font_zip() -> Vec<u8> {
+        let hex = concat!(
+            "504b030414000000000000002100ac2a93d8020000000200000005000000732e7474666869504b030414000000",
+            "080000002100258a5bc9060000002800000009000000642f4c4943454e53454b4c240e0000504b010214031400",
+            "0000000000002100ac2a93d80200000002000000050000000000000000000000800100000000732e747466504b",
+            "0102140314000000080000002100258a5bc9060000002800000009000000000000000000000080012500000064",
+            "2f4c4943454e5345504b050600000000020002006a000000520000000000",
+        );
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect()
+    }
 
     /// Runs only in the process the test below starts, which has the stub PATH.
     #[test]
@@ -1301,6 +1370,48 @@ mkdir links; ln -s nowhere links/jules
             install_zcode(&cfg).unwrap_err().to_string(),
             "Existing zcode payload has different or missing provenance"
         );
+        let mut open = cfg.clone();
+        open.take("node_min_major");
+        let why = install_payloads(&open, &base.join("links")).unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "[agent_cli].node_min_major is not an integer"
+        );
+
+        let (source, target) = (base.join("src"), base.join("target"));
+        install_native(&source, &target).unwrap();
+        let at = base.display();
+        let added = fs::read(base.join("log")).unwrap().split_off(log.len());
+        fs::write(base.join("log"), log).unwrap();
+        assert_eq!(
+            text(&added),
+            format!("py3 -m venv {at}/target/opt/venv\npython -m pip install --no-index --find-links {at}/src/wheels mcp openai \n")
+        );
+        let read = |name: &str| fs::read_to_string(target.join(name)).unwrap();
+        assert_eq!(read("usr/libexec/mios/tmux-mcp"), "new\n");
+        assert_eq!(
+            read("usr/share/licenses/tmux-mcp/THIRD-PARTY-NOTICES.txt"),
+            "notice\n"
+        );
+        assert_eq!(read("usr/share/fonts/geist-nerd/s.ttf"), "hi");
+        assert_eq!(read("usr/share/fonts/geist-nerd/LICENSE").len(), 40);
+        let program = target.join("usr/bin/mios").metadata().unwrap();
+        assert_eq!(
+            (program.mode() & 0o777, program.mtime()),
+            (0o755, 1_000_000)
+        );
+        assert!(source.join("usr/share/mios/vendored/bundled").is_file());
+        // Without a package list nothing is installed.
+        let ssot = source.join("usr/share/mios/mios.toml");
+        let whole = fs::read_to_string(&ssot).unwrap();
+        fs::write(&ssot, whole.replace("python_packages", "packages")).unwrap();
+        fs::remove_dir_all(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        assert_eq!(
+            install_native(&source, &target).unwrap_err().to_string(),
+            "[mcp].python_packages must be a list of requirements"
+        );
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
     }
 
     #[test]
@@ -1309,6 +1420,7 @@ mkdir links; ln -s nowhere links/jules
         let base = held.path();
         let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let url = format!("http://{}", server.server_addr());
+        fs::write(base.join("font.zip"), font_zip()).unwrap();
         let (serving, www) = (server.clone(), base.join("www"));
         let worker = std::thread::spawn(move || {
             for request in serving.incoming_requests() {
@@ -1472,6 +1584,9 @@ mkdir links; ln -s nowhere links/jules
             (".", b'2', "d", 0o777, ""),
             ("x", b'x', "", 0o644, &attributes),
             ("short", b'0', "", 0o016, "named by the attributes"),
+            ("x", b'L', "", 0o644, "first"),
+            ("x", b'x', "", 0o644, "15 path=second\n17 mtime=-1000.0\n"),
+            ("short", b'0', "", 0o644, "old"),
         ]);
         fs::write(tree.join("1-odd.tar"), &bundle).unwrap();
         fs::write(tree.join("2-cut.tar"), &bundle[..700]).unwrap();
@@ -1481,6 +1596,14 @@ mkdir links; ln -s nowhere links/jules
         assert_eq!(read("kept"), "tracked");
         assert_eq!((read("d/file"), mode(&long)), ("data".into(), 0o604));
         assert_eq!(read(&long), "named by the attributes");
+        assert_eq!(
+            (
+                read("first"),
+                tree.join("first").metadata().unwrap().mtime()
+            ),
+            ("old".into(), -1000)
+        );
+        assert_eq!(printable("a\x1b[2J\né"), "a\\u{1b}[2J\\né");
         assert_eq!(
             fs::read_link(tree.join("d/link")).unwrap(),
             Path::new("file")
@@ -1529,18 +1652,7 @@ mkdir links; ln -s nowhere links/jules
 
     #[test]
     fn zip_members_are_checked_against_the_directory() {
-        // zipfile's own output for a stored "s.ttf" ("hi") and a deflated "d/LICENSE" (40 times "a").
-        let hex = concat!(
-            "504b030414000000000000002100ac2a93d8020000000200000005000000732e7474666869504b030414000000",
-            "080000002100258a5bc9060000002800000009000000642f4c4943454e53454b4c240e0000504b010214031400",
-            "0000000000002100ac2a93d80200000002000000050000000000000000000000800100000000732e747466504b",
-            "0102140314000000080000002100258a5bc9060000002800000009000000000000000000000080012500000064",
-            "2f4c4943454e5345504b050600000000020002006a000000520000000000",
-        );
-        let zip: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-            .collect();
+        let zip = font_zip();
         let (stored, deflated) = (
             ("s.ttf".into(), b"hi".to_vec()),
             ("d/LICENSE".into(), vec![b'a'; 40]),
@@ -1584,6 +1696,7 @@ mkdir links; ln -s nowhere links/jules
         let check =
             |raw: &str| validate_native_executable(raw, "SRC", "nm").map_err(|why| why.to_string());
         assert_eq!(check(&at("link")), Ok(at("ok")));
+        assert_eq!(check(&at("ok/")), Ok(at("ok")));
         assert_eq!(check(&at("group")), Ok(at("group")));
         for (raw, why) in [
             (String::new(), "must be a non-empty path string".into()),
