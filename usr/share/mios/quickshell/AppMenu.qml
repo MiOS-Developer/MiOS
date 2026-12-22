@@ -125,7 +125,10 @@ QS.PanelWindow {
     }
     onRowLeftChanged: updateRowPosition()
     onMenuHoveredChanged: updateRowPosition()
-    Component.onCompleted: updateRowPosition()
+    Component.onCompleted: {
+        updateRowPosition()
+        if (visible) { keysBackLooks = 0; giveKeysBack.restart() }
+    }
     Behavior on shownLeft { NumberAnimation { duration: menus.tab.reveal_ms !== undefined ? menus.tab.reveal_ms : 450; easing.type: Easing.OutCubic } }
     Connections {
         target: Hyprland
@@ -150,7 +153,6 @@ QS.PanelWindow {
         if (!visible && reveal && reveal.menuHovered) Qt.callLater(() => { if (!menus.visible && menus.reveal) menus.reveal.menuHovered = false })
         if (visible) { keysBackLooks = 0; giveKeysBack.restart() }
     }
-    Component.onCompleted: if (visible) giveKeysBack.restart()
     // Hyprland focuses a layer surface with any keyboard interactivity when it maps, so each time the bar came back (a new
     // app, leaving fullscreen) it took the keyboard from the app, and controller keys reached nothing until a click (PS5,
     // 2026-12-21). With no dropdown open, the keyboard goes straight back to the active window once the bar has mapped --
