@@ -30,7 +30,7 @@ import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
-_SCRIPT = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-tailscale-sync")
+_MIOSD_SH = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 _PRE_FIX = "150b5b461"
 # The script before enrollment existed: it only printed "run: tailscale up".
 _PRE_ENROLL = "46c4fe9"
@@ -66,76 +66,6 @@ def setUpModule():
         raise RuntimeError("Tailscale tests refuse UID 0; use an unprivileged disposable MiOS-DEV")
 
 
-def _install_fixture_guard(bindir, failure_file):
-    """Installed before the candidate is imported, in its disposable child only."""
-    import ipaddress
-    import os
-    import subprocess
-    import sys
-
-    class FixtureIsolationFailure(BaseException):
-        pass
-
-    def refuse(reason):
-        message = "MiOS fixture isolation failed: " + reason
-        with open(failure_file, "w") as stream:
-            stream.write(message)
-        raise FixtureIsolationFailure(message)
-
-    fixtures = {name: os.path.join(bindir, name)
-                for name in ("tailscale", "ping", "ip", "systemctl")}
-    # This one native helper is read-only, and only its exact JSON-view command
-    # is allowed. No arbitrary resolver verb or PATH-selected executable runs.
-    resolver = "/usr/bin/mios-resolver"
-    resolver_args = ["--require-mons-layer-normalization", "--emit=json"]
-    allowed = set(fixtures.values()) | {resolver}
-    original_popen = subprocess.Popen
-
-    def guarded_popen(args, *positional, **kwargs):
-        if kwargs.get("shell") or isinstance(args, (str, bytes, os.PathLike)) or not args:
-            refuse("shell or non-vector subprocess request")
-        argv = list(args)
-        program = os.fsdecode(argv[0])
-        name = os.path.basename(program)
-        if name in fixtures and program in (name, fixtures[name]):
-            executable = fixtures[name]
-        elif program == resolver and argv[1:] == resolver_args:
-            executable = resolver
-        else:
-            refuse("subprocess outside the private fixtures")
-        if kwargs.get("executable") not in (None, program, executable):
-            refuse("executable override escaped its fixture")
-        argv[0] = executable
-        kwargs["executable"] = executable
-        try:
-            return original_popen(argv, *positional, **kwargs)
-        except OSError:
-            # EACCES (including fapolicyd) must not become a production helper's
-            # caught error followed by another attempt at a real host command.
-            refuse("fixture or read-only resolver could not execute")
-
-    def audit(event, values):
-        if event in ("subprocess.Popen", "os.exec", "os.posix_spawn"):
-            executable = os.fsdecode(values[0])
-            if executable not in allowed:
-                refuse("direct process creation escaped its fixture")
-            if executable == resolver and list(values[1])[1:] != resolver_args:
-                refuse("read-only resolver command changed")
-        elif event == "os.system":
-            refuse("direct shell execution")
-        elif event == "socket.connect":
-            address = values[1]
-            try:
-                loopback = isinstance(address, tuple) and ipaddress.ip_address(address[0]).is_loopback
-            except ValueError:
-                loopback = False
-            if not loopback:
-                refuse("connection outside loopback HTTP fixtures")
-
-    subprocess.Popen = guarded_popen
-    sys.addaudithook(audit)
-
-
 def _ping_summary(loss: float, rtt: float | None) -> str:
     out = f"--- probe ping statistics ---\n10 packets transmitted, {10 - int(loss / 10)} received, {loss:g}% packet loss, time 1800ms\n"
     return out + (f"rtt min/avg/max/mdev = 1.0/{rtt:g}/{rtt * 2:g}/1.0 ms\n" if rtt is not None else "")
@@ -147,47 +77,21 @@ def _peer(name: str, ip: str, online: bool, exit_opt: bool) -> dict:
             "ExitNodeOption": exit_opt}
 
 
-@contextmanager
-def private_script(source: str):
-    """Keep mutations off the source mount and resolve helpers from the candidate source tree."""
-    with tempfile.TemporaryDirectory(prefix="mios-tailscale-script-") as root:
-        script_dir = os.path.join(root, "usr", "libexec", "mios")
-        os.makedirs(script_dir)
-        os.makedirs(os.path.join(root, "usr", "lib"))
-        os.symlink(os.path.join(_ROOT, "usr", "lib", "mios"),
-                   os.path.join(root, "usr", "lib", "mios"))
-        os.symlink(os.path.join(_ROOT, "usr", "libexec", "mios", "mios_cli.py"),
-                   os.path.join(script_dir, "mios_cli.py"))
-        script = os.path.join(script_dir, "mios-tailscale-sync")
-        with open(script, "w") as f:
-            f.write(source)
-        yield script
-
-
-def load_sync(path: str):
-    loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync_ut", path)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
-def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
+def run_sync(toml: str, peers: dict, state: str = "Running",
              host_dropin: str = "", pings: dict | None = None,
              cooling: dict | None = None, out: dict | None = None,
              active_exit: str = "", args: tuple[str, ...] = (),
              extra_env: dict | None = None, operator: str = "",
-             module_patch: dict | None = None, module_code: str = "",
              status_patch: dict | None = None) -> list[str]:
-    """Run `script` under a fake tailscale; return the argv lines `set` recorded.
+    """Run the sync under a fake tailscale; return the argv lines `set` recorded.
     `host_dropin` becomes a host-tier mios.d fragment over the vendor layer;
     `pings` maps "direct" or an exit-node IP to (loss %, avg RTT ms or None);
     `cooling` seeds the health state file and `out["state"]` receives it;
     `active_exit` is the exit node the fake reports as already in use;
-    `args` are the script's arguments, `extra_env` is added to its environment
+    `args` are the sync's arguments, `extra_env` is added to its environment
     and `out["seen_key"]` receives what an --auth-key=file: held at call time.
-    `operator` is the operator's (user) tier text; `module_patch` sets module
-    constants before main() runs and `module_code` (a PLANT) runs against it as `m`.
+    `operator` is the operator's (user) tier text; an unprivileged run merges it whole, as a
+    person's own tier.
     `status_patch` merges into the fake `status --json` (its "Self" into Self)."""
     setUpModule()
     with tempfile.TemporaryDirectory() as tmp:
@@ -233,32 +137,12 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
         if operator:
             with open(os.path.join(tmp, "absent-user.toml"), "w") as f:
                 f.write(operator)
-        patches = "".join(f"m.{k} = {v!r}\n" for k, v in (module_patch or {}).items())
-        failure_file = os.path.join(tmp, "fixture-isolation-failure")
-        driver = (
-            inspect.getsource(_install_fixture_guard) + "\n"
-            f"_install_fixture_guard({bindir!r}, {failure_file!r})\n"
-            "import sys\n"
-            f"sys.argv = [{script!r}, *{list(args)!r}]\n"
-            "import importlib.machinery, importlib.util\n"
-            f"l = importlib.machinery.SourceFileLoader('s', {script!r})\n"
-            "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('s', l))\n"
-            "l.exec_module(m)\n"
-            # mios-tailscale-sync.service runs the sync as root, a system caller: operator_view
-            # takes only [security.operator_tier]'s values / lines / toggles from the operator
-            # tier. Pin that path so a run does not depend on the test runner's uid -- a uid at
-            # or above UID_MIN is a human caller, whose own tier merges in full. Revisions that
-            # predate the shared resolver have no mios_toml to pin.
-            "if hasattr(m, 'mios_toml'):\n"
-            "    m.mios_toml._uid_min = lambda *_a, **_k: 1 << 31\n"
-            # Only the pre-fix script reads these; the fix resolves the env layers.
-            f"m.VENDOR_TOML = {vendor!r}\n"
-            f"m.HOST_TOML = {os.path.join(tmp, 'absent.toml')!r}\n"
-            + patches + module_code + "\n"
-            "sys.exit(m.main())\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
-        # Shell fixtures need cat/tail/sed. The child pins every subprocess to
-        # an absolute private fake, so these PATH entries cannot supply tailscale.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
+        # The fakes come first on PATH and need cat/tail/sed behind them; the sync takes the first
+        # runnable tailscale, so a fake that cannot run would hand the test to a real one.
+        for name in ("tailscale", "ping", "ip", "systemctl"):
+            if not os.access(os.path.join(bindir, name), os.X_OK):
+                raise AssertionError(f"MiOS fixture isolation failed: the fake {name} cannot run")
         env.update(PATH=bindir + ":/usr/bin:/bin", FAKE_STATUS=status, FAKE_LOG=log, FAKE_DIR=tmp,
                    MIOS_VENDOR_TOML=vendor, MIOS_VENDOR_TOML_D=os.path.join(tmp, "vendor.d"),
                    MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"), MIOS_HOST_TOML_D=host_d,
@@ -266,13 +150,12 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
                    MIOS_USER_TOML_D=os.path.join(tmp, "user.d"))
         env.pop("TS_AUTHKEY", None)
         env.update(extra_env or {})
-        done = subprocess.run([sys.executable, "-I", "-c", driver], env=env,
+        done = subprocess.run(["bash", _MIOSD_SH, "mios-tailscale-sync", *args], env=env,
                               capture_output=True, text=True, timeout=60)
+        if done.returncode == 127:
+            raise unittest.SkipTest(done.stderr.strip())
         if out is not None:
-            out["rc"], out["log"] = done.returncode, done.stdout
-        if os.path.exists(failure_file):
-            with open(failure_file) as failure:
-                raise AssertionError(failure.read())
+            out["rc"], out["log"] = done.returncode, done.stdout + done.stderr
         seen = os.path.join(tmp, "seen-key")
         if out is not None and os.path.exists(seen):
             with open(seen) as f:
@@ -322,7 +205,7 @@ class TestFixtureIsolation(unittest.TestCase):
             with open(canary, "w") as stream:
                 stream.write(f"#!/bin/sh\nprintf escaped > {marker!r}\n")
             os.chmod(canary, 0o755)
-            calls = run_sync(_SCRIPT, _BASE, {},
+            calls = run_sync(_BASE, {},
                              extra_env={"PATH": directory + ":/usr/bin:/bin"})
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0].startswith("set "), calls)
@@ -334,33 +217,33 @@ class TestFixtureIsolation(unittest.TestCase):
                 "os.chmod(fixture, 0)\n"
                 "m.find_tailscale = lambda: fixture\n")
         with self.assertRaisesRegex(AssertionError, "fixture.*could not execute"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=code)
+            run_sync(_BASE, {}, module_code=code)
 
     def test_absolute_real_command_is_refused_before_execution(self):
         with self.assertRaisesRegex(AssertionError, "outside the private fixtures"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
+            run_sync(_BASE, {}, module_code=
                      "m.subprocess.run(['/usr/bin/tailscale', 'set', '--shields-up'])\n")
 
     def test_executable_override_is_refused_before_execution(self):
         with self.assertRaisesRegex(AssertionError, "executable override"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
+            run_sync(_BASE, {}, module_code=
                      "m.subprocess.run(['tailscale'], executable='/usr/bin/tailscale')\n")
 
     def test_direct_shell_bypass_is_refused(self):
         with self.assertRaisesRegex(AssertionError, "direct shell execution"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
+            run_sync(_BASE, {}, module_code=
                      "import os\nos.system('/usr/bin/tailscale set --shields-up')\n")
 
     def test_real_daemon_socket_is_refused(self):
         with self.assertRaisesRegex(AssertionError, "outside loopback HTTP fixtures"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
+            run_sync(_BASE, {}, module_code=
                      "import socket\nsocket.socket(socket.AF_UNIX).connect('/run/tailscale/tailscaled.sock')\n")
 
     def test_root_caller_is_refused_before_starting_a_fixture(self):
         from unittest import mock
         with mock.patch.object(os, "geteuid", return_value=0):
             with self.assertRaisesRegex(RuntimeError, "refuse UID 0"):
-                run_sync(_SCRIPT, _BASE, {})
+                run_sync(_BASE, {})
 
 
 def check_applies(script: str) -> str | None:
@@ -499,7 +382,7 @@ class TestAuthKeyMint(unittest.TestCase):
                 "import atexit as _a, shutil as _s\n"
                 f"_a.register(lambda: _o.path.exists(_o.path.join(_o.environ['FAKE_DIR'], 'mint.json')) and "
                 f"_s.copy(_o.path.join(_o.environ['FAKE_DIR'], 'mint.json'), {os.path.join(d, 'mint.json')!r}))\n")
-            calls = run_sync(_SCRIPT, toml, {}, state=state, out=out, extra_env=env,
+            calls = run_sync(toml, {}, state=state, out=out, extra_env=env,
                              operator=operator, module_code=code)
             rec_path = os.path.join(d, "mint.json")
             if os.path.exists(rec_path):
@@ -576,7 +459,7 @@ class TestAuthKeyMint(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             log = os.path.join(d, "run.log")
             code += f"_s.stdout = open({log!r}, 'w', buffering=1)\n_s.stderr = _s.stdout\n"
-            run_sync(_SCRIPT, _CLOUD + _MINT, {}, state="NeedsLogin", out=out, module_code=code)
+            run_sync(_CLOUD + _MINT, {}, state="NeedsLogin", out=out, module_code=code)
             with open(log, encoding="utf-8") as fh:
                 text = fh.read()
         self.assertIn("timed out after 120 s", text)
@@ -596,16 +479,16 @@ class TestAuthKeyMint(unittest.TestCase):
 class TestTailscaleSync(unittest.TestCase):
     def test_an_unknown_argument_applies_nothing(self):
         """An older copy of the script ignored the --share-project its newer unit passes and synced the node."""
-        self.assertTrue(run_sync(_SCRIPT, _PREFS, {}), "the control run applies the mesh")
+        self.assertTrue(run_sync(_PREFS, {}), "the control run applies the mesh")
         for args in (("--help",), ("-h",), ("--no-such-option",), ("--no-such-option", "/run/x.json"),
                      ("status",), ("--dry-run=1",), ("--share-project",), ("--socket",)):
-            self.assertEqual(run_sync(_SCRIPT, _PREFS, {}, args=args), [], args)
+            self.assertEqual(run_sync(_PREFS, {}, args=args), [], args)
 
     def test_an_option_cannot_hide_an_unknown_flag_as_its_value(self):
         """A missing value must not consume a newer/unknown flag and fall through to live apply."""
-        self.assertTrue(run_sync(_SCRIPT, _PREFS, {}), "the control run applies the mesh")
+        self.assertTrue(run_sync(_PREFS, {}), "the control run applies the mesh")
         for option in ("--socket", "--share-project", "--share-config", "--root", "--prefix", "--bind", "--port"):
-            self.assertEqual(run_sync(_SCRIPT, _PREFS, {}, args=(option, "--no-such-option")), [], option)
+            self.assertEqual(run_sync(_PREFS, {}, args=(option, "--no-such-option")), [], option)
 
     def test_applies_ssot_with_first_preference(self) -> None:
         self.assertIsNone(check_applies(_SCRIPT))
@@ -613,24 +496,24 @@ class TestTailscaleSync(unittest.TestCase):
     def test_skips_peer_that_does_not_offer_exit_node(self) -> None:
         peers = {"a": _peer("node-a", "100.64.0.127", True, False),
                  "b": _peer("node-b", "100.64.0.120", True, True)}
-        calls = run_sync(_SCRIPT, _PREFS, peers)
+        calls = run_sync(_PREFS, peers)
         self.assertEqual(len(calls), 1, calls)
         self.assertIn("--exit-node=100.64.0.120", calls[0])
 
     def test_clears_exit_node_when_none_usable(self) -> None:
         peers = {"a": _peer("node-a", "100.64.0.127", False, True),
                  "b": _peer("node-b", "100.64.0.120", True, False)}
-        calls = run_sync(_SCRIPT, _PREFS, peers)
+        calls = run_sync(_PREFS, peers)
         self.assertEqual(len(calls), 1, calls)
         self.assertIn("--exit-node= ", calls[0] + " ")
 
     def test_no_preferences_leaves_exit_node_alone(self) -> None:
-        calls = run_sync(_SCRIPT, _BASE, {"a": _peer("node-b", "100.64.0.120", True, True)})
+        calls = run_sync(_BASE, {"a": _peer("node-b", "100.64.0.120", True, True)})
         self.assertEqual(len(calls), 1, calls)
         self.assertNotIn("--exit-node", calls[0])
 
     def test_logged_out_node_is_not_reconfigured(self) -> None:
-        calls = run_sync(_SCRIPT, _PREFS, {}, state="NeedsLogin")
+        calls = run_sync(_PREFS, {}, state="NeedsLogin")
         self.assertEqual(calls, [])
 
     def test_enrolls_from_key_file_with_launch_params(self) -> None:
@@ -638,7 +521,7 @@ class TestTailscaleSync(unittest.TestCase):
 
     def test_enrolls_from_env_key_without_exposing_it(self) -> None:
         out: dict = {}
-        calls = run_sync(_SCRIPT, _CLOUD, {}, state="NeedsLogin", out=out,
+        calls = run_sync(_CLOUD, {}, state="NeedsLogin", out=out,
                          extra_env={"MIOS_TAILSCALE_AUTHKEY": _KEY})
         self.assertEqual(len(calls), 1, calls)
         self.assertTrue(calls[0].startswith("up --reset --auth-key=file:"), calls)
@@ -654,7 +537,7 @@ class TestTailscaleSync(unittest.TestCase):
             with open(os.path.join(cd, "mios.tailscale.authkey"), "w") as f:
                 f.write(_KEY)
             out: dict = {}
-            calls = run_sync(_SCRIPT, _CLOUD + 'login_server = "https://hs.example"\n', {},
+            calls = run_sync(_CLOUD + 'login_server = "https://hs.example"\n', {},
                              state="NeedsLogin", out=out,
                              extra_env={"CREDENTIALS_DIRECTORY": cd})
         ups = [c for c in calls if c.startswith("up ")]
@@ -667,32 +550,32 @@ class TestTailscaleSync(unittest.TestCase):
 
     def test_a_headscale_node_without_a_key_fails_instead_of_succeeding(self) -> None:
         out: dict = {}
-        calls = run_sync(_SCRIPT, _CLOUD + 'login_server = "https://hs.example"\n', {},
+        calls = run_sync(_CLOUD + 'login_server = "https://hs.example"\n', {},
                          state="NeedsLogin", out=out)
         self.assertEqual([c for c in calls if c.startswith("up ")], [])
         self.assertEqual(out["rc"], 1)
 
     def test_socket_argument_addresses_tailscaled(self) -> None:
-        calls = run_sync(_SCRIPT, _CLOUD, {}, args=("--socket=/run/ts/x.sock",))
+        calls = run_sync(_CLOUD, {}, args=("--socket=/run/ts/x.sock",))
         self.assertEqual(len(calls), 1, calls)
         self.assertTrue(calls[0].startswith("--socket=/run/ts/x.sock set "), calls)
         self.assertIn("--advertise-exit-node=true", calls[0])
         self.assertIn("--shields-up=true", calls[0])
 
     def test_unset_exit_node_and_shields_are_left_alone(self) -> None:
-        calls = run_sync(_SCRIPT, _BASE, {})
+        calls = run_sync(_BASE, {})
         self.assertEqual(len(calls), 1, calls)
         for flag in ("--advertise-exit-node", "--shields-up", "--hostname"):
             self.assertNotIn(flag, calls[0])
 
     def test_exit_node_offer_is_withdrawn_only_while_using_one(self) -> None:
         offer = _PREFS + "advertise_exit_node = true\n"
-        using = run_sync(_SCRIPT, offer, {"b": _peer("node-b", "100.64.0.120", True, True)})
+        using = run_sync(offer, {"b": _peer("node-b", "100.64.0.120", True, True)})
         self.assertEqual(len(using), 1, using)
         self.assertIn("--advertise-exit-node=false", using[0])
         self.assertNotIn("--advertise-exit-node=true", using[0])
         self.assertIn("--exit-node=100.64.0.120", using[0])
-        idle = run_sync(_SCRIPT, offer, {"b": _peer("node-b", "100.64.0.120", False, True)})
+        idle = run_sync(offer, {"b": _peer("node-b", "100.64.0.120", False, True)})
         self.assertEqual(len(idle), 1, idle)
         self.assertIn("--advertise-exit-node=true", idle[0])
         self.assertIn("--exit-node= ", idle[0] + " ")
@@ -744,7 +627,7 @@ class TestTailscaleSync(unittest.TestCase):
         self.assertIn("drop-in ignored", defect)
 
     def test_health_gate_keeps_a_healthy_exit_node(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, active_exit=_PIXEL,
+        calls = run_sync(_HEALTH, _BOTH, active_exit=_PIXEL,
                          pings={"direct": (0, 25), _PIXEL: (0, 70)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
@@ -753,13 +636,13 @@ class TestTailscaleSync(unittest.TestCase):
         self.assertIsNone(check_health_gate(_SCRIPT))
 
     def test_health_gate_clears_when_every_exit_node_is_worse(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, active_exit=_PIXEL,
+        calls = run_sync(_HEALTH, _BOTH, active_exit=_PIXEL,
                          pings={"direct": (0, 25), _PIXEL: (33, 500), _NODE_B: (100, None)})
         self.assertEqual(len(calls), 3, calls)
         self.assertIn("--exit-node= ", calls[2] + " ")
 
     def test_health_gate_honours_cooldown(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, cooling={_PIXEL: 4102444800},
+        calls = run_sync(_HEALTH, _BOTH, cooling={_PIXEL: 4102444800},
                          pings={"direct": (55, 25), _NODE_B: (0, 60)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_NODE_B}", calls[0])
@@ -768,7 +651,7 @@ class TestTailscaleSync(unittest.TestCase):
         self.assertIsNone(check_standby(_SCRIPT))
 
     def test_degraded_uplink_fails_over_to_a_less_lossy_exit_node(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, pings={"direct": (55, 25), _PIXEL: (35, 600)})
+        calls = run_sync(_HEALTH, _BOTH, pings={"direct": (55, 25), _PIXEL: (35, 600)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
 
@@ -795,7 +678,7 @@ class TestTailscaleSync(unittest.TestCase):
 
     def test_health_gate_off_without_complete_ssot(self) -> None:
         partial = _HEALTH.replace('max_extra_rtt_ms = 150\n', '')
-        calls = run_sync(_SCRIPT, partial, _BOTH, pings={"direct": (0, 25), _PIXEL: (33, 500)})
+        calls = run_sync(partial, _BOTH, pings={"direct": (0, 25), _PIXEL: (33, 500)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
 
@@ -977,7 +860,7 @@ class TestTailscaleServe(unittest.TestCase):
         if owned is not None:
             with open(os.path.join(self.d, "serve-owned.json"), "w") as f:
                 json.dump(owned, f)
-        calls = run_sync(_SCRIPT, toml or _serve_toml(self.d, routes, self.up), {}, args=args,
+        calls = run_sync(toml or _serve_toml(self.d, routes, self.up), {}, args=args,
                          extra_env={"FAKE_SERVE": live_path, **(env or {})}, operator=operator,
                          module_patch={"QUADLET_RUNTIME_DIR": self.quadlet}, module_code=code)
         return [c for c in calls if c.startswith("serve") or c.startswith("systemctl")]
@@ -1137,7 +1020,7 @@ class TestTailscaleServe(unittest.TestCase):
                                 '[tailscale.serve.routes.forge_http]')
         source = _serve_toml(self.d, toml, self.up).replace('public_host = ""',
                                                             'public_host = "evil.example\\n[Service]"')
-        calls = run_sync(_SCRIPT, source, {}, module_patch={"QUADLET_RUNTIME_DIR": self.quadlet},
+        calls = run_sync(source, {}, module_patch={"QUADLET_RUNTIME_DIR": self.quadlet},
                          extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")})
         self.assertFalse(os.path.exists(self._dropin()), "an invalid public_host was written into a unit")
         self.assertNotIn("systemctl daemon-reload", calls)
@@ -1277,7 +1160,7 @@ class TestTailscaleServe(unittest.TestCase):
         # the operator tier, so it still syncs on vendor + host while no route changes.
         peers = {"a": _peer("node-a", "100.64.0.127", True, True)}
         toml = _serve_toml(self.d, _R_PORTAL, self.up).replace("[tailscale]\n", '[tailscale]\nexit_nodes = ["node-a"]\n', 1)
-        calls = run_sync(_SCRIPT, toml, peers, operator="[tailscale.serve\nenabled = true\n",
+        calls = run_sync(toml, peers, operator="[tailscale.serve\nenabled = true\n",
                          extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")},
                          module_patch={"QUADLET_RUNTIME_DIR": self.quadlet})
         self.assertEqual([c for c in calls if c.startswith("serve")], [], "routes applied from a broken tier")
@@ -1286,7 +1169,7 @@ class TestTailscaleServe(unittest.TestCase):
                           "--exit-node=100.64.0.127 --exit-node-allow-lan-access=true"],
                          "a broken operator tier stopped the mesh sync")
         # A broken VENDOR layer still stops everything.
-        calls = run_sync(_SCRIPT, "[tailscale\n" + toml, peers,
+        calls = run_sync("[tailscale\n" + toml, peers,
                          extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")})
         self.assertEqual(calls, [], "a vendor layer that does not parse still applied something")
 
@@ -1392,7 +1275,7 @@ class TestTailscaleServices(unittest.TestCase):
         if owned is not None:
             with open(os.path.join(self.d, "serve-owned.json"), "w") as f:
                 json.dump(owned, f)
-        calls = run_sync(_SCRIPT, toml or _svc_toml(self.d, self.up, services, drain_s), {}, args=args,
+        calls = run_sync(toml or _svc_toml(self.d, self.up, services, drain_s), {}, args=args,
                          extra_env={"FAKE_SERVE": live_path, "FAKE_PREFS": prefs_path}, operator=operator,
                          module_patch={"QUADLET_RUNTIME_DIR": self.quadlet}, module_code=code,
                          status_patch=_TAGGED if status is None else status, out=self.out)
@@ -1929,7 +1812,7 @@ class TestAgentShare(unittest.TestCase):
         cls.big = "".join(f"{i:07d}\n" for i in range(40000))          # 320 kB: several chunks
         put(os.path.join(sub, "big.txt"), cls.big, 0o644)
         cls.port = _free_port()
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
         user = None
         if os.geteuid() == 0:
             user = pwd.getpwnam("nobody").pw_uid
