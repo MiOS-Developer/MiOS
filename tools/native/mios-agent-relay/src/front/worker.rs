@@ -249,13 +249,21 @@ fn answer(name: &str, args: &Json) -> Res<Json> {
     }
 }
 
+/// The CLI rows. A table without them is broken configuration, not an empty catalogue.
+fn tools(cli: &Json) -> Res<&[Json]> {
+    match cli.get("tools") {
+        Some(Json::List(rows)) => Ok(rows),
+        _ => fail("[agent_cli].tools is not a list"),
+    }
+}
+
 fn context(ctx: &Json, args: &Json) -> Res<Json> {
     if args.truthy() {
         return blocked("invalid_context_arguments");
     }
     let templates = ledger::worker_prompt_templates(&*headctx::settings()?)?;
     let mut eligible = Vec::new();
-    for row in agent_cli_config()?.list("tools") {
+    for row in tools(&agent_cli_config()?)? {
         let usable =
             ledger::interactive_args(row, &templates).and_then(|_| headctx::native_executable(row));
         match usable {
@@ -314,7 +322,7 @@ fn launch(ctx: &Json, args: &Json) -> Res<Json> {
     }
     let cfg = headctx::settings()?;
     let cli = agent_cli_config()?;
-    let catalog = cli.list("tools");
+    let catalog = tools(&cli)?;
     let templates = ledger::worker_prompt_templates(&cfg)?;
     let fleet = fleet::fleet_workflow(ctx, Some(args))?;
     let home = account_home().to_string_lossy().into_owned();
@@ -378,6 +386,14 @@ fn claim_failed() -> Res<Json> {
     Ok(obj! { "managed" => false, "blocker" => "fleet_claim_failed" })
 }
 
+/// Whether the listing shows the claim. A row without an ID makes the rows after it untrusted.
+fn claimed(listed: &Json, task: &str, worker: &str) -> bool {
+    matches!(listed, Json::List(rows) if rows
+        .iter()
+        .map_while(|row| Some((row.get("id")?.as_str(), row)))
+        .any(|(id, row)| id == Some(task) && row.s("owner") == worker))
+}
+
 /// Claim the task, read the claim back, and open the tile while the run is still authorized.
 fn claim_and_split(
     ctx: &Json,
@@ -401,9 +417,7 @@ fn claim_and_split(
         fleet::fleet_task(&root, &["claim", task, worker, "--exact"])
     })?;
     let listed = fleet::fleet_task(&root, &["next", "--json", "--limit", "5000"])?;
-    let mine = matches!(Json::parse(&listed)?, Json::List(rows)
-        if rows.iter().any(|t| t.s("id") == task && t.s("owner") == worker));
-    if !mine {
+    if !claimed(&Json::parse(&listed)?, task, worker) {
         return claim_failed();
     }
     fleet::fleet_locked(|| {
@@ -434,6 +448,31 @@ mod tests {
                 .collect::<String>(),
             "f96a9e720b6ae5a19cfc2e1375d5170f841d03e1db51722b83a1e25b48a01719"
         );
+    }
+
+    #[test]
+    fn broken_tables_and_listings_are_refused() {
+        assert_eq!(tools(&obj! { "tools" => [1, 2] }).map(<[_]>::len), Ok(2));
+        for table in [obj! {}, obj! { "tools" => "codex" }] {
+            assert!(matches!(tools(&table), Err(Fail::Other(_))));
+        }
+        let mine = obj! { "id" => "t1", "owner" => "w1" };
+        let row = |change: Json| mine.clone().with(&change);
+        assert!(claimed(
+            &crate::arr![obj! { "id" => "t0" }, mine, 5],
+            "t1",
+            "w1"
+        ));
+        for listed in [
+            crate::arr![],
+            obj! {},
+            crate::arr![row(obj! { "owner" => "w2" })],
+            crate::arr![row(obj! { "id" => "t2" })],
+            crate::arr![obj! { "owner" => "w1" }, mine],
+            crate::arr![5, mine],
+        ] {
+            assert!(!claimed(&listed, "t1", "w1"), "{listed:?}");
+        }
     }
 
     const LEASED: &str = "0123456789abcdef0123456789abcdef";
@@ -486,6 +525,8 @@ mod tests {
             (true, STATUS, obj! { "launch_id" => "0".repeat(64) }, ""),
             (true, STATUS, obj! { "launch_id" => "R3" }, ""),
             (true, STOP_WORKER, obj! {}, ""),
+            (true, STATUS, obj! { "launch_id" => "R3" }, "moved"),
+            (true, LAUNCH, other("3"), "moved"),
         ]
     }
 
@@ -510,6 +551,17 @@ mod tests {
             }
             if args.s("launch_id") == "R3" {
                 args = obj! { "launch_id" => answers[14].s("launch_id") };
+            }
+            if relay == "moved" {
+                // The receipt now names another head's pane.
+                let id = answers[14].s("launch_id");
+                let path = dir.join(format!("state/worker-launches/{id}.json"));
+                let row = std::fs::read_to_string(&path).unwrap();
+                std::fs::write(
+                    path,
+                    row.replace(r#""head_pane":"%0""#, r#""head_pane":"%9""#),
+                )
+                .unwrap();
             }
             std::fs::write(dir.join("mode"), relay).unwrap();
             answers.push(call(name, &args));
@@ -637,6 +689,8 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "receipt_not_in_workspace",
                 "outcome_unknown post_dispatch_outcome_unknown false",
                 "invalid_worker_stop_arguments",
+                "receipt_not_in_workspace",
+                "receipt_not_in_workspace",
             ]
         );
         assert_eq!(
