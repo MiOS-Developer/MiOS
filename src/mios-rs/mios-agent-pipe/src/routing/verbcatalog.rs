@@ -282,6 +282,21 @@ fn language(app: &App) -> String {
     locale[..end].to_lowercase()
 }
 
+/// The protection marks of a verb, which only mios.toml holds: the verb table has no column for them.
+const POLICY_FIELDS: [&str; 2] = ["sensitive", "sandbox_profile"];
+
+/// Copies the marks from mios.toml onto a catalog of the database, by verb name.
+fn with_policy(mut catalog: Row, toml: &Row) -> Row {
+    for (name, verb) in &mut catalog {
+        for field in POLICY_FIELDS {
+            if let Some(mark) = toml.get(name).and_then(|own| own.get(field)) {
+                verb[field] = mark.clone();
+            }
+        }
+    }
+    catalog
+}
+
 /// One verb of mios.toml, or None for a `[verbs.*]` table that is not an agent verb (it has no section).
 fn toml_row(defaults: &Row, verb: &Row) -> Result<Option<Value>, String> {
     let mut merged = defaults.clone();
@@ -307,9 +322,14 @@ fn toml_row(defaults: &Row, verb: &Row) -> Result<Option<Value>, String> {
         "parallel_limit": count(&merged, "parallel_limit")?,
         "conflict_group": or_blank("conflict_group"),
     });
-    let Value::Object(row) = row else {
+    let Value::Object(mut row) = row else {
         return Ok(None);
     };
+    for field in POLICY_FIELDS {
+        if let Some(mark) = merged.get(field).filter(|mark| py::truthy(mark)) {
+            row.insert(field.into(), mark.clone());
+        }
+    }
     normalized(row).map(Some)
 }
 
@@ -508,7 +528,7 @@ fn shadow_compare(db: &CatalogDb, dsn: Result<String, String>, toml: &Row, langu
     if stored.is_empty() {
         return;
     }
-    let found = differences(toml, &stored);
+    let found = differences(toml, &with_policy(stored, toml));
     if !found.is_empty() {
         crate::warning!(
             "Verb catalog divergence detected between TOML/Overlay and DB on keys: {}",
@@ -550,7 +570,7 @@ pub fn load_verb_catalog(app: &App) -> Result<Value, String> {
         .defaults
         .and_then(|defaults| stored_catalog(&stored.rows, &defaults, &language));
     match whole {
-        Ok(whole) if !whole.is_empty() => return Ok(Value::Object(whole)),
+        Ok(whole) if !whole.is_empty() => return Ok(Value::Object(with_policy(whole, &catalog))),
         Ok(_) => {}
         Err(_) => db.unreachable.store(true, Ordering::Relaxed),
     }
@@ -995,6 +1015,32 @@ args = ["message"]
         assert_eq!(catalog["open_app"]["model_name"], "launch_application");
         assert_eq!(catalog["new"]["section"], "Misc");
         assert!(stored_defaults(Some(&json!({"value": 3}))).is_err());
+    }
+
+    #[test]
+    fn protection_marks_come_from_the_settings_only() {
+        let toml = r#"
+            [verbs]
+            _defaults.section = "Test"
+            guarded = {cmd = "x", cmd_args = "x {args*}", sensitive = "yes", sandbox_profile = "strict"}
+            open = {cmd = "x", sensitive = false, sandbox_profile = ""}
+        "#;
+        let (catalog, read) = toml_catalog(&App::for_test(toml, &[]));
+        read.unwrap();
+        assert_eq!(catalog["guarded"]["sensitive"], true);
+        assert_eq!(catalog["guarded"]["sandbox_profile"], "strict");
+        assert!(catalog["guarded"].get("cmd_args").is_none());
+        for mark in POLICY_FIELDS {
+            assert!(catalog["open"].get(mark).is_none());
+        }
+        let rows = json!([
+            {"name": "guarded", "is_active": true, "section": "Test", "cmd": "x"},
+            {"name": "open", "is_active": true, "section": "Test", "cmd": "x"},
+        ]);
+        let rows: Vec<Row> = serde_json::from_value(rows).unwrap();
+        let stored = stored_catalog(&rows, &Row::new(), "en").unwrap();
+        assert_eq!(differences(&catalog, &stored).len(), 1);
+        assert!(differences(&catalog, &with_policy(stored, &catalog)).is_empty());
     }
 
     #[test]

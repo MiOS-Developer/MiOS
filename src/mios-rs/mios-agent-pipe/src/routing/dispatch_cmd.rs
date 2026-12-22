@@ -60,30 +60,37 @@ pub(crate) async fn sandbox_wrap_cmd(
     profile: &SandboxProfile,
     session_id: Option<&str>,
 ) -> String {
+    let settings = app.part::<Settings>();
+    let catalog = app.part::<VerbCatalog>();
+    let verb = &catalog.verbs[tool];
+    // Judge the command itself, never its arguments: an agent chooses those.
+    let own_text = match py::str_or_empty(&verb["cmd"]) {
+        template if template.is_empty() => cmd.split_whitespace().next().unwrap_or("").to_owned(),
+        template => template,
+    };
+    let self_confined = settings
+        .sandbox_self_confined
+        .iter()
+        .any(|own| own_text.contains(*own));
     let cephfs = env_str(app, "MIOS_STORAGE_CEPHFS_ENABLE", "false").to_lowercase();
     if ["true", "1", "yes", "on"].contains(&cephfs.as_str()) {
         let dir = session_runtime_dir(app, session_id).await;
         cmd = format!("XDG_RUNTIME_DIR={dir} {cmd}");
     }
-    let settings = app.part::<Settings>();
-    let catalog = app.part::<VerbCatalog>();
     if !settings.sandbox_enforce
-        || !py::truthy(&catalog.verbs[tool]["sandbox_profile"])
+        || !py::truthy(&verb["sandbox_profile"])
         || !profile.confined()
-        || settings
-            .sandbox_self_confined
-            .iter()
-            .any(|own| cmd.contains(*own))
+        || self_confined
     {
         return cmd;
     }
     let workspace = workspace_path(tool, &py::uuid_hex());
-    let prefix = sandbox_exec_prefix(profile, Some(&workspace));
-    if prefix.is_empty() {
-        return cmd;
-    }
-    let prefix: Vec<String> = prefix.iter().map(|part| quote(part)).collect();
-    format!("{} {cmd}", prefix.join(" "))
+    // One shell inside the sandbox runs the whole line; appended bare, only the first command of a pipe or list
+    // would be confined.
+    let mut line = sandbox_exec_prefix(profile, Some(&workspace));
+    line.extend(["bash".into(), "-c".into(), cmd]);
+    let line: Vec<String> = line.iter().map(|part| quote(part)).collect();
+    line.join(" ")
 }
 
 /// Named by a digest, so that no session id can reach outside it or into the shell line.
@@ -428,8 +435,8 @@ pub(crate) mod tests {
     use crate::routing::verbcatalog::VerbCatalog;
     use serde_json::json;
 
-    /// An App whose catalog also holds the fields of `[verbs]` that the loader leaves out of a row, as the Python's
-    /// does (`sensitive`, `sandbox_profile`, `cmd_args`...), to reach the code that reads them.
+    /// An App whose catalog also holds the fields of `[verbs]` that the loader leaves out of a row on purpose
+    /// (`cmd_args`, `cmd_positioned`...), to reach the code that reads them.
     pub(crate) fn app_with_every_field(toml: &str, env: &[(&str, &str)]) -> Arc<App> {
         let app = App::for_test(toml, env);
         let loaded = App::for_test(toml, env).part::<VerbCatalog>();
@@ -572,12 +579,17 @@ pub(crate) mod tests {
             _defaults.section = "Test"
             own = {cmd = "x", permission = "write", sandbox_profile = "strict"}
             tier = {cmd = "x", permission = "write"}
+            coderun = {cmd = "mios-coderun {code!}", permission = "write", sandbox_profile = "strict"}
+            bare = {permission = "write", sandbox_profile = "strict"}
         "#;
         let on = app_with_every_field(toml, &[("MIOS_SANDBOX_ENFORCE", "1")]);
         let off = app_with_every_field(toml, &[]);
         for (app, tool, cmd, confined) in [
-            (&on, "own", "echo hi", true),
-            (&on, "own", "mios-coderun hi", false),
+            (&on, "own", "echo hi | tee y", true),
+            (&on, "own", "x mios-coderun", true),
+            (&on, "coderun", "mios-coderun hi", false),
+            (&on, "bare", "mios-coderun hi", false),
+            (&on, "bare", "echo mios-coderun", true),
             (&on, "tier", "echo hi", false),
             (&off, "own", "echo hi", false),
         ] {
@@ -587,7 +599,7 @@ pub(crate) mod tests {
             if confined {
                 assert!(got.starts_with("mios-sandbox-exec --level enforce "));
                 assert!(got.contains(" --workspace /var/lib/mios/ai/dispatch/"));
-                assert!(got.ends_with(" -- echo hi"));
+                assert!(got.ends_with(&format!(" -- bash -c '{cmd}'")));
             } else {
                 assert_eq!(got, cmd);
             }
