@@ -1,94 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:33:48Z ===
-[58/63] rpm-sequoia-0:1.10.3-2.fc45.x86 100% |   2.7 MiB/s | 946.9 KiB |  00m00s
-[59/63] udisks2-iscsi-0:2.12.0-1.fc45.x 100% | 791.3 KiB/s | 212.9 KiB |  00m00s
-[60/63] moby-engine-0:29.10.2-1.fc45.x8 100% |  41.0 MiB/s |  24.9 MiB |  00m01s
-[61/63] udisks2-lvm2-0:2.12.0-1.fc45.x8 100% | 736.0 KiB/s | 228.9 KiB |  00m00s
-[62/63] udisks2-0:2.12.0-1.fc45.x86_64  100% |   1.5 MiB/s | 591.3 KiB |  00m00s
-[63/63] toolbox-0:0.4-1.fc45.x86_64     100% |   6.8 MiB/s |   3.8 MiB |  00m01s
---------------------------------------------------------------------------------
-[63/63] Total                           100% |  60.8 MiB/s |  93.5 MiB |  00m02s
-Running transaction
-[  1/128] Verify package files          100% | 176.0   B/s |  63.0   B |  00m00s
-[  2/128] Prepare transaction           100% | 597.0   B/s | 126.0   B |  00m00s
-[  3/128] Upgrading nspr-0:4.41.0-2.fc4 100% |  53.5 MiB/s | 329.0 KiB |  00m00s
-[  4/128] Upgrading grub2-common-1:2.12 100% |  45.3 MiB/s |   6.3 MiB |  00m00s
-[  5/128] Upgrading nss-util-0:3.135.0- 100% |  68.3 MiB/s | 209.8 KiB |  00m00s
-[  6/128] Upgrading libudisks2-0:2.12.0 100% | 101.2 MiB/s |   1.0 MiB |  00m00s
-[  7/128] Upgrading moby-filesystem-0:2 100% |   0.0   B/s | 400.0   B |  00m00s
-[  8/128] Upgrading libcap-ng-0:1.0-1.f 100% |  18.2 MiB/s |  74.6 KiB |  00m00s
-[  9/128] Upgrading dbus-libs-1:1.16.6- 100% |  70.1 MiB/s | 358.7 KiB |  00m00s
-[ 10/128] Upgrading docker-cli-0:29.10. 100% | 120.8 MiB/s |  29.7 MiB |  00m00s
-[ 11/128] Upgrading nss-softokn-freebl- 100% |  89.5 MiB/s |   1.1 MiB |  00m00s
-[ 12/128] Upgrading nss-softokn-0:3.135 100% | 231.8 MiB/s |   2.1 MiB |  00m00s
-[ 13/128] Upgrading nss-sysinit-0:3.135 100% | 923.0 KiB/s |  23.1 KiB |  00m00s
-[ 14/128] Upgrading nss-0:3.135.0-1.fc4 100% |   5.5 MiB/s |   2.0 MiB |  00m00s
-[ 15/128] Upgrading grub2-pc-modules-1: 100% | 126.3 MiB/s |   3.3 MiB |  00m00s
-[ 16/128] Upgrading vim-data-2:9.2.1514 100% |   2.8 MiB/s |  11.3 KiB |  00m00s
-[ 17/128] Upgrading shadow-utils-subid- 100% | 120.1 KiB/s |  51.5 KiB |  00m00s
-[ 18/128] Upgrading passt-selinux-0:0^2 100% |  24.8 KiB/s | 381.2 KiB |  00m15s
->>> Running %post scriptlet: passt-selinux-0:0^20261204.ga39d958-1.fc45.noarch
->>> Finished %post scriptlet: passt-selinux-0:0^20261204.ga39d958-1.fc45.noarch
->>> Scriptlet output:
->>> libsemanage.semanage_rename: WARNING: rename(/etc/selinux/targeted/active, /etc/selinux/targeted/previous) failed: Invalid cross-device link, fall back to non-atomic semanage_copy_dir_flags()
->>> 
-[ 19/128] Upgrading libtsm-0:4.8.1-1.fc 100% |  21.4 MiB/s | 109.8 KiB |  00m00s
-[ 20/128] Upgrading libtextstyle-0:1.0- 100% |  69.1 MiB/s | 212.2 KiB |  00m00s
-[ 21/128] Upgrading gettext-libs-0:1.0- 100% | 115.1 MiB/s |   2.3 MiB |  00m00s
-[ 22/128] Upgrading libpathrs-0:0.2.7-1 100% |  82.4 MiB/s | 675.4 KiB |  00m00s
-[ 23/128] Upgrading runc-2:1.6.1-1.fc45 100% | 108.9 MiB/s |   8.4 MiB |  00m00s
-[ 24/128] Upgrading containerd-0:2.4.3- 100% | 123.8 MiB/s |  90.6 MiB |  00m01s
-[ 25/128] Upgrading libcurl-0:8.21.0-13 100% | 132.3 MiB/s |   1.1 MiB |  00m00s
-[ 26/128] Upgrading curl-0:8.21.0-13.fc 100% |   1.0 MiB/s | 490.6 KiB |  00m00s
->>> Running sysusers scriptlet: clevis-0:25-1.fc45.x86_64
->>> Finished sysusers scriptlet: clevis-0:25-1.fc45.x86_64
->>> Scriptlet output:
->>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
->>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
->>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
->>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
->>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
->>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
->>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
->>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
->>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
->>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
->>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
->>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
->>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
->>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
->>> Creating group 'nixbld' with GID 961.
->>> Creating group 'mios' with GID 798.
->>> Creating group 'core' with GID 1001.
->>> Creating group 'cockpit' with GID 960.
->>> Suggested group ID 977 for cockpit-systemd-service already used.
->>> Creating group 'cockpit-systemd-service' with GID 959.
->>> Suggested group ID 976 for cockpit-wsinstance-socket already used.
->>> Creating group 'cockpit-wsinstance-socket' with GID 958.
->>> Suggested group ID 975 for cockpit-wsinstance-http already used.
->>> Creating group 'cockpit-wsinstance-http' with GID 957.
->>> Suggested group ID 974 for cockpit-session-socket already used.
->>> Creating group 'cockpit-session-socket' with GID 956.
->>> Suggested group ID 973 for cockpit-wsinstance-https already used.
->>> Creating group 'cockpit-wsinstance-https' with GID 955.
->>> Creating group 'mios-ai' with GID 850.
->>> Creating group 'mios-sys' with GID 860.
->>> Creating group 'mios-guacamole' with GID 810.
->>> Creating group 'mios-guacd' with GID 811.
->>> Creating group 'mios-postgres' with GID 812.
->>> Creating group 'mios-pxe-hub' with GID 813.
->>> Creating group 'mios-crowdsec' with GID 814.
->>> Creating group 'mios-forge' with GID 816.
->>> Creating group 'mios-open-webui' with GID 817.
->>> Creating group 'mios-searxng' with GID 818.
->>> Creating group 'mios-hermes' with GID 820.
->>> Creating group 'mios-agent-pipe' with GID 822.
->>> Creating group 'mios-crawl4ai' with GID 824.
->>> Creating group 'mios-adguard' with GID 825.
->>> Creating group 'mios-pgvector' with GID 826.
->>> Creating group 'mios-llamacpp' with GID 827.
->>> Creating group 'mios-codemode' with GID 828.
->>> Creating group 'mios-otelcol' with GID 829.
->>> Creating group 'mios-piper' with GID 831.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:34:33Z ===
 >>> Creating group 'mios-whisper' with GID 832.
 >>> Creating group 'mios-headscale' with GID 833.
 >>> Creating group 'mios-virt' with GID 800.
@@ -299,3 +209,93 @@ Running transaction
 [125/128] Removing ipcalc-0:1.2.0-4.fc4 100% | 360.0   B/s |   9.0   B |  00m00s
 [126/128] Removing gpgme-0:2.0.1-6.fc45 100% | 800.0   B/s |  20.0   B |  00m00s
 [127/128] Removing expat-0:2.9.0-1.fc45 100% | 560.0   B/s |  14.0   B |  00m00s
+[128/128] Removing device-mapper-persis 100% |   0.0   B/s |  54.0   B |  01m51s
+>>> Running %posttrans scriptlet: grub2-common-1:2.12-84.fc45.noarch
+>>> Finished %posttrans scriptlet: grub2-common-1:2.12-84.fc45.noarch
+>>> Scriptlet output:
+>>> /usr/bin/grub2-probe: error: failed to get canonical path of `overlay'.
+>>> 
+>>> Running %posttrans scriptlet: grub2-efi-x64-1:2.12-84.fc45.x86_64
+>>> Finished %posttrans scriptlet: grub2-efi-x64-1:2.12-84.fc45.x86_64
+>>> Scriptlet output:
+>>> grub2-probe: error: failed to get canonical path of `overlay'.
+>>> cp: cannot create regular file '/boot/efi/EFI/fedora': No such file or directory
+>>> 
+>>> Running %posttrans scriptlet: grub2-pc-1:2.12-84.fc45.x86_64
+>>> Finished %posttrans scriptlet: grub2-pc-1:2.12-84.fc45.x86_64
+>>> Scriptlet output:
+>>> grub2-probe: error: failed to get canonical path of `overlay'.
+>>> 
+>>> Running %triggerin scriptlet: systemd-0:262.2-1.fc45.x86_64
+>>> Finished %triggerin scriptlet: systemd-0:262.2-1.fc45.x86_64
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+Complete!
+Updating and loading repositories:
+Last metadata expiration check: 0:04:14 ago on 2026-12-22 02:30:05.
+Repositories loaded.
+Package                                             Arch   Version         Repository      Size
+Downgrading:
+ bootupd                                            x86_64 0:0.3.2-1.fc45  fedora-45    3.3 MiB
+   replacing bootupd                                x86_64 0:0.4.0-1.fc45  <unknown>    3.5 MiB
+ console-login-helper-messages                      noarch 0:0.22.0-2.fc45 fedora-45   13.9 KiB
+   replacing console-login-helper-messages          noarch 0:0.23.1-1.fc45 <unknown>   13.2 KiB
+ console-login-helper-messages-issuegen             noarch 0:0.22.0-2.fc45 fedora-45    5.8 KiB
+   replacing console-login-helper-messages-issuegen noarch 0:0.23.1-1.fc45 <unknown>    5.7 KiB
+ console-login-helper-messages-motdgen              noarch 0:0.22.0-2.fc45 fedora-45    1.4 KiB
+   replacing console-login-helper-messages-motdgen  noarch 0:0.23.1-1.fc45 <unknown>    1.4 KiB
+ console-login-helper-messages-profile              noarch 0:0.22.0-2.fc45 fedora-45  927.0   B
+   replacing console-login-helper-messages-profile  noarch 0:0.23.1-1.fc45 <unknown>  927.0   B
+
+Transaction Summary:
+ Replacing:          5 packages
+ Downgrading:        5 packages
+
+Total size of inbound packages is 1 MiB. Need to download 1 MiB.
+After this operation, 293 KiB will be freed (install 3 MiB, remove 4 MiB).
+[1/5] console-login-helper-messages-iss 100% | 104.4 KiB/s |  12.1 KiB |  00m00s
+[2/5] console-login-helper-messages-0:0 100% |  93.2 KiB/s |  14.1 KiB |  00m00s
+[3/5] console-login-helper-messages-pro 100% |  24.3 KiB/s |   8.7 KiB |  00m00s
+[4/5] console-login-helper-messages-mot 100% |  28.6 KiB/s |  10.4 KiB |  00m00s
+[5/5] bootupd-0:0.3.2-1.fc45.x86_64     100% |   3.4 MiB/s |   1.3 MiB |  00m00s
+--------------------------------------------------------------------------------
+[5/5] Total                             100% |   1.7 MiB/s |   1.3 MiB |  00m01s
+Running transaction
+[ 1/12] Verify package files            100% |   1.0 KiB/s |   5.0   B |  00m00s
+[ 2/12] Prepare transaction             100% |  70.0   B/s |  10.0   B |  00m00s
+[ 3/12] Downgrading console-login-helpe 100% |   5.0 MiB/s |  15.5 KiB |  00m00s
+[ 4/12] Downgrading console-login-helpe 100% |  20.7 KiB/s |   7.1 KiB |  00m00s
+[ 5/12] Downgrading console-login-helpe 100% |   5.2 KiB/s |   2.1 KiB |  00m00s
+[ 6/12] Downgrading console-login-helpe 100% | 679.7 KiB/s |   1.4 KiB |  00m00s
+[ 7/12] Downgrading bootupd-0:0.3.2-1.f 100% |  81.5 MiB/s |   3.3 MiB |  00m00s
+[ 8/12] Removing console-login-helper-m 100% |   8.0   B/s |   3.0   B |  00m00s
+[ 9/12] Removing console-login-helper-m 100% |   1.0   B/s |   3.0   B |  00m02s
+[10/12] Removing console-login-helper-m 100% |   5.0   B/s |   6.0   B |  00m01s
+[11/12] Removing console-login-helper-m 100% | 625.0   B/s |  10.0   B |  00m00s
+[12/12] Removing bootupd-0:0.4.0-1.fc45 100% |   8.0   B/s |  25.0   B |  00m03s
+Complete!
+Removed 0 files, 0 directories (total of 0 B). 0 errors occurred.
+[05-repos] Query installed versions of systemd glibc dbus-broker filesystem via rpm -q
+systemd-262.2-1.fc45.x86_64
+glibc-2.44-3.fc45.x86_64
+dbus-broker-37-9.fc45.x86_64
+filesystem-3.18-59.fc45.x86_64
+[05-repos] Install selected MiOS self-development dependencies
+[packages.sh] Installing 'containers' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:04:28 ago on 2026-12-22 02:30:05.
+Repositories loaded.
