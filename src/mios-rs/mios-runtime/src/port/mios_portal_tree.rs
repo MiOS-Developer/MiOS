@@ -1199,21 +1199,20 @@ fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn args(line: &str) -> Vec<String> {
-        line.split_whitespace().map(str::to_owned).collect()
-    }
+    use std::os::unix::fs::symlink;
 
     #[test]
-    fn options_are_required_known_and_valued() {
-        let (command, options) = parse(&args(
-            "verify-install --run=r --dest d --binary b --root-owned",
-        ))
-        .unwrap();
+    fn options_sentinels_pax_records_and_icons_are_read() {
+        let parsed = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            parse(&args)
+        };
+        let (command, options) =
+            parsed("verify-install --run=r --dest d --binary b --root-owned").unwrap();
         assert_eq!(command, "verify-install");
         assert_eq!((&*options["--run"], &*options["--dest"]), ("r", "d"));
         assert!(options.contains_key("--root-owned"));
-        assert_eq!(parse(&args("stage --help")).unwrap_err().0, 0);
+        assert_eq!(parsed("stage --help").unwrap_err().0, 0);
         for bad in [
             "",
             "bogus",
@@ -1221,12 +1220,9 @@ mod tests {
             "stage --out --versions v",
             "verify-run --run r x",
         ] {
-            assert_eq!(parse(&args(bad)).unwrap_err().0, 2, "{bad}");
+            assert_eq!(parsed(bad).unwrap_err().0, 2, "{bad}");
         }
-    }
 
-    #[test]
-    fn sentinels_are_filled_or_refused() {
         let versions = Versions::from([("firefox_version".into(), "158.0".into())]);
         let mut filled = BTreeSet::new();
         let mut on = |raw: &[u8]| fill("f", raw.to_vec(), &versions, &mut filled);
@@ -1236,10 +1232,17 @@ mod tests {
         assert!(missing.contains("f needs @BUILD:other@"), "{missing}");
         assert!(on(b"@MIOS:colors.bg@").is_err());
         assert_eq!(filled.len(), 1);
-    }
 
-    #[test]
-    fn icons_carry_the_pixels_pillow_made() {
+        let mut pairs = Vec::new();
+        pax(b"11 path=\xc3\xa9\n", &mut pairs).unwrap();
+        assert_eq!(pairs, [("path".to_owned(), "\u{e9}".to_owned())]);
+        for bad in [
+            "8 a=bcd", "99 a=b\n", "0 a=b\n", "1 a=b\n", "x a=b\n", " \n", "a",
+        ] {
+            assert!(pax(bad.as_bytes(), &mut pairs).is_err(), "{bad}");
+        }
+
+        // The sums are of the pixels Pillow made.
         let pixel = |x: usize, y: usize| {
             [x * 37 + y * 11, x * x + y * 5, x * y, x * 53 + y * 29].map(|v| (v % 256) as u8)
         };
@@ -1258,8 +1261,9 @@ mod tests {
             ),
         ] {
             let resized = resize(&image, width, height);
-            assert_eq!(hash(resized.2.as_slice()).unwrap(), sum);
-            assert!(decode(&encode(&resized).unwrap()).unwrap() == resized);
+            assert_eq!(hash(resized.2.as_slice()).unwrap(), sum, "{width}");
+            let again = decode(&encode(&resized).unwrap()).unwrap();
+            assert!(again == resized, "{width}");
         }
         let mut broken = encode(&image).unwrap();
         let at = broken.len() - 20;
@@ -1268,14 +1272,14 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_tree_must_equal_its_artifact() {
+    fn installs_and_runs_that_differ_are_refused() {
         let top = tempfile::tempdir().unwrap();
         let (run, dest) = (top.path().join("run"), top.path().join("firefox"));
-        let deep = format!("{}/{}", "d".repeat(90), "n".repeat(120));
+        let deep = dest.join(format!("{}/{}", "d".repeat(90), "n".repeat(120)));
         write(&dest.join("firefox"), b"program").unwrap();
-        write(&dest.join(&deep), b"deep").unwrap();
-        std::os::unix::fs::symlink("firefox", dest.join("link")).unwrap();
-        fs::create_dir_all(run.join("install-overlay")).unwrap();
+        write(&deep, b"deep").unwrap();
+        symlink("firefox", dest.join("link")).unwrap();
+        write(&run.join("install-overlay/policies.json"), b"{}").unwrap();
         let ball = run.join("fx.tar.gz");
         let (to, from) = (ball.to_str().unwrap(), top.path().to_str().unwrap());
         let made = support::run(&["tar", "-czf", to, "-C", from, "firefox"], None, None).unwrap();
@@ -1285,12 +1289,11 @@ mod tests {
             sha256(&ball).unwrap()
         );
         write(&run.join("manifest.json"), manifest.as_bytes()).unwrap();
-        write(&run.join("install-overlay/policies.json"), b"{}").unwrap();
         write(&dest.join("policies.json"), b"{}").unwrap();
-        std::os::unix::fs::symlink("firefox", dest.join("mios-portal")).unwrap();
+        symlink("firefox", dest.join("mios-portal")).unwrap();
         let check = || verify_install(&run, &dest, "mios-portal", false);
         check().unwrap();
-        write(&dest.join(&deep), b"DEEP").unwrap();
+        write(&deep, b"DEEP").unwrap();
         write(&dest.join("stray"), b"").unwrap();
         write(&dest.join("policies.json"), b"[]").unwrap();
         let refused = check().unwrap_err().to_string();
@@ -1298,56 +1301,45 @@ mod tests {
         let cut = fs::read(&ball).unwrap();
         write(&ball, &cut[..cut.len() - 1]).unwrap();
         assert!(check().unwrap_err().to_string().contains("sha256"));
-    }
 
-    #[test]
-    fn a_pax_record_must_be_whole() {
-        let mut pairs = Vec::new();
-        pax(b"11 path=\xc3\xa9\n", &mut pairs).unwrap();
-        assert_eq!(pairs, [("path".to_owned(), "\u{e9}".to_owned())]);
-        for bad in [
-            "8 a=bcd", "99 a=b\n", "0 a=b\n", "1 a=b\n", "x a=b\n", " \n", "a",
-        ] {
-            assert!(pax(bad.as_bytes(), &mut pairs).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_run_with_weak_provenance_is_refused() {
-        let top = tempfile::tempdir().unwrap();
-        let run = top.path();
-        let refused = |manifest: [&str; 2], metrics: &str| {
-            let [name, sum] = manifest;
+        let run = top.path().join("weak");
+        write(&run.join("stage.json"), b"{}").unwrap();
+        write(&run.join("p"), b"package").unwrap();
+        symlink("p", run.join("linked")).unwrap();
+        fs::create_dir(run.join("install-overlay")).unwrap();
+        let refused = |name: &str, sum: &str, metrics: &str| {
             let manifest = format!(
                 r#"{{"package":{{"file":"{name}","sha256":"{sum}","executable":"f/f"}},"resolved":{{"firefox":"1"}}}}"#
             );
             write(&run.join("manifest.json"), manifest.as_bytes()).unwrap();
             write(&run.join("metrics.json"), metrics.as_bytes()).unwrap();
-            verify_run(run, run).unwrap_err().to_string()
+            verify_run(&run, &run).unwrap_err().to_string()
         };
         let good = r#"{"exit":0,"product":"staged:x","smoke":"0"}"#;
         let sum = "0".repeat(64);
-        write(&run.join("stage.json"), b"{}").unwrap();
-        write(&run.join("p"), b"package").unwrap();
-        fs::create_dir(run.join("install-overlay")).unwrap();
         for weak in [
             r#"{"exit":1,"product":"staged:x","smoke":0}"#,
             r#"{"exit":false,"product":"staged:x","smoke":0}"#,
             r#"{"exit":0,"product":"built","smoke":0}"#,
             r#"{"exit":0,"product":"staged:x","smoke":1}"#,
         ] {
-            assert!(refused(["p", &sum], weak).contains("metrics require"));
+            let why = refused("p", &sum, weak);
+            assert!(why.contains("metrics require"), "{weak}: {why}");
         }
-        for name in ["", "..", "a/p", "a b", "a\u{1c}b"] {
-            assert!(!run.join(name).is_file());
-            let name = name.replace('\u{1c}', "\\u001c");
-            assert!(refused([&name, &sum], good).contains("unsafe"), "{name}");
+        for (name, sum, wanted) in [
+            ("", &*sum, "unsafe"),
+            ("..", &sum, "unsafe"),
+            ("a/p", &sum, "unsafe"),
+            ("a b", &sum, "unsafe"),
+            ("a\\u001cb", &sum, "unsafe"),
+            ("p", "00", "unsafe"),
+            ("p", &sum, "p sha256 mismatch"),
+            ("linked", &sum, "regular"),
+        ] {
+            let why = refused(name, sum, good);
+            assert!(why.contains(wanted), "{name:?} {sum}: {why}");
         }
-        assert!(refused(["p", "00"], good).contains("unsafe"));
-        assert!(refused(["p", &sum], good).contains("p sha256 mismatch"));
-        std::os::unix::fs::symlink("p", run.join("linked")).unwrap();
-        assert!(refused(["linked", &sum], good).contains("regular"));
-        std::os::unix::fs::symlink("/etc", run.join("install-overlay/out")).unwrap();
-        assert!(refused(["p", &sum], good).contains("unsafe artifact overlay entry"));
+        symlink("/etc", run.join("install-overlay/out")).unwrap();
+        assert!(refused("p", &sum, good).contains("unsafe artifact overlay entry"));
     }
 }

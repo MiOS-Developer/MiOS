@@ -571,28 +571,27 @@ mod tests {
 
     const EPP: &str = "sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference";
     const GOVERNOR: &str = "sys/devices/system/cpu/cpu0/cpufreq/scaling_governor";
+    const PROFILE: &str = "etc/tuned/active_profile";
+    const ONLINE: &str = "sys/class/power_supply/ACAD/online";
+    const CHARGE: &str = "sys/class/power_supply/BAT0/capacity";
+    const STATUS: &str = "sys/class/power_supply/BAT0/status";
+    const LAPTOP: [(&str, &str); 8] = [
+        ("sys/class/power_supply/ACAD/type", "Mains"),
+        (ONLINE, "1"),
+        ("sys/class/power_supply/BAT0/type", "Battery"),
+        (CHARGE, "85"),
+        (STATUS, "Charging"),
+        (PROFILE, "mios-host"),
+        (EPP, "balance_performance"),
+        (GOVERNOR, "schedutil"),
+    ];
 
-    fn put(root: &Path, path: &str, value: &str) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, format!("{value}\n")).unwrap();
-    }
-
-    fn laptop() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        for (path, value) in [
-            ("sys/class/power_supply/ACAD/type", "Mains"),
-            ("sys/class/power_supply/ACAD/online", "1"),
-            ("sys/class/power_supply/BAT0/type", "Battery"),
-            ("sys/class/power_supply/BAT0/capacity", "85"),
-            ("sys/class/power_supply/BAT0/status", "Charging"),
-            ("etc/tuned/active_profile", "mios-host"),
-            (EPP, "balance_performance"),
-            (GOVERNOR, "schedutil"),
-        ] {
-            put(dir.path(), path, value);
+    fn put(root: &Path, files: &[(&str, &str)]) {
+        for (path, value) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{value}\n")).unwrap();
         }
-        dir
     }
 
     /// A daemon that starts from the saved state and has no container to touch.
@@ -605,23 +604,38 @@ mod tests {
         daemon
     }
 
-    fn cpu(root: &Path) -> [String; 2] {
-        [EPP, GOVERNOR].map(|path| read(root.join(path)).unwrap())
-    }
-
     #[test]
-    fn mains_gives_back_the_settings_battery_took_even_after_a_restart() {
-        let dir = laptop();
+    fn follows_the_power_supply() {
+        let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        daemon(root).poll();
-        assert_eq!(cpu(root), ["balance_performance", "schedutil"]);
-        put(root, "sys/class/power_supply/ACAD/online", "0");
-        put(root, "sys/class/power_supply/BAT0/status", "Discharging");
-        put(root, "sys/class/power_supply/BAT0/capacity", "72");
-        daemon(root).poll();
-        assert_eq!(cpu(root), ["power", "powersave"]);
+        let cpu = || [EPP, GOVERNOR].map(|path| read(root.join(path)).unwrap());
+        let (full, saving) = (["balance_performance", "schedutil"], ["power", "powersave"]);
 
-        let mut state = daemon(root).state;
+        // Every step is a restarted daemon: it polls, or is told the source.
+        put(root, &LAPTOP);
+        let unplug = [(ONLINE, "0"), (STATUS, "Discharging"), (CHARGE, "72")];
+        let states = [
+            ("on mains", &[][..], None, full),
+            ("unplugged", &unplug, None, saving),
+            ("mains is back", &[(ONLINE, "1")], None, full),
+            ("told battery", &[], Some("BATTERY"), saving),
+            (
+                "a profile chosen on battery stays on mains",
+                &[(PROFILE, "mios-host-powersave")],
+                Some("AC"),
+                saving,
+            ),
+        ]
+        .map(|(case, files, told, want)| {
+            put(root, files);
+            match told {
+                Some(source) => daemon(root).apply(source),
+                None => daemon(root).poll(),
+            }
+            assert_eq!(cpu(), want, "{case}");
+            daemon(root).state
+        });
+        let [_, mut state, ..] = states;
         state.last_transition_ts = 1.5;
         let python = r#"{
   "power_source": "BATTERY",
@@ -644,29 +658,62 @@ mod tests {
         state.governor = "é😀".into();
         assert!(json(&state).unwrap().contains(r#""\u00e9\ud83d\ude00""#));
 
-        put(root, "sys/class/power_supply/ACAD/online", "1");
-        daemon(root).poll();
-        assert_eq!(cpu(root), ["balance_performance", "schedutil"]);
-    }
+        // A dry run changes nothing, and a broken state file means the defaults.
+        put(root, &LAPTOP);
+        put(root, &[("run/state.json", "{broken")]);
+        let mut dry = daemon(root);
+        dry.dry_run = true;
+        dry.containers = CONTAINERS;
+        dry.apply("BATTERY");
+        assert_eq!(dry.state.paused_containers, CONTAINERS);
+        assert_eq!(cpu(), full);
+        assert_eq!(read(root.join("run/state.json")).unwrap(), "{broken");
+        assert_eq!(daemon(root).state.power_source, "AC");
 
-    #[test]
-    fn a_hundred_quick_changes_of_supply_each_apply_in_full() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut mock = daemon(dir.path());
+        let supply = root.join("sys/class/power_supply");
+        for (case, files, gone, want) in [
+            (
+                "two batteries",
+                &[("ACAD/online", "0"), ("BAT1/capacity", "40")][..],
+                &[][..],
+                (false, 62, "Charging"),
+            ),
+            (
+                "an unreadable charge and no status",
+                &[("BAT0/capacity", "105%")],
+                &["BAT0/status"],
+                (false, 40, "Discharging"),
+            ),
+            (
+                "only a gamepad's battery, which is not the machine's",
+                &[("BAT0/scope", "Device")],
+                &["BAT1", "ACAD"],
+                (true, 100, "Full"),
+            ),
+        ] {
+            put(&supply, files);
+            for path in gone.iter().map(|name| supply.join(name)) {
+                fs::remove_file(&path)
+                    .or_else(|_| fs::remove_dir_all(&path))
+                    .unwrap();
+            }
+            let (online, charge, status) = daemon(root).telemetry();
+            assert_eq!((online, charge, status.as_str()), want, "{case}");
+        }
+
+        // A hundred quick changes each apply in full; with no CPU files, mains means the defaults.
+        let empty = root.join("empty");
+        let mut mock = daemon(&empty);
         mock.mock = true;
         let start = Instant::now();
-        for source in ["BATTERY", "AC"].repeat(50) {
-            mock.apply(source);
-            let battery = source == "BATTERY";
-            let want = if battery {
-                ["power", "light_3b", "powersave", "low"]
-            } else {
-                ["balance_performance", "heavy", "performance", "high"]
-            };
-            let state = daemon(dir.path()).state;
-            assert_eq!(state.power_source, source);
-            assert_eq!(state.ac_online, !battery);
+        let battery = ["BATTERY", "power", "light_3b", "powersave", "low"];
+        let mains = ["AC", "balance_performance", "heavy", "performance", "high"];
+        for want in [battery, mains].repeat(50) {
+            mock.apply(want[0]);
+            let state = daemon(&empty).state;
+            assert_eq!(state.ac_online, want == mains);
             let seen = [
+                &state.power_source,
                 &state.cpu_epp,
                 &state.active_model_tier,
                 &state.governor,
@@ -678,92 +725,39 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_chosen_on_battery_stays_on_mains() {
-        let dir = laptop();
-        let root = dir.path();
-        daemon(root).apply("BATTERY");
-        put(root, "etc/tuned/active_profile", "mios-host-powersave");
-        daemon(root).apply("AC");
-        assert_eq!(cpu(root), ["power", "powersave"]);
-    }
-
-    #[test]
-    fn supplies_are_read_as_the_machine_sees_them() {
-        let dir = laptop();
-        let root = dir.path();
-        let bat = |file: &str| format!("sys/class/power_supply/{file}");
-        put(root, &bat("ACAD/online"), "0");
-        put(root, &bat("BAT1/capacity"), "40");
-        assert_eq!(
-            daemon(root).telemetry(),
-            (false, 62, "Charging".to_string())
-        );
-        put(root, &bat("BAT0/capacity"), "105%");
-        fs::remove_file(root.join(bat("BAT0/status"))).unwrap();
-        assert_eq!(
-            daemon(root).telemetry(),
-            (false, 40, "Discharging".to_string())
-        );
-        // A gamepad's battery is not the machine's; with no other supply it runs on mains.
-        put(root, &bat("BAT0/scope"), "Device");
-        fs::remove_dir_all(root.join(bat("BAT1"))).unwrap();
-        fs::remove_dir_all(root.join(bat("ACAD"))).unwrap();
-        assert_eq!(daemon(root).telemetry(), (true, 100, "Full".to_string()));
-    }
-
-    #[test]
-    fn a_dry_run_changes_nothing_and_a_broken_state_file_means_defaults() {
-        let dir = laptop();
-        let root = dir.path();
-        put(root, "run/state.json", "{broken");
-        let mut dry = daemon(root);
-        dry.dry_run = true;
-        dry.containers = CONTAINERS;
-        dry.apply("BATTERY");
-        assert_eq!(dry.state.paused_containers, CONTAINERS);
-        assert_eq!(cpu(root), ["balance_performance", "schedutil"]);
-        assert_eq!(read(root.join("run/state.json")).unwrap(), "{broken");
-        assert_eq!(daemon(root).state.power_source, "AC");
-    }
-
-    #[test]
-    fn a_podman_that_hangs_or_leaves_a_helper_does_not_hold_the_daemon() {
-        let start = Instant::now();
-        let left = finish(
-            &["sh", "-c", "sleep 4 & echo running"],
-            Duration::from_secs(3),
-        );
-        assert_eq!(left, Some((true, b"running\n".to_vec())));
-        let hung = finish(&["sleep", "4"], Duration::from_millis(100));
-        assert_eq!(hung, None);
-        assert_eq!(finish(&["false"], PODMAN_LIMIT), Some((false, Vec::new())));
-        assert_eq!(finish(&["/no/such/podman"], PODMAN_LIMIT), None);
-        assert!(start.elapsed() < Duration::from_secs(4));
-    }
-
-    #[test]
-    fn bad_arguments_are_refused() {
-        let error = |args: &[&str]| {
-            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
-            parse(&args).err()
-        };
+    fn checks_arguments_and_limits_commands() {
         for (args, want) in [
             (
                 &["--set-state", "--json"][..],
-                "argument --set-state: expected one argument",
+                Some("argument --set-state: expected one argument"),
             ),
             (
                 &["--poll-interval=x"],
-                "argument --poll-interval: invalid float value: 'x'",
+                Some("argument --poll-interval: invalid float value: 'x'"),
             ),
-            (&["--bogus"], "unrecognized arguments: --bogus"),
+            (&["--bogus"], Some("unrecognized arguments: --bogus")),
             (
                 &["--mock=1"],
-                "argument --mock: ignored explicit argument '1'",
+                Some("argument --mock: ignored explicit argument '1'"),
             ),
+            (&["--poll-interval", "-5", "--set-state=dc"], None),
         ] {
-            assert_eq!(error(args).as_deref(), Some(want));
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(parse(&args).err().as_deref(), want, "{args:?}");
         }
-        assert_eq!(error(&["--poll-interval", "-5", "--set-state=dc"]), None);
+
+        // A podman that hangs or leaves a helper behind does not hold the daemon.
+        let start = Instant::now();
+        let helper = ["sh", "-c", "sleep 4 & echo running"];
+        for (argv, limit, want) in [
+            (&helper[..], 3000, Some((true, b"running\n".to_vec()))),
+            (&["sleep", "4"], 100, None),
+            (&["false"], 5000, Some((false, Vec::new()))),
+            (&["/no/such/podman"], 5000, None),
+        ] {
+            let done = finish(argv, Duration::from_millis(limit));
+            assert_eq!(done, want, "{argv:?}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(4));
     }
 }

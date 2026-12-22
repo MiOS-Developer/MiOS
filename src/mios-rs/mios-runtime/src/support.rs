@@ -559,7 +559,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_text_matches_python() {
+    fn json_floats_and_no_proxy_match_python() {
         let value =
             Json::parse(r#"{"b":[1,2.0,null],"a":"é\n😀","e":{},"f":1e20,"g":0.00001}"#).unwrap();
         assert_eq!(
@@ -574,11 +574,7 @@ mod tests {
             Json::parse(r#"{"a":[1]}"#).unwrap().pretty(2, false, true),
             "{\n  \"a\": [\n    1\n  ]\n}"
         );
-    }
-
-    /// Each text is Python's repr() of the same float.
-    #[test]
-    fn floats_print_like_python() {
+        // Each text is Python's repr() of the same float.
         for (value, text) in [
             (674859749287499.25, "674859749287499.2"),
             (5.684341886080802e-14, "5.684341886080802e-14"),
@@ -593,67 +589,7 @@ mod tests {
         ] {
             assert_eq!(float_repr(value), text);
         }
-    }
-
-    #[test]
-    fn commands_report_codes_signals_and_timeouts() {
-        assert_eq!(
-            run(&["sh", "-c", "cat; exit 3"], Some(b"hi"), None)
-                .map(|d| (d.code, d.stdout))
-                .unwrap(),
-            (3, b"hi".to_vec())
-        );
-        assert_eq!(
-            run(&["sh", "-c", "kill -9 $$"], None, None).unwrap().code,
-            -9
-        );
-        assert!(
-            run(&["sleep", "9"], None, Some(Duration::from_millis(50)))
-                .unwrap()
-                .timed_out
-        );
-    }
-
-    #[test]
-    fn a_grandchild_holding_the_pipe_does_not_outlast_the_timeout() {
-        let begun = Instant::now();
-        let done = run(
-            &["sh", "-c", "echo kept; sleep 8 & exit 0"],
-            None,
-            Some(Duration::from_millis(300)),
-        )
-        .unwrap();
-        assert!(done.timed_out && begun.elapsed() < Duration::from_secs(4));
-        assert_eq!(done.stdout, b"kept\n");
-    }
-
-    /// A proxy sees the whole URL and the body; the target host is never looked up.
-    #[test]
-    fn a_proxied_request_names_the_whole_url() {
-        let proxy = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", proxy.server_addr());
-        let worker = std::thread::spawn(move || {
-            let mut request = proxy.recv().unwrap();
-            let mut body = String::new();
-            request.as_reader().read_to_string(&mut body).unwrap();
-            let seen = (request.url().to_owned(), body);
-            request
-                .respond(tiny_http::Response::from_string("ok"))
-                .unwrap();
-            seen
-        });
-        let url = "http://nowhere.invalid/x?y=1";
-        let limit = Duration::from_secs(5);
-        let reply = curl("POST", url, &[], Some(b"a\0b"), limit, Some(&address)).unwrap();
-        assert_eq!((reply.status, reply.body), (200, b"ok".to_vec()));
-        let (seen, body) = worker.join().unwrap();
-        assert!(seen.ends_with("/x?y=1"), "{seen}");
-        assert_eq!(body, "a\0b");
-    }
-
-    /// Each pair was checked against urllib.request.proxy_bypass_environment().
-    #[test]
-    fn no_proxy_matches_like_urllib() {
+        // Each row was checked against urllib.request.proxy_bypass_environment().
         for (list, host, bypass) in [
             ("localhost, .ts.net", "a.ts.net:80", true),
             ("localhost, .ts.net", "ts.net", true),
@@ -669,24 +605,58 @@ mod tests {
     }
 
     #[test]
-    fn http_errors_are_replies() {
+    fn commands_and_http_requests_report_how_they_ended() {
+        // No code is expected where the timeout ends the command.
+        for (script, input, limit, want) in [
+            ("cat; exit 3", Some("hi"), None, (Some(3), "hi")),
+            ("kill -9 $$", None, None, (Some(-9), "")),
+            ("exec sleep 9", None, Some(50), (None, "")),
+            // The grandchild holds the pipe open; what came before it is kept.
+            (
+                "echo kept; sleep 8 & exit 0",
+                None,
+                Some(300),
+                (None, "kept\n"),
+            ),
+        ] {
+            let begun = Instant::now();
+            let done = run(
+                &["sh", "-c", script],
+                input.map(str::as_bytes),
+                limit.map(Duration::from_millis),
+            )
+            .unwrap();
+            assert!(begun.elapsed() < Duration::from_secs(4), "{script}");
+            let code = (!done.timed_out).then_some(done.code);
+            let stdout = String::from_utf8(done.stdout).unwrap();
+            assert_eq!((code, stdout.as_str()), want, "{script}");
+        }
+
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/x", server.server_addr());
+        let address = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
-            let request = server.recv().unwrap();
-            request
-                .respond(tiny_http::Response::from_string("no").with_status_code(404))
-                .unwrap();
+            [(200u16, "ok"), (404, "no")].map(|(status, text)| {
+                let mut request = server.recv().unwrap();
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let seen = (request.url().to_owned(), body);
+                let reply = tiny_http::Response::from_string(text).with_status_code(status);
+                request.respond(reply).unwrap();
+                seen
+            })
         });
-        let reply = http(
-            "POST",
-            &url,
-            &[("X-A", "b")],
-            Some(b"{}"),
-            Duration::from_secs(5),
-        )
-        .unwrap();
-        worker.join().unwrap();
+        let limit = Duration::from_secs(5);
+        // The server as a proxy: the target host is never looked up.
+        let url = "http://nowhere.invalid/x?y=1";
+        let reply = curl("POST", url, &[], Some(b"a\0b"), limit, Some(&address)).unwrap();
+        assert_eq!((reply.status, reply.body), (200, b"ok".to_vec()));
+        // An HTTP error is a reply.
+        let url = format!("{address}/x");
+        let reply = http("POST", &url, &[("X-A", "b")], Some(b"{}"), limit).unwrap();
         assert_eq!((reply.status, reply.body), (404, b"no".to_vec()));
+        let [(proxied, proxied_body), direct] = worker.join().unwrap();
+        assert!(proxied.ends_with("/x?y=1"), "{proxied}");
+        assert_eq!(proxied_body, "a\0b");
+        assert_eq!(direct, ("/x".to_owned(), "{}".to_owned()));
     }
 }

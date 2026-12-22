@@ -755,8 +755,9 @@ mod tests {
         {"name":"mios-cli_7","kind":"user","uid":null,"enabled":true,"meta":{"source":"mios.toml"}},
         {"name":"old","kind":"user","uid":2060,"enabled":true,"meta":{"services":[]}}]"#;
 
-    fn data() -> Value {
-        CONFIG.parse::<toml::Table>().unwrap().into()
+    fn data(extra: &str) -> Value {
+        let text = format!("{CONFIG}\n{extra}");
+        text.parse::<toml::Table>().unwrap().into()
     }
 
     fn rows() -> Vec<Json> {
@@ -767,16 +768,15 @@ mod tests {
     }
 
     fn lines(refused: &BTreeMap<String, String>) -> Vec<String> {
-        refused
-            .iter()
-            .map(|(name, why)| format!("{name}: {why}"))
-            .collect()
+        let line = |(name, why): (&String, &String)| format!("{name}: {why}");
+        refused.iter().map(line).collect()
     }
 
     #[test]
-    fn declared_people_and_their_plan_are_what_the_python_gave() {
-        let cfg = settings(&data()).unwrap();
-        let (people, refused) = declared(&data(), &cfg);
+    fn people_are_declared_checked_and_planned_as_the_python_did() {
+        let mut data = data("");
+        let (cfg, rows) = (settings(&data).unwrap(), rows());
+        let (people, refused) = declared(&data, &cfg);
         assert_eq!(
             lines(&refused),
             [
@@ -799,9 +799,14 @@ mod tests {
                 "gina: this machine's name on the tailnet is not known now; m2",
             ]
         );
+        let status = r#"{"Self":{"DNSName":"MiOS-b550.example.ts.net.","HostName":"other"}}"#;
+        for (status, name) in [(status, "mios-b550"), ("not json", "")] {
+            assert_eq!(machine_name(status), name, "{status}");
+        }
+
         let (here, unknown) = for_machine(people.iter().filter(|p| p.enabled), "m1");
         assert!(unknown.is_empty());
-        let (steps, conflicts) = plan(&here, &rows(), &cfg, &refused);
+        let (steps, conflicts) = plan(&here, &rows, &cfg, &refused);
         assert_eq!(
             lines(&conflicts),
             [
@@ -820,16 +825,15 @@ mod tests {
                 "switch fred off (not a person of this machine in mios.toml; the row stays)",
             ]
         );
-        assert_eq!(others(&rows(), &cfg, &people), ["old"]);
+        assert_eq!(others(&rows, &cfg, &people), ["old"]);
 
         let statements = statements(&steps, &cfg);
         let programs = r#""{\"mios-cli\\\\_%\"}""#;
-        let params: Vec<_> = statements
+        let params = statements
             .iter()
-            .map(|s| s.get("params").unwrap().dumps(false, true))
-            .collect();
+            .map(|s| s.get("params").unwrap().dumps(false, true));
         assert_eq!(
-            params,
+            params.collect::<Vec<_>>(),
             [
                 format!(
                     r#"["anna", "user", {programs}, "Ann\u00e1 x \u0928", "2001", null, "false", "both", "{{\"services\": [\"portal\"], \"source\": \"mios.toml\", \"tailscale\": \"anna@example.com\"}}"]"#
@@ -843,166 +847,90 @@ mod tests {
                 format!(r#"["fred", "user", {programs}]"#),
             ]
         );
-        for statement in &statements {
-            let sql = statement.get("sql").and_then(Json::as_str).unwrap();
-            assert!(
-                sql.contains("name <> $2::text AND NOT name LIKE ANY ($3::text[])")
-                    || sql.ends_with(
-                        "WHERE $1::text <> $2::text AND NOT $1::text LIKE ANY ($3::text[])"
-                    )
+        let sql = statements
+            .iter()
+            .map(|s| s.get("sql").and_then(Json::as_str).unwrap());
+        let sql: Vec<_> = sql.collect();
+        for insert in &sql[..2] {
+            let guard = "WHERE $1::text <> $2::text AND NOT $1::text LIKE ANY ($3::text[])";
+            assert!(insert.ends_with(guard), "{insert}");
+        }
+        assert_eq!(
+            sql[2],
+            "UPDATE account SET display = $5::text, enabled = $6::boolean, meta = $7::jsonb \
+             WHERE name = $1::text AND kind = 'user' AND coalesce(uid, 0) <> 1000 AND name <> $2::text \
+             AND NOT name LIKE ANY ($3::text[]) AND (uid IS NULL OR uid = $4::int)"
+        );
+        let off = format!("UPDATE account SET enabled = false WHERE name = $1::text AND {GUARD}");
+        assert_eq!(sql[3], off);
+
+        // Owners, administrators and taken numbers: (declared, the only row, step, refusal).
+        #[rustfmt::skip]
+        let single = [
+            ("", r#"{"name":"x","kind":"user","uid":1000,"meta":{"source":"mios.toml"}}"#, "", ""),
+            ("", r#"{"name":"user","kind":"user","uid":null,"meta":{"source":"mios.toml"}}"#, "", ""),
+            ("anna", r#"{"name":"old","kind":"user","uid":2001,"enabled":false,"meta":null}"#, "",
+                "anna: uid 2001 is old's in the login database, and a number is never given twice"),
+            ("bert", r#"{"name":"bert","kind":"user","uid":null,"is_admin":true,"enabled":true,"meta":null}"#,
+                "update bert: display, groups, meta, os_targets, uid", ""),
+        ];
+        for (name, row, step, refusal) in single {
+            let asked: Vec<_> = people.iter().filter(|p| p.name == name).collect();
+            let row_only = [Json::parse(row).unwrap()];
+            let (steps, refused) = plan(&asked, &row_only, &cfg, &BTreeMap::new());
+            assert_eq!(
+                steps.iter().map(describe).collect::<String>(),
+                step,
+                "{row}"
             );
+            assert_eq!(lines(&refused).concat(), refusal, "{row}");
         }
-        assert_eq!(
-            statements[3].get("sql").and_then(Json::as_str),
-            Some(
-                format!("UPDATE account SET enabled = false WHERE name = $1::text AND {GUARD}")
-                    .as_str()
-            )
-        );
-        assert_eq!(
-            statements[2].get("sql").and_then(Json::as_str),
-            Some(
-                "UPDATE account SET display = $5::text, enabled = $6::boolean, meta = $7::jsonb \
-                 WHERE name = $1::text AND kind = 'user' AND coalesce(uid, 0) <> 1000 AND name <> $2::text \
-                 AND NOT name LIKE ANY ($3::text[]) AND (uid IS NULL OR uid = $4::int)"
-            )
-        );
-    }
 
-    #[test]
-    fn every_wrong_entry_is_refused_with_the_reason_the_python_gave() {
-        let mut data = data();
-        let cfg = settings(&data).unwrap();
-        for (name, entry, why) in [
-            ("a", "uid = 2001", None),
-            (
-                "Anna",
-                "uid = 2001",
-                Some("the name is no login name (a-z, 0-9, _ and -, at most 31 characters)"),
-            ),
-            (
-                "a",
-                "uid = 2001\nadmin = 1",
-                Some("admin must be true or false"),
-            ),
-            (
-                "a",
-                "",
-                Some("no uid: give one from [accounts.people].uids 2000..2999"),
-            ),
-            (
-                "a",
-                "uid = true",
-                Some("no uid: give one from [accounts.people].uids 2000..2999"),
-            ),
-            ("a", "uid = 1000", Some("uid 1000 is the owner's")),
-            (
-                "a",
-                "uid = 1999",
-                Some("uid 1999 is outside [accounts.people].uids 2000..2999"),
-            ),
-            (
-                "a",
-                "uid = 3000",
-                Some("uid 3000 is outside [accounts.people].uids 2000..2999"),
-            ),
-            (
-                "a",
-                "uid = 2001\nmachines = 'm1'",
-                Some("machines must be a list of names"),
-            ),
-            (
-                "a",
-                "uid = 2001\nos = ['macos']",
-                Some("os names macos, not in [accounts.people].targets"),
-            ),
-            (
-                "a",
-                "uid = 2001\ngroups = ['nope']",
-                Some("groups nope are not in [accounts].groups"),
-            ),
-            (
-                "a",
-                "uid = 2001\nservices = ['ttyd']",
-                Some("services ttyd make an administrator: that needs admin = true"),
-            ),
-            (
-                "a",
-                "uid = 2001\nservices = ['nope']",
-                Some("services nope are not in [tailscale.services]"),
-            ),
-            ("abcdefghijklmnopqrstu", "uid = 2001", None),
-            (
-                "abcdefghijklmnopqrstu",
-                "uid = 2001\nos = ['windows']",
-                Some("a local Windows account name has at most 20 characters"),
-            ),
-            (
-                "a",
-                "uid = 2001\nenabled = 'yes'",
-                Some("enabled must be true or false"),
-            ),
-            (
-                "a",
-                "uid = 2001\ntailscale = 'a b@c'",
-                Some("tailscale must be the person's login on the tailnet (name@domain)"),
-            ),
-            (
-                "a",
-                "uid = 2001\ntailscale = 'a@b@c'",
-                Some("tailscale must be the person's login on the tailnet (name@domain)"),
-            ),
-            (
-                "user",
-                "uid = 2001\nadmin = true",
-                Some("the owner is [identity], not a person of [users]: remove admin, uid"),
-            ),
-        ] {
-            let entry: toml::Table = entry.parse().unwrap();
-            data["users"] = toml::Table::from_iter([(name.to_owned(), entry.into())]).into();
+        #[rustfmt::skip]
+        let entries = [
+            ("a", "uid = 2001", ""),
+            ("Anna", "uid = 2001", "the name is no login name (a-z, 0-9, _ and -, at most 31 characters)"),
+            ("a", "uid = 2001, admin = 1", "admin must be true or false"),
+            ("a", "", "no uid: give one from [accounts.people].uids 2000..2999"),
+            ("a", "uid = true", "no uid: give one from [accounts.people].uids 2000..2999"),
+            ("a", "uid = 1000", "uid 1000 is the owner's"),
+            ("a", "uid = 1999", "uid 1999 is outside [accounts.people].uids 2000..2999"),
+            ("a", "uid = 3000", "uid 3000 is outside [accounts.people].uids 2000..2999"),
+            ("a", "uid = 2001, machines = 'm1'", "machines must be a list of names"),
+            ("a", "uid = 2001, os = ['macos']", "os names macos, not in [accounts.people].targets"),
+            ("a", "uid = 2001, groups = ['nope']", "groups nope are not in [accounts].groups"),
+            ("a", "uid = 2001, services = ['ttyd']", "services ttyd make an administrator: that needs admin = true"),
+            ("a", "uid = 2001, services = ['nope']", "services nope are not in [tailscale.services]"),
+            ("abcdefghijklmnopqrstu", "uid = 2001", ""),
+            ("abcdefghijklmnopqrstu", "uid = 2001, os = ['windows']",
+                "a local Windows account name has at most 20 characters"),
+            ("a", "uid = 2001, enabled = 'yes'", "enabled must be true or false"),
+            ("a", "uid = 2001, tailscale = 'a b@c'",
+                "tailscale must be the person's login on the tailnet (name@domain)"),
+            ("a", "uid = 2001, tailscale = 'a@b@c'",
+                "tailscale must be the person's login on the tailnet (name@domain)"),
+            ("user", "uid = 2001, admin = true",
+                "the owner is [identity], not a person of [users]: remove admin, uid"),
+        ];
+        for (name, entry, why) in entries {
+            let users: toml::Table = format!("{name} = {{ {entry} }}").parse().unwrap();
+            data["users"] = users.into();
             let (people, refused) = declared(&data, &cfg);
-            assert_eq!(refused.get(name).map(String::as_str), why, "{name}");
-            assert_eq!(people.len(), usize::from(why.is_none()), "{name}");
+            let want = (!why.is_empty()).then_some(why);
+            assert_eq!(
+                refused.get(name).map(String::as_str),
+                want,
+                "{name}: {entry}"
+            );
+            assert_eq!(people.len(), usize::from(want.is_none()), "{name}: {entry}");
         }
-    }
 
-    #[test]
-    fn owners_administrators_and_taken_numbers_are_left_alone() {
-        let cfg = settings(&data()).unwrap();
-        let (people, _) = declared(&data(), &cfg);
-        let person = |name: &str| people.iter().find(|p| p.name == name).unwrap();
-        let ask = |people: &[&Person], row: &str| {
-            let rows = [Json::parse(row).unwrap()];
-            let (steps, refused) = plan(people, &rows, &cfg, &BTreeMap::new());
-            let steps: Vec<_> = steps.iter().map(describe).collect();
-            (steps, lines(&refused))
-        };
-        for row in [
-            r#"{"name":"x","kind":"user","uid":1000,"meta":{"source":"mios.toml"}}"#,
-            r#"{"name":"user","kind":"user","uid":null,"meta":{"source":"mios.toml"}}"#,
-        ] {
-            assert_eq!(ask(&[], row), (vec![], vec![]), "{row}");
-        }
-        let taken =
-            "anna: uid 2001 is old's in the login database, and a number is never given twice";
-        let row = r#"{"name":"old","kind":"user","uid":2001,"enabled":false,"meta":null}"#;
-        assert_eq!(
-            ask(&[person("anna")], row),
-            (vec![], vec![taken.to_owned()])
-        );
-        let row = r#"{"name":"bert","kind":"user","uid":null,"is_admin":true,"enabled":true,"meta":null}"#;
-        let update = "update bert: display, groups, meta, os_targets, uid";
-        assert_eq!(
-            ask(&[person("bert")], row),
-            (vec![update.to_owned()], vec![])
-        );
-    }
-
-    #[test]
-    fn a_file_without_the_schema_or_with_a_wrong_type_names_nobody() {
-        let mut data = data();
+        // A file with a wrong type or without the schema names nobody.
         data["accounts"]["people"]["admin_groups"] = "wheel".into();
-        assert!(settings(&data).is_err());
+        assert_eq!(
+            settings(&data).err().unwrap(),
+            "accounts.people.admin_groups must be a list: mios.toml cannot say who the people are"
+        );
         data["accounts"]["people"] = toml::Table::new().into();
         assert_eq!(
             settings(&data).err().unwrap(),
@@ -1012,25 +940,15 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_is_its_tailnet_name() {
-        let status = r#"{"Self":{"DNSName":"MiOS-b550.example.ts.net.","HostName":"other"}}"#;
-        assert_eq!(machine_name(status), "mios-b550");
-        assert_eq!(machine_name("not json"), "");
-    }
-
-    #[test]
     fn the_shared_database_is_asked_as_its_superuser_and_failures_change_nothing() {
-        let mut data = data();
-        assert_eq!(Database::portal(&data).unwrap().0.len(), 1);
-        for empty in ["machines = {}", "machines = []"] {
-            let login: toml::Table = empty.parse().unwrap();
-            data.as_table_mut()
-                .unwrap()
-                .insert("shared_login".into(), login.into());
-            assert_eq!(Database::portal(&data).unwrap().0.len(), 1);
+        for own in [
+            "",
+            "[shared_login]\nmachines = {}",
+            "[shared_login]\nmachines = []",
+        ] {
+            assert_eq!(Database::portal(&data(own)).unwrap().0.len(), 1, "{own}");
         }
-        let shared = format!("{CONFIG}\n[shared_login.machines]\nm1 = '127.0.0.1'");
-        data = shared.parse::<toml::Table>().unwrap().into();
+        let data = data("[shared_login.machines]\nm1 = '127.0.0.1'");
         let folder = tempfile::tempdir().unwrap();
         let script = folder.path().join("query");
         let database = |body: &str| {
@@ -1049,21 +967,14 @@ mod tests {
         assert!(database("exit 1").write(Vec::new()).is_ok());
         assert!(database("echo t").is_copy());
         assert!(!database("echo f").is_copy());
-        assert_eq!(
-            database(&format!("echo '{ROWS}'")).read_rows(),
-            Some(rows())
-        );
-        assert_eq!(
-            database(&format!("echo '{ROWS}'; exit 1")).read_rows(),
-            None
-        );
-        assert_eq!(
-            database(r#"echo '[{"name":"anna","uid":2001}]'"#).read_rows(),
-            None
-        );
-        assert_eq!(
-            Database(vec!["/nonexistent/query".into()]).read_rows(),
-            None
-        );
+        for (body, want) in [
+            (format!("echo '{ROWS}'"), Some(rows())),
+            (format!("echo '{ROWS}'; exit 1"), None),
+            (r#"echo '[{"name":"anna","uid":2001}]'"#.to_owned(), None),
+        ] {
+            assert_eq!(database(&body).read_rows(), want, "{body}");
+        }
+        let missing = Database(vec!["/nonexistent/query".into()]);
+        assert_eq!(missing.read_rows(), None);
     }
 }

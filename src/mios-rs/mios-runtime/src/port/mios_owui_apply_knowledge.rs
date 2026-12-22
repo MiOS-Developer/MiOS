@@ -681,7 +681,7 @@ INSERT INTO api_key VALUES ('adm','old',1), ('adm','new',2);
 INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge\": [{\"id\": \"8c721cc0-3dd4-5e8d-ad9c-5913a7368dfe\"}, \"x\", {\"id\": \"p\"}]}',1);
 ";
 
-    fn site(tables: &str) -> (tempfile::TempDir, Site) {
+    fn site() -> (tempfile::TempDir, Site) {
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         fs::write(path("d.md"), "a\r\nb\rc é \0😀\"'\n").unwrap();
@@ -695,108 +695,101 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
                 .map(|name| (path(name), format!("id-{name}")))
                 .into(),
         };
-        sql(&site.db, false, tables).unwrap();
+        sql(&site.db, false, TABLES).unwrap();
         (folder, site)
     }
 
-    fn ask(site: &Site, query: &str) -> Vec<String> {
-        sql(&site.db, false, &format!("{query};\n")).unwrap()
-    }
-
-    fn apply(site: &Site) -> Outcome<i32> {
-        let targets = || Ok(vec!["it's".into(), "absent".into()]);
-        register(site, targets, Default::default)
-    }
-
     #[test]
-    fn rows_are_what_the_python_wrote() {
-        let (folder, site) = site(TABLES);
+    fn the_corpus_is_registered_or_nothing_changes() {
+        let (folder, mut site) = site();
+        let db = site.db.clone();
+        let ask = |query: &str| sql(&db, false, &format!("{query};\n")).unwrap().join("\n");
+        let set_meta = |meta: &str| ask(&format!("UPDATE model SET meta={}", quoted(meta)));
+        let apply = |site: &Site| {
+            let targets = || Ok(vec!["it's".into(), "absent".into()]);
+            register(site, targets, Default::default)
+        };
+        let (meta, files) = ("SELECT meta FROM model", "SELECT count(*) FROM file");
+        let original = ask(meta);
+
+        // A row changed since it was read is not overwritten.
+        let (found, targets) = (sources(&site.corpus), ["it's".to_owned()]);
+        let query = state_query(&found, &targets);
+        let (script, _) = changes(&site, &found, &targets, "adm", &query, &ask(&query)).unwrap();
+        set_meta("{}");
+        let why = sql(&db, false, &script).unwrap_err().to_string();
+        assert!(why.contains("malformed JSON"), "{why}");
+        assert_eq!(ask(meta), "{}");
+        assert_eq!(ask(files), "0");
+
+        for wrong in ["{x", "[1]", r#"{"knowledge": 5}"#, r#"{"a": "\ud83d"}"#] {
+            set_meta(wrong);
+            assert!(apply(&site).is_err(), "{wrong}");
+            assert_eq!(ask(meta), wrong);
+        }
+        assert_eq!(ask("SELECT count(*) FROM knowledge"), "0");
+
+        // The rows the Python wrote.
+        set_meta(&original);
         assert_eq!(apply(&site).unwrap(), 0);
         assert_eq!(
-            ask(
-                &site,
-                "SELECT user_id||hash||filename||data||meta FROM file ORDER BY rowid"
-            ),
+            ask("SELECT user_id||hash||filename||data||meta FROM file ORDER BY rowid"),
             [
                 r#"adm152afe68452d2ca28d5ab9c7b4b1e7d6eebe010214e4a4dda521006158585496d.md{"content": "a\nb\nc \u00e9 \u0000\ud83d\ude00\"'\n"}{"name": "d.md", "content_type": "text/markdown", "size": 17, "managed_by": "mios-owui-apply-knowledge"}"#,
                 r#"admca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356t.json{"content": "{}\n"}{"name": "t.json", "content_type": "application/json", "size": 3, "managed_by": "mios-owui-apply-knowledge"}"#
             ]
+            .join("\n")
         );
         assert_eq!(
-            ask(&site, "SELECT user_id||name||data||meta FROM knowledge"),
-            [
-                r#"admMiOS Documentation{"file_ids": ["id-d.md", "id-t.json"]}{"managed_by": "mios-owui-apply-knowledge"}"#
-            ]
+            ask("SELECT user_id||name||data||meta FROM knowledge"),
+            r#"admMiOS Documentation{"file_ids": ["id-d.md", "id-t.json"]}{"managed_by": "mios-owui-apply-knowledge"}"#
         );
-        let meta = r#"{"custom": 1.5, "n": "\u00e9", "knowledge": ["x", {"id": "p"}, {"type": "collection", "id": "8c721cc0-3dd4-5e8d-ad9c-5913a7368dfe", "name": "MiOS Documentation", "description": "MiOS canonical documentation -- system surface map, architectural laws, day-0 / day-n cookbooks, agent skills, and host system prompts. Sourced directly from the FHS (/usr/share/mios, /etc/mios, repo root)."}]}"#;
-        assert_eq!(ask(&site, "SELECT meta FROM model"), [meta]);
+        let bound = r#"{"custom": 1.5, "n": "\u00e9", "knowledge": ["x", {"id": "p"}, {"type": "collection", "id": "8c721cc0-3dd4-5e8d-ad9c-5913a7368dfe", "name": "MiOS Documentation", "description": "MiOS canonical documentation -- system surface map, architectural laws, day-0 / day-n cookbooks, agent skills, and host system prompts. Sourced directly from the FHS (/usr/share/mios, /etc/mios, repo root)."}]}"#;
+        assert_eq!(ask(meta), bound);
 
         fs::write(folder.path().join("t.json"), "changed\n").unwrap();
-        fs::create_dir_all(format!("{}/x-file-id-t.json", site.vectors)).unwrap();
-        fs::create_dir_all(format!("{}/file-id-d.md", site.vectors)).unwrap();
-        ask(&site, "UPDATE knowledge SET data='{\"k\": 1}'");
-        assert_eq!(apply(&site).unwrap(), 0);
-        assert_eq!(
-            ask(&site, "SELECT data FROM file WHERE filename='t.json'"),
-            [r#"{"content": "changed\n"}"#]
-        );
-        assert_eq!(
-            ask(&site, "SELECT data FROM knowledge"),
-            [r#"{"k": 1, "file_ids": ["id-d.md", "id-t.json"]}"#]
-        );
-        assert_eq!(ask(&site, "SELECT meta FROM model"), [meta]);
-        assert_eq!(ask(&site, "SELECT count(*) FROM knowledge_file"), ["2"]);
-        let left: Vec<_> = fs::read_dir(&site.vectors).unwrap().collect();
-        assert_eq!(left.len(), 1);
-    }
-
-    #[test]
-    fn refusals_change_nothing() {
-        let (_folder, mut site) = site(TABLES);
-        for wrong in ["{x", "[1]", r#"{"knowledge": 5}"#, r#"{"a": "\ud83d"}"#] {
-            ask(&site, &format!("UPDATE model SET meta='{wrong}'"));
-            assert!(apply(&site).is_err());
-            assert_eq!(ask(&site, "SELECT meta FROM model"), [wrong]);
+        for name in ["x-file-id-t.json", "file-id-d.md"] {
+            fs::create_dir_all(format!("{}/{name}", site.vectors)).unwrap();
         }
-        assert_eq!(ask(&site, "SELECT count(*) FROM knowledge"), ["0"]);
+        ask("UPDATE knowledge SET data='{\"k\": 1}'");
+        assert_eq!(apply(&site).unwrap(), 0);
+        for (query, expected) in [
+            (
+                "SELECT data FROM file WHERE filename='t.json'",
+                r#"{"content": "changed\n"}"#,
+            ),
+            (
+                "SELECT data FROM knowledge",
+                r#"{"k": 1, "file_ids": ["id-d.md", "id-t.json"]}"#,
+            ),
+            (meta, bound),
+            ("SELECT count(*) FROM knowledge_file", "2"),
+        ] {
+            assert_eq!(ask(query), expected, "{query}");
+        }
+        assert_eq!(fs::read_dir(&site.vectors).unwrap().count(), 1);
+
         for empty in ["\"\"", "0", "0.0", "false", "null", "{}", "[]"] {
-            ask(
-                &site,
-                &format!("UPDATE model SET meta='{{\"knowledge\": {empty}}}'"),
-            );
+            set_meta(&format!("{{\"knowledge\": {empty}}}"));
             assert_eq!(apply(&site).unwrap(), 0, "{empty}");
         }
-        ask(&site, "DELETE FROM user");
-        ask(&site, "DELETE FROM file");
-        assert_eq!(apply(&site).unwrap(), 0);
-        assert_eq!(ask(&site, "SELECT count(*) FROM file"), ["0"]);
-        ask(&site, "DROP TABLE model");
-        assert_eq!(apply(&site).unwrap(), 3);
+        ask("DELETE FROM user");
+        ask("DELETE FROM file");
+        assert_eq!(apply(&site).unwrap(), 0, "no admin");
+        assert_eq!(ask(files), "0");
+        ask("DROP TABLE model");
+        assert_eq!(apply(&site).unwrap(), 3, "no model table");
         site.corpus.clear();
-        assert_eq!(apply(&site).unwrap(), 2);
+        assert_eq!(apply(&site).unwrap(), 2, "no corpus");
         site.db += ".none";
-        assert_eq!(apply(&site).unwrap(), 0);
+        assert_eq!(apply(&site).unwrap(), 0, "no database");
         assert!(!Path::new(&site.db).exists());
-    }
-
-    #[test]
-    fn a_row_changed_since_it_was_read_is_not_overwritten() {
-        let (_folder, site) = site(TABLES);
-        let (sources, targets) = (sources(&site.corpus), ["it's".to_owned()]);
-        let query = state_query(&sources, &targets);
-        let state = ask(&site, &query).concat();
-        let (script, _) = changes(&site, &sources, &targets, "adm", &query, &state).unwrap();
-        ask(&site, "UPDATE model SET meta='{}'");
-        let why = sql(&site.db, false, &script).unwrap_err().to_string();
-        assert!(why.contains("malformed JSON"), "{why}");
-        assert_eq!(ask(&site, "SELECT meta FROM model"), ["{}"]);
-        assert_eq!(ask(&site, "SELECT count(*) FROM file"), ["0"]);
     }
 
     /// The requests are the ones the Python sent.
     #[test]
     fn a_collection_without_vectors_is_indexed() {
-        let (_folder, site) = site(TABLES);
+        let (_folder, site) = site();
         assert_eq!(stored_key(&site.db).as_deref(), Some("new"));
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());

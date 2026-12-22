@@ -50,7 +50,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn every_tool_name_is_unique() {
+    fn tool_names_are_unique_and_other_calls_are_left_to_miosd() {
         let mut names: Vec<_> = crate::port::ALL
             .iter()
             .flat_map(|t| t.iter())
@@ -60,14 +60,12 @@ mod tests {
         let total = names.len();
         names.dedup();
         assert_eq!(names.len(), total, "two modules answer to one name");
-    }
-
-    #[test]
-    fn an_ordinary_call_is_left_to_miosd() {
-        assert!(crate::dispatch(&["miosd".into(), "status".into()]).is_none());
-        assert_eq!(
-            crate::dispatch(&["miosd".into(), "run".into(), "no-such-tool".into()]),
-            Some(2)
-        );
+        for (call, code) in [
+            (&["miosd", "status"][..], None),
+            (&["miosd", "run", "no-such-tool"], Some(2)),
+        ] {
+            let args: Vec<String> = call.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(crate::dispatch(&args), code, "{call:?}");
+        }
     }
 }

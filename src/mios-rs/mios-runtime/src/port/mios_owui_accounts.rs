@@ -562,8 +562,31 @@ mod tests {
         Json::parse(text).unwrap()
     }
 
+    /// The settings of a server that keeps what is written to it, unless `deaf`.
+    fn websearch(web: &str, deaf: bool) -> (Outcome<Vec<String>>, Vec<String>) {
+        let mut stored = json(&format!(r#"{{"TOP_K": 7, "web": {web}, "z": 1.5}}"#));
+        let (url, log) = serve(move |asked, body| {
+            if asked.ends_with("/update") && !deaf {
+                let Json::Dict(change) = json(body).get("web").unwrap().clone() else {
+                    panic!("{body}")
+                };
+                let Json::Dict(rows) = &mut stored else {
+                    unreachable!()
+                };
+                if let Json::Dict(web) = &mut rows[1].1 {
+                    web.retain(|row| !change.iter().any(|new| new.0 == row.0));
+                    web.splice(0..0, change);
+                }
+            }
+            stored.dumps(false, true)
+        });
+        let done = apply_websearch(&url, "t", || Ok("http://s/search?q=<query>".into()));
+        let log = log.lock().unwrap().clone();
+        (done, log)
+    }
+
     #[test]
-    fn a_pass_reports_and_changes_what_the_python_did() {
+    fn accounts_and_web_search_of_a_served_open_webui_follow_the_ssot() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path().to_str().unwrap();
         let database = format!("{dir}/webui.db");
@@ -610,20 +633,16 @@ mod tests {
             backups = 2"#
         );
         let cfg = accounts::settings(&data.parse::<toml::Table>().unwrap().into()).unwrap();
-        let ana = || accounts::Person {
-            name: "ana".into(),
-            uid: 1001,
-            is_admin: false,
+        let person = |name: &str, uid, is_admin| accounts::Person {
+            name: name.into(),
+            uid,
+            is_admin,
         };
-        let owner = || accounts::Person {
-            name: "user".into(),
-            uid: 1000,
-            is_admin: true,
-        };
+        let people = || vec![person("ana", 1001, false), person("user", 1000, true)];
         let pass =
-            |cfg: &_, check| accounts_pass(cfg, check, |_| (vec![ana(), owner()], true)).unwrap();
+            |cfg: &_, check, people: Vec<_>| accounts_pass(cfg, check, |_| (people, true)).unwrap();
 
-        assert_eq!(pass(&cfg, false).1, 3, "no sign-in header yet");
+        assert_eq!(pass(&cfg, false, people()).1, 3, "no sign-in header yet");
         assert!(!Path::new(&cfg.people_map).exists());
         fs::write(
             &cfg.signin_secret,
@@ -635,21 +654,21 @@ mod tests {
             "create ana@localhost (user)",
             "give Old@localhost the role pending",
         ];
-        let (lines, status) = pass(&cfg, true);
         assert_eq!(
-            (lines, status),
+            pass(&cfg, true, people()),
             (steps.map(|s| format!("would {s}")).to_vec(), 0)
         );
         assert_eq!(log.lock().unwrap().len(), 1, "--check only signs in");
         assert!(!Path::new(&cfg.backup_dir).exists());
 
-        let (lines, status) = pass(&cfg, false);
+        let (lines, status) = pass(&cfg, false, people());
         assert_eq!(status, 5);
         assert!(lines[0].starts_with("copied Open WebUI's database to "));
-        assert_eq!(lines[1..3], steps[..2]);
         assert_eq!(
-            lines[3..],
+            lines[1..],
             [
+                steps[0],
+                steps[1],
                 "Open WebUI refused to give Old@localhost the role pending: 403",
                 "set DEFAULT_USER_ROLE = pending"
             ]
@@ -661,14 +680,42 @@ mod tests {
             url: "http://127.0.0.1:9".into(),
             ..cfg
         };
-        let (lines, status) = accounts_pass(&down, false, |_| (vec![owner()], true)).unwrap();
+        let (lines, status) = pass(&down, false, people().split_off(1));
         assert_eq!(status, 3);
         assert!(lines[0].ends_with(": nothing changes until it answers"));
         assert_eq!(accounts::read_people_map(&down.people_map).len(), 1);
+
+        let unset = r#"{"ENABLE_WEB_SEARCH": false, "WEB_SEARCH_ENGINE": "", "WEB_SEARCH_RESULT_COUNT": 3,
+            "WEB_SEARCH_CONCURRENT_REQUESTS": 0, "WEB_SEARCH_TRUST_ENV": null,
+            "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL": false}"#;
+        let own = unset
+            .replace(
+                "false, \"WEB_SEARCH_ENGINE\": \"\"",
+                "true, \"WEB_SEARCH_ENGINE\": \"mine\"",
+            )
+            .replace("null", "false");
+        let update = r#"POST /api/v1/retrieval/config/update {"web": {"ENABLE_WEB_SEARCH": true, "SEARXNG_QUERY_URL": "http://s/search?q=<query>", "WEB_SEARCH_ENGINE": "searxng", "WEB_SEARCH_TRUST_ENV": true}}"#;
+        let set = "ENABLE_WEB_SEARCH, SEARXNG_QUERY_URL, WEB_SEARCH_ENGINE, WEB_SEARCH_TRUST_ENV";
+        let deaf = "error: web search update verification failed";
+        let odd = "error: unsupported retrieval config response";
+        for (label, web, is_deaf, expected, sent) in [
+            ("unset", unset, false, set, 1),
+            ("a server that keeps nothing", unset, true, deaf, 1),
+            ("the operator's own engine", &own, false, "", 0),
+            ("no settings", "[]", false, odd, 0),
+        ] {
+            let (done, log) = websearch(web, is_deaf);
+            let done = done.map_or_else(|why| format!("error: {why}"), |set| set.join(", "));
+            assert_eq!(done, expected, "{label}");
+            assert_eq!(log, vec![update; sent], "{label}");
+        }
+        let (url, _) = serve(|_, _| "null".into());
+        let refused = request(&url, "/x", "t", None).unwrap_err();
+        assert_eq!(refused.to_string(), "HTTP 403");
     }
 
     #[test]
-    fn declared_people_are_listed_and_a_refused_one_is_named() {
+    fn declared_people_are_listed_and_only_stored_suggestions_are_cleared() {
         let data = |text: &str| toml::Value::Table(text.parse().unwrap());
         let config = r#"
             identity.username = "user"
@@ -691,124 +738,65 @@ mod tests {
                 "refused [users.carl]: groups wheel make an administrator: that needs admin = true",
             ]
         );
-        assert_eq!(
-            validate(&data(config)),
-            (
-                vec!["mios.toml declares no person besides the owner".into()],
-                0
-            )
-        );
+        let nobody = "mios.toml declares no person besides the owner";
+        assert_eq!(validate(&data(config)), (vec![nobody.into()], 0));
         let (lines, status) = people_pass(&data(users), false).unwrap();
         assert_eq!(status, 6);
         assert!(lines[0].ends_with("mios.toml cannot say who the people are: nothing changes"));
-    }
 
-    /// The settings of a server that keeps what is written to it, unless `deaf`.
-    fn websearch(web: &str, deaf: bool) -> (Outcome<Vec<String>>, Vec<String>) {
-        let mut stored = json(&format!(r#"{{"TOP_K": 7, "web": {web}, "z": 1.5}}"#));
-        let (url, log) = serve(move |asked, body| {
-            if asked.ends_with("/update") && !deaf {
-                let Json::Dict(change) = json(body).get("web").unwrap().clone() else {
-                    panic!("{body}")
-                };
-                let Json::Dict(rows) = &mut stored else {
-                    unreachable!()
-                };
-                if let Json::Dict(web) = &mut rows[1].1 {
-                    web.retain(|row| !change.iter().any(|new| new.0 == row.0));
-                    web.splice(0..0, change);
-                }
-            }
-            stored.dumps(false, true)
-        });
-        let done = apply_websearch(&url, "t", || Ok("http://s/search?q=<query>".into()));
-        let log = log.lock().unwrap().clone();
-        (done, log)
-    }
-
-    #[test]
-    fn web_search_is_filled_in_around_the_operators_own_settings() {
-        let unset = r#"{"ENABLE_WEB_SEARCH": false, "WEB_SEARCH_ENGINE": "", "WEB_SEARCH_RESULT_COUNT": 3,
-            "WEB_SEARCH_CONCURRENT_REQUESTS": 0, "WEB_SEARCH_TRUST_ENV": null,
-            "BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL": false}"#;
-        let (done, log) = websearch(unset, false);
-        let set = [
-            "ENABLE_WEB_SEARCH",
-            "SEARXNG_QUERY_URL",
-            "WEB_SEARCH_ENGINE",
-            "WEB_SEARCH_TRUST_ENV",
-        ];
-        assert_eq!(done.unwrap(), set);
-        assert_eq!(
-            log,
-            [
-                r#"POST /api/v1/retrieval/config/update {"web": {"ENABLE_WEB_SEARCH": true, "SEARXNG_QUERY_URL": "http://s/search?q=<query>", "WEB_SEARCH_ENGINE": "searxng", "WEB_SEARCH_TRUST_ENV": true}}"#
-            ]
-        );
-        let why = websearch(unset, true).0.unwrap_err().to_string();
-        assert_eq!(why, "web search update verification failed");
-
-        let own = unset.replace(
-            "false, \"WEB_SEARCH_ENGINE\": \"\"",
-            "true, \"WEB_SEARCH_ENGINE\": \"mine\"",
-        );
-        let (done, log) = websearch(&own.replace("null", "false"), false);
-        assert!(done.unwrap().is_empty() && log.is_empty());
-
-        let (done, log) = websearch("[]", false);
-        assert!(done.is_err() && log.is_empty());
-        let (url, _) = serve(|_, _| "null".into());
-        let refused = request(&url, "/x", "t", None).unwrap_err();
-        assert_eq!(refused.to_string(), "HTTP 403");
-    }
-
-    #[test]
-    fn only_the_stored_suggestions_are_cleared() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("webui.db");
         let database = path.to_str().unwrap();
+        let sql = |statement: &str| sqlite(database, statement).unwrap();
         let clear = || clear_suggestions(database).unwrap();
         assert!(clear().0.contains("not present yet"));
-        let sql = |statement: &str| sqlite(database, statement).unwrap();
         sql("CREATE TABLE config (id INTEGER PRIMARY KEY, data JSON, updated_at DATETIME)");
         assert_eq!(clear(), ("no config row yet -- nothing to clear".into(), 0));
-        let data =
+        let stored =
             r#"{"version":0,"ui":{"é":"ü","prompt_suggestions":[{"a":1},{"b":2}],"z":1.50}}"#;
         sql(&format!(
-            "INSERT INTO config VALUES (1, '{data}', 'before')"
+            "INSERT INTO config VALUES (1, '{stored}', 'before')"
         ));
         let (line, status) = clear();
         assert!(status == 0 && line.starts_with("cleared 2 hardcoded prompt_suggestion(s); "));
         assert_eq!(
             sql("SELECT data FROM config").trim(),
-            data.replace(r#"{"a":1},{"b":2}"#, "")
+            stored.replace(r#"{"a":1},{"b":2}"#, "")
         );
         let stamp = sql("SELECT updated_at FROM config");
         assert!(
             chrono::NaiveDateTime::parse_from_str(stamp.trim(), "%Y-%m-%dT%H:%M:%S%.6f").is_ok()
         );
-        assert!(clear().0.starts_with("no stale prompt_suggestions present"));
-
-        sql("UPDATE config SET data = '{nope'");
-        assert_eq!(clear().1, 1);
-        sql("ALTER TABLE config RENAME COLUMN data TO value");
-        assert!(clear().0.starts_with("config schema likely changed"));
+        for (statement, code, said) in [
+            ("SELECT 1", 0, "no stale prompt_suggestions present"),
+            (
+                "UPDATE config SET data = '{nope'",
+                1,
+                "existing config JSON",
+            ),
+            (
+                "ALTER TABLE config RENAME COLUMN data TO value",
+                0,
+                "config schema likely changed",
+            ),
+        ] {
+            sql(statement);
+            let (line, status) = clear();
+            assert_eq!(status, code, "{statement}");
+            assert!(line.starts_with(said), "{statement}: {line}");
+        }
         sql("DROP TABLE config");
         assert!(clear_suggestions(database).is_err());
-    }
 
-    #[test]
-    fn the_reason_is_found_in_what_either_sqlite_says() {
         let shell = "Error: in prepare, no such column: data\n  SELECT CASE WHEN json_valid(data) THEN\n                         error here ---^\n";
-        assert_eq!(
-            sqlite_reason(shell),
-            "Error: in prepare, no such column: data"
-        );
         let module = "Traceback (most recent call last):\n  File \"<string>\", line 2\nsqlite3.OperationalError: no such column: id\n";
         assert_eq!(
-            sqlite_reason(module),
-            "sqlite3.OperationalError: no such column: id"
+            [shell, module, ""].map(sqlite_reason),
+            [
+                "Error: in prepare, no such column: data",
+                "sqlite3.OperationalError: no such column: id",
+                "no message"
+            ]
         );
-        assert_eq!(sqlite_reason(""), "no message");
     }
 }

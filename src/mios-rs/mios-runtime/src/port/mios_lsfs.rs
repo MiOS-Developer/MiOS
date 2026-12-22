@@ -530,89 +530,78 @@ mod tests {
         }
     }
 
-    /// The printed JSON and exit status; usage errors are ("", 2) and file errors ("", 1).
-    fn call(lsfs: &Lsfs, args: &[&str]) -> (String, i32) {
-        let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
+    /// The exit status, then the printed JSON or the error, for arguments joined with `|`.
+    fn call(lsfs: &Lsfs, args: &str) -> String {
+        let args: Vec<_> = args.split('|').map(str::to_owned).collect();
         match lsfs.call(&args) {
-            Ok((row, code)) => (Json::Dict(row).dumps(false, true), code),
+            Ok((row, code)) => format!("{code} {}", Json::Dict(row).dumps(false, true)),
             Err(e) => match e.kind() {
-                io::ErrorKind::InvalidData => (e.to_string(), 2),
-                io::ErrorKind::InvalidInput => (String::new(), 2),
-                _ => (String::new(), 1),
+                io::ErrorKind::InvalidData => format!("2 {e}"),
+                io::ErrorKind::InvalidInput => "2 usage error".into(),
+                _ => "1 file error".into(),
             },
         }
     }
 
     #[test]
-    fn versions_are_kept_pruned_and_restored() {
-        let dir = tempfile::tempdir().unwrap();
-        let fs_ = store(dir.path());
-        for body in ["one", "two", "three foo_bar FOO_BAR", "- four"] {
-            assert_eq!(call(&fs_, &["write", "/a//b", body]).1, 0);
-        }
-        assert_eq!(fs_.versions("a/b"), [2, 3, 4]);
-        assert_eq!(
-            call(&fs_, &["rollback", "a/b"]),
-            (r#"{"ok": true, "path": "a/b", "version": 5, "indexed": false, "embedded": false, "restored_from": 3}"#.into(), 0)
-        );
-        assert_eq!(
-            call(&fs_, &["rollback", "a/b", "--vers=99"]),
-            (
-                r#"{"ok": false, "error": "no such version", "versions": [3, 4, 5]}"#.into(),
-                1
-            )
-        );
-        assert_eq!(
-            call(&fs_, &["search", "--top-k", "-4", "foo_bar x"]),
-            (r#"{"ok": true, "mode": "lexical", "query": "foo_bar x", "hits": [{"path": "a/b", "score": 2.0, "snippet": "three foo_bar FOO_BAR"}]}"#.into(), 0)
-        );
-    }
-
-    #[test]
-    fn bad_paths_text_and_arguments_are_refused() {
+    fn files_are_versioned_searched_and_checked() {
         let dir = tempfile::tempdir().unwrap();
         let fs_ = store(dir.path());
         for path in ["../x", "a/../x", ".versions/x", " / "] {
-            assert_eq!(call(&fs_, &["write", path, "y"]).1, 2, "{path}");
+            let shown = path.trim().trim_start_matches('/');
+            let refused = format!("2 invalid path: '{shown}'");
+            assert_eq!(call(&fs_, &format!("write|{path}|y")), refused);
         }
         assert!(!fs_.root.exists());
         let nowhere = Lsfs {
             root: PathBuf::new(),
             ..store(dir.path())
         };
-        assert_eq!(call(&nowhere, &["mount"]), (String::new(), 1));
-        assert_eq!(call(&fs_, &["write", "a", "-x"]), (String::new(), 2));
-        assert_eq!(call(&fs_, &["write", "a", "--", "-x"]).1, 0);
-        assert_eq!(call(&fs_, &["write", "a/b", "x"]).1, 1);
-        fs::write(fs_.history("a").join("7"), b"\xff").unwrap();
-        assert_eq!(call(&fs_, &["rollback", "a", "--version", "7"]).1, 2);
-        assert_eq!(read(&fs_.root.join("a")).unwrap(), "-x");
-        assert_eq!(call(&fs_, &["tasks", "add", "t", "--status", "bad"]).1, 2);
-        assert_eq!(
-            call(&fs_, &["tasks", "list"]),
-            (r#"{"ok": false, "tasks": []}"#.into(), 1)
-        );
+        assert_eq!(call(&nowhere, "mount"), "1 file error");
+
+        for body in ["one", "two", "three foo_bar FOO_BAR", "- four"] {
+            let wrote = call(&fs_, &format!("write|/a//b|{body}"));
+            assert!(wrote.starts_with("0 "), "{wrote}");
+        }
+        assert_eq!(fs_.versions("a/b"), [2, 3, 4]);
+        fs::create_dir_all(fs_.history("c")).unwrap();
+        fs::write(fs_.history("c").join("7"), b"\xff").unwrap();
+        // In order; c is a file, so nothing fits below it.
+        let session = r#"
+rollback|a/b => 0 {"ok": true, "path": "a/b", "version": 5, "indexed": false, "embedded": false, "restored_from": 3}
+rollback|a/b|--vers=99 => 1 {"ok": false, "error": "no such version", "versions": [3, 4, 5]}
+search|--top-k|-4|foo_bar x => 0 {"ok": true, "mode": "lexical", "query": "foo_bar x", "hits": [{"path": "a/b", "score": 2.0, "snippet": "three foo_bar FOO_BAR"}]}
+write|c|-x => 2 usage error
+write|c|--|-x => 0 {"ok": true, "path": "c", "version": 8, "indexed": false, "embedded": false}
+write|c/b|x => 1 file error
+rollback|c|--version|7 => 2 stream did not contain valid UTF-8
+tasks|add|t|--status|bad => 2 usage error
+tasks|list => 1 {"ok": false, "tasks": []}
+"#;
+        for line in session.trim().lines() {
+            let (args, expected) = line.split_once(" => ").unwrap();
+            assert_eq!(call(&fs_, args), expected, "{args}");
+        }
+        assert_eq!(read(&fs_.root.join("c")).unwrap(), "-x");
     }
 
     #[test]
     fn index_requests_and_replies() {
         let dir = tempfile::tempdir().unwrap();
-        let (db, log) = (dir.path().join("db"), dir.path().join("log"));
+        let [db, log, rows] = ["db", "log", "rows"].map(|name| dir.path().join(name));
         let script = format!(
-            "#!/bin/sh\ncat > {}\nprintf '1\\tdone\\t0.5\\tT\\n\\n2\\t4\\t0.9100\\tsnip\\n'\n",
-            log.display()
+            "#!/bin/sh\ncat > {}\ncat {}\n",
+            log.display(),
+            rows.display()
         );
         fs::write(&db, script).unwrap();
         fs::set_permissions(&db, fs::Permissions::from_mode(0o755)).unwrap();
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let mut fs_ = store(dir.path());
-        fs_.db = Some(db.display().to_string());
-        fs_.embed_url = format!("http://{}/v1/embeddings", server.server_addr());
-        assert_eq!(call(&fs_, &["tasks", "set", "9", "--notes", ""]).1, 0);
-        assert_eq!(
-            fs::read_to_string(&log).unwrap(),
-            r#"{"sql": "UPDATE tasks SET updated_at = now(), notes = $1 WHERE id = $2::uuid RETURNING id", "params": ["", "9"]}"#
-        );
+        let fs_ = Lsfs {
+            db: Some(db.display().to_string()),
+            embed_url: format!("http://{}/v1/embeddings", server.server_addr()),
+            ..store(dir.path())
+        };
         let worker = std::thread::spawn(move || {
             let reply = r#"{"data":[{"embedding":[0.1234567,-1,2e-7]}]}"#;
             for _ in 0..2 {
@@ -622,22 +611,24 @@ mod tests {
                     .unwrap();
             }
         });
-        // The stub's first row has no integer version.
-        let refused = call(&fs_, &["search", "q"]);
-        assert_eq!(refused.1, 2, "{}", refused.0);
-        let good = "#!/bin/sh\ncat > /dev/null\nprintf 'p\\t4\\t0.9100\\tsnip\\n'\n";
-        fs::write(dir.path().join("good"), good).unwrap();
-        fs::set_permissions(dir.path().join("good"), fs::Permissions::from_mode(0o755)).unwrap();
-        fs_.db = Some(dir.path().join("good").display().to_string());
+        // The first row has no integer version, which only a search minds.
+        fs::write(&rows, "1\tdone\t0.5\tT\n\n2\t4\t0.9100\tsnip\n").unwrap();
+        let set = call(&fs_, "tasks|set|9|--notes|");
+        assert_eq!(set, r#"0 {"ok": true, "id": "9"}"#);
         assert_eq!(
-            call(&fs_, &["search", "q"]),
-            (r#"{"ok": true, "mode": "semantic", "query": "q", "hits": [{"path": "p", "version": 4, "score": 0.91, "snippet": "snip"}]}"#.into(), 0)
+            fs::read_to_string(&log).unwrap(),
+            r#"{"sql": "UPDATE tasks SET updated_at = now(), notes = $1 WHERE id = $2::uuid RETURNING id", "params": ["", "9"]}"#
+        );
+        let refused = call(&fs_, "search|q");
+        assert_eq!(refused, "2 not a number in the index reply: 'done'");
+        let sent = fs::read_to_string(&log).unwrap();
+        let vector = r#""params": ["[0.123457,-1.000000,0.000000]"]}"#;
+        assert!(sent.ends_with(vector), "{sent}");
+        fs::write(&rows, "p\t4\t0.9100\tsnip\n").unwrap();
+        assert_eq!(
+            call(&fs_, "search|q"),
+            r#"0 {"ok": true, "mode": "semantic", "query": "q", "hits": [{"path": "p", "version": 4, "score": 0.91, "snippet": "snip"}]}"#
         );
         worker.join().unwrap();
-        let sent = fs::read_to_string(&log).unwrap();
-        assert!(
-            sent.ends_with(r#""params": ["[0.123457,-1.000000,0.000000]"]}"#),
-            "{sent}"
-        );
     }
 }

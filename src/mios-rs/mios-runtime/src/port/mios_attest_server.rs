@@ -923,29 +923,11 @@ fn write_quote(
 mod tests {
     use super::*;
 
-    fn mock(state: &Path) -> Verifier {
-        Verifier::load(state, &[], true, false, false)
-    }
-
     #[test]
-    fn quotes_carry_the_python_digest_and_signature() {
-        let quote = mock(Path::new("/nonexistent"))
-            .generate("blade-mock-01", "abc", "none")
-            .unwrap();
-        assert_eq!(
-            field(&quote, "pcr_digest"),
-            "bde22c472451c819ecf0bbbe3446d928b884dd39f97f2ca38e1f1845609c2a42"
-        );
-        assert_eq!(
-            field(&quote, "quote_signature"),
-            "76abe292f7bceda9171203335987a9ed59d0dd4b4de09743f94b0d60a3afc441"
-        );
-    }
-
-    #[test]
-    fn only_an_untouched_quote_is_approved_and_each_verdict_is_recorded() {
+    fn appraises_quotes() {
         let dir = tempfile::tempdir().unwrap();
-        let mut verifier = mock(dir.path());
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        let mut verifier = Verifier::load(dir.path(), &[], true, false, false);
         let id = "blade-mock-01";
         for (tamper, reason) in [
             ("signature", "Invalid quote signature"),
@@ -955,39 +937,39 @@ mod tests {
         ] {
             let quote = verifier.generate(id, "abc", tamper).unwrap();
             let why = verifier.verify(id, &quote, "abc").unwrap_err();
-            assert!(why.starts_with(reason), "{why}");
+            assert!(why.starts_with(reason), "{tamper}: {why}");
         }
         assert_eq!(verifier.quarantined, [id]);
-        let row = fs::read_to_string(dir.path().join("quarantine/blade-mock-01.json")).unwrap();
-        assert!(row.contains("\"action\": \"CLUSTER_ADMISSION_REFUSED\""));
+        assert!(read("quarantine/blade-mock-01.json")
+            .contains("\"action\": \"CLUSTER_ADMISSION_REFUSED\""));
 
         let quote = verifier.generate(id, "abc", "none").unwrap();
+        assert_eq!(
+            field(&quote, "pcr_digest"),
+            "bde22c472451c819ecf0bbbe3446d928b884dd39f97f2ca38e1f1845609c2a42"
+        );
+        assert_eq!(
+            field(&quote, "quote_signature"),
+            "76abe292f7bceda9171203335987a9ed59d0dd4b4de09743f94b0d60a3afc441"
+        );
         let row = verifier.verify(id, &quote, "abc").unwrap();
         assert_eq!(field(&row, "headscale_preauth_key").len(), 48);
         assert_eq!(field(&row, "k3s_join_token").len(), 64);
         assert!(verifier.quarantined.is_empty());
         assert_eq!(
-            fs::read_to_string(dir.path().join("attested/blade-mock-01.json")).unwrap(),
+            read("attested/blade-mock-01.json"),
             row.pretty(2, false, true)
         );
-    }
 
-    #[test]
-    fn a_real_registry_keeps_mock_blades_out_and_a_mistyped_baseline_refuses() {
-        let dir = tempfile::tempdir().unwrap();
+        // A real registry keeps the mock blades out; blade a has a mistyped baseline, b no key.
         fs::create_dir(dir.path().join("admission")).unwrap();
-        fs::write(
-            dir.path().join("admission/a.json"),
-            r#"{"blade_id":"a","security":{"tpm_ek_fingerprint":"SHA256:AB","allowed_pcr_baselines":{"0":5}}}"#,
-        )
-        .unwrap();
-        fs::write(dir.path().join("admission/bad.json"), "{").unwrap();
+        let write = |name: &str, body: &str| fs::write(dir.path().join(name), body).unwrap();
+        let blade = r#"{"blade_id":"a","security":{"tpm_ek_fingerprint":"SHA256:AB","allowed_pcr_baselines":{"0":5}}}"#;
+        write("admission/a.json", blade);
+        write("admission/bad.json", "{");
+        let blades = "[cluster.blades.z]\ntpm_ek_fingerprint='cd'\n[cluster.blades.b]\n";
+        write("mios.toml", blades);
         let config = dir.path().join("mios.toml");
-        fs::write(
-            &config,
-            "[cluster.blades.z]\ntpm_ek_fingerprint='cd'\n[cluster.blades.b]\n",
-        )
-        .unwrap();
         let mut verifier = Verifier::load(dir.path(), &[config], false, true, false);
         let ids: Vec<_> = verifier.enrolled.iter().map(|b| b.id.as_str()).collect();
         assert_eq!(ids, ["a", "z", "b"]);
@@ -1007,23 +989,27 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_refused_as_the_python_did_and_an_id_cannot_leave_the_state_folder() {
+    fn answers_requests() {
         let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("state");
-        let mut verifier = mock(&state);
-        let mut post = |path: &str, body: &str| {
-            let (status, reply) = verifier.answer("POST", path, Ok(body.as_bytes()));
-            (status, field(&reply, "error").to_owned())
-        };
-        assert_eq!(post("/v1/attest/challenge", "{").0, 400);
-        assert_eq!(post("/v1/attest/challenge", "").0, 400);
-        assert_eq!(post("/v1/attest/verify", "[]").0, 400);
-        assert_eq!(post("/other", "{}").0, 404);
+        let mut verifier = Verifier::load(&dir.path().join("state"), &[], true, false, false);
+        let challenge = "/v1/attest/challenge";
+        for (path, body, status) in [
+            (challenge, "{", 400),
+            (challenge, "", 400),
+            ("/v1/attest/verify", "[]", 400),
+            ("/other", "{}", 404),
+        ] {
+            let (code, _) = verifier.answer("POST", path, Ok(body.as_bytes()));
+            assert_eq!(code, status, "{path} {body}");
+        }
+        // The id names a record file, and must not name one outside the state folder.
+        let body = br#"{"blade_id":"../../x"}"#;
+        let (status, reply) = verifier.answer("POST", "/v1/attest/challenge/", Ok(body));
         assert_eq!(
-            post("/v1/attest/challenge/", r#"{"blade_id":"../../x"}"#),
+            (status, field(&reply, "error")),
             (
                 403,
-                "Blade '../../x' is not enrolled in cluster SSOT registry".into()
+                "Blade '../../x' is not enrolled in cluster SSOT registry"
             )
         );
         assert!(!dir.path().join("x.json").exists());
@@ -1035,12 +1021,9 @@ mod tests {
                 r#"{"enrolled_blades": ["blade-mock-01", "blade-mock-02"], "attested_blades": [], "quarantined_blades": ["../../x"]}"#
             )
         );
-    }
-    #[test]
-    fn a_declared_length_is_never_trusted_and_a_split_request_is_joined() {
+
+        // Over a socket: each part is sent on its own, and no declared length is trusted.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut verifier = mock(Path::new("/nonexistent"));
-        verifier.dry_run = true;
         let mut ask = |parts: &[&str]| {
             let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (stream, _) = listener.accept().unwrap();
@@ -1060,8 +1043,11 @@ mod tests {
         let path = "POST /v1/attest/challenge HTTP/1.1\r\n";
         for size in ["65537", "18446744073709551615", "-1", "x"] {
             let reply = ask(&[path, &format!("content-length: {size}\r\n\r\n"), "{}"]);
-            assert!(reply.contains("Invalid JSON payload"), "{reply}");
-            assert!(reply.starts_with("HTTP/1.0 400 Bad Request\r\n"), "{reply}");
+            assert!(reply.contains("Invalid JSON payload"), "{size}: {reply}");
+            assert!(
+                reply.starts_with("HTTP/1.0 400 Bad Request\r\n"),
+                "{size}: {reply}"
+            );
         }
         let reply = ask(&[
             path,
