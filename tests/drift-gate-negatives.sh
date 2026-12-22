@@ -5677,6 +5677,30 @@ test_drift_stubs() {
     log "check_drift_stubs negative test passed"
 }
 
+test_unwired_tools() {
+    log "Testing check_unwired_tools"
+    local toml="${ROOT}/usr/share/mios/mios.toml" tool="${ROOT}/usr/libexec/mios/sec/negtest_unwired.py"
+    local bak; bak="$(mktemp)"; cp "$toml" "$bak"
+    _uw_fail() {
+        cp "$bak" "$toml"; git -C "$ROOT" rm -q --cached -f -- "$tool" 2>/dev/null; rm -f "$bak" "$tool"
+        unset -f _uw_fail
+        die "$1"
+    }
+    # A new security tool that nothing starts.
+    echo 'print("sealed")' > "$tool"; git -C "$ROOT" add -f -N -- "$tool"
+    _neg_gate check_unwired_tools && _uw_fail "check_unwired_tools passed with a tool nothing starts"
+    [[ "$_NEG_GATE_OUT" == *"negtest_unwired.py: nothing starts it"* ]] || _uw_fail "check_unwired_tools failed without naming the tool: $_NEG_GATE_OUT"
+    git -C "$ROOT" rm -q --cached -f -- "$tool"; rm -f "$tool"
+    # A list entry for a tool that is gone.
+    sed -i 's|^  "usr/libexec/mios/sec/uki_enroll.py",$|&\n  "usr/libexec/mios/sec/negtest_gone.py",|' "$toml"
+    _neg_gate check_unwired_tools && _uw_fail "check_unwired_tools passed with a stale list entry"
+    [[ "$_NEG_GATE_OUT" == *"negtest_gone.py"* ]] || _uw_fail "check_unwired_tools failed without naming the stale entry"
+    cp "$bak" "$toml"; rm -f "$bak"
+    unset -f _uw_fail
+    _neg_gate check_unwired_tools || die "check_unwired_tools failed after restoration"
+    log "check_unwired_tools negative test passed"
+}
+
 test_native_twinless() {
     log "Testing check_native_twinless"
     local sql="${ROOT}/usr/share/mios/postgres/schema-init.sql"
@@ -7945,6 +7969,7 @@ _run_test test_leaked_fixtures
     _run_test test_signature_policy
     _run_test test_projection_coverage
     _run_test test_drift_stubs
+    _run_test test_unwired_tools
     _run_test test_native_twinless
     _run_test test_doc_refs_resolve
     _run_test test_desktop_launchers

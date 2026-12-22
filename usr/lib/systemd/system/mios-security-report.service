@@ -1,0 +1,12 @@
+# AI-hint: Measures which security features are really in force and writes /run/mios/security.json; the journal keeps the same report. It changes and blocks nothing.
+# AI-related: mios-security-report.timer
+[Unit]
+Description='MiOS': security report
+After=mios-firewall.service mios-config-watch.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/miosd security status --write /run/mios/security.json
+
+[Install]
+WantedBy=multi-user.target

@@ -5001,6 +5001,18 @@ check_drift_stubs() {
         _violation "a miosd drift Check returns Verdict::Pass without reading the tree, or the unimplemented register is stale -- check_native_twinless runs this suite's Checks in the gate (task_974)"
 }
 
+# --- a security tool nothing starts is listed, and is no completed task ---
+check_unwired_tools() {
+    echo "[98-drift-checks]   every security tool is started by something or listed as not"
+    local bin; bin="$(_gate_bin)" || bin=""
+    if [[ -z "$bin" ]]; then
+        _violation "mios-gate is not built, so check_unwired_tools could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
+        return
+    fi
+    "$bin" unwired-tools --root "$ROOT" || \
+        _violation "a security tool is started by nothing and [security.unwired] does not say so, or a completed task claims one"
+}
+
 # --- every native miosd drift Check with no bash twin in main() runs in this gate ---
 check_native_twinless() {
     # Ruling Q8 keeps source-tree gates out of the bake. A native Check named like
@@ -5578,6 +5590,7 @@ main() {
     _run_check check_bake_containerfile
     _run_check check_phase_apply_class
     _run_check check_drift_stubs
+    _run_check check_unwired_tools
     _run_check check_negatives_are_effective
     _run_check check_pipefail_grep_lint
     _run_check check_skip_list_covered
