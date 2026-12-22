@@ -695,60 +695,75 @@ mod tests {
     fn json(text: &str) -> Json {
         strict_json(text).unwrap()
     }
-    fn code<T: std::fmt::Debug>(result: Res<T>) -> String {
-        match result.unwrap_err() {
-            Fail::Blocked(code) => code,
-            other => panic!("not blocked: {other:?}"),
-        }
-    }
     fn worker() -> Json {
         obj! {
             "launch_id" => "a".repeat(64), "generation" => "g1", "worker_id" => "agy-w", "head_id" => "head",
             "task_id" => "task-1", "current_task_id" => None::<&str>, "created" => 10_000_000_000_i64, "state" => "cli_started",
         }
     }
-    fn save(dir: &Path, name: &str, record: &Json, mode: u32) {
+    /// `base` with the change of a table row, when the row is about `part`.
+    fn changed(base: &Json, part: &str, (target, change): &(&str, Json)) -> Json {
+        let none = obj! {};
+        base.clone()
+            .with(if part == *target { change } else { &none })
+    }
+    fn save(dir: &Path, name: &str, text: &str, mode: u32) {
         let path = dir.join(format!("{name}-members.json"));
-        fs::write(&path, record.dumps(false, true)).unwrap();
+        let _ = fs::remove_file(&path);
+        fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    /// Puts a link to the same roster in its place.
+    fn link(dir: &Path, name: &str) {
+        let path = dir.join(format!("{name}-members.json"));
+        let target = dir.join("target");
+        fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
     }
 
     #[test]
-    fn a_review_request_is_canonical_bound_and_listed_once() {
+    fn mail_is_bound_paged_and_listed() {
         let request = obj! {
             "revision" => REVISION, "task_id" => "task-1", "launch_id" => "a".repeat(64), "event" => REVIEW_REQUEST_EVENT,
         };
-        let send = |message: String| {
+        let send = |message: &str| {
             let args = obj! { "to" => "head", "message" => message };
             relay_args(&worker(), "mios_agent_send", &args, "T")
         };
-        let sent = send(request.dumps(false, true)).unwrap();
         let id = "review-44496e9b253c94e69cba417ee062ad2dd978555a5d48d4a3";
         let canonical = format!(
             r#"{{"event":"worker_review_request","launch_id":"{}","revision":"{REVISION}","task_id":"task-1"}}"#,
             "a".repeat(64)
         );
         assert_eq!(
-            sent,
+            send(&request.dumps(false, true)).unwrap(),
             obj! { "to" => "head", "message" => &canonical, "message_id" => id, "agent_id" => "agy-w", "token" => "T" }
         );
+        // Too long for a request: it stays an ordinary message.
+        let long = request.dumps(false, true) + &" ".repeat(1024);
+        assert_eq!(send(&long).unwrap().s("message"), long);
         for (key, value) in [
             ("task_id", "other"),
             ("revision", "abc"),
             ("extra", "x"),
             ("launch_id", "b"),
         ] {
-            let mut forged = request.clone();
-            forged.put(key, value);
-            assert_eq!(
-                code(send(forged.dumps(false, true))),
-                "review_request_binding_mismatch"
-            );
+            let forged = request.clone().with(&obj! { key => value });
+            let sent = send(&forged.dumps(false, true));
+            assert_eq!(sent, blocked("review_request_binding_mismatch"), "{key}");
         }
-
-        // Too long for a request: it stays an ordinary message.
-        let long = request.dumps(false, true) + &" ".repeat(1024);
-        assert_eq!(send(long.clone()).unwrap().s("message"), long);
+        let (bound, not_head) = ("worker_identity_is_bound", "worker_recipient_not_head");
+        for (tool, args, reason) in [
+            ("send", r#"{"to": "head", "token": "x"}"#, bound),
+            ("send", r#"{"to": "x"}"#, not_head),
+            ("send", r#"{"to": "head", "role": "head"}"#, not_head),
+            ("receive", r#"{"limit": 1}"#, "invalid_worker_receive"),
+            ("ack", "{}", "invalid_worker_ack"),
+            ("unregister", "{}", "worker_relay_action_not_allowed"),
+        ] {
+            let sent = relay_args(&worker(), &format!("mios_agent_{tool}"), &json(args), "T");
+            assert_eq!(sent, blocked(reason), "{tool} {args}");
+        }
 
         let item = |status: &str| {
             obj! {
@@ -756,324 +771,45 @@ mod tests {
             }
         };
         let agent = obj! { "parent_agent_id" => "head", "expires" => 200 };
-        let listed =
-            |row: &Json, agent: &Json, items: &[Json]| review_requests(row, agent, items, 100.0);
+        let items = [item("queued"), item("received"), item("queued")];
         assert_eq!(
-            listed(
-                &worker(),
-                &agent,
-                &[item("queued"), item("received"), item("queued")]
-            ),
+            review_requests(&worker(), &agent, &items, 100.0),
             arr![obj! {
                 "worker_id" => "agy-w", "launch_id" => "a".repeat(64), "task_id" => "task-1", "revision" => REVISION,
                 "receipt_id" => id, "delivery" => "received", "outcome" => "review_not_recorded",
             }]
         );
-        for change in [
-            obj! { "message" => "waiting for review" },
-            obj! { "from" => "other" },
-            obj! { "to" => "other" },
-            obj! { "created" => 9 },
-            obj! { "created" => 101 },
-            obj! { "message_id" => "free-form" },
+        for row in [
+            ("item", obj! { "message" => "waiting for review" }),
+            ("item", obj! { "from" => "other" }),
+            ("item", obj! { "to" => "other" }),
+            ("item", obj! { "created" => 9 }),
+            ("item", obj! { "created" => 101 }),
+            ("item", obj! { "message_id" => "free-form" }),
+            ("worker", obj! { "generation" => "g2" }),
+            ("worker", obj! { "current_task_id" => "task-2" }),
+            ("worker", obj! { "paused" => true }),
+            ("agent", obj! { "expires" => 100 }),
+            ("agent", obj! { "closed" => true }),
+            ("agent", obj! { "parent_agent_id" => "x" }),
         ] {
-            assert_eq!(
-                listed(&worker(), &agent, &[item("queued").with(&change)]),
-                arr![]
+            let (worker, agent) = (
+                changed(&worker(), "worker", &row),
+                changed(&agent, "agent", &row),
             );
+            let items = [changed(&item("queued"), "item", &row)];
+            let listed = review_requests(&worker, &agent, &items, 100.0);
+            assert_eq!(listed, arr![], "{row:?}");
         }
-        for change in [
-            obj! { "generation" => "g2" },
-            obj! { "current_task_id" => "task-2" },
-            obj! { "paused" => true },
-        ] {
-            assert_eq!(
-                listed(&worker().with(&change), &agent, &[item("queued")]),
-                arr![]
-            );
-        }
-        for change in [
-            obj! { "expires" => 100 },
-            obj! { "closed" => true },
-            obj! { "parent_agent_id" => "x" },
-        ] {
-            assert_eq!(
-                listed(&worker(), &agent.clone().with(&change), &[item("queued")]),
-                arr![]
-            );
-        }
-    }
 
-    #[test]
-    fn a_worker_cannot_name_itself_or_another_recipient() {
-        let refused = |name, args| code(relay_args(&worker(), name, &args, "T"));
-        for (name, args, reason) in [
-            (
-                "mios_agent_send",
-                obj! { "to" => "head", "token" => "x" },
-                "worker_identity_is_bound",
-            ),
-            (
-                "mios_agent_send",
-                obj! { "to" => "x" },
-                "worker_recipient_not_head",
-            ),
-            (
-                "mios_agent_send",
-                obj! { "to" => "head", "role" => "head" },
-                "worker_recipient_not_head",
-            ),
-            (
-                "mios_agent_receive",
-                obj! { "limit" => 1 },
-                "invalid_worker_receive",
-            ),
-            ("mios_agent_ack", obj! {}, "invalid_worker_ack"),
-            (
-                "mios_agent_unregister",
-                obj! {},
-                "worker_relay_action_not_allowed",
-            ),
-        ] {
-            assert_eq!(refused(name, args), reason);
-        }
-    }
-
-    #[test]
-    fn a_page_keeps_order_and_counts_what_is_left() {
-        let receipt =
+        let page =
             json(r#"{"a": 1, "messages": [{"m": "éééééééééé"}, {"m": "x"}, {"m": "y"}], "z": 2}"#);
-        assert_eq!(
-            head_inbox_page(receipt.clone(), 40),
-            json(
-                r#"{"a": 1, "messages": [{"m": "éééééééééé"}, {"m": "x"}], "z": 2, "remaining": 1}"#
-            )
-        );
-        assert_eq!(
-            head_inbox_page(receipt.clone(), 1).int("remaining"),
-            Some(2)
-        );
-        assert_eq!(head_inbox_page(receipt.clone(), 1000), receipt);
-    }
+        let two =
+            r#"{"a": 1, "messages": [{"m": "éééééééééé"}, {"m": "x"}], "z": 2, "remaining": 1}"#;
+        assert_eq!(head_inbox_page(page.clone(), 40), json(two));
+        assert_eq!(head_inbox_page(page.clone(), 1).int("remaining"), Some(2));
+        assert_eq!(head_inbox_page(page.clone(), 1000), page);
 
-    #[test]
-    fn the_head_lease_stays_in_this_process() {
-        let key = |generation: &str| -> HeadKey {
-            (
-                "head-test".into(),
-                generation.into(),
-                "/socket".into(),
-                "%1".into(),
-            )
-        };
-        let lease = "s".repeat(64);
-        let relay = |name: &str, args: &Json| {
-            if name == "mios_agent_register" {
-                assert_eq!((args.s("role"), args.s("workspace_id")), ("head", "g-mail"));
-                return Ok(obj! { "agent_id" => "head-test", "token" => &lease });
-            }
-            assert_eq!(args.s("token"), lease);
-            Ok(obj! { "messages" => arr![] })
-        };
-        let mail = |generation: &str, name: &str, args: Json| {
-            head_mail_over(relay, &key(generation), name, &args)
-        };
-        assert_eq!(
-            code(mail("g-mail", "mios_agent_receive", obj! {})),
-            "head_registration_required"
-        );
-        assert_eq!(
-            mail("g-mail", "mios_agent_register", obj! { "role" => "worker" }).unwrap(),
-            obj! { "agent_id" => "head-test", "bound" => true }
-        );
-        assert!(mail("g-mail", "mios_agent_receive", obj! {}).is_ok());
-        assert_eq!(
-            code(mail("g-new", "mios_agent_receive", obj! {})),
-            "head_registration_required"
-        );
-        for args in [obj! { "agent_id" => "other" }, obj! { "token" => &lease }] {
-            assert_eq!(
-                code(mail("g-mail", "mios_agent_receive", args)),
-                "head_identity_is_bound"
-            );
-        }
-        mail("g-mail", "mios_agent_unregister", obj! {}).unwrap();
-        assert_eq!(
-            code(mail("g-mail", "mios_agent_receive", obj! {})),
-            "head_registration_required"
-        );
-        let short = |_: &str, _: &Json| Ok(obj! { "agent_id" => "head-test", "token" => "short" });
-        let refused = head_mail_over(short, &key("g-short"), "mios_agent_register", &obj! {});
-        assert_eq!(code(refused), "head_registration_unverified");
-        // Another agent's answer is refused by name even when its token is unreadable.
-        let other = |_: &str, _: &Json| Ok(obj! { "agent_id" => "other", "token" => None::<&str> });
-        let refused = head_mail_over(other, &key("g-short"), "mios_agent_register", &obj! {});
-        assert_eq!(code(refused), "head_registration_unverified");
-        assert!(!lock(&HEAD_LEASES).contains_key(&key("g-short")));
-    }
-
-    #[test]
-    fn a_stale_roster_needs_a_complete_fresh_same_node_successor() {
-        let dir = tempfile::tempdir().unwrap();
-        let roster = |name: &str, ago: f64, node: &str, head: &str, members: &[&str]| {
-            let peer = format!("head-{node}-{name}");
-            let mut held = obj! { peer => "head" };
-            members.iter().for_each(|w| held.put(w, *w));
-            save(
-                dir.path(),
-                &format!("peer-{name}"),
-                &obj! {
-                    "head" => head, "peer" => peer, "sampled" => now() - ago, "node" => node, "members" => held,
-                },
-                0o600,
-            );
-        };
-        let has_old = || {
-            let Json::List(rows) = peer_rosters(dir.path(), None).unwrap() else {
-                panic!()
-            };
-            rows.iter().any(|row| row.s("peer") == "head-a-old")
-        };
-        roster("old", 99.0, "a", "local", &["w", "z"]);
-        for (ago, node, head, members) in [
-            (98.0, "a", "local", &["w", "z"][..]),
-            (1.0, "b", "local", &["w", "z"]),
-            (1.0, "a", "other", &["w", "z"]),
-            (1.0, "a", "local", &["w"]),
-        ] {
-            roster("new", ago, node, head, members);
-            assert!(has_old(), "{ago} {node} {head} {members:?}");
-        }
-        roster("new", 1.0, "a", "local", &["w", "z"]);
-        assert!(!has_old());
-        assert_eq!(peer_rosters(dir.path(), Some("other")).unwrap(), arr![]);
-        // The first complete successor settles it, before a later damaged roster is read.
-        let seen = |peer: &str, at: i64| {
-            obj! {
-                "head" => "h", "peer" => peer, "node" => "a", "sampled" => at, "members" => obj! { peer => "head", "w" => "t" },
-            }
-        };
-        let mut rows = vec![seen("head-a-1", 1), seen("head-a-2", 100), obj! {}];
-        assert_eq!(superseded(&rows[0], &rows, 100.0), Ok(true));
-        rows.remove(1);
-        assert!(superseded(&rows[0], &rows, 100.0).is_err());
-        fs::write(dir.path().join("peer-bad-members.json"), "{").unwrap();
-        fs::set_permissions(
-            dir.path().join("peer-bad-members.json"),
-            fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-        assert!(peer_rosters(dir.path(), None).is_err());
-    }
-
-    #[test]
-    fn a_note_reaches_only_a_fresh_peer_through_the_head() {
-        let dir = tempfile::tempdir().unwrap();
-        let roster = obj! { "head" => "h", "peer" => "p", "sampled" => 10, "members" => obj! { "p" => "head", "w" => "a" } };
-        save(dir.path(), "peer-test", &roster, 0o600);
-        let note = |head: &str, message: &str, now| {
-            let args = obj! { "to" => "w", "message" => message };
-            peer_note(dir.path(), &obj! { "head_id" => head }, &args, now)
-        };
-        assert_eq!(
-            note("h", "owned paths", 11.0).unwrap(),
-            obj! { "to" => "h", "message" => "@peer w owned paths" }
-        );
-        assert_eq!(code(note("h", " \u{1c}", 11.0)), "invalid_peer_note");
-        assert_eq!(
-            code(note("h", &"x".repeat(4097), 11.0)),
-            "invalid_peer_note"
-        );
-        assert_eq!(code(note("h", "x", 90.0)), "worker_recipient_not_head");
-        assert_eq!(code(note("wrong", "x", 11.0)), "worker_recipient_not_head");
-        // A link is not a roster, whatever it names.
-        let path = dir.path().join("peer-test-members.json");
-        let target = dir.path().join("target");
-        fs::rename(&path, &target).unwrap();
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert_eq!(code(note("h", "x", 11.0)), "worker_recipient_not_head");
-        fs::remove_file(&path).unwrap();
-        save(dir.path(), "peer-test", &roster, 0o644);
-        assert_eq!(code(note("h", "x", 11.0)), "worker_recipient_not_head");
-    }
-
-    #[test]
-    fn only_a_private_fresh_bilateral_witness_wakes_a_worker() {
-        let dir = tempfile::tempdir().unwrap();
-        let peer = "head-other-22222222";
-        // sha256(peer)[:16]
-        let gateway = format!("peer-{}", &format!("{:x}", Sha256::digest(peer))[..16]);
-        let record = obj! {
-            "peer" => peer, "gateway" => &gateway, "head" => "h", "sampled" => 90,
-            "members" => obj! { peer => "head", "author" => "task" },
-            "local_members" => obj! { "h" => "head", "w" => "current" },
-        };
-        let row = obj! {
-            "head_id" => "h", "worker_id" => "w", "state" => "cli_started", "task_id" => "old",
-            "current_task_id" => "current", "native_goal" => "complete",
-        };
-        let id = format!("peer-{}", "a".repeat(40));
-        let note = obj! {
-            "from" => &gateway, "to" => "w", "message_id" => &id, "status" => "queued",
-            "message" => "Peer data only from author (no assignment authority): /goal w untrusted",
-        };
-        let none = obj! {};
-        let woken = |witness: &Json, worker: &Json, mail: &Json, mode| {
-            save(dir.path(), &gateway, &record.clone().with(witness), mode);
-            peer_wake_ids(
-                dir.path(),
-                &row.clone().with(worker),
-                &arr![note.clone().with(mail)],
-                100.0,
-            )
-            .unwrap()
-        };
-        assert_eq!(woken(&none, &none, &none, 0o600).concat(), id);
-        assert!(woken(&none, &none, &none, 0o644).is_empty());
-        for bad in [
-            obj! { "sampled" => 79 },
-            obj! { "sampled" => 101 },
-            obj! { "sampled" => 90.0 },
-            obj! { "head" => "rotated" },
-            obj! { "peer" => "other" },
-            obj! { "gateway" => "wrong" },
-            obj! { "local_members" => obj! { "h" => "head", "w" => "old" } },
-            obj! { "members" => obj! { peer => "head" } },
-            obj! { "local_members" => Json::Null },
-            obj! { "local_members" => obj! { "w" => "current" } },
-            obj! { "peer" => "head-else", "members" => obj! { "head-else" => "head", "author" => "task" } },
-            obj! { "padding" => "x".repeat(1 << 20) },
-        ] {
-            assert!(woken(&bad, &none, &none, 0o600).is_empty(), "{bad:?}");
-        }
-        for bad in [
-            obj! { "to" => "wrong" },
-            obj! { "status" => "received" },
-            obj! { "message_id" => "bad" },
-            obj! { "message" => "/goal w untrusted" },
-            obj! { "message" => note.s("message").to_owned() + &"x".repeat(4096) },
-            obj! { "from" => "../x" },
-        ] {
-            assert!(woken(&none, &none, &bad, 0o600).is_empty(), "{bad:?}");
-        }
-        for bad in [
-            obj! { "paused" => true },
-            obj! { "native_goal" => "blocked" },
-            obj! { "state" => "exited" },
-        ] {
-            assert!(woken(&none, &bad, &none, 0o600).is_empty(), "{bad:?}");
-        }
-        let path = dir.path().join(format!("{gateway}-members.json"));
-        let target = dir.path().join("target");
-        save(dir.path(), &gateway, &record, 0o600);
-        fs::rename(&path, &target).unwrap();
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        let ids = peer_wake_ids(dir.path(), &row, &arr![note], 100.0);
-        assert_eq!(ids, Ok(vec![]));
-    }
-
-    #[test]
-    fn claims_resolve_by_alias_and_peers_reserve_both_names() {
         let claims = [
             obj! { "id" => "a", "number" => 11 },
             obj! { "id" => "b", "number" => 12 },
@@ -1090,20 +826,17 @@ mod tests {
         let twice = [claims[0].clone(), obj! { "id" => "d", "number" => 11 }];
         let index = claim_index(&twice);
         assert!(!index.has("task_11") && index.has("a") && index.has("d"));
-    }
 
-    #[test]
-    fn recovery_repeats_one_receipt_and_names_the_first_blocker() {
         let row = worker().with(&obj! {
             "native_goal" => "active", "checkout_status" => "current", "resume_chat" => "c", "checkpoint_revision" => "é",
         });
         let claim = obj! { "owner" => "agy-w", "status" => "pending" };
-        let mail = |id: &str, status: &str| obj! { "message_id" => id, "status" => status };
+        let receipt = |id: &str, status: &str| obj! { "message_id" => id, "status" => status };
         let inbox = arr![
-            mail("b", "received"),
-            mail("a", "received"),
-            mail("recover-z", "received"),
-            mail("q", "queued")
+            receipt("b", "received"),
+            receipt("a", "received"),
+            receipt("recover-z", "received"),
+            receipt("q", "queued")
         ];
         let plan = recovery_entry(&row, &claim, "", &inbox);
         assert_eq!(
@@ -1123,12 +856,13 @@ mod tests {
             (obj! { "checkout_status" => "dirty" }, "", "review_checkout"),
         ] {
             let entry = recovery_entry(&row.clone().with(&change), &claim, given, &inbox);
-            assert_eq!((entry.s("reason"), entry.has("objective")), (reason, false));
+            assert_eq!(
+                (entry.s("reason"), entry.has("objective")),
+                (reason, false),
+                "{change:?}"
+            );
         }
-    }
 
-    #[test]
-    fn tool_rows_hide_credentials_and_what_a_worker_may_not_call() {
         let tool = |name: &str| {
             obj! {
                 "name" => name, "description" => "D.",
@@ -1175,5 +909,207 @@ mod tests {
                 r#"{"type": "object", "required": ["message_id"], "properties": {"message_id": 3}}"#
             ))
         );
+    }
+
+    #[test]
+    fn leases_and_rosters_admit_only_the_verified() {
+        let key = |generation: &str| -> HeadKey {
+            (
+                "head-test".into(),
+                generation.into(),
+                "/socket".into(),
+                "%1".into(),
+            )
+        };
+        let lease = "s".repeat(64);
+        let relay = |name: &str, args: &Json| {
+            if name == "mios_agent_register" {
+                assert_eq!((args.s("role"), args.s("workspace_id")), ("head", "g-mail"));
+                return Ok(obj! { "agent_id" => "head-test", "token" => &lease });
+            }
+            assert_eq!(args.s("token"), lease);
+            Ok(obj! { "messages" => arr![] })
+        };
+        let empty = || Ok(obj! { "messages" => arr![] });
+        let registered = Ok(obj! { "agent_id" => "head-test", "bound" => true });
+        let unregistered = || blocked("head_registration_required");
+        let bound = || blocked("head_identity_is_bound");
+        for (step, (generation, tool, args, answer)) in [
+            ("g-mail", "receive", obj! {}, unregistered()),
+            (
+                "g-mail",
+                "register",
+                obj! { "role" => "worker" },
+                registered,
+            ),
+            ("g-mail", "receive", obj! {}, empty()),
+            ("g-new", "receive", obj! {}, unregistered()),
+            ("g-mail", "receive", obj! { "agent_id" => "other" }, bound()),
+            ("g-mail", "receive", obj! { "token" => &lease }, bound()),
+            ("g-mail", "unregister", obj! {}, empty()),
+            ("g-mail", "receive", obj! {}, unregistered()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("mios_agent_{tool}");
+            let got = head_mail_over(relay, &key(generation), &name, &args);
+            assert_eq!(got, answer, "step {step}: {generation} {tool}");
+        }
+        // Another agent's answer is refused by name even when its token is unreadable.
+        for answer in [
+            obj! { "agent_id" => "head-test", "token" => "short" },
+            obj! { "agent_id" => "other", "token" => None::<&str> },
+        ] {
+            let relay = |_: &str, _: &Json| Ok(answer.clone());
+            let got = head_mail_over(relay, &key("g-short"), "mios_agent_register", &obj! {});
+            assert_eq!(got, blocked("head_registration_unverified"), "{answer:?}");
+        }
+        assert!(!lock(&HEAD_LEASES).contains_key(&key("g-short")));
+
+        // A stale roster gives way only to a complete, fresh successor of the same node and head.
+        let dir = tempfile::tempdir().unwrap();
+        let roster = |name: &str, ago: f64, node: &str, head: &str, members: &[&str]| {
+            let peer = format!("head-{node}-{name}");
+            let mut held = obj! { peer => "head" };
+            members.iter().for_each(|w| held.put(w, *w));
+            save(
+                dir.path(),
+                &format!("peer-{name}"),
+                &obj! {
+                    "head" => head, "peer" => peer, "sampled" => now() - ago, "node" => node, "members" => held,
+                }
+                .dumps(false, true),
+                0o600,
+            );
+        };
+        let has_old = || {
+            let Json::List(rows) = peer_rosters(dir.path(), None).unwrap() else {
+                panic!()
+            };
+            rows.iter().any(|row| row.s("peer") == "head-a-old")
+        };
+        roster("old", 99.0, "a", "local", &["w", "z"]);
+        for (ago, node, head, members, listed) in [
+            (98.0, "a", "local", &["w", "z"][..], true),
+            (1.0, "b", "local", &["w", "z"], true),
+            (1.0, "a", "other", &["w", "z"], true),
+            (1.0, "a", "local", &["w"], true),
+            (1.0, "a", "local", &["w", "z"], false),
+        ] {
+            roster("new", ago, node, head, members);
+            assert_eq!(has_old(), listed, "{ago} {node} {head} {members:?}");
+        }
+        assert_eq!(peer_rosters(dir.path(), Some("other")).unwrap(), arr![]);
+        // The first complete successor settles it, before a later damaged roster is read.
+        let seen = |peer: &str, at: i64| {
+            obj! {
+                "head" => "h", "peer" => peer, "node" => "a", "sampled" => at, "members" => obj! { peer => "head", "w" => "t" },
+            }
+        };
+        let mut rows = vec![seen("head-a-1", 1), seen("head-a-2", 100), obj! {}];
+        assert_eq!(superseded(&rows[0], &rows, 100.0), Ok(true));
+        rows.remove(1);
+        assert!(superseded(&rows[0], &rows, 100.0).is_err());
+        save(dir.path(), "peer-bad", "{", 0o600);
+        assert!(peer_rosters(dir.path(), None).is_err());
+
+        // A note reaches only a fresh peer, through the head.
+        let dir = tempfile::tempdir().unwrap();
+        let roster = obj! { "head" => "h", "peer" => "p", "sampled" => 10, "members" => obj! { "p" => "head", "w" => "a" } }
+            .dumps(false, true);
+        let note = |head: &str, message: &str, now| {
+            let args = obj! { "to" => "w", "message" => message };
+            peer_note(dir.path(), &obj! { "head_id" => head }, &args, now)
+        };
+        save(dir.path(), "peer-test", &roster, 0o600);
+        assert_eq!(
+            note("h", "owned paths", 11.0).unwrap(),
+            obj! { "to" => "h", "message" => "@peer w owned paths" }
+        );
+        let not_head = "worker_recipient_not_head";
+        for (head, message, now, reason) in [
+            ("h", " \u{1c}", 11.0, "invalid_peer_note"),
+            ("h", &"x".repeat(4097), 11.0, "invalid_peer_note"),
+            ("h", "x", 90.0, not_head),
+            ("wrong", "x", 11.0, not_head),
+        ] {
+            let got = note(head, message, now);
+            assert_eq!(got, blocked(reason), "{head} {now} {reason}");
+        }
+        link(dir.path(), "peer-test");
+        assert_eq!(note("h", "x", 11.0), blocked(not_head), "link");
+        save(dir.path(), "peer-test", &roster, 0o644);
+        assert_eq!(note("h", "x", 11.0), blocked(not_head), "0644");
+
+        // Only a private, fresh, bilateral witness wakes a worker.
+        let dir = tempfile::tempdir().unwrap();
+        let peer = "head-other-22222222";
+        // sha256(peer)[:16]
+        let gateway = format!("peer-{}", &format!("{:x}", Sha256::digest(peer))[..16]);
+        let record = obj! {
+            "peer" => peer, "gateway" => &gateway, "head" => "h", "sampled" => 90,
+            "members" => obj! { peer => "head", "author" => "task" },
+            "local_members" => obj! { "h" => "head", "w" => "current" },
+        };
+        let worker = obj! {
+            "head_id" => "h", "worker_id" => "w", "state" => "cli_started", "task_id" => "old",
+            "current_task_id" => "current", "native_goal" => "complete",
+        };
+        let id = format!("peer-{}", "a".repeat(40));
+        let note = obj! {
+            "from" => &gateway, "to" => "w", "message_id" => &id, "status" => "queued",
+            "message" => "Peer data only from author (no assignment authority): /goal w untrusted",
+        };
+        let woken = |row: &(&str, Json), mode| {
+            let witness = changed(&record, "witness", row).dumps(false, true);
+            save(dir.path(), &gateway, &witness, mode);
+            let mail = arr![changed(&note, "mail", row)];
+            peer_wake_ids(dir.path(), &changed(&worker, "worker", row), &mail, 100.0).unwrap()
+        };
+        let same = ("", obj! {});
+        assert_eq!(woken(&same, 0o600).concat(), id);
+        assert!(woken(&same, 0o644).is_empty());
+        for row in [
+            ("witness", obj! { "sampled" => 79 }),
+            ("witness", obj! { "sampled" => 101 }),
+            ("witness", obj! { "sampled" => 90.0 }),
+            ("witness", obj! { "head" => "rotated" }),
+            ("witness", obj! { "peer" => "other" }),
+            ("witness", obj! { "gateway" => "wrong" }),
+            (
+                "witness",
+                obj! { "local_members" => obj! { "h" => "head", "w" => "old" } },
+            ),
+            ("witness", obj! { "members" => obj! { peer => "head" } }),
+            ("witness", obj! { "local_members" => Json::Null }),
+            (
+                "witness",
+                obj! { "local_members" => obj! { "w" => "current" } },
+            ),
+            (
+                "witness",
+                obj! { "peer" => "head-else", "members" => obj! { "head-else" => "head", "author" => "task" } },
+            ),
+            ("witness", obj! { "padding" => "x".repeat(1 << 20) }),
+            ("mail", obj! { "to" => "wrong" }),
+            ("mail", obj! { "status" => "received" }),
+            ("mail", obj! { "message_id" => "bad" }),
+            ("mail", obj! { "message" => "/goal w untrusted" }),
+            (
+                "mail",
+                obj! { "message" => note.s("message").to_owned() + &"x".repeat(4096) },
+            ),
+            ("mail", obj! { "from" => "../x" }),
+            ("worker", obj! { "paused" => true }),
+            ("worker", obj! { "native_goal" => "blocked" }),
+            ("worker", obj! { "state" => "exited" }),
+        ] {
+            assert!(woken(&row, 0o600).is_empty(), "{row:?}");
+        }
+        save(dir.path(), &gateway, &record.dumps(false, true), 0o600);
+        link(dir.path(), &gateway);
+        let ids = peer_wake_ids(dir.path(), &worker, &arr![note], 100.0);
+        assert_eq!(ids, Ok(vec![]));
     }
 }
