@@ -20,6 +20,23 @@ impl Check for TemplateConformanceCheck {
     }
 }
 
+/// Whether a `{placeholder}` sits inside shell quotes.
+fn quoted_placeholder(template: &str, placeholder: &regex::Regex) -> bool {
+    let (mut quote, mut chars) = (None, template.char_indices());
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            _ if c == '\\' && quote != Some('\'') => {
+                chars.next();
+            }
+            Some(_) if placeholder.is_match(&template[at..]) => return true,
+            Some(open) if c == open => quote = None,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            _ => {}
+        }
+    }
+    false
+}
+
 pub struct VerbTemplatesCheck;
 impl Check for VerbTemplatesCheck {
     fn id(&self) -> &'static str {
@@ -58,7 +75,7 @@ impl Check for VerbTemplatesCheck {
                         errors.push(format!("verbs.{name}.{field}: mismatched braces"));
                         continue;
                     }
-                    let mut tail = template;
+                    let (mut tail, before) = (template, errors.len());
                     while let Some(start) = tail.find('{') {
                         let rest = &tail[start..];
                         let Some(hit) = placeholder.find(rest) else {
@@ -69,6 +86,11 @@ impl Check for VerbTemplatesCheck {
                             break;
                         };
                         tail = &rest[hit.end()..];
+                    }
+                    if errors.len() == before && quoted_placeholder(template, &placeholder) {
+                        errors.push(format!(
+                            "verbs.{name}.{field}: quotes a placeholder; the renderer quotes values itself, so the two cancel out and the value runs as shell"
+                        ));
                     }
                 }
             }
@@ -324,6 +346,14 @@ mod tests {
             row("a name that starts with a digit", vec![ssot("[verbs.open]\ncmd_resize = 'mios-open {9lives}'\n")], "[FAIL] verbs.open.cmd_resize: malformed placeholder at byte 10"),
             row("a bad placeholder after a good one", vec![ssot("[verbs.open]\ncmd_args = '{a} {b c}'\n")], "[FAIL] verbs.open.cmd_args: malformed placeholder at byte 4"),
             row("braces the wrong way round", vec![ssot("[verbs.open]\ncmd_pixel = '}{'\n")], "[FAIL] verbs.open.cmd_pixel: malformed placeholder at byte 1"),
+            row("a placeholder in double quotes", vec![ssot("[verbs.open]\ncmd = 'open \"{target}\"'\n")], "[FAIL] verbs.open.cmd: quotes a placeholder*"),
+            row("a placeholder in single quotes", vec![ssot("[verbs.open]\ncmd = \"open 'at {target}'\"\n")], "[FAIL] verbs.open.cmd: quotes a placeholder*"),
+            row("a backslash in single quotes escapes nothing", vec![ssot("[verbs.open]\ncmd = \"\"\"open 'a\\\\' '{t}'\"\"\"\n")], "[FAIL] verbs.open.cmd: quotes a placeholder*"),
+            row(
+                "closed quotes and escaped quotes around a placeholder",
+                vec![ssot("[verbs.open]\ncmd = 'open \"a\" {target} \\\"{x}\\\"'\n")],
+                "[PASS] verb command placeholder grammar: 1 subject(s) examined",
+            ),
             row(
                 "a defect in each of two verbs",
                 vec![ssot("[verbs.a]\ncmd = 'x {'\n[verbs.b]\ncmd = 5\n")],
