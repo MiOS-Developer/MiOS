@@ -3087,6 +3087,7 @@ fields = [
   { key = "security.token_ttl_s", text = "Scoped-token lifetime, seconds" },
   { key = "security.api_require_auth", text = "MiOS AI asks for a shared/per-caller key" },
   { key = "security.api_caller_keys_path", text = "Per-caller key → scoped principal map" },
+  { key = "security.local_callers.portal_wait_s", label = "Seconds a restarting Portal gets before tool callers are refused", min = 0, max = 60 },
   { key = "portal.home.enabled", label = "The Portal", text = "Off: a plain list of the services instead." },
   { key = "portal.home.title", text = "Brand in the top bar and the tab" },
   { key = "pods.mios-webtools.network", text = "Host | private" },
@@ -5990,6 +5991,7 @@ accounts   = [
   "830",                       # mios-node-container, an account only the container has
 ]
 group      = "wheel"
+portal_wait_s = 6              # once the machines share their people the Portal is asked; a restarting one gets this long
 # Services people sign in to. The kernel names only the service, so a tool call from one of these must name the person
 # signed in to it (Open WebUI forwards its X-OpenWebUI-User-* headers); agent-pipe /v1/dispatch refuses one that names
 # nobody, and checks the named person like the chat of that service.
