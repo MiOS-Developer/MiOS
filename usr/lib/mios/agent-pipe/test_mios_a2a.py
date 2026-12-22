@@ -25,6 +25,7 @@ def _mkdtemp_cleaned(*a, **kw):
 tempfile.mkdtemp = _mkdtemp_cleaned
 
 import unittest
+from unittest import mock
 
 import mios_a2a
 
@@ -542,6 +543,38 @@ class TestPrincipalModeVerify(unittest.TestCase):
                          "TASK_STATE_COMPLETED")                           # ALLOWED
         self.assertFalse(any("a2a-principal-audit" in m for m in records))  # no audit
 
+    def _stream(self, metadata=None):
+        """The JSON-RPC frames message/stream answers with."""
+        msg = {"role": "user", "parts": [{"kind": "text", "text": "hello"}]}
+        if metadata is not None:
+            msg["metadata"] = metadata
+        async def run():
+            res = await mios_a2a.a2a_jsonrpc_logic(_FakeReq(
+                {"id": 1, "method": "message/stream", "params": {"message": msg}}))
+            return [json.loads(c[len(b"data: "):]) async for c in res.body_iterator]
+        return asyncio.run(run())
+
+    def test_stream_enforce_refuses_unsigned_and_forged(self):
+        mios_a2a._A2A_PRINCIPAL_MODE = "enforce"
+        mios_a2a._A2A_PRINCIPAL_REQUIRE = True
+        forged = {"mios_principal": {"claims": {"agent": "rogue", "text_sha256": "00"}}}
+        for metadata in (None, forged):
+            frames = self._stream(metadata)
+            self.assertEqual([f["error"]["code"] for f in frames], [-32600], metadata)
+
+    def test_stream_verify_audits_and_passes(self):
+        mios_a2a._A2A_PRINCIPAL_MODE = "verify"
+        mios_a2a._A2A_PRINCIPAL_REQUIRE = False
+        with self.assertLogs("mios-agent-pipe", level="WARNING") as cm:
+            frames = self._stream()
+        self.assertEqual(frames[-1]["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED")
+        self.assertTrue(any("a2a-principal-audit" in m and "absent" in m for m in cm.output))
+
+    def test_stream_off_passes(self):
+        mios_a2a._A2A_PRINCIPAL_MODE = "off"
+        mios_a2a._A2A_PRINCIPAL_REQUIRE = False
+        self.assertEqual(self._stream()[-1]["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED")
+
 class TestCallerKeyRevoke(unittest.TestCase):
     """task_52 FED-G8: POST /v1/admin/keys/revoke appends a caller key to the CRL and
     HOT-RELOADS it so the credential is refused on the very next check, no restart."""
@@ -603,6 +636,25 @@ class TestCallerKeyRevoke(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertTrue(mios_a2a._load_crl().is_revoked("peer-agent-9"))
         self.assertTrue(mios_a2a._caller_key_revoked("", {"principal": "peer-agent-9"}))
+
+    def test_revoked_kid_refuses_a_signed_message(self):
+        from mios_pipe.federation import a2a
+        from mios_pipe.identity import principal as pp
+        keys = tempfile.TemporaryDirectory()
+        self.addCleanup(keys.cleanup)
+        os.mkdir(os.path.join(keys.name, "peer-a"))
+        with open(os.path.join(keys.name, "peer-a", "kid"), "w", encoding="utf-8") as fh:
+            fh.write("peer-a-v3")
+        meta = {pp.METADATA_KEY: {
+            "claims": pp.build_claims("peer-a", "", "", "", "hi"),
+            "passport": {"agent": "peer-a", "kid": "peer-a-v9"}}}
+        msg = {"metadata": meta, "parts": [{"kind": "text", "text": "hi"}]}
+        with mock.patch.object(pp, "PASSPORT_KEY_DIR", keys.name), \
+                mock.patch.object(a2a, "_passport_verify", lambda *_: (True, "ok")):
+            self._seed(["other"])
+            self.assertEqual(mios_a2a._a2a_verify_principal(msg)[:2], (True, "ok"))
+            self._seed(["peer-a-v3"])
+            self.assertEqual(mios_a2a._a2a_verify_principal(msg)[0], False)
 
     def test_revoke_unauthorized(self):
         res = asyncio.run(mios_a2a.caller_key_revoke_logic(

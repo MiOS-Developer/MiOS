@@ -1324,7 +1324,8 @@ window.MIOS_SSOT = {
         "mios-ttyd-powershell",
         "mios-gdm-remote",
         "mios-selkies",
-        "mios-llm-igpu"
+        "mios-llm-igpu",
+        "mios-keys"
       ]
     },
     "k3s": {
@@ -1352,6 +1353,7 @@ window.MIOS_SSOT = {
         ],
         "unlisted_storage": "ssd",
         "servers": 3,
+        "etcd_member_dir": "/var/lib/rancher/k3s/server/db/etcd/member",
         "storage": {}
       },
       "manifests": {
@@ -1622,6 +1624,11 @@ window.MIOS_SSOT = {
             "proto": "tcp",
             "upstream": "forge_ssh"
           },
+          "ide_ssh": {
+            "enabled": false,
+            "proto": "tcp",
+            "upstream": "ide_ssh"
+          },
           "code_server": {
             "enabled": true,
             "path": "/",
@@ -1878,6 +1885,7 @@ window.MIOS_SSOT = {
       "open_webui_tailnet": 8240,
       "code_server": 8900,
       "devpod_agent": 8910,
+      "ide_ssh": 8920,
       "k3s_api": 8450,
       "guacamole_web": 8220,
       "ceph_dashboard": 8460,
@@ -2112,9 +2120,10 @@ window.MIOS_SSOT = {
           "stride": 10,
           "members": [
             "code_server",
-            "devpod_agent"
+            "devpod_agent",
+            "ide_ssh"
           ],
-          "doc": "Developer surfaces served to a browser."
+          "doc": "Developer surfaces: the IDE in a browser, the DevPod agent, and ssh into the IDE container for an editor app ([ide.ssh])."
         },
         "sidecar": {
           "base": 8560,

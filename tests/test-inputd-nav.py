@@ -283,13 +283,14 @@ class Timing(Base):
         self.assertEqual(self.actions('desktop-2d', fast), ['mios:hyprland-3d-toggle'], 'the chord is the room toggle only')
         self.assertEqual(self.actions('desktop-2d', slow), [], 'a slow overlap fires no single click')
 
-    def test_r26_guide_double_tap_is_the_drawer(self):
+    def test_r26_guide_tap_is_the_dock_and_double_tap_is_3d_mode(self):
+        # Kabu, 2026-12-22: one Guide tap opens the dock, a double tap turns 3D mode (the Hypr3D room) on or off.
         self.assertEqual(self.actions('desktop-2d', tap(GUIDE, 100)), [], 'single tap waits for the configured second tap')
         self.assertEqual(self.actions('desktop-2d', tap(GUIDE, 100) + wait(40) + tap(GUIDE, 100)),
-                         ['quickshell:drawer-toggle'])
+                         ['mios:hyprland-3d-toggle'], 'a clean double tap is 3D mode, not the dock')
         self.assertEqual(self.actions('desktop-2d', tap(GUIDE, 100) + wait(400) + tap(GUIDE, 100)),
                          ['quickshell:drawer-toggle'],
-                         'expired first tap resolves its single action; the second tap is still pending')
+                         'expired first tap resolves its single action (the dock); the second tap is still pending')
         self.assertEqual(self.actions('desktop-2d', tap(GUIDE, 600)), [], 'a Guide hold is the modifier, never the drawer')
         self.assertEqual(self.actions('desktop-2d', [key(GUIDE)] + tap(LB) + [key(GUIDE, 0)]), ['hypr:workspace e-1'])
         self.assertEqual(self.actions('app-capture', tap(GUIDE, 100)), [], 'a captured app gets the Guide tap replayed')

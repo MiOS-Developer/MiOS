@@ -149,6 +149,18 @@ enum Operation {
         /// The hidraw node's sysfs path (/sys/class/hidraw/hidrawN or the /sys/devices path udev passes as %S%p).
         syspath: PathBuf,
     },
+    /// The glass keyboard's input-method link (zwp_input_method_v2): `serve` runs under the shell's keyboard (JSON lines
+    /// on stdin/stdout); `check` prints the seat and keyboard inventory serve would see; `route <control>` asks a
+    /// running bridge whether a press belongs to the keyboard (prints routed or pass).
+    Osk {
+        #[arg(value_parser = ["serve", "check", "route"])]
+        op: String,
+        /// `route`: up, down, left, right, activate, backspace, space or close.
+        control: Option<String>,
+        /// `route`: send the release instead of the press.
+        #[arg(long)]
+        release: bool,
+    },
     #[command(hide = true)]
     FixtureGrab {
         device: PathBuf,
@@ -255,6 +267,45 @@ fn run() -> Result<(), String> {
             }
         }
         return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if let Operation::Osk { op, control, release } = &args.command {
+        use mios_inputd::osk;
+        let osk_cfg = &global.controller.osk;
+        let ignore_keyboards: Vec<(u16, u16)> = osk_cfg.ignore_keyboards.iter().filter_map(|i| osk::usb_id(i)).collect();
+        let socket = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(&osk_cfg.socket))
+            .ok_or("XDG_RUNTIME_DIR missing")?;
+        return match op.as_str() {
+            "check" => {
+                println!("{}", osk::check(&ignore_keyboards));
+                Ok(())
+            }
+            "route" => {
+                let c = control
+                    .as_deref()
+                    .and_then(osk::Control::parse)
+                    .ok_or("route needs a control: up, down, left, right, activate, backspace, space, close")?;
+                let timeout = std::time::Duration::from_millis(osk_cfg.request_timeout_ms);
+                let routed = osk::request(&socket, c, !*release, timeout);
+                println!("{}", if routed { "routed" } else { "pass" });
+                Ok(())
+            }
+            _ => {
+                if !global.enabled {
+                    return Ok(());
+                }
+                osk::serve(osk::ServeOptions {
+                    socket,
+                    recheck: std::time::Duration::from_millis(global.controller.scan_ms.max(250)),
+                    retry: std::time::Duration::from_secs(3),
+                    regrab: std::time::Duration::from_millis(1000),
+                    ignore_keyboards,
+                })
+            }
+        };
     }
     #[cfg(target_os = "linux")]
     if let Operation::Vpad(v) = &args.command {

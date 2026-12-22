@@ -22,6 +22,8 @@ mod enable_wants;
 #[cfg(target_os = "linux")]
 mod seal_composefs;
 #[cfg(target_os = "linux")]
+mod security;
+#[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
 mod fetch_verify;
@@ -1236,6 +1238,12 @@ enum Commands {
     },
     /// Run native greenboot health check validation
     Greenboot,
+    /// Security features on this running host: what is in force, container isolation, settings watch, GPU memory wipe
+    #[cfg(target_os = "linux")]
+    Security {
+        #[command(subcommand)]
+        action: security::SecurityAction,
+    },
     /// Boot-health SLA for greenboot wanted.d (warn-only): core Quadlets active, Hermes answering on /v1
     Healthcheck,
     /// Run native Tokio async supervisor daemon (telemetry, theme, backup, watchdog, state.json)
@@ -2140,6 +2148,14 @@ async fn main() {
             .get(1)
             .map(|s| s.as_str())
             .unwrap_or("/usr/share/mios/mios.toml");
+        // Additive: span diagnostics (line + help) go to stderr; stdout and the
+        // exit code stay the validator report's. An unreadable file falls through
+        // to validate_file's own report.
+        if let Ok(source) = std::fs::read_to_string(path) {
+            for d in mios_config::diagnostics::diagnose_str(path, &source) {
+                eprintln!("{:?}", miette::Report::new(d));
+            }
+        }
         let report = mios_config::MiosValidator::validate_file(path);
         println!("{}", report.format_human());
         std::process::exit(if report.is_valid { 0 } else { 1 });
@@ -3052,6 +3068,14 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        Commands::Security { action } => match security::run(action) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("[security] {e}");
+                std::process::exit(1);
+            }
+        },
         Commands::Healthcheck => {
             if let Err(e) = healthcheck::run() {
                 eprintln!("[healthcheck] {e}");
@@ -3931,6 +3955,22 @@ fn run_harden(root: &str) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(p, rewritten.join("\n") + "\n")
             .map_err(|e| format!("harden: cannot write {cfg}: {e}"))?;
         println!("[miosd] fapolicyd trust = file,rpmdb in {cfg}");
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // An unreadable setting must not switch blocking on.
+        let observe = mios_resolver::resolve_merged(Some(std::path::Path::new(root)), false)
+            .ok()
+            .and_then(|doc| {
+                doc.get("security")?
+                    .get("fapolicyd_observe")?
+                    .get("enable")?
+                    .as_bool()
+            })
+            .unwrap_or(true);
+        security::program_list::setup(std::path::Path::new(root), observe)
+            .map_err(|e| format!("harden: {e}"))?;
     }
 
     let wants_dir = at("/usr/lib/systemd/system/multi-user.target.wants");
