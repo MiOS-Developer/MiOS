@@ -19,7 +19,7 @@ use signal_hook::{
 use std::{
     collections::{HashMap, VecDeque},
     io::{Cursor, Read, Write},
-    net::SocketAddr,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -37,6 +37,7 @@ const MAX_WORKERS: usize = 256;
 const MAX_SESSIONS: usize = 10_000;
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const PING: Duration = Duration::from_secs(15);
+const NUDGE: Duration = Duration::from_millis(100);
 const PORTAL_ANSWER: Duration = Duration::from_secs(10);
 const AGENTS: &str = "/mcp/agents";
 const SESSION: &str = "mcp-session-id";
@@ -96,6 +97,12 @@ impl Headers {
     fn get(&self, name: &str) -> Option<&str> {
         let found = self.0.iter().find(|row| row.0 == name)?;
         Some(&found.1)
+    }
+    /// Whether nothing is wrong with the length of the body: with another number the next request starts elsewhere.
+    fn plain_length(&self) -> bool {
+        let first = self.get("content-length").unwrap_or("0");
+        let number = !first.is_empty() && first.bytes().all(|digit| digit.is_ascii_digit());
+        number && first.len() <= 20 && self.all("content-length").all(|other| other == first)
     }
     /// Whether the client takes JSON, and whether it takes an event stream.
     fn accepts(&self) -> (bool, bool) {
@@ -193,8 +200,26 @@ fn single(era: Era) -> Arc<Session> {
 /// The connections with a worker, and what each has sent since.
 #[derive(Default)]
 struct Lines {
-    open: HashMap<SocketAddr, VecDeque<tiny_http::Request>>,
+    open: HashMap<SocketAddr, Line>,
+    /// How many of them count against MAX_WORKERS.
+    counted: usize,
     hurry: bool,
+}
+#[derive(Default)]
+struct Line {
+    waiting: VecDeque<tiny_http::Request>,
+    counted: bool,
+}
+impl Lines {
+    /// Have the line of PEER count, or not. An account that may not use the tools never counts, so it
+    /// cannot keep the others out by a body that it does not send or an answer that it does not read.
+    fn count(&mut self, peer: &SocketAddr, counted: bool) {
+        let Some(line) = self.open.get_mut(peer) else {
+            return;
+        };
+        self.counted = self.counted + usize::from(counted) - usize::from(line.counted);
+        line.counted = counted;
+    }
 }
 
 struct Front {
@@ -276,23 +301,25 @@ impl Front {
             let Some(peer) = request.remote_addr().copied() else {
                 continue;
             };
-            let full = |lines: &mut Lines| {
-                lines.open.len() >= MAX_WORKERS && !lines.open.contains_key(&peer)
-            };
+            let full =
+                |lines: &mut Lines| lines.counted >= MAX_WORKERS && !lines.open.contains_key(&peer);
             let mut lines = self
                 .changed
                 .wait_while(lock(&self.lines), full)
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(line) = lines.open.get_mut(&peer) {
-                line.push_back(request);
+                line.waiting.push_back(request);
                 continue;
             }
-            lines.open.insert(peer, VecDeque::new());
+            lines.open.insert(peer, Line::default());
+            lines.count(&peer, true);
             drop(lines);
             let front = self.clone();
             let work = move || front.work(peer, request);
             if std::thread::Builder::new().spawn(work).is_err() {
-                lock(&self.lines).open.remove(&peer);
+                let mut lines = lock(&self.lines);
+                lines.count(&peer, false);
+                lines.open.remove(&peer);
             }
         }
     }
@@ -300,15 +327,44 @@ impl Front {
     /// Answer the requests of one connection until it has no more waiting.
     fn work(&self, peer: SocketAddr, mut request: tiny_http::Request) {
         loop {
+            self.nudge();
             let _ = catch_unwind(AssertUnwindSafe(|| self.serve(peer, request)));
             let mut lines = lock(&self.lines);
-            let next = lines.open.get_mut(&peer).and_then(VecDeque::pop_front);
-            let Some(next) = next else {
+            let line = lines.open.get_mut(&peer);
+            let Some(next) = line.and_then(|line| line.waiting.pop_front()) else {
+                lines.count(&peer, false);
                 lines.open.remove(&peer);
                 return self.changed.notify_all();
             };
             request = next;
         }
+    }
+
+    /// tiny_http gives a new connection to a thread that it takes for idle, and when several come at once some of them
+    /// wait there until another connection ends. One that ends at once sets one of those free.
+    fn nudge(&self) {
+        let mut here = self.here;
+        if here.ip().is_unspecified() {
+            here.set_ip(match here {
+                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+            });
+        }
+        let _ = TcpStream::connect_timeout(&here, NUDGE);
+    }
+
+    /// Whether PEER's line counts against MAX_WORKERS from now on; it waits for a place when there is none.
+    fn count(&self, peer: &SocketAddr, counted: bool) {
+        let mut lines = lock(&self.lines);
+        while counted
+            && lines.counted >= MAX_WORKERS
+            && lines.open.get(peer).is_some_and(|line| !line.counted)
+        {
+            let woken = self.changed.wait(lines);
+            lines = woken.unwrap_or_else(PoisonError::into_inner);
+        }
+        lines.count(peer, counted);
+        self.changed.notify_all();
     }
 
     fn serve(&self, peer: SocketAddr, mut request: tiny_http::Request) {
@@ -318,16 +374,36 @@ impl Front {
         };
         let headers = Headers(request.headers().iter().map(row).collect());
         let hosts = headers.all("host").count();
-        if hosts > 1 || hosts == 0 && *request.http_version() > (1, 0) {
+        if !headers.plain_length() || hosts > 1 || hosts == 0 && *request.http_version() > (1, 0) {
             let reply = Reply::text(400, "Invalid HTTP request received.");
             return send(request, reply);
         }
         let caller = self.owner(peer);
-        let admitted = callers::admit(&self.seal, caller, headers.get(SESSION));
+        let mut admitted = callers::admit(&self.seal, caller, headers.get(SESSION));
+        let foreign = |(uid, _): Caller| {
+            let mut more = headers.all(SESSION).skip(1);
+            more.any(|id| self.seal.open(id, &[&uid.to_string()]).is_none())
+        };
+        if admitted.is_ok() && caller.is_some_and(foreign) {
+            admitted = Err(404);
+        }
         let (caller, session) = match (caller, admitted) {
-            (Some(caller), Ok(session)) => (caller, session),
+            (Some(caller), Ok(session)) => {
+                self.count(&peer, true);
+                (caller, session)
+            }
             (_, refused) => {
-                return send(request, Reply::refused(refused.err().unwrap_or(401)));
+                self.count(&peer, false);
+                send(request, Reply::refused(refused.err().unwrap_or(401)));
+                if caller.is_none() {
+                    // The client is gone, and whatever it still had waiting would only be looked up in vain.
+                    let mut lines = lock(&self.lines);
+                    let line = lines.open.get_mut(&peer);
+                    let left = line.map(|line| std::mem::take(&mut line.waiting));
+                    drop(lines);
+                    drop(left);
+                }
+                return;
             }
         };
         let http = HttpInfo {
@@ -453,7 +529,7 @@ impl Front {
         let user = person.s("user");
         let allowed = config().is_ok_and(|config| {
             config.at("mcp.agents.remote").is_some_and(|remote| {
-                let named = |name: &Json| name.as_str() == Some(user);
+                let named = |name: &Json| !user.is_empty() && name.as_str() == Some(user);
                 remote.is_true("enabled") && remote.list("users").iter().any(named)
             })
         });
@@ -771,6 +847,12 @@ impl Front {
         if let Err(error) = checked {
             return refuse(&request.id, error);
         }
+        if request.method == "initialize" {
+            // Every other session answers that it has another era; here this is just no method.
+            let mut error = rpc_error(proto::METHOD_NOT_FOUND, "Method not found");
+            error.data = Some(Json::Str("initialize".into()));
+            return refuse(&request.id, error);
+        }
         let own = proto::valid_envelope(&request.params);
         let (send, receive) = channel();
         let wire = single(Era::Modern);
@@ -864,7 +946,19 @@ fn read_body(request: &mut tiny_http::Request) -> Result<Vec<u8>, Reply> {
     if unread || declared.is_some_and(|size| size > BODY_LIMIT) {
         return too_large();
     }
-    let (mut body, limit) = (Vec::new(), BODY_LIMIT as u64 + 1);
+    // After "Connection: upgrade" the reader goes on past the body, to the end of the connection.
+    let upgrade = request.headers().iter().any(|h| {
+        h.field.equiv("Connection") && h.value.as_str().to_ascii_lowercase().contains("upgrade")
+    });
+    let limit = match declared {
+        Some(size) => size as u64,
+        None if upgrade && has("Transfer-Encoding") => {
+            return Err(Reply::text(411, "Invalid HTTP request received."));
+        }
+        None if upgrade => return Ok(Vec::new()),
+        None => BODY_LIMIT as u64 + 1,
+    };
+    let mut body = Vec::new();
     let read = request.as_reader().take(limit).read_to_end(&mut body);
     if body.len() > BODY_LIMIT {
         return too_large();
@@ -900,7 +994,9 @@ fn ask_portal(settings: &str, authorization: &str) -> Option<Option<Json>> {
     let status = answer.status().as_u16();
     let body = Json::parse(&answer.body_mut().read_to_string().ok()?).ok()?;
     match status {
-        200 if body.is_true("signed_in") && !body.s("user").is_empty() => Some(Some(body)),
+        200 if body.is_true("signed_in") && body.get("user").is_some_and(Json::truthy) => {
+            Some(Some(body))
+        }
         401 => Some(None),
         _ => None,
     }
@@ -1095,7 +1191,6 @@ fn mirrored(schema: &Json, arguments: &Json, headers: &Headers) -> Result<(), Rp
 mod tests {
     use super::*;
     use crate::arr;
-    use std::net::TcpStream;
 
     struct Echo(&'static str);
     impl Handler for Echo {
@@ -1435,6 +1530,12 @@ mod tests {
             run(&[version, ("mcp-method", "nope")], &nope),
             (404, Some(-32601))
         );
+        // This era has no such method. That is no quarrel about versions, which a client answers by another attempt.
+        let first = DISCOVER.replace("server/discover", "initialize");
+        assert_eq!(
+            run(&[version, ("mcp-method", "initialize")], &first),
+            (404, Some(-32601))
+        );
         let old = DISCOVER.replace("2026-07-28", "2030-01-01");
         assert_eq!(
             run(&[(VERSION, "2030-01-01"), discover], &old),
@@ -1561,6 +1662,116 @@ mod tests {
     }
 
     #[test]
+    fn a_body_ends_where_its_length_says_even_with_an_upgrade_offer() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = server.server_addr().to_ip().unwrap();
+        for (length, body) in [
+            ("Content-Length: 5", Ok(b"hello".to_vec())),
+            ("X: y", Ok(Vec::new())),
+            ("Transfer-Encoding: chunked", Err(411)),
+        ] {
+            let mut client = TcpStream::connect(address).unwrap();
+            let head = "POST /mcp HTTP/1.1\r\nHost: x\r\nConnection: Upgrade, HTTP2-Settings";
+            write!(client, "{head}\r\n{length}\r\n\r\nhello").unwrap();
+            // The client keeps its end open, so a read past the body would wait for it.
+            let mut request = server.recv().unwrap();
+            let (sent, read) = channel();
+            let reader = std::thread::spawn(move || {
+                let _ = sent.send(read_body(&mut request).map_err(|refused| refused.status));
+            });
+            let read = read.recv_timeout(Duration::from_secs(5));
+            assert_eq!(read, Ok(body), "{length}");
+            drop(client);
+            reader.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn connections_that_come_at_once_are_all_answered() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let mut front = front();
+        Arc::get_mut(&mut front).unwrap().here = server.server_addr().to_ip().unwrap();
+        for _ in 0..3 {
+            let clients: Vec<TcpStream> = (0..12)
+                .map(|_| {
+                    let mut client = TcpStream::connect(front.here).unwrap();
+                    write!(client, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                    client
+                })
+                .collect();
+            for at in 0..clients.len() {
+                let request = server.recv_timeout(Duration::from_secs(5)).unwrap();
+                front.nudge();
+                send(
+                    request.unwrap_or_else(|| panic!("connection {at} waits")),
+                    Reply::new(204, ""),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_admitted_lines_count_against_the_limit() {
+        let front = front();
+        let peer = |port| SocketAddr::from(([127, 0, 0, 1], port));
+        for port in 1..=MAX_WORKERS as u16 + 1 {
+            lock(&front.lines).open.insert(peer(port), Line::default());
+        }
+        for port in 1..=MAX_WORKERS as u16 {
+            front.count(&peer(port), true);
+            front.count(&peer(port), true);
+        }
+        assert_eq!(lock(&front.lines).counted, MAX_WORKERS);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| front.count(&peer(MAX_WORKERS as u16 + 1), true));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.is_finished(), "there is no place left");
+            front.count(&peer(1), false); // refused
+            waiting.join().unwrap();
+        });
+        assert_eq!(lock(&front.lines).counted, MAX_WORKERS);
+    }
+
+    #[test]
+    fn nothing_is_done_for_a_client_that_is_gone() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let mut front = front();
+        Arc::get_mut(&mut front).unwrap().here = server.server_addr().to_ip().unwrap();
+        let mut client = TcpStream::connect(front.here).unwrap();
+        let ask = "GET /health HTTP/1.1\r\nHost: x\r\n\r\n";
+        client.write_all(ask.repeat(20).as_bytes()).unwrap();
+        let mut sent: VecDeque<_> = (0..20).map(|_| server.recv().unwrap()).collect();
+        let peer = client.local_addr().unwrap();
+        drop(client);
+        let first = sent.pop_front().unwrap();
+        let (waiting, counted) = (sent, false);
+        let line = Line { waiting, counted };
+        lock(&front.lines).open.insert(peer, line);
+        front.serve(peer, first);
+        assert!(lock(&front.lines).open[&peer].waiting.is_empty());
+    }
+
+    #[test]
+    fn a_length_is_one_plain_number() {
+        for (given, good) in [
+            (&[][..], true),
+            (&["7"], true),
+            (&["7", "7"], true),
+            (&["7", "8"], false),
+            (&["+7"], false),
+            (&["-7"], false),
+            (&[""], false),
+            (&["99999999999999999999"], true),
+            (&["999999999999999999999"], false),
+        ] {
+            let rows = given
+                .iter()
+                .map(|value| ("content-length".into(), (*value).into()));
+            assert_eq!(Headers(rows.collect()).plain_length(), good, "{given:?}");
+        }
+    }
+
+    #[test]
     fn only_the_portal_says_who_controls_the_agents() {
         let portal = Server::http("127.0.0.1:0").unwrap();
         let settings = tempfile::NamedTempFile::new().unwrap();
@@ -1597,6 +1808,7 @@ mod tests {
             (500, "{}", 503),
             (200, r#"{"signed_in":true,"user":""}"#, 503),
             (200, r#"{"signed_in":false,"user":"ann"}"#, 503),
+            (200, r#"{"signed_in":true,"user":5,"admin":true}"#, 403),
             (200, r#"{"signed_in":true,"user":"ann","admin":false}"#, 403),
         ];
         std::thread::scope(|scope| {
