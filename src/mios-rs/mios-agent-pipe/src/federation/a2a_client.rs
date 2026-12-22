@@ -11,6 +11,7 @@ use crate::{
     py,
     reputation::PeerReputation,
     routing::{agentreg::AgentRegistry, jsonsalvage::loads_lenient, toolsurface},
+    server::settings::Settings,
     transport::mcp_transport::mcp_render_headers,
     warning,
 };
@@ -18,7 +19,6 @@ use futures_util::future::{join_all, BoxFuture};
 use serde_json::{json, Map, Value};
 use std::{
     collections::HashSet,
-    path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -51,42 +51,6 @@ impl A2aPeers {
     /// Not to be held across an `.await`.
     pub fn lock(&self) -> MutexGuard<'_, PeerTable> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// What server.py reads from `[a2a]` once, when it starts.
-struct Local {
-    council: bool,
-    self_id: String,
-    route_on_card_skills: bool,
-    /// Lowest first: a later file's peer replaces an earlier one with the same id.
-    registry_paths: Vec<PathBuf>,
-}
-
-impl Part for Local {
-    fn build(app: &App) -> Self {
-        let cfg = toml_section(app, "a2a");
-        let text = |env: &str, key: &str, default: &str| {
-            let set = cfg.get(key).map_or_else(|| default.to_owned(), py::str);
-            env_str(app, env, &set)
-        };
-        let home = app.env().get("HOME").map_or("/", String::as_str);
-        Local {
-            council: config::is_on(&text("MIOS_A2A_COUNCIL", "council", "false")),
-            self_id: text("MIOS_A2A_SELF_ID", "self_id", "local-mios")
-                .trim()
-                .to_lowercase(),
-            route_on_card_skills: config::is_on(&text(
-                "MIOS_A2A_ROUTE_ON_CARD_SKILLS",
-                "route_on_card_skills",
-                "false",
-            )),
-            registry_paths: vec![
-                "/usr/share/mios/ai/v1/a2a-peers.json".into(),
-                "/etc/mios/ai/v1/a2a-peers.json".into(),
-                PathBuf::from(home).join(".config/mios/ai/v1/a2a-peers.json"),
-            ],
-        }
     }
 }
 
@@ -317,7 +281,7 @@ async fn tailnet_candidates(app: &App, own_port: u16) -> Vec<String> {
 /// The peers of every registry file, without this node itself.
 async fn load_peers(app: &App, own_port: u16) -> Vec<Value> {
     let mut by_id = Map::new();
-    for path in &app.part::<Local>().registry_paths {
+    for path in &app.part::<Settings>().a2a_peer_registry_paths {
         let Ok(text) = tokio::fs::read(path).await else {
             continue;
         };
@@ -453,14 +417,14 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
         }
     }
 
-    let local = app.part::<Local>();
+    let settings = app.part::<Settings>();
     let mut agent = json!({
         "endpoint": "",
         "model": id,
         "role": "general",
         "default": false,
         "lane": "remote",
-        "fanout": local.council && id.to_lowercase() != local.self_id,
+        "fanout": settings.a2a_council && id.to_lowercase() != settings.a2a_self_id,
         "a2a_peer_id": id,
         "research_only": false,
         "engines": {},
@@ -469,7 +433,7 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     if let Some(profile) = profile {
         agent["reasoning_profile"] = profile;
     }
-    if local.route_on_card_skills && !skills.is_empty() {
+    if settings.route_on_card_skills && !skills.is_empty() {
         agent["card_skills"] = json!(skills);
     }
     app.part::<AgentRegistry>()
@@ -811,12 +775,12 @@ mod tests {
         // Without a signature the messages below stay comparable.
         let env = [&[("MIOS_PASSPORT_ENABLE", "false")], env].concat();
         let app = App::for_test(CONFIG, &env);
-        assert!(app.preset(Local {
-            council: true,
-            self_id: "bare".into(),
-            route_on_card_skills: true,
-            registry_paths,
-        }));
+        let mut settings = Settings::build(&app);
+        settings.a2a_council = true;
+        settings.a2a_self_id = "bare".into();
+        settings.route_on_card_skills = true;
+        settings.a2a_peer_registry_paths = registry_paths;
+        assert!(app.preset(settings));
         (app, dir)
     }
 
@@ -1125,24 +1089,28 @@ mod tests {
     #[test]
     fn settings_come_from_the_table_unless_the_environment_has_them() {
         let toml = "[a2a]\ncouncil = true\nself_id = \" Node-A \"\nroute_on_card_skills = false\n";
-        let table = App::for_test(toml, &[("HOME", "/h")]).part::<Local>();
+        let table = App::for_test(toml, &[("HOME", "/h")]).part::<Settings>();
         assert_eq!(
             (
-                table.council,
-                table.self_id.as_str(),
+                table.a2a_council,
+                table.a2a_self_id.as_str(),
                 table.route_on_card_skills
             ),
             (true, "node-a", false)
         );
-        assert!(table.registry_paths[2].starts_with("/h/.config"));
+        assert!(table.a2a_peer_registry_paths[2].starts_with("/h/.config"));
         let env = [
             ("MIOS_A2A_COUNCIL", "off"),
             ("MIOS_A2A_SELF_ID", "B"),
             ("MIOS_A2A_ROUTE_ON_CARD_SKILLS", "on"),
         ];
-        let env = App::for_test(toml, &env).part::<Local>();
+        let env = App::for_test(toml, &env).part::<Settings>();
         assert_eq!(
-            (env.council, env.self_id.as_str(), env.route_on_card_skills),
+            (
+                env.a2a_council,
+                env.a2a_self_id.as_str(),
+                env.route_on_card_skills
+            ),
             (false, "b", true)
         );
     }
