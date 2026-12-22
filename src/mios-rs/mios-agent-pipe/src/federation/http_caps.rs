@@ -902,6 +902,11 @@ mod tests {
                 404,
                 r#"{"error":"unknown resource uri: "}"#,
             ),
+            (
+                "/v1/resources/read?uri=%1cmios://verb/x%1f",
+                404,
+                r#"{"error":"no such verb: x"}"#,
+            ),
         ] {
             assert_eq!(
                 call(&app, "GET", path, "").await,

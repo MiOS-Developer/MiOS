@@ -746,6 +746,8 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(KEEP_ALIVE)
             .max_header_size(HEAD_BYTES)
+            // Past the size, their number is no limit: a header takes four bytes at least.
+            .max_headers(HEAD_BYTES / 4)
             .serve_connection(hyper_util::rt::TokioIo::new(io), service)
             .with_upgrades());
         let mut stopping = false;
@@ -899,6 +901,7 @@ mod tests {
             .route("/health", get(|| async { "ok" }))
             .route("/v1/models", get(|| async { "models" }))
             .route("/v1/dispatch", post(|| async { "done" }))
+            .route("/sw.js", get(|| async { "" }))
             .route(
                 "/portal/dock-pins",
                 get(|| async { "" }).merge(put(|| async { "" })),
@@ -965,7 +968,7 @@ mod tests {
             ),
             (
                 "POST",
-                "/v1/dispatch/",
+                "/v1/dispatch/?",
                 307,
                 "location",
                 "https://localhost/v1/dispatch",
@@ -1407,6 +1410,7 @@ mod tests {
             ("/healt%2568", 404, 404),
             // The gates know these by name, so they must be written out.
             ("/portal/dock-pin%73", 404, 404),
+            ("/sw.j%73", 404, 404),
         ] {
             assert_eq!(
                 ask(&gated, request("GET", path)).await.0,
@@ -1517,6 +1521,11 @@ mod tests {
                 "{target}: {answer}"
             );
         }
+        let many: String = (0..400).map(|i| format!("X-{i}: a\r\n")).collect();
+        let many = format!("GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{many}\r\n");
+        assert!(exchange(tcp().await.unwrap(), &many)
+            .await
+            .starts_with("HTTP/1.1 200 "));
         let long = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
             "x".repeat(HEAD_BYTES)
