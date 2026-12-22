@@ -17,6 +17,25 @@ from mios_pipe.federation.a2a_msg import (
 
 log = logging.getLogger("mios-agent-pipe")
 
+def principal_refusal(in_msg: dict) -> str:
+    """Why an inbound message must be refused under [agent_passport].principal_mode,
+    or "" to let it through. message/send and message/stream both ask this."""
+    from mios_pipe.federation import a2a as A
+    ok, reason, claims = A._a2a_verify_principal(in_msg)
+    if ok is True:
+        log.info("a2a inbound: principal verified (agent=%s on behalf of %s)",
+                 claims.get("agent") or "?", claims.get("principal") or "-")
+        return ""
+    if ok is False:
+        log.warning("a2a inbound: principal verify FAILED (%s)", reason)
+    else:                                            # no principal block at all
+        reason = reason or "absent"
+    if A._A2A_PRINCIPAL_MODE == "verify":            # audit it, allow through
+        A._a2a_principal_audit("absent" if ok is None else "verify_failed", reason, claims)
+    elif A._A2A_PRINCIPAL_REQUIRE:
+        return f"signed principal required: {reason}"
+    return ""
+
 async def jsonrpc_dispatch(msg: dict) -> dict:
     from mios_pipe.federation import a2a as A  # live module state (tests patch it)
     mid = msg.get("id")
@@ -32,22 +51,9 @@ async def jsonrpc_dispatch(msg: dict) -> dict:
             return _a2a_rpc_err(mid, -32602,
                                 "params.message has no text Parts",
                                 reason=_A2A_REASON_INVALID_ARGUMENT)
-        _pv, _preason, _pclaims = A._a2a_verify_principal(in_msg)
-        if _pv is True:
-            log.info("a2a inbound: principal verified (agent=%s on behalf of %s)",
-                     _pclaims.get("agent") or "?", _pclaims.get("principal") or "-")
-        elif _pv is False:
-            log.warning("a2a inbound: principal verify FAILED (%s)", _preason)
-            if A._A2A_PRINCIPAL_MODE == "verify":      # audit the failure, allow through
-                A._a2a_principal_audit("verify_failed", _preason, _pclaims)
-            elif A._A2A_PRINCIPAL_REQUIRE:
-                return _a2a_rpc_err(mid, -32600,
-                                    f"signed principal required: {_preason}")
-        else:                                        # _pv is None -> no principal block
-            if A._A2A_PRINCIPAL_MODE == "verify":      # audit the absence, allow through
-                A._a2a_principal_audit("absent", _preason or "absent", _pclaims)
-            elif A._A2A_PRINCIPAL_REQUIRE:
-                return _a2a_rpc_err(mid, -32600, "signed principal required: absent")
+        refused = principal_refusal(in_msg)
+        if refused:
+            return _a2a_rpc_err(mid, -32600, refused)
         task = _a2a_make_task(in_msg.get("contextId") or "", in_msg)
         await A._a2a_task_record(task)
         task = await A._a2a_dispatch_send(task, A._a2a_reply_format(params))
