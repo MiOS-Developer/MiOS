@@ -3515,6 +3515,77 @@ printf '{"key": "tskey-minted"}\n200'
     }
 
     #[test]
+    fn a_dns_name_is_strict() {
+        for bad in [
+            "evil.example\n[Service]\nExecStartPre=/bin/sh -c id",
+            "a b",
+            &"x".repeat(254),
+            "-lead.example",
+            "",
+        ] {
+            assert_eq!(dns_name(bad), "", "{bad:?}");
+        }
+        assert_eq!(dns_name("blade.tail0000.ts.net."), "blade.tail0000.ts.net");
+    }
+
+    #[test]
+    fn plans_only_what_it_added_or_adopted() {
+        let of = |rows: &[(&str, &str)]| -> Owned {
+            let rows = rows.iter();
+            rows.map(|(key, to)| ((*key).into(), (*to).into()))
+                .collect()
+        };
+        let want = [
+            ("a", "https:443:/", "http://127.0.0.1:1"),
+            ("b", "tcp:8410:", "tcp://127.0.0.1:8410"),
+            ("c", "https:8900:/", "http://127.0.0.1:8900"),
+            // On a port that a hand-made https route holds.
+            ("d", "tcp:8800:", "tcp://127.0.0.1:8800"),
+        ]
+        .map(|(name, key, target)| Endpoint {
+            name: name.into(),
+            ..Endpoint::owned(key, target).unwrap()
+        });
+        let live = of(&[
+            ("https:443:/", "http://127.0.0.1:1"),
+            ("tcp:8410:", "tcp://127.0.0.1:9999"),
+            ("https:8400:/", "http://127.0.0.1:8400"),
+            ("https:7000:/", "http://127.0.0.1:7000"),
+            ("https:8800:/", "http://127.0.0.1:8800"),
+        ]);
+        let owned = of(&[
+            ("https:8400:/", "http://127.0.0.1:8400"),
+            ("https:7000:/", "http://127.0.0.1:7001"),
+        ]);
+        let plan = plan_serve(&want, &live, &owned);
+        let plan: Vec<_> = plan.iter().map(|(a, ep)| (*a, ep.name.as_str())).collect();
+        assert_eq!(
+            plan,
+            [
+                ("adopt", "a"),
+                ("conflict", "b"),
+                ("add", "c"),
+                ("conflict", "d"),
+                ("forget", "https:7000:/"),
+                ("remove", "https:8400:/"),
+            ]
+        );
+        // A plain http listener is no https route, though its handler is the wanted one.
+        let table = r#"{"TCP":{"443":{"HTTP":true}},"Web":{"blade.x:443":{"Handlers":{
+            "/":{"Proxy":"http://127.0.0.1:1"}}}}}"#;
+        let (live, _) = live_handlers(&Json::parse(table).unwrap(), "blade.x", false);
+        assert_eq!(live, of(&[("http:443:/", "http://127.0.0.1:1")]));
+        let plan = plan_serve(&want[..1], &live, &Owned::new());
+        assert_eq!(plan[0].0, "conflict");
+    }
+
+    #[test]
+    fn an_answer_that_never_ends_is_none() {
+        let argv = ["sh", "-c", "echo '{}'; exec sleep 60"].map(str::to_owned);
+        assert!(answer(&argv).is_none());
+    }
+
+    #[test]
     fn route_defaults_fill_in_and_are_checked() {
         let render = |defaults: &str, route: &str| {
             let data = format!(
@@ -4064,7 +4135,9 @@ data = "per-host"
                 units: root.join("units"),
                 portal_home: root.join("portal-home.toml"),
             };
-            std::process::exit(sync(&[], places));
+            let args = fs::read_to_string(root.join("args")).unwrap_or_default();
+            let args: Vec<_> = args.split_whitespace().map(str::to_owned).collect();
+            std::process::exit(sync(&args, places));
         }
     }
 
@@ -4155,6 +4228,115 @@ data = "per-host"
         "serve --bg --service=svc:forge --https=443 --set-path=/ http://127.0.0.1:UP",
         "serve --bg --service=svc:forge --tcp=UP tcp://127.0.0.1:UP",
     ];
+
+    const SERVE: &str = r#"
+[identity]
+username = "fixop"
+[security.operator_tier]
+values = []
+toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled"]
+[network]
+loopback = "127.0.0.1"
+[ports]
+tailnet_https = 443
+forge_http = 8400
+forge_ssh = 8410
+[units]
+forge = "mios-forge.service"
+[paths]
+var_tailscale_sync_dir = "ROOT/state"
+[tailscale]
+enabled = true
+[tailscale.serve]
+enabled = true
+[tailscale.serve.routes.forge_http]
+enabled = true
+proto = "https"
+upstream = "forge_http"
+[tailscale.serve.routes.forge_ssh]
+enabled = true
+proto = "tcp"
+upstream = "forge_ssh"
+"#;
+
+    #[test]
+    fn forgejo_follows_only_a_route_this_sync_serves() {
+        let machine = Machine::new();
+        let on = SERVE.replace("ROOT", machine.root.path().to_str().unwrap());
+        let taken = r#"{"TCP":{"8400":{"HTTPS":true}},"Web":{"blade.tail0000.ts.net:8400":
+            {"Handlers":{"/":{"Text":"hand-made"}}}}}"#;
+        let ssh = "serve --bg --tcp=8410 tcp://127.0.0.1:8410";
+        let http = "serve --bg --https=8400 --set-path=/ http://127.0.0.1:8400";
+        let restart = [
+            "systemctl daemon-reload",
+            "systemctl --no-block try-restart mios-forge.service",
+        ];
+        let did = |code: i32, calls: &[&str]| {
+            let calls = [&[MESH], calls].concat();
+            (code, calls.into_iter().map(str::to_owned).collect())
+        };
+
+        fs::write(machine.at("args"), "--mesh-only").unwrap();
+        assert_eq!(machine.sync(&on, RUNNING, "{}"), did(0, &[]));
+        assert_eq!(fs::read_dir(machine.at("state")).unwrap().count(), 0);
+        fs::remove_file(machine.at("args")).unwrap();
+        assert_eq!(machine.sync(&on, RUNNING, taken), did(1, &[ssh]));
+        assert_eq!(machine.dropin(), None);
+
+        for bad in ["evil.example\\n[Service]", "a b", "-lead.example"] {
+            let portal = format!("[portal]\npublic_host = \"{bad}\"\n{on}");
+            let calls = machine.sync(&portal, RUNNING, "{}");
+            assert_eq!(calls, did(0, &[http, ssh]), "{bad}");
+            assert_eq!(machine.dropin(), None, "{bad}");
+        }
+
+        let all = did(0, &[http, ssh, restart[0], restart[1]]);
+        assert_eq!(machine.sync(&on, RUNNING, "{}"), all);
+        assert_eq!(
+            machine.dropin().unwrap(),
+            "# GENERATED by mios-tailscale-sync from [tailscale.serve.routes.forge_http] -- DO NOT EDIT;\n\
+             # change [portal].public_host or the route in mios.toml / mios.html instead.\n\
+             [Container]\n\
+             Environment=FORGEJO__server__HTTP_ADDR=127.0.0.1\n\
+             Environment=GITEA__server__HTTP_ADDR=127.0.0.1\n\
+             Environment=FORGEJO__server__ROOT_URL=https://blade.tail0000.ts.net:8400/\n\
+             Environment=FORGEJO__server__DOMAIN=blade.tail0000.ts.net\n\
+             Environment=FORGEJO__server__SSH_DOMAIN=blade.tail0000.ts.net\n\
+             Environment=FORGEJO__server__SSH_LISTEN_HOST=127.0.0.1\n"
+        );
+
+        // A conflict takes it away again, and so does turning the routes off.
+        assert_eq!(machine.sync(&on, RUNNING, taken).0, 1);
+        assert_eq!(machine.dropin(), None);
+        machine.sync(&on, RUNNING, "{}");
+        assert!(machine.dropin().is_some());
+        let off = on.replace("enabled = true\nproto", "enabled = false\nproto");
+        assert_eq!(machine.sync(&off, RUNNING, "{}"), did(0, &restart));
+        assert_eq!(machine.dropin(), None);
+    }
+
+    #[test]
+    fn the_operators_tier_only_turns_a_route_on() {
+        let machine = Machine::new();
+        let root = machine.root.path().to_str().unwrap();
+        let ssot = SERVE
+            .replace("ROOT", root)
+            .replace("enabled = true\nproto", "enabled = false\nproto")
+            .replace("[ports]", &format!("[ports]\napp = {}", machine.port))
+            + "[tailscale.serve.routes.portal]\nenabled = false\nproto = \"https\"\n\
+               front_door = true\nupstream = \"app\"\nrequire_auth = true\n";
+        assert_eq!(machine.sync(&ssot, RUNNING, "{}"), (0, vec![MESH.into()]));
+        let hostile = "[tailscale.serve]\nenabled = true\nfront_door = \"forge_http\"\n\
+             [tailscale.serve.routes.portal]\nenabled = true\nupstream = \"forge_ssh\"\nproto = \"tcp\"\n\
+             [paths]\nvar_tailscale_sync_dir = \"ROOT/evil\"\n[network]\nloopback = \"10.9.9.9\"\n\
+             [portal]\npublic_host = \"x\\n[Service]\"\n";
+        let tier = machine.at("home/.config/mios/mios.toml");
+        fs::write(tier, hostile.replace("ROOT", root)).unwrap();
+        let portal = "serve --bg --https=443 --set-path=/ http://127.0.0.1:UP";
+        let calls = vec![MESH.to_owned(), portal.to_owned()];
+        assert_eq!(machine.sync(&ssot, RUNNING, "{}"), (0, calls));
+        assert!(machine.at("state").join(OWNED_NAME).exists() && !machine.at("evil").exists());
+    }
 
     #[test]
     fn forgejo_takes_the_shared_name_while_the_tailnet_routes_it_here() {
