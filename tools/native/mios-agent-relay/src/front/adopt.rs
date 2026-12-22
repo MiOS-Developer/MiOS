@@ -289,7 +289,13 @@ fn verify_lane(args: &Json, pid: i64, ctx: &Json) -> Res<(Json, String)> {
     if !info.is_file() {
         return blocked("adopt_log_not_regular");
     }
-    if log.canonicalize()? != log {
+    // POSIX gives exactly two leading slashes their own meaning, which comparing `Path`s misses.
+    let slashes = args
+        .s("log_path")
+        .bytes()
+        .take_while(|b| *b == b'/')
+        .count();
+    if slashes == 2 || log.canonicalize()? != log {
         return blocked("adopt_log_not_canonical");
     }
     if info.uid() != uid() {
@@ -995,6 +1001,10 @@ esac"#;
             (
                 obj! { "log_path" => fleet.file("link.log") },
                 "adopt_log_not_regular",
+            ),
+            (
+                obj! { "log_path" => format!("/{}", fleet.file("lane.log")) },
+                "adopt_log_not_canonical",
             ),
             (
                 obj! { "log_path" => fleet.file("lane/../lane.log") },
