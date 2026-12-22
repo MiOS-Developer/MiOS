@@ -412,5 +412,9 @@ white = "#FFFFFF"
             assert!(error.starts_with("alacritty: asymmetric [theme].padding '1, 2, 3, 4'"));
         }
         assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+        // Fails whatever the vendor tier holds.
+        let refused = ["--write-fixture".to_owned(), "/dev/null".to_owned()];
+        assert_eq!(main(&refused), 1);
     }
 }
