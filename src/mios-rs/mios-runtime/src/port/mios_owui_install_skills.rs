@@ -103,8 +103,11 @@ fn arguments(args: &[String]) -> Result<Option<(Mode, String)>, String> {
 /// Returns what to print.
 fn install(mode: Mode, root: &str) -> Outcome<String> {
     // Root and services never take paths, catalogues or addresses from the lower-privileged operator tier.
-    let data = mios_credentials::operator_load()?.data;
-    let Some(policy) = policy(&data)? else {
+    install_from(&mios_credentials::operator_load()?.data, mode, root)
+}
+
+fn install_from(data: &toml::Value, mode: Mode, root: &str) -> Outcome<String> {
+    let Some(policy) = policy(data)? else {
         return Ok(r#"{"managed": false, "changes": []}"#.into());
     };
     let desired = packages(&policy, Path::new(root))?;
@@ -114,7 +117,7 @@ fn install(mode: Mode, root: &str) -> Outcome<String> {
     if Path::new(root) != Path::new("/") {
         return Err("alternate source roots are export-only".into());
     }
-    let (base, session) = operator_session(&data)?;
+    let (base, session) = operator_session(data)?;
     let token = str_of(&session, "token")?;
     let api = |path: &str, payload: Option<&Json>| request(&base, path, token, payload);
     Ok(converge(&api, &session, &desired, mode == Mode::Apply)?.dumps(false, true))
@@ -1163,5 +1166,119 @@ catalog = ["fixture"]"#,
                 assert_eq!(usize::from(sent.borrow().is_some()), writes);
             }
         }
+    }
+
+    #[test]
+    fn from_test_owui_canonical_skills() {
+        // What is read and what is refused.
+        let literal = "---\nname: f\ndescription: |\n  one\n  two\n---";
+        assert_eq!(
+            frontmatter(literal).unwrap(),
+            ("f".into(), "one two".into())
+        );
+        let none = toml::Value::Table(toml::Table::new());
+        assert!(policy(&none).unwrap().is_none());
+        for dirs in ["\"/canonical\"", "[]", "[\"/a\", \"/a\"]"] {
+            assert!(rules(&format!("source_dirs = {dirs}")).is_err(), "{dirs}");
+        }
+        let (dir, folder) = tree();
+        let gone = rules("source_dirs = [\"/other\", \"/gone\"]")
+            .unwrap()
+            .unwrap();
+        assert!(packages(&gone, dir.path()).is_err());
+        let source = folder.join("SKILL.md");
+        fs::rename(&source, dir.path().join("sentinel.md")).unwrap();
+        symlink(dir.path().join("sentinel.md"), &source).unwrap();
+        let found = rules("").unwrap().unwrap();
+        let error = packages(&found, dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("a link") && !error.contains("sentinel"),
+            "{error}"
+        );
+
+        // A plan writes nothing, a new skill is private, and somebody else's or an edited one is left alone.
+        let wanted = [skill("one", "new")];
+        let session = |id| dict([("id", text(id))]);
+        let plan = |row: Option<&Json>, owner| {
+            let api = |path: &str, payload: Option<&Json>| -> Outcome<Json> {
+                assert!(payload.is_none(), "{path}");
+                Ok(match path {
+                    EXPORT => Json::List(row.cloned().into_iter().collect()),
+                    _ => dict([("user_id", text("owner")), ("version_id", text("v1"))]),
+                })
+            };
+            Ok::<_, String>(
+                converge(&api, &session(owner), &wanted, false)
+                    .map_err(|error| error.to_string())?
+                    .dumps(false, true),
+            )
+        };
+        let old = skill("one", "old");
+        for (row, action) in [(None, "create"), (Some(&old), "update")] {
+            let made = plan(row, "owner").unwrap();
+            assert!(made.contains(&format!(r#""action": "{action}""#)), "{made}");
+            assert!(made.starts_with(r#"{"applied": false"#), "{made}");
+            assert!(made.contains(r#""model_config_tool_knowledge_writes": false"#));
+        }
+        let edited = with(
+            &old,
+            [("files", skill("one", "mine").get("files").unwrap().clone())],
+        );
+        for (row, owner) in [(&old, "someone-else"), (&edited, "owner")] {
+            assert!(plan(Some(row), owner).unwrap_err().contains("mios-one"));
+        }
+        let (made, sent) = applied(vec![], "", &wanted, false);
+        assert!(made.is_ok());
+        assert_eq!(
+            sent,
+            [with(&wanted[0], [("access_grants", Json::List(vec![]))])]
+        );
+
+        // It signs in once, where and as whom the configuration says; unmanaged it contacts nobody.
+        let (dir, _) = tree();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let data = |managed: bool| {
+            toml::from_str(&format!(
+                "[urls]\nopen_webui = 'http://{}'\n\
+                 [identity]\nemail = 'fixture@example.invalid'\ndefault_password = 'fixture password'\n\
+                 [owui.skills]\nmanaged = {managed}\nsource_dirs = ['{}/canonical']\nid_prefix = 'mios-'\n\
+                 name_prefix = 'MiOS: '\nsummary_characters = 20\nmax_files = 3\nmax_file_bytes = 200\n\
+                 max_package_bytes = 280\ncatalog = ['fixture']\n",
+                server.server_addr(),
+                dir.path().display()
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            install_from(&data(false), Mode::Apply, "/").unwrap(),
+            r#"{"managed": false, "changes": []}"#
+        );
+        let said = std::thread::scope(|scope| {
+            let done = scope.spawn(|| install_from(&data(true), Mode::Plan, "/").unwrap());
+            for (path, bearer, form, answer) in [
+                (
+                    "/api/v1/auths/signin",
+                    None,
+                    r#"{"email": "fixture@example.invalid", "password": "fixture password"}"#,
+                    r#"{"role": "admin", "token": "private", "id": "owner"}"#,
+                ),
+                (EXPORT, Some("Bearer private"), "", "[]"),
+            ] {
+                let wait = Duration::from_secs(20);
+                let mut request = server.recv_timeout(wait).unwrap().expect(path);
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let mut held = request.headers().iter();
+                let held = held.find(|row| row.field.equiv("Authorization"));
+                let held = held.map(|row| row.value.as_str());
+                assert_eq!((request.url(), held, body.as_str()), (path, bearer, form));
+                let answer = tiny_http::Response::from_string(answer);
+                request.respond(answer).unwrap();
+            }
+            done.join().unwrap()
+        });
+        let made = r#""actions": [{"id": "mios-fixture", "action": "create"}]"#;
+        assert!(said.contains(made), "{said}");
+        assert!(server.try_recv().unwrap().is_none());
     }
 }
