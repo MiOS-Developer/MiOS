@@ -545,11 +545,13 @@ pub fn head_plan(args: &Json) -> Res<Json> {
             send(&binding, worker, item.s("id"), message)
         })
     };
-    let receipts: Vec<Json> = plan
+    Ok(plan_receipts(plan, run))
+}
+fn plan_receipts(plan: &[Json], run: impl Fn(&Json) -> Res<Json>) -> Json {
+    let each = plan
         .iter()
-        .map(|item| arr![item.s("id"), outcome(run(item))])
-        .collect();
-    Ok(obj! { "receipts" => receipts })
+        .map(|item| arr![item.s("id"), outcome(run(item))]);
+    obj! { "receipts" => each.collect::<Vec<_>>() }
 }
 
 /// The witnessed head's list arguments. Malformed values are refused, never defaulted.
@@ -1269,7 +1271,7 @@ mod tests {
         ));
         for [change, owner, id, want] in table(
             r#"
-            {} | w3 | new | Ok(Str("queued"))
+            {} | w3 | new | queued
             {"paused":true} | w3 | new | paused
             {"headless_status":"running"} | w3 | new | running
             {"native_goal":"blocked"} | w3 | new | native_goal_blocked
@@ -1283,18 +1285,21 @@ mod tests {
             let row = row.clone().with(&parse(change));
             let claim = obj! { "owner" => owner, "status" => "in_progress" };
             let item = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "id" => id };
-            let mut sent = Vec::new();
-            let done = continue_task(&row, &state, &claim, &item, |message| {
-                sent.push(message);
-                Ok("queued".to_json())
+            let sent = std::cell::RefCell::new(Vec::new());
+            let done = plan_receipts(&[item], |item| {
+                continue_task(&row, &state, &claim, item, |message| {
+                    sent.borrow_mut().push(message);
+                    Ok("queued".to_json())
+                })
             });
-            assert_eq!(code(done), want, "{change} {owner} {id}");
-            let told: &[&str] = if want.starts_with("Ok") {
+            let receipts = obj! { "receipts" => arr![arr![id, want]] };
+            assert_eq!(done, receipts, "{change} {owner} {id}");
+            let told: &[&str] = if want == "queued" {
                 &["/goal T-3 Go"]
             } else {
                 &[]
             };
-            assert_eq!(sent, told, "{change} {owner} {id}");
+            assert_eq!(sent.into_inner(), told, "{change} {owner} {id}");
         }
 
         // Python's strip() counts the separator controls as blank.

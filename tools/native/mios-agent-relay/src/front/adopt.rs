@@ -643,7 +643,10 @@ mod tests {
         if let Some(launch) = env("ADOPT_TILE") {
             let ledger = ledger(None).unwrap();
             let row = ledger.locked(|| ledger.get(&launch)).unwrap().unwrap();
-            std::process::exit(viewer_bootstrap(&ledger, &row, &launch).unwrap());
+            let code = viewer_bootstrap(&ledger, &row, &launch).unwrap();
+            let out = format!("{}.{launch}", env("ADOPT_OUT").unwrap());
+            fs::write(&out, code.to_string()).unwrap();
+            std::process::exit(code);
         }
         set_verified_workspace(Some("workspace_head".into()));
         let ask = strict_json(&env("ADOPT_ASK").unwrap()).unwrap();
@@ -705,6 +708,7 @@ poll_s = 30
     /// The native workspace and relay: opens real tiles, tagged as the slot allocator tags them.
     const RELAY: &str = r#"body=$(cat)
 field() { printf '%s' "$body" | sed -n "s/.*\"$1\": \"\([^\"]*\)\".*/\1/p"; }
+[ -z "$(field action)" ] || echo "$(field action)" >> DIR/calls
 case "$1 $(field action)$(field token)" in
 --state*refused*) echo '{"ok": false, "error": "denied"}' ;;
 --state*) echo "{\"ok\": true, \"result\": {\"agent_id\": \"$(field agent_id)\"}}" ;;
@@ -958,6 +962,13 @@ esac"#;
         blocked(&[("lane_viewer_not_installed", &[obj! {}])]);
         fs::rename(file("away"), file("viewer")).unwrap();
         assert!(!Path::new(&file("opened")).exists());
+        let calls = |fleet: &Fleet| {
+            let calls = fs::read_to_string(fleet.file("calls")).unwrap();
+            let mut calls: Vec<_> = calls.lines().map(str::to_owned).collect();
+            calls.retain(|action| action != "launch-context");
+            calls
+        };
+        assert_eq!(calls(&fleet), Vec::<String>::new());
         assert_eq!(fleet.tmux("list-panes -a -F #{pane_id}"), "%0");
         let receipts = fs::read_dir(file("state/worker-launches")).unwrap();
         let mut receipts = receipts.map(|entry| entry.unwrap().path());
@@ -969,8 +980,8 @@ esac"#;
 
         let adopted = fleet.ask("adopt", &[fleet.lane_args(obj! {})]).remove(0);
         assert_eq!(
-            (adopted.is_true("adopted"), adopted.is_true("counted")),
-            (true, false),
+            (adopted.is_true("adopted"), adopted.get("counted")),
+            (true, Some(&Json::Bool(false))),
             "{adopted:?}"
         );
         assert_eq!(adopted.get("duplicate"), Some(&Json::Bool(false)));
@@ -1017,6 +1028,7 @@ esac"#;
                 "worker_or_worktree_already_reserved".to_json()
             ]
         );
+        assert_eq!(calls(&fleet)[..2], ["resize", "launch-worker"]);
         // One tile, from the lane's worktree and within the viewers' own bound.
         let opened = fs::read_to_string(fleet.file("opened")).unwrap();
         let tile = strict_json(opened.trim()).unwrap();
@@ -1259,6 +1271,9 @@ esac"#;
             (ended.int("exit_code"), ended.s("lane_state")),
             (Some(0), "finished")
         );
+        let code = || fs::read_to_string(fleet.file(&format!("out.{launch}"))).ok();
+        let code = until(|| code().filter(|c| !c.is_empty()), || "no code".into());
+        assert_eq!(code, "0");
         assert!(is_pane(ended.s("pane")) && ended.int("viewer_pid") != ended.int("lane_pid"));
     }
 }
