@@ -66,9 +66,25 @@ fn printable(c: char) -> bool {
     c.is_ascii_graphic() || !HIDDEN.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
-/// A number's text without the underscores Python allows between two digits; None where one stands elsewhere.
+/// A decimal digit of any script. Each script has its ten in a row, and those that touch are whole tens too.
+fn digit(c: char) -> Option<char> {
+    static DIGIT: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^\p{Nd}$").expect("a valid pattern"));
+    let is_digit = |code: u32| {
+        char::from_u32(code).is_some_and(|c| DIGIT.is_match(c.encode_utf8(&mut [0; 4])))
+    };
+    let code = c as u32;
+    if c.is_ascii() || !is_digit(code) {
+        return None;
+    }
+    let before = (1..).take_while(|n| is_digit(code - n)).count();
+    char::from_digit(before as u32 % 10, 10)
+}
+
+/// A number's text with plain digits and without the underscores Python allows between two of them; None where one stands
+/// elsewhere.
 fn digits(text: &str) -> Option<String> {
-    let text = strip(text);
+    let text: String = strip(text).chars().map(|c| digit(c).unwrap_or(c)).collect();
     let bytes = text.as_bytes();
     let digit = |at: Option<usize>| {
         at.and_then(|at| bytes.get(at))
@@ -404,6 +420,24 @@ mod tests {
         ] {
             assert_eq!(loads_bytes(body), Err(why.into()));
         }
+    }
+
+    #[test]
+    fn digits_of_every_script_are_read() {
+        for (text, whole, real) in [
+            ("１２", Some(12), Some(12.0)),
+            ("१२.5", None, Some(12.5)),
+            (" -１_٣\u{a0}", Some(-13), Some(-13.0)),
+            ("𝟗𝟘𝟿", Some(909), Some(909.0)),
+            ("²", None, None),
+            ("１__２", None, None),
+        ] {
+            let value = json!(text);
+            assert_eq!(integer(&value), whole.map(Value::from), "{text}");
+            assert_eq!((int(&value), float(&value)), (whole, real), "{text}");
+        }
+        let all = (0..=u32::from(char::MAX)).filter_map(char::from_u32);
+        assert!(all.filter_map(digit).count() >= 670);
     }
 
     #[test]

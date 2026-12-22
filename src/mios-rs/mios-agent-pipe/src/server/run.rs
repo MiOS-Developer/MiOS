@@ -1,5 +1,6 @@
 // AI-hint: Starts, serves and stops agent-pipe: start-up checks, every route behind its gates, the background tasks, systemd's sockets, websocket keep-alive and the bounded drain on stop.
 // AI-related: usr/lib/mios/agent-pipe/server.py, usr/lib/systemd/system/mios-agent-pipe.service, usr/lib/systemd/system/mios-agent-pipe.socket, usr/lib/systemd/system/mios-portal-person@.service, src/mios-rs/mios-agent-pipe/src/auth.rs
+mod head;
 mod sockets;
 mod wire;
 
@@ -50,8 +51,8 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::FutureExt;
+use head::{is_plainly_framed, refuse_handshake, respelled, Heads};
 use regex::Regex;
 use serde_json::json;
 use sockets::{is_unix, listen, systemd_sockets, Listener};
@@ -444,20 +445,6 @@ fn is_websocket(headers: &HeaderMap) -> bool {
             .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
 }
 
-/// A websocket passes no HTTP gate, so what only looks like one must not reach a handler that answers plain requests.
-fn is_handshake<B>(request: &hyper::Request<B>) -> bool {
-    let only = |name: &str| {
-        let mut values = request.headers().get_all(name).iter();
-        values.next().filter(|_| values.next().is_none())
-    };
-    request.method() == Method::GET
-        && request.version() == Version::HTTP_11
-        && only("sec-websocket-version").is_some_and(|version| version == "13")
-        && only("sec-websocket-key")
-            .and_then(|key| STANDARD.decode(key).ok())
-            .is_some_and(|key| key.len() == 16)
-}
-
 /// `/portal/proxy/PORT/PATH`, the one path that is an HTTP route of every method and a websocket.
 fn is_proxied(path: &str) -> bool {
     path.strip_prefix("/portal/proxy/")
@@ -489,9 +476,8 @@ async fn http_routes_only(request: Request, next: Next) -> Response {
 /// has, the router refuses it and names every method of the path.
 async fn refuse_head(mut request: Request) -> Request {
     let path = request.uri().path();
-    let served = is_proxied(path)
-        || matches!(path, "/openapi.json" | "/redoc")
-        || path.starts_with("/docs");
+    let served =
+        is_proxied(path) || matches!(path, "/openapi.json" | "/redoc") || path.starts_with("/docs");
     if request.method() == Method::HEAD && !served {
         *request.method_mut() = Method::TRACE;
     }
@@ -754,6 +740,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
     let io = Io {
         wire: wire.clone(),
         cut: is_cut,
+        heads: Heads::default(),
         _open: open,
     };
     // `Io` has the only receiver but this one, which ends with this task: right after `Io` itself.
@@ -808,7 +795,10 @@ async fn answer(
         (StatusCode::BAD_REQUEST, close, why).into_response()
     };
     let mut hosts = request.headers().get_all(header::HOST).iter();
-    if hosts.next().is_none() && request.version() == Version::HTTP_11 || hosts.next().is_some() {
+    if hosts.next().is_none() && request.version() == Version::HTTP_11
+        || hosts.next().is_some()
+        || !is_plainly_framed(request.headers())
+    {
         return refused("Invalid HTTP request received.");
     }
     let (path, query) = (request.uri().path(), request.uri().query());
@@ -816,8 +806,8 @@ async fn answer(
         return refused("Invalid HTTP request received.");
     }
     let websocket = is_websocket(request.headers());
-    if websocket && !is_handshake(&request) {
-        return refused("Failed to open a WebSocket connection.");
+    if let Some(refusal) = websocket.then(|| refuse_handshake(&request)).flatten() {
+        return refusal;
     }
     let mut request = request.map(Body::new);
     // Only a proxy is asked for a whole address: here it is the name of a path that no route has.
@@ -826,6 +816,10 @@ async fn answer(
             return refused("Invalid HTTP request received.");
         };
         *request.uri_mut() = path;
+    }
+    // Before any gate, so that none sees another path than the routes do.
+    if let Some(uri) = respelled(request.uri()) {
+        *request.uri_mut() = uri;
     }
     if websocket {
         scope.scheme = "ws".into();
@@ -1515,9 +1509,32 @@ mod tests {
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         }
         // A refusal of the request line reaches no handler; a whole address names no route.
-        for (target, status) in [("/who?a=\u{e9}", 400), ("http://x/who", 404)] {
+        for (target, status) in [
+            ("/who?a=\u{e9}", 400),
+            ("http://x/who", 404),
+            ("/who?a={\"b\":\"<c>\"}", 200),
+            ("/%77ho", 200),
+            ("/who#", 404),
+        ] {
             let answer = exchange(tcp().await.unwrap(), &ask(target)).await;
-            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{answer}"
+            );
+        }
+        for (before, headers, status) in [
+            ("\r\n", "", 400),
+            ("", "Transfer-Encoding: gzip, chunked\r\n", 400),
+            ("", "Transfer-Encoding: Chunked\r\n", 200),
+        ] {
+            let text = format!(
+                "{before}GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n0\r\n\r\n"
+            );
+            let answer = exchange(tcp().await.unwrap(), &text).await;
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{answer}"
+            );
         }
         let many = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}\r\n",
@@ -1574,6 +1591,14 @@ mod tests {
             stream.read_exact(&mut answer).await.unwrap();
             let expected = format!("HTTP/1.1 {status}");
             assert_eq!(answer, expected.as_bytes(), "{method} {headers}");
+        }
+        // A whole one to a path without a websocket: refused as the Python's websocket library does.
+        let text = format!("GET /health HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
+        let stream = TcpStream::connect(running.address).await.unwrap();
+        let answer = exchange(stream, &text).await;
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        for header in ["connection: close", "content-type: text/plain"] {
+            assert!(answer.lines().any(|line| line == header), "{answer}");
         }
         running.stop().await;
     }

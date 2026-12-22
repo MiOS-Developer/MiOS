@@ -1,5 +1,6 @@
 // AI-hint: One accepted connection's socket: lets the server put its own ping and close frames between those of a websocket handler, and end the connection from outside.
 // AI-related: src/mios-rs/mios-agent-pipe/src/server/run.rs, src/mios-rs/mios-agent-pipe/src/auth.rs
+use super::head::Heads;
 use futures_util::FutureExt;
 use std::{
     convert::Infallible,
@@ -225,6 +226,7 @@ fn payload_length(header: &[u8]) -> Option<u64> {
 pub(super) struct Io {
     pub(super) wire: Arc<Wire>,
     pub(super) cut: watch::Receiver<bool>,
+    pub(super) heads: Heads,
     /// Tells the connection's task that nobody holds this any more.
     pub(super) _open: oneshot::Sender<Infallible>,
 }
@@ -235,15 +237,35 @@ impl AsyncRead for Io {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let mut piece = [0; 4096];
         loop {
-            if *self.cut.borrow() {
+            if *this.cut.borrow() {
                 return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
             }
-            ready!(either!(&self.wire.stream, s => s.poll_read_ready(cx)))?;
-            match either!(&self.wire.stream, s => s.try_read(buf.initialize_unfilled())) {
+            if this.heads.give(buf) {
+                return Poll::Ready(Ok(()));
+            }
+            ready!(either!(&this.wire.stream, s => s.poll_read_ready(cx)))?;
+            let through = this.heads.through().min(buf.remaining());
+            let room = match through {
+                0 => &mut piece[..],
+                _ => buf.initialize_unfilled_to(through),
+            };
+            match either!(&this.wire.stream, s => s.try_read(room)) {
                 Ok(n) => {
-                    buf.advance(n);
-                    self.wire.state().heard = Instant::now();
+                    this.wire.state().heard = Instant::now();
+                    if through > 0 {
+                        buf.advance(n);
+                        this.heads.passed(n);
+                        return Poll::Ready(Ok(()));
+                    }
+                    if n > 0 {
+                        this.heads.take(&piece[..n]);
+                        continue;
+                    }
+                    this.heads.end();
+                    this.heads.give(buf);
                     return Poll::Ready(Ok(()));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
