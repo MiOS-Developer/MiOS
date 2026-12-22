@@ -1,14 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:41:56Z ===
-   Compiling serde v1.0.229
-   Compiling toml_datetime v0.6.3
-   Compiling serde_spanned v0.6.9
-   Compiling toml_edit v0.20.2
-   Compiling toml v0.8.2
-   Compiling xtask v0.3.0 (/build/tools/native/xtask)
-    Finished `release` profile [optimized] target(s) in 9.05s
-[native-build] verified installed /out/usr/bin/xtask
-[native-build] clippy mios-node (daemons)
-warning: /build/tools/native/mios-browser/Cargo.toml: file `/build/tools/native/mios-browser/src/main.rs` found to be present in multiple build targets:
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:42:41Z ===
   * `lib` target `mios_browser`
   * `bin` target `mios-browser`
 warning: `mios-browser` (manifest) generated 1 warning
@@ -299,3 +289,13 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling regalloc2 v0.15.4
    Compiling cranelift-assembler-x64 v0.138.2
    Compiling pulley-interpreter v51.0.2
+   Compiling semver v1.0.28
+   Compiling cranelift-codegen-shared v0.138.2
+   Compiling cranelift-codegen v0.138.2
+   Compiling wasmparser v0.263.0
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+   Compiling leb128fmt v0.1.0
+   Compiling termcolor v1.4.1
+   Compiling toml_edit v0.22.27
+   Compiling wasmprinter v0.263.0
