@@ -1,5 +1,5 @@
 // AI-hint: `miosd ssot-regen` runs every mios.toml-derived generator, names each failure and exits non-zero if any failed (replaces the swallowed-exit-code bash orchestration)
-// AI-related: usr/libexec/mios/mios-ssot-regen, usr/libexec/mios/mios-ai-manifest-gen, usr/libexec/mios/mios-ai-capabilities-gen, tools/mios-dup-report
+// AI-related: usr/libexec/mios/mios-ssot-regen, usr/libexec/mios/mios-ai-manifest-gen, usr/libexec/mios/mios-ai-capabilities-gen, tools/lib/native.sh
 //! Sequences the SSOT projection generators with the env they need and
 //! aggregates their exit statuses. A missing generator counts as a failure.
 
@@ -42,11 +42,6 @@ const OWN_TOOLS: [&str; 2] = ["mios-ai-manifest-gen", "mios-ai-capabilities-gen"
 
 /// The ordered generator list. `mios_gen` is None when the binary is unavailable.
 pub fn plan(root: &Path, mios_gen: Option<PathBuf>) -> Vec<Step> {
-    let py = |label: &str, script: PathBuf| Step {
-        label: label.to_string(),
-        program: PathBuf::from("python3"),
-        args: vec![script.to_string_lossy().into_owned()],
-    };
     // These two are compiled into miosd, so this program runs them itself.
     let mut steps: Vec<Step> = OWN_TOOLS
         .iter()
@@ -63,7 +58,11 @@ pub fn plan(root: &Path, mios_gen: Option<PathBuf>) -> Vec<Step> {
             args: vec![index.into(), "--root".into(), root.to_string_lossy().into_owned()],
         });
     }
-    steps.push(py("mios-dup-report", root.join("tools/mios-dup-report")));
+    steps.push(Step {
+        label: "mios-dup-report".into(),
+        program: root.join("tools/lib/native.sh"),
+        args: vec!["mios-gate".into(), "mios-dup-report".into()],
+    });
     steps
 }
 
@@ -73,8 +72,7 @@ pub fn execute(root: &Path, steps: &[Step], mios_gen_found: bool) -> Vec<String>
     let mut failed = Vec::new();
     for step in steps {
         let is_gen = step.label.starts_with("mios-gen");
-        let script_missing = step.program == Path::new("python3")
-            && step.args.first().is_some_and(|s| !Path::new(s).is_file())
+        let script_missing = step.program.extension().is_some_and(|e| e == "sh") && !step.program.is_file()
             || OWN_TOOLS.contains(&step.label.as_str())
                 && root.join("usr/libexec/mios").join(&step.label).symlink_metadata().is_err();
         if (is_gen && !mios_gen_found) || script_missing {
@@ -138,5 +136,22 @@ mod tests {
         let td = tempfile::tempdir().unwrap();
         let steps = plan(td.path(), None);
         assert_eq!(execute(td.path(), &steps, false).len(), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_step_is_named_and_the_rest_still_run_with_the_env() {
+        let td = tempfile::tempdir().unwrap();
+        let log = td.path().join("log");
+        let step = |label: &str, code: u8| Step {
+            label: label.into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("echo {label} $MIOS_TOML >> {}; exit {code}", log.display())],
+        };
+        let steps = [step("a", 0), step("mios-gen b", 4), step("c", 3), step("d", 0)];
+        assert_eq!(execute(td.path(), &steps, true), ["mios-gen b", "c"]);
+        let ran = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(ran.lines().count(), 4);
+        assert!(ran.lines().all(|l| l.ends_with("usr/share/mios/mios.toml")));
     }
 }

@@ -11,7 +11,7 @@ repo="$(cd "$here/../.." && pwd)"
 
 ssot() {  # ssot <key> <fallback>: SSOT value, else the vendored default
   local v
-  v="$(MIOS_DRIFT_ROOT="$repo" python3 "$repo/tools/read-ssot-key.py" "testlib.normalize.$1" 2>/dev/null)" || v="$2"
+  v="$(MIOS_DRIFT_ROOT="$repo" "$repo/tools/lib/native.sh" mios-gate read-ssot-key.py "testlib.normalize.$1" 2>/dev/null)" || v="$2"
   printf '%s' "$v"
 }
 
