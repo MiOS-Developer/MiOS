@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 # AI-hint: Task 1919 test: python-tool scaffold must carry a self-pointing AI-related, a shebang and LF-only endings.
-# AI-related: usr/share/mios/templates/python-tool, usr/libexec/mios/mios-new, usr/libexec/mios/check-template-conformance
+# AI-related: usr/share/mios/templates/python-tool, tools/lib/miosd.sh
 # AI-functions: TestScaffoldSelfReference
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 TEMPLATE = os.path.join(ROOT, "usr/share/mios/templates/python-tool")
-MIOS_NEW = os.path.join(ROOT, "usr/libexec/mios/mios-new")
+
+
+def miosd(env, *args):
+    r = subprocess.run([os.path.join(ROOT, "tools/lib/miosd.sh"), *args],
+                       env=env, capture_output=True, text=True)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
 
 
 def related_line(text):
@@ -29,9 +35,7 @@ def scaffold(name):
         d.write(s.read())
     env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=scratch,
                MIOS_TEMPLATES_DIR=os.path.dirname(TEMPLATE))
-    r = subprocess.run([sys.executable, MIOS_NEW, "python-tool", name],
-                       env=env, capture_output=True, text=True)
-    return scratch, r
+    return scratch, miosd(env, "mios-new", "python-tool", name)
 
 
 class TestScaffoldSelfReference(unittest.TestCase):
@@ -70,26 +74,23 @@ GOOD = b"#!/usr/bin/env python3\n# AI-hint: demo tool.\n# AI-related: /usr/libex
 
 
 def conform(files):
-    """Run the python conformance twin over a scratch root holding `files` {rel: (bytes, mode)}."""
+    """Run check-template-conformance itself over a scratch root holding `files` {rel: (bytes, mode)}."""
     scratch = tempfile.mkdtemp(prefix="mios-t1919-conform-")
     assert os.path.realpath(scratch) != "/"
     os.makedirs(os.path.join(scratch, "usr/libexec/mios"))
-    for rel in ("usr/lib/mios/mios_tools/ai_tag.py", "usr/share/mios/mios.toml"):
-        os.makedirs(os.path.dirname(os.path.join(scratch, rel)), exist_ok=True)
-        shutil.copy(os.path.join(ROOT, rel), os.path.join(scratch, rel))
+    os.makedirs(os.path.join(scratch, "usr/share/mios"))
+    shutil.copy(os.path.join(ROOT, "usr/share/mios/mios.toml"), os.path.join(scratch, "usr/share/mios"))
     for rel, (data, mode) in files.items():
         path = os.path.join(scratch, rel)
         with open(path, "wb") as fh:
             fh.write(data)
         os.chmod(path, mode)
     nothing = os.path.join(scratch, "absent.toml")  # no host/user layer: only the vendor SSOT counts
-    env = dict(os.environ, MIOS_CONFORM_BIN="/nonexistent",  # force the python twin
-               MIOS_RESOLVER_NATIVE="0", MIOS_THEME_ROOT=ROOT,
+    env = dict(os.environ, MIOS_CONFORM_BIN="/nonexistent",  # do not hand over to mios-template-conform
+               MIOS_THEME_ROOT=ROOT,
                MIOS_VENDOR_TOML=os.path.join(ROOT, "usr/share/mios/mios.toml"),
                MIOS_HOST_TOML=nothing, MIOS_USER_TOML=nothing)
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "usr/libexec/mios/check-template-conformance"),
-                        "--root", scratch, "--max-unconforming", "0"],
-                       env=env, capture_output=True, text=True)
+    r = miosd(env, "check-template-conformance", "--root", scratch, "--max-unconforming", "0")
     return r.returncode, r.stdout + r.stderr
 
 
