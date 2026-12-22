@@ -151,8 +151,9 @@ class SysmonLabelsFit(unittest.TestCase):
         self.src = strip((QS / "SysmonDetails.qml").read_text(encoding="utf-8"))
 
     def test_label_column_fits_the_longest_label_with_a_gap(self):
-        body = self.src[self.src.index("property real labelWidth"):self.src.index("TextMetrics { id: labelCell")]
+        body = self.src[self.src.index("property real labelWidth"):self.src.index("TextMetrics { id: cell")]
         self.assertIn("for (const r of rows)", body)
+        self.assertNotIn("labelCell", self.src, "measuring inside the binding is a binding loop")
         self.assertIn("+ Glass.inset", body)
         self.assertIn("rightPadding: Glass.inset", self.src)
 

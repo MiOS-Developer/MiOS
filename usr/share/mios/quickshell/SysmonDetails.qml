@@ -43,14 +43,12 @@ Column {
     // The label column fits the longest label (interface names like enp1s0f0np0, sensor labels) up to 18 cells, plus
     // one inset before the value: a fixed 12-cell column let long names run into the value's arrow.
     readonly property real labelWidth: {
-        let w = 12 * cell.advanceWidth / 10
-        for (const r of rows) {
-            labelCell.text = (r.sub ? "  " : "") + r.label
-            w = Math.max(w, labelCell.advanceWidth)
-        }
-        return Math.min(w, 18 * cell.advanceWidth / 10) + Glass.inset
+        // Count characters (the font is monospaced): measuring with a TextMetrics inside the binding made it a
+        // binding loop.
+        let n = 12
+        for (const r of rows) n = Math.max(n, (r.sub ? 2 : 0) + String(r.label).length)
+        return Math.min(n, 18) * cell.advanceWidth / 10 + Glass.inset
     }
-    TextMetrics { id: labelCell; font.family: sd.theme.fontFamily; font.pixelSize: sd.theme.fontSize; font.bold: true }
     readonly property real valueWidth: 6 * cell.advanceWidth / 10
     TextMetrics { id: cell; font.family: sd.theme.fontFamily; font.pixelSize: sd.theme.fontSize; text: "0000000000" }
 
