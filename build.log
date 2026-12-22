@@ -1,4 +1,10 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:35:55Z ===
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:36:40Z ===
+29 + [lints]
+   |
+warning: `mios-controls` (manifest) generated 1 warning
+warning: mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_wallpaperd`
+  * `bin` target `mios-wallpaperd`
 warning: missing `[lints]` to inherit `[workspace.lints]`
   --> mios-wallpaperd/Cargo.toml
    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
@@ -263,39 +269,33 @@ help: to clarify your intent to not inherit, add:
 25 + [lints]
    |
 warning: `mios-fanctl` (manifest) generated 2 warnings
+   Compiling linux-raw-sys v0.12.1
+   Compiling toml_edit v0.20.2
    Compiling rustix v1.1.4
-   Compiling pkg-config v0.3.33
-    Checking linux-raw-sys v0.12.1
-   Compiling find-msvc-tools v0.1.9
-   Compiling cc v1.4.0
    Compiling wayland-sys v0.31.11
    Compiling wayland-backend v0.3.17
-    Checking toml_edit v0.20.2
-    Checking toml v0.8.2
+   Compiling toml v0.8.2
+   Compiling wayland-client v0.31.15
+   Compiling parking_lot_core v0.9.12
+   Compiling aho-corasick v1.1.4
+   Compiling foldhash v0.1.5
+   Compiling linux-raw-sys v0.4.15
    Compiling rustix v0.38.44
-    Checking parking_lot_core v0.9.12
-    Checking aho-corasick v1.1.4
-    Checking wayland-client v0.31.15
-   Compiling paste v1.0.15
-    Checking foldhash v0.1.5
-    Checking linux-raw-sys v0.4.15
-    Checking regex-automata v0.4.16
-    Checking wayland-protocols v0.32.13
-    Checking hashbrown v0.15.5
-    Checking tempfile v3.27.0
-    Checking itertools v0.13.0
-    Checking parking_lot v0.12.5
-    Checking figment v0.10.19
-    Checking mios-ssot-walk v0.3.0 (/build/tools/native/mios-ssot-walk)
-   Compiling strum_macros v0.26.4
-    Checking compact_str v0.8.2
-    Checking mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
-    Checking strum v0.26.3
-    Checking unicode-truncate v1.1.0
-    Checking crossterm v0.28.1
-    Checking wayland-protocols-misc v0.3.12
-    Checking lru v0.12.5
-    Checking regex v1.13.1
-    Checking cassowary v0.3.0
-    Checking mios-inputd v0.3.0 (/build/tools/native/mios-inputd)
-    Checking ratatui v0.29.0
+   Compiling tempfile v3.27.0
+   Compiling hashbrown v0.15.5
+   Compiling itertools v0.13.0
+   Compiling regex-automata v0.4.16
+   Compiling wayland-protocols v0.32.13
+   Compiling parking_lot v0.12.5
+   Compiling figment v0.10.19
+   Compiling mios-ssot-walk v0.3.0 (/build/tools/native/mios-ssot-walk)
+   Compiling mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
+   Compiling compact_str v0.8.2
+   Compiling unicode-truncate v1.1.0
+   Compiling crossterm v0.28.1
+   Compiling strum v0.26.3
+   Compiling wayland-protocols-misc v0.3.12
+   Compiling regex v1.13.1
+   Compiling lru v0.12.5
+   Compiling cassowary v0.3.0
+   Compiling ratatui v0.29.0
