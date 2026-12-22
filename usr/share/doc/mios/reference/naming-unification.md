@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14635 keys.
+Registry total: 14639 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -176,7 +176,7 @@ Registry total: 14635 keys.
 | `recipes` | 90 | `MIOS_RECIPES_` |
 | `skills` | 11 | `MIOS_SKILLS_` |
 | `reliability` | 3 | `MIOS_RELIABILITY_` |
-| `agent_pipe` | 37 | `MIOS_AGENT_PIPE_` |
+| `agent_pipe` | 39 | `MIOS_AGENT_PIPE_` |
 | `lsfs` | 4 | `MIOS_LSFS_` |
 | `offline` | 3 | `MIOS_OFFLINE_` |
 | `llamacpp` | 283 | `MIOS_LLAMACPP_` |
@@ -191,7 +191,7 @@ Registry total: 14635 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1272 | `MIOS_DESKTOP_` |
+| `desktop` | 1274 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
