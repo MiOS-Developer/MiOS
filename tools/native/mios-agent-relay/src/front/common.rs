@@ -282,6 +282,23 @@ const KEPT: [&str; 9] = [
 ];
 static CONFIG: Mutex<Option<Arc<Json>>> = Mutex::new(None);
 
+/// Every layer that reads. A broken or refused layer counts as empty, as in Python: one typo in an overlay must not
+/// stop the front door.
+pub fn merged() -> Res<toml::Value> {
+    if let Ok(data) = support::config() {
+        return Ok(data);
+    }
+    let mut data = toml::Value::Table(toml::Table::new());
+    for path in mios_resolver::layers::resolve_layer_paths(None) {
+        if let Ok(layer) = mios_resolver::layers::merge_layer_files(&[path]) {
+            mios_resolver::merge::deep_merge(&mut data, layer);
+        }
+    }
+    mios_resolver::db_overlay::maybe_apply_db_overlay(&mut data, false);
+    mios_resolver::ports::derive_ports(&mut data);
+    Ok(data)
+}
+
 /// `mios_toml.load_merged()` limited to KEPT, cached until `clear_config()`.
 /// Tables are in key order, not file order; lists keep their order.
 pub fn config() -> Res<Arc<Json>> {
@@ -289,7 +306,7 @@ pub fn config() -> Res<Arc<Json>> {
     if let Some(held) = &*cache {
         return Ok(held.clone());
     }
-    let merged = support::config()?;
+    let merged = merged()?;
     let held = Arc::new(Json::Dict(
         KEPT.iter()
             .filter_map(|name| Some((name.to_string(), from_toml(merged.get(name)?))))
@@ -309,7 +326,7 @@ pub fn need<'a>(table: &'a Json, dotted: &str) -> Res<&'a Json> {
 }
 /// `mios_toml.emit_exports()`: every MIOS_* name rendered from the SSOT.
 pub fn exports() -> Res<BTreeMap<String, String>> {
-    let merged = support::config()?;
+    let merged = merged()?;
     let offset = mios_resolver::stack_offset_of(&merged);
     let mut map = mios_resolver::emit::build_exports_map(&merged, offset);
     mios_resolver::emit::resolve_cross_references(&mut map);
@@ -317,7 +334,7 @@ pub fn exports() -> Res<BTreeMap<String, String>> {
 }
 /// `mios_toml.colors(data)`
 pub fn colors() -> Res<Json> {
-    let palette = mios_resolver::palette::resolve(&support::config()?);
+    let palette = mios_resolver::palette::resolve(&merged()?);
     Ok(Json::Dict(
         palette
             .into_iter()
@@ -504,14 +521,17 @@ pub fn capture(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Res
             let _ = pipe.write_all(&bytes);
         })
     });
-    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    // Readers report over a channel: a process the command left behind may hold the pipes open for good.
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
             }
-            bytes
-        })
+            let _ = tx.send(bytes);
+        });
+        rx
     }
     let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let end = Instant::now() + timeout;
@@ -522,20 +542,22 @@ pub fn capture(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Res
         if Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
-            // A grandchild may still hold the pipes, so the readers are not joined.
             return Err(Fail::Timeout(format!("{name} timed out")));
         }
         std::thread::sleep(Duration::from_millis(3));
     };
-    if let Some(feed) = feed {
-        let _ = feed.join();
-    }
+    let rest = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+            .map_err(|_| Fail::Timeout(format!("{name} timed out")))
+    };
+    let (stdout, stderr) = (rest(stdout)?, rest(stderr)?);
+    drop(feed);
     Ok(Finished {
         code: status
             .code()
             .unwrap_or_else(|| -status.signal().unwrap_or(0)),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout,
+        stderr,
         timed_out: false,
     })
 }
@@ -617,5 +639,13 @@ mod tests {
             r#"'a b' 'it'"'"'s' '' x=1"#
         );
         assert!(is_pane("%12") && !is_pane("%12\n") && !is_pane("12"));
+    }
+    #[test]
+    fn output_held_by_a_left_behind_process_ends_at_the_timeout() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 5 & echo done"]);
+        let start = Instant::now();
+        let end = capture(cmd, None, Duration::from_millis(300));
+        assert!(matches!(end, Err(Fail::Timeout(_))) && start.elapsed().as_secs() < 3);
     }
 }
