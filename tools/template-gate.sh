@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AI-hint: `just template-gate` -- runs the template toolchain in strangler-fig order (compile, scaffold every registered type, conformance, parity) and refuses a python producer's deletion before its Rust replacement is byte-parity green.
 # AI-related: usr/share/mios/mios.toml, Justfile, usr/libexec/mios/mios-new, usr/libexec/mios/check-template-conformance, tools/native/mios-template-compile
-# AI-functions: cfg, find_bin, guard, stage_compile, stage_scaffold, stage_conform, stage_parity
+# AI-functions: cfg, find_bin, producer_present, guard, stage_compile, stage_scaffold, stage_conform, stage_parity
 #
 # usage: template-gate.sh [--root DIR] [--guard-only]
 # Config: [template_gate] in <root>/usr/share/mios/mios.toml (stages, producers).
@@ -41,22 +41,29 @@ elif w == "types":
 PY
 }
 
+# find_bin NAME: the newest build of this checkout, else the installed program (the order of tools/lib/native.sh).
 find_bin() {
-    local n="$1" c d="${MIOS_NATIVE_BIN_DIR:-}"
-    for c in "${d:+$d/$n}" \
-             "$ROOT/tools/native/target/release/$n" "$ROOT/tools/native/target/debug/$n" \
+    local n="$1" c newest="" d="${MIOS_NATIVE_BIN_DIR:-}"
+    [ -n "$d" ] && [ -x "$d/$n" ] && { printf '%s' "$d/$n"; return 0; }
+    for c in "$ROOT"/{tools/native,src/mios-rs}/target/{,x86_64-unknown-linux-musl/,aarch64-unknown-linux-musl/}{release,debug}/"$n" \
              "${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR/release/$n}" "${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR/debug/$n}"; do
-        [ -n "$c" ] && [ -x "$c" ] && { printf '%s' "$c"; return 0; }
+        [ -n "$c" ] && [ -x "$c" ] && { [ -z "$newest" ] || [ "$c" -nt "$newest" ]; } && newest="$c"
     done
+    [ -n "$newest" ] && { printf '%s' "$newest"; return 0; }
     command -v "$n" 2>/dev/null
+}
+
+# A name that git keeps as a link to miosd has a Rust replacement; the Python producer behind it is gone.
+producer_present() {
+    [ -e "$1" ] && [ "$(basename "$(readlink "$1" 2>/dev/null)")" != miosd ]
 }
 
 # Guard: a listed producer may be absent only while its parity command is green.
 guard() {
-    local path parity bin cmd fails=0
+    local path parity bin cmd fails=0 green=" "
     while IFS=$'\t' read -r path parity; do
         [ -n "$path" ] || continue
-        if [ -e "$ROOT/$path" ]; then
+        if producer_present "$ROOT/$path"; then
             echo "[template-gate]   producer present: $path"
             continue
         fi
@@ -71,7 +78,8 @@ guard() {
         fi
         cmd="${parity#* }"; cmd="${cmd//\{root\}/$ROOT}"
         # shellcheck disable=SC2086
-        if "$bin" $cmd >/dev/null 2>&1; then
+        if [[ "$green" == *" $parity;"* ]] || "$bin" $cmd >/dev/null 2>&1; then
+            green+=" $parity;"
             echo "[template-gate]   producer retired with green parity: $path"
         else
             echo "[template-gate] FAIL: $path is deleted and its parity command is not green: $parity" >&2

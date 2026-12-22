@@ -27387,15 +27387,17 @@ stages = ["compile", "scaffold", "conform", "parity"]
 scaffold_probe_name = "gate-probe"
 # Producers that must not be deleted before their Rust replacement passes its
 # golden byte-parity command. A producer that is present passes. A producer
-# that is gone passes only when its parity command exists and exits 0; an
-# empty parity command means no replacement is proven yet, so deletion fails.
+# that is gone, or is a link to miosd, passes only when its parity command
+# exists and exits 0; an empty one means no replacement is proven yet, so
+# deletion fails. The two tools miosd now runs are proven together: it
+# scaffolds every template and its own conformance check must accept each file.
 # {root} in a parity command is the repository root; its first word is the
-# replacement binary (MIOS_NATIVE_BIN_DIR, tools/native/target, then PATH).
+# replacement binary (MIOS_NATIVE_BIN_DIR, this checkout's builds, then PATH).
 # Add a producer here BEFORE the port that would delete it lands.
 producers = [
   { path = "tools/compile-templates.py", parity = "mios-template-compile --root {root} --check" },
-  { path = "usr/libexec/mios/mios-new", parity = "" },
-  { path = "usr/libexec/mios/check-template-conformance", parity = "" },
+  { path = "usr/libexec/mios/mios-new", parity = "mios-gate template-self-conformance --root {root}" },
+  { path = "usr/libexec/mios/check-template-conformance", parity = "mios-gate template-self-conformance --root {root}" },
 ]
 
 [resolver]
