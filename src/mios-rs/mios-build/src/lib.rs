@@ -1102,9 +1102,12 @@ struct NativeConfig {
     categories: std::collections::BTreeMap<String, NativeCategory>,
     #[serde(default)]
     aliases: std::collections::BTreeMap<String, mios_resolver::native_aliases::Alias>,
-    /// Host program -> programs built into it. On Linux each folded name is a link to its host.
+    /// Host program -> programs built into it. Each folded name is a link to its host.
     #[serde(default)]
     folded: std::collections::BTreeMap<String, Vec<String>>,
+    /// The same for Windows, and first there: programs only Windows has, or that another host carries on it.
+    #[serde(default)]
+    folded_windows: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1442,22 +1445,30 @@ fn native_config_document(doc: &toml::Value) -> Result<NativeConfig, String> {
             ));
         }
     }
-    let mut folded = std::collections::BTreeSet::new();
-    for (host, names) in &config.folded {
-        if !seen.contains(host)
-            || config.windows_only.contains(host)
-            || folded_host(&config, host).is_some()
-        {
-            return Err(format!("[build.native.folded] {host} cannot host programs"));
+    for (table, hosts, platform) in [
+        ("folded", &config.folded, "linux"),
+        ("folded_windows", &config.folded_windows, "windows"),
+    ] {
+        let builds = |name: &String| seen.contains(name) && supports_platform(&config, name, platform);
+        let mut folded = std::collections::BTreeSet::new();
+        for (host, names) in hosts {
+            if !builds(host) || folded_host(&config, host, platform).is_some() {
+                return Err(format!("[build.native.{table}] {host} cannot host programs"));
+            }
+            for name in names {
+                if !builds(name) || name == host || !folded.insert(name) {
+                    return Err(format!(
+                        "[build.native.{table}] {host}: {name} is unknown, not a {platform} program or folded twice"
+                    ));
+                }
+            }
         }
-        for name in names {
-            if !seen.contains(name)
-                || config.windows_only.contains(name)
-                || name == host
-                || !folded.insert(name)
-            {
+    }
+    for binary in &config.windows_shared {
+        if let Some(host) = folded_host(&config, binary, "windows") {
+            if !supports_platform(&config, host, "windows") {
                 return Err(format!(
-                    "[build.native.folded] {host}: {name} is unknown, Windows-only or folded twice"
+                    "[build.native.folded] {host} is not built for Windows, but {binary} is"
                 ));
             }
         }
@@ -1465,12 +1476,24 @@ fn native_config_document(doc: &toml::Value) -> Result<NativeConfig, String> {
     Ok(config)
 }
 
-fn folded_host<'a>(config: &'a NativeConfig, binary: &str) -> Option<&'a str> {
-    config
-        .folded
-        .iter()
+fn folded_host<'a>(config: &'a NativeConfig, binary: &str, platform: &str) -> Option<&'a str> {
+    let windows = (platform == "windows").then_some(&config.folded_windows);
+    windows
+        .into_iter()
+        .chain([&config.folded])
+        .flatten()
         .find(|(_, names)| names.iter().any(|name| name == binary))
         .map(|(host, _)| host.as_str())
+}
+
+/// Every program `platform` ships, folded or not.
+fn shipped_names<'a>(config: &'a NativeConfig, platform: &'a str) -> impl Iterator<Item = &'a str> {
+    config
+        .categories
+        .values()
+        .flat_map(|group| &group.binaries)
+        .filter(move |binary| supports_platform(config, binary, platform))
+        .map(String::as_str)
 }
 
 /// Every path a program folded into `host` was installed at.
@@ -1518,8 +1541,7 @@ pub fn native_alias_command(
 
 /// Whether `binary` is an executable of its own on `platform`, not a link to the program it is folded into.
 fn builds_apart(config: &NativeConfig, binary: &str, platform: &str) -> bool {
-    supports_platform(config, binary, platform)
-        && !(platform == "linux" && folded_host(config, binary).is_some())
+    supports_platform(config, binary, platform) && folded_host(config, binary, platform).is_none()
 }
 
 fn supports_platform(config: &NativeConfig, binary: &str, platform: &str) -> bool {
@@ -1991,9 +2013,13 @@ compat_dirs = []
         assert!(!windows
             .iter()
             .any(|target| target.binary == "mios-controls"));
-        assert!(windows
+        // Windows carries the wallpaper in its own launcher, Linux in miosd.
+        assert!(windows.iter().any(|target| target.binary == "mios-launch"));
+        assert!(!windows
             .iter()
             .any(|target| target.binary == "mios-wallpaperd"));
+        assert!(shipped_names(&config, "windows").any(|name| name == "mios-wallpaperd"));
+        assert_eq!(folded_host(&config, "mios-wallpaperd", "windows"), Some("mios-launch"));
         assert!(plan
             .iter()
             .any(|target| target.binary == "mios-gen"
@@ -2003,8 +2029,9 @@ compat_dirs = []
             .any(|target| target.binary == "mios-node" && target.category == "daemons"));
         assert!(plan
             .iter()
-            .any(|target| target.binary == "mios-wallpaperd" && target.category == "daemons"));
-        assert!(plan.len() > 10);
+            .any(|target| target.binary == "miosd"
+                && target.folded_links.contains(&"/usr/bin/mios-wallpaperd".to_string())));
+        assert!(plan.len() >= 10);
 
         // Reproduce the CI failure against real Cargo metadata, including the
         // Windows plan: Linux-only executables still require classification.

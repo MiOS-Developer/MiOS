@@ -125,14 +125,22 @@ def _mode(text: str) -> int:
 
 
 def _exec_text(root: str, svc: dict[str, list[str]]) -> str:
-    """Exec* command lines plus the content of each executable they run."""
+    """Exec* command lines plus what each executable they run says: a script's text, or the
+    --help of a tool compiled into miosd, which names the paths it writes."""
     parts: list[str] = []
     for key in ("ExecStartPre", "ExecStart", "ExecStartPost", "ExecReload", "ExecStop"):
         for cmd in svc.get(key, []):
             parts.append(cmd)
             exe = cmd.split()[0].lstrip("-@:+!") if cmd.split() else ""
             local = os.path.join(root, exe.lstrip("/"))
-            if exe.startswith("/") and os.path.isfile(local):
+            if os.path.basename(os.path.realpath(local)) == "miosd":
+                done = subprocess.run([os.path.join(_REPO_ROOT, "tools", "lib", "miosd.sh"),
+                                       os.path.basename(local), "--help"],
+                                      capture_output=True, text=True, timeout=30)
+                if done.returncode == 127:  # no build: the message names the build command
+                    raise unittest.SkipTest(done.stderr.strip())
+                parts.append(done.stdout)
+            elif exe.startswith("/") and os.path.isfile(local):
                 try:
                     with open(local, encoding="utf-8") as fh:
                         parts.append(fh.read())
@@ -254,10 +262,10 @@ class TestUnitHardening(unittest.TestCase):
                 for cmd in svc.get(key, []):
                     exe = cmd.split()[0].lstrip("-@:+!")
                     src = os.path.join(self.root, exe.lstrip("/"))
-                    if exe.startswith("/") and os.path.isfile(src):
+                    if exe.startswith("/") and os.path.lexists(src):
                         dst = os.path.join(tmpdir, exe.lstrip("/"))
                         os.makedirs(os.path.dirname(dst), exist_ok=True)
-                        shutil.copy2(src, dst)
+                        shutil.copy2(src, dst, follow_symlinks=False)
         for sub in (TMPFILES_DIR, SYSUSERS_DIR):
             src = os.path.join(self.root, sub)
             if os.path.isdir(src):

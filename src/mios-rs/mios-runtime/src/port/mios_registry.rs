@@ -353,7 +353,9 @@ impl Registry {
             return Ok(0);
         }
         if !self.file().is_file() {
-            eprintln!("[mios-registry] FAIL: flag on but registry.json absent (run: mios-registry generate)");
+            eprintln!(
+                "[mios-registry] FAIL: flag on but registry.json absent (run: mios-registry generate)"
+            );
             return Ok(1);
         }
         let committed = Json::parse(&read(&self.file())?)?;
@@ -848,7 +850,7 @@ mod tests {
         );
         assert_eq!(
             sent().get("statements").unwrap().dumps(false, true),
-            r#"[{"params": ["k", "global'; delete from person; --"], "sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL"}, {"params": ["x'); DROP TABLE t;--", "global'; delete from person; --", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"], "sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)"}]"#
+            r#"[{"sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL", "params": ["k", "global'; delete from person; --"]}, {"sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)", "params": ["x'); DROP TABLE t;--", "global'; delete from person; --", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"]}]"#
         );
         // Without an embedding the memory is still stored.
         let down = server(500, "{}");
@@ -859,7 +861,7 @@ mod tests {
         );
         assert_eq!(
             sent().dumps(false, true),
-            r#"{"params": ["new", "k"], "sql": "UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;"}"#
+            r#"{"sql": "UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;", "params": ["new", "k"]}"#
         );
         let list = args(&["list", "--scope", "global", "--limit", "5"]);
         assert_eq!(
@@ -868,7 +870,29 @@ mod tests {
         );
         assert_eq!(
             sent().dumps(false, true),
-            r#"{"params": ["global"], "sql": "SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;"}"#
+            r#"{"sql": "SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;", "params": ["global"]}"#
+        );
+    }
+
+    #[test]
+    fn the_agents_login_may_do_what_memory_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let body = format!("cat >> {0}; echo >> {0}; echo '[1]'", log.display());
+        let db = script(dir.path(), &body);
+        for words in [
+            &["add", "x"][..],
+            &["list"],
+            &["update", "--key", "k", "n"],
+            &["forget", "--key", "k"],
+        ] {
+            assert_eq!(remember(&args(words), &db, "http://127.0.0.1:1").0, 0);
+        }
+        let sent = fs::read_to_string(&log).unwrap();
+        let used = ["DELETE", "INSERT", "SELECT", "UPDATE"];
+        assert_eq!(
+            crate::port::mios_backup_pgvector::allowed("mios_agents", &sent),
+            used.map(|verb| format!("{verb} agent_memory"))
         );
     }
 

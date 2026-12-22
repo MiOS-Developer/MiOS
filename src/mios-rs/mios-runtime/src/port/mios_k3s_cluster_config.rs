@@ -183,6 +183,17 @@ fn quorum(eligible: usize, servers: usize) -> usize {
     count.saturating_sub(1 - count % 2)
 }
 
+/// Whether this host already holds embedded-etcd member data: a sitting voter keeps its server role
+/// when the roster shrinks the server count, because turning one of two live voters into an agent
+/// loses quorum instead of avoiding it.
+fn etcd_member(section: &Table) -> bool {
+    let path = section.get("etcd_member_dir").and_then(Value::as_str);
+    path.map(str::trim)
+        .filter(|path| !path.is_empty())
+        .and_then(|path| fs::read_dir(path).ok())
+        .is_some_and(|mut entries| entries.next().is_some())
+}
+
 /// The section as this host must run it: its place in the roster and its disk class decide
 /// whether it may hold etcd.
 fn cluster_section(k3s: &Table) -> Result<Table, String> {
@@ -286,6 +297,9 @@ fn cluster_section(k3s: &Table) -> Result<Table, String> {
     if !voters.contains(&local) {
         if !role.is_empty() && role != "agent" {
             refuse_class()?;
+            if role == "server" && !agents.contains(&local) && etcd_member(&section) {
+                return Ok(section);
+            }
             return Err(format!(
                 "{local} configured as a server, but this fleet of {} machines runs {} server(s): {}",
                 machines.len(),
@@ -554,6 +568,40 @@ mod tests {
     }
 
     #[test]
+    fn a_sitting_voter_keeps_its_server_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        let asked = |fleet: &str, role: &str, storage: &str| {
+            let text = format!(
+                "[k3s]\n{fleet}\nmachine_name = \"b\"\n[k3s.cluster]\nrole = \"{role}\"\n\
+                 etcd_member_dir = \"{}\"\n[k3s.cluster.storage]\n{storage}",
+                member.display()
+            );
+            cluster_section(host(&text)["k3s"].as_table().unwrap())
+        };
+        let two = "machines = [\"a\", \"b\"]";
+        let full = "this fleet of 2 machines runs 1 server(s)";
+        assert!(asked(two, "server", "").unwrap_err().contains(full));
+        fs::create_dir(&member).unwrap();
+        assert!(
+            asked(two, "server", "").unwrap_err().contains(full),
+            "an empty directory"
+        );
+        fs::create_dir(member.join("snap")).unwrap();
+        assert_eq!(
+            asked(two, "server", "").unwrap()["role"].as_str(),
+            Some("server")
+        );
+        // Never a second first server, an agent or a slow disk.
+        assert!(asked(two, "server-init", "").is_err());
+        let agent = "machines = [\"a\", \"b\"]\nagents = [\"b\"]";
+        assert!(asked(agent, "server", "").is_err());
+        let slow = asked(two, "server", "b = \"usb-storage\"").unwrap_err();
+        assert!(slow.contains("refused as a server"), "{slow}");
+        assert_eq!(asked(two, "", "").unwrap()["role"].as_str(), Some("agent"));
+    }
+
+    #[test]
     fn refused_settings() {
         for role in SERVER_ROLES {
             for roster in ["", "machines = [\"a\", \"b\"]\n"] {
@@ -567,23 +615,62 @@ mod tests {
             }
         }
         for (overlay, reason) in [
-            ("[k3s.cluster]\nrole = \"server\"\n[k3s.cluster.storage]\nb = \"ssd\"", "machine_name is not set"),
-            ("[k3s]\nmachines = [\"a\", \"b\"]\nmachine_name = \"b\"\n[k3s.cluster]\nrole = \"server\"", "this fleet of 2 machines runs 1 server(s): a"),
-            ("[k3s]\nmachines = [\"a\"]\nmachine_name = \"a\"", "voter requires"),
+            (
+                "[k3s.cluster]\nrole = \"server\"\n[k3s.cluster.storage]\nb = \"ssd\"",
+                "machine_name is not set",
+            ),
+            (
+                "[k3s]\nmachines = [\"a\", \"b\"]\nmachine_name = \"b\"\n[k3s.cluster]\nrole = \"server\"",
+                "this fleet of 2 machines runs 1 server(s): a",
+            ),
+            (
+                "[k3s]\nmachines = [\"a\"]\nmachine_name = \"a\"",
+                "voter requires",
+            ),
             ("[k3s]\nmachines = [\"a\", \"a\"]", "duplicate machine"),
-            ("[k3s]\nmachines = [\"a\"]\nagents = [\"a\"]", "no eligible server"),
+            (
+                "[k3s]\nmachines = [\"a\"]\nagents = [\"a\"]",
+                "no eligible server",
+            ),
             ("[k3s.cluster]\nservers = 4", "odd positive integer"),
-            ("[k3s.cluster]\nunlisted_storage = \"tape\"", "unlisted_storage"),
+            (
+                "[k3s.cluster]\nunlisted_storage = \"tape\"",
+                "unlisted_storage",
+            ),
             ("[k3s.cluster]\nrole = \"leader\"", "role must be one of"),
             ("[k3s.cluster]\nrole = \"agent\"", "server_url must be"),
-            ("[k3s.cluster]\nrole = \"agent\"\nserver_url = \"http://h:8450\"", "server_url must be"),
-            ("[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://h\"", "server_url must be"),
-            ("[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://:8450\"", "server_url must be"),
-            ("[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://h:99999\"", "server_url must be"),
-            ("[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://[zz]:8450\"", "server_url must be"),
-            ("[k3s.cluster]\nrole = \"server-init\"\ntoken_file = \"x\"", "absolute path"),
-            ("[k3s.cluster]\nrole = \"server-init\"\nflannel_iface = \"wsl-mirrored-node-ip\"", "agent guard"),
-            ("[k3s.cluster]\nrole = \"server-init\"\netcd_snapshot_retention = -1", "non-negative"),
+            (
+                "[k3s.cluster]\nrole = \"agent\"\nserver_url = \"http://h:8450\"",
+                "server_url must be",
+            ),
+            (
+                "[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://h\"",
+                "server_url must be",
+            ),
+            (
+                "[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://:8450\"",
+                "server_url must be",
+            ),
+            (
+                "[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://h:99999\"",
+                "server_url must be",
+            ),
+            (
+                "[k3s.cluster]\nrole = \"agent\"\nserver_url = \"https://[zz]:8450\"",
+                "server_url must be",
+            ),
+            (
+                "[k3s.cluster]\nrole = \"server-init\"\ntoken_file = \"x\"",
+                "absolute path",
+            ),
+            (
+                "[k3s.cluster]\nrole = \"server-init\"\nflannel_iface = \"wsl-mirrored-node-ip\"",
+                "agent guard",
+            ),
+            (
+                "[k3s.cluster]\nrole = \"server-init\"\netcd_snapshot_retention = -1",
+                "non-negative",
+            ),
         ] {
             let text = refusal(overlay);
             assert!(text.contains(reason), "{overlay}: {text}");

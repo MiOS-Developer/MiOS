@@ -695,6 +695,32 @@ not json
     }
 
     #[test]
+    fn the_agents_login_may_do_what_the_commands_do() {
+        let source = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(source.path(), r#"{"short_name":"a","id":"b"}"#).unwrap();
+        let path = source.path().display().to_string();
+        let found = r#"echo '[{"id":7,"app_id":"b"}]'"#;
+        let sent: String = [
+            &["bootstrap", "--source", &path][..],
+            &["alias", "add", "x", "a"],
+            &["alias", "rm", "x"],
+            &["alias", "list"],
+            &["lookup", "x"],
+            &["apps"],
+            &["who"],
+        ]
+        .map(|args| on(found, args).2)
+        .concat();
+        let used = ["DELETE", "INSERT", "SELECT"].map(|verb| {
+            ["alias", "app_install", "person", "resolves_to"].map(|table| format!("{verb} {table}"))
+        });
+        assert_eq!(
+            crate::port::mios_backup_pgvector::allowed("mios_agents", &sent),
+            used.concat()
+        );
+    }
+
+    #[test]
     fn a_limit_holds_while_a_grandchild_keeps_the_pipe() {
         let begun = std::time::Instant::now();
         let argv = ["sh", "-c", "sleep 4 & sleep 4"];

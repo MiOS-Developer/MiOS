@@ -4,7 +4,7 @@
 import json, math, os, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-BENCH = os.path.join(ROOT, "usr/libexec/mios/mios-bench")
+MIOSD_SH = os.path.join(ROOT, "tools/lib/miosd.sh")
 EVAL = os.path.join(ROOT, "usr/share/mios/eval/agent")
 sys.path.insert(0, os.path.join(ROOT, "usr/lib/mios/agent-pipe"))
 from mios_pipe.scheduler import bench as b  # noqa: E402
@@ -16,7 +16,10 @@ def dump(obj, path):
 
 
 def run(*a):
-    return subprocess.run([sys.executable, BENCH, *a], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["bash", MIOSD_SH, "mios-bench", *a], capture_output=True, text=True, timeout=60)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())  # no miosd build; names the build command
+    return r
 
 
 class Estimators(unittest.TestCase):

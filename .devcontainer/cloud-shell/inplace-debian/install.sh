@@ -66,8 +66,8 @@ python3 "$bundle/manage.py" stage
 printf '{}\n' | "$p/env" "$p/native/mios-ai-config" --root "$r" --opencode-stdin > "$p/config/opencode-generated.candidate"
 python3 "$bundle/manage.py" stage
 workbench="$p/ide/code-server-4.139.1-linux-amd64/lib/vscode/out/vs/code/browser/workbench/workbench.html"
-"$p/env" "$p/venv/bin/python" "$r/usr/libexec/mios/mios-vscode-custom-css" patch --target "$workbench" --css "$r/usr/share/mios/themes/code-server-terminal.css"
-"$p/env" "$p/venv/bin/python" "$r/usr/libexec/mios/mios-vscode-custom-css" verify --target "$workbench" --css "$r/usr/share/mios/themes/code-server-terminal.css"
+"$p/env" "$r/tools/lib/miosd.sh" mios-vscode-custom-css patch --target "$workbench" --css "$r/usr/share/mios/themes/code-server-terminal.css"
+"$p/env" "$r/tools/lib/miosd.sh" mios-vscode-custom-css verify --target "$workbench" --css "$r/usr/share/mios/themes/code-server-terminal.css"
 # This no-clobber registration needs permission to write ~/.local/bin, not root.
 python3 "$bundle/manage.py" register
 bash "$bundle/resume.sh"

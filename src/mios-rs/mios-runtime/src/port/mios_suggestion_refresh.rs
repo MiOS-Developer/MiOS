@@ -76,6 +76,15 @@ fn pg(program: &str, sql: &str) -> Vec<String> {
         .collect()
 }
 
+/// What was asked lately, and the open kanban cards.
+fn activity(program: &str) -> [Vec<String>; 2] {
+    [
+        "SELECT summary FROM event WHERE kind = 'refine' ORDER BY ts DESC LIMIT 5;",
+        "SELECT title FROM kanban WHERE status NOT IN ('done', 'completed') ORDER BY ts DESC LIMIT 5;",
+    ]
+    .map(|sql| pg(program, sql))
+}
+
 /// Read-only rows from Open WebUI's database, one object per row.
 fn webui(db: &str, sql: &str) -> Outcome<Vec<Json>> {
     if !Path::new(db).is_file() {
@@ -383,14 +392,7 @@ fn refresh(num: i64, dry_run: bool, limit: Duration) -> i32 {
         Some(failures) => failures.clone(),
     };
     let nudges = read_capped("/var/lib/mios/scratch/agent-nudges.md", 2000);
-    let intents = pg(
-        PG_QUERY,
-        "SELECT summary FROM event WHERE kind = 'refine' ORDER BY ts DESC LIMIT 5;",
-    );
-    let kanban = pg(
-        PG_QUERY,
-        "SELECT title FROM kanban WHERE status NOT IN ('done', 'completed') ORDER BY ts DESC LIMIT 5;",
-    );
+    let [intents, kanban] = activity(PG_QUERY);
     let mut verbs = capabilities(&CATALOG);
     let order = RandomState::new();
     verbs.sort_by_cached_key(|verb| order.hash_one(verb));
@@ -575,6 +577,20 @@ mod tests {
     }
 
     #[test]
+    fn its_login_may_read_what_it_asks_for() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("query");
+        std::fs::write(&tool, "#!/bin/sh\necho \"$1\"\n").unwrap();
+        std::fs::set_permissions(&tool, PermissionsExt::from_mode(0o700)).unwrap();
+        let asked = activity(tool.to_str().unwrap()).concat().join("\n");
+        assert_eq!(
+            crate::port::mios_backup_pgvector::allowed("mios_suggestions", &asked),
+            ["SELECT event", "SELECT kanban"]
+        );
+    }
+
+    #[test]
     fn the_prompt_is_the_one_the_python_wrote() {
         use sha2::{Digest, Sha256};
         let failures = Json::parse(r#"[{"app": "é", "rc": 1}]"#).unwrap();
@@ -656,7 +672,7 @@ mod tests {
         assert!(seen[1].starts_with("/v1/chat/completions  {"));
         assert_eq!(
             seen[2],
-            r#"/api/v1/configs/suggestions Bearer k {"suggestions":[{"content":"Open maps","title":["Open maps",""]}]}"#
+            r#"/api/v1/configs/suggestions Bearer k {"suggestions":[{"title":["Open maps",""],"content":"Open maps"}]}"#
         );
     }
 }

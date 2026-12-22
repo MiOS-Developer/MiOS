@@ -81,6 +81,7 @@ pub mod mios_adguard_firstboot;
 pub mod mios_agy_handoff;
 pub mod mios_ai_capabilities_gen;
 pub mod mios_ai_metadata;
+pub mod mios_apply;
 pub mod mios_asr;
 pub mod mios_attest_server;
 pub mod mios_audio_aec;
@@ -372,6 +373,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_agy_handoff::TOOLS,
     mios_ai_capabilities_gen::TOOLS,
     mios_ai_metadata::TOOLS,
+    mios_apply::TOOLS,
     mios_asr::TOOLS,
     mios_attest_server::TOOLS,
     mios_audio_aec::TOOLS,
