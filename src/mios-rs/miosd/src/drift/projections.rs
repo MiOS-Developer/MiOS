@@ -157,6 +157,11 @@ impl Check for UKICmdlineProjectionCheck {
 }
 
 fn deployment_check(ctx: &DriftCtx, kind: mios_unit_gen::DeploymentKind) -> Verdict {
+    // Not every projector reads the SSOT it is named after, so its absence is
+    // reported here rather than left to each of them.
+    if let Err(error) = super::audit::read(&ctx.root, "usr/share/mios/mios.toml") {
+        return Verdict::Fail(error);
+    }
     match mios_unit_gen::project_deployment(&ctx.root, kind, true, None) {
         Ok(count) => Verdict::Pass(format!("{kind:?}: {count} projection(s) match SSOT")),
         Err(error) => Verdict::Fail(error.to_string()),
@@ -184,318 +189,277 @@ impl Check for CockpitProjectionCheck {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     // Test code: unwrap() is the intended failure mode -- a panic here IS the
     // assertion. Scoped to this module so production unwraps stay lint errors.
     #![allow(clippy::unwrap_used)]
 
+    use super::super::regen::{
+        copy_dir,
+        testkit::{put, text, tree, Edit, Misses, Row},
+    };
     use super::*;
-    use std::path::{Path, PathBuf};
+    use mios_unit_gen::DeploymentKind::{self, *};
+    use std::path::Path;
 
-    fn put(root: &Path, rel: &str, body: &str) {
-        let path = root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
+    const SSOT: &str = "usr/share/mios/mios.toml";
+
+    enum Plant<'a> {
+        /// A hand edit at the end of a file.
+        Append(&'a str, &'a str),
+        /// Replace the first occurrence of a text the file must hold.
+        Swap(&'a str, &'a str, &'a str),
+        Write(&'a str, &'a str),
+        Remove(&'a str),
     }
+    use Plant::*;
 
-    fn run(check: &dyn Check, root: &Path) -> Verdict {
-        check.run(&DriftCtx::new(root.into(), false))
-    }
-
-    fn passes(check: &dyn Check, root: &Path) -> bool {
-        matches!(run(check, root), Verdict::Pass(_))
-    }
-
-    fn fails_with(check: &dyn Check, root: &Path, needle: &str) -> bool {
-        matches!(run(check, root), Verdict::Fail(ref text) if text.contains(needle))
-    }
-
-    /// The checkout this crate was built from: the deployment projections are
-    /// rendered from the real SSOT so the fixture exercises the real schema.
-    fn repo() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-
-    fn copy_tree(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                copy_tree(&entry.path(), &to.join(entry.file_name()));
-            } else {
-                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    impl Plant<'_> {
+        fn apply(&self, root: &Path) {
+            let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+            match *self {
+                Append(rel, tail) => put(root, (rel, Some(&(read(rel) + tail)))),
+                Swap(rel, from, to) => {
+                    let body = read(rel);
+                    assert!(body.contains(from), "{rel} holds no {from:?} to replace");
+                    put(root, (rel, Some(&body.replacen(from, to, 1))));
+                }
+                Write(rel, body) => put(root, (rel, Some(body))),
+                Remove(rel) => put(root, (rel, None)),
             }
         }
     }
 
-    /// A temp root holding the real SSOT plus the inputs the deployment
-    /// renderers read, with every projection of `kinds` freshly rendered.
-    fn deployment_fixture(kinds: &[mios_unit_gen::DeploymentKind]) -> tempfile::TempDir {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = repo();
-        for file in ["usr/share/mios/mios.toml", mios_unit_gen::HA_BACKEND_PRESET] {
-            let to = temp.path().join(file);
-            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-            std::fs::copy(repo.join(file), to).unwrap();
-        }
-        copy_tree(
-            &repo.join("usr/lib/bootc/kargs.d"),
-            &temp.path().join("usr/lib/bootc/kargs.d"),
-        );
-        for kind in kinds {
-            let count = mios_unit_gen::project_deployment(temp.path(), *kind, false, None).unwrap();
-            assert!(count > 0, "{kind:?} rendered no projection to compare");
-        }
-        temp
-    }
-
-    /// Plant drift in one rendered projection: an operator hand-edit. A file
-    /// the generator owns only a marked block of is edited inside that block,
-    /// since text outside it is the operator's and is not drift.
-    fn plant(root: &Path, rel: &str) {
-        const BLOCK: &str = "# MIOS-GEN: HA-BACKEND-PRESET BEGIN\n";
-        let path = root.join(rel);
-        let body = std::fs::read_to_string(&path).unwrap();
-        let body = match body.find(BLOCK) {
-            Some(at) => {
-                let at = at + BLOCK.len();
-                format!(
-                    "{}enable planted-hand-edit.service\n{}",
-                    &body[..at],
-                    &body[at..]
-                )
-            }
-            None => format!("{body}\n# planted hand edit\n"),
+    /// The deployment projections are rendered from the SSOT of the checkout
+    /// this crate was built from, so every row exercises the real schema.
+    #[test]
+    fn deployment_projections_pass_fresh_and_fail_every_plant() {
+        const HAND: &str = "\n# planted hand edit\n";
+        const PRESET_BLOCK: &str = "# MIOS-GEN: HA-BACKEND-PRESET BEGIN\n";
+        const NO_SSOT: &str = "[FAIL] usr/share/mios/mios.toml: OS ERROR";
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |rel: &str| std::fs::read_to_string(repo.join(rel)).unwrap();
+        let stale = |rels: &[&str]| {
+            let lines: Vec<_> = rels
+                .iter()
+                .map(|rel| format!("{rel}: drifted from SSOT"))
+                .collect();
+            format!(
+                "[FAIL] Golden master verification error: {}",
+                lines.join("\n")
+            )
         };
-        std::fs::write(path, body).unwrap();
-    }
+        let gone = |rel: &str| {
+            format!(
+                "[FAIL] Golden master verification error: {rel}: cannot read projection: OS ERROR"
+            )
+        };
+        let dropins = mios_unit_gen::render_blade_dropins(&read(SSOT)).unwrap();
+        let rendered = |part: &str| {
+            let found = dropins.keys().find(|rel| rel.contains(part));
+            found
+                .unwrap_or_else(|| panic!("no rendered {part}"))
+                .as_str()
+        };
+        let dropin = rendered("/dropins/blade-");
+        let role = rendered(".service.d/");
+        let selectors = rendered("k3s-node-selectors.yaml");
+        let rules = rendered("pcs-location-rules.pcs");
+        let probe = "usr/share/mios/dropins/blade-negprobe-cap.conf";
 
-    fn deployment_both_ways(
-        check: &dyn Check,
-        kinds: &[mios_unit_gen::DeploymentKind],
-        planted: &[&str],
-    ) {
-        for rel in planted {
-            let temp = deployment_fixture(kinds);
-            assert!(
-                passes(check, temp.path()),
-                "{}: fresh projection must pass: {:?}",
-                check.id(),
-                run(check, temp.path())
-            );
-            plant(temp.path(), rel);
-            assert!(
-                fails_with(check, temp.path(), rel),
-                "{}: planted drift in {rel} must fail: {:?}",
-                check.id(),
-                run(check, temp.path())
-            );
+        let planted = format!("{PRESET_BLOCK}enable planted-hand-edit.service\n");
+        type Table<'a> = (
+            &'a dyn Check,
+            &'a [DeploymentKind],
+            Vec<(&'a str, Plant<'a>, String)>,
+        );
+        let tables: Vec<Table> = vec![
+            (&BladeDropinsCheck, &[BladeDropins], vec![
+                ("hand edit", Append(dropin, HAND), stale(&[dropin])),
+                ("hand edit of a unit's drop-in", Append(role, HAND), stale(&[role])),
+                ("capability never projected",
+                 Swap(SSOT, "\n[blade.requires]\n", "\n[blade.requires]\nmios-negprobe = [\"negprobe-cap\"]\n"),
+                 format!("{}\n{selectors}: drifted from SSOT\n{rules}: drifted from SSOT", gone(probe))),
+                ("capability that would escape the directory",
+                 Swap(SSOT, "\n[blade.requires]\n", "\n[blade.requires]\nmios-negprobe = [\"../negprobe\"]\n"),
+                 "[FAIL] Golden master verification error: blade.requires.mios-negprobe: unsafe capability \"../negprobe\"".into()),
+                ("SSOT missing", Remove(SSOT), NO_SSOT.into()),
+            ]),
+            (&IPAEnrollProjectionCheck, &[IpaEnroll], vec![
+                ("hand edit", Append(mios_unit_gen::IPA_ENROLL_ENV, "MIOS_IPA_REALM=\"MUTATED.REALM\"\n"), stale(&[mios_unit_gen::IPA_ENROLL_ENV])),
+                ("value changed in place", Swap(mios_unit_gen::IPA_ENROLL_ENV, "\"admin\"", "\"root\""), stale(&[mios_unit_gen::IPA_ENROLL_ENV])),
+                ("SSOT moved on", Swap(SSOT, "realm = \"MIOS.INTERNAL\"", "realm = \"LAB.EXAMPLE\""), stale(&[mios_unit_gen::IPA_ENROLL_ENV])),
+                ("projection missing", Remove(mios_unit_gen::IPA_ENROLL_ENV), gone(mios_unit_gen::IPA_ENROLL_ENV)),
+                ("SSOT missing", Remove(SSOT), NO_SSOT.into()),
+            ]),
+            (&BootcInstallProjectionCheck, &[BootcInstall], vec![
+                ("root filesystem changed", Swap(mios_unit_gen::BOOTC_INSTALL_CONF, "root-fs-type = \"", "root-fs-type = \"mutated-"), stale(&[mios_unit_gen::BOOTC_INSTALL_CONF])),
+                ("hand edit of the install config", Append(mios_unit_gen::BOOTC_INSTALL_CONF, HAND), stale(&[mios_unit_gen::BOOTC_INSTALL_CONF])),
+                ("hand edit of the root partition", Append(mios_unit_gen::REPART_ROOT_CONF, HAND), stale(&[mios_unit_gen::REPART_ROOT_CONF])),
+                ("hand edit of the disk layout", Append(mios_unit_gen::BIB_DISK_YAML, HAND), stale(&[mios_unit_gen::BIB_DISK_YAML])),
+                ("SSOT missing", Remove(SSOT), NO_SSOT.into()),
+            ]),
+            (&UKICmdlineProjectionCheck, &[UkiCmdline], vec![
+                ("hand edit", Append(mios_unit_gen::UKI_CMDLINE, "mutated_bogus_karg=1\n"), stale(&[mios_unit_gen::UKI_CMDLINE])),
+                ("corrupt kargs drop-in", Write("usr/lib/bootc/kargs.d/99-test-corrupt.toml", "kargs = [ unclosed\n"), "[FAIL] Golden master verification error: ROOT/usr/lib/bootc/kargs.d/99-test-corrupt.toml: TOML parse error at line 1, column 11\n  |\n1 | kargs = [ unclosed\n  |           ^\ninvalid array\nexpected `]`\n".into()),
+                ("SSOT missing", Remove(SSOT), NO_SSOT.into()),
+            ]),
+            (&CockpitProjectionCheck, &[Cockpit, HaBackendPreset], vec![
+                ("hand edit", Append(mios_unit_gen::COCKPIT_CONF, "AllowUnencrypted = false\n"), stale(&[mios_unit_gen::COCKPIT_CONF])),
+                ("SSOT moved on", Swap(SSOT, "\nlogin_to = false\n", "\nlogin_to = true\n"), stale(&[mios_unit_gen::COCKPIT_CONF])),
+                ("hand edit inside the preset's generated block",
+                 Swap(mios_unit_gen::HA_BACKEND_PRESET, PRESET_BLOCK, &planted),
+                 stale(&[mios_unit_gen::HA_BACKEND_PRESET])),
+                ("operator text outside the generated block", Append(mios_unit_gen::HA_BACKEND_PRESET, HAND),
+                 "[PASS] Cockpit configuration and HA backend preset match SSOT".into()),
+                ("SSOT missing", Remove(SSOT), NO_SSOT.into()),
+            ]),
+        ];
+
+        let mut inputs = vec![SSOT.to_owned(), mios_unit_gen::HA_BACKEND_PRESET.to_owned()];
+        for entry in std::fs::read_dir(repo.join("usr/lib/bootc/kargs.d")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            inputs.push(format!("usr/lib/bootc/kargs.d/{name}"));
         }
-        // No SSOT at all is could-not-run, never a pass.
-        let empty = tempfile::tempdir().unwrap();
-        assert!(
-            !passes(check, empty.path()),
-            "{}: empty root passed",
-            check.id()
-        );
+        let mut misses = Misses::default();
+        for (check, kinds, rows) in tables {
+            // Render once per check; every row starts from a copy of the result.
+            let bodies: Vec<_> = inputs.iter().map(|rel| (rel, read(rel))).collect();
+            let base: Vec<Edit> = bodies
+                .iter()
+                .map(|(rel, body)| (rel.as_str(), Some(body.as_str())))
+                .collect();
+            let (rendered, ctx) = tree(&base);
+            let mut fresh = String::new();
+            for kind in kinds {
+                let count =
+                    mios_unit_gen::project_deployment(&ctx.root, *kind, false, None).unwrap();
+                assert!(count > 0, "{kind:?} rendered no projection to compare");
+                fresh = format!("[PASS] {kind:?}: {count} projection(s) match SSOT");
+            }
+            if kinds.len() > 1 {
+                fresh = "[PASS] Cockpit configuration and HA backend preset match SSOT".into();
+            }
+            let got = text(&check.run(&ctx), rendered.path());
+            misses.check(&format!("{} / fresh render", check.id()), &got, &fresh);
+            for (name, plant, want) in rows {
+                let (temp, ctx) = tree(&[]);
+                copy_dir(rendered.path(), temp.path()).unwrap();
+                plant.apply(temp.path());
+                let got = text(&check.run(&ctx), temp.path());
+                misses.check(&format!("{} / {name}", check.id()), &got, &want);
+            }
+        }
+        misses.finish();
     }
 
+    /// Stand-ins for the native generator and the phase dispatcher refuse any
+    /// call but the check's own, so a passing row also proves the argv. They
+    /// own the exit status; the real programs' tests own the comparison.
     #[test]
-    fn blade_dropins_pass_fresh_and_fail_planted_drift() {
-        use mios_unit_gen::DeploymentKind::BladeDropins;
-        // Plant drift in the first dropin the real SSOT renders.
-        let ssot = std::fs::read_to_string(repo().join("usr/share/mios/mios.toml")).unwrap();
-        let rendered = mios_unit_gen::render_blade_dropins(&ssot).unwrap();
-        let dropin = rendered
-            .keys()
-            .next()
-            .expect("SSOT renders at least one blade dropin");
-        deployment_both_ways(&BladeDropinsCheck, &[BladeDropins], &[dropin.as_str()]);
-    }
-
-    #[test]
-    fn ipa_enroll_passes_fresh_and_fails_planted_drift() {
-        deployment_both_ways(
-            &IPAEnrollProjectionCheck,
-            &[mios_unit_gen::DeploymentKind::IpaEnroll],
-            &[mios_unit_gen::IPA_ENROLL_ENV],
-        );
-    }
-
-    #[test]
-    fn bootc_install_passes_fresh_and_fails_planted_drift_in_either_file() {
-        deployment_both_ways(
-            &BootcInstallProjectionCheck,
-            &[mios_unit_gen::DeploymentKind::BootcInstall],
-            &[
-                mios_unit_gen::BOOTC_INSTALL_CONF,
-                mios_unit_gen::REPART_ROOT_CONF,
-            ],
-        );
-    }
-
-    #[test]
-    fn uki_cmdline_passes_fresh_and_fails_planted_drift() {
-        deployment_both_ways(
-            &UKICmdlineProjectionCheck,
-            &[mios_unit_gen::DeploymentKind::UkiCmdline],
-            &[mios_unit_gen::UKI_CMDLINE],
-        );
-    }
-
-    #[test]
-    fn cockpit_passes_fresh_and_fails_drift_in_either_projection() {
-        deployment_both_ways(
-            &CockpitProjectionCheck,
-            &[
-                mios_unit_gen::DeploymentKind::Cockpit,
-                mios_unit_gen::DeploymentKind::HaBackendPreset,
-            ],
-            &[
-                mios_unit_gen::COCKPIT_CONF,
-                mios_unit_gen::HA_BACKEND_PRESET,
-            ],
-        );
-    }
-
-    /// A stand-in for the native `mios-gen` at the checkout path the resolver
-    /// prefers for a non-system root. It refuses any call that is not
-    /// `<verb> --root <root> --check`, records that it ran, and reports drift
-    /// when `committed` differs from `rendered` -- the generator's contract.
-    #[cfg(unix)]
-    fn fake_mios_gen(root: &Path, verb: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let rel = "tools/native/target/release/mios-gen";
-        put(
-            root,
-            rel,
-            &format!(
+    fn rendered_projections_pass_fresh_and_fail_planted_drift() {
+        const GEN: &str = "tools/native/target/release/mios-gen";
+        let mut misses = Misses::default();
+        // A host install or an override would answer for the missing generator.
+        let shadowed = Path::new("/usr/bin/mios-gen").exists()
+            || Path::new("/usr/libexec/mios/mios-gen").exists()
+            || std::env::var_os("MIOS_GEN_BIN").is_some()
+            || std::env::var_os("MIOS_NATIVE_BIN_DIR").is_some();
+        for (check, verb, pass, fail) in [
+            (
+                &PodQuadletsCheck as &dyn Check,
+                "pod-quadlets",
+                "Native Quadlet projection matches SSOT",
+                "Native Quadlet check failed",
+            ),
+            (
+                &EgressFirewallCheck,
+                "egress-firewall",
+                "Native egress firewall matches SSOT",
+                "Native egress firewall check failed",
+            ),
+        ] {
+            let stub = format!(
                 "#!/bin/sh\n\
                  if [ \"$#\" -ne 4 ] || [ \"$1\" != '{verb}' ] || [ \"$2\" != --root ] || [ \"$4\" != --check ]; then\n\
                    echo \"unexpected arguments: $*\" >&2; exit 64\n\
                  fi\n\
-                 : > \"$3/.fake-mios-gen-ran\"\n\
                  cmp -s \"$3/rendered\" \"$3/committed\" || {{ echo \"$3/committed drifted\"; exit 1; }}\n"
-            ),
-        );
-        std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[cfg(unix)]
-    fn native_generator_both_ways(check: &dyn Check, verb: &str) {
-        // Without any generator the check cannot run: fail, never pass. (Only
-        // meaningful when no host install shadows the fixture root.)
-        let bare = tempfile::tempdir().unwrap();
-        if !Path::new("/usr/bin/mios-gen").exists()
-            && std::env::var_os("MIOS_GEN_BIN").is_none()
-            && std::env::var_os("MIOS_NATIVE_BIN_DIR").is_none()
-        {
-            assert!(
-                !passes(check, bare.path()),
-                "{}: no generator passed",
-                check.id()
+            );
+            let missing = format!("[FAIL] {verb}: native mios-gen is required; build/install the SSOT release catalog");
+            let pass = format!("[PASS] {pass}");
+            let fail = format!("[FAIL] {fail} (exit status: 1): ROOT/committed drifted ");
+            let rows: [Row; 3] = [
+                ("generator agrees", &[], &pass),
+                (
+                    "generator reports drift",
+                    &[("committed", Some("unit = 2\n"))],
+                    &fail,
+                ),
+                ("generator missing", &[(GEN, None)], &missing),
+            ];
+            misses.run(
+                check,
+                &[
+                    (GEN, Some(&stub)),
+                    ("rendered", Some("unit = 1\n")),
+                    ("committed", Some("unit = 1\n")),
+                ],
+                if shadowed { &rows[..2] } else { &rows },
             );
         }
 
-        let temp = tempfile::tempdir().unwrap();
-        fake_mios_gen(temp.path(), verb);
-        put(temp.path(), "rendered", "unit = 1\n");
-        put(temp.path(), "committed", "unit = 1\n");
-        let verdict = run(check, temp.path());
-        assert!(
-            temp.path().join(".fake-mios-gen-ran").exists(),
-            "{}: the fixture generator was shadowed (MIOS_GEN_BIN / MIOS_NATIVE_BIN_DIR set?): {verdict:?}",
-            check.id()
-        );
-        assert!(
-            matches!(verdict, Verdict::Pass(_)),
-            "{}: {verdict:?}",
-            check.id()
-        );
-        put(temp.path(), "committed", "unit = 2\n");
-        assert!(
-            fails_with(check, temp.path(), "committed drifted"),
-            "{}: planted drift must fail: {:?}",
-            check.id(),
-            run(check, temp.path())
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pod_quadlets_maps_generator_check_exit_both_ways() {
-        native_generator_both_ways(&PodQuadletsCheck, "pod-quadlets");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn egress_firewall_maps_generator_check_exit_both_ways() {
-        native_generator_both_ways(&EgressFirewallCheck, "egress-firewall");
-    }
-
-    /// `regen_and_diff_shell` runs the committed renderer under bash with its
-    /// output pointed at a scratch copy of the committed artifact. The fixture
-    /// renderer emits the kargs SSOT would produce; drift is a hand edit.
-    #[test]
-    fn kargs_projection_passes_fresh_and_fails_planted_drift() {
-        let temp = tempfile::tempdir().unwrap();
-        put(
-            temp.path(),
-            "automation/75-kargs-render.sh",
-            "#!/bin/bash\nset -eu\n[ -f \"$MIOS_TOML\" ]\nprintf 'kargs = [\"quiet\"]\\n' > \"$KARGS_DIR/00-mios.toml\"\n",
-        );
-        put(temp.path(), "usr/share/mios/mios.toml", "[kargs]\n");
-        // No committed artifact: could-not-run.
-        assert!(fails_with(
+        const KARGS: &str = "usr/lib/bootc/kargs.d/00-mios.toml";
+        misses.run(
             &KargsProjectionCheck,
-            temp.path(),
-            "Target artifact missing"
-        ));
-        put(
-            temp.path(),
-            "usr/lib/bootc/kargs.d/00-mios.toml",
-            "kargs = [\"quiet\"]\n",
+            &[
+                ("automation/75-kargs-render.sh", Some("#!/bin/bash\nset -eu\n[ -f \"$MIOS_TOML\" ]\ncp \"$MIOS_ROOT\"/rendered/* \"$KARGS_DIR/\"\n")),
+                (SSOT, Some("[kargs]\n")),
+                ("rendered/00-mios.toml", Some("kargs = [\"quiet\"]\n")),
+                (KARGS, Some("kargs = [\"quiet\"]\n")),
+            ],
+            &[
+                ("fresh", &[], "[PASS] usr/lib/bootc/kargs.d matches the SSOT projection"),
+                ("nothing committed", &[("usr", None), (SSOT, Some("[kargs]\n"))], "[FAIL] Target artifact missing: usr/lib/bootc/kargs.d"),
+                ("hand edit", &[(KARGS, Some("kargs = [\"quiet\", \"planted=1\"]\n"))],
+                 "[FAIL] usr/lib/bootc/kargs.d drifted from mios.toml -- re-run automation/75-kargs-render.sh: 00-mios.toml"),
+                ("projection never committed", &[("rendered/99-mios-kargs.toml", Some("kargs = [\"hugepages=16\"]\n"))],
+                 "[FAIL] usr/lib/bootc/kargs.d drifted from mios.toml -- re-run automation/75-kargs-render.sh: 99-mios-kargs.toml: the renderer produces it, but it is not committed"),
+            ],
         );
-        let verdict = run(&KargsProjectionCheck, temp.path());
-        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
-        put(
-            temp.path(),
-            "usr/lib/bootc/kargs.d/00-mios.toml",
-            "kargs = [\"quiet\", \"planted=1\"]\n",
-        );
-        assert!(
-            fails_with(&KargsProjectionCheck, temp.path(), "00-mios.toml"),
-            "{:?}",
-            run(&KargsProjectionCheck, temp.path())
-        );
-    }
 
-    /// The chrony and NUT renderers are registered build phases dispatched
-    /// through the running miosd (`current_exe() build-phase`). Under the test
-    /// harness current_exe is the test binary, so a clean-render positive
-    /// cannot be fixtured here; the could-not-run negatives can.
-    #[test]
-    fn chrony_and_nut_fail_when_nothing_committed_can_be_compared() {
-        for (check, target) in [
-            (&ChronyProjectionCheck as &dyn Check, "etc/chrony.conf"),
-            (&NutProjectionCheck, "etc/ups/ups.conf"),
+        for (check, phase, out, target, file) in [
+            (
+                &ChronyProjectionCheck as &dyn Check,
+                "42-chrony-render.sh",
+                "$CHRONY_CONF",
+                "etc/chrony.conf",
+                "etc/chrony.conf",
+            ),
+            (
+                &NutProjectionCheck,
+                "43-nut-render.sh",
+                "$UPS_CONF_DIR/ups.conf",
+                "etc/ups",
+                "etc/ups/ups.conf",
+            ),
         ] {
-            let temp = tempfile::tempdir().unwrap();
-            put(temp.path(), "usr/share/mios/mios.toml", "");
-            assert!(
-                fails_with(check, temp.path(), "Target artifact missing"),
-                "{}: {:?}",
-                check.id(),
-                run(check, temp.path())
-            );
-            put(temp.path(), target, "  \n");
-            assert!(
-                fails_with(check, temp.path(), "no non-empty committed projection"),
-                "{}: {:?}",
-                check.id(),
-                run(check, temp.path())
+            let stub = format!("#!/bin/sh\n[ \"$*\" = \"build-phase --root $MIOS_ROOT --phase {phase}\" ] || exit 64\ncp \"$MIOS_ROOT/rendered\" \"{out}\"\n");
+            let leaf = file.rsplit('/').next().unwrap();
+            misses.run(
+                check,
+                &[("stubs/miosd", Some(&stub)), (SSOT, Some("")), ("rendered", Some("server = a\n")), (file, Some("server = a\n"))],
+                &[
+                    ("fresh", &[], &format!("[PASS] {target} matches the SSOT projection")),
+                    ("hand edit", &[(file, Some("server = a\nserver = b\n"))],
+                     &format!("[FAIL] {target} drifted from mios.toml -- re-run {phase}: {leaf}")),
+                    ("nothing committed", &[("etc", None)], &format!("[FAIL] Target artifact missing: {target}")),
+                    ("blank projection", &[(file, Some("  \n"))],
+                     &format!("[FAIL] {target}: no non-empty committed projection file to compare, so drift is unverifiable")),
+                ],
             );
         }
+        misses.finish();
     }
 }
