@@ -23071,6 +23071,9 @@ WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
 Delegate = "yes"
+# One k3s per host: a pod restart starts this unit; skip it while native k3s.service is up or
+# starting instead of running a second k3s on the same data folder and port.
+ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
 # [k3s.cluster] -> config.yaml.d drop-in (init or join the one cluster), before k3s reads it.
 ExecStartPre = "/usr/libexec/mios/mios-k3s-cluster-config"
 Restart = "always"
@@ -32960,7 +32963,6 @@ Documentation = 'https://k3s.io'
 Wants = 'network-online.target mios-k3s-cluster-config.service'
 comment_1 = "# The container uses the same data folder and port. Without After=, systemd starts this\n# while the container is still stopping."
 After = 'network-online.target mios-k3s.service mios-k3s-cluster-config.service'
-Conflicts = 'mios-k3s.service'
 comment_2 = '# [k3s.cluster].role = "agent" runs k3s-agent.service instead.'
 ConditionMemory = '>=8G'
 ConditionPathExists = '!/etc/rancher/k3s/mios-agent-role'
@@ -32979,6 +32981,8 @@ TasksMax = 'infinity'
 TimeoutStartSec = '0'
 Restart = 'always'
 RestartSec = '5s'
+comment_4 = "# One k3s per host: skip while the container copy (mios-k3s.service) is up or starting.\n# Not Conflicts=: a mios-system pod restart (podman auto-update) queues mios-k3s.service,\n# and Conflicts= stops this unit in that transaction even when mios-k3s is then skipped\n# by a condition (Dec 21: the PS5 voter stopped that way and the cluster lost quorum)."
+ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState mios-k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
 ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
 comment_3 = "# Binary lives at /usr/bin/k3s (immutable image surface, installed by\n# automation/36-ceph-k3s.sh). /usr/local/bin -> /var/usrlocal/bin on\n# bootc/FCOS layouts and is mutable per-host; /usr/bin keeps the unit\n# pinned to the image's authoritative copy."
 ExecStart = '/usr/bin/k3s server --disable traefik --write-kubeconfig-mode 644 --https-listen-port=${MIOS_PORTS_K3S_API}'

@@ -185,10 +185,37 @@ class BladePortWiring(unittest.TestCase):
                    if p.is_file() or p.is_symlink()}
         self.assertEqual(shipped, {"README.md", "generated/tailscale/README.md"})
         native = self.units["k3s.service"]["Unit"]
-        self.assertEqual(native["Conflicts"], "mios-k3s.service")
         self.assertIn("mios-k3s.service", native["After"].split())  # one stops before the other starts
         role = self.units["mios-k3s-master.target"]["Unit"]
         self.assertEqual((role["Requires"], role["Wants"]), ("multi-user.target", "mios-k3s.service"))
+
+    def test_one_k3s_per_host_without_conflicts(self):
+        """A mios-system pod restart (podman auto-update) queues mios-k3s.service. With
+        Conflicts=mios-k3s.service that transaction stopped native k3s.service even though
+        mios-k3s was then skipped by a condition (Dec 21: the PS5 voter, quorum lost). Each copy
+        now skips itself with ExecCondition while the other is up or starting."""
+        native = self.units["k3s.service"]
+        self.assertNotIn("Conflicts", native["Unit"], "Conflicts= stops native k3s on a pod restart")
+        unit_file = (ROOT / "usr/lib/systemd/system/k3s.service").read_text()
+        self.assertNotIn("Conflicts=mios-k3s.service", unit_file)
+        pairs = ((native["Service"]["ExecCondition"], "mios-k3s.service"),
+                 (self.containers["mios-k3s"]["Service"]["ExecCondition"], "k3s.service"))
+        self.assertIn("ExecCondition=" + pairs[0][0], unit_file, "unit file matches the SSOT")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "systemctl"
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$FAKE_STATE"\n')
+            fake.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+            for command, other in pairs:
+                self.assertIn(f"ActiveState {other}", command)
+                # systemd turns $$ into $ before running it
+                argv = ["/bin/sh", "-c", command.split("-c ", 1)[1].strip("'").replace("$$", "$")]
+                for state, runs in (("inactive", True), ("failed", True), ("active", False),
+                                    ("activating", False), ("reloading", False), ("deactivating", False)):
+                    with self.subTest(other=other, state=state):
+                        rc = subprocess.run(argv, env=dict(env, FAKE_STATE=state)).returncode
+                        self.assertEqual(rc == 0, runs, f"{other} {state}: rc {rc}")
+                        self.assertIn(rc, (0, 1), "1-254 skips the unit; 255 or a signal fails it")
 
     # Quadlet refuses the whole unit for one key it does not know, so a typo here
     # is a service that does not exist. podman-container.unit(5), as the SSOT uses it.
