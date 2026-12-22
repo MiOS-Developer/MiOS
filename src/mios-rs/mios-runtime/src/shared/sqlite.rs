@@ -164,8 +164,7 @@ fn rows(db: &Connection, script: &str) -> Outcome<Vec<Json>> {
     let mut found = Vec::new();
     let mut batch = Batch::new(db, script);
     while let Some(mut statement) = batch.next().map_err(said)? {
-        let names: Vec<_> =
-            (statement.column_names().iter().map(|name| name.to_string())).collect();
+        let names: Vec<_> = (statement.column_names().map(|name| name.to_string())).collect();
         let mut rows = statement.raw_query();
         while let Some(row) = rows.next().map_err(said)? {
             let cell = |(i, name): (usize, &String)| Ok((name.clone(), json(row.get_ref(i)?)));
