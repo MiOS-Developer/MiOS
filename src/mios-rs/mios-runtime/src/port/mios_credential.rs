@@ -1,7 +1,10 @@
 // AI-hint: The mios-credential command: prints account names, public settings and password hashes from the layered mios.toml, writes the Windows answer-file JSON, and reconciles every admin surface to the operator's credential.
 // AI-related: usr/libexec/mios/mios-credential, src/mios-rs/mios-runtime/src/shared/mios_credentials.rs, usr/lib/systemd/system/mios-credential-apply.service, automation/11-user.sh, usr/libexec/mios/forge-firstboot.sh
 use crate::{
-    shared::mios_credentials::{self as mc, CredentialError, Res},
+    shared::{
+        mios_credentials::{self as mc, CredentialError, Res},
+        mios_sign_in as second,
+    },
     support::{at, float_repr, standard_flags},
 };
 use mios_resolver::{atomic_write, emit, layers, merge, runtime};
@@ -34,7 +37,10 @@ const DOC: &str = r#"mios-credential -- fail-closed credential reads from the la
   mios-credential apply [--check] [--verify] [--wait] [--bootstrap] [--no-restart] (--all | SURFACE...)
                                       first merge the Portal's queued credential saves into the
                                       operator tier, then reconcile portal|forge|code_server|ttyd|
-                                      owui|shadow to the operator credential, and ssh (the login's
+                                      owui|shadow to the operator credential, second_factor (the one
+                                      code app of all machines from the shared login database into
+                                      PAM's root-only code files; nothing while [security.sign_in]
+                                      mode is "off"), and ssh (the login's
                                       authorized_keys managed block) to the operator tier's
                                       [auth].existing_ssh_key; --all = [security.
                                       credential_apply].surfaces; --check reports drift (exit 1)
@@ -43,6 +49,11 @@ const DOC: &str = r#"mios-credential -- fail-closed credential reads from the la
                                       [services.forge].ready_timeout_s; --bootstrap also creates
                                       [services.forge].initial_repo; --no-restart preserves active
                                       sessions and reports pending activation (also safe in ExecStartPre)
+  mios-credential sign-in check|render [--root DIR] [--check] [--sources DIR]
+                                      build the PAM second factor of [security.sign_in]
+                                      (the substack mios-second-factor, the listed services, the
+                                      root-only TOTP files); `check` only reads the settings.
+                                      Vendor default mode "off": every stack stays as it is
   mios-credential show code_server [--reveal]
                                       root only: the IDE's login name and where its secret comes
                                       from (the operator's mios.html login, or a login generated
@@ -89,6 +100,7 @@ fn command(args: &[String]) -> Res<i32> {
         [] => say(DOC).map(|_| 2),
         ["-h" | "--help", ..] => say(DOC),
         ["identity", ref rest @ ..] => identity(rest),
+        ["sign-in", ref rest @ ..] => sign_in(rest),
         ["get", ref rest @ ..] => {
             let [name] = rest else {
                 return misuse("usage: mios-credential get TABLE.KEY");
@@ -309,6 +321,82 @@ fn apply(args: &[&str]) -> Res<i32> {
     mc::apply(&surfaces, &operator, options, &log)
 }
 
+const SIGN_IN_USAGE: &str = r#"mios-credential sign-in check                       are the settings of [security.sign_in] buildable?
+mios-credential sign-in render [--root DIR] [--check] [--sources DIR]
+                                        build the stacks under DIR (default /). --check writes nothing and
+                                        exits 1 when something would change. --sources: where package PAM
+                                        files are read from when DIR has none (a build root).
+Switching a machine to mode "on" is the owner's step: keep an SSH session open, render, test a sign-in."#;
+
+fn sign_in(args: &[&str]) -> Res<i32> {
+    let (render, mut rest) = match args {
+        ["check", ..] => (false, &[][..]),
+        ["render", rest @ ..] => (true, rest),
+        _ => return misuse(SIGN_IN_USAGE),
+    };
+    let (mut root, mut sources, mut check) = (Path::new("/"), None, false);
+    while !rest.is_empty() {
+        rest = match rest {
+            ["--check", rest @ ..] => {
+                check = true;
+                rest
+            }
+            ["--root", dir, rest @ ..] => {
+                root = Path::new(*dir);
+                rest
+            }
+            ["--sources", dir, rest @ ..] => {
+                sources = (!dir.is_empty()).then(|| Path::new(*dir));
+                rest
+            }
+            _ => return misuse(SIGN_IN_USAGE),
+        };
+    }
+    let refused = |text: String, status: i32| {
+        misuse(&format!("mios-credential sign-in: {text}")).map(|_| status)
+    };
+    // No person's tier ever switches a sign-in.
+    let data = match mc::base_view() {
+        Ok(data) => data,
+        Err(why) => {
+            return refused(
+                format!("the settings do not load ({why}); nothing was changed"),
+                3,
+            )
+        }
+    };
+    let done = if render {
+        let host = second::is_machine(root);
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if !check && host && unsafe { libc::geteuid() } != 0 {
+            return refused("rendering the machine's own stacks needs root".into(), 4);
+        }
+        let store = Path::new(second::STORE_DIR);
+        let log = |text: &str| {
+            let _ = writeln!(std::io::stderr(), "[mios-credential sign-in] {text}");
+        };
+        second::render(&data, root, host, check, store, sources, &log)
+            .map(|drift| i32::from(check && drift))
+    } else {
+        second::settings(&data).and_then(|s| {
+            let (services, methods) = (s.services.join(", "), s.methods.join(", "));
+            say(&format!("mode {}; services {services}; methods {methods}", s.mode))?;
+            let own = second::own_logins(&data);
+            if s.mode != "off" && !own.is_empty() {
+                say(&format!(
+                    "without a second factor from the tailnet (their own login takes the password alone): {}",
+                    own.join(", ")
+                ))?;
+            }
+            Ok(0)
+        })
+    };
+    match done {
+        Err(CredentialError::Refused(why)) => refused(why, 3),
+        done => done,
+    }
+}
+
 fn show(args: &[&str]) -> Res<i32> {
     let (surface, reveal) = match args {
         [surface] => (surface, false),
@@ -363,6 +451,9 @@ mod tests {
             (2, "apply --bad shadow"),
             (2, "apply nope"),
             (2, "show"),
+            (2, "sign-in"),
+            (2, "sign-in render --root"),
+            (3, "sign-in check"),
             (2, "show forge"),
             (2, "show code_server --x"),
             (3, "username"),

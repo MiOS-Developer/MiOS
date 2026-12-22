@@ -704,4 +704,70 @@ esac
             assert_eq!(parse(line).err(), status, "{line}");
         }
     }
+
+    fn lab() -> (tempfile::TempDir, Engine, Vec<toml::Value>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        // Written by a child, so no other test thread's fork holds it open for writing when it runs.
+        let copy = [
+            "sh",
+            "-c",
+            "cat > \"$0\"; chmod 755 \"$0\"",
+            &path("cryptsetup"),
+        ];
+        run(&copy, Some(FAKE.as_bytes()), None).unwrap();
+        fs::write(path("slot.0"), "old\n").unwrap();
+        fs::write(path("key"), "old\n").unwrap();
+        let entry = format!("device = '/dev/osd0'\nkeyfile = '{}'", path("key"));
+        let engine = Engine {
+            cryptsetup: path("cryptsetup"),
+            backup_dir: path("headers"),
+            audit_log: path("log/audit.log"),
+        };
+        let devices = vec![toml::from_str(&entry).unwrap()];
+        (dir, engine, devices)
+    }
+
+    #[test]
+    fn from_test_sec() {
+        let (dir, engine, _) = lab();
+        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let done = engine
+            .rotate("/dev/a", "old", Some("chosen".into()))
+            .unwrap();
+        assert_eq!((done.old_slot, done.new_slot), (0, 1));
+        assert_eq!(fs::read_to_string(path("slot.1")).unwrap(), "chosen\n");
+        assert_eq!(
+            Path::new(&done.backup).parent(),
+            Some(dir.path().join("headers").as_path())
+        );
+        assert!(Path::new(&done.backup).exists());
+        for key in ["post_verify_new_unlocks", "post_verify_old_revoked"] {
+            let row = done.rows.iter().find(|row| row.0 == key).unwrap();
+            assert_eq!(row.1, Json::Bool(true), "{key}");
+        }
+        // A header goes back from the file it was saved to, and only from one that is there.
+        let saved = path("saved/a.bak");
+        assert!(engine.restore("/dev/a", &saved).is_err());
+        engine.backup("/dev/a", &saved).unwrap();
+        assert!(Path::new(&saved).exists());
+        engine.restore("/dev/a", &saved).unwrap();
+        let argv = fs::read_to_string(path("argv")).unwrap();
+        let asked: Vec<_> = argv
+            .lines()
+            .filter(|line| line.starts_with("luksHeader"))
+            .collect();
+        let [first, save, restore] = asked[..] else {
+            panic!("{argv}")
+        };
+        assert!(first.starts_with("luksHeaderBackup /dev/a "));
+        assert_eq!(
+            save,
+            format!("luksHeaderBackup /dev/a --header-backup-file {saved}")
+        );
+        assert_eq!(
+            restore,
+            format!("luksHeaderRestore /dev/a --header-backup-file {saved} -q")
+        );
+    }
 }

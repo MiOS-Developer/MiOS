@@ -93,7 +93,11 @@ fn main(_: &[String]) -> i32 {
     }
     let done = fs::read_to_string(SOURCE)
         .map_err(Into::into)
-        .and_then(|content| install(&through_any_client, &content, targets));
+        .and_then(|content| {
+            install(&through_any_client, &content, || {
+                targets(|name| Ok(runtime::require(name)?))
+            })
+        });
     match done {
         Ok(lines) => {
             lines.iter().for_each(|line| log(line));
@@ -115,10 +119,10 @@ fn log(line: &str) {
 }
 
 /// The model row the web UI serves, its backend, and the names earlier releases used.
-fn targets() -> Outcome<Vec<String>> {
+fn targets(setting: impl Fn(&str) -> Outcome<String>) -> Outcome<Vec<String>> {
     let mut ids = vec![
-        runtime::require("MIOS_OWUI_MODEL_ID")?,
-        runtime::require("MIOS_AI_AGENT_MODEL")?,
+        setting("MIOS_OWUI_MODEL_ID")?,
+        setting("MIOS_AI_AGENT_MODEL")?,
     ];
     ids.extend(["mios-agent", "MiOS-Agent", "mios_agent.mios-agent"].map(String::from));
     Ok(unique(ids))
@@ -401,5 +405,57 @@ CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, m
             "296338bc12444dfe3157a0a74ce1dca40d8c990570f85ebb5d59426658c39d1e"
         );
         assert_eq!(Json::parse(META).unwrap().dumps(false, true), META);
+    }
+
+    fn with_database(tables: &str, check: impl FnOnce(Sql)) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webui.db");
+        let argv = ["python3", "-c", PYTHON_SHELL, path.to_str().unwrap()];
+        let sql = |script: &str| query(&argv, script).unwrap();
+        sql(tables).unwrap();
+        check(&sql);
+    }
+
+    #[test]
+    fn it_joins_the_current_and_legacy_rows_and_keeps_the_rest() {
+        let configured = || {
+            targets(|name| {
+                let id = match name {
+                    "MIOS_OWUI_MODEL_ID" => "mios-ai",
+                    "MIOS_AI_AGENT_MODEL" => "MiOS AI",
+                    _ => return Err(name.into()),
+                };
+                Ok(id.into())
+            })
+        };
+        let known = [
+            "mios-ai",
+            "MiOS AI",
+            "mios-agent",
+            "MiOS-Agent",
+            "mios_agent.mios-agent",
+        ];
+        assert_eq!(configured().unwrap(), known);
+        assert_eq!(targets(|_| Ok("mios-agent".into())).unwrap(), known[2..]);
+        assert!(targets(|name| Err(name.into())).is_err());
+        with_database(&TABLES["DROP TABLE tool;\n".len()..], |sql| {
+            let meta = |tools| {
+                format!(
+                    r#"{{"custom": 42, "knowledge": [{{"id": "private-collection"}}], "toolIds": [{tools}]}}"#
+                )
+            };
+            let old = meta(r#""custom-tool""#);
+            sql(&format!("ALTER TABLE model ADD COLUMN params;\nINSERT INTO model VALUES ('mios-ai','{old}',1,'p'), ('MiOS AI','{old}',1,'p'), ('unrelated','{old}',1,'p');\n")).unwrap();
+            for _ in 0..2 {
+                install(sql, "v1", configured).unwrap();
+            }
+            let new = meta(r#""custom-tool", "mios_computer_use""#);
+            assert_eq!(
+                sql("SELECT meta FROM model ORDER BY rowid;\n").unwrap(),
+                [new.as_str(), &new, &old]
+            );
+            let params = sql("SELECT params FROM model;\n").unwrap();
+            assert_eq!(params, ["p", "p", "p"]);
+        });
     }
 }

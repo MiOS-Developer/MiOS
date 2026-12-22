@@ -85,7 +85,7 @@ fn install_local_tools() -> i32 {
             &fs::read_to_string(SOURCE)?
                 .replace("\r\n", "\n")
                 .replace('\r', "\n"),
-            &targets()?,
+            &targets(|name| Ok(runtime::require(name)?))?,
             &config()?,
         )
     };
@@ -96,10 +96,10 @@ fn install_local_tools() -> i32 {
 }
 
 /// The model row the web UI serves, its backend, and the names earlier releases used.
-fn targets() -> Outcome<Vec<String>> {
+fn targets(setting: impl Fn(&str) -> Outcome<String>) -> Outcome<Vec<String>> {
     let mut ids = vec![
-        runtime::require("MIOS_OWUI_MODEL_ID")?,
-        runtime::require("MIOS_AI_AGENT_MODEL")?,
+        setting("MIOS_OWUI_MODEL_ID")?,
+        setting("MIOS_AI_AGENT_MODEL")?,
     ];
     ids.extend(["mios-agent", "MiOS-Agent", "mios_agent.mios-agent"].map(String::from));
     Ok(unique(ids))
@@ -1415,5 +1415,770 @@ INSERT INTO model VALUES ('mios-ai','{"b": "é", "tool_ids": ["x", "x"]}',1), ('
         let servers = "GET /api/v1/configs/tool_servers";
         let model = "GET /api/v1/models/model?id=mios-ai";
         assert_eq!(worker.join().unwrap(), [servers, model, servers, servers]);
+    }
+
+    /// The program against a loopback Open WebUI and agent-pipe, then the plans it makes and the catalogue it ships.
+    #[test]
+    fn from_test_owui_native_mcp() {
+        use serde_json::{json, Value as Data};
+        use std::sync::{Arc, Mutex};
+        if let Ok(args) = std::env::var("OWUI_TEST_ARGS") {
+            println!("\n=");
+            let args: Vec<_> = args.split_whitespace().map(String::from).collect();
+            std::process::exit(super::main(&args));
+        }
+        const SIGNIN: &str = "/api/v1/auths/signin";
+        const RESPONSES: &str = "/v1/responses";
+        const PROVIDERS: &str = "/openai/config";
+        const PROVIDERS_UPDATE: &str = "/openai/config/update";
+        const SERVERS: &str = "/api/v1/configs/tool_servers";
+        const MODEL: &str = "/api/v1/models/model?id=mios-ai";
+        const MODEL_UPDATE: &str = "/api/v1/models/model/update";
+        const SPECS: &str = "/api/v1/tools/id/server%3Amcp%3Amios_native/specs";
+        const MCP: &str = "http://127.0.0.1:8770/mcp";
+        const SETTINGS: &str = r#"
+identity = { username = "fixture", email = "fixture@example.invalid", default_password = "fixture-private-password" }
+security.operator_tier = { values = [], toggles = [] }
+[owui]
+api_type = "responses"
+[owui.native_mcp]
+enabled = true
+id = "mios_native"
+name = "MiOS Native Systems"
+description = "Native tools"
+url = "set"
+"#;
+        let unmanaged = SETTINGS.split("api_type").next().unwrap();
+        let model = json!({
+            "id": "mios-ai", "name": "MiOS AI", "base_model_id": "mios-agent",
+            "meta": {"toolIds": ["mios_verbs", "mios_computer_use"], "knowledge": [{"id": "private-doc"}],
+                "capabilities": {"vision": true}, "custom": {"retain": true}},
+            "params": {"function_calling": "native", "tool_approval_mode": "auto", "system": "operator prompt"},
+            "is_active": true, "access_grants": [{"principal_id": "owner", "permission": "write"}], "updated_at": 123,
+        });
+        let changed = |from: &Data, changes: Data| {
+            let mut to = from.clone();
+            for (key, value) in changes.as_object().unwrap() {
+                to[key] = value.clone();
+            }
+            to
+        };
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let own = base.replace("127.0.0.1", "host.containers.internal") + "/v1/";
+        let providers = json!({
+            "ENABLE_OPENAI_API": true,
+            "OPENAI_API_BASE_URLS": ["https://peer.example/v1", own],
+            "OPENAI_API_KEYS": ["fixture-peer-private", "fixture-native-private"],
+            "OPENAI_API_CONFIGS": {
+                "0": {"api_type": "chat_completions", "prefix_id": "peer", "custom": {"keep": true}},
+                "1": {"enable": true, "tags": ["local"], "model_ids": ["mios-ai"], "headers": {"X-Operator": "retained"}}},
+        });
+        // `next` holds one-time answers to a GET: path, status, body.
+        let fresh = json!({
+            "seen": [], "next": [], "role": "admin", "keeps": true, "providers": providers, "model": model,
+            "probe": [400, {"error": {"type": "invalid_request_error", "param": "input"}}],
+            "connections": [], "specs": [{"name": "mios_tmux_session_open"}],
+        });
+        let state = Arc::new(Mutex::new(fresh.clone()));
+        let ui = Arc::clone(&state);
+        std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let form: Data = serde_json::from_str(&body).unwrap_or_default();
+                let (seen, path) = (request.headers().iter(), request.url().to_owned());
+                let token = seen
+                    .filter(|header| header.field.equiv("Authorization"))
+                    .map(|header| header.value.to_string())
+                    .collect::<String>();
+                let mut ui = ui.lock().unwrap();
+                let call = format!("{} {path}", request.method());
+                ui["seen"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!([call, token, form]));
+                let next = ui["next"].as_array_mut().unwrap();
+                let once = next
+                    .iter()
+                    .position(|row| form.is_null() && row[0] == *path);
+                let reply = if let Some(index) = once {
+                    let row = next.remove(index);
+                    json!([row[1], row[2]])
+                } else {
+                    match path.as_str() {
+                        SIGNIN => {
+                            json!([200, {"role": ui["role"], "token": "private-token", "id": "operator-id"}])
+                        }
+                        RESPONSES => ui["probe"].clone(),
+                        PROVIDERS | PROVIDERS_UPDATE => {
+                            if !form.is_null() && ui["keeps"] == true {
+                                ui["providers"] = form;
+                            }
+                            json!([200, ui["providers"]])
+                        }
+                        SERVERS => {
+                            if let Some(rows) = form["TOOL_SERVER_CONNECTIONS"].as_array() {
+                                // The server adds its optional fields.
+                                let rows = rows.iter().map(|row| match row.get("headers") {
+                                    None => changed(row, json!({"headers": null})),
+                                    Some(_) => row.clone(),
+                                });
+                                ui["connections"] = rows.collect();
+                            }
+                            json!([200, {"TOOL_SERVER_CONNECTIONS": ui["connections"]}])
+                        }
+                        SPECS => json!([200, {"specs": ui["specs"]}]),
+                        MODEL => json!([200, ui["model"]]),
+                        MODEL_UPDATE => {
+                            ui["model"] = changed(&ui["model"], form);
+                            json!([200, ui["model"]])
+                        }
+                        _ => json!([404, {}]),
+                    }
+                };
+                drop(ui);
+                let status = reply[0].as_u64().unwrap() as u16;
+                let reply = tiny_http::Response::from_string(reply[1].to_string());
+                request.respond(reply.with_status_code(status)).unwrap();
+            }
+        });
+
+        // The exit code and what was printed, in a directory that stands for the root the credentials are read from. No
+        // program is on PATH, so none can reach a real database.
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("usr/share/mios/mios.toml");
+        let getent = root.path().join("bin/getent");
+        for path in [&file, &getent] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        let account = format!("fixture:x:1000:1000::{}:/bin/sh", root.path().display());
+        fs::write(&getent, format!("#!/bin/sh\necho '{account}'\n")).unwrap();
+        fs::set_permissions(&getent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let program = |args: &str, settings: &str, mcp: &str| {
+            fs::write(&file, settings).unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let layers = [
+                "VENDOR_TOML_D",
+                "HOST_TOML",
+                "HOST_TOML_D",
+                "USER_TOML",
+                "USER_TOML_D",
+            ]
+            .map(|name| (format!("MIOS_{name}"), root.path().join("absent")));
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    &format!("{module}::from_test_owui_native_mcp"),
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .envs(layers)
+                .current_dir(&root)
+                .env("PATH", "")
+                .env("OWUI_TEST_ARGS", args)
+                .env("MIOS_VENDOR_TOML", &file)
+                .env("MIOS_AI_ENDPOINT", format!("{base}/v1"))
+                .env("MIOS_URLS_OPEN_WEBUI", &base)
+                .env("MIOS_OWUI_MODEL_ID", "mios-ai")
+                .env("MIOS_OWUI_NATIVE_MCP_URL", mcp)
+                .output()
+                .unwrap();
+            let said = String::from_utf8(done.stdout).unwrap();
+            let errors = String::from_utf8(done.stderr).unwrap();
+            assert!(
+                !format!("{said}{errors}").contains("fixture-private"),
+                "{args}: {said}{errors}"
+            );
+            let said = said.split_once("\n=\n").unwrap().1.to_owned();
+            (done.status.code().unwrap(), said)
+        };
+        let set = |changes: Data| *state.lock().unwrap() = changed(&fresh, changes);
+        let get = |key: &str| state.lock().unwrap()[key].clone();
+        let calls = || -> Vec<String> {
+            let seen = get("seen");
+            let seen = seen.as_array().unwrap().iter();
+            seen.map(|call| call[0].as_str().unwrap().into()).collect()
+        };
+        let read = |paths: &[&str]| -> Vec<String> {
+            let signin = [format!("POST {SIGNIN}")].into_iter();
+            signin
+                .chain(paths.iter().map(|path| {
+                    if path.contains(' ') {
+                        path.to_string()
+                    } else {
+                        format!("GET {path}")
+                    }
+                }))
+                .collect()
+        };
+        let posts = |path: &str| format!("POST {path}");
+        let (probe, update) = (posts(RESPONSES), posts(PROVIDERS_UPDATE));
+
+        // Refused before anything is asked of the web UI.
+        let mcp_only = "--native-mcp-only";
+        for endpoint in [
+            "https://127.0.0.1:8770/mcp",
+            "http://example.com:8770/mcp",
+            "http://u:p@127.0.0.1:8770/mcp",
+            "http://127.0.0.1:8770/other",
+            "http://127.0.0.1/mcp",
+            "http://127.0.0.1:8770/mcp?key=secret",
+        ] {
+            let (code, said) = program(mcp_only, SETTINGS, endpoint);
+            assert_eq!(code, 1, "{endpoint}: {said}");
+            assert!(
+                said.contains("must use its loopback HTTP endpoint"),
+                "{endpoint}: {said}"
+            );
+        }
+        let kind = "must be responses or chat_completions";
+        for (args, from, to, why) in [
+            (
+                mcp_only,
+                r#""mios_native""#,
+                r#""bad:name""#,
+                "provider-safe identifier",
+            ),
+            (mcp_only, "true", r#""true""#, "must be a boolean"),
+            (mcp_only, r#""MiOS Native Systems""#, r#""""#, "incomplete"),
+            (mcp_only, "url = \"set\"\n", "", "incomplete"),
+            ("--provider-only", r#""responses""#, "true", kind),
+            ("--provider-only", r#""responses""#, r#""streaming""#, kind),
+            (
+                "--provider-only",
+                r#""responses""#,
+                r#""fixture-private-credential""#,
+                kind,
+            ),
+            ("--provider-only", r#""responses""#, "[]", kind),
+            ("--provider-only", r#""responses""#, "{}", kind),
+            (
+                "--provider-only",
+                "fixture-private-password",
+                "__random__",
+                "credential unavailable",
+            ),
+        ] {
+            let (code, said) = program(args, &SETTINGS.replace(from, to), MCP);
+            assert_eq!(code, 1, "{from} -> {to}: {said}");
+            assert!(said.contains(why), "{from} -> {to}: {said}");
+        }
+        // Unmanaged: nothing to do, and nobody is signed in.
+        let (provider, native) = (
+            "provider API type is unmanaged",
+            "native MCP connection is unmanaged",
+        );
+        for (label, args, more, lines) in [
+            ("no provider type", "--provider-only", "", &[provider][..]),
+            (
+                "another setting",
+                "--provider-only",
+                "model_id = 'mios-ai'",
+                &[provider],
+            ),
+            ("no connection", mcp_only, "", &[native]),
+            (
+                "an empty connection",
+                mcp_only,
+                "native_mcp = {}",
+                &[native],
+            ),
+            (
+                "a disabled connection",
+                mcp_only,
+                "native_mcp.enabled = false",
+                &[native],
+            ),
+            (
+                "a regular install",
+                "",
+                "",
+                &["webui.db not present", provider, native],
+            ),
+        ] {
+            let (code, said) = program(args, &format!("{unmanaged}{more}\n"), MCP);
+            assert_eq!(
+                (code, said.lines().count()),
+                (0, lines.len()),
+                "{label}: {said}"
+            );
+            assert!(
+                said.lines()
+                    .zip(lines)
+                    .all(|(line, want)| line.contains(want)),
+                "{label}: {said}"
+            );
+        }
+        assert_eq!(
+            calls(),
+            [""; 0],
+            "a refused or unmanaged setting never authenticates"
+        );
+
+        // Plans write nothing.
+        let (code, said) = program("--provider-plan", SETTINGS, MCP);
+        assert_eq!((code, calls()), (0, read(&[PROVIDERS])), "{said}");
+        assert_eq!(
+            get("seen")[1],
+            json!([format!("GET {PROVIDERS}"), "Bearer private-token", null])
+        );
+        let receipt = |changed: bool, verified: bool| json!({"provider_index": 1, "api_type": "responses", "changed": changed, "verified": verified});
+        assert_eq!(
+            serde_json::from_str::<Data>(&said).unwrap(),
+            receipt(true, false)
+        );
+        assert!(!said.contains("private"), "{said}");
+        set(json!({}));
+        let (code, said) = program("--native-mcp-plan", SETTINGS, MCP);
+        assert_eq!((code, calls()), (0, read(&[SERVERS, MODEL])), "{said}");
+        let plan: Data = serde_json::from_str(&said).unwrap();
+        let mut attached = model.clone();
+        attached["meta"]["toolIds"] =
+            json!(["mios_verbs", "mios_computer_use", "server:mcp:mios_native"]);
+        for key in ["access_grants", "updated_at"] {
+            attached.as_object_mut().unwrap().remove(key);
+        }
+        let connection = &plan["connection_after"][0];
+        assert_eq!(plan["tool_id"], "server:mcp:mios_native");
+        assert_eq!(
+            (&plan["connection_before"], &plan["model_before"]),
+            (&json!([]), &model)
+        );
+        assert_eq!(plan["model_after"], attached);
+        assert_eq!(
+            connection["config"]["access_grants"],
+            json!([{"principal_type": "user", "principal_id": "operator-id", "permission": "read"}])
+        );
+
+        // The first apply writes and verifies, the second only verifies.
+        let peer = json!({"type": "mcp", "url": "https://existing.example/mcp", "key": "fixture-private", "headers": null,
+            "info": {"id": "peer"}, "config": {"enable": true, "access_grants": []}});
+        set(json!({"connections": [peer]}));
+        for _ in 0..2 {
+            let (code, said) = program(mcp_only, SETTINGS, MCP);
+            assert_eq!(code, 0, "{said}");
+            assert!(said.contains("attachment verified"), "{said}");
+        }
+        let written: Vec<_> = calls()
+            .into_iter()
+            .filter(|call| call.starts_with("POST"))
+            .collect();
+        assert_eq!(written, [SIGNIN, SERVERS, MODEL_UPDATE, SIGNIN].map(posts));
+        assert_eq!(
+            get("connections"),
+            json!([peer, changed(connection, json!({"headers": null}))])
+        );
+        let stored = get("model");
+        for key in ["params", "access_grants"] {
+            assert_eq!(stored[key], model[key], "{key}");
+        }
+        for call in get("seen").as_array().unwrap() {
+            let token = if call[0] == *posts(SIGNIN) {
+                ""
+            } else {
+                "Bearer private-token"
+            };
+            assert_eq!(call[1], token, "{call}");
+        }
+        set(json!({}));
+        for first in [true, false] {
+            let (code, said) = program("--provider-only", SETTINGS, MCP);
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(
+                serde_json::from_str::<Data>(&said).unwrap(),
+                receipt(first, true)
+            );
+        }
+        let mut expected = providers.clone();
+        expected["OPENAI_API_CONFIGS"]["1"]["api_type"] = json!("responses");
+        let empty_input = json!({"input": [], "stream": false, "store": false});
+        let probed = json!([probe, "Bearer fixture-native-private", empty_input]);
+        let written: Vec<_> = get("seen")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| [&probe, &update].iter().any(|path| call[0] == ***path))
+            .cloned()
+            .collect();
+        assert_eq!(
+            written,
+            [
+                probed.clone(),
+                json!([update, "Bearer private-token", expected]),
+                probed
+            ]
+        );
+
+        // Refused on what the web UI or agent-pipe answers: the calls end there.
+        let mut rekeyed = providers.clone();
+        rekeyed["OPENAI_API_KEYS"][0] = json!("fixture-new-key");
+        let mut asking = model.clone();
+        asking["params"]["tool_approval_mode"] = json!("ask");
+        let no_route = "Responses route is unavailable";
+        let one = "--provider-only";
+        for (label, args, changes, why, asked) in [
+            (
+                "connection edited meanwhile",
+                mcp_only,
+                json!({"next": [[SERVERS, 200, {"TOOL_SERVER_CONNECTIONS": []}], [SERVERS, 200, {"TOOL_SERVER_CONNECTIONS": [{"info": {"id": "new-peer"}}]}]]}),
+                "connections changed concurrently",
+                read(&[SERVERS, MODEL, SERVERS]),
+            ),
+            (
+                "model edited meanwhile",
+                mcp_only,
+                json!({"connections": [connection], "next": [[MODEL, 200, model], [MODEL, 200, asking]]}),
+                "model settings changed concurrently",
+                read(&[SERVERS, MODEL, SPECS, MODEL]),
+            ),
+            (
+                "no tools discovered",
+                mcp_only,
+                json!({"connections": [connection], "specs": []}),
+                "could not discover",
+                read(&[SERVERS, MODEL, SPECS]),
+            ),
+            (
+                "provider edited meanwhile",
+                one,
+                json!({"next": [[PROVIDERS, 200, providers], [PROVIDERS, 200, rekeyed]]}),
+                "provider settings changed concurrently",
+                read(&[PROVIDERS, &probe, PROVIDERS]),
+            ),
+            (
+                "update not kept",
+                one,
+                json!({"keeps": false}),
+                "provider settings verification failed",
+                read(&[PROVIDERS, &probe, PROVIDERS, &update, PROVIDERS]),
+            ),
+            (
+                "route 404",
+                one,
+                json!({"probe": [404, {}]}),
+                no_route,
+                read(&[PROVIDERS, &probe]),
+            ),
+            (
+                "route 405",
+                one,
+                json!({"probe": [405, {}]}),
+                no_route,
+                read(&[PROVIDERS, &probe]),
+            ),
+            (
+                "route answers",
+                one,
+                json!({"probe": [200, {"output": []}]}),
+                no_route,
+                read(&[PROVIDERS, &probe]),
+            ),
+            (
+                "another parameter refused",
+                one,
+                json!({"probe": [400, {"error": {"type": "invalid_request_error", "param": "other"}}]}),
+                no_route,
+                read(&[PROVIDERS, &probe]),
+            ),
+            (
+                "private error text",
+                one,
+                json!({"next": [[PROVIDERS, 500, "fixture-private-credential"]]}),
+                "HTTP 500",
+                read(&[PROVIDERS]),
+            ),
+            (
+                "not an administrator",
+                one,
+                json!({"role": "user"}),
+                "requires the existing administrator",
+                read(&[]),
+            ),
+        ] {
+            set(changes);
+            let (code, said) = program(args, SETTINGS, MCP);
+            assert_eq!(code, 1, "{label}: {said}");
+            assert!(said.contains(why), "{label}: {said}");
+            assert_eq!(calls(), asked, "{label}");
+            for call in get("seen")
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|call| call[0] == *probe)
+            {
+                assert_eq!(call[2], empty_input, "{label}");
+            }
+        }
+        let login =
+            json!({"email": "fixture@example.invalid", "password": "fixture-private-password"});
+        assert_eq!(get("seen"), json!([[posts(SIGNIN), "", login]]));
+
+        // The connection plan.
+        let ours = |value: &Data| Json::parse(&value.to_string()).unwrap();
+        let theirs =
+            |value: &Json| serde_json::from_str::<Data>(&value.dumps(false, true)).unwrap();
+        let [id, name, description, url, model_id] = [
+            "mios_native",
+            "MiOS Native Systems",
+            "Native tools",
+            MCP,
+            "mios-ai",
+        ]
+        .map(String::from);
+        let wanted = Native {
+            id,
+            name,
+            description,
+            url,
+            model_id,
+        };
+        let plan = |rows: &Data, model: &Data| {
+            let Json::List(rows) = ours(rows) else {
+                panic!("{rows}")
+            };
+            let plan = plan_native_mcp(&rows, &ours(model), "owner", &wanted)?;
+            Try::Ok((theirs(&Json::List(plan.connections)), theirs(&plan.model)))
+        };
+        let grants =
+            json!([{"principal_type": "group", "principal_id": "team", "permission": "read"}]);
+        let existing = json!([{"type": "mcp", "info": {"id": "mios_native", "custom": 42},
+            "config": {"enable": false, "function_name_filter_list": "mios_tmux_*", "access_grants": grants},
+            "headers": {"X-Existing": "retained"}}]);
+        let kept = &plan(&existing, &model).unwrap().0[0];
+        assert_eq!(
+            kept["config"],
+            json!({"enable": true, "function_name_filter_list": "mios_tmux_*", "access_grants": grants})
+        );
+        assert_eq!(
+            (&kept["info"]["custom"], &kept["headers"]),
+            (&json!(42), &existing[0]["headers"])
+        );
+        let mut first = plan(&json!([]), &model).unwrap();
+        first.1["is_active"] = json!(false);
+        assert_eq!(
+            plan(&first.0, &first.1).unwrap(),
+            first,
+            "attached twice, and hidden stays hidden"
+        );
+        for changes in [
+            json!({"id": "legacy"}),
+            json!({"name": null}),
+            json!({"meta": null}),
+            json!({"params": null}),
+            json!({"meta": {"toolIds": "mios_verbs"}}),
+            json!({"meta": {"toolIds": [42]}}),
+        ] {
+            assert!(
+                plan(&json!([]), &changed(&model, changes.clone())).is_err(),
+                "{changes}"
+            );
+        }
+
+        // The provider plan.
+        let url = format!("{base}/v1").replace("127.0.0.1", "localhost");
+        let plan = |config: &Data| {
+            let (index, _, after) = plan_provider(&ours(config), "responses", &url)
+                .map(|(index, key, after)| (index, key.to_owned(), after))?;
+            Try::Ok((index, theirs(&after)))
+        };
+        let turned = json!({"OPENAI_API_BASE_URLS": [own, "https://peer.example/v1"],
+            "OPENAI_API_KEYS": ["fixture-native-private", "fixture-peer-private"], "OPENAI_API_CONFIGS": {}});
+        let turned = changed(&providers, turned);
+        let expected = changed(
+            &turned,
+            json!({"OPENAI_API_CONFIGS": {"0": {"api_type": "responses"}}}),
+        );
+        assert_eq!(
+            plan(&turned).unwrap(),
+            (0, expected),
+            "matched by address, not by place"
+        );
+        for urls in [
+            vec!["https://peer.example/v1"],
+            vec![&url, &url],
+            vec!["http://localhost:9/v1"],
+            vec![&url.replace("http:", "https:")],
+            vec![&url.replace("localhost", "u:p@localhost")],
+        ] {
+            let changes = json!({"OPENAI_API_BASE_URLS": urls, "OPENAI_API_KEYS": vec!["fixture"; urls.len()], "OPENAI_API_CONFIGS": {}});
+            let why = plan(&changed(&providers, changes)).unwrap_err();
+            assert!(why.contains("missing or duplicated"), "{urls:?}: {why}");
+        }
+        for changes in [
+            json!({"OPENAI_API_KEYS": []}),
+            json!({"OPENAI_API_KEYS": [null, "fixture"]}),
+            json!({"OPENAI_API_CONFIGS": {"2": {}}}),
+            json!({"OPENAI_API_CONFIGS": {"1": null}}),
+            json!({"OPENAI_API_CONFIGS": []}),
+            json!({"OPENAI_API_BASE_URLS": null}),
+            json!({"ENABLE_OPENAI_API": 1}),
+        ] {
+            assert!(
+                plan(&changed(&providers, changes.clone())).is_err(),
+                "{changes}"
+            );
+        }
+        for key in providers.as_object().unwrap().keys() {
+            let mut without = providers.clone();
+            without.as_object_mut().unwrap().remove(key);
+            assert!(plan(&without).is_err(), "without {key}");
+        }
+
+        // The shipped catalogue: each tool is offered once and runs, by a method that takes its parameters or by agent-pipe.
+        let shipped = |path: &str| {
+            fs::read_to_string(format!("{}/../../../{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let config: Value = shipped("usr/share/mios/mios.toml").parse().unwrap();
+        let source = shipped("usr/share/mios/owui/tools/mios_verbs.py");
+        assert_eq!(
+            at(&config, "owui.native_mcp.enabled"),
+            Some(&Value::Boolean(true)),
+            "every machine connects its tools"
+        );
+        let (specs, dispatch) = derive_specs(&config, &source);
+        let methods = methods(&source).unwrap();
+        let name = |spec| text_in(spec, "name");
+        let names: Vec<_> = specs.iter().map(name).collect();
+        assert_eq!(unique(names.clone()), names);
+        let owned: Vec<_> = texts(&config, "owui.verbs_tool.owned_elsewhere").collect();
+        let lists = texts(&config, "ai.tool_catalogue.categories")
+            .map(|name| format!("ai.tool_catalogue.{name}.verbs"))
+            .chain(["owui.verbs_tool.extra_verbs".into()]);
+        for key in lists.flat_map(|list| texts(&config, &list).collect::<Vec<_>>()) {
+            let verb = at(&config, &format!("verbs.{key}")).unwrap_or_else(|| panic!("{key}"));
+            let facing = match text(verb, "model_name") {
+                "" => key,
+                name => name,
+            };
+            if owned.contains(&key) || owned.contains(&facing) {
+                assert!(!names.contains(&facing), "{key} is served by another tool");
+            } else {
+                assert!(names.contains(&key) || names.contains(&facing), "{key}");
+            }
+        }
+        for name in "windows_desktop_type_text windows_desktop_press_key windows_desktop_click \
+             windows_desktop_screenshot open_app list_windows create_file file_edit web_search open_url run_in_shell"
+            .split(' ')
+        {
+            assert!(names.contains(&name), "{name}");
+        }
+        for spec in &specs {
+            let spec = theirs(spec);
+            let (name, parameters) = (spec["name"].as_str().unwrap(), &spec["parameters"]);
+            let given = parameters["properties"].as_object().unwrap();
+            let mut required = parameters["required"].as_array().unwrap().iter();
+            assert!(
+                required.all(|name| given.contains_key(name.as_str().unwrap())),
+                "{name}"
+            );
+            let entry = dispatch.get(name);
+            if let Some(takes) = methods.get(name) {
+                assert!(entry.is_none(), "{name}");
+                assert!(
+                    given
+                        .keys()
+                        .all(|name| takes.iter().any(|row| row.0 == *name)),
+                    "{name}"
+                );
+            } else {
+                let entry = entry.unwrap_or_else(|| panic!("{name}"));
+                assert!(
+                    at(&config, &format!("verbs.{}", text_in(entry, "verb"))).is_some(),
+                    "{name}"
+                );
+                assert!(
+                    !text_in(entry, "doc").is_empty(),
+                    "{name}: Open WebUI puts the name in place of an empty doc"
+                );
+            }
+        }
+        let typing = theirs(dispatch.get("windows_desktop_type_text").unwrap());
+        assert_eq!(
+            typing,
+            json!({"verb": "pc_type", "doc": text(&config, "verbs.pc_type.desc")})
+        );
+        // "open spotify here": the model needs a place for "here", and a name that says it is only the name.
+        let open_app = theirs(specs.iter().find(|spec| name(spec) == "open_app").unwrap());
+        let parameters = &open_app["parameters"];
+        assert_eq!(parameters["required"], json!(["name"]));
+        let described = |name: &str| {
+            parameters["properties"][name]["description"]
+                .as_str()
+                .unwrap_or_default()
+        };
+        for other in ["position", "monitor", "session"] {
+            assert!(parameters["properties"].get(other).is_some(), "{other}");
+            assert!(described("name").contains(other), "{other}");
+        }
+        assert!(described("session").contains("operator's own desktop"));
+        // Exactly that list and map are installed.
+        let scripts = std::cell::RefCell::new(String::new());
+        let sql = |script: &str| {
+            scripts.borrow_mut().push_str(script);
+            let rows: &[&str] = match script {
+                _ if script.contains("pragma_table_info") => &["content", "specs"],
+                _ if script.contains("FROM user") => &["admin-fixture"],
+                _ => &[],
+            };
+            Ok(rows.iter().map(|row| row.to_string()).collect())
+        };
+        assert_eq!(
+            install(&sql, &source, &["mios-ai".into()], &config).unwrap(),
+            0
+        );
+        let content = with_dispatch_map(&source, &dispatch);
+        assert!(content.starts_with(source.trim_end_matches('\n')));
+        assert!(content.contains(&format!("_CATALOGUE_DISPATCH = {}", literal(&dispatch))));
+        let row = [&content, &Json::List(specs).dumps(false, true)]
+            .map(|text| sql_text(text))
+            .join(", ");
+        assert!(
+            scripts.borrow().contains(&row),
+            "the installed row drifted from mios.toml"
+        );
+    }
+
+    #[test]
+    fn from_test_mios_owui_websearch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webui.db");
+        let argv = ["python3", "-I", "-c", PYTHON_SHELL, path.to_str().unwrap()];
+        let sql = |script: &str| query(&argv, script).unwrap();
+        let meta = |tools: &str| {
+            format!(
+                r#"{{"custom": 42, "toolIds": [{tools}], "knowledge": [{{"id": "private-collection"}}]}}"#
+            )
+        };
+        let old = meta(r#""custom-tool""#);
+        sql(&format!(
+            "CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);
+INSERT INTO user VALUES ('owner','admin',1);
+CREATE TABLE model (id TEXT, meta JSON, params TEXT, updated_at INTEGER);
+CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, meta JSON, created_at INTEGER, updated_at INTEGER);
+INSERT INTO model VALUES ('mine','{old}','p',1), ('Legacy Name','{old}','p',1), ('unrelated','{old}','p',1);
+"
+        ))
+        .unwrap();
+        let ids = targets(|name| match name {
+            "MIOS_OWUI_MODEL_ID" => Ok("mine".into()),
+            "MIOS_AI_AGENT_MODEL" => Ok("Legacy Name".into()),
+            _ => Err(name.into()),
+        });
+        let ids = ids.unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                install(&sql, PYTHON, &ids, &CONFIG.parse().unwrap()).unwrap(),
+                0
+            );
+        }
+        let new = meta(r#""custom-tool", "mios_verbs""#);
+        assert_eq!(
+            sql("SELECT meta FROM model ORDER BY rowid;\n").unwrap(),
+            [new.as_str(), &new, &old]
+        );
+        let kept = sql("SELECT group_concat(params,'') FROM model;\nSELECT count(*) FROM tool;\n");
+        assert_eq!(kept.unwrap(), ["ppp", "1"]);
     }
 }

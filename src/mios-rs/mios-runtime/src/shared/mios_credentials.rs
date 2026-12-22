@@ -1,6 +1,7 @@
 // AI-hint: Resolves every MiOS credential from the layered mios.toml, never inventing one, and reconciles each admin surface (Portal, forge, IDE, terminal, web UI, Linux login, SSH trust) to it.
 // AI-related: usr/lib/mios/mios_credentials.py, usr/lib/mios/mios_toml.py, usr/libexec/mios/mios-credential, src/mios-rs/mios-runtime/src/port/mios_credential.rs
 //! Errors and log lines name keys, files and surfaces, never a value; a secret reaches a tool on its stdin only.
+use super::mios_sign_in as sign_in;
 use crate::support::{self, at, Finished, Json};
 use base64::Engine;
 use mios_resolver::{emit, layers, merge, ports, runtime};
@@ -24,8 +25,8 @@ pub const TOOLS: &[crate::Tool] = &[];
 
 pub const PERSISTENT_LOGON_COUNT: u64 = 9999999;
 pub const SURFACES: [&str; 6] = ["portal", "forge", "code_server", "ttyd", "owui", "shadow"];
-/// Public-key material, not a password.
-pub const KEY_SURFACES: [&str; 3] = ["ssh", "ssh_ca", "ssh_host_trust"];
+/// Public keys and code apps, not the password.
+pub const KEY_SURFACES: [&str; 4] = ["ssh", "ssh_ca", "ssh_host_trust", "second_factor"];
 /// The explicit request for a generated value, honoured for owui only.
 pub const RANDOM_OPT_IN: &str = "__random__";
 /// The tier of a login this machine generated.
@@ -304,7 +305,7 @@ fn load_strict(tiers: &[(&Path, &Path)]) -> Res<Value> {
 }
 
 /// The vendor and host tiers, ports not derived: what root acts on that takes nothing from a person's tier.
-fn base_view() -> Res<Value> {
+pub fn base_view() -> Res<Value> {
     let (vendor, vendor_d, host, host_d, ..) = layers::resolve_tier_dirs(host::root().as_deref());
     let base = load_strict(&[(&vendor, &vendor_d), (&host, &host_d)])?;
     if base.as_table().is_none_or(|t| t.is_empty()) {
@@ -912,7 +913,7 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
-fn random<const N: usize>() -> io::Result<[u8; N]> {
+pub(super) fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     // SAFETY: the pointer and length describe `bytes`; the kernel fills up to 256 bytes in one call.
     let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), N, 0) };
@@ -1319,7 +1320,12 @@ fn write_at(dir: &File, name: &str, content: &str, mode: u32) -> io::Result<()> 
 }
 
 /// Replace `path` as a whole with `content`.
-fn atomic(path: &Path, content: &str, mode: u32, owner: Option<(u32, u32)>) -> io::Result<()> {
+pub(super) fn atomic(
+    path: &Path,
+    content: &str,
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> io::Result<()> {
     let mut file = tempfile::Builder::new()
         .prefix(".mios-cred.")
         .tempfile_in(path.parent().unwrap_or(Path::new("/")))?;
@@ -1334,7 +1340,7 @@ fn atomic(path: &Path, content: &str, mode: u32, owner: Option<(u32, u32)>) -> i
     Ok(())
 }
 
-fn make_dir(path: &Path, mode: u32) -> io::Result<()> {
+pub(super) fn make_dir(path: &Path, mode: u32) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
@@ -2070,7 +2076,7 @@ fn same_name(value: &serde_json::Value, name: &str) -> bool {
 }
 
 /// Percent-encoded for one URL path segment.
-fn quoted(text: &str) -> String {
+pub(super) fn quoted(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
@@ -2674,6 +2680,39 @@ fn apply_ssh_host_trust(data: &Value, check: bool) -> Res<String> {
     })
 }
 
+/// One code app per person for all machines: the Portal, which alone reads them there, copies the secrets from the shared
+/// login database into its store, and PAM's code files are written from that. No PAM stack is touched, and a machine
+/// that cannot reach the database keeps the codes it has.
+fn apply_second_factor(data: &Value, check: bool) -> Res<String> {
+    let s = sign_in::settings(data)?;
+    if s.mode == "off" || !s.methods.contains(&"totp") {
+        return state(
+            "unchanged (no code factor: [security.sign_in].mode is off or totp is not a method)",
+        );
+    }
+    let mut told = "";
+    if !check {
+        let answer = sign_in::ask_portal(
+            &host::place(sign_in::SOCKET),
+            "/portal/sign-in/second-factor",
+            &[("sync", "1")],
+            Duration::from_secs(10),
+        );
+        if ["", "unavailable"].contains(&answer.as_str()) {
+            told = "; the login database does not answer: this machine keeps the code apps it has";
+        } else if answer != "local" && !answer.starts_with("synced ") {
+            return refuse(format!("the Portal: {answer}"));
+        }
+    }
+    let store = host::place(sign_in::STORE_DIR);
+    let changed = sign_in::render_codes(&s, &host::place("/"), check, &store)? > 0;
+    Ok(match (changed, check) {
+        (true, true) => "drift".into(),
+        (true, false) => format!("changed{told}"),
+        (false, _) => format!("unchanged{told}"),
+    })
+}
+
 // ---------------------------------------------------------------- the whole run
 
 /// `[security.credential_apply].surfaces`: what `apply --all` reconciles.
@@ -2759,6 +2798,7 @@ pub fn apply(
             ("ssh", _) => apply_ssh_keys(data, taken, options.check),
             ("ssh_ca", _) => apply_ssh_ca(data, options.check),
             ("ssh_host_trust", _) => apply_ssh_host_trust(data, options.check),
+            ("second_factor", _) => apply_second_factor(data, options.check),
             (_, Some(ledger)) => match apply_login(name, operator, options, wait, ledger, log) {
                 Ok(sound) => {
                     code |= i32::from(!sound);
@@ -4168,7 +4208,7 @@ values = ["identity.default_password", "portal.password", "ttyd.auth_pass"]
 lines = ["auth.existing_ssh_key"]
 toggles = ["tailscale.serve.enabled", "tailscale.serve.routes.*.enabled"]
 [security.credential_apply]
-surfaces = ["portal", "forge", "code_server", "ttyd", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
+surfaces = ["portal", "forge", "code_server", "ttyd", "shadow", "ssh", "ssh_ca", "ssh_host_trust", "second_factor"]
 retry_backoff_s = 300
 retry_backoff_max_s = 86400
 [tailscale.serve.routes.portal]
@@ -4200,6 +4240,17 @@ run_operator_toggles = "ROOT/run/toggles.json"
     const TIER: &str = "home/.config/mios/mios.toml";
     const OWN: &str = "[identity]\ndefault_password = \"own secret\"\n";
     const KEEP_STDIN: &str = "cat >\"$0.stdin\"";
+    const SIGN_IN: &str = r#"
+services = ["login"]
+methods = ["totp"]
+ssh_password = false
+approval_timeout_s = 60
+approval_max_pending = 3
+approval_without_number = true
+notify_connections = true
+totp = { digits = 6, period_s = 30, window = 1 }
+fido2 = { origin = "pam://mios", user_presence = true, pin = false }
+"#;
     const HOST_TIER: &str = "etc/mios/mios.toml";
     const PASSWORD: &str = "identity.default_password";
     const LEDGER: &str = "var/ledger/state.json";
@@ -4845,6 +4896,66 @@ run_operator_toggles = "ROOT/run/toggles.json"
         );
         assert!(!site.at("ssh/user-ca.pub").exists() && !site.at(mesh).exists());
         assert_eq!(site.read("ssh/known_hosts"), "admin line\n");
+
+        // The code apps come from the Portal; one that does not answer changes nothing.
+        let sign_in = |mode: &str| {
+            let own = format!("[security.sign_in]\nmode = \"{mode}\"\n{SIGN_IN}");
+            site.put(HOST_TIER, &own, 0o644);
+        };
+        let codes = "second_factor";
+        sign_in("off");
+        site.applies(codes, 0, "second_factor: unchanged (no code factor: *");
+        sign_in("on");
+        let person = |dir: &str, file: &str| format!("{}/{file}", dir.trim_start_matches('/'));
+        let store = person(sign_in::STORE_DIR, "fixop.json");
+        site.put(&store, r#"{"secret": "ABCDEFGHIJKLMNOP"}"#, 0o600);
+        site.applies(&format!("{codes} --check"), 1, "second_factor: drift");
+        site.applies(
+            codes,
+            0,
+            "second_factor: changed; the login database does not answer*",
+        );
+        let code = person(sign_in::TOTP_DIR, "fixop");
+        says(site.read(&code), "ABCDEFGHIJKLMNOP\n*");
+        assert_eq!(site.mode(&code), 0o400);
+        let socket = host::place(sign_in::SOCKET);
+        fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let portal = tiny_http::Server::http_unix(&socket).unwrap();
+        for (status, answer, code, want) in [
+            (200, "synced 1\nmore", 0, "second_factor: unchanged"),
+            (200, "local", 0, "second_factor: unchanged"),
+            (
+                200,
+                "unavailable",
+                0,
+                "second_factor: unchanged; the login database*",
+            ),
+            (
+                403,
+                "refused",
+                0,
+                "second_factor: unchanged; the login database*",
+            ),
+            (
+                200,
+                "refused no",
+                1,
+                "second_factor: failed (the Portal: refused no)",
+            ),
+        ] {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut request = portal.recv().unwrap();
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let asked = (request.method().as_str(), request.url(), body.as_str());
+                    assert_eq!(asked, ("POST", "/portal/sign-in/second-factor", "sync=1"));
+                    let reply = tiny_http::Response::from_string(answer);
+                    request.respond(reply.with_status_code(status)).unwrap();
+                });
+                site.applies(codes, code, want);
+            });
+        }
 
         // A Portal save lands only with proof, and in order.
         let updates = BTreeMap::from([

@@ -21,7 +21,6 @@ NEEDED = [
     "automation/67-bake-portal.sh",
     "usr/lib/mios/log.sh",
     "usr/lib/mios/mios_toml.py",
-    "usr/lib/mios/mios_theme_bridge.py",
     "usr/share/mios/mios.toml",
     "usr/share/mios/reference/alias-derivation.tsv",
     "usr/libexec/mios/mios_cli.py",
@@ -58,7 +57,12 @@ class Fixture:
         for rel in NEEDED:
             dst = os.path.join(self.root, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(os.path.join(REPO, rel), dst)
+            if os.path.islink(os.path.join(REPO, rel)):   # a tool compiled into miosd
+                with open(dst, "w", encoding="utf-8") as fh:
+                    fh.write(f'#!/bin/sh\nexec "{REPO}/tools/lib/miosd.sh" "${{0##*/}}" "$@"\n')
+                os.chmod(dst, 0o755)
+            else:
+                shutil.copy2(os.path.join(REPO, rel), dst)
         tdir = "usr/share/mios/theme/templates"
         shutil.copytree(os.path.join(REPO, tdir), os.path.join(self.root, tdir))
         shutil.copytree(os.path.join(REPO, TREE), os.path.join(self.root, TREE))

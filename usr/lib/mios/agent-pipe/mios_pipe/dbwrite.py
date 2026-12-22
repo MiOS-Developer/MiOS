@@ -59,12 +59,20 @@ def _pg_mirror(table: str, fields: dict, *, rls_owner: Optional[str] = None) -> 
     except Exception:
         pass
 
+def redacted(table: str, fields: dict) -> dict:
+    """Redact before hashing and signing, or a row that held a secret fails verification."""
+    try:
+        return mios_pg.redact_row(table, fields)
+    except Exception:  # noqa: BLE001 -- the write itself redacts again and refuses on failure
+        return fields
+
 def _db_create(table: str, fields: dict, *,
                now_fields: tuple = (),
                extra: str = "",
                passport_sign: bool = True,
                _mirror: bool = True) -> str:
     """Build `CREATE <table> SET ...` with time::now() for datetime fields."""
+    fields = redacted(table, fields)
     if table == "event":
         if _current_trace_id:
             _tid = _current_trace_id()

@@ -1172,4 +1172,47 @@ mod tests {
         assert_eq!(fleet.refused(), [""; 0]);
         assert_eq!(fleet.has()[1], [RULE]);
     }
+
+    #[test]
+    fn from_test_new_machine() {
+        let scratch = tempfile::tempdir().unwrap();
+        let keys = scratch.path();
+        let known_hosts = MACHINES.iter().enumerate().map(|(number, name)| {
+            let key = keys.join(name).display().to_string();
+            let argv = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", &key];
+            run(&argv, "").unwrap();
+            let public = fs::read_to_string(key + ".pub").unwrap();
+            format!("[100.64.0.{number}]:8100 {public}")
+        });
+        let known_hosts: String = known_hosts.collect();
+        fs::write(keys.join("known_hosts"), known_hosts).unwrap();
+
+        // A new hash at one machine: mios-b gets the first approval back from mios-a.
+        let mut fleet = Fleet::new(keys);
+        let other = DEVICE.replace("AAAA", "BBBB");
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.sync("ab");
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        fleet.set("mios-b", 3, &other);
+        fleet.sync("bab");
+        let [a, b, _] = fleet.has();
+        assert_eq!(
+            (a, b),
+            (
+                vec![DEVICE.into(), other.clone()],
+                vec![other, DEVICE.into()]
+            )
+        );
+
+        // A refused list, and a good one that is new in the same pass.
+        for (signer, payload) in [("mios-c", "{}"), ("mios-a", "[]"), ("mios-a", "{")] {
+            let mut fleet = Fleet::new(keys);
+            fleet.set("mios-c", 2, DEVICE);
+            fleet.sync("c");
+            fleet.write_list(signer, payload);
+            fleet.sync("b");
+            assert_eq!(fleet.refused(), ["mios-a"], "{signer} {payload}");
+            assert_eq!(fleet.has()[1], [DEVICE], "{signer} {payload}");
+        }
+    }
 }

@@ -616,4 +616,60 @@ mod tests {
         put("etc/mios/mios.toml", bad_port);
         assert_eq!((boot("--force"), kept()), (1, yaml));
     }
+
+    #[test]
+    fn the_addresses_come_from_the_shipped_settings_unless_set() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Table = fs::read_to_string(path).unwrap().parse().unwrap();
+        let shipped = toml::Value::Table(shipped);
+        let addresses = |changes: &str| {
+            let mut settings = shipped.clone();
+            let changes = toml::Value::Table(changes.parse().unwrap());
+            merge::deep_merge(&mut settings, changes);
+            let yaml = render(&settings).unwrap();
+            ["server_url: ", "listen_addr: "].map(|key| {
+                let value = yaml.lines().find_map(|line| line.strip_prefix(key));
+                value.unwrap().to_owned()
+            })
+        };
+        let port = at(&shipped, "ports.headscale").unwrap();
+        let domain = at(&shipped, "metal.mesh.headscale_domain").unwrap();
+        let domain = domain.as_str().unwrap();
+        let derived = [
+            format!("http://control.{domain}:{port}"),
+            format!("0.0.0.0:{port}"),
+        ];
+        assert_eq!(addresses(""), derived);
+        assert_eq!(
+            addresses(
+                "ports.headscale = 9123\nmetal.mesh.headscale_domain = \"tail.example.test\""
+            ),
+            ["http://control.tail.example.test:9123", "0.0.0.0:9123"]
+        );
+        assert_eq!(
+            addresses("[headscale]\nserver_url = \"https://hs.example.test\"\nlisten_addr = \"127.0.0.1:1\""),
+            ["https://hs.example.test", "127.0.0.1:1"]
+        );
+    }
+
+    #[test]
+    fn from_test_task_3583_headscale_server_url_listen() {
+        // The shipped table leaves the two addresses out, and no other key repeats their parts.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Value = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let port = at(&shipped, "ports.headscale").unwrap().to_string();
+        let domain = at(&shipped, "metal.mesh.headscale_domain").unwrap();
+        let table = at(&shipped, "headscale").unwrap().as_table().unwrap();
+        for (key, value) in table {
+            let value = value.to_string();
+            assert!(!["server_url", "listen_addr"].contains(&key.as_str()));
+            assert!(!value.contains(&port) && !value.contains(domain.as_str().unwrap()));
+        }
+    }
 }
