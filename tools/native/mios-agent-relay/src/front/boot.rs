@@ -15,8 +15,11 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{atomic::AtomicBool, Arc},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 #[cfg(not(test))]
@@ -79,17 +82,22 @@ pub fn replace_process(argv: &[String]) -> Res<i32> {
     fail(format!("{program}: {error}"))
 }
 
-/// The child's exit status, or -N for signal N. Ctrl-C and Ctrl-\ are the child's to answer:
-/// this process must outlive it to settle the receipt.
+/// The child's exit status, or -N for signal N.
 fn wait(child: &mut Child) -> Res<i32> {
     let status = child.wait()?;
     let signalled = || -status.signal().unwrap_or(0);
     Ok(status.code().unwrap_or_else(signalled))
 }
+/// Set on Ctrl-C, which no longer ends this process: it must settle what it registered.
+fn catch_interrupt() -> Res<Arc<AtomicBool>> {
+    let seen = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(libc::SIGINT, seen.clone())?;
+    Ok(seen)
+}
+/// Ctrl-C and Ctrl-\ are the child's to answer: this process must outlive it to settle the receipt.
 fn leave_interrupts_to_child() -> Res<()> {
-    for signal in [libc::SIGINT, libc::SIGQUIT] {
-        signal_hook::flag::register(signal, Arc::new(AtomicBool::new(false)))?;
-    }
+    catch_interrupt()?;
+    signal_hook::flag::register(libc::SIGQUIT, Arc::new(AtomicBool::new(false)))?;
     Ok(())
 }
 
@@ -99,6 +107,13 @@ fn say(problem: &str) {
 fn field<'a>(row: &'a Json, key: &str) -> Res<&'a Json> {
     row.get(key)
         .ok_or_else(|| Fail::Other(format!("'{key}' is missing")))
+}
+/// The receipt names each of KEYS as text; a damaged one starts nothing.
+fn named(row: &Json, keys: &[&str]) -> Res<()> {
+    let bad = keys
+        .iter()
+        .find(|key| row.get(key).is_none_or(|v| v.as_str().is_none()));
+    bad.map_or(Ok(()), |key| fail(format!("'{key}' is missing")))
 }
 fn catalogued(cli: &Json, name: &str) -> Option<Json> {
     let mut rows = cli.list("tools").iter();
@@ -121,8 +136,13 @@ pub fn bootstrap(argv: &[String]) -> Res<i32> {
         return adopt::viewer_bootstrap(&ledger, &row, launch_id);
     }
     let (mut claimed, mut token) = (false, None);
-    let started = start(&ledger, &row, launch_id, &mut claimed, &mut token);
+    let interrupted = catch_interrupt()?;
+    let ready = || !interrupted.load(Ordering::Relaxed);
+    let started = start(&ledger, &row, launch_id, &ready, &mut claimed, &mut token);
     let result = started.or_else(|error| {
+        if !ready() {
+            return Ok(130); // the operator stopped it: no blocker to record
+        }
         let (code, told) = match error {
             Fail::Blocked(code) => {
                 let mut told = obj! { "state" => "blocked", "blocker" => &code };
@@ -186,11 +206,13 @@ fn reclaim(ledger: &Ledger, row: &Json, launch_id: &str, pane: &str) -> Res<Json
     })
 }
 
-/// Everything from the claim to the child's exit. CLAIMED and TOKEN tell the caller what to undo.
+/// Everything from the claim to the child's exit, unless Ctrl-C ends READY before the child starts.
+/// CLAIMED and TOKEN tell the caller what to undo.
 fn start(
     ledger: &Ledger,
     row: &Json,
     launch_id: &str,
+    ready: &dyn Fn() -> bool,
     claimed: &mut bool,
     token: &mut Option<String>,
 ) -> Res<i32> {
@@ -209,6 +231,15 @@ fn start(
         ledger.claim_bootstrap(launch_id, ui.s("pane"), std::process::id().into())?
     };
     *claimed = true;
+    let used = [
+        "agent",
+        "head_id",
+        "revision",
+        "task_id",
+        "worker_id",
+        "worktree",
+    ];
+    named(&row, &used)?;
     check_profile(
         field(&row, "profile")?,
         &profile(),
@@ -281,12 +312,14 @@ fn start(
     let brief = fs::read_to_string(BRIEF)?;
     let agent = row.s("agent");
     let policy = need(&config, "mcp.tmux.workspace")?.at("dispatch.execution");
-    let execution = match (row.s("execution"), policy.and_then(|rows| rows.get(agent))) {
-        ("", None) if agent == "codex" => "headless".to_json(),
-        ("", None) => "interactive".to_json(),
-        ("", Some(chosen)) => chosen.clone(),
-        (chosen, _) => chosen.to_json(),
+    let standard = if agent == "codex" {
+        "headless"
+    } else {
+        "interactive"
     };
+    let chosen = row.get("execution").filter(|chosen| chosen.truthy());
+    let chosen = chosen.or_else(|| policy?.get(agent)).cloned();
+    let execution = chosen.unwrap_or_else(|| standard.to_json());
     let headless = execution.as_str() == Some("headless");
     if !(headless && agent == "codex" || execution.as_str() == Some("interactive")) {
         return blocked("unsupported_worker_execution");
@@ -299,6 +332,7 @@ fn start(
     if headless {
         command.extend(["app-server", "--listen", "stdio://"].map(String::from));
     } else {
+        named(&row, &["task"])?;
         let prompt = worker_prompt(&row, &brief);
         command.extend(template.into_iter().map(|word| match word.as_str() {
             "{prompt}" => prompt.clone(),
@@ -317,6 +351,9 @@ fn start(
             tag
         ]
     });
+    if !ready() {
+        return fail("interrupted");
+    }
     // The waiter clears the pane tags and settles the receipt, so the launcher can become the CLI itself.
     std::env::set_var(HELD_LAUNCH_ENV, "1");
     hold(&obj! {
@@ -427,6 +464,24 @@ fn worker_remote_control(
     }
 }
 
+/// Whether CMD exits 0 within LIMIT. Its output can name an account, so nothing reads it, and a
+/// helper it leaves behind cannot hold this start up.
+fn succeeds(mut cmd: Command, limit: Duration) -> Res<bool> {
+    let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.success());
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn verified_remote_account(program: &str) -> bool {
     let bases = ["/usr/lib/mios/agent-cli", "/usr/local/lib/mios/agent-cli"];
     let verified = || -> Res<bool> {
@@ -442,13 +497,13 @@ fn verified_remote_account(program: &str) -> bool {
         let ask = |args: &[&str]| {
             let mut cmd = Command::new(&program);
             cmd.args(args).stdin(Stdio::null());
-            capture(cmd, None, PROBE_LIMIT)
+            cmd
         };
-        let version = ask(&["--version"])?;
-        // This version's `login --status` only checks. Its output can name the account, so it is dropped.
+        let version = capture(ask(&["--version"]), None, PROBE_LIMIT)?;
+        // This version's `login --status` only checks.
         Ok(version.code == 0
             && version.stdout.trim_ascii() == b"1.5.30"
-            && ask(&["login", "--status"])?.code == 0)
+            && succeeds(ask(&["login", "--status"]), PROBE_LIMIT)?)
     };
     verified().unwrap_or(false)
 }
@@ -573,7 +628,7 @@ in=$(cat); printf '%s\n' "$in" >>$BOOT_DIR/calls
 f() { printf %s "$in" | sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p"; }
 case $(f action) in
 list) echo '{"ok":true,"result":{"agents":[{"agent_id":"head","online":true}]}}';;
-register) echo '{"ok":true,"result":{"agent_id":"w1"}}';;
+register) [ "$(f label)" = stop ] && kill -INT $PPID; echo '{"ok":true,"result":{"agent_id":"w1"}}';;
 send) echo '{"ok":true,"result":{"message_id":"'$(f message_id)'","to":"head","status":"queued"}}';;
 *) echo '{"ok":true,"result":{}}';;
 esac
@@ -760,7 +815,7 @@ esac
 
     #[test]
     fn a_refused_launch_is_recorded_and_gives_its_lease_back() {
-        let (dir, row, told) = launched(obj! { "execution" => "other" });
+        let (dir, row, told) = launched(obj! { "execution" => 5 });
         assert_eq!(told, "[mios-worker] unsupported_worker_execution\n");
         assert_eq!(
             [row.s("state"), row.s("blocker")],
@@ -776,6 +831,43 @@ esac
         assert_eq!(told, "[mios-worker] bootstrap_already_claimed_or_invalid\n");
         assert_eq!(row.s("state"), "bootstrapping");
         assert!(!row.has("blocker"));
+    }
+
+    #[test]
+    fn a_damaged_receipt_starts_nothing() {
+        let (dir, row, told) = launched(obj! { "task" => Json::Null });
+        assert_eq!(told, "[mios-worker] worker_startup_unverified\n");
+        assert_eq!(row.s("state"), "outcome_unknown");
+        assert!(!dir.path().join("plan").exists());
+    }
+
+    #[test]
+    fn an_interrupted_start_gives_its_identity_back() {
+        let (dir, row, told) = launched(obj! { "task_id" => "stop" });
+        assert_eq!(told, "");
+        assert_eq!(
+            (row.s("state"), row.has("blocker")),
+            ("bootstrap_registered", false)
+        );
+        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert!(calls.lines().last().unwrap().contains("unregister"));
+        let lease = format!("state/worker-launches/{ID}.lease");
+        assert!(!dir.path().join(lease).exists() && !dir.path().join("plan").exists());
+    }
+
+    #[test]
+    fn a_status_check_waits_for_the_program_alone() {
+        let sh = |script: &str, limit| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let begun = Instant::now();
+            let answer = succeeds(cmd, Duration::from_millis(limit)).unwrap();
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            answer
+        };
+        assert!(sh("sleep 30 & exit 0", 15_000));
+        assert!(!sh("exit 1", 15_000));
+        assert!(!sh("exec sleep 30", 50));
     }
 
     #[test]
