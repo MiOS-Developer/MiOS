@@ -836,12 +836,13 @@ async fn answer(
             .flatten()
             .and_then(Result::ok)
     };
-    let Some(Ok(response)) = answered else {
+    let Some(Ok(mut response)) = answered else {
         crate::error!("a request handler failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         wire.upgraded();
+<<<<<<< Updated upstream
     } else if websocket && response.status() == StatusCode::FORBIDDEN {
         // A refused websocket ends its connection.
         let headers = [
@@ -849,6 +850,14 @@ async fn answer(
             (header::CONNECTION, "close"),
         ];
         return (headers, response).into_response();
+=======
+    } else if websocket {
+        // The client asked for this connection to become a websocket, so nothing else follows on it.
+        let headers = response.headers_mut();
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        let kind = headers.entry(header::CONTENT_TYPE);
+        kind.or_insert(HeaderValue::from_static("text/plain"));
+>>>>>>> Stashed changes
     }
     response
 }
@@ -1613,6 +1622,24 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
         assert!(answer.contains("content-type: text/plain"), "{answer}");
+        running.stop().await;
+    }
+
+    /// The client waits for the end of the connection it wanted to turn into a websocket.
+    #[tokio::test]
+    async fn a_refused_websocket_ends_its_connection() {
+        let router = application(&app(), stub_routes(), |router| router);
+        let running = Running::new(router, |_| {}).await;
+        let stream = TcpStream::connect(running.address).await.unwrap();
+        let text = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                    Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        let answer = timeout(KEEP_ALIVE / 2, exchange(stream, text))
+            .await
+            .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+        assert!(
+            answer.contains("connection: close") && answer.contains("content-type: text/plain")
+        );
         running.stop().await;
     }
 

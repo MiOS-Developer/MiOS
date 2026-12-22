@@ -1,6 +1,7 @@
 // AI-hint: The Portal as the login of the other MiOS services: who is signed in, and the authorization flow that gives a program a token for one service.
 // AI-related: src/mios-rs/mios-agent-pipe/src/auth.rs, usr/lib/mios/agent-pipe/mios_pipe/auth.py
 use super::*;
+use crate::federation::http_caps::query_int;
 use axum::routing::{get, post};
 
 /// The programs' codes, and how many programs nobody allowed yet are kept: anyone on the tailnet may register one.
@@ -99,13 +100,7 @@ async fn portal_session(State(app): State<Arc<App>>, request: Request) -> Respon
 async fn portal_administrator(State(app): State<Arc<App>>, request: Request) -> Response {
     let (conn, _) = request.into_parts();
     let asked = query(&conn).remove("uid");
-    let whole = |text: &String| {
-        let text = text.trim();
-        let (number, zeros) = text.split_once('.').unwrap_or((text, "0"));
-        let whole = !zeros.is_empty() && zeros.bytes().all(|digit| digit == b'0');
-        number.parse::<i64>().ok().filter(|_| whole)
-    };
-    let Some(uid) = asked.as_ref().and_then(whole) else {
+    let Some(uid) = asked.as_deref().and_then(query_int) else {
         let (kind, why) = match asked {
             None => ("missing", "Field required"),
             Some(_) => (
