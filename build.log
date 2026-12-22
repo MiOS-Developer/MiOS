@@ -1,48 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:29:09Z ===
-warning: `mios-toolchain-pin` (manifest) generated 1 warning
-warning: /build/tools/native/mios-unit-sandbox-lint/Cargo.toml: file `/build/tools/native/mios-unit-sandbox-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_unit_sandbox_lint`
-  * `bin` target `mios-unit-sandbox-lint`
-warning: `mios-unit-sandbox-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-version-check/Cargo.toml: file `/build/tools/native/mios-version-check/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_version_check`
-  * `bin` target `mios-version-check`
-warning: `mios-version-check` (manifest) generated 1 warning
-warning: /build/tools/native/mios-edge-status/Cargo.toml: file `/build/tools/native/mios-edge-status/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_edge_status`
-  * `bin` target `mios-edge-status`
-warning: `mios-edge-status` (manifest) generated 1 warning
-warning: /build/tools/native/mios-comment-lex/Cargo.toml: file `/build/tools/native/mios-comment-lex/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_comment_lex`
-  * `bin` target `mios-comment-lex`
-warning: `mios-comment-lex` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpaks/Cargo.toml: file `/build/tools/native/mios-flatpaks/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpaks`
-  * `bin` target `mios-flatpaks`
-warning: `mios-flatpaks` (manifest) generated 1 warning
-warning: /build/tools/native/mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_size_ceiling`
-  * `bin` target `mios-size-ceiling`
-warning: `mios-size-ceiling` (manifest) generated 1 warning
-warning: /build/tools/native/mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_task`
-  * `bin` target `mios-task`
-warning: `mios-task` (manifest) generated 1 warning
-warning: /build/tools/native/mios-displays/Cargo.toml: file `/build/tools/native/mios-displays/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_displays`
-  * `bin` target `mios-displays`
-warning: `mios-displays` (manifest) generated 1 warning
-warning: /build/tools/native/mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_wallpaperd`
-  * `bin` target `mios-wallpaperd`
-warning: `mios-wallpaperd` (manifest) generated 1 warning
-warning: /build/tools/native/mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_mcp_runner`
-  * `bin` target `mios-mcp-runner`
-warning: `mios-mcp-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpak`
-  * `bin` target `mios-flatpak`
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:30:39Z ===
 warning: `mios-flatpak` (manifest) generated 1 warning
 warning: /build/tools/native/mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_toml_get`
@@ -299,3 +255,47 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling zune-jpeg v0.5.17
    Compiling curve25519-dalek v4.1.3
    Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
+   Compiling tokio-postgres v0.7.19
+   Compiling tracing v0.1.44
+   Compiling ratatui-widgets v0.3.2
+   Compiling png v0.18.1
+   Compiling async-process v2.6.0
+   Compiling wayland-protocols v0.32.13
+   Compiling rand v0.9.5
+   Compiling blowfish v0.9.1
+   Compiling ratatui-crossterm v0.1.2
+   Compiling zbus_names v4.3.4
+   Compiling blocking v1.7.0
+   Compiling ureq-proto v0.7.2
+   Compiling async-executor v1.14.1
+   Compiling async-broadcast v0.7.2
+   Compiling sha1 v0.10.7
+   Compiling ordered-stream v0.2.0
+   Compiling uuid v1.28.0
+   Compiling ascii v1.1.0
+   Compiling chunked_transfer v1.5.0
+   Compiling httpdate v1.0.4
+   Compiling bytemuck v1.25.2
+   Compiling utf8-zero v0.8.1
+   Compiling utf-8 v0.7.6
+   Compiling base64 v0.22.1
+   Compiling data-encoding v2.11.1
+   Compiling hex v0.4.3
+   Compiling zbus v5.19.0
+   Compiling tungstenite v0.26.2
+   Compiling bcrypt v0.17.1
+   Compiling ureq v3.6.0
+   Compiling image v0.25.10
+   Compiling tiny_http v0.12.0
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling ratatui v0.30.2
+   Compiling postgres v0.19.15
+   Compiling ed25519-dalek v2.2.0
+   Compiling hmac v0.12.1
+   Compiling gethostname v1.1.0
+   Compiling xattr v1.6.1
+   Compiling memmap2 v0.9.12
+   Compiling x11rb-protocol v0.14.0
+   Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
+   Compiling x11rb v0.14.0
+   Compiling mios-shot v0.3.0 (/build/tools/native/mios-shot)
