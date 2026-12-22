@@ -1452,7 +1452,6 @@ esac
     }
 
     #[tokio::test]
-    #[ignore = "calls grounding, httpclient, jsonsalvage and lanes_resolver, whose bodies are not written yet"]
     async fn the_judge_asks_for_another_search_and_never_blocks_the_answer() {
         let replies = Arc::new(Mutex::new(vec![
             (500, json!({})),
