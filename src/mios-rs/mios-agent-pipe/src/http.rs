@@ -128,6 +128,9 @@ impl Request {
 
     /// Send it and wait for the status and headers; the body is read from the Response.
     pub async fn send(mut self) -> Result<Response, Error> {
+        if let Some((name, _)) = self.headers.iter().find(|(_, value)| !sendable(value)) {
+            return Err(Error::Other(format!("Illegal value for header {name}")));
+        }
         for _ in 0..=20 {
             let response = if self.url.starts_with("https://") {
                 by_curl(&self).await?
@@ -312,6 +315,12 @@ fn chain(error: &dyn std::error::Error) -> String {
         next = cause.source();
     }
     text
+}
+
+/// Whether httpx would send this header value: ASCII without spaces around it. A credential whose
+/// variable is unset ("Bearer ") must fail here instead of going out empty.
+fn sendable(value: &str) -> bool {
+    value.is_ascii() && value.trim_matches([' ', '\t', '\x0b', '\x0c']) == value
 }
 
 /// A header's bytes as httpx reads them: UTF-8, or else one character per byte.
@@ -566,6 +575,13 @@ mod tests {
         assert_eq!(lines.next().await.unwrap().unwrap(), "xli\u{e9} 1");
         assert!(lines.next().await.unwrap().unwrap_err().is_timeout());
         assert!(lines.next().await.is_none());
+        for value in ["Bearer ", " x", "caf\u{e9}"] {
+            let request = get(format!("{at}/echo")).header("Authorization", value);
+            let Error::Other(why) = request.send().await.err().unwrap() else {
+                panic!("{value:?} was sent");
+            };
+            assert_eq!(why, "Illegal value for header Authorization");
+        }
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
     }

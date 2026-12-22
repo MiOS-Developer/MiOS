@@ -117,16 +117,16 @@ async fn fetch_card(
         let request = http::get(&at).headers(headers.clone()).timeout(timeout_s);
         last = match fetch(request).await {
             Err(why) => format!("http error at {at}: {why}"),
-            Ok((200, body)) => match serde_json::from_slice(&body) {
-                Ok(Value::Object(mut card)) => {
+            Ok((200, body)) => match a2a::parse_json(&body) {
+                Some(Value::Object(mut card)) => {
                     if let Some(error) = card.get("error").filter(|error| py::truthy(error)) {
                         return Err(error.clone());
                     }
                     card.insert("_fetched_from".into(), at.into());
                     return Ok(card);
                 }
-                Ok(_) => format!("card not an object at {at}"),
-                Err(_) => format!("non-JSON card at {at}"),
+                Some(_) => format!("card not an object at {at}"),
+                None => format!("non-JSON card at {at}"),
             },
             Ok((status, _)) => format!("{status} at {at}"),
         };
@@ -163,7 +163,7 @@ async fn fetch_models_card(
     let (200, body) = fetch(request).await.ok()? else {
         return None;
     };
-    let reply: Value = serde_json::from_slice(&body).ok()?;
+    let reply = a2a::parse_json(&body)?;
     let ids: Vec<String> = reply
         .get("data")?
         .as_array()
@@ -349,6 +349,11 @@ async fn probe_peer(app: &Arc<App>, cfg: &Value) {
     if url.is_empty() {
         state["status"] = "config-error".into();
         state["error"] = "missing url".into();
+        return publish(state);
+    }
+    if !headers.is_object() {
+        state["status"] = "card-fetch-failed".into();
+        state["error"] = "headers is not a table".into();
         return publish(state);
     }
     let card = match fetch_card(app, url, &headers, PROBE_TIMEOUT_S).await {
@@ -588,10 +593,10 @@ async fn post_message(
             ..failed(format!("status {status}: {}", py::head(&said, 200)))
         };
     }
-    let reply = match serde_json::from_slice::<Value>(&body) {
-        Ok(reply) if reply.is_object() => reply,
-        Ok(_) => return failed("non-object response".into()),
-        Err(_) => return failed("non-JSON response".into()),
+    let reply = match a2a::parse_json(&body) {
+        Some(reply) if reply.is_object() => reply,
+        Some(_) => return failed("non-object response".into()),
+        None => return failed("non-JSON response".into()),
     };
     let error = &reply["error"];
     if py::truthy(error) {
@@ -746,6 +751,7 @@ mod tests {
             }
             Some("odd") => json!([1]),
             Some("junk") => return (StatusCode::OK, "x".into()),
+            Some("mark") => return (StatusCode::OK, "\u{feff}{\"result\":{\"b\":1}}".into()),
             Some("auth") => json!({"error": {"code": -32001, "message": ""}}),
             Some(_) => json!({"result": {"task": {"id": "t1"}}}),
         };
@@ -798,6 +804,8 @@ mod tests {
                  "headers": {"X-Key": "k-${KEY}"}, "label": "L"},
                 {"id": "bare", "url": format!("{at}/bare")},
                 {"id": "bad", "url": format!("{at}/bad")},
+                {"id": "nokey", "url": format!("{at}/one"), "headers": {"X-Key": "k ${UNSET}"}},
+                {"id": "nohead", "url": format!("{at}/one"), "headers": ["X-Key"]},
                 {"id": "nourl"},
                 {"url": "x"},
                 3,
@@ -815,7 +823,17 @@ mod tests {
         let held = app.part::<A2aPeers>();
         let table = held.lock();
         let ids: Vec<&String> = table.peers.keys().collect();
-        assert_eq!(ids, ["one", "off", "bare", "bad", "nourl"]);
+        assert_eq!(
+            ids,
+            ["one", "off", "bare", "bad", "nokey", "nohead", "nourl"]
+        );
+        for (id, why) in [
+            ("nokey", "Illegal value for header X-Key"),
+            ("nohead", "headers is not a table"),
+        ] {
+            assert_eq!(table.peers[id]["status"], "card-fetch-failed");
+            assert!(table.peers[id]["error"].as_str().unwrap().ends_with(why));
+        }
         let mut one = table.peers["one"].clone();
         assert_eq!(
             one["card"].take()["_fetched_from"],
@@ -969,6 +987,7 @@ mod tests {
                 json!({"error": error, "peer_id": "bare"})
             );
         }
+        assert_eq!(send("bare", "mark", None).await, json!({"b": 1}));
         assert_eq!(
             send("bare", "auth", None).await,
             json!({"error": "rpc error", "code": -32001, "peer_id": "bare"})
@@ -989,7 +1008,7 @@ mod tests {
         assert_eq!(
             counts,
             [
-                ("bare", &json!(0), &json!(4)),
+                ("bare", &json!(1), &json!(4)),
                 ("one", &json!(2), &json!(0))
             ]
         );

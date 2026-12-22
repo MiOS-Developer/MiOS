@@ -473,8 +473,12 @@ fn unauthorized() -> Response {
 
 /// The body as JSON, of any size, as the Python reads it.
 async fn json_body(body: Body) -> Option<Value> {
-    let bytes = axum::body::to_bytes(body, usize::MAX).await.ok()?;
-    serde_json::from_slice(&as_utf8(&bytes)?).ok()
+    parse_json(&axum::body::to_bytes(body, usize::MAX).await.ok()?)
+}
+
+/// `json.loads` of bytes.
+pub(super) fn parse_json(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice(&as_utf8(bytes)?).ok()
 }
 
 /// JSON text as UTF-8 without a byte order mark. Python's reader also takes UTF-16 and UTF-32, which
