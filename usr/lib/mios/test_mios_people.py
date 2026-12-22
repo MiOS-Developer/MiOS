@@ -37,8 +37,6 @@ def _load(name, path):
 
 
 people_cli = _load("mios_people_cli", ROOT / "usr/libexec/mios/mios-people")
-account_sync = _load("mios_account_sync", ROOT / "usr/libexec/mios/mios-account-sync")
-first_password = _load("mios_first_password", ROOT / "usr/libexec/mios/mios-first-password")
 
 GABOO = {"display": "Gaboo", "uid": 2000, "machines": ["*"], "os": ["linux", "windows"]}
 
@@ -410,12 +408,8 @@ class TestInstallStep(unittest.TestCase):
                 self.assertEqual("AFTER" in done.stdout, want_rc == 0)
 
 
-def login(name, uid, shell="/bin/bash"):
-    return types.SimpleNamespace(pw_name=name, pw_uid=uid, pw_shell=shell)
-
-
 class TestLogins(unittest.TestCase):
-    """mios-account-sync follows the rows mios-people made."""
+    """mios-account-sync follows the rows mios-people made: here the rows it reads, the logins in its own tests."""
 
     def rendered(self, entry=GABOO):
         cfg = mios_people.settings(VENDOR)
@@ -433,38 +427,9 @@ class TestLogins(unittest.TestCase):
             found = mios_access.from_database()
         self.assertIn("gaboo", [r["name"] for r in found])
 
-    def plan_for(self, entry=GABOO, **kw):
-        people = mios_access.people([r for r in self.rendered(entry) if r["name"] == "gaboo"])
-        logins = [login("root", 0), login("user", 1000), login("core", 1001)]
-        return account_sync.plan(people, logins, {}, {"wheel": ["user"], "video": []}, {"core"}, **kw)
-
-    def test_a_home_and_never_wheel(self):
-        rules = account_sync.rules(VENDOR)
-        self.assertNotIn("wheel", rules["groups"])
-        data = copy.deepcopy(VENDOR)
-        data["accounts"]["groups"] = ["wheel", "video"]
-        self.assertEqual(account_sync.rules(data)["groups"], ["video"], "never wheel, whatever [accounts].groups says")
-        steps = self.plan_for({**GABOO, "admin": True, "groups": ["wheel"]}, allowed=account_sync.rules(data)["groups"],
-                              open_database=False)
-        commands = [s[2] for s in steps if s[2]]
-        self.assertEqual(commands[0][:3], ["useradd", "-m", "-U"])
-        self.assertIn("2000", commands[0])
-        self.assertFalse(any("wheel" in c for c in commands), commands)
-
-    def test_no_login_while_the_database_lets_everyone_in(self):
-        self.assertTrue(account_sync.rules(VENDOR)["open_database"], "the vendor database is not closed yet")
-        steps = self.plan_for(allowed=[], open_database=True)
-        self.assertEqual([s[2] for s in steps], [[]])
-        self.assertIn("not create gaboo", steps[0][0])
-        steps = self.plan_for(allowed=[], open_database=False)
-        self.assertEqual(steps[0][2][0], "useradd")
-        data = copy.deepcopy(VENDOR)
-        data["accounts"]["people"]["logins_before_database_closed"] = True
-        self.assertFalse(account_sync.rules(data)["open_database"])
-
-    def test_no_password_is_ever_given(self):
-        steps = self.plan_for(allowed=[], open_database=False)
-        self.assertFalse([s for s in steps if s[2] and s[2][0] == "chpasswd"])
+    def test_the_vendor_file_gives_no_login_before_its_database_is_closed(self):
+        self.assertIsNot(VENDOR["pgvector"]["signin"].get("closed"), True, "the vendor database is not closed yet")
+        self.assertIsNot(VENDOR["accounts"]["people"].get("logins_before_database_closed"), True)
 
 
 class TestOpenWebUI(unittest.TestCase):
@@ -482,62 +447,6 @@ class TestOpenWebUI(unittest.TestCase):
         self.assertEqual(steps, [], "gaboo@localhost keeps its id and role user")
         steps, _notes = mios_owui_accounts.plan(persons, [users[0], {**users[1], "role": "pending"}], owui_cfg, complete)
         self.assertEqual([(s[0], s[1]["id"], s[2]) for s in steps], [("role", "gaboo-id-22-nov", "user")])
-
-
-class TestFirstPassword(unittest.TestCase):
-    """The person's own first password: only with the owner's own unlocked desktop, once, for a declared person."""
-    DESK = {"Uid": "1000", "Remote": "no", "Active": "yes", "LockedHint": "no", "Type": "wayland", "Class": "user"}
-
-    def test_only_the_owners_own_unlocked_desktop(self):
-        self.assertEqual(first_password.owner_session("1000", self.DESK), "")
-        for why, loginuid, change in (("over ssh", "1000", {"Remote": "yes", "Type": "tty"}),
-                                      ("locked", "1000", {"LockedHint": "yes"}),
-                                      ("in the background", "1000", {"Active": "no"}),
-                                      ("someone else", "2000", {"Uid": "2000"}),
-                                      ("no login at all (a service)", "4294967295", {})):
-            with self.subTest(why):
-                self.assertTrue(first_password.owner_session(loginuid, {**self.DESK, **change}))
-
-    def test_only_typed_at_a_terminal(self):
-        read, write = os.pipe()
-        try:
-            self.assertIn("terminal", first_password.at_a_terminal((read, write)))
-        finally:
-            os.close(read)
-            os.close(write)
-        self.assertEqual(first_password.at_a_terminal(()), "")
-
-    def test_once_and_only_for_a_declared_person(self):
-        data = with_people(gaboo=GABOO)
-        self.assertEqual(first_password.may_set("gaboo", data, "", [{"enabled": True, "first": True}]), "")
-        self.assertIn("already", first_password.may_set("gaboo", data, "", [{"enabled": True, "first": False}]))
-        self.assertIn("no switched-on", first_password.may_set("gaboo", data, "", []))
-        self.assertIn("no person", first_password.may_set("anna", data, "", [{"enabled": True, "first": True}]))
-        self.assertIn("no person", first_password.may_set("user", data, "", [{"enabled": True, "first": True}]))
-        off = with_people(gaboo={**GABOO, "enabled": False})
-        self.assertIn("no person", first_password.may_set("gaboo", off, "", [{"enabled": True, "first": True}]))
-
-    def test_what_the_person_types(self):
-        published = {"published-default"}
-        self.assertEqual(first_password.acceptable("gaboo", "fake-a-long-one", "fake-a-long-one", 12, published), "")
-        self.assertIn("match", first_password.acceptable("gaboo", "fake-a-long-one", "fake-b-long-one", 12, published))
-        self.assertIn("12", first_password.acceptable("gaboo", "fake", "fake", 12, published))
-        self.assertIn("published", first_password.acceptable("gaboo", "published-default", "published-default", 1, published))
-
-    def test_the_hash_travels_on_stdin_once(self):
-        seen = []
-
-        def query(sql, params):
-            seen.append((sql, params))
-            return types.SimpleNamespace(returncode=0, stdout="gaboo\n")
-        self.assertTrue(first_password.save("gaboo", "$6$fake$fake", query=query))
-        sql, params = seen[0]
-        self.assertEqual(params, ["$6$fake$fake", "gaboo"])
-        self.assertNotIn("$6$", sql)
-        self.assertIn("password_hash IS NULL", sql, "only a first password")
-        self.assertIn("coalesce(uid, 0) <> 1000", sql, "never the owner's")
-        self.assertFalse(first_password.save("gaboo", "$6$fake$fake",
-                                             query=lambda *_: types.SimpleNamespace(returncode=0, stdout="")))
 
 
 class TestTiers(unittest.TestCase):

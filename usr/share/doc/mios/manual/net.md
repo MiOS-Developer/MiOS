@@ -23,17 +23,6 @@ Automates peer discovery and cryptographic mesh network configuration across loc
 
 <!-- mios-src:508cfead5545 from usr/libexec/mios/net/mdns_mesh.py:4-11 -->
 
-### netavark_isolate.py — task_685 WS-APP Declarative Netavark...
-
-netavark_isolate.py — task_685 WS-APP
-Declarative Netavark network isolation and rootless nftables firewall manager.
-
-Configures isolated Netavark bridge networks, applies rootless nftables rules
-blocking inter-bridge lateral traversal, and verifies host port bindings strictly
-adhere to 127.0.0.1 or 10.0.0.0/8 mesh IPs (no 0.0.0.0 leaks).
-
-<!-- mios-src:9c4932c8d4f4 from usr/libexec/mios/net/netavark_isolate.py:4-11 -->
-
 ### MiOS NetworkManager Offline Connection Keyfile Pre-Seeder....
 
 MiOS NetworkManager Offline Connection Keyfile Pre-Seeder.

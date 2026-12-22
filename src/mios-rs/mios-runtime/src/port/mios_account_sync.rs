@@ -7,6 +7,7 @@ use crate::{
     },
     support::{at, run, standard_flags, Json, Outcome},
 };
+use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
@@ -15,6 +16,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -197,12 +199,16 @@ impl Rules {
     }
 }
 
-/// useradd, /etc/passwd and a shell must not misread the name others see.
+/// What useradd, /etc/passwd or a shell would misread, and what does not print.
+static UNSAFE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"^-|[:,=\\";$`|\&<>\p{C}\p{Z}&&[^ ]]"#).ok());
+
+/// Whether others may see this name. Any other printable one passes: the login of a refused person is closed.
 fn refuse_display(display: &str) -> Option<String> {
-    let harmless = |c: char| c.is_alphanumeric() || "_ .'-".contains(c);
-    let fine = !display.starts_with('-')
-        && display.chars().count() <= 128
-        && display.chars().all(harmless);
+    let fine = display.chars().count() <= 128
+        && UNSAFE
+            .as_ref()
+            .is_some_and(|unsafe_text| !unsafe_text.is_match(display));
     (!fine).then(|| {
         let mark = if display.contains('\'') { '"' } else { '\'' };
         let shown = display.escape_debug().to_string().replace("\\'", "'");
@@ -563,12 +569,13 @@ fn active_portals() -> Outcome<Names> {
     Ok(names.map(str::to_owned).collect())
 }
 
-/// Every change of a login runs here. A refusal or a failed command does not stop the others.
-fn change_login(name: &str, change: &Change, rules: &Rules) -> Outcome<()> {
+/// Every change of a login runs here; false: it was refused and no command ran. A refusal or a failed
+/// command does not stop the others.
+fn change_login(name: &str, change: &Change, rules: &Rules) -> Outcome<bool> {
     let uid = logins(Some(name))?.first().map(|login| login.uid);
     if let Some(reason) = rules.refuse_change(name, uid, change) {
         say(&format!("Refused for {name}: {reason}"));
-        return Ok(());
+        return Ok(false);
     }
     let (command, input) = change.command(name);
     let failed = |e| format!("{}: {e}", command[0]);
@@ -594,7 +601,7 @@ fn change_login(name: &str, change: &Change, rules: &Rules) -> Outcome<()> {
             command[0]
         ));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Carries the steps out, if `really`, and returns their lines of the report.
@@ -904,6 +911,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_person_may_come_before_the_database_is_closed_and_without_a_password() {
+        let person = Person {
+            name: "gaboo".into(),
+            uid: 2050,
+            linux: true,
+            ..Person::default()
+        };
+        let changes = |settings: &str| -> Vec<Change> {
+            let steps = plan(std::slice::from_ref(&person), &machine(), &rules(settings));
+            let own = steps.into_iter().filter(|step| step.name == "gaboo");
+            own.filter_map(|step| step.change).collect()
+        };
+        let create = || [Change::Create(2050, String::new())];
+        assert_eq!(changes("[pgvector.signin]\nclosed = true"), create());
+        assert_eq!(
+            changes("[accounts.people]\nlogins_before_database_closed = true"),
+            create()
+        );
+        assert_eq!(
+            changes("[accounts.people]\nlogins_before_database_closed = false"),
+            []
+        );
+    }
+
+    #[test]
     fn portals_run_for_people_with_a_login_only() {
         let active = ["carl", "old", "user"].map(str::to_owned).into();
         let steps = portal_plan(&everyone(), &machine().logins, &active, &rules(ON));
@@ -962,6 +994,256 @@ mod tests {
             Change::Group("-a", "video".into())
         ));
         assert_eq!(rules.groups, ["render", "video"].map(str::to_owned).into());
+    }
+
+    /// Without the check this would run, or fail to start, a command for a login that does not exist.
+    #[test]
+    fn a_refused_change_runs_no_command() {
+        let ran = change_login("mios-cli-1", &Change::EndSessions, &rules(ON));
+        assert!(!ran.unwrap());
+    }
+
+    /// Every person here is new, has a number that is free, and only one thing wrong.
+    #[test]
+    fn a_person_with_an_unsafe_value_gets_no_command() {
+        let open = "[accounts]\ngroups = [\"video\", \"wheel\", \"root\"]\n[pgvector.signin]\nclosed = true";
+        let mut rules = rules(open);
+        let alice = Person {
+            name: "alice".into(),
+            uid: 2050,
+            display: "Alice Example".into(),
+            linux: true,
+            password: "$6$rounds=5000$saltsalt$abcdefghijklmnop".into(),
+            ..Person::default()
+        };
+        let changes = |person: &Person, rules: &Rules| {
+            let steps = plan(std::slice::from_ref(person), &machine(), rules);
+            let own = steps.into_iter().filter(|step| step.name == person.name);
+            own.filter(|step| step.change.is_some()).count()
+        };
+        assert_eq!(changes(&alice, &rules), 2, "a login and its password");
+
+        #[rustfmt::skip]
+        let numbers = [0, -1, 500, 1000, 1001, 1999, 30000, 65534, 4294967295];
+        for uid in numbers {
+            let person = Person {
+                uid,
+                ..alice.clone()
+            };
+            assert_eq!(changes(&person, &rules), 0, "{uid}");
+        }
+        for uid in ["true", "false", "\"2050\"", "null", "2050.0"] {
+            let row = format!(r#"[{{"name":"alice","uid":{uid},"os_targets":"both"}}]"#);
+            let Json::List(rows) = Json::parse(&row).unwrap() else {
+                panic!()
+            };
+            let person = mios_access::people(&rows).remove(0);
+            assert_eq!(changes(&person, &rules), 0, "{uid}");
+        }
+
+        let long = "a".repeat(33);
+        #[rustfmt::skip]
+        let names = [
+            "", "-p", "--uid=0", "../root", "alice/bob", "alice\\bob", "alice:x:0", "alice\nroot", "Alice", &long,
+            "root", "mios", "nobody", "nfsnobody", "mios-cli-1234", "alice bob",
+        ];
+        for name in names {
+            let person = Person {
+                name: name.into(),
+                ..alice.clone()
+            };
+            assert_eq!(changes(&person, &rules), 0, "{name:?}");
+        }
+
+        #[rustfmt::skip]
+        let displays = [
+            "Alice:x:0:0", "Alice,Room1", "Alice\nroot:x:0:0", "-o", "Alice;id", "a=b", "a\\b", "a\"b", "$HOME", "`id`",
+            "a|b", "a&b", "a<b", "a>b", "a\tb", "a\u{7f}", "a\u{200b}b", "a\u{378}b", "a\u{2028}b", "a\u{a0}b", &"a".repeat(129),
+        ];
+        for display in displays {
+            let person = Person {
+                display: display.into(),
+                ..alice.clone()
+            };
+            assert_eq!(changes(&person, &rules), 0, "{display:?}");
+        }
+
+        let hash = &alice.password;
+        for password in [
+            &format!("{hash}\nroot:{hash}"),
+            &format!("{hash}:extra"),
+            "not-a-crypt-hash",
+        ] {
+            let person = Person {
+                password: password.into(),
+                ..alice.clone()
+            };
+            assert_eq!(changes(&person, &rules), 0, "{password:?}");
+        }
+
+        #[rustfmt::skip]
+        let groups = [
+            "wheel", "sudo", "adm", "docker", "libvirt", "root", "shadow", "disk", "kmem", "S-1-5-32-544",
+            "-a", "--wheel", "audio:x:0", "a/b", "bad\nwheel", "",
+        ];
+        for group in groups {
+            // Even a list of groups that would let it through does not.
+            rules.groups.insert(group.into());
+            let person = Person {
+                groups: [group.to_owned()].into(),
+                ..alice.clone()
+            };
+            assert_eq!(changes(&person, &rules), 0, "{group:?}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_name_keeps_its_login() {
+        #[rustfmt::skip]
+        let names = ["", "Zoë Nuñez", "Zoe\u{308}", "Sam (work)", "李雷", "Ann O'Connor-Li", "क्षितिज", &"a".repeat(128)];
+        for name in names {
+            assert_eq!(refuse_display(name), None, "{name:?}");
+        }
+    }
+
+    /// The owner, the system accounts and the logins the owner keeps, whatever PostgreSQL says.
+    #[test]
+    fn the_owner_and_system_accounts_are_left_alone() {
+        let rules = rules(ON);
+        let login = |name: &str, uid| Login {
+            name: name.into(),
+            uid,
+            shell: "/bin/bash".into(),
+        };
+        let machine = Machine {
+            logins: vec![
+                login("root", 0),
+                login("mios", 983),
+                login("user", 1000),
+                login("mios-editor", 2099),
+                login("nobody", 65534),
+            ],
+            passwords: passwords("user:$6$own$x:1:::::1:\n"),
+            members: BTreeMap::from([("video".into(), ["user".to_owned()].into())]),
+            packaged: Names::new(),
+        };
+        assert_eq!(plan(&[], &machine, &rules), []);
+        for (name, uid) in [
+            ("user", 1000),
+            ("other", 1000),
+            ("user", 2001),
+            ("mios", 2001),
+            ("root", 0),
+            ("svc", 500),
+        ] {
+            let person = Person {
+                name: name.into(),
+                uid,
+                linux: true,
+                password: "$6$db$x".into(),
+                ..Person::default()
+            };
+            assert_eq!(plan(&[person], &machine, &rules), [], "{name} {uid}");
+        }
+        let kept = Person {
+            name: "mios-editor".into(),
+            uid: 2099,
+            linux: true,
+            ..Person::default()
+        };
+        let steps = plan(&[kept], &machine, &rules);
+        assert_eq!(
+            lines(&steps),
+            ["refuse 'mios-editor': protected identity 'mios-editor'"]
+        );
+        assert_eq!(steps[0].change, None);
+    }
+
+    #[test]
+    fn it_only_reports_until_the_owner_names_logins() {
+        assert!(rules(ON).apply);
+        for text in [
+            "",
+            "[accounts]\napply = []",
+            "[accounts]\napply = [\"image\"]",
+        ] {
+            assert!(!rules(text).apply, "{text}");
+        }
+        let rules = rules(ON);
+        let steps = plan(&everyone(), &machine(), &rules);
+        let said = follow(steps, false, &rules).unwrap();
+        assert!(said.contains(&"would create the login anna".into()));
+        assert!(said.contains(&"would block dora: PostgreSQL gives no login".into()));
+        assert!(said.iter().all(|line| line.starts_with("would ")));
+    }
+
+    #[test]
+    fn the_shipped_settings_protect_the_administrators_groups() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let rules = rules(&fs::read_to_string(path).unwrap());
+        assert!(!rules.apply);
+        assert_eq!(rules.uids, 2000..=29999);
+        assert!(rules.kept.contains("mios-editor"));
+        #[rustfmt::skip]
+        let groups = ["wheel", "sudo", "adm", "docker", "libvirt", "root", "shadow", "S-1-5-32-544"];
+        for group in groups {
+            assert!(
+                !rules.groups.contains(group) && rules.is_elevated(group),
+                "{group}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_portal_needs_its_right_and_a_login_of_the_same_number() {
+        let person = |name: &str, uid, services: &[&str], admin| Person {
+            name: name.into(),
+            uid,
+            linux: true,
+            admin,
+            services: services.iter().map(|name| name.to_string()).collect(),
+            ..Person::default()
+        };
+        let people = [
+            person("gaboo", 2000, &["portal"], false),
+            person("anna", 2001, &["forge"], false),
+            person("boss", 2002, &["portal"], true),
+            person("user", 1000, &["portal"], false),
+            person("ghost", 2003, &["portal"], false),
+            person("moved", 2004, &["portal"], false),
+            person("lowuid", 1500, &["portal"], false),
+            person("../root", 2005, &["portal"], false),
+        ];
+        #[rustfmt::skip]
+        let numbers = [
+            ("gaboo", 2000), ("anna", 2001), ("boss", 2002), ("user", 1000), ("moved", 2999), ("lowuid", 1500),
+            ("../root", 2005),
+        ];
+        let logins = numbers.map(|(name, uid)| Login {
+            name: name.into(),
+            uid,
+            shell: "/bin/bash".into(),
+        });
+        let active = ["anna", "old", "../evil", "root"].map(str::to_owned).into();
+        let steps = portal_plan(&people, &logins, &active, &rules(ON));
+        assert_eq!(
+            lines(&steps),
+            [
+                "start the Portal of gaboo",
+                "stop the Portal of anna",
+                "stop the Portal of old"
+            ]
+        );
+        assert_eq!(
+            Change::StartPortal.command("gaboo").0,
+            ["systemctl", "start", "mios-portal-person@gaboo.socket"]
+        );
+        let active = ["gaboo".to_owned()].into();
+        let off = portal_plan(&people, &logins, &active, &rules("[accounts]"));
+        assert_eq!(lines(&off), ["stop the Portal of gaboo"]);
     }
 
     #[test]

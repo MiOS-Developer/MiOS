@@ -335,6 +335,7 @@ mod tests {
                 "window/focus",
                 r#"{"hwnd": 1000}"#,
             ),
+            (&["window-close", "5"], "window/close", r#"{"hwnd": 5}"#),
             (
                 &["window-close", "5", "--force"],
                 "window/close",

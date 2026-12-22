@@ -810,6 +810,37 @@ esac"#;
     }
 
     #[test]
+    fn only_a_confirmed_enablement_is_recorded() {
+        for (after, why) in [
+            (
+                "echo a.service masked enabled",
+                "a.service: enablement was not confirmed after preset (masked)",
+            ),
+            (
+                ":",
+                "a.service: enablement was not confirmed after preset (missing)",
+            ),
+            (
+                "echo no bus >&2; exit 1",
+                "list-unit-files failed for system: no bus",
+            ),
+        ] {
+            let host = preset_host();
+            let systemctl = format!(
+                "#!/bin/sh\ncase \"$*\" in\n*--global*) ;;\n*preset-mode*) : > \"$HOST/preset\";;\n\
+                 *) if [ -e \"$HOST/preset\" ]; then {after}; else echo a.service disabled enabled; fi;;\nesac\n"
+            );
+            host.write("bin/systemctl", &systemctl);
+            let root = host.path("root");
+            let done = host.run(&["mios-unit-presets", "--root", root.to_str().unwrap()]);
+            let failed = format!("[mios-unit-presets] not enabled: {why}\n");
+            assert_eq!(done, (1, String::new(), failed));
+            assert!(host.path("preset").exists());
+            assert!(!host.path("root/var/lib/mios/presets/a.service").exists());
+        }
+    }
+
+    #[test]
     fn an_unreadable_hold_list_enables_nothing_and_quotes_nothing() {
         let host = preset_host();
         let root = host.path("root");
@@ -915,6 +946,28 @@ reserved_prefixes = ["mios-cli-"]
         assert!(!host.path("userdb/anna.user").exists());
         assert_eq!(host.read("userdb/hand.user"), "{}");
         assert_eq!(host.read("state/userdb.json"), "{\"managed\": [\"eve\"]}");
+    }
+
+    #[test]
+    fn the_shipped_settings_only_report_and_give_no_group() {
+        let shipped =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+        let host = people_host();
+        host.write("mios.toml", &fs::read_to_string(shipped).unwrap());
+        let (code, stdout, _) = host.run(&["mios-userdb-render"]);
+        assert_eq!(code, 0);
+        assert!(stdout.contains("would write HOST/userdb/anna.user\n"));
+        assert!(!host.path("userdb").exists() && !host.path("state").exists());
+
+        // The owner of ROWS is not the shipped one.
+        let own = "[identity]\nusername = \"kabu\"\n[accounts]\napply = [\"userdb\"]\n";
+        host.write("etc/mios.toml", own);
+        assert_eq!(host.run(&["mios-userdb-render"]).0, 0);
+        let anna = Json::parse(&host.read("userdb/anna.user")).unwrap();
+        assert_eq!(anna.get("uid"), Some(&Json::Int(2001)));
+        assert!(anna.get("memberOf").is_none() && anna.get("privileged").is_none());
+        let written: Vec<_> = files(&host.path("userdb")).into_keys().collect();
+        assert_eq!(written, ["anna.user", "eve.user"]);
     }
 
     #[test]

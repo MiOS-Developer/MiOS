@@ -42,11 +42,6 @@ class T(unittest.TestCase):
         self.assertEqual(sorted(set(c["grandfathered"]) - offenders(ROOT, c)), [],
                          "fixed file still listed: drop it from grandfathered")
 
-    def test_seed_db_config_routed(self):
-        src = open(os.path.join(ROOT, "usr/libexec/mios/seed-db-config.py")).read()
-        self.assertNotIn("import tomli", src)
-        self.assertIn("mios_toml.load_strict", src)
-
     def test_negative_reintroduced_fallback_detected(self):
         c = cfg()
         with tempfile.TemporaryDirectory() as t:

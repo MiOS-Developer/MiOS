@@ -275,8 +275,12 @@ fn windows_caption(out: &str) -> Option<&str> {
         .filter(|line| line.to_lowercase().contains("windows"))
 }
 
-fn probe_os() -> Json {
-    let read = |path| fs::read_to_string(path).unwrap_or_default();
+/// `read` gives a file's text and `env` a variable's value, each empty when absent; `bridge` is mios-windows.
+fn probe_os(
+    read: impl Fn(&str) -> String,
+    env: impl Fn(&str) -> String,
+    bridge: Option<String>,
+) -> Json {
     let release = read("/etc/os-release");
     let distro = setting(&release, "PRETTY_NAME=").map(|name| text(name.trim_matches('"')));
     let uname = stdout_of(&["uname", "-rm"], 3);
@@ -285,7 +289,7 @@ fn probe_os() -> Json {
     let is_wsl = kernel.contains("microsoft") || kernel.contains("wsl");
     let (mut wsl_distro, mut windows_host) = (None, None);
     if is_wsl {
-        let named = std::env::var("WSL_DISTRO_NAME").unwrap_or_default();
+        let named = env("WSL_DISTRO_NAME");
         wsl_distro = [
             setting(&read("/etc/wsl.conf"), "hostname").unwrap_or_default(),
             named.trim(),
@@ -293,10 +297,6 @@ fn probe_os() -> Json {
         .into_iter()
         .find(|name| !name.is_empty())
         .map(text);
-        let bridge = resolve_bin(
-            "mios-windows",
-            &["/usr/local/sbin", "/usr/libexec/mios", "/usr/local/bin"],
-        );
         // The host's own caption: the kernel's "NT 10.0" would read as Windows 10 on every release.
         let script = "try { $o=Get-CimInstance Win32_OperatingSystem; \
                       \"$($o.Caption) $($o.Version)\" } catch { '' }";
@@ -317,11 +317,19 @@ fn probe_os() -> Json {
 fn main(_: &[String]) -> i32 {
     support::quiet_pipe();
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let os = probe_os(
+        |path| fs::read_to_string(path).unwrap_or_default(),
+        |name| std::env::var(name).unwrap_or_default(),
+        resolve_bin(
+            "mios-windows",
+            &["/usr/local/sbin", "/usr/libexec/mios", "/usr/local/bin"],
+        ),
+    );
     let port = std::env::var("MIOS_PORTS_LLM_LIGHT").unwrap_or_else(|_| "8500".into());
     let status = dict(vec![
         ("ts", Json::Float(now.unwrap_or_default().as_secs_f64())),
         ("uptime_s", or_null(uptime())),
-        ("os", probe_os()),
+        ("os", os),
         ("cpu", probe_cpu()),
         ("gpu", probe_gpu()),
         (
@@ -397,6 +405,65 @@ mod tests {
             setting("[network]\n hostname = blade \n", "hostname"),
             Some("blade")
         );
+    }
+
+    /// The report for a machine with this /proc/version, /etc/wsl.conf and WSL_DISTRO_NAME.
+    fn os_of(version: &str, conf: &str, named: &str) -> Json {
+        let read = |path: &str| match path {
+            "/proc/version" => version.to_owned(),
+            "/etc/wsl.conf" => conf.to_owned(),
+            "/etc/os-release" => "ID=mios\nPRETTY_NAME=\"MiOS 0.3.0\"\n".to_owned(),
+            _ => String::new(),
+        };
+        let env = |name: &str| match name {
+            "WSL_DISTRO_NAME" => named.to_owned(),
+            _ => String::new(),
+        };
+        probe_os(read, env, None)
+    }
+
+    #[test]
+    fn a_wsl_guest_without_a_hostname_reports_its_distribution_name() {
+        let wsl = "Linux version 6.18-microsoft-standard-WSL2";
+        for (version, conf, named, is_wsl, name) in [
+            (
+                wsl,
+                "[boot]\nsystemd=true\n",
+                " podman-MiOS-DEV ",
+                true,
+                Some("podman-MiOS-DEV"),
+            ),
+            (
+                wsl,
+                "hostname=\n",
+                "podman-MiOS-DEV",
+                true,
+                Some("podman-MiOS-DEV"),
+            ),
+            (
+                wsl,
+                "[network]\nhostname=blade\n",
+                "podman",
+                true,
+                Some("blade"),
+            ),
+            (wsl, "", "", true, None),
+            (
+                "Linux version 6.18.0-1.fc44.x86_64",
+                "hostname=blade\n",
+                "podman",
+                false,
+                None,
+            ),
+        ] {
+            let os = os_of(version, conf, named);
+            let field = |key| shown(os.get(key).unwrap().clone());
+            let name = or_null(name.map(text));
+            assert_eq!(field("is_wsl"), is_wsl.to_string(), "{version}");
+            assert_eq!(field("wsl_distro"), shown(name), "{conf}");
+            assert_eq!(field("distro"), r#""MiOS 0.3.0""#);
+            assert_eq!(field("windows_host"), "null");
+        }
     }
 
     #[test]
