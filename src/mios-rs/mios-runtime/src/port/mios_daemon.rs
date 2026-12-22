@@ -3084,6 +3084,67 @@ mod tests {
         );
     }
 
+    /// The task names under which each entry of TASKS reports host pressure; an empty name marks
+    /// one that reacts to a person or the journal and must never wait.
+    const GATED: [&str; TASKS.len()] = [
+        "refusal",
+        "",
+        "",
+        "cron",
+        "classify",
+        "fs_watcher",
+        "suggestions",
+        "satisfaction",
+        "task_collector",
+        "launch_verifier",
+        "index",
+    ];
+
+    #[test]
+    fn every_autonomous_task_waits_under_host_pressure() {
+        for (task, name) in GATED
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !name.is_empty())
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut daemon = daemon(dir.path());
+            let watched = dir.path().join("watched");
+            daemon.set.watch_dirs = vec![watched.display().to_string()];
+            let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            model.set_nonblocking(true).unwrap();
+            daemon.set.endpoint = format!("http://{}/v1", model.local_addr().unwrap());
+            (daemon.set.load_ceil, daemon.set.pressure_ttl_s) = (1.0, 600.0);
+            daemon.set.pressure_skip = true;
+            hold(&daemon.journal).replies.push_back("No.".into());
+            {
+                let mut pressure = hold(&daemon.pressure);
+                pressure.checked = Some(Instant::now());
+                pressure.reason = "load/core 2.00>1.00".into();
+            }
+            let before = hold(&daemon.state).clone();
+            let daemon = Arc::new(daemon);
+            let worker = daemon.clone();
+            std::thread::spawn(move || TASKS[task].0(&worker));
+            let seen = || hold(&daemon.state).get("pressure").cloned();
+            let end = Instant::now() + Duration::from_secs(10);
+            while seen().is_none() && Instant::now() < end {
+                let _ = fs::write(watched.join("x"), "");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let marker = seen().unwrap_or_else(|| panic!("{name} ignores host pressure"));
+            assert_eq!(text(&marker, "loop"), *name);
+            assert_eq!(marker.get("deferred"), Some(&Json::Bool(true)));
+            std::thread::sleep(Duration::from_millis(100));
+            for key in ["classify", "refusal", "cron", "satisfaction"] {
+                assert_eq!(hold(&daemon.state).get(key), before.get(key), "{name}");
+            }
+            assert_eq!(sent(dir.path()), [""; 0], "{name}");
+            assert!(model.accept().is_err(), "{name} asked the model");
+            hold(&daemon.pressure).reason.clear();
+        }
+    }
+
     #[test]
     fn only_a_fresh_supervisor_sample_is_published() {
         let dir = tempfile::tempdir().unwrap();
@@ -3096,5 +3157,21 @@ mod tests {
         for now in [99.0, 131.0] {
             assert_eq!(daemon.supervisor_sample(now), Json::Null);
         }
+        let native = dir.path().join("state/native/state.json");
+        fs::write(&native, "{").unwrap();
+        assert_eq!(daemon.supervisor_sample(130.0), Json::Null);
+        let sample =
+            obj! {"ts": epoch(), "metrics": obj! {"cpu_percent": 23_i64}, "classify": "fake"};
+        fs::write(&native, sample.dumps(false, true)).unwrap();
+        daemon.update("classify", "observed".json());
+        let state = fs::read_to_string(dir.path().join("state/state.json")).unwrap();
+        let state = Json::parse(&state).unwrap();
+        assert_eq!(text(&state, "classify"), "observed");
+        let sample = state.get("miosd").unwrap();
+        assert_eq!(sample.get("classify"), None);
+        assert_eq!(
+            sample.get("metrics").unwrap().get("cpu_percent"),
+            Some(&Json::Int(23))
+        );
     }
 }
