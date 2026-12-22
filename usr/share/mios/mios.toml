@@ -763,7 +763,7 @@ comment1 = "# People's requests and sign-ins pass through this process, so no ot
 DynamicUser = "yes"
 LoadCredential = "open-webui-signin:/etc/mios/secrets/open-webui-signin.env"
 EnvironmentFile = "/etc/mios/install.env"
-ExecStart = "/usr/lib/mios/agents/.venv/bin/python3 /usr/libexec/mios/mios-owui-signin"
+ExecStart = "/usr/libexec/mios/mios-owui-signin"
 Restart = "always"
 RestartSec = "5s"
 MemoryMax = "512M"
@@ -36394,7 +36394,7 @@ ConditionFileIsExecutable = '/usr/lib/mios/agents/.venv/bin/python3'
 [user_units."mios-computer-use-server.service".Service]
 Type = 'simple'
 comment_1 = "# Run on the SHARED agent venv interpreter (fastapi/uvicorn/httpx already\n# installed there -- the SAME interpreter the agent-pipe uses). The cu-server\n# only needs fastapi+uvicorn; the actual desktop ops shell out to\n# mios-computer-use (system python3 with gi/evdev), so the venv stays minimal.\n# Falls back to a dnf python3-fastapi/python3-uvicorn + /usr/bin/python3 deploy\n# by editing this line."
-ExecStart = '/usr/lib/mios/agents/.venv/bin/python3 -u /usr/libexec/mios/mios-computer-use-server'
+ExecStart = '/usr/libexec/mios/mios-computer-use-server'
 Restart = 'on-failure'
 RestartSec = '3s'
 Environment = 'PYTHONUNBUFFERED=1'
