@@ -1085,7 +1085,7 @@ mod tests {
     }
 
     struct Fake {
-        dir: tempfile::TempDir,
+        _dir: tempfile::TempDir,
         state: Arc<Mutex<State>>,
         ui: OpenWebUi,
         wanted: Workspace,
@@ -1129,7 +1129,7 @@ mod tests {
             let token = "t".into();
             let ui = OpenWebUi { base, token };
             Fake {
-                dir,
+                _dir: dir,
                 state,
                 ui,
                 wanted,

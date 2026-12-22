@@ -1224,7 +1224,8 @@ mod tests {
             ("description", text(other)),
         ]);
         let body = steps.dumps(false, true);
-        let cases: [(&[&str], i32, &[&[&str]]); 4] = [
+        type Case<'a> = (&'a [&'a str], i32, &'a [&'a [&'a str]]);
+        let cases: [Case; 4] = [
             (&["delete", evil], 0, &[&[evil]]),
             (&["retire", evil], 0, &[&["retired", evil]]),
             (&["show", evil], 1, &[&[evil]]),
