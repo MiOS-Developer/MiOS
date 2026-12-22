@@ -55,7 +55,7 @@ pub use gate::{local_caller, local_callers, tailnet_sign_in};
 pub use oauth::router;
 use web::*;
 pub use web::{own_page, page, route_decoded_path, url_hostname};
-pub(crate) use web::{requested_host, same, unquote};
+pub(crate) use web::{requested_host, same};
 
 /// The owner's login on every machine.
 pub const OWNER_UID: u32 = 1000;

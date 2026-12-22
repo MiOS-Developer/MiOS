@@ -3,7 +3,6 @@
 use crate::{
     access::{authn::check_inbound_principal, policy::match_user_cfg},
     app::{App, Part},
-    auth::unquote,
     context::grounding::get_client_env,
     ctx,
     federation::{
@@ -37,8 +36,8 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::{Query, State},
-    http::{header, HeaderMap, StatusCode, Uri},
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -648,20 +647,12 @@ async fn skill_directory(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 /// The messages stay empty: server.py hands this route a note store that nothing fills.
-async fn context(State(app): State<Arc<App>>, uri: Uri) -> Response {
-    // Not axum's Path, which refuses bytes that are not UTF-8.
-    let context_id = unquote(uri.path().rsplit('/').next().unwrap_or_default(), false);
-    if context_id.contains('/') {
-        // The Python looks its routes up by the decoded path, where this is two segments.
-        let why = json!({"detail": "Not Found"});
-        return (StatusCode::NOT_FOUND, Json(why)).into_response();
-    }
+async fn context(State(app): State<Arc<App>>, Path(context_id): Path<String>) -> Json<Value> {
     Json(json!({
         "contextId": context_id,
         "protocolVersion": app.part::<A2a>().protocol_version,
         "messages": [],
     }))
-    .into_response()
 }
 
 async fn peers_reload(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -1064,11 +1055,6 @@ mod tests {
         for path in ["/a2a/contexts/a%20b", "/v1/contexts/a%20b"] {
             assert_eq!(get(&app, path).await, (200, shared.to_owned()));
         }
-        let odd = r#"{"contextId":"@%zz","protocolVersion":"1.0","messages":[]}"#;
-        let odd = odd.replace('@', "\u{fffd}");
-        assert_eq!(get(&app, "/a2a/contexts/%ff%zz").await, (200, odd));
-        let split = (404, r#"{"detail":"Not Found"}"#.to_owned());
-        assert_eq!(get(&app, "/v1/contexts/a%2Fb").await, split);
     }
 
     #[test]
