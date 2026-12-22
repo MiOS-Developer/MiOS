@@ -534,7 +534,7 @@ tailnet() {
     fi
     MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" MIOS_HOST_TOML="$dir/no-host.toml" \
     MIOS_HOST_TOML_D="$dir/mios.d" \
-        python3 "$ROOT/usr/libexec/mios/mios-tailscale-sync" --mesh-only "--socket=$sock"
+        "$ROOT/tools/lib/miosd.sh" mios-tailscale-sync --mesh-only "--socket=$sock"
 }
 
 # ssh and ssh-keygen from the distro ([deployment.cloud.ssh] names the package).

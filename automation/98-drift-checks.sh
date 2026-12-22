@@ -330,11 +330,11 @@ check_structured() {
 check_hint_coverage() {
     local tool="$ROOT/usr/libexec/mios/mios-ai-hint-coverage"
     _need_python || return 0
-    if [[ ! -f "$tool" ]]; then
+    if [[ ! -L "$tool" ]]; then
         _violation "usr/libexec/mios/mios-ai-hint-coverage absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if python3 "$tool" --root "$ROOT"; then
+    if "$ROOT/tools/lib/miosd.sh" mios-ai-hint-coverage --root "$ROOT"; then
         echo "[98-drift-checks]   AI-hint coverage within ratchet ceiling"
     else
         _violation "AI-hint coverage regressed: a new taggable file lacks an AI-hint header (run mios-ai-tag, or raise [ai_tag].max_untagged only for prompt/data files)"
@@ -785,11 +785,11 @@ PYEOF
 check_no_hardcode_version() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-version-lint"
-    if [[ ! -f "$tool" ]]; then
+    if [[ ! -L "$tool" ]]; then
         _violation "usr/libexec/mios/mios-version-lint absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if MIOS_TOML_ROOT="$ROOT" python3 "$tool" "$ROOT" >/dev/null 2>"$ROOT/.nohc_ver.err"; then
+    if MIOS_TOML_ROOT="$ROOT" "$ROOT/tools/lib/miosd.sh" mios-version-lint "$ROOT" >/dev/null 2>"$ROOT/.nohc_ver.err"; then
         rm -f "$ROOT/.nohc_ver.err" 2>/dev/null || true
         echo "[98-drift-checks]   no hand-pinned version literal"
     else
@@ -1209,11 +1209,11 @@ PYEOF
 check_dotfiles_projection() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-dotfiles-render"
-    if [[ ! -f "$tool" ]]; then
+    if [[ ! -L "$tool" ]]; then
         _violation "usr/libexec/mios/mios-dotfiles-render absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml python3 "$tool" check >/dev/null 2>"$ROOT/.dotfiles.err"; then
+    if MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml "$ROOT/tools/lib/miosd.sh" mios-dotfiles-render check >/dev/null 2>"$ROOT/.dotfiles.err"; then
         rm -f "$ROOT/.dotfiles.err" 2>/dev/null || true
         echo "[98-drift-checks]   every committed theme + settings surface projects from mios.toml [colors]/[btop]/[gitconfig]/[identity]/[dotfiles] SSOT"
     else
@@ -1258,13 +1258,15 @@ check_edge_generators() {
             fi
             continue
         fi
-        if [[ ! -f "$ROOT/$gen" ]]; then
+        local -a run=(python3 "$gen")
+        [[ ! -L "$ROOT/$gen" ]] || run=("$ROOT/tools/lib/miosd.sh" "${gen##*/}")
+        if [[ ! -f "$ROOT/$gen" && ! -L "$ROOT/$gen" ]]; then
             _violation "$gen absent -- a tracked generator is missing, so its golden cannot be regenerated" || :
             continue
         fi
         # Vendor tier pinned to this tree: an inherited MIOS_VENDOR_TOML would grade another one.
         if out="$(cd "$ROOT" && MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" MIOS_VENDOR_TOML_D="$ROOT/usr/lib/mios/mios.d" \
-                python3 "$gen" --check-fixture "$arg" 2>&1)"; then
+                "${run[@]}" --check-fixture "$arg" 2>&1)"; then
             n=$(( n + 1 ))
         else
             _violations_from "$gen --check-fixture $arg: " "$out" || :
@@ -1889,13 +1891,13 @@ check_template_conformance() {
         return 0
     fi
     local tool="$ROOT/usr/libexec/mios/check-template-conformance"
-    if [[ ! -f "$tool" ]]; then
+    if [[ ! -L "$tool" ]]; then
         _violation "check-template-conformance not found -- a tracked deliverable is missing, so this check cannot run"
         return 1
     fi
     local errors strict=0
     _template_conformance_is_strict && strict=1
-    if ! errors=$(MIOS_STRICT="$strict" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" python3 "$tool" --root "$ROOT" 2>&1); then
+    if ! errors=$(MIOS_STRICT="$strict" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" "$ROOT/tools/lib/miosd.sh" check-template-conformance --root "$ROOT" 2>&1); then
         printf '%s\n' "$errors" >&2
         _violation "template conformance check failed -- new/modified files must follow their templates"
     elif [[ "$errors" == *"Warning: mios-ai-tag"* ]]; then
@@ -1914,7 +1916,7 @@ check_template_conformance() {
 check_template_registry() {
     _need_python || return 0
     local out
-    if out=$("$PYTHON" "$ROOT/usr/libexec/mios/check-template-registry" --root "$ROOT" 2>&1); then
+    if out=$("$ROOT/tools/lib/miosd.sh" check-template-registry --root "$ROOT" 2>&1); then
         echo "[98-drift-checks]   [templates.*] registry: schema valid, templates dir bijective"
     else
         printf '%s\n' "$out" >&2
@@ -2486,11 +2488,11 @@ sys.exit(0)
 check_toml_projection() {
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-sync-toml"
-    if [[ ! -f "$tool" ]]; then
+    if [[ ! -L "$tool" ]]; then
         _violation "usr/libexec/mios/mios-sync-toml absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if python3 "$tool" --check >/dev/null 2>"$ROOT/.synctoml.err"; then
+    if "$ROOT/tools/lib/miosd.sh" mios-sync-toml --check >/dev/null 2>"$ROOT/.synctoml.err"; then
         rm -f "$ROOT/.synctoml.err" 2>/dev/null || true
         echo "[98-drift-checks]   mios.toml derived copies project verbatim from the canonical SSOT"
     else
@@ -3865,11 +3867,11 @@ check_ipa_enroll_projection() {
     # Folded into the dotfiles registry ([dotfiles.registry.ipa-enroll]); the engine owns the render.
     _need_python || return 0
     local tool="$ROOT/usr/libexec/mios/mios-dotfiles-render" out
-    if [[ ! -f "$tool" ]]; then
+    if [[ ! -L "$tool" ]]; then
         _violation "usr/libexec/mios/mios-dotfiles-render absent -- a tracked deliverable is missing, so this check cannot run"
         return
     fi
-    if out="$(MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml python3 "$tool" check ipa-enroll 2>&1)"; then
+    if out="$(MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml "$ROOT/tools/lib/miosd.sh" mios-dotfiles-render check ipa-enroll 2>&1)"; then
         echo "[98-drift-checks]   etc/mios/ipa-enroll.env projects from [identity.ipa] via mios-dotfiles-render"
     else
         _violations_from "ipa-enroll: " "$out"
@@ -3917,7 +3919,7 @@ check_composefs_projection() {
 check_cockpit_projection() {
     # cockpit.conf is [dotfiles.registry.cockpit]: the dotfiles engine is its only projector.
     local tool="$ROOT/usr/libexec/mios/mios-dotfiles-render" out
-    if out="$(MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml python3 "$tool" check cockpit 2>&1)"; then
+    if out="$(MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" MIOS_HOST_TOML=/nonexistent.toml MIOS_USER_TOML=/nonexistent.toml "$ROOT/tools/lib/miosd.sh" mios-dotfiles-render check cockpit 2>&1)"; then
         echo "[98-drift-checks]   etc/cockpit/cockpit.conf projects from [dotfiles.registry.cockpit]"
     else
         _violations_from "cockpit: " "$out"
@@ -6871,7 +6873,7 @@ check_db_ssot_export() {
     echo "[98-drift-checks] generated mios.toml export matches the config_kv rows"
     _need_python || return 0
     local cli="$ROOT/usr/libexec/mios/mios-db-export" src=() file="${MIOS_DB_EXPORT_FILE:-$ROOT/usr/share/mios/mios.toml}"
-    [[ -f "$cli" ]] || { _violation "check_db_ssot_export: $cli is missing"; return; }
+    [[ -L "$cli" ]] || { _violation "check_db_ssot_export: $cli is missing"; return; }
     if [[ -n "${MIOS_DB_EXPORT_FIXTURE:-}" ]]; then
         src=(--fixture "$MIOS_DB_EXPORT_FIXTURE")
     elif [[ "${MIOS_DB_EXPORT_PG:-0}" == "1" ]]; then
@@ -6881,7 +6883,7 @@ check_db_ssot_export() {
         return 0
     fi
     local out rc=0
-    out="$(python3 "$cli" check --file "$file" "${src[@]}" 2>&1)" || rc=$?
+    out="$("$ROOT/tools/lib/miosd.sh" mios-db-export check --file "$file" "${src[@]}" 2>&1)" || rc=$?
     case "$rc" in
         0) echo "[98-drift-checks]   $out" ;;
         4) echo "[98-drift-checks]   SKIPPED: row source unavailable ($out); export drift not checked" ;;

@@ -38,6 +38,8 @@ fn find_mios_gen(root: &Path) -> Option<PathBuf> {
     dbg.is_file().then_some(dbg)
 }
 
+const OWN_TOOLS: [&str; 2] = ["mios-ai-manifest-gen", "mios-ai-capabilities-gen"];
+
 /// The ordered generator list. `mios_gen` is None when the binary is unavailable.
 pub fn plan(root: &Path, mios_gen: Option<PathBuf>) -> Vec<Step> {
     let py = |label: &str, script: PathBuf| Step {
@@ -45,11 +47,15 @@ pub fn plan(root: &Path, mios_gen: Option<PathBuf>) -> Vec<Step> {
         program: PathBuf::from("python3"),
         args: vec![script.to_string_lossy().into_owned()],
     };
-    let libexec = root.join("usr/libexec/mios");
-    let mut steps = vec![
-        py("mios-ai-manifest-gen", libexec.join("mios-ai-manifest-gen")),
-        py("mios-ai-capabilities-gen", libexec.join("mios-ai-capabilities-gen")),
-    ];
+    // These two are compiled into miosd, so this program runs them itself.
+    let mut steps: Vec<Step> = OWN_TOOLS
+        .iter()
+        .map(|tool| Step {
+            label: (*tool).into(),
+            program: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/miosd")),
+            args: vec!["run".into(), (*tool).into()],
+        })
+        .collect();
     for index in ["roadmap-index", "gate-index"] {
         steps.push(Step {
             label: format!("mios-gen {index}"),
@@ -68,7 +74,9 @@ pub fn execute(root: &Path, steps: &[Step], mios_gen_found: bool) -> Vec<String>
     for step in steps {
         let is_gen = step.label.starts_with("mios-gen");
         let script_missing = step.program == Path::new("python3")
-            && step.args.first().is_some_and(|s| !Path::new(s).is_file());
+            && step.args.first().is_some_and(|s| !Path::new(s).is_file())
+            || OWN_TOOLS.contains(&step.label.as_str())
+                && root.join("usr/libexec/mios").join(&step.label).symlink_metadata().is_err();
         if (is_gen && !mios_gen_found) || script_missing {
             eprintln!("[ssot-regen] ERROR: {} is unavailable", step.label);
             failed.push(step.label.clone());

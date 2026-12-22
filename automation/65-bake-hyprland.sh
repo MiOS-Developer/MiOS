@@ -168,7 +168,7 @@ systemctl enable gpm.service mios-console-theme.service mios-boot-display-report
 
 # Render each imperative generator's installed surface from the merged build SSOT (MIOS_VENDOR_TOML), so operator edits ship.
 for _gen in ux/wm_config_gen.py desktop/gpu_terminal.py win/wt_profile_inject.py; do
-    python3 "/usr/libexec/mios/${_gen}" --write-fixture /
+    "/usr/libexec/mios/${_gen}" --write-fixture /
 done
 # The plugins build against the compositor source this run produced.
 if (( _hl_rc == 0 )); then

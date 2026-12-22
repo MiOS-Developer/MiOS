@@ -938,7 +938,7 @@ def main(argv: list[str]) -> int:
             from cli.formatter import OutputFormatter, get_system_status
             status_bin = os.path.join(root, "usr", "libexec", "mios", "mios-system-status") if root else "/usr/libexec/mios/mios-system-status"
             if os.path.isfile(status_bin):
-                cmd = [status_bin] if os.access(status_bin, os.X_OK) else [sys.executable, status_bin]
+                cmd = [status_bin]
                 cp = subprocess.run(cmd, capture_output=True, text=True)
                 if cp.returncode == 0 and cp.stdout.strip():
                     try:

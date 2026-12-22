@@ -18,9 +18,7 @@ LG_RECORD="$DESTDIR/usr/share/mios/looking-glass/build.json"
 # Client config from mios.toml [vm.looking_glass] (SPICE host/port/audio, shmFile, win:/egl: options) ->
 # /etc/looking-glass-client.ini, the same values the VM domain profile carries; mios-vfio-setup.service
 # re-projects it on every boot.
-_LG_SETUP=/usr/libexec/mios/vfio/setup-looking-glass.py
-[[ -x "$_LG_SETUP" ]] || _LG_SETUP="$(dirname "${BASH_SOURCE[0]}")/../usr/libexec/mios/vfio/setup-looking-glass.py"
-python3 "$_LG_SETUP" --write-client-ini "$DESTDIR/etc/looking-glass-client.ini" || mios_warn "Looking Glass client config not written"
+"$(dirname "${BASH_SOURCE[0]}")/../tools/lib/miosd.sh" setup-looking-glass.py --write-client-ini "$DESTDIR/etc/looking-glass-client.ini" || mios_warn "Looking Glass client config not written"
 
 # "latest" floats with upstream: the default-branch HEAD (never a pinned commit). Any other value is a
 # branch or tag name.
