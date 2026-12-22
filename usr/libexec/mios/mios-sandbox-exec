@@ -80,6 +80,8 @@ _redact_cmd() {
                 continue
                 ;;
         esac
+        # A whole command line passed to `bash -c` is one argument.
+        [[ "$arg" == *--*[[:space:]=]* ]] && arg="$(sed -E 's/(--(password|passwd|passphrase|token|api-?key|secret|private-key|credential|auth-token|bearer|authorization)[=[:space:]]+)('"'[^']*'"'|[^[:space:]]+)/\1[REDACTED]/g' <<<"$arg")"
         if [[ "$arg" =~ ^([a-zA-Z][a-zA-Z0-9+.-]*://[^/:@[:space:]]+:)([^/@[:space:]]+)(@.*)$ ]]; then
             arg="${BASH_REMATCH[1]}[REDACTED]${BASH_REMATCH[3]}"
         elif [[ "$arg" =~ (^|[[:space:]])([Bb]earer|[Bb]asic)[[:space:]]+([^[:space:]]+) ]]; then
