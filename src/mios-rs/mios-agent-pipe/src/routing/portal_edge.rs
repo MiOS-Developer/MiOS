@@ -1,18 +1,20 @@
 // AI-hint: The Portal's terminal card rules from [theme.edge] and the web terminal page baked from [ttyd].
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_edge.py, automation/41-services.sh, automation/98-drift-checks.sh
 use std::{
+    fmt::Write as _,
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::portal_settings::{self, files_now, Seen};
 use crate::{
-    app::App,
+    app::{App, Part},
     kernel::config::{self, TierDirs},
     py,
 };
@@ -61,9 +63,41 @@ fn term_css(data: &Value) -> Result<String, String> {
     Ok(css)
 }
 
+/// The settings files as they are now: neither the settings database nor what only root may set changes the card.
+fn layered(app: &App) -> Value {
+    match app.test_toml() {
+        Some(data) => data.clone(),
+        None => config::merge_layers(TierDirs::of(app).layer_paths()),
+    }
+}
+
+/// The card rules, or what is wrong with them, and the settings files they were read from: a Portal page reads those
+/// again only when one changed.
+#[derive(Default)]
+struct Card(Mutex<Option<(Seen, Result<String, String>)>>);
+
+impl Part for Card {
+    fn build(_: &App) -> Self {
+        Card::default()
+    }
+}
+
+fn card(app: &App) -> Result<String, String> {
+    let now = files_now(app);
+    let part = app.part::<Card>();
+    let mut held = part.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, css)) = held.as_ref().filter(|(seen, _)| *seen == now) {
+        return css.clone();
+    }
+    let css = term_css(&layered(app));
+    *held = Some((now, css.clone()));
+    css
+}
+
 /// The terminal card rules in their style element; a bad [theme.edge] is logged and gives an empty text.
+/// Reads files: not for the async threads.
 pub fn style_block(app: &Arc<App>) -> String {
-    match term_css(&config::merged(app)) {
+    match card(app) {
         Ok(css) => format!(r#"<style id="{STYLE_ID}">{css}</style>"#),
         Err(why) => {
             crate::warning!("portal: [theme.edge] terminal css skipped: {why}");
@@ -73,16 +107,17 @@ pub fn style_block(app: &Arc<App>) -> String {
 }
 
 struct Ttyd {
-    version: String,
     url: String,
-    sha256: String,
+    /// These three are as [ttyd] has them, for the pin and for comparing.
+    version: Value,
+    sha256: Value,
     /// Where the image keeps the patched page.
-    path: String,
+    path: Value,
 }
 
 /// The pinned web terminal page; the error names each missing [ttyd] key.
 fn ttyd_source(data: &Value) -> Result<Ttyd, String> {
-    let ttyd = config::section(data, "ttyd");
+    let mut ttyd = config::section(data, "ttyd");
     let keys = ["version", "page_source", "page_sha256", "page_path"];
     let missing: Vec<&str> = keys
         .into_iter()
@@ -91,13 +126,36 @@ fn ttyd_source(data: &Value) -> Result<Ttyd, String> {
     if !missing.is_empty() {
         return Err(format!("[ttyd] lacks {}", missing.join(", ")));
     }
-    let [version, source, sha256, path] = keys.map(|key| py::str(&ttyd[key]));
+    let [version, source, sha256, path] = keys.map(|key| ttyd[key].take());
+    let source = source.as_str().ok_or("[ttyd].page_source must be a text")?;
     Ok(Ttyd {
-        url: source.replace("{version}", &version),
+        url: with_version(source, &py::str(&version))?,
         version,
         sha256,
         path,
     })
+}
+
+/// `source.format(version=version)`, refusing every other field; a doubled brace is a brace.
+fn with_version(source: &str, version: &str) -> Result<String, String> {
+    let (mut url, mut rest) = (String::new(), source);
+    while let Some(at) = rest.find(['{', '}']) {
+        let (text, field) = rest.split_at(at);
+        url.push_str(text);
+        rest = if let Some(after) = field.strip_prefix("{version}") {
+            url.push_str(version);
+            after
+        } else if field.starts_with("{{") || field.starts_with("}}") {
+            url.push_str(&field[..1]);
+            &field[2..]
+        } else {
+            return Err(format!(
+                "[ttyd].page_source may only name {{version}}, got {}",
+                py::repr_str(source)
+            ));
+        };
+    }
+    Ok(url + rest)
 }
 
 /// The `.terminal` rule the baked page carries.
@@ -105,7 +163,7 @@ fn ttyd_rule(data: &Value) -> Result<String, String> {
     let pad = pixels(data, "ttyd_padding_px")?;
     Ok(format!(
         "#terminal-container .terminal{{height:calc(100% - {}px);padding:{pad}px}}",
-        2 * pad
+        2 * i128::from(pad)
     ))
 }
 
@@ -121,7 +179,8 @@ fn ttyd_page(html_h: &[u8], data: &Value) -> Result<String, String> {
     let got = format!("{:x}", Sha256::digest(html_h));
     if got != want {
         return Err(format!(
-            "ttyd html.h sha256 {got} != [ttyd].page_sha256 {want}"
+            "ttyd html.h sha256 {got} != [ttyd].page_sha256 {}",
+            py::str(&want)
         ));
     }
     let text = std::str::from_utf8(html_h)
@@ -143,7 +202,7 @@ fn ttyd_page(html_h: &[u8], data: &Value) -> Result<String, String> {
     if raw.is_empty() || size != Some(raw.len()) {
         return Err("ttyd html.h: index_html[] missing or not index_html_len bytes long".into());
     }
-    let page = super::portal_settings::gzip(&["-d"], &raw)
+    let page = portal_settings::gzip(&["-d"], &raw)
         .and_then(|page| String::from_utf8(page).ok())
         .ok_or("ttyd html.h: index_html[] is not a gzipped UTF-8 page")?;
     let hits = page.matches(TTYD_ANCHOR).count();
@@ -198,9 +257,9 @@ fn ttyd_page(html_h: &[u8], data: &Value) -> Result<String, String> {
 }
 
 /// The committed pin of the baked page.
-fn ttyd_golden(data: &Value, page_sha256: &str) -> Result<String, String> {
+fn ttyd_golden(data: &Value, page_sha256: &Value) -> Result<String, String> {
     let ttyd = ttyd_source(data)?;
-    let pin = json!({"version": config::section(data, "ttyd")["version"], "source_sha256": ttyd.sha256,
+    let pin = json!({"version": ttyd.version, "source_sha256": ttyd.sha256,
                      "page_sha256": page_sha256, "terminal_rule": ttyd_rule(data)?});
     Ok(py::json(&pin).pretty(2, false, true) + "\n")
 }
@@ -224,226 +283,323 @@ fn vendor_tree(app: &App, root: &Path) -> Value {
     config::merge_layers(tiers.layer_paths())
 }
 
+/// An error without its number; the paths of temporary files would only confuse.
+fn reason(why: &std::io::Error) -> String {
+    let text = why.to_string();
+    text.split(" (os error").next().unwrap_or(&text).to_owned()
+}
+
 /// Replace a file in one step, keeping its mode (0644 for a new one).
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    let folder = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(folder)?;
-    let mode = std::fs::metadata(path).map_or(0o644, |at| at.permissions().mode() & 0o7777);
-    let mut file = tempfile::NamedTempFile::new_in(folder)?;
-    file.write_all(text.as_bytes())?;
-    file.as_file().sync_all()?;
-    file.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(mode))?;
-    file.persist(path).map_err(|e| e.error)?;
-    std::fs::File::open(folder)?.sync_all()
+fn write_atomic(path: &str, text: &str) -> Result<(), String> {
+    let folder = match path.rsplit_once('/') {
+        None => ".",
+        Some((folder, _)) if folder.trim_matches('/').is_empty() => "/",
+        Some((folder, _)) => folder,
+    };
+    let write = || {
+        std::fs::create_dir_all(folder)?;
+        let mode = std::fs::metadata(path).map_or(0o644, |at| at.permissions().mode() & 0o7777);
+        let mut file = tempfile::Builder::new()
+            .prefix(".mios-write.")
+            .suffix(".tmp")
+            .tempfile_in(folder)?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))?;
+        file.persist(path).map_err(|e| e.error)?;
+        std::fs::File::open(folder)?.sync_all()
+    };
+    write().map_err(|why| format!("{path}: {}", reason(&why)))
+}
+
+/// `os.path.join`
+fn join(root: &str, path: &str) -> String {
+    Path::new(root).join(path).display().to_string()
 }
 
 /// None when `path` holds exactly `rendered`, else a line that names the file and its first different line.
-fn golden_diff(path: &Path, rendered: &str) -> Option<String> {
-    let shown = path.display();
-    let committed = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+/// The error is a file that is not text.
+fn golden_diff(path: &str, rendered: &str) -> Result<Option<String>, String> {
+    let committed = match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|e| format!("{path}: {}", e.utf8_error()))?,
         Err(why) => {
-            return Some(format!(
-                "{shown}: cannot read the committed golden ({why}); run --write-fixture"
-            ))
+            return Ok(Some(format!(
+                "{path}: cannot read the committed golden ({}); run --write-fixture",
+                reason(&why)
+            )))
         }
     };
     if committed == rendered {
-        return None;
+        return Ok(None);
     }
-    let ended = |text: &'_ str| -> Vec<String> {
-        let end = "<end of file>".to_owned();
-        text.lines().map(String::from).chain([end]).collect()
-    };
+    let ended = |text| [super::vision::splitlines(text), vec!["<end of file>"]].concat();
     let (old, new) = (ended(&committed), ended(rendered));
-    Some(
+    Ok(Some(
         match old.iter().zip(&new).position(|(old, new)| old != new) {
-            None => format!("{shown}: differs from the generator only in line endings"),
+            None => format!("{path}: differs from the generator only in line endings"),
             Some(at) => format!(
-                "{shown}:{}: committed {}, generator renders {}",
+                "{path}:{}: committed {}, generator renders {}",
                 at + 1,
-                py::repr_str(&old[at]),
-                py::repr_str(&new[at])
+                py::repr_str(old[at]),
+                py::repr_str(new[at])
             ),
         },
-    )
+    ))
 }
 
-/// Say on stderr how each golden under `root` differs from its render; whether they all match.
-fn goldens_match(root: &Path, renders: &[(&str, String)]) -> bool {
-    let mut same = true;
+/// Report how each golden under `root` differs from its render; the exit status is 1 when one does.
+fn goldens_differ(root: &str, renders: &[(&str, String)], said: &mut Said) -> Result<i32, String> {
+    let mut status = 0;
     for (path, text) in renders {
-        if let Some(why) = golden_diff(&root.join(path), text) {
-            eprintln!("[portal_edge] DRIFT {why}");
-            same = false;
+        if let Some(why) = golden_diff(&join(root, path), text)? {
+            let _ = writeln!(said.err, "[portal_edge] DRIFT {why}");
+            status = 1;
         }
     }
-    same
+    Ok(status)
 }
 
-const USAGE: &str = "usage: portal_edge [-h] [--check-fixture ROOT | --write-fixture ROOT | --ttyd-url | --ttyd-page HTML_H | \
-                     --write-ttyd-golden HTML_H] [--out PATH] [--installed-version V] [--golden-root ROOT]";
+const USAGE: &str = "\
+usage: mios-portal-edge [-h] [--check-fixture ROOT | --write-fixture ROOT |
+                        --ttyd-url | --ttyd-page HTML_H |
+                        --write-ttyd-golden HTML_H] [--out PATH]
+                        [--installed-version V] [--golden-root ROOT]
+";
 const HELP: &str = "
 MiOS Portal edge-to-edge terminal card CSS and ttyd page from [theme.edge]
 
 options:
-  -h, --help                  show this help message and exit
-  --check-fixture ROOT        Diff the CSS and ttyd goldens under ROOT against the vendor-tier render
-  --write-fixture ROOT        Regenerate the Portal CSS golden under ROOT from the vendor tier
-  --ttyd-url                  Print the pinned ttyd html.h URL
-  --ttyd-page HTML_H          Bake the patched ttyd page from HTML_H and verify it against the golden
-  --write-ttyd-golden HTML_H  Regenerate the ttyd golden from HTML_H
-  --out PATH                  Write --ttyd-page here instead of [ttyd].page_path
-  --installed-version V       With --ttyd-page: the ttyd package version, which must equal [ttyd].version
-  --golden-root ROOT          The tree holding the ttyd golden (default: this one)";
+  -h, --help            show this help message and exit
+  --check-fixture ROOT  Diff ROOT/{usr/share/mios/theme/fixtures/edge/portal-
+                        term.css,usr/share/mios/theme/fixtures/edge/ttyd-
+                        page.json} against the vendor-tier render
+  --write-fixture ROOT  Regenerate the Portal CSS golden under ROOT from the
+                        vendor tier
+  --ttyd-url            Print the pinned ttyd html.h URL
+  --ttyd-page HTML_H    Bake the patched ttyd page from HTML_H and verify it
+                        against the golden
+  --write-ttyd-golden HTML_H
+                        Regenerate the ttyd golden from HTML_H
+  --out PATH            Write --ttyd-page here instead of [ttyd].page_path
+  --installed-version V
+                        With --ttyd-page: the ttyd package version, which must
+                        equal [ttyd].version
+  --golden-root ROOT    The tree holding the ttyd golden (default: this
+                        file's)
+";
 
-#[derive(Default)]
-enum Task {
-    #[default]
-    PrintCss,
-    CheckFixture(PathBuf),
-    WriteFixture(PathBuf),
-    TtydUrl,
-    TtydPage(PathBuf),
-    WriteTtydGolden(PathBuf),
-}
+const HELP_OPTION: &str = "-h/--help";
+/// Only one of these may be given.
+const TASKS: [&str; 5] = [
+    "--check-fixture",
+    "--write-fixture",
+    TTYD_URL,
+    "--ttyd-page",
+    "--write-ttyd-golden",
+];
+const TTYD_URL: &str = "--ttyd-url";
+const MORE: [&str; 3] = ["--out", "--installed-version", "--golden-root"];
 
 #[derive(Default)]
 struct Options {
-    task: Task,
-    help: bool,
-    out: Option<PathBuf>,
+    /// One of `TASKS` and its value; None prints the card rules.
+    task: Option<(&'static str, String)>,
+    out: Option<String>,
     installed_version: Option<String>,
-    golden_root: Option<PathBuf>,
+    golden_root: Option<String>,
 }
 
-fn options(args: &[String]) -> Result<Options, String> {
-    let mut found = Options::default();
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((name, value)) => (name, Some(value.to_owned())),
-            None => (arg.as_str(), None),
-        };
-        if matches!(name, "-h" | "--help") {
-            found.help = true;
-            return Ok(found);
-        }
-        let mut value = || {
-            let next = || args.next().filter(|next| !next.starts_with('-')).cloned();
-            inline
-                .clone()
-                .or_else(next)
-                .ok_or_else(|| format!("argument {name}: expected one argument"))
-        };
-        let task = match name {
-            "--check-fixture" => Task::CheckFixture(value()?.into()),
-            "--write-fixture" => Task::WriteFixture(value()?.into()),
-            "--ttyd-page" => Task::TtydPage(value()?.into()),
-            "--write-ttyd-golden" => Task::WriteTtydGolden(value()?.into()),
-            "--ttyd-url" if inline.is_none() => Task::TtydUrl,
-            "--out" => {
-                found.out = Some(value()?.into());
-                continue;
-            }
-            "--installed-version" => {
-                found.installed_version = Some(value()?);
-                continue;
-            }
-            "--golden-root" => {
-                found.golden_root = Some(value()?.into());
-                continue;
-            }
-            _ => return Err(format!("unrecognized arguments: {arg}")),
-        };
-        if !matches!(found.task, Task::PrintCss) {
-            return Err(format!(
-                "argument {name}: not allowed with the other task given"
-            ));
-        }
-        found.task = task;
+/// What argparse takes an argument for.
+enum Word<'a> {
+    /// The option and the value after its `=`.
+    Option(&'static str, Option<&'a str>),
+    Ambiguous(String),
+    Unknown,
+    Plain,
+}
+
+fn word(arg: &str) -> Word<'_> {
+    let names = || ["--help"].into_iter().chain(TASKS).chain(MORE);
+    if !arg.starts_with('-') || arg == "-" {
+        return Word::Plain;
     }
-    Ok(found)
+    let (name, value) = match arg.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (arg, None),
+    };
+    // `-hx` is -h, and x is not looked at any more.
+    if let Some(more) = arg.strip_prefix("-h") {
+        let more = more.trim_start_matches('h');
+        return Word::Option(HELP_OPTION, more.starts_with(['=', '-']).then_some(more));
+    }
+    let mut found: Vec<&'static str> = names().filter(|known| *known == name).collect();
+    if found.is_empty() && name.starts_with("--") {
+        found = names().filter(|known| known.starts_with(name)).collect();
+    }
+    match found[..] {
+        ["--help"] => Word::Option(HELP_OPTION, value),
+        [name] => Word::Option(name, value),
+        [_, ..] => Word::Ambiguous(found.join(", ")),
+        [] if arg.contains(' ') || is_number(&arg[1..]) => Word::Plain,
+        [] => Word::Unknown,
+    }
+}
+
+/// `1`, `1.5` or `.5`
+fn is_number(text: &str) -> bool {
+    let digits = |part: &str| part.chars().all(|c| c.is_ascii_digit());
+    let (whole, part) = text.rsplit_once('.').unwrap_or(("", text));
+    digits(whole) && digits(part) && !part.is_empty()
+}
+
+/// The command line as argparse reads it; None asks for the help.
+fn options(args: &[String]) -> Result<Option<Options>, String> {
+    let mut found = Options::default();
+    let mut unknown: Vec<&str> = Vec::new();
+    let mut args = args.iter().map(String::as_str).peekable();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            unknown.push(arg);
+            unknown.extend(args.by_ref());
+            break;
+        }
+        let (name, value) = match word(arg) {
+            Word::Option(name, value) => (name, value),
+            Word::Ambiguous(names) => {
+                return Err(format!("ambiguous option: {arg} could match {names}"))
+            }
+            Word::Unknown | Word::Plain => {
+                unknown.push(arg);
+                continue;
+            }
+        };
+        let value = match value {
+            Some(value) if [HELP_OPTION, TTYD_URL].contains(&name) => {
+                let value = py::repr_str(value.trim_start_matches('='));
+                return Err(format!(
+                    "argument {name}: ignored explicit argument {value}"
+                ));
+            }
+            None if name == HELP_OPTION => return Ok(None),
+            None if name == TTYD_URL => "",
+            Some(value) => value,
+            None => args
+                .next_if(|next| matches!(word(next), Word::Plain))
+                .ok_or_else(|| format!("argument {name}: expected one argument"))?,
+        };
+        let value = value.to_owned();
+        match name {
+            "--out" => found.out = Some(value),
+            "--installed-version" => found.installed_version = Some(value),
+            "--golden-root" => found.golden_root = Some(value),
+            task => {
+                if let Some((other, _)) = found.task.filter(|(other, _)| *other != task) {
+                    return Err(format!(
+                        "argument {task}: not allowed with argument {other}"
+                    ));
+                }
+                found.task = Some((task, value));
+            }
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(format!("unrecognized arguments: {}", unknown.join(" ")));
+    }
+    // A task with an empty value is no task.
+    found.task = found
+        .task
+        .filter(|(task, value)| *task == TTYD_URL || !value.is_empty());
+    Ok(Some(found))
+}
+
+/// What the program prints, held until its work is done.
+#[derive(Default)]
+struct Said {
+    out: String,
+    err: String,
 }
 
 /// The command line the image build and the drift checks use; returns the exit status.
 /// `tree` is the root of the checkout or image that holds the vendor configuration and the goldens.
-pub fn main(app: &Arc<App>, tree: &Path, args: &[String]) -> i32 {
-    let options = match options(args) {
-        Ok(options) => options,
+pub fn main(app: &Arc<App>, tree: &str, args: &[String]) -> i32 {
+    let mut said = Said::default();
+    let status = match options(args) {
         Err(why) => {
-            eprintln!("{USAGE}\nportal_edge: error: {why}");
-            return 2;
+            said.err = format!("{USAGE}mios-portal-edge: error: {why}\n");
+            2
         }
-    };
-    if options.help {
-        println!("{USAGE}\n{HELP}");
-        return 0;
-    }
-    match run(app, tree, options) {
-        Ok(status) => status,
-        Err(why) => {
-            eprintln!("[portal_edge] ERROR: {why}");
+        Ok(None) => {
+            said.out = format!("{USAGE}{HELP}");
+            0
+        }
+        Ok(Some(options)) => run(app, tree, options, &mut said).unwrap_or_else(|why| {
+            let _ = writeln!(said.err, "[portal_edge] ERROR: {why}");
             1
-        }
+        }),
+    };
+    let mut stdout = std::io::stdout();
+    let printed = stdout
+        .write_all(said.out.as_bytes())
+        .and_then(|()| stdout.flush());
+    if let Err(why) = &printed {
+        let _ = writeln!(said.err, "[portal_edge] ERROR: stdout: {}", reason(why));
     }
+    let told = std::io::stderr().write_all(said.err.as_bytes());
+    // The status a Python program ends with when its output is lost.
+    printed.and(told).map_or(120, |()| status)
 }
 
-fn run(app: &Arc<App>, tree: &Path, options: Options) -> Result<i32, String> {
-    if let Task::PrintCss = options.task {
-        print!("{}", term_css(&config::merged(app))?);
+fn run(app: &Arc<App>, tree: &str, options: Options, said: &mut Said) -> Result<i32, String> {
+    let Some((task, value)) = options.task else {
+        said.out = term_css(&layered(app))?;
+        return Ok(0);
+    };
+    let data = vendor_tree(app, Path::new(tree));
+    let ttyd = ttyd_source(&data)?;
+    let golden_root = options.golden_root.as_deref().unwrap_or(tree);
+    if task == TTYD_URL {
+        said.out = ttyd.url + "\n";
         return Ok(0);
     }
-    let data = vendor_tree(app, tree);
-    let ttyd = ttyd_source(&data)?;
-    let named = |path: &Path, why: std::io::Error| format!("{}: {why}", path.display());
-    let write = |path: &Path, text: &str| write_atomic(path, text).map_err(|e| named(path, e));
-    let bake = |source: &Path| -> Result<(String, String), String> {
-        let html_h = std::fs::read(source).map_err(|e| named(source, e))?;
-        let page = ttyd_page(&html_h, &data)?;
-        let pin = ttyd_golden(&data, &format!("{:x}", Sha256::digest(&page)))?;
-        Ok((page, pin))
-    };
-    let golden_root = options.golden_root.as_deref().unwrap_or(tree);
-    match options.task {
-        Task::PrintCss => {}
-        Task::TtydUrl => println!("{}", ttyd.url),
-        Task::WriteFixture(root) => write(&root.join(CSS_GOLDEN), &term_css(&data)?)?,
-        Task::CheckFixture(root) => {
-            // The page's own checksum is known only where it is baked, so it is read back from the golden.
-            let sha256 = std::fs::read(root.join(TTYD_GOLDEN))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .map(|pin| py::str_or_empty(&pin["page_sha256"]))
-                .unwrap_or_default();
-            let renders = [
-                (CSS_GOLDEN, term_css(&data)?),
-                (TTYD_GOLDEN, ttyd_golden(&data, &sha256)?),
-            ];
-            return Ok(i32::from(!goldens_match(&root, &renders)));
+    if matches!(task, "--check-fixture" | "--write-fixture") {
+        // The page's own checksum is known only where it is baked, so it is read back from the golden.
+        let page_sha256 = std::fs::read(join(&value, TTYD_GOLDEN))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|pin| pin.get("page_sha256").cloned())
+            .unwrap_or_else(|| "".into());
+        let renders = [
+            (CSS_GOLDEN, term_css(&data)?),
+            (TTYD_GOLDEN, ttyd_golden(&data, &page_sha256)?),
+        ];
+        if task == "--check-fixture" {
+            return goldens_differ(&value, &renders, said);
         }
-        Task::WriteTtydGolden(source) => write(&golden_root.join(TTYD_GOLDEN), &bake(&source)?.1)?,
-        Task::TtydPage(source) => {
-            let (page, pin) = bake(&source)?;
-            if let Some(installed) = options.installed_version {
-                if installed != ttyd.version {
-                    return Err(format!(
-                        "ttyd package {installed} != [ttyd].version {}; the page would not match the binary",
-                        ttyd.version
-                    ));
-                }
-            }
-            if !goldens_match(golden_root, &[(TTYD_GOLDEN, pin)]) {
-                return Ok(1);
-            }
-            write(&options.out.unwrap_or_else(|| ttyd.path.into()), &page)?;
+        return write_atomic(&join(&value, CSS_GOLDEN), &renders[0].1).map(|()| 0);
+    }
+    let html_h = std::fs::read(&value).map_err(|why| format!("{value}: {}", reason(&why)))?;
+    let page = ttyd_page(&html_h, &data)?;
+    let page_sha256 = format!("{:x}", Sha256::digest(&page));
+    let pin = ttyd_golden(&data, &page_sha256.into())?;
+    if task == "--write-ttyd-golden" {
+        return write_atomic(&join(golden_root, TTYD_GOLDEN), &pin).map(|()| 0);
+    }
+    if let Some(installed) = options.installed_version {
+        if ttyd.version != installed {
+            return Err(format!(
+                "ttyd package {installed} != [ttyd].version {}; the page would not match the binary",
+                py::str(&ttyd.version)
+            ));
         }
     }
-    Ok(0)
+    let status = goldens_differ(golden_root, &[(TTYD_GOLDEN, pin)], said)?;
+    if status == 0 {
+        let out = options.out.filter(|out| !out.is_empty());
+        let out = out.as_deref().or(ttyd.path.as_str());
+        write_atomic(out.ok_or("[ttyd].page_path must be a text")?, &page)?;
+    }
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -575,7 +731,7 @@ mod tests {
         let app = App::for_test("", &[("MIOS_VENDOR_TOML", &at("vendor.toml"))]);
         let cli = |args: &[&str]| {
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            main(&app, dir.path(), &args)
+            main(&app, dir.path().to_str().unwrap(), &args)
         };
         let root = at("");
         assert_eq!(cli(&["--ttyd-url"]), 0);
@@ -605,6 +761,19 @@ mod tests {
         );
         assert_eq!(cli(&["--ttyd-url", "--check-fixture", &root]), 2);
         assert_eq!(cli(&["--ttyd-page"]), 2);
+
+        // An empty --out is none, and a folder that is not there yet is made even when the write then fails.
+        std::fs::write(at(TTYD_GOLDEN), &pin).unwrap();
+        assert_eq!(cli(&[&bake[..2], &["--out", ""]].concat()), 0);
+        assert!(Path::new(&at("ttyd/index.html")).exists());
+        assert_eq!(cli(&[&bake[..2], &["--out", &at("new/")]].concat()), 1);
+        assert!(Path::new(&at("new")).is_dir());
+        // The Portal rules are not written while the other golden cannot be rendered.
+        let bad = std::fs::read_to_string(at("vendor.toml")).unwrap();
+        let bad = bad.replace("ttyd_padding_px = 0", "ttyd_padding_px = -1");
+        std::fs::write(at("vendor.toml"), bad).unwrap();
+        assert_eq!(cli(&["--write-fixture", &at("other")]), 1);
+        assert!(!Path::new(&at("other")).exists());
     }
 
     #[test]
@@ -612,8 +781,9 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), "a\nb\n").unwrap();
         let diff = |text: &str| {
-            let why = golden_diff(file.path(), text)?;
-            Some(why.replace(file.path().to_str().unwrap(), "F"))
+            let path = file.path().to_str().unwrap();
+            let why = golden_diff(path, text).unwrap()?;
+            Some(why.replace(path, "F"))
         };
         assert_eq!(diff("a\nb\n"), None);
         assert_eq!(
@@ -624,21 +794,118 @@ mod tests {
             diff("a\n").unwrap(),
             "F:2: committed 'b', generator renders '<end of file>'"
         );
-        assert_eq!(
-            diff("a\r\nb\n").unwrap(),
-            "F: differs from the generator only in line endings"
-        );
+        for text in ["a\r\nb\n", "a\rb", "a\u{2028}b\u{c}"] {
+            assert_eq!(
+                diff(text).unwrap(),
+                "F: differs from the generator only in line endings"
+            );
+        }
+        std::fs::write(file.path(), b"\xff").unwrap();
+        assert!(golden_diff(file.path().to_str().unwrap(), "a").is_err());
     }
 
     /// The committed goldens are what this tree's shipped settings render.
     #[test]
     fn the_shipped_settings_render_the_committed_goldens() {
-        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let tree = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
         let app = App::for_test("", &[]);
-        let args = [
-            "--check-fixture".to_owned(),
-            tree.to_str().unwrap().to_owned(),
-        ];
-        assert_eq!(main(&app, &tree, &args), 0);
+        let args = ["--check-fixture", tree].map(String::from);
+        assert_eq!(main(&app, tree, &args), 0);
+    }
+
+    /// What argparse makes of the same words.
+    #[test]
+    fn the_command_line_is_read_as_argparse_does() {
+        let read = |args: &str| {
+            let args: Vec<String> = args.split_whitespace().map(String::from).collect();
+            match options(&args) {
+                Err(why) => why,
+                Ok(None) => "help".into(),
+                Ok(Some(found)) => {
+                    let task = found.task.map(|(task, value)| format!("{task} {value}"));
+                    format!("{:?} {:?}", task.unwrap_or_default(), found.out)
+                }
+            }
+        };
+        for (args, want) in [
+            ("--ttyd-u --ttyd-url", r#""--ttyd-url " None"#),
+            ("--check=/a=b --check /", r#""--check-fixture /" None"#),
+            ("--check-fixture= --out -", r#""" Some("-")"#),
+            ("--out -1.5 --out=--x", r#""" Some("--x")"#),
+            ("--bogus -hx", "help"),
+            ("-hh --ttyd", "help"),
+            ("-h-", "argument -h/--help: ignored explicit argument '-'"),
+            (
+                "--he=1",
+                "argument -h/--help: ignored explicit argument '1'",
+            ),
+            (
+                "--ttyd --help",
+                "ambiguous option: --ttyd could match --ttyd-url, --ttyd-page",
+            ),
+            (
+                "--ttyd-url --check-fixture= -h",
+                "argument --check-fixture: not allowed with argument --ttyd-url",
+            ),
+            ("--x --out -1x", "argument --out: expected one argument"),
+            ("--out --", "argument --out: expected one argument"),
+            (
+                "--x a --ttyd-url -- --out",
+                "unrecognized arguments: --x a -- --out",
+            ),
+        ] {
+            assert_eq!(read(args), want, "{args}");
+        }
+    }
+
+    #[test]
+    fn odd_ttyd_values_are_refused_or_kept_as_they_are() {
+        let source = html_h(PAGE, 0);
+        let with = |key: &str, value: Value| {
+            let mut data = ttyd_data(&source, 0);
+            data["ttyd"][key] = value;
+            data
+        };
+        let url = |text: &str| ttyd_source(&with("page_source", text.into())).map(|ttyd| ttyd.url);
+        assert_eq!(url("a/{{version}}/{version}").unwrap(), "a/{version}/1.7.7");
+        for bad in ["{other}", "{}", "{version", "}"] {
+            assert!(url(bad).is_err(), "{bad}");
+        }
+        assert!(ttyd_source(&with("page_source", 5.into())).is_err());
+        // The largest padding does not overflow, and a version that is a number stays one in the pin.
+        let wide = ttyd_rule(&ttyd_data(&source, i64::MAX)).unwrap();
+        assert!(wide.contains("100% - 18446744073709551614px"), "{wide}");
+        let pin = ttyd_golden(&with("version", json!(1.7)), &Value::Null).unwrap();
+        assert!(pin.starts_with("{\n  \"version\": 1.7,"), "{pin}");
+        assert!(pin.contains("\"page_sha256\": null,"), "{pin}");
+    }
+
+    /// The Portal's page shows an edited file at once, even one that `[settings_page].fixed` keeps from the server.
+    #[test]
+    fn the_card_follows_the_settings_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let app = App::with_env(
+            [
+                ("MIOS_VENDOR_TOML", at("vendor.toml")),
+                ("MIOS_VENDOR_TOML_D", at("none")),
+                ("MIOS_HOST_TOML", String::new()),
+                ("MIOS_HOST_TOML_D", at("none")),
+                ("MIOS_USER_TOML", at("user.toml")),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value)),
+        );
+        let vendor =
+            "[settings_page]\nfixed = ['theme.edge']\n[theme.edge]\nportal_term_chrome_px = 0\n\
+                      portal_term_bleed = true\n";
+        std::fs::write(at("vendor.toml"), vendor).unwrap();
+        assert!(style_block(&app).contains("border-width:0px"));
+        std::fs::write(at("user.toml"), "[theme.edge]\nportal_term_chrome_px = 7\n").unwrap();
+        assert!(style_block(&app).contains("border-width:7px"));
+        std::fs::write(at("user.toml"), "[theme.edge]\nportal_term_chrome_px = 80\n").unwrap();
+        assert!(style_block(&app).contains("border-width:80px"));
+        std::fs::remove_file(at("user.toml")).unwrap();
+        assert!(style_block(&app).contains("border-width:0px"));
     }
 }
