@@ -19,7 +19,7 @@ use axum::{
     http::{
         header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOKIE},
         request::Parts,
-        HeaderMap, StatusCode,
+        StatusCode,
     },
     response::{IntoResponse, Response},
     routing::{get, on, post, MethodFilter},
@@ -632,7 +632,7 @@ async fn asset<B: Into<Body> + Send + 'static>(
 // ---- status ------------------------------------------------------------------------------------
 
 /// `{cpu, host, load, mem_used_pct, mem_total_gb, uptime_s}`, each only when it can be read.
-pub fn host_stats(app: &Arc<App>) -> Value {
+pub fn host_stats() -> Value {
     let read = |path: &str| std::fs::read_to_string(path).ok();
     let mut out = Map::new();
     // SAFETY: sysconf only reads its argument.
@@ -817,7 +817,7 @@ async fn stats(State(app): State<Arc<App>>, request: Parts) -> Response {
                "url": url, "embeddable": embeddable, "embed_url": embed_url})
     }))
     .await;
-    let body = json!({"host": host_stats(app), "services": rows, "ts": py::now() as i64});
+    let body = json!({"host": host_stats(), "services": rows, "ts": py::now() as i64});
     answer(StatusCode::OK, body)
 }
 

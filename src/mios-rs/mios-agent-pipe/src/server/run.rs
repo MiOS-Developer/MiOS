@@ -161,9 +161,9 @@ async fn run(app: &Arc<App>, inherited: Vec<OwnedFd>, person: bool) -> Result<()
     );
     let inner = application(app, routes(), |router| gates(app, router));
     let router = if person {
-        portal_person::person_gate(app, inner)
+        portal_person::person_gate(inner)
     } else {
-        auth::tailnet_sign_in(app, auth::local_callers(app, inner))
+        auth::tailnet_sign_in(app, auth::local_callers(inner))
     };
     let mut options = Options::of(app);
     options.guard = person.then(|| portal_person::guard_protocol(app));
@@ -487,9 +487,8 @@ async fn http_routes_only(request: Request, next: Next) -> Response {
 /// has, the router refuses it and names every method of the path.
 async fn refuse_head(mut request: Request) -> Request {
     let path = request.uri().path();
-    let served = is_proxied(path)
-        || matches!(path, "/openapi.json" | "/redoc")
-        || path.starts_with("/docs");
+    let served =
+        is_proxied(path) || matches!(path, "/openapi.json" | "/redoc") || path.starts_with("/docs");
     if request.method() == Method::HEAD && !served {
         *request.method_mut() = Method::TRACE;
     }
@@ -836,7 +835,7 @@ async fn answer(
             .flatten()
             .and_then(Result::ok)
     };
-    let Some(Ok(mut response)) = answered else {
+    let Some(Ok(response)) = answered else {
         crate::error!("a request handler failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
@@ -1612,10 +1611,7 @@ mod tests {
         let answer = exchange(stream, &text).await;
         assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
-        assert!(
-            answer.contains("content-type: text/plain\r\n"),
-            "{answer}"
-        );
+        assert!(answer.contains("content-type: text/plain\r\n"), "{answer}");
         running.stop().await;
     }
 
@@ -1798,6 +1794,110 @@ mod tests {
         assert!(bytes.ends_with(&[0x88, 2, 0x03, 0xf3]), "{bytes:?}");
         assert!(began.elapsed() >= 4 * every);
         running.stop().await;
+    }
+
+    /// Asks the model "worker", then "writer" for the answer; the worker replies once it may.
+    #[tokio::test]
+    async fn a_swarm_ends_with_its_client_only_when_told_to() {
+        use crate::routing::{
+            agentreg::AgentRegistry,
+            swarm::{respond_agent_dag, SwarmTurn},
+        };
+        struct Ended(Arc<AtomicBool>);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        for (cancel, asks) in [("0", &["worker", "writer"][..]), ("1", &["worker"][..])] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let go = Arc::new(tokio::sync::Semaphore::new(0));
+            let model = {
+                let (asked, go) = (asked.clone(), go.clone());
+                move |axum::Json(body): axum::Json<Value>| async move {
+                    let name = body["model"].as_str().unwrap().to_owned();
+                    asked.lock().unwrap().push(name.clone());
+                    if name == "worker" {
+                        go.acquire().await.unwrap().forget();
+                    }
+                    axum::Json(json!({"choices": [{"index": 0, "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "It is 40 m long."}}]}))
+                }
+            };
+            let models = Router::new().route("/v1/chat/completions", post(model));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, models).await });
+
+            let app = App::for_test(
+                "[ports]\nagent_pipe = 1\nllm_light = 1\npgvector = 1\nllm_heavy = 1\nhermes = 1\n\
+                 open_webui = 1\nsearxng = 1\nopencode_gateway = 1\nprefilter = 1\n\
+                 [run_template]\nenable = false\n",
+                &[
+                    ("MIOS_POLISH_ENDPOINT", &url),
+                    ("MIOS_POLISH_MODEL", "writer"),
+                    ("MIOS_POLISH_ENABLE", "true"),
+                    ("MIOS_VERITY_ENABLE", "0"),
+                    ("MIOS_SKILLS_EPISODIC_ENABLED", "false"),
+                    ("MIOS_REQUEST_CANCEL_ENABLE", cancel),
+                ],
+            );
+            let helper = json!({"endpoint": url, "model": "worker", "lane": "gpu"});
+            app.part::<AgentRegistry>().insert("helper", helper);
+            let paths = Options::of(&app).ends_with_client;
+            let ended = Arc::new(AtomicBool::new(false));
+            let turn = {
+                let ended = ended.clone();
+                move || async move {
+                    let _ended = Ended(ended);
+                    let dag = json!({"summary": "s", "nodes": [
+                        {"id": "t1", "agent": "helper", "prompt": "Measure it", "title": "length"}]});
+                    let turn = SwarmTurn {
+                        streaming: false,
+                        chat_id: "c".into(),
+                        model: "m".into(),
+                        session_id: None,
+                        last_user_text: "How long?".into(),
+                        persona_system: String::new(),
+                        chat_template_kwargs: None,
+                    };
+                    respond_agent_dag(&app, dag, Some(json!({"web": false})), turn).await
+                }
+            };
+            let router = Router::new().route("/v1/chat/completions", post(turn));
+            let running = Running::new(router, |options| options.ends_with_client = paths).await;
+            let until = |done: Box<dyn Fn() -> bool>| async move {
+                timeout(Duration::from_secs(10), async {
+                    while !done() {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+            };
+
+            let mut client = TcpStream::connect(running.address).await.unwrap();
+            let sent =
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n";
+            client.write_all(sent).await.unwrap();
+            let begun = asked.clone();
+            until(Box::new(move || !begun.lock().unwrap().is_empty()))
+                .await
+                .unwrap();
+            drop(client);
+            if cancel == "1" {
+                let ended = ended.clone();
+                until(Box::new(move || ended.load(Ordering::SeqCst)))
+                    .await
+                    .unwrap();
+            } else {
+                sleep(Duration::from_millis(300)).await;
+                assert!(!ended.load(Ordering::SeqCst));
+            }
+            go.add_permits(1);
+            // Waits for every turn that is still at work.
+            running.stop().await;
+            assert_eq!(*asked.lock().unwrap(), asks, "cancel {cancel}");
+        }
     }
 
     #[test]

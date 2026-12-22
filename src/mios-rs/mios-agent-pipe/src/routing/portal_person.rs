@@ -533,7 +533,7 @@ pub fn doors(app: &Arc<App>) -> HashMap<u16, Forward> {
 /// Python's PersonGate, the outermost layer of a person's Portal: refuses TCP (`auth::Scope::server` is set, or the
 /// request has no `Scope`), answers /portal/session and signs every other request in as this process's own account by
 /// setting `tailnet`, `signed_in` and `username` in its `Scope`.
-pub fn person_gate(app: &Arc<App>, inner: Router) -> Router {
+pub fn person_gate(inner: Router) -> Router {
     let Some(name) = own_name() else {
         crate::error!(
             "a person's Portal needs a login for its own account; every request is refused"
@@ -827,7 +827,7 @@ mod tests {
                 format!("{:?} {} {}", scope.username, scope.tailnet, scope.signed_in)
             }),
         );
-        let gate = person_gate(&person_app(), inner);
+        let gate = person_gate(inner);
         let ask = |path: &str, scope: Option<auth::Scope>| {
             let mut request = Request::get(path).body(Body::empty()).unwrap();
             scope.map(|scope| request.extensions_mut().insert(scope));

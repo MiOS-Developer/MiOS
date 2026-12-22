@@ -190,7 +190,7 @@ mod tests {
         let flag = Flag(stopped.clone());
         let mut texts = stream(|out| async move {
             let _flag = flag;
-            for n in 0.. {
+            for n in 0..u32::MAX {
                 out.send(n.to_string()).await;
             }
         });

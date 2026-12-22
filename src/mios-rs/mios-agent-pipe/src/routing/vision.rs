@@ -355,7 +355,7 @@ pub fn has_client_tools(body: &Value) -> bool {
 
 /// The time zone's short name (`%Z`), "" when there is none.
 fn zone_name(at: &DateTime<Local>) -> String {
-    let seconds: libc::time_t = at.timestamp();
+    let seconds = at.timestamp();
     // SAFETY: `tm` is plain data that localtime_r fills in, and tm_zone is null or a C string that stays valid.
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();

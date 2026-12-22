@@ -8,7 +8,7 @@ use crate::{
     py,
 };
 use axum::http::HeaderMap;
-use chrono::{DateTime, Datelike, Days, FixedOffset, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, FixedOffset, Local, NaiveDate, Utc};
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -215,7 +215,7 @@ fn rule_day(year: i32, rule: &str) -> Option<NaiveDate> {
 
 /// The server's own zone abbreviation now, such as CET.
 fn local_zone_name() -> String {
-    let now = Utc::now().timestamp() as libc::time_t;
+    let now = Utc::now().timestamp();
     // SAFETY: both pointers are to live values; tm_zone is null or a C string libc keeps.
     unsafe {
         let mut parts: libc::tm = std::mem::zeroed();
