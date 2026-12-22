@@ -846,7 +846,7 @@ async fn answer(
     } else if websocket && response.status() == StatusCode::FORBIDDEN {
         // A refused websocket ends its connection.
         let headers = [
-            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CONTENT_TYPE, "text/plain"),
             (header::CONNECTION, "close"),
         ];
         return (headers, response).into_response();
@@ -1621,7 +1621,10 @@ mod tests {
         let answer = exchange(stream, &text).await;
         assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
         assert!(answer.contains("connection: close\r\n"), "{answer}");
-        assert!(answer.contains("content-type: text/plain"), "{answer}");
+        assert!(
+            answer.contains("content-type: text/plain\r\n"),
+            "{answer}"
+        );
         running.stop().await;
     }
 
