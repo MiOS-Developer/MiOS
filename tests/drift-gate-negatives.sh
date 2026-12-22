@@ -5322,7 +5322,7 @@ test_llms_txt() {
 
 test_manual_ledger() {
     log "Testing check_manual_ledger"
-    python3 "${ROOT}/usr/libexec/mios/mios-manual" --root "$ROOT" ledger --write >/dev/null 2>&1
+    bash "${ROOT}/tools/lib/miosd.sh" mios-manual --root "$ROOT" ledger --write >/dev/null 2>&1
     local tsv="${ROOT}/usr/share/mios/reference/manual-corpus.tsv"
     local backup; backup="$(mktemp)"
     cp "$tsv" "$backup"

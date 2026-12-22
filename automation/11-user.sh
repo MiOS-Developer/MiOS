@@ -36,9 +36,9 @@ _ssot_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _mios_cred() { # resolve against THIS tree's vendor SSOT (+ its etc/mios host tier) unless already retargeted
     [[ -n "$_cred_bin" ]] || { mios_err "mios-credential not found; cannot resolve SSOT credentials"; return 3; }
     if [[ -n "${MIOS_VENDOR_TOML:-}${MIOS_TOML:-}${MIOS_TOML_ROOT:-}" ]]; then
-        python3 "$_cred_bin" "$@"
+        "$_cred_bin" "$@"
     else
-        MIOS_TOML_ROOT="$_ssot_root" python3 "$_cred_bin" "$@"
+        MIOS_TOML_ROOT="$_ssot_root" "$_cred_bin" "$@"
     fi
 }
 C_USER="${_live_operator:-${MIOS_IDENTITY_USERNAME:-}}"
