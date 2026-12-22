@@ -1,27 +1,23 @@
 // AI-hint: Decides whether a tool call brings in untrusted content, and whether a session already holds some.
-// AI-related: usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py, src/mios-rs/mios-agent-pipe/src/access/secset.rs
+// AI-related: usr/lib/mios/agent-pipe/mios_pipe/access/firewall.py, src/mios-rs/mios-agent-pipe/src/server/settings.rs
 use crate::{
-    access::secset,
     app::{App, Part},
     db,
-    kernel::config::{env_set, env_str, toml_section},
+    kernel::config::toml_section,
     py,
+    server::{enrich::AllowlistHosts, settings::Settings},
     transport::mcp_gateway::mcp_client_tool,
 };
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
-    net::{IpAddr, Ipv6Addr},
+    net::Ipv6Addr,
     sync::{Arc, LazyLock},
 };
 
-/// The `[security]` settings of this module, as they were at start.
+/// The `[security]` lists only this module reads, as they were at start.
 struct Rules {
-    taint_verbs: BTreeSet<String>,
-    provenance_taint: bool,
-    allowlist_hosts: BTreeSet<String>,
     text_view_prefixes: Vec<Value>,
     internal_suffixes: Vec<Value>,
 }
@@ -33,24 +29,7 @@ impl Part for Rules {
             Some(rows) if !rows.is_empty() => rows.clone(),
             _ => default.iter().map(|text| json!(text)).collect(),
         };
-        let hosts = env_str(app, "MIOS_SECURITY_ALLOWLIST_HOSTS", "");
         Rules {
-            taint_verbs: secset::taint_verb_set(
-                &["web_search", "web_extract", "crawl", "web_scrape"],
-                &security["taint_verbs"],
-            ),
-            provenance_taint: matches!(
-                env_set(app, "MIOS_SECURITY_PROVENANCE_TAINT")
-                    .unwrap_or_else(|| py::str(&security["provenance_taint"]))
-                    .trim()
-                    .to_lowercase()
-                    .as_str(),
-                "1" | "true" | "yes"
-            ),
-            allowlist_hosts: match hosts.trim() {
-                "" => allowed_hosts(&security["allowlist_hosts"]),
-                hosts => allowed_hosts(&json!(hosts)),
-            },
             text_view_prefixes: listed(
                 "text_view_taint_prefixes",
                 &[
@@ -68,38 +47,6 @@ impl Part for Rules {
             internal_suffixes: listed("internal_tld_suffixes", &[".local", ".lan", ".internal"]),
         }
     }
-}
-
-/// The hosts of a list or a comma-separated text; one malformed entry empties the whole set.
-fn allowed_hosts(value: &Value) -> BTreeSet<String> {
-    let entries: Option<Vec<&str>> = match value {
-        Value::String(text) => Some(text.split(',').filter(|e| !e.trim().is_empty()).collect()),
-        Value::Array(rows) => rows.iter().map(Value::as_str).collect(),
-        _ => None,
-    };
-    entries
-        .into_iter()
-        .flatten()
-        .map(|entry| Some(entry.trim().to_lowercase()).filter(|host| is_host(host)))
-        .collect::<Option<_>>()
-        .unwrap_or_default()
-}
-
-fn is_host(host: &str) -> bool {
-    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
-            .unwrap_or_else(|e| unreachable!("a fixed pattern: {e}"))
-    });
-    if host.contains(|c: char| c.is_whitespace() || c == '/' || c == '@') {
-        return false;
-    }
-    if host.parse::<IpAddr>().is_ok() || is_ipv6(host) {
-        return true;
-    }
-    let labels: Vec<&str> = host.trim_end_matches('.').split('.').collect();
-    host.len() <= 253
-        && labels.iter().all(|l| l.len() <= 63 && LABEL.is_match(l))
-        && !(labels.len() == 4 && labels.iter().all(|l| l.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// An IPv6 address, with or without a `%zone`.
@@ -171,7 +118,7 @@ pub fn is_external_url(app: &Arc<App>, url: &str) -> bool {
         return true;
     };
     let rules = app.part::<Rules>();
-    if host.is_empty() || rules.allowlist_hosts.contains(&host) {
+    if host.is_empty() || app.part::<AllowlistHosts>().0.contains(&host) {
         return false;
     }
     for suffix in &rules.internal_suffixes {
@@ -187,12 +134,13 @@ pub fn is_external_url(app: &Arc<App>, url: &str) -> bool {
 /// Whether running `tool` itself introduces taint, and why ("" when it does not).
 pub fn classify_verb_taint(app: &Arc<App>, tool: &str, args: Option<&Value>) -> (bool, String) {
     let rules = app.part::<Rules>();
+    let settings = app.part::<Settings>();
     let arg = |key: &str| {
         args.and_then(|args| args.get(key))
             .map_or_else(String::new, py::str)
     };
     let reason = match tool {
-        _ if rules.provenance_taint && rules.taint_verbs.contains(tool) => {
+        _ if settings.provenance_taint_enable && settings.taint_verbs.contains(tool) => {
             Some(format!("{tool}_external"))
         }
         "open_url" => Some(arg("url"))
@@ -372,23 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn one_bad_entry_empties_the_allow_list() {
-        let hosts = |value: Value| allowed_hosts(&value).into_iter().collect::<Vec<_>>();
-        assert_eq!(
-            hosts(json!(" A.example. ,, fe80::1%eth0,10.0.0.1")),
-            ["10.0.0.1", "a.example.", "fe80::1%eth0"]
-        );
-        for bad in [
-            json!(["ok.example", "https://x"]),
-            json!(["ok.example", 5]),
-            json!(["ok.example", ""]),
-            json!(["ok.example", "-a.example"]),
-            json!(["ok.example", "999.1.1.1"]),
-            json!(["ok.example", "a..b"]),
-            json!({"ok.example": 1}),
-        ] {
-            assert_eq!(hosts(bad.clone()), [""; 0], "{bad}");
-        }
+    fn the_environment_allow_list_replaces_the_shipped_one() {
         let app = App::for_test(
             "[security]\nallowlist_hosts = ['a.example']",
             &[("MIOS_SECURITY_ALLOWLIST_HOSTS", "b.example")],
