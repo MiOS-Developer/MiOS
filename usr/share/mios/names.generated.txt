@@ -11475,6 +11475,7 @@ wsl2.gui_applications  MIOS_WSL2_GUI_APPLICATIONS
 wsl2.dns_tunneling  MIOS_WSL2_DNS_TUNNELING
 wsl2.auto_proxy  MIOS_WSL2_AUTO_PROXY
 wsl2.host_address_loopback  MIOS_WSL2_HOST_ADDRESS_LOOPBACK
+wsl2.tether_route_metric  MIOS_WSL2_TETHER_ROUTE_METRIC
 wsl2.keep_alive  MIOS_WSL2_KEEP_ALIVE
 wsl2.kms  MIOS_WSL2_KMS
 wsl2.instance_idle_timeout  MIOS_WSL2_INSTANCE_IDLE_TIMEOUT
