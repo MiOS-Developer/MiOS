@@ -518,6 +518,59 @@ fn signin_main(args: &[String]) -> i32 {
     )
 }
 
+/// The tables `statements` use, each of which `role` must have the right to use so; for the tests of the
+/// programs that sign in with that role.
+#[cfg(test)]
+pub fn allowed(role: &str, statements: &str) -> Vec<String> {
+    let settings = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../usr/share/mios/mios.toml"
+    );
+    let settings = fs::read_to_string(settings).unwrap();
+    let view = toml::Value::Table(settings.parse().unwrap());
+    let roles = at(&view, "pgvector.signin.roles").unwrap();
+    allowed_by(roles.as_table().unwrap(), role, statements)
+}
+
+#[cfg(test)]
+fn allowed_by(roles: &toml::Table, role: &str, statements: &str) -> Vec<String> {
+    use std::collections::BTreeSet;
+    fn has(roles: &toml::Table, name: &str) -> BTreeSet<String> {
+        let Some(role) = roles.get(name) else {
+            return BTreeSet::new(); // PostgreSQL's own
+        };
+        let role: Role = role.clone().try_into().unwrap();
+        let columns = regex::Regex::new(r"\([^)]*\)").unwrap();
+        let mut found = BTreeSet::new();
+        for (may, tables) in role.may.iter().filter_map(|text| text.split_once(" ON ")) {
+            for verb in columns.replace_all(may, "").split(',') {
+                let row = |table| format!("{} {table}", verb.trim());
+                found.extend(tables.split(", ").map(row));
+            }
+        }
+        found.extend(role.groups.iter().flat_map(|group| has(roles, group)));
+        found
+    }
+    let schema = include_str!("../../../../../usr/share/mios/postgres/schema-init.sql");
+    let rights = has(roles, role);
+    let verbs = r"\b(FROM|JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)";
+    let mut used = BTreeSet::new();
+    for found in regex::Regex::new(verbs).unwrap().captures_iter(statements) {
+        if schema.contains(&format!("CREATE TABLE IF NOT EXISTS {} ", &found[2])) {
+            let verb = found[1].split_whitespace().next().unwrap();
+            let verb = verb.replace("FROM", "SELECT").replace("JOIN", "SELECT");
+            if verb == "DELETE" {
+                // Its WHERE reads the table.
+                used.insert(format!("SELECT {}", &found[2]));
+            }
+            used.insert(format!("{verb} {}", &found[2]));
+        }
+    }
+    let missing: Vec<_> = used.difference(&rights).collect();
+    assert!(missing.is_empty(), "{role} may not {missing:?}");
+    used.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,6 +747,25 @@ SELECT format('CREATE ROLE %I', role)";
             "root * mios\nno-such-account a.service m_b\nno-such-account b.service m_b\ndaemon * m_a\n"
         );
         assert!(read("roles.sql").ends_with("COMMIT;\nALTER ROLE \"mios\" PASSWORD NULL;\n\n"));
+    }
+
+    #[test]
+    fn a_right_that_is_missing_is_found() {
+        let read = "SELECT data FROM sys_env; SELECT 1 FROM no_table";
+        assert_eq!(allowed("mios_sys_env", read), ["SELECT sys_env"]);
+        for refused in ["DELETE FROM sys_env", "SELECT name FROM account"] {
+            assert!(std::panic::catch_unwind(|| allowed("mios_sys_env", refused)).is_err());
+        }
+        let delete = "DELETE FROM sys_env WHERE name = $1";
+        let given = |verbs: &str| {
+            let roles = format!("a.may = ['{verbs} ON sys_env']").parse().unwrap();
+            std::panic::catch_unwind(|| allowed_by(&roles, "a", delete))
+        };
+        assert!(given("INSERT, DELETE").is_err());
+        assert_eq!(
+            given("SELECT, DELETE").unwrap(),
+            ["DELETE sys_env", "SELECT sys_env"]
+        );
     }
 
     #[test]

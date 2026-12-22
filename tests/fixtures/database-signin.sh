@@ -10,6 +10,8 @@ WITHOUT="${1:-}"
 PG_IMAGE="${MIOS_TEST_PG_IMAGE:-docker.io/pgvector/pgvector:pg18}"
 PY_IMAGE="${MIOS_TEST_PY_IMAGE:-ghcr.io/open-webui/open-webui:main}"
 VENV="${MIOS_TEST_VENV:-}"      # this machine's own Python libraries for PY_IMAGE, read only: /usr/lib/mios/agents/.venv
+MIOSD="${MIOS_MIOSD_BIN:-/usr/bin/miosd}"      # static, so that it runs in PY_IMAGE: most of the programs are links to it
+[ -x "$MIOSD" ] || { echo "SKIP: needs miosd: cd src/mios-rs && cargo build --release -p miosd --target x86_64-unknown-linux-musl, then set MIOS_MIOSD_BIN" >&2; exit 127; }
 OPERATOR=$(sed -n '/^\[identity\]/,/^\[/s/^username *= *"\([^"]*\)".*/\1/p' usr/share/mios/mios.toml | head -1)
 declare -A UIDS=([root]=5000 [mios-pgvector]=826 [mios-ai]=850 [$OPERATOR]=1000 [mios-editor]=1006 [unknown]=4242)
 failed=0
@@ -30,6 +32,7 @@ ID="$made"
 # The repository over an existing system, as an installation does it, and this machine's accounts.
 git ls-files -z usr/lib/mios usr/libexec/mios usr/share/mios/mios.toml usr/share/mios/postgres ':!usr/lib/mios/portal' |
     tar --null -T - --owner=0 --group=0 -cf - | podman cp - "$ID:/"
+podman cp "$MIOSD" "$ID:/usr/bin/miosd"
 mkdir "$TEMP/etc" "$TEMP/docker-entrypoint-initdb.d"
 for name in "${!UIDS[@]}"; do
     [ "$name" = unknown ] || echo "$name:x:${UIDS[$name]}:${UIDS[$name]}::/tmp:/bin/bash"

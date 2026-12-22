@@ -24,7 +24,8 @@ fn say(text: &str) {
     let _ = io::stdout().write_all(text.as_bytes());
 }
 
-/// The checkout this program is installed in, else the one in the current directory.
+/// The checkout this program is installed in, else the one in the current directory. Started through
+/// miosd, which belongs to the machine and not to the checkout, the current directory comes first.
 fn repo_root() -> Outcome<PathBuf> {
     let mut program = PathBuf::from(std::env::args_os().next().unwrap_or_default());
     if program.components().count() == 1 {
@@ -38,7 +39,11 @@ fn repo_root() -> Outcome<PathBuf> {
     let program = std::path::absolute(program)?;
     let folder = program.parent().unwrap_or(&program).canonicalize()?;
     let root = folder.ancestors().nth(3).unwrap_or(Path::new("/"));
-    [root.to_owned(), std::env::current_dir()?]
+    let mut found = [root.to_owned(), std::env::current_dir()?];
+    if program.ends_with("miosd") {
+        found.reverse();
+    }
+    found
         .into_iter()
         .find(|dir| dir.join(CANONICAL).is_file())
         .ok_or_else(|| format!("cannot locate the mios.git checkout root ({CANONICAL})").into())

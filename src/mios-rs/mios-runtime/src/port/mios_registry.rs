@@ -872,6 +872,28 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_login_may_do_what_memory_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let body = format!("cat >> {0}; echo >> {0}; echo '[1]'", log.display());
+        let db = script(dir.path(), &body);
+        for words in [
+            &["add", "x"][..],
+            &["list"],
+            &["update", "--key", "k", "n"],
+            &["forget", "--key", "k"],
+        ] {
+            assert_eq!(remember(&args(words), &db, "http://127.0.0.1:1").0, 0);
+        }
+        let sent = fs::read_to_string(&log).unwrap();
+        let used = ["DELETE", "INSERT", "SELECT", "UPDATE"];
+        assert_eq!(
+            crate::port::mios_backup_pgvector::allowed("mios_agents", &sent),
+            used.map(|verb| format!("{verb} agent_memory"))
+        );
+    }
+
+    #[test]
     fn memory_failures_are_reported() {
         let run = |words: &[&str]| remember(&args(words), "/nonexistent", "http://127.0.0.1:1");
         assert_eq!(

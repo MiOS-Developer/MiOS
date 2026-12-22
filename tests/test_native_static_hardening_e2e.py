@@ -60,6 +60,26 @@ def native_sync_fixture(directory: str, *, register: bool = False):
     subprocess.run(["git", "-C", str(root), "add", "."], check=True, capture_output=True)
     return [binary, "sync", "--root", str(root)]
 
+
+def miosd_tools(case):
+    """The names of the tools tools/lib/miosd.sh can start: it takes the first of these programs that lists the tool."""
+    target = os.path.join(_ROOT, "src", "mios-rs", "target")
+    builds = ("release", "x86_64-unknown-linux-musl/release", "aarch64-unknown-linux-musl/release", "debug")
+    folder = os.environ.get("MIOS_NATIVE_BIN_DIR")
+    programs = [os.environ.get("MIOS_MIOSD_BIN"), folder and os.path.join(folder, "miosd"),
+                *(os.path.join(target, build, "miosd") for build in builds), "/usr/bin/miosd"]
+    programs = [p for p in programs if p and os.path.isfile(p) and os.access(p, os.X_OK)]
+    if not programs:
+        case.skipTest("needs miosd: cd src/mios-rs && cargo build --release -p miosd")
+    return {tool for p in programs for tool in subprocess.run([p, "run"], capture_output=True, text=True).stdout.splitlines()}
+
+
+def is_miosd_link(path):
+    """A checkout has these links but not usr/bin/miosd, so they dangle until the image is built."""
+    target = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path))) if os.path.islink(path) else ""
+    return target == os.path.join(_ROOT, "usr", "bin", "miosd")
+
+
 # Test file pattern for libexec exclusions (matches tools/drift-checks.py definition)
 _TEST_BASENAME = re.compile(r"^(test[-_].*|.*[-_]test)(\.py|\.sh|\.ps1)?$")
 
@@ -607,7 +627,9 @@ class TestTier1FeatureCoverage(unittest.TestCase):
         libexec_dir = os.path.join(_ROOT, "usr", "libexec", "mios")
         for fn in ["mios-toml-get", "mios-sync-toml"]:
             fp = os.path.join(libexec_dir, fn)
-            if os.path.isfile(fp):
+            if is_miosd_link(fp):
+                self.assertIn(fn, miosd_tools(self), f"{fn} links to miosd, which does not have it")
+            elif os.path.isfile(fp):
                 self.assertGreater(os.path.getsize(fp), 0, f"{fn} must not be zero bytes")
 
     def test_f5_04_verb_help_flag_protocol(self):
@@ -1085,14 +1107,14 @@ class TestTier2BoundaryAndCornerCases(unittest.TestCase):
     # ------------------------------------------------------------------------
 
     def test_f5_b01_broken_symlink_in_libexec(self):
-        """F5.B1: Dangling symlink in usr/libexec/mios/ is detected."""
+        """F5.B1: Dangling symlink in usr/libexec/mios/, or one to a tool that miosd does not have, is detected."""
         libexec_dir = os.path.join(_ROOT, "usr", "libexec", "mios")
-        broken_count = 0
-        for fn in os.listdir(libexec_dir):
-            fp = os.path.join(libexec_dir, fn)
-            if os.path.islink(fp) and not os.path.exists(fp):
-                broken_count += 1
-        self.assertEqual(broken_count, 0, "No dangling symlinks allowed in usr/libexec/mios/")
+        links = [fn for fn in os.listdir(libexec_dir) if os.path.islink(os.path.join(libexec_dir, fn))]
+        ported = {fn for fn in links if is_miosd_link(os.path.join(libexec_dir, fn))}
+        broken = [fn for fn in links if fn not in ported and not os.path.exists(os.path.join(libexec_dir, fn))]
+        self.assertEqual(broken, [], "No dangling symlinks allowed in usr/libexec/mios/")
+        if ported:
+            self.assertEqual(sorted(ported - miosd_tools(self)), [], "These link to miosd, which does not have them")
 
     def test_f5_b02_unknown_verb_invocation(self):
         """F5.B2: Invoking nonexistent verb produces error code without hang."""
