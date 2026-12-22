@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Unit + protocol tests of caller-owned MCP federation: [mcp.federation] policy validation, tier ownership (user-only ids run as the caller; system ids never), a real stdio fixture server through Federation and through the actual mios-mcp-server front door, env isolation, native-name precedence, the spawn budget (cached catalog lists without spawning, idle stop, bounded exponential restarts) and the --tmux-only / disabled / HTTP / cache-off negative controls.
-# AI-related: usr/lib/mios/mios_mcp_federation.py, usr/libexec/mios/mios-mcp-server, usr/share/mios/mios.toml [mcp.federation], usr/share/doc/mios/blender-mcp.md
+# AI-related: usr/lib/mios/mios_mcp_federation.py, tools/native/mios-agent-relay/src/front/federation.rs, usr/share/mios/mios.toml [mcp.federation], usr/share/doc/mios/blender-mcp.md
 
 import asyncio
 import importlib.util
@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SSOT = ROOT / "usr/share/mios/mios.toml"
-SERVER = ROOT / "usr/libexec/mios/mios-mcp-server"
+SERVER = ["bash", str(ROOT / "tools/lib/native.sh"), "mios-agent-relay", "run", "mios-mcp-server"]
 
 
 def _sdk_python():
@@ -398,7 +398,7 @@ class FrontDoorTests(Base):
         from mcp.client.stdio import stdio_client
 
         async def body():
-            params = StdioServerParameters(command=sys.executable, args=[str(SERVER), *args], env=self.env())
+            params = StdioServerParameters(command=SERVER[0], args=[*SERVER[1:], *args], env=self.env())
             with open(self.dir / "front-door.log", "w") as err:
                 async with stdio_client(params, errlog=err) as (read, write):
                     async with ClientSession(read, write) as client:
@@ -445,7 +445,7 @@ class FrontDoorTests(Base):
         self.user.write_text(text)
         env = {**self.env(), "MIOS_PORTS_MCP": "0"}  # any free loopback port
         log = open(self.dir / "http.log", "w")
-        door = subprocess.Popen([sys.executable, str(SERVER), "--http"], env=env,
+        door = subprocess.Popen([*SERVER, "--http"], env=env,
                                 stdout=subprocess.DEVNULL, stderr=log)
         try:
             deadline = time.monotonic() + 30
@@ -467,7 +467,7 @@ class FrontDoorTests(Base):
 
     def test_federation_status_receipt(self):
         self.tier(fixture=self.fixture_decl(), broken={"command": str(self.dir / "absent")})
-        run = subprocess.run([sys.executable, str(SERVER), "--federation-status"], env=self.env(),
+        run = subprocess.run([*SERVER, "--federation-status"], env=self.env(),
                              capture_output=True, text=True, timeout=120)
         status = json.loads(run.stdout)
         self.assertEqual(run.returncode, 1, "a config-error row must fail the receipt")
@@ -732,17 +732,24 @@ class PublishTests(Base):
         return env
 
     def register(self, env):
-        code = ("import importlib.machinery, importlib.util, sys\n"
-                "loader = importlib.machinery.SourceFileLoader('mios_mcp_server_test', sys.argv[1])\n"
-                "spec = importlib.util.spec_from_loader(loader.name, loader)\n"
-                "module = importlib.util.module_from_spec(spec); loader.exec_module(module)\n"
-                "module._agent_relay_call('mios_agent_register', {'agent_id': 'probe', 'kind': 'claude',"
-                " 'label': 'Probe', 'token': sys.argv[2]})\n")
-        subprocess.run([sys.executable, "-c", code, str(SERVER), self.TOKEN], env=env, check=True,
-                       capture_output=True, timeout=60)
+        rows = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "mios_agent_register", "arguments": {
+                "agent_id": "probe", "kind": "claude", "label": "Probe", "token": self.TOKEN}}}]
+        server = subprocess.Popen([*SERVER, "--tmux-only"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+        try:
+            server.stdin.writelines(json.dumps(row) + "\n" for row in rows)
+            server.stdin.flush()
+            reply = next(row for row in map(json.loads, server.stdout) if row.get("id") == 2)
+        finally:
+            _, errors = server.communicate(timeout=60)
+        self.assertFalse(reply["result"]["isError"], (reply, errors))
 
     def publish(self, env, *extra):
-        return subprocess.run([sys.executable, str(SERVER), "--agent-cli", "--observe", "--publish", *extra],
+        return subprocess.run([*SERVER, "--agent-cli", "--observe", "--publish", *extra],
                               env=env, capture_output=True, text=True, timeout=60)
 
     def test_publish_writes_an_owner_bound_0640_frame_without_secrets(self):
@@ -786,41 +793,11 @@ class PublishTests(Base):
         the publisher dropped it."""
         env = self.env(self.snap)
         self.register(env)
-        result = subprocess.run([sys.executable, str(SERVER), "--agent-cli", "--observe"], env=env,
+        result = subprocess.run([*SERVER, "--agent-cli", "--observe"], env=env,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr[-500:])
         self.assertIn(str(self.dir), self.leaks(result.stdout))
         self.assertIn('"runtime_pid"', self.leaks(result.stdout))
-
-    def test_a_leftover_temporary_file_never_blocks_a_publish(self):
-        """A temp file left by a killed publisher whose pid this process now has: the random name still
-        publishes; the same plant does block a pid-named O_EXCL create (the scheme it replaced)."""
-        code = ("import importlib.machinery, importlib.util, json, os, sys\n"
-                "from pathlib import Path\n"
-                "loader = importlib.machinery.SourceFileLoader('mios_mcp_server_test', sys.argv[1])\n"
-                "spec = importlib.util.spec_from_loader(loader.name, loader)\n"
-                "module = importlib.util.module_from_spec(spec); loader.exec_module(module)\n"
-                "directory = Path(sys.argv[2])\n"
-                "leftover = directory / f'.agents-{os.getuid()}.{os.getpid()}.tmp'\n"
-                "leftover.write_text('partial')\n"
-                "try:\n"
-                "    os.close(os.open(leftover, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640))\n"
-                "    blocks = False\n"
-                "except FileExistsError:\n"
-                "    blocks = True\n"
-                "frame = {'schema': 'mios.agents.observation.v1', 'ts': 1, 'agents': [], 'subagents': [], 'sources': []}\n"
-                "target = module._publish_frame(frame, directory)\n"
-                "print(json.dumps({'blocks': blocks, 'target': str(target), 'leftover': leftover.name}))\n")
-        result = subprocess.run([sys.executable, "-c", code, str(SERVER), str(self.snap)], env=self.env(self.snap),
-                                capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr[-500:])
-        out = json.loads(result.stdout.strip().splitlines()[-1])
-        self.assertTrue(out["blocks"], "negative control: the plant must block a pid-named exclusive create")
-        target = self.snap / f"agents-{os.getuid()}.json"
-        self.assertEqual(out["target"], str(target))
-        self.assertEqual(json.loads(target.read_text())["schema"], "mios.agents.observation.v1")
-        self.assertEqual(sorted(p.name for p in self.snap.iterdir()), sorted([target.name, out["leftover"]]),
-                         "only the planted leftover remains beside the frame")
 
     def test_a_user_tier_snapshot_dir_is_ignored(self):
         """The publisher writes where the Portal reads (vendor+host), whatever its own user layer says."""
@@ -867,7 +844,7 @@ class PublishTests(Base):
                 time.sleep(0.2)
             return predicate()
         with open(errors, "w") as err:
-            stream = subprocess.Popen([sys.executable, str(SERVER), "--agent-cli", "--observe-stream", "--publish"],
+            stream = subprocess.Popen([*SERVER, "--agent-cli", "--observe-stream", "--publish"],
                                       env=env, stdout=subprocess.PIPE, stderr=err, text=True)
             try:
                 self.assertTrue(wait(lambda: "cannot publish" in errors.read_text(), 30), errors.read_text()[-500:])

@@ -11,7 +11,7 @@ use std::{
     fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{fd::AsRawFd, unix::process::ExitStatusExt},
     process::{Child, Command, Stdio},
     sync::{
@@ -1003,7 +1003,12 @@ impl Desk {
         }
     }
 
-    fn serve(&self, stream: TcpStream) -> io::Result<()> {
+    /// `owner` names the account that holds the caller's end.
+    fn serve(
+        &self,
+        stream: TcpStream,
+        owner: impl Fn(SocketAddr, SocketAddr) -> Option<Caller>,
+    ) -> io::Result<()> {
         stream.set_read_timeout(Some(CALLER_IDLE))?;
         stream.set_write_timeout(Some(COMMAND_LIMIT))?;
         let mut from = BufReader::new(&stream);
@@ -1256,7 +1261,7 @@ fn listen() -> Outcome<()> {
             continue; // the caller sees a closed connection
         }
         let desk = desk.clone();
-        let _ = thread::Builder::new().spawn(move || desk.serve(stream));
+        let _ = thread::Builder::new().spawn(move || desk.serve(stream, owner));
     }
 }
 
@@ -1313,6 +1318,7 @@ case "$1" in
   none) echo hi ;;
   bad) echo '{"dispatched":true,"execution_target":TARGET}'; exit 1 ;;
   69) echo '{"launched":true,"execution_target":TARGET}'; exit 69 ;;
+  moved) echo '{"dispatched":true,"execution_target":TARGET}' | sed s/s1/s2/ ;;
   other) echo '{"dispatched":true,"execution_target":TARGET}' ;;
   *) echo noise; echo '{"fired":true,"execution_target":TARGET}'; echo tail ;;
 esac"#;
@@ -1532,6 +1538,24 @@ esac"#;
                 "{request} {body}"
             );
         }
+        // What a screen says is data from others; the receipt of an action is not.
+        for (tool, seen) in [
+            ("screenshot", r#""bytes\": 5, \"provenance_taint\": true"#),
+            ("ground", r#""provenance_taint\": true"#),
+            ("atspi_query", r#""provenance_taint\": true"#),
+            ("window_list", r#""provenance_taint\": true"#),
+            ("click", r#""provenance_taint\": false"#),
+        ] {
+            let body =
+                format!(r#"{{"id":1,"method":"tools/call","params":{{"name":"cu.{tool}"}}}}"#);
+            let (status, answer) = ask(&desk, "POST /mcp", &body);
+            assert!(status == 200 && answer.contains(seen), "{tool} {answer}");
+        }
+        let body = r#"{"id":1,"method":"message/send","params":{"message":{"parts":[{"text":"{\"op\":\"ground\"}"}]}}}"#;
+        let answer = ask(&desk, "POST /a2a", body).1;
+        assert!(
+            answer.contains(r#"\"ok\": true"#) && answer.contains(r#"\"provenance_taint\": true"#)
+        );
         desk.remember("big", "x".repeat(CONTEXTS_MAX));
         desk.remember("new", "y".into());
         assert_eq!(desk.contexts.lock().unwrap().len(), 1);
@@ -1579,6 +1603,38 @@ esac"#;
     }
 
     #[test]
+    fn a_stranger_gets_no_answer_but_the_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let desk = desk(dir.path(), "");
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let forged =
+            "X-Forwarded-For: 127.0.0.1\r\nForwarded: for=127.0.0.1\r\nX-Forwarded-User: root\r\n\
+            X-MiOS-User: user\r\nAuthorization: Bearer x\r\nCookie: mios_portal=x\r\n\
+            Tailscale-User-Login: owner@example.com\r\n";
+        let session = "Mcp-Session-Id: s1\r\nAccept: text/event-stream\r\n";
+        for path in ["/mcp", "/health", "/a2a", "/input/click"] {
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] {
+                for headers in ["", forged, session] {
+                    let mut caller = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+                    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}");
+                    caller
+                        .write_all(format!("{head}Content-Length: 2\r\n\r\n{{}}").as_bytes())
+                        .unwrap();
+                    let stream = server.accept().unwrap().0;
+                    let mut start = [0; 13];
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| desk.serve(stream, |_, _| None));
+                        caller.read_exact(&mut start).unwrap();
+                        drop(caller); // the server waits for the end of what it did not read
+                    });
+                    assert_eq!(&start, b"HTTP/1.1 401 ", "{head}");
+                }
+            }
+        }
+        assert!(!dir.path().join("log").exists());
+    }
+
+    #[test]
     fn a_launch_needs_the_exact_session_and_a_window_to_count() {
         let dir = tempfile::tempdir().unwrap();
         let desk = desk(dir.path(), "");
@@ -1615,6 +1671,11 @@ esac"#;
                 "Launch did not produce a session-bound receipt",
             ),
             (
+                "moved",
+                SESSION,
+                "Launch receipt did not confirm the requested session",
+            ),
+            (
                 "bad",
                 SESSION,
                 "Launch receipt did not confirm the requested session",
@@ -1630,15 +1691,22 @@ esac"#;
         }
         let log = fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(!log.contains("launch x"));
+        assert_eq!(log.matches("launch moved").count(), 1);
         let sent =
             format!(r#"{{"dispatched":true,"confirmed":false,"execution_target":{SESSION}}}"#);
-        assert_eq!(launch("other", SESSION), (200, sent));
+        let marker = dir.path().join("ran");
+        let literal = format!("Recorder; touch {}", marker.display());
+        for app in ["other", &literal] {
+            assert_eq!(launch(app, SESSION), (200, sent.clone()));
+        }
+        assert!(!marker.exists());
         let shown = format!(
             r#"{{"dispatched":true,"confirmed":true,"execution_target":{SESSION},"ok":true,"launched":true,"windows":[{{"title":"Text Editor","mapped":true}}]}}"#
         );
         assert_eq!(launch("Text Editor", SESSION), (200, shown));
         let log = fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(log.contains("launch Text Editor loc"));
+        assert!(log.contains(&format!("launch {literal} loc")));
     }
 
     #[test]

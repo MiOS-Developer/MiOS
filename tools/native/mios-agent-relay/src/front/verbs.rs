@@ -1188,6 +1188,13 @@ mod tests {
 
     #[test]
     fn files_and_programs() {
+        if let Some(payload) = env("HERMES_TEST_PAYLOAD") {
+            let args = ["chat", "-q", "hello"];
+            panic!(
+                "not started: {}",
+                run_verb("hermes", &[&payload], &args, Path::new("/"))
+            );
+        }
         // The layers come from the environment, so a child process reads them.
         if env("MIOS_USER_TOML").is_some_and(|path| path.ends_with("broken-layer.toml")) {
             assert_eq!(
@@ -1265,6 +1272,62 @@ mod tests {
 
         let row = ["/usr/libexec/mios/no-such-program"];
         assert_eq!(run_verb("blade", &row, &[], dir.path()), 127);
+
+        // Hermes replaces this program, with the vendor's local endpoints where the caller set none.
+        let venv = "/usr/lib/mios/agents/.venv/bin/hermes";
+        assert_eq!(known("hermes"), Some(&[venv][..]));
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let ports: toml::Table = std::fs::read_to_string(vendor).unwrap().parse().unwrap();
+        let local = |host: &str, name: &str| format!("http://{host}:{}", ports["ports"][name]);
+        let payload = dir.path().join("hermes-payload");
+        let script =
+            "#!/bin/sh\necho \"ran $* $SEARXNG_URL $FIRECRAWL_API_URL $MIOS_CRAWL_SERVICE_URL\"\n";
+        std::fs::write(&payload, script).unwrap();
+        std::fs::set_permissions(&payload, PermissionsExt::from_mode(0o755)).unwrap();
+        let absent = dir.path().join("absent");
+        let searxng = local("localhost", "searxng");
+        let firecrawl = local("127.0.0.1", "firecrawl");
+        let crawl = local("127.0.0.1", "crawl4ai");
+        for (program, set, told) in [
+            (
+                &payload,
+                &[][..],
+                format!("ran chat -q hello {searxng} {firecrawl} {crawl}\n"),
+            ),
+            (
+                &payload,
+                &[
+                    ("SEARXNG_URL", ""),
+                    ("FIRECRAWL_API_URL", "http://custom:1"),
+                    ("MIOS_CRAWL_SERVICE_URL", ""),
+                ],
+                format!("ran chat -q hello {searxng} http://custom:1 {crawl}\n"),
+            ),
+            (&absent, &[], "not started: 127".into()),
+            (&absent, &[], "direct install not found".into()),
+        ] {
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "--nocapture",
+                    "front::verbs::tests::files_and_programs",
+                ])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", dir.path())
+                .env("MIOS_VENDOR_TOML", vendor)
+                .env("MIOS_HOST_TOML", &absent)
+                .env("MIOS_USER_TOML", &absent)
+                .env("HERMES_TEST_PAYLOAD", program)
+                .envs(set.iter().copied())
+                .output()
+                .unwrap();
+            let said = text(&done.stdout) + &text(&done.stderr);
+            assert!(said.contains(&told), "{told}: {said}");
+        }
 
         let [vendor, broken] = ["vendor.toml", "broken-layer.toml"].map(|n| dir.path().join(n));
         std::fs::write(&vendor, "[migration]\nuse_native_vfio = true\n").unwrap();

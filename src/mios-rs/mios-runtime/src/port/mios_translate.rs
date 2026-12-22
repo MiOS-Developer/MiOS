@@ -1597,5 +1597,8 @@ mod tests {
 
         let raw = "\x1b[1;32mok\x1b[0m\r\n\x1b]0;title\x07end\x1b(B";
         assert_eq!(strip_ansi(raw).unwrap(), "ok\r\n0;title\x07end\x1b(B");
+        let raw = "\x1b[32m[PASS]\x1b[0m \x1b[1mCommand completed\x1b[0m\r\n{\"exitCode\": 0}\n";
+        let plain = "[PASS] Command completed\r\n{\"exitCode\": 0}\n";
+        assert_eq!(strip_ansi(raw).unwrap(), plain);
     }
 }

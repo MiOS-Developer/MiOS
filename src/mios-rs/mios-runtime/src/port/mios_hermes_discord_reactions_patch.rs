@@ -746,6 +746,7 @@ fn child(lines: &[String], within: Range<usize>, key: &str) -> Outcome<Option<Ra
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     const GATEWAY: &str = "class A:\n    def x(self):\n        pass\n\n    async def on_processing_start(self, event):\n        a\n\n    async def on_processing_complete(self, event, outcome):\n        b\n\n    def after(self):\n        pass\n";
 
@@ -805,6 +806,10 @@ mod tests {
                 "{\"mcp_servers\":{\"mios\":{\"enabled\":false}}}\n",
                 "{\"mcp_servers\": {\"mios\": {}}, display: {skin: mios}}\n",
             ),
+            (
+                "mcp_servers:\n  mios:\n    command: x\n    enabled: false\n",
+                "mcp_servers:\n  mios:\n    command: x\ndisplay:\n  skin: mios\n",
+            ),
             ("display:\n  skin: 'null'\n", "display:\n  skin: 'null'\n"),
             ("display:\n  skin:\n    default\n  x: 1\n", "display:\n  skin: mios\n  x: 1\n"),
             (
@@ -823,6 +828,56 @@ mod tests {
             "? display\n: skin: default\n",
         ] {
             assert!(apply_config(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_settings_make_a_skin_without_upstream_marks() {
+        let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios");
+        let ssot = fs::read_to_string(share.join("mios.toml")).unwrap();
+        let ssot: toml::Value = ssot.parse().unwrap();
+        let of = |key: &str| at(&ssot, key).unwrap().as_str().unwrap();
+        let skin = render_skin(&ssot, &share).unwrap();
+
+        let hero = skin.get("banner_hero").and_then(Json::as_str).unwrap();
+        let art = fs::read_to_string(share.join(of("branding.logo_ascii"))).unwrap();
+        let art = art
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+        assert!(art.clone().count() > 0);
+        for part in art.chain([of("branding.tagline")]) {
+            assert!(hero.contains(part), "{part}");
+        }
+
+        let palette = at(&ssot, "colors").unwrap().as_table().unwrap();
+        let Some(Json::Dict(colors)) = skin.get("colors") else {
+            panic!("no colors");
+        };
+        let named: BTreeSet<_> = colors.iter().map(|(role, _)| role.as_str()).collect();
+        assert_eq!(named, ROLES.iter().map(|(role, _)| *role).collect());
+        for (role, color) in colors {
+            let known = palette.values().any(|c| c.as_str() == color.as_str());
+            assert!(known, "{role}");
+        }
+
+        let title = format!("{} {}", of("mios.name"), of("meta.mios_version"));
+        let branding = skin.get("branding").unwrap();
+        for (key, want) in [
+            ("agent_name", of("mios.name")),
+            ("title", &title),
+            ("credit", ""),
+            ("status_mark", ""),
+        ] {
+            assert_eq!(
+                branding.get(key).and_then(Json::as_str),
+                Some(want),
+                "{key}"
+            );
+        }
+        let text = skin.pretty(2, false, false);
+        for mark in ["Nous", "\u{2695}"] {
+            assert!(!text.contains(mark), "{mark}");
         }
     }
 

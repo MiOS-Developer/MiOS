@@ -838,7 +838,14 @@ mod tests {
     #[test]
     fn workspace_ordinals_fill_the_first_gap() {
         let rows = "%1|%0|1\n%2|%0|3\n%3|%9|2\n%4|%0|x\n%5|%0|12345678901\nbare";
-        for (rows, reserved, slot) in [(rows, false, 2), ("", true, 2), ("", false, 1)] {
+        let full: Vec<_> = (1..151).map(|n| format!("%{}|%0|{n}", n + 200)).collect();
+        for (rows, reserved, slot) in [
+            (rows, false, 2),
+            ("", true, 2),
+            ("", false, 1),
+            ("%9|%0|1\n%10|%2|2", true, 2),
+            (&full.join("\n"), true, 151),
+        ] {
             let found = next_workspace_slot(rows, "%0", reserved);
             assert_eq!(found, slot, "{rows:?} {reserved}");
         }
