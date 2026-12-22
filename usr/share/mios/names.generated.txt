@@ -18285,6 +18285,8 @@ desktop.dock.expand_ms  MIOS_DESKTOP_DOCK_EXPAND_MS
 desktop.dock.label_lines  MIOS_DESKTOP_DOCK_LABEL_LINES
 desktop.dock.label_min_font_px  MIOS_DESKTOP_DOCK_LABEL_MIN_FONT_PX
 desktop.dock.tooltip_delay_ms  MIOS_DESKTOP_DOCK_TOOLTIP_DELAY_MS
+desktop.dock.hover_scale  MIOS_DESKTOP_DOCK_HOVER_SCALE
+desktop.dock.hover_ms  MIOS_DESKTOP_DOCK_HOVER_MS
 desktop.dock.pins_sync_ms  MIOS_DESKTOP_DOCK_PINS_SYNC_MS
 desktop.dock.reorder_idle_ms  MIOS_DESKTOP_DOCK_REORDER_IDLE_MS
 desktop.dock.model_provision.label_progress  MIOS_DESKTOP_DOCK_MODEL_PROVISION_LABEL_PROGRESS
@@ -18304,6 +18306,8 @@ desktop.dock.previews.include  MIOS_DESKTOP_DOCK_PREVIEWS_INCLUDE
 desktop.dock.previews.height_px  MIOS_DESKTOP_DOCK_PREVIEWS_HEIGHT_PX
 desktop.dock.previews.live  MIOS_DESKTOP_DOCK_PREVIEWS_LIVE
 desktop.dock.previews.max  MIOS_DESKTOP_DOCK_PREVIEWS_MAX
+desktop.dock.previews.card_width_px  MIOS_DESKTOP_DOCK_PREVIEWS_CARD_WIDTH_PX
+desktop.dock.previews.dismiss_ms  MIOS_DESKTOP_DOCK_PREVIEWS_DISMISS_MS
 desktop.dock.osk.enabled  MIOS_DESKTOP_DOCK_OSK_ENABLED
 desktop.dock.osk.show  MIOS_DESKTOP_DOCK_OSK_SHOW
 desktop.dock.osk.height_px  MIOS_DESKTOP_DOCK_OSK_HEIGHT_PX
