@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Hermetic positive and negative controls for MP-3 (67-bake-portal.sh): the positive fixture is a REAL stage of the current src/mios-portal (mios-portal-tree stage) packaged like a builder run; phase 67 installs it root-owned/world-readable from the artifact's own install-overlay and proves the result equals the artifact. Negatives: no stage.json, no Pillow, a drifted tree, a tampered or missing overlay, a wrong ICO hash, weak provenance (metrics), a tampered tarball, an absent tree, unsafe DEST, and a tampered install caught by verify-install.
+# AI-hint: Hermetic positive and negative controls for MP-3 (67-bake-portal.sh): the positive fixture is a REAL stage of the current src/mios-portal (mios-portal-tree stage) packaged like a builder run; phase 67 installs it root-owned/world-readable from the artifact's own install-overlay and proves the result equals the artifact. Negatives: no stage.json, no gzip, a drifted tree, a tampered or missing overlay, a wrong ICO hash, weak provenance (metrics), a tampered tarball, an absent tree, unsafe DEST, and a tampered install caught by verify-install.
 # AI-related: automation/67-bake-portal.sh, usr/libexec/mios/mios-portal-tree, usr/libexec/mios/mios-portal-build, etc/fapolicyd/fapolicyd.rules, usr/share/mios/mios.toml
 """Every case runs in a throwaway copy of the repo files the phase needs; the repository is only read."""
 import hashlib
@@ -9,7 +9,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
 import tomllib
@@ -24,12 +23,22 @@ NEEDED = [
     "usr/lib/mios/mios_toml.py",
     "usr/share/mios/mios.toml",
     "usr/share/mios/reference/alias-derivation.tsv",
-    "usr/libexec/mios/mios-dotfiles-render",
-    "usr/libexec/mios/mios-portal-tree",
+    "usr/libexec/mios/mios_cli.py",
     "usr/share/mios/portal/icon-512.png",
     "tools/stage-portal.sh",
+    "tools/lib/miosd.sh",
 ]
+TOOL = ["tools/lib/miosd.sh", "mios-portal-tree"]
 VERSION = "1.0"   # a stand-in resolved version: only the build copy ever carries one
+
+
+def setUpModule():
+    if subprocess.run([os.path.join(REPO, TOOL[0]), TOOL[1], "--help"], capture_output=True).returncode == 127:
+        raise unittest.SkipTest("mios-portal-tree needs miosd: cd src/mios-rs && cargo build -p miosd")
+
+
+def tearDownModule():
+    shutil.rmtree(Fixture.shared or "", ignore_errors=True)
 
 
 def sha256(path):
@@ -39,6 +48,8 @@ def sha256(path):
 
 class Fixture:
     """A repo copy, a real stage of its product tree, and a builder-shaped run directory."""
+
+    shared = None   # one stage, read by every case: a debug build takes seconds to derive the icons
 
     def __init__(self):
         self.path = tempfile.mkdtemp(prefix="mp3-test-")
@@ -55,11 +66,27 @@ class Fixture:
         tdir = "usr/share/mios/theme/templates"
         shutil.copytree(os.path.join(REPO, tdir), os.path.join(self.root, tdir))
         shutil.copytree(os.path.join(REPO, TREE), os.path.join(self.root, TREE))
-        self.tool = os.path.join(self.root, "usr/libexec/mios/mios-portal-tree")
+        os.symlink(os.path.join(REPO, "src/mios-rs"), os.path.join(self.root, "src/mios-rs"))
+        self.tool = [os.path.join(self.root, TOOL[0]), TOOL[1]]
+        # The installed name is a program, not a Python file, exactly as the link to miosd is.
+        installed = os.path.join(self.root, "usr/libexec/mios/mios-portal-tree")
+        with open(installed, "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\nexec "%s" %s "$@"\n' % tuple(self.tool))
+        os.chmod(installed, 0o755)
+        # The phase starts the image's installed tool; this box has none, so its copy starts the fixture's.
+        phase = os.path.join(self.root, "automation/67-bake-portal.sh")
+        with open(phase, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(phase, "w", encoding="utf-8") as fh:
+            fh.write(text.replace("TREE_TOOL=/usr/libexec/mios/mios-portal-tree", f'TREE_TOOL="{installed}"'))
         self.run_dir = os.path.join(self.path, "artifacts/mios-portal/20260101T000000Z")
         self.dest = os.path.join(self.path, "sysroot/usr/lib/mios/portal")
         os.makedirs(self.run_dir)
-        self.stage = self.stage_into(os.path.join(self.path, "stage"))
+        if not Fixture.shared:
+            shared = tempfile.mkdtemp(prefix="mp3-stage-")
+            self.stage_into(os.path.join(shared, "stage"))
+            Fixture.shared = shared
+        self.stage = os.path.join(Fixture.shared, "stage")
         shutil.copy2(os.path.join(self.stage, "mios-portal-stage.json"), os.path.join(self.run_dir, "stage.json"))
         shutil.copytree(os.path.join(self.stage, "install"), os.path.join(self.run_dir, "install-overlay"))
         self._package()
@@ -82,7 +109,7 @@ class Fixture:
         versions = os.path.join(self.path, "versions.env")
         with open(versions, "w", encoding="utf-8") as fh:
             fh.write(f"firefox_version={VERSION}\n")
-        r = subprocess.run([sys.executable, "-I", self.tool, "stage", "--out", out, "--versions", versions],
+        r = subprocess.run([*self.tool, "stage", "--out", out, "--versions", versions],
                            capture_output=True, text=True, env=self.env(), timeout=180)
         if r.returncode:
             raise RuntimeError(f"stage failed: {r.stdout}\n{r.stderr}")
@@ -127,7 +154,7 @@ class Fixture:
                               env=self.env(**extra), capture_output=True, text=True, timeout=300)
 
     def verify_install(self):
-        return subprocess.run([sys.executable, "-I", self.tool, "verify-install", "--run", self.run_dir,
+        return subprocess.run([*self.tool, "verify-install", "--run", self.run_dir,
                                "--dest", self.dest, "--binary", "mios-portal"],
                               env=self.env(), capture_output=True, text=True, timeout=120)
 
@@ -152,7 +179,7 @@ class TestBakePortal(unittest.TestCase):
 
     def stage_run(self, source=None, output=None):
         return subprocess.run(
-            [sys.executable, "-I", self.f.tool, "stage-run",
+            [*self.f.tool, "stage-run",
              "--run", source or self.f.run_dir,
              "--out", output or os.path.join(self.f.path, ".staged-portal")],
             env=self.f.env(), capture_output=True, text=True, timeout=180)
@@ -181,7 +208,7 @@ class TestBakePortal(unittest.TestCase):
                          'printf "%s\\n" ' + __import__("shlex").quote(os.path.dirname(self.f.run_dir)) + '\n')
             os.chmod(getter, 0o700)
         return subprocess.run(["bash", "-eu", "-c", stage], cwd=self.f.root, env=env,
-                              text=True, capture_output=True, timeout=20)
+                              text=True, capture_output=True, timeout=120)
 
     def test_just_recipes_stage_verified_explicit_run_and_clean_only_their_context(self):
         for recipe in ("build", "build-logged", "build-verbose"):
@@ -199,7 +226,6 @@ class TestBakePortal(unittest.TestCase):
     def test_a_machine_without_a_portal_build_makes_one(self):
         """A fresh clone stopped here: the Portal browser is no part of git and was only built by hand."""
         library = os.path.join(self.f.root, "tools/lib/ci-runtime.sh")
-        os.makedirs(os.path.dirname(library))
         with open(library, "w", encoding="utf-8") as fh:
             fh.write('mios_ci_build_portal() { mkdir "$1/.staged-portal"; echo built > "$1/.staged-portal/manifest.json"; }\n')
         with open(os.path.join(self.f.root, "tools/ci-suites.py"), "w", encoding="utf-8") as fh:
@@ -244,12 +270,11 @@ class TestBakePortal(unittest.TestCase):
             self.assertEqual(fh.read(), "preserved")
         self.assertFalse(os.path.exists(os.path.join(self.f.root, "stage-observed")))
 
-    def test_image_consumer_provisions_icon_verification_dependency(self):
-        # The off-image builder having Pillow cannot satisfy the image consumer.
+    def test_image_consumer_provisions_the_verifiers_programs(self):
         # Containerfile installs self-build before phase 67 verifies its artifact.
         with open(os.path.join(REPO, "usr/share/mios/mios.toml"), "rb") as fh:
             data = tomllib.load(fh)
-        self.assertIn("python3-pillow", data["packages"]["self-build"]["pkgs"])
+        self.assertLessEqual({"gzip", "xz"}, set(data["packages"]["self-build"]["pkgs"]))
 
     def test_ci_context_exports_only_verified_deliverable(self):
         with open(os.path.join(self.f.run_dir, "build.log"), "w") as fh:
@@ -265,7 +290,7 @@ class TestBakePortal(unittest.TestCase):
         self.assertEqual(sha256(os.path.join(output, manifest["package"]["file"])),
                          manifest["package"]["sha256"])
         self.ok(subprocess.run(
-            [sys.executable, "-I", self.f.tool, "verify-run", "--run", output],
+            [*self.f.tool, "verify-run", "--run", output],
             env=self.f.env(), capture_output=True, text=True, timeout=180))
 
     def test_ci_context_missing_artifact_fails_without_placeholder(self):
@@ -387,14 +412,13 @@ class TestBakePortal(unittest.TestCase):
         os.remove(os.path.join(self.f.run_dir, "stage.json"))
         self.fails(self.f.phase(), "stage.json is missing")
 
-    def test_negative_no_pillow_fails(self):
+    def test_negative_no_gzip_fails(self):
         shim = os.path.join(self.f.path, "shim")
         os.makedirs(shim)
-        with open(os.path.join(shim, "python3"), "w") as fh:
-            fh.write(f"#!/bin/sh\nexec {sys.executable} -S \"$@\"\n")   # -S: no site-packages, no PIL
-        os.chmod(os.path.join(shim, "python3"), 0o755)
-        r = self.f.phase(PATH=shim + os.pathsep + os.environ.get("PATH", ""))
-        self.fails(r, "python3-pillow is required")
+        for name in os.listdir("/usr/bin"):
+            if name != "gzip":
+                os.symlink(os.path.join("/usr/bin", name), os.path.join(shim, name))
+        self.fails(self.f.phase(PATH=shim), "gzip is required")
 
     def test_negative_tree_drift_after_the_build_fails(self):
         p = os.path.join(self.f.root, TREE, "install/mios-autoconfig.cfg")

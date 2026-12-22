@@ -677,14 +677,21 @@ mod tests {
         write(&root, "untracked.sh", PIN.as_bytes());
         let error = scan(&root, true, &[], &[]).unwrap_err();
         assert!(error.to_string().contains("no candidate files"));
-        write(&root, "good.ImAgE", PIN.as_bytes());
+        write(&root, "good.ImAgE", b"clean\n");
         write(&root, "target/a.sh", PIN.as_bytes());
         git(&["add", "good.ImAgE", "target/a.sh"]);
+        assert!(scanned(&root, true).is_empty());
+        // The working file is read, not the version the index holds.
+        write(&root, "good.ImAgE", PIN.as_bytes());
         let found = scanned(&root, true);
         assert!(
             found.len() == 1 && found[0].starts_with("good.ImAgE:1: URL"),
             "{found:?}"
         );
+        let exempt = ["*.ImAgE".to_owned()];
+        assert!(scan(&root, true, &[], &exempt).unwrap().is_empty());
+        write(&root, ".git/index", b"invalid index");
+        assert!(scan(&root, true, &[], &[]).is_err());
     }
 
     #[test]

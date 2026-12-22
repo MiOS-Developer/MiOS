@@ -1325,4 +1325,17 @@ mod tests {
         }
         assert_eq!(EVENTS.len(), 13);
     }
+
+    #[test]
+    fn from_test_workspace_peer() {
+        // 75 alone means the peer has no head yet; any other failure must end the wait.
+        for (code, native) in [(75, true), (75, false), (1, true), (1, false), (255, false)] {
+            let command = ["sh", "-c", &format!("exit {code}")].map(String::from);
+            let error = resolve_remote(&command, "head-test-01234567", native).unwrap_err();
+            let missing = error.is::<HeadMissing>();
+            assert_eq!(missing, code == NO_HEAD, "{code} {native}");
+        }
+        let plain = ssh_command("/usr/bin/ssh", 8100, "user@node", None).unwrap();
+        assert_eq!(plain[..3], ["/usr/bin/ssh", "-T", "-oBatchMode=yes"]);
+    }
 }

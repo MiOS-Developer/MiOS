@@ -1,5 +1,6 @@
 // AI-hint: Builds the Windows MiOS Portal app folder from the latest upstream Windows release and the rendered product tree, and verifies a built folder against both.
 // AI-related: usr/libexec/mios/mios-portal-winpack, usr/libexec/mios/mios-portal-tree, usr/libexec/mios/mios-dotfiles-render, usr/share/mios/mios.toml
+use super::mios_portal_tree as tree;
 use crate::support::{self, at, Json};
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -448,15 +449,7 @@ impl Ctx {
         if surfaces.is_empty() {
             bail!("no [dotfiles.registry.*] surface renders into {prefix}");
         }
-        let renderer = self.root.join("usr/libexec/mios/mios-dotfiles-render");
-        let mut command = if renderer.is_file() {
-            Command::new(&renderer)
-        } else {
-            let mut own = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-            own.args(["run", "mios-dotfiles-render"]);
-            own
-        };
-        let status = command
+        let status = tree::renderer(&self.root)?
             .arg("check")
             .args(surfaces)
             .env("MIOS_THEME_ROOT", &self.root)
@@ -470,7 +463,7 @@ impl Ctx {
             .env_remove("MIOS_TOML")
             .stdout(Stdio::null())
             .status()
-            .map_err(|e| format!("{}: {e}", renderer.display()))?;
+            .map_err(|e| format!("mios-dotfiles-render: {e}"))?;
         if !status.success() {
             bail!("the committed product tree drifted from the SSOT (mios-dotfiles-render check)");
         }
@@ -1094,226 +1087,18 @@ fn png_size(data: &[u8]) -> Option<(usize, usize)> {
         .then(|| Some((word(16)?, word(20)?)))?
 }
 
-fn adler32(data: &[u8]) -> u32 {
-    let (a, b) = data.iter().fold((1, 0), |(a, b), x| {
-        let a = (a + u32::from(*x)) % 65521;
-        (a, (b + a) % 65521)
-    });
-    b << 16 | a
-}
-
-fn paeth(left: u8, up: u8, corner: u8) -> u8 {
-    let guess = i16::from(left) + i16::from(up) - i16::from(corner);
-    let off = |v: u8| (guess - i16::from(v)).abs();
-    if off(left) <= off(up) && off(left) <= off(corner) {
-        left
-    } else if off(up) <= off(corner) {
-        up
-    } else {
-        corner
-    }
-}
-
-/// Straight RGBA.
-#[derive(Clone)]
-struct Image {
-    width: usize,
-    height: usize,
-    pixels: Vec<[u8; 4]>,
-}
-
-impl Image {
-    fn decode(data: &[u8]) -> Res<Image> {
-        let (width, height) = png_size(data).ok_or("not a PNG image")?;
-        let kind = data.get(24..29).ok_or("truncated PNG")?;
-        let channels = match kind {
-            [8, 0, 0, 0, 0] => 1,
-            [8, 2, 0, 0, 0] => 3,
-            [8, 4, 0, 0, 0] => 2,
-            [8, 6, 0, 0, 0] => 4,
-            _ => {
-                return Err("only 8-bit grey or RGB PNG images without interlacing are read".into())
-            }
-        };
-        let mut stream = Vec::new();
-        let mut rest = &data[8..];
-        while let Some(size) = rest.first_chunk().map(|n| u32::from_be_bytes(*n) as usize) {
-            let chunk = rest.get(4..8 + size).ok_or("truncated PNG")?;
-            if rest.get(8 + size..12 + size) != Some(&crc32(chunk).to_be_bytes()) {
-                bail!("a PNG chunk fails its CRC");
-            }
-            match &chunk[..4] {
-                b"IDAT" => stream.extend(&chunk[4..]),
-                b"tRNS" => bail!("PNG images with a transparent colour are not read"),
-                _ => {}
-            }
-            rest = &rest[12 + size..];
-        }
-        // gzip complains about the missing trailer after writing everything; the length and checksum judge the result.
-        let member = [&GZIP_HEAD, stream.get(2..).unwrap_or_default()].concat();
-        let raw = support::run(&["gzip", "-dc"], Some(&member), None)
-            .map_err(|e| format!("gzip: {e}"))?;
-        let raw = raw.stdout;
-        let row = width * channels;
-        if width == 0
-            || raw.len() != height * (row + 1)
-            || !stream.ends_with(&adler32(&raw).to_be_bytes())
-        {
-            bail!("damaged PNG data");
-        }
-        let mut pixels = Vec::with_capacity(width * height);
-        let mut above = vec![0; row];
-        for line in raw.chunks(row + 1) {
-            let mut now = line[1..].to_vec();
-            for x in 0..row {
-                let left = if x < channels { 0 } else { now[x - channels] };
-                let corner = if x < channels { 0 } else { above[x - channels] };
-                let guess = match line[0] {
-                    0 => 0,
-                    1 => left,
-                    2 => above[x],
-                    3 => ((u16::from(left) + u16::from(above[x])) / 2) as u8,
-                    4 => paeth(left, above[x], corner),
-                    _ => bail!("unknown PNG filter"),
-                };
-                now[x] = now[x].wrapping_add(guess);
-            }
-            pixels.extend(now.chunks(channels).map(|p| match *p {
-                [v] => [v, v, v, 255],
-                [v, a] => [v, v, v, a],
-                [r, g, b] => [r, g, b, 255],
-                _ => [p[0], p[1], p[2], p[3]],
-            }));
-            above = now;
-        }
-        Ok(Image {
-            width,
-            height,
-            pixels,
-        })
-    }
-
-    fn encode(&self) -> Res<Vec<u8>> {
-        let row = self.width * 4;
-        let mut raw = Vec::with_capacity(self.height * (row + 1));
-        let mut above = vec![0; row];
-        for line in self.pixels.chunks(self.width) {
-            let line = line.concat();
-            raw.push(4);
-            raw.extend((0..row).map(|x| {
-                let (left, corner) = if x < 4 {
-                    (0, 0)
-                } else {
-                    (line[x - 4], above[x - 4])
-                };
-                line[x].wrapping_sub(paeth(left, above[x], corner))
-            }));
-            above = line;
-        }
-        let mut head = Vec::new();
-        head.extend((self.width as u32).to_be_bytes());
-        head.extend((self.height as u32).to_be_bytes());
-        head.extend([8, 6, 0, 0, 0]);
-        let stream = [
-            &[0x78, 0xDA],
-            &deflate(&raw)?[..],
-            &adler32(&raw).to_be_bytes(),
-        ]
-        .concat();
-        let mut out = PNG_MAGIC.to_vec();
-        for (kind, body) in [(b"IHDR", head), (b"IDAT", stream), (b"IEND", Vec::new())] {
-            let chunk = [&kind[..], &body].concat();
-            out.extend((body.len() as u32).to_be_bytes());
-            out.extend(&chunk);
-            out.extend(crc32(&chunk).to_be_bytes());
-        }
-        Ok(out)
-    }
-
-    /// Lanczos resampling with premultiplied alpha, in the fixed-point arithmetic of the image library the Linux build's
-    /// icons come from, so both builds carry the same pixels.
-    fn resize(&self, width: usize, height: usize) -> Image {
-        if (width, height) == (self.width, self.height) {
-            return self.clone();
-        }
-        let mut premultiplied = self.pixels.clone();
-        for [r, g, b, a] in &mut premultiplied {
-            for c in [r, g, b] {
-                let t = u32::from(*c) * u32::from(*a) + 128;
-                *c = ((t + (t >> 8)) >> 8) as u8;
-            }
-        }
-        // Each pass resamples rows and transposes, so two of them do both directions.
-        let turned = resample(&premultiplied, self.width, width);
-        let mut pixels = resample(&turned, self.height, height);
-        for [r, g, b, a] in &mut pixels {
-            if *a != 0 && *a != 255 {
-                for c in [r, g, b] {
-                    *c = (255 * u32::from(*c) / u32::from(*a)).min(255) as u8;
-                }
-            }
-        }
-        Image {
-            width,
-            height,
-            pixels,
-        }
-    }
-}
-
-fn resample(pixels: &[[u8; 4]], from: usize, to: usize) -> Vec<[u8; 4]> {
-    const BITS: u32 = 22;
-    let sinc = |x: f64| match x {
-        0.0 => 1.0,
-        _ => (x * std::f64::consts::PI).sin() / (x * std::f64::consts::PI),
-    };
-    let scale = from as f64 / to as f64;
-    let stretch = scale.max(1.0);
-    let reach = 3.0 * stretch;
-    let mut out = Vec::with_capacity(pixels.len() / from * to);
-    for x in 0..to {
-        let center = (x as f64 + 0.5) * scale;
-        let first = (center - reach + 0.5).max(0.0) as usize;
-        let last = ((center + reach + 0.5) as usize).min(from);
-        let weights: Vec<f64> = (first..last)
-            .map(|i| (i as f64 - center + 0.5) * (1.0 / stretch))
-            .map(|d| match (-3.0..3.0).contains(&d) {
-                true => sinc(d) * sinc(d / 3.0),
-                false => 0.0,
-            })
-            .collect();
-        let sum: f64 = weights.iter().sum();
-        let weights: Vec<i32> = weights
-            .iter()
-            .map(|w| (w / sum * f64::from(1 << BITS)).round() as i32)
-            .collect();
-        for row in pixels.chunks(from) {
-            let mut total = [1i32 << (BITS - 1); 4];
-            for (pixel, weight) in row[first..last].iter().zip(&weights) {
-                for (sum, c) in total.iter_mut().zip(pixel) {
-                    *sum += i32::from(*c) * weight;
-                }
-            }
-            out.push(total.map(|sum| (sum >> BITS).clamp(0, 255) as u8));
-        }
-    }
-    out
-}
-
 /// The brand mark and the words written over the upstream's.
 struct Brand<'a> {
     ctx: &'a Ctx,
-    mark: Image,
-    ico: Vec<u8>,
+    source: PathBuf,
+    /// The Linux build's icon files, by name.
+    icons: tree::Files,
 }
 
 impl<'a> Brand<'a> {
     fn new(ctx: &'a Ctx) -> Res<Brand<'a>> {
-        let path = ctx.root.join(ctx.gecko("icon_source")?);
-        let mark = fs::read(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|data| Image::decode(&data))
-            .map_err(|e| format!("[desktop.portal.gecko].icon_source {}: {e}", path.display()))?;
+        let source = ctx.root.join(ctx.gecko("icon_source")?);
+        let icons = tree::icons(&source).map_err(|e| e.to_string())?;
         for key in ["name", "short_name", "vendor"] {
             let value = ctx.gecko(key)?;
             if value.contains(['\r', '\n', '{', '}']) || value != value.trim() {
@@ -1322,37 +1107,27 @@ impl<'a> Brand<'a> {
                 );
             }
         }
-        let big = mark.resize(512, 512);
-        let sizes = [16, 24, 32, 48, 64, 128, 256];
-        let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];
-        let mut images = Vec::new();
-        for size in sizes {
-            let png = big.resize(size, size).encode()?;
-            // 256 is written as 0.
-            ico.extend([size as u8, size as u8, 0, 0, 0, 0, 32, 0]);
-            ico.extend((png.len() as u32).to_le_bytes());
-            ico.extend(((6 + 16 * sizes.len() + images.len()) as u32).to_le_bytes());
-            images.extend(png);
-        }
-        ico.extend(images);
-        Ok(Brand { ctx, mark, ico })
+        Ok(Brand { ctx, source, icons })
     }
 
     /// The mark as a PNG, centred on a clear canvas when that is not square.
     fn logo(&self, width: usize, height: usize) -> Res<Vec<u8>> {
-        let side = width.min(height);
-        let logo = self.mark.resize(side, side);
-        let mut canvas = Image {
-            width,
-            height,
-            pixels: vec![[0; 4]; width * height],
-        };
-        let (left, top) = ((width - side) / 2, (height - side) / 2);
-        for (y, row) in logo.pixels.chunks(side).enumerate() {
-            let at = (top + y) * width + left;
-            canvas.pixels[at..at + side].copy_from_slice(row);
+        if let Some(icon) = self.icons.get(&format!("logo{width}.png")) {
+            if width == height {
+                return Ok(icon.clone());
+            }
         }
-        canvas.encode()
+        let mark = fs::read(&self.source).map_err(|e| e.to_string())?;
+        let mark = tree::decode(&mark).map_err(|e| e.to_string())?;
+        let side = width.min(height);
+        let logo = tree::resize(&mark, side, side).2;
+        let mut canvas = vec![0; width * height * 4];
+        let (left, top) = ((width - side) / 2, (height - side) / 2);
+        for (y, row) in logo.chunks(side * 4).enumerate() {
+            let at = ((top + y) * width + left) * 4;
+            canvas[at..at + side * 4].copy_from_slice(row);
+        }
+        tree::encode(&(width, height, canvas)).map_err(|e| e.to_string())
     }
 
     /// A Fluent brand file with every term set; a term with no setting fails, so no upstream name is left behind.
@@ -1429,7 +1204,7 @@ impl<'a> Brand<'a> {
                 .transpose();
         }
         if base.ends_with(".ico") {
-            return Ok(Some(self.ico.clone()));
+            return Ok(Some(self.icons["firefox.ico"].clone()));
         }
         if !base.ends_with(".svg") {
             return Ok(None);
@@ -1480,7 +1255,7 @@ impl<'a> Brand<'a> {
             format!("{open} fill=\"context-fill\" fill-opacity=\"context-fill-opacity\"><text x=\"{x}\" y=\"{line}\" font-family=\"sans-serif\" font-size=\"{font}\" textLength=\"{w}\" lengthAdjust=\"spacingAndGlyphs\">{name}</text></svg>\n")
         } else if base.contains("logo") {
             use base64::Engine;
-            let png = base64::engine::general_purpose::STANDARD.encode(self.logo(512, 512)?);
+            let png = base64::engine::general_purpose::STANDARD.encode(&self.icons["logo.png"]);
             format!("{open}><image x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" href=\"data:image/png;base64,{png}\"/></svg>\n")
         } else {
             return Ok(None);
@@ -1864,7 +1639,10 @@ fn derive(
         );
     }
     for name in ["default", ctx.win("window_icon")?] {
-        overlay.insert(format!("{ICON_DIR}{name}.ico"), brand.ico.clone());
+        overlay.insert(
+            format!("{ICON_DIR}{name}.ico"),
+            brand.icons["firefox.ico"].clone(),
+        );
     }
     if let Some(clash) = overlay.keys().find(|rel| entries.contains_key(*rel)) {
         bail!("the overlay would replace package file {clash}");
@@ -2311,6 +2089,8 @@ fn main(args: &[String]) -> i32 {
         Ok(None) => return help(),
         Err(problem) => return usage(&problem),
     };
+    // gzip takes default options from this variable; the packed bytes must not depend on it.
+    std::env::remove_var("GZIP");
     let done = if building {
         // Ctrl-C ends the running child and then the build, which removes its working directory on the way out.
         // SAFETY: the handler only stores to an atomic.
@@ -2385,44 +2165,33 @@ mod tests {
     }
 
     #[test]
-    fn icons_carry_the_pixels_the_python_made() {
-        let image = Image {
-            width: 7,
-            height: 5,
-            pixels: (0..35)
-                .map(|i| (i % 7, i / 7))
-                .map(|(x, y)| [x * 36, y * 60, x * y * 9, 40 + x * 31 + y * 7])
-                .collect(),
+    fn icons_are_the_linux_builds() {
+        let top = tempfile::tempdir().unwrap();
+        let source = top.path().join("mark.png");
+        let pixels: Vec<u8> = (0..48 * 48 * 4).map(|i| (i * 7 % 256) as u8).collect();
+        fs::write(&source, tree::encode(&(48, 48, pixels)).unwrap()).unwrap();
+        let ctx = Ctx {
+            root: top.path().into(),
+            src: top.path().into(),
+            merged: toml::from_str("[desktop.portal.gecko]\nicon_source = \"mark.png\"\nname = \"N\"\nshort_name = \"N\"\nvendor = \"V\"").unwrap(),
+            exe: String::new(),
+            omit: BTreeSet::new(),
+            local_home: String::new(),
+            timeout: 1,
         };
-        let small = [
-            [20, 20, 4, 62],
-            [107, 18, 9, 135],
-            [193, 19, 15, 208],
-            [24, 120, 10, 74],
-            [107, 119, 53, 147],
-            [192, 119, 96, 220],
-            [23, 219, 20, 86],
-            [107, 221, 99, 159],
-            [191, 219, 175, 232],
-        ];
-        assert_eq!(image.resize(3, 3).pixels, small);
-        let tall = image.resize(4, 9).pixels;
-        assert_eq!(
-            tall[..4],
-            [
-                [15, 0, 0, 51],
-                [73, 0, 0, 104],
-                [141, 0, 0, 160],
-                [203, 0, 0, 213]
-            ]
-        );
-        assert_eq!(tall[35], [201, 244, 205, 243]);
-
-        let mut png = image.encode().unwrap();
-        assert_eq!(Image::decode(&png).unwrap().pixels, image.pixels);
-        let last = png.len() - 20;
-        png[last] ^= 1;
-        assert!(Image::decode(&png).is_err());
+        let brand = Brand::new(&ctx).unwrap();
+        let icons = tree::icons(&source).unwrap();
+        assert_eq!(brand.logo(16, 16).unwrap(), icons["logo16.png"]);
+        let ico = brand.asset("document.ico", b"").unwrap();
+        assert_eq!(ico.as_ref(), Some(&icons["firefox.ico"]));
+        // A size the Linux build has no icon for, on a canvas that is not square.
+        let (width, height, pixels) = tree::decode(&brand.logo(16, 10).unwrap()).unwrap();
+        assert_eq!((width, height), (16, 10));
+        let small = tree::resize(&tree::decode(&fs::read(&source).unwrap()).unwrap(), 10, 10).2;
+        for (row, want) in pixels.chunks(64).zip(small.chunks(40)) {
+            assert_eq!(row[12..52], *want);
+            assert!(row[..12].iter().chain(&row[52..]).all(|v| *v == 0));
+        }
     }
 
     #[test]

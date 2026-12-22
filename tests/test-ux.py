@@ -4,8 +4,25 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 import sys
 import unittest
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+
+def run_tool(case, tool, *args, **env):
+    """Run a tool compiled into miosd and return its completed process."""
+    proc = subprocess.run(
+        ["bash", os.path.join(ROOT, "tools", "lib", "miosd.sh"), tool, *args],
+        capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60,
+        env={**os.environ, "MIOS_TOML_ROOT": ROOT, **env},
+    )
+    if proc.returncode == 127:
+        case.skipTest(proc.stderr.strip())
+    return proc
 
 
 # ======================================================================
@@ -410,93 +427,66 @@ def cs_main() -> int:
 # ======================================================================
 # from tests/test-ux.py  (prefix da_)
 # ======================================================================
-"""Unit and integration test suite for DiffAuditorEngine and diff_auditor CLI."""
+"""Program tests for diff_auditor, run through miosd."""
 
 
-import importlib.util
 import json
 import os
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
-
-da__HERE = os.path.dirname(os.path.abspath(__file__))
-da__ROOT = os.path.normpath(os.path.join(da__HERE, ".."))
-da__TARGET_PATH = os.path.join(da__ROOT, "usr", "libexec", "mios", "ux", "diff_auditor.py")
-
-da_spec = importlib.util.spec_from_file_location("diff_auditor", da__TARGET_PATH)
-if da_spec and da_spec.loader:
-    diff_auditor = importlib.util.module_from_spec(da_spec)
-    sys.modules[da_spec.name] = diff_auditor
-    da_spec.loader.exec_module(diff_auditor)
-else:
-    raise ImportError(f"Could not load module from {da__TARGET_PATH}")
 
 class da_TestDiffAuditor(unittest.TestCase):
     """Test suite for accrued diff auditing, operator approval/rejection, and manifest staging."""
 
-    def test_load_ledger_mock(self):
-        engine = diff_auditor.DiffAuditorEngine(mock=True)
-        ledger = engine.load_ledger()
-        self.assertEqual(ledger["total_accrued"], 3)
-        self.assertEqual(ledger["safe_count"], 1)
-        self.assertEqual(ledger["high_risk_count"], 2)
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mios-audit-test-")
+        self.addCleanup(tmp.cleanup)
+        self.staged_file = os.path.join(tmp.name, "staged.json")
+        self.absent_ledger = os.path.join(tmp.name, "ledger.json")
+
+    def audit(self, *args):
+        """The JSON reply of a mock run on the built-in ledger."""
+        proc = run_tool(self, "diff_auditor.py", *args, "--ledger", self.absent_ledger,
+                        "--staged-out", self.staged_file, "--mock", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        reply = json.loads(proc.stdout)
+        self.assertEqual(reply["status"], "ok")
+        return reply
 
     def test_list_entries_mock(self):
-        engine = diff_auditor.DiffAuditorEngine(mock=True)
-        entries = engine.list_entries()
+        reply = self.audit("--list")
+        entries = reply["entries"]
+        self.assertEqual(reply["total"], 3)
         self.assertEqual(len(entries), 3)
+        risks = [e["risk"] for e in entries]
+        self.assertEqual(risks.count("safe"), 1)
+        self.assertEqual(risks.count("high-risk"), 2)
         paths = [e["path"] for e in entries]
         self.assertIn("var/lib/mios/ai/skills/custom-agent.md", paths)
         self.assertIn("etc/pam.d/system-auth", paths)
+        self.assertFalse(os.path.exists(self.staged_file))
 
     def test_process_decisions_approve_safe(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-test-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            engine = diff_auditor.DiffAuditorEngine(staged_out=staged_file, mock=True)
-            manifest = engine.process_decisions(approve_safe=True)
-            self.assertEqual(manifest["total_approved"], 1)
-            self.assertEqual(manifest["approved_diffs"][0]["path"], "var/lib/mios/ai/skills/custom-agent.md")
-            self.assertTrue(manifest["bake_ready"])
-            self.assertTrue(os.path.isfile(staged_file))
+        manifest = self.audit("--approve-safe")["staged_manifest"]
+        self.assertEqual(manifest["total_approved"], 1)
+        self.assertEqual(manifest["approved_diffs"][0]["path"], "var/lib/mios/ai/skills/custom-agent.md")
+        self.assertTrue(manifest["bake_ready"])
+        self.assertTrue(os.path.isfile(self.staged_file))
 
     def test_process_decisions_approve_paths_and_reject(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-test-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            engine = diff_auditor.DiffAuditorEngine(staged_out=staged_file, mock=True)
-            manifest = engine.process_decisions(
-                approve_paths=["etc/mios/profile.toml"],
-                reject_paths=["etc/pam.d/system-auth"],
-            )
-            self.assertEqual(manifest["total_approved"], 1)
-            self.assertEqual(manifest["total_rejected"], 1)
-            self.assertEqual(manifest["total_pending"], 1)
-            self.assertEqual(manifest["approved_diffs"][0]["path"], "etc/mios/profile.toml")
-            self.assertEqual(manifest["rejected_diffs"][0]["path"], "etc/pam.d/system-auth")
+        manifest = self.audit("--approve", "etc/mios/profile.toml",
+                              "--reject", "etc/pam.d/system-auth")["staged_manifest"]
+        self.assertEqual(manifest["total_approved"], 1)
+        self.assertEqual(manifest["total_rejected"], 1)
+        self.assertEqual(manifest["total_pending"], 1)
+        self.assertEqual(manifest["approved_diffs"][0]["path"], "etc/mios/profile.toml")
+        self.assertEqual(manifest["rejected_diffs"][0]["path"], "etc/pam.d/system-auth")
 
     def test_process_decisions_approve_all(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-test-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            engine = diff_auditor.DiffAuditorEngine(staged_out=staged_file, mock=True)
-            manifest = engine.process_decisions(approve_all=True)
-            self.assertEqual(manifest["total_approved"], 3)
-            self.assertEqual(manifest["total_rejected"], 0)
-            self.assertEqual(manifest["total_pending"], 0)
-
-    def test_cli_list_mock(self):
-        test_args = ["diff_auditor.py", "--list", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = diff_auditor.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_approve_safe_mock(self):
-        with tempfile.TemporaryDirectory(prefix="mios-audit-cli-") as tmpdir:
-            staged_file = os.path.join(tmpdir, "staged.json")
-            test_args = ["diff_auditor.py", "--approve-safe", "--staged-out", staged_file, "--mock", "--json"]
-            with patch.object(sys, "argv", test_args):
-                exit_code = diff_auditor.main()
-                self.assertEqual(exit_code, 0)
+        manifest = self.audit("--approve-all")["staged_manifest"]
+        self.assertEqual(manifest["total_approved"], 3)
+        self.assertEqual(manifest["total_rejected"], 0)
+        self.assertEqual(manifest["total_pending"], 0)
 
 def da_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(da_TestDiffAuditor)
@@ -1470,53 +1460,55 @@ def sb_main() -> int:
 # ======================================================================
 # from tests/test-ux.py  (prefix ts_)
 # ======================================================================
-"""Unit and integration test suite for ThemeSyncEngine and theme_sync CLI."""
+"""Program tests for theme_sync, run through miosd."""
 
 
-import importlib.util
 import json
 import os
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
-
-ts__HERE = os.path.dirname(os.path.abspath(__file__))
-ts__ROOT = os.path.normpath(os.path.join(ts__HERE, ".."))
-ts__TARGET_PATH = os.path.join(ts__ROOT, "usr", "libexec", "mios", "ux", "theme_sync.py")
-
-ts_spec = importlib.util.spec_from_file_location("theme_sync", ts__TARGET_PATH)
-if ts_spec and ts_spec.loader:
-    theme_sync = importlib.util.module_from_spec(ts_spec)
-    sys.modules[ts_spec.name] = theme_sync
-    ts_spec.loader.exec_module(theme_sync)
-else:
-    raise ImportError(f"Could not load module from {ts__TARGET_PATH}")
 
 class ts_TestThemeSync(unittest.TestCase):
     """Test suite for Windows Registry, GTK3, and GTK4 theme generation and synchronization."""
 
-    def test_hex_to_dword_conversions(self):
-        # 0x00BBGGRR for Windows Console
-        # Blue=#1A407F -> r=0x1A, g=0x40, b=0x7F -> (0x7F << 16) | (0x40 << 8) | 0x1A
-        bgr = theme_sync.hex_to_dword_bgr("#1A407F")
-        self.assertEqual(bgr, (0x7F << 16) | (0x40 << 8) | 0x1A)
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="mios-theme-test-")
+        self.addCleanup(tmp.cleanup)
+        self.tmpdir = tmp.name
 
+    def sync(self, *args, **env):
+        proc = run_tool(self, "theme_sync.py", *args, "--json", **env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def export(self, option, **env):
+        """The file that one export option writes, line ends as written."""
+        path = os.path.join(self.tmpdir, "export")
+        self.assertEqual(self.sync(option, path, **env)["written_files"], [path])
+        with open(path, encoding="utf-8", newline="") as handle:
+            return handle.read()
+
+    def test_hex_to_dword_conversions(self):
+        user = os.path.join(self.tmpdir, "user.toml")
+        with open(user, "w", encoding="utf-8") as handle:
+            handle.write('[colors]\naccent = "#1A407F"\nansi_4_blue = "#1A407F"\n')
+        reg = self.export("--export-reg", MIOS_USER_TOML=user)
+        # 0x00BBGGRR for Windows Console, whose slot 1 is blue
+        bgr = (0x7F << 16) | (0x40 << 8) | 0x1A
+        self.assertIn(f'"ColorTable01"=dword:{bgr:08x}\r\n', reg)
         # 0xAABBGGRR for Windows DWM
-        abgr = theme_sync.hex_to_dword_abgr("#1A407F", alpha=0xFF)
-        self.assertEqual(abgr, (0xFF << 24) | (0x7F << 16) | (0x40 << 8) | 0x1A)
+        self.assertIn(f'"AccentColor"=dword:{(0xFF << 24) | bgr:08x}\r\n', reg)
 
     def test_engine_init_and_palette(self):
-        engine = theme_sync.ThemeSyncEngine(target="all", dark_mode=True, mock=True)
-        self.assertEqual(engine.target, "all")
-        self.assertTrue(engine.dark_mode)
-        self.assertIn("bg", engine.palette)
-        self.assertIn("accent", engine.palette)
-        self.assertIn("ansi_0_black", engine.palette)
+        res = self.sync("--target", "all", "--mock")
+        self.assertEqual(res["target"], "all")
+        self.assertTrue(res["dark_mode"])
+        self.assertIn("bg", res["palette"])
+        self.assertIn("accent", res["palette"])
+        self.assertIn("ansi_0_black", res["palette"])
 
     def test_generate_windows_reg(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        reg = engine.generate_windows_reg()
+        reg = self.export("--export-reg")
         self.assertIn("Windows Registry Editor Version 5.00", reg)
         self.assertIn("[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize]", reg)
         self.assertIn("[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\DWM]", reg)
@@ -1525,8 +1517,7 @@ class ts_TestThemeSync(unittest.TestCase):
         self.assertIn('"ColorTable15"=', reg)
 
     def test_generate_gtk3_css(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        css = engine.generate_gtk3_css()
+        css = self.export("--export-gtk3")
         self.assertIn("/* MiOS GTK3 Theme Definitions", css)
         self.assertIn("@define-color mios_bg", css)
         self.assertIn("@define-color mios_accent", css)
@@ -1534,8 +1525,7 @@ class ts_TestThemeSync(unittest.TestCase):
         self.assertIn("window {", css)
 
     def test_generate_gtk4_css(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        css = engine.generate_gtk4_css()
+        css = self.export("--export-gtk4")
         self.assertIn("/* MiOS GTK4 Theme Definitions", css)
         self.assertIn(":root {", css)
         self.assertIn("--mios-bg:", css)
@@ -1543,31 +1533,17 @@ class ts_TestThemeSync(unittest.TestCase):
         self.assertIn("--window-bg-color:", css)
 
     def test_run_sync_pipeline(self):
-        engine = theme_sync.ThemeSyncEngine(mock=True)
-        res = engine.run()
+        res = self.sync("--sync", "--mock")
         self.assertEqual(res["status"], "success")
         self.assertGreater(res["windows_reg_lines"], 10)
         self.assertGreater(res["gtk3_lines"], 10)
         self.assertGreater(res["gtk4_lines"], 10)
         self.assertTrue(res["mock"])
 
-    def test_cli_sync_mock(self):
-        test_args = ["theme_sync.py", "--sync", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = theme_sync.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_target_windows_mock(self):
-        test_args = ["theme_sync.py", "--target", "windows", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = theme_sync.main()
-            self.assertEqual(exit_code, 0)
-
-    def test_cli_target_gtk_mock(self):
-        test_args = ["theme_sync.py", "--target", "gtk3", "--mock", "--json"]
-        with patch.object(sys, "argv", test_args):
-            exit_code = theme_sync.main()
-            self.assertEqual(exit_code, 0)
+    def test_cli_target_mock(self):
+        for target in ("windows", "gtk3"):
+            with self.subTest(target=target):
+                self.assertEqual(self.sync("--target", target, "--mock")["target"], target)
 
 def ts_main() -> int:
     suite = unittest.TestLoader().loadTestsFromTestCase(ts_TestThemeSync)
@@ -2148,7 +2124,7 @@ class wcg_TestWmConfigGen(unittest.TestCase):
         """65-bake-hyprland.sh renders from the build SSOT: an operator-tuned gap ships, not a build failure."""
         with open(os.path.join(wcg__ROOT, "automation", "65-bake-hyprland.sh"), encoding="utf-8") as fh:
             bake = fh.read()
-        self.assertIn("for _gen in ux/wm_config_gen.py ", bake)
+        self.assertIn("ux/wm_config_gen.py", bake)
         self.assertIn('--write-fixture /\n', bake)
         self.assertNotIn("--check-fixture", bake)
 

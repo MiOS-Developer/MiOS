@@ -105,6 +105,9 @@ mod tests {
             ("top-right", 0, (960, 0, 961, 520)),
             ("bottom-left", 0, (0, 520, 960, 521)),
             ("fullscreen", 0, (0, 0, 1921, 1041)),
+            ("max", 0, (0, 0, 1921, 1041)),
+            ("maximize", 1, (-1280, 40, 1280, 719)),
+            ("right-half", 1, (-640, 40, 640, 719)),
             ("bottom-right", 1, (-640, 399, 640, 360)),
             ("left", 9, (0, 0, 960, 1041)),
         ] {
@@ -123,10 +126,13 @@ mod tests {
     #[test]
     fn unusable_geometry_is_refused() {
         assert_eq!(rect(LAYOUT, "bogus", 0), None);
+        assert_eq!(rect(LAYOUT, "", 0), None);
         assert_eq!(rect(LAYOUT, "left", 2), None);
         for layout in [
             "[]",
             "null",
+            "{}",
+            r#"{"screens":[{"work":{}}]}"#,
             r#"{"screens":[]}"#,
             r#"{"screens":"ab"}"#,
             r#"{"screens":[{"work":{"x":"1.5","y":0,"width":9,"height":9}}]}"#,

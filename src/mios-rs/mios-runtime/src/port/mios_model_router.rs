@@ -260,6 +260,9 @@ impl Router {
         let mut last = String::new();
         let lanes = self.candidates(&model);
         for lane in &lanes {
+            if gone(caller) {
+                return Ok(()); // no lane starts work for a caller that has left
+            }
             let sent = format!("{kept}\"model\":{}}}", json!(lane.model));
             let mut whole = Vec::new();
             let mut result = ask(lane, "POST", path, sent.as_bytes(), Some(caller), LANE_IDLE);
@@ -771,6 +774,7 @@ mod tests {
             );
             assert!(text.ends_with("\r\n\r\n{\"id\":1}"), "{text}");
         }
+        assert!(router.lanes[0].cooling() && !router.lanes[1].cooling());
         assert_eq!(light_saw.join().unwrap().len(), 1);
         let kept =
             r#"{"seed":18446744073709551616,"s":"\ud83d","n":{"model": 1},"model":"m-igpu"}"#;
@@ -826,25 +830,60 @@ mod tests {
 
     #[test]
     fn a_caller_that_hangs_up_closes_the_lane_and_tries_no_other() {
+        const STREAM: &str = r#"{"stream":true}"#;
+        const FAILED: &str = "HTTP/1.1 500 no\r\nContent-Length: 0\r\n\r\n";
+        // What the caller asks, and what the lane has sent before and sends just after the hang-up.
+        for (body, before, after) in [
+            ("{}", "", ""),
+            ("{}", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{", ""),
+            ("{}", "", FAILED),
+            (STREAM, "", ""),
+            (STREAM, "HTTP/1.1 200 OK\r\n\r\n", ""),
+            (STREAM, "HTTP/1.1 200 OK\r\n\r\ndata: 0\n", ""),
+        ] {
+            let light = TcpListener::bind("127.0.0.1:0").unwrap();
+            let igpu = TcpListener::bind("127.0.0.1:0").unwrap();
+            igpu.set_nonblocking(true).unwrap();
+            let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
+            let router = router(&[("light", port(&light)), ("igpu", port(&igpu))], "30");
+            let front = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut caller = TcpStream::connect(front.local_addr().unwrap()).unwrap();
+            let (served, peer) = front.accept().unwrap();
+            caller.write_all(post(body).as_bytes()).unwrap();
+            let serving = router.clone();
+            let serving = std::thread::spawn(move || serving.serve(&served, peer));
+            let (mut upstream, _) = light.accept().unwrap();
+            upstream.write_all(before.as_bytes()).unwrap();
+            if body == STREAM && !before.is_empty() {
+                assert!(caller.read(&mut [0; 512]).unwrap() > 0);
+            } else if !before.is_empty() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            drop(caller);
+            let _ = upstream.write_all(after.as_bytes());
+            let wait = Some(Duration::from_secs(5));
+            upstream.set_read_timeout(wait).unwrap();
+            let closed = upstream.read_to_end(&mut Vec::new());
+            let timed_out = |error: Error| error.kind() == ErrorKind::WouldBlock;
+            assert!(!closed.is_err_and(timed_out), "{body} {before}");
+            serving.join().unwrap().unwrap();
+            assert!(igpu.accept().is_err(), "{body} {before}");
+            assert!(!router.lanes[0].cooling(), "{body} {before}");
+        }
+    }
+
+    #[test]
+    fn a_caller_that_already_left_starts_no_lane() {
         let light = TcpListener::bind("127.0.0.1:0").unwrap();
-        let igpu = TcpListener::bind("127.0.0.1:0").unwrap();
-        igpu.set_nonblocking(true).unwrap();
-        let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
-        let router = router(&[("light", port(&light)), ("igpu", port(&igpu))], "30");
+        light.set_nonblocking(true).unwrap();
+        let router = router(&[("light", light.local_addr().unwrap().port())], "30");
         let front = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut caller = TcpStream::connect(front.local_addr().unwrap()).unwrap();
         let (served, peer) = front.accept().unwrap();
         caller.write_all(post("{}").as_bytes()).unwrap();
-        let serving = router.clone();
-        let serving = std::thread::spawn(move || serving.serve(&served, peer));
-        let (mut upstream, _) = light.accept().unwrap();
         drop(caller);
-        upstream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        upstream.read_to_end(&mut Vec::new()).unwrap();
-        serving.join().unwrap().unwrap();
-        assert!(igpu.accept().is_err() && !router.lanes[0].cooling());
+        router.serve(&served, peer).unwrap();
+        assert!(light.accept().is_err() && !router.lanes[0].cooling());
     }
 
     #[test]
@@ -902,8 +941,19 @@ mod tests {
                 format!("http://{host}:{}/v1", vendor["ports"][key])
             );
         }
-        let old = |name: &str| (name == "MIOS_ROUTER_CTX").then(|| "32768".to_owned());
-        assert_eq!(Router::new(&old).unwrap().context, 32768);
+        let context = |canonical: &str, old: &str| {
+            let env = |name: &str| match name {
+                "MIOS_ROUTING_ROUTER_CTX" => Some(canonical.to_owned()),
+                "MIOS_ROUTER_CTX" => Some(old.to_owned()),
+                _ => None,
+            };
+            Router::new(&env).unwrap().context
+        };
+        assert_eq!(context("65536", "8192"), 65536);
+        assert_eq!(context("", "32768"), 32768);
+        for bad in ["", "0", "-5", "many", "1.5", " "] {
+            assert_eq!(context(bad, ""), router.context, "{bad}");
+        }
         let bad = |name: &str| {
             (name == "MIOS_ROUTER_DEPLOYMENTS").then(|| r#"[{"name":"x"}]"#.to_owned())
         };

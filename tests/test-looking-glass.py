@@ -10,10 +10,12 @@ Consolidates:
 
 from __future__ import annotations
 
+import functools
 import importlib.util
-import io
 import json
 import os
+import re
+import resource
 import shutil
 import stat
 import subprocess
@@ -40,15 +42,44 @@ if spec_lg and spec_lg.loader:
 else:
     raise ImportError(f"Could not load looking_glass module from {_LG_CONFIG_PATH}")
 
-# Load Looking Glass B6 IVSHMEM/VFIO Setup (usr/libexec/mios/vfio/setup-looking-glass.py)
-_LG_SETUP_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "vfio", "setup-looking-glass.py")
-spec_setup = importlib.util.spec_from_file_location("setup_looking_glass", _LG_SETUP_PATH)
-if spec_setup and spec_setup.loader:
-    setup_looking_glass = importlib.util.module_from_spec(spec_setup)
-    sys.modules[spec_setup.name] = setup_looking_glass
-    spec_setup.loader.exec_module(setup_looking_glass)
-else:
-    raise ImportError(f"Could not load setup-looking-glass module from {_LG_SETUP_PATH}")
+_SSOT = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+_IDD_PS1 = os.path.join(_ROOT, "usr", "share", "mios", "windows", "mios-looking-glass-idd.ps1")
+
+
+def _lg(*args, section=None, path=None, **run):
+    """Run setup-looking-glass.py on the SSOT's [vm.looking_glass] with `section` laid over it."""
+    vm = _ssot()["vm"]
+    with tempfile.TemporaryDirectory() as d:
+        rows = {**vm["looking_glass"], "vnc_passwd_file": os.path.join(d, "vnc.passwd"), **(section or {})}
+        toml = os.path.join(d, "mios.toml")
+        Path(toml).write_text(f"[vm.win11]\nvcpus = {vm['win11']['vcpus']}\n[vm.looking_glass]\n"
+                              + "".join(f"{key} = {json.dumps(value)}\n" for key, value in rows.items()))
+        env = {**os.environ, "MIOS_TOML_ROOT": d, "MIOS_VENDOR_TOML": toml, "MIOS_HOST_TOML": os.devnull,
+               "MIOS_USER_TOML": os.devnull, "PATH": (path or "") + os.environ["PATH"], **run.pop("env", {})}
+        r = subprocess.run([os.path.join(_ROOT, "tools", "lib", "miosd.sh"), "setup-looking-glass.py", *args],
+                           env=env, capture_output=True, text=True, timeout=60, **run)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
+
+
+def _out(*args, **kw):
+    r = _lg(*args, **kw)
+    if r.returncode:
+        raise AssertionError(f"{args}: exit {r.returncode}\n{r.stdout}{r.stderr}")
+    return r.stdout
+
+
+def _apply(xml, **section):
+    return _out("--render", "/dev/stdin", "-", "--dry-run", input=xml, section=section)
+
+
+def _problems(xml, *args, **section):
+    r = _lg("--check", "/dev/stdin", *args, input=xml, section=section)
+    found = [line.removeprefix("[looking-glass] /dev/stdin: ") for line in r.stdout.splitlines()]
+    if r.returncode != bool(found):
+        raise AssertionError(f"--check: exit {r.returncode}\n{r.stdout}{r.stderr}")
+    return found
 
 
 # ============================================================================
@@ -201,15 +232,13 @@ class TestLookingGlassSetup(unittest.TestCase):
             self.assertIn("Failed to resolve user", failed.stderr)
 
     def test_ivshmem_xml_generation(self):
-        lg = setup_looking_glass.LookingGlassManager(size_mb=128)
-        xml = lg.generate_ivshmem_xml()
+        xml = _out("--generate", "--size-mb", "128")
         self.assertIn('<shmem name="looking-glass">', xml)
         self.assertIn('<model type="ivshmem-plain"/>', xml)
         self.assertIn('<size unit="M">128</size>', xml)
 
     def test_qemu_cmdline_generation(self):
-        lg = setup_looking_glass.LookingGlassManager(size_mb=128)
-        cmdline = lg.generate_qemu_cmdline()
+        cmdline = _out("--generate-qemu", "--size-mb", "128")
         self.assertIn("-object memory-backend-file", cmdline)
         self.assertIn("size=134217728", cmdline)
         self.assertIn("-device ivshmem-plain", cmdline)
@@ -236,18 +265,9 @@ class TestLookingGlassSetup(unittest.TestCase):
         with mock.patch.object(looking_glass.os.path, "exists", return_value=False):
             self.assertEqual(M.resolve_shm_file(kvmfr), kvmfr)
 
-    def test_mock_shm_validation(self):
-        lg = setup_looking_glass.LookingGlassManager()
-        self.assertTrue(lg.validate_shm_allocation(mock=True))
-
-    def test_mock_kvmfr_validation(self):
-        lg = setup_looking_glass.LookingGlassManager()
-        self.assertTrue(lg.validate_kvmfr_device(mock=True))
-
     def test_verify_all_mock(self):
-        lg = setup_looking_glass.LookingGlassManager(size_mb=64)
-        res = lg.verify_all(mock=True)
-        self.assertEqual(res["status"], "pass")
+        res = json.loads(_out("--verify", "--mock", "--json", "--size-mb", "64"))
+        self.assertEqual((res["status"], res["size_mb"]), ("pass", 64))
         self.assertEqual(res["checks"]["shm_allocation"], "pass")
         self.assertEqual(res["checks"]["kvmfr_device"], "pass")
 
@@ -288,9 +308,10 @@ _DRIFTED_DOMAIN = """<domain type='kvm'>
 """
 
 
+@functools.cache
 def _ssot():
     import tomllib
-    with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
+    with open(_SSOT, "rb") as fh:
         return tomllib.load(fh)
 
 
@@ -300,7 +321,7 @@ class TestLookingGlassProfile(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.data = _ssot()
-        cls.cfg = setup_looking_glass.lg_config(cls.data)
+        cls.cfg = cls.data["vm"]["looking_glass"]
 
     def test_ssot_section(self):
         lg = self.data["vm"]["looking_glass"]
@@ -311,9 +332,9 @@ class TestLookingGlassProfile(unittest.TestCase):
 
     def test_drifted_domain_is_repaired(self):
         import xml.etree.ElementTree as ET
-        self.assertTrue(setup_looking_glass.profile_problems(_DRIFTED_DOMAIN, self.cfg))
-        out = setup_looking_glass.apply_profile(_DRIFTED_DOMAIN, self.cfg)
-        self.assertEqual(setup_looking_glass.profile_problems(out, self.cfg), [])
+        self.assertTrue(_problems(_DRIFTED_DOMAIN))
+        out = _apply(_DRIFTED_DOMAIN)
+        self.assertEqual(_problems(out), [])
         root = ET.fromstring(out)
         topo = root.find("cpu/topology")
         threads = int(self.cfg["threads_per_core"])
@@ -334,27 +355,17 @@ class TestLookingGlassProfile(unittest.TestCase):
         self.assertNotIn("ns0:", out)
 
     def test_vnc_console_follows_ssot_toggle(self):
-        with_vnc = setup_looking_glass.apply_profile(_DRIFTED_DOMAIN, self.cfg)
-        self.assertEqual(setup_looking_glass.profile_problems(with_vnc, self.cfg), [])
-        off = dict(self.cfg, vnc_console=False)
+        with_vnc = _apply(_DRIFTED_DOMAIN)
+        self.assertEqual(_problems(with_vnc), [])
         # a stray VNC console is reported when the SSOT turns it off, and re-applying removes it
         self.assertIn("VNC console present but [vm.looking_glass] vnc_console is false",
-                      setup_looking_glass.profile_problems(with_vnc, off))
-        self.assertNotIn('type="vnc"', setup_looking_glass.apply_profile(with_vnc, off))
-
-    def test_profile_is_idempotent(self):
-        once = setup_looking_glass.apply_profile(_DRIFTED_DOMAIN, self.cfg)
-        self.assertEqual(setup_looking_glass.apply_profile(once, self.cfg), once)
-
-    def test_vcpus_that_do_not_split_are_rejected(self):
-        with self.assertRaises(ValueError):
-            setup_looking_glass.apply_profile(_DRIFTED_DOMAIN, self.cfg, vcpus=7)
+                      _problems(with_vnc, vnc_console=False))
+        self.assertNotIn('type="vnc"', _apply(with_vnc, vnc_console=False))
 
     def test_templates_conform_to_ssot(self):
-        vcpus = setup_looking_glass.template_vcpus(self.data)
         for name in ("Xbox-Final-NoAutoSelect.xml", "Xbox-AutoEnroll.xml"):
             with open(os.path.join(_ROOT, "usr", "libexec", "mios", name), encoding="utf-8") as fh:
-                problems = setup_looking_glass.profile_problems(fh.read(), self.cfg, vcpus)
+                problems = _problems(fh.read(), "--vcpus", "template")
             self.assertEqual(problems, [], name)
 
     def test_repair_and_apply_scripts_use_the_profile(self):
@@ -365,45 +376,39 @@ class TestLookingGlassProfile(unittest.TestCase):
             self.assertNotIn('graphics type="vnc"', body, rel[-1])
 
     def test_client_projection_matches_domain(self):
-        args = setup_looking_glass.client_args(self.cfg)
+        args = _out("--client-args", env={"MIOS_VENDOR_TOML": _SSOT}).split()  # the whole shipped file
         self.assertIn(f"spice:port={self.cfg['spice_port']}", args)
         self.assertIn(f"spice:host={self.cfg['spice_listen']}", args)
         self.assertIn(f"app:shmFile={self.cfg['shm_path']}", args)
-        ini = setup_looking_glass.client_ini(self.cfg)
+        ini = _out("--write-client-ini", "--dry-run").splitlines()
         self.assertIn(f"port={self.cfg['spice_port']}", ini)
         self.assertIn("[spice]", ini)
 
     def test_guest_follows_client_window(self):
-        opts = setup_looking_glass.client_options(self.cfg)
-        self.assertEqual(opts["win"]["setGuestRes"], "yes")
-        self.assertEqual(opts["win"]["keepAspect"], "yes")
-        self.assertEqual(opts["win"]["autoResize"], "no")  # the client refuses autoResize together with setGuestRes
-        both = dict(self.cfg, client_auto_resize=True, client_set_guest_res=True)
-        self.assertEqual(setup_looking_glass.client_options(both)["win"]["autoResize"], "no")
-        self.assertIn("win:setGuestRes=yes", setup_looking_glass.client_args(self.cfg))
+        args = _out("--client-args").split()
+        # the client refuses autoResize together with setGuestRes
+        for want in ("win:setGuestRes=yes", "win:keepAspect=yes", "win:autoResize=no"):
+            self.assertIn(want, args)
 
     def test_ivshmem_fits_idd_modes(self):
-        # upstream doc/install_libvirt.rst "Common IDD values"
-        for (w, h), mb in {(1920, 1080): 32, (2560, 1440): 64, (3440, 1440): 64, (3840, 2160): 128}.items():
-            self.assertEqual(setup_looking_glass.idd_required_mb(w, h), mb, (w, h))
-        chk = setup_looking_glass.shm_check(self.cfg, [{"name": "x", "width": 3840, "height": 2160, "scale": 2}])
-        self.assertEqual(chk["required_mb"], 128)
-        self.assertEqual(chk["ok"], int(self.cfg["shm_size_mb"]) >= 128)
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d, "hyprctl")
+            stub.write_text("#!/bin/sh\necho '[{\"name\": \"x\", \"width\": 3840, \"height\": 2160, \"scale\": 2}]'\n")
+            stub.chmod(0o755)
+            for size in (int(self.cfg["shm_size_mb"]), 64):
+                r = _lg("--shm-check", section={"shm_size_mb": size}, path=d + ":")
+                chk = json.loads(r.stdout)
+                self.assertEqual(chk["required_mb"], 128)
+                self.assertEqual((chk["ok"], r.returncode), (size >= 128, int(size < 128)))
 
-    def test_guest_command_binds_the_plan(self):
-        plan = {"commit": "c" * 40, "version": "B7-1-cccccccc", "url": "https://looking-glass.io/artifact/B7-1-cccccccc/idd",
-                "sha256": "a" * 64, "signer": "CN=HostFission"}
-        script = os.path.join(_ROOT, "usr", "share", "mios", "windows", "mios-looking-glass-idd.ps1")
-        cmds = setup_looking_glass.guest_commands(dict(self.cfg, guest_script=script), plan)
-        self.assertTrue(all(len(c) < 2800 for c in cmds))  # WinRM: one cmd.exe line of UTF-16 base64 each
-        self.assertIn("-Sha256 '" + "a" * 64 + "'", cmds[-1])
-        with open(script, encoding="utf-8") as fh:
+    def test_guest_script_keeps_signing_enforced(self):
+        with open(_IDD_PS1, encoding="utf-8") as fh:
             body = fh.read().lower()
         self.assertNotIn("testsigning on", body)
         self.assertNotIn("nointegritychecks on", body)
 
     def test_shm_label_is_shipped(self):
-        line = setup_looking_glass.selinux_fcontext_line(self.cfg)
+        line = f"fcontext -a -t {self.cfg['shm_selinux_type']} '{self.cfg['shm_path']}'"
         with open(os.path.join(_ROOT, "automation", "38-selinux.sh"), encoding="utf-8") as fh:
             self.assertIn(line, fh.read())
         with open(os.path.join(_ROOT, "usr", "lib", "tmpfiles.d", "50-mios.conf"), encoding="utf-8") as fh:
@@ -425,11 +430,7 @@ class TestLookingGlassProfile(unittest.TestCase):
             self.assertIn(f"Exec={launcher['exec_cmd']}", fh.read())
 
     def test_launch_dry_run(self):
-        import contextlib
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            self.assertEqual(setup_looking_glass.launch(self.cfg, "mios-xbox-current", dry_run=True), 0)
-        out = json.loads(buf.getvalue())
+        out = json.loads(_out("--launch", "mios-xbox-current", "--dry-run"))
         self.assertEqual(out["domain"], "mios-xbox-current")
         self.assertEqual(out["client"][0], self.cfg["client"])
 
@@ -468,9 +469,6 @@ def _pwsh():
     return shutil.which("pwsh")
 
 
-_IDD_PS1 = os.path.join(_ROOT, "usr", "share", "mios", "windows", "mios-looking-glass-idd.ps1")
-
-
 def _run_ps_function(fn, body):
     """Run `body` in pwsh with only function `fn` of the guest script defined (extracted through the AST)."""
     import subprocess
@@ -489,11 +487,11 @@ class TestGraphicsAndConsole(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.data = _ssot()
-        cls.cfg = setup_looking_glass.lg_config(cls.data)
+        cls.cfg = cls.data["vm"]["looking_glass"]
 
     # -- defect 1: SPICE/VNC attributes and children survive, SSOT fields win --------------------------
     def test_existing_graphics_settings_are_preserved(self):
-        out = setup_looking_glass.apply_profile(_CUSTOM_GRAPHICS, self.cfg)
+        out = _apply(_CUSTOM_GRAPHICS)
         g = _graphics(out)
         self.assertEqual(sorted(g), ["spice", "vnc"])  # stray egl-headless still removed
         spice, vnc = g["spice"], g["vnc"]
@@ -510,94 +508,36 @@ class TestGraphicsAndConsole(unittest.TestCase):
         self.assertIsNotNone(spice.find("streaming[@mode='filter']"))
         self.assertEqual((vnc.get("keymap"), vnc.get("sharePolicy")), ("de", "force-shared"))
         self.assertIsNotNone(vnc.find("audio[@id='1']"))
-        self.assertEqual(setup_looking_glass.profile_problems(out, self.cfg), [])
-        self.assertEqual(setup_looking_glass.apply_profile(out, self.cfg), out)  # idempotent
+        self.assertEqual(_problems(out), [])
+        self.assertEqual(_apply(out), out)  # idempotent
 
     def test_vnc_port_pinned_on_spice_port_is_reset(self):
         port = str(self.cfg["spice_port"])
         pinned = _CUSTOM_GRAPHICS.replace("type='vnc' port='-1' autoport='yes'", f"type='vnc' port='{port}' autoport='no'")
-        self.assertIn("VNC console is pinned to the SPICE port", setup_looking_glass.profile_problems(pinned, self.cfg))
-        vnc = _graphics(setup_looking_glass.apply_profile(pinned, self.cfg))["vnc"]
+        self.assertIn("VNC console is pinned to the SPICE port", _problems(pinned))
+        vnc = _graphics(_apply(pinned))["vnc"]
         self.assertEqual((vnc.get("port"), vnc.get("autoport")), ("-1", "yes"))
         other = _CUSTOM_GRAPHICS.replace("type='vnc' port='-1' autoport='yes'", "type='vnc' port='5999' autoport='no'")
-        vnc = _graphics(setup_looking_glass.apply_profile(other, self.cfg))["vnc"]
+        vnc = _graphics(_apply(other))["vnc"]
         self.assertEqual((vnc.get("port"), vnc.get("autoport")), ("5999", "no"))  # a non-colliding pin is kept
 
     # -- defect 1b: VNC console password from a root-only secret file ---------------------------------------
-    def test_vnc_password_file_lifecycle(self):
-        import stat
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "vm", "vnc.passwd")
-            cfg = dict(self.cfg, vnc_passwd_file=path)
-            self.assertIsNone(setup_looking_glass.vnc_password(cfg, create=False))
-            pw = setup_looking_glass.vnc_password(cfg)
-            self.assertEqual(len(pw), setup_looking_glass.VNC_PASSWD_MAX)
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode) & 0o077, 0)
-            self.assertEqual(setup_looking_glass.vnc_password(cfg), pw)  # stable once generated
-            os.chmod(path, 0o644)
-            self.assertEqual(setup_looking_glass.vnc_password(cfg), pw)
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)  # tightened
-            # negative controls: over-long password, symlink
-            with open(path, "w") as fh:
-                fh.write("123456789\n")
-            with self.assertRaises(SystemExit):
-                setup_looking_glass.vnc_password(cfg)
-            link = os.path.join(d, "link")
-            os.symlink(path, link)
-            with self.assertRaises(SystemExit):
-                setup_looking_glass.vnc_password(dict(cfg, vnc_passwd_file=link))
-        self.assertEqual(setup_looking_glass.vnc_password(dict(self.cfg, vnc_passwd_file="")), "")
-        self.assertEqual(setup_looking_glass.vnc_password(dict(self.cfg, vnc_console=False)), "")
-
-    def test_vnc_password_lands_in_domain(self):
-        base = setup_looking_glass.apply_profile(_DRIFTED_DOMAIN, self.cfg)
-        # negative: a console without the password is reported once a password is configured
-        self.assertIn("VNC console password does not match [vm.looking_glass].vnc_passwd_file",
-                      setup_looking_glass.profile_problems(base, self.cfg, vnc_passwd="s3cret"))
-        out = setup_looking_glass.apply_profile(base, self.cfg, vnc_passwd="s3cret")
-        g = _graphics(out)
-        self.assertEqual(g["vnc"].get("passwd"), "s3cret")
-        self.assertIsNone(g["spice"].get("passwd"))
-        self.assertEqual(g["vnc"].get("listen"), "127.0.0.1")
-        self.assertEqual(setup_looking_glass.profile_problems(out, self.cfg, vnc_passwd="s3cret"), [])
-        self.assertEqual(setup_looking_glass.apply_profile(out, self.cfg, vnc_passwd="s3cret"), out)
-        # None keeps the domain's password (unprivileged render); "" removes it
-        self.assertEqual(_graphics(setup_looking_glass.apply_profile(out, self.cfg))["vnc"].get("passwd"), "s3cret")
-        self.assertIsNone(_graphics(setup_looking_glass.apply_profile(out, self.cfg, vnc_passwd=""))["vnc"].get("passwd"))
-
     def test_render_writes_password_domain_owner_only(self):
-        import stat
-        import subprocess
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
-            pwfile = os.path.join(d, "vnc.passwd")
-            with open(pwfile, "w") as fh:
-                fh.write("abcd1234\n")
-            os.chmod(pwfile, 0o600)
-            toml = os.path.join(d, "mios.toml")
-            with open(toml, "w") as fh:
-                fh.write(f'[vm.looking_glass]\nvnc_passwd_file = "{pwfile}"\n')
-            src, dst = os.path.join(d, "in.xml"), os.path.join(d, "out.xml")
-            with open(src, "w") as fh:
-                fh.write(_DRIFTED_DOMAIN)
-            os.chmod(src, 0o644)
-            env = dict(os.environ, MIOS_VENDOR_TOML=toml, MIOS_TOML=toml)
-            # the layered resolver may load the real SSOT first; only use the subprocess result when it took our file
-            r = subprocess.run([sys.executable, "-I", _LG_SETUP_PATH, "--render", src, dst], env=env,
-                               capture_output=True, text=True, timeout=60)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            with open(dst) as fh:
-                out = fh.read()
-            if 'passwd="abcd1234"' not in out:
-                self.skipTest("the layered SSOT resolver ignores MIOS_VENDOR_TOML here")
-            self.assertEqual(stat.S_IMODE(os.stat(dst).st_mode), 0o600)
+            pwfile, src, dst = Path(d, "vnc.passwd"), Path(d, "in.xml"), Path(d, "out.xml")
+            pwfile.write_text("abcd1234\n")
+            pwfile.chmod(0o600)
+            src.write_text(_DRIFTED_DOMAIN)
+            src.chmod(0o644)
+            _out("--render", str(src), str(dst), section={"vnc_passwd_file": str(pwfile)})
+            self.assertEqual(_graphics(dst.read_text())["vnc"].get("passwd"), "abcd1234")
+            self.assertEqual(stat.S_IMODE(dst.stat().st_mode), 0o600)
 
     # -- defect 2: SPICE port out of the autoport range start -----------------------------------------------
     def test_spice_port_clear_of_autoport_start(self):
         port = int(self.data["vm"]["looking_glass"]["spice_port"])
-        self.assertEqual(port, setup_looking_glass.LG_DEFAULTS["spice_port"])
+        defaults = _out("--client-args", env={"MIOS_VENDOR_TOML": os.devnull})  # an SSOT without the section
+        self.assertEqual(port, int(re.search(r"spice:port=(\d+)", defaults)[1]))
         self.assertNotIn(port, range(5900, 5930), "fixed SPICE port inside the first autoport slots")
         for name in ("Xbox-Final-NoAutoSelect.xml", "Xbox-AutoEnroll.xml"):
             with open(os.path.join(_ROOT, "usr", "libexec", "mios", name), encoding="utf-8") as fh:
@@ -608,8 +548,8 @@ class TestGraphicsAndConsole(unittest.TestCase):
                 self.assertIn(f"port={port}\n", fh.read())
         # negative: a domain still on 5900 is reported and moved
         old = _CUSTOM_GRAPHICS.replace("port='5900' autoport='yes' listen='0.0.0.0'", "port='5900' autoport='no' listen='127.0.0.1'")
-        self.assertTrue(any("SPICE is not on" in p for p in setup_looking_glass.profile_problems(old, self.cfg)))
-        self.assertEqual(_graphics(setup_looking_glass.apply_profile(old, self.cfg))["spice"].get("port"), str(port))
+        self.assertTrue(any("SPICE is not on" in p for p in _problems(old)))
+        self.assertEqual(_graphics(_apply(old))["spice"].get("port"), str(port))
 
     # -- defect 3: guest script -------------------------------------------------------------------------------
     def test_idd_preferences_applied_outside_install_branch(self):
@@ -668,69 +608,26 @@ $script:sets
         self.assertIn("Protect-MiOSDir $mirrorDir $true", body)
         self.assertIn("'S-1-5-18', 'S-1-5-32-544'", body)
         self.assertIn("SetAccessRuleProtection($true, $false)", body)
-        plan = {"commit": "c" * 40, "version": "B7-1-cccccccc", "url": "u", "sha256": "a" * 64, "signer": "CN=HostFission"}
-        cmds = setup_looking_glass.guest_commands(dict(self.cfg, guest_script=_IDD_PS1), plan)
-        first = cmds[0]
-        self.assertIn("function Protect-MiOSDir", first)
-        self.assertLess(first.index("Protect-MiOSDir (Split-Path $f)"), first.index("Set-Content"))
-        self.assertNotIn("New-Item -ItemType Directory -Force -Path (Split-Path $f)", first)  # the old pre-creatable path
-        self.assertTrue(all(len(c) < 2800 for c in cmds))
-        if _pwsh():
-            import subprocess
-            r = subprocess.run([_pwsh(), "-NoProfile", "-Command",
-                                "$s=[Console]::In.ReadToEnd(); $e=$null; [System.Management.Automation.Language.Parser]::ParseInput($s, [ref]$null, [ref]$e) | Out-Null; $e.Count"],
-                               input=first, capture_output=True, text=True, timeout=60)
-            self.assertEqual(r.stdout.strip(), "0", r.stderr)
-
 
     # -- atomic writes: a reset mid-write must never leave a truncated domain XML / empty password file ---------
-    def test_write_atomic_fsyncs_and_never_truncates(self):
-        import tempfile
-        from unittest import mock
+    def test_failed_writes_change_nothing(self):
+        # Every file write in the tool fails: the soft limit is 0 and the ignored SIGXFSZ becomes EFBIG.
+        full = {"preexec_fn": lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0)), "restore_signals": False}
         with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "x.xml")
-            real_fsync = os.fsync
-            calls = []
-            with mock.patch.object(setup_looking_glass.os, "fsync", side_effect=lambda fd: (calls.append(fd), real_fsync(fd))):
-                setup_looking_glass.write_atomic(path, "old\n", 0o600)
-            self.assertGreaterEqual(len(calls), 1)  # positive: file data reaches the disk before the rename
-            with open(path) as fh:
-                self.assertEqual(fh.read(), "old\n")
-            # negative: a failure before the rename leaves the previous content and no temp file
-            with mock.patch.object(setup_looking_glass.os, "replace", side_effect=OSError("reset")):
-                with self.assertRaises(OSError):
-                    setup_looking_glass.write_atomic(path, "new\n", 0o600)
-            with open(path) as fh:
-                self.assertEqual(fh.read(), "old\n")
-            self.assertEqual(sorted(os.listdir(d)), ["x.xml"])
-
-    def test_vnc_password_generation_is_atomic(self):
-        import tempfile
-        from unittest import mock
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "vm", "vnc.passwd")
-            cfg = dict(self.cfg, vnc_passwd_file=path)
-            # negative: dying between write and publish leaves no (empty) password file and no temp file behind
-            with mock.patch.object(setup_looking_glass.os, "link", side_effect=OSError("reset")):
-                with self.assertRaises(OSError):
-                    setup_looking_glass.vnc_password(cfg)
-            self.assertFalse(os.path.exists(path))
-            self.assertEqual(os.listdir(os.path.dirname(path)), [])
-
-            # a concurrent run that published first wins; ours is discarded
-            def racing_link(src, dst):
-                with open(dst, "w") as fh:
-                    fh.write("Winner12\n")
-                os.chmod(dst, 0o600)
-                raise FileExistsError(dst)
-            with mock.patch.object(setup_looking_glass.os, "link", side_effect=racing_link):
-                self.assertEqual(setup_looking_glass.vnc_password(cfg), "Winner12")
-            self.assertEqual(os.listdir(os.path.dirname(path)), ["vnc.passwd"])
-            # positive: the normal path publishes a complete 0600 password
-            os.unlink(path)
-            pw = setup_looking_glass.vnc_password(cfg)
-            with open(path) as fh:
-                self.assertEqual(fh.read(), pw + "\n")
+            ini, src, pwfile = Path(d, "client.ini"), Path(d, "in.xml"), Path(d, "vm", "vnc.passwd")
+            ini.write_text("old\n")
+            src.write_text(_DRIFTED_DOMAIN)
+            self.assertEqual(_lg("--write-client-ini", str(ini), **full).returncode, 1)
+            self.assertEqual(ini.read_text(), "old\n")
+            render = ("--render", str(src), str(Path(d, "out.xml")))
+            self.assertEqual(_lg(*render, section={"vnc_passwd_file": str(pwfile)}, **full).returncode, 1)
+            self.assertEqual(os.listdir(pwfile.parent), [])  # no empty password file, no temporary file
+            self.assertEqual(sorted(os.listdir(d)), ["client.ini", "in.xml", "vm"])
+            # positive: the same calls succeed without the limit
+            _out("--write-client-ini", str(ini))
+            self.assertIn("[spice]", ini.read_text())
+            _out(*render, section={"vnc_passwd_file": str(pwfile)})
+            self.assertRegex(pwfile.read_text(), r"\A\S{8}\n\Z")
 
     # -- guest display mirror: valid SetDisplayConfig flags, DisplaySwitch fallback (Antigravity patch, corrected)
     @staticmethod

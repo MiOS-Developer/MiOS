@@ -924,7 +924,7 @@ mod tests {
         let user = home.join(".local/share/code-server/extensions");
         let global = home.join("app/extensions");
         let dirs = || extension_dirs(std::slice::from_ref(&home), global.to_str().unwrap());
-        assert_eq!(dirs(), [user.clone()]);
+        assert_eq!(dirs(), std::slice::from_ref(&user));
         fs::create_dir(&global).unwrap();
         assert_eq!(dirs(), [user.clone(), global.clone()]);
         for path in [
