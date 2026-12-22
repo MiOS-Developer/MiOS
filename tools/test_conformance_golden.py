@@ -4,8 +4,6 @@
 # AI-functions: test_templates_match_independent_golden_snapshot, test_tampered_template_detection, test_conformant_mini_tree, test_missing_ai_hint_header
 
 import hashlib
-import importlib.machinery
-import importlib.util
 import os
 import re
 import shutil
@@ -15,16 +13,15 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHECK_BIN = os.path.join(ROOT, "usr/libexec/mios/check-template-conformance")
+MIOSD = os.path.join(ROOT, "tools/lib/miosd.sh")
 GATE = os.path.join(ROOT, "automation/98-drift-checks.sh")
 GOLDEN_SNAPSHOT = os.path.join(ROOT, "tests/templates/golden.snap")
-SYS_LIBEXEC = os.path.join(ROOT, "usr/libexec/mios")
 
-# Load extensionless script mios-new
-loader = importlib.machinery.SourceFileLoader("mios_new", os.path.join(SYS_LIBEXEC, "mios-new"))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-mios_new = importlib.util.module_from_spec(spec)
-loader.exec_module(mios_new)
+def run_tool(tool, *args, env=None):
+    result = subprocess.run([MIOSD, tool, *args], capture_output=True, text=True, env=env)
+    if result.returncode == 127:
+        raise unittest.SkipTest(result.stderr.strip())
+    return result
 
 TYPES = [
     "adr", "roadmap-ws", "markdown-doc", "roadmap", "automation-step",
@@ -34,12 +31,21 @@ TYPES = [
 ]
 
 def render_for_type(type_name):
-    tmpl_path = os.path.join(ROOT, "usr/share/mios/templates", type_name)
-    with open(tmpl_path, "r", encoding="utf-8") as f:
-        content = f.read()
     name = "0012-sample-test" if type_name == "adr" else "sample-test"
-    rendered = mios_new.render_template(content, name, type_name)
+    with tempfile.TemporaryDirectory(prefix="mios_conform_render_") as scratch:
+        out = os.path.join(scratch, "out", type_name)
+        env = {**os.environ, "MIOS_DRIFT_CHECK_ROOT": scratch, "MIOS_TOML_ROOT": ROOT,
+               "MIOS_TEMPLATES_DIR": os.path.join(ROOT, "usr/share/mios/templates")}
+        result = run_tool("mios-new", type_name, name, "--out", out, env=env)
+        if result.returncode != 0:
+            raise AssertionError(f"mios-new {type_name}: {result.stdout}{result.stderr}")
+        with open(out, encoding="utf-8", newline="") as f:
+            rendered = f.read()
     return re.sub(r"\d{4}-\d{2}-\d{2}", "2026-07-17", rendered)
+
+def golden_for_type(sections, type_name):
+    # The snapshot keeps {{path}} open: it depends on where the file is written.
+    return sections[type_name].replace("{{path}}", f"/out/{type_name}")
 
 def parse_golden_sections(text):
     parts = re.split(r"^--8<-- (\S+)\n", text, flags=re.M)
@@ -56,7 +62,6 @@ class TestConformanceGolden(unittest.TestCase):
             os.path.join(ROOT, "usr/share/mios/mios.toml"),
             os.path.join(self.tmpdir, "usr/share/mios/mios.toml")
         )
-        self.install_tagger_fixture()
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
@@ -69,22 +74,17 @@ class TestConformanceGolden(unittest.TestCase):
         env["MIOS_THEME_ROOT"] = ROOT
         env["MIOS_TOML_ROOT"] = root_dir
         env.update(env_overrides or {})
-        cmd = [sys.executable, CHECK_BIN, "--root", root_dir, "--max-unconforming", str(max_unconforming)]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        res = run_tool("check-template-conformance", "--root", root_dir,
+                       "--max-unconforming", str(max_unconforming), env=env)
         return res.returncode, res.stdout, res.stderr
 
-    def run_python_checker(self, **kwargs):
-        # This suite covers the Python fallback even when a native binary is
-        # installed in the developer or CI environment.
+    def run_own_checker(self, root_dir, **kwargs):
+        # A native checker installed on this machine would otherwise take over.
         env_overrides = {
             "MIOS_CONFORM_BIN": os.path.join(self.tmpdir, "no-native-checker")
         }
         env_overrides.update(kwargs.pop("env_overrides", {}))
-        return self.run_check(
-            self.tmpdir,
-            env_overrides=env_overrides,
-            **kwargs,
-        )
+        return self.run_check(root_dir, env_overrides=env_overrides, **kwargs)
 
     def run_gate_check(self, root_dir, *, strict, hide_python=False,
                        env_overrides=None, check_name="check_template_conformance"):
@@ -108,36 +108,28 @@ class TestConformanceGolden(unittest.TestCase):
             env["PATH"] = tool_dir
 
         bash = shutil.which("bash") or "/bin/bash"
-        return subprocess.run(
+        result = subprocess.run(
             [bash, GATE, check_name],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env=env,
         )
+        if "needs miosd: " in result.stderr:
+            self.skipTest(result.stderr.strip())
+        return result
 
     def prepare_gate_fixture(self):
-        self.install_tagger_fixture()
-        lib_dir = os.path.join(self.tmpdir, "usr/lib/mios")
-        os.makedirs(lib_dir, exist_ok=True)
-        shutil.copy2(os.path.join(ROOT, "usr/lib/mios/mios_toml.py"),
-                     os.path.join(lib_dir, "mios_toml.py"))
-        shutil.copy2(CHECK_BIN,
-                     os.path.join(self.tmpdir, "usr/libexec/mios/check-template-conformance"))
+        os.makedirs(os.path.join(self.tmpdir, "usr/libexec/mios"))
+        os.symlink("../../bin/miosd",
+                   os.path.join(self.tmpdir, "usr/libexec/mios/check-template-conformance"))
         tool = os.path.join(self.tmpdir, "usr/libexec/mios/mios-test-tool.py")
         with open(tool, "w", encoding="utf-8") as f:
             f.write("#!/usr/bin/env python3\n# AI-hint: Test tool\n# AI-related: none\n# AI-functions: main\ndef main(): pass\n")
+        os.chmod(tool, 0o755)
 
-    def install_tagger_fixture(self):
-        tagger_dir = os.path.join(self.tmpdir, "usr/lib/mios/mios_tools")
-        os.makedirs(tagger_dir, exist_ok=True)
-        os.makedirs(os.path.join(self.tmpdir, "usr/libexec/mios"), exist_ok=True)
-        for name in ("__init__.py", "ai_tag.py"):
-            shutil.copy2(os.path.join(ROOT, "usr/lib/mios/mios_tools", name),
-                         os.path.join(tagger_dir, name))
-
-    def remove_tagger_fixture(self):
-        os.unlink(os.path.join(self.tmpdir, "usr/lib/mios/mios_tools/ai_tag.py"))
+    def track_nothing(self):
+        subprocess.run(["git", "init", "-q", self.tmpdir], check=True)
 
     def test_templates_match_independent_golden_snapshot(self):
         self.assertTrue(os.path.isfile(GOLDEN_SNAPSHOT), "Independent golden snapshot missing: tests/templates/golden.snap")
@@ -150,7 +142,7 @@ class TestConformanceGolden(unittest.TestCase):
         self.assertEqual(sorted(sections), sorted(TYPES), "Snapshot sections differ from TYPES")
         for t in TYPES:
             expected = render_for_type(t)
-            actual = sections.get(t)
+            actual = golden_for_type(sections, t)
             self.assertEqual(actual, expected, f"Mismatch in golden snapshot for template '{t}'")
 
         with open(GOLDEN_SNAPSHOT, "rb") as f:
@@ -164,7 +156,7 @@ class TestConformanceGolden(unittest.TestCase):
         with open(GOLDEN_SNAPSHOT, "r", encoding="utf-8", newline="") as f:
             sections = parse_golden_sections(f.read())
         with self.assertRaises(AssertionError):
-            self.assertEqual(sections.get("rust"), tampered)
+            self.assertEqual(golden_for_type(sections, "rust"), tampered)
 
     def test_conformant_mini_tree(self):
         # Create a conformant python tool
@@ -190,69 +182,53 @@ class TestConformanceGolden(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Missing AI-hint header", stderr)
 
-    def test_python_checker_accepts_conforming_fixture(self):
-        self.install_tagger_fixture()
+    def test_own_checker_accepts_conforming_fixture(self):
         bin_dir = os.path.join(self.tmpdir, "usr/libexec/mios")
+        os.makedirs(bin_dir)
         tool = os.path.join(bin_dir, "mios-test-tool.py")
         with open(tool, "w", encoding="utf-8") as f:
             f.write("#!/usr/bin/env python3\n# AI-hint: Test tool\n# AI-related: none\n# AI-functions: main\ndef main(): pass\n")
 
-        code, stdout, stderr = self.run_python_checker()
+        code, stdout, stderr = self.run_own_checker(self.tmpdir)
         self.assertEqual(code, 0, stderr)
         self.assertIn("[conformance] checked=", stdout)
         self.assertIn("unconforming=0", stdout)
 
-    def test_missing_tagger_fails_closed_when_ci_is_set(self):
-        self.remove_tagger_fixture()
-        code, _stdout, stderr = self.run_python_checker(
+    def test_nothing_to_check_fails_closed_when_ci_is_set(self):
+        self.track_nothing()
+        code, stdout, stderr = self.run_own_checker(
+            self.tmpdir,
             env_overrides={"CI": "true", "MIOS_STRICT": "0"},
         )
         self.assertEqual(code, 1)
-        self.assertIn("FAIL: mios-ai-tag was not found", stderr)
+        self.assertIn("FAIL: no files to check", stderr)
         self.assertIn("strict run", stderr)
+        self.assertNotIn("[conformance]", stdout)
 
-    def test_missing_tagger_degrades_open_interactively(self):
-        self.remove_tagger_fixture()
-        code, _stdout, stderr = self.run_python_checker(
+    def test_nothing_to_check_degrades_open_interactively(self):
+        self.track_nothing()
+        code, stdout, stderr = self.run_own_checker(
+            self.tmpdir,
             clear_env=("CI", "MIOS_STRICT", "MIOS_DRIFT_REQUIRE_TOOLS"),
         )
         self.assertEqual(code, 0, stderr)
-        self.assertIn("Warning: mios-ai-tag was not found", stderr)
+        self.assertIn("Warning: mios-ai-tag", stderr)
         self.assertIn("interactive run", stderr)
+        self.assertNotIn("[conformance]", stdout)
 
-    def test_missing_tagger_fails_before_native_checker_dispatch(self):
-        self.remove_tagger_fixture()
+    def test_native_checker_gets_the_arguments_and_decides(self):
         native = os.path.join(self.tmpdir, "native-checker")
         with open(native, "w", encoding="utf-8") as f:
-            f.write("#!/bin/sh\nprintf 'NATIVE-CHECKER-WAS-RUN\\n'\nexit 0\n")
+            f.write("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 3\n")
         os.chmod(native, 0o755)
 
-        code, stdout, stderr = self.run_check(
-            self.tmpdir,
+        code, stdout, _stderr = self.run_check(
+            self.tmpdir, max_unconforming=7,
             env_overrides={"CI": "true", "MIOS_CONFORM_BIN": native},
         )
-        self.assertEqual(code, 1)
-        self.assertIn("mios-ai-tag was not found", stderr)
-        self.assertNotIn("NATIVE-CHECKER-WAS-RUN", stdout + stderr)
-
-    def test_unimportable_tagger_fails_with_clear_strict_diagnostic(self):
-        tagger_dir = os.path.join(self.tmpdir, "usr/lib/mios/mios_tools")
-        os.makedirs(tagger_dir, exist_ok=True)
-        with open(os.path.join(tagger_dir, "__init__.py"), "w", encoding="utf-8"):
-            pass
-        with open(os.path.join(tagger_dir, "ai_tag.py"), "w", encoding="utf-8") as f:
-            f.write("raise RuntimeError('fixture import failure')\n")
-
-        # The checker imports mios_tools from MIOS_THEME_ROOT/usr/lib/mios, so
-        # point it at the scratch tree that carries the broken module.
-        shutil.copy2(os.path.join(ROOT, "usr/lib/mios/mios_toml.py"),
-                     os.path.join(self.tmpdir, "usr/lib/mios/mios_toml.py"))
-        code, _stdout, stderr = self.run_python_checker(
-            env_overrides={"CI": "true", "MIOS_THEME_ROOT": self.tmpdir},
-        )
-        self.assertEqual(code, 1)
-        self.assertIn("mios-ai-tag at", stderr)
-        self.assertIn("fixture import failure", stderr)
+        self.assertEqual(code, 3)
+        self.assertEqual(stdout.splitlines(),
+                         ["--root", self.tmpdir, "--max-unconforming", "7"])
 
     def test_gate_fails_clearly_when_checker_file_is_missing_in_ci(self):
         result = self.run_gate_check(self.tmpdir, strict=True)
@@ -311,20 +287,38 @@ class TestConformanceGolden(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("template conformance: all new files conform", result.stdout)
 
-    def test_gate_fails_closed_for_missing_tagger_in_ci(self):
+    def test_gate_fails_on_a_nonconforming_file(self):
         self.prepare_gate_fixture()
-        self.remove_tagger_fixture()
-        result = self.run_gate_check(self.tmpdir, strict=True)
+        os.chmod(os.path.join(self.tmpdir, "usr/libexec/mios/mios-test-tool.py"), 0o644)
+        result = self.run_gate_check(
+            self.tmpdir, strict=False,
+            env_overrides={"MIOS_CONFORM_BIN": os.path.join(self.tmpdir, "no-native-checker")},
+        )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("mios-ai-tag was not found", result.stderr)
+        self.assertIn("mios-test-tool.py: Missing executable bit", result.stderr)
 
-    def test_gate_skips_missing_tagger_interactively_without_claiming_pass(self):
+    def test_gate_fails_closed_with_nothing_to_check_in_ci(self):
         self.prepare_gate_fixture()
-        self.remove_tagger_fixture()
-        result = self.run_gate_check(self.tmpdir, strict=False)
+        self.track_nothing()
+        result = self.run_gate_check(
+            self.tmpdir, strict=True,
+            env_overrides={"MIOS_CONFORM_BIN": os.path.join(self.tmpdir, "no-native-checker")},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no files to check", result.stderr)
+
+    def test_gate_skips_with_nothing_to_check_interactively_without_claiming_pass(self):
+        self.prepare_gate_fixture()
+        self.track_nothing()
+        result = self.run_gate_check(
+            self.tmpdir, strict=False,
+            env_overrides={"MIOS_CONFORM_BIN": os.path.join(self.tmpdir, "no-native-checker")},
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SKIP: template conformance unavailable", result.stdout)
         self.assertNotIn("all new files conform", result.stdout)
 
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    # A skipped case is exit 77, never a pass.
+    sys.exit(1 if not result.wasSuccessful() else 77 if result.skipped else 0)
