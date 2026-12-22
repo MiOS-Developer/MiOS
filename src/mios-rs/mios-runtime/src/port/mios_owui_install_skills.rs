@@ -206,9 +206,19 @@ struct Pinned {
 
 impl Pinned {
     fn open(path: PathBuf, directory: bool) -> Outcome<Pinned> {
+        let observed = path.symlink_metadata();
+        Self::open_observed(path, directory, observed)
+    }
+
+    /// Refused when `path` no longer leads to what was `observed` there.
+    fn open_observed(
+        path: PathBuf,
+        directory: bool,
+        observed: std::io::Result<Metadata>,
+    ) -> Outcome<Pinned> {
         let name = path.file_name().unwrap_or(path.as_os_str());
         let failed = |error| format!("{error}: {}", name.to_string_lossy());
-        let observed = path.symlink_metadata().map_err(failed)?;
+        let observed = observed.map_err(failed)?;
         if directory && !observed.is_dir() {
             return Err("skill source parent is not a real directory".into());
         }
@@ -239,6 +249,18 @@ impl Pinned {
         Path::new("/proc/self/fd")
             .join(self.file.as_raw_fd().to_string())
             .join(name)
+    }
+
+    /// Reads at most one byte past `limit`, however fast the file grows.
+    fn content(&self, limit: u64) -> Outcome<Vec<u8>> {
+        let mut content = Vec::new();
+        if self.seen.size() <= limit {
+            (&self.file).take(limit + 1).read_to_end(&mut content)?;
+        }
+        if self.seen.size().max(content.len() as u64) > limit {
+            return Err("canonical skill file too large".into());
+        }
+        Ok(content)
     }
 
     fn unchanged(&self) -> Outcome<()> {
@@ -273,14 +295,7 @@ impl Package {
                 child.unchanged()?;
             } else if kind.is_file() {
                 let source = Pinned::open(folder.below(&name), false)?;
-                let mut content = Vec::new();
-                if source.seen.size() <= policy.max_file_bytes {
-                    let mut bounded = (&source.file).take(policy.max_file_bytes + 1);
-                    bounded.read_to_end(&mut content)?;
-                }
-                if source.seen.size().max(content.len() as u64) > policy.max_file_bytes {
-                    return Err("canonical skill file too large".into());
-                }
+                let content = source.content(policy.max_file_bytes)?;
                 source.unchanged()?;
                 self.size += content.len() as u64;
                 self.files.insert(path, String::from_utf8(content)?);
@@ -905,6 +920,66 @@ catalog = ["fixture"]"#,
         fs::remove_file(folder.join("SKILL.md")).unwrap();
         symlink("/etc/hostname", folder.join("SKILL.md")).unwrap();
         assert!(file.unchanged().is_err() && held.unchanged().is_err());
+    }
+
+    #[test]
+    fn a_source_swapped_before_it_is_opened_is_refused_without_blocking() {
+        let swapped = |directory: bool, swap: &dyn Fn(&Path, &Path)| {
+            let (dir, folder) = tree();
+            let outside = dir.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("SKILL.md"), "secret").unwrap();
+            let path = if directory {
+                folder
+            } else {
+                folder.join("SKILL.md")
+            };
+            let observed = path.symlink_metadata();
+            fs::rename(&path, dir.path().join("moved")).unwrap();
+            swap(&path, &outside);
+            Pinned::open_observed(path, directory, observed).is_err()
+        };
+        assert!(swapped(false, &|path, outside| symlink(
+            outside.join("SKILL.md"),
+            path
+        )
+        .unwrap()));
+        assert!(swapped(false, &|path, _| {
+            let made = crate::support::run(&["mkfifo", path.to_str().unwrap()], None, None);
+            assert_eq!(made.unwrap().code, 0);
+        }));
+        assert!(swapped(false, &|path, _| fs::write(path, "new").unwrap()));
+        assert!(swapped(true, &|path, outside| symlink(outside, path).unwrap()));
+        assert!(swapped(true, &|path, outside| fs::rename(outside, path).unwrap()));
+    }
+
+    #[test]
+    fn a_folder_swapped_after_it_is_opened_never_leads_elsewhere() {
+        let (dir, folder) = tree();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("SKILL.md"), "secret").unwrap();
+        let held = Pinned::open(folder.clone(), true).unwrap();
+        fs::rename(&folder, dir.path().join("moved")).unwrap();
+        symlink(&outside, &folder).unwrap();
+        let read = Pinned::open(held.below("SKILL.md"), false).unwrap();
+        assert!(read.content(200).unwrap().ends_with(b"body\n"));
+        assert!(held.unchanged().is_err());
+    }
+
+    #[test]
+    fn a_growing_file_is_read_only_to_its_limit() {
+        use std::io::Seek;
+        let (_dir, folder) = tree();
+        let path = folder.join("references/a.md");
+        let mut source = Pinned::open(path.clone(), false).unwrap();
+        assert_eq!(source.content(128).unwrap(), fs::read(&path).unwrap());
+        source.file.rewind().unwrap();
+        let mut grown = OpenOptions::new().append(true).open(&path).unwrap();
+        grown.write_all(&[b'x'; 4096]).unwrap();
+        let error = source.content(128).unwrap_err().to_string();
+        assert!(error.contains("too large"), "{error}");
+        assert_eq!(source.file.stream_position().unwrap(), 129);
     }
 
     #[test]

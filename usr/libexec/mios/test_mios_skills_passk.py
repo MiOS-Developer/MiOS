@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone unit test for the task_49 (GAP-3) hard pass^k skill-promotion gate embedded in the hyphenated `mios-skills` CLI.
+# AI-hint: Standalone test for the hard pass^k skill-promotion gate of the mios-skills CLI, run against a loopback agent-pipe and a stand-in for mios-db.
 # AI-doc: usr/share/doc/mios/manual/mios.md
-"""Unit test: mios-skills pass^k promotion gate (task_49) -- all-k reliability, degrade-open."""
+# AI-related: usr/libexec/mios/mios-skills, src/mios-rs/mios-runtime/src/port/mios_skills.rs, tools/lib/miosd.sh
+"""Unit test: mios-skills pass^k promotion gate -- all-k reliability, degrade-open."""
 
-import importlib.machinery
-import importlib.util
+import json
 import os
+import socket
+import subprocess
 import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+_MIOSD = os.path.join(_HERE, "..", "..", "..", "tools", "lib", "miosd.sh")
 _fails = 0
+
+OK = {"success": True, "steps": [{"step": 0, "verb": "x", "success": True}]}
+FAILED = {"success": False, "steps": []}
+FLIP = {"sql": "UPDATE skill SET status = $1, updated_at = now() WHERE name = $2;",
+        "params": ["promoted", "myskill"]}
 
 def check(name, cond, detail=""):
     global _fails
@@ -17,119 +28,118 @@ def check(name, cond, detail=""):
         _fails += 1
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
 
-def _load(fname):
-    loader = importlib.machinery.SourceFileLoader(
-        "tool_" + fname.replace("-", "_"), os.path.join(_HERE, fname))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-def _ok_run():
-    return {"success": True, "steps": [{"step": 0, "verb": "x", "success": True}]}
-
-class _Counter:
-    """A stub _post_skill_run: returns a scripted sequence of run envelopes and
-    records how many times it was called (to assert the replay count k)."""
+class _Pipe:
+    """An agent-pipe on loopback: answers each run with the next scripted
+    envelope, then keeps giving the last one, and records what was asked."""
 
     def __init__(self, outcomes):
-        self.outcomes = list(outcomes)
-        self.calls = 0
+        self.asked = []
+        pipe = self
 
-    def __call__(self, name, params, session):
-        self.calls += 1
-        out = self.outcomes[min(self.calls - 1, len(self.outcomes) - 1)]
-        if isinstance(out, Exception):
-            raise out
-        return out
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                pipe.asked.append((self.path, json.loads(body)))
+                out = outcomes[min(len(pipe.asked), len(outcomes)) - 1]
+                raw = json.dumps(out).encode()
+                failed = isinstance(out, dict) and not out["success"]
+                self.send_response(422 if failed else 200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
 
-def t_run_ok(m):
-    check("run_ok: success + clean steps -> True", m._passk_run_ok(_ok_run()) is True)
-    check("run_ok: success false -> False",
-          m._passk_run_ok({"success": False, "steps": []}) is False)
-    check("run_ok: non-dict -> False", m._passk_run_ok(None) is False)
-    check("run_ok: firewall_blocked step -> False",
-          m._passk_run_ok({"success": True,
-                           "steps": [{"success": True, "firewall_blocked": True}]}) is False)
-    check("run_ok: hitl_blocked step -> False",
-          m._passk_run_ok({"success": True,
-                           "steps": [{"success": True, "hitl_blocked": True}]}) is False)
+            def log_message(self, *args):
+                pass
 
-def t_gate(m):
-    passed, n_ok, msg = m._passk_gate(lambda: _ok_run(), 3)
-    check("gate 3/3 -> pass", passed is True and n_ok == 3, msg)
-    check("gate 3/3 message", "PASS" in msg and "3/3 succeeded, required 3/3" in msg, msg)
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    seq = _Counter([_ok_run(), _ok_run(), {"success": False, "steps": []}])
-    passed, n_ok, msg = m._passk_gate(lambda: seq(None, None, None), 3)
-    check("gate 2/3 -> veto", passed is False and n_ok == 2, msg)
-    check("gate 2/3 message", "FAIL" in msg and "2/3 succeeded, required 3/3" in msg, msg)
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
 
-    def _boom():
-        raise RuntimeError("agent-pipe unreachable")
-    passed, n_ok, msg = m._passk_gate(_boom, 3)
-    check("gate unreachable -> fail-closed", passed is False and n_ok == 0, msg)
+def _promote(url, *extra, gate="1", k="3", dgm="5"):
+    """Promote `myskill`; returns the exit code, stderr and what mios-db got."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db, log = os.path.join(tmp, "mios-db"), os.path.join(tmp, "log")
+        with open(db, "w", encoding="utf-8") as f:
+            f.write(f"#!/bin/sh\ncat >> '{log}'\necho >> '{log}'\n")
+        os.chmod(db, 0o755)
+        env = {**os.environ, "MIOS_DB_BIN": db, "MIOS_AGENT_PIPE_ENDPOINT": url,
+               "MIOS_RELIABILITY_GATE_ENABLED": gate,
+               "MIOS_RELIABILITY_PASS_AND_K_COUNT": k,
+               "MIOS_RELIABILITY_PASS_AND_K_DGM_COUNT": dgm}
+        r = subprocess.run([_MIOSD, "mios-skills", "promote", "myskill", *extra],
+                           env=env, capture_output=True, text=True, timeout=60)
+        if r.returncode == 127:
+            print(f"NOT RUN: {r.stderr.strip()}")
+            sys.exit(77)
+        sent = []
+        if os.path.exists(log):
+            with open(log, encoding="utf-8") as f:
+                sent = [json.loads(line) for line in f if line.strip()]
+        return r.returncode, r.stderr, sent
 
-def _promote_args(m, *extra):
-    return m.build_parser().parse_args(["promote", "myskill", *extra])
+def _against(outcomes, *extra, **settings):
+    pipe = _Pipe(outcomes)
+    try:
+        return (*_promote(pipe.url, *extra, **settings), pipe.asked)
+    finally:
+        pipe.close()
 
-def t_promote_gate_off(m):
-    m.PASS_AND_K_GATE_ENABLED = False
-    calls = {"status": 0, "run": 0}
+def t_run_ok():
+    for name, envelope, passes in (
+            ("success + clean steps -> True", OK, True),
+            ("success false -> False", FAILED, False),
+            ("non-dict -> False", None, False),
+            ("firewall_blocked step -> False",
+             {"success": True, "steps": [{"success": True, "firewall_blocked": True}]}, False),
+            ("hitl_blocked step -> False",
+             {"success": True, "steps": [{"success": True, "hitl_blocked": True}]}, False)):
+        rc, err, sent, asked = _against([envelope], k="1")
+        good = (rc, sent) == ((0, [FLIP]) if passes else (1, []))
+        check(f"run_ok: {name}", good and len(asked) == 1, err.strip())
 
-    def _upd(name, status):
-        calls["status"] += 1
-        return 0
-    def _run(name, params, session):
-        calls["run"] += 1
-        return _ok_run()
-    m._update_status = _upd
-    m._post_skill_run = _run
-    rc = m.cmd_promote(_promote_args(m))
-    check("gate off: promotes (status flipped)", rc == 0 and calls["status"] == 1)
-    check("gate off: NO replay (byte-identical legacy path)", calls["run"] == 0)
+def t_unreachable():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    rc, err, sent = _promote(f"http://127.0.0.1:{port}/v1")
+    check("gate unreachable -> fail-closed",
+          rc == 1 and not sent and "FAIL (0/3 succeeded, required 3/3)" in err, err.strip())
 
-def t_promote_gate_on_pass(m):
-    m.PASS_AND_K_GATE_ENABLED = True
-    m.PASS_AND_K_COUNT = 3
-    seq = _Counter([_ok_run()])            # always succeeds
-    flipped = {"n": 0}
-    m._post_skill_run = seq
-    m._update_status = lambda name, status: flipped.__setitem__("n", flipped["n"] + 1) or 0
-    rc = m.cmd_promote(_promote_args(m))
-    check("gate on + 3/3: promoted", rc == 0 and flipped["n"] == 1)
-    check("gate on: replayed exactly pass_and_k_count times", seq.calls == 3)
+def t_promote_gate_off():
+    rc, err, sent, asked = _against([FAILED], gate="false")
+    check("gate off: promotes (status flipped)", rc == 0 and sent == [FLIP], err.strip())
+    check("gate off: NO replay", asked == [])
 
-def t_promote_gate_on_veto(m):
-    m.PASS_AND_K_GATE_ENABLED = True
-    m.PASS_AND_K_COUNT = 3
-    seq = _Counter([_ok_run(), {"success": False, "steps": []}, _ok_run()])
-    flipped = {"n": 0}
-    m._post_skill_run = seq
-    m._update_status = lambda name, status: flipped.__setitem__("n", flipped["n"] + 1) or 0
-    rc = m.cmd_promote(_promote_args(m))
-    check("gate on + 2/3: NOT promoted (nonzero rc)", rc == 1)
-    check("gate on + veto: status never flipped", flipped["n"] == 0)
+def t_promote_gate_on_pass():
+    rc, err, sent, asked = _against([OK], "--param", "a=b")
+    check("gate on + 3/3: promoted", rc == 0 and sent == [FLIP])
+    check("gate 3/3 message", "PASS (3/3 succeeded, required 3/3)" in err, err.strip())
+    check("gate on: replayed exactly pass_and_k_count times",
+          asked == [("/skills/run", {"name": "myskill", "params": {"a": "b"}})] * 3, str(asked))
 
-def t_promote_dgm_count(m):
-    m.PASS_AND_K_GATE_ENABLED = True
-    m.PASS_AND_K_COUNT = 3
-    m.PASS_AND_K_DGM_COUNT = 5
-    seq = _Counter([_ok_run()])
-    m._post_skill_run = seq
-    m._update_status = lambda name, status: 0
-    rc = m.cmd_promote(_promote_args(m, "--dgm"))
+def t_promote_gate_on_veto():
+    for outcomes in ([OK, FAILED, OK], [OK, OK, FAILED]):
+        rc, err, sent, _ = _against(outcomes)
+        check("gate on + 2/3: NOT promoted (nonzero rc)", rc == 1)
+        check("gate 2/3 message", "FAIL (2/3 succeeded, required 3/3)" in err, err.strip())
+        check("gate on + veto: status never flipped", sent == [])
+
+def t_promote_dgm_count():
+    rc, _, sent, asked = _against([OK], "--dgm")
     check("gate on + --dgm: uses pass_and_k_dgm_count replays",
-          rc == 0 and seq.calls == 5, f"calls={seq.calls}")
+          rc == 0 and sent == [FLIP] and len(asked) == 5, f"calls={len(asked)}")
 
 def main():
-    m = _load("mios-skills")
-    t_run_ok(m)
-    t_gate(m)
-    t_promote_gate_off(m)
-    t_promote_gate_on_pass(m)
-    t_promote_gate_on_veto(m)
-    t_promote_dgm_count(m)
+    t_run_ok()
+    t_unreachable()
+    t_promote_gate_off()
+    t_promote_gate_on_pass()
+    t_promote_gate_on_veto()
+    t_promote_dgm_count()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
