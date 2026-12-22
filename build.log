@@ -1,236 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:09:37Z ===
-  * `bin` target `mios-displays`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-displays/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-23 ~ toml = { workspace = true }
-24 + [lints]
-25 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-23 ~ toml = { workspace = true }
-24 + [lints]
-   |
-warning: `mios-displays` (manifest) generated 2 warnings
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-controls/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-28 ~ tempfile = { workspace = true }
-29 + [lints]
-30 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-28 ~ tempfile = { workspace = true }
-29 + [lints]
-   |
-warning: `mios-controls` (manifest) generated 1 warning
-warning: mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_wallpaperd`
-  * `bin` target `mios-wallpaperd`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-wallpaperd/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-39 ~ # cargo-manifests): [profile.release.package] here would be silently ignored.
-40 + [lints]
-41 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-39 ~ # cargo-manifests): [profile.release.package] here would be silently ignored.
-40 + [lints]
-   |
-warning: `mios-wallpaperd` (manifest) generated 2 warnings
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-gen/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-47 ~ mios-inputd = { path = "../mios-inputd" }
-48 + [lints]
-49 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-47 ~ mios-inputd = { path = "../mios-inputd" }
-48 + [lints]
-   |
-warning: `mios-gen` (manifest) generated 1 warning
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-oscap-gate/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-11 ~ 
-12 + [lints]
-13 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-11 ~ 
-12 + [lints]
-   |
-warning: `mios-oscap-gate` (manifest) generated 1 warning
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-pc-control/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-26 ~ serde_json.workspace = true
-27 + [lints]
-28 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-26 ~ serde_json.workspace = true
-27 + [lints]
-   |
-warning: `mios-pc-control` (manifest) generated 1 warning
-warning: mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_mcp_runner`
-  * `bin` target `mios-mcp-runner`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-mcp-runner/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-13 ~ [dependencies]
-14 + [lints]
-15 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-13 ~ [dependencies]
-14 + [lints]
-   |
-warning: `mios-mcp-runner` (manifest) generated 2 warnings
-warning: mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_size_ceiling`
-  * `bin` target `mios-size-ceiling`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-size-ceiling/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-16 ~ miette.workspace = true
-17 + [lints]
-18 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-16 ~ miette.workspace = true
-17 + [lints]
-   |
-warning: `mios-size-ceiling` (manifest) generated 2 warnings
-warning: mios-bake-plan/Cargo.toml: file `/build/tools/native/mios-bake-plan/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_bake_plan`
-  * `bin` target `mios-bake-plan`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-bake-plan/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-18 ~ walkdir.workspace = true
-19 + [lints]
-20 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-18 ~ walkdir.workspace = true
-19 + [lints]
-   |
-warning: `mios-bake-plan` (manifest) generated 2 warnings
-warning: mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpak`
-  * `bin` target `mios-flatpak`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-flatpak/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-15 ~ toml = { workspace = true }
-16 + [lints]
-17 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-15 ~ toml = { workspace = true }
-16 + [lints]
-   |
-warning: `mios-flatpak` (manifest) generated 2 warnings
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-ssh-ca/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-16 ~ toml.workspace = true
-17 + [lints]
-18 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-16 ~ toml.workspace = true
-17 + [lints]
-   |
-warning: `mios-ssh-ca` (manifest) generated 1 warning
-warning: mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_task`
-  * `bin` target `mios-task`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-task/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-18 ~ toml.workspace = true
-19 + [lints]
-20 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-18 ~ toml.workspace = true
-19 + [lints]
-   |
-warning: `mios-task` (manifest) generated 2 warnings
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-input-wire/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-13 ~ path = "src/lib.rs"
-14 + [lints]
-15 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-13 ~ path = "src/lib.rs"
-14 + [lints]
-   |
-warning: `mios-input-wire` (manifest) generated 1 warning
-warning: mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toml_get`
-  * `bin` target `mios-toml-get`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-toml-get/Cargo.toml
-   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
-help: to inherit `workspace.lints, add:
-   |
-17 ~ toml = { workspace = true }
-18 + [lints]
-19 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-17 ~ toml = { workspace = true }
-18 + [lints]
-   |
-warning: `mios-toml-get` (manifest) generated 2 warnings
+=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:11:07Z ===
 warning: missing `[lints]` to inherit `[workspace.lints]`
   --> xtask/Cargo.toml
    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
@@ -297,5 +65,237 @@ help: to clarify your intent to not inherit, add:
 25 + [lints]
    |
 warning: `mios-fanctl` (manifest) generated 2 warnings
-   Compiling mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
-   Compiling mios-inputd v0.3.0 (/build/tools/native/mios-inputd)
+   Compiling mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
+   Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
+   Compiling mios-agent-relay v0.3.0 (/build/tools/native/mios-agent-relay)
+    Finished `release` profile [optimized] target(s) in 29.26s
+[native-build] verified installed /out/usr/libexec/mios/mios-agent-relay
+[miosd] 10 native Linux artifacts built and installed
+--> cc6b0804003d
+[3/3] STEP 1/28: FROM ghcr.io/ublue-os/ucore-hci:stable-nvidia
+[3/3] STEP 2/28: ARG MIOS_VERSION=0.3.0
+--> 86f75704e24d
+[3/3] STEP 3/28: ARG SOURCE_DATE_EPOCH
+--> 9e00b9988cac
+[3/3] STEP 4/28: LABEL org.opencontainers.image.title="MiOS"
+--> 1889d0bafd91
+[3/3] STEP 5/28: LABEL org.opencontainers.image.description="MiOS is a user defined, customisable Linux distro based on Fedora/uBlue/uCore"
+--> 672e4940c26b
+[3/3] STEP 6/28: LABEL org.opencontainers.image.licenses="Apache-2.0"
+--> 958486510bc0
+[3/3] STEP 7/28: LABEL org.opencontainers.image.source="https://github.com/mios-dev/MiOS"
+--> 2b6b8bbbb24d
+[3/3] STEP 8/28: LABEL org.opencontainers.image.version="v${MIOS_VERSION}"
+--> a811698c705b
+[3/3] STEP 9/28: ARG MIOS_SOURCE_REVISION=
+--> 6ba13208502c
+[3/3] STEP 10/28: LABEL org.opencontainers.image.revision="${MIOS_SOURCE_REVISION}"
+--> 8eb203912e66
+[3/3] STEP 11/28: LABEL containers.bootc="1"
+--> 684ac351d219
+[3/3] STEP 12/28: LABEL ostree.bootable="1"
+--> 41698d938f28
+[3/3] STEP 13/28: COPY --from=rust-builder /out/usr/ /usr/
+--> 436d49214612
+[3/3] STEP 14/28: ARG MIOS_IDENTITY_USERNAME
+--> 2d2b4bb98f8f
+[3/3] STEP 15/28: ARG MIOS_IDENTITY_HOSTNAME
+--> 9ad5108f81a8
+[3/3] STEP 16/28: ARG MIOS_DESKTOP_FLATPAKS=
+--> 463a2fd3e7f8
+[3/3] STEP 17/28: ARG MIOS_AI_MODEL
+--> 10192ffbab9e
+[3/3] STEP 18/28: ARG MIOS_AI_EMBED_MODEL
+--> 3196137078ff
+[3/3] STEP 19/28: ARG MIOS_PROFILES_DEFAULT
+--> bdb8329ff4ed
+[3/3] STEP 20/28: ARG MIOS_BAKE_BOUND_IMAGES=1
+--> fa223f318496
+[3/3] STEP 21/28: RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro     --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked     --mount=type=cache,dst=/var/cache/dnf5,sharing=locked     --mount=type=cache,dst=/var/cache/dnf,sharing=locked     --mount=type=cache,target=/var/tmp/mios-bakescratch     --mount=type=cache,target=/var/tmp/mios-bake-cache     --mount=type=secret,id=mios_githu
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_AUDIT_CONTROL: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_AUDIT_READ: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_AUDIT_WRITE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_BLOCK_SUSPEND: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_BPF: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_CHECKPOINT_RESTORE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_CHOWN: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_DAC_OVERRIDE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_DAC_READ_SEARCH: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_FOWNER: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_FSETID: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_IPC_LOCK: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_IPC_OWNER: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_KILL: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_LEASE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_LINUX_IMMUTABLE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_MAC_ADMIN: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_MAC_OVERRIDE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_MKNOD: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_ADMIN: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_BIND_SERVICE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_BROADCAST: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_NET_RAW: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_PERFMON: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETFCAP: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETGID: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETPCAP: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SETUID: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYSLOG: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_ADMIN: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_BOOT: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_CHROOT: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_MODULE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_NICE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_PACCT: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_PTRACE: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_RAWIO: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_TIME: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_SYS_TTY_CONFIG: operation not permitted"
+time="2026-12-22T02:10:38Z" level=warning msg="can't raise ambient capability CAP_WAKE_ALARM: operation not permitted"
+[ctx] .git -> /tmp/build
+Removed 0 files, 0 directories (total of 0 B). 0 errors occurred.
+[packages.sh] Installing 'base' packages
+Updating and loading repositories:
+ Fedora 45 - x86_64 - Updates           100% |   4.1 MiB/s |   8.5 MiB |  00m02s
+ Fedora 45 - x86_64                     100% |  14.9 MiB/s |  36.7 MiB |  00m02s
+ Fedora 45 - x86_64 - Updates Archive   100% |   7.4 MiB/s |  15.2 MiB |  00m02s
+Repositories loaded.
+Package "curl-8.21.0-9.fc45.x86_64" is already installed.
+Package "tar-2:1.35-10.fc45.x86_64" is already installed.
+Package "gzip-1.14-4.fc45.x86_64" is already installed.
+Package "openssl-1:4.0.3-1.fc45.x86_64" is already installed.
+Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
+Package "tmux-3.8-2.fc45.x86_64" is already installed.
+Package "bash-5.3.15-2.fc45.x86_64" is already installed.
+Package "coreutils-9.11-6.fc45.x86_64" is already installed.
+Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
+Package "policycoreutils-python-utils-3.11-2.fc45.noarch" is already installed.
+Package "selinux-policy-targeted-45.26-1.fc45.noarch" is already installed.
+Package "firewalld-2.5.2-1.fc45.noarch" is already installed.
+Package "audit-4.2.2-2.fc45.x86_64" is already installed.
+Package "man-db-2.13.1-4.fc45.x86_64" is already installed.
+
+Package                         Arch   Version                   Repository      Size
+Changing reason:
+ audit                          x86_64 0:4.2.2-2.fc45            @System    546.1 KiB
+   External User -> User                                                             
+ bash                           x86_64 0:5.3.15-2.fc45           @System      8.5 MiB
+   External User -> User                                                             
+ coreutils                      x86_64 0:9.11-6.fc45             @System      5.9 MiB
+   External User -> User                                                             
+ curl                           x86_64 0:8.21.0-9.fc45           @System    487.9 KiB
+   External User -> User                                                             
+ gzip                           x86_64 0:1.14-4.fc45             @System    401.6 KiB
+   External User -> User                                                             
+ openssl                        x86_64 1:4.0.3-1.fc45            @System      1.9 MiB
+   External User -> User                                                             
+ selinux-policy-targeted        noarch 0:45.26-1.fc45            @System     18.9 MiB
+   External User -> User                                                             
+ tar                            x86_64 2:1.35-10.fc45            @System      3.0 MiB
+   External User -> User                                                             
+Installing:
+ btop                           x86_64 0:1.4.7-2.fc45            fedora       1.7 MiB
+ fapolicyd                      x86_64 0:2.0.2-1.fc45            updates    771.4 KiB
+ fastfetch                      x86_64 0:2.68.1-1.fc45           fedora       2.0 MiB
+ git                            x86_64 0:2.56.1-1.fc45           updates     57.7 KiB
+ nodejs                         x86_64 1:22.23.4-5.fc45          updates    142.1 KiB
+ nodejs22-npm                   noarch 2:10.9.9-1.22.23.4.5.fc45 updates      8.2 MiB
+ oh-my-posh                     x86_64 0:30.5.0-1.fc45           fedora      13.4 MiB
+ python3-pip                    noarch 0:26.1.2-5.fc45           fedora      12.1 MiB
+ python3-psutil                 x86_64 0:7.2.2-10.fc45           fedora       1.4 MiB
+ python3-rich                   noarch 0:15.0.0-4.fc45           fedora       3.5 MiB
+ python3-textual                noarch 0:8.1.1-3.fc45            fedora       8.2 MiB
+ python3.12                     x86_64 0:3.12.16-2.fc45          updates     27.2 KiB
+ python3.13                     x86_64 0:3.13.18-1.fc45          updates     28.5 KiB
+ ripgrep                        x86_64 0:15.2.0-1.fc45           fedora       4.6 MiB
+ usbguard                       x86_64 0:1.1.4-7.fc45            fedora       1.3 MiB
+Installing dependencies:
+ git-core-doc                   noarch 0:2.56.1-1.fc45           updates     19.1 MiB
+ libb2                          x86_64 0:0.98.1-16.fc45          fedora      41.9 KiB
+ libqb                          x86_64 0:2.0.10-3.fc45           fedora     206.8 KiB
+ nodejs-npm                     x86_64 2:10.9.9-1.22.23.4.5.fc45 updates     12.7 KiB
+ nodejs22                       x86_64 1:22.23.4-5.fc45          updates    300.9 KiB
+ nodejs22-libs                  x86_64 1:22.23.4-5.fc45          updates     79.2 MiB
+ perl-Error                     noarch 1:0.17032-1.fc45          updates     77.8 KiB
+ perl-Git                       noarch 0:2.56.1-1.fc45           updates     64.4 KiB
+ perl-TermReadKey               x86_64 0:2.38-29.fc45            fedora      63.8 KiB
+ perl-lib                       x86_64 0:0.65-527.fc45           fedora       8.5 KiB
+ protobuf-cpp                   x86_64 0:6.33.5-7.fc45           fedora       4.4 MiB
+ python3-linkify-it-py          noarch 0:2.2.0-1.fc45            fedora     151.2 KiB
+ python3-markdown-it-py         noarch 0:4.2.0-2.fc45            fedora     577.0 KiB
+ python3-markdown-it-py+linkify noarch 0:4.2.0-2.fc45            fedora       0.0   B
+ python3-mdit-py-plugins        noarch 0:0.6.1-2.fc45            fedora     379.5 KiB
+ python3-mdurl                  noarch 0:0.1.2-16.fc45           fedora      44.3 KiB
+ python3-platformdirs           noarch 0:4.13.5-1.fc45           updates    359.5 KiB
+ python3-pygments               noarch 0:2.20.0-5.fc45           fedora      11.3 MiB
+ python3-typing-extensions      noarch 0:4.16.0-4.fc45           fedora     554.7 KiB
+ python3.12-libs                x86_64 0:3.12.16-2.fc45          updates     41.4 MiB
+ python3.13-libs                x86_64 0:3.13.18-1.fc45          updates     41.1 MiB
+ usbguard-selinux               noarch 0:1.1.4-7.fc45            fedora      13.4 KiB
+ yyjson                         x86_64 0:0.12.0-3.fc45           fedora     272.1 KiB
+
+Transaction Summary:
+ Installing:        38 packages
+ Changing reason:    8 packages
+
+Total size of inbound packages is 63 MiB. Need to download 63 MiB.
+After this operation, 257 MiB extra will be used (install 257 MiB, remove 0 B).
+[ 1/38] python3-rich-0:15.0.0-4.fc45.no 100% |   4.1 MiB/s | 667.7 KiB |  00m00s
+[ 2/38] fastfetch-0:2.68.1-1.fc45.x86_6 100% |   4.1 MiB/s | 703.8 KiB |  00m00s
+[ 3/38] python3-markdown-it-py-0:4.2.0- 100% |   1.2 MiB/s | 213.0 KiB |  00m00s
+[ 4/38] yyjson-0:0.12.0-3.fc45.x86_64   100% | 596.3 KiB/s | 121.7 KiB |  00m00s
+[ 5/38] btop-0:1.4.7-2.fc45.x86_64      100% |   3.6 MiB/s | 653.1 KiB |  00m00s
+[ 6/38] python3-psutil-0:7.2.2-10.fc45. 100% |   1.3 MiB/s | 269.5 KiB |  00m00s
+[ 7/38] python3-pip-0:26.1.2-5.fc45.noa 100% |  12.3 MiB/s |   2.7 MiB |  00m00s
+[ 8/38] ripgrep-0:15.2.0-1.fc45.x86_64  100% |   6.6 MiB/s |   1.5 MiB |  00m00s
+[ 9/38] python3-linkify-it-py-0:2.2.0-1 100% |   2.0 MiB/s |  58.6 KiB |  00m00s
+[10/38] python3-typing-extensions-0:4.1 100% |   2.9 MiB/s | 114.2 KiB |  00m00s
+[11/38] python3-markdown-it-py+linkify- 100% | 136.5 KiB/s |   8.6 KiB |  00m00s
+[12/38] oh-my-posh-0:30.5.0-1.fc45.x86_ 100% |  16.8 MiB/s |   4.6 MiB |  00m00s
+[13/38] python3-textual-0:8.1.1-3.fc45. 100% |   5.5 MiB/s |   1.6 MiB |  00m00s
+[14/38] python3-mdurl-0:0.1.2-16.fc45.n 100% | 376.8 KiB/s |  31.3 KiB |  00m00s
+[15/38] perl-lib-0:0.65-527.fc45.x86_64 100% | 541.3 KiB/s |  14.6 KiB |  00m00s
+[16/38] perl-TermReadKey-0:2.38-29.fc45 100% | 418.1 KiB/s |  35.1 KiB |  00m00s
+[17/38] python3-mdit-py-plugins-0:0.6.1 100% |   1.0 MiB/s | 148.8 KiB |  00m00s
+[18/38] libqb-0:2.0.10-3.fc45.x86_64    100% |   3.1 MiB/s |  94.2 KiB |  00m00s
+[19/38] python3-pygments-0:2.20.0-5.fc4 100% |  13.4 MiB/s |   2.7 MiB |  00m00s
+[20/38] protobuf-cpp-0:6.33.5-7.fc45.x8 100% |  30.1 MiB/s |   1.3 MiB |  00m00s
+[21/38] usbguard-selinux-0:1.1.4-7.fc45 100% | 262.3 KiB/s |  23.6 KiB |  00m00s
+[22/38] usbguard-0:1.1.4-7.fc45.x86_64  100% |   3.2 MiB/s | 480.1 KiB |  00m00s
+[23/38] nodejs-1:22.23.4-5.fc45.x86_64  100% | 132.7 KiB/s |  31.6 KiB |  00m00s
+[24/38] python3.13-0:3.13.18-1.fc45.x86 100% | 159.9 KiB/s |  28.1 KiB |  00m00s
+[25/38] git-0:2.56.1-1.fc45.x86_64      100% | 192.4 KiB/s |  41.2 KiB |  00m00s
+[26/38] libb2-0:0.98.1-16.fc45.x86_64   100% | 321.5 KiB/s |  26.0 KiB |  00m00s
+[27/38] nodejs-npm-2:10.9.9-1.22.23.4.5 100% | 378.3 KiB/s |  27.2 KiB |  00m00s
+[28/38] perl-Git-0:2.56.1-1.fc45.noarch 100% | 483.1 KiB/s |  37.7 KiB |  00m00s
+[29/38] fapolicyd-0:2.0.2-1.fc45.x86_64 100% | 852.5 KiB/s | 317.1 KiB |  00m00s
+[30/38] python3.12-0:3.12.16-2.fc45.x86 100% |  61.4 KiB/s |  26.7 KiB |  00m00s
+[31/38] perl-Error-1:0.17032-1.fc45.noa 100% | 549.5 KiB/s |  41.2 KiB |  00m00s
+[32/38] nodejs22-1:22.23.4-5.fc45.x86_6 100% | 307.6 KiB/s |  72.3 KiB |  00m00s
+[33/38] nodejs22-npm-2:10.9.9-1.22.23.4 100% |   4.5 MiB/s |   2.3 MiB |  00m01s
+[34/38] python3-platformdirs-0:4.13.5-1 100% | 221.7 KiB/s |  86.0 KiB |  00m00s
+[35/38] git-core-doc-0:2.56.1-1.fc45.no 100% |  11.9 MiB/s |   3.2 MiB |  00m00s
+[36/38] python3.13-libs-0:3.13.18-1.fc4 100% |  17.1 MiB/s |   9.5 MiB |  00m01s
+[37/38] python3.12-libs-0:3.12.16-2.fc4 100% |  16.1 MiB/s |   9.3 MiB |  00m01s
+[38/38] nodejs22-libs-1:22.23.4-5.fc45. 100% |  21.1 MiB/s |  20.2 MiB |  00m01s
+--------------------------------------------------------------------------------
+[38/38] Total                           100% |  44.1 MiB/s |  63.3 MiB |  00m01s
+Running transaction
+[ 1/48] Verify package files            100% | 154.0   B/s |  38.0   B |  00m00s
+[ 2/48] Prepare transaction             100% | 188.0   B/s |  38.0   B |  00m00s
+[ 3/48] Installing python3-pygments-0:2 100% | 109.9 MiB/s |  11.5 MiB |  00m00s
+[ 4/48] Installing libb2-0:0.98.1-16.fc 100% |   4.7 MiB/s |  43.0 KiB |  00m00s
+[ 5/48] Installing python3.12-libs-0:3. 100% | 181.8 MiB/s |  41.8 MiB |  00m00s
+[ 6/48] Installing python3.13-libs-0:3. 100% | 191.0 MiB/s |  41.4 MiB |  00m00s
+[ 7/48] Installing yyjson-0:0.12.0-3.fc 100% |  89.0 MiB/s | 273.5 KiB |  00m00s
+[ 8/48] Installing python3-typing-exten 100% | 181.3 MiB/s | 557.0 KiB |  00m00s
+[ 9/48] Installing python3-platformdirs 100% | 119.9 MiB/s | 368.4 KiB |  00m00s
+[10/48] Installing python3-mdurl-0:0.1. 100% |  16.2 MiB/s |  49.7 KiB |  00m00s
+[11/48] Installing python3-markdown-it- 100% |  18.4 MiB/s | 621.1 KiB |  00m00s
+[12/48] Installing python3-mdit-py-plug 100% |  36.7 MiB/s | 413.9 KiB |  00m00s
+[13/48] Installing python3-rich-0:15.0. 100% | 153.2 MiB/s |   3.5 MiB |  00m00s
+[14/48] Installing python3-linkify-it-p 100% |  50.8 MiB/s | 156.1 KiB |  00m00s
+[15/48] Installing python3-markdown-it- 100% | 121.1 KiB/s | 124.0   B |  00m00s
+[16/48] Installing protobuf-cpp-0:6.33. 100% | 229.1 MiB/s |   4.4 MiB |  00m00s
+[17/48] Installing perl-lib-0:0.65-527. 100% |   4.4 MiB/s |   8.9 KiB |  00m00s
+[18/48] Installing perl-TermReadKey-0:2 100% |  32.3 MiB/s |  66.1 KiB |  00m00s
