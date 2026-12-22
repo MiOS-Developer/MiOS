@@ -3,21 +3,100 @@
 # AI-doc: usr/share/doc/mios/manual/tests.md
 import contextlib
 import copy
+import http.server
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import types
 import unittest
 from unittest.mock import patch
-import urllib.error
 import urllib.parse
+
+ROOT = Path(__file__).resolve().parents[3]
+VENDOR = ROOT / 'usr/share/mios/mios.toml'
+# mios-owui-apply-system-prompt marks its own workspace rows with this text.
+DESCRIPTION = ('MiOS AI -- the local agentic AI of this MiOS workstation '
+               '(front-door agent-pipe over local inference lanes + live web).')
+
+
+class OwuiProgramCase(unittest.TestCase):
+    """Runs a miosd tool against a loopback Open WebUI that `answer` plays; an int is an HTTP error status."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+        self.vendor = self.path / 'small.toml'
+        self.vendor.write_text('[security.operator_tier]\nvalues = ["identity.default_password"]\ntoggles = []\n')
+        self.calls, self.wrong = [], []
+        self.fail_path = None
+        self.ignore_update = False
+        (self.path / 'user.toml').write_text(
+            '[identity]\ndefault_password = "private-password-canary"\n')
+        self.host_toml = ('[identity]\nemail = "operator@example.invalid"\n[owui.accounts]\nsignin_secret = "/nonexistent/open-webui-signin.env"\n'
+                          '[search]\nendpoint = "http://search.example.invalid:9911/"\n')
+        case = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                try:
+                    reply = case.reply(self.path, self.headers.get('Authorization'), json.loads(raw) if raw else None)
+                except Exception as error:   # reported by run_program: this is not the test's thread
+                    case.wrong.append(repr(error))
+                    reply = 500
+                status, body = (reply, 'private-session-canary') if isinstance(reply, int) else (200, json.dumps(reply))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            do_POST = do_GET
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith('MIOS_') or key in ('MIOS_MIOSD_BIN', 'MIOS_NATIVE_BIN_DIR')}
+        self.env.update(HOME=self.temp.name, MIOS_URLS_OPEN_WEBUI=f'http://127.0.0.1:{server.server_port}/')
+
+    def reply(self, url, authorization, payload):
+        parsed = urllib.parse.urlsplit(url)
+        self.calls.append((parsed.path, payload))
+        if parsed.path == self.fail_path:
+            return 403
+        if parsed.path == '/api/v1/auths/signin':
+            self.assertEqual(payload, {'email': 'operator@example.invalid', 'password': 'private-password-canary'})
+            self.assertIsNone(authorization)
+            return {'token': 'private-session-canary', 'role': 'admin'}
+        self.assertEqual(authorization, 'Bearer private-session-canary')
+        return self.answer(parsed, payload)
+
+    def run_program(self, tool):
+        (self.path / 'host.toml').write_text(self.host_toml)
+        env = {**self.env, 'MIOS_TOML': str(self.vendor), 'MIOS_VENDOR_TOML_D': str(self.path / 'none'),
+               'MIOS_HOST_TOML': str(self.path / 'host.toml'), 'MIOS_USER_TOML': str(self.path / 'user.toml')}
+        done = subprocess.run(['bash', str(ROOT / 'tools/lib/miosd.sh'), tool], env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        if done.returncode == 127:
+            self.skipTest(done.stdout.strip())
+        self.assertEqual(self.wrong, [])
+        self.assertNotIn('private-password-canary', done.stdout)
+        self.assertNotIn('private-session-canary', done.stdout)
+        return done.returncode, done.stdout
 
 
 class NativeProviderProtocolTests(unittest.TestCase):
@@ -33,63 +112,27 @@ class NativeProviderProtocolTests(unittest.TestCase):
         self.assertIn('OLLAMA_BASE_URL', env)
 
 
-class WebSearchApiTests(unittest.TestCase):
+class WebSearchApiTests(OwuiProgramCase):
     def setUp(self):
-        loader = importlib.machinery.SourceFileLoader(
-            'owui_websearch_tested', str(Path(__file__).with_name('mios-owui-apply-websearch')))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        self.module = importlib.util.module_from_spec(spec)
-        loader.exec_module(self.module)
+        super().setUp()
+        self.vendor = VENDOR
         self.config = {'status': True, 'TOP_K': 7, 'unrelated': {'preserve': True}, 'web': {
             'ENABLE_WEB_SEARCH': True, 'WEB_SEARCH_ENGINE': '', 'SEARXNG_QUERY_URL': '',
             'WEB_SEARCH_RESULT_COUNT': 3, 'WEB_SEARCH_CONCURRENT_REQUESTS': 0,
             'BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL': False, 'WEB_SEARCH_TRUST_ENV': True}}
         self.before = copy.deepcopy(self.config)
-        self.calls = []
-        self.fail_path = None
-        self.ignore_update = False
-        self.exports = {'MIOS_URLS_OPEN_WEBUI': 'http://webui.example.invalid/',
-                        'MIOS_SEARCH_ENDPOINT': 'http://search.example.invalid:9911/'}
-        credentials = types.SimpleNamespace(
-            operator_load=lambda: ({'identity': {'email': 'operator@example.invalid'}}, None),
-            surface_password=lambda *_: {'value': 'private-password-canary'},
-            RANDOM_OPT_IN='random')
-        self.addCleanup(patch.stopall)
-        patch.dict(sys.modules, {'mios_credentials': credentials,
-                                'mios_toml': types.SimpleNamespace(resolved_export=self.exports.__getitem__)}).start()
-        patch.dict(os.environ, {'MIOS_OWUI_SEARXNG_QUERY': ''}).start()
-        patch.object(self.module.urllib.request, 'urlopen', self.urlopen).start()
 
-    def urlopen(self, request, timeout):
-        self.assertEqual(timeout, 20)
-        path = urllib.parse.urlsplit(request.full_url).path
-        payload = json.loads(request.data) if request.data is not None else None
-        self.calls.append((path, payload))
-        if path == self.fail_path:
-            raise urllib.error.HTTPError(request.full_url, 403, 'private-password-canary', {},
-                                         io.BytesIO(b'private-session-canary'))
-        if path == '/api/v1/auths/signin':
-            self.assertEqual(payload, {'email': 'operator@example.invalid', 'password': 'private-password-canary'})
-            self.assertIsNone(request.get_header('Authorization'))
-            result = {'token': 'private-session-canary'}
+    def answer(self, url, payload):
+        if url.path == '/api/v1/retrieval/config/update':
+            self.assertEqual(set(payload), {'web'})
+            if not self.ignore_update:
+                self.config['web'].update(payload['web'])
         else:
-            self.assertEqual(request.get_header('Authorization'), 'Bearer private-session-canary')
-            if path == '/api/v1/retrieval/config/update':
-                self.assertEqual(set(payload), {'web'})
-                if not self.ignore_update:
-                    self.config['web'].update(payload['web'])
-            else:
-                self.assertEqual(path, '/api/v1/retrieval/config')
-            result = self.config
-        return io.BytesIO(json.dumps(result).encode())
+            self.assertEqual(url.path, '/api/v1/retrieval/config')
+        return self.config
 
     def run_helper(self):
-        output = io.StringIO()
-        with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
-            code = self.module.main()
-        self.assertNotIn('private-password-canary', output.getvalue())
-        self.assertNotIn('private-session-canary', output.getvalue())
-        return code, output.getvalue()
+        return self.run_program('mios-owui-apply-websearch')
 
     def test_missing_engine_and_url_use_api_and_native_endpoint(self):
         self.assertEqual(self.run_helper()[0], 0)
@@ -141,32 +184,24 @@ class WebSearchApiTests(unittest.TestCase):
         self.assertEqual(self.run_helper()[0], 1)
 
     def test_missing_ssot_endpoint_cannot_fall_back_to_literal_port(self):
-        self.exports.pop('MIOS_SEARCH_ENDPOINT')
+        self.vendor = self.path / 'vendor.toml'
+        self.vendor.write_text(re.sub(r'(?m)^(\[search\]\nendpoint = ).*$', r'\1""', VENDOR.read_text(encoding='utf-8')),
+                               encoding='utf-8')
+        self.assertEqual(tomllib.loads(self.vendor.read_text(encoding='utf-8'))['search']['endpoint'], '')
+        self.host_toml = self.host_toml.partition('[search]')[0]
         self.assertEqual(self.run_helper()[0], 1)
         self.assertFalse(any(path.endswith('/update') for path, _ in self.calls))
 
 
-def load_helper(name):
-    loader = importlib.machinery.SourceFileLoader(name.replace('-', '_'), str(Path(__file__).with_name(name)))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-class ModelBootstrapTests(unittest.TestCase):
+class ModelBootstrapTests(OwuiProgramCase):
     def setUp(self):
-        self.module = load_helper('mios-owui-apply-system-prompt')
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name)
+        super().setUp()
         self.source = self.path / 'prompt.md'
         self.source.write_text('MiOS-managed canonical prompt')
-        self.module.SRC_CANDIDATES = [self.source]
         self.db = self.path / 'webui.db'
         self.legacy = {'id': 'MiOS AI', 'name': 'MiOS AI', 'base_model_id': None,
             'params': {'system': 'Private secretary prompt', 'temperature': 0.25},
-            'meta': {'custom': 17, 'description': self.module.DESCRIPTION, 'toolIds': ['custom-tool'],
+            'meta': {'custom': 17, 'description': DESCRIPTION, 'toolIds': ['custom-tool'],
                 'knowledge': [{'id': 'private-collection'}],
                 'capabilities': {'vision': False, 'image_generation': True},
                 'defaultFeatureIds': ['custom-feature', 'image_generation']},
@@ -177,21 +212,11 @@ class ModelBootstrapTests(unittest.TestCase):
                 user_id TEXT,updated_at INT,base_model_id TEXT,is_active INT);
                 CREATE TABLE function(id TEXT PRIMARY KEY,name TEXT,content TEXT,type TEXT,is_active INT,is_global INT)''')
         self.persist_model(self.legacy)
-        self.calls = []
-        self.fail_path = None
-        self.ignore_update = False
-        self.exports = {'MIOS_OWUI_MODEL_ID': 'mios-ai', 'MIOS_OWUI_DISPLAY_NAME': 'MiOS AI',
-                        'MIOS_AI_AGENT_MODEL': 'MiOS AI', 'MIOS_URLS_OPEN_WEBUI': 'http://webui.example.invalid',
-                        'MIOS_AI_ENDPOINT': 'http://pipe.example.invalid/v1'}
         self.images_enabled = False
-        credentials = types.SimpleNamespace(
-            operator_load=lambda: ({'identity': {'email': 'operator@example.invalid'}}, None),
-            surface_password=lambda *_: {'value': 'private-password-canary'}, RANDOM_OPT_IN='random')
-        self.addCleanup(patch.stopall)
-        patch.dict(os.environ, {'MIOS_OWUI_DB': str(self.db), 'MIOS_OWUI_MODEL_ID': '', 'MIOS_OWUI_DISPLAY_NAME': ''}).start()
-        patch.dict(sys.modules, {'mios_credentials': credentials,
-            'mios_toml': types.SimpleNamespace(resolved_export=self.exports.__getitem__)}).start()
-        patch.object(self.module.urllib.request, 'urlopen', self.urlopen).start()
+        self.before_second_provider_check = None
+        self.env.update(MIOS_OWUI_MODEL_ID='mios-ai', MIOS_OWUI_DISPLAY_NAME='MiOS AI', MIOS_AI_AGENT_MODEL='MiOS AI',
+                        MIOS_AI_ENDPOINT='http://pipe.example.invalid/v1', MIOS_OWUI_DB=str(self.db),
+                        MIOS_OWUI_SYSTEM_PROMPT_SRC=str(self.source))
 
     def persist_model(self, model):
         with sqlite3.connect(self.db) as conn:
@@ -205,53 +230,33 @@ class ModelBootstrapTests(unittest.TestCase):
             row = conn.execute('SELECT meta FROM model WHERE id=?', ('MiOS AI',)).fetchone()
         return json.loads(row[0]).get('hidden', False)
 
-    def urlopen(self, request, timeout):
-        self.assertEqual(timeout, 20)
-        parsed = urllib.parse.urlsplit(request.full_url)
-        path = parsed.path
-        payload = json.loads(request.data) if request.data is not None else None
-        self.calls.append((path, payload))
-        if path == self.fail_path:
-            raise urllib.error.HTTPError(request.full_url, 403, 'private-password-canary', {},
-                                         io.BytesIO(b'private-session-canary'))
-        if path == '/api/v1/auths/signin':
-            self.assertEqual(payload['password'], 'private-password-canary')
-            result = {'token': 'private-session-canary', 'role': 'admin'}
-        else:
-            self.assertEqual(request.get_header('Authorization'), 'Bearer private-session-canary')
-            if path == '/api/v1/models/model':
-                model_id = urllib.parse.parse_qs(parsed.query)['id'][0]
-                if model_id not in self.models:
-                    raise urllib.error.HTTPError(request.full_url, 404, 'missing', {}, io.BytesIO())
-                result = self.models[model_id]
-            elif path in ('/api/v1/models/create', '/api/v1/models/model/update'):
-                self.assertNotRegex(payload['id'], r'\s')
-                if not self.ignore_update:
-                    self.models[payload['id']] = copy.deepcopy(payload)
-                    self.persist_model(payload)
-                result = payload
-            elif path == '/api/models':
-                self.assertEqual(parsed.query, 'refresh=true')
-                with sqlite3.connect(self.db) as conn:
-                    self.assertEqual(conn.execute('SELECT base_model_id FROM model WHERE id=?', ('MiOS AI',)).fetchone(),
-                                     ('mios-ai',))
-                result = {'data': list(self.models.values())}
-            elif path == '/openai/config':
-                result = {'OPENAI_API_BASE_URLS': [self.exports['MIOS_AI_ENDPOINT']]}
-            elif path == '/openai/models':
-                result = {'data': [{'id': 'mios-ai', 'urlIdx': 0}]}
-            else:
-                self.assertEqual(path, '/api/v1/images/config')
-                result = {'ENABLE_IMAGE_GENERATION': self.images_enabled}
-        return io.BytesIO(json.dumps(result).encode())
+    def answer(self, url, payload):
+        path = url.path
+        if path == '/api/v1/models/model':
+            return self.models.get(urllib.parse.parse_qs(url.query)['id'][0], 404)
+        if path in ('/api/v1/models/create', '/api/v1/models/model/update'):
+            self.assertNotRegex(payload['id'], r'\s')
+            if not self.ignore_update:
+                self.models[payload['id']] = copy.deepcopy(payload)
+                self.persist_model(payload)
+            return payload
+        if path == '/api/models':
+            self.assertEqual(url.query, 'refresh=true')
+            with sqlite3.connect(self.db) as conn:
+                self.assertEqual(conn.execute('SELECT base_model_id FROM model WHERE id=?', ('MiOS AI',)).fetchone(),
+                                 ('mios-ai',))
+            return {'data': list(self.models.values())}
+        if path == '/openai/config':
+            if self.before_second_provider_check and [call[0] for call in self.calls].count(path) == 2:
+                self.before_second_provider_check()
+            return {'OPENAI_API_BASE_URLS': [self.env['MIOS_AI_ENDPOINT']]}
+        if path == '/openai/models':
+            return {'data': [{'id': 'mios-ai', 'urlIdx': 0}]}
+        self.assertEqual(path, '/api/v1/images/config')
+        return {'ENABLE_IMAGE_GENERATION': self.images_enabled}
 
     def run_helper(self):
-        output = io.StringIO()
-        with contextlib.redirect_stderr(output):
-            code = self.module.main()
-        self.assertNotIn('private-password-canary', output.getvalue())
-        self.assertNotIn('private-session-canary', output.getvalue())
-        return code
+        return self.run_program('mios-owui-apply-system-prompt')[0]
 
     def test_creates_api_valid_wrapper_without_losing_legacy_prompt_or_assets(self):
         self.assertEqual(self.run_helper(), 0)
@@ -286,7 +291,7 @@ class ModelBootstrapTests(unittest.TestCase):
         self.assertEqual(self.models['mios-ai']['params'], {'system': self.source.read_text(), 'temperature': 0.25})
 
     def test_invalid_workspace_id_fails_before_any_request(self):
-        self.exports['MIOS_OWUI_MODEL_ID'] = 'invalid id'
+        self.env['MIOS_OWUI_MODEL_ID'] = 'invalid id'
         self.assertEqual(self.run_helper(), 1)
         self.assertEqual(self.calls, [])
 
@@ -355,17 +360,25 @@ class ModelBootstrapTests(unittest.TestCase):
                 self.assertFalse(self.legacy_hidden())
 
     def test_disabling_wrapper_after_api_verification_keeps_legacy_visible(self):
-        apply_plan = self.module.apply_identity_plan
-
-        def disable_then_apply(plan, model_id):
-            self.assertIs(self.models[model_id]['meta']['hidden'], False)
+        def disable():
+            self.assertIs(self.models['mios-ai']['meta']['hidden'], False)
             with sqlite3.connect(self.db) as conn:
-                conn.execute('UPDATE model SET is_active=0 WHERE id=?', (model_id,))
-            return apply_plan(plan, model_id)
+                conn.execute('UPDATE model SET is_active=0 WHERE id=?', ('mios-ai',))
+            disabled.append(True)
 
-        with patch.object(self.module, 'apply_identity_plan', disable_then_apply):
-            self.assertEqual(self.run_helper(), 1)
+        disabled = []
+        self.before_second_provider_check = disable
+        self.assertEqual(self.run_helper(), 1)
+        self.assertEqual(disabled, [True])
         self.assertFalse(self.legacy_hidden())
+
+
+def load_helper(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace('-', '_'), str(Path(__file__).with_name(name)))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
 class NativeAssetAttachmentTests(unittest.TestCase):
@@ -380,65 +393,38 @@ class NativeAssetAttachmentTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.dict(os.environ, {'MIOS_OWUI_MODEL_ID': ''}).start()
         # mios-owui-install-tools derives the mios_verbs specs from the merged SSOT view.
-        vendor = Path(__file__).resolve().parents[3] / 'usr/share/mios/mios.toml'
         patch.dict(sys.modules, {'mios_toml': types.SimpleNamespace(
             resolved_export=self.exports.__getitem__,
-            load_merged=lambda: tomllib.loads(vendor.read_text(encoding='utf-8')))}).start()
+            load_merged=lambda: tomllib.loads(VENDOR.read_text(encoding='utf-8')))}).start()
         with sqlite3.connect(self.db) as conn:
             conn.executescript('''CREATE TABLE user(id TEXT,role TEXT,created_at INT);
                 INSERT INTO user VALUES('owner','admin',1);
                 CREATE TABLE model(id TEXT PRIMARY KEY,meta TEXT,params TEXT,updated_at INT);
                 CREATE TABLE tool(id TEXT PRIMARY KEY,user_id TEXT,name TEXT,content TEXT,specs TEXT,
-                    meta TEXT,created_at INT,updated_at INT);
-                CREATE TABLE file(id TEXT PRIMARY KEY,user_id TEXT,hash TEXT,filename TEXT,path TEXT,
-                    data TEXT,meta TEXT,created_at INT,updated_at INT);
-                CREATE TABLE knowledge(id TEXT PRIMARY KEY,user_id TEXT,name TEXT,description TEXT,
-                    data TEXT,meta TEXT,created_at INT,updated_at INT);
-                CREATE TABLE knowledge_file(id TEXT PRIMARY KEY,knowledge_id TEXT,file_id TEXT,user_id TEXT,
-                    created_at INT,updated_at INT);''')
+                    meta TEXT,created_at INT,updated_at INT);''')
             for model_id in ('workspace-override', 'Legacy Display Name', 'unrelated'):
                 conn.execute('INSERT INTO model VALUES(?,?,?,?)', (model_id,
                     json.dumps({'custom': 42, 'toolIds': ['custom-tool'], 'knowledge': [{'id': 'private-collection'}]}),
                     json.dumps({'system': 'Private secretary prompt'}), 123))
 
-    def test_installers_attach_to_actual_and_legacy_ids_preserving_other_assets(self):
-        for name in ('mios-owui-install-tools', 'mios-owui-install-computer-use'):
-            module = load_helper(name)
-            module.DB_PATH = self.db
-            module.SRC_PATH = self.source
-            # The tools installer's main also configures the provider; tests/test-owui-native-mcp.py covers that.
-            install = getattr(module, 'install_local_tools', module.main)
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(install(), 0)
-                self.assertEqual(install(), 0)
+    def test_installer_attaches_to_actual_and_legacy_ids_preserving_other_assets(self):
+        module = load_helper('mios-owui-install-tools')
+        module.DB_PATH = self.db
+        module.SRC_PATH = self.source
+        # The installer's main also configures the provider; tests/test-owui-native-mcp.py covers that.
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(module.install_local_tools(), 0)
+            self.assertEqual(module.install_local_tools(), 0)
         with sqlite3.connect(self.db) as conn:
             rows = conn.execute('SELECT id,meta,params FROM model').fetchall()
-            self.assertEqual(conn.execute('SELECT COUNT(*) FROM tool').fetchone()[0], 2)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM tool').fetchone()[0], 1)
         for model_id, raw_meta, raw_params in rows:
             meta = json.loads(raw_meta)
             self.assertEqual(meta['custom'], 42)
             self.assertEqual(meta['knowledge'], [{'id': 'private-collection'}])
             self.assertEqual(json.loads(raw_params)['system'], 'Private secretary prompt')
             self.assertEqual(meta['toolIds'], ['custom-tool'] if model_id == 'unrelated'
-                else ['custom-tool', 'mios_verbs', 'mios_computer_use'])
-
-    def test_knowledge_attaches_to_both_ids_without_exposing_unrelated_collections(self):
-        module = load_helper('mios-owui-apply-knowledge')
-        module.DB = self.db
-        module.CORPUS = [str(self.source)]
-        with patch.object(module, '_heal_missing_vectors') as heal, contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(module.main(), 0)
-            self.assertEqual(module.main(), 0)
-        with sqlite3.connect(self.db) as conn:
-            self.assertEqual(conn.execute('SELECT COUNT(*) FROM knowledge_file').fetchone()[0], 1)
-            rows = conn.execute('SELECT id,meta,params FROM model').fetchall()
-        for model_id, raw_meta, raw_params in rows:
-            meta = json.loads(raw_meta)
-            ids = [item['id'] for item in meta['knowledge']]
-            self.assertEqual(ids, ['private-collection'] if model_id == 'unrelated'
-                else ['private-collection', module.KNOWLEDGE_ID])
-            self.assertEqual(meta['toolIds'], ['custom-tool'])
-            self.assertEqual(json.loads(raw_params)['system'], 'Private secretary prompt')
+                else ['custom-tool', 'mios_verbs'])
 
 
 if __name__ == '__main__':

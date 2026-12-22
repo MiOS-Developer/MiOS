@@ -130,6 +130,7 @@ fn workspace(prompt: PathBuf, write: bool) -> Res<String> {
         endpoint: setting("MIOS_AI_ENDPOINT")?,
         db: env::var("MIOS_OWUI_DB").unwrap_or_else(|_| DB.into()),
         pipe: PIPE.into(),
+        shipped: &SHIPPED_PIPES,
         model_id,
         prompt,
     };
@@ -259,6 +260,7 @@ struct Workspace {
     prompt: PathBuf,
     db: String,
     pipe: PathBuf,
+    shipped: &'static [&'static str],
 }
 
 /// Rows to change, each with the text of all its columns when it was planned.
@@ -474,7 +476,7 @@ impl Workspace {
                 let content = base.as_str().unwrap_or_default();
                 let digest = format!("{:x}", Sha256::digest(content));
                 let shipped =
-                    content == read(&self.pipe)? || SHIPPED_PIPES.contains(&digest.as_str());
+                    content == read(&self.pipe)? || self.shipped.contains(&digest.as_str());
                 ensure(
                     named && shipped && last.as_str() == Some("pipe"),
                     "active legacy pipe has unreviewed customization",
@@ -914,6 +916,8 @@ mod tests {
                 prompt: file("prompt.md"),
                 db: file("webui.db").to_str().unwrap().into(),
                 pipe: file("pipe.py"),
+                // Of "an earlier release".
+                shipped: &["1f7c3fac0652a12b659186f5652709d16b8c3f60c59cf773aaba6a1bf5669e05"],
             };
             wanted
                 .sql("CREATE TABLE model(id TEXT PRIMARY KEY,name TEXT,base_model_id TEXT,meta JSON,params TEXT,is_active INTEGER);\nCREATE TABLE function(id TEXT,name TEXT,content TEXT,type TEXT,is_active INTEGER,is_global INTEGER);\n", "rw")
@@ -992,6 +996,16 @@ mod tests {
         let done = fake.wanted.seed(&fake.ui, true).unwrap();
         assert_eq!(done, "workspace model already configured");
         assert_eq!(fake.state().posts, ["/api/v1/models/create"]);
+    }
+
+    #[test]
+    fn a_pipe_of_an_earlier_release_is_retired_and_no_other_function() {
+        let fake = Fake::new();
+        fake.row("mios-ai", "NULL", "{}");
+        let functions = "INSERT INTO function VALUES('mios_agent','MiOS AI','an earlier release','pipe',1,1), ('operator_filter','Mine','x','filter',1,1);\n";
+        fake.wanted.sql(functions, "rw").unwrap();
+        fake.wanted.seed(&fake.ui, true).unwrap();
+        assert_eq!(fake.rows()[1..], ["00", "11"]);
     }
 
     #[test]
