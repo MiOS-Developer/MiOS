@@ -534,7 +534,9 @@ async def portal_login_logic(request: Request):
     user = PORTAL_USER
     if PORTAL_REQUIRE_LOGIN and (not PORTAL_PASSWORD or not _cteq(pw, PORTAL_PASSWORD)):
         from mios_pipe import auth      # the shared login database: an administrator's own password
-        user = await auth.local_admin_login((form.get("username") or [""])[0] or PORTAL_USER, pw) if pw else ""
+        # no applied login leaves PORTAL_USER empty; a password alone is then the owner's
+        name = (form.get("username") or [""])[0] or PORTAL_USER or str(_pcfg("identity", "username") or "")
+        user = await auth.local_admin_login(name, pw) if pw else ""
         if user is None:
             if wants_json:
                 return JSONResponse({"error": "the login database is not answering, try again"}, status_code=503)

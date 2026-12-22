@@ -216,25 +216,36 @@ def test_prepare_fedora_host():
     print("PASS a Fedora host gets its login and the MCP runtime before the stages")
 
 
+def _shipped_host_name() -> str:
+    with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+        return tomllib.load(fh)["identity"]["hostname"]
+
+
 def test_conversion_defaults_come_from_the_checkout():
     """The prompts offer the login, host name and password of the repository's mios.toml."""
     source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
     functions = "\n".join(_function(source, name) for name in (
         "toml_get", "toml_get_array_csv", "resolve_profile_layers", "toml_get_layered", "pick_ai_model_by_ram", "load_profile_defaults"))
     functions = functions.replace("/usr/share/mios/mios.toml", "/nonexistent/vendor.toml")
+    host = _shipped_host_name()
     with tempfile.TemporaryDirectory(prefix="mios-defaults-") as tmp:
         ssot = pathlib.Path(tmp, "mios.toml")
-        ssot.write_text('[identity]\nusername = "person"\nhostname = "mios"\ndefault_password = "first-login"\n')
+        ssot.write_text(f'[identity]\nusername = "person"\nhostname = "{host}"\ndefault_password = "first-login"\n')
         harness = ('set -euo pipefail\nlog_info() { :; }\nMIOS_REPO=; BOOTSTRAP_REPO=\n'
                    f'ROOT={tmp}; PROFILE_CARD={tmp}/absent\n' + functions
                    + '\nDEFAULT_PASSWORD=\nload_profile_defaults\necho "$DEFAULT_USER|$DEFAULT_HOST|$DEFAULT_PASSWORD"\n')
         result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
-        assert result.returncode == 0 and result.stdout.strip() == "person|mios|first-login", result
-    # role-apply gives a machine named "mios" its own name; any other default would name every machine the same.
-    with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
-        assert tomllib.load(fh)["identity"]["hostname"] == "mios"
-    assert '"$CURRENT" == "mios"' in pathlib.Path(_ROOT, "usr/libexec/mios/role-apply").read_text()
+        assert result.returncode == 0 and result.stdout.strip() == f"person|{host}|first-login", result
     print("PASS conversion defaults: the checkout's mios.toml")
+
+
+def test_the_shipped_host_name_is_made_unique():
+    """role-apply gives a machine its own name only when it still has a default one; a shipped
+    [identity].hostname it does not know would leave every converted machine with the same name."""
+    host = _shipped_host_name()
+    known = re.findall(r'"\$CURRENT" == "([^"]+)"', pathlib.Path(_ROOT, "usr/libexec/mios/role-apply").read_text())
+    assert known and host in known, f"[identity].hostname is {host!r}, but role-apply renames only {known}"
+    print("PASS the shipped host name is replaced by the machine's own")
 
 
 def test_password_prompt_default():
@@ -1780,6 +1791,7 @@ def main() -> int:
     test_legacy_bootstrap_failures()
     test_operator_credential_writer()
     test_operator_credential_failure_propagates()
+    test_the_shipped_host_name_is_made_unique()
     print("[test-install-fhs] PASS: overlay refusal, Linux core dispatch, failure propagation and host rejection.")
     return 0
 
