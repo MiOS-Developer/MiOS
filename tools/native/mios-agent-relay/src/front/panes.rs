@@ -953,6 +953,21 @@ mod tests {
         lock(&desktop.slots).get_mut(&3).unwrap().start = Some(1);
         refused("start time");
         restore();
+        let head = desktop.ui.s("pane");
+        let storage = format!("mios-workspace-{}", &head[1..]);
+        let store = format!("set-option -t {storage} @mios-workspace-storage-for");
+        rig.tmux(&format!("{store} %999"));
+        refused("storage session");
+        rig.tmux(&format!("{store} {head}"));
+        // A second pane keeps the storage session alive while the worker is away.
+        let keeper = format!("new-window -d -P -F #{{pane_id}} -t {storage}: sleep 60");
+        let keeper = rig.tmux(&keeper);
+        rig.tmux("new-session -d -s foreign sleep 60");
+        rig.tmux(&format!("break-pane -d -s {worker} -t =foreign:"));
+        refused("foreign session");
+        rig.tmux(&format!("break-pane -d -s {worker} -t ={storage}:"));
+        rig.tmux(&format!("kill-pane -t {keeper}"));
+        desktop.verify_parked(3).unwrap();
 
         assert_eq!(desktop.allocate(3).unwrap(), 5);
         let lock_file = rig
