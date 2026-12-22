@@ -542,6 +542,38 @@ class TestPrincipalModeVerify(unittest.TestCase):
                          "TASK_STATE_COMPLETED")                           # ALLOWED
         self.assertFalse(any("a2a-principal-audit" in m for m in records))  # no audit
 
+    def _stream(self, metadata=None):
+        """The JSON-RPC frames message/stream answers with."""
+        msg = {"role": "user", "parts": [{"kind": "text", "text": "hello"}]}
+        if metadata is not None:
+            msg["metadata"] = metadata
+        async def run():
+            res = await mios_a2a.a2a_jsonrpc_logic(_FakeReq(
+                {"id": 1, "method": "message/stream", "params": {"message": msg}}))
+            return [json.loads(c[len(b"data: "):]) async for c in res.body_iterator]
+        return asyncio.run(run())
+
+    def test_stream_enforce_refuses_unsigned_and_forged(self):
+        mios_a2a._A2A_PRINCIPAL_MODE = "enforce"
+        mios_a2a._A2A_PRINCIPAL_REQUIRE = True
+        forged = {"mios_principal": {"claims": {"agent": "rogue", "text_sha256": "00"}}}
+        for metadata in (None, forged):
+            frames = self._stream(metadata)
+            self.assertEqual([f["error"]["code"] for f in frames], [-32600], metadata)
+
+    def test_stream_verify_audits_and_passes(self):
+        mios_a2a._A2A_PRINCIPAL_MODE = "verify"
+        mios_a2a._A2A_PRINCIPAL_REQUIRE = False
+        with self.assertLogs("mios-agent-pipe", level="WARNING") as cm:
+            frames = self._stream()
+        self.assertEqual(frames[-1]["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED")
+        self.assertTrue(any("a2a-principal-audit" in m and "absent" in m for m in cm.output))
+
+    def test_stream_off_passes(self):
+        mios_a2a._A2A_PRINCIPAL_MODE = "off"
+        mios_a2a._A2A_PRINCIPAL_REQUIRE = False
+        self.assertEqual(self._stream()[-1]["result"]["task"]["status"]["state"], "TASK_STATE_COMPLETED")
+
 class TestCallerKeyRevoke(unittest.TestCase):
     """task_52 FED-G8: POST /v1/admin/keys/revoke appends a caller key to the CRL and
     HOT-RELOADS it so the credential is refused on the very next check, no restart."""

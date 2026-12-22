@@ -32615,19 +32615,22 @@ usr/lib/mios/agent-pipe/mios_pipe/access/sandbox.py			7	51	ee30663712df	MIGRATE	
 usr/lib/mios/agent-pipe/mios_pipe/access/sandbox.py			1	13	f3ac0762bca9	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/sandbox.py			1	9	f4bddcea3c7a	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	3	197896fcff81	DROP	banner		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	8	296333551d00	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	10	2ddc9565332a	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			2	12	3009d13c5bca	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	7	41ebb6508e31	STAY	local-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	5	60b3a1ba6c1a	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	3	42472994d163	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	3	60aae56eda09	DROP	banner		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	6	610b5cfcf183	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	2	68b27ad36826	DROP	banner		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			3	21	7c29baeb3c5f	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			3	20	7f378d56a8aa	STAY	midsize-why		0				0
+usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	14	8d8d82d5fb60	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	4	8e6f1b8c33fe	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	3	917e6a141a9f	DROP	banner		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	4	984c7a683c1f	STAY	inline-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			3	18	db9563e9484f	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	8	ed6b06e7bc58	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			2	21	f66b5ac88c55	STAY	local-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	8	f7d0a9d638d0	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/seccomp.py			1	14	fc9c820128d4	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/secset.py			2	21	002963fc9cbd	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/secset.py			2	16	1c51afd937fa	STAY	local-scoped		0				0
@@ -32999,10 +33002,10 @@ usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_msg.py			3	30	fd66986f0ce5	STAY
 usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			1	6	05ce2b264213	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			2	12	2db13e226096	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			2	26	33fe944929cf	STAY	midsize-why		0				0
-usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			1	6	40d5a5e52fe3	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			1	5	4b2dbe10b14d	STAY	inline-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			1	5	cf6d3ded0fe7	STAY	inline-scoped		0				0
-usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			1	5	dad3325d8974	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			1	5	a171b7d8e8bd	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			1	4	d003928578e5	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_rpc.py			2	21	f631e0dc7d19	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard.py			2	16	34407713bd0a	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard.py			4	31	b98edcf45144	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/federation/agentcard.py			5	37	e35e9a8d9318	STAY	midsize-why		0				0
@@ -33113,6 +33116,7 @@ usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py			2	18	b7af41cd8d7a	STAY
 usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py			1	4	bb227f20c2c0	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py			3	20	d7b903a96eb0	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py			1	10	db2189592d30	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py			2	23	dbd0612f40d7	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py			2	11	e2df1573b153	STAY	ai-header		0				0
 usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py			4	36	f9cc5aca21df	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/identity/reputation.py			2	16	0876b52b5974	STAY	ai-header		0				0
@@ -36279,6 +36283,7 @@ usr/lib/mios/agent-pipe/test_mios_a2a.py			1	6	407536f4fbc5	STAY	inline-scoped		
 usr/lib/mios/agent-pipe/test_mios_a2a.py			1	5	497548357883	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_a2a.py			7	78	606e0131d1ae	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/agent-pipe.md	mios-src:606e0131d1ae	78	0
 usr/lib/mios/agent-pipe/test_mios_a2a.py			1	10	64f324762115	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/test_mios_a2a.py			1	6	6e93165afb63	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_a2a.py			1	9	7101608d8280	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_a2a.py			5	34	77e2ebc11ce7	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/test_mios_a2a.py			1	11	7d16d8205318	STAY	local-scoped		0				0
@@ -36353,6 +36358,7 @@ usr/lib/mios/agent-pipe/test_mios_a2a_principal.py			5	17	c91d83ca5aa7	STAY	mids
 usr/lib/mios/agent-pipe/test_mios_a2a_principal.py			3	37	cb2ad2847a09	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/test_mios_a2a_principal.py			1	3	cb923856c152	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_a2a_principal.py			4	17	d094c487033d	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/test_mios_a2a_principal.py			1	18	e24474d931c7	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_a2a_principal.py			1	8	ec79fe041dda	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_aci.py			1	2	3eb282c4e316	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/test_mios_aci.py			3	14	a454c228c164	STAY	ai-header		0				0
