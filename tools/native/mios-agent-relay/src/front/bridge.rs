@@ -1326,6 +1326,7 @@ mod tests {
         let links = tempfile::tempdir_in("/tmp").unwrap();
         symlink(&orphan.0, links.path().join(format!("uid-{}-link", uid()))).unwrap();
         assert_eq!(sweep_orphan_bridges(links.path()), 0);
+        assert!(proc_stat(orphan.1).is_ok_and(|stat| stat.0 != 'Z'));
         assert_eq!(sweep_orphan_bridges(base.path()), 1);
         assert!(gone(orphan.1) && !orphan.0.exists());
 
