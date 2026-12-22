@@ -195,6 +195,10 @@ class BladePortWiring(unittest.TestCase):
         mios-k3s was then skipped by a condition (Dec 21: the PS5 voter, quorum lost). Each copy
         now skips itself with ExecCondition while the other is up or starting."""
         native = self.units["k3s.service"]
+        # an etcd voter outranks the desktop and installs for CPU and disk (Dec 22 2.9 s stall)
+        for svc in (native["Service"], self.containers["mios-k3s"]["Service"]):
+            self.assertEqual((svc["CPUWeight"], svc["IOWeight"]), ("1000", "1000"))
+        self.assertIn("CPUWeight=1000\nIOWeight=1000\n", (ROOT / "usr/lib/systemd/system/k3s.service").read_text())
         self.assertNotIn("Conflicts", native["Unit"], "Conflicts= stops native k3s on a pod restart")
         unit_file = (ROOT / "usr/lib/systemd/system/k3s.service").read_text()
         self.assertNotIn("Conflicts=mios-k3s.service", unit_file)

@@ -23079,6 +23079,9 @@ WantedBy = "multi-user.target"
 
 [containers.mios-k3s.Service]
 Delegate = "yes"
+# Same as k3s.service: an etcd voter wins CPU and disk against the desktop and installs.
+CPUWeight = "1000"
+IOWeight = "1000"
 # One k3s per host: a pod restart starts this unit; skip it while native k3s.service is up or
 # starting instead of running a second k3s on the same data folder and port.
 ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
@@ -32989,6 +32992,9 @@ TasksMax = 'infinity'
 TimeoutStartSec = '0'
 Restart = 'always'
 RestartSec = '5s'
+comment_5 = "# An etcd voter must win CPU and disk against the desktop and installs: a 2.9 s fdatasync\n# stall on a swapping PS5 leader (Dec 22) nearly cost the cluster its leader."
+CPUWeight = '1000'
+IOWeight = '1000'
 comment_4 = "# One k3s per host: skip while the container copy (mios-k3s.service) is up or starting.\n# Not Conflicts=: a mios-system pod restart (podman auto-update) queues mios-k3s.service,\n# and Conflicts= stops this unit in that transaction even when mios-k3s is then skipped\n# by a condition (Dec 21: the PS5 voter stopped that way and the cluster lost quorum)."
 ExecCondition = "/bin/sh -c 'case \"$$(systemctl show -P ActiveState mios-k3s.service)\" in inactive|failed) exit 0;; *) exit 1;; esac'"
 ExecStartPre = ['-/sbin/modprobe br_netfilter', '-/sbin/modprobe overlay', '/usr/libexec/mios/mios-k3s-cluster-config']
