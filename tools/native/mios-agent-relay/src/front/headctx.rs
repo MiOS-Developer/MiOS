@@ -77,6 +77,11 @@ pub fn ambient() -> Res<Json> {
 /// process inherited the real project, so the kernel's cwd may stand in, under the same checks.
 fn verified_head_worktree(ui: &Json) -> Res<String> {
     let pane_path = show(ui, ui.s("pane"), "#{pane_current_path}")?;
+    owned_root(pane_path, || {
+        Ok(std::env::current_dir()?.to_string_lossy().into_owned())
+    })
+}
+fn owned_root(pane_path: String, own: impl FnOnce() -> Res<String>) -> Res<String> {
     match ledger::worktree_identity(&pane_path) {
         Ok(_) => Ok(pane_path),
         Err(Fail::Blocked(code))
@@ -87,7 +92,7 @@ fn verified_head_worktree(ui: &Json) -> Res<String> {
             ]
             .contains(&code.as_str()) =>
         {
-            let own = std::env::current_dir()?.to_string_lossy().into_owned();
+            let own = own()?;
             ledger::worktree_identity(&own)?;
             Ok(own)
         }
@@ -725,8 +730,65 @@ mod tests {
         program(&desk);
     }
 
+    /// The pane's own repository, or else this process's own, and nothing else.
+    fn a_head_works_in_an_owned_repository_root() {
+        let held = tempfile::tempdir().unwrap();
+        let root = held.path().canonicalize().unwrap();
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for dir in ["owned", "plain", "above/home/project/src", "foreign"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for repo in ["owned", "above", "above/home/project"] {
+            let git = "git init -q . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t";
+            run(Command::new("sh").args(["-c", git]).current_dir(at(repo)));
+        }
+        // Root may give a folder away; anyone else already owns nothing of /.
+        let foreign = match std::os::unix::fs::chown(at("foreign"), Some(65534), None) {
+            Ok(()) => at("foreign"),
+            Err(_) => "/".into(),
+        };
+        let (owner, subfolder) = ("invalid_worktree_owner", "worktree_root_required");
+        // The process's folder is "" where it must not be looked at.
+        for (pane, own, want) in [
+            (at("owned"), String::new(), Ok("owned")),
+            (foreign.clone(), at("owned"), Ok("owned")),
+            (at("plain"), at("owned"), Ok("owned")),
+            (
+                at("above/home"),
+                at("above/home/project"),
+                Ok("above/home/project"),
+            ),
+            (at("above/home"), at("owned"), Ok("owned")),
+            (foreign.clone(), foreign.clone(), Err(owner)),
+            (at("above/home"), foreign, Err(owner)),
+            (at("above/home"), at("above/home"), Err(subfolder)),
+            (
+                at("above/home"),
+                at("above/home/project/src"),
+                Err(subfolder),
+            ),
+            (at("owned/missing"), String::new(), Err("invalid_worktree")),
+            (
+                at("above/home/missing"),
+                String::new(),
+                Err("invalid_worktree"),
+            ),
+        ] {
+            let case = format!("{pane} {own}");
+            let looked = std::cell::Cell::new(false);
+            let expects_look = !own.is_empty();
+            let found = owned_root(pane, || {
+                looked.set(true);
+                Ok(own)
+            });
+            assert_eq!(found, want.map(at).or_else(blocked), "{case}");
+            assert_eq!(looked.get(), expects_look, "{case}");
+        }
+    }
+
     #[test]
     fn receipts_identities_and_policies_are_judged_by_their_fields() {
+        a_head_works_in_an_owned_repository_root();
         let launch = "ab".repeat(32);
         let plain = format!("startup-{}", "ab".repeat(24));
         let hashed = "startup-390929a33b2051f392df41e2dd8c92e121dc2f91069db205";
@@ -735,6 +797,7 @@ mod tests {
             (startup_message_id(&launch, "g", true), hashed),
             (generation_head_id("h", "A-1!b23456789"), "h-a1b23456"),
             (generation_head_id("h", "--"), "h"),
+            (generation_head_id("h", "9876543210fedcba"), "h-98765432"),
         ] {
             assert_eq!(got, want);
         }
