@@ -143,7 +143,7 @@ impl Postgres {
 }
 
 /// JSON is cleaned inside its strings: a mark in place of a value and the quote behind it would make the database
-/// refuse the row, and leave every other statement to wait out the pause after a failure.
+/// refuse the row.
 fn clean_text(text: &str) -> String {
     if text.starts_with(['{', '[']) {
         if let Ok(mut value) = serde_json::from_str(text) {
@@ -790,7 +790,7 @@ fn owner_scope(app: &Arc<App>, rls_owner: Option<&str>) -> Option<String> {
 /// which is as long as the database remembers the owner.
 ///
 /// Only a lost or refused connection counts as a server that is down. Python also paused after a refused statement, and
-/// every chat sends one (its session row has no id), so the rows of the next 30 seconds were lost.
+/// lost the rows of the next 30 seconds with it.
 async fn run_as(
     app: &Arc<App>,
     owner: Option<&str>,

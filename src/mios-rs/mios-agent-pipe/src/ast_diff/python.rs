@@ -1,6 +1,6 @@
 // AI-hint: The syntax tree of Python source with the node kinds, order and named values of Python's own ast module, so two versions can be compared.
 // AI-related: src/mios-rs/mios-agent-pipe/src/ast_diff.rs, usr/lib/mios/agent-pipe/mios_ast_diff.py
-use std::sync::LazyLock;
+use std::{cell::Cell, sync::LazyLock};
 
 use regex::Regex;
 
@@ -8,8 +8,8 @@ use super::{Row, MAX_DEPTH, TOO_DEEP};
 use mios_runtime::support::float_repr;
 
 pub enum Fault {
-    /// Not valid Python.
-    Syntax(String),
+    /// Not valid Python: why, and on which line.
+    Syntax(String, usize),
     /// Valid, but beyond a limit.
     Refused(&'static str),
 }
@@ -74,8 +74,13 @@ fn constant(value: String) -> Out<Node> {
 enum T {
     Name(String),
     Number(String),
-    Text { bytes: bool, text: String },
-    FormatStart { template: bool },
+    Text {
+        bytes: bool,
+        text: String,
+    },
+    FormatStart {
+        template: bool,
+    },
     FormatText(String),
     FormatEnd,
     Op(&'static str),
@@ -83,6 +88,8 @@ enum T {
     Indent,
     Dedent,
     End,
+    /// Where the text stops being tokens.
+    Broken,
 }
 
 #[derive(Clone)]
@@ -131,9 +138,12 @@ struct Lexer {
     src: Vec<char>,
     at: usize,
     tokens: Vec<Token>,
-    brackets: Vec<char>,
+    /// The open brackets and where they stand.
+    brackets: Vec<(char, usize)>,
     comments: Vec<(usize, usize)>,
     specs: usize,
+    /// Where the formatted literal being read began.
+    literal: usize,
 }
 
 impl Lexer {
@@ -179,7 +189,7 @@ impl Lexer {
             }
         }
         if !self.brackets.is_empty() {
-            return self.fail("a bracket was never closed");
+            return Ok(());
         }
         if self.tokens.last().is_some_and(|t| t.what != T::Newline) {
             self.push(T::Newline, self.at);
@@ -207,6 +217,7 @@ impl Lexer {
                     }
                     self.at += 1;
                 }
+                Some('\\') => return self.continuation(),
                 Some('#') => {
                     self.comment();
                     continue;
@@ -233,17 +244,26 @@ impl Lexer {
             self.push(T::Indent, self.at);
             return Ok(false);
         }
-        while wide < top(indents).0 {
+        let deeper = indents.iter().filter(|(outer, _)| *outer > wide).count();
+        if !indents.iter().any(|(outer, _)| *outer == wide) {
+            return self.fail("unindent does not match any outer indentation level");
+        }
+        for _ in 0..deeper {
             indents.pop();
             self.push(T::Dedent, self.at);
-        }
-        if wide != top(indents).0 {
-            return self.fail("unindent does not match any outer indentation level");
         }
         if narrow != top(indents).1 {
             return self.fail(uneven);
         }
         Ok(false)
+    }
+
+    /// A backslash that joins no line to the next.
+    fn continuation<X>(&self) -> Out<X> {
+        self.fail(match self.peek(1) {
+            Some('\n') => "unexpected end after a line continuation",
+            _ => "unexpected character after a line continuation",
+        })
     }
 
     fn comment(&mut self) {
@@ -262,7 +282,7 @@ impl Lexer {
                 '\n' if !self.brackets.is_empty() => self.at += 1,
                 '#' => self.comment(),
                 '\\' if self.peek(1) == Some('\n') && self.peek(2).is_some() => self.at += 2,
-                '\\' => return self.fail("unexpected character after line continuation"),
+                '\\' => return self.continuation(),
                 _ => break,
             }
         }
@@ -299,23 +319,24 @@ impl Lexer {
         if matches!(c, '"' | '\'') {
             return self.string(start, "");
         }
-        let Some(op) = OPERATORS.into_iter().find(|op| self.sees(op)) else {
-            return self.fail("invalid character");
+        // Python cuts these as tokens too, and no rule takes them.
+        const STRAY: [&str; 4] = ["$", "?", "`", "!"];
+        let Some(op) = OPERATORS.into_iter().chain(STRAY).find(|op| self.sees(op)) else {
+            return self.fail(&format!("invalid character {c:?}"));
         };
         match op {
             "(" | "[" | "{" => {
                 if self.brackets.len() >= MAX_BRACKETS {
                     return self.fail("too many nested parentheses");
                 }
-                self.brackets.push(c);
+                self.brackets.push((c, start));
             }
             ")" | "]" | "}" => {
-                let opened = self.brackets.pop();
-                if !matches!(
-                    (opened, c),
-                    (Some('('), ')') | (Some('['), ']') | (Some('{'), '}')
-                ) {
-                    return self.fail("closing bracket does not match an opening one");
+                let Some((opened, _)) = self.brackets.pop() else {
+                    return self.fail(&format!("unmatched '{c}'"));
+                };
+                if !matches!((opened, c), ('(', ')') | ('[', ']') | ('{', '}')) {
+                    return self.fail(&format!("'{c}' does not match '{opened}'"));
                 }
             }
             _ => {}
@@ -350,7 +371,7 @@ impl Lexer {
         if radix != 10 {
             self.at += 2;
             if !self.digits(radix) {
-                return self.fail("invalid number");
+                return self.fail(&format!("invalid number of radix {radix}"));
             }
         } else {
             self.digits(10);
@@ -378,21 +399,22 @@ impl Lexer {
             .iter()
             .filter(|c| **c != '_')
             .collect();
-        if self.peek(0).is_some_and(in_name)
+        let digits = text.trim_start_matches('0');
+        if whole && !imaginary && radix == 10 && !digits.is_empty() && digits.len() < text.len() {
+            return self.fail("leading zeros in a decimal number");
+        }
+        if self.peek(0).is_some_and(|c| c.is_ascii() && in_name(c))
             && !["and", "else", "for", "if", "in", "is", "or", "not"]
                 .iter()
                 .any(|word| self.sees(word))
         {
-            return self.fail("invalid number");
+            let kind = if imaginary { 0 } else { radix };
+            return self.fail(&format!("invalid number of radix {kind}"));
         }
         let value = if imaginary || !whole {
             let number: f64 = text.trim_end_matches(['j', 'J']).parse().unwrap_or(0.0);
             format!("{}{}", float_repr(number), if imaginary { "j" } else { "" })
         } else if radix == 10 {
-            let digits = text.trim_start_matches('0');
-            if !digits.is_empty() && digits.len() < text.len() {
-                return self.fail("leading zeros in a decimal number");
-            }
             if digits.len() > MAX_DIGITS {
                 return self.fail("the number has too many digits");
             }
@@ -417,9 +439,10 @@ impl Lexer {
         if marks.contains(['f', 't']) {
             let template = marks.contains('t');
             self.push(T::FormatStart { template }, start);
-            let specs = std::mem::take(&mut self.specs);
+            let outer = (std::mem::take(&mut self.specs), self.literal);
+            self.literal = start;
             self.format_text(quote, false)?;
-            self.specs = specs;
+            (self.specs, self.literal) = outer;
             let at = self.at;
             self.at += if triple { 3 } else { 1 };
             self.push(T::FormatEnd, at);
@@ -428,6 +451,7 @@ impl Lexer {
         let body = self.at;
         while !self.closes(quote) {
             match self.peek(0) {
+                None if triple => return self.unterminated(start),
                 None => return self.fail("unterminated string literal"),
                 Some('\n') if !triple => return self.fail("unterminated string literal"),
                 Some('\\') => self.at += 2,
@@ -439,6 +463,12 @@ impl Lexer {
         let bytes = quote.bytes;
         self.push(T::Text { bytes, text }, start);
         Ok(())
+    }
+
+    fn unterminated<X>(&self, start: usize) -> Out<X> {
+        let end = line_of(&self.src, self.src.len().saturating_sub(1));
+        let why = format!("unterminated triple-quoted string literal up to line {end}");
+        Err(syntax(&self.src, start, &why))
     }
 
     fn closes(&self, quote: Quote) -> bool {
@@ -454,6 +484,7 @@ impl Lexer {
             let closed = self.closes(quote);
             let c = self.peek(0);
             match c {
+                None if quote.triple => return self.unterminated(self.literal),
                 None => return self.fail("unterminated string literal"),
                 Some(_) if closed && spec => return self.fail("expecting '}'"),
                 Some('}') if !spec && self.peek(1) == Some('}') => {
@@ -625,10 +656,13 @@ fn plain(out: &mut String, c: char) {
     out.push(c);
 }
 
-fn syntax(src: &[char], at: usize, why: &str) -> Fault {
+fn line_of(src: &[char], at: usize) -> usize {
     let before = &src[..at.min(src.len())];
-    let line = 1 + before.iter().filter(|c| **c == '\n').count();
-    Fault::Syntax(format!("{why} (line {line})"))
+    1 + before.iter().filter(|c| **c == '\n').count()
+}
+
+fn syntax(src: &[char], at: usize, why: &str) -> Fault {
+    Fault::Syntax(why.to_owned(), line_of(src, at))
 }
 
 /// Digits of a power-of-two radix as decimal text.
@@ -682,21 +716,39 @@ pub fn parse(code: &str) -> Out<Node> {
         brackets: Vec::new(),
         comments: Vec::new(),
         specs: 0,
+        literal: 0,
     };
-    lexer.run()?;
+    let broken = match lexer.run() {
+        Err(Fault::Syntax(why, line)) => Some((why, line)),
+        Err(refused) => return Err(refused),
+        Ok(()) => None,
+    };
+    let unclosed = lexer.brackets.last().map(|(mark, at)| {
+        (
+            format!("'{mark}' was never closed"),
+            line_of(&lexer.src, *at),
+        )
+    });
+    if broken.is_some() || unclosed.is_some() {
+        lexer.push(T::Broken, lexer.at);
+    }
     let mut parser = Parser {
         src: lexer.src,
         comments: lexer.comments,
         tokens: lexer.tokens,
         at: 0,
         depth: 0,
+        furthest: Cell::new(0),
+        ended: (0, 0),
+        compared: usize::MAX,
     };
-    let mut body = Vec::new();
-    while parser.now() != &T::End {
-        parser.statement(&mut body)?;
+    match parser.module() {
+        Err(Fault::Syntax(why, line)) => Err(parser.explained(why, line, broken, unclosed)),
+        done => done,
     }
-    node("Module", body)
 }
+
+const GENERIC: &str = "invalid syntax";
 
 struct Parser {
     src: Vec<char>,
@@ -704,15 +756,136 @@ struct Parser {
     tokens: Vec<Token>,
     at: usize,
     depth: usize,
+    /// The last token looked at so far.
+    furthest: Cell<usize>,
+    /// Where the last operand of an expression that may end here began, and where it ended.
+    ended: (usize, usize),
+    /// Where the last expression began that could have been `name := value`.
+    compared: usize,
 }
 
 impl Parser {
+    fn module(&mut self) -> Out<Node> {
+        let mut body = Vec::new();
+        while self.now() != &T::End {
+            self.statement(&mut body)?;
+        }
+        node("Module", body)
+    }
+
+    fn line(&self, token: usize) -> usize {
+        line_of(&self.src, self.tokens[token.min(self.tokens.len() - 1)].at)
+    }
+
+    /// Which of several faults Python reports: broken text before broken grammar, and a bracket left open
+    /// before a fault on a later line. Two versions compare equal when both fail with the same report.
+    fn explained(
+        &mut self,
+        why: String,
+        line: usize,
+        broken: Option<(String, usize)>,
+        unclosed: Option<(String, usize)>,
+    ) -> Fault {
+        let last = self.furthest.get();
+        let mut reached = self.tokens[last].what.clone();
+        let (mut why, mut line) = (why, line);
+        if why == GENERIC {
+            line = self.line(last);
+            match reached {
+                T::Indent => return Fault::Syntax("unexpected indent".into(), line),
+                T::Dedent => return Fault::Syntax("unexpected unindent".into(), line),
+                T::Broken => {}
+                _ => {
+                    if let Some(better) = self.specific(last) {
+                        (why, line) = better;
+                    }
+                    // Looking for a better report can run into the broken text itself.
+                    reached = self.tokens[self.furthest.get()].what.clone();
+                }
+            }
+        }
+        // These Python reports only where the grammar gets to them.
+        let near = ["line continuation", "indentation"];
+        let broken = broken
+            .filter(|(why, _)| reached == T::Broken || !near.iter().any(|text| why.contains(text)));
+        let open = unclosed.filter(|(_, at)| reached == T::Broken || self.line(last) > *at);
+        match broken.or(open) {
+            Some((why, line)) => Fault::Syntax(why, line),
+            None => Fault::Syntax(why, line),
+        }
+    }
+
+    /// What Python says where an expression ended before `last` and that token cannot follow it.
+    fn specific(&mut self, last: usize) -> Option<(String, usize)> {
+        let (start, end) = self.ended;
+        if end != last || start == end {
+            return None;
+        }
+        let line = self.line(start);
+        let single = end == start + 1;
+        let read = |parser: &mut Self, from: usize, rule: fn(&mut Self) -> Out<Node>| {
+            parser.at = from;
+            rule(parser).is_ok().then_some(parser.at)
+        };
+        if self.tokens[last].what == T::Op("=") {
+            self.at = start;
+            let target = self.operators(5).ok()?;
+            let word = target.value.as_deref().unwrap_or_default();
+            let fits = self.at == last
+                && self.compared == start
+                && !matches!(target.kind, "List" | "Tuple" | "GeneratorExp")
+                && !(target.kind == "Constant" && matches!(word, "True" | "False" | "None"));
+            let next = read(self, last + 1, |p| p.operators(5))?;
+            let more = matches!(self.tokens[next].what, T::Op("=" | ":="));
+            let kind = target.kind;
+            return (fits && !more).then(|| (format!("'=' where '==' may be meant: {kind}"), line));
+        }
+        if let (true, T::Name(word)) = (single, &self.tokens[start].what) {
+            if matches!(word.as_str(), "print" | "exec") {
+                let why = format!("missing parentheses in call to '{word}'");
+                if read(self, last, |p| p.items(false)).is_some() {
+                    return Some((why, line));
+                }
+            }
+        }
+        if let T::Name(word) = &self.tokens[start].what {
+            let soft = matches!(word.as_str(), "match" | "case" | "type" | "_");
+            if soft
+                || matches!(
+                    self.tokens[start + 1].what,
+                    T::Text { .. } | T::FormatStart { .. }
+                )
+            {
+                return None;
+            }
+        }
+        // After a bare name Python tries the next one the same way, which can run into broken text.
+        let mut from = start;
+        while matches!(self.tokens[from].what, T::Name(_)) && from + 1 < self.tokens.len() {
+            match read(self, from + 1, |p| p.items(false)) {
+                Some(next) if next == from + 2 => from += 1,
+                _ => break,
+            }
+        }
+        let after = read(self, last, Self::expression)?;
+        let depth = self.tokens[..after]
+            .iter()
+            .fold(0, |depth, token| match token.what {
+                T::Op("(" | "[" | "{") => depth + 1,
+                T::Op(")" | "]" | "}") => depth - 1,
+                _ => depth,
+            });
+        (depth > 0).then(|| ("a comma may be missing".into(), line))
+    }
+
     fn fail<X>(&self, why: &str) -> Out<X> {
         Err(syntax(&self.src, self.token(0).at, why))
     }
     /// The last token is End, which nothing passes.
     fn token(&self, ahead: usize) -> &Token {
-        &self.tokens[(self.at + ahead).min(self.tokens.len() - 1)]
+        let at = (self.at + ahead).min(self.tokens.len() - 1);
+        self.furthest.set(self.furthest.get().max(at));
+        &self.tokens[at]
     }
     fn now(&self) -> &T {
         &self.token(0).what
@@ -752,26 +925,26 @@ impl Parser {
         if self.eat(op) {
             Ok(())
         } else {
-            self.fail(&format!("expected '{op}'"))
+            self.fail(GENERIC)
         }
     }
     fn want_word(&mut self, word: &str) -> Out<()> {
         if self.eat_word(word) {
             Ok(())
         } else {
-            self.fail(&format!("expected '{word}'"))
+            self.fail(GENERIC)
         }
     }
     fn name(&mut self) -> Out<String> {
         let Some(name) = self.name_at(0).map(str::to_owned) else {
-            return self.fail("invalid syntax");
+            return self.fail(GENERIC);
         };
         self.skip(1);
         Ok(name)
     }
     fn newline(&mut self) -> Out<()> {
         if self.now() != &T::Newline {
-            return self.fail("invalid syntax");
+            return self.fail(GENERIC);
         }
         self.skip(1);
         Ok(())
@@ -789,7 +962,16 @@ impl Parser {
 
     // statements
 
-    fn block(&mut self) -> Out<Vec<Node>> {
+    /// The colon and body of a statement whose first word is token `head`.
+    fn block(&mut self, head: usize) -> Out<Vec<Node>> {
+        let word = match &self.tokens[head].what {
+            T::Name(word) => word.clone(),
+            _ => String::new(),
+        };
+        let forced = matches!(word.as_str(), "def" | "else" | "try" | "finally");
+        if !self.is(":") && (forced || self.now() == &T::Newline) {
+            return self.fail("expected ':'");
+        }
         self.want(":")?;
         let mut body = Vec::new();
         if self.now() != &T::Newline {
@@ -798,7 +980,8 @@ impl Parser {
         }
         self.skip(1);
         if self.now() != &T::Indent {
-            return self.fail("expected an indented block");
+            let line = self.line(head);
+            return self.fail(&format!("no indented block after '{word}' on line {line}"));
         }
         self.skip(1);
         while self.now() != &T::Dedent {
@@ -810,7 +993,7 @@ impl Parser {
 
     fn otherwise(&mut self) -> Out<Vec<Node>> {
         if self.eat_word("else") {
-            self.block()
+            self.block(self.at - 1)
         } else {
             Ok(Vec::new())
         }
@@ -829,8 +1012,9 @@ impl Parser {
             }
             "while" => {
                 self.skip(1);
+                let head = self.at - 1;
                 let mut kids = vec![self.named()?];
-                kids.extend(self.block()?);
+                kids.extend(self.block(head)?);
                 kids.extend(self.otherwise()?);
                 node("While", kids)?
             }
@@ -848,7 +1032,7 @@ impl Parser {
                     self.skip(1);
                     self.with("AsyncWith")?
                 }
-                _ => return self.fail("invalid syntax"),
+                _ => return self.fail(GENERIC),
             },
             "match" => match self.match_block()? {
                 Some(made) => made,
@@ -870,8 +1054,9 @@ impl Parser {
     }
 
     fn if_rest(&mut self) -> Out<Node> {
+        let head = self.at - 1;
         let mut kids = vec![self.named()?];
-        kids.extend(self.block()?);
+        kids.extend(self.block(head)?);
         if self.eat_word("elif") {
             kids.push(self.deeper(Self::if_rest)?);
         } else {
@@ -882,10 +1067,11 @@ impl Parser {
 
     fn for_loop(&mut self, kind: &'static str) -> Out<Node> {
         self.skip(1);
+        let head = self.at - 1;
         let mut kids = vec![self.targets()?];
         self.want_word("in")?;
         kids.push(self.items(false)?);
-        kids.extend(self.block()?);
+        kids.extend(self.block(head)?);
         kids.extend(self.otherwise()?);
         node(kind, kids)
     }
@@ -900,7 +1086,7 @@ impl Parser {
                 self.with_items(false)?
             }
         };
-        kids.extend(self.block()?);
+        kids.extend(self.block(start - 1)?);
         node(kind, kids)
     }
 
@@ -929,9 +1115,10 @@ impl Parser {
 
     fn try_block(&mut self) -> Out<Node> {
         self.skip(1);
-        let mut kids = self.block()?;
+        let mut kids = self.block(self.at - 1)?;
         let (mut handlers, mut groups) = (0, 0);
         while self.eat_word("except") {
+            let head = self.at - 1;
             handlers += 1;
             let grouped = self.eat("*");
             groups += usize::from(grouped);
@@ -950,14 +1137,14 @@ impl Parser {
                     }
                 }
             }
-            handler.extend(self.block()?);
+            handler.extend(self.block(head)?);
             kids.push(node("ExceptHandler", handler)?);
         }
         if handlers > 0 {
             kids.extend(self.otherwise()?);
         }
         if self.eat_word("finally") {
-            kids.extend(self.block()?);
+            kids.extend(self.block(self.at - 1)?);
         } else if handlers == 0 {
             return self.fail("expected 'except' or 'finally' block");
         }
@@ -973,6 +1160,7 @@ impl Parser {
             decorators.push(self.named()?);
             self.newline()?;
         }
+        let head = self.at;
         if self.eat_word("class") {
             let name = self.name()?;
             let types = self.type_params()?;
@@ -981,24 +1169,35 @@ impl Parser {
             } else {
                 Vec::new()
             };
-            kids.extend(self.block()?);
+            kids.extend(self.block(head)?);
             kids.extend(decorators);
             kids.extend(types);
             return valued("ClassDef", Some(name), kids);
         }
         let waits = self.eat_word("async");
+        let head = self.at;
         self.want_word("def")?;
         let name = self.name()?;
         let types = self.type_params()?;
-        self.want("(")?;
+        if !self.is("(") {
+            return self.fail("expected '('");
+        }
+        self.skip(1);
         let mut kids = vec![self.params(true)?];
         self.want(")")?;
+        let arrow = self.at;
         let returns = if self.eat("->") {
-            Some(self.expression()?)
+            match self.expression() {
+                Err(Fault::Syntax(..)) if self.tokens[self.furthest.get()].what != T::Broken => {
+                    self.at = arrow;
+                    return self.fail("expected ':'");
+                }
+                read => Some(read?),
+            }
         } else {
             None
         };
-        kids.extend(self.block()?);
+        kids.extend(self.block(head)?);
         kids.extend(decorators);
         kids.extend(returns);
         kids.extend(types);
@@ -1051,7 +1250,7 @@ impl Parser {
         while !self.is(")") && !self.is(":") {
             if self.eat("/") {
                 if starred || !first.is_empty() || plain.is_empty() {
-                    return self.fail("invalid syntax");
+                    return self.fail(GENERIC);
                 }
                 first = std::mem::take(&mut plain);
             } else if self.eat("*") {
@@ -1248,11 +1447,21 @@ impl Parser {
     }
 
     fn expression_statement(&mut self) -> Out<Node> {
+        let start = self.at;
         let mut first = self.value()?;
         let single = matches!(first.kind, "Name" | "Attribute" | "Subscript");
         if self.eat(":") {
             if !single {
-                return self.fail("only a single target can be annotated");
+                if first.kind == "Starred" || first.kind.starts_with("Yield") {
+                    self.at -= 1;
+                    return self.fail(GENERIC);
+                }
+                self.expression()?;
+                let why = match first.kind {
+                    "Tuple" | "List" => first.kind,
+                    _ => "illegal target",
+                };
+                return Err(Fault::Syntax(format!("annotated: {why}"), self.line(start)));
             }
             self.set_context(&mut first, "Store")?;
             let mut kids = vec![first, self.expression()?];
@@ -1304,15 +1513,16 @@ impl Parser {
         self.skip(3);
         let mut kids = vec![subject];
         while self.eat_word("case") {
+            let head = self.at - 1;
             let mut case = vec![self.open_pattern()?];
             if self.eat_word("if") {
                 case.push(self.named()?);
             }
-            case.extend(self.block()?);
+            case.extend(self.block(head)?);
             kids.push(node("match_case", case)?);
         }
         if self.now() != &T::Dedent {
-            return self.fail("invalid syntax");
+            return self.fail(GENERIC);
         }
         self.skip(1);
         node("Match", kids).map(Some)
@@ -1322,7 +1532,7 @@ impl Parser {
         let first = self.starred_pattern()?;
         if !self.is(",") {
             if first.kind == "MatchStar" {
-                return self.fail("invalid syntax");
+                return self.fail(GENERIC);
             }
             return Ok(first);
         }
@@ -1387,7 +1597,7 @@ impl Parser {
                     return Ok(kids.remove(0));
                 }
                 if kids.len() == 1 && !comma {
-                    return self.fail("invalid syntax");
+                    return self.fail(GENERIC);
                 }
                 node("MatchSequence", kids)
             }
@@ -1397,7 +1607,7 @@ impl Parser {
                 node("MatchSequence", kids)
             }
             T::Op("{") => self.mapping_pattern(),
-            _ => self.fail("invalid syntax"),
+            _ => self.fail(GENERIC),
         }
     }
 
@@ -1464,7 +1674,7 @@ impl Parser {
                 _ => {
                     let key = self.pattern_name()?;
                     if key.kind == "Name" {
-                        return self.fail("invalid syntax");
+                        return self.fail(GENERIC);
                     }
                     key
                 }
@@ -1483,7 +1693,7 @@ impl Parser {
     fn literal_number(&mut self) -> Out<Node> {
         let negative = self.eat("-");
         let T::Number(real) = self.now().clone() else {
-            return self.fail("invalid syntax");
+            return self.fail(GENERIC);
         };
         self.skip(1);
         let complex = real.ends_with('j');
@@ -1608,6 +1818,7 @@ impl Parser {
 
     fn named(&mut self) -> Out<Node> {
         if self.name_at(0).is_none() || !self.op_at(1, ":=") {
+            self.compared = self.at;
             return self.expression();
         }
         let mut target = placed("Name", Some(self.name()?), Vec::new())?;
@@ -1617,6 +1828,7 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Out<Node> {
+        let start = self.at;
         if self.eat_word("lambda") {
             let params = self.params(false)?;
             self.want(":")?;
@@ -1624,10 +1836,15 @@ impl Parser {
             return node("Lambda", vec![params, body]);
         }
         let body = self.operators(1)?;
+        self.ended = (start, self.at);
         if !self.eat_word("if") {
             return Ok(body);
         }
         let test = self.operators(1)?;
+        if !self.is_word("else") && !self.is(":") {
+            let why = "expected 'else' after 'if' expression".to_owned();
+            return Err(Fault::Syntax(why, self.line(start)));
+        }
         self.want_word("else")?;
         let otherwise = self.deeper(Self::expression)?;
         node("IfExp", vec![test, body, otherwise])
@@ -1745,7 +1962,12 @@ impl Parser {
                 }
                 kids.push(placed("Starred", None, vec![self.expression()?])?);
             } else {
+                let start = self.at;
                 let value = self.named()?;
+                if self.is("=") {
+                    let why = "an argument cannot contain an assignment".to_owned();
+                    return Err(Fault::Syntax(why, self.line(start)));
+                }
                 if !keywords.is_empty() {
                     return self.fail("positional argument follows keyword argument");
                 }
@@ -1790,7 +2012,7 @@ impl Parser {
                 return Ok(first);
             }
             if matches!(first.kind, "Starred" | "NamedExpr") {
-                return self.fail("invalid syntax");
+                return self.fail(GENERIC);
             }
             kids.push(first);
         }
@@ -1817,7 +2039,10 @@ impl Parser {
             self.eat_word("async");
             self.skip(1);
             let mut parts = vec![self.targets()?];
-            self.want_word("in")?;
+            if !self.is_word("in") {
+                return self.fail("'in' expected after for-loop variables");
+            }
+            self.skip(1);
             parts.push(self.operators(1)?);
             while self.eat_word("if") {
                 parts.push(self.operators(1)?);
@@ -1860,7 +2085,7 @@ impl Parser {
                 placed("List", None, kids)
             }
             T::Op("{") => self.braces(),
-            _ => self.fail("invalid syntax"),
+            _ => self.fail(GENERIC),
         }
     }
 
@@ -1906,7 +2131,7 @@ impl Parser {
                     };
                 }
                 if matches!(first.kind, "Starred" | "NamedExpr") {
-                    return self.fail("invalid syntax");
+                    return self.fail(GENERIC);
                 }
                 self.want(":")?;
                 let value = self.expression()?;
@@ -2098,7 +2323,7 @@ mod tests {
             let mut rows = Vec::new();
             match parse(code) {
                 Ok(tree) => tree.list(1, &mut rows),
-                Err(Fault::Syntax(why)) => panic!("{why}: {code}"),
+                Err(Fault::Syntax(why, _)) => panic!("{why}: {code}"),
                 Err(Fault::Refused(why)) => panic!("{why}: {code}"),
             }
             let got: Vec<String> = rows.into_iter().map(|(depth, row)| format!("{depth}{row}")).collect();
@@ -2121,7 +2346,12 @@ mod tests {
 
     #[test]
     fn what_python_rejects_is_a_syntax_error() {
-        let brackets = format!("{}a{}", "(".repeat(201), ")".repeat(201));
+        // The parser runs on a thread of its own for the room this takes.
+        let nested = format!("{}a{}", "(".repeat(201), ")".repeat(201));
+        assert!(matches!(
+            crate::ast_diff::python_rows(&nested),
+            Ok(rows) if rows.len() == 1
+        ));
         for code in [
             "x = (",
             "a)",
@@ -2157,14 +2387,51 @@ mod tests {
             "print x",
             "else = 1",
             "\\\n",
-            &brackets,
         ] {
-            assert!(matches!(parse(code), Err(Fault::Syntax(_))), "{code}");
+            assert!(matches!(parse(code), Err(Fault::Syntax(..))), "{code}");
         }
         let line = |code| match parse(code) {
-            Err(Fault::Syntax(why)) => why,
-            _ => String::new(),
+            Err(Fault::Syntax(_, line)) => line,
+            _ => 0,
         };
-        assert!(line("a\nb\nc = = d").ends_with("(line 3)"));
+        assert_eq!(line("a\nb\nc = = d"), 3);
+    }
+
+    /// Two broken versions compare equal when Python gives both the same report, so what the reports tell
+    /// apart must match, not their words.
+    #[test]
+    fn faults_are_told_apart_as_python_tells_them() {
+        let fault = |code: &str| match parse(code) {
+            Err(Fault::Syntax(why, line)) => (why, line),
+            _ => panic!("{code} is valid"),
+        };
+        for (one, other) in [
+            ("x y", "print = = 2"),
+            ("a $ b", "a ? b"),
+            ("  x", "    y = 1"),
+            ("if a:\n    b\n  c d", "if a:\n  b\n e"),
+            ("'''a", "'''a\n"),
+            ("'k': 1,", "2: 3"),
+            ("a, b: int", "(c, d): int"),
+            ("f(a b)", "[1 2, 3]"),
+            ("if x\n  y", "while z\n"),
+        ] {
+            assert_eq!(fault(one), fault(other), "{one} / {other}");
+        }
+        for (one, other) in [
+            ("x y", "\nx y"),
+            ("x y", "print y"),
+            ("x y", "(x y)"),
+            ("a b", "a b c \\ d"),
+            ("a)", "a]"),
+            ("f(a, (", "g(["),
+            ("if a:\nb", "while a:\nb"),
+            ("'''a", "'''a\n\n"),
+            ("if a = 1: b", "if a.b = 1: b"),
+            ("0x", "0b"),
+            ("\u{20ac}", "\u{a3}"),
+        ] {
+            assert_ne!(fault(one), fault(other), "{one} / {other}");
+        }
     }
 }

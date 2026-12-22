@@ -81,6 +81,13 @@ fn digits(text: &str) -> Option<String> {
         .then(|| text.replace('_', ""))
 }
 
+/// `c.isalpha()`
+pub fn is_alpha(c: char) -> bool {
+    static LETTER: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^\p{L}$").expect("a fixed pattern"));
+    c.is_ascii_alphabetic() || (!c.is_ascii() && LETTER.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
 /// `repr(text)`
 pub fn repr_str(text: &str) -> String {
     let mark = if text.contains('\'') && !text.contains('"') {
