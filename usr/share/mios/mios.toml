@@ -78,6 +78,7 @@ unconfined = [
 # counterpart of [security.privileged_quadlets].root.
 root = [
   "k3s.service",
+  "mios-keys.service",
   "mios-k3s-init.service",
   "mios-libvirtd-setup.service",
   "mios-ha-bootstrap.service",
@@ -90,6 +91,7 @@ root = [
   "mios-registry-config.service",
   "mios-sigpolicy-firstboot.service",
   "mios-userdb-render.service",
+  "mios-sign-in-helper@.service",
   "mios-stateful-backup-pgvector.service",
   "mios-stateful-backup-forge.service",
 ]
@@ -237,6 +239,7 @@ legacy_root = [
 "mios-registry-config.service" = "Writes the registry mirror and pull-retry drop-ins under /etc/containers, the root-owned configuration every container engine on the host reads."
 "mios-sigpolicy-firstboot.service" = "Runs bootc switch --enforce-container-sigpolicy once on the booted image; bootc changes the deployment only as root."
 "mios-userdb-render.service" = "Writes the systemd-userdb records in /etc/userdb that the name service trusts as system accounts; any other owner of that directory could mint an account."
+"mios-sign-in-helper@.service" = "ADR-0033: answers a lock screen or VNC server that runs as the person; it reads PAM's root-only TOTP code file and reaches the Portal's root-only sign-in socket, both root's alone. One answer per connection, only for the caller's own account (SO_PEERCRED) and only after that account's right password; no network, ProtectSystem=strict, capabilities bounded to CAP_DAC_READ_SEARCH. Its socket ships disabled."
 "mios-diff-snapshot.service" = "Reads root-only files under /etc/mios and the root-owned git tree at / during shutdown; it keeps only CAP_DAC_READ_SEARCH and writes only under /var/lib/mios."
 "k3s.service" = "Kubelet and embedded etcd mount volumes, create network namespaces and manage cgroups; cannot run unprivileged."
 "mios-stateful-backup-pgvector.service" = "Archives the root-owned pgvector dump directory and prunes the root-owned snapshot store under /var/lib/mios; an unprivileged account cannot read either."
@@ -249,6 +252,7 @@ legacy_root = [
 "mios-ceph-bootstrap.service" = "Runs cephadm/ceph bootstrap: creates monitors and OSDs on raw block devices and manages containers as root."
 "mios-freeipa-enroll.service" = "Runs ipa-client-install, which rewrites sssd, krb5 and PAM configuration and the host keytab."
 "mios-hermes-worker.service" = "Agent worker that execs operator-requested system commands under the broker; legacy, pending migration to a confined unit."
+"mios-keys.service" = "Locks sessions through logind LockSessions and powers the machine off, and signs presence records with the SSH host key; all three are root-only. USBGuard is asked as the mios-keys group, which may only list and listen."
 "mios-gdm-remote.service" = "GDM authenticates through PAM and starts the greeter and each user session as root, as the stock gdm.service does."
 
 # [security.sandbox_baseline] -- deny-by-default Service directives baked into every long-running
@@ -505,6 +509,42 @@ PrivateTmp = "yes"
 NoNewPrivileges = "yes"
 
 [units."mios-storage-link.service".Install]
+WantedBy = "multi-user.target"
+
+[units."mios-keys.service".Unit]
+comment = "# AI-hint: The trusted USB key watch: locks every screen when the last key leaves, powers off after the grace time, runs the 48-hour mesh rule. Preset-disabled and [security.keys].mode = \"off\" by default.\n# AI-related: /usr/libexec/mios/mios-keys, /etc/usbguard/IPCAccessControl.d/:mios-keys, usr/share/mios/quickshell/KeyWarning.qml"
+Description = "'MiOS' trusted USB key watch"
+# USBGuard is not ordered here: until it answers, the watch only says that it cannot see USB devices.
+After = ["tailscaled.service", "systemd-logind.service", "network-online.target"]
+
+[units."mios-keys.service".Service]
+Type = "simple"
+# Root: logind's LockSessions, poweroff and the SSH host key. USBGuard is asked as the mios-keys group (list, listen).
+ExecStart = "/usr/libexec/mios/mios-keys watch"
+ExecStopPost = "/usr/libexec/mios/mios-keys stopped"
+Restart = "on-failure"
+RestartSec = 10
+StateDirectory = "mios/key-presence"
+StateDirectoryMode = "0755"
+RuntimeDirectory = "mios-keys"
+RuntimeDirectoryMode = "0755"
+RuntimeDirectoryPreserve = "yes"
+ProtectSystem = "full"
+ProtectHome = "read-only"
+PrivateTmp = "yes"
+NoNewPrivileges = "yes"
+ProtectKernelTunables = "yes"
+ProtectKernelModules = "yes"
+ProtectKernelLogs = "yes"
+ProtectControlGroups = "yes"
+ProtectClock = "yes"
+RestrictRealtime = "yes"
+RestrictSUIDSGID = "yes"
+LockPersonality = "yes"
+SystemCallArchitectures = "native"
+MemoryMax = "256M"
+
+[units."mios-keys.service".Install]
 WantedBy = "multi-user.target"
 
 [units."mios-k3s.service.d/40-boot-order.conf".Unit]
@@ -2771,6 +2811,15 @@ CREATE TABLE IF NOT EXISTS desktop_dock_pins (
     pins         text NOT NULL CHECK (octet_length(pins) <= 8385)
 );
 GRANT SELECT, INSERT, UPDATE ON desktop_dock_pins TO portal;
+-- ADR-0033 D2: one TOTP secret per person for all machines, kept here with the password hashes and copied to each
+-- machine's Portal store (`mios-credential apply second_factor`) only while [security.sign_in].mode is not "off". Every
+-- machine's root can read it, as it can read the hashes; it never goes into mios.toml.
+CREATE TABLE IF NOT EXISTS second_factor (
+    name   text PRIMARY KEY REFERENCES account (name) ON DELETE CASCADE ON UPDATE CASCADE,
+    secret text NOT NULL CHECK (secret ~ '^[A-Z2-7]{16,128}$'),
+    since  double precision NOT NULL
+);
+GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
 '''
 
 [shared_login.settings]   # postgresql.conf
@@ -5811,10 +5860,36 @@ paths = [
 # operator-set value, ttyd its own login, and none returns to a default. ssh keeps one managed
 # block of the login's authorized_keys equal to the operator tier's [auth].existing_ssh_key;
 # ssh_ca keeps [ssh.ca].ca_file equal to the vendor/host [ssh.ca].public_key (or removes it).
+# second_factor (ADR-0033 D2) copies the one code app per person from the shared login database into PAM's root-only
+# code files; it does nothing while [security.sign_in].mode is "off".
 [security.credential_apply]
-surfaces = ["portal", "forge", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust"]
+surfaces = ["portal", "forge", "ttyd", "owui", "shadow", "ssh", "ssh_ca", "ssh_host_trust", "second_factor"]
 retry_backoff_s     = 300   # a failed surface backs off, doubling to retry_backoff_max_s
 retry_backoff_max_s = 86400
+
+# [security.sign_in] -- ADR-0033 D2/D3: a sign-in needs the password AND a second factor: the FIDO2 key touched on this
+# machine, a code of the owner's authenticator app, or the owner's yes on another MiOS screen (ApprovalPrompt.qml).
+# Vendor and host tiers only (no user tier, no Portal save): `mios-credential sign-in render` builds the PAM substack
+# mios-second-factor and points the listed services' stacks (greetd, login, hyprlock, cockpit, mios-rdp, wayvnc,
+# mios-remote-login) at it, and the Portal asks the same for "portal". mode: "off" (vendor default) leaves every stack as
+# it is and the Portal asks the password alone; "dry-run" asks for the second factor, lets in anyway and logs "this
+# sign-in would have been refused"; "on" refuses. Only the owner switches a machine on, one machine at a time, with an
+# SSH session open, after `systemctl enable --now mios-sign-in.socket mios-sign-in-helper.socket` and a restart of
+# mios-agent-pipe.service (both sockets ship disabled). "on" also needs pam_u2f / pam_google_authenticator and
+# pam_mios_approve.so (usr/lib/mios/pam/pam_mios_approve.c) installed, and hyprlock's placeholder_text = $PAMPROMPT so
+# its code question shows. system-auth, password-auth, sudo and sshd never change; SSH keeps public keys only
+# (ssh_password = true is refused until it is built).
+[security.sign_in]
+mode       = "off"               # off | dry-run | on, per machine, host tier
+services   = ["login", "greetd", "hyprlock", "cockpit", "mios-rdp", "wayvnc", "mios-remote-login", "portal"]
+methods    = ["fido2", "totp", "approval"]
+ssh_password = false
+approval_timeout_s = 60          # how long a sign-in waits for a yes on another screen
+approval_max_pending = 3         # waiting requests per source
+approval_without_number = true   # RDP/VNC clients show no text: ask the other screens without a number
+notify_connections = true        # remote connections show on the owner's other screens (while mode is not "off")
+totp = { digits = 6, period_s = 30, window = 1 }
+fido2 = { origin = "pam://mios", user_presence = true, pin = false }
 
 # [security.operator_tier] -- the ONLY keys root code (mios-credential apply,
 # mios-tailscale-sync, mios-vpn-killswitch) takes from the operator's user tier, a
@@ -6091,6 +6166,39 @@ forwarders = ["tailscaled.service", "mios-ai-legacy-forward.service"]
 # How it works, and how to add a machine: usr/share/doc/mios/guides/security.md, "USBGuard". A list older than max_age_s is refused.
 machines  = ["mios-b550", "mios-x870e"]
 max_age_s = 3600
+
+[security.keys]
+# Trusted USB keys and the 48-hour mesh rule (/usr/libexec/mios/mios-keys, mios-keys.service).
+# Removing the last key locks every screen at once and powers the machine off after removal_grace_min; when no
+# machine has seen a key for mesh_absence_h, every machine powers off. Countdowns run on the boot clock.
+# OFF by default: mios-keys.service is preset-disabled too. To try it: `mios-keys enrol fido2|stick`, set
+# mode = "dry-run" in the host tier, then `systemctl enable --now mios-keys.service`. Dry run locks and powers off nothing.
+mode     = "off"                 # off | dry-run | on, per machine, host tier
+presence = ["fido2", "stick"]    # which enrolled keys count as "a key is here"
+machines = []                    # like [security.usb_approvals].machines: whose signed records count
+witness  = true                  # false on a Windows host running MiOS in WSL: a key Windows sees does not reset the count
+removal_grace_min   = 15
+mesh_absence_h      = 48
+warn_before_min     = [1440, 720, 360, 60, 10]
+boot_grace_min      = 30
+postpone_h          = 24
+exchange_interval_s = 60
+max_record_age_s    = 600
+# A removed key locks only screens a person can sit at: sessions of these logind types (a desktop on a seat) or PAM
+# services (greetd starts only desktops, also as type "tty" when nothing names the type, as an autologin; a remote
+# desktop of its own). A screen that does not lock is ended. Console, Cockpit, SSH and a remote desktop that is
+# already locked are left as they are until the shutdown.
+screen_types    = ["wayland", "x11", "mir"]
+screen_services = ["greetd", "mios-remote-login"]
+# The keys' exact USBGuard rules (id, serial, hash, label), written by `mios-keys enrol`: root:<the owner's own group>
+# 0640, so the serial and the hash are readable by the owner's login only. The rules reach the other machines through
+# [security.usb_approvals]; `mios-keys enrol --copy` reads this file of another machine as the owner's login.
+usb_rules_file  = "/etc/mios/keys/usb-rules.toml"
+
+[security.keys.fido2]
+# Host tier, written by `mios-keys enrol fido2`; not secrets (the presence credential's ID and public key).
+credential_id = ""
+public_key = ""
 
 [security.mcp_sandbox]
 enable = false
@@ -9093,6 +9201,18 @@ BTN_EAST = "close"                   # hide the keyboard; A clicks again (the te
 BTN_WEST = "backspace"
 BTN_NORTH = "space"
 
+# A controller's own touchpad (DualSense, DualShock 4). Kabu 2026-12-22: controller touch is never ignored; it gets
+# multi-touch and the same gestures as every touchpad. The desktop reads it like any touchpad and mios-inputd never
+# grabs it, except while Guide is held: these pads report at most two touches, so mios-inputd then replays the touchpad
+# on its virtual touchpad `mios-vctl-touchpad-<eventN>` with extra_fingers more fingers following the first one.
+# With 2: Guide + one finger = a 3-finger gesture, Guide + two fingers = a 4-finger gesture. A Guide press used this way
+# is no Guide tap. Releasing Guide lifts every replayed finger and gives the touchpad back.
+[keybindings.global.controller.touchpad]
+guide_mirror = true
+extra_fingers = 2                    # 1..=3 (the virtual touchpad has five slots)
+finger_spacing_mm = 10               # how far apart the added fingers sit
+width_mm = 52                        # the touchpad's width when its driver reports no resolution (hid-playstation)
+
 [routing]
 router_enable = true   # master switch; false = legacy full-surface behaviour
 # Context window mios-model-router advertises for every logical model on its /v1/models
@@ -11526,6 +11646,8 @@ backend        = "http://localhost:${MIOS_PORTS_HERMES}/v1"   # hermes-agent Ope
 backend_model  = "hermes-agent"               # the model id hermes-agent advertises
 enable         = true
 client_tools_passthrough = true
+client_grammar_max_bytes  = 16384   # all custom tool grammars in one request together; bigger ones cost seconds and gigabytes
+client_grammar_lexer_fuel = 20000   # work allowed per grammar step before it is refused
 tool_backend             = "http://localhost:${MIOS_PORTS_LLM_LIGHT}/v1"
 tool_backend_model       = "granite4.1:8b"
 ingress_key              = ""
@@ -12898,6 +13020,11 @@ scope       = "system"
 provided_by = ""
 binaries    = ["/usr/sbin/sshd"]
 wsl_port    = "ssh_wsl"                 # a Windows host forwards MiOS-DEV's sshd on the protocol port (its own OpenSSH holds [ports].ssh)
+# Under WSL mirrored networking the guest shares the Windows host's ports, where the host's own admin sshd holds
+# [ports].ssh. true: mios-wsl-sshd-ports (sshd.service ExecStartPre) starts the guest's sshd on its configured ports
+# minus [ports].ssh, plus wsl_port (podman's machine port stays). false (default): sshd keeps its configured ports.
+# NAT guests, Blades and bare metal never change.
+wsl_mirrored_drop_admin = false
 
 [remote.transports.ttyd]
 protocol    = "http"                    # loopback; the tailnet reaches it through [tailscale.serve.routes.ttyd_bash]
@@ -16824,6 +16951,7 @@ open_webui_tailnet = 8240     # Open WebUI's shared name on the tailnet: mios-ow
 # hermes-agent dashboard at port 9119 instead.
 code_server        = 8900     # code-server (VS Code in a browser; matches image default)
 devpod_agent       = 8910     # DevPod client agent transport port
+ide_ssh            = 8920     # ssh into the IDE container ([ide.ssh], off by default): the operator's user socket on loopback, keys only; [tailscale.serve.routes.ide_ssh] can publish it on the tailnet
 k3s_api            = 8450     # K3s Kubernetes API
 guacamole_web      = 8220     # mios-guacamole browser desktop
 ceph_dashboard     = 8460     # Ceph dashboard
@@ -16990,8 +17118,8 @@ doc     = "Search, crawl and scrape backends (the mios-webtools pod). LOOPBACK-o
 [ports.categories.devtools]
 base    = 8900
 stride  = 10
-members = ["code_server", "devpod_agent"]
-doc     = "Developer surfaces served to a browser."
+members = ["code_server", "devpod_agent", "ide_ssh"]
+doc     = "Developer surfaces: the IDE in a browser, the DevPod agent, and ssh into the IDE container for an editor app ([ide.ssh])."
 
 [ports.categories.sidecar]
 base    = 8560
@@ -17107,7 +17235,7 @@ non_addressable = [
   "k3s_api", "mcp", "model_router", "opencode_gateway", "oscontrol",
   "otelcol_otlp", "piper", "portal_tailnet", "pxe_hub_api", "radosgw", "rdp", "rdp_gnome", "redis", "registry", "registry_internal",
   "windows_rdp", "ssh_wsl",
-  "ssh", "ssh_ca", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
+  "ssh", "ssh_ca", "ide_ssh", "tailnet_https", "ttyd_bash", "ttyd_powershell", "whisper", "open_terminal",
   "sunshine_https", "sunshine", "sunshine_web", "sunshine_video", "sunshine_control", "sunshine_audio",
   "sunshine_rtsp", "steam_stream_udp", "steam_remote_play", "steam_stream_tcp",
   "vnc",
@@ -18312,6 +18440,13 @@ enabled = false
 proto = "tcp"
 upstream = "forge_ssh"
 
+# ssh into the IDE container ([ide.ssh]) at the host's MagicDNS name and [ports].ide_ssh, for an editor app's Remote-SSH.
+# Its loopback listener takes the operator's own ssh keys only. Off with [ide.ssh] until the operator turns both on.
+[tailscale.serve.routes.ide_ssh]
+enabled = false
+proto = "tcp"
+upstream = "ide_ssh"
+
 # The IDE ([ide]) on the host's own MagicDNS name, behind the MiOS sign-in (administrators only). svc:code-server
 # carries it on the shared name, one machine at a time ([tailscale.services].order).
 [tailscale.serve.routes.code_server]
@@ -18684,6 +18819,11 @@ backend = "systemd-cryptenroll"
 recovery = true
 # A TPM2 PCR policy binds to ONE host, so a portable MiOS-Field drive also needs a
 # second (fido2) token. ADR-0016 D13.1. Not consumed by the enroll tool yet.
+# In-place encryption of an existing data disk (usr/libexec/mios/mios-disk-encrypt), run by hand
+# only: no unit starts it. `plan` and `backup-check` only read; `apply` is refused while this is
+# false, and then still needs a verified backup on other media and the owner typing the disk's name.
+in_place_apply   = false
+backup_max_age_h = 24       # apply needs a backup-check receipt younger than this many hours
 
 [greenboot]
 critical_services = ["agent-pipe", "llm-light", "pgvector", "hermes"]
@@ -22284,9 +22424,9 @@ desc = "Perform window operations: op='focus' (bring to front), 'move-region' (s
 tier = "core"
 permission = "write"
 cmd = "mios-window {op} {title}"
-cmd_positioned = "mios-window {op} '{title}' {position}"
-cmd_pixel = "mios-window {op} '{title}' {x} {y}"
-cmd_resize = "mios-window {op} '{title}' {width} {height}"
+cmd_positioned = "mios-window {op} {title} {position}"
+cmd_pixel = "mios-window {op} {title} {x} {y}"
+cmd_resize = "mios-window {op} {title} {width} {height}"
   [verbs.window_op.params.op]
   type = "string"
   enum = ["focus", "move-region", "move-pixel", "resize", "min", "max", "restore", "close"]
@@ -24504,6 +24644,7 @@ seat_side = [
   "mios-gdm-remote",            # on-demand remote-login GDM started by mios-rdp gnome
   "mios-selkies",               # a-la-carte NVENC desktop stream of the seat's own session ([remote.selkies])
   "mios-llm-igpu",              # in-VM iGPU lane on the guest's own render node ([llamacpp.igpu])
+  "mios-keys",                  # trusted USB keys: screens lock, the 48-hour rule; preset off until a key is enrolled ([security.keys])
 ]
 
 # ---- Workload mobility. Rationale: ADR-0017.
@@ -25488,6 +25629,20 @@ memory_high     = "30%"
 memory_max      = "40%"
 cpu_weight      = 50              # below the default 100 every lane runs at
 io_weight       = 50
+
+# ssh into the IDE container, so an editor app on another device opens the IDE's own environment (its tools, /workspaces
+# and the MiOS tree it mounts) the way it opens a machine: VS Code's Remote-SSH and VSCodium's Open Remote - SSH take
+# only a host, user and port, so the container answers ssh itself. The operator's user socket mios-ide-ssh.socket
+# listens on [network].loopback at [ports].ide_ssh ([tailscale.serve.routes.ide_ssh] can publish it on the tailnet);
+# every connection starts sshd in inetd mode inside the running IDE container (`podman exec -i`, as the operator, no
+# root): keys only, the keys of the operator's ~/.ssh/authorized_keys on the host (copied at each connection), no
+# password, no PAM, nothing from /etc/ssh. OFF by default (a new sign-in path): set enabled = true AND
+# `systemctl --user enable --now mios-ide-ssh.socket` (the user preset ships it disabled).
+# Consumers: /usr/libexec/mios/mios-ide-ssh, usr/lib/systemd/user/mios-ide-ssh.socket, mios-ide-ssh@.service.
+[ide.ssh]
+enabled   = false
+state_dir = "${MIOS_PATHS_VAR_IDE_DIR}/ssh"   # the container's ssh host key (made once) and the copied keys; inside [paths].var_ide_dir, which the IDE mounts at the same path
+sshd      = "/usr/sbin/sshd"                  # inside the IDE image (openssh-server, [packages.critical])
 
 [dotfiles.devcontainer]
 forward_port_keys  = ["code_server", "agent_pipe", "llm_light", "pgvector"]
@@ -29209,6 +29364,7 @@ unit = [
     "tests/test-portal-settings.py",
     "tests/test-portal-terminal-init.py",
     "tests/test-credential-ssot.py",
+    "tests/test-sign-in-pam.py",
     "tests/test-build-github-secret.py",
     "tests/test-windows-credential-pure-render.py",
     "tests/test-windows-login-credential.py",
@@ -31240,6 +31396,30 @@ Unit = "mios-portal-sessions.service"
 [user_units."mios-portal-sessions.timer".Install]
 WantedBy = "timers.target"
 
+[user_units."mios-ide-ssh.socket".Unit]
+comment = "# AI-hint: Where an editor app reaches the IDE container over ssh ([ide.ssh], off by default): loopback at [ports].ide_ssh, published on the tailnet only by [tailscale.serve.routes.ide_ssh]. Every connection starts mios-ide-ssh@.service, which runs sshd in inetd mode inside the IDE container as the operator.\n# AI-related: /usr/libexec/mios/mios-ide-ssh, /usr/lib/systemd/user/mios-ide-ssh@.service, /usr/share/mios/mios.toml"
+Description = "MiOS IDE container over ssh (keys only)"
+comment2 = "# The owner's login (UID 1000) runs the IDE; one listener per machine."
+ConditionUser = "1000"
+[user_units."mios-ide-ssh.socket".Socket]
+ListenStream = "${MIOS_NETWORK_LOOPBACK:-127.0.0.1}:${MIOS_PORTS_IDE_SSH:-8920}"
+Accept = "yes"
+MaxConnections = "16"
+[user_units."mios-ide-ssh.socket".Install]
+WantedBy = "sockets.target"
+
+[user_units."mios-ide-ssh@.service".Unit]
+comment = "# AI-hint: One ssh connection to the IDE container ([ide.ssh]): mios-ide-ssh serve runs sshd in inetd mode inside the running mios-ide container on this connection, as the operator, keys only.\n# AI-related: /usr/libexec/mios/mios-ide-ssh, /usr/lib/systemd/user/mios-ide-ssh.socket, /usr/share/mios/mios.toml"
+Description = "MiOS IDE container over ssh: one connection"
+CollectMode = "inactive-or-failed"
+[user_units."mios-ide-ssh@.service".Service]
+Type = "exec"
+ExecStart = "/usr/bin/python3 /usr/libexec/mios/mios-ide-ssh serve"
+StandardInput = "socket"
+StandardOutput = "socket"
+StandardError = "journal"
+NoNewPrivileges = "yes"
+
 [user_units."mios-shell.service".Unit]
 Description = "MiOS Quickshell desktop surfaces"
 PartOf = "mios-desktop.target"
@@ -31985,6 +32165,68 @@ Service = 'mios-agent-pipe.service'
 
 [units."mios-agent-pipe.socket".Install]
 WantedBy = 'sockets.target'
+
+# ADR-0033: the Portal's root-only sign-in socket, and the small root helper for sign-ins that run as the person. Both
+# ship disabled ([security.sign_in].mode = "off"); the owner enables them before switching a machine to dry-run or on.
+[units."mios-sign-in.socket".Unit]
+comment = "# AI-hint: ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here and `mios-credential apply second_factor` asks the Portal to copy the code apps; only root can connect, and the module refuses a socket or folder anyone else could have made. Disabled by default; mios-agent-pipe.service takes it at its next start once enabled.\n# AI-related: usr/lib/mios/agent-pipe/mios_pipe/approvals.py, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py, usr/lib/systemd/system/mios-agent-pipe.service"
+Description = "'MiOS' sign-in approvals (root only)"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+
+[units."mios-sign-in.socket".Socket]
+ListenStream = "/run/mios-sign-in/sign-in.sock"
+SocketUser = "root"
+SocketGroup = "root"
+SocketMode = "0600"
+DirectoryMode = "0700"
+Service = "mios-agent-pipe.service"
+
+[units."mios-sign-in.socket".Install]
+WantedBy = "sockets.target"
+
+[units."mios-sign-in-helper.socket".Unit]
+comment = "# AI-hint: ADR-0033: the root helper's socket for sign-ins that run as the person (hyprlock, wayvnc). Everybody may connect; mios-sign-in-helper answers each caller only for its own account and only with its right password. The folder is root's, so nobody else can put a socket there. Disabled by default.\n# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper@.service, usr/lib/mios/pam/pam_mios_approve.c, usr/lib/mios/mios_sign_in.py"
+Description = "'MiOS' sign-in helper for lock screens and VNC"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+
+[units."mios-sign-in-helper.socket".Socket]
+ListenStream = "/run/mios-sign-in-person/helper.sock"
+SocketUser = "root"
+SocketGroup = "root"
+SocketMode = "0666"
+DirectoryMode = "0755"
+Accept = "yes"
+MaxConnections = "16"
+MaxConnectionsPerSource = "4"
+
+[units."mios-sign-in-helper.socket".Install]
+WantedBy = "sockets.target"
+
+[units."mios-sign-in-helper@.service".Unit]
+comment = "# AI-hint: ADR-0033: one answer of the sign-in helper per connection (Accept=yes): a code or an approval for the caller's own account. Root, because PAM's code file and the Portal's socket are root's alone; it writes only its own state folder.\n# AI-related: usr/libexec/mios/mios-sign-in-helper, usr/lib/systemd/system/mios-sign-in-helper.socket"
+Description = "'MiOS' sign-in helper (one answer)"
+Documentation = "file:///usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+CollectMode = "inactive-or-failed"
+
+[units."mios-sign-in-helper@.service".Service]
+Type = "oneshot"
+ExecStart = "/usr/libexec/mios/mios-sign-in-helper"
+StandardInput = "socket"
+StandardOutput = "journal"
+StandardError = "journal"
+User = "root"
+StateDirectory = "mios/sign-in-helper"
+StateDirectoryMode = "0700"
+RuntimeMaxSec = "900"
+NoNewPrivileges = "yes"
+PrivateTmp = "yes"
+PrivateNetwork = "yes"
+ProtectSystem = "strict"
+ProtectHome = "yes"
+ProtectKernelTunables = "yes"
+ProtectControlGroups = "yes"
+RestrictAddressFamilies = "AF_UNIX"
+CapabilityBoundingSet = "CAP_DAC_READ_SEARCH"
 
 # The IDE's port. A socket of its own: if something else holds the port, only the IDE is missing and not the Portal.
 [units."mios-ide-web.socket".Unit]
@@ -36289,9 +36531,13 @@ comment = "# AI-hint: Configuration profile for disable-sshd-keygen-if-cloud-ini
 ConditionPathExists = '!/run/systemd/generator.early/multi-user.target.wants/cloud-init.target'
 
 [units."sshd.service.d/10-mios-wsl2.conf".Unit]
-comment = '# AI-hint: Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality.'
+comment = '# AI-hint: Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality. Under WSL mirrored networking with [remote.transports.ssh].wsl_mirrored_drop_admin (off by default), mios-wsl-sshd-ports drops [ports].ssh from the ports of sshd (it keeps [ports].ssh_wsl and the podman machine port), since the Windows admin sshd holds [ports].ssh; otherwise it adds nothing.'
 ConditionVirtualization = '|!wsl'
 ConditionPathExists = '|/etc/ssh/sshd_config.d/99-podman-sshd.conf'
+[units."sshd.service.d/10-mios-wsl2.conf".Service]
+ExecStartPre = "-/usr/libexec/mios/mios-wsl-sshd-ports"
+EnvironmentFile = "-/run/mios/sshd-wsl.env"
+ExecStart = ["", "/usr/sbin/sshd -D $OPTIONS $MIOS_SSHD_PORTS"]
 
 [units."subagent.slice".Unit]
 comment = "# AI-hint: MiOS Subagent Worker Slice with active ManagedOOMMemoryPressure=kill policy (task_764).\n# AI-related: etc/systemd/oomd.conf, usr/libexec/mios/kernel/oomd_psi.py, tests/test-systemd-oomd-psi.sh\n\n"
@@ -38434,6 +38680,15 @@ enable = true
 [units."mios-self-heal.service"]
 enable = true
 
+[units."mios-sign-in.socket"]
+enable = false
+preset_comment = '''
+# ADR-0033 sign-in second factor: off until the owner switches [security.sign_in].mode on a machine.
+'''
+
+[units."mios-sign-in-helper.socket"]
+enable = false
+
 [units."mios-ssh-ca.service"]
 enable = true
 preset_comment = '''
@@ -38681,6 +38936,13 @@ enable = true
 
 [units."mios-usb-approvals.service"]
 enable = false
+
+[units."mios-keys.service"]
+enable = false
+preset_comment = '''
+# mios-keys (trusted USB key watch) ships off: enable it per machine after
+# `mios-keys enrol` and setting [security.keys].mode in the host tier.
+'''
 
 [units."mios-tailscale-sync.service"]
 enable = false
@@ -39181,6 +39443,7 @@ order = [
   "mios-mesh-lanes.service",
   "mios-usb-approvals.timer",
   "mios-usb-approvals.service",
+  "mios-keys.service",
   "mios-tailscale-sync.service",
   "mios-agent-share-config.service",
   "mios-operator-identity.service",
@@ -39240,6 +39503,14 @@ order = [
 [units."mios-wsl-theme-bridge.service"]
 enable = true
 scope = "user"
+
+[units."mios-ide-ssh.socket"]
+enable = false
+scope = "user"
+preset_comment = '''
+# ssh into the IDE container ([ide.ssh]): a new sign-in path, off by default.
+# The operator turns on [ide.ssh].enabled, then enables this socket.
+'''
 
 [units."mios-inputd.service"]
 enable = true
@@ -39390,6 +39661,8 @@ order = [
   "mios-workspace-dispatch.service",
   "mios-workspace-peer.service",
   "mios-portal-sessions.timer",
+  "|",
+  "mios-ide-ssh.socket",
 ]
 # AI-hint: opt-in booted devcontainer profile (task 3579); the default devcontainer is unchanged.
 # Selected with `devcontainer up --config .devcontainer/booted/devcontainer.json`: runs
@@ -40276,6 +40549,8 @@ files = [
   "usr/libexec/mios/wsl-init",
   "usr/libexec/mios/wsl-theme-bridge.sh",
   "usr/libexec/mios/xbox-repair.sh",
+  "usr/libexec/mios/mios-ide-ssh",
+  "usr/libexec/mios/mios-wsl-sshd-ports",
 ]
 
 [[scripts.register]]
