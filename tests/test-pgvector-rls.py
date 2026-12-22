@@ -41,7 +41,7 @@ class MockPgVectorRLSKernel:
     """Simulates PostgreSQL 16 + pgvector engine enforcing:
     1. Transaction-scoped SET LOCAL mios.owner_user = %(principal)s (set_config GUC).
     2. Row-Level Security (RLS) policy:
-       USING (current_setting('mios.owner_user', true) IS NULL OR owner_user IS NULL OR owner_user = current_setting('mios.owner_user', true))
+       USING (NULLIF(current_setting('mios.owner_user', true), '') IS NULL OR owner_user IS NULL OR owner_user = current_setting('mios.owner_user', true))
     3. 4-tier memory tables: scratch, agent_memory, knowledge, mios_rag.
     4. K-LRU access counter atomic increments and hot-tier promotion.
     5. Cold eviction sweep with hot/pinned immunity.
@@ -61,7 +61,8 @@ class MockPgVectorRLSKernel:
         self.guc_session[guc] = str(val)
 
     def reset_guc(self):
-        self.guc_session.clear()
+        # PostgreSQL leaves '' behind, not NULL, once a SET LOCAL has used the setting.
+        self.guc_session = {k: "" for k in self.guc_session}
 
     def get_current_setting(self, guc: str) -> Optional[str]:
         return self.guc_session.get(guc, None)
@@ -84,8 +85,8 @@ class MockPgVectorRLSKernel:
             # Evaluate Postgres RLS policy
             if rls_enabled:
                 row_owner = r.get("owner_user")
-                # Policy: owner_setting IS NULL OR owner_user IS NULL OR owner_user = owner_setting
-                if owner_setting is None:
+                # Policy: owner_setting unset or empty OR owner_user IS NULL OR owner_user = owner_setting
+                if not owner_setting:
                     allowed = True
                 elif row_owner is None:
                     allowed = True
@@ -210,7 +211,11 @@ def test_tenant_isolation_rls():
 
     # Reset session GUC to verify transaction cleanup
     kernel.reset_guc()
-    check("Session GUC reset clears principal (no connection leak)", kernel.get_current_setting("mios.owner_user") is None)
+    check("Session GUC reset clears principal (no connection leak)", not kernel.get_current_setting("mios.owner_user"))
+    check("An owner-less caller on a reused connection sees every row", len(kernel.query("knowledge")) == 5)
+    with open(os.path.join(_REPO, "usr/share/mios/postgres/schema-init.sql"), encoding="utf-8") as fh:
+        check("The shipped policy treats an empty owner as unset",
+              "NULLIF(current_setting(''mios.owner_user'', true), '''') IS NULL" in fh.read())
 
 
 # ------------------------------------------------------------------------------
