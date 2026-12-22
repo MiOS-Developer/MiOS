@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14565 keys.
+Registry total: 14566 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -223,7 +223,7 @@ Registry total: 14565 keys.
 | `aliases` | 2 | `MIOS_ALIASES_` |
 | `bootstrap` | 60 | `MIOS_BOOTSTRAP_` |
 | `host` | 36 | `MIOS_HOST_` |
-| `wsl2` | 57 | `MIOS_WSL2_` |
+| `wsl2` | 58 | `MIOS_WSL2_` |
 | `terminal` | 127 | `MIOS_TERMINAL_` |
 | `theme` | 557 | `MIOS_THEME_` |
 | `branding` | 27 | `MIOS_BRANDING_` |
