@@ -818,6 +818,29 @@ mod tests {
             );
             assert!(!new.exists());
         }
+        // A data block, unpacked as on this machine, then swapped for other bytes after signing.
+        let sum = hex(Sha256::new().chain_update("hi\n"));
+        let data = format!(
+            r#"{{"files":{{"d":{{"size":3,"blocks":[{{"type":"data","file":"d0","sha256":"{sum}"}}]}}}}}}"#
+        );
+        signed(&data);
+        let block = folder.path().join("bundle/data/d0");
+        let store = |bytes: &str| {
+            fs::write(&block, bytes).unwrap();
+            let packed = Command::new("zstd").args(["-c", "-q"]).arg(&block).output();
+            if let Ok(packed) = packed {
+                fs::write(&block, packed.stdout).unwrap();
+            }
+            pack(folder.path())
+        };
+        apply(&store("hi\n"), &key).unwrap();
+        assert_eq!(fs::read(new.join("d")).unwrap(), b"hi\n");
+        refused(
+            &store("ho\n"),
+            &key,
+            "Block hash mismatch for data operation in d",
+        );
+
         signed(&good);
         std::os::unix::fs::symlink("d0", folder.path().join("bundle/data/link")).unwrap();
         refused(&pack(folder.path()), &key, "link");
