@@ -7293,7 +7293,7 @@ session_id_charset = "[\\x21-\\x7e]+"
 unknown_session_status = 404
 schema_boundary = "usr/lib/mios/agent-pipe/mios_mcp_schema.py"
 endpoints = [
-  { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "gateway", transport = "streamable-http", file = "src/mios-rs/mios-runtime/src/port/mios_mcp_gateway.rs", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
   { name = "mcp", transport = "streamable-http", file = "tools/native/mios-agent-relay/src/front/http.rs", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
@@ -34906,7 +34906,7 @@ comment1 = "# The caller's token passes through this process, so no other servic
 DynamicUser = "yes"
 comment2 = "# install.env carries MIOS_PORTS_MCP_GATEWAY; mios-tailscale-sync writes the rest for this machine."
 EnvironmentFile = "/etc/mios/install.env"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json"
+ExecStart = "/usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json"
 Restart = "on-failure"
 RestartSec = "10s"
 MemoryMax = "256M"
