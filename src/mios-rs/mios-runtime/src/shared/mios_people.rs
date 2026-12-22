@@ -607,7 +607,7 @@ pub fn statements(steps: &[Step], cfg: &Settings) -> Vec<Json> {
 }
 
 /// The mios-pg-query command that reaches an account table.
-pub struct Database(Vec<String>);
+pub struct Database(pub(crate) Vec<String>);
 
 impl Database {
     /// This machine's own database, with mios-pg-query's own login.

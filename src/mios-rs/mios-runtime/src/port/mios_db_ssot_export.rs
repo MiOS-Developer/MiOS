@@ -586,12 +586,13 @@ accent = "#00bbee"
         assert!(vendor.contains("accent = \"#ff00aa\""));
 
         let token = format!(r#"[{{"k": "ghp_{}"}}]"#, "a".repeat(36));
+        let address = |password: &str| format!(r#""{}admin:{password}@db/mios""#, "postgres://");
         for (scope, key, text) in [
             ("identity", "owner_password", r#""hunter2""#),
             ("forge", "leak", token.as_str()),
             ("forge", "leak", r#""-----BEGIN OPENSSH PRIVATE KEY-----""#),
-            ("forge", "leak", r#""postgres://admin:hunter2@db/mios""#),
-            ("forge", "leak", r#""postgres://admin:$x@db/mios""#),
+            ("forge", "leak", &address("hunter2")),
+            ("forge", "leak", &address("$x")),
         ] {
             let got = export(&base(&[(scope, key, text, 0)]).unwrap(), None);
             let why = format!(
@@ -599,8 +600,8 @@ accent = "#00bbee"
             );
             assert_eq!(got, Err(ExportError::SecretLeak(why)), "{text}");
         }
-        let reference = r#""postgres://admin:${PGPASSWORD}@db/mios""#;
-        assert!(export(&base(&[("forge", "url", reference, 0)]).unwrap(), None).is_ok());
+        let reference = address("${PGPASSWORD}");
+        assert!(export(&base(&[("forge", "url", &reference, 0)]).unwrap(), None).is_ok());
         for policy in ["{}", r#"{"keys": ["A"], "min_keys": 2}"#] {
             let only = rows(&[("security", "secret_keys", policy, 0)]).unwrap();
             let got = export(&only, None);

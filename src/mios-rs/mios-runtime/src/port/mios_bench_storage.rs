@@ -540,17 +540,21 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn bench_storage_reads_arguments_and_reports_as_the_python_did() {
-        for (data, p, expected) in [
-            (&[42.5][..], 100.0, 42.5),
-            (&[], 50.0, 0.0),
-            (&[10.0, 20.0], 25.0, 12.5),
-            (&[10.0, 20.0], 100.0, 20.0),
-        ] {
-            assert_eq!(percentile(data, p), expected, "{data:?} at {p}");
-        }
+    fn refused(args: &[&str]) -> String {
+        let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+        parse(&args).err().unwrap()
+    }
 
+    #[test]
+    fn percentiles_interpolate() {
+        assert_eq!(percentile(&[], 50.0), 0.0);
+        assert_eq!(percentile(&[42.5], 100.0), 42.5);
+        assert_eq!(percentile(&[10.0, 20.0], 25.0), 12.5);
+        assert_eq!(percentile(&[10.0, 20.0], 100.0), 20.0);
+    }
+
+    #[test]
+    fn bad_arguments_are_refused_as_before() {
         for (args, problem) in [
             (&["--profile", "zz"][..], "argument --profile: invalid choice: 'zz' (choose from 'edge_llm', 'heavy_gpu', 'cephfs_pool', 'standard')"),
             (&["x", "--bogus"], "unrecognized arguments: x --bogus"),
@@ -559,8 +563,7 @@ mod tests {
             (&["--quick=1"], "argument --quick: ignored explicit argument '1'"),
             (&["--p", "x"], "ambiguous option: --p could match --path, --profile"),
         ] {
-            let given: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
-            assert_eq!(parse(&given).err().as_deref(), Some(problem), "{args:?}");
+            assert_eq!(refused(args), problem);
         }
         let args = ["--pro=edge_llm", "--d=0.05", "--file-size", "-1"].map(String::from);
         let options = parse(&args).unwrap().unwrap();
@@ -568,7 +571,10 @@ mod tests {
             (options.floor.name, options.seconds, options.size_mb),
             ("edge_llm", 0.05, -1)
         );
+    }
 
+    #[test]
+    fn report_text_and_floors_match_the_python_capture() {
         let mut report = Json::parse(
             r#"{"target_dir": "/t", "iops_rand_read_4k": 540558.8, "latency_rand_read_4k_us": 1.21,
             "iops_rand_write_4k": 269430.73, "latency_rand_write_4k_us": 2.91,
@@ -605,16 +611,31 @@ mod tests {
     }
 
     #[test]
-    fn bench_storage_measures_cleans_up_and_names_a_bad_target() {
+    fn one_metric_past_its_floor_fails_the_profile() {
+        let at_floor = [3000.0, 1500.0, 250.0, 120.0, 20000.0];
+        let verdict = |measured| {
+            let shown = assess(&FLOORS[0], measured);
+            let passed = shown.get("meets_ai_inference_floors") == Some(&Json::Bool(true));
+            (passed, shown.dumps(false, true).matches("false").count())
+        };
+        assert_eq!(verdict(at_floor), (true, 0));
+        for (index, missed) in [2999.0, 1499.0, 249.0, 119.0, 20001.0]
+            .into_iter()
+            .enumerate()
+        {
+            let mut measured = at_floor;
+            measured[index] = missed;
+            assert_eq!(verdict(measured), (false, 2), "{missed}");
+        }
+    }
+
+    #[test]
+    fn a_run_measures_cleans_up_and_reports_a_bad_target() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("new/../bench");
         let report = benchmark(&target, 2, 0.02, 5, &FLOORS[0]).unwrap();
-        for key in ["iops_rand_write_4k", "mbps_seq_read_1m"] {
-            assert!(
-                matches!(report.get(key), Some(Json::Float(v)) if *v > 0.0),
-                "{key}"
-            );
-        }
+        assert!(matches!(report.get("iops_rand_write_4k"), Some(Json::Float(v)) if *v > 0.0));
+        assert!(matches!(report.get("mbps_seq_read_1m"), Some(Json::Float(v)) if *v > 0.0));
         let bench = dir.path().join("bench");
         assert_eq!(report.get("target_dir").unwrap().as_str(), bench.to_str());
         assert_eq!(std::fs::read_dir(&bench).unwrap().count(), 0);

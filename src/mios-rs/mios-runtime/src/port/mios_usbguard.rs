@@ -707,23 +707,27 @@ mod tests {
     const NATIVE: &str = r#"allow id 1111:0001 serial "S1" name "x serial \"S2\" hash " hash "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" parent-hash "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" via-port "1-7" with-interface { 01:01:20 03:00:00 } with-connect-type "hotplug""#;
 
     #[test]
-    fn devices_are_judged_rules_reduced_and_commands_bounded() {
-        for (vendor, classes, name, want) in [
-            ("046d", "03,08", "x", "block badusb_compound"),
-            ("046d", "09,03,08", "x", "allow hub"),
-            ("20A0", "03,08", "", "allow security_token"),
-            ("046d", "03,08", "A YubiCo key", "allow security_token"),
-            ("046d", "03,0b", "", "allow hid_input"),
-            ("046d", "08,0b", "", "allow mass_storage_readonly"),
-            ("046d", "0b", "", "allow smartcard"),
-            ("046d", "", "", "allow generic"),
-        ] {
-            let split: Vec<String> = classes.split(',').map(String::from).collect();
-            let [verdict, rule, _] = policy(vendor, &split, name);
-            let got = format!("{verdict} {rule}");
-            assert_eq!(got, want, "{vendor} {classes} {name}");
-        }
+    fn policy_matches_the_python() {
+        let rule = |vendor, classes: &str, name| {
+            let classes: Vec<String> = classes.split(',').map(String::from).collect();
+            let [verdict, rule, _] = policy(vendor, &classes, name);
+            format!("{verdict} {rule}")
+        };
+        assert_eq!(rule("046d", "03,08", "x"), "block badusb_compound");
+        assert_eq!(rule("046d", "09,03,08", "x"), "allow hub");
+        assert_eq!(rule("20A0", "03,08", ""), "allow security_token");
+        assert_eq!(
+            rule("046d", "03,08", "A YubiCo key"),
+            "allow security_token"
+        );
+        assert_eq!(rule("046d", "03,0b", ""), "allow hid_input");
+        assert_eq!(rule("046d", "08,0b", ""), "allow mass_storage_readonly");
+        assert_eq!(rule("046d", "0b", ""), "allow smartcard");
+        assert_eq!(rule("046d", "", ""), "allow generic");
+    }
 
+    #[test]
+    fn a_device_reads_as_in_the_python() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("1-7");
         for (name, body) in [
@@ -750,79 +754,91 @@ mod tests {
             line,
             "  - [046d:c52b] Müller Stick -> BLOCK (Rejected compound HID+Storage device (BadUSB signature))"
         );
+    }
 
+    #[test]
+    fn only_rules_for_one_movable_device_are_shared() {
         let one_device = one_device().unwrap();
-        for (rule, want) in [
-            (DEVICE.into(), Some(DEVICE)),
-            (NATIVE.into(), Some(DEVICE)),
-            (NATIVE.replace("hotplug", "unknown"), Some(DEVICE)),
-            (GENERAL.into(), None),
-            ("allow id 1111:0002".into(), None),
-            (r#"allow id 1111:0004 serial "S""#.into(), None),
-            (NATIVE.replace("hotplug", "hardwired"), None),
-            (NATIVE.replace("hotplug", "not used"), None),
-            (DEVICE.replace("allow", "block"), None),
-            (DEVICE.replace("1111:0001", "*:*"), None),
-            (format!("{DEVICE} if true"), None),
-            (format!("{DEVICE}\nallow"), None),
-            (format!("{DEVICE}\n"), None),
+        for rule in [DEVICE, NATIVE, &NATIVE.replace("hotplug", "unknown")] {
+            assert_eq!(exact(&one_device, rule).as_deref(), Some(DEVICE), "{rule}");
+        }
+        for rule in [
+            GENERAL.into(),
+            "allow id 1111:0002".into(),
+            "allow id 1111:0003 with-interface match-all { 01:*:* }".into(),
+            r#"allow id 1111:0004 serial "S""#.into(),
+            NATIVE.replace("hotplug", "hardwired"),
+            NATIVE.replace("hotplug", "not used"),
+            DEVICE.replace("allow", "block"),
+            DEVICE.replace("1111:0001", "*:*"),
+            format!("{DEVICE} if true"),
+            format!("{DEVICE}\nallow"),
+            format!("{DEVICE}\n"),
         ] {
-            assert_eq!(exact(&one_device, &rule).as_deref(), want, "{rule}");
+            assert_eq!(exact(&one_device, &rule), None, "{rule}");
         }
         assert_eq!(id_and_serial(DEVICE), r#"id 1111:0001 serial "S1""#);
+    }
 
+    #[test]
+    fn a_failed_command_is_told_from_an_unreachable_one() {
+        let kind = |argv: &[&str]| run(argv, "in").map_err(|e| e.kind());
+        assert_eq!(kind(&["sh", "-c", "cat; echo out"]), Ok("inout\n".into()));
+        assert_eq!(kind(&["sh", "-c", "exit 1"]), Err(ErrorKind::Other));
+        assert_eq!(kind(&["/no/such"]), Err(ErrorKind::NotFound));
+        let bad = kind(&["printf", r"\377"]);
+        assert_eq!(bad, Err(ErrorKind::InvalidData));
+    }
+
+    #[test]
+    fn a_command_that_does_not_end_is_stopped_in_time() {
         let start = Instant::now();
-        for (argv, want) in [
-            (&["sh", "-c", "cat; echo out"][..], Ok("inout\n")),
-            (&["sh", "-c", "exit 1"], Err(ErrorKind::Other)),
-            (&["/no/such"], Err(ErrorKind::NotFound)),
-            (&["printf", r"\377"], Err(ErrorKind::InvalidData)),
-            (&["sh", "-c", "exec sleep 20"], Err(ErrorKind::TimedOut)),
-            (
-                &["sh", "-c", "exec >&-; exec sleep 20"],
-                Err(ErrorKind::TimedOut),
-            ),
-            (&["sh", "-c", "sleep 20 & exit 0"], Err(ErrorKind::TimedOut)),
+        for script in [
+            "exec sleep 20",
+            "exec >&-; exec sleep 20",
+            "sleep 20 & exit 0",
         ] {
-            let limit = match want {
-                Err(ErrorKind::TimedOut) => Duration::from_millis(300),
-                _ => COMMAND_LIMIT,
-            };
-            let got = run_within(limit, argv, "in").map_err(|e| e.kind());
-            assert_eq!(got, want.map(String::from), "{argv:?}");
+            let ended = run_within(Duration::from_millis(300), &["sh", "-c", script], "");
+            let kind = ended.map_err(|e| e.kind());
+            assert_eq!(kind, Err(ErrorKind::TimedOut), "{script}");
         }
         assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     /// Three machines with real SSH host keys. USBGuard, the tailnet and the way between them are simulated.
-    struct Fleet<'a> {
-        /// The host keys and known_hosts.
-        keys: &'a Path,
-        /// The lists and the log.
+    struct Fleet {
         dir: tempfile::TempDir,
         now: i64,
         off: Vec<&'static str>,
         named: &'static str,
         /// What tailscale says of mios-a.
-        node_a: String,
+        node_a: &'static str,
         rules: BTreeMap<&'static str, RefCell<BTreeMap<u32, String>>>,
     }
 
     const NODE_A: &str =
         r#""DNSName": "mios-a.example.ts.net.", "Tags": ["tag:mios-blade"], "UserID": 9"#;
     const MACHINES: [&str; 3] = ["mios-a", "mios-b", "mios-c"];
-    const NAMED: &str = r#"["mios-a", "mios-b", "mios-c"]"#;
 
-    impl<'a> Fleet<'a> {
-        fn new(keys: &'a Path) -> Self {
+    impl Fleet {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut known_hosts = String::new();
+            for (number, name) in MACHINES.iter().enumerate() {
+                let key = dir.path().join(name).display().to_string();
+                let argv = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", ""];
+                run(&[&argv[..], &["-f", &key]].concat(), "").unwrap();
+                let public = fs::read_to_string(key + ".pub").unwrap();
+                known_hosts.push_str(&format!("[100.64.0.{number}]:8100 {public}"));
+            }
+            fs::write(dir.path().join("known_hosts"), known_hosts).unwrap();
             let rules = || RefCell::new(BTreeMap::from([(1, GENERAL.to_owned())]));
             Fleet {
-                keys,
-                dir: tempfile::tempdir().unwrap(),
+                dir,
                 now: 1_800_000_000,
                 off: vec![],
-                named: NAMED,
-                node_a: NODE_A.into(),
+                named: r#"["mios-a", "mios-b", "mios-c"]"#,
+                node_a: NODE_A,
                 rules: MACHINES.map(|name| (name, rules())).into(),
             }
         }
@@ -835,7 +851,7 @@ mod tests {
             let number = MACHINES.iter().position(|n| *n == name).unwrap();
             let on = !self.off.contains(&name);
             let node = match name {
-                "mios-a" => self.node_a.clone(),
+                "mios-a" => self.node_a.to_owned(),
                 _ => NODE_A.replace("mios-a", name),
             };
             format!(
@@ -879,12 +895,12 @@ mod tests {
 
         fn try_sync(&mut self, name: &str) -> Outcome<()> {
             self.now += 60;
-            let keys = self.keys.display();
+            let dir = self.dir.path().display();
             let config = format!(
                 "identity.username = 'user'\nports.ssh = 8100\n\
                  security.usb_approvals = {{ machines = {}, max_age_s = 3600 }}\n\
-                 ssh.host_ca.host_key_file = '{keys}/{name}.pub'\n\
-                 terminal.sessions = {{ known_hosts_file = '{keys}/known_hosts', mesh_identity_file = '~/k' }}",
+                 ssh.host_ca.host_key_file = '{dir}/{name}.pub'\n\
+                 terminal.sessions = {{ known_hosts_file = '{dir}/known_hosts', mesh_identity_file = '~/k' }}",
                 self.named
             );
             Machine {
@@ -909,10 +925,6 @@ mod tests {
             self.rules[name].borrow_mut().insert(number, rule.into());
         }
 
-        fn remove(&self, name: &str, number: u32) {
-            self.rules[name].borrow_mut().remove(&number);
-        }
-
         /// The rules each machine has besides the general one.
         fn has(&self) -> [Vec<String>; 3] {
             MACHINES.map(|name| {
@@ -933,36 +945,19 @@ mod tests {
             let events = written.lines().map(|line| Json::parse(line).unwrap());
             events
                 .map(|event| {
-                    let kind = event.get("event_type").and_then(Json::as_str);
-                    assert_eq!(kind, Some("usb_approval_refused"));
+                    assert_eq!(
+                        event.get("event_type"),
+                        Some(&Json::Str("usb_approval_refused".into()))
+                    );
                     let machine = event.get("details").unwrap().get("machine").unwrap();
                     machine.as_str().unwrap().to_owned()
                 })
                 .collect()
         }
 
-        /// A list made `age` seconds ago: an approved rule with its time and machine, and when DEVICE
-        /// was removed.
-        fn payload(
-            &self,
-            age: i64,
-            approved: Option<(&str, i64, &str)>,
-            removed: Option<i64>,
-        ) -> String {
-            let entry = |when, from| Json::List(vec![Json::Int(when), text(from)]);
-            let approved = approved.map(|(rule, when, from)| (rule.to_owned(), entry(when, from)));
-            let removed = removed.map(|at| (id_and_serial(DEVICE).to_owned(), Json::Int(at)));
-            dict([
-                ("time", Json::Int(self.now - age)),
-                ("approved", Json::Dict(approved.into_iter().collect())),
-                ("removed", Json::Dict(removed.into_iter().collect())),
-            ])
-            .dumps(true, true)
-        }
-
         /// Replace the list of mios-a.
         fn write_list(&self, signer: &str, payload: &str) {
-            let key = self.keys.join(signer).display().to_string();
+            let key = self.dir.path().join(signer).display().to_string();
             let argv = ["ssh-keygen", "-Y", "sign", "-f", &key, "-n", NAMESPACE];
             let signature = Json::Str(run(&argv, payload).unwrap());
             let envelope = dict([("payload", text(payload)), ("signature", signature)]);
@@ -971,170 +966,225 @@ mod tests {
     }
 
     #[test]
-    fn sync_shares_approvals_and_removals_between_machines() {
-        let scratch = tempfile::tempdir().unwrap();
-        let keys = scratch.path();
-        let mut known_hosts = String::new();
-        for (number, name) in MACHINES.iter().enumerate() {
-            let key = keys.join(name).display().to_string();
-            let argv = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", ""];
-            run(&[&argv[..], &["-f", &key]].concat(), "").unwrap();
-            let public = fs::read_to_string(key + ".pub").unwrap();
-            known_hosts.push_str(&format!("[100.64.0.{number}]:8100 {public}"));
-        }
-        fs::write(keys.join("known_hosts"), &known_hosts).unwrap();
-
-        let mut fleet = Fleet::new(keys);
+    fn an_approval_becomes_one_exact_rule_on_the_others_and_a_removal_counts_everywhere() {
+        let mut fleet = Fleet::new();
         let device = || vec![DEVICE.to_owned()];
-
-        // An approval becomes one exact rule on the others, and a removal counts everywhere.
         fleet.set("mios-a", 2, NATIVE);
         fleet.sync("abcab");
         assert_eq!(fleet.has(), [vec![NATIVE.to_owned()], device(), device()]);
-        let written = fs::metadata(fleet.list("mios-a")).unwrap();
-        assert_eq!(written.permissions().mode() & 0o7777, 0o644);
-        fleet.remove("mios-b", 2);
+        let mode = fs::metadata(fleet.list("mios-a"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o644);
+
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
         fleet.sync("bc");
         fleet.off = vec!["mios-b"]; // the third one passes the removal on
         fleet.sync("a");
         assert!(fleet.has().iter().all(Vec::is_empty));
+
         fleet.off.clear();
         fleet.set("mios-c", 9, DEVICE);
         fleet.sync("cab");
         assert_eq!(fleet.has(), [device(), device(), device()]);
         assert_eq!(fleet.refused(), [""; 0]);
+    }
 
-        // An empty rules file changes nothing.
-        let before = fs::read(fleet.list("mios-b")).unwrap();
-        fleet.rules["mios-b"].borrow_mut().clear();
-        let e = fleet.try_sync("mios-b").unwrap_err().to_string();
-        assert!(e.starts_with("USBGuard has no rules at all."), "{e}");
-        assert_eq!(fs::read(fleet.list("mios-b")).unwrap(), before);
+    #[test]
+    fn a_removal_counts_for_every_machine_that_approved_the_device() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-a", 2, NATIVE);
+        fleet.set("mios-c", 2, &NATIVE.replace("hotplug", "unknown"));
+        fleet.sync("abc");
+        assert_eq!(fleet.has()[1], [DEVICE]);
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        fleet.sync("bcab");
+        assert!(fleet.has().iter().all(Vec::is_empty));
+    }
 
-        // A new hash removes nothing, and a blocked device stays blocked.
-        fleet = Fleet::new(keys);
+    #[test]
+    fn an_approval_comes_only_from_the_machine_it_was_made_on() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.sync("ab");
+        fleet.off = vec!["mios-a"];
+        fleet.sync("c");
+        assert_eq!(fleet.has()[1..], [vec![DEVICE.to_owned()], vec![]]);
+        fleet.off.clear();
+        fleet.sync("c");
+        assert_eq!(fleet.has()[2], [DEVICE]);
+    }
+
+    #[test]
+    fn a_new_hash_removes_nothing_and_a_blocked_device_stays_blocked() {
+        let mut fleet = Fleet::new();
         let other = DEVICE.replace("AAAA", "BBBB");
         fleet.set("mios-a", 2, DEVICE);
         fleet.set("mios-c", 2, "block id 1111:0001");
         fleet.sync("ab");
-        fleet.remove("mios-b", 2);
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
         fleet.set("mios-b", 3, &other);
-        fleet.sync("bac");
-        let [a, _, c] = fleet.has();
-        assert_eq!(a, [DEVICE, &other]);
+        fleet.sync("bacb");
+        let [a, mut b, c] = fleet.has();
+        b.sort();
+        assert_eq!(
+            (a, b),
+            (
+                vec![DEVICE.to_owned(), other.clone()],
+                vec![DEVICE.to_owned(), other]
+            )
+        );
         assert_eq!(c, ["block id 1111:0001"]);
+    }
 
-        // What the owner does on mios-b, then the approval and the removal mios-a lists: does a run
-        // leave mios-b with the device? Each row starts from the one before.
-        fleet = Fleet::new(keys);
-        let now = fleet.now;
-        for (case, owner, approved, removed, kept) in [
-            ("passed on", "", Some((now, "mios-c")), None, false),
-            ("a tie", "", Some((5, "")), Some(5), false),
-            ("newer", "", Some((6, "")), Some(5), true),
-            ("a tie removes it again", "", None, Some(6), false),
-            // The clock of mios-a is ahead; what the owner does on mios-b still counts.
-            ("clock ahead", "", None, Some(now + 900), false),
-            ("approved anew", "approves", None, Some(now + 900), true),
-            ("newer again", "", Some((now + 2000, "")), None, true),
-            ("removed", "removes", Some((now + 901, "")), None, false),
-            ("newest", "", Some((now + 3000, "")), None, true),
-            ("again", "removes", Some((now + 3000, "")), None, false),
-        ] {
-            match owner {
-                "approves" => fleet.set("mios-b", 2, DEVICE),
-                "removes" => fleet.remove("mios-b", 2),
-                _ => {}
-            }
-            let approved = approved.map(|(when, from)| (DEVICE, when, from));
-            fleet.write_list("mios-a", &fleet.payload(0, approved, removed));
+    #[test]
+    fn the_newest_decision_wins_a_removal_wins_a_tie_and_approvals_are_not_passed_on() {
+        let mut fleet = Fleet::new();
+        // The list of mios-a, then a run on mios-b: does that have the device?
+        let taken = |fleet: &mut Fleet, approved: Option<(i64, &str)>, removed: Option<i64>| {
+            let entry = |(when, from)| Json::List(vec![Json::Int(when), text(from)]);
+            let approved = approved.map(|at| (DEVICE.to_owned(), entry(at)));
+            let removed = removed.map(|at| (id_and_serial(DEVICE).to_owned(), Json::Int(at)));
+            let list = dict([
+                ("time", Json::Int(fleet.now)),
+                ("approved", Json::Dict(approved.into_iter().collect())),
+                ("removed", Json::Dict(removed.into_iter().collect())),
+            ]);
+            fleet.write_list("mios-a", &list.dumps(true, true));
             fleet.sync("b");
-            assert_eq!(!fleet.has()[1].is_empty(), kept, "{case}");
-        }
+            !fleet.has()[1].is_empty()
+        };
+        let now = fleet.now;
+        assert!(!taken(&mut fleet, Some((now, "mios-c")), None), "passed on");
+        assert!(!taken(&mut fleet, Some((5, "")), Some(5)), "a tie");
+        assert!(taken(&mut fleet, Some((6, "")), Some(5)), "newer");
+        assert!(!taken(&mut fleet, None, Some(6)), "a tie removes it again");
 
-        // Only named machines of this owner and tailnet count.
-        fleet = Fleet::new(keys);
+        // The clock of mios-a is ahead; what the owner does on mios-b still counts.
+        assert!(!taken(&mut fleet, None, Some(now + 900)));
+        fleet.set("mios-b", 2, DEVICE);
+        assert!(taken(&mut fleet, None, Some(now + 900)), "approved anew");
+        assert!(taken(&mut fleet, Some((now + 2000, "")), None));
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        assert!(!taken(&mut fleet, Some((now + 901, "")), None), "removed");
+
+        assert!(taken(&mut fleet, Some((now + 3000, "")), None));
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        assert!(!taken(&mut fleet, Some((now + 3000, "")), None), "removed");
+    }
+
+    #[test]
+    fn an_empty_rules_file_removes_nothing_anywhere() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.sync("ab");
+        let before = fs::read(fleet.list("mios-b")).unwrap();
+        let kept = fleet.rules["mios-b"].take();
+        let e = fleet.try_sync("mios-b").unwrap_err().to_string();
+        assert!(e.starts_with("USBGuard has no rules at all."), "{e}");
+        assert_eq!(fs::read(fleet.list("mios-b")).unwrap(), before);
+        fleet.sync("a");
+        assert_eq!(fleet.has()[0], [DEVICE]);
+        fleet.rules["mios-b"].replace(kept);
+        fleet.sync("ba");
+        assert_eq!(fleet.has()[..2], [[DEVICE], [DEVICE]]);
+    }
+
+    #[test]
+    fn only_named_machines_of_this_owner_and_tailnet_count() {
+        let mut fleet = Fleet::new();
         fleet.set("mios-a", 2, DEVICE);
         fleet.sync("a");
-        for (from, to, named) in [
-            ("example", "other", NAMED),
-            ("tag:mios-blade", "tag:mios", NAMED),
-            (
-                r#"["tag:mios-blade"], "UserID": 9"#,
-                r#"null, "UserID": 8"#,
-                NAMED,
-            ),
-            ("mios-a", "mios-a", r#"["mios-b", "mios-c"]"#),
+        for node in [
+            r#""DNSName": "mios-a.other.ts.net.", "Tags": ["tag:mios-blade"], "UserID": 9"#,
+            r#""DNSName": "mios-a.example.ts.net.", "Tags": ["tag:mios"], "UserID": 9"#,
+            r#""DNSName": "mios-a.example.ts.net.", "Tags": null, "UserID": 8"#,
         ] {
-            (fleet.node_a, fleet.named) = (NODE_A.replace(from, to), named);
+            fleet.node_a = node;
             fleet.sync("b");
-            assert_eq!(fleet.refused(), ["mios-a"], "{to} {named}");
-            assert!(fleet.has()[1].is_empty(), "{to} {named}");
+            assert_eq!(fleet.refused(), ["mios-a"], "{node}");
         }
+        fleet.node_a = NODE_A;
+        fleet.named = r#"["mios-b", "mios-c"]"#;
+        fleet.sync("b");
+        assert_eq!(fleet.refused(), ["mios-a"]);
+        assert!(fleet.has()[1].is_empty());
+    }
 
-        // Unsigned, old, broken and general lists are refused, and the others still count.
-        fleet = Fleet::new(keys);
+    #[test]
+    fn unsigned_old_broken_and_general_lists_are_refused_and_the_others_still_count() {
+        let mut fleet = Fleet::new();
         fleet.set("mios-c", 2, &DEVICE.replace("S1", "C"));
         fleet.sync("cb");
-        let now = fleet.now;
-        let list = |rule: &str, age: i64| fleet.payload(age, Some((rule, now, "")), None);
-        let good = list(DEVICE, 0);
-        let infinite =
-            format!(r#"{{"time": {now}, "approved": {{}}, "removed": {{"d": Infinity}}}}"#);
+        let list = |fleet: &Fleet, rule: &str, age: i64| {
+            let entry = Json::List(vec![Json::Int(fleet.now), text("")]);
+            dict([
+                ("time", Json::Int(fleet.now - age)),
+                ("approved", dict([(rule, entry)])),
+                ("removed", dict([])),
+            ])
+            .dumps(true, true)
+        };
         for (signer, payload) in [
-            ("mios-c", good.clone()),
-            ("mios-a", list(DEVICE, 7200)),
-            ("mios-a", list(DEVICE, -7200)),
-            ("mios-a", list("allow id 1111:0001", 0)),
-            ("mios-a", list(NATIVE, 0)),
+            ("mios-c", list(&fleet, DEVICE, 0)),
+            ("mios-a", list(&fleet, DEVICE, 7200)),
+            ("mios-a", list(&fleet, DEVICE, -7200)),
+            ("mios-a", list(&fleet, "allow id 1111:0001", 0)),
+            ("mios-a", list(&fleet, NATIVE, 0)),
             ("mios-a", "[]".into()),
             ("mios-a", " ".repeat(MAX_LIST)),
             ("mios-a", "[".repeat(100_000)),
-            ("mios-a", infinite),
+            (
+                "mios-a",
+                format!(
+                    r#"{{"time": {}, "approved": {{}}, "removed": {{"d": Infinity}}}}"#,
+                    fleet.now
+                ),
+            ),
         ] {
             fleet.write_list(signer, &payload);
             fleet.sync("b");
-            assert_eq!(fleet.refused(), ["mios-a"], "{signer} {payload:.200}");
-            assert_eq!(
-                fleet.has()[1],
-                [DEVICE.replace("S1", "C")],
-                "{payload:.200}"
-            );
+            assert_eq!(fleet.refused(), ["mios-a"], "{payload:.200}");
+            assert_eq!(fleet.has()[1], [DEVICE.replace("S1", "C")]);
         }
-        fleet.write_list("mios-a", &good);
+        fleet.write_list("mios-a", &list(&fleet, DEVICE, 0));
         let path = fleet.list("mios-a");
         let good = fs::read_to_string(&path).unwrap();
-        for (case, list, want) in [
-            ("tampered", good.replace("S1", "S2"), (1, 1)),
-            ("good", good, (0, 2)),
-        ] {
-            fs::write(&path, list).unwrap();
-            fleet.sync("b");
-            let got = (fleet.refused().len(), fleet.has()[1].len());
-            assert_eq!(got, want, "{case}");
-        }
+        fs::write(&path, good.replace("S1", "S2")).unwrap();
+        fleet.sync("b");
+        assert_eq!((fleet.refused().len(), fleet.has()[1].len()), (1, 1));
+        fs::write(&path, good).unwrap();
+        fleet.sync("b");
+        assert_eq!((fleet.refused().len(), fleet.has()[1].len()), (0, 2));
+    }
 
-        // The machines of a fleet are updated one at a time, so this program must write the same list
-        // as the Python one and take a list that one signed.
+    /// The machines of a fleet are updated one at a time, so each program must take the other's list.
+    #[test]
+    fn a_list_the_python_signed_is_accepted_and_written_the_same_way() {
         const RULE: &str = r#"allow id 1111:0001 serial "S\"1" hash "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=""#;
         const PAYLOAD: &str = r#"{"approved": {"allow id 1111:0001 serial \"S\\\"1\" hash \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"": [0, ""]}, "removed": {}, "time": 1800000000}"#;
         const SIGNATURE: &str = "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgaPomPddYwbeNllZLsS+OFnXUUW\nJozn1LIJk8cRyKiwEAAAASbWlvcy11c2ItYXBwcm92YWxzAAAAAAAAAAZzaGE1MTIAAABT\nAAAAC3NzaC1lZDI1NTE5AAAAQA5RpOXXOGcGyceB5MpnVMTGC/wzWhbDOOqXOXqYSG5snt\nAR3nBuKefzifaxRwCd8DW6/qmj+UdTO2YZKgsspgQ=\n-----END SSH SIGNATURE-----\n";
         const KEY: &str =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGj6Jj3XWMG3jZZWS7EvjhZ11FFiaM59SyCZPHEciosB";
-        fleet = Fleet::new(keys);
+        let mut fleet = Fleet::new();
+        let known_hosts = fleet.dir.path().join("known_hosts");
+        let hosts = fs::read_to_string(&known_hosts).unwrap();
+        let hosts = hosts.lines().skip(1).collect::<Vec<_>>().join("\n");
+        fs::write(&known_hosts, format!("[100.64.0.0]:8100 {KEY}\n{hosts}\n")).unwrap();
+        let envelope = dict([("payload", text(PAYLOAD)), ("signature", text(SIGNATURE))]);
+        fs::write(fleet.list("mios-a"), envelope.dumps(false, true)).unwrap();
+        fleet.sync("b");
+        assert_eq!(
+            (fleet.refused().len(), &fleet.has()[1][..]),
+            (0, &[RULE.to_owned()][..])
+        );
+
+        let mut fleet = Fleet::new();
         fleet.set("mios-a", 2, RULE);
         fleet.now -= 60;
         fleet.sync("a");
         let written = Json::parse(&fs::read_to_string(fleet.list("mios-a")).unwrap()).unwrap();
         assert_eq!(written.get("payload"), Some(&text(PAYLOAD)));
-
-        let (_, others) = known_hosts.split_once('\n').unwrap();
-        let known_hosts = format!("[100.64.0.0]:8100 {KEY}\n{others}");
-        fs::write(keys.join("known_hosts"), known_hosts).unwrap();
-        let envelope = dict([("payload", text(PAYLOAD)), ("signature", text(SIGNATURE))]);
-        fs::write(fleet.list("mios-a"), envelope.dumps(false, true)).unwrap();
-        fleet.sync("b");
-        assert_eq!(fleet.refused(), [""; 0]);
-        assert_eq!(fleet.has()[1], [RULE]);
     }
 }

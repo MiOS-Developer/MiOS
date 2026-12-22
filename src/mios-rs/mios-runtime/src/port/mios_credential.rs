@@ -106,11 +106,12 @@ fn command(args: &[String]) -> Res<i32> {
         // Resolved apart from the merged load: an image takes only the operator's own credential.
         ["bake-hash", ..] => say(&mc::bake_password_hash()?),
         // Without validating the rest: an unset password must not hide the name from a build.
-        ["username", ..] => match public_name("username")? {
+        ["username", ..] => match whole_settings(true).and_then(|()| public_name("username"))? {
             user if user.is_empty() => Err(mc::missing("identity.username", "")),
             user => say(&user),
         },
         [name, ref rest @ ..] => {
+            whole_settings(false)?;
             let data = mc::load()?;
             match (name, rest) {
                 ("hash", _) => say(&mc::password_hash(&data)?),
@@ -147,12 +148,19 @@ fn identity(args: &[&str]) -> Res<i32> {
     if operator {
         return say(&mc::identity_field(&mc::operator_load()?.data, key)?);
     }
+    whole_settings(true)?;
     // No layer on this host yet: an empty answer makes the installer ask.
     say(&public_name(key).unwrap_or_default())
 }
 
-/// A public `[identity]` key. One layer that this account may not read, or that does not parse, hides no
-/// name the others give: only a command that takes a password from the layers refuses then.
+/// A broken settings file could be the one that names the account or replaces a password.
+fn whole_settings(public: bool) -> Res<()> {
+    mc::refuse_broken_layers(None, public)
+        .map_err(|why| CredentialError::Refused(format!("MiOS SSOT: {why}")))
+}
+
+/// A public `[identity]` key. A layer that this account may not read hides no name the others give: only a
+/// command that takes a password from the layers refuses then.
 fn public_name(key: &str) -> Res<String> {
     mc::load()
         .or_else(|refusal| {

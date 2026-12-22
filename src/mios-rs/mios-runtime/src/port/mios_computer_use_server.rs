@@ -1619,4 +1619,38 @@ esac"#;
         let chunk = "100000\r\n".to_owned() + &"x".repeat(1 << 20) + "\r\n";
         assert_eq!(read(&chunk.repeat(5)).unwrap().len() as u64, BODY_MAX + 1);
     }
+
+    #[test]
+    fn from_test_mios_oscontrol_py() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = desk(dir.path(), "");
+        // The window is there only once the launcher ran.
+        let windows = r#"rows=; [ -e ran ] && rows='{"id":"custom","title":"CustomApp","mapped":true}'
+echo '{"local":true,"execution_target":TARGET,"windows":['"$rows"']}'"#;
+        desk.computer_use = program(&dir.path().join("cu"), &windows.replace("TARGET", SESSION));
+        for (says, code, launched) in [
+            (
+                r#""success":true,"target":"CustomApp","already_running":true"#,
+                0,
+                true,
+            ),
+            (
+                r#""dispatched":true,"fired":false,"launched":true"#,
+                69,
+                false,
+            ),
+        ] {
+            let _ = fs::remove_file(dir.path().join("ran"));
+            let stub =
+                format!(": > ran; echo '{{{says},\"execution_target\":{SESSION}}}'; exit {code}");
+            desk.launcher = program(&dir.path().join("launch"), &stub);
+            let body = format!(r#"{{"app":"CustomApp","execution_target":{SESSION}}}"#);
+            let (status, answer) = ask(&desk, "POST /launch", &body);
+            let answer = Json::parse(&answer).unwrap();
+            assert!(dir.path().join("ran").exists(), "{says}");
+            assert_eq!(status, if launched { 200 } else { 409 }, "{says}");
+            assert!(is(&answer, "launched", launched), "{says}");
+            assert_eq!(is(&answer, "confirmed", true), launched, "{says}");
+        }
+    }
 }

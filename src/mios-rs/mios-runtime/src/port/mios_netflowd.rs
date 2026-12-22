@@ -3,7 +3,7 @@
 use crate::{
     shared::{
         mios_access::{from_database, is_password, OWNER_UID},
-        mios_credentials::sha512_crypt,
+        mios_credentials::{refuse_broken_layers, sha512_crypt},
     },
     support::{at, config, run, standard_flags, Json, Outcome},
 };
@@ -307,7 +307,8 @@ const OWNER_HELP: &str = "Gives the owner's login its password at runtime.
                                  [accounts].owner_database_wait_s, asks for the password at this terminal
 
 An image bakes no password: the owner's login is made locked. Only a locked or empty password is ever filled; once
-the login has a password, nothing here changes it again, whatever the database says.";
+the login has a password, nothing here changes it again, whatever the database says. A settings file that cannot
+be read or does not parse stops it with exit status 1, and nothing changes.";
 
 /// What a login holds that no password opens: locked by useradd, sysusers or passwd, or nothing at all. A hash
 /// behind a "!" is a password its owner locked on purpose, so it is not one of these.
@@ -584,6 +585,10 @@ fn owner_login(check: bool, console: bool) -> Outcome<i32> {
         ));
         return Ok(0);
     };
+    // A skipped file could be the one that keeps the database's password away from this login.
+    refuse_broken_layers(None, false)
+        .map_err(|why| format!("{why}. Repair that file; the login of {name} was not changed"))?;
+    let data = config()?;
     let place = Place {
         shadow: SHADOW,
         lock: LOCK,
@@ -591,7 +596,7 @@ fn owner_login(check: bool, console: bool) -> Outcome<i32> {
         retry: RETRY,
     };
     owner_pass(
-        (&name, &config()?),
+        (&name, &data),
         (check, console),
         &place,
         from_database,
