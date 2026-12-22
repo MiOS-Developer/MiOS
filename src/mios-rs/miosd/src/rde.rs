@@ -1041,8 +1041,10 @@ mod tests {
                 path
             })
             .collect();
-        let doc = mios_resolver::layers::merge_layer_files(&paths).expect("layers merge");
-        let applied = derive_ports_checked(doc).and_then(|doc| config.apply_ports(&doc));
+        let applied = mios_resolver::layers::merge_layer_files(&paths)
+            .map_err(|e| e.to_string())
+            .and_then(derive_ports_checked)
+            .and_then(|doc| config.apply_ports(&doc));
         (config, applied)
     }
 

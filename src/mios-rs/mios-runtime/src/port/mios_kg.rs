@@ -616,6 +616,16 @@ mod tests {
             assert_eq!(statement["params"], json!([evil]));
             assert!(!statement["sql"].as_str().unwrap().contains("drop"));
         }
+        for args in [["lookup", evil].as_slice(), &["apps", "--filter", evil]] {
+            let log = on("", args).2;
+            for line in log.lines() {
+                let sent: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(sent["params"], json!([evil]));
+                let sql = sent["sql"].as_str().unwrap();
+                assert!(sql.contains("$1") && !sql.contains("drop"), "{sql}");
+            }
+            assert!(!log.is_empty(), "{args:?} never asked the database");
+        }
     }
 
     #[test]

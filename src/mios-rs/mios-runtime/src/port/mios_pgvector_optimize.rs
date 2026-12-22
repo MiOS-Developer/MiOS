@@ -169,7 +169,11 @@ impl<'a> Optimizer<'a> {
         transport: &'a str,
     ) -> Outcome<Self> {
         let env = |name: &str| env(name).filter(|value| !value.is_empty());
-        let ports = at(ssot, "ports").and_then(toml::Value::as_table);
+        let ports = at(ssot, "ports");
+        if ports.is_some_and(|table| !table.is_table()) {
+            return Err("SSOT [ports] must be a table".into());
+        }
+        let ports = ports.and_then(toml::Value::as_table);
         let malformed = ports
             .into_iter()
             .flatten()
@@ -663,6 +667,8 @@ mod tests {
         assert_eq!(refusal("", &empty, "5").as_deref(), Some(identity));
         let quoted = toml::from_str("[ports]\nother = '86'").unwrap();
         assert!(refusal("--port 5", &quoted, "").is_some_and(|e| e.contains("[ports].other")));
+        let scalar = toml::from_str("ports = 5").unwrap();
+        assert!(refusal("--port 5", &scalar, "").is_some_and(|e| e.contains("must be a table")));
         for (from, to, why) in [
             ("stack_id = 0", "", "stack_id is missing"),
             ("stack_id = 0", "stack_id = -1", "stack_id is not valid"),

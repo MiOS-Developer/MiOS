@@ -838,18 +838,19 @@ mod tests {
         let sent = || Json::parse(&fs::read_to_string(&log).unwrap()).unwrap();
         let up = server(200, r#"{"data":[{"embedding":[0.5,-1,1e-7,0.12345650]}]}"#);
         let evil = "Please remember that x'); DROP TABLE t;--";
-        let add = args(&["add", evil, "--key", "k"]);
+        let scope = "global'; delete from person; --";
+        let add = args(&["add", evil, "--key", "k", "--scope", scope]);
         assert_eq!(
             remember(&add, &db, &up),
             (
                 0,
-                r#"{"ok": true, "op": "add", "key": "k", "scope": "global", "stored": true}"#
+                r#"{"ok": true, "op": "add", "key": "k", "scope": "global'; delete from person; --", "stored": true}"#
                     .into()
             )
         );
         assert_eq!(
             sent().get("statements").unwrap().dumps(false, true),
-            r#"[{"sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL", "params": ["k", "global"]}, {"sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)", "params": ["x'); DROP TABLE t;--", "global", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"]}]"#
+            r#"[{"sql": "UPDATE agent_memory SET valid_to = now() WHERE mem_key = $1 AND scope = $2 AND valid_to IS NULL", "params": ["k", "global'; delete from person; --"]}, {"sql": "INSERT INTO agent_memory (fact, scope, mem_key, source, emb, emb_model, emb_version) VALUES ($1, $2, $3, $4, $5::vector, $6, $7)", "params": ["x'); DROP TABLE t;--", "global'; delete from person; --", "k", "agent", "[0.500000,-1.000000,0.000000,0.123456]", "nomic-embed-text", "nomic-768-v1"]}]"#
         );
         // Without an embedding the memory is still stored.
         let down = server(500, "{}");
