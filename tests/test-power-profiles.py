@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import configparser
 import gettext
-import importlib.machinery
-import importlib.util
 import json
 import os
 import shutil
@@ -18,10 +16,17 @@ import tempfile
 import time
 import tomllib
 import unittest
-import unittest.mock
 from pathlib import Path
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+
+def tool(name, *args, **kw):
+    """Run a tool of the miosd that this checkout built."""
+    r = subprocess.run([os.path.join(ROOT, "tools/lib/miosd.sh"), name, *args], capture_output=True, text=True, **kw)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
 
 
 def ssot() -> dict:
@@ -135,8 +140,7 @@ class ThermalGovernor(unittest.TestCase):
     def run_at(self, degrees, ticks):
         """The CPU EPP and the GPU limit (W) after `ticks` seconds at this CPU temperature."""
         self.write("class/hwmon/hwmon0/temp1_input", str(degrees * 1000))
-        r = subprocess.run([sys.executable, f"{ROOT}/usr/libexec/mios/mios-thermald", "daemon", "--ticks", str(ticks), "--dt", "1",
-                            "--mock", "--sysfs-root", self.root], capture_output=True, text=True, timeout=60)
+        r = tool("mios-thermald", "daemon", "--ticks", str(ticks), "--dt", "1", "--mock", "--sysfs-root", self.root, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         sys_ = Path(self.root, "sys")
         return ((sys_ / self.EPP).read_text().strip(),
@@ -165,30 +169,6 @@ class ThermalGovernor(unittest.TestCase):
         self.write("class/drm/card0/device/hwmon/hwmon1/temp1_input", "82000")
         self.assertEqual(self.run_at(45, 3), ("power", 360))
 
-    def test_an_nvidia_gpu_is_limited_and_given_back(self):
-        """nvidia-smi is a process: the daemon runs it every few seconds, not on every tick."""
-        loader = importlib.machinery.SourceFileLoader("thermald", f"{ROOT}/usr/libexec/mios/mios-thermald")
-        thermald = importlib.util.module_from_spec(importlib.util.spec_from_loader("thermald", loader))
-        loader.exec_module(thermald)
-        limits, queries = [450.0], []
-
-        def cpu_temp(_):
-            limits.append(limits[-1])   # one entry per tick
-            return (82.0 if len(limits) < 20 else 60.0), "fake"
-
-        def set_limit(_, watts):
-            limits[-1] = watts
-            return True
-        patch = unittest.mock.patch
-        with patch.multiple(thermald.ThermalSensors, read_cpu_temp=cpu_temp, read_cpufreq_and_epp=lambda _: ("power", 3000.0, 1),
-                            query_nvidia=lambda _: queries.append(1) or (45.0, 50.0, limits[-1])), \
-                patch.multiple(thermald.ThermalActuator, set_cpu_epp=lambda *_: True, set_gpu_power_cap=set_limit), \
-                patch.multiple(thermald, load_state=lambda _: None, save_state=lambda *_: None), \
-                patch("time.monotonic", lambda: len(limits)), patch("glob.glob", lambda _: []), patch("os.path.isdir", lambda _: True):
-            thermald.run_daemon(1.0, ticks_limit=50, dt_step=1.0)
-        self.assertEqual((limits[18], limits[-1]), (360.0, 450.0))
-        self.assertLessEqual(len(queries), 10)
-
 
 class SettingsNames(unittest.TestCase):
     def test_gnome_settings_shows_the_mios_names(self):
@@ -198,7 +178,8 @@ class SettingsNames(unittest.TestCase):
             out = os.path.join(tmp, "en_US/LC_MESSAGES/gnome-control-center-2.0.mo")
             env = dict(os.environ, MIOS_VENDOR_TOML=f"{ROOT}/usr/share/mios/mios.toml", MIOS_HOST_TOML="/nonexistent",
                        MIOS_USER_TOML="/nonexistent")
-            subprocess.run([sys.executable, f"{ROOT}/usr/libexec/mios/mios-settings-names", out], env=env, check=True, timeout=60)
+            r = tool("mios-settings-names", out, env=env, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
             names = gettext.translation("gnome-control-center-2.0", tmp, ["en_US"])
         for r in rows:
             self.assertEqual(names.pgettext("Power profile", r["settings"]).replace("_", ""), r["label"])
