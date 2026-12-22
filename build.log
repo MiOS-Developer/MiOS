@@ -1,66 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:12:38Z ===
-[ 14/147] unzip-0:6.0-71.fc45.x86_64    100% | 259.9 KiB/s | 199.6 KiB |  00m01s
-[ 15/147] python3-pytest-0:9.1.1-1.fc45 100% |   6.7 MiB/s |   2.5 MiB |  00m00s
-[ 16/147] python3-jsonschema-specificat 100% | 530.0 KiB/s |  27.6 KiB |  00m00s
-[ 17/147] mingw-filesystem-base-0:152-1 100% | 422.6 KiB/s |  20.7 KiB |  00m00s
-[ 18/147] python3-referencing-0:0.37.0- 100% |   1.2 MiB/s |  88.0 KiB |  00m00s
-[ 19/147] python3-iniconfig-0:2.3.0-5.f 100% | 140.9 KiB/s |  25.8 KiB |  00m00s
-[ 20/147] libmpc-0:1.4.1-2.fc45.x86_64  100% |   1.3 MiB/s |  75.7 KiB |  00m00s
-[ 21/147] yq-0:4.53.3-2.fc45.x86_64     100% |   4.9 MiB/s |   4.7 MiB |  00m01s
-[ 22/147] python3-attrs-0:26.1.0-4.fc45 100% | 487.2 KiB/s | 140.8 KiB |  00m00s
-[ 23/147] python3-rpds-py-0:2026.6.3-6. 100% |   1.1 MiB/s | 293.1 KiB |  00m00s
-[ 24/147] python3-cryptography-0:50.0.0 100% |   4.2 MiB/s |   1.9 MiB |  00m00s
-[ 25/147] jsoncpp-0:1.9.6-3.fc44.x86_64 100% |   1.6 MiB/s | 110.0 KiB |  00m00s
-[ 26/147] rhash-0:1.4.5-5.fc45.x86_64   100% |   3.9 MiB/s | 201.7 KiB |  00m00s
-[ 27/147] go-filesystem-0:3.8.0-3.fc45. 100% | 130.2 KiB/s |   8.3 KiB |  00m00s
-[ 28/147] cpp-0:16.2.1-3.fc45.x86_64    100% |  34.2 MiB/s |  14.6 MiB |  00m00s
-[ 29/147] gcc-c++-0:16.2.1-3.fc45.x86_6 100% |  35.2 MiB/s |  17.3 MiB |  00m00s
-[ 30/147] m4-0:1.4.21-3.fc45.x86_64     100% |   4.9 MiB/s | 347.2 KiB |  00m00s
-[ 31/147] cmake-0:4.3.0-7.fc45.x86_64   100% |  25.3 MiB/s |  14.4 MiB |  00m01s
-[ 32/147] cmake-filesystem-0:4.3.0-7.fc 100% |  34.3 KiB/s |  14.9 KiB |  00m00s
-[ 33/147] binutils-0:2.47-1.fc45.x86_64 100% |  31.5 MiB/s |   6.2 MiB |  00m00s
-[ 34/147] libgit2_1.9-0:1.9.7-3.fc45.x8 100% |   6.7 MiB/s | 612.0 KiB |  00m00s
-[ 35/147] gcc-0:16.2.1-3.fc45.x86_64    100% |  53.6 MiB/s |  43.2 MiB |  00m01s
-[ 36/147] mingw-binutils-generic-0:2.46 100% |   1.3 MiB/s |   1.1 MiB |  00m01s
-[ 37/147] golang-0:1.27.5-2.fc45.x86_64 100% |   2.4 MiB/s |   1.4 MiB |  00m01s
-[ 38/147] selinux-policy-devel-0:45.34- 100% |   2.6 MiB/s |   1.4 MiB |  00m01s
-[ 39/147] rustup-0:1.29.3-1.fc45.x86_64 100% |  26.4 MiB/s |   3.5 MiB |  00m00s
-[ 40/147] libxcrypt-devel-0:4.5.2-4.fc4 100% | 596.6 KiB/s |  30.4 KiB |  00m00s
-[ 41/147] musl-devel-0:1.2.6-2.fc45.x86 100% |   3.2 MiB/s | 215.6 KiB |  00m00s
-[ 42/147] musl-filesystem-0:1.2.6-2.fc4 100% | 133.3 KiB/s |   8.1 KiB |  00m00s
-[ 43/147] clippy-0:1.100.1-1.fc45.x86_6 100% |  15.5 MiB/s |   3.4 MiB |  00m00s
-[ 44/147] musl-libc-static-0:1.2.6-2.fc 100% |  23.4 MiB/s |   1.7 MiB |  00m00s
-[ 45/147] musl-libc-0:1.2.6-2.fc45.x86_ 100% |   3.4 MiB/s | 467.2 KiB |  00m00s
-[ 46/147] python3-devel-0:3.15.3-1.fc45 100% |  10.2 MiB/s | 492.8 KiB |  00m00s
-[ 47/147] cargo-0:1.100.1-1.fc45.x86_64 100% |  19.9 MiB/s |   7.9 MiB |  00m00s
-[ 48/147] libffi-devel-0:3.5.2-3.fc45.x 100% | 461.1 KiB/s |  29.5 KiB |  00m00s
-[ 49/147] openssl-devel-1:4.0.4-1.fc45. 100% |  31.2 MiB/s |   3.2 MiB |  00m00s
-[ 50/147] lld-0:23.1.8-2.fc45.x86_64    100% |   1.1 MiB/s |  40.3 KiB |  00m00s
-[ 51/147] createrepo_c-0:1.2.6-1.fc45.x 100% |   2.0 MiB/s |  74.3 KiB |  00m00s
-[ 52/147] mingw64-binutils-0:2.46.0-2.f 100% |  24.4 MiB/s |   3.0 MiB |  00m00s
-[ 53/147] rustfmt-0:1.100.1-1.fc45.x86_ 100% |   6.5 MiB/s |   1.9 MiB |  00m00s
-[ 54/147] ed-0:1.22.6-1.fc45.x86_64     100% |   1.6 MiB/s |  85.6 KiB |  00m00s
-[ 55/147] glibc-devel-0:2.44-3.fc45.x86 100% |   1.6 MiB/s | 664.6 KiB |  00m00s
-[ 56/147] rust-0:1.100.1-1.fc45.x86_64  100% |  38.6 MiB/s |  31.9 MiB |  00m01s
-[ 57/147] buildah-2:1.46.1-1.fc45.x86_6 100% |  33.2 MiB/s |  10.7 MiB |  00m00s
-[ 58/147] gh-0:2.104.0-1.fc45.x86_64    100% |  35.7 MiB/s |  12.0 MiB |  00m00s
-[ 59/147] libimagequant-0:4.1.0-3.fc45. 100% |   4.6 MiB/s | 313.7 KiB |  00m00s
-[ 60/147] clang-0:23.1.8-2.fc45.x86_64  100% |  18.4 MiB/s |   7.6 MiB |  00m00s
-[ 61/147] libraqm-0:0.10.1-5.fc45.x86_6 100% | 431.1 KiB/s |  22.8 KiB |  00m00s
-[ 62/147] golang-bin-0:1.27.5-2.fc45.x8 100% |  18.9 MiB/s |  23.7 MiB |  00m01s
-[ 63/147] python3-olefile-0:0.47-15.fc4 100% |   1.1 MiB/s |  75.0 KiB |  00m00s
-[ 64/147] just-0:1.59.0-1.fc45.x86_64   100% |   5.8 MiB/s |   1.9 MiB |  00m00s
-[ 65/147] python3-aiohappyeyeballs-0:2. 100% | 741.9 KiB/s |  43.8 KiB |  00m00s
-[ 66/147] python3-aiosignal-0:1.4.0-9.f 100% | 303.4 KiB/s |  19.7 KiB |  00m00s
-[ 67/147] python3-multidict-0:6.7.1-4.f 100% |   1.4 MiB/s |  88.6 KiB |  00m00s
-[ 68/147] python3-yarl-0:1.25.1-1.fc45. 100% |   2.2 MiB/s | 153.7 KiB |  00m00s
-[ 69/147] patch-0:2.8.1-1.fc45.x86_64   100% | 240.8 KiB/s | 114.6 KiB |  00m00s
-[ 70/147] python3-annotated-types-0:0.8 100% | 493.6 KiB/s |  30.6 KiB |  00m00s
-[ 71/147] mingw64-gcc-0:16.2.1-3.fc45.x 100% |  46.8 MiB/s |  33.3 MiB |  00m01s
-[ 72/147] policycoreutils-devel-0:3.11- 100% |   1.3 MiB/s | 148.7 KiB |  00m00s
-[ 73/147] python3-aiohttp-0:3.14.3-7.fc 100% |   3.4 MiB/s | 921.0 KiB |  00m00s
-[ 74/147] python3-pillow-0:12.3.0-8.fc4 100% |   2.3 MiB/s |   1.1 MiB |  00m00s
-[ 75/147] python3-pydantic-core-0:2.46. 100% |  21.1 MiB/s |   1.7 MiB |  00m00s
+=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:14:08Z ===
 [ 76/147] python3-typing-inspection-0:0 100% | 960.6 KiB/s |  34.6 KiB |  00m00s
 [ 77/147] llhttp-0:9.4.4-1.fc45.x86_64  100% |   1.1 MiB/s |  38.5 KiB |  00m00s
 [ 78/147] python3-propcache-0:0.5.2-4.f 100% | 264.8 KiB/s |  63.3 KiB |  00m00s
@@ -299,3 +237,65 @@ Running transaction
 [156/190] Removing glibc-0:2.44-2.fc45. 100% |   5.6 KiB/s | 103.0   B |  00m00s
 [157/190] Removing glibc-minimal-langpa 100% |  48.8 KiB/s | 100.0   B |  00m00s
 [158/190] Removing glibc-gconv-extra-0: 100% |  13.7 KiB/s | 630.0   B |  00m00s
+[159/190] Removing glibc-common-0:2.44- 100% |   1.0   B/s |  52.0   B |  00m29s
+Complete!
+warn: It looks like you have an existing installation of Rust at:
+warn: /usr/sbin
+warn: This could mean one of the following:
+warn: - You have already installed rustup: you can quit the installer right now.
+warn: - You haven't installed rustup yet, but have Rust installed from elsewhere.
+warn: In the latter case, rustup can coexist with and adopt your existing Rust.
+warn: To adopt, please reply `yes`, or set RUSTUP_INIT_SKIP_PATH_CHECK to yes,
+warn: or pass `-y` to ignore all ignorable checks, then follow the instructions at:
+warn: <https://rust-lang.github.io/rustup/installation/already-installed-rust.html>
+error: cannot install while Rust is installed
+warn: continuing (because the -y flag is set and the error is ignorable)
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 7 components
+
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+
+Rust is installed now. Great!
+
+To get started you need Cargo's bin directory (/usr/lib/mios/cargo/bin) in your
+PATH
+environment variable. This has not been done automatically.
+
+To configure your current shell, you need to source
+the corresponding env file under /usr/lib/mios/cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "/usr/lib/mios/cargo/env" # For sh/ash/dash/pdksh
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+[55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
+[build] MIOS_IDENTITY_USERNAME=mios
+[build] MIOS_IDENTITY_HOSTNAME=user
+[build] MIOS_AI_MODEL=granite4.1:8b
+[build] MIOS_AI_EMBED_MODEL=nomic-embed-text
+[build] MIOS_BAKE_BOUND_IMAGES=0
+[mios-gen sync] required generation script missing: usr/libexec/mios/mios-dotfiles-render
+Error: building at STEP "RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro --mount=type=cache,dst=/var/cache/libdnf5,sharing=locked --mount=type=cache,dst=/var/cache/dnf5,sharing=locked --mount=type=cache,dst=/var/cache/dnf,sharing=locked --mount=type=cache,target=/var/tmp/mios-bakescratch --mount=type=cache,target=/var/tmp/mios-bake-cache --mount=type=secret,id=mios_github_token,required=
+EXIT 1
