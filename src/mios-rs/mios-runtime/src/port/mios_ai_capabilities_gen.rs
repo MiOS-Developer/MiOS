@@ -19,7 +19,6 @@ pub const TOOLS: &[crate::Tool] = &[
     ("mios-ai-manifest-gen", |args| {
         exit("mios-ai-manifest-gen", manifest_main(args))
     }),
-    ("mios-ai-tag", |args| exit("mios-ai-tag", tag_main(args))),
     ("mios-app-search", |args| {
         exit("mios-app-search", search_main(args))
     }),
