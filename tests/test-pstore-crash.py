@@ -15,7 +15,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
 _RAMOOPS_KARGS = os.path.join(_ROOT, "usr", "lib", "bootc", "kargs.d", "40-mios-ramoops.toml")
 _PSTORE_SERVICE = os.path.join(_ROOT, "usr", "lib", "systemd", "system", "mios-pstore.service")
-_PSTORE_BIN = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-pstore")
+_PSTORE = [os.path.join(_ROOT, "tools", "lib", "miosd.sh"), "mios-pstore"]
 
 SIMULATED_PANIC = """[  120.450123] Kernel panic - not syncing: Fatal exception in interrupt
 [  120.450145] CPU: 3 PID: 451 Comm: llama-swap Not tainted 6.12.0-mios #1
@@ -50,9 +50,6 @@ class TestPstoreCrash(unittest.TestCase):
         self.assertIn("Description=MiOS Persistent Kernel Crash Buffer Extractor", content)
 
     def test_extractor_parsing_and_purge(self):
-        self.assertTrue(os.path.isfile(_PSTORE_BIN), f"Missing {_PSTORE_BIN}")
-        self.assertTrue(os.access(_PSTORE_BIN, os.X_OK), f"Not executable {_PSTORE_BIN}")
-
         with tempfile.TemporaryDirectory() as tmp_pstore, tempfile.TemporaryDirectory() as tmp_archive:
             fake_dump = os.path.join(tmp_pstore, "dmesg-ramoops-0")
             with open(fake_dump, "w") as f:
@@ -60,8 +57,7 @@ class TestPstoreCrash(unittest.TestCase):
 
             res = subprocess.run(
                 [
-                    sys.executable,
-                    _PSTORE_BIN,
+                    *_PSTORE,
                     "--pstore-dir",
                     tmp_pstore,
                     "--archive-dir",
@@ -72,8 +68,10 @@ class TestPstoreCrash(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
-                check=True,
             )
+            if res.returncode == 127:
+                self.skipTest("no miosd build: cd src/mios-rs && cargo build -p miosd")
+            self.assertEqual(res.returncode, 0, res.stderr)
             data = json.loads(res.stdout)
             self.assertEqual(data.get("dumps_found"), 1)
             panics = data.get("panics", [])

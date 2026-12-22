@@ -86,10 +86,22 @@ fn since_to_epoch(since: &str) -> i64 {
     .unwrap_or_else(|| chrono::Utc::now().timestamp() - 86400)
 }
 
-/// Rows of `SELECT json_array(COLUMNS) TAIL`: as JSON each row is one line whatever its text holds.
-fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
+/// What the sqlite3 command does in `select`, for a host that has only Python's module.
+const SQLITE_MODULE: &str = "import pathlib, sqlite3, sys
+try:
+    db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
+    db.text_factory = bytes
+    for (row,) in db.execute(sys.argv[2]):
+        sys.stdout.buffer.write(row + b'\\n')
+except sqlite3.Error as error:
+    sys.exit(str(error))
+";
+
+/// Read-only rows of `SELECT json_array(COLUMNS) TAIL`: as JSON each row is one line whatever its text holds.
+pub fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
     let sql = format!("SELECT json_array({columns}) {tail}");
-    let done = run(
+    let limit = Some(Duration::from_secs(30));
+    let done = match run(
         &[
             "sqlite3",
             "-batch",
@@ -105,9 +117,16 @@ fn select(db: &str, columns: &str, tail: &str) -> Outcome<Vec<Vec<Json>>> {
             &sql,
         ],
         None,
-        Some(Duration::from_secs(30)),
-    )
-    .map_err(|e| format!("sqlite3: {e}"))?;
+        limit,
+    ) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(
+            &["python3", "-I", "-c", SQLITE_MODULE, db, &sql],
+            None,
+            limit,
+        ),
+        done => done,
+    }
+    .map_err(|e| format!("neither sqlite3 nor python3 ran: {e}"))?;
     if done.timed_out {
         return Err("sqlite3 timed out".into());
     }

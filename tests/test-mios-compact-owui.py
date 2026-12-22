@@ -1,30 +1,32 @@
-"""Exercise the installed mios-compact entry point against synthetic databases."""
+"""Exercise mios-compact against synthetic databases."""
 
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "usr/libexec/mios/mios-compact"
+CLI = [str(ROOT / "tools/lib/miosd.sh"), "mios-compact"]
 
 
 class TestCompactorOpenWebUI(unittest.TestCase):
     def render(self, db_path: Path) -> str:
         result = subprocess.run(
-            [sys.executable, str(CLI), "--stdout", "--no-llm",
+            [*CLI, "--stdout", "--no-llm",
              "--since", "1970-01-02 UTC", "--chats", "2"],
             env={**os.environ, "MIOS_OWUI_DB": str(db_path),
                  "MIOS_DAEMON_STATE": str(db_path.with_name("absent-state")),
                  "MIOS_DAEMON_LAUNCH_FAILURES": str(db_path.with_name("absent-failures")),
                  "MIOS_REPO_ROOT": str(db_path.with_name("absent-repo"))},
-            capture_output=True, text=True, check=True, timeout=10,
+            capture_output=True, text=True, timeout=10,
         )
+        if result.returncode == 127:
+            self.skipTest("no miosd build: cd src/mios-rs && cargo build -p miosd")
+        self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
     def test_normalized_active_branch_not_sibling_or_other_chat(self):
