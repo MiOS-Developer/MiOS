@@ -1,301 +1,301 @@
-=== MiOS core image test build, Rust port 91cbe8781, cloud container. 01:16:34Z ===
-   Compiling cpufeatures v0.2.17
-   Compiling pkg-config v0.3.34
-   Compiling getrandom v0.3.4
-   Compiling ident_case v1.0.1
-   Compiling wayland-sys v0.31.11
-   Compiling zvariant_derive v5.15.0
-   Compiling darling_core v0.24.1
-   Compiling cc v1.4.4
-   Compiling event-listener-strategy v0.5.4
-   Compiling futures-lite v2.6.1
-   Compiling tokio-macros v2.7.2
-   Compiling aho-corasick v1.1.4
-   Compiling socket2 v0.6.5
-   Compiling tinyvec v1.13.3
-   Compiling base64 v0.23.1
-   Compiling signal-hook v0.3.18
-   Compiling either v1.17.0
-   Compiling unicode-segmentation v1.13.3
-   Compiling byteorder v1.5.0
-   Compiling zerocopy v0.8.66
-   Compiling regex-syntax v0.8.11
-   Compiling convert_case v0.10.0
+=== MiOS core image test build, Rust port 91cbe8781, cloud container. 01:18:05Z ===
+   |
+26 ~ serde_json.workspace = true
+27 + [lints]
+   |
+warning: `mios-pc-control` (manifest) generated 1 warning
+warning: mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_mcp_runner`
+  * `bin` target `mios-mcp-runner`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-mcp-runner/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+13 ~ [dependencies]
+14 + [lints]
+15 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+13 ~ [dependencies]
+14 + [lints]
+   |
+warning: `mios-mcp-runner` (manifest) generated 2 warnings
+warning: mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_size_ceiling`
+  * `bin` target `mios-size-ceiling`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-size-ceiling/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+16 ~ miette.workspace = true
+17 + [lints]
+18 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+16 ~ miette.workspace = true
+17 + [lints]
+   |
+warning: `mios-size-ceiling` (manifest) generated 2 warnings
+warning: mios-bake-plan/Cargo.toml: file `/build/tools/native/mios-bake-plan/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_bake_plan`
+  * `bin` target `mios-bake-plan`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-bake-plan/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+18 ~ walkdir.workspace = true
+19 + [lints]
+20 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+18 ~ walkdir.workspace = true
+19 + [lints]
+   |
+warning: `mios-bake-plan` (manifest) generated 2 warnings
+warning: mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_flatpak`
+  * `bin` target `mios-flatpak`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-flatpak/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+15 ~ toml = { workspace = true }
+16 + [lints]
+17 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+15 ~ toml = { workspace = true }
+16 + [lints]
+   |
+warning: `mios-flatpak` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-ssh-ca/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+16 ~ toml.workspace = true
+17 + [lints]
+18 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+16 ~ toml.workspace = true
+17 + [lints]
+   |
+warning: `mios-ssh-ca` (manifest) generated 1 warning
+warning: mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_task`
+  * `bin` target `mios-task`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-task/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+18 ~ toml.workspace = true
+19 + [lints]
+20 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+18 ~ toml.workspace = true
+19 + [lints]
+   |
+warning: `mios-task` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-input-wire/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+13 ~ path = "src/lib.rs"
+14 + [lints]
+15 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+13 ~ path = "src/lib.rs"
+14 + [lints]
+   |
+warning: `mios-input-wire` (manifest) generated 1 warning
+warning: mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_toml_get`
+  * `bin` target `mios-toml-get`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-toml-get/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+17 ~ toml = { workspace = true }
+18 + [lints]
+19 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+17 ~ toml = { workspace = true }
+18 + [lints]
+   |
+warning: `mios-toml-get` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> xtask/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+10 ~ toml.workspace = true
+11 + [lints]
+12 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+10 ~ toml.workspace = true
+11 + [lints]
+   |
+warning: `xtask` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-inputd/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+32 ~ tempfile.workspace = true
+33 + [lints]
+34 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+32 ~ tempfile.workspace = true
+33 + [lints]
+   |
+warning: `mios-inputd` (manifest) generated 1 warning
+warning: mios-render-quadlets/Cargo.toml: file `/build/tools/native/mios-render-quadlets/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_render_quadlets`
+  * `bin` target `mios-render-quadlets`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-render-quadlets/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+21 ~ insta = "1.48"
+22 + [lints]
+23 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+21 ~ insta = "1.48"
+22 + [lints]
+   |
+warning: `mios-render-quadlets` (manifest) generated 2 warnings
+warning: mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
+  * `lib` target `mios_fanctl`
+  * `bin` target `mios-fanctl`
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> mios-fanctl/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+24 ~ toml = { workspace = true }
+25 + [lints]
+26 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+24 ~ toml = { workspace = true }
+25 + [lints]
+   |
+warning: `mios-fanctl` (manifest) generated 2 warnings
+   Compiling libc v0.2.189
+   Compiling cfg-if v1.0.4
+   Compiling allocator-api2 v0.2.21
+   Compiling foldhash v0.2.0
+   Compiling equivalent v1.0.2
+   Compiling hashbrown v0.17.1
+   Compiling serde_core v1.0.229
+   Compiling bitflags v2.13.1
+   Compiling itoa v1.0.18
+   Compiling thiserror v1.0.69
+   Compiling errno v0.3.14
+   Compiling memchr v2.8.3
+   Compiling serde v1.0.229
+   Compiling linux-raw-sys v0.12.1
+   Compiling either v1.19.0
+   Compiling rustix v1.1.4
    Compiling itertools v0.14.0
-   Compiling regex-automata v0.4.16
-   Compiling unicode-normalization v0.1.26
-   Compiling tokio v1.53.1
-   Compiling darling_macro v0.24.1
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.3
+   Compiling thiserror v2.0.21
+   Compiling signal-hook-registry v1.4.8
    Compiling castaway v0.2.4
-   Compiling wayland-backend v0.3.17
-   Compiling chacha20 v0.10.2
-   Compiling async-io v2.7.0
-   Compiling strum_macros v0.28.0
-   Compiling httparse v1.10.1
-   Compiling crc32fast v1.5.1
-   Compiling semver v1.0.28
-   Compiling ryu v1.0.23
-   Compiling iana-time-zone v0.1.65
-   Compiling futures-sink v0.3.34
+   Compiling indexmap v2.14.0
+   Compiling is-terminal v0.4.17
+   Compiling utf8parse v0.2.2
    Compiling static_assertions v1.1.0
-   Compiling unicode-properties v0.1.5
-   Compiling unicode-bidi v0.3.18
+   Compiling adler2 v2.0.1
+   Compiling winnow v0.5.40
+   Compiling smallvec v1.15.2
+   Compiling unicode-width v0.2.0
+   Compiling unicode-segmentation v1.13.3
+   Compiling scopeguard v1.2.0
+   Compiling gimli v0.32.3
+   Compiling ryu v1.0.23
+   Compiling log v0.4.33
+   Compiling mio v1.2.4
    Compiling compact_str v0.9.1
-   Compiling stringprep v0.1.5
-   Compiling chrono v0.4.45
-   Compiling rustc_version v0.4.1
-   Compiling quick-xml v0.41.0
+   Compiling lock_api v0.4.14
+   Compiling addr2line v0.25.1
    Compiling unicode-truncate v2.0.1
+   Compiling toml_edit v0.20.2
+   Compiling parking_lot_core v0.9.12
+   Compiling miniz_oxide v0.8.9
+   Compiling anstyle-parse v1.0.0
    Compiling strum v0.28.0
-   Compiling rand v0.10.5
-   Compiling darling v0.24.1
-   Compiling regex v1.13.1
-   Compiling derive_more-impl v2.1.1
-   Compiling sha2 v0.11.3
-   Compiling hmac v0.13.0
-   Compiling md-5 v0.11.0
-   Compiling enumflags2 v0.7.12
+   Compiling signal-hook v0.3.18
    Compiling kasuari v0.4.13
-   Compiling zcheapstr v1.1.0
-   Compiling polling v3.12.0
-   Compiling async-trait v0.1.92
+   Compiling object v0.37.3
    Compiling lru v0.18.5
-   Compiling indoc v2.0.8
-   Compiling async-task v4.8.0
-   Compiling anyhow v1.0.104
-   Compiling siphasher v1.0.5
-   Compiling litrs v1.0.1
-   Compiling wayland-client v0.31.15
-   Compiling fallible-iterator v0.2.0
-   Compiling owo-colors v4.3.0
-   Compiling endi v1.1.1
-   Compiling downcast-rs v1.2.1
-   Compiling document-features v0.2.12
-   Compiling ppv-lite86 v0.2.21
-   Compiling zvariant v5.15.0
-   Compiling postgres-protocol v0.6.13
-   Compiling phf_shared v0.13.1
-   Compiling instability v0.3.14
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle v1.0.14
+   Compiling colorchoice v1.0.5
+   Compiling anstyle-query v1.1.5
+   Compiling rustc-demangle v0.1.28
+   Compiling is_ci v1.2.0
+   Compiling backtrace v0.3.76
+   Compiling anstream v1.0.0
    Compiling ratatui-core v0.1.2
    Compiling derive_more v2.1.1
+   Compiling toml v0.8.2
    Compiling signal-hook-mio v0.2.5
-   Compiling wayland-scanner v0.31.11
-   Compiling curve25519-dalek v4.1.3
-   Compiling rand_core v0.9.5
-   Compiling async-channel v2.5.0
-   Compiling sha2 v0.10.9
-   Compiling http v1.6.0
-   Compiling inout v0.1.4
+   Compiling parking_lot v0.12.5
    Compiling filedescriptor v0.8.3
-   Compiling miniz_oxide v0.9.1
-   Compiling atomic-waker v1.1.2
-   Compiling futures-task v0.3.34
-   Compiling percent-encoding v2.3.2
-   Compiling zeroize v1.9.0
-   Compiling futures-util v0.3.34
-   Compiling piper v0.2.5
-   Compiling flate2 v1.1.10
+   Compiling unicode-linebreak v0.1.5
+   Compiling unicode-width v0.1.14
+   Compiling once_cell v1.21.4
+   Compiling clap_lex v1.1.0
+   Compiling yansi v1.0.1
+   Compiling strsim v0.11.1
+   Compiling smawk v0.3.3
+   Compiling inlinable_string v0.1.15
+   Compiling pear v0.2.9
+   Compiling textwrap v0.15.2
+   Compiling clap_builder v4.6.5
    Compiling crossterm v0.29.0
-   Compiling cipher v0.4.4
-   Compiling rand_chacha v0.9.0
-   Compiling async-signal v0.2.15
-   Compiling phf v0.13.1
-   Compiling zbus_names v4.3.4
-   Compiling postgres-types v0.2.15
-   Compiling tokio-util v0.7.20
-   Compiling futures-channel v0.3.34
-   Compiling async-lock v3.5.0
-   Compiling textwrap v0.16.2
-   Compiling mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
-   Compiling supports-color v3.0.2
-   Compiling tracing-core v0.1.36
-   Compiling terminal_size v0.4.4
-   Compiling fdeflate v0.3.7
-   Compiling tracing-attributes v0.1.31
-   Compiling miette-derive v7.6.0
-   Compiling curve25519-dalek-derive v0.1.1
-   Compiling whoami v2.1.3
+   Compiling uncased v0.9.10
+   Compiling zmij v1.0.23
+   Compiling getrandom v0.4.3
+   Compiling backtrace-ext v0.2.1
+   Compiling supports-color v2.1.0
+   Compiling supports-unicode v2.1.0
+   Compiling supports-hyperlinks v2.1.0
    Compiling line-clipping v0.3.8
-   Compiling zune-core v0.5.5
-   Compiling signature v2.2.0
-   Compiling quick-error v2.0.1
-   Compiling pxfm v0.2.2
-   Compiling supports-hyperlinks v3.2.0
-   Compiling byteorder-lite v0.1.0
-   Compiling supports-unicode v3.0.0
-   Compiling miette v7.6.0
-   Compiling moxcms v0.8.2
-   Compiling image-webp v0.2.5
-   Compiling ed25519 v2.2.3
-   Compiling zune-jpeg v0.5.17
-   Compiling tokio-postgres v0.7.19
+   Compiling terminal_size v0.1.17
+   Compiling owo-colors v3.5.0
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.27.0
+   Compiling miette v5.10.0
+   Compiling clap v4.6.5
    Compiling ratatui-widgets v0.3.2
-   Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
-   Compiling tracing v0.1.44
-   Compiling png v0.18.1
-   Compiling async-process v2.6.0
-   Compiling zbus_macros v5.19.0
-   Compiling wayland-protocols v0.32.13
-   Compiling rand v0.9.5
-   Compiling blowfish v0.9.1
-   Compiling ratatui-crossterm v0.1.2
-   Compiling blocking v1.7.0
-   Compiling ureq-proto v0.7.2
-   Compiling async-executor v1.14.1
-   Compiling async-broadcast v0.7.2
-   Compiling sha1 v0.10.7
-   Compiling ordered-stream v0.2.0
-   Compiling async-recursion v1.2.0
-   Compiling serde_repr v0.1.21
-   Compiling uuid v1.28.0
-   Compiling ascii v1.1.0
-   Compiling chunked_transfer v1.5.0
-   Compiling httpdate v1.0.4
-   Compiling bytemuck v1.25.2
-   Compiling utf8-zero v0.8.1
-   Compiling utf-8 v0.7.6
-   Compiling base64 v0.22.1
-   Compiling data-encoding v2.11.1
-   Compiling hex v0.4.3
-   Compiling zbus v5.19.0
-   Compiling tungstenite v0.26.2
-   Compiling bcrypt v0.17.1
-   Compiling wayland-protocols-wlr v0.3.12
-   Compiling image v0.25.10
-   Compiling ureq v3.6.0
-   Compiling tiny_http v0.12.0
-   Compiling ratatui v0.30.2
-   Compiling ed25519-dalek v2.2.0
-   Compiling postgres v0.19.15
-   Compiling hmac v0.12.1
-   Compiling xattr v1.6.1
-   Compiling gethostname v1.1.0
-   Compiling memmap2 v0.9.12
-   Compiling filetime v0.2.29
-   Compiling glob v0.3.4
-   Compiling x11rb-protocol v0.14.0
-   Compiling x11rb v0.14.0
-   Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
-   Compiling tar v0.4.46
-   Compiling mios-shot v0.3.0 (/build/tools/native/mios-shot)
-   Compiling mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
-warning: use of deprecated type alias `libc::time_t`: This type is changed to 64-bit in musl 1.2.0, we'll follow that change in the future release. See #1848 for more info.
-   --> mios-runtime/src/port/mios_cron_director.rs:243:45
-    |
-243 |             tv_sec: left.as_secs() as libc::time_t,
-    |                                             ^^^^^^
-    |
-    = note: `#[warn(deprecated)]` on by default
-
-   Compiling mios-fanctl v0.3.0 (/build/tools/native/mios-fanctl)
-   Compiling mios-ssh-ca v0.3.0 (/build/tools/native/mios-ssh-ca)
-   Compiling mios-wallpaperd v0.3.0 (/build/tools/native/mios-wallpaperd)
-   Compiling mios-config v0.3.0 (/build/src/mios-rs/mios-config)
-   Compiling mios-task v0.3.0 (/build/tools/native/mios-task)
-warning: fields `py_names`, `sh_names`, `imports`, and `refs` are never read
-   --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:732:5
-    |
-726 | pub struct Tagger {
-    |            ------ fields in this struct
-...
-732 |     py_names: Vec<Regex>,
-    |     ^^^^^^^^
-733 |     sh_names: Vec<Regex>,
-    |     ^^^^^^^^
-734 |     imports: Vec<Regex>,
-    |     ^^^^^^^
-735 |     refs: Vec<Regex>,
-    |     ^^^^
-    |
-    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
-warning: methods `retag`, `functions`, `related`, and `description` are never used
-   --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:909:8
-    |
-797 | impl Tagger {
-    | ----------- methods in this implementation
-...
-909 |     fn retag(&self, raw: &[u8], style: &str, block: &str) -> Vec<u8> {
-    |        ^^^^^
-...
-945 |     fn functions(&self, content: &str, path: &str) -> String {
-    |        ^^^^^^^^^
-...
-954 |     fn related(&self, content: &str, path: &str) -> String {
-    |        ^^^^^^^
-...
-967 |     fn description(&self, head: &str, path: &str) -> Outcome<String> {
-    |        ^^^^^^^^^^^
-
-warning: function `captures` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1010:4
-     |
-1010 | fn captures(content: &str, patterns: &[Regex]) -> Vec<String> {
-     |    ^^^^^^^^
-
-warning: function `distinct` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1016:4
-     |
-1016 | fn distinct(names: Vec<String>, limit: usize) -> String {
-     |    ^^^^^^^^
-
-warning: function `style` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1022:4
-     |
-1022 | fn style(path: &str) -> &'static str {
-     |    ^^^^^
-
-warning: function `block` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1032:4
-     |
-1032 | fn block(style: &str, hint: &str, related: &str, functions: &str) -> String {
-     |    ^^^^^
-
-warning: constant `TEACHER_PROMPT` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1053:7
-     |
-1053 | const TEACHER_PROMPT: &str =
-     |       ^^^^^^^^^^^^^^
-
-warning: function `teacher_hint` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1060:4
-     |
-1060 | fn teacher_hint(
-     |    ^^^^^^^^^^^^
-
-warning: function `said` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1100:4
-     |
-1100 | fn said(body: &Json) -> Outcome<String> {
-     |    ^^^^
-
-warning: constant `TAG_HELP` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1127:7
-     |
-1127 | const TAG_HELP: &str = "\
-     |       ^^^^^^^^
-
-warning: function `tag_main` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1145:4
-     |
-1145 | fn tag_main(args: &[String]) -> Outcome<i32> {
-     |    ^^^^^^^^
-
-warning: function `selftest` is never used
-    --> mios-runtime/src/port/mios_ai_capabilities_gen.rs:1307:4
-     |
-1307 | fn selftest() -> Outcome<()> {
-     |    ^^^^^^^^
-
-   Compiling mios-edge-status v0.3.0 (/build/tools/native/mios-edge-status)
-   Compiling mios-pip-gravity v0.3.0 (/build/tools/native/mios-pip-gravity)
-   Compiling mios-toml-get v0.3.0 (/build/tools/native/mios-toml-get)
-   Compiling mios-browser v0.3.0 (/build/tools/native/mios-browser)
-   Compiling mios-probe v0.3.0 (/build/src/mios-rs/mios-probe)
-   Compiling mios-flatpaks v0.3.0 (/build/tools/native/mios-flatpaks)
-   Compiling mios-displays v0.3.0 (/build/tools/native/mios-displays)
-   Compiling mios-flatpak v0.3.0 (/build/tools/native/mios-flatpak)
-   Compiling mios-diagnostics v0.3.0 (/build/tools/native/mios-diagnostics)
-   Compiling mios-mcp-runner v0.3.0 (/build/tools/native/mios-mcp-runner)
-   Compiling miosd v0.3.0 (/build/src/mios-rs/miosd)
-warning: `mios-runtime` (lib) generated 13 warnings
+   Compiling serde_json v1.0.151
