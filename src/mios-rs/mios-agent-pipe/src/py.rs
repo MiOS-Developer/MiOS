@@ -276,11 +276,27 @@ pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
     loads(&json_text(bytes)?)
 }
 
-/// A TOML value as JSON; dates become their text.
+/// JSON text in which each whole -0 is the 0 that Python reads there; serde_json would make it the float -0.0.
+pub fn whole_zeros(json: &str) -> Cow<'_, str> {
+    static MINUS_ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
+    });
+    if !json.contains("-0") {
+        return json.into();
+    }
+    MINUS_ZERO.replace_all(json, |found: &regex::Captures| {
+        // A space instead of the sign, so that what follows keeps its place in an error.
+        if &found[0] == "-0" { "0 " } else { &found[0] }.to_owned()
+    })
+}
+
+/// A TOML value as JSON; dates become their text, and so do inf and nan, which JSON has not and `float` reads again.
 pub fn from_toml(value: &toml::Value) -> Value {
     match value {
         toml::Value::String(s) => Value::String(s.clone()),
         toml::Value::Integer(i) => Value::from(*i),
+        toml::Value::Float(f) if f.is_nan() => "nan".into(),
+        toml::Value::Float(f) if f.is_infinite() => f.to_string().into(),
         toml::Value::Float(f) => Value::from(*f),
         toml::Value::Boolean(b) => Value::Bool(*b),
         toml::Value::Datetime(d) => Value::String(d.to_string()),
@@ -366,6 +382,24 @@ mod tests {
         ] {
             assert_eq!(loads_bytes(body), Err(why.into()));
         }
+    }
+
+    #[test]
+    fn only_a_whole_minus_zero_loses_its_sign() {
+        for (sent, read) in [
+            ("[-0,-0]", "[0 ,0 ]"),
+            ("-0", "0 "),
+            (
+                r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", -0]}"#,
+                r#"{"-0\\\"": -0.0, "b": [-0e1, 1e-05, -0.5, "x\\", 0 ]}"#,
+            ),
+        ] {
+            assert_eq!(whole_zeros(sent), read);
+        }
+        let table = toml::from_str("a = inf\nb = -inf\nc = nan").unwrap();
+        let table = from_toml(&table);
+        assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));
+        assert_eq!(float(&table["b"]), Some(f64::NEG_INFINITY));
     }
 
     #[test]

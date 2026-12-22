@@ -5,6 +5,7 @@ use crate::{
     errors::MiosConfigError,
     py,
 };
+use mios_runtime::shared::mios_db_config;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::{
@@ -54,27 +55,98 @@ pub fn is_on(text: &str) -> bool {
 
 // ---- the merged configuration ----------------------------------------------------------------
 
-/// The settings in use, read once and kept until `reload`: mios.toml takes a while to parse.
-struct Merged(Mutex<Option<Arc<Value>>>);
+/// The settings in use. All three are one value unless the configuration database decides.
+#[derive(Clone)]
+struct Loaded {
+    /// What mios.toml's layers say.
+    files: Arc<Value>,
+    /// The database's settings laid over the files.
+    merged: Arc<Value>,
+    /// Where `toml_section` looks: the database alone, so that a setting removed there is gone.
+    sections: Arc<Value>,
+}
+
+/// Read once and kept until `reload`: mios.toml takes a while to parse.
+struct Merged(Mutex<Option<Loaded>>);
 
 impl Part for Merged {
     fn build(app: &App) -> Self {
-        Merged(Mutex::new(app.test_toml().cloned().map(Arc::new)))
+        Merged(Mutex::new(app.test_toml().cloned().map(Loaded::only)))
     }
 }
 
 impl Merged {
-    fn held(&self) -> MutexGuard<'_, Option<Arc<Value>>> {
+    fn held(&self) -> MutexGuard<'_, Option<Loaded>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// `mios_db_config.load_merged()`: every layer, highest first.
-pub fn merged(app: &App) -> Arc<Value> {
+impl Loaded {
+    fn only(files: Value) -> Loaded {
+        let files = Arc::new(files);
+        Loaded {
+            merged: files.clone(),
+            sections: files.clone(),
+            files,
+        }
+    }
+
+    fn read(app: &App) -> Loaded {
+        let tiers = TierDirs::of(app);
+        let raw = read_files(&tiers);
+        let database = decides(app, &raw)
+            .then(mios_db_config::load_db_config)
+            .flatten();
+        Loaded::of(&tiers, raw, database.map(|data| py::from_toml(&data)))
+    }
+
+    /// Without an answer of the database the files stand in for it.
+    fn of(tiers: &TierDirs, raw: Value, database: Option<Value>) -> Loaded {
+        let finish = |mut data: Value, database: Option<&Value>| {
+            keep_fixed(&mut data, tiers, database);
+            derive_ports(&mut data);
+            data
+        };
+        let Some(database) = database else {
+            return Loaded::only(finish(raw, None));
+        };
+        let mut merged = raw.clone();
+        deep_merge(&mut merged, database.clone());
+        Loaded {
+            files: Arc::new(finish(raw, None)),
+            merged: Arc::new(finish(merged, Some(&database))),
+            sections: Arc::new(finish(database.clone(), Some(&database))),
+        }
+    }
+}
+
+/// `MIOS_DB_AUTHORITATIVE`, else `[ai].db_authoritative` of the files: whether the configuration database wins over
+/// mios.toml.
+fn decides(app: &App, files: &Value) -> bool {
+    match app.env().get("MIOS_DB_AUTHORITATIVE") {
+        Some(text) => matches!(text.to_lowercase().as_str(), "true" | "1" | "yes"),
+        None => py::truthy(&files["ai"]["db_authoritative"]),
+    }
+}
+
+pub fn db_authoritative(app: &App) -> bool {
+    decides(app, &files(app))
+}
+
+fn loaded(app: &App) -> Loaded {
     let part = app.part::<Merged>();
     let mut held = part.held();
-    held.get_or_insert_with(|| Arc::new(load_merged(app)))
-        .clone()
+    held.get_or_insert_with(|| Loaded::read(app)).clone()
+}
+
+/// `mios_toml.load_merged()`: every layer, highest first, and the database over them when it decides.
+pub fn merged(app: &App) -> Arc<Value> {
+    loaded(app).merged
+}
+
+/// The layers of mios.toml alone, whether or not the database decides.
+pub fn files(app: &App) -> Arc<Value> {
+    loaded(app).files
 }
 
 /// `clear_cache()` and `load_merged()`. Reads and parses files: not for the async threads.
@@ -82,24 +154,23 @@ pub fn reload(app: &App) -> Arc<Value> {
     if app.test_toml().is_some() {
         return merged(app);
     }
-    let fresh = Arc::new(load_merged(app));
+    if db_authoritative(app) {
+        mios_db_config::clear_cache();
+    }
+    let fresh = Loaded::read(app);
     *app.part::<Merged>().held() = Some(fresh.clone());
-    fresh
+    fresh.merged
 }
 
-fn load_merged(app: &App) -> Value {
-    let tiers = TierDirs::of(app);
-    let mut data = match mios_runtime::support::config() {
+fn read_files(tiers: &TierDirs) -> Value {
+    match mios_runtime::support::config() {
         Ok(table) => py::from_toml(&table),
         // A broken overlay must not stop the service. The error may quote a line of the file, so it stays unsaid.
         Err(_) => {
             crate::warning!("a settings file cannot be read or parsed and is left out");
             merge_layers(tiers.layer_paths())
         }
-    };
-    keep_fixed(&mut data, &tiers);
-    derive_ports(&mut data);
-    data
+    }
 }
 
 /// The table at a dotted path, {} when there is none.
@@ -110,9 +181,9 @@ pub fn section(data: &Value, name: &str) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-/// The layered `[name]` table, with `$VAR` and `${VAR}` in its text replaced from the environment.
+/// The `[name]` table of the settings in use, with `$VAR` and `${VAR}` in its text replaced from the environment.
 pub fn toml_section(app: &App, name: &str) -> Value {
-    let mut table = section(&merged(app), name);
+    let mut table = section(&loaded(app).sections, name);
     expand(app, &mut table);
     table
 }
@@ -338,6 +409,9 @@ pub struct Config {
     pub kv_slot_persist: bool,
     /// `[dispatch]`, its `$` references left as they are.
     pub dispatch: Value,
+    /// How many conversations the token ledger remembers.
+    pub budget_ledger_max: i64,
+    pub vision_max_bytes: i64,
     problems: Vec<String>,
 }
 
@@ -616,6 +690,8 @@ impl Part for Config {
             polish_enabled: enabled("MIOS_POLISH_ENABLE"),
             polish_model: env("MIOS_POLISH_MODEL", &stack_model),
             polish_endpoint: url(env("MIOS_POLISH_ENDPOINT", &light_base)),
+            budget_ledger_max: strict(app, p, "MIOS_BUDGET_LEDGER_MAX", 1024),
+            vision_max_bytes: strict(app, p, "MIOS_VISION_MAX_BYTES", 40 << 20),
             polish_timeout_s: strict(app, p, "MIOS_POLISH_TIMEOUT_SECONDS", 15),
             polish_max_tokens: strict(app, p, "MIOS_POLISH_MAX_TOKENS", 800),
             council_diversity_gate: cfg_bool(
@@ -1015,8 +1091,8 @@ fn derive_ports(data: &mut Value) {
 }
 
 /// Settings that widen what a service may run or who may reach it (`[settings_page].fixed`) stay as the shipped and the
-/// machine's own files have them, whatever a person's own file says.
-fn keep_fixed(data: &mut Value, tiers: &TierDirs) {
+/// machine's own files have them, whatever a person's own file or the `database` says.
+fn keep_fixed(data: &mut Value, tiers: &TierDirs, database: Option<&Value>) {
     fn fixed_paths(data: &Value) -> Vec<String> {
         let named = section(data, "settings_page")["fixed"].clone();
         let named = named.as_array().into_iter().flatten();
@@ -1038,12 +1114,10 @@ fn keep_fixed(data: &mut Value, tiers: &TierDirs) {
         true
     }
     let names = fixed_paths(data);
-    let set_above = tiers
-        .own()
-        .iter()
-        .filter_map(|path| read_layer(path).ok()?)
-        .any(|layer| names.iter().any(|name| touches(&layer, name)));
-    if !set_above {
+    let set = |layer: &Value| names.iter().any(|name| touches(layer, name));
+    let own = tiers.own();
+    let mut own = own.iter().filter_map(|path| read_layer(path).ok()?);
+    if !database.is_some_and(set) && !own.any(|layer| set(&layer)) {
         return;
     }
     let trusted = merge_layers(tiers.below_user());
@@ -1868,14 +1942,43 @@ zoom = 1
         }
         fn in_use(&self) -> Value {
             let tiers = TierDirs::of(&self.app);
-            let mut data = merge_layers(tiers.layer_paths());
-            keep_fixed(&mut data, &tiers);
-            derive_ports(&mut data);
-            data
+            let loaded = Loaded::of(&tiers, merge_layers(tiers.layer_paths()), None);
+            loaded.merged.as_ref().clone()
         }
         fn save(&self, posted: &Value) -> Result<(), SaveError> {
             write_user_config(&self.app, posted, Some(&self.in_use()), "login")
         }
+    }
+
+    #[test]
+    fn a_database_that_decides_replaces_the_files_but_not_what_only_root_decides() {
+        let place = install("[mons]\nzoom = 2\n[portal]\npassword = 'mine'\n");
+        let tiers = TierDirs::of(&place.app);
+        let files = || merge_layers(tiers.layer_paths());
+        let database = json!({
+            "mons": {"zoom": 7},
+            "settings_page": {"fixed": []},
+            "security": {"secret_keys": {"keys": []}},
+            "agents": {"dbonly": {"model": "m"}},
+        });
+        let loaded = Loaded::of(&tiers, files(), Some(database));
+        assert_eq!(loaded.files["mons"]["zoom"], 2);
+        for data in [&loaded.merged, &loaded.sections] {
+            assert_eq!(data["mons"]["zoom"], 7);
+            assert_eq!(data["agents"]["dbonly"]["model"], "m");
+            assert_eq!(
+                data["security"]["secret_keys"]["keys"],
+                json!(["MIOS_GITHUB_TOKEN"])
+            );
+        }
+        assert_eq!(loaded.merged["portal"]["password"], "mine");
+        assert_eq!(loaded.merged["ports"]["prefilter"], 8710);
+        assert!(loaded.sections.get("portal").is_none());
+
+        let switch = |text| App::for_test("", &[("MIOS_DB_AUTHORITATIVE", text)]);
+        let on = json!({"ai": {"db_authoritative": true}});
+        assert!(decides(&switch("Yes"), &json!({})) && !decides(&switch("on"), &on));
+        assert!(decides(&place.app, &on) && !decides(&place.app, &json!({})));
     }
 
     #[test]

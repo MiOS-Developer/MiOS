@@ -151,9 +151,11 @@ pub(crate) fn query_int(text: &str) -> Option<i64> {
 /// A request body as JSON; like the Python service it may be UTF-8, UTF-16 or UTF-32, told apart by its first bytes.
 fn parse_json(body: &[u8]) -> Option<Value> {
     if let Some(text) = wide_text(body) {
-        return serde_json::from_str(&text?).ok();
+        return serde_json::from_str(&py::whole_zeros(&text?)).ok();
     }
-    serde_json::from_slice(body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body)).ok()
+    let text = std::str::from_utf8(body).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    serde_json::from_str(&py::whole_zeros(text)).ok()
 }
 
 /// The text of a UTF-16 or UTF-32 body, Some(None) when it is a broken one, and None for any other body.
