@@ -861,8 +861,9 @@ pub fn execute_dag<'a>(
     Box::pin(run_dag(app, dag, session_id, None, false))
 }
 
-/// `execute_dag` under the turn deadline. There is no `request`: a client that leaves drops the handler, and dropping
-/// this future stops every node, unless `request_cancel_enable` is off; the run then goes on until it ends.
+/// `execute_dag` under the turn deadline. Dropping this future stops every node, as cancelling the caller does in Python.
+/// There is no `request`: whether a client that leaves ends its turn (`request_cancel_enable`) is decided where the
+/// connection is, in `server::run`, which drops the handler or lets it finish.
 pub fn execute_dag_bounded<'a>(
     app: &'a Arc<App>,
     dag: &'a mut Value,
@@ -870,36 +871,16 @@ pub fn execute_dag_bounded<'a>(
     deepen_barrier: bool,
 ) -> BoxFuture<'a, Value> {
     Box::pin(async move {
-        if app.part::<Settings>().request_cancel_enable {
-            return bounded(app, dag, session_id, deepen_barrier).await;
+        let limit = app.part::<Settings>().turn_deadline_s;
+        let run = run_dag(app, dag, session_id, None, deepen_barrier);
+        if let Ok(result) = timeout(seconds(limit), run).await {
+            return result;
         }
-        let (owned, session) = (app.clone(), session_id.map(str::to_owned));
-        let mut graph = dag.clone();
-        let run = ctx::spawn(async move {
-            let result = bounded(&owned, &mut graph, session.as_deref(), deepen_barrier).await;
-            (result, graph)
-        });
-        match run.await {
-            Ok((result, graph)) => {
-                *dag = graph;
-                result
-            }
-            Err(why) if why.is_panic() => std::panic::resume_unwind(why.into_panic()),
-            Err(_) => stopped(dag),
-        }
+        crate::warning!("non-streaming turn deadline {limit:.0}s exceeded -> partial result");
+        let mut result = stopped(dag);
+        result["timed_out"] = json!(true);
+        result
     })
-}
-
-async fn bounded(app: &Arc<App>, dag: &mut Value, session_id: Option<&str>, deepen: bool) -> Value {
-    let limit = app.part::<Settings>().turn_deadline_s;
-    let run = run_dag(app, dag, session_id, None, deepen);
-    if let Ok(result) = timeout(seconds(limit), run).await {
-        return result;
-    }
-    crate::warning!("non-streaming turn deadline {limit:.0}s exceeded -> partial result");
-    let mut result = stopped(dag);
-    result["timed_out"] = json!(true);
-    result
 }
 
 pub enum DagItem {
@@ -1351,26 +1332,22 @@ mod tests {
                 })
             })));
             let mut dag = json!({"summary": "s", "nodes": [{"id": "1"}, {"id": "2"}]});
-            for cancel in [0, 1] {
-                let app = app(&format!(
-                    "turn_deadline_s = 0.05\nrequest_cancel_enable = {cancel}"
-                ));
-                let result = execute_dag_bounded(&app, &mut dag, None, false).await;
-                assert_eq!(
-                    result,
-                    json!({"success": false, "summary": "s", "nodes_total": 2,
+            let limited = app("turn_deadline_s = 0.05");
+            let result = execute_dag_bounded(&limited, &mut dag, None, false).await;
+            assert_eq!(
+                result,
+                json!({"success": false, "summary": "s", "nodes_total": 2,
                     "nodes_executed": 0, "node_results": [], "timed_out": true})
-                );
-            }
+            );
             // One for `held`, one for `Nodes`.
             assert_eq!(Arc::strong_count(&held), 2);
 
-            // A client that leaves: the run ends with it, or runs on when cancelling is switched off.
-            for (cancel, left) in [(1, 2), (0, 4)] {
+            // The switch changes nothing here: a caller that goes takes its nodes with it.
+            for cancel in [0, 1] {
                 let app = app(&format!("request_cancel_enable = {cancel}"));
                 let run = execute_dag_bounded(&app, &mut dag, None, false);
                 assert!(timeout(Duration::from_millis(50), run).await.is_err());
-                assert_eq!(Arc::strong_count(&held), left);
+                assert_eq!(Arc::strong_count(&held), 2);
             }
         })
         .await;

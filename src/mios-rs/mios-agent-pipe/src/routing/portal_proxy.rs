@@ -20,10 +20,7 @@ use futures_util::{future::BoxFuture, Sink, SinkExt, Stream, StreamExt};
 use regex::{Captures, Regex};
 use serde_json::{json, Value};
 use std::{
-    sync::{
-        atomic::{AtomicU64, Ordering::Relaxed},
-        Arc, LazyLock,
-    },
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -627,28 +624,53 @@ async fn close<M, S: Sink<M> + Unpin, R: Stream + Unpin>(to: &Mutex<S>, from: &m
     let _ = timeout(WS_OPEN_CLOSE, closing).await;
 }
 
-/// How many frames went one way, and when the last one did.
-struct Traffic {
-    started: Instant,
-    frames: AtomicU64,
-    last_ms: AtomicU64,
+/// What went one way. A slow or unfinished write shows which side holds the other up.
+struct Traffic(std::sync::Mutex<Counts>);
+
+struct Counts {
+    frames: u64,
+    /// Bytes, or characters of text.
+    units: usize,
+    last: Instant,
+    slowest: Duration,
+    writing_since: Option<Instant>,
 }
 
 impl Traffic {
     fn new(started: Instant) -> Traffic {
-        Traffic {
-            started,
-            frames: AtomicU64::new(0),
-            last_ms: AtomicU64::new(0),
+        Traffic(std::sync::Mutex::new(Counts {
+            frames: 0,
+            units: 0,
+            last: started,
+            slowest: Duration::ZERO,
+            writing_since: None,
+        }))
+    }
+    fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn start_write(&self) {
+        self.counts().writing_since = Some(Instant::now());
+    }
+    fn finish_write(&self, units: usize) {
+        let mut counts = self.counts();
+        let now = Instant::now();
+        if let Some(since) = counts.writing_since.take() {
+            counts.slowest = counts.slowest.max(now - since);
         }
+        counts.frames += 1;
+        counts.units += units;
+        counts.last = now;
     }
-    fn count(&self) {
-        self.frames.fetch_add(1, Relaxed);
-        let now = self.started.elapsed().as_millis() as u64;
-        self.last_ms.store(now, Relaxed);
+}
+
+impl Counts {
+    fn slowest_ms(&self) -> f64 {
+        self.slowest.as_secs_f64() * 1000.0
     }
-    fn idle_s(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() - self.last_ms.load(Relaxed) as f64 / 1000.0
+    fn pending_ms(&self) -> f64 {
+        self.writing_since
+            .map_or(0.0, |since| since.elapsed().as_secs_f64() * 1000.0)
     }
 }
 
@@ -695,10 +717,15 @@ async fn bridge<S>(
                 Some(Err(why)) if over_limit(&why) => break ("browser", "1009".into()),
                 Some(Err(_)) | None => break ("browser", "1006".into()),
             };
+            let units = match &message {
+                Message::Text(text) if trace_desktop => text.chars().count(),
+                message => message.len(),
+            };
+            sent.start_write();
             if to_upstream.lock().await.send(message).await.is_err() {
                 break ("desktop-write", "ConnectionClosed".into());
             }
-            sent.count();
+            sent.finish_write(units);
         }
     };
     let downward = async {
@@ -719,10 +746,16 @@ async fn bridge<S>(
                 }
                 Some(Err(_)) | None => break ("desktop-read", "1006".into()),
             };
+            let units = match &message {
+                ws::Message::Text(text) if trace_desktop => text.chars().count(),
+                ws::Message::Binary(bytes) => bytes.len(),
+                _ => 0,
+            };
+            received.start_write();
             if to_browser.lock().await.send(message).await.is_err() {
                 break ("browser-write", "ConnectionClosed".into());
             }
-            received.count();
+            received.finish_write(units);
         }
     };
     let ping_browser = || ws::Message::Ping(Bytes::new());
@@ -736,14 +769,24 @@ async fn bridge<S>(
         }
     };
     if trace_desktop {
+        let (sent, received) = (sent.counts(), received.counts());
         info!(
             "Guacamole tunnel ended: first={side} status={status} elapsed={:.1}s \
-             browser_frames={} desktop_frames={} browser_idle={:.1}s desktop_idle={:.1}s",
+             browser_frames={} desktop_frames={} browser_idle={:.1}s desktop_idle={:.1}s \
+             browser_payload_units={} desktop_payload_units={} \
+             to_desktop_max_write_ms={:.1} to_browser_max_write_ms={:.1} \
+             to_desktop_pending_ms={:.1} to_browser_pending_ms={:.1}",
             started.elapsed().as_secs_f64(),
-            sent.frames.load(Relaxed),
-            received.frames.load(Relaxed),
-            sent.idle_s(),
-            received.idle_s()
+            sent.frames,
+            received.frames,
+            sent.last.elapsed().as_secs_f64(),
+            received.last.elapsed().as_secs_f64(),
+            sent.units,
+            received.units,
+            sent.slowest_ms(),
+            received.slowest_ms(),
+            sent.pending_ms(),
+            received.pending_ms()
         );
     }
     let browser_end = ws::Message::Close(Some(ws::CloseFrame {
@@ -1353,5 +1396,20 @@ mod tests {
         drop(service);
         let end = timeout(Duration::from_secs(5), from.next()).await.unwrap();
         assert!(matches!(end, Some(Message::Close(Some(f))) if f.code == CloseCode::Normal));
+    }
+
+    #[test]
+    fn a_held_write_shows_in_the_counts() {
+        let traffic = Traffic::new(Instant::now());
+        traffic.start_write();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(traffic.counts().pending_ms() >= 20.0, "unfinished");
+        traffic.finish_write(7);
+        traffic.start_write();
+        traffic.finish_write(3);
+        let counts = traffic.counts();
+        assert_eq!((counts.frames, counts.units), (2, 10), "totals");
+        assert!(counts.slowest_ms() >= 20.0, "slowest");
+        assert_eq!(counts.pending_ms(), 0.0, "finished");
     }
 }

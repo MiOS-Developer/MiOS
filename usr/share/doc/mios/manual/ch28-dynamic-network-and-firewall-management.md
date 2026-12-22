@@ -26,6 +26,15 @@ Firewall rules isolate host services and control outbound networks.
 - **DNS**: `[ports].adguard_dns` stays open on the default zone, because the Blade resolves for its own LAN clients.
 - **Break-glass**: while Tailscale is down, reach a Blade through its console (NanoKVM or a local keyboard and display). No LAN exception is opened for SSH.
 
+## Container isolation
+- **What it checks**: which MiOS ports each containerised service may reach on its own machine (`[network.firewall.container_matrix]`). The MiOS pods share the host network, so the kernel tells services apart by their systemd cgroup: each listed container's unit fills an nftables set (`NFTSet=`) when it starts.
+- **Modes**: `observe` (shipped) logs a connection the matrix does not allow and blocks nothing; `enforce` refuses it; `off` removes the rules. `mios-firewall.service` loads them at boot.
+- **Never touched**: k3s, the Forgejo runner, the Portal, agent-pipe, forwarded traffic and every program that is not a listed container.
+- **Before enforcing**: run in `observe`, then read `journalctl -k -g mios-isolation` and `miosd security status`. A line there is either a missing row or a service reaching where it should not.
+
+## What is really in force
+`miosd security status` measures each security feature on the running machine: boot chain, image signature, attestation, container isolation, the settings watch, graphics memory and the security services. `mios-security-report.timer` writes it to `/run/mios/security.json` every day. `miosd security config-watch report` names the program and the person behind each change to the MiOS settings files.
+
 #### System References
 
 - Relevant configurations: `mios.toml`
