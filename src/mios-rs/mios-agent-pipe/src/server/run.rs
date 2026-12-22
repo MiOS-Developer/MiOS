@@ -842,7 +842,6 @@ async fn answer(
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         wire.upgraded();
-<<<<<<< Updated upstream
     } else if websocket && response.status() == StatusCode::FORBIDDEN {
         // A refused websocket ends its connection.
         let headers = [
@@ -850,14 +849,6 @@ async fn answer(
             (header::CONNECTION, "close"),
         ];
         return (headers, response).into_response();
-=======
-    } else if websocket {
-        // The client asked for this connection to become a websocket, so nothing else follows on it.
-        let headers = response.headers_mut();
-        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
-        let kind = headers.entry(header::CONTENT_TYPE);
-        kind.or_insert(HeaderValue::from_static("text/plain"));
->>>>>>> Stashed changes
     }
     response
 }
