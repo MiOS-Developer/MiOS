@@ -1157,9 +1157,7 @@ async fn namespace_complete(
     streaming: bool,
     model: &str,
 ) -> Response {
-    let (owner, whole) = (app.clone(), body.clone());
-    let made = tokio::task::spawn_blocking(move || ClientToolProjection::new(&owner, &whole)).await;
-    let projection = match made {
+    let projection = match ClientToolProjection::project(app, body).await {
         Ok(Ok(projection)) => projection,
         Ok(Err(why)) => {
             return error_response(&why.message, 400, Some(&why.param), "invalid_tool_schema");
@@ -1236,18 +1234,14 @@ async fn namespace_complete(
     if status >= 400 {
         return json_response(status, &content);
     }
-    match tokio::task::spawn_blocking(move || projection.restore_completion(&content)).await {
-        Ok(Ok(mut content)) => {
+    match projection.restore_completion(&content).await {
+        Ok(mut content) => {
             if let Some(content) = content.as_object_mut() {
                 content.insert("model".into(), model.into());
             }
             json_response(status, &content)
         }
-        Ok(Err(why)) => error_response(&why.0, 502, None, "invalid_backend_tool_call"),
-        Err(why) => {
-            crate::error!("namespace tool completion failed: {why}");
-            unavailable()
-        }
+        Err(why) => error_response(&why.0, 502, None, "invalid_backend_tool_call"),
     }
 }
 
