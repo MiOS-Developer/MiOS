@@ -230,17 +230,21 @@ fn open(path: &Path, flags: i32, owner: u32) -> Outcome<(File, Metadata)> {
         .custom_flags(flags | libc::O_NOFOLLOW)
         .open(path)?;
     let info = file.metadata()?;
-    // Installed trees can be root:root 775: writable by the group root, which is root itself.
-    let others = if info.gid() == 0 { 0o002 } else { 0o022 };
     let right_kind = if flags & libc::O_DIRECTORY != 0 {
         info.is_dir()
     } else {
         info.is_file() && info.nlink() == 1
     };
-    if !right_kind || ![0, owner].contains(&info.uid()) || info.mode() & others != 0 {
+    if !right_kind || ![0, owner].contains(&info.uid()) || others_can_write(info.mode(), info.gid())
+    {
         return Err("fleet policy is not protected".into());
     }
     Ok((file, info))
+}
+
+/// Installed trees can be root:root 775: writable by the group root, which is root itself.
+fn others_can_write(mode: u32, group: u32) -> bool {
+    mode & if group == 0 { 0o002 } else { 0o022 } != 0
 }
 
 fn read_layer(dir: &File, name: &OsStr, owner: u32) -> Outcome<toml::Table> {
@@ -341,6 +345,43 @@ tailscale_tag = "tag:shared"
         let wider = "[tailscale.services]\ntag_owners = [\"autogroup:member\"]\n";
         put(root, "etc/mios/mios.d/91.toml", wider);
         assert_eq!(result(root), "");
+    }
+
+    #[test]
+    fn the_shipped_policy_trusts_the_mios_roles() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), VENDOR, &fs::read_to_string(shipped).unwrap());
+        let tags = "tag:mios-blade tag:mios-dev tag:mios-full";
+        assert_eq!(result(dir.path()), tags);
+    }
+
+    #[test]
+    fn the_environment_cannot_replace_a_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        put(
+            dir.path(),
+            "wider.toml",
+            &POLICY.replace("\"device\"", "\"dev\""),
+        );
+        let mut layers = Command::new(std::env::current_exe().unwrap());
+        for name in ["MIOS_VENDOR_TOML", "MIOS_HOST_TOML", "MIOS_USER_TOML"] {
+            layers.env(name, dir.path().join("wider.toml"));
+        }
+        let test = "shared::mios_fleet_peers::tests::later_layers_replace_earlier_ones";
+        let done = layers.args([test, "--exact"]).output().unwrap();
+        let text = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn a_directory_of_the_group_root_is_protected() {
+        assert!(!others_can_write(0o775, 0));
+        assert!(others_can_write(0o775, 1000));
+        assert!(others_can_write(0o777, 0));
     }
 
     #[test]
@@ -469,6 +510,14 @@ tailscale_tag = "tag:shared"
             (r#"{"UserID":7}"#, r#"{"UserID":"7","Tags":null}"#, true),
             (r#"{"UserID":7}"#, r#"{"UserID":8}"#, false),
             (r#"{"UserID":0}"#, r#"{"UserID":0}"#, false),
+            (r#"{"UserID":"0"}"#, r#"{"UserID":"0"}"#, false),
+            (r#"{"UserID":-1}"#, r#"{"UserID":-1}"#, false),
+            (r#"{"UserID":""}"#, r#"{"UserID":""}"#, false),
+            (
+                r#"{"UserID":"999999999999999999999"}"#,
+                r#"{"UserID":"999999999999999999999"}"#,
+                false,
+            ),
             (r#"{"UserID":true}"#, r#"{"UserID":true}"#, false),
             (r#"{"UserID":"+7"}"#, r#"{"UserID":7}"#, false),
             (r#"{"UserID":"07"}"#, r#"{"UserID":7}"#, false),
@@ -479,10 +528,21 @@ tailscale_tag = "tag:shared"
                 r#"{"UserID":8,"Tags":["tag:z","tag:b"]}"#,
                 true,
             ),
+            (
+                r#"{"UserID":0,"Tags":["tag:b"]}"#,
+                r#"{"UserID":0,"Tags":["tag:b"]}"#,
+                true,
+            ),
             (r#"{"UserID":7,"Tags":["tag:a"]}"#, r#"{"UserID":7}"#, false),
-            (r#"{"Tags":["tag:z"]}"#, r#"{"Tags":["tag:z"]}"#, false),
+            (r#"{"UserID":7}"#, r#"{"UserID":7,"Tags":["tag:a"]}"#, false),
+            (
+                r#"{"UserID":7,"Tags":["tag:z"]}"#,
+                r#"{"UserID":7,"Tags":["tag:z"]}"#,
+                false,
+            ),
             (r#"{"Tags":["tag:a",1]}"#, r#"{"Tags":["tag:a"]}"#, false),
             (r#"{"UserID":7,"Tags":{}}"#, r#"{"UserID":7}"#, false),
+            (r#"{"UserID":7,"Tags":""}"#, r#"{"UserID":7}"#, false),
         ] {
             let read = |text| Json::parse(text).unwrap();
             assert_eq!(

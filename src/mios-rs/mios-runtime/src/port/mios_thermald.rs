@@ -1,6 +1,6 @@
 // AI-hint: Thermal governor daemon: lowers the CPU energy preference and the GPU power limit before silicon throttles, then gives the power profile its own values back.
 // AI-related: usr/libexec/mios/mios-thermald, usr/lib/systemd/system/mios-thermald.service, usr/share/doc/mios/manual/ch88-proactive-thermal-governor.md
-use crate::support::{float_repr, quiet_pipe, run, Json};
+use crate::support::{float_repr, quiet_pipe, run, Finished, Json};
 use std::{
     fs,
     io::{self, Write},
@@ -103,13 +103,45 @@ fn nvidia_reading(stdout: &[u8]) -> Option<[f64; 3]> {
     values.ok()?.try_into().ok()
 }
 
-fn query_nvidia() -> Option<[f64; 3]> {
-    let argv = [
-        "nvidia-smi",
+/// The NVIDIA GPU of the live machine; the tests put their own in its place.
+trait Nvidia {
+    fn present(&self) -> bool;
+    fn installed(&self) -> bool;
+    fn smi(&self, args: &[&str], limit: Duration) -> io::Result<Finished>;
+    fn now(&self) -> Instant;
+}
+
+struct Driver;
+
+impl Nvidia for Driver {
+    fn present(&self) -> bool {
+        Path::new("/proc/driver/nvidia/gpus").is_dir()
+    }
+
+    fn installed(&self) -> bool {
+        let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+        std::env::split_paths(&path).any(|dir| {
+            fs::metadata(dir.join("nvidia-smi"))
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        })
+    }
+
+    fn smi(&self, args: &[&str], limit: Duration) -> io::Result<Finished> {
+        run(&[&["nvidia-smi"], args].concat(), None, Some(limit))
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+fn query_nvidia(nvidia: &dyn Nvidia) -> Option<[f64; 3]> {
+    let args = [
         "--query-gpu=temperature.gpu,power.draw,power.limit",
         "--format=csv,noheader,nounits",
     ];
-    let reading = run(&argv, None, Some(Duration::from_secs(2)))
+    let reading = nvidia
+        .smi(&args, Duration::from_secs(2))
         .ok()
         .filter(|done| !done.timed_out)
         .and_then(|done| nvidia_reading(&done.stdout));
@@ -129,21 +161,21 @@ struct Gpu {
 
 struct Machine<'a> {
     options: &'a Options,
-    nvidia: Option<[f64; 3]>,
-    nvidia_due: Option<Instant>,
+    /// None on a mock machine or another root.
+    nvidia: Option<&'a dyn Nvidia>,
+    reading: Option<[f64; 3]>,
+    reading_due: Option<Instant>,
 }
 
 impl<'a> Machine<'a> {
     fn new(options: &'a Options) -> Self {
+        let live = !options.mock && options.root == Path::new("/");
         Machine {
             options,
-            nvidia: None,
-            nvidia_due: None,
+            nvidia: live.then_some(&Driver),
+            reading: None,
+            reading_due: None,
         }
-    }
-
-    fn may_use_nvidia(&self) -> bool {
-        !self.options.mock && self.options.root == Path::new("/")
     }
 
     /// The package sensor, or else the hottest one, and its path.
@@ -223,14 +255,14 @@ impl<'a> Machine<'a> {
                 }
             }
         }
-        if cap.is_none() && self.may_use_nvidia() && Path::new("/proc/driver/nvidia/gpus").is_dir()
-        {
-            if self.nvidia_due.is_none_or(|due| Instant::now() >= due) {
-                self.nvidia = query_nvidia();
-                self.nvidia_due = Some(Instant::now() + NVIDIA_POLL);
-                cap = self.nvidia.map(|reading| reading[2]);
+        let nvidia = self.nvidia.filter(|gpu| cap.is_none() && gpu.present());
+        if let Some(nvidia) = nvidia {
+            if self.reading_due.is_none_or(|due| nvidia.now() >= due) {
+                self.reading = query_nvidia(nvidia);
+                self.reading_due = Some(nvidia.now() + NVIDIA_POLL);
+                cap = self.reading.map(|reading| reading[2]);
             }
-            if let Some([temp, watts, _]) = self.nvidia {
+            if let Some([temp, watts, _]) = self.reading {
                 draw = watts;
                 if hottest.as_ref().is_none_or(|(best, _)| temp > *best) {
                     hottest = Some((temp, "nvidia-smi".into()));
@@ -347,24 +379,16 @@ impl<'a> Machine<'a> {
                 }
             };
         }
-        let installed = || {
-            let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
-            std::env::split_paths(&path).any(|dir| {
-                fs::metadata(dir.join("nvidia-smi"))
-                    .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
-            })
-        };
-        if !self.may_use_nvidia() || !installed() {
+        let Some(nvidia) = self.nvidia.filter(|gpu| gpu.installed()) else {
             log("DEBUG", &format!("No GPU limit to set to {shown}W"));
             return true;
-        }
+        };
         let whole = (watts as i64).to_string();
         if self.options.dry_run {
             log("INFO", &format!("nvidia-smi simulation: -pl {whole}"));
             return true;
         }
-        let argv = ["nvidia-smi", "-pl", &whole];
-        let problem = match run(&argv, None, Some(Duration::from_secs(3))) {
+        let problem = match nvidia.smi(&["-pl", &whole], Duration::from_secs(3)) {
             Ok(done) if done.timed_out => "timed out after 3 seconds".into(),
             Ok(done) if done.code == 0 => {
                 log("INFO", &format!("nvidia-smi GPU cap applied: {shown}W"));
@@ -507,8 +531,8 @@ impl Governor {
     }
 }
 
-fn daemon(options: &Options) -> i32 {
-    let mut machine = Machine::new(options);
+fn daemon(mut machine: Machine) -> i32 {
+    let options = machine.options;
     let cached = machine.load_state();
     let cached = cached.as_ref();
     let mut governor = Governor {
@@ -863,7 +887,7 @@ fn main(args: &[String]) -> i32 {
     };
     VERBOSE.store(options.verbose, Ordering::Relaxed);
     if options.command == "daemon" {
-        return daemon(&options);
+        return daemon(Machine::new(&options));
     }
     quiet_pipe();
     if options.command == "status" {
@@ -876,6 +900,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     const EPP_FILE: &str = "sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference";
     const CPU: &str = "sys/class/hwmon/hwmon0/temp1_input";
@@ -944,6 +969,76 @@ mod tests {
         );
         write(root, EPP_FILE, "power");
         assert_eq!(run_at(root, "90000", 1), ("power".into(), 185.0));
+    }
+
+    /// A GPU without a limit in sysfs; the clock moves one second with each tick, and the CPU cools at 20.
+    struct FakeGpu {
+        cpu: PathBuf,
+        started: Instant,
+        ticks: Cell<u32>,
+        queries: Cell<u32>,
+        limit: Cell<f64>,
+        limit_when_hot: Cell<f64>,
+    }
+
+    impl Nvidia for FakeGpu {
+        fn present(&self) -> bool {
+            self.ticks.set(self.ticks.get() + 1);
+            if self.ticks.get() == 20 {
+                self.limit_when_hot.set(self.limit.get());
+                fs::write(&self.cpu, "60000").unwrap();
+            }
+            true
+        }
+
+        fn installed(&self) -> bool {
+            true
+        }
+
+        fn smi(&self, args: &[&str], _: Duration) -> io::Result<Finished> {
+            let mut stdout = String::new();
+            if let ["-pl", watts] = args {
+                self.limit.set(watts.parse().unwrap());
+            } else {
+                self.queries.set(self.queries.get() + 1);
+                stdout = format!("45, 50.00, {}\n", self.limit.get());
+            }
+            Ok(Finished {
+                code: 0,
+                stdout: stdout.into(),
+                stderr: Vec::new(),
+                timed_out: false,
+            })
+        }
+
+        fn now(&self) -> Instant {
+            self.started + Duration::from_secs(self.ticks.get().into())
+        }
+    }
+
+    #[test]
+    fn an_nvidia_gpu_is_limited_and_given_back_with_few_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), CPU, "82000");
+        let gpu = FakeGpu {
+            cpu: dir.path().join(CPU),
+            started: Instant::now(),
+            ticks: Cell::new(0),
+            queries: Cell::new(0),
+            limit: Cell::new(450.0),
+            limit_when_hot: Cell::new(0.0),
+        };
+        let options = Options {
+            root: dir.path().into(),
+            ticks: Some(50),
+            dt: Some(1.0),
+            ..Options::default()
+        };
+        let mut machine = Machine::new(&options);
+        machine.nvidia = Some(&gpu);
+        assert_eq!(daemon(machine), 0);
+        assert_eq!((gpu.limit_when_hot.get(), gpu.limit.get()), (360.0, 450.0));
+        assert!(gpu.queries.get() <= 10, "{} queries", gpu.queries.get());
     }
 
     // Every row is (temperature, state, cap, rate, pid, recovery) as the Python governor returned it.

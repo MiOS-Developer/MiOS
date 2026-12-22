@@ -58,21 +58,37 @@ fn update() -> Outcome<()> {
     if !need(&config, "tailscale.ai_lanes.enabled", Value::as_bool)? {
         return Ok(());
     }
-    let trusted = load_policy().map_err(|_| "trusted fleet policy is unavailable")?;
-    let mut tailscale = vec!["tailscale"];
-    if Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() || Path::new("/run/WSL").is_dir() {
-        // A WSL guest has no tailnet of its own: its Windows host answers.
-        let user = need(&config, "identity.username", Value::as_str)?;
-        let cli = need(&config, "tailscale.status.windows_cli", Value::as_str)?;
-        tailscale = vec!["runuser", "-u", user, "--", cli];
-    }
-    match tailnet_status(&tailscale) {
-        Ok(status) => refresh(Path::new("/etc/mios"), &config, &status, &trusted),
+    sync(Path::new("/etc/mios"), &config, load_policy(), || {
+        ask_tailnet(&config)
+    })
+}
+
+/// Nobody is asked anything until it is known whose machines may be trusted.
+fn sync(
+    host: &Path,
+    config: &Value,
+    policy: Outcome<BTreeSet<String>>,
+    status: impl FnOnce() -> Outcome<Json>,
+) -> Outcome<()> {
+    let trusted = policy.map_err(|_| "trusted fleet policy is unavailable")?;
+    match status() {
+        Ok(status) => refresh(host, config, &status, &trusted),
         Err(error) => {
             println!("mios-mesh-lanes: this machine is not on the tailnet ({error})");
             Ok(())
         }
     }
+}
+
+fn ask_tailnet(config: &Value) -> Outcome<Json> {
+    let mut tailscale = vec!["tailscale"];
+    if Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() || Path::new("/run/WSL").is_dir() {
+        // A WSL guest has no tailnet of its own: its Windows host answers.
+        let user = need(config, "identity.username", Value::as_str)?;
+        let cli = need(config, "tailscale.status.windows_cli", Value::as_str)?;
+        tailscale = vec!["runuser", "-u", user, "--", cli];
+    }
+    tailnet_status(&tailscale)
 }
 
 /// The setting at `key`, which has to exist with the type `kind` reads.
@@ -535,6 +551,65 @@ mod tests {
         assert_eq!(lanes, [("light", 8500, "tiny")]);
         config["nodes"]["local-light"]["model"] = Value::String("${MIOS_NO_SUCH_KEY}".into());
         assert!(lane_templates(&config).is_err());
+    }
+
+    #[test]
+    fn the_shipped_lanes_are_every_local_one_the_tailnet_reaches() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+        let mut config = config(&read("usr/share/mios/mios.toml"));
+        let listed = at(&config, "tailscale.ai_lanes.nodes").and_then(Value::as_array);
+        assert!(listed.unwrap().is_empty(), "the vendor list is derived");
+        let mut expected = BTreeSet::new();
+        for port in at(&config, "firewall.open_ports")
+            .and_then(Value::as_array)
+            .unwrap()
+        {
+            let port = port.as_str().unwrap();
+            let address = format!(":${{MIOS_PORTS_{}}}/", port.to_uppercase());
+            for (name, node) in config["nodes"].as_table().unwrap() {
+                let word = |key| node.get(key).and_then(Value::as_str).unwrap_or_default();
+                if word("endpoint").contains(&address) && !word("model").is_empty() {
+                    expected.insert(name.trim_start_matches("local-").to_owned());
+                }
+            }
+        }
+        let names = |config: &Value| -> BTreeSet<String> {
+            let lanes = lane_templates(config).unwrap();
+            lanes.into_iter().map(|(name, _)| name).collect()
+        };
+        assert!(!expected.is_empty());
+        assert_eq!(names(&config), expected);
+        config["firewall"]["open_ports"] = Value::Array(Vec::new());
+        assert!(names(&config).is_empty());
+        // The running agent pipe reads the new lanes without a restart.
+        assert!(read("usr/lib/mios/agent-pipe/server.py").contains(&format!("\"/etc/mios/{OUT}\"")));
+    }
+
+    #[test]
+    fn a_lane_that_only_passes_questions_on_does_not_count() {
+        for (own, served, model) in [
+            ("a", &["b", "a"][..], Some("a")),
+            ("a", &["b"], Some("b")),
+            ("a", &["b", "c"], None),
+            ("a", &["cpu-node/x"], None),
+            ("cpu-node/x", &["cpu-node/x", "embedder"], None),
+            ("a", &[], None),
+        ] {
+            let served: Vec<String> = served.iter().map(|id| (*id).to_owned()).collect();
+            assert_eq!(lane_model(own, &served), model, "{own} {served:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_trusted_policy_nobody_is_asked() {
+        let host = tempfile::tempdir().unwrap();
+        let config = config("");
+        let asked = || panic!("the tailnet was asked");
+        assert!(sync(host.path(), &config, Err("fixture".into()), asked).is_err());
+        let off = || Err("off".into());
+        assert!(sync(host.path(), &config, Ok(trusted()), off).is_ok());
+        assert_eq!(fs::read_dir(host.path()).unwrap().count(), 0);
     }
 
     #[test]
