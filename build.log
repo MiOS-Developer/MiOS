@@ -1,7 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:36:40Z ===
-29 + [lints]
-   |
-warning: `mios-controls` (manifest) generated 1 warning
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:37:26Z ===
 warning: mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_wallpaperd`
   * `bin` target `mios-wallpaperd`
@@ -299,3 +296,6 @@ warning: `mios-fanctl` (manifest) generated 2 warnings
    Compiling lru v0.12.5
    Compiling cassowary v0.3.0
    Compiling ratatui v0.29.0
+   Compiling mios-inputd v0.3.0 (/build/tools/native/mios-inputd)
+   Compiling mios-controls v0.3.0 (/build/tools/native/mios-controls)
+    Finished `release` profile [optimized] target(s) in 1m 26s
