@@ -1,32 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:56:44Z ===
-Package "cargo-1.100.1-1.fc45.x86_64" is already installed.
-Package "rustup-1.29.3-1.fc45.x86_64" is already installed.
-Package "clippy-1.100.1-1.fc45.x86_64" is already installed.
-Package "rustfmt-1.100.1-1.fc45.x86_64" is already installed.
-Package "glibc-devel-2.44-3.fc45.x86_64" is already installed.
-Package "musl-devel-1.2.6-2.fc45.x86_64" is already installed.
-Package "musl-gcc-1.2.6-2.fc45.x86_64" is already installed.
-Package "musl-libc-static-1.2.6-2.fc45.x86_64" is already installed.
-Package "ninja-build-1.13.2-6.fc45.x86_64" is already installed.
-Package "python3-3.15.3-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-devel-3.15.3-1.fc45.x86_64" is already installed.
-Package "openssl-devel-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libffi-devel-3.5.2-3.fc45.x86_64" is already installed.
-
-Nothing to do.
-[packages.sh] Installing 'self-build' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:00:16 ago on 2026-12-22 02:52:51.
-Repositories loaded.
-Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
-Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
-Package "gcc-c++-16.2.1-3.fc45.x86_64" is already installed.
-Package "cpp-16.2.1-3.fc45.x86_64" is already installed.
-Package "cmake-4.3.0-7.fc45.x86_64" is already installed.
-Package "cmake-filesystem-4.3.0-7.fc45.x86_64" is already installed.
-Package "golang-1.27.5-2.fc45.x86_64" is already installed.
-Package "golang-bin-1.27.5-2.fc45.x86_64" is already installed.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:57:30Z ===
 Package "selinux-policy-devel-45.34-1.fc45.noarch" is already installed.
 Package "binutils-2.47-1.fc45.x86_64" is already installed.
 Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
@@ -299,3 +271,31 @@ Profile "local" was selected.
   Stages: PASS 7 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 14
   Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
 [34-render-quadlets] Render Quadlet placeholders from mios.toml
+[34-render-quadlets] Using /usr/libexec/mios/mios-render-quadlets
+mios-render-quadlets: checked 44 file(s), updated 41, unchanged 3; no unresolved placeholders
+[34-render-quadlets] OK Quadlet placeholders rendered
+[34-render-quadlets] Generated units rewritten by the deploy-time pass: 26 of 38
+[PASS] 8/21  38% [=========...............] total 00:05:04 stage 00:00:44
+  34-render-quadlets.sh
+  Stages: PASS 8 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 13
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 8/21  38% [=========...............] total 00:05:05 stage 00:00:00
+  35-render-ports.sh
+  Stages: PASS 8 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 13
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[35-render-ports] Extract ports from /usr/share/mios/mios.toml to /etc/mios/install.env
+[35-render-ports] OK Wrote MIOS_PORT_* to /etc/mios/install.env via miosd
+[PASS] 9/21  42% [==========..............] total 00:05:07 stage 00:00:02
+  35-render-ports.sh
+  Stages: PASS 9 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 12
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 9/21  42% [==========..............] total 00:05:08 stage 00:00:00
+  41-services.sh
+  Stages: PASS 9 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 12
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[41-services] Service configuration 0.3.0
+[20-services] Fixed systemd unit file permissions
+[mios-unit-gen] cockpit: 1 projection(s) written
+[mios-unit-gen] ha-backend-preset: 1 projection(s) written
+[20-services] projected /etc/cockpit/cockpit.conf from mios.toml [cockpit] SSOT
+[20-services] WSL2/OCI service-skip drop-ins delivered via system_files overlay
