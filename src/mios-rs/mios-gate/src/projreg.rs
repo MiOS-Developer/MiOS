@@ -623,42 +623,86 @@ fn self_checks_with(root: &Path, tools: &BTreeMap<String, String>, timeout: Dura
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
+    /// `None`: a pattern this matcher cannot express, rejected rather than approximated.
     #[test]
-    fn test_split_pattern_rejects_what_it_cannot_express() {
-        assert!(split_pattern("tools/generate-*.py").is_some());
-        // Two stars, a star in a directory component, and no star at all are
-        // all rejected rather than approximated.
-        assert!(split_pattern("tools/*-*.py").is_none());
-        assert!(split_pattern("tools/*/gen-*.py").is_none());
-        assert!(split_pattern("tools/generate.py").is_none());
-    }
-
-    #[test]
-    fn test_matches_is_anchored_to_the_directory() {
-        assert!(matches("tools/generate-*.py", "tools/generate-ports.py"));
-        // Same leaf, different directory: not a match.
-        assert!(!matches("tools/generate-*.py", "src/generate-ports.py"));
-        // Nested one level deeper: not a match either.
-        assert!(!matches(
-            "tools/generate-*.py",
-            "tools/sub/generate-ports.py"
-        ));
-    }
-
-    #[test]
-    fn test_matches_does_not_let_prefix_and_suffix_overlap() {
-        // `generate-*.py` must not match the bare stem `generate-.py`'s
-        // shorter cousin `generate-py`, nor let `*` consume the suffix.
-        assert!(!matches("tools/generate-*.py", "tools/generate-py"));
-        assert!(matches("tools/generate-*.py", "tools/generate-.py"));
+    fn a_pattern_matches_one_star_in_its_own_directory() {
+        const GEN: &str = "tools/generate-*.py";
+        let rows = [
+            ("a match", GEN, "tools/generate-ports.py", Some(true)),
+            (
+                "the star may be empty",
+                GEN,
+                "tools/generate-.py",
+                Some(true),
+            ),
+            (
+                "prefix and suffix may not overlap",
+                GEN,
+                "tools/generate-py",
+                Some(false),
+            ),
+            (
+                "nor share a character",
+                "tools/ab*b.py",
+                "tools/ab.py",
+                Some(false),
+            ),
+            (
+                "the same leaf elsewhere",
+                GEN,
+                "src/generate-ports.py",
+                Some(false),
+            ),
+            (
+                "one level deeper",
+                GEN,
+                "tools/sub/generate-ports.py",
+                Some(false),
+            ),
+            ("two stars", "tools/*-*.py", "tools/a-b.py", None),
+            (
+                "a star in the directory",
+                "tools/*/gen-*.py",
+                "tools/a/gen-b.py",
+                None,
+            ),
+            ("no star", "tools/generate.py", "tools/generate.py", None),
+        ];
+        let failed: Vec<_> = rows
+            .iter()
+            .filter(|(_, pattern, rel, want)| {
+                split_pattern(pattern).is_some() != want.is_some()
+                    || matches(pattern, rel) != want.unwrap_or(false)
+            })
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     const DISPATCH: &str = "enum Commands {\n    /// Render one.\n    RenderOne {\n        root: String,\n    },\n    #[command(name = \"two\")]\n    SecondThing,\n    Inline,\n}\nfn main() {\n    match c {\n        Commands::RenderOne { root } => one::run(&root),\n        Commands::SecondThing => { helper::load(); two_mod::run() }\n        Commands::Inline => println!(\"{}\", std::env::var(\"X\")),\n    }\n}\n";
 
-    fn tree(steps: &str) -> tempfile::TempDir {
+    /// The scope is what the sync steps reach. `runtime_tool.rs` sits in the same
+    /// directory and no step reaches it, and `std::` is not a sibling module.
+    #[test]
+    fn the_scope_is_the_modules_a_sync_step_reaches() {
+        type Row<'a> = (
+            &'a str,
+            &'a [(&'a str, &'a str)],
+            Result<&'a [&'a str], &'a str>,
+            &'a [&'a str],
+        );
+        let rows: &[Row] = &[
+            ("each step's modules, other tools ignored", &[("gen", "render-one"), ("other", "x"), ("gen", "two\", \"--root")],
+                Ok(&["gen/src/helper.rs", "gen/src/one.rs", "gen/src/two_mod.rs"]), &[]),
+            ("an arm with no module is the dispatcher itself", &[("gen", "inline")], Ok(&["gen/src/main.rs"]), &[]),
+            ("an undispatched subcommand is a finding, not a skip", &[("gen", "render-three")], Ok(&[]), &[
+                "[generation.sync] step 's0' calls `gen render-three`, which gen/src/main.rs does not dispatch -- the scope cannot see that step's generator",
+            ]),
+            ("no step for the tool", &[("other", "x")], Err("no [generation.sync] step calls `gen`"), &[]),
+        ];
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("gen/src");
         std::fs::create_dir_all(&src).unwrap();
@@ -666,139 +710,104 @@ mod tests {
         for m in ["one", "two_mod", "helper", "runtime_tool"] {
             std::fs::write(src.join(format!("{m}.rs")), "").unwrap();
         }
-        std::fs::write(tmp.path().join("ssot.toml"), steps).unwrap();
-        tmp
+        let mut failed = Vec::new();
+        for (name, calls, want, want_findings) in rows {
+            let steps: String = calls
+                .iter()
+                .enumerate()
+                .map(|(i, (tool, sub))| {
+                    format!("[[generation.sync.steps]]\nid = \"s{i}\"\ncalls = [{{ tool = \"{tool}\", args = [\"{sub}\"] }}]\n")
+                })
+                .collect();
+            let mut findings = Vec::new();
+            let got = sync_generators(
+                tmp.path(),
+                &steps.parse().unwrap(),
+                "gen",
+                "gen/src/main.rs",
+                &mut findings,
+            );
+            let good = match (&got, want) {
+                (Ok(got), Ok(want)) => got.iter().eq(want.iter()),
+                (Err(got), Err(want)) => got.contains(want),
+                _ => false,
+            };
+            if !good || findings != *want_findings {
+                failed.push(format!(
+                    "{name}: want {want:?} {want_findings:?}, got {got:?} {findings:?}"
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 
-    fn reach(steps: &str) -> (Result<BTreeSet<String>, String>, Vec<String>) {
-        let tmp = tree(steps);
-        let ssot: toml::Value = steps.parse().unwrap();
-        let mut findings = Vec::new();
-        let got = sync_generators(tmp.path(), &ssot, "gen", "gen/src/main.rs", &mut findings);
-        (got, findings)
-    }
-
+    /// A row's own compare mode: it runs, and what it says of the row is reported.
     #[test]
-    fn test_scope_is_the_modules_a_sync_step_reaches() {
-        let (got, findings) = reach(
-            "[[generation.sync.steps]]\nid = \"a\"\ncalls = [{ tool = \"gen\", args = [\"render-one\"] }, { tool = \"other\", args = [\"x\"] }]\n\
-             [[generation.sync.steps]]\nid = \"b\"\ncalls = [{ tool = \"gen\", args = [\"two\", \"--root\"] }]\n",
+    fn a_row_is_compared_by_its_self_check() {
+        const ROW: &str = "{ generator = \"g.py\", check = \"check_projection_self_checks\", output = \"out\", self_check = { script = \"cmp.py\", args = [\"{root}\"] } },\n";
+        let unbuilt = ROW.replace("script = \"cmp.py\"", "tool = \"mios-gen\"");
+        let empty =
+            "{ generator = \"h\", check = \"check_projection_self_checks\", output = \"o\" },\n";
+        let named = "row 'g.py::check_projection_self_checks'";
+        type Row<'a> = (
+            &'a str,
+            String,
+            &'a str,
+            &'a str,
+            Vec<String>,
+            &'a [&'a str],
         );
-        let got: Vec<String> = got.unwrap().into_iter().collect();
-        // `runtime_tool.rs` sits in the same directory and no step reaches it:
-        // it is not a generator. `std::` is not a sibling module.
-        assert_eq!(
-            got,
-            ["gen/src/helper.rs", "gen/src/one.rs", "gen/src/two_mod.rs"]
-        );
-        assert!(findings.is_empty());
-    }
-
-    #[test]
-    fn test_an_arm_with_no_module_is_the_dispatcher_itself() {
-        let (got, _) = reach(
-            "[[generation.sync.steps]]\nid = \"a\"\ncalls = [{ tool = \"gen\", args = [\"inline\"] }]\n",
-        );
-        assert_eq!(
-            got.unwrap().into_iter().collect::<Vec<_>>(),
-            ["gen/src/main.rs"]
-        );
-    }
-
-    #[test]
-    fn test_an_undispatched_subcommand_is_a_finding_not_a_skip() {
-        let (got, findings) = reach(
-            "[[generation.sync.steps]]\nid = \"gone\"\ncalls = [{ tool = \"gen\", args = [\"render-three\"] }]\n",
-        );
-        assert!(got.unwrap().is_empty());
-        assert!(findings[0].contains("step 'gone' calls `gen render-three`"));
-    }
-
-    #[test]
-    fn test_no_step_for_the_tool_cannot_run() {
-        let (got, _) = reach(
-            "[[generation.sync.steps]]\nid = \"a\"\ncalls = [{ tool = \"other\", args = [\"x\"] }]\n",
-        );
-        assert!(got.unwrap_err().contains("no [generation.sync] step calls"));
-    }
-
-    fn self_tree(rows: &str) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let ssot = tmp.path().join(SSOT);
-        std::fs::create_dir_all(ssot.parent().unwrap()).unwrap();
-        std::fs::write(
-            &ssot,
-            format!("[laws.projection_registry]\nsurfaces = [\n{rows}\n]\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            tmp.path().join("cmp.py"),
-            "import sys, os\nok = open(os.path.join(sys.argv[1], 'out')).read() == 'want'\n\
-             print('current' if ok else 'out is stale', file=sys.stderr)\nsys.exit(0 if ok else 1)\n",
-        )
-        .unwrap();
-        std::fs::write(tmp.path().join("out"), "want").unwrap();
-        tmp
-    }
-
-    const ROW: &str = "{ generator = \"g.py\", check = \"check_projection_self_checks\", output = \"out\", self_check = { script = \"cmp.py\", args = [\"{root}\"] } },";
-
-    fn run(tmp: &tempfile::TempDir, tools: &[(&str, &str)]) -> Report {
-        let map = tools
+        let rows: Vec<Row> = vec![
+            ("a current output", ROW.into(), "want", "", vec![], &[]),
+            ("a hand-edited output", ROW.into(), "hand edit", "", vec![format!("{named} (out) exit 1: out is stale")], &[]),
+            ("a tool that was not resolved", unbuilt.clone(), "want", "", vec![format!("{named} could not run: tool 'mios-gen' is not built")], &["mios-gen"]),
+            ("a tool resolved to nothing on disk", unbuilt.clone(), "want", "mios-gen=/nonexistent/mios-gen",
+                vec![format!("{named} could not run: tool 'mios-gen' is not built")], &["mios-gen"]),
+            ("a missing script", ROW.replace("cmp.py", "gone.py"), "want", "", vec![format!("{named} could not run: script 'gone.py' is not on disk")], &[]),
+            ("a row that names this check with nothing to run", format!("{ROW}{empty}"), "want", "",
+                vec!["row 'h::check_projection_self_checks' names check_projection_self_checks but carries no `self_check` -- nothing compares its output".into()], &[]),
+            ("no self_check anywhere", empty.replace("check_projection_self_checks", "c"), "want", "",
+                vec!["no registry row carries a `self_check` -- nothing was compared".into()], &[]),
+            ("tools are listed sorted and once", ["z", "a", "z"].map(|t| unbuilt.replace("mios-gen", t)).concat(), "want", "",
+                ["z", "a", "z"].map(|t| format!("{named} could not run: tool '{t}' is not built")).to_vec(), &["a", "z"]),
+        ];
+        let mut failed = Vec::new();
+        for (name, surfaces, out, tools, want, listed) in &rows {
+            let tmp = tempfile::tempdir().unwrap();
+            let put = |rel: &str, text: &str| {
+                std::fs::create_dir_all(tmp.path().join(rel).parent().unwrap()).unwrap();
+                std::fs::write(tmp.path().join(rel), text).unwrap();
+            };
+            put(
+                SSOT,
+                &format!("[laws.projection_registry]\nsurfaces = [\n{surfaces}]\n"),
+            );
+            put("cmp.py", "import sys, os\nok = open(os.path.join(sys.argv[1], 'out')).read() == 'want'\n\
+                print('current' if ok else 'out is stale', file=sys.stderr)\nsys.exit(0 if ok else 1)\n");
+            put("out", out);
+            let r = self_checks_with(tmp.path(), &tool_map(tools), Duration::from_secs(30));
+            let got_tools = self_check_tools(tmp.path());
+            let summary = !want.is_empty() || r.summary.starts_with("1 registry");
+            if r.ok != want.is_empty()
+                || r.could_not_run.is_some()
+                || r.findings != *want
+                || !summary
+                || !got_tools.as_ref().is_ok_and(|t| t.iter().eq(listed.iter()))
+            {
+                failed.push(format!(
+                    "{name}: want {want:?} {listed:?}, got {:?} {got_tools:?} {}",
+                    r.findings, r.summary
+                ));
+            }
+        }
+        let map = tool_map("a=/p|b=/q|bad|=x|c=");
+        if !map
             .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect();
-        self_checks_with(tmp.path(), &map, Duration::from_secs(30))
-    }
-
-    #[test]
-    fn test_self_check_passes_on_a_current_output() {
-        let tmp = self_tree(ROW);
-        let r = run(&tmp, &[]);
-        assert!(r.ok, "{:?}", r.findings);
-        assert!(r.summary.starts_with("1 registry"));
-    }
-
-    #[test]
-    fn test_self_check_names_the_row_of_a_hand_edited_output() {
-        let tmp = self_tree(ROW);
-        std::fs::write(tmp.path().join("out"), "hand edit").unwrap();
-        let r = run(&tmp, &[]);
-        assert!(!r.ok);
-        assert!(r.findings[0]
-            .contains("row 'g.py::check_projection_self_checks' (out) exit 1: out is stale"));
-    }
-
-    #[test]
-    fn test_an_unbuilt_tool_is_a_finding_never_a_pass() {
-        let tmp = self_tree("{ generator = \"g\", check = \"c\", output = \"o\", self_check = { tool = \"mios-gen\", args = [] } },");
-        let r = run(&tmp, &[]);
-        assert!(r.findings[0].contains("could not run: tool 'mios-gen' is not built"));
-        let r = run(&tmp, &[("mios-gen", "/nonexistent/mios-gen")]);
-        assert!(r.findings[0].contains("is not built"));
-    }
-
-    #[test]
-    fn test_a_row_naming_this_check_with_nothing_to_run_is_a_finding() {
-        let tmp = self_tree(&format!("{ROW}\n{{ generator = \"h\", check = \"check_projection_self_checks\", output = \"o\" }},"));
-        let r = run(&tmp, &[]);
-        assert!(!r.ok);
-        assert!(r.findings.iter().any(|f| f.contains("row 'h::check_projection_self_checks' names check_projection_self_checks but carries no `self_check`")));
-    }
-
-    #[test]
-    fn test_no_self_check_anywhere_is_not_a_clean_tree() {
-        let tmp = self_tree("{ generator = \"g\", check = \"c\", output = \"o\" },");
-        let r = run(&tmp, &[]);
-        assert!(r.findings[0].contains("nothing was compared"));
-    }
-
-    #[test]
-    fn test_tool_map_and_tool_list() {
-        let m = tool_map("a=/p|b=/q|bad|=x|c=");
-        assert_eq!(m.len(), 2);
-        assert_eq!(m["b"], "/q");
-        let tmp = self_tree(&format!("{ROW}\n{{ generator = \"g\", check = \"c\", output = \"o\", self_check = {{ tool = \"z\" }} }},\n{{ generator = \"g\", check = \"c\", output = \"o\", self_check = {{ tool = \"a\" }} }},"));
-        assert_eq!(self_check_tools(tmp.path()).unwrap(), ["a", "z"]);
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .eq([("a", "/p"), ("b", "/q")])
+        {
+            failed.push(format!("half a tool pair is dropped: got {map:?}"));
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }

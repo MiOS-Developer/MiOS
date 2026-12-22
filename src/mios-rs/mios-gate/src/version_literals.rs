@@ -102,12 +102,10 @@ fn cfg_test_lines(rel: &str, lines: &[&str]) -> HashSet<usize> {
     out
 }
 
-/// The canonical version: the env override the shell gate passes, else the SSOT.
-fn canonical(root: &Path) -> String {
-    if let Ok(v) = std::env::var("MIOS_CANONICAL_VER") {
-        if !v.trim().is_empty() {
-            return v.trim().to_string();
-        }
+/// The canonical version: the one the shell gate hands over, else the SSOT's.
+fn canonical(root: &Path, given: Option<&str>) -> String {
+    if let Some(v) = given.map(str::trim).filter(|v| !v.is_empty()) {
+        return v.to_string();
     }
     let body = std::fs::read_to_string(root.join(SSOT)).unwrap_or_default();
     let parsed: toml::Value = body.parse().unwrap_or(toml::Value::Boolean(false));
@@ -128,11 +126,12 @@ fn canonical(root: &Path) -> String {
 /// The tracked corpus. `None` means git did not answer, which is never "clean":
 /// a scanner that reports zero findings over a corpus git never gave it is the
 /// defect class this gate exists to catch.
-fn corpus(root: &Path) -> Option<Vec<String>> {
-    let out = Command::new("git")
+fn corpus(root: &Path, git: &str) -> Option<Vec<String>> {
+    // -z: without it git quotes a non-ASCII path, which then matches no prefix.
+    let out = Command::new(git)
         .arg("-C")
         .arg(root)
-        .arg("ls-files")
+        .args(["ls-files", "-z"])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -140,7 +139,7 @@ fn corpus(root: &Path) -> Option<Vec<String>> {
     }
     let text = String::from_utf8_lossy(&out.stdout);
     Some(
-        text.lines()
+        text.split_terminator('\0')
             .filter(|f| SCAN_PREFIX.iter().any(|p| f.starts_with(p)))
             .filter(|f| !SKIP_EXT.iter().any(|e| f.ends_with(e)))
             .filter(|f| !f.contains(SKIP_SEGMENT))
@@ -229,15 +228,20 @@ fn is_ipv4_literal(line: &str, found: &regex::Match<'_>) -> bool {
 }
 
 pub fn check(root: &Path) -> Report {
-    // Not a checkout of this repository at all: cannot run, not ok (T5 defect)
+    let given = std::env::var("MIOS_CANONICAL_VER").ok();
+    scan(root, "git", given.as_deref())
+}
+
+fn scan(root: &Path, git: &str, given: Option<&str>) -> Report {
+    // Not a checkout of this repository at all: cannot run, not ok.
     if !root.join(".git").exists() {
         return cannot_run("not a git checkout (.git directory missing)");
     }
-    let want = canonical(root);
+    let want = canonical(root, given);
     if want.is_empty() {
         return cannot_run("mios.toml [meta].mios_version is empty or unparseable");
     }
-    let Some(files) = corpus(root) else {
+    let Some(files) = corpus(root, git) else {
         return cannot_run("git ls-files failed, so no file was scanned");
     };
     if files.is_empty() {
@@ -270,8 +274,12 @@ pub fn check(root: &Path) -> Report {
         if vet_stores.iter().any(|store| rel.starts_with(store)) {
             continue;
         }
-        let Ok(body) = std::fs::read(root.join(rel)) else {
-            continue;
+        let path = root.join(rel);
+        let body = match std::fs::read(&path) {
+            Ok(body) => body,
+            // A tracked deletion not yet staged, or a gitlink: no text here.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound || path.is_dir() => continue,
+            Err(e) => return cannot_run(&format!("{rel} could not be read: {e}")),
         };
         let text = String::from_utf8_lossy(&body).into_owned();
         let lines: Vec<&str> = text.lines().collect();
@@ -310,6 +318,9 @@ pub fn check(root: &Path) -> Report {
             }
         }
     }
+    if scanned == 0 {
+        return cannot_run("no tracked file in scope is in the worktree, so nothing was scanned");
+    }
     Report {
         check: CHECK.to_string(),
         ok: findings.is_empty(),
@@ -323,257 +334,365 @@ pub fn check(root: &Path) -> Report {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn upstream_projection_matches_only_the_exact_ssot_assignment() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("usr/share/mios")).unwrap();
-        std::fs::write(
-            tmp.path().join(SSOT),
-            "[meta]\nmios_version='0.3.0'\n[build.native.windows]\ndriver_version='0.23.1'\n",
-        )
-        .unwrap();
-        let globals = tmp.path().join("automation/lib/globals.sh");
-        std::fs::create_dir_all(globals.parent().unwrap()).unwrap();
-        let valid = ": \"${MIOS_BUILD_NATIVE_WINDOWS_DRIVER_VERSION:=0.23.1}\"\n";
-        std::fs::write(&globals, valid).unwrap();
-        for args in [vec!["init", "-q"], vec!["add", "."]] {
-            assert!(Command::new("git")
-                .arg("-C")
-                .arg(tmp.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success());
+    const META: &str = "[meta]\nmios_version='0.3.0'\n";
+    const PIN: &str = "[build.native.windows]\ndriver_version='0.23.1'\n";
+    const PINNED: &str = ": \"${MIOS_BUILD_NATIVE_WINDOWS_DRIVER_VERSION:=0.23.1}\"\n";
+    /// Prose that cites an upstream release, and its two generated projections.
+    const PROSE: &str =
+        "[research.sources]\nvive='ViVeTool v0.3.4 (github.com/x/ViVe/releases/tag/v0.3.4)'\n";
+    const PROSE_SH: &str = ": \"${MIOS_RESEARCH_SOURCES_VIVE:=ViVeTool v0.3.4 (github.com/x/ViVe/releases/tag/v0.3.4)}\"\n";
+    const PROSE_PS: &str = "$script:MIOS_RESEARCH_SOURCES_VIVE = if ($env:MIOS_RESEARCH_SOURCES_VIVE) { $env:MIOS_RESEARCH_SOURCES_VIVE } else { 'ViVeTool v0.3.4 (github.com/x/ViVe/releases/tag/v0.3.4)' }\n";
+    const VET: &str = "[supply_chain.cargo_vet]\nworkspaces=['tools/native']\n";
+    const VETTED: &str = "[[exemptions.anyhow]]\nversion = \"0.25.1\"\n";
+    const SH: &str = "automation/lib/globals.sh";
+    const PS: &str = "automation/lib/globals.ps1";
+    const USE: &str = "tools/consumer.sh";
+
+    /// `->PATH` as a file's text plants a symlink there instead.
+    struct Case {
+        ssot: String,
+        files: Vec<(&'static str, String)>,
+        /// Tracked, then deleted from the worktree.
+        gone: &'static str,
+        /// What `.git` is: "init", "none" or "hollow" (a directory git refuses).
+        repo: &'static str,
+        git: &'static str,
+        given: Option<&'static str>,
+    }
+
+    fn case(extra: &str, files: &[(&'static str, &str)]) -> Case {
+        Case {
+            ssot: format!("{META}{extra}"),
+            files: files.iter().map(|(p, t)| (*p, t.to_string())).collect(),
+            gone: "",
+            repo: "init",
+            git: "git",
+            given: None,
         }
-        assert!(check(tmp.path()).ok);
-        std::fs::write(&globals, valid.replace("0.23.1", "0.23.2")).unwrap();
-        assert!(!check(tmp.path()).ok, "changed upstream pin must fail");
-        std::fs::write(&globals, valid).unwrap();
-        let authored = tmp.path().join("automation/authored.sh");
-        std::fs::write(&authored, valid).unwrap();
-        assert!(Command::new("git")
-            .arg("-C")
-            .arg(tmp.path())
-            .args(["add", "."])
-            .status()
-            .unwrap()
-            .success());
-        assert!(
-            !check(tmp.path()).ok,
-            "the value is not exempt outside generated globals"
-        );
-        std::fs::write(&authored, "echo runtime\n").unwrap();
-        std::fs::write(&globals, format!("{valid}echo 0.23.1\n")).unwrap();
-        assert!(
-            !check(tmp.path()).ok,
-            "extra authored literals on the projection remain checked"
-        );
     }
 
-    /// A version cited in SSOT prose projects into the generated globals too.
-    /// The exact projection line is the SSOT's, not an authored literal; the
-    /// same text hand-edited, or written in authored glue, is still a finding.
-    #[test]
-    fn a_cited_upstream_version_in_ssot_prose_projects_cleanly() {
+    fn run(case: &Case) -> Report {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("usr/share/mios")).unwrap();
-        std::fs::write(
-            tmp.path().join(SSOT),
-            "[meta]\nmios_version='0.3.0'\n[research.sources]\nvive='ViVeTool v0.3.4 (github.com/x/ViVe/releases/tag/v0.3.4)'\n",
-        )
-        .unwrap();
-        let lib = tmp.path().join("automation/lib");
-        std::fs::create_dir_all(&lib).unwrap();
-        let sh = ": \"${MIOS_RESEARCH_SOURCES_VIVE:=ViVeTool v0.3.4 (github.com/x/ViVe/releases/tag/v0.3.4)}\"\n";
-        let ps = "$script:MIOS_RESEARCH_SOURCES_VIVE = if ($env:MIOS_RESEARCH_SOURCES_VIVE) { $env:MIOS_RESEARCH_SOURCES_VIVE } else { 'ViVeTool v0.3.4 (github.com/x/ViVe/releases/tag/v0.3.4)' }\n";
-        std::fs::write(lib.join("globals.sh"), sh).unwrap();
-        std::fs::write(lib.join("globals.ps1"), ps).unwrap();
-        let add = |dir: &Path| {
-            for args in [vec!["init", "-q"], vec!["add", "."]] {
-                assert!(Command::new("git")
-                    .arg("-C")
-                    .arg(dir)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success());
+        let root = tmp.path();
+        for (rel, text) in case.files.iter().chain([&(SSOT, case.ssot.clone())]) {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match text.strip_prefix("->") {
+                Some(to) => std::os::unix::fs::symlink(to, path).unwrap(),
+                None => std::fs::write(path, text).unwrap(),
             }
-        };
-        add(tmp.path());
-        let r = check(tmp.path());
-        assert!(
-            r.ok,
-            "exact projections of SSOT prose must be clean: {:?}",
-            r.findings
-        );
-        std::fs::write(lib.join("globals.sh"), sh.replace("v0.3.4 (", "v0.3.5 (")).unwrap();
-        assert!(
-            !check(tmp.path()).ok,
-            "a hand-changed projection line must fail"
-        );
-        std::fs::write(lib.join("globals.sh"), sh).unwrap();
-        std::fs::write(tmp.path().join("automation/authored.sh"), sh).unwrap();
-        add(tmp.path());
-        assert!(
-            !check(tmp.path()).ok,
-            "the same text in authored glue must fail"
-        );
-    }
-
-    #[test]
-    fn ipv4_addresses_are_not_versions_and_do_not_hide_adjacent_versions() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("usr/share/mios")).unwrap();
-        std::fs::create_dir_all(tmp.path().join("automation")).unwrap();
-        std::fs::write(tmp.path().join(SSOT), "[meta]\nmios_version='0.3.0'\n").unwrap();
-        let source = tmp.path().join("automation/address.sh");
-        std::fs::write(&source, "curl http://127.0.0.2:19090/health\n").unwrap();
-        for args in [vec!["init", "-q"], vec!["add", "."]] {
-            assert!(Command::new("git")
-                .arg("-C")
-                .arg(tmp.path())
-                .args(args)
-                .status()
-                .unwrap()
-                .success());
         }
-        let report = check(tmp.path());
-        assert!(
-            report.ok,
-            "a valid IPv4 address is not a version: {:?}",
-            report.findings
-        );
-        std::fs::write(&source, "curl http://127.0.0.2:19090/v0.9.9\n").unwrap();
-        let report = check(tmp.path());
-        assert!(!report.ok);
-        assert_eq!(report.findings.len(), 1);
-        assert!(report.findings[0].contains("[v0.9.9]"));
-        std::fs::write(&source, "echo 256.0.0.2 0.9.8\n").unwrap();
-        let report = check(tmp.path());
-        assert!(!report.ok, "invalid IP-like numbers are not exempt");
-        assert_eq!(report.findings.len(), 2);
-    }
-
-    #[test]
-    fn a_cfg_test_module_is_excluded_and_its_boundary_is_exact() {
-        let src = vec![
-            "fn prod() {}",          // 1
-            "#[cfg(test)]",          // 2
-            "mod tests {",           // 3
-            "  let v = \"v0.9.9\";", // 4
-            "}",                     // 5
-            "fn after() {}",         // 6
-        ];
-        let s = cfg_test_lines("a/b.rs", &src);
-        assert!(!s.contains(&1), "production line must not be excluded");
-        assert!(s.contains(&2) && s.contains(&3) && s.contains(&4) && s.contains(&5));
-        assert!(!s.contains(&6), "the range must close at the item's brace");
-    }
-
-    #[test]
-    fn a_non_rust_file_excludes_nothing() {
-        let src = vec!["#[cfg(test)]", "mod tests {", "}"];
-        assert!(cfg_test_lines("tools/x.py", &src).is_empty());
-        assert!(cfg_test_lines("automation/x.sh", &src).is_empty());
-    }
-
-    #[test]
-    fn an_unbalanced_brace_over_flags_rather_than_under_flags() {
-        // A stray '}' inside a string closes the range early. The lines that fall
-        // out are then SCANNED, which can only add findings, never hide one.
-        let src = vec![
-            "#[cfg(test)]",
-            "mod t { let s = \"}\";",
-            "let v = \"v0.9.9\";",
-        ];
-        let s = cfg_test_lines("a.rs", &src);
-        assert!(!s.contains(&3), "early close leaves later lines scanned");
-    }
-
-    /// The cargo-vet store lists third-party crate versions. It is out of scope
-    /// only under a workspace the SSOT names; the same text elsewhere is a finding.
-    #[test]
-    fn a_cargo_vet_store_is_skipped_only_where_the_ssot_says_cargo_vet_runs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ssot = |vet: &str| format!("[meta]\nmios_version='0.3.0'\n{vet}");
-        std::fs::create_dir_all(tmp.path().join("usr/share/mios")).unwrap();
-        std::fs::write(
-            tmp.path().join(SSOT),
-            ssot("[supply_chain.cargo_vet]\nworkspaces=['tools/native']\n"),
-        )
-        .unwrap();
-        let exemption = "[[exemptions.anyhow]]\nversion = \"0.25.1\"\n";
-        let store = tmp.path().join("tools/native/supply-chain/config.toml");
-        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
-        std::fs::write(&store, exemption).unwrap();
-        let add = |root: &Path| {
-            for args in [vec!["init", "-q"], vec!["add", "."]] {
-                assert!(Command::new("git")
-                    .arg("-C")
-                    .arg(root)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success());
+        match case.repo {
+            "init" => {
+                for args in [["init", "-q"], ["add", "."]] {
+                    let mut git = Command::new("git");
+                    let ran = git.arg("-C").arg(root).args(args).status().unwrap();
+                    assert!(ran.success(), "git {args:?}");
+                }
             }
-        };
-        add(tmp.path());
-        assert!(check(tmp.path()).ok, "{:?}", check(tmp.path()).findings);
-
-        // The same directory name under a path cargo-vet does not gate is authored text.
-        let elsewhere = tmp.path().join("tools/other/supply-chain/config.toml");
-        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
-        std::fs::write(&elsewhere, exemption).unwrap();
-        add(tmp.path());
-        let report = check(tmp.path());
-        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-        assert!(report.findings[0].starts_with("tools/other/supply-chain/config.toml:2 "));
-        std::fs::remove_file(&elsewhere).unwrap();
-        add(tmp.path());
-
-        // Without the SSOT table nothing is skipped: the scope is the SSOT's, not a literal.
-        std::fs::write(tmp.path().join(SSOT), ssot("")).unwrap();
-        let report = check(tmp.path());
-        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-        assert!(report.findings[0].starts_with("tools/native/supply-chain/config.toml:2 "));
+            "hollow" => std::fs::create_dir(root.join(".git")).unwrap(),
+            _ => {}
+        }
+        if !case.gone.is_empty() {
+            std::fs::remove_file(root.join(case.gone)).unwrap();
+        }
+        scan(root, case.git, case.given)
     }
 
+    /// Wanted: `path:line [literal]` for every finding, or why the scan could not run.
     #[test]
-    fn git_refusing_is_never_reported_as_clean() {
-        let tmp = match tempfile::tempdir() {
-            Ok(t) => t,
-            Err(_) => return,
-        };
-        // .git present so the not-a-checkout skip does not fire, but no real
-        // repository, so `git ls-files` fails.
-        let _ = std::fs::create_dir_all(tmp.path().join(".git"));
-        let _ = std::fs::create_dir_all(tmp.path().join("usr/share/mios"));
-        let _ = std::fs::write(tmp.path().join(SSOT), "[meta]\nmios_version = \"9.9.9\"\n");
-        let r = check(tmp.path());
-        assert_ne!(
-            r.code(),
-            crate::EXIT_CLEAN,
-            "a dead corpus must not be clean"
-        );
-    }
-
-    #[test]
-    fn a_non_checkout_declines_rather_than_inventing_a_verdict() {
-        let tmp = match tempfile::tempdir() {
-            Ok(t) => t,
-            Err(_) => return,
-        };
-        let r = check(tmp.path());
-        assert_eq!(r.code(), crate::EXIT_CANNOT_RUN);
-        assert!(!r.ok);
-        assert!(r.could_not_run.is_some());
-        assert!(r
-            .could_not_run
-            .as_ref()
-            .unwrap()
-            .contains("not a git checkout"));
+    fn literals_are_found_exactly_where_they_are_authored() {
+        type Want = Result<&'static [&'static str], &'static str>;
+        let cfg_test = "fn prod() {} // 0.9.1\n#[cfg(test)] // 0.9.2\nmod tests { // 0.9.3\n  let v = \"v0.9.4\";\n} // 0.9.5\nfn after() {} // 0.9.7\n";
+        let rows: Vec<(&str, Case, Want)> = vec![
+            (
+                "the release version is clean",
+                case("", &[(USE, "echo 0.3.0\n")]),
+                Ok(&[]),
+            ),
+            (
+                "another version is named by file and line",
+                case("", &[(USE, "echo 0.987.654\n")]),
+                Ok(&["tools/consumer.sh:1 [0.987.654]"]),
+            ),
+            (
+                "every governed tree is scanned, others and machine output are not",
+                case(
+                    "",
+                    &[
+                        ("automation/a.sh", "0.9.1"),
+                        ("tools/a.json", "0.9.2"),
+                        ("tools/tests/golden/a.txt", "0.9.3"),
+                        ("usr/libexec/a", "\n0.9.4"),
+                        ("usr/share/a", "0.9.5"),
+                        (USE, "0.8.3\nINTEL_SG_FALLBACK_TAG=v0.9.7"),
+                    ],
+                ),
+                Ok(&["automation/a.sh:1 [0.9.1]", "usr/libexec/a:2 [0.9.4]"]),
+            ),
+            (
+                "a path git would quote is scanned",
+                case("", &[("tools/\u{e9}.sh", "0.9.1")]),
+                Ok(&["tools/\u{e9}.sh:1 [0.9.1]"]),
+            ),
+            (
+                "a given version wins over the SSOT",
+                Case {
+                    given: Some(" 0.9.1 "),
+                    ..case("", &[(USE, "0.9.1 0.3.0")])
+                },
+                Ok(&["tools/consumer.sh:1 [0.3.0]"]),
+            ),
+            (
+                "a blank given version falls back to the SSOT",
+                Case {
+                    given: Some(" "),
+                    ..case("", &[(USE, "0.3.0")])
+                },
+                Ok(&[]),
+            ),
+            (
+                "[system].version stands in for [meta]",
+                Case {
+                    ssot: "[system]\nversion='0.9.1'\n".into(),
+                    ..case("", &[(USE, "0.9.1")])
+                },
+                Ok(&[]),
+            ),
+            // SSOT values projected into the generated globals.
+            (
+                "an exact upstream pin projection is clean",
+                case(PIN, &[(SH, PINNED)]),
+                Ok(&[]),
+            ),
+            (
+                "a changed upstream pin is not",
+                case(PIN, &[(SH, &PINNED.replace("0.23.1", "0.23.2"))]),
+                Ok(&["automation/lib/globals.sh:1 [0.23.2]"]),
+            ),
+            (
+                "a pin is not exempt in authored glue",
+                case(PIN, &[(SH, PINNED), ("automation/authored.sh", PINNED)]),
+                Ok(&["automation/authored.sh:1 [0.23.1]"]),
+            ),
+            (
+                "an authored line beside a projection is checked",
+                case(PIN, &[(SH, &format!("{PINNED}echo 0.23.1\n"))]),
+                Ok(&["automation/lib/globals.sh:2 [0.23.1]"]),
+            ),
+            (
+                "a version cited in SSOT prose projects cleanly",
+                case(PROSE, &[(SH, PROSE_SH), (PS, PROSE_PS)]),
+                Ok(&[]),
+            ),
+            (
+                "a hand-changed prose projection is a finding",
+                case(
+                    PROSE,
+                    &[
+                        (SH, &PROSE_SH.replace("v0.3.4 (", "v0.3.5 (")),
+                        (PS, PROSE_PS),
+                    ],
+                ),
+                Ok(&[
+                    "automation/lib/globals.sh:1 [v0.3.5]",
+                    "automation/lib/globals.sh:1 [v0.3.4]",
+                ]),
+            ),
+            (
+                "the same prose in authored glue is a finding",
+                case(
+                    PROSE,
+                    &[
+                        (SH, PROSE_SH),
+                        (PS, PROSE_PS),
+                        ("automation/authored.sh", PROSE_SH),
+                    ],
+                ),
+                Ok(&[
+                    "automation/authored.sh:1 [v0.3.4]",
+                    "automation/authored.sh:1 [v0.3.4]",
+                ]),
+            ),
+            // Addresses.
+            (
+                "an IPv4 address is not a version",
+                case("", &[(USE, "curl http://127.0.0.2:19090/health\n")]),
+                Ok(&[]),
+            ),
+            (
+                "an address does not hide a version beside it",
+                case("", &[(USE, "curl http://127.0.0.2:19090/v0.9.9\n")]),
+                Ok(&["tools/consumer.sh:1 [v0.9.9]"]),
+            ),
+            (
+                "an invalid address is not exempt",
+                case("", &[(USE, "echo 256.0.0.2 0.9.8\n")]),
+                Ok(&["tools/consumer.sh:1 [0.0.2]", "tools/consumer.sh:1 [0.9.8]"]),
+            ),
+            // Rust test modules hold test data.
+            (
+                "a cfg(test) item is skipped to its closing brace and no further",
+                case("", &[("tools/b.rs", cfg_test)]),
+                Ok(&["tools/b.rs:1 [0.9.1]", "tools/b.rs:6 [0.9.7]"]),
+            ),
+            (
+                "only Rust has cfg(test) items",
+                case(
+                    "",
+                    &[
+                        ("automation/x.sh", "#[cfg(test)]\nmod tests {\n0.9.1 }"),
+                        ("tools/x.py", "#[cfg(test)]\nmod tests {\n0.9.1 }"),
+                    ],
+                ),
+                Ok(&["automation/x.sh:3 [0.9.1]", "tools/x.py:3 [0.9.1]"]),
+            ),
+            (
+                "a brace in a string ends the skip early, which can only add findings",
+                case(
+                    "",
+                    &[(
+                        "tools/a.rs",
+                        "#[cfg(test)]\nmod t { let s = \"}\";\nlet v = \"v0.9.9\";\n",
+                    )],
+                ),
+                Ok(&["tools/a.rs:3 [v0.9.9]"]),
+            ),
+            // cargo-vet's store lists third-party versions.
+            (
+                "a cargo-vet store is skipped where the SSOT says cargo-vet runs",
+                case(
+                    VET,
+                    &[("tools/native/supply-chain/config.toml", VETTED), (USE, "")],
+                ),
+                Ok(&[]),
+            ),
+            (
+                "the same directory name elsewhere is authored text",
+                case(
+                    VET,
+                    &[
+                        ("tools/native/supply-chain/config.toml", VETTED),
+                        ("tools/other/supply-chain/config.toml", VETTED),
+                    ],
+                ),
+                Ok(&["tools/other/supply-chain/config.toml:2 [0.25.1]"]),
+            ),
+            (
+                "no store is skipped without the SSOT table",
+                case("", &[("tools/native/supply-chain/config.toml", VETTED)]),
+                Ok(&["tools/native/supply-chain/config.toml:2 [0.25.1]"]),
+            ),
+            // Nothing scanned is never clean.
+            (
+                "no checkout",
+                Case {
+                    repo: "none",
+                    ..case("", &[(USE, "0.3.0")])
+                },
+                Err("not a git checkout"),
+            ),
+            (
+                "git refuses the tree",
+                Case {
+                    repo: "hollow",
+                    ..case("", &[(USE, "0.3.0")])
+                },
+                Err("git ls-files failed"),
+            ),
+            (
+                "git is not installed",
+                Case {
+                    git: "/nonexistent/git",
+                    ..case("", &[(USE, "0.3.0")])
+                },
+                Err("git ls-files failed"),
+            ),
+            (
+                "no tracked file in scope",
+                case("", &[]),
+                Err("tracked corpus is empty"),
+            ),
+            (
+                "a deleted file is skipped beside others",
+                Case {
+                    gone: USE,
+                    ..case("", &[(USE, "0.9.1"), ("tools/b.sh", "0.9.2")])
+                },
+                Ok(&["tools/b.sh:1 [0.9.2]"]),
+            ),
+            (
+                "every file deleted",
+                Case {
+                    gone: USE,
+                    ..case("", &[(USE, "0.3.0")])
+                },
+                Err("nothing was scanned"),
+            ),
+            (
+                "an unreadable file",
+                case("", &[(USE, "->consumer.sh")]),
+                Err("tools/consumer.sh could not be read"),
+            ),
+            (
+                "no release version",
+                Case {
+                    ssot: "[meta]\n".into(),
+                    ..case("", &[(USE, "0.3.0")])
+                },
+                Err("mios_version is empty"),
+            ),
+            (
+                "an SSOT that does not parse",
+                Case {
+                    ssot: "[meta\n".into(),
+                    given: Some("0.3.0"),
+                    ..case("", &[(USE, "0.3.0")])
+                },
+                Err("cannot verify generated SSOT version pins"),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, case, want) in &rows {
+            let r = run(case);
+            let expected = case.given.map(str::trim).filter(|v| !v.is_empty());
+            let expected = expected.unwrap_or(if case.ssot.contains("system") {
+                "0.9.1"
+            } else {
+                "0.3.0"
+            });
+            let good = match want {
+                Ok(lines) => {
+                    let lines: Vec<String> = lines
+                        .iter()
+                        .map(|l| {
+                            format!(
+                                "{}, expected [{expected}]",
+                                l.replace(" [", " hardcodes different version literal [")
+                            )
+                        })
+                        .collect();
+                    r.could_not_run.is_none() && r.findings == lines && r.ok == lines.is_empty()
+                }
+                Err(why) => {
+                    let json: serde_json::Value = serde_json::from_str(&r.render_json()).unwrap();
+                    r.code() == crate::EXIT_CANNOT_RUN
+                        && !r.ok
+                        && json["status"] == "could_not_run"
+                        && json["summary"].as_str().is_some_and(|s| s.contains(why))
+                }
+            };
+            if !good {
+                failed.push(format!(
+                    "{name}: want {want:?}, got {:?} {:?}",
+                    r.could_not_run, r.findings
+                ));
+            }
+        }
+        assert!(failed.is_empty(), "\n{}", failed.join("\n"));
     }
 }
