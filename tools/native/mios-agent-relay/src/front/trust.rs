@@ -795,39 +795,8 @@ fn scoped_trust(
 mod tests {
     use super::*;
 
-    fn code<T: std::fmt::Debug>(result: Res<T>) -> String {
-        match result.unwrap_err() {
-            Fail::Blocked(code) => code,
-            other => panic!("{other:?}"),
-        }
-    }
     fn mode(path: &Path, bits: u32) {
         fs::set_permissions(path, Permissions::from_mode(bits)).unwrap();
-    }
-    /// A repository at `head` and a worktree of it at `worker`, both closed to other writers.
-    fn repository() -> (tempfile::TempDir, PathBuf, String, String) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
-        let (head, worker) = (root.join("head"), root.join("worker"));
-        fs::create_dir(&head).unwrap();
-        git(&head, &["init", "-q", "-b", "main"], 10).unwrap();
-        let commit =
-            "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m x";
-        git(&head, &commit.split(' ').collect::<Vec<_>>(), 10).unwrap();
-        let add = [
-            "worktree",
-            "add",
-            "-q",
-            "--detach",
-            worker.to_str().unwrap(),
-        ];
-        git(&head, &add, 10).unwrap();
-        for dir in [&head, &head.join(".git"), &worker] {
-            mode(dir, 0o755);
-        }
-        let paths = [&head, &worker].map(|p| p.to_str().unwrap().to_owned());
-        let [head, worker] = paths;
-        (temp, root, head, worker)
     }
     fn settings(root: &str) -> Json {
         let trees =
@@ -837,23 +806,25 @@ mod tests {
             "mcp" => obj! { "tmux" => obj! { "workspace" => obj! { "worktrees" => trees } } },
         }
     }
-    fn words(text: &str) -> Vec<String> {
-        text.split_whitespace().map(str::to_owned).collect()
+    /// The cells of a table with one row a line and ` | ` between cells.
+    fn table<const N: usize>(text: &str) -> Vec<[&str; N]> {
+        let rows = text.lines().filter(|line| !line.trim().is_empty());
+        rows.map(|row| {
+            let cells: Vec<_> = row.split(" | ").map(str::trim).collect();
+            cells.try_into().expect(row)
+        })
+        .collect()
     }
 
     #[test]
-    fn bypass_flags_are_refused_in_every_spelling() {
+    fn templates_and_settings_are_read_exactly() {
+        let yolo = "--approval-mode yolo";
+        let skip = "--dangerously-skip-permissions";
         for (template, flag) in [
-            (
-                "claude -p {task} --dangerously-skip-permissions",
-                "--dangerously-skip-permissions",
-            ),
-            (
-                "gemini -p {task} --approval-mode=YOLO",
-                "--approval-mode yolo",
-            ),
-            ("gemini --approval-mode='yolo'", "--approval-mode yolo"),
-            ("x \"--approval-mode=yolo\"", "--approval-mode yolo"),
+            ("claude -p {task} --dangerously-skip-permissions", skip),
+            ("gemini -p {task} --approval-mode=YOLO", yolo),
+            ("gemini --approval-mode='yolo'", yolo),
+            ("x \"--approval-mode=yolo\"", yolo),
             ("codex -a  never", "-a never"),
             (
                 "claude --permission-mode bypassPermissions",
@@ -864,219 +835,26 @@ mod tests {
             ("x \x1c--yolo", "--yolo"),
             ("x 'open --yolo", "--yolo"),
             ("x 'a b' -c ' --yolo '", "--yolo"),
+            ("codex exec -s workspace-write {task}", ""),
+            ("x -- '-y z'", ""),
+            ("x '' -a \"ne\\ver\"", ""),
+            ("", ""),
         ] {
             let text = format!("Unsafe permission bypass flag '{flag}' is forbidden in command template: {template}");
+            let expected = if flag.is_empty() {
+                Ok(())
+            } else {
+                Err(Fail::Other(text))
+            };
             assert_eq!(
                 assert_safe_command_template(template),
-                Err(Fail::Other(text))
+                expected,
+                "{template}"
             );
         }
-        for template in [
-            "codex exec -s workspace-write {task}",
-            "x -- '-y z'",
-            "x '' -a \"ne\\ver\"",
-            "",
-        ] {
-            assert_eq!(assert_safe_command_template(template), Ok(()));
-        }
-        assert_eq!(
-            sh_split(r#"a\ b"c\"d\e"'' ''"#).unwrap(),
-            [r#"a bc"d\e"#, ""]
-        );
-    }
+        let split = sh_split(r#"a\ b"c\"d\e"'' ''"#).unwrap();
+        assert_eq!(split, [r#"a bc"d\e"#, ""]);
 
-    #[test]
-    fn a_deploy_folder_is_an_owned_clean_worktree_root() {
-        let (_temp, root, head, worker) = repository();
-        assert_eq!(verify_deploy_folder(&worker), Ok(worker.clone()));
-        std::os::unix::fs::symlink(&worker, root.join("link")).unwrap();
-        let link = root.join("link").to_str().unwrap().to_owned();
-        for raw in [
-            "",
-            "worker",
-            "/a\0",
-            &link,
-            &format!("{worker}/"),
-            &format!("{worker}/../worker"),
-            "/no/such",
-        ] {
-            assert_eq!(
-                code(verify_deploy_folder(raw)),
-                "folder_trust_not_canonical"
-            );
-        }
-        assert_eq!(
-            code(verify_deploy_folder(root.to_str().unwrap())),
-            "worktree_unverified"
-        );
-        for dir in [Path::new(&worker), &Path::new(&head).join(".git")] {
-            mode(dir, 0o775);
-            assert_eq!(code(verify_deploy_folder(&worker)), "folder_trust_unowned");
-            mode(dir, 0o755);
-        }
-        fs::write(Path::new(&worker).join("new"), "x").unwrap();
-        assert_eq!(
-            code(verify_deploy_folder(&worker)),
-            "folder_trust_dirty_worktree"
-        );
-    }
-
-    #[test]
-    fn heads_and_workers_get_their_own_worktrees() {
-        let temp = tempfile::tempdir().unwrap();
-        let home = real(temp.path()).unwrap();
-        let data = settings("~/ws/x");
-        let (head, revision, created) = new_head_worktree("AGY  CLI!", &data, &home).unwrap();
-        assert!(created);
-        let name = head.strip_prefix(&format!("{home}/ws/x/")).unwrap();
-        assert!(
-            matches(r"head-agy-cli-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", name),
-            "{name}"
-        );
-        for private in ["s/base", "ws/x"] {
-            let bits = fs::metadata(Path::new(&home).join(private)).unwrap().mode();
-            assert_eq!(bits & 0o777, 0o700);
-        }
-        let worker = ensure_worker_worktree(&head, "--W.1_", &revision, &data, &home).unwrap();
-        assert!(
-            matches(r".*/ws/x/worker-w-1-[0-9a-f]{6}", &worker),
-            "{worker}"
-        );
-        assert_eq!(
-            worktree_identity(&worker).unwrap().1,
-            format!("{home}/s/base/.git")
-        );
-        let refused = |revision: &str, data: &Json| {
-            code(ensure_worker_worktree(&head, "w", revision, data, &home))
-        };
-        assert_eq!(
-            refused("0", &data),
-            "worktree_revision_or_ownership_mismatch"
-        );
-        assert_eq!(
-            refused(&revision, &obj! {}),
-            "missing [mcp.tmux.workspace.worktrees]"
-        );
-        assert_eq!(
-            refused(&revision, &settings("")),
-            "invalid [mcp.tmux.workspace.worktrees]"
-        );
-        let named = configured_checkouts(&data, &home);
-        assert_eq!(
-            named,
-            [PathBuf::from("/nowhere/x"), Path::new(&home).join("no")]
-        );
-    }
-
-    #[test]
-    fn a_receipt_is_trusted_only_for_its_own_process_lease_and_worktree() {
-        let (_temp, root, head, worker) = repository();
-        let ledger = Ledger::new(&root.join("receipts"), 10).unwrap();
-        let launch = "a".repeat(64);
-        let pid = i64::from(std::process::id());
-        let revision = worktree_identity(&worker).unwrap().0;
-        let row = obj! {
-            "launch_id" => launch, "state" => "bootstrap_registered", "head_id" => "h", "worker_id" => "w",
-            "head_pane" => "%0", "pane" => "%2", "socket" => root.join("tmux").to_str(), "window" => "@1",
-            "session" => "s", "revision" => revision, "worktree" => worker, "head_worktree" => head,
-            "bootstrap_pid" => pid, "bootstrap_start" => process_identity(pid).unwrap().1,
-            "agent" => "agy", "execution" => "interactive",
-        };
-        let cfg = settings(root.to_str().unwrap());
-        let check = |row: &Json, cfg: &Json, cwd: &str| {
-            trusted_worktree(&ledger, row, cfg, true, Path::new(cwd))
-        };
-        assert_eq!(
-            code(check(&row, &cfg, &worker)),
-            "folder_trust_lease_unverified"
-        );
-        for (lease, bits) in [("é".repeat(40), 0o600), ("s".repeat(64), 0o640)] {
-            let path = root.join(format!("receipts/{launch}.lease"));
-            fs::write(&path, &lease).unwrap(); // write_lease refuses the first of them itself
-            mode(&path, bits);
-            assert_eq!(
-                code(check(&row, &cfg, &worker)),
-                "folder_trust_lease_unverified"
-            );
-            ledger.remove_lease(&launch).unwrap();
-        }
-        ledger.write_lease(&launch, &"s".repeat(64)).unwrap();
-        let trusted = Ok(obj! { "worktree" => worker, "revision" => revision });
-        assert_eq!(check(&row, &cfg, &worker), trusted);
-        assert_eq!(code(check(&row, &cfg, &head)), "folder_trust_not_canonical");
-        for (key, value, refusal) in [
-            ("state", "running".to_json(), "folder_trust_unverified"),
-            ("bootstrap_pid", 1.to_json(), "folder_trust_unverified"),
-            ("bootstrap_start", 1.to_json(), "folder_trust_unverified"),
-            (
-                "agent",
-                "vibe".to_json(),
-                "folder_trust_unsupported_mechanism",
-            ),
-            (
-                "execution",
-                "headless".to_json(),
-                "unsupported_worker_execution",
-            ),
-            ("execution", Json::Null, "unsupported_worker_execution"),
-            (
-                "checkpoint_revision",
-                "0".to_json(),
-                "folder_trust_revision_mismatch",
-            ),
-            ("head_worktree", worker.to_json(), "folder_trust_unowned"),
-            (
-                "head_worktree",
-                root.to_str().to_json(),
-                "folder_trust_unowned",
-            ),
-        ] {
-            assert_eq!(
-                code(check(
-                    &row.clone().with(&obj! { key => value }),
-                    &cfg,
-                    &worker
-                )),
-                refusal,
-                "{key}"
-            );
-        }
-
-        // Without a recorded head, the head pane's directory or else the configured root decides.
-        let unnamed = row.clone().with(&obj! { "head_worktree" => "" });
-        assert_eq!(check(&unnamed, &cfg, &worker), trusted);
-        assert_eq!(
-            code(check(&unnamed, &settings(&head), &worker)),
-            "folder_trust_unowned"
-        );
-        if which("tmux").is_some() {
-            let run = |args: &str| {
-                let words = [
-                    &["-f", "/dev/null"][..],
-                    &args.split(' ').collect::<Vec<_>>(),
-                ]
-                .concat();
-                tmux_try(row.s("socket"), &words).unwrap()
-            };
-            for (place, expected) in [(&head, trusted), (&worker, blocked("folder_trust_unowned"))]
-            {
-                assert_eq!(run(&format!("new-session -d -c {place} sleep 60")).code, 0);
-                let found = check(&unnamed, &settings(&head), &worker);
-                run("kill-server");
-                assert_eq!(found, expected);
-            }
-        }
-
-        fs::write(Path::new(&worker).join("new"), "x").unwrap();
-        assert_eq!(
-            code(check(&row, &cfg, &worker)),
-            "folder_trust_dirty_worktree"
-        );
-        assert!(trusted_worktree(&ledger, &row, &cfg, false, Path::new(&worker)).is_ok());
-    }
-
-    #[test]
-    fn a_rewritten_settings_file_keeps_half_emoji_and_exact_numbers() {
         // Expected text from Python's json.dumps(json.loads(text), indent=2).
         let raw = r#"{"cut \uD83D 1.50":"\udc00\\ud83d \ud83d\ude00","n":[18446744073709551615,0.0001234567890123456789,-0,1E5,NaN,7]}"#;
         let expected = "{\n  \"cut \\ud83d 1.50\": \"\\udc00\\\\ud83d \\ud83d\\ude00\",\n  \"n\": [\n    18446744073709551615,\n    0.00012345678901234567,\n    0,\n    100000.0,\n    NaN,\n    7\n  ]\n}\n";
@@ -1088,133 +866,270 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), expected);
         for bad in ["{1.5:2}", r#"{"a":01.5}"#, r#"{"a":1.}"#, r#"{"a":"1.5}"#] {
             fs::write(&path, bad).unwrap();
-            assert_eq!(code(read_settings(&path, home)), "folder_trust_unverified");
+            assert_eq!(
+                read_settings(&path, home),
+                blocked("folder_trust_unverified"),
+                "{bad}"
+            );
         }
     }
 
     #[test]
+    fn worktrees_receipts_and_cli_records() {
+        deploy_folders_and_receipts();
+        heads_and_workers_get_their_own_worktrees();
+        each_cli_is_told_to_trust_one_folder();
+    }
+
+    /// A deploy folder is an owned, clean worktree root; a receipt is trusted only for its own
+    /// process, lease and worktree.
+    fn deploy_folders_and_receipts() {
+        // A repository at `head` and a worktree of it at `worker`, both closed to other writers.
+        let temp = tempfile::tempdir().unwrap();
+        let root = real(temp.path()).unwrap();
+        let (head, worker) = (format!("{root}/head"), format!("{root}/worker"));
+        fs::create_dir(&head).unwrap();
+        for args in [
+            "init -q -b main",
+            "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m x",
+            &format!("worktree add -q --detach {worker}"),
+        ] {
+            git(Path::new(&head), &args.split(' ').collect::<Vec<_>>(), 10).unwrap();
+        }
+        let shared = format!("{head}/.git");
+        for dir in [&head, &shared, &worker] {
+            mode(Path::new(dir), 0o755);
+        }
+
+        assert_eq!(verify_deploy_folder(&worker), Ok(worker.clone()));
+        let link = format!("{root}/link");
+        std::os::unix::fs::symlink(&worker, &link).unwrap();
+        for (raw, refusal) in [
+            ("", "folder_trust_not_canonical"),
+            ("worker", "folder_trust_not_canonical"),
+            ("/a\0", "folder_trust_not_canonical"),
+            (&link, "folder_trust_not_canonical"),
+            (&format!("{worker}/"), "folder_trust_not_canonical"),
+            (&format!("{worker}/../worker"), "folder_trust_not_canonical"),
+            ("/no/such", "folder_trust_not_canonical"),
+            (&root, "worktree_unverified"),
+        ] {
+            assert_eq!(verify_deploy_folder(raw), blocked(refusal), "{raw:?}");
+        }
+        for dir in [&worker, &shared] {
+            mode(Path::new(dir), 0o775);
+            assert_eq!(
+                verify_deploy_folder(&worker),
+                blocked("folder_trust_unowned"),
+                "{dir}"
+            );
+            mode(Path::new(dir), 0o755);
+        }
+
+        let ledger = Ledger::new(&Path::new(&root).join("receipts"), 10).unwrap();
+        let launch = "a".repeat(64);
+        let pid = i64::from(std::process::id());
+        let revision = worktree_identity(&worker).unwrap().0;
+        let row = obj! {
+            "launch_id" => launch, "state" => "bootstrap_registered", "head_id" => "h", "worker_id" => "w",
+            "head_pane" => "%0", "pane" => "%2", "socket" => format!("{root}/tmux"), "window" => "@1",
+            "session" => "s", "revision" => revision, "worktree" => worker, "head_worktree" => head,
+            "bootstrap_pid" => pid, "bootstrap_start" => process_identity(pid).unwrap().1,
+            "agent" => "agy", "execution" => "interactive",
+        };
+        let check = |row: &Json, trees: &str, clean: bool, cwd: &str| {
+            trusted_worktree(&ledger, row, &settings(trees), clean, Path::new(cwd))
+        };
+        let unleased = blocked("folder_trust_lease_unverified");
+        assert_eq!(check(&row, &root, true, &worker), unleased, "no lease");
+        for (lease, bits) in [("é".repeat(40), 0o600), ("s".repeat(64), 0o640)] {
+            let path = format!("{root}/receipts/{launch}.lease");
+            fs::write(&path, &lease).unwrap(); // write_lease refuses the first of them itself
+            mode(Path::new(&path), bits);
+            assert_eq!(
+                check(&row, &root, true, &worker),
+                unleased,
+                "{lease} {bits:o}"
+            );
+            ledger.remove_lease(&launch).unwrap();
+        }
+        ledger.write_lease(&launch, &"s".repeat(64)).unwrap();
+        let trusted = Ok(obj! { "worktree" => worker, "revision" => revision });
+        let expect = |code: &str| {
+            if code == "trusted" {
+                trusted.clone()
+            } else {
+                blocked(code)
+            }
+        };
+        let place = |text: &str| {
+            text.replace("ROOT", &root)
+                .replace("HEAD", &head)
+                .replace("WORKER", &worker)
+        };
+        // Without a recorded head, the head pane's directory or else the configured root decides.
+        for [change, trees, cwd, expected] in table(
+            r#"
+            {} | ROOT | WORKER | trusted
+            {} | ROOT | HEAD | folder_trust_not_canonical
+            {"state":"running"} | ROOT | WORKER | folder_trust_unverified
+            {"bootstrap_pid":1} | ROOT | WORKER | folder_trust_unverified
+            {"bootstrap_start":1} | ROOT | WORKER | folder_trust_unverified
+            {"agent":"vibe"} | ROOT | WORKER | folder_trust_unsupported_mechanism
+            {"execution":"headless"} | ROOT | WORKER | unsupported_worker_execution
+            {"execution":null} | ROOT | WORKER | unsupported_worker_execution
+            {"checkpoint_revision":"0"} | ROOT | WORKER | folder_trust_revision_mismatch
+            {"head_worktree":"WORKER"} | ROOT | WORKER | folder_trust_unowned
+            {"head_worktree":"ROOT"} | ROOT | WORKER | folder_trust_unowned
+            {"head_worktree":""} | ROOT | WORKER | trusted
+            {"head_worktree":""} | HEAD | WORKER | folder_trust_unowned
+            "#,
+        ) {
+            let changed = row.clone().with(&strict_json(&place(change)).unwrap());
+            let found = check(&changed, &place(trees), true, &place(cwd));
+            assert_eq!(found, expect(expected), "{change} {trees} {cwd}");
+        }
+        if which("tmux").is_some() {
+            let unnamed = row.clone().with(&obj! { "head_worktree" => "" });
+            let run = |args: &str| {
+                let args = format!("-f /dev/null {args}");
+                tmux_try(row.s("socket"), &args.split(' ').collect::<Vec<_>>()).unwrap()
+            };
+            for (place, expected) in [(&head, "trusted"), (&worker, "folder_trust_unowned")] {
+                assert_eq!(run(&format!("new-session -d -c {place} sleep 60")).code, 0);
+                let found = check(&unnamed, &head, true, &worker);
+                run("kill-server");
+                assert_eq!(found, expect(expected), "head pane in {place}");
+            }
+        }
+
+        fs::write(format!("{worker}/new"), "x").unwrap();
+        let dirty = "folder_trust_dirty_worktree";
+        assert_eq!(verify_deploy_folder(&worker), blocked(dirty));
+        assert_eq!(check(&row, &root, true, &worker), blocked(dirty));
+        assert!(check(&row, &root, false, &worker).is_ok());
+    }
+
+    fn heads_and_workers_get_their_own_worktrees() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = real(temp.path()).unwrap();
+        let data = settings("~/ws/x");
+        let (head, revision, created) = new_head_worktree("AGY  CLI!", &data, &home).unwrap();
+        assert!(created);
+        let worker = ensure_worker_worktree(&head, "--W.1_", &revision, &data, &home).unwrap();
+        for (path, name) in [
+            (&head, "head-agy-cli-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}"),
+            (&worker, "worker-w-1-[0-9a-f]{6}"),
+        ] {
+            let found = path.strip_prefix(&format!("{home}/ws/x/")).expect(path);
+            assert!(matches(name, found), "{path}");
+        }
+        for private in ["s/base", "ws/x"] {
+            let bits = fs::metadata(format!("{home}/{private}")).unwrap().mode();
+            assert_eq!(bits & 0o777, 0o700, "{private}");
+        }
+        let shared = worktree_identity(&worker).unwrap().1;
+        assert_eq!(shared, format!("{home}/s/base/.git"));
+        for (revision, data, refusal) in [
+            ("0", &data, "worktree_revision_or_ownership_mismatch"),
+            (
+                &revision,
+                &obj! {},
+                "missing [mcp.tmux.workspace.worktrees]",
+            ),
+            (
+                &revision,
+                &settings(""),
+                "invalid [mcp.tmux.workspace.worktrees]",
+            ),
+        ] {
+            let found = ensure_worker_worktree(&head, "w", revision, data, &home);
+            assert_eq!(found, blocked(refusal));
+        }
+        let named = configured_checkouts(&data, &home);
+        assert_eq!(
+            named,
+            [PathBuf::from("/nowhere/x"), Path::new(&home).join("no")]
+        );
+    }
+
     fn each_cli_is_told_to_trust_one_folder() {
         let temp = tempfile::tempdir().unwrap();
         let root = real(temp.path()).unwrap();
         let (home, wt) = (Path::new(&root).join("home"), format!("{root}/wt"));
+        fs::create_dir(&wt).unwrap();
         let put = |path: &str, text: &str| {
             fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
             fs::write(home.join(path), text).unwrap();
             mode(&home.join(path), 0o600);
         };
-        fs::create_dir(&wt).unwrap();
-        put(
-            ".claude.json",
-            r#"{"n":1.5,"projects":{"/o":{"\u00e9":false}},"z":null}"#,
-        );
-        put(".copilot/config.json", r#"{"trustedFolders":["/o"]}"#);
-        put(
-            ".gemini/antigravity-cli/settings.json",
-            r#"{"trustedWorkspaces":["/o"],"theme":"d\u00e9"}"#,
-        );
+        for [path, text] in table(
+            r#"
+            .claude.json | {"n":1.5,"projects":{"/o":{"\u00e9":false}},"z":null}
+            .copilot/config.json | {"trustedFolders":["/o"]}
+            .gemini/antigravity-cli/settings.json | {"trustedWorkspaces":["/o"],"theme":"d\u00e9"}
+            "#,
+        ) {
+            put(path, text);
+        }
         for dir in ["", ".copilot", ".gemini", ".gemini/antigravity-cli"] {
             mode(&home.join(dir), 0o700);
         }
+        let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };
         let trust = |agent: &str, argv: &str| {
             scoped_trust(agent, "interactive", &wt, &words(argv), Some(&home))
         };
         let known = |agent: &str| folder_trusted(agent, &wt, Some(&home));
+        let (unverified, unsupported) = (
+            "folder_trust_unverified",
+            "folder_trust_unsupported_mechanism",
+        );
         for agent in ["agy", "claude", "codex", "copilot", "gemini"] {
-            assert_eq!(code(known(agent)), "folder_trust_unverified");
+            assert_eq!(known(agent), blocked(unverified), "{agent}");
         }
-        assert_eq!(code(known("vibe")), "folder_trust_unsupported_mechanism");
+        assert_eq!(known("vibe"), blocked(unsupported));
 
         let agy = format!(r#"{{"trustedWorkspaces":["{wt}"],"theme":"d\u00e9"}}"#);
         let codex = format!(r#"projects."{wt}".trust_level="trusted""#);
-        for (agent, argv, expected, how) in [
-            (
-                "codex",
-                "codex t",
-                format!("codex -c {codex} t"),
-                "scoped_cli_config",
-            ),
-            (
-                "codex",
-                "/u/zz t",
-                format!("/u/zz -c {codex} t"),
-                "scoped_cli_config",
-            ),
-            (
-                "codex",
-                "zz t",
-                format!("-c {codex} zz t"),
-                "scoped_cli_config",
-            ),
-            (
-                "agy",
-                "agy -i t -- --settings",
-                format!("agy --settings {agy} -i t -- --settings"),
-                "scoped_session_settings",
-            ),
-            (
-                "gemini",
-                "gemini -- --skip-trust",
-                "gemini --skip-trust -- --skip-trust".into(),
-                "scoped_session_flag",
-            ),
-            (
-                "gemini",
-                "gemini --skip-trust",
-                "gemini --skip-trust".into(),
-                "scoped_session_flag",
-            ),
-            ("claude", "claude", "claude".into(), "scoped_project_record"),
-            (
-                "copilot",
-                "copilot",
-                "copilot".into(),
-                "scoped_project_record",
-            ),
-            (
-                "copilot",
-                "copilot",
-                "copilot".into(),
-                "scoped_project_record",
-            ),
-            (
-                "opencode",
-                "opencode t",
-                "opencode t".into(),
-                "not_required",
-            ),
-        ] {
-            assert_eq!(
-                trust(agent, argv),
-                Ok(obj! { "argv" => words(&expected), "folder_trust" => how })
-            );
+        for [agent, argv, expected, how] in table(
+            "
+            codex | codex t | codex -c CODEX t | scoped_cli_config
+            codex | /u/zz t | /u/zz -c CODEX t | scoped_cli_config
+            codex | zz t | -c CODEX zz t | scoped_cli_config
+            agy | agy -i t -- --settings | agy --settings AGY -i t -- --settings | scoped_session_settings
+            gemini | gemini -- --skip-trust | gemini --skip-trust -- --skip-trust | scoped_session_flag
+            gemini | gemini --skip-trust | gemini --skip-trust | scoped_session_flag
+            claude | claude | claude | scoped_project_record
+            copilot | copilot | copilot | scoped_project_record
+            copilot | copilot | copilot | scoped_project_record
+            opencode | opencode t | opencode t | not_required
+            ",
+        ) {
+            let expected = words(&expected.replace("CODEX", &codex).replace("AGY", &agy));
+            let told = obj! { "argv" => expected, "folder_trust" => how };
+            assert_eq!(trust(agent, argv), Ok(told), "{argv}");
         }
-        assert_eq!(
-            code(trust("agy", "agy --settings=x")),
-            "folder_trust_conflicting_settings"
-        );
-        assert_eq!(
-            code(trust("vibe", "vibe")),
-            "folder_trust_unsupported_mechanism"
-        );
-        assert_eq!(
-            code(scoped_trust("agy", "headless", &wt, &[], Some(&home))),
-            "unsupported_worker_execution"
-        );
+        let headless = scoped_trust("agy", "headless", &wt, &[], Some(&home));
+        for (found, refusal) in [
+            (
+                trust("agy", "agy --settings=x"),
+                "folder_trust_conflicting_settings",
+            ),
+            (trust("vibe", "vibe"), unsupported),
+            (headless, "unsupported_worker_execution"),
+        ] {
+            assert_eq!(found, blocked(refusal));
+        }
 
         let claude = home.join(".claude.json");
         let written = "{\n  \"n\": 1.5,\n  \"projects\": {\n    \"/o\": {\n      \"\\u00e9\": false\n    },\n    \"WT\": {\n      \"hasTrustDialogAccepted\": true\n    }\n  },\n  \"z\": null\n}\n";
-        assert_eq!(
-            fs::read_to_string(&claude).unwrap(),
-            written.replace("WT", &wt)
-        );
+        let read = |path: &str| fs::read_to_string(home.join(path)).unwrap();
+        assert_eq!(read(".claude.json"), written.replace("WT", &wt));
         assert_eq!(fs::metadata(&claude).unwrap().mode() & 0o777, 0o600);
-        let folders =
-            strict_json(&fs::read_to_string(home.join(".copilot/config.json")).unwrap()).unwrap();
+        let folders = strict_json(&read(".copilot/config.json")).unwrap();
         assert_eq!(folders, obj! { "trustedFolders" => arr!["/o", wt] });
-        put(
-            ".codex/config.toml",
-            &format!("[projects.'{wt}']\ntrust_level = 'trusted'\n"),
-        );
+        let codex = format!("[projects.'{wt}']\ntrust_level = 'trusted'\n");
+        put(".codex/config.toml", &codex);
         put(
             ".gemini/trustedFolders.json",
             &format!(r#"{{"{wt}":"TRUST_FOLDER"}}"#),
@@ -1223,35 +1138,34 @@ mod tests {
         for agent in ["claude", "codex", "copilot", "gemini", "opencode"] {
             assert_eq!(known(agent), Ok(()), "{agent}");
         }
-        let codex = home.join(".codex/config.toml");
-        let marked = format!("\u{feff}{}", fs::read_to_string(&codex).unwrap());
-        fs::write(&codex, marked).unwrap();
-        assert_eq!(code(known("codex")), "folder_trust_unverified");
-        assert_eq!(
-            code(folder_trusted("claude", "wt", Some(&home))),
-            "folder_trust_not_canonical"
-        );
+        put(".codex/config.toml", &format!("\u{feff}{codex}"));
+        assert_eq!(known("codex"), blocked(unverified), "byte order mark");
+        let relative = folder_trusted("claude", "wt", Some(&home));
+        assert_eq!(relative, blocked("folder_trust_not_canonical"));
 
-        for text in [
-            "[]",
-            "{",
-            r#"{"projects":null}"#,
-            &format!(r#"{{"projects":{{"{wt}":3}}}}"#),
-        ] {
+        let number = format!(r#"{{"projects":{{"{wt}":3}}}}"#);
+        for text in ["[]", "{", r#"{"projects":null}"#, &number] {
             put(".claude.json", text);
-            assert_eq!(code(trust("claude", "claude")), "folder_trust_unverified");
-            assert_eq!(fs::read_to_string(&claude).unwrap(), text);
+            assert_eq!(trust("claude", "claude"), blocked(unverified), "{text}");
+            assert_eq!(read(".claude.json"), text);
         }
+        let unowned = |why: &str| {
+            assert_eq!(
+                trust("claude", "claude"),
+                blocked("folder_trust_unowned"),
+                "{why}"
+            );
+        };
         put(".claude.json", "{}");
         mode(&claude, 0o620);
-        assert_eq!(code(trust("claude", "claude")), "folder_trust_unowned");
+        unowned("group-writable record");
         fs::rename(&claude, home.join("moved")).unwrap();
         mode(&home.join("moved"), 0o600);
         std::os::unix::fs::symlink(home.join("moved"), &claude).unwrap();
-        assert_eq!(code(trust("claude", "claude")), "folder_trust_unowned");
+        unowned("linked record");
         fs::remove_file(&claude).unwrap();
         mode(&home, 0o770);
-        assert_eq!(code(trust("claude", "claude")), "folder_trust_unowned");
+        unowned("group-writable home");
         mode(&home, 0o700);
         trust("claude", "claude").unwrap();
         assert_eq!(known("claude"), Ok(()));
