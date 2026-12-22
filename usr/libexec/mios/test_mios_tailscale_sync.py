@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Tests for mios-tailscale-sync -- SSOT [tailscale] is actually applied with `tailscale set`, the exit node is the first online peer from exit_nodes that offers one, else cleared, and a health gate drops an exit node worse than the direct uplink.
 # AI-related: usr/libexec/mios/mios-tailscale-sync, src/mios-rs/mios-runtime/src/port/mios_tailscale_sync.rs, tools/lib/miosd.sh, usr/share/mios/mios.toml, mios-tailscale-sync.timer
-# AI-functions: run_sync, TestFixtureIsolation, TestAuthKeyMint, TestTailscaleSync
+# AI-functions: run_sync, TestFixtureIsolation, TestAuthKeyMint, TestTailscaleSync, TestTailscaleIpv6, TestTailscaleServe
 """WHEN mios-tailscale-sync runs THE SYSTEM SHALL apply [tailscale] to the live
 node, and route through the first exit_nodes peer that is online and offers
 itself as an exit node -- clearing the exit node when none does.
