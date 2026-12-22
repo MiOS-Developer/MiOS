@@ -127,12 +127,22 @@ fn openssl(args: &[&str], files: &[&Path]) -> Res<support::Finished> {
     capture(cmd, None, Duration::from_secs(10))
 }
 
-/// The Ed25519 public key (DER) of a PEM file, or None for any other content.
-fn public_der(path: &Path, form: &[&str]) -> Res<Option<Vec<u8>>> {
+/// The Ed25519 public key (DER) of a file whose first PEM block is a LABEL, or None for any other content.
+fn public_der(path: &Path, label: &str, form: &str) -> Res<Option<Vec<u8>>> {
     const ED25519: [u8; 12] = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0];
+    // openssl would also take DER, or skip to a later block of the kind it wants.
+    let held = fs::read(path)?;
+    let first = text(&held);
+    let first = first.split_once("-----BEGIN ").map_or("", |(_, rest)| rest);
+    if !first
+        .strip_prefix(label)
+        .is_some_and(|rest| rest.starts_with("-----"))
+    {
+        return Ok(None);
+    }
     // An encrypted key fails on the empty passphrase instead of asking for one.
-    let common = ["pkey", "-passin", "pass:", "-outform", "DER"];
-    let done = openssl(&[&common, form].concat(), &[path])?;
+    let options = ["pkey", "-passin", "pass:", "-outform", "DER", form];
+    let done = openssl(&options, &[path])?;
     let valid = done.code == 0 && done.stdout.len() == 44 && done.stdout.starts_with(&ED25519);
     Ok(valid.then_some(done.stdout))
 }
@@ -172,7 +182,7 @@ fn card_signature(card: &Json, agent: &str, passport: &Json) -> Res<Json> {
     if plain(&private).is_none_or(|info| info.mode() & 0o777 != 0o600) {
         return fail("AgentCard signing requires a provisioned 0600 passport key");
     }
-    let Some(own) = public_der(&private, &["-pubout"])? else {
+    let Some(own) = public_der(&private, "PRIVATE KEY", "-pubout")? else {
         return fail("AgentCard passport key must be Ed25519");
     };
     let kid = fs::read_to_string(directory.join("kid"))?;
@@ -182,7 +192,7 @@ fn card_signature(card: &Json, agent: &str, passport: &Json) -> Res<Json> {
     if plain(&public).is_none() {
         return fail("AgentCard trust requires the provisioned passport public key");
     }
-    let Some(trusted) = public_der(&public, &["-pubin"])? else {
+    let Some(trusted) = public_der(&public, "PUBLIC KEY", "-pubin")? else {
         return fail("AgentCard provisioned passport public key must be Ed25519");
     };
     if trusted != own {
@@ -413,7 +423,11 @@ fn reason(error: &io::Error) -> String {
 }
 fn publish_failure(directory: &Path, reason: &str) {
     let directory = directory.display();
-    eprintln!("mios agents: cannot publish the observation frame to {directory}: {reason}");
+    // A closed stderr must not end the stream.
+    let _ = writeln!(
+        io::stderr(),
+        "mios agents: cannot publish the observation frame to {directory}: {reason}"
+    );
 }
 
 fn say(text: &str) -> Res<()> {
@@ -476,6 +490,18 @@ fn observe_once(publish: bool) -> Res<i32> {
     }
 }
 
+/// Wait for a signal byte or the read timeout; whether a signal came. Stopping and continuing this process, or
+/// suspending the machine, interrupts a timed read, and must not end the stream.
+fn stopped(stop: &mut UnixStream) -> bool {
+    loop {
+        match stop.read(&mut [0]) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            Ok(_) => return true,
+        }
+    }
+}
+
 /// Print or publish one frame per refresh until SIGTERM, then release the federated members.
 fn observe_stream(publish: bool) -> Res<i32> {
     let federation = federation::open(false);
@@ -506,9 +532,8 @@ fn observe_stream(publish: bool) -> Res<i32> {
                     reported = failure;
                 }
             }
-            match stop.read(&mut [0]) {
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                _ => return Ok(()),
+            if stopped(&mut stop) {
+                return Ok(());
             }
         }
     };
@@ -661,11 +686,16 @@ mod tests {
             refused(&card, "proof-head", &passport),
             "AgentCard passport key does not match its provisioned public key"
         );
-        fs::write(key.join("public.key"), "junk").unwrap();
-        assert_eq!(
-            refused(&card, "proof-head", &passport),
-            "AgentCard provisioned passport public key must be Ed25519"
-        );
+        // The file must start with the public key: not junk, nor a key pair that openssl would read past.
+        let pair = provision(root.path(), "pair", 0);
+        let read = |name| fs::read_to_string(pair.join(name)).unwrap();
+        for held in ["junk".into(), read("private.key") + &read("public.key")] {
+            fs::write(key.join("public.key"), held).unwrap();
+            assert_eq!(
+                refused(&card, "proof-head", &passport),
+                "AgentCard provisioned passport public key must be Ed25519"
+            );
+        }
         fs::write(key.join("kid"), " \n").unwrap();
         assert_eq!(
             refused(&card, "proof-head", &passport),
@@ -716,6 +746,26 @@ mod tests {
             reason(&io::Error::from_raw_os_error(libc::EACCES)),
             "Permission denied"
         );
+    }
+
+    #[test]
+    fn an_interrupted_wait_goes_on_until_its_time_or_a_byte() {
+        let _quiet = signal_hook::flag::register(libc::SIGUSR2, Arc::default()).unwrap();
+        let (mut stop, mut wake) = UnixStream::pair().unwrap();
+        stop.set_read_timeout(Some(Duration::from_millis(400)))
+            .unwrap();
+        // SAFETY: pthread_self has no preconditions; the thread below outlives the signal sent to it.
+        let waiter = unsafe { libc::pthread_self() };
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                // SAFETY: the scope's owner is WAITER and is still blocked in the wait.
+                unsafe { libc::pthread_kill(waiter, libc::SIGUSR2) }
+            });
+            assert!(!stopped(&mut stop));
+        });
+        wake.write_all(b"x").unwrap();
+        assert!(stopped(&mut stop));
     }
 
     #[test]
