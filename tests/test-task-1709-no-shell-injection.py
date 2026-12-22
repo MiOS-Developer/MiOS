@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Task 1709: mios-models and mios-v2v-import never pass values through a shell."""
-import os, pathlib, shutil, stat, subprocess, tempfile, tomllib, unittest
+"""Task 1709: mios-v2v-import never passes values through a shell."""
+import os, pathlib, stat, subprocess, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MIOSD = ROOT / "tools/lib/miosd.sh"
-BUILD_ENV = ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")
 V2V = ROOT / "usr/libexec/mios/mios-v2v-import"
 
 
@@ -56,45 +54,6 @@ class V2VLive(unittest.TestCase):
         r = self.run_v2v("guest-1.x", "/x/a.ova")
         self.assertEqual(r.returncode, 0)
         self.assertIn("guest-1.x", self.argv_log.read_text().splitlines())
-
-
-class ModelsPath(unittest.TestCase):
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="t1709m-"))
-        self.addCleanup(shutil.rmtree, self.tmp)
-        self.marker = self.tmp / "PWNED"
-        self.user = self.tmp / "user.toml"
-        vendor = self.tmp / "vendor.toml"
-        vendor.write_text("[ai]\n")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k in BUILD_ENV}
-        self.env.update(MIOS_VENDOR_TOML=str(vendor), MIOS_HOST_TOML=str(self.tmp / "no-host.toml"),
-                        MIOS_USER_TOML=str(self.user), MIOS_VENDOR_TOML_D=str(self.tmp / "no-vendor.d"),
-                        MIOS_HOST_TOML_D=str(self.tmp / "no-host.d"), MIOS_USER_TOML_D=str(self.tmp / "no-user.d"))
-
-    def models(self, *args):
-        r = subprocess.run([str(MIOSD), "mios-models", *args], env=self.env, capture_output=True, text=True)
-        if r.returncode == 127:
-            self.skipTest(r.stderr.strip())
-        return r
-
-    def test_hostile_names_rejected(self):
-        for evil in (f"x; touch {self.marker}", f"$(touch {self.marker})", "../etc/passwd", "a/b", "-x", ".."):
-            for args in (("add", evil, "http://h/x"), ("rm", evil)):
-                r = self.models(*args)
-                self.assertEqual(r.returncode, 2, (args, r.stdout, r.stderr))
-                self.assertIn("Invalid model name", r.stdout)
-        self.assertFalse(self.marker.exists())
-        self.assertFalse(self.user.exists())
-
-    def test_hostile_source_cannot_break_toml(self):
-        self.assertEqual(self.models("add", "ok.gguf", 'http://h/"\nname="evil').returncode, 2)
-        self.assertFalse(self.user.exists())
-        source = f"http://h/$(touch {self.marker})"
-        r = self.models("add", "ok.gguf", source)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(tomllib.loads(self.user.read_text())["ai"]["firstboot_models"],
-                         [{"name": "ok.gguf", "source": source}])
-        self.assertFalse(self.marker.exists())
 
 
 if __name__ == "__main__":

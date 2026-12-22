@@ -1315,4 +1315,50 @@ mod tests {
         assert_eq!(dgpu("amdgpu"), [DENSE, Q4, Q8, MOE]);
         assert!(dgpu("nouveau").is_empty());
     }
+
+    #[test]
+    fn from_test_mios_models() {
+        let digest = hex(b"GGUF good");
+        for (label, body, sha256, accepted) in [
+            ("matching", &b"GGUF good"[..], digest.as_str(), true),
+            ("substituted", b"GGUF evil", &digest, false),
+            ("empty", b"", &digest, false),
+            ("invalid digest", b"GGUF good", "deadbeef", false),
+            ("unprovable digest", b"GGUF good", "", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let hub = Hub::start("", body);
+            let paths = paths(root.path(), &format!("http://{}", hub.0.server_addr()));
+            let ready = paths.models.join(".ready");
+            fs::create_dir(&paths.models).unwrap();
+            if !accepted {
+                touch(&paths.sentinel).unwrap();
+                touch(&ready).unwrap();
+            }
+            let source = format!("{}/acme/repo/resolve/{COMMIT}/w.gguf", paths.hub);
+            let mut cfg = ssot(&paths.models);
+            let entry = format!("name = 'w.gguf'\nsource = '{source}'\nsha256 = '{sha256}'");
+            let entry: Value = toml::from_str(&entry).unwrap();
+            cfg["ai"]
+                .as_table_mut()
+                .unwrap()
+                .insert("firstboot_models".into(), vec![entry].into());
+            provision(&cfg, &paths, &mut None).unwrap();
+
+            assert_eq!(paths.sentinel.is_file(), accepted, "{label}");
+            let progress = fs::read_to_string(&paths.progress).unwrap();
+            if accepted {
+                assert_eq!(fs::read(paths.models.join("w.gguf")).unwrap(), body);
+                let ledger = fs::read_to_string(paths.models.join(LEDGER)).unwrap();
+                let row = format!("w.gguf\t{source}\t\t{digest}\t");
+                assert!(ledger.lines().any(|line| line.starts_with(&row)));
+                assert!(ready.is_file() && !paths.models.join("w.gguf.part").exists());
+            } else {
+                assert_eq!(fs::read_dir(&paths.models).unwrap().count(), 0, "{label}");
+                assert!(progress.contains("w.gguf"), "{label}: {progress}");
+            }
+        }
+        // A download that leaves no file has no digest to match.
+        assert_eq!(sha256_file(Path::new("/nonexistent/w.gguf.part")), None);
+    }
 }
