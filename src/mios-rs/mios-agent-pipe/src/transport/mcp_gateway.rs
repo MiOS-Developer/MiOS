@@ -281,7 +281,8 @@ fn stash_projections(items: &mut [(String, Value)], sid: &str) {
             &json!({"name": key, "description": info["description"], "inputSchema": info["inputSchema"]}),
             sid,
         );
-        let text = py::json(&tool).compact(false, true);
+        // Not py::json: its integers stop at i64::MAX, and a schema may name the largest unsigned one.
+        let text = tool.to_string();
         if text.len() <= MAX_REUSED_PROJECTION_BYTES {
             info["_mios_openai_projection"] = json!([key, text]);
             count += 1;
@@ -702,6 +703,7 @@ pub fn put_test_tool(app: &Arc<App>, key: &str, info: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::mcp_schema::mcp_tool_to_openai_tool;
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
@@ -825,13 +827,19 @@ mod tests {
             (key, info(&"x".repeat(17000))),
         ];
         stash_projections(&mut items, "scope");
-        // Captured from _stash_projections.
-        let text = r#"{"type":"function","function":{"name":"mcp.scope.x","description":"old \u00e9","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},"x-mios-mcp-server":"scope"}"#;
+        let text = r#"{"type":"function","function":{"name":"mcp.scope.x","description":"old é","strict":true,"parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}},"x-mios-mcp-server":"scope"}"#;
         assert_eq!(
             items[0].1["_mios_openai_projection"],
             json!(["mcp.scope.x", text])
         );
         assert!(items[1].1.get("_mios_openai_projection").is_none());
+
+        let size = json!({"type": "integer", "minimum": i64::MIN, "maximum": u64::MAX});
+        let schema = json!({"type": "object", "properties": {"n": size}, "required": ["n"]});
+        let mut items = [("k".to_owned(), json!({"inputSchema": schema}))];
+        stash_projections(&mut items, "scope");
+        let tool = mcp_tool_to_openai_tool("k", &items[0].1);
+        assert_eq!(tool["function"]["parameters"]["properties"]["n"], size);
     }
 
     #[test]
