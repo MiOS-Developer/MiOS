@@ -38,6 +38,8 @@ Singleton {
     readonly property int labelLines: Math.max(1, num(table, "label_lines", 2))
     readonly property int labelMinFont: Math.max(1, num(table, "label_min_font_px", 9))
     readonly property int tooltipDelay: num(table, "tooltip_delay_ms", 450)
+    readonly property real hoverScale: Math.max(1, num(table, "hover_scale", 1.15))   // icon only, never the tile
+    readonly property int hoverMs: num(table, "hover_ms", 120)
     readonly property int pinsSyncMs: num(table, "pins_sync_ms", 30000)
     readonly property int reorderIdleMs: num(table, "reorder_idle_ms", 8000)
 

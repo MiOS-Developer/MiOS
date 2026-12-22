@@ -86,5 +86,25 @@ class TouchAndGroups(unittest.TestCase):
         self.assertNotRegex(self.src, r"cardWidth:\s*\d")
 
 
+class StableTiles(unittest.TestCase):
+    def setUp(self):
+        self.src = strip((QS / "Sidebar.qml").read_text(encoding="utf-8"))
+
+    def test_hover_grows_the_icon_not_the_tile_or_its_lamp_rect(self):
+        for repeater, mouse in (("id: appTile", "tileMouse"), ("id: minTile", "minMouse")):
+            start = self.src.index(repeater)
+            head = self.src[start:self.src.index("GlassSurface", start)]
+            self.assertNotRegex(head, r"\bscale:", f"{repeater}: the tile itself must not scale")
+            self.assertRegex(self.src[start:start + 4000], rf"Image \{{[^}}]*scale:\s*{mouse}\.containsMouse")
+        lamp = self.src[self.src.index("kind: \"icon\""):self.src.index("kind: \"phone\"")]
+        self.assertNotIn("hoverMagScale", lamp, "the published lamp rects must not follow hover")
+        self.assertRegex(self.src, r"hoverMagScale:\s*DockConfig\.hoverScale")
+
+    def test_planted_tile_scale_is_detected(self):
+        planted = "id: appTile\n width: 1\n scale: tileMouse.containsMouse ? 1.15 : 1\n GlassSurface {"
+        head = planted[:planted.index("GlassSurface")]
+        self.assertRegex(head, r"\bscale:")
+
+
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)
