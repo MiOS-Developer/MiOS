@@ -40,7 +40,17 @@ Column {
             out.push(line(n.name, "\u{f0045}" + Sysmon.fmtRate(n.down).trim(), "\u{f005d}" + Sysmon.fmtRate(n.up).trim(), false, true))
         return out
     }
-    readonly property real labelWidth: 12 * cell.advanceWidth / 10
+    // The label column fits the longest label (interface names like enp1s0f0np0, sensor labels) up to 18 cells, plus
+    // one inset before the value: a fixed 12-cell column let long names run into the value's arrow.
+    readonly property real labelWidth: {
+        let w = 12 * cell.advanceWidth / 10
+        for (const r of rows) {
+            labelCell.text = (r.sub ? "  " : "") + r.label
+            w = Math.max(w, labelCell.advanceWidth)
+        }
+        return Math.min(w, 18 * cell.advanceWidth / 10) + Glass.inset
+    }
+    TextMetrics { id: labelCell; font.family: sd.theme.fontFamily; font.pixelSize: sd.theme.fontSize; font.bold: true }
     readonly property real valueWidth: 6 * cell.advanceWidth / 10
     TextMetrics { id: cell; font.family: sd.theme.fontFamily; font.pixelSize: sd.theme.fontSize; text: "0000000000" }
 
@@ -54,7 +64,8 @@ Column {
                 width: sd.labelWidth
                 text: (modelData.sub ? "  " : "") + modelData.label
                 textFormat: Text.PlainText
-                elide: Text.ElideRight
+                elide: Text.ElideMiddle
+                rightPadding: Glass.inset
                 color: modelData.sub ? sd.theme.muted : sd.theme.subtle
                 font.family: sd.theme.fontFamily
                 font.pixelSize: modelData.sub ? sd.theme.smallFontSize : sd.theme.fontSize
