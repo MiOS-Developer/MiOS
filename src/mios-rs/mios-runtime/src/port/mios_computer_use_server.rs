@@ -11,7 +11,7 @@ use std::{
     fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{fd::AsRawFd, unix::process::ExitStatusExt},
     process::{Child, Command, Stdio},
     sync::{
@@ -1003,7 +1003,12 @@ impl Desk {
         }
     }
 
-    fn serve(&self, stream: TcpStream) -> io::Result<()> {
+    /// `owner` names the account that holds the caller's end.
+    fn serve(
+        &self,
+        stream: TcpStream,
+        owner: impl Fn(SocketAddr, SocketAddr) -> Option<Caller>,
+    ) -> io::Result<()> {
         stream.set_read_timeout(Some(CALLER_IDLE))?;
         stream.set_write_timeout(Some(COMMAND_LIMIT))?;
         let mut from = BufReader::new(&stream);
@@ -1256,7 +1261,7 @@ fn listen() -> Outcome<()> {
             continue; // the caller sees a closed connection
         }
         let desk = desk.clone();
-        let _ = thread::Builder::new().spawn(move || desk.serve(stream));
+        let _ = thread::Builder::new().spawn(move || desk.serve(stream, owner));
     }
 }
 
@@ -1576,6 +1581,38 @@ esac"#;
             let request = format!("POST /input/key\n{headers}");
             assert_eq!(ask(&desk, &request, "{}").0, 200, "{headers}");
         }
+    }
+
+    #[test]
+    fn a_stranger_gets_no_answer_but_the_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let desk = desk(dir.path(), "");
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let forged =
+            "X-Forwarded-For: 127.0.0.1\r\nForwarded: for=127.0.0.1\r\nX-Forwarded-User: root\r\n\
+            X-MiOS-User: user\r\nAuthorization: Bearer x\r\nCookie: mios_portal=x\r\n\
+            Tailscale-User-Login: owner@example.com\r\n";
+        let session = "Mcp-Session-Id: s1\r\nAccept: text/event-stream\r\n";
+        for path in ["/mcp", "/health", "/a2a", "/input/click"] {
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] {
+                for headers in ["", forged, session] {
+                    let mut caller = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+                    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}");
+                    caller
+                        .write_all(format!("{head}Content-Length: 2\r\n\r\n{{}}").as_bytes())
+                        .unwrap();
+                    let stream = server.accept().unwrap().0;
+                    let mut start = [0; 13];
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| desk.serve(stream, |_, _| None));
+                        caller.read_exact(&mut start).unwrap();
+                        drop(caller); // the server waits for the end of what it did not read
+                    });
+                    assert_eq!(&start, b"HTTP/1.1 401 ", "{head}");
+                }
+            }
+        }
+        assert!(!dir.path().join("log").exists());
     }
 
     #[test]
