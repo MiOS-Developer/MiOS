@@ -718,10 +718,19 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "true".into(),
             ]
         );
+        // Outside a head's pane there is a refusal and no advice.
+        assert_eq!(
+            answers[answers.len() - 1],
+            obj! { "state" => "blocked", "blocker" => "not_workspace_head" }
+        );
         let loose = &answers[answers.len() - 2];
+        let shown = "generation head_id visible eligible_harnesses head_worktree head_revision auto_worktree witnessed";
+        let shown: Vec<_> = shown.split(' ').collect();
+        let fields = answers[6].rows().iter();
+        assert_eq!(fields.map(|row| &*row.0).collect::<Vec<_>>(), shown);
         assert_eq!(loose.s("worktree_blocker"), "worktree_root_required");
         for bare in [&answers[3], loose] {
-            for (key, _) in &answers[6].rows()[..8] {
+            for key in &shown {
                 assert!(bare.has(key), "{key}");
             }
             assert_eq!(bare.get("witnessed"), Some(&Json::Bool(false)));

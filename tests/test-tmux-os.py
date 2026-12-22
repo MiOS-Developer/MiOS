@@ -8,8 +8,6 @@ the user layer is pointed at a file that does not exist, so no personal configur
 has a timeout (display-popup from a CLI blocks until the popup closes)."""
 
 import hashlib
-import importlib.machinery
-import importlib.util
 import os
 import json
 import pty
@@ -292,7 +290,7 @@ if kind == "toml":
         "keybindings.tmux.desktop.enabled": os.environ["ROUTE_DESKTOP"],
         "keybindings.tmux.desktop.binary": str(pathlib.Path(sys.argv[0]).with_name("tmux")),
         "terminal.sessions.new_session_name": "MiOS-Test",
-        "mcp.python": str(pathlib.Path(sys.argv[0]).with_name("python")), "mcp.agents.binary": "/bin/true",
+        "mcp.agents.binary": "/bin/true",
     }
     print(values.get(key, "false"))
 elif kind == "gen":
@@ -314,7 +312,7 @@ elif kind == "tmux" and "has-session" in args:
     sys.exit(1 if os.environ.get("ROUTE_CREATE") else 0)
 """)
         backend.chmod(0o700)
-        for name in ("toml", "gen", "native", "tmux", "python"):
+        for name in ("toml", "gen", "native", "tmux", "workspace"):
             (self.bin / name).symlink_to(backend)
         source = TERMINAL.read_text()
         for old, new in [
@@ -322,6 +320,7 @@ elif kind == "tmux" and "has-session" in args:
             ("/usr/libexec/mios/mios-gen", str(self.bin / "gen")),
             ("/usr/bin/mios-gen", str(self.bin / "gen")),
             ("/usr/bin/miosd", str(self.bin / "native")),
+            ("/usr/libexec/mios/mios-mcp-server", str(self.bin / "workspace")),
         ]:
             source = source.replace(old, new)
         self.entry = self.root / "entry"
@@ -351,7 +350,7 @@ elif kind == "tmux" and "has-session" in args:
                     calls = self.run_entry(ROUTE_DEFAULT=action, ROUTE_SELECTOR=selector)
                     self.assertFalse(any(row[0] == "native" and row[1][0] in
                                          ("sessions", "desktop") for row in calls))
-                    workspace = [row for row in calls if row[0] == "python"]
+                    workspace = [row for row in calls if row[0] == "workspace"]
                     self.assertEqual(bool(workspace), action == "ai")
                     if workspace:
                         self.assertIn("--workspace", workspace[0][1])
@@ -361,7 +360,7 @@ elif kind == "tmux" and "has-session" in args:
     def test_default_normalizes_remote_client_without_changing_local_console(self):
         for env, term in [({}, "linux"), ({"SSH_CONNECTION": "fixture", "SSH_TTY": ""}, "xterm-256color")]:
             calls = self.run_entry(tty=True, **env)
-            workspace = next(row for row in calls if row[0] == "python")
+            workspace = next(row for row in calls if row[0] == "workspace")
             self.assertEqual(workspace[2]["TERM"], term)
             if env:
                 self.assertEqual(workspace[2]["COLORTERM"], "truecolor")
@@ -369,7 +368,7 @@ elif kind == "tmux" and "has-session" in args:
     def test_authenticated_default_never_reenters_remote_login(self):
         calls = self.run_entry("--default", tty=True, SSH_CONNECTION="fixture",
                                SSH_TTY="/dev/pts/fixture")
-        self.assertTrue(any(row[0] == "python" and "--workspace" in row[1] for row in calls))
+        self.assertTrue(any(row[0] == "workspace" and "--workspace" in row[1] for row in calls))
         self.assertFalse(any(row[0] == "native" and row[1][0] in
                              ("desktop", "sessions") for row in calls))
 
@@ -378,7 +377,7 @@ elif kind == "tmux" and "has-session" in args:
         self.assertEqual([row[1] for row in calls if row[0] == "native"],
                          [["sessions", "--root", "/"]])
         calls = self.run_entry("--shell", ROUTE_CREATE="1")
-        self.assertFalse(any(row[0] == "python" for row in calls))
+        self.assertFalse(any(row[0] == "workspace" for row in calls))
         self.assertTrue(any(row[0] == "tmux" and "new-session" in row[1] for row in calls))
 
     def test_interactive_ssh_obeys_native_auth_entry(self):
@@ -812,7 +811,7 @@ enabled = false
     # ---- T8: workspace layout never wrecks a floating pane ----
     @unittest.skipUnless(RELAY.is_file(), "the lane's built mios-agent-relay is required")
     def test_t8_workspace_resize_keeps_floating_panes_floating(self):
-        h = self.harness("t8", f'\n[mcp.agents]\nbinary = "{RELAY}"\n')
+        h = self.harness("t8")
         h.start()
         # Control: before tmux 3.8 a plain layout preset turned a float into a tiled pane (the
         # reason the relay never applies one over a float); 3.8 layouts keep floating panes.
@@ -821,30 +820,25 @@ enabled = false
         h.I("select-layout", "-t", "main", "tiled")
         major, minor = (int(n) for n in re.findall(r"\d+", h.I("display", "-p", "#{version}"))[:2])
         self.assertEqual(h.I("display", "-p", "-t", f0, "#{pane_floating_flag}"), "1" if (major, minor) >= (3, 8) else "0")
-        saved = {k: os.environ.get(k) for k in ("MIOS_TOML", "MIOS_VENDOR_TOML", "MIOS_HOST_TOML", "MIOS_USER_TOML", "MIOS_RESOLVER_NATIVE", "TMUX", "TMUX_PANE")}
-        try:
-            os.environ.update({"MIOS_TOML": str(VENDOR), "MIOS_VENDOR_TOML": str(VENDOR), "MIOS_HOST_TOML": str(h.host), "MIOS_USER_TOML": h.env["MIOS_USER_TOML"], "MIOS_RESOLVER_NATIVE": "0"})
-            os.environ.pop("TMUX", None)
-            os.environ.pop("TMUX_PANE", None)
-            loader = importlib.machinery.SourceFileLoader("mios_mcp_tmuxos", str(ROOT / "usr/libexec/mios/mios-mcp-server"))
-            spec = importlib.util.spec_from_loader(loader.name, loader)
-            mcp = importlib.util.module_from_spec(spec)
-            loader.exec_module(mcp)
-            sock = h.I("display", "-p", "#{socket_path}")
-            session = f"ws-{secrets.token_hex(3)}"
-            res = mcp._workspace_call("open", socket=sock, session=session, directory="/tmp", latch=f"mios-latch-{secrets.token_hex(4)}",
-                                      command="sleep 3600", observer_command="sleep 3600", adapter=f"{sys.executable} {ROOT / 'usr/libexec/mios/mios-mcp-server'}")
-            head = res["head"]
-            h.I("resize-window", "-t", head, "-x", "200", "-y", "60")
-            fl = h.I("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", head, "-x", "40", "-y", "10", "-X", "5", "-Y", "5", "sleep 300")
-            mcp._workspace_call("resize", socket=sock, session=session, head=head, adapter=f"{sys.executable} {ROOT / 'usr/libexec/mios/mios-mcp-server'}", observer_command="sleep 3600")
-            self.assertEqual(h.I("display", "-p", "-t", fl, "#{pane_floating_flag}"), "1", "the relay must not lay out over a float")
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+        workspace = {**SSOT["mcp"]["tmux"]["workspace"], **tomllib.loads(h.host.read_text())["mcp"]["tmux"]["workspace"]}
+        sock = h.I("display", "-p", "#{socket_path}")
+        adapter = str(ROOT / "usr/libexec/mios/mios-mcp-server")
+
+        def relay(action, **request):
+            request.update(action=action, socket=sock, session=session, directory="/tmp", adapter=adapter, adapter_python="/usr/bin/env",
+                           human_socket=OPERATOR_SOCKET, workspace=workspace, observer_command="sleep 3600")
+            done = subprocess.run([str(RELAY), "--workspace"], input=json.dumps(request), env=h.env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            answer = json.loads(done.stdout)
+            self.assertTrue(answer.get("ok", True), answer)
+            return answer.get("result", answer)
+
+        session = f"ws-{secrets.token_hex(3)}"
+        head = relay("open", latch=f"mios-latch-{secrets.token_hex(4)}", command="sleep 3600")["head"]
+        h.I("resize-window", "-t", head, "-x", "200", "-y", "60")
+        fl = h.I("new-pane", "-d", "-P", "-F", "#{pane_id}", "-t", head, "-x", "40", "-y", "10", "-X", "5", "-Y", "5", "sleep 300")
+        relay("resize", head=head)
+        self.assertEqual(h.I("display", "-p", "-t", fl, "#{pane_floating_flag}"), "1", "the relay must not lay out over a float")
 
     # ---- T9: a pane shell refreshes only the human server, only on a digest change ----
     def test_t9_pane_shell_reload_is_limited_to_the_human_socket_and_a_changed_digest(self):

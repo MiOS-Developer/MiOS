@@ -454,6 +454,8 @@ mod tests {
         assert_eq!(port_of(&[vendor]), Ok(8700));
         assert_eq!(port_of(&[vendor, "[ports]\nagent_pipe = 9\n"]), Ok(9));
         assert_eq!(port_of(&[vendor, "not toml [[["]), Ok(8700));
+        let missing = "[ports].agent_pipe is missing or invalid".to_owned();
+        assert_eq!(port_of(&["[ports]\n"]), Err(missing));
         for bad in ["0", "65536", "-1", "\"8700\"", "true", "1.5"] {
             let host = format!("[ports]\nagent_pipe = {bad}\n");
             let refused = "[ports].agent_pipe is missing or invalid".to_owned();
