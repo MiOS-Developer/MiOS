@@ -12,6 +12,23 @@ except ImportError:
 
 from mios_template import compile_template, _TEMPLATE_PH_RE
 
+def _quoted_placeholder(template):
+    """True when a {placeholder} sits inside shell quotes."""
+    quote, i = None, 0
+    while i < len(template):
+        if template[i] == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if _TEMPLATE_PH_RE.match(template, i):
+                return True
+            quote = None if template[i] == quote else quote
+        elif template[i] in "'\"":
+            quote = template[i]
+        i += 1
+    return False
+
+
 def main():
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     toml_path = os.path.join(root, "usr", "share", "mios", "mios.toml")
@@ -52,6 +69,10 @@ def main():
             except Exception as e:
                 errors.append(f"Verb '{vname}' field '{k}' template unparseable: {e}")
                 continue
+
+            if _quoted_placeholder(tmpl_str):
+                errors.append(f"Verb '{vname}' field '{k}' quotes a placeholder: the renderer quotes values itself, "
+                              f"so the two cancel out and the value runs as shell: '{tmpl_str}'")
 
     if errors:
         for err in errors:

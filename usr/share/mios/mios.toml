@@ -22240,9 +22240,9 @@ desc = "Perform window operations: op='focus' (bring to front), 'move-region' (s
 tier = "core"
 permission = "write"
 cmd = "mios-window {op} {title}"
-cmd_positioned = "mios-window {op} '{title}' {position}"
-cmd_pixel = "mios-window {op} '{title}' {x} {y}"
-cmd_resize = "mios-window {op} '{title}' {width} {height}"
+cmd_positioned = "mios-window {op} {title} {position}"
+cmd_pixel = "mios-window {op} {title} {x} {y}"
+cmd_resize = "mios-window {op} {title} {width} {height}"
   [verbs.window_op.params.op]
   type = "string"
   enum = ["focus", "move-region", "move-pixel", "resize", "min", "max", "restore", "close"]
