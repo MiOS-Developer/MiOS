@@ -670,7 +670,7 @@ async fn skills_show(State(app): Here, Query(query): Params) -> Response {
 }
 
 /// Work with effects and a record of its own: it finishes even when the client leaves, which drops the handler.
-async fn to_the_end(work: impl Future<Output = Value> + Send + 'static) -> Option<Value> {
+async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Option<T> {
     ctx::spawn(work).await.ok()
 }
 
@@ -724,7 +724,11 @@ async fn dci_deliberate(State(app): Here, body: Bytes) -> Response {
         dci::run_dci_flow(&app, &user_text, &envelope, session.as_deref(), rounds).await
     };
     match to_the_end(run).await {
-        Some(result) => Json(result).into_response(),
+        Some(Ok(result)) => Json(result).into_response(),
+        Some(Err(why)) => {
+            crate::warning!("dci deliberate failed: {why}");
+            internal_error()
+        }
         None => internal_error(),
     }
 }

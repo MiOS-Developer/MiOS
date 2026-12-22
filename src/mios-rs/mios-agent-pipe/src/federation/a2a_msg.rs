@@ -1,5 +1,12 @@
 // AI-hint: Constants and pure helpers of the agent-to-agent protocol: message parts, tasks and JSON-RPC results and errors.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/federation/a2a_msg.py, src/mios-rs/mios-agent-pipe/src/federation/a2a.rs, src/mios-rs/mios-agent-pipe/src/federation/a2a_rpc.rs, src/mios-rs/mios-agent-pipe/src/federation/payload_negotiation.rs
+use crate::{
+    federation::payload_negotiation::{
+        accepts_frame, frame_from_part, frame_part, render_frame, result_frame,
+        FORMAT_SEMANTIC_FRAME, FORMAT_TEXT, FRAME_KIND_REQUEST,
+    },
+    py,
+};
 use serde_json::{json, Value};
 
 pub const TS_SUBMITTED: &str = "TASK_STATE_SUBMITTED";
@@ -23,13 +30,42 @@ pub const A2A_REASON_TASK_NOT_CANCELABLE: &str = "TASK_NOT_CANCELABLE";
 pub const A2A_REASON_UNSUPPORTED_OP: &str = "UNSUPPORTED_OPERATION";
 pub const A2A_REASON_INVALID_ARGUMENT: &str = "INVALID_ARGUMENT";
 
+/// `str(uuid.uuid4())`
+pub(super) fn uuid4() -> String {
+    let hex = py::uuid_hex();
+    let cut = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    cut.join("-")
+}
+
+/// A role as the current protocol writes it; an unknown one is the user's.
+fn role_v1(role: &Value) -> String {
+    let role = py::str_or_empty(role);
+    let role = role.trim();
+    match role.to_lowercase().as_str() {
+        "agent" => ROLE_AGENT,
+        _ if role.starts_with("ROLE_") => role,
+        _ => ROLE_USER,
+    }
+    .to_owned()
+}
+
 pub fn a2a_text_part(text: &str) -> Value {
     json!({"text": text, "mediaType": A2A_TEXT_MEDIA_TYPE})
 }
 
 /// The part that carries a reply: a result frame when `reply_format` is the semantic frame, else text.
 pub fn a2a_reply_part(text: &str, reply_format: &str, ok: bool) -> Value {
-    todo!("port")
+    if reply_format == FORMAT_SEMANTIC_FRAME {
+        frame_part(&result_frame(text, ok))
+    } else {
+        a2a_text_part(text)
+    }
 }
 
 /// The current UTC time in ISO 8601, with microseconds and a `+00:00` offset.
@@ -40,22 +76,63 @@ pub fn a2a_now() -> String {
 /// The text of a message's parts, joined by newlines. `frames` is `A2a::payload_semantic_frame`;
 /// without it a semantic frame counts as no text.
 pub fn a2a_text_from_message(msg: &Value, frames: bool) -> String {
-    todo!("port")
+    let parts = msg["parts"].as_array().into_iter().flatten();
+    let texts: Vec<String> = parts
+        .filter(|part| part.is_object())
+        .filter_map(|part| {
+            if let Some(frame) = frame_from_part(part).filter(|_| frames) {
+                return Some(render_frame(frame));
+            }
+            // Older peers name the kind of a part; the current protocol only has the member.
+            let kind = Some(&part["kind"])
+                .filter(|kind| py::truthy(kind))
+                .unwrap_or(&part["type"]);
+            let text = &part["text"];
+            (kind == "text" || (kind.is_null() && text.is_string())).then(|| py::str_or_empty(text))
+        })
+        .filter(|text| !text.is_empty())
+        .collect();
+    texts.join("\n")
 }
 
 /// The first request frame a message carries; always None without `frames`.
 pub fn a2a_request_frame(msg: &Value, frames: bool) -> Option<&Value> {
-    todo!("port")
+    let parts = msg["parts"].as_array().filter(|_| frames)?;
+    parts
+        .iter()
+        .filter_map(frame_from_part)
+        .find(|frame| frame["k"] == FRAME_KIND_REQUEST)
 }
 
 /// The payload format to answer a SendMessage request in.
 pub fn a2a_reply_format(params: &Value, frames: bool) -> &'static str {
-    todo!("port")
+    if frames && accepts_frame(&params["configuration"]) {
+        FORMAT_SEMANTIC_FRAME
+    } else {
+        FORMAT_TEXT
+    }
 }
 
 /// A new submitted task holding the message, in the message's own context or a new one.
 pub fn a2a_make_task(in_msg: &Value) -> Value {
-    todo!("port")
+    let task_id = uuid4();
+    let mut context_id = py::str_or_empty(&in_msg["contextId"]).trim().to_owned();
+    if context_id.is_empty() {
+        context_id = uuid4();
+    }
+    let mut message = in_msg.as_object().cloned().unwrap_or_default();
+    let role = role_v1(&in_msg["role"]);
+    message.insert("role".into(), role.into());
+    message.entry("messageId").or_insert_with(|| uuid4().into());
+    message.insert("contextId".into(), context_id.clone().into());
+    message.insert("taskId".into(), task_id.clone().into());
+    json!({
+        "id": task_id,
+        "contextId": context_id,
+        "status": {"state": TS_SUBMITTED, "timestamp": a2a_now()},
+        "history": [message],
+        "artifacts": [],
+    })
 }
 
 pub fn a2a_rpc_ok(mid: &Value, result: Value) -> Value {
@@ -70,5 +147,86 @@ pub fn a2a_rpc_err(
     reason: Option<&str>,
     metadata: &[(&str, &str)],
 ) -> Value {
-    todo!("port")
+    let mut error = json!({"code": code, "message": message});
+    if let Some(reason) = reason {
+        let mut detail =
+            json!({"@type": A2A_ERRINFO_TYPE, "reason": reason, "domain": A2A_ERROR_DOMAIN});
+        if !metadata.is_empty() {
+            detail["metadata"] = metadata
+                .iter()
+                .map(|(key, value)| (key.to_string(), Value::from(*value)))
+                .collect();
+        }
+        error["data"] = json!([detail]);
+    }
+    json!({"jsonrpc": "2.0", "id": mid, "error": error})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::federation::payload_negotiation::{frame_configuration, request_frame};
+
+    #[test]
+    fn text_comes_from_every_shape_of_text_part() {
+        let msg = json!({"parts": [{"kind": "text", "text": "a"}, {"type": "text", "text": "b"},
+            {"text": "c", "mediaType": "text/plain"}, {"kind": "data", "text": "no"}, "junk",
+            {"text": "no", "type": ""}, {"kind": "", "text": "d"}, {"kind": "text", "text": 7},
+            {"text": 7}, {"text": ""}]});
+        assert_eq!(a2a_text_from_message(&msg, true), "a\nb\nc\nd\n7");
+        assert_eq!(a2a_text_from_message(&json!("x"), true), "");
+    }
+
+    #[test]
+    fn frames_count_only_while_they_are_on() {
+        let frame = request_frame("go", None);
+        let msg = json!({"parts": [frame_part(&result_frame("r", true)), frame_part(&frame)]});
+        assert_eq!(a2a_text_from_message(&msg, true), "r\ngo");
+        assert_eq!(a2a_request_frame(&msg, true), Some(&frame));
+        assert_eq!(a2a_text_from_message(&msg, false), "");
+        assert_eq!(a2a_request_frame(&msg, false), None);
+        let params = json!({"configuration": frame_configuration()});
+        assert_eq!(a2a_reply_format(&params, true), FORMAT_SEMANTIC_FRAME);
+        assert_eq!(a2a_reply_format(&params, false), FORMAT_TEXT);
+        assert_eq!(a2a_reply_format(&json!({}), true), FORMAT_TEXT);
+        assert_eq!(a2a_reply_part("x", FORMAT_TEXT, false), a2a_text_part("x"));
+        assert_eq!(
+            a2a_reply_part("x", FORMAT_SEMANTIC_FRAME, false)["data"],
+            json!({"v": 1, "k": "res", "s": "err", "r": "x"})
+        );
+    }
+
+    #[test]
+    fn a_new_task_holds_the_message_under_fresh_ids() {
+        let task = a2a_make_task(&json!({"role": "Agent", "contextId": " c ", "messageId": "m"}));
+        assert_eq!(task["contextId"], "c");
+        assert_eq!(task["status"]["state"], TS_SUBMITTED);
+        assert_eq!(
+            task["history"],
+            json!([{"role": ROLE_AGENT, "contextId": "c", "messageId": "m", "taskId": task["id"]}])
+        );
+        let fresh = a2a_make_task(&json!({"parts": []}));
+        let id = fresh["history"][0]["messageId"].as_str().unwrap();
+        assert_eq!((id.len(), &id[8..9], &id[14..15]), (36, "-", "4"));
+        for (given, role) in [
+            (json!(" ROLE_X "), "ROLE_X"),
+            (json!("bot"), ROLE_USER),
+            (json!(null), ROLE_USER),
+        ] {
+            assert_eq!(role_v1(&given), role);
+        }
+    }
+
+    #[test]
+    fn errors_carry_a_typed_detail_only_with_a_reason() {
+        assert_eq!(
+            a2a_rpc_err(&json!(3), -32601, "unknown method: x", None, &[]).to_string(),
+            r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"unknown method: x"}}"#
+        );
+        assert_eq!(
+            a2a_rpc_err(&Value::Null, -32002, "m", Some("R"), &[("taskId", "t")])["error"]["data"],
+            json!([{"@type": A2A_ERRINFO_TYPE, "reason": "R", "domain": A2A_ERROR_DOMAIN,
+                "metadata": {"taskId": "t"}}])
+        );
+    }
 }

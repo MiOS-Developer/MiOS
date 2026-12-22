@@ -120,17 +120,15 @@ async fn recorded(
     body: &Value,
     reply: http::Response,
 ) -> Result<http::Response, http::Error> {
-    // Checked first, because a reply that is read and turns out not to be JSON cannot be handed on.
-    let is_json = reply
-        .header("content-type")
-        .is_some_and(|kind| kind.contains("json"));
-    if !is_json || reply.header("content-length") == Some("0") {
+    let (status, url, headers) = (reply.status, reply.url.clone(), reply.headers.clone());
+    let bytes = reply.bytes().await?;
+    let completion = serde_json::from_slice::<Value>(&bytes);
+    let mut copy = http::Response::from_parts(status, headers, bytes);
+    copy.url = url;
+    let Ok(completion) = completion else {
         crate::warning!("Failed to record LLM call in session: the reply is not JSON");
-        return Ok(reply);
-    }
-    let (status, url) = (reply.status, reply.url.clone());
-    let mut headers = reply.headers.clone();
-    let completion = reply.json().await?;
+        return Ok(copy);
+    };
     let prompt = Some(&body["messages"]).filter(|messages| py::truthy(messages));
     let session = registries::conv_key();
     let row = json!({
@@ -146,10 +144,6 @@ async fn recorded(
     };
     dbwrite::db_write(app, "session", &row, options);
     crate::info!("Recorded LLM call in session: {session}");
-    // The text is written again below, so its length may differ.
-    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
-    let mut copy = http::Response::local(status, &completion);
-    (copy.headers, copy.url) = (headers, url);
     Ok(copy)
 }
 
@@ -247,8 +241,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_that_cannot_be_recorded_is_still_handed_on() {
-        let kinds = [("application/json", ""), ("text/html", "<p>busy</p>")];
+    async fn a_recorded_turn_hands_every_reply_on_unchanged() {
+        let kinds = [
+            ("application/json", ""),
+            ("application/json", "<html>"),
+            ("text/html", "<p>busy</p>"),
+            ("text/plain", "{\"b\": 1, \"a\": 2}"),
+        ];
         for (kind, text) in kinds {
             let busy =
                 move || async move { (StatusCode::BAD_GATEWAY, [("content-type", kind)], text) };

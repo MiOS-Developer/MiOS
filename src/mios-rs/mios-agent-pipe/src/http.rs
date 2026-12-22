@@ -166,12 +166,16 @@ impl Request {
 impl Response {
     /// A reply made here instead of by a server.
     pub fn local(status: u16, json: &Value) -> Response {
-        let bytes = json.to_string().into_bytes();
+        let kind = ("content-type".into(), "application/json".into());
+        Response::from_parts(status, vec![kind], json.to_string().into_bytes())
+    }
+    /// A reply made here from its parts, such as one put back together after its body was read.
+    pub fn from_parts(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Response {
         Response {
             status,
-            headers: vec![("content-type".into(), "application/json".into())],
+            headers,
             url: String::new(),
-            body: Box::pin(futures_util::stream::iter([Ok(bytes)])),
+            body: Box::pin(futures_util::stream::iter([Ok(body)])),
         }
     }
     /// 2xx or 3xx, as httpx's `raise_for_status` accepts 2xx only: use `ok` for that.
@@ -322,11 +326,13 @@ async fn plain(request: &Request) -> Result<Response, Error> {
     if !request.body.is_empty() {
         builder = builder.body(request.body.clone());
     }
-    // The connect limit runs inside reqwest; this one covers the wait for the headers after it.
+    // The connect limit runs inside reqwest. When it ended cannot be seen from here, so a peer that accepts
+    // and never answers gets the longer of the two limits, not their sum; the margin lets a connect limit
+    // of the same length report itself first.
     let limit = request
         .timeout
         .read
-        .map(|read| read + request.timeout.connect.unwrap_or(0.0));
+        .map(|read| read.max(request.timeout.connect.unwrap_or(0.0)) + 0.05);
     let response = within(limit, builder.send(), "timed out waiting for the response")
         .await?
         .map_err(classify)?;
@@ -568,5 +574,15 @@ mod tests {
             .send()
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_never_answers_takes_one_limit() {
+        let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", deaf.local_addr().unwrap());
+        let begun = std::time::Instant::now();
+        let got = get(url).timeout(0.6).send().await;
+        assert!(matches!(got, Err(Error::ReadTimeout(_))));
+        assert!(begun.elapsed() < Duration::from_millis(1100));
     }
 }

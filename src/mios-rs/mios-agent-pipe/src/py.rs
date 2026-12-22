@@ -2,6 +2,7 @@
 // AI-related: src/mios-rs/mios-runtime/src/support.rs
 use mios_runtime::support::Json;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 /// `bool(value)`
 pub fn truthy(value: &Value) -> bool {
@@ -58,6 +59,28 @@ pub fn repr(value: &Value) -> String {
     }
 }
 
+/// `c.isprintable()`, the space aside.
+fn printable(c: char) -> bool {
+    static HIDDEN: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^[\p{C}\p{Z}]$").expect("a fixed pattern"));
+    c.is_ascii_graphic() || !HIDDEN.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// A number's text without the underscores Python allows between two digits; None where one stands elsewhere.
+fn digits(text: &str) -> Option<String> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    let digit = |at: Option<usize>| {
+        at.and_then(|at| bytes.get(at))
+            .is_some_and(u8::is_ascii_digit)
+    };
+    bytes
+        .iter()
+        .enumerate()
+        .all(|(at, b)| *b != b'_' || digit(at.checked_sub(1)) && digit(Some(at + 1)))
+        .then(|| text.replace('_', ""))
+}
+
 /// `repr(text)`
 pub fn repr_str(text: &str) -> String {
     let mark = if text.contains('\'') && !text.contains('"') {
@@ -76,10 +99,12 @@ pub fn repr_str(text: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            c => out.push(c),
+            c if c == ' ' || printable(c) => out.push(c),
+            c => out.push_str(&match c as u32 {
+                n @ ..=0xff => format!("\\x{n:02x}"),
+                n @ ..=0xffff => format!("\\u{n:04x}"),
+                n => format!("\\U{n:08x}"),
+            }),
         }
     }
     out.push(mark);
@@ -95,7 +120,7 @@ pub fn int(value: &Value) -> Option<i64> {
                 .filter(|f| f.is_finite())
                 .map(|f| f.trunc() as i64)
         }),
-        Value::String(s) => s.trim().replace('_', "").parse().ok(),
+        Value::String(s) => digits(s)?.parse().ok(),
         _ => None,
     }
 }
@@ -105,7 +130,7 @@ pub fn float(value: &Value) -> Option<f64> {
     match value {
         Value::Bool(b) => Some(f64::from(u8::from(*b))),
         Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().replace('_', "").parse().ok(),
+        Value::String(s) => digits(s)?.parse().ok(),
         _ => None,
     }
 }
@@ -235,6 +260,14 @@ mod tests {
         assert_eq!(
             (int(&json!(" 7 ")), int(&json!(2.9)), int(&json!("2.9"))),
             (Some(7), Some(2), None)
+        );
+        assert_eq!(
+            repr_str("a\u{a0}\u{200b}\u{e000}\u{e0001} é\u{7f}"),
+            r"'a\xa0\u200b\ue000\U000e0001 é\x7f'"
+        );
+        assert_eq!(
+            ["_1", "1_", "1__0", "1_0"].map(|s| float(&json!(s))),
+            [None, None, None, Some(10.0)]
         );
         assert!(!truthy(&json!(0.0)) && truthy(&json!("0")));
     }
