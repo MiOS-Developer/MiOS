@@ -2598,5 +2598,88 @@ def _section_task_3589():
 _adopt("task_3589", _section_task_3589())
 
 
+# ---- check_powershell_parse runs PSScriptAnalyzer behind [drift].powershell_analyzer ----
+def _section_powershell_analyzer():
+    """check_powershell_parse runs automation/lint-ps-analyzer.sh unless the SSOT switch is off;
+exit 2 (tool absent) is a named skip, and a violation under MIOS_DRIFT_REQUIRE_TOOLS=1."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    import tomllib
+    import unittest
+    from pathlib import Path
+
+    REPO = Path(__file__).resolve().parent.parent
+    GATE = REPO / "automation" / "98-drift-checks.sh"
+
+    class PowershellAnalyzer(unittest.TestCase):
+        def setUp(self):
+            self.root = Path(tempfile.mkdtemp(prefix="mios-ps-analyzer-"))
+            self.addCleanup(shutil.rmtree, self.root, True)
+            auto = self.root / "automation"
+            auto.mkdir()
+            (auto / "lint-powershell.sh").write_text("exit 0\n")
+            self.marker = self.root / "analyzer-ran"
+
+        def run_gate(self, analyzer_rc, switch=None, require=False):
+            (self.root / "automation" / "lint-ps-analyzer.sh").write_text(
+                f"touch '{self.marker}'\nexit {analyzer_rc}\n")
+            env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=str(self.root))
+            for k in ("MIOS_DRIFT_REQUIRE_TOOLS", "MIOS_DRIFT_POWERSHELL_ANALYZER", "BOOTSTRAP_DIR"):
+                env.pop(k, None)
+            if switch is not None:
+                env["MIOS_DRIFT_POWERSHELL_ANALYZER"] = switch
+            if require:
+                env["MIOS_DRIFT_REQUIRE_TOOLS"] = "1"
+            p = subprocess.run(["bash", str(GATE), "check_powershell_parse"], env=env,
+                               cwd=self.root, capture_output=True, text=True, timeout=300)
+            return p.returncode, p.stdout + p.stderr
+
+        def test_ssot_switch_defaults_on(self):
+            t = tomllib.loads((REPO / "usr/share/mios/mios.toml").read_text())
+            self.assertIs(t["drift"]["powershell_analyzer"], True)
+
+        def test_clean_analyzer_passes(self):
+            rc, out = self.run_gate(0)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(self.marker.exists(), out)
+            self.assertIn("no Error-severity findings", out)
+
+        def test_findings_fail(self):
+            rc, out = self.run_gate(1)
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("PSScriptAnalyzer Error-severity check failed", out)
+
+        def test_absent_tool_skips_by_name(self):
+            rc, out = self.run_gate(2)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("WARNING: PSScriptAnalyzer gate could not run", out)
+            self.assertIn("skipped: check_powershell_parse: PSScriptAnalyzer", out)
+
+        def test_absent_tool_fails_under_require_tools(self):
+            rc, out = self.run_gate(2, require=True)
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("PSScriptAnalyzer Error-severity check failed (exit 2)", out)
+
+        def test_switch_off_does_not_run_analyzer(self):
+            rc, out = self.run_gate(1, switch="false")
+            self.assertEqual(rc, 0, out)
+            self.assertFalse(self.marker.exists(), out)
+            self.assertIn("PSScriptAnalyzer gate disabled", out)
+
+        def test_missing_adapter_fails(self):
+            rc, out = self.run_gate(0)
+            (self.root / "automation" / "lint-ps-analyzer.sh").unlink()
+            env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=str(self.root))
+            env.pop("MIOS_DRIFT_POWERSHELL_ANALYZER", None)
+            p = subprocess.run(["bash", str(GATE), "check_powershell_parse"], env=env,
+                               cwd=self.root, capture_output=True, text=True, timeout=300)
+            self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertIn("lint-ps-analyzer.sh missing", p.stdout + p.stderr)
+    return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
+_adopt("powershell_analyzer", _section_powershell_analyzer())
+
+
 if __name__ == "__main__":
     unittest.main()

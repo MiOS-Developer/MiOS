@@ -22,6 +22,8 @@ mod enable_wants;
 #[cfg(target_os = "linux")]
 mod seal_composefs;
 #[cfg(target_os = "linux")]
+mod security;
+#[cfg(target_os = "linux")]
 mod framerate;
 #[cfg(target_os = "linux")]
 mod fetch_verify;
@@ -1236,6 +1238,12 @@ enum Commands {
     },
     /// Run native greenboot health check validation
     Greenboot,
+    /// Security features on this running host: what is in force, container isolation, settings watch, GPU memory wipe
+    #[cfg(target_os = "linux")]
+    Security {
+        #[command(subcommand)]
+        action: security::SecurityAction,
+    },
     /// Boot-health SLA for greenboot wanted.d (warn-only): core Quadlets active, Hermes answering on /v1
     Healthcheck,
     /// Run native Tokio async supervisor daemon (telemetry, theme, backup, watchdog, state.json)
@@ -2149,6 +2157,14 @@ async fn run(args: Vec<String>) {
             .get(1)
             .map(|s| s.as_str())
             .unwrap_or("/usr/share/mios/mios.toml");
+        // Additive: span diagnostics (line + help) go to stderr; stdout and the
+        // exit code stay the validator report's. An unreadable file falls through
+        // to validate_file's own report.
+        if let Ok(source) = std::fs::read_to_string(path) {
+            for d in mios_config::diagnostics::diagnose_str(path, &source) {
+                eprintln!("{:?}", miette::Report::new(d));
+            }
+        }
         let report = mios_config::MiosValidator::validate_file(path);
         println!("{}", report.format_human());
         std::process::exit(if report.is_valid { 0 } else { 1 });
@@ -3061,6 +3077,14 @@ async fn run(args: Vec<String>) {
                 std::process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        Commands::Security { action } => match security::run(action) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("[security] {e}");
+                std::process::exit(1);
+            }
+        },
         Commands::Healthcheck => {
             if let Err(e) = healthcheck::run() {
                 eprintln!("[healthcheck] {e}");
@@ -3942,6 +3966,22 @@ fn run_harden(root: &str) -> Result<(), Box<dyn std::error::Error>> {
         println!("[miosd] fapolicyd trust = file,rpmdb in {cfg}");
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        // An unreadable setting must not switch blocking on.
+        let observe = mios_resolver::resolve_merged(Some(std::path::Path::new(root)), false)
+            .ok()
+            .and_then(|doc| {
+                doc.get("security")?
+                    .get("fapolicyd_observe")?
+                    .get("enable")?
+                    .as_bool()
+            })
+            .unwrap_or(true);
+        security::program_list::setup(std::path::Path::new(root), observe)
+            .map_err(|e| format!("harden: {e}"))?;
+    }
+
     let wants_dir = at("/usr/lib/systemd/system/multi-user.target.wants");
     let wants_dir = wants_dir.as_path();
     std::fs::create_dir_all(wants_dir)
@@ -4387,6 +4427,37 @@ fn run_build_if_missing(spec: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A build context copied to disk for one build. A rootless build mounts an overlay on its context,
+/// and the kernel refuses that ("invalid argument") when the context is in /usr of a bootc host,
+/// which is an overlay itself.
+struct StagedContext(std::path::PathBuf);
+
+impl StagedContext {
+    fn new(source: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let nanos = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
+        let base = std::env::var_os("TMPDIR").map_or_else(|| "/var/tmp".into(), std::path::PathBuf::from);
+        let dir = base.join(format!("mios-build-{}-{nanos}", std::process::id()));
+        // create_dir refuses a path that is already there, also a planted link.
+        std::fs::create_dir(&dir)?;
+        let staged = Self(dir);
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(format!("{source}/."))
+            .arg(&staged.0)
+            .status()?;
+        if !copied.success() {
+            return Err(format!("cannot copy build context {source}: {copied}").into());
+        }
+        Ok(staged)
+    }
+}
+
+impl Drop for StagedContext {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn build_local_image(
     spec: &str,
     build: &LocalImageBuild,
@@ -4443,6 +4514,7 @@ fn build_local_image(
     }
     if !present || stale.is_some() {
         println!("[miosd] building {img} from {cf}...");
+        let context = StagedContext::new(&build.context)?;
         let status = std::process::Command::new(podman)
             .arg("build")
             .arg("--network=host")
@@ -4451,8 +4523,9 @@ fn build_local_image(
             .arg(img)
             .arg("-f")
             .arg(cf)
-            .arg(&build.context)
+            .arg(&context.0)
             .status()?;
+        drop(context);
         if !status.success() {
             if present {
                 // A stale-but-working image stays in service: failing here made the
@@ -4648,6 +4721,24 @@ fi
         };
         let err = ide_builds(&get, &|_| false).unwrap_err().to_string();
         assert!(err.contains("is not a dotted key"), "{err}");
+    }
+
+    #[test]
+    fn a_build_gets_a_copy_of_its_context_that_is_gone_afterwards() {
+        let f = Fixture::new();
+        let b = f.build("localhost/staged:latest");
+        build_local_image("staged", &b, &f.runtime).unwrap();
+        let calls = f.calls();
+        let context = calls
+            .lines()
+            .find(|l| l.starts_with("build "))
+            .and_then(|l| l.rsplit(' ').next())
+            .unwrap();
+        assert_ne!(context, b.context);
+        assert!(context.contains("mios-build-"), "{context}");
+        assert!(!std::path::Path::new(context).exists());
+        let staged = StagedContext::new(&b.context).unwrap();
+        assert!(staged.0.join("Containerfile").is_file());
     }
 
     #[test]

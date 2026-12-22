@@ -1,4 +1,4 @@
-# AI-hint: Systemd unit that executes a forced Podman system prune to reclaim disk space from unused images and containers, specifically targeting WSL and non-containerized environments.
+# AI-hint: Weekly removal of untagged leftover images older than a week. Tagged images, containers and networks are never touched.
 [Unit]
 Description='MiOS' Podman Garbage Collection
 # Podman runs on every MiOS shape including WSL -- garbage collection
@@ -9,5 +9,7 @@ ConditionVirtualization=|wsl
 
 [Service]
 Type=oneshot
+# Only untagged leftovers of rebuilds. `system prune -a` also took the images and the network of every
+# service that happened to be stopped, locally built ones included, and nothing could bring those back.
 # The Ceph image stays: without it CephFS cannot start when the internet is down
-ExecStart=/usr/bin/podman system prune -a -f --filter label!=ceph=True
+ExecStart=/usr/bin/podman image prune -f --filter until=168h --filter label!=ceph=True

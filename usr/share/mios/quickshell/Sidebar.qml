@@ -31,8 +31,15 @@ QS.Scope {
     property real viewportWidth: 0 // optional native nested output width
     property QtObject theme: Theme {}
     property QtObject reveal: null
+    // The keyboard over a focused text field lives in the dock ([desktop.dock.osk]; Config.qml decides when): it slides
+    // out of the bar, sits in the dock's glass, and the dock's reserved zone grows so tiled windows make room.
+    property QtObject oskBridge: null
+    property bool fieldKeyboard: false
+    signal fieldKeyboardClosed()
+    readonly property bool keyboardShown: dock.keyboardOpen
     readonly property var dockWindow: dock
-    readonly property var phoneRect: dock.lampGeometry.phone_rect || [root.monX, root.monY, 48, 48]
+    // The phone preview opens from the dock's next free slot (no phone tile is drawn).
+    readonly property var phoneRect: dock.lampGeometry.phone_rect || dock.lampGeometry.minimized_slot || [root.monX, root.monY, 48, 48]
 
     property bool showDrawer: shellState.drawerOpen && (!shellState.drawerScreen || shellState.drawerScreen === screen.name)
     property bool paneDrawer: theme.drawerFullPane   // drawer target size: full pane vs fraction
@@ -222,11 +229,111 @@ QS.Scope {
         next.osk[outputName] = !!on
         dockState = next
         stateFile.setText(JSON.stringify(next, null, 1) + "\n")
-        if (root.mobile) return
-        if (on) {
-            oskUnfoldTimer.restart()
-        } else {
-            QS.Quickshell.execDetached(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0", "SetVisible", "b", "false"])
+    }
+    // The text-field keyboard closes through Config (it holds the dismissal); the dock's own toggle is per output.
+    function closeOrToggleKeyboard() {
+        if (root.fieldKeyboard) root.fieldKeyboardClosed()
+        else root.setOskWanted(!root.oskWanted)
+    }
+    // Controller presses mios-inputd routed to the keyboard (OskBridge.control): only the dock whose keyboard is open
+    // takes them. Held directions and Backspace repeat with [desktop.dock.osk].nav_repeat_ms; a release or closing
+    // stops them. Nothing here sends arrow keys to the window behind the keyboard.
+    property string oskHeld: ""
+    function oskStep(name) {
+        if (name === "backspace") mobileKeys.backspace()
+        else mobileKeys.navigate(name)
+    }
+    Timer {
+        id: oskRepeater
+        repeat: true
+        onTriggered: {
+            if (!dock.keyboardOpen || !root.oskHeld) { stop(); root.oskHeld = ""; return }
+            root.oskStep(root.oskHeld)
+            interval = DockConfig.oskRepeat[1]
+        }
+    }
+    onKeyboardShownChanged: {
+        if (!keyboardShown) { oskRepeater.stop(); oskHeld = "" }
+        if (keyboardShown && root.fieldKeyboard) oskLiftLater.restart()
+        else if (!keyboardShown && root.oskLifts.length) root.oskQuery("restore")
+    }
+    // ---- a floating window under the open keyboard -------------------------------------------------------------------
+    // Tiled windows reflow with the dock's zone; a floating one does not (PS5 canary 2026-12-21: the bottom of a floating
+    // password box sat behind the keyboard). When the text-field keyboard opens, or another field takes it, the focused
+    // floating window on this output is lifted so its bottom clears the keyboard (and shortened only if it cannot fit
+    // under the top bar). When the keyboard closes, each lifted window goes back, unless it was moved or resized since.
+    property var oskLifts: []          // [{address, from: [x, y, w, h], to: [x, y, w, h]}]
+    Timer { id: oskLiftLater; interval: 200; onTriggered: if (dock.keyboardOpen && root.fieldKeyboard) root.oskQuery("lift") }
+    Connections {
+        target: root.oskBridge
+        function onActiveChanged() { if (root.oskBridge.active && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
+    }
+    Process {
+        id: oskWindows
+        property string purpose: ""
+        stdout: StdioCollector { onStreamFinished: root.oskOnWindows(text, oskWindows.purpose) }
+    }
+    function oskQuery(purpose) {
+        if (oskWindows.running || root.viewportHeight > 0) return
+        oskWindows.purpose = purpose
+        // The lift reads the monitors too: HyprlandMonitor.lastIpcObject carried no `reserved` on the PS5, so the window
+        // went up behind the top bar (y 0 instead of 44).
+        oskWindows.command = purpose === "lift"
+            ? ["sh", "-c", "printf '{\"window\":'; hyprctl -j activewindow; printf ',\"monitors\":'; hyprctl -j monitors; printf '}'"]
+            : ["hyprctl", "-j", "clients"]
+        oskWindows.running = true
+    }
+    function oskPlace(address, r) {
+        const w = "window = \"address:" + address + "\""
+        Hyprland.dispatch("hl.dsp.window.resize({x = " + r[2] + ", y = " + r[3] + ", exact = true, " + w + "})")
+        Hyprland.dispatch("hl.dsp.window.move({x = " + r[0] + ", y = " + r[1] + ", " + w + "})")
+    }
+    function oskOnWindows(text, purpose) {
+        let data = null
+        try { data = JSON.parse(text) } catch (e) { return }
+        if (purpose === "lift") {
+            const w = data && data.window
+            const mon = root.hyprMonitor
+            if (!w || !w.address || !w.floating || w.fullscreen || !mon || w.monitor !== mon.id) return
+            if (!Array.isArray(w.at) || !Array.isArray(w.size)) return
+            const m = (Array.isArray(data.monitors) ? data.monitors : []).find(x => x.id === mon.id)
+            if (!m || !Array.isArray(m.reserved)) return   // never guess the top bar's rows
+            const top = root.monY + (m.reserved[1] || 0)
+            const bottom = root.monY + root.screen.height - dock.reserveExpectedNow()
+            if (w.at[1] + w.size[1] <= bottom || bottom <= top) return
+            const h = Math.min(w.size[1], bottom - top)
+            const to = [w.at[0], Math.max(top, bottom - h), w.size[0], h]
+            root.oskLifts = root.oskLifts.filter(l => l.address !== w.address)
+                .concat([{ address: w.address, from: [w.at[0], w.at[1], w.size[0], w.size[1]], to: to }])
+            root.oskPlace(w.address, to)
+        } else if (purpose === "restore") {
+            const clients = Array.isArray(data) ? data : []
+            for (const l of root.oskLifts) {
+                const c = clients.find(x => x.address === l.address)
+                if (!c || !c.floating || !Array.isArray(c.at) || !Array.isArray(c.size)) continue
+                const near = (a, b) => Math.abs(a - b) <= 2
+                if (near(c.at[0], l.to[0]) && near(c.at[1], l.to[1]) && near(c.size[0], l.to[2]) && near(c.size[1], l.to[3]))
+                    root.oskPlace(l.address, l.from)
+            }
+            root.oskLifts = []
+        }
+    }
+    Connections {
+        target: root.oskBridge
+        function onControl(name, pressed) {
+            if (!dock.keyboardOpen) return
+            if (!pressed) {
+                if (name === root.oskHeld) { oskRepeater.stop(); root.oskHeld = "" }
+                return
+            }
+            if (["up", "down", "left", "right", "backspace"].indexOf(name) >= 0) {
+                root.oskStep(name)
+                root.oskHeld = name
+                oskRepeater.interval = DockConfig.oskRepeat[0]
+                oskRepeater.restart()
+            } else if (name === "activate") mobileKeys.activateFocused()
+            else if (name === "space") mobileKeys.character(" ", "space")
+            else if (name === "close") root.closeOrToggleKeyboard()
         }
     }
     FileView {
@@ -237,27 +344,8 @@ QS.Scope {
         preload: true
         onLoaded: { try { root.dockState = JSON.parse(text()) || ({}) } catch (e) { root.dockState = ({}) } }
     }
-    Timer {
-        id: oskUnfoldTimer
-        interval: 350
-        repeat: false
-        onTriggered: {
-            QS.Quickshell.execDetached(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0", "SetVisible", "b", "true"])
-        }
-    }
-    // The keyboard runs only while the dock is expanded with the toggle on, placed by `mios-gen dock osk` inside the
-    // panel: the dock's width, osk height_px tall, its bottom edge on the dock bar. Collapsing the dock stops it.
-    Process {
-        id: oskProc
-        running: !root.mobile && DockConfig.oskEnabled && root.oskWanted && dock.expanded && dock.drawerProgress >= 1
-        command: [DockConfig.backend, "dock", "osk",
-                  "--width", String(Math.max(1, Math.round(dock.width || 800))),
-                  "--height", String(Math.max(1, Math.round((DockConfig.oskHeight || 220) * (dock.ui || 1)))),
-                  "--bottom", String(Math.max(0, Math.round(((Glass.gap || 8) + (theme.dockHeight || 56)) * (dock.ui || 1))))]
-            .concat(QS.Quickshell.env("MIOS_DOCK_OSK_PRIVATE_BUS") === "1" ? ["--private-bus"] : [])
-            .concat(["--force-show"])   // the toggle is on: shown, not waiting for a text field
-        onStarted: oskUnfoldTimer.restart()
-    }
+    // The dock's keyboard is the MiOS glass keyboard (VirtualKeyboard, KeyboardLayout.qml): one keyboard for the dock
+    // toggle, mobile outputs and a focused text field, with the same layout and glass as the Portal Android app's.
     function openAppMenu(entry, item) {
         const pt = item.mapToItem(null, item.width / 2, 0)
         const winLeft = Math.round((dock.screen.width - dock.width) / 2)
@@ -290,13 +378,27 @@ QS.Scope {
         // Android replaces the output on each fullscreen change. Its workspace and
         // toplevel records can lag the output. The dock owns the keyboard irrespective
         // of client focus, and on multi-output seats only the active output gets keys.
-        readonly property bool keyboardSeat: root.mobile && DockConfig.oskEnabled && !root.fullscreen
+        // The text-field keyboard also comes out over a fullscreen window (Kabu, PS5 trial 2026-12-21): the dock shows on
+        // its overlay layer, reserves nothing there (the fullscreen window keeps its size) and hides again on close.
+        // The mobile toggle keyboard still yields to fullscreen.
+        readonly property bool keyboardSeat: ((root.mobile && !root.fullscreen) || root.fieldKeyboard) && DockConfig.oskEnabled
                 && (QS.Quickshell.screens.length === 1
                     || (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name === root.outputName))
-        readonly property int keyboardHeight: keyboardSeat && root.oskWanted
+        readonly property bool keyboardOpen: keyboardSeat && ((root.mobile && root.oskWanted) || root.fieldKeyboard)
+        readonly property int keyboardHeight: keyboardOpen
                 ? Math.max(0, Math.min(DockConfig.oskHeight + theme.dockHeight,
                     Math.floor((screenH - theme.topHeight - theme.dockHeight - 4 * Glass.gap) * (screenW > screenH ? 0.6 : 0.5)))) : 0
         readonly property real compactHeight: theme.dockHeight + keyboardHeight
+        // The keyboard slides out of the bar (and back) over [desktop.dock].expand_ms; the reserved zone takes the
+        // target height at once, so windows reflow once rather than every frame.
+        property real keyboardReveal: keyboardHeight
+        Behavior on keyboardReveal {
+            NumberAnimation { duration: DockConfig.expandMs; easing.type: Easing.OutCubic }
+        }
+        property int keyboardHeldHeight: 0
+        onKeyboardHeightChanged: if (keyboardHeight > 0) keyboardHeldHeight = keyboardHeight
+        readonly property real compactVisualHeight: theme.dockHeight + keyboardReveal
+        readonly property bool reserveNone: (root.autohide && !keyboardOpen) || !visible || root.fullscreen
         readonly property real tileWidth: {
             const usual = theme.dockHeight - Glass.gap
             if (!root.mobile) return usual
@@ -305,7 +407,10 @@ QS.Scope {
         }
         property int hoveredAppIndex: -1
         property int hoveredMinIndex: -1
-        readonly property real hoverMagScale: 1.15
+        // Hover grows the ICON only ([desktop.dock].hover_scale). The tile, its hit area and the rect published to
+        // DockLamp stay put: scaling the whole tile moved every icon rect on each hover, which re-published the lamp
+        // geometry and moved the preview's origin under the pointer.
+        readonly property real hoverMagScale: DockConfig.hoverScale
 
         readonly property var allMinimizedTiles: {
             const outName = root.screen ? root.screen.name : ""
@@ -368,25 +473,26 @@ QS.Scope {
         WlrLayershell.keyboardFocus: expanded && !expandedPanel.loginWindow ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         anchors.bottom: true
         margins.bottom: Math.round(Glass.gap * ui)
-        visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0)
+        visible: !reserveRebuild && ((root.revealed && (!root.fullscreen || root.fullscreenReveal)) || expanded || drawerProgress > 0
+                                     || keyboardReveal > 0)
         // Expanding keeps the bar's width ([desktop.dock].expand_min_width_px floor) and grows the panel upward from the
         // bar to DockConfig.expandedHeight (an SSOT fraction of the output, clamped, never past the top bar).
-        readonly property real barWidth: keyboardHeight > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
+        readonly property real barWidth: keyboardReveal > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
         readonly property real expandedWidth: Math.min(screenW - 2 * Glass.gap, Math.max(barWidth, DockConfig.expandMinWidth))
         readonly property real expandedHeight: DockConfig.expandedHeight(screenH, theme.topHeight + 4 * Glass.gap)
         implicitWidth: Math.round(ui * (barWidth + (expandedWidth - barWidth) * drawerProgress))
-        implicitHeight: Math.round(ui * (compactHeight + Math.max(0, expandedHeight - compactHeight) * drawerProgress))
-        // Windows sit above the dock; the drawer morph overlays them (the zone never grows, so nothing reflows).
-        // Auto-hide reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
+        implicitHeight: Math.round(ui * (compactVisualHeight + Math.max(0, expandedHeight - compactVisualHeight) * drawerProgress))
+        // Windows sit above the dock; the drawer morph overlays them (the drawer never grows the zone). The keyboard
+        // does: while it is open the zone covers it, auto-hide included, so tiled windows shrink above it.
+        // Auto-hide otherwise reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
         // EdgeReveal's reserved-rows guard re-asserts the zone (reserveNudge, reserveRebuild) when the compositor lost it.
-        exclusiveZone: zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)
-                       + (reserveNudge > 0 && !(root.autohide || !visible || root.fullscreen) ? reserveNudge : 0)
+        exclusiveZone: zoneFor(reserveNone, compactHeight, Glass.gap, ui) + (reserveNudge > 0 && !reserveNone ? reserveNudge : 0)
         function zoneFor(none, h, margin, scale) { return none ? 0 : Math.round((h + margin) * scale) }
         property int reserveNudge: 0
         property bool reserveRebuild: false
         // What the compositor then reserves on the bottom edge (the zone plus margins.bottom), from the current inputs.
         function reserveExpectedNow() {
-            const z = zoneFor(root.autohide || !visible || root.fullscreen, compactHeight, Glass.gap, ui)
+            const z = zoneFor(reserveNone, compactHeight, Glass.gap, ui)
             return z > 0 ? z + Math.round(Glass.gap * ui) : 0
         }
         function reserveDiag() {
@@ -404,7 +510,11 @@ QS.Scope {
 
         // ---- Magic-lamp geometry publication (contract (a): global layout coordinates) ------------------------------
         function buildTileDescriptors() {
+            // The same tiles, in the same order, as the Row draws (drawer, keyboard seat, apps, minimized windows): an
+            // undrawn tile here shifted every published icon rect by half a tile, so previews, menus and the minimize
+            // animation opened 28 px beside their icon.
             const list = [{ kind: "drawer", scale: 1 }]
+            if (dock.keyboardSeat) list.push({ kind: "keyboard", scale: 1 })
             const apps = dock.dockApps || []
             for (let i = 0; i < apps.length; i++) {
                 const e = apps[i]
@@ -427,7 +537,7 @@ QS.Scope {
                     app_id: appId,
                     desktop_id: desktopId,
                     classes: DockLamp.classesForEntry(e, extra),
-                    scale: dock.hoveredAppIndex === i ? dock.hoverMagScale : 1
+                    scale: 1
                 })
             }
             const mins = dock.minimizedTiles || []
@@ -437,10 +547,9 @@ QS.Scope {
                 list.push({
                     kind: "minimized",
                     address: m.address,
-                    scale: dock.hoveredMinIndex === j ? dock.hoverMagScale : 1
+                    scale: 1
                 })
             }
-            list.push({kind: "phone", scale: 1})
             return list
         }
 
@@ -536,8 +645,7 @@ QS.Scope {
         HyprlandFocusGrab {
             // The Portal sign-in prompt is its own surface: inside the grab, so focusing it keeps the drawer (its host) open.
             windows: expandedPanel.loginWindow ? [dock, expandedPanel.loginWindow] : [dock]
-            // While the nested keyboard is up its taps land on another client (stevia): they must not close the dock.
-            active: dock.expanded && dock.drawerProgress >= 1 && !oskProc.running
+            active: dock.expanded && dock.drawerProgress >= 1
             onCleared: root.shellState.drawerOpen = false
         }
 
@@ -584,10 +692,13 @@ QS.Scope {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: tiles.top
-                    height: dock.keyboardHeight
-                    visible: height > 0
+                    height: dock.keyboardHeldHeight
+                    visible: dock.keyboardReveal > 0
                     theme: dock.theme
                     targetInput: dock.expanded ? expandedPanel.keyboardTarget : null
+                    imBridge: root.oskBridge
+                    // The controller moves this highlight only through presses mios-inputd routed to the keyboard.
+                    navActive: dock.keyboardOpen && !!root.oskBridge && root.oskBridge.routed
                 }
 
                 Row {
@@ -631,11 +742,11 @@ QS.Scope {
                             text: "\u{f030c}"
                             font.family: dock.theme.fontFamily
                             font.pixelSize: Math.min(parent.width, dock.theme.appIcon)
-                            color: root.oskWanted ? dock.theme.cursor : dock.theme.fg
+                            color: dock.keyboardOpen ? dock.theme.cursor : dock.theme.fg
                         }
                         MouseArea {
                             anchors.fill: parent
-                            onClicked: root.setOskWanted(!root.oskWanted)
+                            onClicked: root.closeOrToggleKeyboard()
                         }
                     }
                     ModelProvision {
@@ -656,10 +767,6 @@ QS.Scope {
                             Accessible.name: modelData.name
                             width: dock.tileWidth
                             height: dock.theme.dockHeight
-                            scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
-                            Behavior on scale {
-                                NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
-                            }
                             GlassSurface {
                                 anchors.fill: parent
                                 anchors.topMargin: Glass.inset
@@ -675,6 +782,8 @@ QS.Scope {
                                 height: width
                                 source: QS.Quickshell.iconPath(modelData.icon, true)
                                 fillMode: Image.PreserveAspectFit
+                                scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
+                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
                             }
                             // Star badge on dock icon when starred/favourited
                             Text {
@@ -693,10 +802,15 @@ QS.Scope {
                                 anchors.bottom: parent.bottom
                                 anchors.bottomMargin: Glass.inset
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                width: Glass.gap + (appTile.allWindows.length > 1 ? Glass.inset : 0)
+                                // One quiet mark per state: focused = a long accent pill, open = a short pill (longer for
+                                // several windows), only minimized = a warning dot.
+                                width: appTile.running && appTile.running.activated ? 2 * Glass.gap
+                                     : appTile.running ? Glass.gap + (appTile.allWindows.length > 1 ? Glass.inset : 0)
+                                     : Glass.inset / 2
                                 height: Glass.inset / 2
                                 color: appTile.running && appTile.running.activated ? dock.theme.cursor
                                      : (appTile.running ? dock.theme.subtle : dock.theme.warning)
+                                Behavior on width { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
                             }
                             // Long-highlight (hover >= 400ms) live window preview timer
                             Timer {
@@ -759,9 +873,13 @@ QS.Scope {
                                 onContainsMouseChanged: {
                                     if (containsMouse) {
                                         dock.hoveredAppIndex = appTile.index
-                                        root.tilePreviewHold = true
+                                        // Only a tile that can show a preview holds one open: sliding onto an app with no
+                                        // window lets the previous app's preview close.
+                                        root.tilePreviewHold = appTile.allWindows.length > 0
                                         if (appTile.allWindows.length > 0 && !DockLamp.reorderMode && !dock.expanded) {
                                             hoverPreviewTimer.restart()
+                                        } else {
+                                            dockPopups.scheduleHidePreview()
                                         }
                                     } else {
                                         if (dock.hoveredAppIndex === appTile.index) dock.hoveredAppIndex = -1
@@ -858,10 +976,6 @@ QS.Scope {
                             readonly property var tileWindows: root.windowsForMinTile(modelData)
                             width: dock.tileWidth
                             height: dock.theme.dockHeight
-                            scale: minMouse.containsMouse ? dock.hoverMagScale : 1.0
-                            Behavior on scale {
-                                NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
-                            }
                             GlassSurface {
                                 anchors.fill: parent
                                 anchors.topMargin: Glass.inset
@@ -878,6 +992,8 @@ QS.Scope {
                                 width: Math.min(dock.tileWidth, dock.theme.appIcon)
                                 height: width
                                 opacity: 0.85
+                                scale: minMouse.containsMouse ? dock.hoverMagScale : 1.0
+                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
                                 source: minTile.iconSource
                                 fillMode: Image.PreserveAspectFit
                             }

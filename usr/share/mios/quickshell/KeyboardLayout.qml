@@ -10,6 +10,8 @@ Item {
     activeFocusOnTab: loginOnly
     property int cursorRow: 2
     property int cursorCol: 1
+    // A controller drives the highlight without keyboard focus (the text field keeps it): navigate()/activateFocused().
+    property bool navActive: false
     signal character(string value, string xkbKey)
     signal special(string xkbKey, string fallbackChar)
     signal backspace()
@@ -44,7 +46,7 @@ Item {
     readonly property var focusedButton: {
         void(symbolsActive)
         void(compact)
-        if (!activeFocus) return null
+        if (!activeFocus && !navActive) return null
         const btns = rowButtons(cursorRow)
         if (btns.length === 0) return null
         const c = Math.max(0, Math.min(cursorCol, btns.length - 1))
@@ -84,6 +86,21 @@ Item {
         }
         cursorRow = nextRowIdx
         cursorCol = bestIdx
+    }
+
+    // Controller navigation without focus: the edges hold (nothing leaves the keyboard), Left/Right wrap in a row.
+    function navigate(dir) {
+        const rows = visibleRows()
+        if (rows.length === 0) return
+        if (cursorRow >= rows.length) cursorRow = rows.length - 1
+        if (dir === "left") moveHorizontal(-1)
+        else if (dir === "right") moveHorizontal(1)
+        else if (dir === "up" && cursorRow > 0) moveVertical(-1)
+        else if (dir === "down" && cursorRow < rows.length - 1) moveVertical(1)
+    }
+    function activateFocused() {
+        const b = focusedButton
+        if (b) b.clicked()
     }
 
     Keys.onPressed: event => {
@@ -415,7 +432,7 @@ Item {
         property bool active: false
         property color accentColor: theme.accent
         property int heldCount: 0
-        readonly property bool keyFocused: keyboardRoot.activeFocus && keyboardRoot.focusedButton === btn
+        readonly property bool keyFocused: (keyboardRoot.activeFocus || keyboardRoot.navActive) && keyboardRoot.focusedButton === btn
         signal clicked()
 
         readonly property real baseWidth: {
