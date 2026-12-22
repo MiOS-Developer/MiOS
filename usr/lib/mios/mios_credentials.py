@@ -323,7 +323,7 @@ def bake_password_hash(env: dict | None = None) -> str:
 # code takes from that tier only [security.operator_tier] (mios_toml.operator_view).
 
 SURFACES = ("portal", "forge", "code_server", "ttyd", "owui", "shadow")
-KEY_SURFACES = ("ssh", "ssh_ca", "ssh_host_trust")  # public-key material, not a password
+KEY_SURFACES = ("ssh", "ssh_ca", "ssh_host_trust", "second_factor")  # keys and code apps, not the password
 RANDOM_OPT_IN = "__random__"          # explicit opt-in to a generated value (owui only)
 _RANDOM_OK = ("owui",)
 _SURFACE_ENV = {"forge": "MIOS_FORGE_ADMIN_PASSWORD", "owui": "MIOS_OWUI_ADMIN_PASSWORD",
@@ -1771,6 +1771,56 @@ def _apply_ssh_host_trust(data: dict, *, check: bool = False) -> str:
     return "changed" if entries else "changed (no mesh host trust)"
 
 
+# ------------------------------------------------------------------ second_factor (ADR-0033 D2)
+def _portal_sign_in(form: dict, timeout: float = 10, path: str = "/portal/sign-in/second-factor") -> str:
+    """One question to this machine's Portal over its root-only socket (mios-sign-in.socket): the first line of the
+    answer, or "" when the Portal does not answer."""
+    import http.client
+    import socket as _socket
+    import urllib.parse
+    import mios_sign_in  # noqa: PLC0415
+
+    class Unix(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+            self.sock.settimeout(timeout)
+            self.sock.connect(mios_sign_in.SOCKET)
+    try:
+        conn = Unix("localhost", timeout=timeout)
+        conn.request("POST", path, urllib.parse.urlencode(form),
+                     {"Content-Type": "application/x-www-form-urlencoded", "Accept": "text/plain"})
+        answer = conn.getresponse()
+        text = answer.read(65536).decode("utf-8", "replace")
+        return text.splitlines()[0] if answer.status == 200 and text else ""
+    except (OSError, http.client.HTTPException):
+        return ""
+
+
+def _apply_second_factor(data, *, check=False):
+    """ADR-0033 D2: one code app per person for all machines. The Portal copies the secrets from the shared login
+    database into its store (only it reads them there), then PAM's root-only code files are rendered from that store, as
+    `mios-credential sign-in render` does, without touching any PAM stack. A machine that cannot reach the database keeps
+    the codes it has. Never prints a secret. Nothing at all while [security.sign_in].mode is "off" (the vendor default)."""
+    import mios_sign_in  # noqa: PLC0415
+    try:
+        s = mios_sign_in.settings(data)
+    except mios_sign_in.SignInError as exc:
+        return f"failed ({exc})"
+    if s["mode"] == "off" or "totp" not in s["methods"]:
+        return "unchanged (no code factor: [security.sign_in].mode is off or totp is not a method)"
+    told = ""
+    if not check:
+        answer = _portal_sign_in({"sync": "1"})
+        if answer in ("", "unavailable"):
+            told = "; the login database does not answer: this machine keeps the code apps it has"
+        elif answer != "local" and not answer.startswith("synced "):
+            return f"failed (the Portal: {answer})"
+    changed = mios_sign_in.render_codes(s, "/", check=check)
+    if check:
+        return "drift" if changed else "unchanged"
+    return ("changed" if changed else "unchanged") + told
+
+
 _APPLY = {"portal": _apply_portal, "forge": _apply_forge, "code_server": _apply_code_server,
           "ttyd": _apply_ttyd, "owui": _apply_owui, "shadow": _apply_shadow}
 _RESTART_KEYS = {"portal": ("agent_pipe",), "code_server": ("code_server",),
@@ -2251,6 +2301,7 @@ def apply(surfaces, data: dict, *, check=False, verify=False, wait=False, bootst
             try:
                 state = (_apply_ssh_keys(data, taken, check=check) if surface == "ssh"
                          else _apply_ssh_ca(data, check=check) if surface == "ssh_ca"
+                         else _apply_second_factor(data, check=check) if surface == "second_factor"
                          else _apply_ssh_host_trust(data, check=check))
             except CredentialError as exc:
                 state = f"failed ({exc})"

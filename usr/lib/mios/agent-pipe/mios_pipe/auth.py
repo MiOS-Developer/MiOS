@@ -148,7 +148,7 @@ async def peercred_auth_mw(request, call_next):
 SIGN_IN_PATHS = frozenset({
     "/login", "/portal/login", "/portal/logout", "/portal/device", "/portal/devices", "/sw.js", "/portal/manifest.webmanifest",
     "/portal/icon.svg", "/portal/icon-192.png", "/portal/icon-512.png", "/portal/icon-maskable.svg",
-    "/portal/icon-monochrome.svg", "/portal/offline", "/portal/glass.css", "/portal/osk.js",
+    "/portal/icon-monochrome.svg", "/portal/offline", "/portal/glass.css", "/portal/osk.js", "/portal/second-step",
     "/.well-known/oauth-authorization-server", "/portal/register", "/portal/authorize", "/portal/token"})
 # Read-only counts a page of another machine's Portal (same tailnet, https) reads with the person's session here: the
 # Overview of every Portal shows every machine (portal_home.portal_home_stats, origin_allowed). Nothing else is.
@@ -621,10 +621,31 @@ async def tailnet_login(request):
     if not (rows and _may_use(rows[0], "portal")
             and await asyncio.to_thread(_password_ok, user, password, rows[0]["password_hash"])):
         return _refuse("incorrect password", 401) if wants_json else RedirectResponse("/login?e=1", status_code=303)
-    token = await _log_in(user, rows[0]["password_hash"], *await device(address), portal.PORTAL_SESSION_TTL)
+    where, addresses = await device(address)
+    # ADR-0033 D2: with [security.sign_in] listing "portal" and mode not "off", the password alone is not enough. A
+    # browser gets a second step; a program sends `code` with it. Mode "off" (the vendor default) asks the password alone.
+    from mios_pipe import approvals
+    need = approvals.portal_needs_second_factor()
+    if need is None:
+        return _refuse("temporarily_unavailable", 503) if wants_json else _page(
+            "<p>MiOS cannot check your sign-in: the sign-in settings of this machine do not load.</p>", 503)
+    if need and not wants_json:
+        step = await approvals.start_step(user, where, [_hash(address)])
+        if step is None:
+            return _page(NO_ANSWER, 503)
+        response = RedirectResponse("/portal/second-step", status_code=303)
+        response.set_cookie(own_cookie(request, approvals.STEP_COOKIE), step, max_age=approvals.STEP_S, httponly=True,
+                            samesite="strict", path="/portal/second-step", secure=request.scope["scheme"] == "https")
+        return response
+    if need and not await asyncio.to_thread(approvals.totp_ok, user, form.get("code", "")):
+        if need["mode"] == "on":
+            return _refuse("second_factor_required: send the code of your app as `code` with the password", 401)
+        approvals.log.warning("sign-in (dry run): this Portal sign-in of %s would have been refused: no right code", user)
+    token = await _log_in(user, rows[0]["password_hash"], where, addresses, portal.PORTAL_SESSION_TTL)
     if token is None:
         return _refuse("temporarily_unavailable", 503) if wants_json else _page(NO_ANSWER, 503)
     _ATTEMPTS.pop(address, None)
+    await approvals.connected(user, "portal", device=where)
     if wants_json:
         return JSONResponse({"token": token, "user": user, "expires_in": portal.PORTAL_SESSION_TTL},
                             headers={"Cache-Control": "no-store"})
@@ -848,3 +869,15 @@ async def oauth_token(request: Request) -> JSONResponse:
         return _refuse("temporarily_unavailable", 503) if made is None else _refuse("invalid_grant")
     return JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": int(made[0]["expires"] - now)},
                         headers={"Cache-Control": "no-store"})
+
+
+@signin_router.api_route("/portal/second-step", methods=["GET", "POST"])
+async def portal_second_step(request: Request) -> Response:
+    from mios_pipe import approvals
+    return await approvals.second_step(request)
+
+
+# ADR-0033 D3: approval requests, connection notices, codes. Mounted with the sign-in's own routes.
+from mios_pipe.approvals import approval_router  # noqa: E402
+
+signin_router.include_router(approval_router)

@@ -428,6 +428,8 @@ QS.ShellRoot {
     // Loaded by URL: a Quickshell built without polkit support then loses only this prompt, not the shell.
     // A desktop without a screen has no login session of its own: there it would take the questions of the one at the screen.
     QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("PolkitPrompt.qml") }
+    // ADR-0033 D3: sign-in approvals and connection notices (mios_pipe/approvals.py); hidden while [security.sign_in].mode is "off".
+    QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("ApprovalPrompt.qml") }
     // Accrued boot-diff review (`quickshell ipc call diffreview open`, the desktop side of `mios diff audit`). By URL:
     // a fault in the overlay then costs only the overlay. Not on a desktop without a screen: nobody is there to decide.
     QS.LazyLoader { activeAsync: QS.Quickshell.env("MIOS_NESTED_TARGET") !== "headless"; source: Qt.resolvedUrl("DiffReview.qml") }
