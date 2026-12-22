@@ -219,7 +219,6 @@ async fn a_failure_is_the_last_item_of_a_stream() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of sse, streaming, turn, agentreg, endpoints, lanes_resolver, vision and vision_context"]
 async fn members_are_live_text_models_once_each() {
     let app = App::for_test("[dispatch]\ncouncil_max = 2", &[]);
     let registry = app.part::<AgentRegistry>();
@@ -255,7 +254,6 @@ async fn members_are_live_text_models_once_each() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of sse, streaming, turn, agentreg, endpoints, lanes_resolver, vision and vision_context"]
 async fn every_member_is_closed_with_its_reason() {
     let app = mesh(
         &council_toml(0.5, 0.3, 0.0, 0.0),
@@ -282,7 +280,6 @@ async fn every_member_is_closed_with_its_reason() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of sse, streaming, turn, agentreg, endpoints, lanes_resolver, vision and vision_context"]
 async fn a_lane_that_talks_is_not_cut_off_but_a_silent_one_is() {
     let app = mesh(&council_toml(0.5, 0.1, 0.25, 5.0), &["talker", "silent"]).await;
     let (seen, took) = events(&app, false).await;
@@ -311,7 +308,6 @@ async fn a_lane_that_talks_is_not_cut_off_but_a_silent_one_is() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of sse, streaming, turn, agentreg, endpoints, lanes_resolver, vision and vision_context"]
 async fn nobody_waits_for_a_silent_lane_once_the_answer_is_there() {
     let app = mesh(&council_toml(10.0, 0.2, 0.0, 0.0), &["silent"]).await;
     let (seen, took) = events(&app, true).await;
@@ -367,7 +363,6 @@ fn joined(frames: &[Result<String, String>]) -> String {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of sse, streaming, turn, agentreg, endpoints, lanes_resolver, vision and vision_context"]
 async fn a_repeated_failed_call_gets_one_attempt_without_tools() {
     let text = (200, sse(&[json!({"content": "Hello friend!"})], "stop"));
     let (frames, asked) = answer(&[search("old"), text], failed_body()).await;
@@ -378,10 +373,8 @@ async fn a_repeated_failed_call_gets_one_attempt_without_tools() {
     );
     assert!(out.contains("repeated_tool_blocked") && out.ends_with("data: [DONE]\n\n"));
     assert_eq!(asked.len(), 2);
-    assert_eq!(
-        (&asked[1]["tools"], &asked[1]["tool_choice"]),
-        (&json!([]), &json!("none"))
-    );
+    // Fitting the request to the context drops both once no tool may be called.
+    assert!(asked[1].get("tools").is_none() && asked[1].get("tool_choice").is_none());
     assert!(asked[0].get("num_ctx").is_none() && asked[0]["parallel_tool_calls"] == false);
 
     let (frames, asked) = answer(&[search("old"), search("old")], failed_body()).await;
@@ -398,7 +391,6 @@ async fn a_repeated_failed_call_gets_one_attempt_without_tools() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of sse, streaming, turn, agentreg, endpoints, lanes_resolver, vision and vision_context"]
 async fn a_context_overflow_is_repaired_once_and_a_broken_stream_never_replayed() {
     let overflow = json!({"error": {"message":
         "request (25892 tokens) exceeds the available context size (24576 tokens)"}});

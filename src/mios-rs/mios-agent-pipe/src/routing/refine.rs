@@ -1278,6 +1278,9 @@ mod tests {
         let toml = [
             "[ports]
 agent_pipe = 8640
+llm_light = 8500
+llm_heavy = 8520
+hermes = 8720
 "
             .into(),
             verb("open_url", "write"),
