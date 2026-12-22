@@ -230,17 +230,21 @@ fn open(path: &Path, flags: i32, owner: u32) -> Outcome<(File, Metadata)> {
         .custom_flags(flags | libc::O_NOFOLLOW)
         .open(path)?;
     let info = file.metadata()?;
-    // Installed trees can be root:root 775: writable by the group root, which is root itself.
-    let others = if info.gid() == 0 { 0o002 } else { 0o022 };
     let right_kind = if flags & libc::O_DIRECTORY != 0 {
         info.is_dir()
     } else {
         info.is_file() && info.nlink() == 1
     };
-    if !right_kind || ![0, owner].contains(&info.uid()) || info.mode() & others != 0 {
+    if !right_kind || ![0, owner].contains(&info.uid()) || others_can_write(info.mode(), info.gid())
+    {
         return Err("fleet policy is not protected".into());
     }
     Ok((file, info))
+}
+
+/// Installed trees can be root:root 775: writable by the group root, which is root itself.
+fn others_can_write(mode: u32, group: u32) -> bool {
+    mode & if group == 0 { 0o002 } else { 0o022 } != 0
 }
 
 fn read_layer(dir: &File, name: &OsStr, owner: u32) -> Outcome<toml::Table> {
@@ -276,7 +280,11 @@ fn read_layer(dir: &File, name: &OsStr, owner: u32) -> Outcome<toml::Table> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{
+        fs,
+        os::unix::fs::{chown, symlink, PermissionsExt},
+        process::Command,
+    };
 
     const HOST: &str = "etc/mios/mios.toml";
     const VENDOR: &str = "usr/share/mios/mios.toml";
@@ -300,10 +308,14 @@ tailscale_tag = "tag:shared"
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
-        for at in path.ancestors().take_while(|at| *at != root) {
-            let mode = if at.is_dir() { 0o755 } else { 0o644 };
-            fs::set_permissions(at, PermissionsExt::from_mode(mode)).unwrap();
+        chmod(root, name, 0o644);
+        for dir in path.ancestors().skip(1).take_while(|d| *d != root) {
+            fs::set_permissions(dir, PermissionsExt::from_mode(0o755)).unwrap();
         }
+    }
+
+    fn chmod(root: &Path, name: &str, mode: u32) {
+        fs::set_permissions(root.join(name), PermissionsExt::from_mode(mode)).unwrap();
     }
 
     /// The approved tags, or the refusal's text.
@@ -316,114 +328,178 @@ tailscale_tag = "tag:shared"
     }
 
     #[test]
-    fn policy_comes_from_layered_files_only_root_can_change() {
+    fn later_layers_replace_earlier_ones() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(result(dir.path()), "trusted fleet policy is unavailable");
-        let all = "tag:mios-blade tag:mios-dev tag:mios-full";
-        let bad_tags = "invalid trusted fleet role tags";
-        // Each file joins the ones already there, or replaces the one of its name.
-        for (name, text, expected) in [
-            (VENDOR, POLICY, all),
+        let root = dir.path();
+        assert_eq!(result(root), "trusted fleet policy is unavailable");
+        put(root, VENDOR, POLICY);
+        assert_eq!(result(root), "tag:mios-blade tag:mios-dev tag:mios-full");
+        let hosts = |tag: &str| format!("[tailscale.services]\nhost_tags = [\"{tag}\"]\n");
+        put(root, "usr/lib/mios/mios.d/90.toml", &hosts("tag:mios-full"));
+        put(root, HOST, &hosts("tag:mios-dev"));
+        assert_eq!(result(root), "tag:mios-dev");
+        put(root, "etc/mios/mios.d/90.toml", &hosts("tag:mios-full"));
+        put(root, "etc/mios/mios.d/10.toml", &hosts("tag:mios-blade"));
+        put(root, "etc/mios/mios.d/99.txt", "junk =");
+        assert_eq!(result(root), "tag:mios-full");
+        let wider = "[tailscale.services]\ntag_owners = [\"autogroup:member\"]\n";
+        put(root, "etc/mios/mios.d/91.toml", wider);
+        assert_eq!(result(root), "");
+    }
+
+    #[test]
+    fn the_shipped_policy_trusts_the_mios_roles() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), VENDOR, &fs::read_to_string(shipped).unwrap());
+        let tags = "tag:mios-blade tag:mios-dev tag:mios-full";
+        assert_eq!(result(dir.path()), tags);
+    }
+
+    #[test]
+    fn the_environment_cannot_replace_a_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        put(
+            dir.path(),
+            "wider.toml",
+            &POLICY.replace("\"device\"", "\"dev\""),
+        );
+        let mut layers = Command::new(std::env::current_exe().unwrap());
+        for name in ["MIOS_VENDOR_TOML", "MIOS_HOST_TOML", "MIOS_USER_TOML"] {
+            layers.env(name, dir.path().join("wider.toml"));
+        }
+        let test = "shared::mios_fleet_peers::tests::later_layers_replace_earlier_ones";
+        let done = layers.args([test, "--exact"]).output().unwrap();
+        let text = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && text.contains("1 passed"), "{text}");
+    }
+
+    #[test]
+    fn a_directory_of_the_group_root_is_protected() {
+        assert!(!others_can_write(0o775, 0));
+        assert!(others_can_write(0o775, 1000));
+        assert!(others_can_write(0o777, 0));
+    }
+
+    #[test]
+    fn malformed_policy_is_refused_without_quoting_it() {
+        let role = "[[remote.sessions.roles]]\nid = \"dev\"\n";
+        for (host, expected) in [
             (
-                HOST,
-                r#"remote.sessions.roles = [{ id = "dev", tailscale_tags = ["tag:mios-dev"] }]"#,
+                format!("{role}tailscale_tags = [\"tag:mios-dev\"]"),
                 "tag:mios-dev",
             ),
+            (format!("{role}tailscale_tag = 0"), ""),
             (
-                HOST,
-                r#"remote.sessions.roles = [{ id = "dev", tailscale_tag = 0 }]"#,
-                "",
+                format!("{role}tailscale_tag = 1"),
+                "invalid trusted fleet role tags",
             ),
             (
-                HOST,
-                r#"remote.sessions.roles = [{ id = "dev", tailscale_tag = 1 }]"#,
-                bad_tags,
+                format!("{role}tailscale_tag = \"tag:a b\""),
+                "invalid trusted fleet role tags",
             ),
             (
-                HOST,
-                r#"remote.sessions.roles = [{ id = "dev", tailscale_tag = "tag:a b" }]"#,
-                bad_tags,
-            ),
-            (
-                HOST,
-                "remote.sessions.roles = [1]",
+                "[remote.sessions]\nroles = [1]".into(),
                 "invalid trusted fleet role",
             ),
-            (HOST, "tailscale = 1", "invalid trusted fleet policy tables"),
-            (HOST, "tailscale.services.tag_owners = []", ""),
             (
-                HOST,
-                r#"tailscale.services.tag_owners = ["autogroup:owner", "tag:x"]"#,
+                "tailscale = 1".into(),
+                "invalid trusted fleet policy tables",
+            ),
+            ("[tailscale.services]\ntag_owners = []".into(), ""),
+            (
+                "[tailscale.services]\ntag_owners = [\"autogroup:owner\", \"tag:x\"]".into(),
                 "",
             ),
             (
-                HOST,
-                "a = 1\npassword = hunter2",
+                "a = 1\npassword = hunter2".into(),
                 "fleet policy is not valid TOML at line 2",
-            ),
-            (HOST, "", all),
-            (
-                "usr/lib/mios/mios.d/90.toml",
-                r#"tailscale.services.host_tags = ["tag:mios-full"]"#,
-                "tag:mios-full",
-            ),
-            (
-                HOST,
-                r#"tailscale.services.host_tags = ["tag:mios-dev"]"#,
-                "tag:mios-dev",
-            ),
-            (
-                "etc/mios/mios.d/90.toml",
-                r#"tailscale.services.host_tags = ["tag:mios-full"]"#,
-                "tag:mios-full",
-            ),
-            (
-                "etc/mios/mios.d/10.toml",
-                r#"tailscale.services.host_tags = ["tag:mios-blade"]"#,
-                "tag:mios-full",
-            ),
-            ("etc/mios/mios.d/99.txt", "junk =", "tag:mios-full"),
-            (
-                "etc/mios/mios.d/91.toml",
-                r#"tailscale.services.tag_owners = ["autogroup:member"]"#,
-                "",
-            ),
-        ] {
-            put(dir.path(), name, text);
-            assert_eq!(result(dir.path()), expected, "{name}: {text}");
-        }
-
-        let unprotected = "fleet policy is not protected";
-        for (tamper, expected) in [
-            ("chmod 646 $V", unprotected),
-            ("chmod 757 usr", unprotected),
-            // Any group but root's: only root can give the file to group 1, others keep their own.
-            ("chgrp 1 $V; chmod 664 $V", unprotected),
-            // Only root can give a file away; another user has the group case above.
-            ("chown 1 $V || chmod 666 $V", unprotected),
-            ("mkfifo -m 644 x && mv -f x $V", unprotected),
-            ("ln $V x", unprotected),
-            ("mkdir -p etc/mios/mios.d/1.toml", unprotected),
-            (
-                "mv $V x && ln -s ../../../x $V",
-                "Too many levels of symbolic links (os error 40)",
-            ),
-            ("mv usr x && ln -s x usr", "Not a directory (os error 20)"),
-            (
-                r"head -c $MAX /dev/zero | tr '\0' '#' >> $V",
-                "fleet policy exceeds its limit",
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             put(dir.path(), VENDOR, POLICY);
-            let status = Command::new("sh")
-                .args(["-c", tamper])
-                .current_dir(dir.path())
-                .env("V", VENDOR)
-                .env("MAX", MAX_POLICY_BYTES.to_string())
-                .status();
-            assert!(status.unwrap().success(), "{tamper}");
-            assert_eq!(result(dir.path()), expected, "{tamper}");
+            put(dir.path(), HOST, &host);
+            assert_eq!(result(dir.path()), expected, "{host}");
+        }
+    }
+
+    #[test]
+    fn files_others_could_change_are_refused() {
+        type Tamper = fn(&Path);
+        let unprotected = "fleet policy is not protected";
+        let cases: [(Tamper, &str); 10] = [
+            (|root| chmod(root, VENDOR, 0o646), unprotected),
+            (|root| chmod(root, "usr", 0o757), unprotected),
+            (
+                |root| {
+                    // Any group but root's: group 1 when the test runs as root, else its own.
+                    let gid = fs::metadata(root.join(VENDOR)).unwrap().gid().max(1);
+                    chown(root.join(VENDOR), None, Some(gid)).unwrap();
+                    chmod(root, VENDOR, 0o664);
+                },
+                unprotected,
+            ),
+            (
+                |root| {
+                    // Only root can give a file away; another user has the group case above.
+                    if chown(root.join(VENDOR), Some(1), None).is_err() {
+                        chmod(root, VENDOR, 0o666);
+                    }
+                },
+                unprotected,
+            ),
+            (
+                |root| {
+                    let fifo = root.join("usr/share/mios/pipe");
+                    assert!(Command::new("mkfifo")
+                        .arg(&fifo)
+                        .status()
+                        .unwrap()
+                        .success());
+                    chmod(root, "usr/share/mios/pipe", 0o644);
+                    fs::rename(fifo, root.join(VENDOR)).unwrap();
+                },
+                unprotected,
+            ),
+            (
+                |root| fs::hard_link(root.join(VENDOR), root.join("x")).unwrap(),
+                unprotected,
+            ),
+            (
+                |root| fs::create_dir_all(root.join("etc/mios/mios.d/1.toml")).unwrap(),
+                unprotected,
+            ),
+            (
+                |root| {
+                    fs::rename(root.join(VENDOR), root.join("x")).unwrap();
+                    symlink(root.join("x"), root.join(VENDOR)).unwrap();
+                },
+                "Too many levels of symbolic links (os error 40)",
+            ),
+            (
+                |root| {
+                    fs::rename(root.join("usr"), root.join("x")).unwrap();
+                    symlink(root.join("x"), root.join("usr")).unwrap();
+                },
+                "Not a directory (os error 20)",
+            ),
+            (
+                |root| {
+                    let padding = "#".repeat(MAX_POLICY_BYTES as usize);
+                    put(root, HOST, &padding);
+                    put(root, VENDOR, &format!("{POLICY}{padding}"));
+                },
+                "fleet policy exceeds its limit",
+            ),
+        ];
+        for (index, (tamper, expected)) in cases.into_iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            put(dir.path(), VENDOR, POLICY);
+            tamper(dir.path());
+            assert_eq!(result(dir.path()), expected, "case {index}");
         }
     }
 
@@ -434,6 +510,14 @@ tailscale_tag = "tag:shared"
             (r#"{"UserID":7}"#, r#"{"UserID":"7","Tags":null}"#, true),
             (r#"{"UserID":7}"#, r#"{"UserID":8}"#, false),
             (r#"{"UserID":0}"#, r#"{"UserID":0}"#, false),
+            (r#"{"UserID":"0"}"#, r#"{"UserID":"0"}"#, false),
+            (r#"{"UserID":-1}"#, r#"{"UserID":-1}"#, false),
+            (r#"{"UserID":""}"#, r#"{"UserID":""}"#, false),
+            (
+                r#"{"UserID":"999999999999999999999"}"#,
+                r#"{"UserID":"999999999999999999999"}"#,
+                false,
+            ),
             (r#"{"UserID":true}"#, r#"{"UserID":true}"#, false),
             (r#"{"UserID":"+7"}"#, r#"{"UserID":7}"#, false),
             (r#"{"UserID":"07"}"#, r#"{"UserID":7}"#, false),
@@ -444,10 +528,21 @@ tailscale_tag = "tag:shared"
                 r#"{"UserID":8,"Tags":["tag:z","tag:b"]}"#,
                 true,
             ),
+            (
+                r#"{"UserID":0,"Tags":["tag:b"]}"#,
+                r#"{"UserID":0,"Tags":["tag:b"]}"#,
+                true,
+            ),
             (r#"{"UserID":7,"Tags":["tag:a"]}"#, r#"{"UserID":7}"#, false),
-            (r#"{"Tags":["tag:z"]}"#, r#"{"Tags":["tag:z"]}"#, false),
+            (r#"{"UserID":7}"#, r#"{"UserID":7,"Tags":["tag:a"]}"#, false),
+            (
+                r#"{"UserID":7,"Tags":["tag:z"]}"#,
+                r#"{"UserID":7,"Tags":["tag:z"]}"#,
+                false,
+            ),
             (r#"{"Tags":["tag:a",1]}"#, r#"{"Tags":["tag:a"]}"#, false),
             (r#"{"UserID":7,"Tags":{}}"#, r#"{"UserID":7}"#, false),
+            (r#"{"UserID":7,"Tags":""}"#, r#"{"UserID":7}"#, false),
         ] {
             let read = |text| Json::parse(text).unwrap();
             assert_eq!(

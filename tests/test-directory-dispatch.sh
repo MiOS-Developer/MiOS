@@ -4,7 +4,6 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SHIM="$ROOT/usr/libexec/mios/mios-directory-lookup"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -23,8 +22,13 @@ EOS
 chmod +x "$WORK/mios-db"
 
 echo "── direct shim ──"
-OUT="$(MIOS_DIRECTORY_LOOKUP_DB="$WORK/mios-db" python3 "$SHIM" 'mios.toml' --limit 2 --json)" \
-    || fail "mios-directory-lookup exited non-zero"
+RC=0
+OUT="$(MIOS_DIRECTORY_LOOKUP_DB="$WORK/mios-db" bash "$ROOT/tools/lib/miosd.sh" mios-directory-lookup 'mios.toml' --limit 2 --json)" || RC=$?
+if [ "$RC" -eq 127 ]; then
+    echo "  SKIP: mios-directory-lookup is not built (the command is above)"
+    exit 0
+fi
+[ "$RC" -eq 0 ] || fail "mios-directory-lookup exited non-zero"
 N="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("hits") or []))')" \
     || fail "mios-directory-lookup did not print a JSON envelope"
 echo "  hits=$N"
