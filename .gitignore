@@ -1542,3 +1542,7 @@ usr/share/mios/virtio/*.iso
 /usr/share/containers/systemd/mios.network
 /usr/share/containers/systemd/users/mios-ide.container
 /usr/share/containers/systemd/users/mios-sunshine.container
+
+# Read-only Open WebUI consolidation planner and SQLite inventory (counts only).
+!/tools/mios-owui-migration/
+!/tools/mios-owui-migration/*.py
