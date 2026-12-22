@@ -7,13 +7,13 @@ use super::{
     names::{GOAL_DISPATCH_PROTOCOL, SELF},
 };
 use crate::{arr, obj};
-use mios_runtime::support::{self, Finished, Json};
+use mios_runtime::support::{Finished, Json};
 use std::{
     collections::{BTreeSet, VecDeque},
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions, TryLockError},
     io::{BufRead, BufReader, Write},
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::mpsc::{sync_channel, Receiver, RecvTimeoutError},
@@ -39,6 +39,10 @@ macro_rules! say {
 }
 
 static NULL: Json = Json::Null;
+/// What Python's str.strip() removes.
+fn space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
 /// `row.get(key)`, where None is null.
 fn val<'a>(row: &'a Json, key: &str) -> &'a Json {
     row.get(key).unwrap_or(&NULL)
@@ -50,13 +54,23 @@ fn must<'a>(row: &'a Json, key: &str) -> Res<&'a Json> {
 fn filled<'a>(row: &'a Json, key: &str) -> Option<&'a str> {
     Some(row.s(key)).filter(|text| !text.is_empty())
 }
-/// What a receipt may say about a failure: a code or a kind, never its detail.
+/// What a receipt may say about a failure: a code or Python's name for its kind, never its detail.
 fn reason(error: &Fail) -> &str {
-    match error {
-        Fail::Blocked(code) => code,
-        Fail::Timeout(_) => "TimeoutExpired",
-        Fail::Other(kind) if matches("[A-Za-z]+Error", kind) => kind,
-        Fail::Other(_) => "OSError",
+    let detail = match error {
+        Fail::Blocked(code) => return code,
+        Fail::Timeout(_) => return "TimeoutExpired",
+        Fail::Other(kind) if matches("[A-Za-z]+Error", kind) => return kind,
+        Fail::Other(detail) => detail,
+    };
+    let errno = detail.rsplit_once("(os error ").map(|(_, rest)| rest);
+    match errno.and_then(|rest| rest.strip_suffix(')')) {
+        Some("1" | "13") => "PermissionError",
+        Some("2") => "FileNotFoundError",
+        Some("20") => "NotADirectoryError",
+        Some("21") => "IsADirectoryError",
+        Some("32") => "BrokenPipeError",
+        None if matches("(?s).* at line [0-9]+ column [0-9]+", detail) => "JSONDecodeError",
+        _ => "OSError",
     }
 }
 
@@ -166,7 +180,10 @@ fn sync_checkpoint(directory: &str, checkpoint: &str) -> Res<(&'static str, Stri
         dest = out(&["commit-tree", &tree, "-p", &old, "-p", &target, "-m", note])?;
     }
     // A disposable index: no stash, reset, branch switch or tracked checkpoint files.
-    let temp = tempfile::tempdir_in(&private)?;
+    let owner = fs::Permissions::from_mode(0o700);
+    let temp = tempfile::Builder::new()
+        .permissions(owner)
+        .tempdir_in(&private)?;
     let index = temp.path().join("index");
     fs::copy(private.join("index"), &index)?;
     let staging = |args: &[&str]| checked(git(path, Some(&index), args)?).map(|b| trimmed(&b));
@@ -266,7 +283,7 @@ fn directive(row: &Json, mail: &Json) -> Res<Option<(String, String, String)>> {
     let brief = message
         .s("message")
         .strip_prefix(&format!("/goal {task} "))
-        .map(str::trim)
+        .map(|brief| brief.trim_matches(space))
         .filter(|brief| {
             !brief.is_empty()
                 && (exact.is_some() || row.get("goal_message_id") != message.get("message_id"))
@@ -292,6 +309,8 @@ struct PaneServer<'a> {
     row: Json,
     ledger: &'a Ledger,
     seq: i64,
+    /// How long a request may stay unanswered, whatever else the server says meanwhile.
+    patience: Duration,
     thread: Option<String>,
     reviewer: Json,
     handoff_capable: bool,
@@ -337,6 +356,7 @@ impl<'a> PaneServer<'a> {
             row,
             ledger,
             seq: 0,
+            patience: Duration::from_secs(90),
             reviewer: Json::Null,
             handoff_capable: false,
             attached: false,
@@ -432,9 +452,12 @@ impl<'a> PaneServer<'a> {
     fn rpc(&mut self, method: &str, params: Json) -> Res<Json> {
         self.seq += 1;
         self.send(&obj! { "method" => method, "id" => self.seq, "params" => params })?;
-        let end = Instant::now() + Duration::from_secs(90);
+        let end = Instant::now() + self.patience;
         loop {
             let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return blocked("headless_server_timeout");
+            }
             let mut message = match self.events.recv_timeout(left) {
                 Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => return blocked("headless_server_timeout"),
@@ -466,7 +489,8 @@ impl<'a> PaneServer<'a> {
         if let Some(content) = result.take("structuredContent").filter(Json::truthy) {
             return Ok(content);
         }
-        let first = result.list("content").first().ok_or("KeyError")?;
+        must(&result, "content")?;
+        let first = result.list("content").first().ok_or("IndexError")?;
         Json::parse(first.s("text")).map_err(|_| "JSONDecodeError".into())
     }
 
@@ -894,7 +918,7 @@ impl<'a> PaneServer<'a> {
         let task = task.as_str().unwrap_or("");
         say!("Relay connected · {task}");
         if !resumed {
-            let brief = fs::read_to_string(BRIEF).map_err(|_| "FileNotFoundError")?;
+            let brief = fs::read_to_string(BRIEF)?;
             self.turn(&worker_prompt(&self.row, &brief))?;
         }
         if !resumed || val(&self.row, "initialize_goal").truthy() {
@@ -1081,8 +1105,8 @@ impl<'a> PaneServer<'a> {
         drop(self.child.stdin.take());
         for stop in [false, true] {
             if stop {
-                let pid = self.child.id().to_string();
-                support::run(&["kill", "-TERM", &pid], None, Some(Duration::from_secs(5)))?;
+                // SAFETY: kill has no memory preconditions, and the PID is ours until it is waited for.
+                unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
             }
             let end = Instant::now() + Duration::from_secs(10);
             while Instant::now() < end {
@@ -1103,7 +1127,8 @@ fn cadence() -> Res<Duration> {
             return blocked("worker_launch_disabled");
         }
     }
-    let seconds = need(&data, "mcp.tmux.workspace.dispatch.poll_s")?.number();
+    let seconds = data.at("mcp.tmux.workspace.dispatch.poll_s");
+    let seconds = seconds.ok_or("KeyError")?.number();
     Duration::try_from_secs_f64(seconds.unwrap_or(-1.0)).map_err(|_| "ValueError".into())
 }
 
@@ -1268,6 +1293,8 @@ mod tests {
             arr!["a", "new", "implement"]
         );
         assert_eq!(goal(&row, &[later]), Json::Null);
+        let odd = message("a", "/goal new \u{1c} do it \u{1f}\n");
+        assert_eq!(goal(&row, &[odd]), arr!["a", "new", "do it"]);
         assert_eq!(goal(&row, &[first.clone(), first]), Json::Null);
     }
 
@@ -1413,6 +1440,35 @@ mod tests {
         let row = row.with(&obj! { "worktree" => "/other" });
         let (_, last) = drive(temp.path(), &ledger, row, |_, _| Json::Null);
         assert_eq!(last.s("blocker"), "headless_resume_mismatch");
+    }
+
+    #[test]
+    fn a_request_ends_at_its_deadline_even_with_messages_waiting() {
+        let temp = tempfile::tempdir().unwrap();
+        let (ledger, row) = receipt(temp.path());
+        let child = Command::new("sh")
+            .args(["-c", r#"echo '{"id":1,"result":{}}'; exec cat >/dev/null"#])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pane = PaneServer::new(child, row, &ledger).unwrap();
+        pane.patience = Duration::ZERO;
+        std::thread::sleep(Duration::from_millis(300));
+        let answer = pane.rpc("initialize", obj! {});
+        pane.close().unwrap();
+        assert_eq!(answer, blocked("headless_server_timeout"));
+    }
+
+    #[test]
+    fn a_failure_is_named_without_its_detail() {
+        let missing = Fail::from(fs::read("/nonexistent/secret").unwrap_err());
+        assert_eq!(reason(&missing), "FileNotFoundError");
+        let denied = Fail::from(std::io::Error::from_raw_os_error(13));
+        assert_eq!(reason(&denied), "PermissionError");
+        let json = Fail::from(Json::parse("{\"token\"").unwrap_err());
+        assert_eq!(reason(&json), "JSONDecodeError");
+        assert_eq!(reason(&"/home/x is odd".into()), "OSError");
     }
 
     /// A repository whose published main is one commit past a detached worker's checkpoint.
