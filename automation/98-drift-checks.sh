@@ -1428,7 +1428,7 @@ check_etc_duplicates() {
 }
 
 check_drift_build_catalog() {
-    if _native_check mios-gate drift-build-catalog
+    if _native_check miosd check_drift_build_catalog
     then
         echo "[98-drift-checks]   DB->/ctx materialize round-trip is lossless for build catalog"
     else

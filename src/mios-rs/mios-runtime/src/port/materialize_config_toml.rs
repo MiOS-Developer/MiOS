@@ -1,11 +1,12 @@
 // AI-hint: Writes mios.toml from the configuration tables of the MiOS database: to stdout, as an atomic replacement of a file (--output), or as a comparison with one (--check).
 // AI-related: usr/libexec/mios/materialize-config-toml.py, usr/libexec/mios/seed-db-config.py, usr/share/mios/postgres/schema-init.sql
+use super::{check_template_registry::Query, seed_db_config::Log};
 use crate::{
     shared::mios_db_login,
     support::{at, float_repr, Outcome},
 };
 use mios_resolver::{layers, merge, names::canonical_name, palette, ports};
-use postgres::{types::ToSql, Client, IsolationLevel, NoTls, Row, Transaction};
+use postgres::{Client, IsolationLevel, NoTls};
 use regex::{Captures, Regex};
 use serde_json::{json, Map, Value};
 use std::{
@@ -22,7 +23,7 @@ use std::{
 
 pub const TOOLS: &[crate::Tool] = &[("materialize-config-toml.py", main)];
 
-type Table = Map<String, Value>;
+pub type Table = Map<String, Value>;
 
 const USAGE: &str = "usage: materialize-config-toml.py [-h] [--layer LAYER] [--merged]
                                   [--output PATH | --check PATH]
@@ -232,9 +233,11 @@ fn as_json(config: toml::Value) -> Outcome<Table> {
     Ok(serde_json::from_value(serde_json::to_value(config)?)?)
 }
 
+type Vendor = (Vec<String>, Table);
+
 /// The shipped file and its fragments, with the names of its tables by their first header, which can be
 /// that of a sub-table (the parser would put such a table where its own header is).
-fn vendor() -> Outcome<(Vec<String>, Table)> {
+fn vendor() -> Outcome<Vendor> {
     let (file, fragments, ..) = layers::resolve_tier_dirs(None);
     let mut paths = vec![file];
     paths.extend(layers::fragments(&fragments));
@@ -422,56 +425,57 @@ fn verb_from_base(row: Table, base: &Table, defaults: &Table) -> Table {
     out
 }
 
-/// The rows of one table; None when it cannot be read and `strict` is off. Each such read has its own
-/// savepoint, so that a refused table does not end the transaction for the ones after it.
-fn query(
-    tx: &mut Transaction,
+/// The rows of one table by column name; None when it cannot be read and `strict` is off.
+fn read_rows(
+    query: Query,
     strict: bool,
+    read: impl Fn(Option<String>) -> Outcome<Value>,
     sql: &str,
-    values: &[&(dyn ToSql + Sync)],
-) -> Outcome<Option<Vec<Row>>> {
-    if strict {
-        return Ok(Some(tx.query(sql, values)?));
-    }
-    let mut attempt = tx.transaction()?;
-    match attempt.query(sql, values) {
-        Ok(rows) => {
-            attempt.commit()?;
-            Ok(Some(rows))
+) -> Outcome<Option<Vec<Table>>> {
+    let texts = match query(sql) {
+        Err(error) if !strict => {
+            eprintln!("{LOG} WARNING: Could not read a table: {}", reason(&*error));
+            return Ok(None);
         }
-        Err(error) => {
-            eprintln!("{LOG} WARNING: Could not read a table: {}", reason(&error));
-            Ok(None)
-        }
-    }
+        texts => texts?,
+    };
+    let rows = texts
+        .into_iter()
+        .map(|text| match read(Some(text))? {
+            Value::Object(row) => Ok(row),
+            _ => Err("a row is not an object".into()),
+        })
+        .collect::<Outcome<_>>()?;
+    Ok(Some(rows))
+}
+
+/// The text of a column that holds a name.
+fn name_in(row: &Table, column: &str) -> Outcome<String> {
+    let text = row.get(column).and_then(Value::as_str);
+    Ok(text.ok_or_else(|| format!("{column} is null"))?.to_owned())
 }
 
 /// A text column that is neither NULL nor empty.
-fn filled(row: &Row, column: usize) -> Outcome<Option<String>> {
-    let text: Option<String> = row.try_get(column)?;
-    Ok(text.filter(|text| !text.is_empty()))
+fn filled(row: &Table, column: &str) -> Option<String> {
+    let text = row.get(column).and_then(Value::as_str);
+    text.filter(|text| !text.is_empty()).map(str::to_owned)
 }
 
 /// The mios.toml document held by the database. config_kv carries every table as written, lowest layer
 /// first; `verb`, `domain_verb` and `package_set` are the authority for what they hold and go over it.
 /// With `vendor`, what the database lacks comes from that file and an unreadable table is skipped;
 /// without it, only the database is read and any failure is an error.
-fn from_database(
-    tx: &mut Transaction,
-    layer: Option<i64>,
-    vendor: Option<Table>,
-) -> Outcome<Table> {
+pub fn from_database(query: Query, layer: Option<i64>, vendor: Option<Table>) -> Outcome<Table> {
     let strict = vendor.is_none();
     let vendor = vendor.unwrap_or_default();
     let (mut config, mut written, mut defaults) = (Table::new(), Table::new(), Table::new());
     let read = json_reader()?;
-    let of_layer = "WHERE $1::bigint IS NULL OR layer = $1";
-    let sql = format!(
-        "SELECT scope, key, value::text FROM config_kv {of_layer} ORDER BY layer, scope, key"
-    );
-    for row in tx.query(&sql, &[&layer])? {
-        let (scope, key): (String, String) = (row.try_get(0)?, row.try_get(1)?);
-        let value = read(row.try_get(2)?)?;
+    let of_layer = layer.map_or_else(String::new, |rank| format!("WHERE layer = {rank} "));
+    let sql =
+        format!("SELECT scope, key, value FROM config_kv {of_layer}ORDER BY layer, scope, key");
+    for mut row in read_rows(query, true, &read, &sql)?.unwrap_or_default() {
+        let (scope, key) = (name_in(&row, "scope")?, name_in(&row, "key")?);
+        let value = row.remove("value").unwrap_or_default();
         if scope != "verbs" {
             overlay(table(&mut config, &scope), key, value);
         } else if key != "_defaults" {
@@ -487,18 +491,17 @@ fn from_database(
         Some(Value::Object(packages)) => packages,
         _ => Table::new(),
     };
-    let sql = format!("SELECT name, pkgs, enable, base_image_ref FROM package_set {of_layer} ORDER BY layer, name");
-    for row in query(tx, strict, &sql, &[&layer])?.unwrap_or_default() {
-        let name: String = row.try_get(0)?;
-        let pkgs = decode(
-            row.try_get::<_, Option<Value>>(1)?.unwrap_or_default(),
-            &read,
-        );
+    let sql = format!(
+        "SELECT name, pkgs, enable, base_image_ref FROM package_set {of_layer}ORDER BY layer, name"
+    );
+    for mut row in read_rows(query, strict, &read, &sql)?.unwrap_or_default() {
+        let name = name_in(&row, "name")?;
+        let pkgs = decode(row.remove("pkgs").unwrap_or_default(), &read);
         let pkgs = Some(pkgs).filter(Value::is_array).unwrap_or(json!([]));
         let was_written = packages.get(&name).is_some_and(Value::is_object);
         let entry = table(&mut packages, &name);
         // The seeder records an absent `enable` as true, so that is no reason to add the key.
-        if let Some(enable) = row.try_get::<_, Option<bool>>(2)? {
+        if let Some(enable) = row.get("enable").and_then(Value::as_bool) {
             if !enable || !was_written || entry.contains_key("enable") {
                 entry.insert("enable".into(), enable.into());
             }
@@ -510,7 +513,7 @@ fn from_database(
         } else if !entry.contains_key("sections") {
             entry.insert("sections".into(), DEV_OVERLAY_SECTIONS.split(' ').collect());
         }
-        if let Some(image) = filled(&row, 3)? {
+        if let Some(image) = filled(&row, "base_image_ref") {
             entry.insert("base_image_ref".into(), image.into());
         } else if entry.get("base_image_ref").is_some_and(truthy) {
             entry.remove("base_image_ref");
@@ -539,14 +542,14 @@ fn from_database(
 
     // domain_verb decides which domains there are and what they hold; the written table keeps the order.
     let sql = "SELECT domain, description, verb_name FROM domain_verb ORDER BY domain, description, verb_name";
-    if let Some(rows) = query(tx, strict, sql, &[])? {
+    if let Some(rows) = read_rows(query, strict, &read, sql)? {
         let mut found: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
         for row in rows {
-            let (desc, verbs) = found.entry(row.try_get(0)?).or_default();
-            if let Some(text) = filled(&row, 1)? {
+            let (desc, verbs) = found.entry(name_in(&row, "domain")?).or_default();
+            if let Some(text) = filled(&row, "description") {
                 *desc = text;
             }
-            verbs.insert(row.try_get(2)?);
+            verbs.insert(name_in(&row, "verb_name")?);
         }
         let written = config.get("routing").and_then(|r| r.get("domains"));
         let mut written = written
@@ -576,16 +579,15 @@ fn from_database(
     }
 
     // The verb table decides which verbs exist and what its columns hold.
-    let sql = "SELECT name, jsonb_build_object('sig', coalesce(sig, ''), 'desc', coalesce(desc_default, ''),
-            'tier', tier, 'permission', permission, 'cmd', cmd, 'params', params, 'section', section,
-            'examples', examples, 'model_name', model_name, 'hidden', coalesce(hidden, false),
-            'aliases', aliases, 'conflict_group', conflict_group,
-            'parallel_limit', coalesce(parallel_limit, 0), 'max_result_chars', coalesce(max_result_chars, 0))::text
-        FROM verb ORDER BY name";
+    let sql =
+        "SELECT name, coalesce(sig, '') AS sig, coalesce(desc_default, '') AS \"desc\", tier, \
+         permission, cmd, params, section, examples, model_name, coalesce(hidden, false) AS hidden, \
+         aliases, conflict_group, coalesce(parallel_limit, 0) AS parallel_limit, \
+         coalesce(max_result_chars, 0) AS max_result_chars FROM verb ORDER BY name";
     let mut verbs = Table::new();
-    for row in query(tx, strict, sql, &[])?.unwrap_or_default() {
-        let name: String = row.try_get(0)?;
-        let mut columns: Table = serde_json::from_value(read(row.try_get(1)?)?)?;
+    for mut columns in read_rows(query, strict, &read, sql)?.unwrap_or_default() {
+        let name = name_in(&columns, "name")?;
+        columns.remove("name");
         for key in ["params", "examples", "aliases"] {
             if let Some(value) = columns.get_mut(key) {
                 *value = decode(value.take(), &read);
@@ -734,11 +736,20 @@ fn write_atomic(path: &Path, text: &str) -> Outcome<bool> {
 }
 
 /// Replace `path` with the database content, or only compare them.
-fn apply(tx: &mut Transaction, layer: Option<i64>, path: &Path, replace: bool) -> Outcome<i32> {
+pub fn apply(
+    query: Query,
+    layer: Option<i64>,
+    path: &Path,
+    replace: bool,
+    log: Log,
+) -> Outcome<i32> {
     let shown = path.display();
-    let mut config = from_database(tx, layer, None)?;
+    let mut config = from_database(query, layer, None)?;
     if config.is_empty() {
-        eprintln!("{LOG} ERROR: the database holds no configuration; {shown} left untouched");
+        log(
+            "ERROR",
+            &format!("the database holds no configuration; {shown} left untouched"),
+        );
         return Ok(FAILED);
     }
     let previous = match fs::read_to_string(path) {
@@ -749,8 +760,9 @@ fn apply(tx: &mut Transaction, layer: Option<i64>, path: &Path, replace: bool) -
     if let Some(previous) = &previous {
         let kept = carry_secrets(&mut config, previous)?;
         if kept > 0 {
-            eprintln!(
-                "{LOG} INFO: {kept} credential(s) kept from {shown} (never stored in the database)"
+            log(
+                "INFO",
+                &format!("{kept} credential(s) kept from {shown} (never stored in the database)"),
             );
         }
     }
@@ -763,34 +775,41 @@ fn apply(tx: &mut Transaction, layer: Option<i64>, path: &Path, replace: bool) -
     if replace {
         if write_atomic(path, &text)? {
             let tables = parsed.len();
-            eprintln!(
-                "{LOG} INFO: {shown} replaced atomically from the database ({tables} tables)"
+            log(
+                "INFO",
+                &format!("{shown} replaced atomically from the database ({tables} tables)"),
             );
         } else {
-            eprintln!("{LOG} INFO: {shown} already matches the database; not rewritten");
+            log(
+                "INFO",
+                &format!("{shown} already matches the database; not rewritten"),
+            );
         }
         return Ok(0);
     }
     let Some(previous) = previous else {
-        eprintln!("{LOG} ERROR: drift: {shown} does not exist");
+        log("ERROR", &format!("drift: {shown} does not exist"));
         return Ok(FAILED);
     };
     let found = differences(&previous, &parsed);
     for (at, in_file, in_database) in found.iter().take(50) {
-        eprintln!("{LOG} ERROR: drift: {at} (file {in_file} -> database {in_database})");
+        log(
+            "ERROR",
+            &format!("drift: {at} (file {in_file} -> database {in_database})"),
+        );
     }
     if found.is_empty() {
-        eprintln!("{LOG} INFO: {shown} matches the database");
+        log("INFO", &format!("{shown} matches the database"));
         return Ok(0);
     }
     let count = found.len();
-    eprintln!("{LOG} ERROR: {shown} differs from the database at {count} path(s); run with --output to re-materialize");
+    log("ERROR", &format!("{shown} differs from the database at {count} path(s); run with --output to re-materialize"));
     Ok(FAILED)
 }
 
-fn project(tx: &mut Transaction, layer: Option<i64>) -> Outcome<String> {
-    let (order, shipped) = vendor()?;
-    let mut config = from_database(tx, layer, Some(shipped))?;
+/// The document as text, its gaps filled from the shipped file.
+pub fn project(query: Query, layer: Option<i64>, (order, shipped): Vendor) -> Outcome<String> {
+    let mut config = from_database(query, layer, Some(shipped))?;
     config.values_mut().for_each(drop_nulls);
     Ok(emit(&config, &order)? + "\n")
 }
@@ -888,9 +907,23 @@ fn main(args: &[String]) -> i32 {
         let mut tx = read
             .isolation_level(IsolationLevel::RepeatableRead)
             .start()?;
+        // Each read has its own savepoint, so that a refused table does not end the transaction for the
+        // ones after it.
+        let mut query = |sql: &str| -> Outcome<Vec<String>> {
+            let mut attempt = tx.transaction()?;
+            let sql = format!("SELECT row_to_json(r)::text FROM ({sql}) r");
+            let rows = attempt.query(&sql, &[])?;
+            let rows = rows
+                .iter()
+                .map(|row| row.try_get(0))
+                .collect::<Result<_, _>>()?;
+            attempt.commit()?;
+            Ok(rows)
+        };
+        let mut log = |level: &str, text: &str| eprintln!("{LOG} {level}: {text}");
         match &target {
-            Some(path) => apply(&mut tx, layer, Path::new(path), replace),
-            None => Ok(say(&project(&mut tx, layer)?)),
+            Some(path) => apply(&mut query, layer, Path::new(path), replace, &mut log),
+            None => Ok(say(&project(&mut query, layer, vendor()?)?)),
         }
     });
     let error = match done {
