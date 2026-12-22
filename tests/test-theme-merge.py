@@ -16,9 +16,9 @@ from settings_page import fields  # noqa: E402
 MIOSD = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "lib", "miosd.sh"))
 
 
-def theme_render(args, env):
-    """Run mios-theme-render from the built miosd; skip when there is no build."""
-    res = subprocess.run([MIOSD, "mios-theme-render", *args], env=env, capture_output=True, text=True)
+def run_tool(tool, args, env):
+    """Run a tool from the built miosd; skip when there is no build."""
+    res = subprocess.run([MIOSD, tool, *args], env=env, capture_output=True, text=True)
     if res.returncode == 127:
         raise unittest.SkipTest(res.stderr.strip())
     return res
@@ -42,12 +42,12 @@ class TestThemeMerge(unittest.TestCase):
 
         self.vendor_d = os.path.join(self.root, "usr/lib/mios/mios.d")
         self.host_d = os.path.join(self.root, "etc/mios/mios.d")
-        self.dotfiles_render = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "mios-dotfiles-render")
-        )
 
         # mios-theme-render hands its dotfiles verbs to the engine under MIOS_TOML_ROOT.
-        os.symlink(self.dotfiles_render, os.path.join(self.root, "usr/libexec/mios/mios-dotfiles-render"))
+        engine = os.path.join(self.root, "usr/libexec/mios/mios-dotfiles-render")
+        with open(engine, "w", encoding="utf-8") as f:
+            f.write(f'#!/bin/sh\nexec "{MIOSD}" mios-dotfiles-render "$@"\n')
+        os.chmod(engine, 0o755)
 
         self.write_vendor_toml({
             "meta": {"mios_version": "0.3.0"},
@@ -74,11 +74,9 @@ class TestThemeMerge(unittest.TestCase):
             env["MIOS_USER_TOML"] = user_toml
         else:
             env["MIOS_USER_TOML"] = os.path.join(self.root, "etc/mios/mios-user-none.toml")
-        repo_lib = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "usr", "lib", "mios"))
-        env["PYTHONPATH"] = repo_lib + os.pathsep + env.get("PYTHONPATH", "")
         return env
 
-    # The [theme] keys every dotfiles render reads (mios-dotfiles-render _resolved_for: the bg_alpha token from
+    # The [theme] keys every dotfiles render reads (the bg_alpha token from
     # opacity / acrylic). The vendor SSOT always carries them; a fixture SSOT without them is not one the renderer
     # can be handed, so each fixture gets them unless the test brings its own [theme].
     RENDER_THEME = {"opacity": 100, "acrylic": False}
@@ -112,7 +110,7 @@ class TestThemeMerge(unittest.TestCase):
                     f.write("\n")
 
     def run_cmd(self, args, user_toml=None):
-        return theme_render(args, self.get_env(user_toml))
+        return run_tool("mios-theme-render", args, self.get_env(user_toml))
 
     def test_unknown_kind_aborts(self):
         self.write_vendor_toml({
@@ -336,8 +334,7 @@ class TestThemeMerge(unittest.TestCase):
             f.write(f'[colors]\naccent = "{accent}"\n')
 
     def _render_accent(self, expected_path):
-        res = subprocess.run([sys.executable, self.dotfiles_render, "render", "frag-surface"],
-                             env=self.get_env(), capture_output=True, text=True)
+        res = run_tool("mios-dotfiles-render", ["render", "frag-surface"], self.get_env())
         self.assertEqual(res.returncode, 0, res.stderr)
         with open(expected_path, "r", encoding="utf-8") as f:
             return json.load(f).get("accent")
@@ -365,8 +362,7 @@ class TestThemeMerge(unittest.TestCase):
         env = self.get_env()
         for k in ("MIOS_TOML_ROOT", "MIOS_VENDOR_TOML", "MIOS_VENDOR_TOML_D"):
             env.pop(k)
-        res = subprocess.run([sys.executable, self.dotfiles_render, "render", "frag-surface"],
-                             env=env, capture_output=True, text=True)
+        res = run_tool("mios-dotfiles-render", ["render", "frag-surface"], env)
         self.assertEqual(res.returncode, 0, res.stderr)
         with open(expected, "r", encoding="utf-8") as f:
             self.assertEqual(json.load(f).get("accent"), "#AB12CD",
@@ -378,7 +374,6 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 sys.path.insert(0, os.path.join(REPO, "usr/lib/mios"))
 import mios_toml  # noqa: E402
 
-RENDER = os.path.join(REPO, "usr/libexec/mios/mios-dotfiles-render")
 CASES = os.path.join(REPO, "usr/share/mios/theme/fixtures/edge/padding-cases.tsv")
 EDGE_SURFACES = ["code-server-terminal", "gtk4-edge", "windows-terminal", "fastfetch"]
 
@@ -415,15 +410,13 @@ class _TempRoot:
             "MIOS_HOST_TOML_D": os.path.join(self.root, "host-absent.d"),
             "MIOS_USER_TOML": self.user_toml if user_text is not None else os.path.join(self.root, "user-absent.toml"),
             "MIOS_USER_TOML_D": os.path.join(self.root, "user-absent.d"),
-            "PYTHONPATH": os.path.join(REPO, "usr/lib/mios") + os.pathsep + os.environ.get("PYTHONPATH", ""),
         })
         if user_text is not None:
             _write(self.user_toml, user_text)
         return env
 
     def run(self, *args, user_text=None):
-        return subprocess.run([sys.executable, RENDER, *args], env=self.env(user_text),
-                              capture_output=True, text=True)
+        return run_tool("mios-dotfiles-render", args, self.env(user_text))
 
     def text(self, rel):
         return _read(os.path.join(self.root, rel))
@@ -480,17 +473,13 @@ class TestEdgeRender(unittest.TestCase):
         second = _TempRoot()
         self.addCleanup(second.close)
         results = []
-        for root, tz, locale, seed in (
-            (self.t, "UTC", "C", "1"),
-            (second, "Pacific/Honolulu", "C.UTF-8", "8675309"),
+        for root, tz, locale in (
+            (self.t, "UTC", "C"),
+            (second, "Pacific/Honolulu", "C.UTF-8"),
         ):
             env = root.env()
-            env.update(HOME=root.root, TZ=tz, LANG=locale, LC_ALL=locale, PYTHONHASHSEED=seed,
-                       MIOS_DB_AUTHORITATIVE="0", MIOS_RESOLVER_NATIVE="0")
-            rendered = subprocess.run(
-                [sys.executable, RENDER, "render", *targets], env=env,
-                capture_output=True, text=True, check=False,
-            )
+            env.update(HOME=root.root, TZ=tz, LANG=locale, LC_ALL=locale)
+            rendered = run_tool("mios-dotfiles-render", ["render", *targets], env)
             self.assertEqual(rendered.returncode, 0, rendered.stderr)
             artifacts = {}
             for surface, target in targets.items():
@@ -501,10 +490,7 @@ class TestEdgeRender(unittest.TestCase):
         self.assertEqual(results[0], results[1])
         with open(os.path.join(second.root, targets["btop"]), "ab") as artifact:
             artifact.write(b"\n# planted render drift\n")
-        checked = subprocess.run(
-            [sys.executable, RENDER, "check", "btop"], env=env,
-            capture_output=True, text=True, check=False,
-        )
+        checked = run_tool("mios-dotfiles-render", ["check", "btop"], env)
         self.assertEqual(checked.returncode, 1, checked.stderr)
         self.assertIn("btop: etc/btop/themes/mios.theme drifted", checked.stderr)
 
@@ -632,7 +618,7 @@ class TestEdgePolicy(unittest.TestCase):
 class TestGtkImport(unittest.TestCase):
     def test_import_line(self):
         with tempfile.TemporaryDirectory() as out:
-            res = theme_render(["--gtk", "--config-root", out], dict(os.environ, MIOS_TOML_ROOT=REPO))
+            res = run_tool("mios-theme-render", ["--gtk", "--config-root", out], dict(os.environ, MIOS_TOML_ROOT=REPO))
             self.assertEqual(res.returncode, 0, res.stderr)
             css = _read(os.path.join(out, "gtk-4.0/mios-colors.css"))
             self.assertEqual(css.splitlines()[1], '@import url("mios-edge.css");')

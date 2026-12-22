@@ -1,46 +1,31 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided controls for mios-k3s-tailscale-frontdoors -- the vendor SSOT keeps one publisher per svc: name and a disabled operator, an enabled operator renders the HelmChart, HA ProxyGroup and per-name Ingress/Service with no secret, and a name both operator-published and per-node served is refused.
-# AI-related: usr/libexec/mios/mios-k3s-tailscale-frontdoors, usr/share/mios/mios.toml, usr/libexec/mios/mios-tailscale-sync, usr/share/mios/k3s-manifests/generated/tailscale/README.md
-# AI-functions: load_projector, vendor_doc, enabled_doc, run_cli, TestVendorSsot, TestRender, TestOnePublisher, TestCli, TestCopiedTree
+# AI-hint: Two-sided controls for mios-k3s-tailscale-frontdoors -- the vendor SSOT keeps one publisher per svc: name and a disabled operator, an enabled operator writes the HelmChart, HA ProxyGroup and per-name Ingress with no secret, and a name both operator-published and per-node served is refused.
+# AI-related: usr/libexec/mios/mios-k3s-tailscale-frontdoors, tools/lib/miosd.sh, src/mios-rs/mios-runtime/src/port/mios_k3s_tailscale_frontdoors.rs, usr/share/mios/mios.toml, usr/libexec/mios/mios-tailscale-sync, usr/share/mios/k3s/generated/tailscale/README.md
+# AI-functions: vendor_doc, run_cli, owned, TestVendorSsot, TestCli, TestCopiedTree
 """WHEN a K-class service gets a svc:<name> front door THE SYSTEM SHALL publish it
 from the Tailscale Kubernetes operator's HA ProxyGroup, rendered from
 [k3s.tailscale_operator], and SHALL refuse a name that per-node `tailscale serve`
 ([tailscale.services.<name>].enabled) also publishes (ADR-0031 decision 4).
 
-Negative control: TestVendorSsot.test_one_publisher_per_name fails when a
-[k3s.tailscale_operator.services.<name>] is enabled while the same
-[tailscale.services.<name>] is enabled; on the base tree (no projector, no
-[k3s.tailscale_operator]) the whole module fails. All writes go to scratch dirs.
+The exact manifests and the refusal of each unsafe setting are unit-tested in
+mios_k3s_tailscale_frontdoors.rs. All writes go to scratch dirs.
 """
 
 from __future__ import annotations
 
-import copy
-import importlib.machinery
-import importlib.util
 import os
+import re
+import shutil
 import subprocess
-import sys
 import tempfile
 import tomllib
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-SCRIPT = os.path.join(HERE, "mios-k3s-tailscale-frontdoors")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+LAUNCHER = os.path.join(ROOT, "tools", "lib", "miosd.sh")
 VENDOR = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
-GENERATED = os.path.join(ROOT, "usr", "share", "mios", "k3s-manifests", "generated", "tailscale")
-
-
-def load_projector():
-    loader = importlib.machinery.SourceFileLoader("mios_k3s_tailscale_frontdoors", SCRIPT)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
-P = load_projector()
+GENERATED_REL = os.path.join("usr", "share", "mios", "k3s-manifests", "generated", "tailscale")
+PREFIX = "mios-tailscale-"
 
 
 def vendor_doc():
@@ -48,127 +33,45 @@ def vendor_doc():
         return tomllib.load(fh)
 
 
-def enabled_doc():
-    """The vendor SSOT with the operator on and open-webui moved from per-node serve to it."""
-    doc = copy.deepcopy(vendor_doc())
-    op = doc["k3s"]["tailscale_operator"]
-    op["enabled"] = True
-    op["services"]["open-webui"]["enabled"] = True
-    doc["tailscale"]["services"]["open-webui"]["enabled"] = False
-    return doc
+def run_cli(*args, **tiers):
+    """The tool with none of this host's MIOS_* settings but where its binary is."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
+    r = subprocess.run(["bash", LAUNCHER, "mios-k3s-tailscale-frontdoors", *args],
+                       env=env | tiers, capture_output=True, text=True)
+    if r.returncode == 127:  # no miosd is built; the message names the build command
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
 
 
-def run_cli(host_toml, *args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
-    env.update(
-        MIOS_VENDOR_TOML=VENDOR,
-        MIOS_VENDOR_TOML_D="/nonexistent",
-        MIOS_HOST_TOML=host_toml,
-        MIOS_HOST_TOML_D="/nonexistent",
-    )
-    return subprocess.run([sys.executable, SCRIPT, *args], env=env, capture_output=True, text=True)
+def owned(out):
+    """The manifests the tool wrote below `out`."""
+    names = os.listdir(out) if os.path.isdir(out) else []
+    return sorted(n for n in names if n.startswith(PREFIX) and n.endswith(".yaml"))
 
 
 class TestVendorSsot(unittest.TestCase):
-    def test_one_publisher_per_name(self):
-        self.assertEqual(P.check_one_publisher(vendor_doc()), [])
-
     def test_vendor_defaults(self):
         op = vendor_doc()["k3s"]["tailscale_operator"]
         self.assertIs(op["enabled"], False)
         self.assertEqual(op["replicas"], 2)
         self.assertEqual(op["tags"], ["tag:mios-blade"])
+        self.assertEqual(op["proxygroup"], "mios-frontdoor")
         self.assertRegex(op["version"], r"^[0-9]+\.[0-9]+\.[0-9]+$")
         self.assertTrue(op["oauth_secret_dir"].startswith("/"))
         for key in op:
             self.assertNotIn("secret", key.replace("oauth_secret_dir", ""), key)
 
+    def test_one_publisher_per_name_and_no_drift(self):
+        r = run_cli("--root", ROOT, "--check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_disabled_renders_nothing(self):
-        self.assertEqual(P.render(vendor_doc()), {})
-
-    def test_vendor_tree_has_no_drift(self):
-        self.assertEqual(P.drift(P.render(vendor_doc()), GENERATED), [])
-
-
-class TestRender(unittest.TestCase):
-    def setUp(self):
-        self.files = P.render(enabled_doc())
-
-    def test_files(self):
-        self.assertEqual(
-            sorted(self.files),
-            [
-                "mios-tailscale-operator.yaml",
-                "mios-tailscale-proxygroup.yaml",
-                "mios-tailscale-svc-open-webui.yaml",
-            ],
-        )
-
-    def test_helmchart_pins_chart_and_mounts_secret_path(self):
-        text = self.files["mios-tailscale-operator.yaml"]
-        self.assertIn("kind: HelmChart", text)
-        self.assertIn('version: "1.106.4"', text)
-        self.assertIn('path: "/etc/rancher/k3s/tailscale-operator-oauth"', text)
-        self.assertNotIn("clientSecret", text)
-        self.assertNotIn("tskey-", text)
-
-    def test_proxygroup_is_ha_ingress(self):
-        text = self.files["mios-tailscale-proxygroup.yaml"]
-        self.assertIn("kind: ProxyGroup", text)
-        self.assertIn("type: ingress", text)
-        self.assertIn("replicas: 2", text)
-        self.assertIn('- "tag:mios-blade"', text)
-
-    def test_ingress_names_the_svc_and_proxygroup(self):
-        text = self.files["mios-tailscale-svc-open-webui.yaml"]
-        self.assertIn("kind: Ingress", text)
-        self.assertIn('tailscale.com/proxy-group: "mios-frontdoor"', text)
-        self.assertIn('        - "open-webui"', text)
-        self.assertIn('name: "open-webui"', text)
-        self.assertIn(f"number: {vendor_doc()['ports']['open_webui']}", text)
-
-    def test_l3_service(self):
-        doc = enabled_doc()
-        entry = doc["k3s"]["tailscale_operator"]["services"]["open-webui"]
-        entry.update(kind="service", selector={"app.kubernetes.io/name": "open-webui"})
-        del entry["workload"]
-        text = P.render(doc)["mios-tailscale-svc-open-webui.yaml"]
-        self.assertIn("loadBalancerClass: tailscale", text)
-        self.assertIn('tailscale.com/hostname: "open-webui"', text)
-
-    def test_replicas_below_two_refused(self):
-        doc = enabled_doc()
-        doc["k3s"]["tailscale_operator"]["replicas"] = 1
-        with self.assertRaises(P.ConfigError):
-            P.render(doc)
-
-    def test_secret_key_refused(self):
-        doc = enabled_doc()
-        doc["k3s"]["tailscale_operator"]["client_secret"] = "x"
-        with self.assertRaises(P.ConfigError):
-            P.render(doc)
-
-
-class TestOnePublisher(unittest.TestCase):
-    def test_both_publishers_refused_even_with_operator_off(self):
-        doc = copy.deepcopy(vendor_doc())
-        doc["k3s"]["tailscale_operator"]["services"]["open-webui"]["enabled"] = True
-        errors = P.check_one_publisher(doc)
-        self.assertEqual(len(errors), 1)
-        self.assertIn("svc:open-webui", errors[0])
-        with self.assertRaises(P.ConfigError):
-            P.render(doc)
-
-    def test_name_outside_catalogue_refused(self):
-        doc = enabled_doc()
-        doc["k3s"]["tailscale_operator"]["services"]["not-a-name"] = {
-            "enabled": True,
-            "workload": "x",
-            "port": 80,
-        }
-        self.assertTrue(
-            any("not in the [tailscale.services]" in e for e in P.check_one_publisher(doc))
-        )
+        with tempfile.TemporaryDirectory() as out:
+            r = run_cli("--root", ROOT, "--out", out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(": 0 manifest(s) in ", r.stdout)
+            self.assertEqual(os.listdir(out), [])
 
 
 class TestCli(unittest.TestCase):
@@ -182,21 +85,22 @@ class TestCli(unittest.TestCase):
                     "[tailscale.services.open-webui]\nenabled = false\n"
                 )
             out = os.path.join(tmp, "out")
-            self.assertEqual(run_cli(host, "--check", "--out", out).returncode, 1)
-            r = run_cli(host, "--out", out)
+            tiers = dict(MIOS_VENDOR_TOML=VENDOR, MIOS_VENDOR_TOML_D="/nonexistent",
+                         MIOS_HOST_TOML=host, MIOS_HOST_TOML_D="/nonexistent")
+            self.assertEqual(run_cli("--check", "--out", out, **tiers).returncode, 1)
+            r = run_cli("--out", out, **tiers)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(len(os.listdir(out)), 3)
-            self.assertEqual(run_cli(host, "--check", "--out", out).returncode, 0)
+            self.assertEqual(run_cli("--check", "--out", out, **tiers).returncode, 0)
             with open(host, "w") as fh:
                 fh.write("[k3s.tailscale_operator.services.open-webui]\nenabled = true\n")
-            r = run_cli(host, "--out", out)
+            r = run_cli("--out", out, **tiers)
             self.assertEqual(r.returncode, 2)
             self.assertIn("one publisher per name", r.stderr)
 
 
 def _set_enabled(text, table, value):
     """`text` with the `enabled` key of [table] set; the table must hold exactly one."""
-    import re
     head = re.search(rf"(?m)^\[{re.escape(table)}\]\n", text)
     assert head, f"[{table}] is not in the SSOT"
     body_end = re.search(r"(?m)^\[", text[head.end():])
@@ -207,7 +111,7 @@ def _set_enabled(text, table, value):
 
 
 class TestCopiedTree(unittest.TestCase):
-    """task_3813: the publisher rules end to end, on a scratch copy of the tree's SSOT and
+    """The publisher rules end to end, on a scratch copy of the tree's SSOT and
     rendered workloads. Every name, tag, port and replica count is the vendor SSOT's."""
 
     def setUp(self):
@@ -217,68 +121,81 @@ class TestCopiedTree(unittest.TestCase):
         self.manifests = self.doc["k3s"]["manifests"]
         self.tmp = tempfile.TemporaryDirectory()
         self.root = self.tmp.name
-        import shutil
         for rel in ("usr/share/mios/k3s", self.manifests["output_dir"]):
             shutil.copytree(os.path.join(ROOT, rel), os.path.join(self.root, rel))
         self.toml = os.path.join(self.root, "usr", "share", "mios", "mios.toml")
         # the tree's alias for that folder, which an older mios-k3s.container hands to k3s
         alias = os.path.join("usr", "share", "mios", "k3s-manifests")
         os.symlink(os.readlink(os.path.join(ROOT, alias)), os.path.join(self.root, alias))
-        self.out = os.path.join(self.root, P.GENERATED_REL)
+        self.out = os.path.join(self.root, GENERATED_REL)
         self.edit()
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def edit(self, operator=False, record=False, serve=True, extra=""):
+    def edit(self, operator=False, record=False, serve=True):
         with open(VENDOR, encoding="utf-8") as fh:
             text = fh.read()
         text = _set_enabled(text, "k3s.tailscale_operator", operator)
         text = _set_enabled(text, f"k3s.tailscale_operator.services.{self.name}", record)
         text = _set_enabled(text, f"tailscale.services.{self.name}", serve)
         with open(self.toml, "w", encoding="utf-8") as fh:
-            fh.write(text + extra)
+            fh.write(text)
 
     def cli(self, *args):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
-        return subprocess.run([sys.executable, SCRIPT, "--root", self.root, *args], env=env, capture_output=True, text=True)
+        return run_cli("--root", self.root, *args)
 
     def test_vendor_default_renders_nothing(self):
         r = self.cli("--check")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(P._owned(self.out), [], "k3s applies every manifest it finds: the operator is off")
+        self.assertEqual(owned(self.out), [], "k3s applies every manifest it finds: the operator is off")
 
     def test_two_publishers_refused_naming_the_name(self):
-        self.edit(operator=True, record=True, serve=True)
-        r = self.cli()
-        self.assertEqual(r.returncode, 2)
-        self.assertIn(f"svc:{self.name}: more than one publisher", r.stderr)
-        self.assertEqual(P._owned(self.out), [])
+        for operator in (False, True):
+            with self.subTest(operator=operator):
+                self.edit(operator=operator, record=True, serve=True)
+                r = self.cli()
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(f"svc:{self.name}: more than one publisher", r.stderr)
+                self.assertEqual(r.stderr.count("svc:"), 1, r.stderr)
+                self.assertEqual(owned(self.out), [])
 
     def test_operator_takes_the_name_once_serve_is_off(self):
         self.edit(operator=True, record=True, serve=False)
         r = self.cli()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(P._owned(self.out), [f"{P.PREFIX}operator.yaml", f"{P.PREFIX}proxygroup.yaml",
-                                              f"{P.PREFIX}svc-{self.name}.yaml"])
-        read = lambda n: open(os.path.join(self.out, n), encoding="utf-8").read()
-        group = read(f"{P.PREFIX}proxygroup.yaml")
+        self.assertEqual(owned(self.out), [f"{PREFIX}operator.yaml", f"{PREFIX}proxygroup.yaml",
+                                           f"{PREFIX}svc-{self.name}.yaml"])
+
+        def read(name):
+            with open(os.path.join(self.out, name), encoding="utf-8") as fh:
+                return fh.read()
+
+        chart = read(f"{PREFIX}operator.yaml")
+        self.assertIn("kind: HelmChart", chart)
+        self.assertIn('version: "1.106.4"', chart)
+        self.assertIn('path: "/etc/rancher/k3s/tailscale-operator-oauth"', chart)
+        self.assertNotIn("clientSecret", chart)
+        self.assertNotIn("tskey-", chart)
+        group = read(f"{PREFIX}proxygroup.yaml")
         self.assertIn("kind: ProxyGroup", group)
+        self.assertIn("type: ingress", group)
         self.assertIn(f"replicas: {self.op['replicas']}", group)
         for tag in self.op["tags"]:
             self.assertIn(f'- "{tag}"', group)
-        door = read(f"{P.PREFIX}svc-{self.name}.yaml")
+        door = read(f"{PREFIX}svc-{self.name}.yaml")
         self.assertIn("kind: Ingress", door)
+        self.assertIn(f'        - "{self.name}"', door)
         self.assertIn(f'tailscale.com/proxy-group: "{self.op["proxygroup"]}"', door)
         self.assertIn(f'namespace: "{self.manifests["namespace"]}"', door, "the workload's namespace, stated once")
         self.assertIn(f'name: "{self.record["workload"]}"', door)
         self.assertIn(f"number: {self.doc['ports'][self.record['port_key']]}", door)
         self.assertEqual(self.cli("--check").returncode, 0)
-        with open(os.path.join(self.out, f"{P.PREFIX}proxygroup.yaml"), "a", encoding="utf-8") as fh:
+        with open(os.path.join(self.out, f"{PREFIX}proxygroup.yaml"), "a", encoding="utf-8") as fh:
             fh.write("# hand edit\n")
         r = self.cli("--check")
         self.assertEqual(r.returncode, 1, "a hand edit must fail the diff check")
-        self.assertIn(f"{P.PREFIX}proxygroup.yaml", r.stderr)
+        self.assertIn(f"{PREFIX}proxygroup.yaml", r.stderr)
 
     def test_name_without_a_rendered_workload_refused(self):
         self.edit(operator=True, record=True, serve=False)
@@ -286,7 +203,7 @@ class TestCopiedTree(unittest.TestCase):
         r = self.cli()
         self.assertEqual(r.returncode, 2)
         self.assertIn(f"svc:{self.name}: workload {self.record['workload']} has no rendered manifest", r.stderr)
-        self.assertEqual(P._owned(self.out), [])
+        self.assertEqual(owned(self.out), [])
 
     def test_record_in_another_namespace_refused_even_when_off(self):
         other = self.manifests["namespace"] + "-other"
@@ -301,7 +218,7 @@ class TestCopiedTree(unittest.TestCase):
         self.assertIn(f"[k3s.tailscale_operator.services.{self.name}].namespace is '{other}'", r.stderr)
 
     def test_projection_is_registered_and_synced(self):
-        rel = os.path.relpath(SCRIPT, ROOT)
+        rel = "usr/libexec/mios/mios-k3s-tailscale-frontdoors"
         rows = [s for s in self.doc["laws"]["projection_registry"]["surfaces"] if s["generator"] == rel]
         self.assertEqual([r["check"] for r in rows], ["check_tailnet_publishers"])
         steps = [s for s in self.doc["generation"]["sync"]["steps"]

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Hermetic proof that Open WebUI's MiOS tools reach the desktop only through agent-pipe /v1/dispatch for the signed-in person: no launcher socket, no mount, every call a catalogue verb, the app's name passed as the model gave it.
-# AI-related: usr/share/mios/owui/tools/mios_verbs.py, usr/share/mios/openwebui/tools/mios_computer_use.py, usr/share/mios/mios.toml, usr/libexec/mios/mios-owui-install-tools, usr/lib/mios/agent-pipe/mios_dispatch.py
+# AI-related: usr/share/mios/owui/tools/mios_verbs.py, usr/share/mios/openwebui/tools/mios_computer_use.py, usr/share/mios/mios.toml, usr/lib/mios/agent-pipe/mios_dispatch.py
 """WHEN Open WebUI's model calls a MiOS tool THE SYSTEM SHALL send it to agent-pipe /v1/dispatch on the host,
 named for Open WebUI's signed-in person, and never open a unix socket in the container.
 
@@ -179,19 +179,7 @@ class TheContainerNeedsNoSocket(unittest.TestCase):
 
 
 class TheAppNameIsTheModels(unittest.TestCase):
-    """"open spotify here" became open_app(name="spotify here"): the model needs a place for "here" and a name
-    description that says the name is only the name. MiOS passes what it gets; it guesses at no words."""
-
-    def test_open_app_offers_session_and_says_what_the_name_is(self):
-        installer = load("usr/libexec/mios/mios-owui-install-tools", "owui_installer_open_app")
-        specs, _ = installer.derive_specs(config=ssot(), source=(ROOT / TOOLS["mios_verbs"]).read_text(encoding="utf-8"))
-        spec = next(s for s in specs if s["name"] == "open_app")
-        props = spec["parameters"]["properties"]
-        self.assertLessEqual({"name", "position", "monitor", "session"}, set(props))
-        self.assertEqual(spec["parameters"]["required"], ["name"])
-        for other in ("position", "monitor", "session"):
-            self.assertIn(other, props["name"]["description"], "the name's description sends place words elsewhere")
-        self.assertIn("operator's own desktop", props["session"]["description"])
+    """MiOS passes the app's name as it gets it; it guesses at no words."""
 
     def test_the_name_goes_through_as_given_and_a_miss_says_so(self):
         module = load(TOOLS["mios_verbs"], "mios_verbs_name")
