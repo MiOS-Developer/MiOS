@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # AI-hint: Tests mios_callers: an account that is not allowed gets 401 from MiOS-MCP, the desktop control server and agent-pipe whatever it sends, an allowed one works, and a session stays with its account. The kernel lookup and the three servers are the real ones.
-# AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py
-# AI-functions: load, serve, TestOwner, TestWhoIsAllowed, TestServers
+# AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /tools/lib/miosd.sh, /usr/lib/mios/agent-pipe/server.py
+# AI-functions: load, serve, other_account, TestOwner, TestWhoIsAllowed, TestServers
 """WHEN a program of this machine calls a tool server THE SYSTEM SHALL serve it only if its account may use the tools."""
+import contextlib
+import ctypes
 import http.client
 import http.server
 import importlib.machinery
@@ -12,6 +14,7 @@ import json
 import os
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -80,6 +83,19 @@ def stranger(test, policy=POLICY):
                   mock.patch.object(callers, "_administrator", lambda _uid: False)):     # not the machine's own database
         patch.start()
         test.addCleanup(patch.stop)
+
+
+@contextlib.contextmanager
+def other_account(uid):
+    """The sockets this thread opens meanwhile belong to another account. Only root can do that."""
+    libc = ctypes.CDLL(None)
+    libc.setfsuid(uid)
+    try:
+        with socket.socket() as sock:
+            assert os.fstat(sock.fileno()).st_uid == uid
+        yield
+    finally:
+        libc.setfsuid(ME)
 
 
 class TestOwner(unittest.TestCase):
@@ -353,38 +369,64 @@ class TestServers(unittest.TestCase):
         return started
 
     def desktop_server(self):
-        started = {}
-        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
-            load("mios-computer-use-server").main()
-        return started
+        """The port of the real desktop control server, and the file its stub mios-computer-use notes each call in."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        tmp = Path(folder.name)
+        done, stub = tmp / "done", tmp / "mios-computer-use"
+        stub.write_text(f"#!/bin/sh\necho \"$*\" >> {done}\necho '{{\"ok\": true}}'\n")
+        stub.chmod(0o755)
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        env = {name: value for name, value in os.environ.items() if not name.startswith("MIOS_CU_")}
+        env.update(PATH=f"{tmp}:{env['PATH']}", MIOS_CU_SERVER_PORT=str(port), MIOS_VENDOR_TOML=str(ROOT / "usr/share/mios/mios.toml"))
+        for tier in ("HOST_TOML", "USER_TOML", "VENDOR_TOML_D", "HOST_TOML_D", "USER_TOML_D"):
+            env[f"MIOS_{tier}"] = str(tmp / "none")
+        with open(tmp / "log", "w") as log:
+            server = subprocess.Popen([ROOT / "tools/lib/miosd.sh", "mios-computer-use-server"], env=env, stdout=log, stderr=log)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        end = time.monotonic() + 30
+        while time.monotonic() < end and server.poll() is None:
+            try:
+                ask(port, "GET", "/health")
+                return port, done
+            except OSError:
+                time.sleep(0.05)
+        said = (tmp / "log").read_text().strip()
+        if server.poll() == 127:
+            self.skipTest(said)
+        self.fail(f"the desktop control server did not start: {said}")
 
     def port(self, started):
         return serve(self, started["app"], **{k: v for k, v in started["kwargs"].items() if k not in ("host", "port")})
 
+    def refuses_everything(self, name, port):
+        for path in ("/mcp", "/health", "/a2a", "/input/click"):
+            for method in METHODS:
+                for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
+                    self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
+
     def test_the_mcp_servers_refuse_an_account_that_is_not_allowed(self):
-        ports = {"control": self.port(self.mcp_server()), "desktop": self.port(self.desktop_server())}
+        port = self.port(self.mcp_server())
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        for name, port in ports.items():
-            self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, f"{name}: an allowed account")
+        self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, "an allowed account")
         stranger(self)
-        for name, port in ports.items():
-            for path in ("/mcp", "/health", "/a2a", "/input/click"):
-                for method in METHODS:
-                    for headers in ({}, FORGED, {"Mcp-Session-Id": "s1", "Accept": "text/event-stream"}):
-                        self.assertEqual(ask(port, method, path, "{}", **headers)[0], 401, (name, method, path, headers))
+        self.refuses_everything("control", port)
+
+    @unittest.skipIf(ME, "only root can call as another account; the Rust tests of mios_callers and mios_computer_use_server cover the refusal")
+    def test_the_desktop_server_refuses_an_account_that_is_not_allowed(self):
+        port, done = self.desktop_server()
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, "an allowed account")
+        with other_account(4242):
+            self.refuses_everything("desktop", port)
+        self.assertFalse(done.exists())
+        self.assertEqual(ask(port, "POST", "/mcp", body)[0], 200, "it is the account that is refused")
 
     def test_no_web_page_operates_the_desktop(self):
         """The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program."""
-        done, started = [], {}
-        server = load("mios-computer-use-server")
-
-        async def run(*args):
-            done.append(args)
-            return {"ok": True}
-        with mock.patch.object(uvicorn, "run", lambda app, **kwargs: started.update(app=app, kwargs=kwargs)):
-            server.main()
-        server._call_tool = server._run_json = run
-        port = self.port(started)
+        port, done = self.desktop_server()
         call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "cu.type", "arguments": {}}})
         requests = [("POST", "/input/type", '{"text": "x"}'), ("POST", "/window/focus", "{}"), ("POST", "/mcp", call),
                     ("GET", "/windows", None)]
@@ -394,11 +436,11 @@ class TestServers(unittest.TestCase):
                                "a broken address": {"Origin": "http://[x"}}.items():
             for method, path, body in requests:         # text/plain: a browser sends that without asking first
                 self.assertEqual(ask(port, method, path, body, Content_Type="text/plain", **headers)[0], 403, (label, path))
-        self.assertEqual(done, [])
+        self.assertFalse(done.exists())
         for headers in ({}, {"Host": f"localhost:{port}"}, {"Origin": "http://localhost:8200"}):
             for method, path, body in requests:
                 self.assertEqual(ask(port, method, path, body, **headers)[0], 200, (headers, path))
-        self.assertEqual(len(done), 12)
+        self.assertEqual(len(done.read_text().splitlines()), 12)
         loop = (ROOT / "usr/share/mios/windows/mios-oscontrol-server.ps1").read_text(encoding="utf-8-sig").split("while ($listener.IsListening)")[1]
         first = loop[:loop.index("elseif")]     # every request of the Windows desktop server asks this before anything else
         self.assertRegex(first, r"if \(\$ctx\.Request\.Headers\['Origin'\] -or \$ctx\.Request\.Headers\['Sec-Fetch-Site'\]\) \{\s+Write-JsonResponse \$ctx 403")

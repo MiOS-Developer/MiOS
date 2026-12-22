@@ -31,6 +31,10 @@ pub const OWNER_UID: u32 = 1000;
 pub const RECHECK: Duration = Duration::from_secs(2);
 /// How long an answer may take.
 pub const ANSWER: Duration = Duration::from_secs(2);
+/// [security.local_callers].portal_wait_s when unset.
+const PORTAL_WAIT: Duration = Duration::from_secs(6);
+/// A restarting Portal is asked again this often.
+const PORTAL_RETRY: Duration = Duration::from_millis(500);
 
 /// The account and the control group (0: unknown) that hold a socket.
 pub type Caller = (u32, u64);
@@ -222,6 +226,8 @@ struct Policy {
     group: String,
     /// The Portal to ask, once the machines share one login database.
     portal: Option<String>,
+    /// How long a restarting Portal gets before a new request is refused.
+    portal_wait: Duration,
 }
 
 /// The vendor and host files, which only root writes: every program can write to the database, and a service to its own
@@ -254,6 +260,10 @@ fn read_policy(data: &toml::Value) -> Outcome<Policy> {
         keep: names("accounts.keep")?,
         group: text("security.local_callers.group")?,
         portal: shared.then(|| format!("http://{host}:{port}")),
+        portal_wait: match at(data, "security.local_callers.portal_wait_s") {
+            Some(wait) => Duration::try_from_secs_f64(wait.clone().try_into()?)?,
+            None => PORTAL_WAIT,
+        },
     })
 }
 
@@ -304,14 +314,24 @@ fn in_group(name: &str, main_group: &str, group: &str) -> bool {
 }
 
 /// Whether the login database that all machines share has this person as an administrator. Only the Portal can ask it.
-fn ask_portal(portal: &str, uid: u32) -> Option<bool> {
+/// One that restarts does not listen for a few seconds, so it is asked again for `wait`; any answer of it is final.
+fn ask_portal(portal: &str, uid: u32, wait: Duration) -> Option<bool> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(ANSWER))
         .proxy(None) // a proxy from the environment has no say in this
         .build()
         .into();
     let url = format!("{portal}/portal/administrator?uid={uid}");
-    let text = agent.get(url).call().ok()?.body_mut().read_to_string();
+    let until = Instant::now() + wait;
+    let mut reply = loop {
+        match agent.get(&url).call() {
+            Ok(reply) => break reply,
+            Err(ureq::Error::StatusCode(_)) => return None,
+            Err(_) if Instant::now() + PORTAL_RETRY < until => std::thread::sleep(PORTAL_RETRY),
+            Err(_) => return None,
+        }
+    };
+    let text = reply.body_mut().read_to_string();
     let answer: serde_json::Value = serde_json::from_str(&text.ok()?).ok()?;
     answer.get("admin")?.as_bool()
 }
@@ -344,16 +364,25 @@ pub fn acts_for_people(uid: u32) -> Option<bool> {
 }
 
 /// None while whoever has to be asked does not answer.
-pub fn may_use_tools((uid, group): Caller) -> Option<bool> {
+pub fn may_use_tools(caller: Caller) -> Option<bool> {
+    allowed(caller, policy, |_| ANSWER)
+}
+
+fn allowed<'a>(
+    (uid, group): Caller,
+    policy: impl FnOnce() -> Option<&'a Policy>,
+    wait: fn(&Policy) -> Duration,
+) -> Option<bool> {
     // SAFETY: geteuid has no failure mode.
     let own = unsafe { libc::geteuid() };
     if uid == own && uid != 0 {
         return Some(true); // it can already do everything this process can
     }
-    judge(policy()?, (uid, group), own)
+    let policy = policy()?;
+    judge(policy, (uid, group), own, wait(policy))
 }
 
-fn judge(policy: &Policy, (uid, group): Caller, own: u32) -> Option<bool> {
+fn judge(policy: &Policy, (uid, group): Caller, own: u32, wait: Duration) -> Option<bool> {
     let forwarded = |unit: &String| {
         let slice = ["system.slice/", ""][usize::from(unit.contains('/'))];
         fs::metadata(format!("/sys/fs/cgroup/{slice}{unit}")).is_ok_and(|unit| unit.ino() == group)
@@ -377,7 +406,7 @@ fn judge(policy: &Policy, (uid, group): Caller, own: u32) -> Option<bool> {
     }
     match &policy.portal {
         _ if uid == OWNER_UID => Some(true),
-        Some(portal) => ask_portal(portal, uid),
+        Some(portal) => ask_portal(portal, uid, wait),
         None => {
             let program = std::env::var("MIOS_PG_QUERY_BIN");
             let shipped = "/usr/libexec/mios/mios-pg-query";
@@ -423,8 +452,17 @@ pub fn admit(
     caller: Option<Caller>,
     session: Option<&str>,
 ) -> Result<Option<String>, u16> {
+    admit_under(policy, seal, caller, session)
+}
+
+fn admit_under<'a>(
+    policy: impl FnOnce() -> Option<&'a Policy>,
+    seal: &Seal,
+    caller: Option<Caller>,
+    session: Option<&str>,
+) -> Result<Option<String>, u16> {
     let caller = caller.ok_or(401u16)?;
-    if !may_use_tools(caller).ok_or(503u16)? {
+    if !allowed(caller, policy, |policy| policy.portal_wait).ok_or(503u16)? {
         return Err(401);
     }
     let uid = caller.0.to_string();
@@ -437,10 +475,20 @@ pub fn admit(
 pub fn refusal(status: u16) -> &'static str {
     match status {
         404 => r#"{"error": "Session not found: start a new one"}"#,
-        503 => r#"{"error": "PostgreSQL does not answer, so nobody can be checked"}"#,
+        503 => unanswered(policy()),
         _ => {
             r#"{"error": "this account may not use the MiOS tools here: sign in to the MiOS Portal and use its address"}"#
         }
+    }
+}
+
+/// Names whom `judge` asks.
+fn unanswered(policy: Option<&Policy>) -> &'static str {
+    match policy.and_then(|policy| policy.portal.as_ref()) {
+        Some(_) => {
+            r#"{"error": "the MiOS Portal gives no answer (it may be restarting, or its database is down), so nobody can be checked: try again shortly"}"#
+        }
+        None => r#"{"error": "PostgreSQL does not answer, so nobody can be checked"}"#,
     }
 }
 
@@ -602,14 +650,14 @@ mod tests {
         let asking = format!("[ports]\nagent_pipe = {port}\n[shared_login.machines]\na = \"b\"\n");
         let shared = rules(&asking);
         let relay = fs::metadata("/sys/fs/cgroup").unwrap().ino();
-        let ask = |caller| judge(&shared, caller, u32::MAX);
+        let ask = |caller| judge(&shared, caller, u32::MAX, Duration::ZERO);
         assert_eq!(ask((0, relay)), Some(false));
         assert_eq!(ask((0, relay + 99)), Some(true));
         assert_eq!(ask((830, 0)), Some(true));
         assert_eq!(ask((2, 0)), Some(false), "a kept login");
         assert_eq!(ask((4242, 0)), Some(false), "no such account");
         assert_eq!(
-            judge(&shared, (4242, 0), 4242),
+            judge(&shared, (4242, 0), 4242, Duration::ZERO),
             Some(true),
             "this program's own account"
         );
@@ -622,7 +670,10 @@ mod tests {
                 group,
                 ..rules(&asking)
             };
-            assert_eq!(judge(&refused, (1, 0), u32::MAX), Some(false));
+            assert_eq!(
+                judge(&refused, (1, 0), u32::MAX, Duration::ZERO),
+                Some(false)
+            );
         }
         assert!(
             is_front_end(&shared, 0) && is_front_end(&shared, 830) && !is_front_end(&shared, 1)
@@ -641,6 +692,69 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(answers, [Some(true), Some(false), None]);
         assert_eq!(ask((1, 0)), None);
+    }
+
+    #[test]
+    fn a_request_is_admitted_refused_or_waits_by_its_account() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let shared = rules(&format!(
+            "portal_wait_s = 3\n[ports]\nagent_pipe = {port}\n[shared_login.machines]\na = \"b\"\n"
+        ));
+        let seal = Seal::new().unwrap();
+        let sealed = seal.close("s1", &["830"]);
+        let ask = |uid, session| admit_under(|| Some(&shared), &seal, Some((uid, 0)), session);
+        assert_eq!(ask(830, None), Ok(None));
+        assert_eq!(ask(830, Some(&sealed)), Ok(Some("s1".into())));
+        assert_eq!(ask(830, Some("s1")), Err(404));
+        for uid in [2, 4242] {
+            for session in [None, Some("s1"), Some(sealed.as_str())] {
+                assert_eq!(ask(uid, session), Err(401), "{uid} {session:?}");
+            }
+        }
+        let began = Instant::now();
+        assert_eq!(ask(1, None), Err(503));
+        assert!(began.elapsed() > ANSWER, "not the wait of a re-check");
+        let unread = admit_under(|| None, &seal, Some((4242, 0)), None);
+        assert_eq!(unread, Err(503));
+    }
+
+    #[test]
+    fn a_restarting_portal_is_waited_for_and_named() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let here = closed.local_addr().unwrap();
+        drop(closed);
+        let shared = |extra: &str| {
+            let machines = "[shared_login.machines]\na = \"b\"\n";
+            rules(&format!(
+                "{extra}[ports]\nagent_pipe = {}\n{machines}",
+                here.port()
+            ))
+        };
+        let policy = shared("portal_wait_s = 4\n");
+        assert_eq!(policy.portal_wait, Duration::from_secs(4));
+        assert_eq!(shared("").portal_wait, PORTAL_WAIT);
+        let ask = |wait| judge(&policy, (1, 0), u32::MAX, wait);
+        let began = Instant::now();
+        assert_eq!(ask(Duration::ZERO), None);
+        assert!(began.elapsed() < Duration::from_millis(500), "it waited");
+        let portal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            let portal = tiny_http::Server::http(here).unwrap();
+            let request = portal.recv().unwrap();
+            let answer = tiny_http::Response::from_string(r#"{"admin": true}"#);
+            request.respond(answer).unwrap();
+        });
+        let began = Instant::now();
+        assert_eq!(ask(policy.portal_wait), Some(true));
+        assert!(began.elapsed() > Duration::from_secs(1));
+        portal.join().unwrap();
+        assert!(unanswered(Some(&policy)).contains("the MiOS Portal"));
+        let alone = rules("[ports]\nagent_pipe = 1\n[shared_login.machines]\n");
+        for policy in [Some(&alone), None] {
+            assert!(unanswered(policy).contains("PostgreSQL does not answer"));
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::{
     fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{fd::AsRawFd, unix::process::ExitStatusExt},
     process::{Child, Command, Stdio},
     sync::{
@@ -1003,7 +1003,11 @@ impl Desk {
         }
     }
 
-    fn serve(&self, stream: TcpStream) -> io::Result<()> {
+    fn serve(
+        &self,
+        stream: TcpStream,
+        owner: fn(SocketAddr, SocketAddr) -> Option<Caller>,
+    ) -> io::Result<()> {
         stream.set_read_timeout(Some(CALLER_IDLE))?;
         stream.set_write_timeout(Some(COMMAND_LIMIT))?;
         let mut from = BufReader::new(&stream);
@@ -1256,7 +1260,7 @@ fn listen() -> Outcome<()> {
             continue; // the caller sees a closed connection
         }
         let desk = desk.clone();
-        let _ = thread::Builder::new().spawn(move || desk.serve(stream));
+        let _ = thread::Builder::new().spawn(move || desk.serve(stream, owner));
     }
 }
 
@@ -1639,6 +1643,38 @@ esac"#;
         assert_eq!(launch("Text Editor", SESSION), (200, shown));
         let log = fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(log.contains("launch Text Editor loc"));
+    }
+
+    #[test]
+    fn a_caller_the_kernel_does_not_name_is_refused_whatever_it_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let desk = desk(dir.path(), "");
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let here = server.local_addr().unwrap();
+        let forged = "x-forwarded-for: 127.0.0.1\r\nforwarded: for=127.0.0.1\r\nx-forwarded-user: root\r\nauthorization: Bearer x\r\n";
+        for method in [
+            "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "BREW",
+        ] {
+            for path in ["/mcp", "/health", "/a2a", "/input/click", "/none"] {
+                for headers in ["", forged, "mcp-session-id: s1\r\n"] {
+                    let mut client = TcpStream::connect(here).unwrap();
+                    let head = format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\n{headers}");
+                    let request = format!("{head}content-length: 2\r\n\r\n{{}}");
+                    client.write_all(request.as_bytes()).unwrap();
+                    client.shutdown(Shutdown::Write).unwrap();
+                    let (stream, _) = server.accept().unwrap();
+                    desk.serve(stream, |_, _| None).unwrap();
+                    let mut answer = String::new();
+                    client.read_to_string(&mut answer).unwrap();
+                    assert!(
+                        answer.starts_with("HTTP/1.1 401 "),
+                        "{method} {path}: {answer}"
+                    );
+                    assert!(answer.contains("www-authenticate: Bearer\r\n"));
+                }
+            }
+        }
+        assert!(!dir.path().join("log").exists());
     }
 
     #[test]
