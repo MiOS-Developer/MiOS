@@ -52,8 +52,9 @@ find_bin() {
 }
 
 # Guard: a listed producer may be absent only while its parity command is green.
+# A parity test that skipped exits 0 without proving anything, so it is not green.
 guard() {
-    local path parity bin cmd fails=0
+    local path parity bin cmd out fails=0
     while IFS=$'\t' read -r path parity; do
         [ -n "$path" ] || continue
         if [ -e "$ROOT/$path" ]; then
@@ -71,7 +72,11 @@ guard() {
         fi
         cmd="${parity#* }"; cmd="${cmd//\{root\}/$ROOT}"
         # shellcheck disable=SC2086
-        if "$bin" $cmd >/dev/null 2>&1; then
+        if out="$("$bin" $cmd 2>&1 </dev/null)"; then
+            if grep -qE '(^|[^[:alnum:]_])(SKIP|skipped=[1-9]|[1-9][0-9]* skipped)' <<<"$out"; then
+                echo "[template-gate] FAIL: $path is deleted and its parity command skipped, which proves nothing: $parity" >&2
+                fails=$((fails + 1)); continue
+            fi
             echo "[template-gate]   producer retired with green parity: $path"
         else
             echo "[template-gate] FAIL: $path is deleted and its parity command is not green: $parity" >&2
