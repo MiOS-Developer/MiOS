@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14518 keys.
+Registry total: 14522 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -195,7 +195,8 @@ Registry total: 14518 keys.
 | `image` | 31 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
-| `deployment` | 62 | `MIOS_DEPLOYMENT_` |
+| `deployment` | 64 | `MIOS_DEPLOYMENT_` |
+| `edge` | 9 | `MIOS_EDGE_` |
 | `hwcaps` | 3 | `MIOS_HWCAPS_` |
 | `packages` | 143 | `MIOS_PACKAGES_` |
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
@@ -293,7 +294,6 @@ Registry total: 14518 keys.
 | `repro_gate` | 5 | `MIOS_REPRO_GATE_` |
 | `namespace_bijection` | 2 | `MIOS_NAMESPACE_BIJECTION_` |
 | `verify_snapshot` | 2 | `MIOS_VERIFY_SNAPSHOT_` |
-| `edge` | 7 | `MIOS_EDGE_` |
 | `security_enroll` | 3 | `MIOS_SECURITY_ENROLL_` |
 | `typing` | 3 | `MIOS_TYPING_` |
 | `cli_contract` | 2 | `MIOS_CLI_CONTRACT_` |

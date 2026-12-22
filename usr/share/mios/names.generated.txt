@@ -5250,6 +5250,8 @@ deployment.cloud.tailnet.dnf_repo  MIOS_DEPLOYMENT_CLOUD_TAILNET_DNF_REPO
 deployment.cloud.ssh.apt_package  MIOS_DEPLOYMENT_CLOUD_SSH_APT_PACKAGE
 deployment.cloud.ssh.dnf_package  MIOS_DEPLOYMENT_CLOUD_SSH_DNF_PACKAGE
 deployment.cloud.ssh.config_dropin  MIOS_DEPLOYMENT_CLOUD_SSH_CONFIG_DROPIN
+edge.masked  MIOS_EDGE_MASKED
+edge.masked_vm  MIOS_EDGE_MASKED_VM
 deployment.cloud.gce.project  MIOS_DEPLOYMENT_CLOUD_GCE_PROJECT
 deployment.cloud.gce.instance  MIOS_DEPLOYMENT_CLOUD_GCE_INSTANCE
 deployment.cloud.gce.zone  MIOS_DEPLOYMENT_CLOUD_GCE_ZONE
@@ -5269,6 +5271,8 @@ deployment.cloud.gce.rebase_stamp  MIOS_DEPLOYMENT_CLOUD_GCE_REBASE_STAMP
 deployment.cloud.gce.image_ref_pattern  MIOS_DEPLOYMENT_CLOUD_GCE_IMAGE_REF_PATTERN
 deployment.cloud.gce.dropin  MIOS_DEPLOYMENT_CLOUD_GCE_DROPIN
 deployment.cloud.gce.nm_mac_dropin  MIOS_DEPLOYMENT_CLOUD_GCE_NM_MAC_DROPIN
+deployment.cloud.gce.profile  MIOS_DEPLOYMENT_CLOUD_GCE_PROFILE
+deployment.cloud.gce.mask_extra  MIOS_DEPLOYMENT_CLOUD_GCE_MASK_EXTRA
 deployment.cloud.gce.overlay.tailscale.mode  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_MODE
 deployment.cloud.gce.overlay.tailscale.hostname  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_HOSTNAME
 deployment.cloud.gce.overlay.tailscale.accept_dns  MIOS_DEPLOYMENT_CLOUD_GCE_OVERLAY_TAILSCALE_ACCEPT_DNS
