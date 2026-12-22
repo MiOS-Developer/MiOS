@@ -4,6 +4,7 @@ use super::support::{self, Check, Ctx};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -103,31 +104,29 @@ fn scalar(data: &toml::Value, dotted: &str) -> Result<String, String> {
     Err(format!("SSOT key {dotted} is a {kind}, not a scalar"))
 }
 
+/// The value to print, or the exit status and why there is none.
+fn read_key(root: &Path, args: &[String]) -> Result<String, (i32, String)> {
+    let dotted = args
+        .first()
+        .ok_or((2, "usage: read-ssot-key.py <dotted.key>".to_owned()))?;
+    let data = support::ssot(root).map_err(|why| (1, why))?;
+    scalar(&data, dotted).map_err(|why| (9, why))
+}
+
 fn read_ssot_key(args: &[String]) -> i32 {
-    let Some(dotted) = args.first() else {
-        eprintln!("usage: read-ssot-key.py <dotted.key>");
-        return 2;
-    };
     let root = ["MIOS_DRIFT_ROOT", "MIOS_ROOT"]
         .into_iter()
         .filter_map(std::env::var_os)
         .find(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let data = match support::ssot(&root) {
-        Ok(data) => data,
-        Err(why) => {
-            eprintln!("{why}");
-            return 1;
-        }
-    };
-    match scalar(&data, dotted) {
+    match read_key(&root, args) {
         Ok(value) => {
             println!("{value}");
             0
         }
-        Err(why) => {
+        Err((status, why)) => {
             eprintln!("{why}");
-            9
+            status
         }
     }
 }
@@ -179,7 +178,17 @@ fn command(root: &Path, args: &[&str]) -> Result<String, String> {
     Ok(text.trim().to_owned())
 }
 
-fn release_revision(root: &Path) -> Result<String, String> {
+/// Runs a command in the checkout; see `command`.
+type Run<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
+
+/// What the disk checks ask of the machine they run on.
+struct Host<'a> {
+    kernel: &'a str,
+    env: &'a dyn Fn(&str) -> Option<OsString>,
+    run: Run<'a>,
+}
+
+fn release_revision(root: &Path, run: Run) -> Result<String, String> {
     if !root.join(".git").is_dir() {
         return Err("build from a full MiOS clone, not a linked worktree".into());
     }
@@ -187,20 +196,17 @@ fn release_revision(root: &Path) -> Result<String, String> {
         r"(?i)^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)mios-developer/mios(?:\.git)?/?$",
     )
     .map_err(|e| e.to_string())?;
-    if !canonical.is_match(&command(root, &["git", "remote", "get-url", "origin"])?) {
+    if !canonical.is_match(&run(&["git", "remote", "get-url", "origin"])?) {
         return Err("origin is not the canonical MiOS repository".into());
     }
-    let head = command(root, &["git", "rev-parse", "--verify", "HEAD^{commit}"])?;
-    let remote = command(
-        root,
-        &[
-            "git",
-            "ls-remote",
-            "--exit-code",
-            "origin",
-            "refs/heads/main",
-        ],
-    )?;
+    let head = run(&["git", "rev-parse", "--verify", "HEAD^{commit}"])?;
+    let remote = run(&[
+        "git",
+        "ls-remote",
+        "--exit-code",
+        "origin",
+        "refs/heads/main",
+    ])?;
     let is_sha = head.len() == 40 && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if !is_sha || remote != format!("{head}\trefs/heads/main") {
         return Err("checkout HEAD does not match the current upstream main".into());
@@ -212,13 +218,13 @@ fn release_revision(root: &Path) -> Result<String, String> {
         "--untracked-files=all",
         "--ignore-submodules=none",
     ];
-    if !command(root, &status)?.is_empty() {
+    if !run(&status)?.is_empty() {
         return Err(
             "worktree is dirty; preserve and review its changes, do not reset or clean it".into(),
         );
     }
     // Sparse checkout and assume-unchanged can hide missing or modified build inputs.
-    let indexed = command(root, &["git", "ls-files", "-v", "-z"])?;
+    let indexed = run(&["git", "ls-files", "-v", "-z"])?;
     if indexed
         .split('\0')
         .any(|entry| entry.starts_with(|c: char| c == 'S' || c.is_lowercase()))
@@ -246,15 +252,15 @@ fn optional_text(value: &Value) -> Result<Option<&str>, String> {
 }
 
 /// Under WSL the build disk is a file on a Windows volume, whose space only the caller can point to.
-fn check_backing_volume(root: &Path, kernel: &str, store: Option<&Path>) -> Result<(), String> {
-    if !kernel.to_lowercase().contains("microsoft") {
+fn check_backing_volume(host: &Host, store: Option<&Path>) -> Result<(), String> {
+    if !host.kernel.to_lowercase().contains("microsoft") {
         return Ok(());
     }
     let store =
         store.ok_or("WSL requires --backing-store on the Windows volume holding the build VHDX")?;
     let path = store.to_str().ok_or(UNREADABLE)?;
     let on_guest = || {
-        let devices = command(root, &["stat", "-L", "-c", "%d", "--", path, "/"])?;
+        let devices = (host.run)(&["stat", "-L", "-c", "%d", "--", path, "/"])?;
         let (volume, guest) = devices.split_once('\n').ok_or(UNREADABLE)?;
         Ok::<bool, String>(volume == guest)
     };
@@ -264,7 +270,7 @@ fn check_backing_volume(root: &Path, kernel: &str, store: Option<&Path>) -> Resu
     Ok(())
 }
 
-fn check_headroom(root: &Path, backing_store: Option<&Path>) -> Result<(), String> {
+fn check_headroom(root: &Path, backing_store: Option<&Path>, host: &Host) -> Result<(), String> {
     let ssot = support::ssot(root).map_err(unreadable)?;
     let floor = match support::at(&ssot, "preflight.build.min_disk_free_gb") {
         None => return Err(UNREADABLE.into()),
@@ -273,13 +279,12 @@ fn check_headroom(root: &Path, backing_store: Option<&Path>) -> Result<(), Strin
             .filter(|n| *n >= 1)
             .ok_or("invalid SSOT build disk floor")?,
     };
-    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map_err(unreadable)?;
-    check_backing_volume(root, &kernel, backing_store)?;
-    let env = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    check_backing_volume(host, backing_store)?;
+    let env = |name| (host.env)(name).filter(|v| !v.is_empty());
     if env("CONTAINER_HOST").is_some() || env("CONTAINER_CONNECTION").is_some() {
         return Err("select the local Podman builder, not a remote connection".into());
     }
-    let store = command(root, &["podman", "info", "--format", "{{json .Store}}"])?;
+    let store = (host.run)(&["podman", "info", "--format", "{{json .Store}}"])?;
     let store: Value = serde_json::from_str(&store).map_err(unreadable)?;
     let graph = store["graphRoot"]
         .as_str()
@@ -313,18 +318,18 @@ fn check_headroom(root: &Path, backing_store: Option<&Path>) -> Result<(), Strin
     }
     disks.extend(backing_store.map(|p| ("backing host volume", p.to_owned())));
     for (label, disk) in disks {
-        check_free(root, label, &disk, floor)?;
+        check_free(host.run, label, &disk, floor)?;
     }
     Ok(())
 }
 
-fn check_free(root: &Path, label: &str, disk: &Path, floor: i64) -> Result<(), String> {
+fn check_free(run: Run, label: &str, disk: &Path, floor: i64) -> Result<(), String> {
     if !disk.is_absolute() || !disk.is_dir() {
         return Err(format!("{label} is not an accessible absolute directory"));
     }
     let disk = disk.to_str().ok_or(UNREADABLE)?;
     // Blocks free to an unprivileged user, and the size of one.
-    let usage = command(root, &["stat", "-f", "-c", "%a %S", "--", disk])?;
+    let usage = run(&["stat", "-f", "-c", "%a %S", "--", disk])?;
     let (blocks, size) = usage.split_once(' ').ok_or(UNREADABLE)?;
     let blocks: i128 = blocks.parse().map_err(unreadable)?;
     let free = blocks * size.parse::<i128>().map_err(unreadable)?;
@@ -463,8 +468,15 @@ fn admit(evidence: &str, hosts: &[String], backing: Option<&Path>) -> Result<Str
         return Err("required host names must be nonempty and unique".into());
     }
     let root = Path::new(".").canonicalize().map_err(unreadable)?;
-    let commit = release_revision(&root)?;
-    check_headroom(&root, backing)?;
+    let run = |args: &[&str]| command(&root, args);
+    let commit = release_revision(&root, &run)?;
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map_err(unreadable)?;
+    let host = Host {
+        kernel: &kernel,
+        env: &|name| std::env::var_os(name),
+        run: &run,
+    };
+    check_headroom(&root, backing, &host)?;
     let data = support::text(Path::new(evidence)).map_err(unreadable)?;
     let data = serde_json::from_str(&data).map_err(unreadable)?;
     let now = SystemTime::now()
@@ -539,159 +551,477 @@ fn release_readiness(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::cell::RefCell;
 
-    fn audit(ssot: &str) -> Check {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(support::SSOT);
+    /// Case, outcome, outcome wanted.
+    type Row = (String, Result<String, String>, Result<String, String>);
+
+    fn row(case: &str, got: Result<String, String>, want: Result<&str, &str>) -> Row {
+        let want = want.map(str::to_owned).map_err(str::to_owned);
+        (case.to_owned(), got, want)
+    }
+
+    fn assert_rows(rows: Vec<Row>) {
+        let wrong = rows.into_iter().filter(|(_, got, want)| got != want);
+        let failed: Vec<_> = wrong
+            .map(|(case, got, want)| format!("{case}: got {got:?}, want {want:?}"))
+            .collect();
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    fn write(root: &Path, file: &str, body: &str) {
+        let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, ssot).unwrap();
-        provisioning(&Ctx {
-            root: tmp.path().to_owned(),
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// The audit's notes, or its findings.
+    fn audit(root: &Path) -> Result<String, String> {
+        let check = provisioning(&Ctx {
+            root: root.to_owned(),
             args: Vec::new(),
-        })
+        });
+        match check.cannot_run {
+            Some(why) => Err(format!("cannot run: {}", why.contains(support::SSOT))),
+            None if check.findings.is_empty() => Ok(check.notes.join("\n")),
+            None => Err(check.findings.join("\n")),
+        }
     }
 
     #[test]
-    fn the_audit_names_each_bad_item_and_passes_a_good_tree() {
-        let good = audit("[meta]\nmios_version = \"1.2.3-rc.1+b\"\n[branding]\nliving_wallpaper = true\n[build.bake]\nrunner_disk_budget_gb = 40\n");
-        assert!(good.findings.is_empty() && good.cannot_run.is_none());
-        assert_eq!(good.notes[1], "[OK] Living Wallpaper Enabled: True");
-        let bad = audit(
-            "[meta]\nmios_version = \"1.02.3\"\n[build.bake]\nrunner_disk_budget_gb = true\n",
-        );
-        assert_eq!(
-            bad.findings,
-            [
-                "[FAIL] SSOT Version: [meta].mios_version must be a SemVer string, got '1.02.3'",
-                "[FAIL] Living Wallpaper Enabled: [branding].living_wallpaper is absent",
-                "[FAIL] Bake Runner Disk Budget (GB): [build.bake].runner_disk_budget_gb must be a positive integer, got True",
-            ]
-        );
-        assert!(audit("[meta").cannot_run.is_some());
-    }
+    fn ssot_reads_and_release_evidence_are_judged_as_written() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut rows = Vec::new();
 
-    #[test]
-    fn only_a_present_scalar_is_printed() {
-        let data = "[a]\nb = \"x y\"\nc = true\nd = [1]\n"
-            .parse::<toml::Table>()
-            .unwrap()
-            .into();
-        assert_eq!(scalar(&data, "a.b"), Ok("x y".into()));
-        assert_eq!(scalar(&data, "a.c"), Ok("True".into()));
-        assert_eq!(scalar(&data, "a.b.c"), Err("SSOT key absent: a.b.c".into()));
-        assert_eq!(
-            scalar(&data, "a.d"),
-            Err("SSOT key a.d is a list, not a scalar".into())
-        );
-        assert_eq!(
-            scalar(&data, "a"),
-            Err("SSOT key a is a dict, not a scalar".into())
-        );
-    }
+        // The audit: case, text replaced in a good SSOT, replacement, outcome.
+        const SSOT: &str = "[meta]\nmios_version = \"1.2.3-rc.1+b\"\n[branding]\nliving_wallpaper = true\n[build.bake]\nrunner_disk_budget_gb = 40\n";
+        const VERSION: &str = "\"1.2.3-rc.1+b\"";
+        for (case, from, to, want) in [
+            ("audit: a good SSOT", "", "", Ok("[OK] SSOT Version: 1.2.3-rc.1+b\n[OK] Living Wallpaper Enabled: True\n[OK] Bake Runner Disk Budget (GB): 40")),
+            ("audit: a version in words", VERSION, "\"not-a-version\"", Err("[FAIL] SSOT Version: [meta].mios_version must be a SemVer string, got 'not-a-version'")),
+            ("audit: a leading zero", VERSION, "\"1.02.3\"", Err("[FAIL] SSOT Version: [meta].mios_version must be a SemVer string, got '1.02.3'")),
+            ("audit: a wallpaper in words", "true", "\"yes\"", Err("[FAIL] Living Wallpaper Enabled: [branding].living_wallpaper must be a TOML boolean, got 'yes'")),
+            ("audit: no wallpaper", "living_wallpaper = true", "", Err("[FAIL] Living Wallpaper Enabled: [branding].living_wallpaper is absent")),
+            ("audit: a budget of nothing", "40", "0", Err("[FAIL] Bake Runner Disk Budget (GB): [build.bake].runner_disk_budget_gb must be a positive integer, got 0")),
+            ("audit: a budget that is a boolean", "40", "true", Err("[FAIL] Bake Runner Disk Budget (GB): [build.bake].runner_disk_budget_gb must be a positive integer, got True")),
+            (
+                "audit: every item is named",
+                SSOT,
+                "",
+                Err("[FAIL] SSOT Version: [meta].mios_version is absent\n[FAIL] Living Wallpaper Enabled: [branding].living_wallpaper is absent\n[FAIL] Bake Runner Disk Budget (GB): [build.bake].runner_disk_budget_gb is absent"),
+            ),
+            ("audit: an SSOT that does not parse", "[meta]", "[meta", Err("cannot run: true")),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            assert!(SSOT.contains(from), "{case}");
+            write(tmp.path(), support::SSOT, &SSOT.replacen(from, to, 1));
+            rows.push(row(case, audit(tmp.path()), want));
+        }
+        let gone = audit(Path::new("/no/such"));
+        rows.push(row("audit: no SSOT", gone, Err("cannot run: true")));
+        let real = audit(&shipped).map(|notes| notes.lines().count().to_string());
+        rows.push(row("audit: the shipped SSOT", real, Ok("3")));
 
-    #[test]
-    fn timestamps_are_instants_and_need_a_zone() {
+        // The key reader: case, operand, outcome with the exit status of a refusal.
+        let tmp = tempfile::tempdir().unwrap();
+        let keys = "[a]\nb = \"x y\"\nc = true\nd = [1]\n";
+        write(tmp.path(), support::SSOT, keys);
+        let read = |root: &Path, key: Option<&str>| {
+            let args: Vec<String> = key.into_iter().map(str::to_owned).collect();
+            read_key(root, &args).map_err(|(status, why)| format!("{status}: {why}"))
+        };
+        for (case, key, want) in [
+            ("key: text", Some("a.b"), Ok("x y")),
+            ("key: a boolean", Some("a.c"), Ok("True")),
+            (
+                "key: below a scalar",
+                Some("a.b.c"),
+                Err("9: SSOT key absent: a.b.c"),
+            ),
+            ("key: absent", Some("a.z"), Err("9: SSOT key absent: a.z")),
+            (
+                "key: in an absent table",
+                Some("z.b"),
+                Err("9: SSOT key absent: z.b"),
+            ),
+            (
+                "key: a list",
+                Some("a.d"),
+                Err("9: SSOT key a.d is a list, not a scalar"),
+            ),
+            (
+                "key: a table",
+                Some("a"),
+                Err("9: SSOT key a is a dict, not a scalar"),
+            ),
+            (
+                "key: none given",
+                None,
+                Err("2: usage: read-ssot-key.py <dotted.key>"),
+            ),
+        ] {
+            rows.push(row(case, read(tmp.path(), key), want));
+        }
+        rows.push(row(
+            "key: no SSOT",
+            read(Path::new("/no/such"), Some("a.b")),
+            Err("1: /no/such/usr/share/mios/mios.toml: No such file or directory (os error 2)"),
+        ));
+        let label = read(&shipped, Some("field.repo_partition.label"));
+        let label = label.map(|l| (!l.is_empty()).to_string());
+        rows.push(row("key: a shipped partition label", label, Ok("true")));
+
+        // Timestamps: text, microseconds since the epoch.
         let at = 1_797_789_300_000_000;
         for (text, micros) in [
-            ("2026-12-20T17:55:00Z", at),
-            ("20261220 1755Z", at),
-            ("2026-12-20 17:55:00 +0000", at),
-            ("2026-12-20T17:55:00,25+00:00", at + 250_000),
-            ("2026-12-20T17:55:00.1234567-08", 1_797_818_100_123_456),
-            ("2024-02-29T00:00Z", 1_709_164_800_000_000),
-            ("0001-01-01T00:00Z", -62_135_596_800_000_000),
+            ("2026-12-20T17:55:00Z", Some(at)),
+            ("20261220 1755Z", Some(at)),
+            ("2026-12-20 17:55:00 +0000", Some(at)),
+            ("2026-12-20T17:55:00,25+00:00", Some(at + 250_000)),
+            (
+                "2026-12-20T17:55:00.1234567-08",
+                Some(1_797_818_100_123_456),
+            ),
+            ("2024-02-29T00:00Z", Some(1_709_164_800_000_000)),
+            ("0001-01-01T00:00Z", Some(-62_135_596_800_000_000)),
+            ("2026-12-20T17:55:00", None),
+            ("2026-12-20", None),
+            ("2026-1220T17:55Z", None),
+            ("2026-12-20T17:5500Z", None),
+            ("2026-12-20T24:00Z", None),
+            ("2026-12-20T17:55:00+24:00", None),
+            ("2100-02-29T00:00Z", None),
+            ("2026-00-10T00:00Z", None),
+            ("0000-01-01T00:00Z", None),
         ] {
-            assert_eq!(instant(text), Some(micros), "{text}");
+            let shown = |m: Option<i64>| Ok(format!("{m:?}"));
+            rows.push((
+                format!("time {text:?}"),
+                shown(instant(text)),
+                shown(micros),
+            ));
         }
-        for text in [
-            "2026-12-20T17:55:00",
-            "2026-12-20",
-            "2026-1220T17:55Z",
-            "2026-12-20T17:5500Z",
-            "2026-12-20T24:00Z",
-            "2026-12-20T17:55:00+24:00",
-            "2100-02-29T00:00Z",
-            "2026-00-10T00:00Z",
-            "0000-01-01T00:00Z",
-        ] {
-            assert_eq!(instant(text), None, "{text}");
-        }
-    }
 
-    #[test]
-    fn evidence_must_be_fresh_and_cover_this_revision_on_every_host() {
-        let commit = "a".repeat(40);
-        let row = json!({"status": "verified", "running_revision": commit,
+        // Evidence: case, what is replaced in good evidence, replacement, refusal.
+        const INPUT: &str =
+            "evidence must identify this main commit, reviewer and completed required source work";
+        const STALE: &str = "evidence review is future-dated or expired";
+        const ZONE: &str = "evidence timestamps must be ISO 8601 with a time zone";
+        const HOSTS: &str = "evidence must cover exactly the required live hosts";
+        const ONE: &str = "one: no reviewed live verification for this revision";
+        const TWO: &str = "two: no reviewed live verification for this revision";
+        const LATE: &str = "one: the recorded verification happened after review";
+        let (commit, other) = ("a".repeat(40), "b".repeat(40));
+        let live = json!({"status": "verified", "running_revision": commit,
             "checked_at": "2026-12-20T17:45:00Z", "evidence_ref": "fixture"});
         let good = json!({"source_commit": commit, "required_work_committed": true,
             "reviewed_by": "reviewer", "reviewed_at": "2026-12-20T17:55:00Z",
-            "expires_at": "2026-12-20T18:30:00Z", "live": {"one": row, "two": row}});
+            "expires_at": "2026-12-20T18:30:00Z", "live": {"one": live, "two": live}});
         let hosts = BTreeSet::from(["one", "two"]);
         let now = instant("2026-12-20T18:00:00Z").unwrap();
-        let verdict = |data: &Value| check_evidence(data, &commit, &hosts, now);
-        assert_eq!(verdict(&good), Ok(()));
-        for (pointer, value, why) in [
-            ("/required_work_committed", json!(1), "evidence must identify this main commit, reviewer and completed required source work"),
-            ("/expires_at", json!("2026-12-20T18:00:00Z"), "evidence review is future-dated or expired"),
-            ("/reviewed_at", json!("2026-12-20T18:01:00Z"), "evidence review is future-dated or expired"),
-            ("/reviewed_at", json!(5), "evidence timestamps must be ISO 8601 with a time zone"),
-            ("/live", json!({"one": row}), "evidence must cover exactly the required live hosts"),
-            ("/live/two/evidence_ref", json!(" \u{1c}"), "two: no reviewed live verification for this revision"),
-            ("/live/one/checked_at", json!("2026-12-20T17:56:00Z"), "one: the recorded verification happened after review"),
+        for (case, pointer, value, want) in [
+            ("evidence: good", "", good.clone(), Ok("fresh")),
+            ("evidence: not an object", "", json!([]), Err(INPUT)),
+            (
+                "evidence: another commit",
+                "/source_commit",
+                json!(other),
+                Err(INPUT),
+            ),
+            (
+                "evidence: work outstanding",
+                "/required_work_committed",
+                json!(false),
+                Err(INPUT),
+            ),
+            (
+                "evidence: work done in a number",
+                "/required_work_committed",
+                json!(1),
+                Err(INPUT),
+            ),
+            (
+                "evidence: expired",
+                "/expires_at",
+                json!("2026-12-20T17:59:00Z"),
+                Err(STALE),
+            ),
+            (
+                "evidence: expires now",
+                "/expires_at",
+                json!("2026-12-20T18:00:00Z"),
+                Err(STALE),
+            ),
+            (
+                "evidence: reviewed in the future",
+                "/reviewed_at",
+                json!("2026-12-20T18:01:00Z"),
+                Err(STALE),
+            ),
+            (
+                "evidence: a review time in a number",
+                "/reviewed_at",
+                json!(5),
+                Err(ZONE),
+            ),
+            (
+                "evidence: a host missing",
+                "/live",
+                json!({"one": live}),
+                Err(HOSTS),
+            ),
+            (
+                "evidence: a host too many",
+                "/live",
+                json!({"one": live, "two": live, "three": live}),
+                Err(HOSTS),
+            ),
+            (
+                "evidence: a host on another commit",
+                "/live/one/running_revision",
+                json!(other),
+                Err(ONE),
+            ),
+            (
+                "evidence: a host that failed",
+                "/live/one/status",
+                json!("failed"),
+                Err(ONE),
+            ),
+            (
+                "evidence: no reference",
+                "/live/one/evidence_ref",
+                json!(""),
+                Err(ONE),
+            ),
+            (
+                "evidence: a blank reference",
+                "/live/two/evidence_ref",
+                json!(" \u{1c}"),
+                Err(TWO),
+            ),
+            (
+                "evidence: checked after review",
+                "/live/one/checked_at",
+                json!("2026-12-20T17:56:00Z"),
+                Err(LATE),
+            ),
+            (
+                "evidence: checked in the future",
+                "/live/one/checked_at",
+                json!("2026-12-20T18:01:00Z"),
+                Err(LATE),
+            ),
         ] {
-            let mut bad = good.clone();
-            *bad.pointer_mut(pointer).unwrap() = value;
-            assert_eq!(verdict(&bad), Err(why.into()), "{pointer}");
+            let mut data = good.clone();
+            *data.pointer_mut(pointer).unwrap() = value;
+            let got = check_evidence(&data, &commit, &hosts, now);
+            rows.push(row(case, got.map(|()| "fresh".to_owned()), want));
         }
-        assert!(verdict(&json!([])).is_err());
-    }
-
-    #[test]
-    fn a_backing_store_is_needed_only_under_wsl_and_off_the_guest_disk() {
-        let root = Path::new("/");
-        let wsl = |store: Option<&str>| {
-            check_backing_volume(root, "6.6-Microsoft-standard-WSL2", store.map(Path::new))
-        };
-        let inside = "WSL backing-store path must be on the mounted Windows host volume, not inside the guest";
-        assert_eq!(check_backing_volume(root, "6.6.fc", None), Ok(()));
-        assert_eq!(wsl(Some("/proc")), Ok(()));
-        assert_eq!(wsl(Some("proc")), Err(inside.into()));
-        assert_eq!(wsl(Some("/")), Err(inside.into()));
-        assert_eq!(
-            wsl(None),
-            Err("WSL requires --backing-store on the Windows volume holding the build VHDX".into())
-        );
-    }
-
-    #[test]
-    fn a_disk_below_the_floor_or_out_of_reach_is_refused() {
-        let root = Path::new("/");
-        let free = |disk: &str, floor| check_free(root, "disk", Path::new(disk), floor);
-        assert_eq!(free("/", 0), Ok(()));
-        let low = free("/", i64::MAX).unwrap_err();
-        assert!(low.contains("GiB free, below the"), "{low}");
-        for gone in ["tmp", "/no/such/directory"] {
-            let why = "disk is not an accessible absolute directory";
-            assert_eq!(free(gone, 0), Err(why.into()));
+        for (case, hosts) in [
+            ("hosts: one named twice", ["one", "one"]),
+            ("hosts: a blank name", ["one", " "]),
+        ] {
+            let got = admit("evidence.json", &hosts.map(str::to_owned), None);
+            let want = "required host names must be nonempty and unique";
+            rows.push(row(case, got, Err(want)));
         }
+        assert_rows(rows);
     }
 
     #[test]
-    fn a_linked_worktree_is_refused() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(".git"), "gitdir: elsewhere").unwrap();
-        assert_eq!(
-            release_revision(tmp.path()),
-            Err("build from a full MiOS clone, not a linked worktree".into())
-        );
-    }
+    fn a_stale_clone_or_a_full_disk_is_refused() {
+        let mut rows = Vec::new();
+        let asked = RefCell::new(Vec::<String>::new());
+        /// The outcome, and how many commands it took.
+        fn counted<T>(got: Result<T, String>, asked: &RefCell<Vec<String>>) -> Result<T, String> {
+            got.map_err(|why| format!("{why} ({} asked)", asked.borrow().len()))
+        }
 
-    #[test]
-    fn a_failing_command_is_named_without_its_output() {
+        // The clone: case, git subcommand, its reply in place of the good one, outcome.
+        const DIRTY: &str =
+            "worktree is dirty; preserve and review its changes, do not reset or clean it (4 asked)";
+        const HIDDEN: &str = "index contains skip-worktree or assume-unchanged paths; use an unmodified full clone (5 asked)";
+        const STAGED: &str =
+            "existing .staged-portal blocks the build; inspect it before changing it (5 asked)";
+        const LINKED: &str = "build from a full MiOS clone, not a linked worktree (0 asked)";
+        const BEHIND: &str = "checkout HEAD does not match the current upstream main (3 asked)";
+        const FOREIGN: &str = "origin is not the canonical MiOS repository (1 asked)";
+        let commit = "a".repeat(40);
+        let elsewhere = format!("{}\trefs/heads/main", "b".repeat(40));
+        for (case, verb, reply, want) in [
+            ("clone: up to date", "", "", Ok(&*commit)),
+            (
+                "clone: another origin",
+                "remote",
+                "https://example.invalid/mios.git",
+                Err(FOREIGN),
+            ),
+            ("clone: behind main", "ls-remote", &*elsewhere, Err(BEHIND)),
+            ("clone: no commit", "rev-parse", "HEAD", Err(BEHIND)),
+            (
+                "clone: an untracked file",
+                "status",
+                "?? pending-feature",
+                Err(DIRTY),
+            ),
+            (
+                "clone: skip-worktree",
+                "ls-files",
+                "S Containerfile\0",
+                Err(HIDDEN),
+            ),
+            (
+                "clone: assume-unchanged",
+                "ls-files",
+                "h Containerfile\0",
+                Err(HIDDEN),
+            ),
+            ("clone: a staged portal", ".staged-portal", "", Err(STAGED)),
+            ("clone: a linked worktree", ".git", "", Err(LINKED)),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            if verb == ".git" {
+                write(tmp.path(), verb, "gitdir: elsewhere");
+            } else {
+                std::fs::create_dir(tmp.path().join(".git")).unwrap();
+            }
+            if verb == ".staged-portal" {
+                std::fs::create_dir(tmp.path().join(verb)).unwrap();
+            }
+            asked.borrow_mut().clear();
+            let git = |args: &[&str]| {
+                asked.borrow_mut().push(args.join(" "));
+                Ok(match args[1] {
+                    asked if asked == verb => reply.to_owned(),
+                    "remote" => "https://github.com/MiOS-Developer/MiOS.git".to_owned(),
+                    "rev-parse" => commit.clone(),
+                    "ls-remote" => format!("{commit}\trefs/heads/main"),
+                    "status" => String::new(),
+                    "ls-files" => "H Containerfile\0".to_owned(),
+                    other => return Err(format!("unexpected {other}")),
+                })
+            };
+            let got = counted(release_revision(tmp.path(), &git), &asked);
+            if got.is_ok() {
+                let status = asked.borrow()[3].clone();
+                rows.push(row(
+                    "clone: untracked files are asked for",
+                    Ok(status),
+                    Ok("git status --porcelain=v1 --untracked-files=all --ignore-submodules=none"),
+                ));
+            }
+            rows.push(row(case, got, want));
+        }
+
+        // The disks: case, the one a GiB short, kernel, environment, floor, outcome.
+        const REMOTE: &str = "select the local Podman builder, not a remote connection (0 asked)";
+        const NO_STORE: &str =
+            "WSL requires --backing-store on the Windows volume holding the build VHDX (0 asked)";
+        const FEDORA: &str = "6.6.fc";
+        const WSL: &str = "6.6-Microsoft-standard-WSL2";
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(
-            command(tmp.path(), &["ls", "missing", "x"]),
-            Err("could not verify ls missing".into())
-        );
+        let root = tmp.path();
+        for dir in ["graph", "tmp", "images", "host"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        for (case, short, kernel, set, floor, want) in [
+            ("disks: every one is measured", "none", FEDORA, "", "20", Ok(". graph tmp images host")),
+            ("disks: the checkout is short", ".", FEDORA, "", "20", Err("checkout: 19.0 GiB free, below the 20 GiB working floor (2 asked)")),
+            ("disks: the graph root is short", "graph", FEDORA, "", "20", Err("Podman graph root: 19.0 GiB free, below the 20 GiB working floor (3 asked)")),
+            ("disks: the temporary files are short", "tmp", FEDORA, "", "20", Err("Podman temporary files: 19.0 GiB free, below the 20 GiB working floor (4 asked)")),
+            ("disks: the image store is short", "images", FEDORA, "", "20", Err("Podman imagestore: 19.0 GiB free, below the 20 GiB working floor (5 asked)")),
+            ("disks: the host volume is short", "host", FEDORA, "", "20", Err("backing host volume: 19.0 GiB free, below the 20 GiB working floor (6 asked)")),
+            ("disks: a remote builder", "none", FEDORA, "CONTAINER_HOST", "20", Err(REMOTE)),
+            ("disks: a remote connection", "none", FEDORA, "CONTAINER_CONNECTION", "20", Err(REMOTE)),
+            ("disks: a floor of nothing", "none", FEDORA, "", "0", Err("invalid SSOT build disk floor (0 asked)")),
+            ("disks: WSL without a host volume", "host", WSL, "", "20", Err(NO_STORE)),
+        ] {
+            write(root, support::SSOT, &format!("[preflight.build]\nmin_disk_free_gb = {floor}\n"));
+            asked.borrow_mut().clear();
+            let run = |args: &[&str]| {
+                let disk = Path::new(args[args.len() - 1]).strip_prefix(root);
+                let disk = disk.map_or("podman".into(), |d| d.to_string_lossy().into_owned());
+                let disk = if disk.is_empty() { ".".to_owned() } else { disk };
+                asked.borrow_mut().push(disk.clone());
+                Ok(if args[0] == "podman" {
+                    json!({"graphRoot": root.join("graph"), "imageCopyTmpDir": root.join("tmp"),
+                        "imageStore": {"number": 5}, "graphOptions": {"imagestore": root.join("images")}})
+                    .to_string()
+                } else {
+                    format!("{} {GIB}", if disk == short { 19 } else { 20 })
+                })
+            };
+            let host = Host {
+                kernel,
+                env: &|name| (name == set).then(|| "x".into()),
+                run: &run,
+            };
+            let backing = root.join("host");
+            let backing = (kernel != WSL).then_some(&*backing);
+            let got = counted(check_headroom(root, backing, &host), &asked);
+            let got = got.map(|()| asked.borrow()[1..].join(" "));
+            rows.push(row(case, got, want));
+        }
+
+        // The commands themselves, against this machine.
+        let real = |args: &[&str]| command(root, args);
+        const INSIDE: &str = "WSL backing-store path must be on the mounted Windows host volume, not inside the guest";
+        for (case, kernel, store, want) in [
+            ("backing store: not WSL", FEDORA, None, Ok("fine")),
+            (
+                "backing store: another volume",
+                WSL,
+                Some("/proc"),
+                Ok("fine"),
+            ),
+            ("backing store: relative", WSL, Some("proc"), Err(INSIDE)),
+            (
+                "backing store: the guest's own disk",
+                WSL,
+                Some("/"),
+                Err(INSIDE),
+            ),
+        ] {
+            let host = Host {
+                kernel,
+                env: &|_| None,
+                run: &real,
+            };
+            let got = check_backing_volume(&host, store.map(Path::new));
+            rows.push(row(case, got.map(|()| "fine".to_owned()), want));
+        }
+        const NO_DISK: &str = "disk is not an accessible absolute directory";
+        for (case, disk, floor, want) in [
+            ("free space: enough", "/", 0, Ok("fine")),
+            (
+                "free space: too little",
+                "/",
+                i64::MAX,
+                Err("below the 9223372036854775807 GiB working floor"),
+            ),
+            ("free space: a relative path", "tmp", 0, Err(NO_DISK)),
+            (
+                "free space: no such directory",
+                "/no/such/directory",
+                0,
+                Err(NO_DISK),
+            ),
+        ] {
+            let got = check_free(&real, "disk", Path::new(disk), floor);
+            // How much is free is this machine's business.
+            let got = got.map_err(|why| match why.split_once(" GiB free, ") {
+                Some((_, rest)) => rest.to_owned(),
+                None => why,
+            });
+            rows.push(row(case, got.map(|()| "fine".to_owned()), want));
+        }
+        let failing = real(&["ls", "missing", "x"]);
+        rows.push(row(
+            "command: named without its output",
+            failing,
+            Err("could not verify ls missing"),
+        ));
+        assert_rows(rows);
     }
 }
