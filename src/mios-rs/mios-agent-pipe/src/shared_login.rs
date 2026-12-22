@@ -13,6 +13,15 @@ use crate::{
 };
 use futures_util::future::BoxFuture;
 use mios_runtime::shared::mios_db_login;
+use rustls::{
+    client::{
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        WebPkiServerVerifier,
+    },
+    crypto::CryptoProvider,
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName, UnixTime},
+    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -25,8 +34,14 @@ use std::{
     },
     time::Duration,
 };
-use tokio::time::{timeout_at, Instant};
-use tokio_postgres::{error::Severity, AsyncMessage, Client, NoTls};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    time::{timeout_at, Instant},
+};
+#[cfg(test)]
+use tokio_postgres::NoTls;
+use tokio_postgres::{config::SslMode, error::Severity, AsyncMessage, Client, Connection, Socket};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// For one question, over all servers.
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -194,19 +209,133 @@ struct Link {
     _driver: ctx::Owned<()>,
 }
 
+/// A new connection. The certificate files are read each time, so a renewed one counts from the next connection on.
 async fn connect(app: &Arc<App>, server: &str) -> Result<Link, &'static str> {
-    if server.contains("sslmode=verify-full") {
-        return Err(if held(&app.part::<Links>().key).is_some() {
-            "this build has no TLS for PostgreSQL, and a login never travels without it"
-        } else {
-            "this machine's key was not handed over"
-        });
+    const NO_TEXT: &str = "no connection text";
+    // The driver knows no other sslmode than its own, and no files.
+    let (tls, rest): (Vec<_>, Vec<_>) = server
+        .split_whitespace()
+        .partition(|word| word.starts_with("ssl"));
+    let mut config: tokio_postgres::Config = rest.join(" ").parse().map_err(|_| NO_TEXT)?;
+    let setting = |name| {
+        let mut values = tls.iter().rev().filter_map(|word| word.split_once('='));
+        values.find(|(key, _)| *key == name).map(|(_, value)| value)
+    };
+    match setting("sslmode") {
+        Some("verify-full") => {}
+        #[cfg(test)]
+        None => {
+            return Ok(link(
+                config.connect(NoTls).await.map_err(|_| "unreachable")?,
+            ))
+        }
+        _ => return Err("a login never travels without TLS that checks the server"),
     }
-    let config: tokio_postgres::Config = server.parse().map_err(|_| "no connection text")?;
-    let (client, mut connection) = config
-        .connect(NoTls)
-        .await
-        .map_err(|_| "cannot be reached")?;
+    let key = held(&app.part::<Links>().key).clone();
+    let key = key.ok_or("this machine's key was not handed over")?;
+    let own = tokio::fs::read(setting("sslcert").ok_or(NO_TEXT)?).await;
+    let own = own.map_err(|_| "this machine's certificate cannot be read")?;
+    let known = tokio::fs::read(setting("sslrootcert").ok_or(NO_TEXT)?).await;
+    let known = known.map_err(|_| "the machines' certificates cannot be read")?;
+    let tls = MakeRustlsConnect::new(client_tls(&own, &known, &key)?);
+    let opened = config.ssl_mode(SslMode::Require).connect(tls).await;
+    opened
+        .map(link)
+        .map_err(|_| "no connection that both sides accept")
+}
+
+/// Marked deprecated only because it has no key exchange against quantum computers. The provider that has one needs a C
+/// library.
+#[allow(deprecated)]
+fn cryptography() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// TLS that shows this machine's certificate and accepts only a server from `known` (all PEM).
+fn client_tls(own: &[u8], known: &[u8], key: &[u8]) -> Result<ClientConfig, &'static str> {
+    let certificates = |pem| CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>();
+    let own = certificates(own).map_err(|_| "this machine's certificate is broken")?;
+    let key = PrivateKeyDer::from_pem_slice(key).map_err(|_| "this machine's key is broken")?;
+    let known = certificates(known).map_err(|_| "the machines' certificates are broken")?;
+    let provider = cryptography();
+    let machines = Machines::new(known, provider.clone())?;
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| "no usable TLS version")?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(machines))
+        .with_client_auth_cert(own, key)
+        .map_err(|_| "this machine's key does not fit its certificate")
+}
+
+/// Accepts the certificates of the machines and no others. Each one is self-signed and may not sign, but the usual check
+/// takes everything it is given for an authority: with that alone, one machine could make a certificate in another's name.
+#[derive(Debug)]
+struct Machines {
+    known: Vec<CertificateDer<'static>>,
+    /// Checks the name, the dates and the signatures.
+    usual: Arc<WebPkiServerVerifier>,
+}
+
+impl Machines {
+    fn new(
+        known: Vec<CertificateDer<'static>>,
+        provider: Arc<CryptoProvider>,
+    ) -> Result<Self, &'static str> {
+        let mut roots = RootCertStore::empty();
+        for one in &known {
+            let added = roots.add(one.clone());
+            added.map_err(|_| "the machines' certificates are broken")?;
+        }
+        let usual = WebPkiServerVerifier::builder_with_provider(roots.into(), provider).build();
+        let usual = usual.map_err(|_| "no machine's certificate is known")?;
+        Ok(Self { known, usual })
+    }
+}
+
+impl ServerCertVerifier for Machines {
+    fn verify_server_cert(
+        &self,
+        server: &CertificateDer<'_>,
+        others: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if !self.known.contains(server) {
+            return Err(CertificateError::UnknownIssuer.into());
+        }
+        self.usual
+            .verify_server_cert(server, others, name, ocsp, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        server: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.usual.verify_tls12_signature(message, server, signed)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        server: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.usual.verify_tls13_signature(message, server, signed)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.usual.supported_verify_schemes()
+    }
+}
+
+fn link<T>((client, mut connection): (Client, Connection<Socket, T>)) -> Link
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let warned = Arc::new(AtomicBool::new(false));
     let seen = warned.clone();
     let driver = ctx::spawn_owned(async move {
@@ -219,11 +348,11 @@ async fn connect(app: &Arc<App>, server: &str) -> Result<Link, &'static str> {
             }
         }
     });
-    Ok(Link {
+    Link {
         client,
         warned,
         _driver: driver,
-    })
+    }
 }
 
 /// Whether this only asks, so it may run twice. PostgreSQL refuses it when it changes data after all, for example through
@@ -535,7 +664,7 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::{fake::Does, *};
-    use std::os::fd::AsFd;
+    use std::{fs, os::fd::AsFd, os::unix::process::CommandExt, path::PathBuf, process::Command};
 
     const CHANGE: &str = "DELETE FROM portal_code WHERE code_hash = 'x' RETURNING login";
 
@@ -639,21 +768,345 @@ mod tests {
         .unwrap();
     }
 
+    fn run(command: &mut Command) -> String {
+        let done = command.output().unwrap();
+        assert!(done.status.success(), "{command:?}: {done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    }
+
+    fn openssl(folder: &Path, line: &str) {
+        run(Command::new("openssl")
+            .args(line.split_whitespace())
+            .current_dir(folder));
+    }
+
+    /// `<name>.key` and `<name>.crt`, made as `mios-login-db.py certificate` makes them.
+    fn certificate(folder: &Path, name: &str) {
+        openssl(folder, &format!(
+            "req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN={name} \
+             -addext subjectAltName=DNS:{name} -addext basicConstraints=critical,CA:FALSE \
+             -keyout {name}.key -out {name}.crt"
+        ));
+    }
+
+    /// Certificates in the name of `two`, for its own key: `expired.crt`, and `forged.crt`, which `one` signed.
+    fn bad_certificates(folder: &Path) {
+        let extensions = "subjectAltName=DNS:two\nbasicConstraints=critical,CA:FALSE\n";
+        fs::write(folder.join("extensions"), extensions).unwrap();
+        openssl(folder, "req -new -key two.key -subj /CN=two -out request");
+        let sign = "x509 -req -in request -extfile extensions";
+        openssl(
+            folder,
+            &format!("{sign} -signkey two.key -days -1 -out expired.crt"),
+        );
+        openssl(
+            folder,
+            &format!("{sign} -CA one.crt -CAkey one.key -set_serial 7 -days 9 -out forged.crt"),
+        );
+    }
+
+    fn join(folder: &Path, from: &[&str], to: &str) {
+        let all = from
+            .iter()
+            .map(|name| fs::read_to_string(folder.join(name)).unwrap());
+        fs::write(folder.join(to), all.collect::<String>()).unwrap();
+    }
+
+    fn hand_over(app: &Arc<App>, key: &Path) {
+        take_key(app, fs::File::open(key).unwrap().as_fd()).unwrap();
+    }
+
+    #[test]
+    fn only_the_machines_own_certificates_are_accepted() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        for name in ["one", "two", "three"] {
+            certificate(folder, name);
+        }
+        bad_certificates(folder);
+        let read = |name: &str| CertificateDer::from_pem_file(folder.join(name)).unwrap();
+        let known = ["one.crt", "two.crt", "expired.crt"].map(read).to_vec();
+        let machines = Machines::new(known, cryptography()).unwrap();
+        let check = |file: &str, name: &'static str, now: UnixTime| {
+            let name = ServerName::try_from(name).unwrap();
+            let done = machines.verify_server_cert(&read(file), &[], &name, &[], now);
+            done.map(drop).map_err(|why| match why {
+                rustls::Error::InvalidCertificate(why) => why,
+                other => panic!("{other}"),
+            })
+        };
+        let now = UnixTime::now();
+        check("two.crt", "two", now).unwrap();
+        for file in ["three.crt", "forged.crt"] {
+            let name = if file == "forged.crt" { "two" } else { "three" };
+            assert_eq!(
+                check(file, name, now),
+                Err(CertificateError::UnknownIssuer),
+                "{file}"
+            );
+        }
+        let wrong = check("one.crt", "two", now).unwrap_err();
+        assert!(matches!(
+            wrong,
+            CertificateError::NotValidForNameContext { .. }
+        ));
+        check("expired.crt", "two", now).unwrap_err();
+        let later = UnixTime::since_unix_epoch(Duration::from_secs(now.as_secs() + 3651 * 86400));
+        let old = check("two.crt", "two", later).unwrap_err();
+        assert!(matches!(old, CertificateError::ExpiredContext { .. }));
+        assert!(Machines::new(Vec::new(), cryptography()).is_err());
+    }
+
     #[tokio::test]
     async fn no_login_travels_without_tls() {
-        let app = App::for_test(
-            "[ports]\nlogin_db = 1\n[shared_login]\nmachine = 'one'\nmachines = { one = '192.0.2.1' }",
-            &[],
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        certificate(folder, "one");
+        certificate(folder, "two");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut wish = [0; 8];
+            socket.read_exact(&mut wish).await.unwrap();
+            socket.write_all(b"N").await.unwrap();
+            let mut more = Vec::new();
+            let _ = socket.read_to_end(&mut more).await;
+            more
+        });
+        let text = format!(
+            "host=one hostaddr=127.0.0.1 port={port} dbname=login user=one sslmode=verify-full sslcert={0}/one.crt sslrootcert={0}/one.crt",
+            folder.display()
         );
-        assert!(enabled(&app));
-        assert_eq!(ask(&app, "SELECT 1", None).await, None);
-        let mut file = tempfile::tempfile().unwrap();
-        std::io::Write::write_all(&mut file, b"key").unwrap();
-        std::io::Seek::rewind(&mut file).unwrap();
-        take_key(&app, file.as_fd()).unwrap();
-        let why = connect(&app, "sslmode=verify-full").await.err().unwrap();
-        assert!(why.contains("no TLS"));
-        assert_eq!(held(&app.part::<Links>().key).as_deref(), Some(&b"key"[..]));
+        let app = App::for_test("", &[]);
+        let refused = |text: String| {
+            let app = app.clone();
+            async move { connect(&app, &text).await.err().unwrap() }
+        };
+        assert!(refused(text.clone()).await.contains("not handed over"));
+        hand_over(&app, &folder.join("two.key"));
+        assert!(refused(text.clone()).await.contains("does not fit"));
+        hand_over(&app, &folder.join("one.key"));
+        for less in ["require", "prefer", "disable", "verify-ca"] {
+            let why = refused(text.replace("verify-full", less)).await;
+            assert!(why.contains("never travels"), "{less}");
+        }
+        assert!(refused(text).await.contains("both sides"));
+        assert!(server.await.unwrap().is_empty());
+    }
+
+    /// A PostgreSQL server of the machine `name`, with the settings a machine's login database has.
+    struct Postgres {
+        folder: PathBuf,
+        name: &'static str,
+        address: &'static str,
+        port: u16,
+    }
+
+    impl Postgres {
+        /// PostgreSQL refuses to run as root.
+        fn command(&self, program: &str) -> Command {
+            let bin = std::env::var("MIOS_TEST_PG_BIN").unwrap();
+            let mut command = Command::new(Path::new(&bin).join(program));
+            command.current_dir(&self.folder);
+            // SAFETY: geteuid has no arguments and cannot fail.
+            if unsafe { libc::geteuid() } == 0 {
+                let id = |which| {
+                    run(Command::new("id").args([which, "postgres"]))
+                        .trim()
+                        .parse()
+                };
+                command.uid(id("-u").unwrap()).gid(id("-g").unwrap());
+            }
+            command
+        }
+
+        fn stop(&self) {
+            let data = format!("{}.data", self.name);
+            let _ = self
+                .command("pg_ctl")
+                .args(["-D", &data, "-m", "fast", "-w", "stop"])
+                .output();
+        }
+
+        /// Starts it (again) with the certificate `crt`, or without TLS and open to everyone.
+        fn start(&self, crt: Option<&str>) {
+            self.stop();
+            let (folder, name) = (self.folder.display(), self.name);
+            let tls = match crt {
+                Some(crt) => format!(
+                    "ssl = on\nssl_min_protocol_version = 'TLSv1.3'\nssl_cert_file = '{folder}/{crt}'\n\
+                     ssl_key_file = '{folder}/{name}.key'\nssl_ca_file = '{folder}/clients'\n"
+                ),
+                None => "ssl = off\n".into(),
+            };
+            let conf = format!(
+                "listen_addresses = '{}'\nport = {}\nunix_socket_directories = '{folder}/{name}.data'\n\
+                 shared_buffers = '16MB'\nfsync = off\n{tls}",
+                self.address, self.port
+            );
+            let data = self.folder.join(format!("{name}.data"));
+            fs::write(data.join("postgresql.conf"), conf).unwrap();
+            let who = match crt {
+                Some(_) => "hostssl login +portal all cert",
+                None => "host all all all trust",
+            };
+            let hba = format!("local all postgres trust\n{who}\n");
+            fs::write(data.join("pg_hba.conf"), hba).unwrap();
+            // PostgreSQL wants its key to itself.
+            run(Command::new("chown")
+                .arg("--reference")
+                .args([&data, &self.folder.join(format!("{name}.key"))]));
+            let (data, log) = (format!("{name}.data"), format!("{name}.data/log"));
+            run(self
+                .command("pg_ctl")
+                .args(["-D", &data, "-l", &log, "-w", "start"]));
+        }
+
+        fn psql(&self, db: &str, sql: &str) {
+            let (port, socket) = (self.port.to_string(), format!("{}.data", self.name));
+            let socket = self.folder.join(socket);
+            run(self
+                .command("psql")
+                .arg("-h")
+                .arg(socket)
+                .args(["-p", &port, "-U", "postgres", "-d", db])
+                .args(["-Xqv", "ON_ERROR_STOP=1", "-c", sql]));
+        }
+    }
+
+    impl Drop for Postgres {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the folder of PostgreSQL's programs in MIOS_TEST_PG_BIN"]
+    async fn real_servers_are_asked_over_tls_and_a_wrong_one_never() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        for name in ["one", "two", "three", "stranger"] {
+            certificate(folder, name);
+        }
+        bad_certificates(folder);
+        let all = ["one.crt", "two.crt", "three.crt"];
+        join(folder, &all, "machines");
+        join(folder, &all, "clients");
+        fs::copy(folder.join("one.crt"), folder.join("crt")).unwrap();
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let [one, two] =
+            [("one", "127.0.0.1"), ("two", "127.0.0.2")].map(|(name, address)| Postgres {
+                folder: folder.into(),
+                name,
+                address,
+                port,
+            });
+        for server in [&one, &two] {
+            let data = folder.join(format!("{}.data", server.name));
+            fs::create_dir(&data).unwrap();
+            // SAFETY: geteuid has no arguments and cannot fail.
+            if unsafe { libc::geteuid() } == 0 {
+                run(Command::new("chown").arg("postgres:").args([folder, &data]));
+            }
+            run(server
+                .command("initdb")
+                .args(["-U", "postgres", "-A", "trust", "-N", "-D"])
+                .arg(&data));
+            server.start(Some(&format!("{}.crt", server.name)));
+            server.psql("postgres", "CREATE DATABASE login");
+            server.psql(
+                "login",
+                "CREATE ROLE portal; CREATE ROLE one LOGIN IN ROLE portal; \
+                 CREATE TABLE code (id text); GRANT ALL ON code TO portal",
+            );
+        }
+
+        let view = format!(
+            "[ports]\nlogin_db = {port}\n[shared_login]\nmachine = 'one'\nmachines = {{ one = '192.0.2.1', two = '127.0.0.2' }}"
+        );
+        let view = toml::from_str(&view).unwrap();
+        let texts = mios_db_login::shared(&view, folder.to_str().unwrap()).unwrap();
+        let texts: Vec<_> = texts.into_iter().map(|(_, text)| text).collect();
+        let to_two = texts[1].clone();
+        let app = App::for_test("", &[]);
+        app.preset(SharedLogin {
+            servers: texts.into(),
+        });
+        hand_over(&app, &folder.join("one.key"));
+
+        const WHO: &str =
+            "SELECT host(inet_server_addr()) AS server, pg_backend_pid()::text AS link, version, \
+                           client_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
+        let who = || async { ask(&app, WHO, None).await.map(|rows| rows[0].clone()) };
+        let first = who().await.unwrap();
+        assert_eq!(first["server"], "127.0.0.1");
+        assert_eq!(
+            (&first["version"], &first["client_dn"]),
+            (&json!("TLSv1.3"), &json!("/CN=one"))
+        );
+        assert_eq!(
+            who().await.unwrap(),
+            first,
+            "the free connection is used again"
+        );
+        one.start(Some("one.crt"));
+        let next = who().await.unwrap();
+        assert_eq!(next["server"], "127.0.0.1");
+        assert_ne!(next["link"], first["link"]);
+
+        // A copy cannot save, so the other one is asked, also for a change.
+        one.stop();
+        fs::write(folder.join("one.data/standby.signal"), "").unwrap();
+        one.start(Some("one.crt"));
+        let insert =
+            "INSERT INTO code VALUES (%(id)s) RETURNING host(inet_server_addr()) AS server";
+        let rows = ask(&app, insert, Some(&json!({ "id": "x" })))
+            .await
+            .unwrap();
+        assert_eq!(rows, [json!({ "server": "127.0.0.2" })]);
+        assert_eq!(held(&app.part::<SharedLogin>().servers)[0], to_two);
+
+        // A renewed certificate counts once this machine knows it.
+        certificate(folder, "two");
+        two.start(Some("two.crt"));
+        assert_eq!(who().await, None);
+        join(folder, &all, "machines");
+        assert_eq!(who().await.unwrap()["server"], "127.0.0.2");
+
+        let good = || async { connect(&app, &to_two).await.is_ok() };
+        assert!(good().await);
+        join(folder, &["one.crt", "three.crt"], "others");
+        let wrong_ca = to_two.replace("/machines", "/others");
+        assert!(connect(&app, &wrong_ca).await.is_err());
+        let wrong_name = to_two.replace("host=two", "host=three");
+        assert!(connect(&app, &wrong_name).await.is_err());
+
+        // The server refuses a machine it does not know.
+        hand_over(&app, &folder.join("stranger.key"));
+        let stranger = to_two.replace("/crt", "/stranger.crt");
+        assert!(connect(&app, &stranger).await.is_err());
+        hand_over(&app, &folder.join("one.key"));
+        assert!(good().await);
+
+        bad_certificates(folder);
+        join(folder, &["one.crt", "two.crt", "expired.crt"], "machines");
+        for crt in [Some("expired.crt"), Some("forged.crt"), None] {
+            two.start(crt);
+            assert!(!good().await, "{crt:?}");
+        }
+        let plain = "host=127.0.0.2 dbname=login user=one";
+        let plain = format!("{plain} port={port}");
+        assert!(
+            connect(&app, &plain).await.is_ok(),
+            "it answers without TLS"
+        );
+        two.start(Some("two.crt"));
+        assert!(good().await);
     }
 
     #[test]
