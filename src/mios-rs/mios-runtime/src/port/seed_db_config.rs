@@ -132,7 +132,9 @@ fn seed() -> Outcome<()> {
 /// as one that is starting can, is given up here.
 fn sign_in(server: Config) -> Outcome<Client> {
     let (send, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || send.send(server.connect(NoTls)));
+    std::thread::spawn(move || {
+        let _ = send.send(server.connect(NoTls));
+    });
     Ok(answer
         .recv_timeout(SIGN_IN_LIMIT)
         .map_err(|_| "the server gave no answer in time")??)
