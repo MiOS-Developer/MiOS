@@ -765,6 +765,7 @@ mod tests {
         for rule in [
             GENERAL.into(),
             "allow id 1111:0002".into(),
+            "allow id 1111:0003 with-interface match-all { 01:*:* }".into(),
             r#"allow id 1111:0004 serial "S""#.into(),
             NATIVE.replace("hotplug", "hardwired"),
             NATIVE.replace("hotplug", "not used"),
@@ -991,6 +992,31 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_counts_for_every_machine_that_approved_the_device() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-a", 2, NATIVE);
+        fleet.set("mios-c", 2, &NATIVE.replace("hotplug", "unknown"));
+        fleet.sync("abc");
+        assert_eq!(fleet.has()[1], [DEVICE]);
+        fleet.rules["mios-b"].borrow_mut().remove(&2);
+        fleet.sync("bcab");
+        assert!(fleet.has().iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn an_approval_comes_only_from_the_machine_it_was_made_on() {
+        let mut fleet = Fleet::new();
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.sync("ab");
+        fleet.off = vec!["mios-a"];
+        fleet.sync("c");
+        assert_eq!(fleet.has()[1..], [vec![DEVICE.to_owned()], vec![]]);
+        fleet.off.clear();
+        fleet.sync("c");
+        assert_eq!(fleet.has()[2], [DEVICE]);
+    }
+
+    #[test]
     fn a_new_hash_removes_nothing_and_a_blocked_device_stays_blocked() {
         let mut fleet = Fleet::new();
         let other = DEVICE.replace("AAAA", "BBBB");
@@ -999,9 +1025,16 @@ mod tests {
         fleet.sync("ab");
         fleet.rules["mios-b"].borrow_mut().remove(&2);
         fleet.set("mios-b", 3, &other);
-        fleet.sync("bac");
-        let [a, _, c] = fleet.has();
-        assert_eq!(a, [DEVICE, &other]);
+        fleet.sync("bacb");
+        let [a, mut b, c] = fleet.has();
+        b.sort();
+        assert_eq!(
+            (a, b),
+            (
+                vec![DEVICE.to_owned(), other.clone()],
+                vec![DEVICE.to_owned(), other]
+            )
+        );
         assert_eq!(c, ["block id 1111:0001"]);
     }
 
@@ -1042,15 +1075,20 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_rules_file_changes_nothing() {
+    fn an_empty_rules_file_removes_nothing_anywhere() {
         let mut fleet = Fleet::new();
-        fleet.set("mios-b", 2, DEVICE);
-        fleet.sync("b");
+        fleet.set("mios-a", 2, DEVICE);
+        fleet.sync("ab");
         let before = fs::read(fleet.list("mios-b")).unwrap();
-        fleet.rules["mios-b"].borrow_mut().clear();
+        let kept = fleet.rules["mios-b"].take();
         let e = fleet.try_sync("mios-b").unwrap_err().to_string();
         assert!(e.starts_with("USBGuard has no rules at all."), "{e}");
         assert_eq!(fs::read(fleet.list("mios-b")).unwrap(), before);
+        fleet.sync("a");
+        assert_eq!(fleet.has()[0], [DEVICE]);
+        fleet.rules["mios-b"].replace(kept);
+        fleet.sync("ba");
+        assert_eq!(fleet.has()[..2], [[DEVICE], [DEVICE]]);
     }
 
     #[test]
