@@ -5,6 +5,7 @@ use super::support::{tool_present, Check, Ctx, SSOT};
 use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
@@ -100,21 +101,29 @@ fn os_error(e: &std::io::Error, path: &Path) -> String {
     }
 }
 
-/// Every file below `dir` that no dot-name hides, through links.
-fn visible_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    let mut paths: Vec<_> = entries
-        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        .map(|e| e.path())
-        .collect();
+/// Every file below `dir` that no dot-name hides, through links; none when there is no `dir`.
+fn visible_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let unlisted = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(unlisted)?,
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unlisted)?;
+        if !entry.file_name().to_string_lossy().starts_with('.') {
+            paths.push(entry.path());
+        }
+    }
     paths.sort();
     for path in paths {
         if path.is_dir() {
-            visible_files(&path, out);
+            visible_files(&path, out)?;
         } else if path.is_file() {
             out.push(path);
         }
     }
+    Ok(())
 }
 
 /// Absolute paths the native catalog installs a binary at, for binaries a workspace crate builds.
@@ -204,7 +213,10 @@ fn verb_stub_backends(root: &Path) -> Result<Check, String> {
     .map_err(|e| e.to_string())?;
     let mut scripts = Vec::new();
     for dir in ["usr/libexec/mios", "installation"] {
-        visible_files(&root.join(dir), &mut scripts);
+        visible_files(&root.join(dir), &mut scripts)?;
+    }
+    if scripts.is_empty() {
+        return Err("no backend script under usr/libexec/mios or installation".into());
     }
     let mut findings = Vec::new();
     for path in scripts {
@@ -367,10 +379,9 @@ fn agent_schema(root: &Path) -> Result<Check, String> {
 
 /// The verb catalog as `mios-ai-manifest-gen` projects it, by verb. A verb without a section is a
 /// configurator button, not a verb.
-fn verb_catalog(data: &Value) -> BTreeMap<String, serde_json::Value> {
-    let verbs = data.get("verbs").and_then(Value::as_table);
-    let verbs = verbs.into_iter().flatten();
-    verbs
+fn verb_catalog(data: &Value) -> Result<BTreeMap<String, serde_json::Value>, String> {
+    let verbs = table(data, "verbs")?.into_iter().flatten();
+    let catalog = verbs
         .filter(|(_, spec)| spec.get("section").is_some())
         .map(|(name, spec)| {
             let text = |key, default: &str| spec.get(key).map_or(default.to_owned(), py_str);
@@ -397,7 +408,8 @@ fn verb_catalog(data: &Value) -> BTreeMap<String, serde_json::Value> {
             }
             (name.clone(), entry)
         })
-        .collect()
+        .collect();
+    Ok(catalog)
 }
 
 fn ai_manifest(root: &Path) -> Result<Check, String> {
@@ -414,7 +426,7 @@ fn ai_manifest(root: &Path) -> Result<Check, String> {
         ));
     }
     let data = ssot(root).map_err(|e| format!("verb-catalog projection failed: {e}"))?;
-    let generated = verb_catalog(&data);
+    let generated = verb_catalog(&data)?;
     let golden = root.join("usr/share/mios/ai/v1/tools.generated.json");
     let unreadable =
         |e: String| format!("committed manifest unreadable ({}): {e}", golden.display());
@@ -652,199 +664,484 @@ fn smoke_manifest(root: &Path) -> Result<Check, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::data_safety::planted::{verify, Do::*, Row};
     use super::*;
 
-    /// Runs `check` on a tree of these files.
-    fn run(check: fn(&Path) -> Result<Check, String>, files: &[(&str, &str)]) -> Vec<String> {
-        let tmp = tempfile::tempdir().unwrap();
-        for (path, body) in files {
-            let path = tmp.path().join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        }
-        check(tmp.path()).unwrap().findings
-    }
+    const MANIFEST: &str = "usr/lib/mios/agent-pipe/mios_manifest.py";
+    const PROJECTION: &str = "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/manifest.py";
+    const GOLDEN: &str = "usr/share/mios/ai/v1/tools.generated.json";
+    const TREE: [(&str, &str); 11] = [
+        (
+            SSOT,
+            "[verbs._defaults]\ncmd = '/usr/libexec/mios/skipped'\n\
+             [verbs.ok]\ncmd = '/usr/libexec/mios/real --flag'\n\
+             [verbs.elsewhere]\ncmd = '/usr/bin/other'\n\
+             [verbs.native]\ncmd = '/usr/libexec/mios/tool'\n\
+             [verbs.group.nested]\nexec = '/usr/libexec/mios/nested x'\n\
+             [verbs.a]\nsection = 'S'\ndesc = 'd'\nmodel_name = ' m '\nparallel_limit = 2\nconflict_group = 'g'\n\
+             [verbs.b]\nsection = 'S'\nhidden = true\n\
+             [build.native]\nworkspaces = ['ws', 'absent']\n\
+             [build.native.categories.c]\ninstall_dir = '/usr/bin'\ncompat_dirs = ['/usr/libexec/mios/']\nbinaries = ['tool']\n\
+             [[build.phases.list]]\nname = 'p'\n\
+             [agents._defaults]\nkind = 'local-http'\nenabled = true\n\
+             [agents.a]\nrole = 'r'\njob = ''\nlane = 'gpu'\nhealth_gate = false\ndefault = true\nendpoint = 'http://localhost:${MIOS_PORT_A}/v1'\n\
+             [agents.b]\nrole = 'r'\njob = ''\nlane = 'gpu'\nhealth_gate = true\nkind = 'CLI'\ntimeout_s = 5\nmodel = 'm'\n\
+             [testing]\nmin_smoke_components = 5\n\
+             [testing.smoke_components]\nshims = ['usr/bin/x']\nrpm_sections = ['base']\nmanpages = ['usr/share/man/man1/mios-ok.1']\ncommands = ['anything']\n\
+             [testing.smoke_components.sections.base]\npaths = ['/x']\n\
+             [testing.smoke_components.phases.p]\n\
+             [testing.smoke_components.profiles.q]\n\
+             [packages.base]\npkgs = ['a', 'b']\n\
+             [profiles.q]\n",
+        ),
+        ("ws/Cargo.toml", "[workspace]\nmembers = ['a', 'absent']"),
+        (
+            "ws/a/Cargo.toml",
+            "[package]\nname = 'crate'\n[[bin]]\nname = 'tool'",
+        ),
+        ("usr/libexec/mios/nested", "#!/bin/sh\nls\n"),
+        ("usr/libexec/mios/real", "#!/bin/sh\r\nexit 0\r\nexec true"),
+        ("usr/libexec/mios/.hidden/stub.sh", "# nothing\n"),
+        ("usr/libexec/mios/data.json", ""),
+        ("usr/bin/x", ""),
+        (MANIFEST, ""),
+        (PROJECTION, ""),
+        (
+            GOLDEN,
+            r#"{"registry_kind": "verb-catalog", "data": [
+{"name": "a", "model_name": "m", "section": "S", "sig": "", "description": "d", "tier": "common", "permission": "read", "hidden": false, "conflict_group": "g", "parallel_limit": 2},
+{"name": "b", "model_name": "", "section": "S", "sig": "", "description": "", "tier": "common", "permission": "read", "hidden": true}
+]}"#,
+        ),
+    ];
 
     #[test]
-    fn a_stub_script_and_a_verb_without_backend_are_found() {
-        let toml = "[verbs._defaults]\ncmd = '/usr/libexec/mios/skipped'\n\
-            [verbs.ok]\ncmd = '/usr/libexec/mios/real --flag'\n\
-            [verbs.native]\ncmd = '/usr/libexec/mios/tool'\n\
-            [verbs.group.gone]\nexec = '/usr/libexec/mios/gone x'\n\
-            [build.native]\nworkspaces = ['ws', 'absent']\n\
-            [build.native.categories.c]\ninstall_dir = '/usr/bin'\n\
-            compat_dirs = ['/usr/libexec/mios/']\nbinaries = ['tool']\n";
-        let clean = [
-            (SSOT, toml),
-            ("ws/Cargo.toml", "[workspace]\nmembers = ['a', 'absent']"),
-            (
-                "ws/a/Cargo.toml",
-                "[package]\nname = 'a'\n[[bin]]\nname = 'tool'",
-            ),
-            ("usr/libexec/mios/gone", "#!/bin/sh\nls\n"),
-            ("usr/libexec/mios/real", "#!/bin/sh\r\nexit 0\r\nexec true"),
-            ("usr/libexec/mios/.hidden/stub.sh", "# nothing\n"),
-            ("usr/libexec/mios/data.json", ""),
-        ];
-        assert!(run(verb_stub_backends, &clean).is_empty());
-        let mut broken = clean;
-        broken[2].1 = "[package]\nname = 'a'";
-        broken[3] = (
-            "installation/deep/stub.sh",
-            "#!/bin/sh\nset -\n: ;\n exit 0\n",
-        );
-        let missing = |verb: &str, path: &str| {
-            format!("Verb {verb} backend script missing: usr/libexec/mios/{path} (neither tracked nor a buildable [build.native] catalog binary installed there)")
-        };
-        assert_eq!(
-            run(verb_stub_backends, &broken),
-            [
-                "installation/deep/stub.sh: Script body is a stub (produces no side effects)"
-                    .to_owned(),
-                missing("native", "tool"),
-                missing("group.gone", "gone"),
-            ]
-        );
-    }
+    fn each_planted_fault_is_named_exactly() {
+        const STUBS: &str = "verb-stub-backends";
+        const AGENTS: &str = "agent-schema";
+        const CATALOG: &str = "ai-manifest";
+        const SMOKE: &str = "smoke-manifest";
+        const STUBS_OK: &[&str] =
+            &["clean: every backend script has a body and every verb a backend"];
+        const AGENTS_OK: &[&str] = &["clean: every [agents.*] entry satisfies the agent schema"];
+        const CATALOG_OK: &[&str] =
+            &["clean: the committed verb catalog matches mios.toml [verbs.*]"];
+        const SMOKE_OK: &[&str] =
+            &["clean: every smoke component exists and every overlay names a real owner"];
+        const NO_NATIVE: &[&str] = &["Verb native backend script missing: usr/libexec/mios/tool (neither tracked nor a buildable [build.native] catalog binary installed there)"];
+        const NOT_TOML: &[&str] =
+            &["cannot run: <root>/usr/share/mios/mios.toml: TOML parse error*"];
+        const NO_VERBS: &[&str] = &["cannot run: usr/share/mios/mios.toml: [verbs] is not a table"];
 
-    #[test]
-    fn an_unreadable_table_never_reads_as_clean() {
-        let tmp = tempfile::tempdir().unwrap();
-        for check in [verb_stub_backends, smoke_manifest] {
-            assert!(check(tmp.path()).is_err());
-        }
-        let path = tmp.path().join(SSOT);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            "verbs = 1\nagents = 1\n[testing]\nsmoke_components = 1",
-        )
-        .unwrap();
-        for check in [verb_stub_backends, agent_schema, smoke_manifest] {
-            assert!(check(tmp.path()).is_err());
-        }
-        let smoke = "[testing]\nmin_smoke_components = 0\n[testing.smoke_components]\nrpm_sections = ['b']\n";
-        for (check, body) in [
+        const ROWS: &[Row] = &[
+            ("scripts with a body, and backends", STUBS, &[], STUBS_OK),
             (
-                verb_stub_backends as fn(&Path) -> Result<Check, String>,
-                "verbs = {}\nbuild = {native = 5}".to_owned(),
-            ),
-            (
-                verb_stub_backends,
-                "verbs = {}\nbuild = {native = {workspaces = 5}}".to_owned(),
-            ),
-            (smoke_manifest, format!("{smoke}[packages.b]\npkgs = 5")),
-            (
-                smoke_manifest,
-                format!("{smoke}[packages.b]\n[build.phases]\nlist = 5"),
-            ),
-        ] {
-            std::fs::write(&path, body).unwrap();
-            assert!(check(tmp.path()).is_err());
-        }
-    }
-
-    #[test]
-    fn agents_are_held_to_the_schema() {
-        let clean = "[agents._defaults]\nkind = 'local-http'\nenabled = true\n\
-            [agents.a]\nrole = 'r'\njob = ''\nlane = 'gpu'\nhealth_gate = false\ndefault = true\n\
-            endpoint = 'http://localhost:${MIOS_PORT_A}/v1'\n\
-            [agents.b]\nrole = 'r'\njob = ''\nlane = 'gpu'\nhealth_gate = true\nkind = 'CLI'\n\
-            timeout_s = 5\nmodel = 'm'\n";
-        assert!(run(agent_schema, &[(SSOT, clean)]).is_empty());
-        let broken = format!(
-            "{clean}[agents.empty]\n\
-             [agents.c]\nkind = 'cli'\nlane = 'x'\njob = 'j'\nhealth_gate = 0\ndefault = true\n\
-             [agents.n]\nrole = 'r'\njob = ''\nlane = ' '\nhealth_gate = true\nkind = 'node'\nmodel = 'm'\n\
-             [agents.e]\nrole = 'r'\njob = ''\nlane = 'x'\nhealth_gate = false\nkind = 'edge'\nmodel = 'm'\n\
-             [agents.l]\nrole = 'r'\njob = ''\nlane = 'x'\nhealth_gate = false\nendpoint = 'http://127.0.0.1:80'\n"
-        );
-        assert_eq!(
-            run(agent_schema, &[(SSOT, &broken)]),
-            [
-                "[agents.empty] agent table is empty",
-                "[agents.c] missing required field 'role' in block",
-                "[agents.c] must declare 'model' or 'endpoint' in block",
-                "[agents.c] kind=cli must set health_gate=true OR enabled=false",
-                "[agents.c] kind=cli must set timeout_s>0 (fail-fast budget)",
-                "[agents.n] kind=node must set api + lane",
-                "[agents.e] kind=edge must set health_gate=true",
-                "[agents.l] LOCAL + non-default + enabled but no health_gate=true (or enabled=false): a dead endpoint is treated as live -> DAG sink -> merged_chars=0",
-                "2 [agents.*] set default=true; at most one is allowed",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_stale_verb_catalog_is_found_verb_by_verb() {
-        let toml = "[verbs.button]\ncmd = 'x'\n\
-            [verbs.a]\nsection = 'S'\ndesc = 'd'\nparallel_limit = 2\nconflict_group = 'g'\n\
-            [verbs.b]\nsection = 'S'\nhidden = true\n";
-        let golden = json!({"registry_kind": "verb-catalog", "data": [
-            {"name": "a", "model_name": "", "section": "S", "sig": "", "description": "d", "tier": "common",
-             "permission": "read", "hidden": false, "conflict_group": "g", "parallel_limit": 2},
-            {"name": "b", "model_name": "", "section": "S", "sig": "", "description": "", "tier": "common",
-             "permission": "read", "hidden": true},
-        ]});
-        let tree = |golden: &serde_json::Value| {
-            run(
-                ai_manifest,
+                "scripts that do nothing",
+                STUBS,
                 &[
-                    (SSOT, toml),
-                    ("usr/lib/mios/agent-pipe/mios_manifest.py", ""),
-                    (
-                        "usr/lib/mios/agent-pipe/mios_pipe/lifecycle/manifest.py",
-                        "",
-                    ),
-                    (
-                        "usr/share/mios/ai/v1/tools.generated.json",
-                        &golden.to_string(),
-                    ),
+                    Write("installation/deep/stub.sh", "#!/bin/sh\nset -\n: ;\n exit 0\n"),
+                    Write("installation/none.ps1", ""),
+                    Write("usr/libexec/mios/comment", "#!/usr/bin/env bash\n# AI-hint: probe\n\n"),
                 ],
-            )
-        };
-        assert!(tree(&golden).is_empty());
-        let mut stale = golden;
-        stale["registry_kind"] = json!("other");
-        stale["data"][0]["name"] = json!("ghost");
-        stale["data"][1]["tier"] = json!("rare");
-        assert_eq!(
-            tree(&stale),
-            [
-                "+ verb 'a' in SSOT but not in committed manifest",
-                "- verb 'ghost' in committed manifest but not in SSOT",
-                "~ verb 'b' changed (regenerate the manifest)",
-                "committed manifest registry_kind != 'verb-catalog'",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_smoke_manifest_naming_nothing_real_is_found() {
-        let clean = "[testing]\nmin_smoke_components = 5\n\
-            [testing.smoke_components]\nshims = ['usr/bin/x']\nrpm_sections = ['base']\n\
-            manpages = ['usr/share/man/man1/mios-v.1']\ncommands = ['gone']\n\
-            [testing.smoke_components.sections.base]\npaths = ['/x']\n\
-            [testing.smoke_components.phases.p]\n[testing.smoke_components.profiles.q]\n\
-            [packages.base]\npkgs = ['a', 'b']\n[verbs.v]\n[profiles.q]\n\
-            [[build.phases.list]]\nname = 'p'\n";
-        assert!(run(smoke_manifest, &[(SSOT, clean), ("usr/bin/x", "")]).is_empty());
-        let broken = clean
-            .replace("['base']", "['none']")
-            .replace("mios-v.1", "mios-w.1")
-            .replace("commands", "comands")
-            .replace("paths = ['/x']", "paths = 'x'")
-            .replace("profiles.q]\n[packages", "profiles.zz]\n[packages");
-        assert_eq!(
-            run(smoke_manifest, &[(SSOT, &broken)]),
-            [
-                "[testing.smoke_components].rpm_sections names 'none', no [packages] section",
-                "[testing.smoke_components].comands is not a probe kind (one of shims, units, python_entries, paths, commands, rpm_sections, manpages)",
-                "[testing.smoke_components.sections.base].paths is not a list of strings",
-                "[testing.smoke_components.profiles.zz] names 'zz', no declared profile in [profiles]",
-                "the floor asserts 2 component(s), below [testing].min_smoke_components 5 (grow-only)",
-                "Paths listed in [testing.smoke_components] missing from repo: ['usr/bin/x', 'usr/share/man/man1/mios-w.1 (not a declared or core manpage)']",
-            ]
-        );
+                &[
+                    "usr/libexec/mios/comment: Script body is a stub (produces no side effects)",
+                    "installation/deep/stub.sh: Script body is a stub (produces no side effects)",
+                    "installation/none.ps1: Script body is a stub (produces no side effects)",
+                ],
+            ),
+            (
+                "a nested verb's script gone",
+                STUBS,
+                &[Without("usr/libexec/mios/nested")],
+                &["Verb group.nested backend script missing: usr/libexec/mios/nested (neither tracked nor a buildable [build.native] catalog binary installed there)"],
+            ),
+            (
+                "a native binary no crate builds",
+                STUBS,
+                &[Swap("ws/a/Cargo.toml", "\n[[bin]]\nname = 'tool'", "")],
+                NO_NATIVE,
+            ),
+            (
+                "a native binary installed elsewhere",
+                STUBS,
+                &[Swap(SSOT, "['/usr/libexec/mios/']", "['/opt']")],
+                NO_NATIVE,
+            ),
+            (
+                "a native binary not in the catalog",
+                STUBS,
+                &[Swap(SSOT, "['tool']", "['other']")],
+                NO_NATIVE,
+            ),
+            (
+                "a native binary named after its crate, in the install folder",
+                STUBS,
+                &[
+                    Swap(SSOT, "mios/tool'", "mios/crate'"),
+                    Swap(SSOT, "['tool']", "['crate']"),
+                    Swap(SSOT, "compat_dirs = ['/usr/libexec/mios/']\n", ""),
+                    Swap(SSOT, "install_dir = '/usr/bin'", "install_dir = '/usr/libexec/mios'"),
+                ],
+                STUBS_OK,
+            ),
+            (
+                "a command that is not text",
+                STUBS,
+                &[Swap(SSOT, "'/usr/libexec/mios/real --flag'", "5")],
+                &["cannot run: usr/share/mios/mios.toml: the command of verb ok is not a string"],
+            ),
+            (
+                "a script folder that cannot be listed",
+                STUBS,
+                &[Write("installation", "")],
+                &["cannot run: <root>/installation: Not a directory*"],
+            ),
+            (
+                "no script",
+                STUBS,
+                &[Without("usr/libexec/mios")],
+                &["cannot run: no backend script under usr/libexec/mios or installation"],
+            ),
+            ("no SSOT", STUBS, &[Without(SSOT)], &["cannot run: SSOT mios.toml missing"]),
+            ("an SSOT that is not TOML", STUBS, &[Write(SSOT, "[verbs\n")], NOT_TOML),
+            ("verbs that are no table", STUBS, &[Write(SSOT, "verbs = 1")], NO_VERBS),
+            (
+                "a native catalog that is no table",
+                STUBS,
+                &[Write(SSOT, "verbs = {}\nbuild = {native = 5}")],
+                &["cannot run: usr/share/mios/mios.toml: a parent of build.native.workspaces is not a table"],
+            ),
+            (
+                "workspaces that are no list",
+                STUBS,
+                &[Write(SSOT, "verbs = {}\nbuild = {native = {workspaces = 5}}")],
+                &["cannot run: usr/share/mios/mios.toml: build.native.workspaces is not a list"],
+            ),
+            ("agents as declared", AGENTS, &[], AGENTS_OK),
+            (
+                "an empty agent",
+                AGENTS,
+                &[Append(SSOT, "[agents.c]\n")],
+                &["[agents.c] agent table is empty"],
+            ),
+            (
+                "a command-line agent without role, address, gate and time limit",
+                AGENTS,
+                &[Append(SSOT, "[agents.c]\nkind = 'cli'\nlane = 'x'\njob = 'j'\nhealth_gate = 0\n")],
+                &[
+                    "[agents.c] missing required field 'role' in block",
+                    "[agents.c] must declare 'model' or 'endpoint' in block",
+                    "[agents.c] kind=cli must set health_gate=true OR enabled=false",
+                    "[agents.c] kind=cli must set timeout_s>0 (fail-fast budget)",
+                ],
+            ),
+            (
+                "an agent that lost its gate",
+                AGENTS,
+                &[Swap(SSOT, "health_gate = true\n", "")],
+                &[
+                    "[agents.b] missing required field 'health_gate' in block",
+                    "[agents.b] kind=cli must set health_gate=true OR enabled=false",
+                ],
+            ),
+            (
+                "an ungated agent that is off",
+                AGENTS,
+                &[Swap(SSOT, "health_gate = true", "health_gate = false\nenabled = false")],
+                AGENTS_OK,
+            ),
+            (
+                "a node without its API and lane",
+                AGENTS,
+                &[Append(SSOT, "[agents.n]\nrole = 'r'\njob = ''\nlane = ' '\nhealth_gate = true\nkind = 'node'\nmodel = 'm'\n")],
+                &["[agents.n] kind=node must set api + lane"],
+            ),
+            (
+                "ungated agents on other machines",
+                AGENTS,
+                &[Append(
+                    SSOT,
+                    "[agents.e]\nrole = 'r'\njob = ''\nlane = 'x'\nhealth_gate = false\nkind = 'edge'\nmodel = 'm'\n\
+                     [agents.m]\nrole = 'r'\njob = ''\nlane = 'x'\nhealth_gate = false\nkind = 'mobile'\nmodel = 'm'\n\
+                     [agents.r]\nrole = 'r'\njob = ''\nlane = 'x'\nhealth_gate = false\nkind = 'remote-http'\nmodel = 'm'\n",
+                )],
+                &[
+                    "[agents.e] kind=edge must set health_gate=true",
+                    "[agents.m] kind=mobile must set health_gate=true",
+                    "[agents.r] kind=remote-http must set health_gate=true",
+                ],
+            ),
+            (
+                "an ungated local agent, with a port of its own",
+                AGENTS,
+                &[Append(SSOT, "[agents.l]\nrole = 'r'\njob = ''\nlane = 'x'\nhealth_gate = false\nendpoint = 'http://127.0.0.1:80'\n")],
+                &[
+                    "(advisory)    [agents.l].endpoint bare :PORT literal (use ${MIOS_PORT_*}): http://127.0.0.1:80",
+                    "[agents.l] LOCAL + non-default + enabled but no health_gate=true (or enabled=false): a dead endpoint is treated as live -> DAG sink -> merged_chars=0",
+                ],
+            ),
+            (
+                "an unknown key",
+                AGENTS,
+                &[Swap(SSOT, "timeout_s = 5", "timeout_s = 5\ncolour = 'x'")],
+                &[
+                    "(advisory)    [agents.b] unknown key 'colour' (not in the canonical agent schema)",
+                    AGENTS_OK[0],
+                ],
+            ),
+            (
+                "two default agents",
+                AGENTS,
+                &[Swap(SSOT, "timeout_s = 5", "timeout_s = 5\ndefault = true")],
+                &["2 [agents.*] set default=true; at most one is allowed"],
+            ),
+            (
+                "a time limit that is no number",
+                AGENTS,
+                &[Swap(SSOT, "timeout_s = 5", "timeout_s = 'soon'")],
+                &["cannot run: usr/share/mios/mios.toml: [agents.b].timeout_s is not a number"],
+            ),
+            (
+                "agents that are no table",
+                AGENTS,
+                &[Write(SSOT, "agents = 1")],
+                &["cannot run: usr/share/mios/mios.toml: [agents] is not a table"],
+            ),
+            (
+                "a tree that never had the SSOT",
+                AGENTS,
+                &[Without(SSOT)],
+                &["clean: skipped: this tree has no mios.toml"],
+            ),
+            (
+                "the SSOT deleted",
+                AGENTS,
+                &[Gone(SSOT)],
+                &["cannot run: usr/share/mios/mios.toml is tracked but missing*"],
+            ),
+            ("the committed catalog", CATALOG, &[], CATALOG_OK),
+            (
+                "a verb the catalog lacks",
+                CATALOG,
+                &[Append(SSOT, "[verbs.new]\nsection = 'S'\n")],
+                &["+ verb 'new' in SSOT but not in committed manifest"],
+            ),
+            (
+                "a verb the SSOT lacks",
+                CATALOG,
+                &[Swap(GOLDEN, "\n]}", ",\n{\"name\": \"ghost\"}]}")],
+                &["- verb 'ghost' in committed manifest but not in SSOT"],
+            ),
+            (
+                "a catalog edited by hand",
+                CATALOG,
+                &[Swap(GOLDEN, "\"description\": \"d\"", "\"description\": \"d (hand edit)\"")],
+                &["~ verb 'a' changed (regenerate the manifest)"],
+            ),
+            (
+                "a permission changed in the SSOT",
+                CATALOG,
+                &[Swap(SSOT, "hidden = true", "hidden = true\npermission = 'interactive'")],
+                &["~ verb 'b' changed (regenerate the manifest)"],
+            ),
+            (
+                "everything stale at once",
+                CATALOG,
+                &[
+                    Swap(GOLDEN, "verb-catalog", "other"),
+                    Swap(GOLDEN, "\"name\": \"a\"", "\"name\": \"ghost\""),
+                    Swap(GOLDEN, "\"hidden\": true", "\"hidden\": true, \"parallel_limit\": 1"),
+                ],
+                &[
+                    "+ verb 'a' in SSOT but not in committed manifest",
+                    "- verb 'ghost' in committed manifest but not in SSOT",
+                    "~ verb 'b' changed (regenerate the manifest)",
+                    "committed manifest registry_kind != 'verb-catalog'",
+                ],
+            ),
+            (
+                "a catalog that is no object",
+                CATALOG,
+                &[Write(GOLDEN, "null")],
+                &["committed manifest missing or unparseable"],
+            ),
+            (
+                "a catalog whose verbs are no list",
+                CATALOG,
+                &[Write(GOLDEN, "{\"data\": 5}")],
+                &["cannot run: committed manifest unreadable (<root>/usr/share/mios/ai/v1/tools.generated.json): data is not a list"],
+            ),
+            (
+                "a catalog that is not JSON",
+                CATALOG,
+                &[Write(GOLDEN, "{")],
+                &["cannot run: committed manifest unreadable (<root>/usr/share/mios/ai/v1/tools.generated.json): EOF*"],
+            ),
+            (
+                "no catalog",
+                CATALOG,
+                &[Without(GOLDEN)],
+                &["cannot run: committed manifest unreadable (<root>/usr/share/mios/ai/v1/tools.generated.json): [Errno 2] No such file or directory: '<root>/usr/share/mios/ai/v1/tools.generated.json'"],
+            ),
+            (
+                "verbs that are no table, and an empty catalog",
+                CATALOG,
+                &[
+                    Write(SSOT, "verbs = 1"),
+                    Write(GOLDEN, "{\"registry_kind\": \"verb-catalog\", \"data\": []}"),
+                ],
+                NO_VERBS,
+            ),
+            (
+                "an SSOT that is not TOML",
+                CATALOG,
+                &[Write(SSOT, "[verbs\n")],
+                &["cannot run: verb-catalog projection failed: <root>/usr/share/mios/mios.toml: TOML parse error*"],
+            ),
+            (
+                "a tree that never had the projection",
+                CATALOG,
+                &[Without(MANIFEST)],
+                &["clean: skipped: this tree has no verb-catalog projection"],
+            ),
+            (
+                "the projection deleted",
+                CATALOG,
+                &[Gone(MANIFEST)],
+                &["cannot run: usr/lib/mios/agent-pipe/mios_manifest.py is tracked but missing*"],
+            ),
+            (
+                "a projection that cannot be loaded",
+                CATALOG,
+                &[Without(PROJECTION)],
+                &["cannot run: mios_manifest is present but usr/lib/mios/agent-pipe/mios_pipe/lifecycle/manifest.py is not, so the verb catalogue was never projected"],
+            ),
+            ("smoke components that exist", SMOKE, &[], SMOKE_OK),
+            (
+                "a tool that does not exist",
+                SMOKE,
+                &[Swap(SSOT, "['usr/bin/x']", "['usr/bin/x', 'usr/libexec/mios/bogus']")],
+                &["Paths listed in [testing.smoke_components] missing from repo: ['usr/libexec/mios/bogus']"],
+            ),
+            (
+                "manual pages, of the core and of no verb",
+                SMOKE,
+                &[Swap(
+                    SSOT,
+                    "man1/mios-ok.1'",
+                    "man1/mios-w.1', 'usr/share/man/man1/mios.1', 'usr/share/man/man5/mios.toml.5', 'usr/share/man/man7/mios.7'",
+                )],
+                &["Paths listed in [testing.smoke_components] missing from repo: ['usr/share/man/man1/mios-w.1 (not a declared or core manpage)']"],
+            ),
+            (
+                "the manual page of variants without variants",
+                SMOKE,
+                &[Swap(SSOT, "man1/mios-ok.1", "man7/mios-variants.7")],
+                &["Paths listed in [testing.smoke_components] missing from repo: ['usr/share/man/man7/mios-variants.7 (not a declared or core manpage)']"],
+            ),
+            (
+                "the manual page of variants with variants",
+                SMOKE,
+                &[
+                    Swap(SSOT, "man1/mios-ok.1", "man7/mios-variants.7"),
+                    Append(SSOT, "[variants]\nentries = ['v']\n"),
+                ],
+                SMOKE_OK,
+            ),
+            (
+                "a package section that does not exist, and too few components",
+                SMOKE,
+                &[Swap(SSOT, "rpm_sections = ['base']", "rpm_sections = ['none']")],
+                &[
+                    "[testing.smoke_components].rpm_sections names 'none', no [packages] section",
+                    "the floor asserts 3 component(s), below [testing].min_smoke_components 5 (grow-only)",
+                ],
+            ),
+            (
+                "an unknown kind of probe",
+                SMOKE,
+                &[Swap(SSOT, "min_smoke_components = 5", "min_smoke_components = 4"), Swap(SSOT, "commands", "comands")],
+                &["[testing.smoke_components].comands is not a probe kind (one of shims, units, python_entries, paths, commands, rpm_sections, manpages)"],
+            ),
+            (
+                "a probe that is no list",
+                SMOKE,
+                &[Swap(SSOT, "paths = ['/x']", "paths = 'x'\ncommands = [5]")],
+                &[
+                    "[testing.smoke_components.sections.base].paths is not a list of strings",
+                    "[testing.smoke_components.sections.base].commands is not a list of strings",
+                ],
+            ),
+            (
+                "overlays of nothing",
+                SMOKE,
+                &[Append(
+                    SSOT,
+                    "[testing.smoke_components.sections.zz]\ncommands = ['x']\n\
+                     [testing.smoke_components.phases.zz]\n[testing.smoke_components.profiles.zz]\n",
+                )],
+                &[
+                    "[testing.smoke_components.sections.zz] names 'zz', no [packages] section",
+                    "[testing.smoke_components.phases.zz] names 'zz', no registered phase in [build.phases].list",
+                    "[testing.smoke_components.profiles.zz] names 'zz', no declared profile in [profiles]",
+                ],
+            ),
+            (
+                "overlays that are no table",
+                SMOKE,
+                &[
+                    Swap(SSOT, "[testing.smoke_components.phases.p]\n", ""),
+                    Swap(SSOT, "[testing.smoke_components.profiles.q]\n", ""),
+                    Swap(SSOT, "commands = ['anything']", "commands = ['anything']\nphases = 5\nprofiles = {q = 5}"),
+                ],
+                &[
+                    "[testing.smoke_components].phases is not a table",
+                    "[testing.smoke_components.profiles.q] is not a table",
+                ],
+            ),
+            (
+                "no minimum",
+                SMOKE,
+                &[Swap(SSOT, "min_smoke_components = 5\n", "")],
+                &["[testing].min_smoke_components is absent; the floor has no minimum"],
+            ),
+            (
+                "no smoke components",
+                SMOKE,
+                &[Write(SSOT, "[testing]\n")],
+                &["Missing [testing.smoke_components] table in mios.toml"],
+            ),
+            (
+                "smoke components that are no table",
+                SMOKE,
+                &[Write(SSOT, "[testing]\nsmoke_components = 1")],
+                &["cannot run: usr/share/mios/mios.toml: [testing.smoke_components] is not a table"],
+            ),
+            (
+                "packages that are no list",
+                SMOKE,
+                &[Swap(SSOT, "pkgs = ['a', 'b']", "pkgs = 5")],
+                &["cannot run: usr/share/mios/mios.toml: pkgs is not a list in [packages.base]"],
+            ),
+            (
+                "phases that are no list",
+                SMOKE,
+                &[Swap(SSOT, "[[build.phases.list]]\nname = 'p'", "[build.phases]\nlist = 5")],
+                &["cannot run: usr/share/mios/mios.toml: build.phases.list is not a list"],
+            ),
+            (
+                "a phase that is no table",
+                SMOKE,
+                &[Swap(SSOT, "[[build.phases.list]]\nname = 'p'", "[build.phases]\nlist = ['p']")],
+                &["cannot run: usr/share/mios/mios.toml: build.phases.list holds an entry that is not a table"],
+            ),
+            (
+                "no SSOT",
+                SMOKE,
+                &[Without(SSOT)],
+                &["cannot run: check_smoke_manifest: a required SSOT file is missing, so nothing was compared"],
+            ),
+        ];
+        verify(CHECKS, &TREE, ROWS);
     }
 }
