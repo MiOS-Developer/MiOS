@@ -60,6 +60,12 @@ fn rows(answer: Option<Value>) -> Vec<Value> {
     lists.next().unwrap_or_default()
 }
 
+/// PostgreSQL never took the NUL of an `action_hash`, so the by-name gate keeps no proposals there and none can be
+/// approved. Storing them would let a stored approval release the call for good, which is the owner's decision.
+fn not_stored(app: &App, action_hash: &str) -> bool {
+    app.part::<Config>().pg_primary && action_hash.contains('\0')
+}
+
 /// Whether this action was approved out of band; false when the store cannot answer.
 pub fn hitl_is_approved<'a>(
     app: &'a Arc<App>,
@@ -67,6 +73,9 @@ pub fn hitl_is_approved<'a>(
     action_hash: &'a str,
 ) -> BoxFuture<'a, bool> {
     Box::pin(async move {
+        if not_stored(app, action_hash) {
+            return false;
+        }
         let hash = py::dumps(&action_hash.into());
         let mut sql = format!(
             "SELECT id FROM pending_action WHERE action_hash = {hash} AND status = 'approved'"
@@ -110,6 +119,9 @@ pub fn hitl_record_pending(
             sql.push_str(&format!(", session = {session};"));
         }
         db_fire_post(app, sql);
+    }
+    if action_hash.contains('\0') {
+        return; // see `not_stored`
     }
     row["session_id"] = session_id.into();
     pg_mirror(app, "pending_action", &row, None);

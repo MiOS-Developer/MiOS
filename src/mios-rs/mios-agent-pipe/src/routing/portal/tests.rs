@@ -169,6 +169,11 @@ async fn the_password_gives_a_session_and_nothing_else_does() {
             assert_eq!(text(refused).await, r#"{"error":"incorrect password"}"#);
         }
     }
+    // Whom a password alone asks the shared login database for.
+    let owned = App::for_test("[identity]\nusername = \"captain\"\n", &[]);
+    for (app, owner) in [(&app, "op"), (&owned, "captain"), (&bare, "")] {
+        assert_eq!(app.part::<Portal>().owner(), owner);
+    }
     let out = ask(&app, "/portal/logout", &[], "").await;
     assert_eq!(place(&out), (303, "/login"));
     let gone = out.headers()[SET_COOKIE].to_str().unwrap();
