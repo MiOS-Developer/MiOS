@@ -313,9 +313,9 @@ fn container_image_ids(text: &str) -> Option<HashSet<String>> {
     }
 }
 
-/// Every image a container, image or volume unit or its drop-ins name. An unreadable unit is an error,
-/// because the image it names could not be protected.
-fn unit_images(dirs: &[&Path]) -> io::Result<HashSet<String>> {
+/// Every image a container, image or volume unit or its drop-ins name. Before a prune an unreadable
+/// directory is an error, because the images it names could not be protected; a report leaves it out.
+fn unit_images(dirs: &[&Path], prune: bool) -> io::Result<HashSet<String>> {
     let mut images = HashSet::new();
     let mut pending: Vec<_> = dirs.iter().map(|dir| dir.to_path_buf()).collect();
     while let Some(dir) = pending.pop() {
@@ -328,6 +328,10 @@ fn unit_images(dirs: &[&Path]) -> io::Result<HashSet<String>> {
                 ) =>
             {
                 continue
+            }
+            Err(e) if !prune && e.kind() == io::ErrorKind::PermissionDenied => {
+                eprintln!("container_gc.py: left out: {}", at(e));
+                continue;
             }
             entries => entries.map_err(at)?,
         };
@@ -381,7 +385,7 @@ fn remove(image: &Image) -> bool {
 }
 
 /// No images when podman cannot say which ones containers use.
-fn list_images(mock: bool) -> io::Result<Vec<Image>> {
+fn list_images(mock: bool, prune: bool) -> io::Result<Vec<Image>> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |age| age.as_secs_f64());
@@ -399,7 +403,7 @@ fn list_images(mock: bool) -> io::Result<Vec<Image>> {
     let Some(ids) = listed.and_then(|text| container_image_ids(&text)) else {
         return Ok(Vec::new());
     };
-    let names = unit_images(&UNIT_DIRS.map(Path::new))?;
+    let names = unit_images(&UNIT_DIRS.map(Path::new), prune)?;
     Ok(
         podman(&["images", "--format", "json"]).map_or_else(Vec::new, |text| {
             parse_images(&text, now, &Kept { ids, names })
@@ -443,7 +447,7 @@ fn total_mb(images: &[&Image]) -> f64 {
 }
 
 fn report(options: &Options) -> io::Result<String> {
-    let images = list_images(options.mock)?;
+    let images = list_images(options.mock, options.prune && !options.plan)?;
     let usage = usage_pct(options.mock);
     let loose = unreferenced(&images);
     let targets: &[&Image] = if usage >= options.threshold {
@@ -542,46 +546,8 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn options(line: &str) -> Result<Option<Options>, String> {
-        parse(&line.split(' ').map(String::from).collect::<Vec<_>>())
-    }
-
     #[test]
-    fn podman_rows_read_as_the_python_read_them() {
-        let images = parse_images(
-            r#"[{"Id":"new","Names":["docker.io/library/node:18"],"Size":193986560,"Created":1700000300},
-                {"Id":"old","Names":null,"Size":1234567,"Created":1700000100},
-                {"Id":"port","Names":["localhost:5000/mios:1"],"Created":1700000400},
-                {"Id":"pin","Names":["ghcr.io/x/mios:latest"],"Size":1,"Created":1.5},
-                {"Id":"broken","Size":null},
-                {"Id":"after"}]"#,
-            0.0,
-            &Kept::default(),
-        );
-        let seen: Vec<_> = images
-            .iter()
-            .map(|i| (i.repository.as_str(), i.tag.as_str(), i.size_mb, i.pinned))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("docker.io/library/node", "18", 185.0, false),
-                ("<none>", "latest", 1.18, false),
-                ("localhost", "5000/mios", 0.0, false),
-                ("ghcr.io/x/mios", "latest", 0.0, true),
-            ]
-        );
-        let order: Vec<_> = unreferenced(&images)
-            .iter()
-            .map(|i| i.id.as_str())
-            .collect();
-        assert_eq!(order, ["old", "new", "port"]);
-        assert!(parse_images("nope", 0.0, &Kept::default()).is_empty());
-        assert!(parse_images("null", 0.0, &Kept::default()).is_empty());
-    }
-
-    #[test]
-    fn only_images_nothing_uses_are_loose() {
+    fn only_images_nothing_uses_and_a_registry_holds_may_go() {
         let root = tempfile::tempdir().unwrap();
         let units = root.path();
         fs::create_dir(units.join("web.container.d")).unwrap();
@@ -597,28 +563,52 @@ mod tests {
         }
         let kept = Kept {
             ids: container_image_ids(r#"[{"ImageID":"running"}]"#).unwrap(),
-            names: unit_images(&[units, &units.join("absent")]).unwrap(),
+            names: unit_images(&[units, &units.join("absent")], true).unwrap(),
         };
-        let row = |id: &str, names: &str| format!(r#"{{"Id":"{id}","Names":[{names}]}}"#);
-        let rows = [
-            row("free", r#""quay.io/a/free:1""#),
-            row("running", r#""quay.io/a/running:1""#),
-            row("stopped", r#""quay.io/a/stopped:1""#),
-            row("dropin", r#""quay.io/a/dropin:1""#),
-            row("local", r#""localhost/tool:latest""#),
-            row("aliased", r#""quay.io/a/aliased:1","localhost/alias:1""#),
-        ];
-        let images = parse_images(&format!("[{}]", rows.join(",")), 0.0, &kept);
-        assert_eq!(images.len(), 6);
-        let loose: Vec<_> = unreferenced(&images)
+        // Reading stops at the broken row, so "after" is not seen.
+        let images = parse_images(
+            r#"[{"Id":"new","Names":["docker.io/library/node:18"],"Size":193986560,"Created":1700000300},
+                {"Id":"old","Names":null,"Size":1234567,"Created":1700000100},
+                {"Id":"port","Names":["localhost:5000/mios:1"],"Created":1700000400},
+                {"Id":"pin","Names":["ghcr.io/x/mios:latest"],"Size":1,"Created":1.5},
+                {"Id":"free","Names":["quay.io/a/free:1"]},
+                {"Id":"running","Names":["quay.io/a/running:1"]},
+                {"Id":"stopped","Names":["quay.io/a/stopped:1"]},
+                {"Id":"dropin","Names":["quay.io/a/dropin:1"]},
+                {"Id":"local","Names":["localhost/tool:latest"]},
+                {"Id":"aliased","Names":["quay.io/a/aliased:1","localhost/alias:1"]},
+                {"Id":"nodigest"},
+                {"Id":"localdigest","RepoDigests":["localhost/a@sha256:1"]},
+                {"Id":"broken","Size":null},
+                {"Id":"after"}]"#,
+            0.0,
+            &kept,
+        );
+        assert_eq!(images.len(), 12);
+        let seen: Vec<_> = images[..4]
             .iter()
-            .map(|i| i.id.as_str())
+            .map(|i| (i.repository.as_str(), i.tag.as_str(), i.size_mb, i.pinned))
             .collect();
-        assert_eq!(loose, ["free"]);
-    }
+        assert_eq!(
+            seen,
+            [
+                ("docker.io/library/node", "18", 185.0, false),
+                ("<none>", "latest", 1.18, false),
+                ("localhost", "5000/mios", 0.0, false),
+                ("ghcr.io/x/mios", "latest", 0.0, true),
+            ]
+        );
+        let loose = unreferenced(&images);
+        let loose: Vec<_> = loose.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            loose,
+            ["free", "nodigest", "localdigest", "old", "new", "port"]
+        );
+        assert!(!images.iter().any(registry_holds));
 
-    #[test]
-    fn unclear_container_use_is_not_read_as_unused() {
+        for text in ["nope", "null"] {
+            assert!(parse_images(text, 0.0, &kept).is_empty(), "{text}");
+        }
         assert_eq!(container_image_ids("null"), Some(HashSet::new()));
         for text in ["", "nope", "{}", r#"[{"Image":"x"}]"#, r#"["x"]"#] {
             assert_eq!(container_image_ids(text), None, "{text}");
@@ -626,38 +616,8 @@ mod tests {
     }
 
     #[test]
-    fn an_image_no_registry_can_name_is_never_removed() {
-        let images = parse_images(
-            r#"[{"Id":"nodigest"},{"Id":"local","RepoDigests":["localhost/a@sha256:1"]}]"#,
-            0.0,
-            &Kept::default(),
-        );
-        assert_eq!(images.len(), 2);
-        assert!(!images.iter().any(registry_holds));
-    }
-
-    #[test]
-    fn reports_match_captured_output() {
-        let text = |line| report(&options(line).unwrap().unwrap()).unwrap();
-        assert_eq!(
-            text("--mock --plan --prune"),
-            "[container-gc] Plan: 2 targets (192.5MB reclaimable) at 88.5% usage."
-        );
-        assert_eq!(
-            text("--mock --prune --threshold 95"),
-            "[container-gc] Successfully pruned 0 image(s), reclaiming 0.0MB."
-        );
-        assert_eq!(
-            text("--mock --prune --json"),
-            "{\n  \"status\": \"success\",\n  \"action\": \"prune\",\n  \"images_pruned\": 2,\n  \"reclaimed_mb\": 192.5,\n  \"mock\": true\n}"
-        );
-        assert!(
-            text("--mock").ends_with("\n  - docker.io/library/node:18-slim (185.0MB) [DANGLING]")
-        );
-    }
-
-    #[test]
-    fn bad_arguments_are_refused() {
+    fn arguments_and_mock_reports_match_the_python() {
+        let options = |line: &str| parse(&line.split(' ').map(String::from).collect::<Vec<_>>());
         assert_eq!(options("--pl --th -5").unwrap().unwrap().threshold, -5.0);
         assert_eq!(options("--bad -h"), Ok(None));
         for (line, why) in [
@@ -678,7 +638,28 @@ mod tests {
             ),
             ("--mock -- x", "unrecognized arguments: -- x"),
         ] {
-            assert_eq!(options(line), Err(why.to_owned()));
+            assert_eq!(options(line), Err(why.to_owned()), "{line}");
         }
+
+        let text = |line| report(&options(line).unwrap().unwrap()).unwrap();
+        for (line, expected) in [
+            (
+                "--mock --plan --prune",
+                "[container-gc] Plan: 2 targets (192.5MB reclaimable) at 88.5% usage.",
+            ),
+            (
+                "--mock --prune --threshold 95",
+                "[container-gc] Successfully pruned 0 image(s), reclaiming 0.0MB.",
+            ),
+            (
+                "--mock --prune --json",
+                "{\n  \"status\": \"success\",\n  \"action\": \"prune\",\n  \"images_pruned\": 2,\n  \"reclaimed_mb\": 192.5,\n  \"mock\": true\n}",
+            ),
+        ] {
+            assert_eq!(text(line), expected, "{line}");
+        }
+        assert!(
+            text("--mock").ends_with("\n  - docker.io/library/node:18-slim (185.0MB) [DANGLING]")
+        );
     }
 }

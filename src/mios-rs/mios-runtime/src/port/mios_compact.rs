@@ -614,41 +614,62 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn rows(text: &str) -> Vec<Vec<Json>> {
-        match Json::parse(text).unwrap() {
-            Json::List(rows) => rows
-                .into_iter()
-                .map(|row| match row {
-                    Json::List(row) => row,
-                    other => panic!("{other:?}"),
-                })
-                .collect(),
-            other => panic!("{other:?}"),
-        }
-    }
-
     #[test]
-    fn only_a_whole_unambiguous_branch_is_followed() {
-        let tree = rows(
-            r#"[["c-u",null,"user"],["c-a","u","assistant"],["c-b","u","assistant"],["c-x","gone","user"]]"#,
-        );
-        let ids = |rows: &[Vec<Json>], leaf| -> Vec<String> {
-            active_branch("c", rows, leaf)
-                .into_iter()
-                .map(|r| r.0)
-                .collect()
+    fn arguments_are_read_and_each_section_renders() {
+        let parse = |words: &[&str]| {
+            let words: Vec<_> = words.iter().map(|w| w.to_string()).collect();
+            super::parse(&words)
         };
-        assert_eq!(ids(&tree, Some("a")), ["c-u", "c-a"]);
-        assert!(ids(&tree, Some("x")).is_empty(), "broken link");
-        assert!(ids(&tree, Some("stale")).is_empty());
-        assert!(ids(&tree, None).is_empty(), "several leaves");
-        assert_eq!(ids(&tree[..2], None), ["c-u", "c-a"]);
-        let cycle = rows(r#"[["c-a","b","assistant"],["c-b","a","user"]]"#);
-        assert!(ids(&cycle, Some("a")).is_empty());
-    }
+        let window = ["--sin", "-2 hours", "--chats=-1", "--no"];
+        let got = parse(&window).unwrap().unwrap();
+        assert_eq!(
+            (got.since.as_str(), got.chats, got.no_llm),
+            ("-2 hours", -1, true)
+        );
+        for (words, why) in [
+            (&["--s", "x"][..], "ambiguous option: --s"),
+            (
+                &["--out", "--stdout"][..],
+                "argument --out: expected one argument",
+            ),
+            (
+                &["--chats", "x"][..],
+                "argument --chats: invalid int value: 'x'",
+            ),
+            (&["extra"][..], "unrecognized arguments: extra"),
+        ] {
+            assert_eq!(parse(words), Err(why.into()), "{words:?}");
+        }
+        assert_eq!(parse(&["--help"]), Ok(None));
+        assert_eq!(parse(&["extra", "--bad", "-h"]), Ok(None));
 
-    #[test]
-    fn a_legacy_chat_renders_as_the_python_did() {
+        let tree = [
+            ("c-u", None, "user"),
+            ("c-a", Some("u"), "assistant"),
+            ("c-b", Some("u"), "assistant"),
+            ("c-x", Some("gone"), "user"),
+        ];
+        let cycle = [("c-a", Some("b"), "assistant"), ("c-b", Some("a"), "user")];
+        for (label, rows, leaf, expected) in [
+            ("whole branch", &tree[..], Some("a"), "c-u c-a"),
+            ("broken link", &tree[..], Some("x"), ""),
+            ("stale pointer", &tree[..], Some("stale"), ""),
+            ("several leaves", &tree[..], None, ""),
+            ("one leaf", &tree[..2], None, "c-u c-a"),
+            ("cycle", &cycle[..], Some("a"), ""),
+        ] {
+            let text = |text: &str| Json::Str(text.into());
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(id, parent, role)| {
+                    vec![text(id), parent.map_or(Json::Null, text), text(role)]
+                })
+                .collect();
+            let picked = active_branch("c", &rows, leaf);
+            let ids: Vec<_> = picked.into_iter().map(|row| row.0).collect();
+            assert_eq!(ids.join(" "), expected, "{label}");
+        }
+
         let chat = r#"{"title":"Legacy","messages":[{"role":"user","content":"q0"},{"role":"user","content":"q1"},{"role":"user","content":" q2 "},{"role":"user","content":"q3"},7,{"role":"assistant","content":"<details>think</details>\nanswer"},{"role":"assistant","content":null}]}"#;
         let row = [
             Json::Str("0123456789abcdef".into()),
@@ -660,10 +681,8 @@ mod tests {
             render_chat(&row, None),
             "### Legacy\n_chat_id: 0123456789ab, updated: 1970-01-04T11:20:00.500000Z_\n- **user**: q1\n- **user**: q2\n- **user**: q3\n- **agent**: answer\n- **agent**: \n"
         );
-    }
 
-    #[test]
-    fn json_that_only_python_accepts_is_read() {
+        // JSON that only Python accepts.
         let value = Json::parse(
             r#"{"cut":"NaN \"x\ud83d","odd":[NaN,-Infinity],"pair":"\ud83d\ude00","plain":"\\ud83d"}"#,
         )
@@ -673,10 +692,7 @@ mod tests {
         assert_eq!(field(&value, "pair", ""), "\u{1f600}");
         assert_eq!(field(&value, "plain", ""), r"\ud83d");
         assert!(Json::parse("{bad").is_err());
-    }
 
-    #[test]
-    fn state_files_render_and_a_bad_one_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("x.json");
         assert_eq!(daemon_state(&file), "_no daemon state.json_");
@@ -698,15 +714,17 @@ mod tests {
     fn the_summary_falls_back_to_the_digest() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1/", server.server_addr());
+        let cases = [
+            (
+                200,
+                r#"{"choices":[{"message":{"content":" ","reasoning":" brief "}}]}"#,
+                "brief",
+            ),
+            (200, r#"{"choices":[]}"#, "raw"),
+            (500, "no", "raw"),
+        ];
         let worker = std::thread::spawn(move || {
-            for (code, body) in [
-                (
-                    200,
-                    r#"{"choices":[{"message":{"content":" ","reasoning":" brief "}}]}"#,
-                ),
-                (200, r#"{"choices":[]}"#),
-                (500, "no"),
-            ] {
+            for (code, body, _) in cases {
                 let request = server.recv().unwrap();
                 assert_eq!(request.url(), "/v1/chat/completions");
                 request
@@ -714,30 +732,9 @@ mod tests {
                     .unwrap();
             }
         });
-        assert_eq!(summarize(&base, "m", "raw"), "brief");
-        assert_eq!(summarize(&base, "m", "raw"), "raw");
-        assert_eq!(summarize(&base, "m", "raw"), "raw");
+        for (code, body, expected) in cases {
+            assert_eq!(summarize(&base, "m", "raw"), expected, "{code} {body}");
+        }
         worker.join().unwrap();
-    }
-
-    #[test]
-    fn arguments_follow_argparse() {
-        let parse = |words: &[&str]| {
-            let words: Vec<_> = words.iter().map(|w| w.to_string()).collect();
-            super::parse(&words)
-        };
-        let got = parse(&["--sin", "-2 hours", "--chats=-1", "--no"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (got.since.as_str(), got.chats, got.no_llm),
-            ("-2 hours", -1, true)
-        );
-        assert!(parse(&["--s", "x"]).is_err());
-        assert!(parse(&["--out", "--stdout"]).is_err());
-        assert!(parse(&["--chats", "x"]).is_err());
-        assert!(parse(&["extra"]).is_err());
-        assert_eq!(parse(&["--help"]), Ok(None));
-        assert_eq!(parse(&["extra", "--bad", "-h"]), Ok(None));
     }
 }

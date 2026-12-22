@@ -3375,14 +3375,262 @@ echo "$*" >>"$FAKE_DIR/log"
 [ ! -e "$FAKE_DIR/hang" ] || exec sleep 60
 "#;
 
+    const RUNNING: &str = r#"{"BackendState":"Running","MagicDNSSuffix":"tail0000.ts.net",
+        "Self":{"DNSName":"blade.tail0000.ts.net.","HostName":"blade"},"Peer":{}}"#;
+
+    #[test]
+    fn syncs_the_node_and_the_routes_it_owns() {
+        // `sync` runs this test again, in a process of its own whose PATH holds only the fake.
+        if let Some(root) = std::env::var_os("FAKE_DIR").map(PathBuf::from) {
+            let data = fs::read_to_string(root.join("mios.toml")).unwrap();
+            let places = Places {
+                osrelease: root.join("osrelease"),
+                units: root.join("units"),
+                portal_home: root.join("portal-home.toml"),
+            };
+            let mut node = Node::new(data.parse().unwrap(), "", places);
+            let mesh = node.sync_mesh(false);
+            std::process::exit(node.sync_serve(false, false).unwrap().max(mesh));
+        }
+        let upstream = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let up = upstream.server_addr().to_ip().unwrap().port().to_string();
+        std::thread::spawn(move || {
+            for request in upstream.incoming_requests() {
+                let code = if request.url() == "/open" { 200 } else { 401 };
+                let _ = request.respond(tiny_http::Response::empty(code));
+            }
+        });
+        // (scratch dir, exit code, the log's lines, the commands that change the node)
+        let sync = |status: &str| {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path();
+            let bin = root.join("bin");
+            fs::create_dir(&bin).unwrap();
+            fs::create_dir(root.join("state")).unwrap();
+            let ssot = SSOT.replace("UP", &up);
+            for (name, text) in [
+                (
+                    "mios.toml",
+                    ssot.replace("ROOT", root.to_str().unwrap()).as_str(),
+                ),
+                ("status.json", status),
+                (
+                    "serve.json",
+                    r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"blade.tail0000.ts.net:443":{"Handlers":{
+                "/old/":{"Proxy":"http://127.0.0.1:9"},"/hand/":{"Proxy":"http://127.0.0.1:8"}}}}}"#,
+                ),
+                (
+                    "state/serve-owned.json",
+                    r#"{"https:443:/old/": "http://127.0.0.1:9"}"#,
+                ),
+                ("bin/tailscale", FAKE),
+            ] {
+                fs::write(root.join(name), text).unwrap();
+            }
+            fs::set_permissions(bin.join("tailscale"), fs::Permissions::from_mode(0o755)).unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let test = format!("{module}::syncs_the_node_and_the_routes_it_owns");
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([test.as_str(), "--exact", "--nocapture"])
+                .env("FAKE_DIR", root)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("MIOS_TAILSCALE_AUTHKEY", "tskey-x")
+                .output()
+                .unwrap();
+            let said = String::from_utf8(done.stdout).unwrap();
+            let said: Vec<_> = said
+                .lines()
+                .filter_map(|line| Some(line.split_once("[mios-tailscale-sync] ")?.1))
+                .collect();
+            let log = fs::read_to_string(root.join("log")).unwrap();
+            let code = done.status.code().unwrap();
+            (scratch, code, said.join("\n"), log.replace(&up, "UP"))
+        };
+
+        // Guarded routes are published, hand-made ones left alone.
+        let (root, code, said, log) = sync(RUNNING);
+        assert_eq!(
+            said,
+            "Current Tailscale BackendState: Running\n\
+             serve: route naked: refused, the upstream answered /open without a login\n\
+             serve: add guarded (https:443/guarded/)\n\
+             serve: taken (https:443/hand/): a different hand-made route or protocol holds this \
+             listener -- left alone\n\
+             serve: remove https:443:/old/ (https:443/old/)\n\
+             serve: [units].forge names no container -- forge drop-in left alone"
+        );
+        assert_eq!(
+            log,
+            "set --accept-routes=true --accept-dns=true --advertise-routes= --hostname=blade\n\
+             serve --bg --https=443 --set-path=/guarded/ http://127.0.0.1:UP\n\
+             serve --https=443 --set-path=/old/ off\n"
+        );
+        assert_eq!(code, 1);
+        let state = root.path().join("state/serve-owned.json");
+        assert_eq!(state.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::read_to_string(state).unwrap(),
+            format!(
+                r#"{{"https:443:/guarded/": "http://127.0.0.1:{up}", "migrated:ttyd-expose": "done"}}"#
+            )
+        );
+
+        // Enrollment hands the key over in a private file and keeps it out of sight.
+        let (root, code, said, log) = sync(r#"{"BackendState":"NeedsLogin"}"#);
+        assert_eq!(
+            said,
+            "Current Tailscale BackendState: NeedsLogin\n\
+             enrolled as blade\n\
+             serve: route naked: refused, the upstream answered /open without a login\n\
+             serve: node not Running -- routes left as they are"
+        );
+        assert_eq!(log, "up --reset KEY\n");
+        assert_eq!(code, 0);
+        let key = fs::read_to_string(root.path().join("key")).unwrap();
+        assert_eq!(key, "600\ntskey-x");
+
+        // A file that is not UTF-8 is somebody else's.
+        let hand = root.path().join("hand.conf");
+        fs::write(&hand, b"mine \xff").unwrap();
+        assert!(!generate(&hand, "new", GENERATED, "drop-in", false).unwrap());
+        assert_eq!(fs::read(&hand).unwrap(), b"mine \xff");
+
+        for (text, expected) in [(" 443 ", Some(443)), ("443.5", None), ("65536", None)] {
+            assert_eq!(port(Some(&Value::String(text.into()))), expected, "{text}");
+        }
+        for (answer, expected) in [("HTTP/1.1 200 OK\r\nX: y\r\n", Some(200)), ("hello", None)] {
+            let status = http_head(answer.as_bytes()).map(|head| head.0);
+            assert_eq!(status, expected, "{answer}");
+        }
+    }
+
+    #[test]
+    fn shares_only_public_plain_files() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(scratch.path()).unwrap();
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let share = root.join("share");
+        for (name, bits) in [
+            ("", 0o755),
+            ("sub/", 0o755),
+            ("closed/", 0o700),
+            ("a.txt", 0o644),
+            ("sub/b.html", 0o644),
+            ("closed/in", 0o644),
+            ("two", 0o644),
+            ("private", 0o600),
+        ] {
+            let path = share.join(name);
+            if name.is_empty() || name.ends_with('/') {
+                fs::create_dir(&path).unwrap();
+            } else {
+                fs::write(&path, "hello").unwrap();
+            }
+            mode(&path, bits);
+        }
+        fs::hard_link(share.join("two"), share.join("twin")).unwrap();
+        symlink("a.txt", share.join("link")).unwrap();
+        symlink("/etc", share.join("sub/etc")).unwrap();
+        let folder = File::open(&share).unwrap();
+        assert_eq!(share_listing(&folder), b"a.txt\nsub/\n");
+        for (path, open) in [
+            ("", true),
+            ("a.txt", true),
+            ("sub/", true),
+            ("sub//b.html", true),
+            ("private", false),
+            ("closed/in", false),
+            ("twin", false),
+            ("link", false),
+            ("sub/etc/passwd", false),
+            ("../etc/passwd", false),
+            ("sub/../a.txt", false),
+            ("a.txt/x", false),
+            ("gone", false),
+            ("a\0", false),
+        ] {
+            let found = share_open(&folder, &share, path);
+            assert_eq!(found.is_some(), open, "{path:?}");
+        }
+        assert_eq!(unquote("%2e%2E/a%20b%zz"), "../a b%zz");
+        assert_eq!(share_type("sub/b.html"), "application/octet-stream");
+
+        // Each connection gets one answer and is closed.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let policy = "\r\nContent-Security-Policy: default-src 'none'; sandbox\r\n";
+        let size = "\r\nContent-Length: 5\r\n";
+        for (request, start, headers, end) in [
+            (
+                "GET /share/a.txt?q HTTP/1.1\r\nHost: x",
+                "200 OK\r\n",
+                [policy, size],
+                "\r\n\r\nhello",
+            ),
+            (
+                "HEAD /share/a.txt HTTP/1.1",
+                "200 OK\r\n",
+                [policy, size],
+                "\r\n\r\n",
+            ),
+            ("POST /share/a.txt HTTP/1.1", "501", [""; 2], ""),
+            ("GET /share/../a.txt HTTP/1.1", "404", [""; 2], ""),
+            ("junk", "400", [""; 2], ""),
+        ] {
+            let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+            client
+                .write_all(format!("{request}\r\n\r\n").as_bytes())
+                .unwrap();
+            let _ = share_answer(&server.accept().unwrap().0, &folder, &share, "/share/");
+            let mut said = String::new();
+            client.read_to_string(&mut said).unwrap();
+            assert!(
+                said.starts_with(&format!("HTTP/1.0 {start}"))
+                    && headers.into_iter().all(|header| said.contains(header))
+                    && said.ends_with(end),
+                "{request}: {said}"
+            );
+        }
+
+        // The settings go only to a private folder, and only for a loopback listener.
+        let data = "[network]\nloopback = \"127.0.0.1\"\n[ports]\nagent_share = 8290\n\
+                    [paths]\nsrv_agent_share_dir = \"/srv/mios/share\"\n\
+                    [tailscale.serve.routes.agent_share]\npath = \"/share/\"\n";
+        let settings = root.join("settings");
+        fs::create_dir(&settings).unwrap();
+        let path = settings.join("config.json");
+        let to = path.to_str().unwrap();
+        let project = |bits, loopback: &str| {
+            mode(&settings, bits);
+            let data = data.replace("127.0.0.1", loopback).parse().unwrap();
+            Share::project(&Node::new(data, "", Places::default()), to)
+        };
+        for (bits, loopback, refusal) in [
+            (
+                0o750,
+                "127.0.0.1",
+                "share projection requires a private owned directory",
+            ),
+            (0o700, "0.0.0.0", "share listener must remain loopback-only"),
+        ] {
+            assert_eq!(project(bits, loopback).unwrap_err().to_string(), refusal);
+            assert_eq!(fs::read_dir(&settings).unwrap().count(), 0, "{refusal}");
+        }
+        project(0o700, "127.0.0.1").unwrap();
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\"bind\": \"127.0.0.1\", \"port\": 8290, \"prefix\": \"/share/\", \"root\": \"/srv/mios/share\"}\n"
+        );
+        assert_eq!(Share::prepared(to).unwrap().port, 8290);
+    }
+
     /// The key API: records the request it gets on its command line and on stdin.
     const FAKE_CURL: &str = r#"#!/bin/sh
 { echo "$*"; cat; } >"$FAKE_DIR/curl"
 printf '{"key": "tskey-minted"}\n200'
 "#;
-
-    const RUNNING: &str = r#"{"BackendState":"Running","MagicDNSSuffix":"tail0000.ts.net",
-        "Self":{"DNSName":"blade.tail0000.ts.net.","HostName":"blade"},"Peer":{}}"#;
 
     const LOGGED_OUT: &str = r#"{"BackendState":"NeedsLogin"}"#;
 
@@ -3480,38 +3728,6 @@ printf '{"key": "tskey-minted"}\n200'
             said.join("\n"),
             log.replace(&port.to_string(), "UP"),
         )
-    }
-
-    #[test]
-    fn publishes_guarded_routes_and_leaves_hand_made_ones() {
-        let root = tempfile::tempdir().unwrap();
-        let port = upstream();
-        let (code, said, log) = sync_with(root.path(), port, RUNNING);
-        assert_eq!(
-            said,
-            "Current Tailscale BackendState: Running\n\
-             serve: route naked: refused, the upstream answered /open without a login\n\
-             serve: add guarded (https:443/guarded/)\n\
-             serve: taken (https:443/hand/): a different hand-made route or protocol holds this \
-             listener -- left alone\n\
-             serve: remove https:443:/old/ (https:443/old/)\n\
-             serve: [units].forge names no container -- forge drop-in left alone"
-        );
-        assert_eq!(
-            log,
-            "set --accept-routes=true --accept-dns=true --advertise-routes= --hostname=blade\n\
-             serve --bg --https=443 --set-path=/guarded/ http://127.0.0.1:UP\n\
-             serve --https=443 --set-path=/old/ off\n"
-        );
-        assert_eq!(code, 1);
-        let state = root.path().join("state/serve-owned.json");
-        assert_eq!(state.metadata().unwrap().mode() & 0o777, 0o600);
-        assert_eq!(
-            fs::read_to_string(state).unwrap(),
-            format!(
-                r#"{{"https:443:/guarded/": "http://127.0.0.1:{port}", "migrated:ttyd-expose": "done"}}"#
-            )
-        );
     }
 
     #[test]
@@ -3651,26 +3867,6 @@ printf '{"key": "tskey-minted"}\n200'
                 assert!(!ep.reclaim, "{}", ep.name);
             }
         }
-    }
-
-    #[test]
-    fn enrolls_with_a_private_key_file_and_keeps_the_key_out_of_sight() {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("authkey"), "tskey-x").unwrap();
-        let (code, said, log) = sync_with(root.path(), upstream(), LOGGED_OUT);
-        assert_eq!(code, 0);
-        assert_eq!(
-            said,
-            "Current Tailscale BackendState: NeedsLogin\n\
-             enrolled as blade\n\
-             serve: route naked: refused, the upstream answered /open without a login\n\
-             serve: node not Running -- routes left as they are"
-        );
-        assert_eq!(log, "up --reset KEY\n");
-        assert_eq!(
-            fs::read_to_string(root.path().join("key")).unwrap(),
-            "600\ntskey-x"
-        );
     }
 
     const PORTAL: &str = "[desktop.portal.gecko.windows]\nhome_service = \"portal\"\n\
@@ -3923,146 +4119,6 @@ printf '{"key": "tskey-minted"}\n200'
         assert_eq!(name(), "mios-raspberry-pi-5-model-b");
     }
 
-    #[test]
-    fn share_serves_only_public_plain_files() {
-        let root = tempfile::tempdir().unwrap();
-        let share = fs::canonicalize(root.path()).unwrap();
-        fs::set_permissions(&share, fs::Permissions::from_mode(0o755)).unwrap();
-        let put = |name: &str, mode: u32| {
-            fs::write(share.join(name), name).unwrap();
-            fs::set_permissions(share.join(name), fs::Permissions::from_mode(mode)).unwrap();
-        };
-        fs::create_dir(share.join("sub")).unwrap();
-        fs::set_permissions(share.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
-        fs::create_dir(share.join("closed")).unwrap();
-        fs::set_permissions(share.join("closed"), fs::Permissions::from_mode(0o700)).unwrap();
-        ["a.txt", "sub/b.html", "closed/in", "two"]
-            .iter()
-            .for_each(|name| put(name, 0o644));
-        put("private", 0o600);
-        fs::hard_link(share.join("two"), share.join("twin")).unwrap();
-        symlink("a.txt", share.join("link")).unwrap();
-        symlink("/etc", share.join("sub/etc")).unwrap();
-        let folder = File::open(&share).unwrap();
-        assert_eq!(share_listing(&folder), b"a.txt\nsub/\n");
-        for open in ["", "a.txt", "sub/", "sub//b.html"] {
-            assert!(share_open(&folder, &share, open).is_some(), "{open}");
-        }
-        for shut in [
-            "private",
-            "closed/in",
-            "twin",
-            "link",
-            "sub/etc/passwd",
-            "../etc/passwd",
-            "sub/../a.txt",
-            "a.txt/x",
-            "gone",
-            "a\0",
-        ] {
-            assert!(share_open(&folder, &share, shut).is_none(), "{shut}");
-        }
-        assert_eq!(unquote("%2e%2E/a%20b%zz"), "../a b%zz");
-        assert_eq!(share_type("sub/b.html"), "application/octet-stream");
-    }
-
-    #[test]
-    fn share_answers_one_request_and_closes() {
-        let root = tempfile::tempdir().unwrap();
-        let share = fs::canonicalize(root.path()).unwrap();
-        fs::write(share.join("a.txt"), "hello").unwrap();
-        fs::set_permissions(share.join("a.txt"), fs::Permissions::from_mode(0o644)).unwrap();
-        let folder = File::open(&share).unwrap();
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ask = |request: String| {
-            let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
-            let sent = std::thread::spawn({
-                let mut client = client.try_clone().unwrap();
-                move || drop(client.write_all(request.as_bytes()))
-            });
-            let _ = share_answer(&server.accept().unwrap().0, &folder, &share, "/share/");
-            let mut said = Vec::new();
-            let _ = client.read_to_end(&mut said);
-            sent.join().unwrap();
-            String::from_utf8(said).unwrap()
-        };
-        let file = ask("GET /share/a.txt?q HTTP/1.1\r\nHost: x\r\n\r\n".into());
-        assert!(file.starts_with("HTTP/1.0 200 OK\r\n"), "{file}");
-        assert!(
-            file.contains("\r\nContent-Security-Policy: default-src 'none'; sandbox\r\n")
-                && file.contains("\r\nContent-Length: 5\r\n")
-                && file.ends_with("\r\n\r\nhello"),
-            "{file}"
-        );
-        let head = ask("HEAD /share/a.txt HTTP/1.1\r\n\r\n".into());
-        assert!(
-            head.contains("Content-Length: 5\r\n") && head.ends_with("\r\n\r\n"),
-            "{head}"
-        );
-        for (request, status) in [
-            ("POST /share/a.txt HTTP/1.1\r\n\r\n", "501"),
-            ("GET /share/../a.txt HTTP/1.1\r\n\r\n", "404"),
-            ("junk\r\n\r\n", "400"),
-        ] {
-            let said = ask(request.into());
-            assert_eq!(&said[9..12], status, "{request}");
-        }
-    }
-
-    #[test]
-    fn a_file_that_is_not_utf8_is_somebody_elses() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("hand.conf");
-        fs::write(&path, b"mine \xff").unwrap();
-        assert!(!generate(&path, "new", GENERATED, "drop-in", false).unwrap());
-        assert_eq!(fs::read(&path).unwrap(), b"mine \xff");
-    }
-
-    #[test]
-    fn whole_numbers_and_cut_answers_read_as_in_the_python() {
-        let of = |text: &str| port(Some(&Value::String(text.into())));
-        assert_eq!(
-            (of(" 443 "), of("443.5"), of("65536")),
-            (Some(443), None, None)
-        );
-        let head = |bytes: &'static [u8]| http_head(bytes).map(|head| head.0);
-        assert_eq!(head(b"HTTP/1.1 200 OK\r\nX: y\r\n"), Some(200));
-        assert_eq!(head(b"hello"), None);
-    }
-
-    #[test]
-    fn share_settings_go_only_to_a_private_folder() {
-        let root = tempfile::tempdir().unwrap();
-        let data = "[network]\nloopback = \"127.0.0.1\"\n[ports]\nagent_share = 8290\n\
-                    [paths]\nsrv_agent_share_dir = \"/srv/mios/share\"\n\
-                    [tailscale.serve.routes.agent_share]\npath = \"/share/\"\n";
-        let node = |data: &str| Node::new(data.parse().unwrap(), "", Places::default());
-        let path = root.path().join("config.json");
-        let to = path.to_str().unwrap();
-        let mode =
-            |mode| fs::set_permissions(root.path(), fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o750);
-        let refused = Share::project(&node(data), to).unwrap_err().to_string();
-        assert_eq!(
-            refused,
-            "share projection requires a private owned directory"
-        );
-        mode(0o700);
-        let refused = Share::project(&node(&data.replace("127.0.0.1", "0.0.0.0")), to).unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            "share listener must remain loopback-only"
-        );
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
-        Share::project(&node(data), to).unwrap();
-        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "{\"bind\": \"127.0.0.1\", \"port\": 8290, \"prefix\": \"/share/\", \"root\": \"/srv/mios/share\"}\n"
-        );
-        assert_eq!(Share::prepared(to).unwrap().port, 8290);
-    }
-
     const SERVICES: &str = r#"
 [identity]
 username = "fixop"
@@ -4224,6 +4280,7 @@ data = "per-host"
     }
 
     const MESH: &str = "set --accept-routes=true --accept-dns=true --advertise-routes=";
+
     const FORGE: [&str; 2] = [
         "serve --bg --service=svc:forge --https=443 --set-path=/ http://127.0.0.1:UP",
         "serve --bg --service=svc:forge --tcp=UP tcp://127.0.0.1:UP",

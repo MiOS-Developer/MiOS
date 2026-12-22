@@ -421,120 +421,128 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    /// Answer the requests in turn with these bodies, then return what was asked.
-    fn serve(
-        replies: &'static [(u16, &'static str)],
-    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    #[test]
+    fn scrapes_a_page_through_the_api() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
-        let worker = std::thread::spawn(move || {
-            replies
-                .iter()
-                .map(|(status, body)| {
-                    let mut request = server.recv().unwrap();
-                    let mut asked = format!("{} {} ", request.method(), request.url());
-                    request.as_reader().read_to_string(&mut asked).unwrap();
-                    let reply = tiny_http::Response::from_string(*body).with_status_code(*status);
-                    request.respond(reply).unwrap();
-                    asked
-                })
-                .collect()
-        });
-        (base, worker)
-    }
-
-    fn outcome(
-        replies: &'static [(u16, &'static str)],
-        max_chars: i64,
-    ) -> (Result<String, String>, Vec<String>) {
-        let (base, worker) = serve(replies);
-        let page = scrape(Some(&base), "https://e.x/p", max_chars, 5.0);
-        let page = page
-            .map(|p| p.dumps(false, false))
-            .map_err(|e| e.to_string());
-        (page, worker.join().unwrap())
-    }
-
-    #[test]
-    fn a_page_prints_as_the_python_did() {
-        let (page, asked) = outcome(
-            &[(
-                200,
-                r##"{"success":true,"data":{"markdown":"  # Héllo \"x\"\n\n😀 world  ","metadata":{"ogTitle":" Tïtle "},"links":["l0"]}}"##,
-            )],
-            8,
-        );
-        assert_eq!(
-            page.unwrap(),
-            r##"{"success": true, "engine": "firecrawl", "url": "https://e.x/p", "title": "Tïtle", "markdown": "# Héllo\n[...truncated]", "links": ["l0"]}"##
-        );
-        assert_eq!(
-            asked,
-            [
-                r#"POST /v1/scrape {"url": "https://e.x/p", "formats": ["markdown"], "onlyMainContent": true}"#
-            ]
-        );
-    }
-
-    #[test]
-    fn a_queued_job_is_polled_to_its_end() {
-        let (page, asked) = outcome(
-            &[
-                (200, r#"{"job_id":7}"#),
-                (200, r#"{"status":"active"}"#),
-                (
-                    200,
-                    r#"{"status":"Completed","success":true,"data":[{"markdown":"done"}]}"#,
+        // The API's answers in turn, the job it is polled for after the first, the character limit and the outcome.
+        for (replies, job, max_chars, expected) in [
+            (
+                &[
+                    (200_u16, r#"{"job_id":7}"#),
+                    (200, r#"{"status":"active"}"#),
+                    (
+                        200,
+                        r#"{"status":"Completed","success":true,"data":[{"markdown":"done"}]}"#,
+                    ),
+                ][..],
+                "7",
+                0,
+                Ok(
+                    r#"{"success": true, "engine": "firecrawl", "url": "https://e.x/p", "title": "", "markdown": "done", "links": []}"#,
                 ),
-            ],
-            0,
-        );
-        assert!(page.unwrap().contains(r#""markdown": "done""#));
-        assert_eq!(asked[1..], ["GET /v1/scrape/7 ", "GET /v1/scrape/7 "]);
-        let (page, _) = outcome(
-            &[(200, r#"{"id":"j2"}"#), (200, r#"{"status":"failed"}"#)],
-            0,
-        );
-        assert_eq!(
-            page.unwrap_err(),
-            "Failed to poll Firecrawl status: Firecrawl job j2 failed"
-        );
-    }
-
-    #[test]
-    fn unusable_answers_are_errors() {
-        for (reply, error) in [
-            (&[(500, "no")], "HTTP Error 500"),
+            ),
+            (
+                &[(200, r#"{"id":"j2"}"#), (200, r#"{"status":"failed"}"#)],
+                "j2",
+                0,
+                Err("Failed to poll Firecrawl status: Firecrawl job j2 failed"),
+            ),
+            (
+                &[(
+                    200,
+                    r##"{"success":true,"data":{"markdown":"  # Héllo \"x\"\n\n😀 world  ","metadata":{"ogTitle":" Tïtle "},"links":["l0"]}}"##,
+                )],
+                "",
+                8,
+                Ok(
+                    r##"{"success": true, "engine": "firecrawl", "url": "https://e.x/p", "title": "Tïtle", "markdown": "# Héllo\n[...truncated]", "links": ["l0"]}"##,
+                ),
+            ),
+            (&[(500, "no")], "", 0, Err("HTTP Error 500")),
             (
                 &[(200, r#"{"data":{"markdown":"x"}}"#)],
-                "firecrawl returned empty markdown",
+                "",
+                0,
+                Err("firecrawl returned empty markdown"),
             ),
-            (&[(200, "[1]")], "firecrawl returned empty markdown"),
+            (
+                &[(200, "[1]")],
+                "",
+                0,
+                Err("firecrawl returned empty markdown"),
+            ),
         ] {
-            assert_eq!(outcome(reply, 0).0.unwrap_err(), error);
+            let answer = |(status, body): &(u16, &str)| {
+                let mut request = server.recv().unwrap();
+                let mut asked = format!("{} {} ", request.method(), request.url());
+                request.as_reader().read_to_string(&mut asked).unwrap();
+                let reply = tiny_http::Response::from_string(*body).with_status_code(*status);
+                request.respond(reply).unwrap();
+                asked
+            };
+            let (page, asked) = std::thread::scope(|scope| {
+                let worker = scope.spawn(|| replies.iter().map(answer).collect::<Vec<_>>());
+                let page = scrape(Some(&base), "https://e.x/p", max_chars, 5.0);
+                (page, worker.join().unwrap())
+            });
+            let page = page
+                .map(|p| p.dumps(false, false))
+                .map_err(|e| e.to_string());
+            let page = page.as_deref().map_err(String::as_str);
+            assert_eq!(page, expected, "{replies:?}");
+            let mut requests = vec![format!("GET /v1/scrape/{job} "); replies.len()];
+            requests[0] = r#"POST /v1/scrape {"url": "https://e.x/p", "formats": ["markdown"], "onlyMainContent": true}"#.into();
+            assert_eq!(asked, requests, "{replies:?}");
         }
-        let malformed = scrape(Some("http://127.0.0.1:99999"), "https://e.x/p", 0, 5.0);
-        assert_eq!(
-            malformed.unwrap_err().to_string(),
-            "the Firecrawl URL has no usable port"
-        );
-        let closed = scrape(Some("http://127.0.0.1:1"), "https://e.x/p", 0, 5.0);
-        assert_eq!(
-            closed.unwrap_err().to_string(),
-            "Firecrawl (127.0.0.1:1) port is closed"
-        );
+        for (port, expected) in [
+            (99999, "the Firecrawl URL has no usable port"),
+            (1, "Firecrawl (127.0.0.1:1) port is closed"),
+        ] {
+            let base = format!("http://127.0.0.1:{port}");
+            let error = scrape(Some(&base), "https://e.x/p", 0, 5.0).unwrap_err();
+            assert_eq!(error.to_string(), expected, "{base}");
+        }
     }
 
     #[test]
-    fn command_output_has_python_line_ends_or_is_refused() {
-        let printed = |script: &str| output(&["sh", "-c", script]);
-        assert_eq!(printed(r"printf 'a\r\nb\rc'"), Some("a\nb\nc".into()));
-        assert_eq!(printed("echo x; exit 3"), None);
-        assert_eq!(printed(r"printf 'a\377'"), None);
-    }
-
-    #[test]
-    fn extractor_output_is_unwrapped() {
+    fn reads_arguments_and_fallback_output() {
+        for (args, expected) in [
+            (
+                &["--max", "-4", " u ", "--t=2"][..],
+                Ok(Some(("u", -4, 2.0))),
+            ),
+            (&["-h"], Ok(None)),
+            (&["--", "-x"], Ok(Some(("-x", 20000, 60.0)))),
+            (
+                &["--nope"],
+                Err("the following arguments are required: url"),
+            ),
+            (&["a", "b"], Err("unrecognized arguments: b")),
+            (
+                &["--max-chars", "1.5", "a"],
+                Err("argument --max-chars: invalid int value: '1.5'"),
+            ),
+            (
+                &["a", "--timeout"],
+                Err("argument --timeout: expected one argument"),
+            ),
+        ] {
+            let parsed = parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+            let expected = expected
+                .map(|asked| asked.map(|(url, chars, seconds)| (url.to_owned(), chars, seconds)))
+                .map_err(str::to_owned);
+            assert_eq!(parsed, expected, "{args:?}");
+        }
+        // Python's line ends; a failed command or invalid UTF-8 is refused.
+        for (script, expected) in [
+            (r"printf 'a\r\nb\rc'", Some("a\nb\nc")),
+            ("echo x; exit 3", None),
+            (r"printf 'a\377'", None),
+        ] {
+            let printed = output(&["sh", "-c", script]);
+            assert_eq!(printed.as_deref(), expected, "{script}");
+        }
         for (printed, markdown) in [
             ("plain text", "plain text"),
             (
@@ -544,32 +552,7 @@ mod tests {
             (r#"{"text":"T","results":[1]}"#, "T"),
             (r#"{"results":[{}]}"#, r#"{"results":[{}]}"#),
         ] {
-            assert_eq!(extracted(printed), markdown);
-        }
-    }
-
-    #[test]
-    fn arguments_follow_argparse() {
-        let parsed = |args: &[&str]| parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!(
-            parsed(&["--max", "-4", " u ", "--t=2"]),
-            Ok(Some(("u".into(), -4, 2.0)))
-        );
-        assert_eq!(parsed(&["-h"]), Ok(None));
-        assert_eq!(parsed(&["--", "-x"]), Ok(Some(("-x".into(), 20000, 60.0))));
-        for (args, error) in [
-            (&["--nope"][..], "the following arguments are required: url"),
-            (&["a", "b"], "unrecognized arguments: b"),
-            (
-                &["--max-chars", "1.5", "a"],
-                "argument --max-chars: invalid int value: '1.5'",
-            ),
-            (
-                &["a", "--timeout"],
-                "argument --timeout: expected one argument",
-            ),
-        ] {
-            assert_eq!(parsed(args), Err(error.into()));
+            assert_eq!(extracted(printed), markdown, "{printed}");
         }
     }
 }

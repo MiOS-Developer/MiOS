@@ -510,8 +510,9 @@ fn ask(base: &str, app: &str, node: &str, timeout: f64) -> Outcome<Json> {
 mod tests {
     use super::*;
 
-    fn catalog() -> Table {
-        r#"
+    #[test]
+    fn the_catalog_is_printed_and_checked() {
+        let catalog: Table = r#"
 [zed]
 desc = "Zé"
 sig = "a, b=\"x\"?, c"
@@ -531,13 +532,17 @@ type = "integer"
 sig = "a"
 "#
         .parse()
-        .unwrap()
-    }
-
-    #[test]
-    fn function_specs_match_the_captured_schema() {
-        let rows = verbs(&catalog(), "all");
-        let specs: Vec<_> = rows.iter().map(|(n, s)| function_spec(n, s)).collect();
+        .unwrap();
+        for (tier, names) in [
+            ("core", &[][..]),
+            ("common", &["alpha"]),
+            ("all", &["alpha", "zed"]),
+        ] {
+            let found: Vec<_> = verbs(&catalog, tier).into_iter().map(|v| v.0).collect();
+            assert_eq!(found, names, "{tier}");
+        }
+        let rows = verbs(&catalog, "all");
+        let specs = rows.iter().map(|(n, s)| function_spec(n, s)).collect();
         assert_eq!(
             Json::List(specs).dumps(false, true),
             concat!(
@@ -549,15 +554,8 @@ sig = "a"
                 r#""items": {"type": "string"}}}, "required": ["a", "c"]}}]"#
             )
         );
-        let names = |tier| verbs(&catalog(), tier).into_iter().map(|v| v.0);
-        assert!(names("core").next().is_none());
-        assert_eq!(names("common").collect::<Vec<_>>(), ["alpha"]);
-    }
-
-    #[test]
-    fn doctor_reports_each_drift() {
         assert_eq!(
-            problems(&verbs(&catalog(), "all")),
+            problems(&rows),
             [
                 "alpha: has params but no sig (required args undeterminable)",
                 r#"zed.a: default "q" not in enum ["x", 1]"#,
@@ -565,10 +563,7 @@ sig = "a"
             ]
         );
         assert_eq!(problems(&[]), ["no [verbs.*] found in mios.toml"]);
-    }
 
-    #[test]
-    fn window_defaults_keep_their_order_and_skip_tables() {
         let block = "zz = 1.5\ntile_gap_px = 3\n[nodes.x]\nendpoint = ''\n";
         assert_eq!(
             window_defaults(&block.parse().unwrap()).dumps(false, true),
@@ -578,10 +573,7 @@ sig = "a"
                 r#""focus_after_launch": true, "zz": 1.5}"#
             )
         );
-    }
 
-    #[test]
-    fn skills_are_listed_by_full_file_name() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a.json", "a-b.json", ".hidden.json", "note.txt"] {
             std::fs::write(dir.path().join(name), "{}").unwrap();
@@ -590,7 +582,7 @@ sig = "a"
     }
 
     #[test]
-    fn a_loopback_daemon_is_never_reached_through_a_proxy() {
+    fn a_launch_goes_straight_to_the_daemon_and_is_only_as_good_as_its_reply() {
         for (address, count) in [
             ("127.0.0.1:8740", 6),
             ("localhost", 6),
@@ -600,18 +592,16 @@ sig = "a"
         ] {
             assert_eq!(misleading_proxies(address).len(), count, "{address}");
         }
-    }
 
-    #[test]
-    fn a_launch_is_only_as_good_as_the_daemon_reply() {
+        let answers = [
+            (200, r#"{"success": false, "launched": true}"#),
+            (200, "[1]"),
+            (500, r#"{"launched": true}"#),
+        ];
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
-            for (status, body) in [
-                (200, r#"{"success": false, "launched": true}"#),
-                (200, "[1]"),
-                (500, r#"{"launched": true}"#),
-            ] {
+            for (status, body) in answers {
                 let mut request = server.recv().unwrap();
                 let mut sent = String::new();
                 request.as_reader().read_to_string(&mut sent).unwrap();
@@ -624,16 +614,14 @@ sig = "a"
                 request.respond(reply).unwrap();
             }
         });
-        let mut replies = (0..3).map(|_| verdict(&base, "é", "n1", 5.0).dumps(false, false));
         assert_eq!(
-            replies.next().unwrap(),
-            r#"{"success": true, "launched": true, "app": "é"}"#
+            answers.map(|_| verdict(&base, "é", "n1", 5.0).dumps(false, false)),
+            [
+                r#"{"success": true, "launched": true, "app": "é"}"#,
+                r#"{"success": false, "app": "é", "fired": false, "launched": false, "error": "daemon returned non-object"}"#,
+                r#"{"success": false, "app": "é", "fired": false, "launched": false, "error": "daemon-agent os_control unavailable: HTTP Error 500 (fall back to open_app + verify_launch)", "checked_by": "mios-os-control"}"#,
+            ]
         );
-        for error in ["daemon returned non-object", "HTTP Error 500"] {
-            let reply = replies.next().unwrap();
-            assert!(reply.contains(error), "{reply}");
-            assert!(reply.contains(r#""fired": false, "launched": false"#));
-        }
         worker.join().unwrap();
         let reply = verdict(&base, "é", "n1", -1.0);
         assert_eq!(reply.get("launched"), Some(&Json::Bool(false)));

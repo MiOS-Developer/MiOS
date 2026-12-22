@@ -733,115 +733,110 @@ alpha_active = "73"
 alpha_inactive = "40"
 "##;
 
-    fn ssot(edit: (&str, &str)) -> Value {
-        toml::from_str(&SSOT.replace(edit.0, edit.1)).unwrap()
+    fn ssot(from: &str, to: &str) -> Value {
+        toml::from_str(&SSOT.replace(from, to)).unwrap()
     }
 
-    /// The hashes are of the Python generator's output for the same table.
     #[test]
-    fn renders_match_the_python_bytes() {
-        let data = ssot(("", ""));
+    fn wm_config_gen_renders_the_ssot_and_refuses_bad_input() {
+        let data = ssot("", "");
         let pixels = geometry(&data, [None, Some(7), None]).unwrap();
         assert_eq!(pixels, [4, 7, 2]);
-        let hash = |text: String| format!("{:x}", Sha256::digest(text));
+        // The hashes are of the Python generator's output for the same table.
+        let hash = |text: Outcome<String>| format!("{:x}", Sha256::digest(text.unwrap()));
         assert_eq!(
-            hash(hyprland(&data, pixels).unwrap()),
-            "f28d11ce877e4d0cac9038c296c6b8649de006fd2b78706aaf837d87ba5308bb"
+            [hash(hyprland(&data, pixels)), hash(sway(&data, pixels))],
+            [
+                "f28d11ce877e4d0cac9038c296c6b8649de006fd2b78706aaf837d87ba5308bb",
+                "61fb6d352da2735b24ad71c2ba03e81996a5b6c2deda71ec1c8ecb7b3381ea6a"
+            ]
         );
-        assert_eq!(
-            hash(sway(&data, pixels).unwrap()),
-            "61fb6d352da2735b24ad71c2ba03e81996a5b6c2deda71ec1c8ecb7b3381ea6a"
-        );
-    }
 
-    #[test]
-    fn unsafe_or_missing_values_are_refused_by_name() {
-        for (edit, named) in [
+        for (from, to, named) in [
             (
-                ("ZED = \"1\"", "ZED = \"1\\nexec = x\""),
+                "ZED = \"1\"",
+                "ZED = \"1\\nexec = x\"",
                 "safe environment names",
             ),
-            (("ZED", "BAD-NAME"), "safe environment names"),
-            (("0.37", "nan"), "shell_layer_alpha"),
-            (("0.37", "true"), "shell_layer_alpha"),
-            (("\"73\"", "\"7g\""), "shadow_tint].alpha_active"),
+            ("ZED", "BAD-NAME", "safe environment names"),
+            ("0.37", "nan", "shell_layer_alpha"),
+            ("0.37", "true", "shell_layer_alpha"),
             (
-                ("\"73\"", "\"7g\""),
-                "alpha_active: \"7g\" is not a hex alpha byte",
+                "\"73\"",
+                "\"7g\"",
+                "shadow_tint].alpha_active: \"7g\" is not a hex alpha byte",
             ),
-            (("rounding = 12", "rounding = -1"), "decoration].rounding"),
+            ("rounding = 12", "rounding = -1", "decoration].rounding"),
         ] {
-            let error = hyprland(&ssot(edit), [0; 3]).unwrap_err().to_string();
-            assert!(error.contains(named), "{error}");
+            let error = hyprland(&ssot(from, to), [0; 3]).unwrap_err().to_string();
+            assert!(error.contains(named), "{to}: {error}");
         }
-        let data = ssot(("wm_border_px = 2", ""));
-        let error = geometry(&data, [Some(1), None, Some(3)])
-            .unwrap_err()
-            .to_string();
+        // The table is only read when a size is left out.
+        let data = ssot("wm_border_px = 2", "");
+        let error = geometry(&data, [Some(1), None, Some(3)]).unwrap_err();
+        let error = error.to_string();
         assert!(error.starts_with("[theme.edge].wm_border_px"), "{error}");
-        assert_eq!(
-            geometry(&data, [Some(1), Some(2), Some(3)]).unwrap(),
-            [1, 2, 3]
-        );
+        let given = geometry(&data, [Some(1), Some(2), Some(3)]);
+        assert_eq!(given.unwrap(), [1, 2, 3]);
+
+        for (line, message) in [
+            ("--wm=sway --gaps-in -3 --mock", ""),
+            (
+                "--wm z",
+                "argument --wm: invalid choice: 'z' (choose from 'hyprland', 'sway', 'all')",
+            ),
+            ("--gaps-in x", "argument --gaps-in: invalid int value: 'x'"),
+            (
+                "--out-dir --json",
+                "argument --out-dir: expected one argument",
+            ),
+            (
+                "--check-fixture . --write-fixture .",
+                "argument --write-fixture: not allowed with argument --check-fixture",
+            ),
+            (
+                "--check-fixture . --gaps-in 1",
+                "--check-fixture/--write-fixture render the vendor tier; drop --gaps-in/--gaps-out/--border-size",
+            ),
+            ("--bogus", "unrecognized arguments: --bogus"),
+        ] {
+            let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
+            let refused = parse(&args).err().unwrap_or_default();
+            assert_eq!(refused, message, "{line}");
+        }
     }
 
     #[test]
-    fn fixtures_keep_their_mode_and_name_the_first_drift() {
+    fn wm_config_gen_checks_installed_copies_and_bounds_a_reload() {
         let root = tempfile::tempdir().unwrap();
-        let data = ssot(("", ""));
-        assert_eq!(fixture(&data, root.path(), true).unwrap(), 0);
-        assert_eq!(fixture(&data, root.path(), false).unwrap(), 0);
+        let data = ssot("", "");
+        let run_fixture = |write| fixture(&data, root.path(), write).unwrap();
+        assert_eq!((run_fixture(true), run_fixture(false)), (0, 0));
         let path = root.path().join("usr/share/mios/sway/config");
         let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode(), 0o644);
         let text = fs::read_to_string(&path).unwrap();
         fs::write(&path, text.replace("gaps outer 9", "gaps outer 10")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(fixture(&data, root.path(), false).unwrap(), 1);
+        assert_eq!(run_fixture(false), 1);
         assert!(drift(&path, &text)
             .unwrap()
             .ends_with("config:17: committed 'gaps outer 10', generator renders 'gaps outer 9'"));
-        assert_eq!(fixture(&data, root.path(), true).unwrap(), 0);
+        assert_eq!(run_fixture(true), 0);
         assert_eq!((mode(), drift(&path, &text)), (0o640, None));
         assert!(drift(&path, &text.replace('\n', "\r\n"))
             .unwrap()
             .ends_with("line endings"));
         assert!(drift(root.path(), &text).unwrap().contains("cannot read"));
-    }
 
-    #[test]
-    fn a_reload_never_outlives_its_limit() {
         let start = std::time::Instant::now();
         let limit = Duration::from_millis(100);
-        assert!(bounded(&["sh", "-c", "sleep 5; :"], limit)
-            .unwrap()
-            .is_none());
+        let late = bounded(&["sh", "-c", "sleep 5; :"], limit).unwrap();
+        assert!(late.is_none());
         assert!(start.elapsed() < Duration::from_secs(3));
         let done = bounded(&["sh", "-c", "exit 3"], Duration::from_secs(5)).unwrap();
         assert_eq!(done.map(|d| d.code), Some(3));
         assert!(bounded(&["/nonexistent"], limit).is_err());
-    }
-
-    #[test]
-    fn arguments_are_refused_as_before() {
-        let refused = |line: &str| {
-            let args: Vec<_> = line.split(' ').map(str::to_owned).collect();
-            parse(&args).err().unwrap_or_default()
-        };
-        assert_eq!(refused("--wm=sway --gaps-in -3 --mock"), "");
-        for (line, message) in [
-            ("--wm z", "invalid choice: 'z'"),
-            ("--gaps-in x", "invalid int value: 'x'"),
-            ("--out-dir --json", "expected one argument"),
-            (
-                "--check-fixture . --write-fixture .",
-                "not allowed with argument --check-fixture",
-            ),
-            ("--check-fixture . --gaps-in 1", "render the vendor tier"),
-            ("--bogus", "unrecognized arguments: --bogus"),
-        ] {
-            assert!(refused(line).contains(message), "{line}: {}", refused(line));
-        }
     }
 
     /// Runs itself again for each command, so no other test sees the layers it sets.
@@ -952,7 +947,7 @@ alpha_inactive = "40"
             "missing_edge_key_names_it: {json}"
         );
 
-        let explicit = ssot(("ZED = \"1\"", "GTK_THEME = \"explicit-gtk\""));
+        let explicit = ssot("ZED = \"1\"", "GTK_THEME = \"explicit-gtk\"");
         assert!(
             environment(&explicit)
                 .unwrap()
@@ -960,7 +955,7 @@ alpha_inactive = "40"
             "toolkit_environment_follows_ssot"
         );
         for value in ["-0.1", "1.1", "\"0.2\""] {
-            let error = hyprland(&ssot(("0.37", value)), [0; 3])
+            let error = hyprland(&ssot("0.37", value), [0; 3])
                 .unwrap_err()
                 .to_string();
             assert!(

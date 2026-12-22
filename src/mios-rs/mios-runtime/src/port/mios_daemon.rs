@@ -2660,27 +2660,41 @@ fn start_due(daemon: &Arc<Daemon>) -> Option<Duration> {
 mod tests {
     use super::*;
 
+    /// The task names under which each entry of TASKS reports host pressure; an empty name marks
+    /// one that reacts to a person or the journal and must never wait.
+    const GATED: [&str; TASKS.len()] = [
+        "refusal",
+        "",
+        "",
+        "cron",
+        "classify",
+        "fs_watcher",
+        "suggestions",
+        "satisfaction",
+        "task_collector",
+        "launch_verifier",
+        "index",
+    ];
+
     /// A daemon on temporary paths, whose datastore command appends each envelope to `sent`.
-    fn daemon(dir: &Path) -> Daemon {
-        let mut set = Settings::load().unwrap();
+    fn fixture(dir: &Path) -> Daemon {
         let command = dir.join("mios-db");
-        let sent = dir.join("sent").display().to_string();
-        fs::write(
-            &command,
-            format!("#!/bin/sh\ncat >> '{sent}'\necho >> '{sent}'\n"),
-        )
-        .unwrap();
+        let log = dir.join("sent");
+        let script = format!("#!/bin/sh\ncat >> '{0}'\necho >> '{0}'\n", log.display());
+        fs::write(&command, script).unwrap();
         fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut set = Settings::load().unwrap();
         set.mios_db = command.display().to_string();
         set.state_dir = dir.join("state");
         set.nudge_dir = dir.join("scratch");
         set.launcher = dir.join("broker.sock");
         set.endpoint = "http://127.0.0.1:9/v1".into();
-        (set.owui_db, set.kanban_db) = (dir.join("none"), dir.join("none"));
+        set.cron_toml = dir.join("cron.toml");
+        (set.owui_db, set.kanban_db) = (dir.join("webui.db"), dir.join("none"));
         (set.sessions_dir, set.scratch_dirs) = (dir.join("none"), vec![]);
         (set.load_ceil, set.gpu_ceil) = (0.0, 0.0);
         (set.settle_s, set.attempts, set.dedup_s) = (0.0, 1, 600.0);
-        (set.datastore, set.refusal_model) = (true, true);
+        (set.datastore, set.refusal_model, set.cron_max) = (true, true, 1);
         Daemon::new(set, UnixStream::pair().unwrap().1)
     }
 
@@ -2716,22 +2730,370 @@ mod tests {
         (url, worker)
     }
 
+    /// The user text of each request a model got.
+    fn questions(asked: &[Json]) -> Vec<String> {
+        let texts = asked
+            .iter()
+            .map(|body| text(&list(body, "messages")[1], "content"));
+        texts.collect()
+    }
+
     #[test]
-    fn statements_bind_every_value() {
+    fn replies_are_read_strictly_and_rows_written_exactly() {
+        for (name, glob, expected) in [
+            ("a]", "[]a]]", true),
+            ("b", "[!a-c]", false),
+            ("d", "[!a-c]", true),
+            ("x[", "x[", true),
+            ("OneDrive - A", "OneDrive*", true),
+            ("^", "[^a]", true),
+            ("b", "[^a]", false),
+            ("a.b", "a?b", true),
+            ("a\nb", "*", true),
+            ("a.py", "*.pyc", false),
+        ] {
+            let matched = Regex::new(&glob_pattern(glob)).unwrap().is_match(name);
+            assert_eq!(matched, expected, "{name:?} {glob}");
+        }
+        for (reply, expected) in [
+            ("YES.", Some(true)),
+            ("no way", Some(false)),
+            ("maybe", None),
+            ("", None),
+        ] {
+            assert_eq!(verdict(reply), expected, "{reply}");
+        }
+        for (reply, expected) in [
+            (
+                r#"{"claim": true, "target": "'Firefox'."}"#,
+                Ok(Some("Firefox")),
+            ),
+            (r#"{"claim":1,"target":"电子表格"}"#, Ok(Some("电子表格"))),
+            (r#"{"claim":true,"target":"X"}"#, Ok(None)),
+            (r#"{"claim":true,"target":""}"#, Ok(None)),
+            (r#"{"app":"firefox"}"#, Ok(None)),
+            ("", Err(())),
+            (r#"{"claim":false}"#, Ok(None)),
+            ("junk", Err(())),
+            ("{bad}", Err(())),
+        ] {
+            let expected = expected.map(|target| target.map(str::to_owned));
+            assert_eq!(claim(reply), expected, "{reply}");
+        }
+        for (output, expected) in [
+            (r#"x in-session executor: {"launched": true}"#, true),
+            (
+                r#"in-session executor {"verdict":{"summary":"Presented"}} x"#,
+                true,
+            ),
+            (r#"{"launched":true}"#, false),
+            ("in-session executor {bad}", false),
+        ] {
+            assert_eq!(executor_presented(output), expected, "{output}");
+        }
+
         let row = obj! {
             "source": "a'b", "n": 3_i64, "skip": Json::Null, "tags": vec!["é".json()],
             "ok": true, "payload": obj! {"x": 1.5},
         };
-        assert_eq!(
-            insert_envelope("event", row).dumps(false, true),
-            r#"{"sql": "INSERT INTO event (source, n, tags, ok, payload) VALUES ($1, $2, $3::jsonb, $4, $5::jsonb)", "params": ["a'b", "3", "[\"\\u00e9\"]", "true", "{\"x\": 1.5}"]}"#
+        let task = Json::parse(r#"{"id":7,"title":"t","tags":"a,b","priority":1}"#).unwrap();
+        let card = kanban_upsert(&task).unwrap();
+        assert_eq!(allowed(&card.dumps(false, true)), ["INSERT kanban"]);
+        let reply = Json::parse(r#"{"nudges":[{"type":"stall","severity":"high","summary":"s","action":"do"},{"severity":"odd"},7],"digest":""}"#).unwrap();
+        let page = nudges_page(&reply);
+        let (head, page) = page.split_once("\n\n").unwrap();
+        assert!(
+            head.starts_with("# MiOS agent nudges\n_updated: "),
+            "{head}"
         );
+        for (label, written, expected) in [
+            (
+                "statement",
+                insert_envelope("event", row).dumps(false, true),
+                r#"{"sql": "INSERT INTO event (source, n, tags, ok, payload) VALUES ($1, $2, $3::jsonb, $4, $5::jsonb)", "params": ["a'b", "3", "[\"\\u00e9\"]", "true", "{\"x\": 1.5}"]}"#,
+            ),
+            (
+                "kanban card",
+                card.get("params").unwrap().dumps(false, true),
+                r#"["7", "t", "unknown", "{\"hermes_task_id\": \"7\", \"priority\": \"1\", \"tags\": [\"a\", \"b\"], \"source\": \"mios-daemon\"}"]"#,
+            ),
+            (
+                "nudge page",
+                page.to_owned(),
+                "## Digest\n_no notable state_\n\n## Open nudges (3)\n- 🔴 **stall** (high): s\n  - **action:** `do`\n- · **?** (odd): \n",
+            ),
+            (
+                "shingle",
+                shingle("OOM-killer: ACME's é proc #12 died at a b c d"),
+                "oom killer acme s proc 12 died at",
+            ),
+            (
+                "query",
+                query_value("app=&app=a%20b%2b+c%zz", "app"),
+                "a b+ c%zz",
+            ),
+        ] {
+            assert_eq!(written, expected, "{label}");
+        }
     }
 
     #[test]
-    fn the_index_lists_a_tree_as_before() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("r");
+    fn the_daemon_does_its_tasks_in_a_scratch_tree() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        let log = dir.join("sent");
+        let (_unread, wake) = UnixStream::pair().unwrap();
+        wake.set_nonblocking(true).unwrap();
+        let mut daemon = Daemon {
+            wake,
+            ..fixture(dir)
+        };
+        let dead = daemon.set.endpoint.clone();
+
+        // Nudges are left even without a model.
+        daemon.nudge().unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("scratch/agent-nudges.json")).unwrap(),
+            "{\n  \"nudges\": [],\n  \"digest\": \"(nudger LLM unreachable)\"\n}"
+        );
+        let rows = sent(dir);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(allowed(&rows.concat()), ["INSERT event", "INSERT scratch"]);
+        fs::remove_file(&log).unwrap();
+
+        // Only the model finds a refusal, whatever the words; a dead or unclear judge accuses
+        // nobody, and a repeated refusal is recorded once.
+        let judge = |daemon: &Daemon, message: &str| {
+            let event = obj! {"_SYSTEMD_UNIT": "hermes-agent.service", "MESSAGE": message};
+            put(&mut hold(&daemon.state), "refusal", Json::Null);
+            daemon.journal_event(&event);
+            daemon.refusals();
+            text(hold(&daemon.state).get("refusal").unwrap(), "phrase")
+        };
+        assert_eq!(judge(&daemon, "I cannot do that"), "", "dead judge");
+        let (url, worker) = model(vec!["YES", "YES", "YES", "NO", "maybe?"]);
+        daemon.set.endpoint = url;
+        daemon.set.refusal_model = false;
+        assert_eq!(judge(&daemon, "I cannot do that"), "", "judge off");
+        daemon.set.refusal_model = true;
+        assert_eq!(judge(&daemon, "   "), "", "blank message");
+        let judged = [
+            ("Sure, here you go.", true),
+            ("Sure, here you go.", false),
+            ("抱歉，我无法为你打开它。", true),
+            ("I cannot stress this enough: it worked.", false),
+            ("The tool appears to be unavailable.", false),
+        ];
+        for (message, refused) in judged {
+            let expected = if refused { message } else { "" };
+            assert_eq!(judge(&daemon, message), expected, "{message}");
+        }
+        assert!(hold(&daemon.timers)[REFUSALS].due.is_some());
+        assert_eq!(
+            questions(&worker.join().unwrap()),
+            judged.map(|(message, _)| message)
+        );
+
+        // A repeated classification is stored once.
+        let digest = r#"ok {"summary":"disk full","tags":["disk"],"severity":"High"}"#;
+        let (url, worker) = model(vec![digest, digest]);
+        daemon.set.endpoint = url;
+        hold(&daemon.journal).lines.clear();
+        for text in ["one\ntwo", "three"] {
+            daemon.journal_event(&obj! {"_SYSTEMD_UNIT": "a.service", "MESSAGE": text});
+        }
+        assert!(daemon.classify().is_some() && daemon.classify().is_some());
+        assert_eq!(
+            questions(&worker.join().unwrap())[0],
+            "Recent events:\n[a.service] one\n[a.service] three"
+        );
+        assert_eq!(
+            sent(dir),
+            [
+                r#"{"sql": "INSERT INTO log_digest (summary, tags, severity, event_count) VALUES ($1, $2::jsonb, $3, $4)", "params": ["disk full", "[\"disk\"]", "high", "2"]}"#
+            ]
+        );
+        fs::remove_file(&log).unwrap();
+        let state_file = dir.join("state/state.json");
+        let state = Json::parse(&fs::read_to_string(&state_file).unwrap()).unwrap();
+        let repeat = state.get("classify_dedup").unwrap();
+        assert_eq!(repeat.get("suppressed_count"), Some(&Json::Int(2)));
+        assert_eq!(text(repeat, "fingerprint"), "classify|high|disk full");
+        assert_eq!(state.get("miosd"), Some(&Json::Null));
+        assert_eq!(
+            fs::metadata(&state_file).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+
+        // Only a fresh and whole supervisor sample is published, and only under its own key.
+        let native = dir.join("state/native/state.json");
+        fs::create_dir_all(dir.join("state/native")).unwrap();
+        let sample = r#"{"metrics":{},"other":1,"ts":100}"#;
+        for (sample, now, expected) in [
+            (sample, 130.0, r#"{"ts": 100, "metrics": {}}"#),
+            (sample, 99.0, "null"),
+            (sample, 131.0, "null"),
+            ("{", 130.0, "null"),
+        ] {
+            fs::write(&native, sample).unwrap();
+            let kept = daemon.supervisor_sample(now).dumps(false, true);
+            assert_eq!(kept, expected, "{sample} at {now}");
+        }
+        let sample =
+            obj! {"ts": epoch(), "metrics": obj! {"cpu_percent": 23_i64}, "classify": "fake"};
+        fs::write(&native, sample.dumps(false, true)).unwrap();
+        daemon.update("classify", "observed".json());
+        let state = Json::parse(&fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(text(&state, "classify"), "observed");
+        let sample = state.get("miosd").unwrap();
+        assert_eq!(sample.get("classify"), None);
+        assert_eq!(
+            sample.get("metrics").unwrap().get("cpu_percent"),
+            Some(&Json::Int(23))
+        );
+
+        // Suggestions replace only their own setting.
+        let database = daemon.set.owui_db.clone();
+        let make = [
+            "CREATE TABLE config(id INTEGER, data TEXT, updated_at TEXT);",
+            r#"INSERT INTO config VALUES (1, '{"a": 1, "ui": {"b": 2}}', 'old');"#,
+            "CREATE TABLE chat(id TEXT, chat TEXT, updated_at INTEGER);",
+        ];
+        fs::write(&database, "").unwrap();
+        sqlite(&database, &make).unwrap();
+        let (url, worker) = model(vec![r#"{"suggestions": ["it's é", 7, "  "]}"#]);
+        daemon.set.endpoint = url;
+        daemon.suggest();
+        worker.join().unwrap();
+        let rows = sqlite(&database, &["SELECT data FROM config;"]).unwrap();
+        assert_eq!(
+            Json::parse(&text(&rows[0], "data")).unwrap(),
+            Json::parse(r#"{"a":1,"ui":{"b":2,"prompt_suggestions":[{"title":["it's é",""],"content":"it's é"}]}}"#).unwrap()
+        );
+
+        // Only the model finds launch claims, and a dead one claims nothing.
+        let said = |role: &str, content: &str| obj! {"role": role, "content": content};
+        let answers = [
+            "Cyberpunk 2077 is up and running for you.",
+            "I can open Steam for you if you want.",
+            "Steam has been successfully launched.",
+        ];
+        let mut messages = vec![said("user", "play it"), said("assistant", "  ")];
+        messages.extend(answers.map(|answer| said("assistant", answer)));
+        let chat = obj! {"messages": messages}.dumps(false, true);
+        let now = epoch() as i64;
+        let insert = format!("INSERT INTO chat VALUES ('c', '{chat}', {now});");
+        sqlite(&database, &[&insert]).unwrap();
+        (daemon.set.endpoint, daemon.set.claim_model) = (dead, true);
+        assert_eq!(daemon.launch_claims(), [], "a dead model claims nothing");
+        let claimed = r#"{"claim": true, "target": "Cyberpunk 2077"}"#;
+        let (url, worker) = model(vec![claimed, r#"{"claim": false, "target": ""}"#, ""]);
+        (daemon.set.endpoint, daemon.set.claim_model) = (url, false);
+        assert_eq!(daemon.launch_claims(), [], "claim model off");
+        daemon.set.claim_model = true;
+        let claims = daemon.launch_claims();
+        assert_eq!(claims.len(), 1);
+        for (key, expected) in [
+            ("chat_id", "c"),
+            ("app", "Cyberpunk 2077"),
+            ("user_prompt", "play it"),
+            ("claim_match", answers[0]),
+        ] {
+            assert_eq!(text(&claims[0], key), expected, "{key}");
+        }
+        assert_eq!(questions(&worker.join().unwrap()), answers);
+
+        // A cron action runs in its own session, and only one at a time.
+        let ran = dir.join("ran");
+        let gates = format!("[gates.a]\nquestion='?'\naction=\"echo $$ $(ps -o sid= $$) > '{}'; sleep 2\"\n[gates.b]\nquestion='?'\naction='true'\n[gates.c]\nquestion='?'\n", ran.display());
+        fs::write(&daemon.set.cron_toml, gates).unwrap();
+        let yes = r#"{"answer":"yes","reasoning":"r"}"#;
+        let (url, worker) = model(vec![yes, yes, "{no}"]);
+        daemon.set.endpoint = url;
+        daemon.cron();
+        worker.join().unwrap();
+        let state = hold(&daemon.state).get("cron").cloned().unwrap();
+        let decisions = list(&state, "decisions");
+        assert_eq!(decisions[0].get("fired"), Some(&Json::Bool(true)));
+        for (at, key, expected) in [
+            (1, "deferred", "cron_concurrency_cap"),
+            (2, "verdict", "NO"),
+            (2, "reasoning", "unparseable: {no}"),
+        ] {
+            assert_eq!(text(&decisions[at], key), expected, "decision {at}");
+        }
+        assert_eq!(text(state.get("last_fire").unwrap(), "rule"), "a");
+        for child in hold(&daemon.crons).running.values_mut() {
+            child.wait().unwrap();
+        }
+        let ran = fs::read_to_string(ran).unwrap();
+        let ids: Vec<&str> = ran.split_whitespace().collect();
+        assert_eq!(ids[0], ids[1], "the action leads its own session");
+
+        // A concern is parked after its attempts.
+        (daemon.set.escalation_s, daemon.set.escalation_max) = (0.02, 2);
+        assert!(daemon.escalate("a") && !daemon.escalate("a") && daemon.escalate("b"));
+        for expected in [(true, false), (false, true), (false, true)] {
+            std::thread::sleep(Duration::from_millis(25));
+            let raised = daemon.escalate("a");
+            let parked = hold(&daemon.escalations)["a"].parked;
+            assert_eq!((raised, parked), expected);
+        }
+        for n in 0..MAX_SEEN + 200 {
+            daemon.escalate(&n.to_string());
+        }
+        assert!(hold(&daemon.escalations).len() <= MAX_SEEN);
+        daemon.set.escalation_s = 0.0;
+        assert!((0..5).all(|_| daemon.escalate("a")), "no cooldown, no gate");
+
+        // The endpoint never reports a launch that did not happen.
+        for (method, url, body, status) in [
+            ("POST", "/os_control", Some("[1]"), 400),
+            ("POST", "/os_control", Some("{"), 400),
+            ("POST", "/os_control", Some(""), 400),
+            (
+                "POST",
+                "/os_control",
+                Some(r#"{"action":"close","app":"x"}"#),
+                400,
+            ),
+            ("GET", "/nope", None, 404),
+            ("GET", "/verify_launch?app=", None, 400),
+        ] {
+            let (answered, _) = daemon.answer(method, url, body.map(str::as_bytes));
+            assert_eq!(answered, status, "{method} {url} {body:?}");
+        }
+        let post = |body: &str| daemon.answer("POST", "/os_control", Some(body.as_bytes()));
+        let (_, away) = post(r#"{"app":"x","node":"nope"}"#);
+        assert_eq!(
+            text(&away, "error"),
+            "no os_control node 'nope' configured ([os_control.nodes.nope].endpoint in /etc/mios)"
+        );
+        let (status, reply) = post(r#"{"app":"Baldur's Gate"}"#);
+        assert_eq!(status, 200);
+        for key in ["fired", "launched"] {
+            assert_eq!(reply.get(key), Some(&Json::Bool(false)), "{key}");
+        }
+        let socket = std::os::unix::net::UnixListener::bind(&daemon.set.launcher).unwrap();
+        let broker = std::thread::spawn(move || {
+            let mut line = String::new();
+            let (mut stream, _) = socket.accept().unwrap();
+            std::io::BufReader::new(&stream)
+                .read_line(&mut line)
+                .unwrap();
+            let said = r#"in-session executor {\"launched\": true}"#;
+            write!(stream, r#"{{"stdout": "{said}", "exit_code": 0}}"#).unwrap();
+            line
+        });
+        let (_, reply) = post(r#"{"name":"Baldur's Gate"}"#);
+        let line = broker.join().unwrap();
+        assert_eq!(line, "CAPTURE_JSON: mios-launch 'Baldur'\"'\"'s Gate'\n");
+        for key in ["fired", "launched"] {
+            assert_eq!(reply.get(key), Some(&Json::Bool(true)), "{key}");
+        }
+
+        // The index lists a tree, one level deep.
+        let root = dir.join("r");
         fs::create_dir_all(root.join("sub/deep/deeper")).unwrap();
         for (name, body) in [
             ("a.md", "---\n\n#!x\n  Title é \nz"),
@@ -2757,8 +3119,7 @@ mod tests {
             room: 100,
             rows: vec![],
         };
-        let top = root.display().to_string();
-        walk.visit(&top, 0);
+        walk.visit(&root.display().to_string(), 0);
         let mut rows = walk.rows;
         rows.sort();
         let show = |row: &IndexRow| {
@@ -2784,141 +3145,9 @@ mod tests {
         let used = ["DELETE", "INSERT", "SELECT"].map(|verb| format!("{verb} directory_entry"));
         assert_eq!(allowed(&envelope), used);
         assert!(envelope.contains("VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7) ON CONFLICT (path) DO UPDATE SET parent=EXCLUDED.parent, basename="), "{envelope}");
-    }
 
-    #[test]
-    fn globs_match_as_fnmatch_does() {
-        for (name, glob, expected) in [
-            ("a]", "[]a]]", true),
-            ("b", "[!a-c]", false),
-            ("d", "[!a-c]", true),
-            ("x[", "x[", true),
-            ("OneDrive - A", "OneDrive*", true),
-            ("^", "[^a]", true),
-            ("b", "[^a]", false),
-            ("a.b", "a?b", true),
-            ("a\nb", "*", true),
-        ] {
-            let matched = Regex::new(&glob_pattern(glob)).unwrap().is_match(name);
-            assert_eq!(matched, expected, "{name:?} {glob}");
-        }
-    }
-
-    #[test]
-    fn replies_are_read_strictly() {
-        for (reply, expected) in [
-            ("YES.", Some(true)),
-            ("no way", Some(false)),
-            ("maybe", None),
-            ("", None),
-        ] {
-            assert_eq!(verdict(reply), expected, "{reply}");
-        }
-        for (reply, expected) in [
-            (
-                r#"{"claim": true, "target": "'Firefox'."}"#,
-                Ok(Some("Firefox")),
-            ),
-            (r#"{"claim":1,"target":"电子表格"}"#, Ok(Some("电子表格"))),
-            (r#"{"claim":true,"target":"X"}"#, Ok(None)),
-            (r#"{"claim":false}"#, Ok(None)),
-            ("junk", Err(())),
-            ("{bad}", Err(())),
-        ] {
-            assert_eq!(claim(reply), expected.map(|t| t.map(str::to_owned)));
-        }
-        for (output, expected) in [
-            (r#"x in-session executor: {"launched": true}"#, true),
-            (
-                r#"in-session executor {"verdict":{"summary":"Presented"}} x"#,
-                true,
-            ),
-            (r#"{"launched":true}"#, false),
-            ("in-session executor {bad}", false),
-        ] {
-            assert_eq!(executor_presented(output), expected, "{output}");
-        }
-        assert_eq!(
-            shingle("OOM-killer: ACME's é proc #12 died at a b c d"),
-            "oom killer acme s proc 12 died at"
-        );
-        assert_eq!(query_value("app=&app=a%20b%2b+c%zz", "app"), "a b+ c%zz");
-    }
-
-    #[test]
-    fn the_nudge_page_is_unchanged() {
-        let reply = Json::parse(r#"{"nudges":[{"type":"stall","severity":"high","summary":"s","action":"do"},{"severity":"odd"},7],"digest":""}"#).unwrap();
-        let page = nudges_page(&reply);
-        let (head, rest) = page.split_once("\n\n").unwrap();
-        assert!(
-            head.starts_with("# MiOS agent nudges\n_updated: "),
-            "{head}"
-        );
-        assert_eq!(rest, "## Digest\n_no notable state_\n\n## Open nudges (3)\n- 🔴 **stall** (high): s\n  - **action:** `do`\n- · **?** (odd): \n");
-    }
-
-    #[test]
-    fn a_repeated_classification_is_stored_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut daemon = daemon(dir.path());
-        let reply = r#"ok {"summary":"disk full","tags":["disk"],"severity":"High"}"#;
-        let (url, model) = model(vec![reply, reply]);
-        daemon.set.endpoint = url;
-        for text in ["one\ntwo", "three"] {
-            daemon.journal_event(&obj! {"_SYSTEMD_UNIT": "a.service", "MESSAGE": text});
-        }
-        assert!(daemon.classify().is_some() && daemon.classify().is_some());
-        let asked = model.join().unwrap();
-        let user = list(&asked[0], "messages")[1].get("content");
-        let expected = "Recent events:\n[a.service] one\n[a.service] three".json();
-        assert_eq!(user, Some(&expected));
-        assert_eq!(
-            sent(dir.path()),
-            [
-                r#"{"sql": "INSERT INTO log_digest (summary, tags, severity, event_count) VALUES ($1, $2::jsonb, $3, $4)", "params": ["disk full", "[\"disk\"]", "high", "2"]}"#
-            ]
-        );
-        let file = dir.path().join("state/state.json");
-        let state = Json::parse(&fs::read_to_string(&file).unwrap()).unwrap();
-        let repeat = state.get("classify_dedup").unwrap();
-        assert_eq!(repeat.get("suppressed_count"), Some(&Json::Int(2)));
-        assert_eq!(text(repeat, "fingerprint"), "classify|high|disk full");
-        assert_eq!(state.get("miosd"), Some(&Json::Null));
-        assert_eq!(
-            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-    }
-
-    #[test]
-    fn a_refusal_is_recorded_once_and_a_dead_judge_accuses_nobody() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut daemon = daemon(dir.path());
-        let event = obj! {"_SYSTEMD_UNIT": "hermes-agent.service", "MESSAGE": "I cannot do that"};
-        daemon.journal_event(&event);
-        daemon.refusals();
-        assert_eq!(hold(&daemon.state).get("refusal"), Some(&Json::Null));
-        let (url, model) = model(vec!["YES", "YES"]);
-        daemon.set.endpoint = url;
-        daemon.journal_event(&event);
-        assert!(hold(&daemon.timers)[REFUSALS].due.is_some());
-        daemon.refusals();
-        put(&mut hold(&daemon.state), "refusal", Json::Null);
-        daemon.journal_event(&event);
-        daemon.refusals();
-        model.join().unwrap();
-        assert_eq!(hold(&daemon.state).get("refusal"), Some(&Json::Null));
-    }
-
-    #[test]
-    fn a_burst_of_gateway_messages_does_not_block_on_the_wake_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_unread, wake) = UnixStream::pair().unwrap();
-        wake.set_nonblocking(true).unwrap();
-        let daemon = Daemon {
-            wake,
-            ..daemon(dir.path())
-        };
+        // A burst of gateway messages does not block on the wake socket, which nobody reads.
+        hold(&daemon.timers)[REFUSALS].due = None;
         let event = obj! {"_SYSTEMD_UNIT": "hermes-agent.service", "MESSAGE": "hello"};
         for _ in 0..5000 {
             daemon.journal_event(&event);
@@ -2928,149 +3157,9 @@ mod tests {
             (&daemon.wake).write(&[0]).is_ok(),
             "one wake-up is enough for a burst"
         );
-    }
 
-    #[test]
-    fn suggestions_replace_only_their_own_setting() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut daemon = daemon(dir.path());
-        daemon.set.owui_db = dir.path().join("webui.db");
-        let make = [
-            "CREATE TABLE config(id INTEGER, data TEXT, updated_at TEXT);",
-            r#"INSERT INTO config VALUES (1, '{"a": 1, "ui": {"b": 2}}', 'old');"#,
-            "CREATE TABLE chat(id TEXT, chat TEXT, updated_at INTEGER);",
-        ];
-        fs::write(&daemon.set.owui_db, "").unwrap();
-        sqlite(&daemon.set.owui_db, &make).unwrap();
-        let (url, model) = model(vec![r#"{"suggestions": ["it's é", 7, "  "]}"#]);
-        daemon.set.endpoint = url;
-        daemon.suggest();
-        model.join().unwrap();
-        let rows = sqlite(&daemon.set.owui_db, &["SELECT data FROM config;"]).unwrap();
-        assert_eq!(
-            Json::parse(&text(&rows[0], "data")).unwrap(),
-            Json::parse(r#"{"a":1,"ui":{"b":2,"prompt_suggestions":[{"title":["it's é",""],"content":"it's é"}]}}"#).unwrap()
-        );
-    }
-
-    #[test]
-    fn a_concern_is_parked_after_its_attempts() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut daemon = daemon(dir.path());
-        (daemon.set.escalation_s, daemon.set.escalation_max) = (0.02, 2);
-        let wait = || std::thread::sleep(Duration::from_millis(25));
-        assert!(daemon.escalate("a") && !daemon.escalate("a") && daemon.escalate("b"));
-        wait();
-        assert!(daemon.escalate("a"));
-        wait();
-        assert!(!daemon.escalate("a"));
-        wait();
-        assert!(!daemon.escalate("a"));
-        for n in 0..MAX_SEEN + 200 {
-            daemon.escalate(&n.to_string());
-        }
-        assert!(hold(&daemon.escalations).len() <= MAX_SEEN);
-    }
-
-    #[test]
-    fn a_cron_action_runs_apart_and_only_one_at_a_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut daemon = daemon(dir.path());
-        let ran = dir.path().join("ran");
-        let gates = format!("[gates.a]\nquestion='?'\naction=\"echo $$ $(ps -o sid= $$) > '{}'; sleep 2\"\n[gates.b]\nquestion='?'\naction='true'\n[gates.c]\nquestion='?'\n", ran.display());
-        daemon.set.cron_toml = dir.path().join("cron.toml");
-        fs::write(&daemon.set.cron_toml, gates).unwrap();
-        let yes = r#"{"answer":"yes","reasoning":"r"}"#;
-        let (url, model) = model(vec![yes, yes, "{no}"]);
-        daemon.set.endpoint = url;
-        daemon.set.cron_max = 1;
-        daemon.cron();
-        model.join().unwrap();
-        let state = hold(&daemon.state).get("cron").cloned().unwrap();
-        let decisions = list(&state, "decisions");
-        assert_eq!(decisions[0].get("fired"), Some(&Json::Bool(true)));
-        assert_eq!(text(&decisions[1], "deferred"), "cron_concurrency_cap");
-        assert_eq!(text(&decisions[2], "verdict"), "NO");
-        assert_eq!(text(&decisions[2], "reasoning"), "unparseable: {no}");
-        assert_eq!(text(state.get("last_fire").unwrap(), "rule"), "a");
-        for child in hold(&daemon.crons).running.values_mut() {
-            child.wait().unwrap();
-        }
-        let ran = fs::read_to_string(ran).unwrap();
-        let ids: Vec<&str> = ran.split_whitespace().collect();
-        assert_eq!(ids[0], ids[1], "the action leads its own session");
-    }
-
-    #[test]
-    fn nudges_are_left_even_without_a_model() {
-        let dir = tempfile::tempdir().unwrap();
-        let daemon = daemon(dir.path());
-        daemon.nudge().unwrap();
-        let left = fs::read_to_string(dir.path().join("scratch/agent-nudges.json")).unwrap();
-        assert_eq!(
-            left,
-            "{\n  \"nudges\": [],\n  \"digest\": \"(nudger LLM unreachable)\"\n}"
-        );
-        let rows = sent(dir.path());
-        assert_eq!(rows.len(), 2);
-        assert_eq!(allowed(&rows.concat()), ["INSERT event", "INSERT scratch"]);
-        let task = Json::parse(r#"{"id":7,"title":"t","tags":"a,b","priority":1}"#).unwrap();
-        let card = kanban_upsert(&task).unwrap();
-        assert_eq!(allowed(&card.dumps(false, true)), ["INSERT kanban"]);
-        let params = card.get("params").cloned();
-        assert_eq!(
-            params.unwrap().dumps(false, true),
-            r#"["7", "t", "unknown", "{\"hermes_task_id\": \"7\", \"priority\": \"1\", \"tags\": [\"a\", \"b\"], \"source\": \"mios-daemon\"}"]"#
-        );
-    }
-
-    #[test]
-    fn the_endpoint_never_reports_a_launch_that_did_not_happen() {
-        let dir = tempfile::tempdir().unwrap();
-        let daemon = daemon(dir.path());
-        let post = |body: &str| daemon.answer("POST", "/os_control", Some(body.as_bytes()));
-        for bad in ["[1]", "{", ""] {
-            assert_eq!(post(bad).0, 400, "{bad}");
-        }
-        assert_eq!(post(r#"{"action":"close","app":"x"}"#).0, 400);
-        assert_eq!(daemon.answer("GET", "/nope", None).0, 404);
-        assert_eq!(daemon.answer("GET", "/verify_launch?app=", None).0, 400);
-        let (_, away) = post(r#"{"app":"x","node":"nope"}"#);
-        assert_eq!(
-            text(&away, "error"),
-            "no os_control node 'nope' configured ([os_control.nodes.nope].endpoint in /etc/mios)"
-        );
-        let (status, reply) = post(r#"{"app":"Baldur's Gate"}"#);
-        assert_eq!(
-            (status, reply.get("fired")),
-            (200, Some(&Json::Bool(false)))
-        );
-        assert_eq!(reply.get("launched"), Some(&Json::Bool(false)));
-
-        let socket = std::os::unix::net::UnixListener::bind(&daemon.set.launcher).unwrap();
-        let broker = std::thread::spawn(move || {
-            let mut line = String::new();
-            let (mut stream, _) = socket.accept().unwrap();
-            std::io::BufReader::new(&stream)
-                .read_line(&mut line)
-                .unwrap();
-            let said = r#"in-session executor {\"launched\": true}"#;
-            write!(stream, r#"{{"stdout": "{said}", "exit_code": 0}}"#).unwrap();
-            line
-        });
-        let (_, reply) = post(r#"{"name":"Baldur's Gate"}"#);
-        let line = broker.join().unwrap();
-        assert_eq!(line, "CAPTURE_JSON: mios-launch 'Baldur'\"'\"'s Gate'\n");
-        for key in ["fired", "launched"] {
-            assert_eq!(reply.get(key), Some(&Json::Bool(true)), "{key}");
-        }
-    }
-
-    #[test]
-    fn a_change_in_a_watched_directory_becomes_an_event() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut daemon = daemon(dir.path());
-        let watched = dir.path().join("new/watched");
+        // A change in a watched directory becomes an event. The watcher keeps the daemon.
+        let watched = dir.join("new/watched");
         daemon.set.watch_dirs = vec![watched.display().to_string()];
         std::thread::spawn(move || daemon.watch_files());
         let until = |done: &dyn Fn() -> bool| {
@@ -3081,10 +3170,10 @@ mod tests {
         };
         until(&|| watched.is_dir());
         std::thread::sleep(Duration::from_millis(200));
-        fs::write(dir.path().join("x"), "hello").unwrap();
-        fs::rename(dir.path().join("x"), watched.join("x")).unwrap();
-        until(&|| sent(dir.path()).len() == 1);
-        let row = Json::parse(&sent(dir.path())[0]).unwrap();
+        fs::write(dir.join("x"), "hello").unwrap();
+        fs::rename(dir.join("x"), watched.join("x")).unwrap();
+        until(&|| sent(dir).len() == 1);
+        let row = Json::parse(&sent(dir)[0]).unwrap();
         let params = list(&row, "params");
         let path = watched.join("x").display().to_string();
         assert_eq!(params[3], format!("moved_in: {path}").json());
@@ -3094,19 +3183,50 @@ mod tests {
                 .dumps(false, true)
                 .json()
         );
-    }
 
-    #[test]
-    fn only_a_fresh_supervisor_sample_is_published() {
-        let dir = tempfile::tempdir().unwrap();
-        let daemon = daemon(dir.path());
-        fs::create_dir_all(dir.path().join("state/native")).unwrap();
-        let sample = r#"{"metrics":{},"other":1,"ts":100}"#;
-        fs::write(dir.path().join("state/native/state.json"), sample).unwrap();
-        let kept = daemon.supervisor_sample(130.0).dumps(false, true);
-        assert_eq!(kept, r#"{"ts": 100, "metrics": {}}"#);
-        for now in [99.0, 131.0] {
-            assert_eq!(daemon.supervisor_sample(now), Json::Null);
+        // Every task named in GATED waits under host pressure: no model call, no row, no result.
+        for (task, name) in GATED
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !name.is_empty())
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut daemon = fixture(dir.path());
+            let watched = dir.path().join("watched");
+            daemon.set.watch_dirs = vec![watched.display().to_string()];
+            let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            model.set_nonblocking(true).unwrap();
+            daemon.set.endpoint = format!("http://{}/v1", model.local_addr().unwrap());
+            (daemon.set.load_ceil, daemon.set.pressure_ttl_s) = (1.0, 600.0);
+            daemon.set.pressure_skip = true;
+            hold(&daemon.journal).replies.push_back("No.".into());
+            {
+                let mut pressure = hold(&daemon.pressure);
+                pressure.checked = Some(Instant::now());
+                pressure.reason = "load/core 2.00>1.00".into();
+            }
+            let before = hold(&daemon.state).clone();
+            let daemon = Arc::new(daemon);
+            let worker = daemon.clone();
+            std::thread::spawn(move || TASKS[task].0(&worker));
+            let seen = || hold(&daemon.state).get("pressure").cloned();
+            let end = Instant::now() + Duration::from_secs(10);
+            while seen().is_none() && Instant::now() < end {
+                let _ = fs::write(watched.join("x"), "");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let marker = seen().unwrap_or_else(|| panic!("{name} ignores host pressure"));
+            assert_eq!(text(&marker, "loop"), *name);
+            assert_eq!(marker.get("deferred"), Some(&Json::Bool(true)));
+            std::thread::sleep(Duration::from_millis(100));
+            for key in ["classify", "refusal", "cron", "satisfaction"] {
+                assert_eq!(hold(&daemon.state).get(key), before.get(key), "{name}");
+            }
+            assert_eq!(sent(dir.path()), [""; 0], "{name}");
+            assert!(model.accept().is_err(), "{name} asked the model");
+            // The watcher's thread lives on; under pressure it would write the state again into
+            // the directory being removed.
+            hold(&daemon.pressure).reason.clear();
         }
     }
 }

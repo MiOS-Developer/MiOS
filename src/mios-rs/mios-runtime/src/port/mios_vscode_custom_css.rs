@@ -821,121 +821,133 @@ mod tests {
     const PAGE: &str = "<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"x\"/>\n<title>W</title></head>\n";
     const BUNDLE: &str = r#"var L0e=4,fGn=0,vGn=4,Wre=0;function Hre(s){return s.isModernUICompact()?fGn:L0e}function P0e(s){return s.isModernUICompact()?vGn:L0e}class X{get scrollbarWidth(){return this._configurationService.getValue("workbench.experimental.modernUI")===!0?10:14}}"#;
 
-    fn tree(bundle: &str) -> (tempfile::TempDir, [PathBuf; 3]) {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = ["workbench.html", "workbench.js", "t.css"].map(|name| dir.path().join(name));
-        for (path, text) in paths.iter().zip([PAGE, bundle, "a{}\r\n"]) {
-            fs::write(path, text).unwrap();
-        }
-        (dir, paths)
-    }
-
-    fn pair(a: &str, b: &str) -> [String; 2] {
-        [a.into(), b.into()]
-    }
-
     #[test]
-    fn a_bake_verifies_repeats_and_comes_back_out() {
-        let (_dir, [html, js, css]) = tree(BUNDLE);
+    fn bakes_seeds_and_finds_files_in_a_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let put = |path: &Path, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let get = |path: &Path| fs::read_to_string(path).unwrap();
+        let pair = |a: &str, b: &str| [a.to_owned(), b.to_owned()];
+        let [html, js, css] =
+            ["workbench.html", "workbench.js", "t.css"].map(|name| root.join(name));
+        put(&css, "a{}\r\n");
+
+        let (scrollbar, perimeter) = ("get scrollbarWidth", "COMPACT_FLOATING_PANEL_OUTER_MARGIN");
+        for (bundle, anchor) in [
+            (BUNDLE.replace("10:14", "10:15"), scrollbar),
+            (BUNDLE.repeat(2), scrollbar),
+            (BUNDLE.replace("vGn=4", "vGn=6"), perimeter),
+            (BUNDLE.replace("?vGn", "?other"), perimeter),
+        ] {
+            put(&html, PAGE);
+            put(&js, &bundle);
+            let refused = bake(&html, &css, &pair("0", "0"), false).unwrap_err();
+            let why = format!("anchor not found: {}: {anchor}", js.display());
+            assert_eq!(refused, (2, why), "{bundle}");
+            assert_eq!((get(&html), get(&js)), (PAGE.to_owned(), bundle));
+            assert_eq!(fs::read_dir(root).unwrap().count(), 3, "{anchor}");
+        }
+
+        put(&js, BUNDLE);
         fs::set_permissions(&js, fs::Permissions::from_mode(0o604)).unwrap();
-        bake(&html, &css, &pair("9", "9"), false).unwrap();
-        bake(&html, &css, &pair("3", "12"), false).unwrap();
-        assert_eq!(
-            fs::read_to_string(&js).unwrap(),
-            BUNDLE.replace("vGn=4", "vGn=12").replace("10:14", "3:14")
-        );
-        assert_eq!(
-            fs::metadata(&js).unwrap().permissions().mode() & 0o777,
-            0o604
-        );
-        let page = fs::read_to_string(&html).unwrap();
+        for (scroll, edge) in [("9", "9"), ("3", "12")] {
+            bake(&html, &css, &pair(scroll, edge), false).unwrap();
+        }
+        let baked = BUNDLE.replace("vGn=4", "vGn=12").replace("10:14", "3:14");
+        assert_eq!(get(&js), baked);
+        let mode = fs::metadata(&js).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o604);
+        let page = get(&html);
         let tail = "a{}\n\n</style>\n<style id=\"mios-edge-perimeter\">.monaco-workbench.floating-panels.modern-ui-compact{--modern-ui-floating-card-outer-margin:12px}</style>\n<!-- !! VSCODE-CUSTOM-CSS-END !! -->\n</head>\n";
         assert!(page.starts_with(&format!("<head>\n\n<title>W</title>{BLOCK_START}\n")));
         assert!(page.ends_with(tail), "{page}");
-        assert!(differences(&html, &css, &pair("3", "12"))
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            differences(&html, &css, &pair("5", "12")).unwrap(),
-            ["code-server workbench.js: scrollbarWidth ModernUI=3 want 5"]
-        );
-        unpatch(&html, false).unwrap();
-        assert_eq!(fs::read_to_string(&js).unwrap(), BUNDLE);
-        assert!(!fs::read_to_string(&html).unwrap().contains(BLOCK_START));
-    }
-
-    #[test]
-    fn a_moved_anchor_is_refused_before_any_write() {
-        for (bundle, anchor) in [
-            (BUNDLE.replace("10:14", "10:15"), "get scrollbarWidth"),
-            (BUNDLE.repeat(2), "get scrollbarWidth"),
-            (BUNDLE.replace("vGn=4", "vGn=6"), "OUTER_MARGIN"),
-            (BUNDLE.replace("?vGn", "?other"), "OUTER_MARGIN"),
-        ] {
-            let (dir, [html, js, css]) = tree(&bundle);
-            let (status, why) = bake(&html, &css, &pair("0", "0"), false).unwrap_err();
-            assert!(status == 2 && why.ends_with(anchor), "{why}");
-            assert_eq!(fs::read_to_string(&html).unwrap(), PAGE);
-            assert_eq!(fs::read_to_string(&js).unwrap(), bundle);
-            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
-        }
-    }
-
-    #[test]
-    fn settings_keep_what_the_operator_set() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("User/settings.json");
-        configure(&file).unwrap();
-        let seeded = fs::read_to_string(&file).unwrap();
-        assert!(seeded.contains("\n    \"terminal.integrated.lineHeight\": 1.0,\n"));
-        fs::write(
-            &file,
-            format!(
-                r##"{{"n":"é","{ENVIRONMENT}":{{"DOCKER_HOST":"{RETIRED_SOCKET}","K":"v"}},"{IMPORTS}":["x"],"{COLORS}":{{"tab.border":"#fff"}}}}"##
+        let rows: [(&str, &[&str]); 2] = [
+            ("3", &[]),
+            (
+                "5",
+                &["code-server workbench.js: scrollbarWidth ModernUI=3 want 5"],
             ),
-        )
-        .unwrap();
+        ];
+        for (scroll, want) in rows {
+            let found = differences(&html, &css, &pair(scroll, "12")).unwrap();
+            assert_eq!(found, want, "scrollbar {scroll}");
+        }
+        unpatch(&html, false).unwrap();
+        assert_eq!(get(&js), BUNDLE);
+        assert!(!get(&html).contains(BLOCK_START));
+
+        let file = root.join("User/settings.json");
         configure(&file).unwrap();
-        let text = fs::read_to_string(&file).unwrap();
+        let seeded = get(&file);
+        assert!(seeded.contains("\n    \"terminal.integrated.lineHeight\": 1.0,\n"));
+        let own = format!(
+            r##"{{"n":"é","{ENVIRONMENT}":{{"DOCKER_HOST":"{RETIRED_SOCKET}","K":"v"}},"{IMPORTS}":["x"],"{COLORS}":{{"tab.border":"#fff"}}}}"##
+        );
+        put(&file, &own);
+        configure(&file).unwrap();
+        let text = get(&file);
         assert!(text.starts_with("{\n    \"n\": \"\\u00e9\",\n") && text.ends_with("}\n"));
         let merged = Json::parse(&text).unwrap();
         let at = |key| merged.get(key).unwrap().dumps(false, true);
         assert_eq!(at(ENVIRONMENT), r#"{"K": "v"}"#);
         assert_eq!(at(IMPORTS), format!(r#"["x", "file://{CSS_FILE}"]"#));
         assert!(at(COLORS).starts_with(r##"{"tab.border": "#fff", "window.border": "#00000000""##));
-        fs::write(&file, "[1]").unwrap();
-        assert!(configure(&file).is_err());
-        assert_eq!(fs::read_to_string(&file).unwrap(), "[1]");
-        fs::write(&file, r#"{"a":"\ud800"}"#).unwrap();
-        assert!(configure(&file).is_err());
-        assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"a":"\ud800"}"#);
-        fs::write(&file, "// a\n{}").unwrap();
-        configure(&file).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), seeded);
-    }
-
-    #[test]
-    fn detection_needs_a_parent_and_skips_dependency_trees() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().to_owned();
-        for path in [".local/share/code-server", "app/node_modules/x"] {
-            fs::create_dir_all(home.join(path)).unwrap();
-        }
-        let user = home.join(".local/share/code-server/extensions");
-        let global = home.join("app/extensions");
-        let dirs = || extension_dirs(std::slice::from_ref(&home), global.to_str().unwrap());
-        assert_eq!(dirs(), std::slice::from_ref(&user));
-        fs::create_dir(&global).unwrap();
-        assert_eq!(dirs(), [user.clone(), global.clone()]);
-        for path in [
-            "app/workbench-dev.html",
-            "app/node_modules/x/workbench.html",
+        for (text, kept) in [
+            ("[1]", true),
+            (r#"{"a":"\ud800"}"#, true),
+            ("// a\n{}", false),
         ] {
-            fs::write(home.join(path), "").unwrap();
+            put(&file, text);
+            assert_eq!(configure(&file).is_err(), kept, "{text}");
+            assert_eq!(get(&file), if kept { text } else { &seeded }, "{text}");
         }
+
+        let home = root.join("home");
+        fs::create_dir_all(home.join(".vscode")).unwrap();
+        put(&home.join("app/workbench-dev.html"), "");
+        put(&home.join("app/node_modules/x/workbench.html"), "");
+        let homes = std::slice::from_ref(&home);
+        assert_eq!(
+            in_homes(homes, HOME_EXTENSION_DIRS, Path::is_dir),
+            [home.join(".vscode/extensions")]
+        );
         let mut found = Vec::new();
         search(&home, &mut found);
         assert_eq!(found, [home.join("app/workbench-dev.html")]);
+    }
+
+    #[test]
+    fn the_command_line_is_checked_before_anything_runs() {
+        let read = |line: &str| parse(&line.split(' ').map(String::from).collect::<Vec<_>>());
+        let args = read("patch --scroll 4 --perimeter-px=0 -v")
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.value("--scrollbar-px"), Some("4"));
+        assert_eq!(args.value("--perimeter-px"), Some("0"));
+        assert!(args.has("--verbose") && !args.has("--dry-run"));
+        for (line, why) in [
+            ("verify -h", None),
+            (
+                "patch --scrollbar-px -1",
+                Some("--scrollbar-px: negative pixel count: -1"),
+            ),
+            (
+                "patch --target --css",
+                Some("--target: expected one argument"),
+            ),
+            (
+                "status --all",
+                Some("unrecognized or ambiguous argument: --all"),
+            ),
+            ("bogus", Some("invalid choice: 'bogus'")),
+        ] {
+            let parsed = read(line);
+            assert!(!matches!(parsed, Ok(Some(_))), "{line}");
+            assert_eq!(parsed.err().as_deref(), why, "{line}");
+        }
     }
 
     #[test]
@@ -948,25 +960,15 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_is_checked_before_anything_runs() {
-        let read = |line: &str| parse(&line.split(' ').map(String::from).collect::<Vec<_>>());
-        let args = read("patch --scroll 4 --perimeter-px=0 -v")
-            .unwrap()
-            .unwrap();
-        assert_eq!(args.value("--scrollbar-px"), Some("4"));
-        assert_eq!(args.value("--perimeter-px"), Some("0"));
-        assert!(args.has("--verbose") && !args.has("--dry-run"));
-        assert!(read("verify -h").unwrap().is_none());
-        for (line, why) in [
-            (
-                "patch --scrollbar-px -1",
-                "--scrollbar-px: negative pixel count: -1",
-            ),
-            ("patch --target --css", "--target: expected one argument"),
-            ("status --all", "unrecognized or ambiguous argument: --all"),
-            ("bogus", "invalid choice: 'bogus'"),
-        ] {
-            assert_eq!(read(line).err().as_deref(), Some(why));
-        }
+    fn a_global_extensions_dir_counts_only_when_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        fs::create_dir_all(home.join(".local/share/code-server")).unwrap();
+        let user = home.join(".local/share/code-server/extensions");
+        let global = home.join("app/extensions");
+        let dirs = || extension_dirs(std::slice::from_ref(&home), global.to_str().unwrap());
+        assert_eq!(dirs(), std::slice::from_ref(&user));
+        fs::create_dir_all(&global).unwrap();
+        assert_eq!(dirs(), [user.clone(), global.clone()]);
     }
 }

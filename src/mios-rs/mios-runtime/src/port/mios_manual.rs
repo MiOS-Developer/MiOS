@@ -1979,75 +1979,68 @@ fn cmd_render(args: &Args) -> Outcome<i32> {
 mod tests {
     use super::*;
 
-    const COMMENT: &str =
-        "# one two three\n# four five six\n# seven\n# eight\n# nine\n# ten eleven\n";
-
-    /// A tree with these files; expected values below were taken from the Python tool on the same.
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
-        for (rel, text) in files {
-            let path = root.path().join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+    // Expected values were taken from the Python tool on the same input.
+    #[test]
+    fn text_tables_and_rows_come_out_like_the_python() {
+        for (text, title) in [
+            ("--- Port map: the ports in use ---", "Port map"),
+            ("* why   this\nexists", "why this exists"),
+            ("=====", "harvested note"),
+            (
+                "Some note, that is long enough, to be cut near its sixtieth; char here",
+                "Some note, that is long enough, to be cut near its...",
+            ),
+        ] {
+            assert_eq!(slug(text), title);
         }
-        root
-    }
-
-    fn run(root: &tempfile::TempDir, words: &str) -> i32 {
-        let root = ["--root", root.path().to_str().unwrap()];
-        let words: Vec<String> = root
-            .into_iter()
-            .chain(words.split(' '))
-            .map(String::from)
-            .collect();
-        main(&words)
-    }
-
-    fn at_path(root: &tempfile::TempDir, rel: &str) -> String {
-        fs::read_to_string(root.path().join(rel)).unwrap()
-    }
-
-    #[test]
-    fn a_comment_is_deleted_only_once_a_doc_holds_it() {
-        let source = format!("#!/bin/sh\n# AI-hint: x.\necho a\n\n{COMMENT}echo b\n");
-        let root = tree(&[("usr/share/mios/mios.toml", "[docs]\n"), ("a.sh", &source)]);
-        assert_eq!(run(&root, "ledger"), 0);
-        assert_eq!(run(&root, "ledger --check"), 0);
-        assert_eq!(run(&root, "prune --path a.sh"), 1);
-        assert_eq!(at_path(&root, "a.sh"), source);
-
-        assert_eq!(run(&root, "harvest --path a.sh --to usr/share/doc/n.md"), 0);
-        let passage = "### one two three four five six seven eight nine ten eleven\n\none two three\nfour five six\nseven\neight\nnine\nten eleven\n\n<!-- mios-src:b3e1b317985d from a.sh:5-10 -->\n";
-        let doc = format!("{HARVEST_HEADER}{passage}");
-        assert_eq!(at_path(&root, "usr/share/doc/n.md"), doc);
-        assert_eq!(run(&root, "harvest --path a.sh --to usr/share/doc/n.md"), 0);
-        assert_eq!(at_path(&root, "usr/share/doc/n.md"), doc);
-
-        assert_eq!(run(&root, "prune --path a.sh"), 0);
-        assert_eq!(at_path(&root, "a.sh"), source.replace(COMMENT, ""));
-        assert_eq!(run(&root, "ledger"), 0);
-        assert_eq!(at_path(&root, LEDGER), "# path\tstart_line\tend_line\tlines\twords\tsha12\tclass\treason\tas\tstale\tlanded_doc\tlanded_anchor\tlanded_words\tpruned\na.sh\t\t\t6\t11\tb3e1b317985d\tMIGRATE\tnarrative-rationale\t\t0\tusr/share/doc/n.md\tmios-src:b3e1b317985d\t11\t1\na.sh\t\t\t2\t3\tf765d7ec50bf\tSTAY\tai-header\t\t0\t\t\t\t0\n");
-        assert_eq!(run(&root, "landing"), 0);
-        fs::write(root.path().join("usr/share/doc/n.md"), "").unwrap();
-        assert_eq!(run(&root, "landing"), 1);
-    }
-
-    #[test]
-    fn a_stub_proves_no_landing() {
-        let root = tree(&[("d.md", "<!-- mios-src:abc from a:1-9 -->")]);
-        let mut landing = Landing::new(root.path().to_str().unwrap(), &Policy::default());
-        let mut row = Row::default();
-        (row[SHA], row[WORDS], row[LANDED_DOC]) = ("abc".into(), "100".into(), "d.md".into());
-        for (words, proved) in [("89", false), ("90", true), ("", false), ("x", false)] {
-            row[LANDED_WORDS] = words.into();
-            assert_eq!(landing.proves(&row), proved, "{words}");
+        let long = "First sentence is quite long and has more than sixty characters.";
+        let (tail, solid) = ("tail ".repeat(30), "x".repeat(200));
+        for (text, hint) in [
+            (format!("# AI-hint: {long} {tail}"), long.to_owned()),
+            (solid.clone(), format!("{}...", &solid[..118])),
+        ] {
+            assert_eq!(summarize_hint(&text, 130), format!("AI-hint: {hint}"));
         }
-        (row[SHA], row[LANDED_WORDS]) = ("def".into(), "100".into());
-        assert!(!landing.proves(&row));
-    }
 
-    #[test]
-    fn duplicate_rows_survive_and_share_a_landing() {
+        let ssot = r#"[docs.sanitize]
+path_rewrites = [["C:\\MiOS\\", "/usr/share/mios/"]]
+redact_patterns = ["(?i)[a-z_]*(?:password|token)\\s*[:=]+\\s*(?![>\\s])[^\\s\"']{4,}"]
+[blade.archetypes]
+blade-x = ["gpu"]
+blade = "gpu"
+[ports.categories.ui]
+pinned = { ssh = "22" }"#;
+        let ssot = toml::from_str(ssot).unwrap();
+        let clean = Sanitizer::new(&ssot).unwrap();
+        for (text, expected) in [
+            ("see C:\\MiOS\\etc", "see /usr/share/mios/etc"),
+            ("HA_PASSWORD = hunter22 x", "[redacted] x"),
+            ("DISCORD_TOKEN => none", "DISCORD_TOKEN => none"),
+            ("token: abc", "token: abc"),
+        ] {
+            assert_eq!(clean.clean(text), expected);
+        }
+        assert!(secret_pattern("(?<=token )x+").is_err());
+        assert!(features(&ssot).contains("| `gpu` | `blade`, `blade-x` |"));
+        let table = ports(&ssot, "").unwrap();
+        assert!(table.contains("| ui | ssh (pinned) | 22 |"));
+
+        // Comments pair as difflib pairs them.
+        let chars = |text: &str| text.chars().map(String::from).collect::<Vec<_>>();
+        let alignments = [
+            ("abxcd", "abcd", &[(0, 0), (1, 1), (3, 2), (4, 3)][..]),
+            ("qabxcd", "abycdf", &[(1, 0), (2, 1), (4, 3), (5, 4)]),
+            (
+                "aabbaabb",
+                "bbaabbaa",
+                &[(0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (5, 7)],
+            ),
+        ];
+        for (a, b, pairs) in alignments {
+            assert_eq!(aligned(&chars(a), &chars(b)), pairs, "{a} {b}");
+        }
+
+        // Rows with the same hash all stay, and share a landing.
         let mut ledger = Ledger::default();
         for path in ["b", "a"] {
             let mut row = Row::default();
@@ -2064,94 +2057,37 @@ mod tests {
     }
 
     #[test]
-    fn titles_and_summaries_are_cut_like_the_python() {
-        for (text, title) in [
-            ("--- Port map: the ports in use ---", "Port map"),
-            ("* why   this\nexists", "why this exists"),
-            ("=====", "harvested note"),
-            (
-                "Some note, that is long enough, to be cut near its sixtieth; char here",
-                "Some note, that is long enough, to be cut near its...",
-            ),
-        ] {
-            assert_eq!(slug(text), title);
-        }
-        let long = "First sentence is quite long and has more than sixty characters.";
-        let text = format!("# AI-hint: {long} {}", "tail ".repeat(30));
-        assert_eq!(summarize_hint(&text, 130), format!("AI-hint: {long}"));
-        let cut = format!("AI-hint: {}...", "x".repeat(118));
-        assert_eq!(summarize_hint(&"x".repeat(200), 130), cut);
-    }
-
-    #[test]
-    fn secrets_and_development_paths_stay_out_of_docs() {
-        let ssot = r#"[docs.sanitize]
-path_rewrites = [["C:\\MiOS\\", "/usr/share/mios/"]]
-redact_patterns = ["(?i)[a-z_]*(?:password|token)\\s*[:=]+\\s*(?![>\\s])[^\\s\"']{4,}"]"#;
-        let clean = Sanitizer::new(&toml::from_str(ssot).unwrap()).unwrap();
-        for (text, expected) in [
-            ("see C:\\MiOS\\etc", "see /usr/share/mios/etc"),
-            ("HA_PASSWORD = hunter22 x", "[redacted] x"),
-            ("DISCORD_TOKEN => none", "DISCORD_TOKEN => none"),
-            ("token: abc", "token: abc"),
-        ] {
-            assert_eq!(clean.clean(text), expected);
-        }
-        assert!(secret_pattern("(?<=token )x+").is_err());
-    }
-
-    #[test]
-    fn comments_pair_as_difflib_pairs_them() {
-        let chars = |text: &str| text.chars().map(String::from).collect::<Vec<_>>();
-        let pairs = |a, b| aligned(&chars(a), &chars(b));
-        assert_eq!(pairs("abxcd", "abcd"), [(0, 0), (1, 1), (3, 2), (4, 3)]);
-        assert_eq!(pairs("qabxcd", "abycdf"), [(1, 0), (2, 1), (4, 3), (5, 4)]);
-        let repeated = [(0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (5, 7)];
-        assert_eq!(pairs("aabbaabb", "bbaabbaa"), repeated);
-    }
-
-    #[test]
-    fn render_writes_only_between_markers() {
-        let ssot = "[docs]\nrender_extra = [\"notes.txt\"]\n[ports]\nweb = 8200\n[ports.categories.ui]\nmembers = [\"web\", \"\", \"gone\"]\npinned = { ssh = 22 }\n";
+    fn commands_change_only_what_they_can_prove() {
+        const NOTE: &str = "usr/share/doc/n.md";
+        const COMMENT: &str =
+            "# one two three\n# four five six\n# seven\n# eight\n# nine\n# ten eleven\n";
+        let source = format!("#!/bin/sh\n# AI-hint: x.\necho a\n\n{COMMENT}echo b\n");
+        let ssot = "[docs]\nrender_extra = [\"notes.txt\"]\nmax_stale_refs = 9\nmax_overlong_hints = 5\n[ai_tag]\nmax_overlong_hints = 7\n[ports]\nweb = 8200\n[ports.categories.ui]\nmembers = [\"web\", \"\", \"gone\"]\npinned = { ssh = 22 }\n";
         let doc = "keep\n<!-- MIOS-GEN:ports:ui -->\nold\n<!-- /MIOS-GEN:ports:ui -->\nkeep <!-- MIOS-GEN:open -->\n";
-        let root = tree(&[("mios.toml", ssot), ("notes.txt", doc)]);
-        assert_eq!(run(&root, "render --check"), 1);
-        assert_eq!(at_path(&root, "notes.txt"), doc);
-        assert_eq!(run(&root, "render"), 0);
-        let table = "| Category | Service | Port |\n|---|---|---|\n| ui | web | 8200 |\n| ui | gone | ? |\n| ui | ssh (pinned) | 22 |\n\n<!-- derived from usr/share/mios/mios.toml [ports.categories] -->";
-        assert_eq!(at_path(&root, "notes.txt"), doc.replace("old", table));
-        assert_eq!(run(&root, "render --check"), 0);
 
-        let doc = doc.replace("ports:ui", "ports:nope");
-        fs::write(root.path().join("notes.txt"), &doc).unwrap();
-        assert_eq!(run(&root, "render"), 1);
-        assert_eq!(at_path(&root, "notes.txt"), doc);
-    }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let put = |rel: &str, text: &str| {
+            let path = dir.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let run = |words: &str| {
+            let words = ["--root", root].into_iter().chain(words.split(' '));
+            main(&words.map(String::from).collect::<Vec<_>>())
+        };
+        // Run a command, then compare its exit code and what a file holds after it.
+        let step = |words: &str, code: i32, rel: &str, after: &str| {
+            assert_eq!(run(words), code, "{words}");
+            let text = fs::read_to_string(dir.path().join(rel)).unwrap();
+            assert_eq!(text, after, "{rel} after {words}");
+        };
+        put("mios.toml", ssot);
+        put("a.sh", &source);
+        put("notes.txt", doc);
+        put("d.md", "<!-- mios-src:abc from a:1-9 -->");
+        put(FLOOR, "max_stale_refs\t4\nmax_overlong_hints\t-9\n");
 
-    #[test]
-    fn tables_show_names_and_values_like_the_python() {
-        let ssot = "[blade.archetypes]\nblade-x = [\"gpu\"]\nblade = \"gpu\"\n[ports.categories.ui]\npinned = { ssh = \"22\" }\n";
-        let ssot = toml::from_str(ssot).unwrap();
-        assert!(features(&ssot).contains("| `gpu` | `blade`, `blade-x` |"));
-        let table = ports(&ssot, "").unwrap();
-        assert!(table.contains("| ui | ssh (pinned) | 22 |"));
-    }
-
-    #[test]
-    fn a_floor_is_never_raised_and_bad_ones_are_ignored() {
-        let ssot =
-            "[docs]\nmax_stale_refs = 9\nmax_overlong_hints = 5\n[ai_tag]\nmax_overlong_hints = 7\n";
-        let floor = "max_stale_refs\t4\nmax_overlong_hints\t-9\n";
-        let root = tree(&[("mios.toml", ssot), (FLOOR, floor)]);
-        assert_eq!(run(&root, "coverage --write-floor"), 0);
-        let head = "# ratchet_key\tlowest_ceiling_ever_recorded\n";
-        let floor = format!("{head}max_stale_refs\t4\nmax_overlong_hints\t7\n");
-        assert_eq!(at_path(&root, FLOOR), floor);
-    }
-
-    #[test]
-    fn a_command_line_it_does_not_know_is_refused() {
-        let root = tree(&[]);
         for words in [
             "nope",
             "ledger --nope",
@@ -2160,7 +2096,53 @@ redact_patterns = ["(?i)[a-z_]*(?:password|token)\\s*[:=]+\\s*(?![>\\s])[^\\s\"'
             "locate",
             "ledger --check=1",
         ] {
-            assert_eq!(run(&root, words), 2, "{words}");
+            assert_eq!(run(words), 2, "{words}");
+        }
+
+        // Only the text between markers is written, and only when the SSOT has the value.
+        let table = "| Category | Service | Port |\n|---|---|---|\n| ui | web | 8200 |\n| ui | gone | ? |\n| ui | ssh (pinned) | 22 |\n\n<!-- derived from usr/share/mios/mios.toml [ports.categories] -->";
+        let rendered = doc.replace("old", table);
+        step("render --check", 1, "notes.txt", doc);
+        step("render", 0, "notes.txt", &rendered);
+        step("render --check", 0, "notes.txt", &rendered);
+        let undefined = doc.replace("ports:ui", "ports:nope");
+        put("notes.txt", &undefined);
+        step("render", 1, "notes.txt", &undefined);
+
+        // A floor is never raised, and one that is not a number is ignored.
+        let floor = "# ratchet_key\tlowest_ceiling_ever_recorded\nmax_stale_refs\t4\nmax_overlong_hints\t7\n";
+        step("coverage --write-floor", 0, FLOOR, floor);
+
+        // A comment is deleted only once a doc holds it; the ledger makes its own directory.
+        fs::remove_dir_all(dir.path().join("usr")).unwrap();
+        put("usr/share/mios/mios.toml", "[docs]\n");
+        step("ledger", 0, "a.sh", &source);
+        step("ledger --check", 0, "a.sh", &source);
+        step("prune --path a.sh", 1, "a.sh", &source);
+        let passage = "### one two three four five six seven eight nine ten eleven\n\none two three\nfour five six\nseven\neight\nnine\nten eleven\n\n<!-- mios-src:b3e1b317985d from a.sh:5-10 -->\n";
+        let note = format!("{HARVEST_HEADER}{passage}");
+        let harvest = format!("harvest --path a.sh --to {NOTE}");
+        step(&harvest, 0, NOTE, &note);
+        step(&harvest, 0, NOTE, &note);
+        step("prune --path a.sh", 0, "a.sh", &source.replace(COMMENT, ""));
+        step("ledger", 0, LEDGER, "# path\tstart_line\tend_line\tlines\twords\tsha12\tclass\treason\tas\tstale\tlanded_doc\tlanded_anchor\tlanded_words\tpruned\na.sh\t\t\t6\t11\tb3e1b317985d\tMIGRATE\tnarrative-rationale\t\t0\tusr/share/doc/n.md\tmios-src:b3e1b317985d\t11\t1\na.sh\t\t\t2\t3\tf765d7ec50bf\tSTAY\tai-header\t\t0\t\t\t\t0\n");
+        step("landing", 0, NOTE, &note);
+        put(NOTE, "");
+        step("landing", 1, NOTE, "");
+
+        // Nor does a stub prove a landing: the doc needs the hash and most of the words.
+        let mut landing = Landing::new(root, &Policy::default());
+        for (sha12, words, proved) in [
+            ("abc", "89", false),
+            ("abc", "90", true),
+            ("abc", "", false),
+            ("abc", "x", false),
+            ("def", "100", false),
+        ] {
+            let mut row = Row::default();
+            (row[SHA], row[WORDS], row[LANDED_DOC]) = (sha12.into(), "100".into(), "d.md".into());
+            row[LANDED_WORDS] = words.into();
+            assert_eq!(landing.proves(&row), proved, "{sha12} {words}");
         }
     }
 }

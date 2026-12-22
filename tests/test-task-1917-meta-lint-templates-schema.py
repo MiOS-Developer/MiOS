@@ -7,16 +7,22 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-TOOL = os.path.join(ROOT, "usr/libexec/mios/check-template-registry")
+
+
+def tool(name, *args, **kw):
+    """Run a tool of the miosd that this checkout built."""
+    r = subprocess.run([os.path.join(ROOT, "tools/lib/miosd.sh"), name, *args], capture_output=True, text=True, **kw)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
 
 
 def run(root):
-    return subprocess.run([sys.executable, TOOL, "--root", root], capture_output=True, text=True)
+    return tool("check-template-registry", "--root", root)
 
 
 class Registry(unittest.TestCase):

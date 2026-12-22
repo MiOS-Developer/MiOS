@@ -809,126 +809,55 @@ spec:
       protocol: TCP
 "#;
 
-    /// A scratch tree with SSOT, one replacement made, and both workloads rendered.
-    fn tree(from: &str, to: &str) -> tempfile::TempDir {
+    #[test]
+    fn manifests_follow_the_ssot_or_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let vendor = dir.path().join("usr/share/mios");
-        fs::create_dir_all(&vendor).unwrap();
-        assert!(SSOT.contains(from));
-        fs::write(vendor.join("mios.toml"), SSOT.replacen(from, to, 1)).unwrap();
-        fs::create_dir(dir.path().join("workloads")).unwrap();
+        let root = dir.path();
+        let vendor = root.join("usr/share/mios/mios.toml");
+        fs::create_dir_all(vendor.parent().unwrap()).unwrap();
+        fs::create_dir(root.join("workloads")).unwrap();
         for name in ["open-webui", "forge"] {
-            fs::write(dir.path().join(format!("workloads/{name}.yaml")), "").unwrap();
+            fs::write(root.join(format!("workloads/{name}.yaml")), "").unwrap();
         }
-        dir
-    }
-
-    fn call(dir: &tempfile::TempDir, extra: &[&str]) -> i32 {
-        let mut args = vec!["--root".to_owned(), dir.path().display().to_string()];
-        args.extend(extra.iter().map(|arg| arg.to_string()));
-        main(&args)
-    }
-
-    fn refusal(from: &str, to: &str) -> String {
-        let dir = tree(from, to);
-        assert_eq!(call(&dir, &[]), 2);
-        assert!(!dir.path().join(GENERATED_REL).exists());
-        render(&load(Some(dir.path())).unwrap(), dir.path()).unwrap_err()
-    }
-
-    #[test]
-    fn writes_what_python_wrote_and_reports_drift() {
-        let dir = tree("", "");
-        let out = dir.path().join(GENERATED_REL);
-        assert_eq!(call(&dir, &["--check"]), 1);
-        assert_eq!(call(&dir, &[]), 0);
-        for (name, text) in [
-            ("operator", OPERATOR),
-            ("proxygroup", PROXYGROUP),
-            ("svc-open-webui", INGRESS),
-            ("svc-forge", SERVICE),
-        ] {
-            let path = out.join(format!("{PREFIX}{name}.yaml"));
-            assert_eq!(fs::read_to_string(&path).unwrap(), text);
-            assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o644
-            );
-        }
-        assert_eq!(call(&dir, &["--check"]), 0);
-        fs::write(out.join("mios-tailscale-old.yaml"), "").unwrap();
-        fs::write(out.join("README.md"), "").unwrap();
-        assert_eq!(call(&dir, &["--check"]), 1);
-        assert_eq!(call(&dir, &[]), 0);
-        assert!(!out.join("mios-tailscale-old.yaml").exists());
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 5);
-    }
-
-    #[test]
-    fn a_disabled_operator_removes_its_manifests() {
-        let dir = tree("", "");
-        assert_eq!(call(&dir, &[]), 0);
-        let vendor = dir.path().join("usr/share/mios/mios.toml");
-        let written = || {
-            fs::read_dir(dir.path().join(GENERATED_REL))
-                .unwrap()
-                .count()
+        let out = root.join(GENERATED_REL);
+        let set = |from: &str, to: &str| {
+            assert!(SSOT.contains(from), "{from}");
+            fs::write(&vendor, SSOT.replacen(from, to, 1)).unwrap();
         };
-        fs::write(&vendor, "x = = 1").unwrap();
-        assert_eq!((call(&dir, &[]), written()), (1, 4));
-        fs::write(
-            &vendor,
-            SSOT.replacen("enabled = true", "enabled = false", 1),
-        )
-        .unwrap();
-        assert_eq!((call(&dir, &[]), written()), (0, 0));
-    }
+        let call = |extra: &[&str]| {
+            let mut args = vec!["--root".to_owned(), root.display().to_string()];
+            args.extend(extra.iter().map(|arg| arg.to_string()));
+            main(&args)
+        };
+        let refusal = |from: &str, to: &str| {
+            set(from, to);
+            assert_eq!(call(&[]), 2, "{to}");
+            assert!(!out.exists(), "{to}");
+            render(&load(Some(root)).unwrap(), root).unwrap_err()
+        };
 
-    #[test]
-    fn a_quoted_category_base_is_a_number() {
-        let categories = "[ports.categories.a]\nbase = '7000'\nstride = 10\nmembers = ['x', 'open_webui']\n\
-                          [ports.categories.b]\nbase = 'none'\nmembers = ['forge']\n[k3s.manifests]";
-        let dir = tree("[k3s.manifests]", categories);
-        let doc = load(Some(dir.path())).unwrap();
-        let port = |name| doc["ports"][name].as_integer();
-        assert_eq!(
-            (port("open_webui"), port("forge")),
-            (Some(7010), Some(8300))
-        );
-    }
-
-    #[test]
-    fn the_tree_is_found_from_the_program_path() {
-        for (program, tree) in [
-            (format!("/r/usr/libexec/mios/{NAME}"), Some("/r")),
-            (format!("/usr/x/../libexec/mios/{NAME}"), Some("/")),
-            (format!("/usr/bin/{NAME}"), None),
-            ("/r/usr/libexec/mios/miosd".into(), None),
-        ] {
-            assert_eq!(tree_of(&program), tree.map(PathBuf::from), "{program}");
-        }
-    }
-
-    #[test]
-    fn unsafe_records_are_refused() {
-        assert_eq!(
-            refusal(
-                "open-webui = { enabled = false }",
-                "open-webui = { enabled = true }"
-            ),
-            "svc:open-webui: more than one publisher: the operator and per-node serve \
-             ([tailscale.services.open-webui].enabled = true); one publisher per name"
-        );
-        assert_eq!(
-            refusal("chart =", "client_secret = 'hush'\nchart ="),
-            "[k3s.tailscale_operator] has unknown keys: client_secret"
-        );
         let workload = "workload = \"open-webui\"";
-        assert_eq!(
-            refusal(workload, "workload = 'gone'"),
-            "svc:open-webui: [k3s.tailscale_operator.services.open-webui] points at no \
-             [k3s.workloads] record (workload = 'gone')"
-        );
+        for (from, to, why) in [
+            (
+                "open-webui = { enabled = false }",
+                "open-webui = { enabled = true }",
+                "svc:open-webui: more than one publisher: the operator and per-node serve \
+                 ([tailscale.services.open-webui].enabled = true); one publisher per name",
+            ),
+            (
+                "chart =",
+                "client_secret = 'hush'\nchart =",
+                "[k3s.tailscale_operator] has unknown keys: client_secret",
+            ),
+            (
+                workload,
+                "workload = 'gone'",
+                "svc:open-webui: [k3s.tailscale_operator.services.open-webui] points at no \
+                 [k3s.workloads] record (workload = 'gone')",
+            ),
+        ] {
+            assert_eq!(refusal(from, to), why);
+        }
         for (from, to, why) in [
             (
                 "forge = { enabled = false }",
@@ -966,6 +895,59 @@ spec:
             ),
         ] {
             assert!(refusal(from, to).contains(why), "{why}");
+        }
+
+        // A quoted category base is a number; a category whose base is none is left out.
+        set(
+            "[k3s.manifests]",
+            "[ports.categories.a]\nbase = '7000'\nstride = 10\nmembers = ['x', 'open_webui']\n\
+             [ports.categories.b]\nbase = 'none'\nmembers = ['forge']\n[k3s.manifests]",
+        );
+        let doc = load(Some(root)).unwrap();
+        for (name, port) in [("open_webui", 7010), ("forge", 8300)] {
+            assert_eq!(doc["ports"][name].as_integer(), Some(port), "{name}");
+        }
+
+        set("", "");
+        assert_eq!(call(&["--check"]), 1, "nothing rendered yet");
+        assert_eq!(call(&[]), 0);
+        for (name, text) in [
+            ("operator", OPERATOR),
+            ("proxygroup", PROXYGROUP),
+            ("svc-open-webui", INGRESS),
+            ("svc-forge", SERVICE),
+        ] {
+            let path = out.join(format!("{PREFIX}{name}.yaml"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), text, "{name}");
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o644, "{name}");
+        }
+        assert_eq!(call(&["--check"]), 0, "fresh");
+        let (old, readme) = (out.join("mios-tailscale-old.yaml"), out.join("README.md"));
+        fs::write(&old, "").unwrap();
+        fs::write(&readme, "").unwrap();
+        assert_eq!(call(&["--check"]), 1, "a stale manifest");
+        assert_eq!(call(&[]), 0);
+        assert!(!old.exists());
+        let written = || fs::read_dir(&out).unwrap().count();
+        assert_eq!(written(), 5);
+
+        fs::remove_file(&readme).unwrap();
+        fs::write(&vendor, "x = = 1").unwrap();
+        assert_eq!((call(&[]), written()), (1, 4), "unreadable SSOT");
+        set("enabled = true", "enabled = false");
+        assert_eq!((call(&[]), written()), (0, 0), "operator off");
+    }
+
+    #[test]
+    fn the_tree_is_found_from_the_program_path() {
+        for (program, tree) in [
+            (format!("/r/usr/libexec/mios/{NAME}"), Some("/r")),
+            (format!("/usr/x/../libexec/mios/{NAME}"), Some("/")),
+            (format!("/usr/bin/{NAME}"), None),
+            ("/r/usr/libexec/mios/miosd".into(), None),
+        ] {
+            assert_eq!(tree_of(&program), tree.map(PathBuf::from), "{program}");
         }
     }
 }

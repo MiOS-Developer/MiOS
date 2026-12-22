@@ -275,17 +275,16 @@ class Glass(unittest.TestCase):
     def test_controller_dpad_osk_login_and_greeter_inputd(self):
         # Exact wide-mode row geometry from KeyboardLayout.qml
         rows = [
-            [("Esc", 1.18), ("Tab", 1.16), ("|", 0.8), ("/", 0.8), ("-", 0.8),
-             ("Left", 0.9), ("Up", 0.9), ("Down", 0.9), ("Right", 0.9)],
+            [("Esc", 1.18), ("Tab", 1.16), ("Left", 0.9), ("Up", 0.9), ("Down", 0.9), ("Right", 0.9)],
             [("`", 1.0), ("1", 1.0), ("2", 1.0), ("3", 1.0), ("4", 1.0), ("5", 1.0),
              ("6", 1.0), ("7", 1.0), ("8", 1.0), ("9", 1.0), ("0", 1.0), ("-", 1.0), ("=", 1.0), ("BS", 1.5)],
-            [("Tab", 1.2), ("q", 1.0), ("w", 1.0), ("e", 1.0), ("r", 1.0), ("t", 1.0),
-             ("y", 1.0), ("u", 1.0), ("i", 1.0), ("o", 1.0), ("p", 1.0), ("[", 1.0), ("]", 1.0)],
+            [("q", 1.0), ("w", 1.0), ("e", 1.0), ("r", 1.0), ("t", 1.0),
+             ("y", 1.0), ("u", 1.0), ("i", 1.0), ("o", 1.0), ("p", 1.0), ("[", 1.0), ("]", 1.0), ("\\", 1.0)],
             [("Caps", 1.3), ("a", 1.0), ("s", 1.0), ("d", 1.0), ("f", 1.0), ("g", 1.0),
              ("h", 1.0), ("j", 1.0), ("k", 1.0), ("l", 1.0), (";", 0.9), ("'", 0.9), ("Return", 1.6)],
             [("Shift", 1.6), ("z", 1.0), ("x", 1.0), ("c", 1.0), ("v", 1.0), ("b", 1.0),
-             ("n", 1.0), ("m", 1.0), (",", 1.0), (".", 1.0), ("/", 1.0), ("ShiftR", 1.6)],
-            [("?123", 1.5), ("Space", 4.5), ("BS", 1.2)],
+             ("n", 1.0), ("m", 1.0), (",", 1.0), (".", 1.0), ("/", 1.0)],
+            [("?123", 1.5), ("Space", 4.5)],
         ]
 
         def centers(row_idx):
@@ -336,10 +335,10 @@ class Glass(unittest.TestCase):
             "MIOS_GREETER_INPUTD": inputd_stub,
         })
         r.wait_ready()
-        # Enter user, switch to password, press Down into OSK (lands on Row 2 col 1 = 'q').
+        # Enter user, switch to password, press Down into OSK (lands on Row 2 col 0 = 'q', the first letter).
         r.keys("key:Down", "key:Tab", "key:Down")
         # Type "hunter2" and submit using only D-pad arrow keys + Enter on the OSK.
-        state = (2, 1)
+        state = (2, 0)
         seq = []
         for target in [(3, "h"), (2, "u"), (4, "n"), (2, "t"), (2, "e"), (2, "r"), (1, "2"), (3, "Return")]:
             state, moves = move_to(state, *target)

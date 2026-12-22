@@ -1148,6 +1148,21 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/systemd/user/mios-inputd.service
 !/tests/test-mios-inputd.py
 !/tests/test-keybind-collisions.py
+# ADR-0033: the sign-in second factor (off by default, [security.sign_in])
+!/tests/test-sign-in-pam.py
+!/tests/fixtures/pam/pam-converse.c
+!/tests/fixtures/pam/pam_mios_test_key.c
+!/tests/fixtures/pam/pam_mios_test_unix.c
+!/usr/lib/mios/mios_sign_in.py
+!/usr/lib/mios/pam/pam_mios_approve.c
+!/usr/lib/mios/agent-pipe/mios_pipe/approvals.py
+!/usr/lib/pam.d/mios-second-factor
+!/usr/lib/systemd/system/mios-sign-in.socket
+!/usr/lib/systemd/system/mios-sign-in-helper.socket
+!/usr/lib/systemd/system/mios-sign-in-helper@.service
+!/usr/libexec/mios/mios-sign-in-helper
+!/usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md
+!/usr/share/mios/quickshell/ApprovalPrompt.qml
 !/src/mios-rs/mios-gate/src/keybinds.rs
 !/usr/share/mios/keybinds/
 !/usr/share/mios/keybinds/chord-vectors.json

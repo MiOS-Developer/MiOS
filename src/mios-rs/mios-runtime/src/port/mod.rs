@@ -112,6 +112,7 @@ pub mod mios_db_export;
 pub mod mios_db_migrate;
 pub mod mios_db_ssot_export;
 pub mod mios_discord_send;
+pub mod mios_disk_encrypt;
 pub mod mios_docgen;
 pub mod mios_dotfiles;
 pub mod mios_dotfiles_render;
@@ -126,12 +127,14 @@ pub mod mios_handoff;
 pub mod mios_hardware_fallback;
 pub mod mios_hardware_profile;
 pub mod mios_hermes_discord_reactions_patch;
+pub mod mios_ide_ssh;
 pub mod mios_ingest;
 pub mod mios_install_provenance;
 pub mod mios_ipkvm_manager;
 pub mod mios_k3s_agent_guard;
 pub mod mios_k3s_cluster_config;
 pub mod mios_k3s_tailscale_frontdoors;
+pub mod mios_keys;
 pub mod mios_kg;
 pub mod mios_knowledge_add;
 pub mod mios_knowledge_search;
@@ -185,6 +188,7 @@ pub mod mios_registry_config;
 pub mod mios_screen_stream;
 pub mod mios_shadow_test;
 pub mod mios_shell_session;
+pub mod mios_sign_in_helper;
 pub mod mios_skills;
 pub mod mios_snapshot_restore;
 pub mod mios_socket_swap;
@@ -216,6 +220,7 @@ pub mod mios_window_region;
 pub mod mios_wol_proxy;
 pub mod mios_workspace_guard;
 pub mod mios_workspace_peer;
+pub mod mios_wsl_sshd_ports;
 pub mod model_matrix_alloc;
 pub mod multimonitor_sync;
 pub mod native_storage;
@@ -403,6 +408,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_db_migrate::TOOLS,
     mios_db_ssot_export::TOOLS,
     mios_discord_send::TOOLS,
+    mios_disk_encrypt::TOOLS,
     mios_docgen::TOOLS,
     mios_dotfiles::TOOLS,
     mios_dotfiles_render::TOOLS,
@@ -417,12 +423,14 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_hardware_fallback::TOOLS,
     mios_hardware_profile::TOOLS,
     mios_hermes_discord_reactions_patch::TOOLS,
+    mios_ide_ssh::TOOLS,
     mios_ingest::TOOLS,
     mios_install_provenance::TOOLS,
     mios_ipkvm_manager::TOOLS,
     mios_k3s_agent_guard::TOOLS,
     mios_k3s_cluster_config::TOOLS,
     mios_k3s_tailscale_frontdoors::TOOLS,
+    mios_keys::TOOLS,
     mios_kg::TOOLS,
     mios_knowledge_add::TOOLS,
     mios_knowledge_search::TOOLS,
@@ -476,6 +484,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_screen_stream::TOOLS,
     mios_shadow_test::TOOLS,
     mios_shell_session::TOOLS,
+    mios_sign_in_helper::TOOLS,
     mios_skills::TOOLS,
     mios_snapshot_restore::TOOLS,
     mios_socket_swap::TOOLS,
@@ -507,6 +516,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_wol_proxy::TOOLS,
     mios_workspace_guard::TOOLS,
     mios_workspace_peer::TOOLS,
+    mios_wsl_sshd_ports::TOOLS,
     model_matrix_alloc::TOOLS,
     multimonitor_sync::TOOLS,
     native_storage::TOOLS,

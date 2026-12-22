@@ -90,55 +90,50 @@ mod tests {
     const LAYOUT: &str = r#"{"screens":[{"work":{"x":0,"y":0,"width":1921,"height":1041}},
         {"work":{"x":-1280,"y":40,"width":"1280","height":719.9}},{"work":{"x":0}}]}"#;
 
-    fn rect(layout: &str, region: &str, monitor: usize) -> Option<Rect> {
-        rect_from_layout(&Json::parse(layout).unwrap(), region, monitor)
-    }
-
     #[test]
-    fn regions_match_the_python_output() {
-        for (region, monitor, want) in [
-            ("LEFT_HALF", 0, (0, 0, 960, 1041)),
-            ("right", 0, (960, 0, 961, 1041)),
-            ("top", 0, (0, 0, 1921, 520)),
-            ("bottom-half", 0, (0, 520, 1921, 521)),
-            (" Top_Left ", 0, (0, 0, 960, 520)),
-            ("top-right", 0, (960, 0, 961, 520)),
-            ("bottom-left", 0, (0, 520, 960, 521)),
-            ("fullscreen", 0, (0, 0, 1921, 1041)),
-            ("max", 0, (0, 0, 1921, 1041)),
-            ("maximize", 1, (-1280, 40, 1280, 719)),
-            ("right-half", 1, (-640, 40, 640, 719)),
-            ("bottom-right", 1, (-640, 399, 640, 360)),
-            ("left", 9, (0, 0, 960, 1041)),
+    fn window_regions_resolve_within_the_chosen_monitor() {
+        for (layout, region, monitor, want) in [
+            (LAYOUT, "LEFT_HALF", 0, Some((0, 0, 960, 1041))),
+            (LAYOUT, "right", 0, Some((960, 0, 961, 1041))),
+            (LAYOUT, "top", 0, Some((0, 0, 1921, 520))),
+            (LAYOUT, "bottom-half", 0, Some((0, 520, 1921, 521))),
+            (LAYOUT, " Top_Left ", 0, Some((0, 0, 960, 520))),
+            (LAYOUT, "top-right", 0, Some((960, 0, 961, 520))),
+            (LAYOUT, "bottom-left", 0, Some((0, 520, 960, 521))),
+            (LAYOUT, "fullscreen", 0, Some((0, 0, 1921, 1041))),
+            (LAYOUT, "max", 0, Some((0, 0, 1921, 1041))),
+            (LAYOUT, "maximize", 1, Some((-1280, 40, 1280, 719))),
+            (LAYOUT, "right-half", 1, Some((-640, 40, 640, 719))),
+            (LAYOUT, "bottom-right", 1, Some((-640, 399, 640, 360))),
+            (LAYOUT, "left", 9, Some((0, 0, 960, 1041))),
+            (LAYOUT, "bogus", 0, None),
+            (LAYOUT, "", 0, None),
+            (LAYOUT, "left", 2, None),
+            ("[]", "left", 0, None),
+            ("null", "left", 0, None),
+            ("{}", "left", 0, None),
+            (r#"{"screens":[{"work":{}}]}"#, "left", 0, None),
+            (r#"{"screens":[]}"#, "left", 0, None),
+            (r#"{"screens":"ab"}"#, "left", 0, None),
+            (
+                r#"{"screens":[{"work":{"x":"1.5","y":0,"width":9,"height":9}}]}"#,
+                "left",
+                0,
+                None,
+            ),
+            (
+                r#"{"screens":[{"work":{"x":1e300,"y":0,"width":9,"height":9}}]}"#,
+                "left",
+                0,
+                None,
+            ),
         ] {
-            assert_eq!(rect(LAYOUT, region, monitor), Some(want), "{region}");
+            let found = rect_from_layout(&Json::parse(layout).unwrap(), region, monitor);
+            assert_eq!(found, want, "{region} on {monitor} of {layout}");
         }
-    }
-
-    #[test]
-    fn only_plain_digits_pick_a_monitor() {
         for (arg, want) in [("1", 1), ("01", 1), ("+1", 0), ("-1", 0), ("x", 0), ("", 0)] {
-            assert_eq!(monitor_index(Some(&arg.into())), want, "{arg}");
+            assert_eq!(monitor_index(Some(&arg.into())), want, "monitor {arg:?}");
         }
         assert_eq!(monitor_index(None), 0);
-    }
-
-    #[test]
-    fn unusable_geometry_is_refused() {
-        assert_eq!(rect(LAYOUT, "bogus", 0), None);
-        assert_eq!(rect(LAYOUT, "", 0), None);
-        assert_eq!(rect(LAYOUT, "left", 2), None);
-        for layout in [
-            "[]",
-            "null",
-            "{}",
-            r#"{"screens":[{"work":{}}]}"#,
-            r#"{"screens":[]}"#,
-            r#"{"screens":"ab"}"#,
-            r#"{"screens":[{"work":{"x":"1.5","y":0,"width":9,"height":9}}]}"#,
-            r#"{"screens":[{"work":{"x":1e300,"y":0,"width":9,"height":9}}]}"#,
-        ] {
-            assert_eq!(rect(layout, "left", 0), None, "{layout}");
-        }
     }
 }

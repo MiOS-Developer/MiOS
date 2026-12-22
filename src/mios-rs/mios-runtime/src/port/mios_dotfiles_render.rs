@@ -1883,6 +1883,59 @@ chrome = { scope = 'term', props = 'left' }"#;
     }
 
     #[test]
+    fn from_test_trust_refresh_scope() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let ssot = fs::read_to_string(format!("{root}/usr/share/mios/mios.toml")).unwrap();
+        let mut vendor: Value = ssot.parse().unwrap();
+        let bound = |end: usize| at(&vendor, "accounts.people.uids")?.get(end)?.as_integer();
+        let (first, last) = (bound(0).unwrap(), bound(1).unwrap());
+        let apps = at(&vendor, "security.fapolicyd_apps").unwrap().clone();
+        let mut rules = |users: String| -> Vec<String> {
+            let table = vendor.as_table_mut().unwrap();
+            table.insert("users".into(), users.parse().unwrap());
+            let rules = Render::new(root.into(), vendor.clone())
+                .unwrap()
+                .home_app_rules()
+                .unwrap();
+            rules.lines().map(Into::into).collect()
+        };
+        // Without people only the owner's rules are left, one for each folder.
+        let owner = rules(String::new());
+        assert_eq!(owner.len(), strings(&apps, "folders").count());
+        assert!(owner.iter().all(|rule| rule.contains(" uid=1000 ")));
+        for (uid, entry, runs) in [
+            (first, "os = [\"linux\"]", true),
+            (last, "os = [\"linux\"]", true),
+            (first + 1, "os = [\"linux\"]\nenabled = false", false),
+            (last, "os = []", false),
+        ] {
+            // The second person must never show up in the first one's rules.
+            let other = first + 2;
+            let all = rules(format!(
+                "[ann]\nuid = {uid}\n{entry}\n[bob]\nuid = {other}\nos = [\"linux\"]"
+            ));
+            let of = |uid: i64| -> Vec<&String> {
+                let start = format!("allow perm=execute uid={uid} : path=");
+                all.iter().filter(|rule| rule.starts_with(&start)).collect()
+            };
+            assert_eq!(of(1000), owner.iter().collect::<Vec<_>>(), "{entry}");
+            let folders = if runs { owner.len() } else { 0 };
+            assert_eq!(of(uid).len(), folders, "{entry}");
+            assert_eq!(all.len(), 2 * owner.len() + folders, "{entry}");
+            for (uid, name) in [(uid, "ann"), (other, "bob")] {
+                for rule in of(uid) {
+                    let globs = rule.split_once(" : path=").unwrap().1;
+                    assert!(
+                        globs.split(',').all(|glob| strings(&apps, "homes")
+                            .any(|home| glob.starts_with(&format!("glob:{home}/{name}/")))),
+                        "{rule}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn from_test_task_2017_port_live_home_apply() {
         // HOME belongs to the whole process, so each run is this test again in a child.
         if let Ok(verb) = env::var("MIOS_TEST_VERB") {
@@ -1979,65 +2032,5 @@ chrome = { scope = 'term', props = 'left' }"#;
         let mut kept = fs::read_dir(home.join(".cfg")).unwrap().flatten();
         let kept = kept.find(|file| file.file_name() != "a").unwrap();
         assert_eq!(fs::read_to_string(kept.path()).unwrap(), "one", "backup");
-    }
-
-    /// Each enabled person with a Linux login runs the app folders of their own home only.
-    #[test]
-    fn from_test_trust_refresh_scope() {
-        let vendor: Value = include_str!("../../../../../usr/share/mios/mios.toml")
-            .parse()
-            .unwrap();
-        let uids = need(&vendor, "accounts.people.uids").unwrap();
-        let [first, last] = [0, 1].map(|at| uids[at].as_integer().unwrap());
-        let off = first + 1;
-        let rules = |users: String| -> Vec<String> {
-            let mut merged = vendor.clone();
-            let table = merged.as_table_mut().unwrap();
-            table.insert("users".into(), users.parse().unwrap());
-            let tool = Render::new("/nonexistent".into(), merged).unwrap();
-            let rules = tool.home_app_rules().unwrap();
-            rules.lines().map(str::to_owned).collect()
-        };
-        let all = rules(format!(
-            "[anna]\nuid = {first}\nos = [\"linux\"]\n[bert]\nuid = {off}\nos = [\"linux\"]\nenabled = false\n\
-             [cleo]\nuid = {last}\nos = []"
-        ));
-        let of = |uid: i64| -> Vec<&String> {
-            let start = format!("allow perm=execute uid={uid} : path=");
-            all.iter().filter(|rule| rule.starts_with(&start)).collect()
-        };
-        let apps = need(&vendor, "security.fapolicyd_apps").unwrap();
-        assert_eq!(
-            of(first).len(),
-            strings(apps, "folders").count(),
-            "own folders"
-        );
-        for rule in of(first) {
-            let (_, globs) = rule.split_once(" : path=").unwrap();
-            for glob in globs.split(',') {
-                let own = |home| glob.starts_with(&format!("glob:{home}/anna/"));
-                assert!(strings(apps, "homes").any(own), "own home only: {glob}");
-            }
-        }
-        for (uid, who) in [
-            (off, "a switched-off person"),
-            (last, "one with no Linux login"),
-        ] {
-            let named = format!("uid={uid} ");
-            assert!(
-                !all.iter().any(|rule| rule.contains(&named)),
-                "{who} runs nothing"
-            );
-        }
-        let owner = rules(String::new());
-        assert!(
-            owner.iter().all(|rule| rule.contains(" uid=1000 ")),
-            "no people: the owner's rules only"
-        );
-        assert_eq!(
-            of(1000),
-            owner.iter().collect::<Vec<_>>(),
-            "people do not change the owner's rules"
-        );
     }
 }
