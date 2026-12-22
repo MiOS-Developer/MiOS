@@ -915,8 +915,7 @@ async fn answer_at_once(app: &Arc<App>, pending: &mut Pending) -> Option<Respons
 
 /// Open the turn's row in the older store; "" when that keeps none.
 async fn open_session(app: &Arc<App>, model: &str) -> String {
-    // PostgreSQL's table takes only rows that bring an id. It would refuse this one, and every other statement would
-    // then wait out the pause after a failure.
+    // PostgreSQL's table takes only rows that bring an id, so it would refuse this one.
     if app.part::<Config>().pg_primary {
         return String::new();
     }
