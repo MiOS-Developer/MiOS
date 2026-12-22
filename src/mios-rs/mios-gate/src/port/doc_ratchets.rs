@@ -1,5 +1,5 @@
 // AI-hint: Documentation ratchets: comment, header, reference and component counts held under the [docs] ceilings, and no retired port number left in documentation or code.
-// AI-related: src/mios-rs/mios-gate/src/port/comments.rs, usr/share/mios/mios.toml, usr/share/mios/reference/manual-corpus.tsv, automation/98-drift-checks.sh
+// AI-related: tools/native/mios-resolver/src/comments.rs, usr/share/mios/mios.toml, usr/share/mios/reference/manual-corpus.tsv, automation/98-drift-checks.sh
 use super::support::{self, Check, WALK_SKIP_DIRS};
 use mios_resolver::comments::{self, Policy, RefIndex};
 use regex::Regex;
@@ -254,6 +254,16 @@ fn doc_port_scheme(root: &Path) -> Result<Vec<String>, String> {
             ));
         }
     }
+    let named = docs
+        .get("retired_port_successors")
+        .and_then(Value::as_table);
+    for port in named.into_iter().flat_map(toml::Table::keys) {
+        if !retired.iter().any(|p| p.to_string() == *port) {
+            found.push(format!(
+                "[docs].retired_port_successors names {port}, which [docs].retired_ports does not"
+            ));
+        }
+    }
     let advice = |port: &str| {
         let key = successor(port).unwrap_or("?");
         format!("{port} is retired; use [ports].{key}")
@@ -443,159 +453,242 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc_refs::fixture::{every, row, Pairs};
     use crate::port::support::Ctx;
-    use std::process::Command;
 
-    fn write(root: &Path, rel: &str, body: impl AsRef<[u8]>) {
-        let path = root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, body).unwrap();
-    }
+    const BASES: &[(&str, Pairs)] = &[
+        (
+            "docs-ratchet",
+            &[
+                (support::SSOT, "[docs]\nmax_unmigrated_narrative = 0\nmax_overlong_hints = 0\nmax_stale_refs = 0\nmax_undocumented_components = 0\n[ai_tag]\nhint_max_chars = 40\n"),
+                ("automation/a.sh", "# AI-hint: Says one.\necho one\n"),
+                ("README.md", "# Fixture\n"),
+            ],
+        ),
+        (
+            "doc-port-scheme",
+            &[
+                (support::SSOT, "[ports]\nlane = 11450\nweb = 8888\n[ports.categories.ai.pinned]\nlane = 11450\n[ports.categories.tools.pinned]\nweb = 8888\n\
+                  [docs]\nretired_ports = [11450, 8888, 8640]\nretired_port_successors = { 11450 = \"lane\", 8888 = \"web\", 8640 = \"web\" }\n\
+                  port_clean = [\"README.md\"]\nretired_code_exemptions = []\nmax_retired_code_exemptions = 0\n"),
+                ("README.md", "Use the SSOT port keys.\n"),
+            ],
+        ),
+    ];
 
-    fn check(name: &str, root: &Path) -> Check {
-        let (_, run) = CHECKS.iter().find(|c| c.0 == name).unwrap();
-        run(&Ctx {
+    fn run(name: &str, root: &Path) -> crate::Report {
+        let (_, check) = CHECKS.iter().find(|c| c.0 == name).unwrap();
+        let ctx = Ctx {
             root: root.to_path_buf(),
             args: Vec::new(),
-        })
-    }
-
-    fn findings(name: &str, root: &Path) -> Vec<String> {
-        let check = check(name, root);
-        assert_eq!(check.cannot_run, None);
-        check.findings
+        };
+        check(&ctx).report(name)
     }
 
     const NARRATIVE: &str = "echo one\necho two\n\n# one line of the story\n# two lines of the story\n# three lines of it\n# four lines of it\n# five lines of it\n# six lines of it\necho three\n";
 
-    fn ratchet_tree(ceilings: &str) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        write(tmp.path(), support::SSOT, format!("[docs]\n{ceilings}"));
-        write(
-            tmp.path(),
-            "automation/a.sh",
-            "# AI-hint: Says one.\necho one\n",
-        );
-        tmp
-    }
-
-    fn track(root: &Path) {
-        for args in [&["init", "-q"][..], &["add", "-A"]] {
-            let git = Command::new("git").arg("-C").arg(root).args(args).status();
-            assert!(git.unwrap().success());
-        }
-    }
-
-    const ZERO: &str = "max_unmigrated_narrative = 0\nmax_overlong_hints = 0\nmax_stale_refs = 0\nmax_undocumented_components = 0\n";
-
     #[test]
-    fn each_count_over_its_ceiling_is_a_finding() {
-        let tmp = ratchet_tree(&format!("{ZERO}[ai_tag]\nhint_max_chars = 40\n"));
-        track(tmp.path());
-        assert_eq!(findings("docs-ratchet", tmp.path()), [""; 0]);
-
-        write(tmp.path(), "automation/b.sh", NARRATIVE);
-        let header = "# AI-hint: A purpose told at far greater length than allowed.\n# AI-related: tools/gone.py\necho\n";
-        write(tmp.path(), "automation/c.sh", header);
-        track(tmp.path());
-        assert_eq!(
-            findings("docs-ratchet", tmp.path()),
-            [
-                "unmigrated narrative comment blocks 1 > ceiling 0 -- harvest them into docs, do NOT raise [docs].max_unmigrated_narrative",
-                "over-cap AI-hint headers 1 > ceiling 0 -- shorten them, do NOT raise [docs].max_overlong_hints",
-                "stale references 1 > ceiling 0 -- fix or remove stale references, do NOT raise [docs].max_stale_refs",
-                "undocumented components 1 > ceiling 0 -- add AI-doc or AI-hint headers, do NOT raise [docs].max_undocumented_components",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_block_kept_by_its_document_is_not_counted() {
-        let tmp = ratchet_tree(&ZERO.replace("components = 0", "components = 1"));
-        let root = tmp.path();
-        write(root, "automation/b.sh", NARRATIVE);
-        track(root);
-        let blocks = comments::lex(&root.join("automation/b.sh").to_string_lossy(), None).0;
-        let sha = &blocks[0].sha12;
-        let ledger =
-            |kept: u32| format!("#\nb.sh\t4\t9\t6\t27\t{sha}\tc\tr\t\t\tdoc.md\tx\t{kept}\t0\n");
-        write(root, LEDGER, ledger(27));
-        write(root, "doc.md", format!("<!-- mios-src:{sha} -->\n"));
-        assert_eq!(findings("docs-ratchet", root), [""; 0]);
-        write(root, LEDGER, ledger(20));
-        assert_eq!(findings("docs-ratchet", root).len(), 1);
-        write(root, LEDGER, ledger(27));
-        write(root, "doc.md", "Something else.\n");
-        assert_eq!(findings("docs-ratchet", root).len(), 1);
-    }
-
-    #[test]
-    fn a_ratchet_without_ceiling_or_index_is_not_clean() {
-        let tmp = ratchet_tree(&ZERO.replace("max_stale_refs = 0\n", ""));
-        assert_eq!(
-            findings("docs-ratchet", tmp.path()),
-            ["[docs].max_stale_refs is absent -- no ceiling is configured"]
-        );
-        let tmp = ratchet_tree(ZERO);
-        assert!(check("docs-ratchet", tmp.path()).cannot_run.is_some());
-    }
-
-    fn port_tree(exempt: &str, max: u32) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let ssot = format!(
-            "[ports]\nlane = 11450\nweb = 8888\n[ports.categories.ai.pinned]\nlane = 11450\nweb = 8000\n\
-             [docs]\nretired_ports = [11450, 8640]\nretired_port_successors = {{ 11450 = \"lane\", 8640 = \"web\" }}\n\
-             port_clean = [\"README.md\"]\nretired_code_exemptions = [{exempt}]\nmax_retired_code_exemptions = {max}\n"
-        );
-        write(tmp.path(), support::SSOT, ssot);
-        tmp
+    fn comment_counts() {
+        let row = |name: &str, edit: Pairs, files: Pairs, want: &str| {
+            row(name, "docs-ratchet", edit, files, want)
+        };
+        let clean = "clean: every count is within its ceiling";
+        let narrative = "unmigrated narrative comment blocks 1 > ceiling 0 -- harvest them into docs, do NOT raise [docs].max_unmigrated_narrative";
+        let undocumented = |n: i64| {
+            format!("undocumented components {n} > ceiling 0 -- add AI-doc or AI-hint headers, do NOT raise [docs].max_undocumented_components")
+        };
+        let told = NARRATIVE.replace("echo one", "echo 'AI-hint:'");
+        let sha = &comments::lex("b.sh", Some(told.as_bytes())).0[0].sha12;
+        let kept =
+            |words: &str| format!("#\nb.sh\t4\t9\t6\t27\t{sha}\tc\tr\t\t\tdoc.md\tx\t{words}\t0\n");
+        let (whole, short, garbled) = (kept("27"), kept("20"), kept("many"));
+        let marked = format!("<!-- mios-src:{sha} -->\n");
+        let b = ("automation/b.sh", &*told);
+        let mut rows = vec![
+            row("documented and short", &[], &[], clean),
+            row(
+                "each count over its ceiling",
+                &[],
+                &[
+                    ("automation/b.sh", NARRATIVE),
+                    ("automation/c.sh", "# AI-hint: A purpose told at far greater length than allowed.\n# AI-related: tools/gone.py\necho\n"),
+                ],
+                &[
+                    narrative,
+                    "over-cap AI-hint headers 1 > ceiling 0 -- shorten them, do NOT raise [docs].max_overlong_hints",
+                    "stale references 1 > ceiling 0 -- fix or remove stale references, do NOT raise [docs].max_stale_refs",
+                    &undocumented(1),
+                ]
+                .join("\n"),
+            ),
+            row("counts at their ceilings", &[("narrative = 0", "narrative = 1")], &[b], clean),
+            row(
+                "a verb, a step and a tool",
+                &[],
+                &[("usr/libexec/mios/verb", "x\n"), ("usr/libexec/mios/.hidden", ""), ("usr/libexec/mios/sub/x", ""), ("automation/s.sh", "true\n"), ("automation/s.txt", ""), ("tools/t.py", "x = 1\n"), ("tools/t.txt", "")],
+                &undocumented(3),
+            ),
+            row("a block its document kept", &[], &[b, (LEDGER, &whole), ("doc.md", &marked)], clean),
+            row("a block its document shortened", &[], &[b, (LEDGER, &short), ("doc.md", &marked)], narrative),
+            row("a ledger count that is no number", &[], &[b, (LEDGER, &garbled), ("doc.md", &marked)], narrative),
+            row("a document without the marker", &[], &[b, (LEDGER, &whole), ("doc.md", "Something else.\n")], narrative),
+            row("a document that is not there", &[], &[b, (LEDGER, &whole)], narrative),
+            row("a ceiling that is no number", &[("refs = 0", "refs = \"0\"")], &[], "cannot run: [docs].max_stale_refs must be an integer"),
+            row("a source gone from the worktree", &[], &[("automation/b.sh", "gone:")], "cannot run: stale references were not measured, so that ceiling proves nothing: doc-refs-headers could not run: automation/b.sh is unreadable: No such file or directory (os error 2)"),
+            row("not a checkout", &[], &[(".git", "gone:")], "cannot run: stale references were not measured, so that ceiling proves nothing: doc-refs-headers could not run: git ls-files failed in ROOT (exit 128)..."),
+            row("no SSOT", &[], &[(support::SSOT, "gone:")], "cannot run: ROOT/usr/share/mios/mios.toml: No such file..."),
+        ];
+        let absent = |key: &str| format!("[docs].{key} is absent -- no ceiling is configured");
+        rows.extend(CEILINGS.map(|key| {
+            let line = format!("{key} = 0\n");
+            row(&format!("without {key}"), &[(&line, "")], &[], &absent(key))
+        }));
+        let none = CEILINGS.map(absent).join("\n");
+        rows.push(row(
+            "without any ceiling",
+            &[],
+            &[(support::SSOT, "[docs]\n")],
+            &none,
+        ));
+        every(BASES, &rows, run);
     }
 
     #[test]
-    fn provenance_pinned_rows_and_binaries_hold_no_retired_port() {
-        let tmp = port_tree("\"usr/lib/mios/old\"", 1);
-        let root = tmp.path();
-        write(
-            root,
-            "README.md",
-            "<!-- mios-src:f9c9aeeb4bbd from a.toml:8640-8672 -->\n<!-- MIOS-GEN:ports:ai -->\n| ai | lane (pinned) | 11450 |\n",
-        );
-        write(root, "usr/lib/mios/old", "8640\n");
-        write(root, "usr/lib/mios/port", "186400\n");
-        write(root, "usr/lib/mios/target/x", "8640\n");
-        write(root, "usr/lib/mios/elf", b"\x7fELF\x00\xff\n8640\n");
-        write(
-            root,
-            "usr/lib/mios/zip",
-            b"#!/usr/bin/env python3\nPK\x03\x04\x00\n8640\n",
-        );
-        assert_eq!(findings("doc-port-scheme", root), [""; 0]);
-    }
-
-    #[test]
-    fn a_retired_port_is_named_with_its_line_and_successor() {
-        let tmp = port_tree("\"usr/lib/mios/clean\", \"gone\"", 1);
-        let root = tmp.path();
-        write(
-            root,
-            "README.md",
-            "<!-- mios-src:f9c9aeeb4bbd from a.py:1-2 --> :8640\n<!-- MIOS-GEN:ports:ai -->\n<!-- /MIOS-GEN:ports:ai -->\n| ai | lane (pinned) | 11450 |\n",
-        );
-        write(root, "usr/libexec/mios/serve", "ok\x0c  PORT = 8640\r\n");
-        write(root, "usr/lib/mios/clean", "");
-        write(root, "usr/lib/mios/nul.so", "8640\0");
-        assert_eq!(
-            findings("doc-port-scheme", root),
-            [
-                "retired port literal in README.md:1 (8640 is retired; use [ports].web): <!-- mios-src:f9c9aeeb4bbd from a.py:1-2 --> :8640",
-                "retired port literal in README.md:4 (11450 is retired; use [ports].lane): | ai | lane (pinned) | 11450 |",
-                "[docs].retired_code_exemptions count 2 EXCEEDS ceiling 1",
-                "[docs].retired_code_exemptions names a missing file: gone",
-                "retired port 8640 in code file usr/libexec/mios/serve:2 (8640 is retired; use [ports].web): PORT = 8640",
-                "check_doc_port_scheme: cannot read text input usr/lib/mios/nul.so: NUL byte in a text input",
-                "[docs].retired_code_exemptions contains clean file gone -- remove it to shrink the register",
-                "[docs].retired_code_exemptions contains clean file usr/lib/mios/clean -- remove it to shrink the register",
-            ]
+    fn retired_ports() {
+        let row = |name: &str, edit: Pairs, files: Pairs, want: &str| {
+            row(name, "doc-port-scheme", edit, files, want)
+        };
+        let clean = "clean: no retired port in use";
+        let doc = |line: usize, port: i64, text: &str| {
+            let key = if port == 11450 { "lane" } else { "web" };
+            format!("retired port literal in README.md:{line} ({port} is retired; use [ports].{key}): {text}\n")
+        };
+        let code = |file: &str, line: usize, port: i64, text: &str| {
+            let key = if port == 11450 { "lane" } else { "web" };
+            format!("retired port {port} in code file {file}:{line} ({port} is retired; use [ports].{key}): {text}\n")
+        };
+        let ports_must =
+            "cannot run: check_doc_port_scheme: [docs].retired_ports must be a nonempty port list";
+        let clean_must = "cannot run: check_doc_port_scheme: [docs].port_clean must name readable files in a path list";
+        let exempt_must = "cannot run: check_doc_port_scheme: [docs].retired_code_exemptions must name readable files in a path list";
+        let unread = |file: &str, why: &str| {
+            format!("check_doc_port_scheme: cannot read text input {file}: {why}")
+        };
+        let live = "http://localhost:11450/v1\nLEGACY_PORT = 8640\n";
+        let shipped = |head: &str| format!("raw:{head}\0\u{ff}\n11450\n8888\n");
+        let binaries = [
+            "\u{7f}ELF",
+            "MZ",
+            "\u{89}PNG\r\n\u{1a}\n",
+            "\0\u{1}\0\0",
+            "OTTO",
+            "ttcf",
+            "wOFF",
+            "wOF2",
+            "PK\u{3}\u{4}",
+            "#!/usr/bin/env python3\nPK\u{3}\u{4}",
+        ]
+        .map(shipped);
+        let names: Vec<_> = (0..binaries.len())
+            .map(|i| format!("usr/lib/mios/artifacts/{i}"))
+            .collect();
+        let binaries: Vec<_> = names
+            .iter()
+            .zip(&binaries)
+            .map(|(n, b)| (&**n, &**b))
+            .collect();
+        let used = [
+            ("exemptions = []", "exemptions = [\"usr/lib/mios/old\"]"),
+            ("exemptions = 0", "exemptions = 1"),
+        ];
+        let old = ("usr/lib/mios/old", "PORT = 8640\n");
+        let row_ai = "| ai | lane (pinned) | 11450 |";
+        let trimmed = |lines: &[String]| lines.concat().trim_end().to_owned();
+        every(
+            BASES,
+            &[
+                row("port keys in code", &[], &[("usr/libexec/mios/serve", "#!/bin/sh\nexec service \"$MIOS_PORT_LLM_LIGHT\"\n")], clean),
+                row("shipped binaries, told by their bytes", &[], &binaries, clean),
+                row("a longer number, a tool directory, a nested repository and a link", &[], &[("usr/lib/mios/port", "186400\n"), ("usr/lib/mios/target/x", "8640\n"), ("usr/lib/mios/nested/x", "8640\n"), ("usr/lib/mios/nested/.git", "then:"), ("usr/libexec/mios/alias", "link:/nonexistent/8640")], clean),
+                row("where a harvested passage came from", &[], &[("README.md", "<!-- mios-src:f9c9aeeb4bbd from usr/share/mios/mios.toml:8432-8432 -->\n<!-- mios-src:f9c9aeeb4bbd from a.toml:8640-8672 -->\n<!-- mios-src:f9c9aeeb4bbd from a.toml:11450-11450 -->\n")], clean),
+                row(
+                    "a port beside or in a comment that is no provenance",
+                    &[],
+                    &[("README.md", "<!-- mios-src:f9c9aeeb4bbd from a.py:8640-8641 --> http://localhost:11450/v1\n<!-- mios-src:not-a-hash from a.py:8640-8641 -->\n<!-- unrelated comment: 11450 -->\n")],
+                    &trimmed(&[
+                        doc(1, 11450, "<!-- mios-src:f9c9aeeb4bbd from a.py:8640-8641 --> http://localhost:11450/v1"),
+                        doc(2, 8640, "<!-- mios-src:not-a-hash from a.py:8640-8641 -->"),
+                        doc(3, 11450, "<!-- unrelated comment: 11450 -->"),
+                    ]),
+                ),
+                row("pinned rows in their own blocks", &[], &[("README.md", "<!-- MIOS-GEN:ports:ai -->\n| ai | lane (pinned) | 11450 |\n<!-- /MIOS-GEN:ports:ai -->\n<!-- MIOS-GEN:ports:tools -->\n| tools | web (pinned) | 8888 |\n<!-- /MIOS-GEN:ports:tools -->\n")], clean),
+                row(
+                    "pinned numbers anywhere else",
+                    &[],
+                    &[("README.md", &format!("{row_ai}\n<!-- MIOS-GEN:ports:tools -->\n{row_ai}\n<!-- MIOS-GEN:ports:ai -->\n| ai | lane (pinned) | 8888 |\n| ai | lane | 11450 |\nhttp://localhost:11450/v1\n<!-- /MIOS-GEN:ports:ai -->\n{row_ai}\n"))],
+                    &trimmed(&[
+                        doc(1, 11450, row_ai),
+                        doc(3, 11450, row_ai),
+                        doc(5, 8888, "| ai | lane (pinned) | 8888 |"),
+                        doc(6, 11450, "| ai | lane | 11450 |"),
+                        doc(7, 11450, "http://localhost:11450/v1"),
+                        doc(9, 11450, row_ai),
+                    ]),
+                ),
+                row("a pin the port has left", &[("[ports]\nlane = 11450", "[ports]\nlane = 8500")], &[("README.md", &format!("<!-- MIOS-GEN:ports:ai -->\n{row_ai}\n"))], &trimmed(&[doc(2, 11450, row_ai)])),
+                row(
+                    "live ports in a document and in code, whatever its name",
+                    &[],
+                    &[("README.md", live), ("usr/libexec/mios/serve", live), ("usr/lib/mios/bare", live), ("usr/lib/mios/renamed.so", "ok\u{c}  PORT = 8640\r\n")],
+                    &trimmed(&[
+                        doc(1, 11450, "http://localhost:11450/v1"),
+                        doc(2, 8640, "LEGACY_PORT = 8640"),
+                        code("usr/libexec/mios/serve", 1, 11450, "http://localhost:11450/v1"),
+                        code("usr/libexec/mios/serve", 2, 8640, "LEGACY_PORT = 8640"),
+                        code("usr/lib/mios/bare", 1, 11450, "http://localhost:11450/v1"),
+                        code("usr/lib/mios/bare", 2, 8640, "LEGACY_PORT = 8640"),
+                        code("usr/lib/mios/renamed.so", 2, 8640, "PORT = 8640"),
+                    ]),
+                ),
+                row("a document that is a binary", &[], &[("README.md", "raw:\u{7f}ELF\0\n11450")], &unread("README.md", "NUL byte in a text input")),
+                row("a document that is not UTF-8", &[], &[("README.md", "raw:clean\n\u{ff}")], &unread("README.md", "invalid utf-8...")),
+                row(
+                    "code that cannot be read as text",
+                    &[],
+                    &[("usr/libexec/mios/a", "PORT=8640\0"), ("usr/libexec/mios/b", "raw:PORT=\u{ff}8640"), ("usr/libexec/mios/c", "socket:")],
+                    &[
+                        unread("usr/libexec/mios/a", "NUL byte in a text input"),
+                        unread("usr/libexec/mios/b", "invalid utf-8 sequence of 1 bytes from index 5"),
+                        unread("usr/libexec/mios/c", "No such device or address (os error 6)"),
+                    ]
+                    .join("\n"),
+                ),
+                row("a tracked code directory that is gone", &[], &[("usr/lib/mios/x", "gone:")], "check_doc_port_scheme: cannot scan usr/lib/mios: usr/lib/mios is tracked but missing from the worktree..."),
+                row("no retired port", &[("[11450, 8888, 8640]", "[]")], &[], ports_must),
+                row("a retired port in quotes", &[("[11450, 8888, 8640]", "[\"11450\"]")], &[], ports_must),
+                row("a retired port that is true", &[("[11450, 8888, 8640]", "[true]")], &[], ports_must),
+                row("a retired port out of range", &[("[11450, 8888, 8640]", "[65536]")], &[], ports_must),
+                row("no clean document", &[("[\"README.md\"]", "[]")], &[], clean_must),
+                row("clean documents that are no list", &[("[\"README.md\"]", "\"README.md\"")], &[], clean_must),
+                row("a clean document without a name", &[("[\"README.md\"]", "[\"\"]")], &[], clean_must),
+                row("exemptions that are no list", &[("exemptions = []", "exemptions = \"x\"")], &[], exempt_must),
+                row("a clean document that is not there", &[("\"README.md\"", "\"missing.md\"")], &[], "[docs].port_clean names a missing file: missing.md"),
+                row("a clean document that is a dead link", &[("\"README.md\"", "\"usr/libexec/mios/alias\"")], &[("usr/libexec/mios/alias", "link:/nonexistent")], "[docs].port_clean names a missing file: usr/libexec/mios/alias"),
+                row("an SSOT that does not parse", &[], &[(support::SSOT, "not = [valid")], "cannot run: check_doc_port_scheme: cannot read required SSOT: ROOT/usr/share/mios/mios.toml..."),
+                row("no SSOT", &[], &[(support::SSOT, "gone:")], "cannot run: check_doc_port_scheme: cannot read required SSOT: ROOT/usr/share/mios/mios.toml: No such file..."),
+                row("no [docs]", &[], &[(support::SSOT, "")], "cannot run: check_doc_port_scheme: [docs] is missing or malformed"),
+                row("a retired port without a successor", &[("8888 = \"web\", 8640 = \"web\"", "8888 = \"web\"")], &[], "[docs].retired_port_successors has no live [ports] key for retired port 8640"),
+                row("a successor that is no port", &[("8888 = \"web\"", "8888 = \"no_such_key\"")], &[], "[docs].retired_port_successors has no live [ports] key for retired port 8888"),
+                row("a successor of a port not retired", &[("{ ", "{ 9 = \"web\", ")], &[], "[docs].retired_port_successors names 9, which [docs].retired_ports does not"),
+                row("an exemption in use", &used, &[old], clean),
+                row("an exemption no longer needed", &used, &[("usr/lib/mios/old", "PORT_KEY = 'web'\n")], "[docs].retired_code_exemptions contains clean file usr/lib/mios/old -- remove it to shrink the register"),
+                row("an exemption for no file", &used, &[], "[docs].retired_code_exemptions names a missing file: usr/lib/mios/old\n[docs].retired_code_exemptions contains clean file usr/lib/mios/old -- remove it to shrink the register"),
+                row("more exemptions than allowed", &used[..1], &[old], "[docs].retired_code_exemptions count 1 EXCEEDS ceiling 0"),
+                row("fewer exemptions than allowed", &used[1..], &[], "[docs].retired_code_exemptions count 0 is BELOW ceiling 1 -- lower max_retired_code_exemptions to lock in progress"),
+                row("exemptions without a ceiling", &[("max_retired_code_exemptions = 0\n", "")], &[], "[docs].max_retired_code_exemptions is absent or not a nonnegative integer -- no ceiling is configured"),
+                row("a negative ceiling", &[("max_retired_code_exemptions = 0", "max_retired_code_exemptions = -1")], &[], "[docs].max_retired_code_exemptions is absent or not a nonnegative integer -- no ceiling is configured"),
+            ],
+            run,
         );
     }
 }
