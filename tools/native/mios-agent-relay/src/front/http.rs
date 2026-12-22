@@ -1934,6 +1934,9 @@ mod tests {
         let full = tool.replace(r#""params":{"#, full);
         let named = format!("{calls}|mcp-name==?base64?ZWNobw==?=");
         let mirroring = format!("{named}|mcp-param-x=a");
+        let plain = format!("{calls}|mcp-name=echo|mcp-param-x=a");
+        let [listing, renamed] = [("tools/call", "tools/list"), ("=echo", "=y")]
+            .map(|(from, to)| plain.replace(from, to));
         for (version, more, body, status, code) in [
             (now, discover, DISCOVER, 200, None),
             (now, discover, &marked, 200, None),
@@ -1952,6 +1955,9 @@ mod tests {
             (now, calls, &full, 400, Some(-32020)),
             (now, &mirroring, &full, 200, None),
             (now, &named, &full, 400, Some(-32020)),
+            (now, &plain, &full, 200, None),
+            (now, &listing, &full, 400, Some(-32020)),
+            (now, &renamed, &full, 400, Some(-32020)),
         ] {
             let call = call(&Method::POST, &format!("{VERSION}={version}|{more}"));
             let reply = front.modern(&call, &front.handler, body.as_bytes());

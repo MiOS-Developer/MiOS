@@ -203,10 +203,17 @@ fn runtime_directory() -> Res<(PathBuf, TempDir)> {
 /// Remove PATH once its shells are gone. A pane shell's own exit can still write into its HOME
 /// during the walk, so a directory that refills is retried for BUDGET.
 fn remove_private_directory(path: &Path, budget: Duration) -> std::io::Result<()> {
+    retry_removal(path, budget, || fs::remove_dir_all(path))
+}
+fn retry_removal(
+    path: &Path,
+    budget: Duration,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let end = Instant::now() + budget;
     let mut opened = false;
     loop {
-        match fs::remove_dir_all(path) {
+        match remove() {
             Err(error) if error.kind() == ErrorKind::PermissionDenied && !opened => {
                 // Tools leave read-only directories in a HOME; chmod -R follows no link inside it.
                 opened = true;
@@ -1381,11 +1388,51 @@ mod tests {
         }
     }
 
+    /// A shell that still writes into its HOME is waited out for the budget; no other error is.
+    fn a_directory_that_refills_is_retried_for_its_budget() {
+        let top = tempfile::tempdir_in("/tmp").unwrap();
+        let home = top.path().join("home");
+        // An access error gets one more try, after the directory was opened up.
+        for (error, times, budget_ms, calls, kind) in [
+            (libc::ENOTEMPTY, 2, 5000, 3..=3, None),
+            (
+                libc::EACCES,
+                99,
+                5000,
+                2..=2,
+                Some(ErrorKind::PermissionDenied),
+            ),
+            (libc::EBUSY, 99, 5000, 1..=1, Some(ErrorKind::ResourceBusy)),
+            (
+                libc::ENOTEMPTY,
+                99,
+                200,
+                2..=9,
+                Some(ErrorKind::DirectoryNotEmpty),
+            ),
+        ] {
+            fs::create_dir_all(&home).unwrap();
+            let mut made = 0;
+            let done = retry_removal(&home, Duration::from_millis(budget_ms), || {
+                made += 1;
+                if made <= times {
+                    fs::write(home.join(format!("late-{made}")), "history")?;
+                    return Err(std::io::Error::from_raw_os_error(error));
+                }
+                fs::remove_dir_all(&home)
+            });
+            assert_eq!(done.err().map(|e| e.kind()), kind, "{error} {budget_ms}");
+            assert!(calls.contains(&made), "{error} {budget_ms}: {made}");
+            assert_eq!(home.exists(), kind.is_some(), "{error} {budget_ms}");
+        }
+    }
+
     /// The vendored upstream server drives a real private tmux in a process of its own, because a
     /// bridge reads its directories and settings from the environment.
     #[test]
     fn private_sessions_run_commands_and_clean_up() {
         only_a_dead_owners_server_is_swept();
+        a_directory_that_refills_is_retried_for_its_budget();
         let top = tempfile::Builder::new()
             .prefix("bt")
             .tempdir_in("/tmp")

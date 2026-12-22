@@ -714,6 +714,20 @@ self_start = true
             fs::read_to_string(desk.file("ready")).unwrap().trim(),
             format!("--self-exit {pid} {pid}")
         );
+        // No systemctl at all is no manager either.
+        fs::remove_file(desk.file("bin/systemctl")).unwrap();
+        fs::create_dir(desk.file("few")).unwrap();
+        for tool in ["sh", "setsid", "ps", "sleep"] {
+            let found = output(
+                &["sh", "-c", "command -v \"$0\"", tool],
+                Duration::from_secs(5),
+            );
+            std::os::unix::fs::symlink(found.unwrap().trim(), desk.file(&format!("few/{tool}")))
+                .unwrap();
+        }
+        let few = format!("{}:{}", desk.file("bin"), desk.file("few"));
+        assert!(deliver(&[("PATH", &few)]).int("pid").is_some());
+        desk.stub("systemctl", "exit 1");
         let off = "[mcp.tmux.workspace.dispatch]\nself_start = false\n";
         fs::write(desk.file("user.toml"), off).unwrap();
         assert_eq!(deliver(&[]).get("pid"), Some(&Json::Null));
