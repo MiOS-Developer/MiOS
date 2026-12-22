@@ -9,7 +9,7 @@
 //!
 //! `answer` runs the handler on the calling thread and returns the whole JSON-RPC reply, or None for a request
 //! the client cancelled. `Session::close` ends every running request. After `serve_stdio` returns, handlers that
-//! were still running may be finishing: call `finish_running` once the application is closed.
+//! were still running may be finishing: the process exit waits for them.
 use super::{
     catalog::{SERVER_NAME, SERVER_VERSION},
     common::*,
@@ -76,49 +76,76 @@ enum Is {
     Str,
     Bool,
     Int,
+    /// A number from 0 to 1.
     Share,
     Token,
     Map,
-    Maps,
-    Strs,
+    /// What a form's field may hold.
+    Plain,
     One(&'static [&'static str]),
+    /// May be absent but not null.
+    Set(&'static Is),
     Row(&'static [Field]),
-    Rows(&'static [Field]),
-    Contents,
-    Blocks,
+    List(&'static Is),
+    Dict(&'static Is),
+    Either(&'static [Is]),
+    Block,
 }
 /// Name, kind, required.
 type Field = (&'static str, Is, bool);
 
+const TEXTS: Is = Is::Dict(&Is::Str);
+const ROLE: Is = Is::One(&["assistant", "user"]);
+const TOKEN: Field = ("progressToken", Is::Set(&Is::Token), false);
 const ICON: &[Field] = &[
     ("mimeType", Is::Str, false),
-    ("sizes", Is::Strs, false),
+    ("sizes", Is::List(&Is::Str), false),
     ("src", Is::Str, true),
     ("theme", Is::One(&["dark", "light"]), false),
 ];
 const IMPLEMENTATION: &[Field] = &[
     ("description", Is::Str, false),
-    ("icons", Is::Rows(ICON), false),
+    ("icons", Is::List(&Is::Row(ICON)), false),
     ("name", Is::Str, true),
     ("title", Is::Str, false),
     ("version", Is::Str, true),
     ("websiteUrl", Is::Str, false),
 ];
+const MODES: Is = Is::Row(&[("form", Is::Map, false), ("url", Is::Map, false)]);
+const SAMPLING: Is = Is::Row(&[("context", Is::Map, false), ("tools", Is::Map, false)]);
 const CAPABILITIES: &[Field] = &[
-    (
-        "elicitation",
-        Is::Row(&[("form", Is::Map, false), ("url", Is::Map, false)]),
-        false,
-    ),
-    ("experimental", Is::Maps, false),
-    ("extensions", Is::Maps, false),
+    ("elicitation", MODES, false),
+    ("experimental", Is::Dict(&Is::Map), false),
+    ("extensions", Is::Dict(&Is::Map), false),
     ("roots", Is::Row(&[("listChanged", Is::Bool, false)]), false),
+    ("sampling", SAMPLING, false),
     (
-        "sampling",
-        Is::Row(&[("context", Is::Map, false), ("tools", Is::Map, false)]),
+        "tasks",
+        Is::Row(&[
+            ("cancel", Is::Map, false),
+            ("list", Is::Map, false),
+            (
+                "requests",
+                Is::Row(&[
+                    ("elicitation", Is::Row(&[("create", Is::Map, false)]), false),
+                    (
+                        "sampling",
+                        Is::Row(&[("createMessage", Is::Map, false)]),
+                        false,
+                    ),
+                ]),
+                false,
+            ),
+        ]),
         false,
     ),
-    ("tasks", Is::Map, false),
+];
+const MODERN_CAPABILITIES: &[Field] = &[
+    ("elicitation", MODES, false),
+    ("experimental", Is::Dict(&Is::Map), false),
+    ("extensions", Is::Dict(&Is::Map), false),
+    ("roots", Is::Map, false),
+    ("sampling", SAMPLING, false),
 ];
 const LEVELS: Is = Is::One(&[
     "debug",
@@ -131,7 +158,7 @@ const LEVELS: Is = Is::One(&[
     "emergency",
 ]);
 const ENVELOPE: &[Field] = &[
-    (CAPABILITIES_KEY, Is::Row(CAPABILITIES), true),
+    (CAPABILITIES_KEY, Is::Row(MODERN_CAPABILITIES), true),
     (
         "io.modelcontextprotocol/clientInfo",
         Is::Row(IMPLEMENTATION),
@@ -139,12 +166,12 @@ const ENVELOPE: &[Field] = &[
     ),
     ("io.modelcontextprotocol/logLevel", LEVELS, false),
     (VERSION_KEY, Is::Str, true),
-    ("progressToken", Is::Token, false),
+    TOKEN,
 ];
 const ANNOTATIONS: Field = (
     "annotations",
     Is::Row(&[
-        ("audience", Is::Strs, false),
+        ("audience", Is::List(&ROLE), false),
         ("lastModified", Is::Str, false),
         ("priority", Is::Share, false),
     ]),
@@ -174,7 +201,7 @@ const TOOL: &[Field] = &[
         )]),
         false,
     ),
-    ("icons", Is::Rows(ICON), false),
+    ("icons", Is::List(&Is::Row(ICON)), false),
     ("inputSchema", Is::Map, true),
     ("name", Is::Str, true),
     ("outputSchema", Is::Map, false),
@@ -184,7 +211,7 @@ const RESOURCE: &[Field] = &[
     META,
     ANNOTATIONS,
     ("description", Is::Str, false),
-    ("icons", Is::Rows(ICON), false),
+    ("icons", Is::List(&Is::Row(ICON)), false),
     ("mimeType", Is::Str, false),
     ("name", Is::Str, true),
     ("size", Is::Int, false),
@@ -216,56 +243,169 @@ const BLOCKS: [(&str, &[Field]); 5] = [
     ("resource_link", RESOURCE),
     (
         "resource",
-        &[META, ANNOTATIONS, ("resource", Is::Contents, true)],
+        &[META, ANNOTATIONS, ("resource", CONTENTS, true)],
     ),
 ];
+const CONTENTS: Is = Is::Either(&[Is::Row(TEXT_CONTENTS), Is::Row(BLOB_CONTENTS)]);
 const CALL_RESULT: &[Field] = &[
     META,
-    ("content", Is::Blocks, true),
-    ("isError", Is::Bool, false),
+    ("content", Is::List(&Is::Block), true),
+    ("isError", Is::Set(&Is::Bool), false),
+    ("resultType", Is::Set(&Is::Str), false),
     ("structuredContent", Is::Any, false),
 ];
 
+const ELICITED: &[Field] = &[
+    META,
+    ("action", Is::One(&["accept", "cancel", "decline"]), true),
+    ("content", Is::Dict(&Is::Plain), false),
+];
+/// What a client may send back for the questions of an earlier result.
+const RESPONSES: Is = Is::Dict(&Is::Either(&[
+    Is::Row(ELICITED),
+    Is::Row(&[(
+        "roots",
+        Is::List(&Is::Row(&[
+            META,
+            ("name", Is::Str, false),
+            ("uri", Is::Str, true),
+        ])),
+        true,
+    )]),
+    Is::Row(&[
+        META,
+        ("content", SAMPLED, true),
+        ("model", Is::Str, true),
+        ("role", ROLE, true),
+        ("stopReason", Is::Str, false),
+    ]),
+]));
+const SAMPLED: Is = Is::Either(&[SAMPLE, Is::List(&SAMPLE)]);
+const SAMPLE: Is = Is::Either(&[
+    Is::Row(&[
+        META,
+        ("id", Is::Str, true),
+        ("input", Is::Map, true),
+        ("name", Is::Str, true),
+        ("type", Is::One(&["tool_use"]), true),
+    ]),
+    Is::Row(&[
+        META,
+        ("content", Is::List(&Is::Block), true),
+        ("isError", Is::Bool, false),
+        ("toolUseId", Is::Str, true),
+        ("type", Is::One(&["tool_result"]), true),
+    ]),
+    Is::Block,
+]);
+const COMPLETE: &[Field] = &[
+    (
+        "argument",
+        Is::Row(&[("name", Is::Str, true), ("value", Is::Str, true)]),
+        true,
+    ),
+    ("context", Is::Row(&[("arguments", TEXTS, false)]), false),
+    (
+        "ref",
+        Is::Either(&[
+            Is::Row(&[
+                ("name", Is::Str, true),
+                ("title", Is::Str, false),
+                ("type", Is::One(&["ref/prompt"]), true),
+            ]),
+            Is::Row(&[
+                ("type", Is::One(&["ref/resource"]), true),
+                ("uri", Is::Str, true),
+            ]),
+        ]),
+        true,
+    ),
+];
+const LISTEN: Is = Is::Row(&[
+    ("promptsListChanged", Is::Bool, false),
+    ("resourceSubscriptions", Is::List(&Is::Str), false),
+    ("resourcesListChanged", Is::Bool, false),
+    ("toolsListChanged", Is::Bool, false),
+]);
+
+/// VALUE as the schema's kind reads it. Numbers and flags may come as each other or as text, text only as text.
 fn fit(value: &Json, kind: &Is) -> Option<Json> {
-    let texts = |value: &Json| matches!(value, Json::List(rows) if rows.iter().all(|row| row.as_str().is_some()));
-    let maps = |rows: &[(String, Json)]| rows.iter().all(|row| matches!(row.1, Json::Dict(_)));
-    let good = match kind {
-        Is::Any => true,
-        Is::Str => value.as_str().is_some(),
-        Is::Bool => matches!(value, Json::Bool(_)),
-        Is::Int => matches!(value, Json::Int(_)),
-        Is::Share => value.number().is_some_and(|n| (0.0..=1.0).contains(&n)),
-        Is::Token => matches!(value, Json::Str(_) | Json::Int(_) | Json::Bool(_)),
-        Is::Map => matches!(value, Json::Dict(_)),
-        Is::Maps => matches!(value, Json::Dict(rows) if maps(rows)),
-        Is::Strs => texts(value),
-        Is::One(names) => value.as_str().is_some_and(|text| names.contains(&text)),
-        Is::Row(fields) => return fit_row(value, fields),
-        Is::Rows(fields) => return fit_list(value, |row| fit_row(row, fields)),
-        Is::Contents => {
-            return fit_row(value, TEXT_CONTENTS).or_else(|| fit_row(value, BLOB_CONTENTS))
+    let same = |good: bool| good.then(|| value.clone());
+    match kind {
+        Is::Any => same(true),
+        Is::Str => same(value.as_str().is_some()),
+        Is::Map => same(matches!(value, Json::Dict(_))),
+        Is::One(names) => same(value.as_str().is_some_and(|text| names.contains(&text))),
+        Is::Token if value.as_str().is_some() => same(true),
+        Is::Token | Is::Int => whole(value).map(Json::Int),
+        Is::Share => match value {
+            Json::Bool(flag) => Some(f64::from(u8::from(*flag))),
+            Json::Str(text) => text.trim().parse().ok(),
+            _ => value.number(),
         }
-        Is::Blocks => return fit_list(value, fit_block),
-    };
-    good.then(|| value.clone())
+        .filter(|share| (0.0..=1.0).contains(share))
+        .map(Json::Float),
+        Is::Bool => match value {
+            Json::Bool(flag) => Some(*flag),
+            Json::Str(text) => match text.to_lowercase().as_str() {
+                "1" | "on" | "t" | "true" | "y" | "yes" => Some(true),
+                "0" | "f" | "false" | "n" | "no" | "off" => Some(false),
+                _ => None,
+            },
+            _ => whole(value)
+                .filter(|flag| (0..=1).contains(flag))
+                .map(|flag| flag == 1),
+        }
+        .map(Json::Bool),
+        Is::Plain => match value {
+            Json::Dict(_) => None,
+            Json::List(_) => fit(value, &Is::List(&Is::Str)),
+            _ => same(true),
+        },
+        Is::Set(kind) => fit(value, kind),
+        Is::Row(fields) => fit_row(value, fields),
+        Is::List(kind) => match value {
+            Json::List(rows) => rows
+                .iter()
+                .map(|row| fit(row, kind))
+                .collect::<Option<_>>()
+                .map(Json::List),
+            _ => None,
+        },
+        Is::Dict(kind) => match value {
+            Json::Dict(rows) => rows
+                .iter()
+                .map(|(key, row)| Some((key.clone(), fit(row, kind)?)))
+                .collect::<Option<_>>()
+                .map(Json::Dict),
+            _ => None,
+        },
+        Is::Either(kinds) => kinds.iter().find_map(|kind| fit(value, kind)),
+        Is::Block => fit_block(value),
+    }
+}
+/// The integer VALUE stands for.
+fn whole(value: &Json) -> Option<i64> {
+    match value {
+        Json::Int(number) => Some(*number),
+        Json::Bool(flag) => Some(i64::from(*flag)),
+        Json::Float(number) if number.fract() == 0.0 && number.abs() < 9e18 => Some(*number as i64),
+        Json::Str(text) => text.trim().parse().ok(),
+        _ => None,
+    }
 }
 fn fit_row(row: &Json, fields: &[Field]) -> Option<Json> {
     let Json::Dict(_) = row else { return None };
     let mut kept = Vec::new();
     for (name, kind, required) in fields {
         match row.get(name) {
+            Some(Json::Null) if matches!(kind, Is::Set(_)) => return None,
             None | Some(Json::Null) if *required => return None,
             None | Some(Json::Null) => {}
             Some(value) => kept.push((name.to_string(), fit(value, kind)?)),
         }
     }
     Some(Json::Dict(kept))
-}
-fn fit_list(value: &Json, one: impl Fn(&Json) -> Option<Json>) -> Option<Json> {
-    match value {
-        Json::List(rows) => rows.iter().map(one).collect::<Option<_>>().map(Json::List),
-        _ => None,
-    }
 }
 fn fit_block(row: &Json) -> Option<Json> {
     BLOCKS
@@ -296,7 +436,7 @@ fn fit_tool(mut tool: Json, modern: bool) -> Option<Json> {
         let object = schema.s("type") == "object";
         let listed = schema
             .get("required")
-            .is_none_or(|names| fit(names, &Is::Strs).is_some());
+            .is_none_or(|names| fit(names, &Is::List(&Is::Str)).is_some());
         let members = match schema.get("properties") {
             None => true,
             Some(Json::Dict(rows)) => rows
@@ -339,21 +479,27 @@ fn parameters(method: &str, modern: bool) -> Option<&'static [Field]> {
         }
         "tools/call" => &[
             ("arguments", Is::Map, false),
-            ("inputResponses", Is::Map, false),
+            ("inputResponses", RESPONSES, false),
             ("name", Is::Str, true),
             ("requestState", Is::Str, false),
             ("task", Is::Row(&[("ttl", Is::Int, false)]), false),
         ],
         "resources/read" => &[
-            ("inputResponses", Is::Map, false),
+            ("inputResponses", RESPONSES, false),
             ("requestState", Is::Str, false),
             ("uri", Is::Str, true),
         ],
         "resources/subscribe" | "resources/unsubscribe" => &[("uri", Is::Str, true)],
-        "prompts/get" => &[("arguments", Is::Map, false), ("name", Is::Str, true)],
+        "prompts/get" if modern => &[
+            ("arguments", TEXTS, false),
+            ("inputResponses", RESPONSES, false),
+            ("name", Is::Str, true),
+            ("requestState", Is::Str, false),
+        ],
+        "prompts/get" => &[("arguments", TEXTS, false), ("name", Is::Str, true)],
         "logging/setLevel" => &[("level", LEVELS, true)],
-        "completion/complete" => &[("argument", Is::Map, true), ("ref", Is::Map, true)],
-        "subscriptions/listen" => &[("notifications", Is::Map, true)],
+        "completion/complete" => COMPLETE,
+        "subscriptions/listen" => &[("notifications", LISTEN, true)],
         _ => return None,
     };
     known.then_some(fields)
@@ -428,10 +574,17 @@ pub fn decode(text: &str) -> Result<Message, Reject> {
             error: rpc_error(code, message),
         }
     };
-    let row = Json::parse(text).map_err(|_| {
-        let row = Json::parse(&repair(text)).unwrap_or(Json::Null);
-        reject(&row, PARSE_ERROR, "Parse error")
-    })?;
+    let row = match Json::parse(text) {
+        Ok(row) => row,
+        Err(_) => {
+            let (text, whole) = repair(text);
+            let row = Json::parse(&text).map(odd_numbers).unwrap_or(Json::Null);
+            if !whole || row == Json::Null {
+                return Err(reject(&row, PARSE_ERROR, "Parse error"));
+            }
+            row
+        }
+    };
     read_message(&row).ok_or_else(|| reject(&row, INVALID_REQUEST, "Invalid request"))
 }
 fn read_message(row: &Json) -> Option<Message> {
@@ -476,10 +629,29 @@ fn read_message(row: &Json) -> Option<Message> {
         }),
     })
 }
-/// TEXT with half surrogate pairs replaced and deep nesting cut, so that a request the parser refuses still
-/// shows its id.
-fn repair(text: &str) -> String {
+/// Marks a number JSON has no form for, such as the NaN some clients write.
+const ODD: &str = "\0number ";
+fn odd_numbers(value: Json) -> Json {
+    match value {
+        Json::Str(text) => match text.strip_prefix(ODD).map(str::parse) {
+            Some(Ok(number)) => Json::Float(number),
+            _ => Json::Str(text),
+        },
+        Json::List(rows) => Json::List(rows.into_iter().map(odd_numbers).collect()),
+        Json::Dict(rows) => Json::Dict(
+            rows.into_iter()
+                .map(|row| (row.0, odd_numbers(row.1)))
+                .collect(),
+        ),
+        _ => value,
+    }
+}
+/// TEXT with NaN and numbers out of range marked, half surrogate pairs replaced and deep nesting cut, so that a
+/// request the parser refuses still shows its id. True when only numbers changed: nothing is lost then.
+fn repair(text: &str) -> (String, bool) {
     let (mut out, mut depth, mut quoted) = (String::with_capacity(text.len()), 0, false);
+    let mut whole = true;
+    let mut marked;
     let mut rest = text;
     let half = |text: &str, range: std::ops::Range<u32>| {
         text.strip_prefix("\\u")
@@ -501,23 +673,40 @@ fn repair(text: &str) -> String {
                 } else if half(rest, 0xd800..0xe000) {
                     piece = &rest[..6];
                     shown = "\\ufffd";
+                    whole = false;
                 }
             }
             '"' => quoted = !quoted,
             '[' | '{' if !quoted => depth += 1,
+            '-' | '0'..='9' | 'I' | 'N' if !quoted => {
+                let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c));
+                piece = &rest[..end.unwrap_or(rest.len())];
+                shown = piece;
+                let named = ["NaN", "Infinity", "-Infinity"].contains(&piece);
+                let digits = piece
+                    .trim_start_matches('-')
+                    .starts_with(|c: char| c.is_ascii_digit());
+                if named || digits && piece.parse().is_ok_and(f64::is_infinite) {
+                    marked = format!("\"\\u0000{}{piece}\"", &ODD[1..]);
+                    shown = &marked;
+                }
+            }
             _ => {}
         }
         if depth <= 100 {
             out.push_str(shown);
-        } else if depth == 101 && !quoted && matches!(c, '[' | '{') {
-            out.push('0');
+        } else {
+            whole = false;
+            if depth == 101 && !quoted && matches!(c, '[' | '{') {
+                out.push('0');
+            }
         }
         if !quoted && matches!(c, ']' | '}') {
             depth -= 1;
         }
         rest = &rest[piece.len()..];
     }
-    out
+    (out, whole)
 }
 
 /// The complete JSON-RPC answer to request ID.
@@ -705,7 +894,7 @@ impl Session {
         let meta = match given.get("_meta") {
             _ if modern => valid_envelope(given),
             None | Some(Json::Null) => true,
-            Some(meta) => fit_row(meta, &[("progressToken", Is::Token, false)]).is_some(),
+            Some(meta) => fit_row(meta, &[TOKEN]).is_some(),
         };
         if !meta || fit_row(given, fields).is_none() {
             return Err(invalid_params());
@@ -788,13 +977,10 @@ impl Session {
             )
         };
         let mut result = match method {
-            "tools/list" => page("tools", Is::Rows(TOOL)),
+            "tools/list" => page("tools", Is::List(&Is::Row(TOOL))),
             "tools/call" => fit_row(&found, CALL_RESULT),
-            "resources/list" => page("resources", Is::Rows(RESOURCE)),
-            _ => fit_list(found.get("contents").unwrap_or(&Json::Null), |row| {
-                fit(row, &Is::Contents)
-            })
-            .map(|rows| obj! { "contents" => rows }),
+            "resources/list" => page("resources", Is::List(&Is::Row(RESOURCE))),
+            _ => fit_row(&found, &[("contents", Is::List(&CONTENTS), true)]),
         }
         .ok_or_else(invalid_params)?;
         if method == "tools/call" {
@@ -813,11 +999,18 @@ impl Session {
                 .collect();
             result.put("tools", tools.ok_or_else(unfit)?);
         }
-        Ok(if modern {
-            stamp(result, method != "tools/call")
-        } else {
-            result
-        })
+        if !modern {
+            result.take("resultType");
+            return Ok(finite(result));
+        }
+        for key in ["content", "contents", "resources", "tools"] {
+            if let Some(Json::List(mut rows)) = result.take(key) {
+                rows.iter_mut().for_each(prune);
+                result.put(key, rows);
+            }
+        }
+        prune(&mut result);
+        Ok(stamp(finite(result), method != "tools/call"))
     }
 
     /// Ask the client's person and wait for the answer, the request's cancellation or the end of the session.
@@ -828,6 +1021,10 @@ impl Session {
         schema: &Json,
     ) -> Result<(String, Json), String> {
         let mut state = lock(&self.state);
+        if state.closed || mark.load(SeqCst) {
+            // Nobody waits for this call any more, so nobody is asked.
+            return Err("Connection closed".into());
+        }
         state.last_ask += 1;
         let id = state.last_ask;
         state.asked.insert(id, None);
@@ -906,22 +1103,9 @@ impl Session {
 }
 
 fn read_answer(answer: &Json) -> Result<(String, Json), String> {
-    let action = answer.s("action");
+    let answer = fit_row(answer, ELICITED).ok_or("the client sent an invalid ElicitResult")?;
     let content = answer.get("content").cloned().unwrap_or(Json::Null);
-    let plain = |value: &Json| match value {
-        Json::Dict(_) => false,
-        Json::List(_) => fit(value, &Is::Strs).is_some(),
-        _ => true,
-    };
-    let fits = match &content {
-        Json::Null => true,
-        Json::Dict(rows) => rows.iter().all(|row| plain(&row.1)),
-        _ => false,
-    };
-    if !fits || !["accept", "decline", "cancel"].contains(&action) {
-        return Err("the client sent an invalid ElicitResult".into());
-    }
-    Ok((action.into(), content))
+    Ok((answer.s("action").into(), content))
 }
 fn server_info() -> Json {
     obj! { "name" => SERVER_NAME, "version" => SERVER_VERSION }
@@ -937,9 +1121,33 @@ fn capabilities(handler: &dyn Handler) -> Json {
     found.put("tools", obj! { "listChanged" => false });
     found
 }
+/// Drops the nulls of ROW's `_meta`, which the modern schema has no use for.
+fn prune(row: &mut Json) {
+    if let Some(Json::Dict(mut rows)) = row.take("_meta") {
+        rows.retain(|row| row.1 != Json::Null);
+        row.put("_meta", Json::Dict(rows));
+    }
+    if let Some(mut inner @ Json::Dict(_)) = row.take("resource") {
+        prune(&mut inner);
+        row.put("resource", inner);
+    }
+}
+/// JSON has no NaN or infinity, so a client reads null.
+fn finite(value: Json) -> Json {
+    match value {
+        Json::Float(number) if !number.is_finite() => Json::Null,
+        Json::List(rows) => Json::List(rows.into_iter().map(finite).collect()),
+        Json::Dict(rows) => {
+            Json::Dict(rows.into_iter().map(|row| (row.0, finite(row.1))).collect())
+        }
+        _ => value,
+    }
+}
 /// The fields every modern result carries.
 fn stamp(mut result: Json, cacheable: bool) -> Json {
-    result.put("resultType", "complete");
+    if !result.has("resultType") {
+        result.put("resultType", "complete");
+    }
     if cacheable {
         result.put("ttlMs", 0);
         result.put("cacheScope", "private");
@@ -959,34 +1167,52 @@ static BUSY: Mutex<usize> = Mutex::new(0);
 static IDLE: Condvar = Condvar::new();
 
 /// Wait for handlers that outlived their client, such as a worker launch, for at most five minutes.
-pub fn finish_running() {
+extern "C" fn finish_running() {
     let _ = IDLE.wait_timeout_while(lock(&BUSY), Duration::from_secs(300), |busy| *busy > 0);
 }
 
+/// A line for the client, or whom to tell once every line before it is out.
+type Line = Result<String, mpsc::Sender<()>>;
 struct Stdio {
     handler: Arc<dyn Handler>,
     session: Arc<Session>,
-    write: Arc<dyn Fn(&Json) + Send + Sync>,
+    lines: mpsc::Sender<Line>,
     waiting: Mutex<VecDeque<(Request, Arc<AtomicBool>)>>,
 }
 impl Stdio {
-    fn new(handler: Arc<dyn Handler>, output: impl Write + Send + 'static) -> Arc<Stdio> {
-        let output = Mutex::new(output);
-        let write = Arc::new(move |message: &Json| {
-            let line = message.compact(false, false) + "\n";
-            let mut output = lock(&output);
-            // A client that is gone also closed our input, which ends the session.
-            let _ = output
-                .write_all(line.as_bytes())
-                .and_then(|()| output.flush());
-        });
-        let own = write.clone();
-        Arc::new(Stdio {
+    fn new(handler: Arc<dyn Handler>, mut output: impl Write + Send + 'static) -> Res<Arc<Stdio>> {
+        let (lines, queue) = mpsc::channel::<Line>();
+        // A thread of its own: a client may write a lot before it reads, and the reader must not wait for that.
+        std::thread::Builder::new().spawn(move || {
+            for line in queue {
+                let sent = match line {
+                    Ok(line) => output
+                        .write_all(line.as_bytes())
+                        .and_then(|()| output.flush()),
+                    Err(waiter) => {
+                        let _ = waiter.send(());
+                        Ok(())
+                    }
+                };
+                if sent.is_err() {
+                    // A client that is gone also closes our input, which ends the session.
+                    return;
+                }
+            }
+        })?;
+        let own = lines.clone();
+        let ask = move |message: &Json| {
+            let _ = own.send(Ok(message.compact(false, false) + "\n"));
+        };
+        Ok(Arc::new(Stdio {
             handler,
-            session: Session::new(Era::Opening, Box::new(move |message| own(message))),
-            write,
+            session: Session::new(Era::Opening, Box::new(ask)),
+            lines,
             waiting: Mutex::default(),
-        })
+        }))
+    }
+    fn write(&self, message: &Json) {
+        let _ = self.lines.send(Ok(message.compact(false, false) + "\n"));
     }
 
     /// Read messages until EOF. Only a handler's work leaves this thread.
@@ -996,21 +1222,27 @@ impl Stdio {
             .read_until(b'\n', &mut line)
             .is_ok_and(|count| count > 0)
         {
-            match decode(&String::from_utf8_lossy(&line)) {
-                Ok(Message::Request(request)) => self.accept(request),
-                Ok(message) => self.session.notice(message),
-                Err(reject) if reject.request => {
-                    eprintln!(
-                        "Rejected malformed request (id {}): {}",
-                        reject.id.dumps(false, true),
-                        reject.error.message
-                    );
-                    (self.write)(&reply(&reject.id, Err(reject.error)));
-                }
-                Err(_) => {}
+            // A carriage return ends a line too.
+            for line in line.split(|byte| *byte == b'\r') {
+                self.take(&String::from_utf8_lossy(line));
             }
             line.clear();
             line.shrink_to(1 << 16);
+        }
+    }
+    fn take(self: &Arc<Self>, line: &str) {
+        match decode(line) {
+            Ok(Message::Request(request)) => self.accept(request),
+            Ok(message) => self.session.notice(message),
+            Err(reject) if reject.request => {
+                eprintln!(
+                    "Rejected malformed request (id {}): {}",
+                    reject.id.dumps(false, true),
+                    reject.error.message
+                );
+                self.write(&reply(&reject.id, Err(reject.error)));
+            }
+            Err(_) => {}
         }
     }
     fn accept(self: &Arc<Self>, request: Request) {
@@ -1024,7 +1256,7 @@ impl Stdio {
     }
     fn finish(&self, id: &Json, mark: &Arc<AtomicBool>, outcome: Result<Json, RpcError>) {
         if let Some(message) = self.session.settle(id, mark, outcome) {
-            (self.write)(&message);
+            self.write(&message);
         }
     }
     fn hand_over(self: &Arc<Self>, request: Request, mark: Arc<AtomicBool>) {
@@ -1061,13 +1293,17 @@ impl Stdio {
             self.finish(&request.id, &mark, done);
         }
     }
-    fn close(&self) {
+    /// End the session; the receiver hears when the client has every line.
+    fn close(&self) -> mpsc::Receiver<()> {
         for id in self.session.close() {
-            (self.write)(&reply(
+            self.write(&reply(
                 &id,
                 Err(rpc_error(CONNECTION_CLOSED, "Connection closed")),
             ));
         }
+        let (waiter, sent) = mpsc::channel();
+        let _ = self.lines.send(Err(waiter));
+        sent
     }
 }
 
@@ -1087,7 +1323,7 @@ pub fn serve_stdio(handler: Arc<dyn Handler>) -> Res<()> {
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::low_level::pipe::register(signal, ended.try_clone()?)?;
     }
-    let server = Stdio::new(handler, output);
+    let server = Stdio::new(handler, output)?;
     let reader = server.clone();
     std::thread::Builder::new().spawn(move || {
         reader.read(BufReader::new(input));
@@ -1095,12 +1331,9 @@ pub fn serve_stdio(handler: Arc<dyn Handler>) -> Res<()> {
     })?;
     end.read_exact(&mut [0])?;
     // A client that reads nothing must not hold the shutdown.
-    let (closed, wait) = mpsc::channel();
-    std::thread::Builder::new().spawn(move || {
-        server.close();
-        let _ = closed.send(());
-    })?;
-    let _ = wait.recv_timeout(Duration::from_secs(1));
+    let _ = server.close().recv_timeout(Duration::from_secs(1));
+    // SAFETY: the function takes nothing and returns nothing, as exit expects.
+    unsafe { libc::atexit(finish_running) };
     Ok(())
 }
 
@@ -1132,7 +1365,7 @@ mod tests {
                 }
                 "blocks" => Ok(obj! {
                     "content" => args.get("c"), "structuredContent" => args.get("sc"),
-                    "isError" => args.get("e"), "_meta" => obj! { "m" => 1 }, "x" => 2,
+                    "isError" => args.is_true("e"), "_meta" => obj! { "m" => 1 }, "x" => 2,
                 }),
                 "gate" => {
                     let schema = Json::parse(r#"{"type":"object","properties":{"approve":{"type":"boolean","title":"Approve","description":"Run gate?"}},"required":["approve"]}"#).unwrap();
@@ -1142,7 +1375,9 @@ mod tests {
                         .map(|ask| ask("MiOS tool gate needs operator approval.", &schema));
                     Ok(match asked {
                         None => said("ran", false),
-                        Some(Err(text)) if text.contains("back") => said("ran", false),
+                        Some(Err(text)) if text.to_lowercase().contains("back") => {
+                            said("ran", false)
+                        }
                         Some(Err(text)) => said(&format!("elicitation failed: {text}"), true),
                         Some(Ok((action, content)))
                             if action == "accept" && content.is_true("approve") =>
@@ -1187,7 +1422,7 @@ mod tests {
         let (output, from) = UnixStream::pair().unwrap();
         from.set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
-        let server = Stdio::new(Arc::new(Sample(tools)), output);
+        let server = Stdio::new(Arc::new(Sample(tools)), output).unwrap();
         let reader = server.clone();
         std::thread::spawn(move || {
             reader.read(BufReader::new(input));
@@ -1314,6 +1549,11 @@ mod tests {
         c.call("tools/list", r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}"#, r#""error":{"code":-32602,"message":"params._meta is missing the required envelope key(s): io.modelcontextprotocol/clientCapabilities"}"#);
         c.call("tools/list", &alone.replace("2026-07-28", "2027-01-01"), r#""error":{"code":-32022,"data":{"requested":"2027-01-01","supported":["2026-07-28"]},"message":"Unsupported protocol version"}"#);
         c.call("tools/list", &alone.replace("{}", "3"), BAD_PARAMS);
+        // This version's roots are free, and it has no tasks.
+        let declare = |given: &str| alone.replace(r#"{"elicitation":{}}"#, given);
+        let free = declare(r#"{"roots":{"listChanged":"q"},"tasks":3}"#);
+        c.call("prompts/list", &free, &missing("prompts/list"));
+        c.call("prompts/list", &declare(r#"{"sampling":3}"#), BAD_PARAMS);
         c.call("initialize", HELLO, r#""error":{"code":-32022,"data":{"requested":"2025-06-18","supported":["2026-07-28"]},"message":"connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted"}"#);
     }
 
@@ -1470,6 +1710,60 @@ mod tests {
         assert!(!valid_envelope(&bad));
     }
 
+    #[test]
+    fn a_client_may_write_much_before_it_reads() {
+        let mut c = client(TOOLS);
+        for _ in 0..20_000 {
+            c.say(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#);
+        }
+        for _ in 0..20_000 {
+            assert_eq!(c.hear(), r#"{"id": 5, "jsonrpc": "2.0", "result": {}}"#);
+        }
+    }
+
+    #[test]
+    fn numbers_and_flags_are_read_as_the_python_server_reads_them() {
+        let mut c = client(TOOLS);
+        c.call("initialize", HELLO, WELCOME);
+        for (method, params) in [
+            ("tools/list", r#"{"_meta":{"progressToken":null}}"#),
+            ("tools/call", r#"{"name":"echo","task":{"ttl":1.5}}"#),
+            ("tools/call", r#"{"name":"echo","inputResponses":{"a":1}}"#),
+            ("prompts/get", r#"{"name":"x","arguments":{"a":1}}"#),
+            ("completion/complete", r#"{"ref":{},"argument":{}}"#),
+            (
+                "tools/call",
+                r#"{"name":"blocks","arguments":{"c":[{"type":"text","text":"a","annotations":{"audience":["x"]}}]}}"#,
+            ),
+        ] {
+            c.call(method, params, BAD_PARAMS);
+        }
+        c.call(
+            "ping",
+            r#"{"_meta":{"progressToken":1.0}}"#,
+            r#""result":{}"#,
+        );
+        c.call("tools/call", r#"{"name":"blocks","task":{"ttl":"1"},"arguments":{"c":[{"type":"text","text":"a","annotations":{"priority":1,"audience":["user"]}}],"sc":{"a":NaN,"b":[-1e999],"c":"NaN"}}}"#, r#""result":{"_meta":{"m":1},"content":[{"annotations":{"audience":["user"],"priority":1.0},"text":"a","type":"text"}],"isError":false,"structuredContent":{"a":null,"b":[null],"c":"NaN"}}"#);
+        // Text that only looks like a number stays text, and a carriage return ends a line.
+        c.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        assert_eq!(c.hear(), r#"{"id": 2, "jsonrpc": "2.0", "result": {}}"#);
+    }
+
+    #[test]
+    fn a_cancelled_call_asks_nobody() {
+        let asked = Arc::new(Mutex::new(0));
+        let count = asked.clone();
+        let session = Session::new(Era::Handshake, Box::new(move |_| *lock(&count) += 1));
+        assert!(session
+            .elicit(&AtomicBool::new(true), "m", &obj! {})
+            .is_err());
+        session.close();
+        assert!(session
+            .elicit(&AtomicBool::new(false), "m", &obj! {})
+            .is_err());
+        assert_eq!(*lock(&asked), 0);
+    }
+
     /// The server as a program of its own: `MIOS_PROTO_CHILD=1 TESTS serve_child --nocapture`.
     #[test]
     fn serve_child() {
@@ -1493,7 +1787,8 @@ mod tests {
             .unwrap();
         let mut to = child.stdin.take().unwrap();
         let mut from = BufReader::new(child.stdout.take().unwrap());
-        to.write_all(format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{HELLO}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"sleep\",\"arguments\":{{\"s\":9}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}}\n").as_bytes()).unwrap();
+        to.write_all(format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{HELLO}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"sleep\",\"arguments\":{{\"s\":2}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}}\n").as_bytes()).unwrap();
+        let start = std::time::Instant::now();
         let mut line = String::new();
         while !line.contains("\"id\":3") {
             line.clear();
@@ -1504,7 +1799,9 @@ mod tests {
         let mut rest = String::new();
         from.read_to_string(&mut rest).unwrap();
         assert_eq!(rest, "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Connection closed\"}}\n");
+        // The call the signal cut off still finishes its work before the process goes.
         assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert!(start.elapsed() > Duration::from_millis(1900));
         drop(to);
     }
 }
