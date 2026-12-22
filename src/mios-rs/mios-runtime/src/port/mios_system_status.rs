@@ -341,74 +341,71 @@ fn main(_: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn shown(value: Json) -> String {
-        value.compact(false, true)
+    #[test]
+    fn system_status_reads_what_its_probes_print() {
+        let nvidia = "NVIDIA GeForce RTX 4090, 24564, 566.36\nTesla é, [N/A], 1\nshort, 5";
+        let amd = "device,VRAM Total Memory (B),Used\ncard0,17163091968,27000832\ncard1,N/A,1";
+        let meminfo = "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\nSwapTotal: 0 kB\n";
+        let caption = "warning\r\nMicrosoft Windows 11 Pro 10.0.26100\r\n\r\n";
+        for (label, value, expected) in [
+            (
+                "nvidia, skipping unreadable sizes",
+                Json::List(nvidia_gpus(nvidia)),
+                r#"[{"name":"NVIDIA GeForce RTX 4090","vram_mib":24564,"driver":"566.36","vendor":"nvidia"}]"#,
+            ),
+            (
+                "amd, skipping unreadable sizes",
+                Json::List(amd_gpus(amd)),
+                r#"[{"name":"card0","vram_mib":16368,"driver":"amdgpu","vendor":"amd"}]"#,
+            ),
+            (
+                "memory",
+                memory(Some(meminfo)),
+                r#"{"total_mib":16000,"used_mib":8000,"available_mib":8000,"swap_total_mib":0}"#,
+            ),
+            (
+                "memory without MemAvailable",
+                memory(Some("MemTotal: 2048 kB\n")),
+                r#"{"total_mib":2,"used_mib":null,"available_mib":0,"swap_total_mib":0}"#,
+            ),
+            (
+                "unreadable memory",
+                memory(None),
+                r#"{"total_mib":null,"used_mib":null,"available_mib":null,"swap_total_mib":null}"#,
+            ),
+            (
+                "missing unit states",
+                mios_states("active\ninactive\nactivating"),
+                r#"{"mios-open-webui":"active","mios-hermes-tail":"inactive","mios-llm-light":"activating","mios-pgvector":"unknown","mios-agent-pipe":"unknown"}"#,
+            ),
+            (
+                "last line names Windows",
+                or_null(windows_caption(caption).map(text)),
+                r#""Microsoft Windows 11 Pro 10.0.26100""#,
+            ),
+            (
+                "last line is an error",
+                or_null(windows_caption("Windows\nssh: no route").map(text)),
+                "null",
+            ),
+            (
+                "indented setting",
+                or_null(setting("[network]\n hostname = blade \n", "hostname").map(text)),
+                r#""blade""#,
+            ),
+        ] {
+            assert_eq!(value.compact(false, true), expected, "{label}");
+        }
     }
 
     #[test]
-    fn gpu_rows_match_python_and_skip_unreadable_sizes() {
-        let csv = "NVIDIA GeForce RTX 4090, 24564, 566.36\nTesla é, [N/A], 1\nshort, 5";
-        assert_eq!(
-            shown(Json::List(nvidia_gpus(csv))),
-            r#"[{"name":"NVIDIA GeForce RTX 4090","vram_mib":24564,"driver":"566.36","vendor":"nvidia"}]"#
-        );
-        let csv = "device,VRAM Total Memory (B),Used\ncard0,17163091968,27000832\ncard1,N/A,1";
-        assert_eq!(
-            shown(Json::List(amd_gpus(csv))),
-            r#"[{"name":"card0","vram_mib":16368,"driver":"amdgpu","vendor":"amd"}]"#
-        );
-    }
-
-    #[test]
-    fn memory_is_null_when_unreadable_and_used_needs_both_ends() {
-        assert_eq!(
-            shown(memory(Some(
-                "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\nSwapTotal: 0 kB\n"
-            ))),
-            r#"{"total_mib":16000,"used_mib":8000,"available_mib":8000,"swap_total_mib":0}"#
-        );
-        assert_eq!(
-            shown(memory(Some("MemTotal: 2048 kB\n"))),
-            r#"{"total_mib":2,"used_mib":null,"available_mib":0,"swap_total_mib":0}"#
-        );
-        assert_eq!(
-            shown(memory(None)),
-            r#"{"total_mib":null,"used_mib":null,"available_mib":null,"swap_total_mib":null}"#
-        );
-    }
-
-    #[test]
-    fn missing_unit_states_are_unknown() {
-        assert_eq!(
-            shown(mios_states("active\ninactive\nactivating")),
-            r#"{"mios-open-webui":"active","mios-hermes-tail":"inactive","mios-llm-light":"activating","mios-pgvector":"unknown","mios-agent-pipe":"unknown"}"#
-        );
-    }
-
-    #[test]
-    fn windows_host_is_the_last_line_only_when_it_names_windows() {
-        let out = "warning\r\nMicrosoft Windows 11 Pro 10.0.26100\r\n\r\n";
-        assert_eq!(
-            windows_caption(out),
-            Some("Microsoft Windows 11 Pro 10.0.26100")
-        );
-        assert_eq!(windows_caption("Windows\nssh: no route"), None);
-        assert_eq!(
-            setting("[network]\n hostname = blade \n", "hostname"),
-            Some("blade")
-        );
-    }
-
-    #[test]
-    fn a_command_that_leaves_a_child_on_the_pipe_still_times_out() {
+    fn system_status_probes_are_bounded_and_failures_give_nothing() {
+        // The child left on the pipe must not hold the probe past its limit.
         let begun = std::time::Instant::now();
         assert_eq!(run(&["sh", "-c", "sleep 4 & wait"], 1), None);
         assert!(begun.elapsed() < Duration::from_secs(3));
         assert_eq!(run(&["/no/such/program"], 1), None);
-    }
 
-    #[test]
-    fn models_come_from_the_served_list_and_errors_yield_none() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port().to_string();
         let worker = std::thread::spawn(move || {
@@ -420,10 +417,8 @@ mod tests {
                 server.recv().unwrap().respond(reply).unwrap();
             }
         });
-        assert_eq!(
-            shown(Json::List(models(&port).unwrap())),
-            r#"[{"model":"mios-a"}]"#
-        );
+        let served = Json::List(models(&port).unwrap());
+        assert_eq!(served.compact(false, true), r#"[{"model":"mios-a"}]"#);
         assert!(models(&port).is_err());
         worker.join().unwrap();
     }

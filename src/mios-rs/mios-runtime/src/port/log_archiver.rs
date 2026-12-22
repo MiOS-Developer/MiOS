@@ -200,7 +200,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bad_lines_are_skipped_and_errors_counted() {
+    fn journal_lines_become_records_and_an_error_count() {
         let (records, errors) = parse(&[
             "",
             "not a json line",
@@ -227,62 +227,53 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_reports_and_writes_nothing() {
+    fn records_are_archived_as_gzip_columns() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("new");
         let report = archive(dir.to_str().unwrap(), true).unwrap();
-        let done = report.get("compaction").unwrap();
-        assert_eq!(done.get("raw_bytes"), Some(&Json::Int(545)));
-        assert_eq!(done.get("parquet_bytes"), Some(&Json::Int(87)));
-        assert_eq!(done.get("compression_ratio"), Some(&text("84.0%")));
-        let index = report.get("vector_indexing").unwrap();
-        assert_eq!(index.get("clusters_indexed"), Some(&Json::Int(2)));
-        assert!(!dir.exists());
-    }
+        for (block, key, expected) in [
+            ("compaction", "raw_bytes", Json::Int(545)),
+            ("compaction", "parquet_bytes", Json::Int(87)),
+            ("compaction", "compression_ratio", text("84.0%")),
+            ("vector_indexing", "clusters_indexed", Json::Int(2)),
+        ] {
+            let found = report.get(block).unwrap().get(key);
+            assert_eq!(found, Some(&expected), "dry run: {key}");
+        }
+        assert!(!dir.exists(), "a dry run writes nothing");
 
-    #[test]
-    fn the_archive_is_gzip_of_columns() {
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("a/b/x.parquet");
+        let output = dir.join("b/x.parquet");
         let line = r#"{"MESSAGE": "m", "__REALTIME_TIMESTAMP": "1"}"#;
-        let (records, _) = parse(&[line, line]).unwrap();
-        compact(&records, &output, false).unwrap();
+        compact(&parse(&[line, line]).unwrap().0, &output, false).unwrap();
         let plain = run(&["gzip", "-dc"], Some(&fs::read(&output).unwrap()), None).unwrap();
         assert_eq!(
             String::from_utf8(plain.stdout).unwrap(),
             r#"{"timestamp_us":[1,1],"priority":[6,6],"unit":["kernel","kernel"],"message":["m","m"],"pid":["",""],"hostname":["mios","mios"]}"#
         );
-    }
 
-    #[test]
-    fn a_thousand_records_are_archived_smaller_than_they_were() {
-        let temp = tempfile::tempdir().unwrap();
         let lines: Vec<_> = (0..1000)
             .map(|i| {
-                let stamp = 1787830000000000_i64 + i;
-                let bus = i % 16;
+                let (stamp, bus) = (1787830000000000_i64 + i, i % 16);
                 format!(r#"{{"MESSAGE": "PCIe link error: Correctable error detected on bus {bus}", "PRIORITY": "3", "__REALTIME_TIMESTAMP": "{stamp}", "_PID": "0"}}"#)
             })
             .collect();
         let lines: Vec<_> = lines.iter().map(String::as_str).collect();
         let (records, errors) = parse(&lines).unwrap();
         assert_eq!(errors, 1000);
-        let report = compact(&records, &temp.path().join("x.parquet"), false).unwrap();
+        let report = compact(&records, &output, false).unwrap();
         assert_eq!(report.get("records_count"), Some(&Json::Int(1000)));
         let bytes = |name| int(report.get(name), 0).unwrap();
         assert!((1..bytes("raw_bytes")).contains(&bytes("parquet_bytes")));
-    }
 
-    #[test]
-    fn unusable_directories_and_arguments_are_refused() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let run = |args: &[&str]| main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!(run(&["--archive-dir", ""]), 1);
-        assert_eq!(
-            run(&[&format!("--archive-dir={}/x", file.path().display())]),
-            1
-        );
-        assert_eq!(run(&["--archive-dir", "--dry-run"]), 2);
-        assert_eq!(run(&["--dry-run", "extra"]), 2);
+        let below_a_file = format!("--archive-dir={}/x", output.display());
+        for (args, status) in [
+            (vec!["--archive-dir", ""], 1),
+            (vec![below_a_file.as_str()], 1),
+            (vec!["--archive-dir", "--dry-run"], 2),
+            (vec!["--dry-run", "extra"], 2),
+        ] {
+            let owned: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(main(&owned), status, "{args:?}");
+        }
     }
 }

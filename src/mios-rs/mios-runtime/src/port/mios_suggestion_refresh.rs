@@ -506,155 +506,135 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chips_survive_thinking_prose_and_repeats() {
-        let answer = "<think>{no}</think>\nSure: {\"chips\": [\" Open Files \", \"open files\", 3, \"\", \"Écoute\"]} done";
-        assert_eq!(parse_chips(answer).unwrap(), ["Open Files", "Écoute"]);
-        assert!(parse_chips("{\"chips\": 1}").unwrap().is_empty());
-        for broken in ["<THINK>never closed {\"chips\":[\"a\"]}", "no json", "}{"] {
-            assert!(parse_chips(broken).is_err(), "{broken}");
-        }
-    }
-
-    #[test]
-    fn capabilities_come_from_the_catalog_in_order() {
+    fn suggestion_refresh_reads_its_sources_and_the_answer() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let (vendor, host) = (dir.path().join("v.toml"), dir.path().join("h.toml"));
-        let layers = [vendor.to_str().unwrap(), host.to_str().unwrap()];
-        assert_eq!(capabilities(&layers), BASELINE);
+        let paths = ["v.toml", "h.toml", "nudges.md", "query"].map(|name| dir.path().join(name));
+        let [vendor, host, nudges, query] = paths.each_ref().map(|path| path.to_str().unwrap());
+
+        for (answer, chips) in [
+            (
+                "<think>{no}</think>\nSure: {\"chips\": [\" Open Files \", \"open files\", 3, \"\", \"Écoute\"]} done",
+                Some(vec!["Open Files", "Écoute"]),
+            ),
+            ("{\"chips\": 1}", Some(vec![])),
+            ("<THINK>never closed {\"chips\":[\"a\"]}", None),
+            ("no json", None),
+            ("}{", None),
+        ] {
+            let chips: Option<Vec<String>> =
+                chips.map(|chips| chips.into_iter().map(String::from).collect());
+            assert_eq!(parse_chips(answer).ok(), chips, "{answer}");
+        }
+
+        assert_eq!(capabilities(&[vendor, host]), BASELINE);
         std::fs::write(
-            &vendor,
+            vendor,
             "[verbs]\nflat = 1\n[verbs.zoom]\ndesc = \"\"\ndescription = \" Zoom in \"\n[verbs.bare]\n[recipes.tidy]\ndesc = \"Tidy\"\n",
         )
         .unwrap();
-        std::fs::write(&host, "[verbs.bare]\ndesc = \"Host words\"\n").unwrap();
-        assert_eq!(
-            capabilities(&layers),
-            ["zoom: Zoom in", "bare: Host words", "tidy: Tidy"]
-        );
-        std::fs::write(&host, "[verbs").unwrap();
-        assert_eq!(
-            capabilities(&layers),
-            ["zoom: Zoom in", "bare", "tidy: Tidy"]
-        );
-    }
+        for (layer, bare) in [
+            ("[verbs.bare]\ndesc = \"Host words\"\n", "bare: Host words"),
+            ("[verbs", "bare"),
+        ] {
+            std::fs::write(host, layer).unwrap();
+            let expected = ["zoom: Zoom in", bare, "tidy: Tidy"];
+            assert_eq!(capabilities(&[vendor, host]), expected, "{layer}");
+        }
 
-    #[test]
-    fn only_a_missing_or_renamed_model_row_needs_the_repair() {
-        for (rows, current) in [
+        for (text, current) in [
             (r#"[{"base_model_id": null}]"#, true),
             (r#"[{"base_model_id": "MiOS AI"}]"#, false),
             ("[]", false),
         ] {
-            let Ok(Json::List(rows)) = Json::parse(rows) else {
-                panic!()
+            let Ok(Json::List(rows)) = Json::parse(text) else {
+                panic!("{text}")
             };
-            assert_eq!(row_is_current(&rows), current);
+            assert_eq!(row_is_current(&rows), current, "{text}");
         }
         assert!(webui("/nonexistent/webui.db", "SELECT 1").is_err());
-    }
 
-    #[test]
-    fn a_state_file_is_cut_by_characters_with_plain_line_ends() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("nudges.md");
-        std::fs::write(&file, b"\xc3\xa9\r\nb\rc\xffd").unwrap();
-        assert_eq!(read_capped(file.to_str().unwrap(), 6), "é\nb\nc\u{fffd}");
+        // Cut by characters, not bytes.
+        std::fs::write(nudges, b"\xc3\xa9\r\nb\rc\xffd").unwrap();
+        assert_eq!(read_capped(nudges, 6), "é\nb\nc\u{fffd}");
         assert_eq!(read_capped("/nonexistent/nudges.md", 6), "");
-    }
 
-    #[test]
-    fn a_failed_database_query_gives_no_rows() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("query");
-        let answers = "#!/bin/sh\nprintf 'one\\tx\\n\\n\\ty\\ntwo\\n'\nexit $1\n";
-        std::fs::write(&tool, answers).unwrap();
-        std::fs::set_permissions(&tool, PermissionsExt::from_mode(0o700)).unwrap();
-        let tool = tool.to_str().unwrap();
-        assert_eq!(pg(tool, "0"), ["one", "two"]);
-        assert!(pg(tool, "1").is_empty());
+        // 0 and 1 answer rows with that exit code; anything else is repeated back.
+        std::fs::write(
+            query,
+            "#!/bin/sh\ncase $1 in\n0|1) printf 'one\\tx\\n\\n\\ty\\ntwo\\n'; exit $1 ;;\n*) echo \"$1\" ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(query, PermissionsExt::from_mode(0o700)).unwrap();
+        assert_eq!(pg(query, "0"), ["one", "two"]);
+        assert!(pg(query, "1").is_empty());
         assert!(pg("/nonexistent/query", "0").is_empty());
-    }
-
-    #[test]
-    fn its_login_may_read_what_it_asks_for() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("query");
-        std::fs::write(&tool, "#!/bin/sh\necho \"$1\"\n").unwrap();
-        std::fs::set_permissions(&tool, PermissionsExt::from_mode(0o700)).unwrap();
-        let asked = activity(tool.to_str().unwrap()).concat().join("\n");
+        // The login the timer uses must be allowed to read what it asks for.
         assert_eq!(
-            crate::port::mios_backup_pgvector::allowed("mios_suggestions", &asked),
+            crate::port::mios_backup_pgvector::allowed(
+                "mios_suggestions",
+                &activity(query).concat().join("\n")
+            ),
             ["SELECT event", "SELECT kanban"]
         );
+
+        // The hashes are of the Python program's prompts for the same input.
+        let failures = Json::parse(r#"[{"app": "é", "rc": 1}]"#).unwrap();
+        let rows = |text: &str| text.split(',').map(Into::into).collect::<Vec<String>>();
+        for (label, prompt, digest) in [
+            (
+                "full",
+                build_prompt(
+                    7,
+                    &failures,
+                    &"n".repeat(900),
+                    &rows("a,b"),
+                    &rows("k"),
+                    &rows("v: one,w"),
+                ),
+                "71143869833513ea1de28f4b387f08c6768a08e39e59bcd22146facc43467c4d",
+            ),
+            (
+                "empty",
+                build_prompt(12, &Json::List(vec![]), " \n", &[], &[], &rows("v")),
+                "b8ca22c488d7b396dd7cf2c1a767c9ef4363bc219d12b91254f43f19e2582e72",
+            ),
+        ] {
+            assert_eq!(format!("{:x}", Sha256::digest(prompt)), digest, "{label}");
+        }
     }
 
     #[test]
-    fn the_prompt_is_the_one_the_python_wrote() {
-        use sha2::{Digest, Sha256};
-        let failures = Json::parse(r#"[{"app": "é", "rc": 1}]"#).unwrap();
-        let rows = |text: &str| text.split(',').map(Into::into).collect::<Vec<String>>();
-        let full = build_prompt(
-            7,
-            &failures,
-            &"n".repeat(900),
-            &rows("a,b"),
-            &rows("k"),
-            &rows("v: one,w"),
-        );
-        let empty = build_prompt(12, &Json::List(vec![]), " \n", &[], &[], &rows("v"));
-        let digest = |text: &str| format!("{:x}", Sha256::digest(text));
-        assert_eq!(
-            digest(&full),
-            "71143869833513ea1de28f4b387f08c6768a08e39e59bcd22146facc43467c4d"
-        );
-        assert_eq!(
-            digest(&empty),
-            "b8ca22c488d7b396dd7cf2c1a767c9ef4363bc219d12b91254f43f19e2582e72"
-        );
-    }
-
-    /// One reply per entry; gives back each request's path, Authorization and body.
-    fn serve(replies: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    fn suggestion_refresh_sends_the_requests_its_servers_expect() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
+        // Gives back each request's path, Authorization and body.
         let worker = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for (status, text) in replies {
+            [
+                (
+                    200,
+                    r#"{"choices":[{"message":{"content":"","reasoning":"{\"chips\":[\"Open maps\"]}"}}]}"#,
+                ),
+                (500, "loading"),
+                (200, "[]"),
+                (401, "denied"),
+                (200, r#"[{"is_processing":false},{"is_processing":true}]"#),
+            ]
+            .map(|(status, text)| {
                 let mut request = server.recv().unwrap();
                 let mut body = String::new();
                 request.as_reader().read_to_string(&mut body).unwrap();
-                let auth = request
-                    .headers()
-                    .iter()
+                let mut headers = request.headers().iter();
+                let auth = headers
                     .find(|h| h.field.equiv("Authorization"))
                     .map(|h| h.value.to_string());
-                seen.push(format!(
-                    "{} {} {body}",
-                    request.url(),
-                    auth.unwrap_or_default()
-                ));
+                let seen = format!("{} {} {body}", request.url(), auth.unwrap_or_default());
                 let reply = tiny_http::Response::from_string(text).with_status_code(status);
                 request.respond(reply).unwrap();
-            }
-            seen
+                seen
+            })
         });
-        (url, worker)
-    }
-
-    #[test]
-    fn the_model_and_open_webui_get_the_requests_they_expect() {
-        let (url, worker) = serve(vec![
-            (
-                200,
-                r#"{"choices":[{"message":{"content":"","reasoning":"{\"chips\":[\"Open maps\"]}"}}]}"#,
-            ),
-            (500, "loading"),
-            (200, "[]"),
-            (401, "denied"),
-            (200, r#"[{"is_processing":false},{"is_processing":true}]"#),
-        ]);
         let limit = Duration::from_secs(5);
         let chips = ask_model(&format!("{url}/v1/"), "small", limit, "ask").unwrap();
         assert_eq!(chips, ["Open maps"]);
@@ -668,8 +648,9 @@ mod tests {
         );
         assert!(cpu_node_busy(url.rsplit(':').next().unwrap()));
         let seen = worker.join().unwrap();
-        assert!(seen[0].starts_with("/v1/chat/completions  {"));
-        assert!(seen[1].starts_with("/v1/chat/completions  {"));
+        for asked in &seen[..2] {
+            assert!(asked.starts_with("/v1/chat/completions  {"), "{asked}");
+        }
         assert_eq!(
             seen[2],
             r#"/api/v1/configs/suggestions Bearer k {"suggestions":[{"title":["Open maps",""],"content":"Open maps"}]}"#

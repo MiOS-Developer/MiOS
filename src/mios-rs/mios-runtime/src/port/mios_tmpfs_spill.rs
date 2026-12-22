@@ -661,49 +661,63 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn setup() -> (tempfile::TempDir, Options) {
+    #[test]
+    fn idle_files_are_spilled_and_restored() {
         let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("src");
         let args = ["--mock-psi=75", "--mock-ram-ratio", "0.5"].map(String::from);
         let mut o = Options::parse(&args).unwrap();
-        (o.source, o.target) = (dir.path().join("src"), dir.path().join("out"));
+        (o.source, o.target) = (source.clone(), dir.path().join("out"));
         o.min_size = 1000;
-        fs::create_dir(&o.source).unwrap();
-        (dir, o)
-    }
+        let policy = || Ok((900.0, vec!["BUILDROOT".into(), "*-build-*".into()]));
+        // A 4096-byte file last touched `age` seconds ago.
+        let file = |name: &str, age: u64| {
+            let path = source.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &name.repeat(4096)[..4096]).unwrap();
+            let then = SystemTime::now() - Duration::from_secs(age);
+            let times = fs::FileTimes::new().set_accessed(then).set_modified(then);
+            let handle = fs::File::options().write(true).open(&path).unwrap();
+            handle.set_times(times).unwrap();
+            path
+        };
 
-    /// A 4096-byte file last touched `age` seconds ago.
-    fn file(o: &Options, name: &str, age: u64) -> PathBuf {
-        let path = o.source.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, &name.repeat(4096)[..4096]).unwrap();
-        let then = SystemTime::now() - Duration::from_secs(age);
-        let times = fs::FileTimes::new().set_accessed(then).set_modified(then);
-        let handle = fs::File::options().write(true).open(&path).unwrap();
-        handle.set_times(times).unwrap();
-        path
-    }
+        // Files in use or secret stay, here and in every pass below.
+        let kept = [
+            ("fresh.o", 60),
+            ("open.o", 5000),
+            ("BUILDROOT/a.so", 5000),
+            ("x-build-1/b.o", 5000),
+            ("agent.KEY", 5000),
+            ("my-token-dir/c.bin", 5000),
+        ]
+        .map(|(name, age)| file(name, age));
+        let _open = fs::File::open(&kept[1]).unwrap();
+        assert_eq!(evaluate(&o, policy).unwrap().scanned, 0);
+        assert!(!o.target.exists());
 
-    fn policy() -> Outcome<(f64, Vec<String>)> {
-        Ok((900.0, vec!["BUILDROOT".into(), "*-build-*".into()]))
-    }
-
-    #[test]
-    fn idle_files_are_linked_out_and_restored() {
-        let (_dir, o) = setup();
-        let paths = ["b/x.bin", "a/x.bin", "c/x.bin"].map(|name| file(&o, name, 5000));
+        // Without a policy or without pressure nothing moves.
+        let paths = ["b/x.bin", "a/x.bin", "c/x.bin"].map(|name| file(name, 5000));
         fs::set_permissions(&paths[0], fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(evaluate(&o, || Err("unreadable".into())).is_err());
+        o.mock_psi = Some(12.0);
+        assert!(!evaluate(&o, policy).unwrap().under_pressure);
+        assert!(paths.iter().all(|path| !path.is_symlink()));
+
+        o.mock_psi = Some(75.0);
         let pass = evaluate(&o, policy).unwrap();
         assert_eq!(
             (pass.scanned, pass.moved.len(), pass.bytes()),
             (3, 3, 12288)
         );
         for (path, text) in paths.iter().zip(["b/x", "a/x", "c/x"]) {
-            assert!(path.is_symlink());
+            assert!(path.is_symlink(), "{text}");
             assert!(fs::read_to_string(path).unwrap().starts_with(text));
         }
         assert_eq!(paths[0].metadata().unwrap().mode() & 0o7777, 0o640);
         assert_eq!(Ledger::load(&o.target).total_spilled_bytes, 12288);
 
+        // A path that was written again is not overwritten.
         fs::remove_file(&paths[1]).unwrap();
         fs::write(&paths[1], "newer").unwrap();
         assert_eq!(unspill(&o.target).unwrap(), (2, 8192));
@@ -711,71 +725,34 @@ mod tests {
         assert_eq!(evaluate(&o, policy).unwrap().scanned, 0);
         assert_eq!(fs::read_to_string(&paths[1]).unwrap(), "newer");
         assert_eq!(Ledger::load(&o.target).spilled_files.len(), 1);
-    }
 
-    #[test]
-    fn files_in_use_or_secret_stay() {
-        let (_dir, o) = setup();
-        let names = [
-            "fresh.o",
-            "open.o",
-            "BUILDROOT/a.so",
-            "x-build-1/b.o",
-            "agent.KEY",
-            "my-token-dir/c.bin",
-        ];
-        let paths = names.map(|name| file(&o, name, if name == "fresh.o" { 60 } else { 5000 }));
-        let _open = fs::File::open(&paths[1]).unwrap();
-        assert_eq!(evaluate(&o, policy).unwrap().scanned, 0);
-        assert!(!o.target.exists());
-        assert!(paths.iter().all(|path| !path.is_symlink()));
-    }
-
-    #[test]
-    fn no_policy_or_no_pressure_moves_nothing() {
-        let (_dir, mut o) = setup();
-        let path = file(&o, "a.bin", 5000);
-        assert!(evaluate(&o, || Err("unreadable".into())).is_err());
-        o.mock_psi = Some(12.0);
-        assert!(!evaluate(&o, policy).unwrap().under_pressure);
-        assert!(!path.is_symlink());
-    }
-
-    #[test]
-    fn quota_stops_spilling_and_only_orphans_are_evicted() {
-        let (_dir, mut o) = setup();
-        let paths = ["1", "2", "3"].map(|name| file(&o, name, 5000));
-        o.quota = 9000;
-        assert_eq!(evaluate(&o, policy).unwrap().moved.len(), 2);
-        let mut ledger = Ledger::load(&o.target);
-        assert_eq!(ledger.evict(5000), 0);
-        let gone = paths.iter().find(|path| path.is_symlink()).unwrap();
-        fs::remove_file(gone).unwrap();
-        assert_eq!(ledger.evict(5000), 1);
-        assert_eq!(ledger.spilled_files.len(), 1);
-    }
-
-    #[test]
-    fn a_failed_restore_keeps_the_link_and_the_record() {
-        let (_dir, o) = setup();
-        let path = file(&o, "a.bin", 5000);
+        // A failed restore keeps the link and the record.
+        fs::remove_dir_all(&o.target).unwrap();
+        let path = file("a.bin", 5000);
         evaluate(&o, policy).unwrap();
         let mut ledger = Ledger::load(&o.target);
         let entry = ledger.spilled_files.values_mut().next().unwrap();
-        entry.orig_path = o.source.join("missing/a.bin").to_str().unwrap().into();
+        entry.orig_path = source.join("missing/a.bin").to_str().unwrap().into();
         ledger.save(&o.target).unwrap();
         assert_eq!(unspill(&o.target).unwrap(), (0, 0));
         assert_eq!(Ledger::load(&o.target).spilled_files.len(), 1);
         assert_eq!(fs::read(&path).unwrap().len(), 4096);
-    }
 
-    #[test]
-    fn an_unreadable_name_does_not_cost_the_other_records() {
-        let (_dir, o) = setup();
-        fs::create_dir(&o.target).unwrap();
-        let entry = |name: &str| format!(r#""{name}": {{"orig_path": "/{name}", "size": 7}}"#);
+        // The quota stops spilling, and only copies without a link are evicted.
+        fs::remove_dir_all(&o.target).unwrap();
+        let paths = ["1", "2", "3"].map(|name| file(name, 5000));
+        o.quota = 9000;
+        assert_eq!(evaluate(&o, policy).unwrap().moved.len(), 2);
+        let mut ledger = Ledger::load(&o.target);
+        assert_eq!(ledger.evict(5000), 0);
+        fs::remove_file(paths.iter().find(|path| path.is_symlink()).unwrap()).unwrap();
+        assert_eq!(ledger.evict(5000), 1);
+        assert_eq!(ledger.spilled_files.len(), 1);
+        assert!(kept.iter().all(|path| !path.is_symlink()));
+
+        // A name that is not text does not cost the other records.
         let rows = [r"bad\udcff", r"ok\ud83d\udc80", r"c\\ud800"]
-            .map(entry)
+            .map(|name| format!(r#""{name}": {{"orig_path": "/{name}", "size": 7}}"#))
             .join(",");
         let text = format!(r#"{{"spilled_files": {{{rows}}}, "total_spilled_bytes": 21}}"#);
         fs::write(o.target.join(LEDGER), text).unwrap();
@@ -786,15 +763,10 @@ mod tests {
     }
 
     #[test]
-    fn bad_arguments_are_refused() {
-        for args in [
-            &["--target-dir", "--json"][..],
-            &["--interval", "x"],
-            &["--json=1"],
-            &["stray"],
-        ] {
-            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            assert!(Options::parse(&args).is_err(), "{args:?}");
+    fn bad_arguments_are_refused_and_ratios_rounded() {
+        for line in ["--target-dir --json", "--interval x", "--json=1", "stray"] {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert!(Options::parse(&args).is_err(), "{line}");
         }
         // Python: round(0.03125, 4), round(0.12345, 4)
         assert_eq!((round4(0.03125), round4(0.12345)), (0.0312, 0.1235));

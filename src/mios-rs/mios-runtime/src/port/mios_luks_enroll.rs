@@ -493,126 +493,118 @@ mod tests {
     }
 
     #[test]
-    fn settings_follow_the_one_table_and_refuse_bad_values() {
+    fn settings_tokens_devices_and_the_lock_fail_closed() {
         let read = |body: &str| settings(&format!("[security.luks]\n{body}").parse().unwrap());
         let good = read("enabled = true\npcrs = \"14, 7\"\nbackend = \"clevis\"").unwrap();
         assert!(good.enabled && good.clevis && good.pcrs == BTreeSet::from([7, 14]));
         assert!(!read("pcrs = [7, \"07\"]").unwrap().enabled);
-        for pcrs in [
-            "[7, true]",
-            "[24]",
-            "[]",
-            "true",
-            "\"\"",
-            "\"7,\"",
-            "[\" 7\"]",
-            "-1",
-            "7.0",
+        for (body, message) in [
+            ("pcrs = [7, true]", BAD_PCRS),
+            ("pcrs = [24]", BAD_PCRS),
+            ("pcrs = []", BAD_PCRS),
+            ("pcrs = true", BAD_PCRS),
+            ("pcrs = \"\"", BAD_PCRS),
+            ("pcrs = \"7,\"", BAD_PCRS),
+            ("pcrs = [\" 7\"]", BAD_PCRS),
+            ("pcrs = -1", BAD_PCRS),
+            ("pcrs = 7.0", BAD_PCRS),
+            (
+                "recovery = false",
+                "security.luks.recovery = false is refused: the recovery keyslot is mandatory",
+            ),
+            ("recovery = \"yes\"", "recovery must be a boolean"),
+            ("enabled = 1", "security.luks.enabled must be a boolean"),
+            (
+                "pin = \"tang\"",
+                "unsupported security.luks.pin for enrollment: only tpm2 is enrolled",
+            ),
+            ("backend = \"\"", "unsupported enrollment backend"),
         ] {
-            assert_eq!(error(read(&format!("pcrs = {pcrs}"))), BAD_PCRS, "{pcrs}");
+            assert_eq!(error(read(body)), message, "{body}");
         }
-        assert!(error(read("recovery = false")).contains("recovery keyslot is mandatory"));
-        for body in [
-            "enabled = 1",
-            "pin = \"tang\"",
-            "backend = \"\"",
-            "recovery = \"yes\"",
-        ] {
-            assert!(read(body).is_err(), "{body}");
-        }
-    }
 
-    #[test]
-    fn a_fixed_setting_keeps_its_vendor_or_host_value() {
-        let kept = |fixed: &str, luks: &str, user: &str| {
+        // A fixed setting keeps its vendor or host value; None is a refusal.
+        let off = "security.luks = {enabled = false, backend = \"clevis\"}";
+        let on = "{enabled = true}";
+        let one = "security.luks.enabled";
+        for (fixed, luks, user, enabled_and_clevis) in [
+            ("security.luks", on, off, Some((true, false))),
+            ("security", on, "security = 1", Some((true, false))),
+            (one, on, off, Some((true, true))),
+            // The lower tiers leave this one out, so it is removed.
+            ("security.luks.backend", on, off, Some((false, false))),
+            ("users", on, off, Some((false, true))),
+            (one, "{}", "security.luks = 1", None),
+        ] {
             let trusted =
                 format!("[security]\nluks = {luks}\n[settings_page]\nfixed = [\"{fixed}\"]");
             let mut merged = user.parse().unwrap();
             keep_fixed(&mut merged, &trusted.parse().unwrap());
-            settings(&merged).map(|s| (s.enabled, s.clevis))
-        };
-        let off = "security.luks = {enabled = false, backend = \"clevis\"}";
-        let on = "{enabled = true}";
-        assert_eq!(kept("security.luks", on, off).unwrap(), (true, false));
-        assert_eq!(kept("security", on, "security = 1").unwrap(), (true, false));
-        let one = "security.luks.enabled";
-        assert_eq!(kept(one, on, off).unwrap(), (true, true));
-        // A fixed setting the lower tiers leave out is removed, and an unlisted one is not touched.
-        assert_eq!(
-            kept("security.luks.backend", on, off).unwrap(),
-            (false, false)
-        );
-        assert_eq!(kept("users", on, off).unwrap(), (false, true));
-        assert!(kept(one, "{}", "security.luks = 1").is_err());
-    }
+            let kept = settings(&merged).map(|s| (s.enabled, s.clevis)).ok();
+            assert_eq!(kept, enabled_and_clevis, "{fixed} over {user}");
+        }
 
-    #[test]
-    fn only_missing_tokens_are_pending_and_doubtful_metadata_fails_closed() {
+        let pending = |rows: &Value, want: &Settings| {
+            let rows = rows.as_array().unwrap().iter().enumerate();
+            let tokens: serde_json::Map<_, _> =
+                rows.map(|(i, t)| (i.to_string(), t.clone())).collect();
+            let keyslots = json!({"0": {}, "1": {}, "2": {}});
+            pending_operations(&json!({"tokens": tokens, "keyslots": keyslots}), want)
+        };
+        let clevis = |header: &str| json!({"type": "clevis", "keyslots": ["1"], "jwe": {"protected": URL_SAFE_NO_PAD.encode(header)}});
+        let pinned = |pin: &str| clevis(&json!({"clevis": {"pin": pin}}).to_string());
         let tpm = json!({"type": "systemd-tpm2", "keyslots": ["1"], "tpm2-pcrs": [7]});
         let recovery = json!({"type": "systemd-recovery", "keyslots": [2]});
-        let with = |rows: &[&Value]| {
-            let tokens: serde_json::Map<_, _> = rows
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (i.to_string(), (*t).clone()))
-                .collect();
-            json!({"tokens": tokens, "keyslots": {"0": {}, "1": {}, "2": {}}})
-        };
-        let pending = |rows: &[&Value], want: &Settings| pending_operations(&with(rows), want);
-        let native = want(false, &[7]);
-        assert_eq!(pending(&[], &native).unwrap(), ["recovery", "tpm2"]);
-        assert_eq!(pending(&[&recovery], &native).unwrap(), ["tpm2"]);
-        assert!(pending(&[&tpm, &recovery], &native).unwrap().is_empty());
-        assert!(error(pending(&[&tpm], &want(false, &[7, 14]))).contains("PCR policy differs"));
-
-        let clevis = |header: &str| json!({"type": "clevis", "keyslots": ["1"], "jwe": {"protected": URL_SAFE_NO_PAD.encode(header)}});
-        let bound = want(true, &[7]);
-        let pinned = |pin: &str| clevis(&json!({"clevis": {"pin": pin}}).to_string());
-        assert!(pending(&[&pinned("tpm2"), &recovery], &bound)
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            pending(&[&pinned("tang"), &recovery], &bound).unwrap(),
-            ["tpm2"]
-        );
-        for broken in [
-            clevis("not json"),
-            json!({"type": "clevis", "keyslots": ["1"]}),
-            json!({"type": "systemd-tpm2"}),
-            json!({"type": "systemd-tpm2", "keyslots": ["9"]}),
-            json!(1),
+        let (native, bound) = (want(false, &[7]), want(true, &[7]));
+        for (rows, want, expected) in [
+            (json!([]), &native, vec!["recovery", "tpm2"]),
+            (json!([recovery]), &native, vec!["tpm2"]),
+            (json!([tpm, recovery]), &native, vec![]),
+            (json!([pinned("tpm2"), recovery]), &bound, vec![]),
+            (json!([pinned("tang"), recovery]), &bound, vec!["tpm2"]),
         ] {
-            assert!(pending(&[&broken], &bound).is_err(), "{broken}");
+            assert_eq!(pending(&rows, want).unwrap(), expected, "{rows}");
         }
-    }
+        let missing = "LUKS2 token references missing keyslots";
+        for (token, want, message) in [
+            (
+                tpm,
+                &want(false, &[7, 14]),
+                "existing TPM2 PCR policy differs; review manually before changing keys",
+            ),
+            (clevis("not json"), &bound, "cannot inspect clevis token"),
+            (
+                json!({"type": "clevis", "keyslots": ["1"]}),
+                &bound,
+                "cannot inspect clevis token",
+            ),
+            (json!({"type": "systemd-tpm2"}), &bound, missing),
+            (
+                json!({"type": "systemd-tpm2", "keyslots": ["9"]}),
+                &bound,
+                missing,
+            ),
+            (json!(1), &bound, "invalid LUKS2 token"),
+        ] {
+            assert_eq!(error(pending(&json!([token]), want)), message, "{token}");
+        }
 
-    #[test]
-    fn crypttab_and_lock_refuse_what_they_cannot_trust() {
         let dir = tempfile::tempdir().unwrap();
         let table = dir.path().join("crypttab");
         assert!(configured_devices(&table).unwrap().is_empty());
-        fs::write(
-            &table,
-            format!("# none\n\nroot {} none luks\n", table.display()),
-        )
-        .unwrap();
-        assert_eq!(
-            error(configured_devices(&table)),
-            "crypttab source is not a block device: root"
-        );
-        for (row, message) in [
+        let not_block = format!("# none\n\nroot {} none luks\n", table.display());
+        let unavailable = "configured encrypted device is unavailable: root";
+        for (rows, message) in [
+            (
+                not_block.as_str(),
+                "crypttab source is not a block device: root",
+            ),
             ("root", "invalid crypttab entry"),
-            (
-                "root UUID=none",
-                "configured encrypted device is unavailable: root",
-            ),
-            (
-                "root LABEL=x",
-                "configured encrypted device is unavailable: root",
-            ),
+            ("root UUID=none", unavailable),
+            ("root LABEL=x", unavailable),
         ] {
-            fs::write(&table, row).unwrap();
-            assert_eq!(error(configured_devices(&table)), message);
+            fs::write(&table, rows).unwrap();
+            assert_eq!(error(configured_devices(&table)), message, "{rows}");
         }
 
         let path = dir.path().join("lock");
@@ -626,15 +618,14 @@ mod tests {
         assert!(enrollment_lock(&dir.path().join("link")).is_err());
     }
 
-    fn script(dir: &Path, name: &str, body: &str) {
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
     /// Runs itself again with stub programs on PATH, so no other test sees that PATH.
     #[test]
     fn enrollment_uses_the_terminal_and_verifies_the_token() {
+        let script = |dir: &Path, name: &str, body: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
         let Some(dir) = std::env::var_os("LUKS_STUBS").map(PathBuf::from) else {
             let dir = tempfile::tempdir().unwrap();
             script(dir.path(), "cryptsetup", "cat \"$LUKS_STUBS/dump\"");
@@ -671,6 +662,7 @@ mod tests {
             (File::from_raw_fd(master), File::from_raw_fd(slave))
         };
         let (native, disk) = (want(false, &[7, 14]), Path::new("/dev/stub"));
+        let refused = |operation: &str| error(enroll(operation, disk, &native, &slave));
         let bare = r#"{"tokens": {}, "keyslots": {"0": {}}}"#;
         let recovery = r#"{"tokens": {"0": {"type": "systemd-recovery", "keyslots": ["0"]}}, "keyslots": {"0": {}}}"#;
         fs::write(dir.join("dump"), bare).unwrap();
@@ -689,14 +681,14 @@ mod tests {
         );
 
         // The tool said yes, but the device has no TPM2 token.
-        assert!(error(enroll("tpm2", disk, &native, &slave)).contains("without the expected"));
+        assert!(refused("tpm2").contains("without the expected"));
         assert_eq!(
             fs::read_to_string(dir.join("argv")).unwrap(),
             "--recovery-key /dev/stub\n--tpm2-device=auto --tpm2-pcrs=7+14 /dev/stub\n"
         );
         // Ctrl-D instead of Enter is not an acknowledgment.
         master.write_all(b"\x04").unwrap();
-        assert!(error(enroll("recovery", disk, &native, &slave)).contains("interrupted"));
+        assert!(refused("recovery").contains("interrupted"));
         let bind = enrollment_command("tpm2", disk, &want(true, &[7, 14]));
         assert_eq!(
             bind.get_args().collect::<Vec<_>>(),
@@ -711,7 +703,7 @@ mod tests {
         );
         script(&dir, "systemd-cryptenroll", "echo SECRET; exit 1");
         assert_eq!(
-            error(enroll("tpm2", disk, &native, &slave)),
+            refused("tpm2"),
             "enrollment failed; see the operator terminal"
         );
         let file = File::open(dir.join("dump")).unwrap();
@@ -721,27 +713,30 @@ mod tests {
         let vendor = "[security.luks]\nenabled = true\npcrs = \"7\"\n";
         fs::write(dir.join("vendor.toml"), vendor).unwrap();
         let table = dir.join("crypttab");
-        assert_eq!(run(true, false, &table).unwrap(), 0);
+        let check = || run(true, false, &table);
+        assert_eq!(check().unwrap(), 0);
         let block = fs::read_dir("/dev")
             .unwrap()
             .flatten()
             .find(|entry| entry.file_type().is_ok_and(|kind| kind.is_block_device()));
         if let Some(block) = block {
             fs::write(&table, format!("root {} none\n", block.path().display())).unwrap();
-            assert_eq!(run(true, false, &table).unwrap(), 2);
+            assert_eq!(check().unwrap(), 2);
             assert_eq!(run(false, false, &table).unwrap(), 2);
         }
-        fs::write(dir.join("user.toml"), "[security]\ntoken = \"SECRET\n").unwrap();
-        let broken = error(run(true, false, &table));
-        assert!(
-            broken.ends_with("user.toml: does not parse as TOML"),
-            "{broken}"
-        );
-        for refused in [&b"\xef\xbb\xbfx = 1\n"[..], b"x = \"\xff\"\n"] {
-            fs::write(dir.join("user.toml"), refused).unwrap();
-            assert!(error(run(true, false, &table)).ends_with("does not parse as TOML"));
+        for (label, user) in [
+            ("unclosed string", &b"[security]\ntoken = \"SECRET\n"[..]),
+            ("byte order mark", &b"\xef\xbb\xbfx = 1\n"[..]),
+            ("not UTF-8", &b"x = \"\xff\"\n"[..]),
+        ] {
+            fs::write(dir.join("user.toml"), user).unwrap();
+            let why = error(check());
+            assert!(
+                why.ends_with("user.toml: does not parse as TOML"),
+                "{label}: {why}"
+            );
         }
         std::os::unix::fs::symlink("absent", dir.join("host.toml")).unwrap();
-        assert!(error(run(true, false, &table)).ends_with("host.toml: not a regular file"));
+        assert!(error(check()).ends_with("host.toml: not a regular file"));
     }
 }

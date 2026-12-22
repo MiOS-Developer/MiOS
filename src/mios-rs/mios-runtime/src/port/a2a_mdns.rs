@@ -309,109 +309,95 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_give_the_urls_python_gave() {
-        let head = "=;eth0;IPv4;MiOS\\032A2A;_mios-a2a._tcp;local";
-        for (line, url) in [
+    fn mdns_records_and_flags_read_as_in_python() {
+        for (tail, url) in [
             (
-                format!("{head};n.local;192.0.2.7;8700;\"proto=a2a\""),
+                "n.local;192.0.2.7;8700;\"proto=a2a\"",
                 Some("http://192.0.2.7:8700"),
             ),
             (
-                format!("{head};n.local;2001:DB8::1;8700;"),
+                "n.local;2001:DB8::1;8700;",
                 Some("http://[2001:db8::1]:8700"),
             ),
             (
-                format!("{head};n.local;fe80::1%eth0;8700;"),
+                "n.local;fe80::1%eth0;8700;",
                 Some("http://[fe80::1%eth0]:8700"),
             ),
-            (
-                format!("{head};192.0.2.8;x;8701"),
-                Some("http://192.0.2.8:8701"),
-            ),
-            (
-                format!("{head};n.local;192.0.2.7;0;70000;81"),
-                Some("http://192.0.2.7:81"),
-            ),
-            (format!("{head};n.local;192.0.2.7;65536"), None),
-            (format!("{head};n.local;fe80::1%;8700"), None),
-            (format!("{head};n.local;host;8700"), None),
-            ("+;eth0;IPv4;n;t;local;n.local;192.0.2.7;8700".into(), None),
+            ("192.0.2.8;x;8701", Some("http://192.0.2.8:8701")),
+            ("n.local;192.0.2.7;0;70000;81", Some("http://192.0.2.7:81")),
+            ("n.local;192.0.2.7;65536", None),
+            ("n.local;fe80::1%;8700", None),
+            ("n.local;host;8700", None),
         ] {
+            let line = format!("=;eth0;IPv4;MiOS\\032A2A;_mios-a2a._tcp;local;{tail}");
             assert_eq!(parse_resolved(&line).as_deref(), url, "{line}");
         }
+        let unresolved = "+;eth0;IPv4;n;t;local;n.local;192.0.2.7;8700";
+        assert_eq!(parse_resolved(unresolved), None);
+
+        for (text, on) in [
+            ("", false),
+            ("a2a.flag = true", true),
+            ("a2a.flag = false", false),
+            ("a2a.flag = 0", false),
+            ("a2a.flag = 0.0", false),
+            ("a2a.flag = 0.5", true),
+            ("a2a.flag = 'false'", true),
+            ("a2a.flag = ''", false),
+            ("a2a.flag = []", false),
+            ("a2a.flag = [0]", true),
+        ] {
+            let config: Value = toml::from_str(text).unwrap();
+            assert_eq!(enabled(&config, "a2a.flag"), on, "{text}");
+        }
     }
 
     #[test]
-    fn the_announce_follows_the_flag_and_survives_a_missing_template() {
+    fn mdns_announces_caches_and_reloads() {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name).display().to_string();
-        let (service, template) = (path("services/a.service"), path("in"));
-        let config = |on: bool| -> Value {
-            toml::from_str(&format!(
-                "[a2a]\nmdns_advertise = {on}\nmdns_service_type = ' _x._tcp '\n"
-            ))
-            .unwrap()
-        };
-        // No port anywhere: nothing is announced.
-        advertise(&config(true), &service, &template).unwrap();
-        assert!(!Path::new(&service).exists());
 
-        let mut on = config(true);
-        on.as_table_mut()
-            .unwrap()
-            .insert("ports".into(), toml::from_str("agent_pipe = 8700").unwrap());
-        assert!(advertise(&on, &service, &template).is_err());
-        assert!(!Path::new(&service).exists());
-
-        fs::write(
-            &template,
-            "<${MIOS_A2A_MDNS_SERVICE_TYPE}:${MIOS_PORTS_AGENT_PIPE}>\n",
-        )
-        .unwrap();
-        advertise(&on, &service, &template).unwrap();
-        assert_eq!(fs::read_to_string(&service).unwrap(), "<_x._tcp:8700>\n");
-        assert!(!Path::new(&format!("{service}.tmp")).exists());
-
-        advertise(&config(false), &service, &template).unwrap();
-        assert!(!Path::new(&service).exists());
-    }
-
-    #[test]
-    fn the_cache_serves_only_its_own_type_while_fresh() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("c.json").display().to_string();
-        let urls = || Some(vec!["http://192.0.2.7:8700".to_owned()]);
-        // The bytes Python writes.
-        let text = r#"{"type": "_x._tcp", "urls": ["http://192.0.2.7:8700"]}"#;
-        replace(&cache, text).unwrap();
-        assert_eq!(cache_read(&cache, "_x._tcp", 300), urls());
-        assert_eq!(cache_read(&cache, "_y._tcp", 300), None);
-        assert_eq!(cache_read(&cache, "_x._tcp", 0), None);
-        fs::write(&cache, "{").unwrap();
-        assert_eq!(cache_read(&cache, "_x._tcp", 300), None);
-    }
-
-    #[test]
-    fn a_flag_is_on_as_in_python() {
-        for (value, on) in [
-            ("true", true),
-            ("false", false),
-            ("0", false),
-            ("0.0", false),
-            ("0.5", true),
-            ("'false'", true),
-            ("''", false),
-            ("[]", false),
-            ("[0]", true),
+        let service = path("services/a.service");
+        let template = "<${MIOS_A2A_MDNS_SERVICE_TYPE}:${MIOS_PORTS_AGENT_PIPE}>\n";
+        fs::write(path("in"), template).unwrap();
+        let port = "[ports]\nagent_pipe = 8700\n";
+        // In order: the last row withdraws what the one before it announced.
+        for (label, on, ports, template, ok, announced) in [
+            ("no port", true, "", "absent", true, None),
+            ("no template", true, port, "absent", false, None),
+            ("on", true, port, "in", true, Some("<_x._tcp:8700>\n")),
+            ("off", false, "", "in", true, None),
         ] {
-            let config: Value = toml::from_str(&format!("[a2a]\nflag = {value}\n")).unwrap();
-            assert_eq!(enabled(&config, "a2a.flag"), on, "{value}");
+            let config: Value = toml::from_str(&format!(
+                "[a2a]\nmdns_advertise = {on}\nmdns_service_type = ' _x._tcp '\n{ports}"
+            ))
+            .unwrap();
+            let done = advertise(&config, &service, &path(template));
+            assert_eq!(done.is_ok(), ok, "{label}");
+            assert_eq!(Path::new(&service).exists(), announced.is_some(), "{label}");
+            let text = fs::read_to_string(&service).ok();
+            assert_eq!(text.as_deref(), announced, "{label}");
+            assert!(!Path::new(&format!("{service}.tmp")).exists(), "{label}");
         }
-        assert!(!enabled(&Value::Table(Default::default()), "a2a.flag"));
-    }
 
-    #[test]
-    fn the_reload_is_a_json_post_whose_status_is_reported() {
+        let cache = path("c.json");
+        // The bytes Python writes.
+        let whole = r#"{"type": "_x._tcp", "urls": ["http://192.0.2.7:8700"]}"#;
+        for (text, kind, floor, served) in [
+            (whole, "_x._tcp", 300, true),
+            (whole, "_y._tcp", 300, false),
+            (whole, "_x._tcp", 0, false),
+            ("{", "_x._tcp", 300, false),
+        ] {
+            replace(&cache, text).unwrap();
+            let urls = served.then(|| vec!["http://192.0.2.7:8700".to_owned()]);
+            assert_eq!(
+                cache_read(&cache, kind, floor),
+                urls,
+                "{text} {kind} {floor}"
+            );
+        }
+
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/a2a/peers/reload", server.server_addr());
         let worker = std::thread::spawn(move || {
@@ -422,14 +408,9 @@ mod tests {
                 .headers()
                 .iter()
                 .any(|h| h.field.equiv("Content-Type") && h.value == "application/json");
-            let seen = (
-                request.method().to_string(),
-                request.url().to_owned(),
-                body,
-                json,
-            );
+            let (method, path) = (request.method().to_string(), request.url().to_owned());
             request.respond(tiny_http::Response::empty(503)).unwrap();
-            seen
+            (method, path, body, json)
         });
         assert_eq!(post_reload(&url).unwrap(), 503);
         let path = "/a2a/peers/reload".to_owned();

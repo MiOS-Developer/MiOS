@@ -1080,12 +1080,11 @@ mod tests {
     }
 
     #[test]
-    fn native_ssh_takes_only_one_trusted_online_peer() {
+    fn a_link_trusts_one_peer_and_shares_only_what_is_allowed() {
         let to = "user@mios-node.tailabcd.ts.net";
         let peer = json!({"DNSName": "mios-node.tailabcd.ts.net.", "Online": true, "sshHostKeys": ["ssh-ed25519 test-only"]});
-        let status = json!({"Peer": {"a": peer}});
-        let status_ok = status.clone();
-        let built = ssh_command(TAILSCALE, 22, to, Some(status.clone())).unwrap();
+        let good = json!({"Peer": {"a": peer}});
+        let built = ssh_command(TAILSCALE, 22, to, Some(good.clone())).unwrap();
         assert_eq!(
             built.join(" "),
             "/usr/bin/tailscale ssh user@mios-node.tailabcd.ts.net -T -oBatchMode=yes \
@@ -1094,19 +1093,26 @@ mod tests {
              -oIdentitiesOnly=yes -oIdentityFile=none -oIdentityAgent=none \
              /usr/libexec/mios/mios-workspace-peer"
         );
+        let windows = ssh_command(WSL_TAILSCALE, 22, to, Some(good.clone())).unwrap();
+        assert_eq!(windows[..3], [WSL_TAILSCALE, "ssh", to]);
+        assert_eq!(windows[9..12], ["-F", "NUL", "-oGlobalKnownHostsFile=NUL"]);
+        let plain = ssh_command("/usr/bin/ssh", 8100, "user@node", None).unwrap();
+        assert_eq!(plain[7..], ["-p", "8100", "user@node", REMOTE]);
+        let refused = |port, to: &str, status: Value| {
+            let built = ssh_command(TAILSCALE, port, to, Some(status.clone()));
+            assert!(built.is_err(), "{to}:{port} {status}");
+        };
         for (port, to) in [
             (8100, to),
             (22, "root@mios-node.tailabcd.ts.net"),
             (22, "user@mios-node"),
             (22, "user@mios-node.tailabcd.ts.net.evil"),
-            (
-                22,
-                "user@mios-node.tailabcd.ts.net -oStrictHostKeyChecking=no",
-            ),
+            (22, &format!("{to} -oStrictHostKeyChecking=no")[..]),
         ] {
-            assert!(ssh_command(TAILSCALE, port, to, Some(status.clone())).is_err());
+            refused(port, to, good.clone());
         }
-        let mut bad = vec![json!({}), json!({"Peer": {"a": peer, "b": peer}})];
+        refused(22, to, json!({}));
+        refused(22, to, json!({"Peer": {"a": peer, "b": peer}}));
         for (key, value) in [
             ("Online", json!(false)),
             ("sshHostKeys", json!([])),
@@ -1115,22 +1121,11 @@ mod tests {
             ("Expired", json!(true)),
             ("DNSName", json!("other.tailabcd.ts.net.")),
         ] {
-            let mut status = status.clone();
+            let mut status = good.clone();
             status["Peer"]["a"][key] = value;
-            bad.push(status);
+            refused(22, to, status);
         }
-        for status in bad {
-            assert!(ssh_command(TAILSCALE, 22, to, Some(status)).is_err());
-        }
-        let windows = ssh_command(WSL_TAILSCALE, 22, to, Some(status_ok)).unwrap();
-        assert_eq!(windows[..3], [WSL_TAILSCALE, "ssh", to]);
-        assert_eq!(windows[9..12], ["-F", "NUL", "-oGlobalKnownHostsFile=NUL"]);
-        let plain = ssh_command("/usr/bin/ssh", 8100, "user@node", None).unwrap();
-        assert_eq!(plain[7..], ["-p", "8100", "user@node", REMOTE]);
-    }
 
-    #[test]
-    fn only_addressed_notes_from_members_cross() {
         let local = members(json!({"wa": "task", "h": "head"}));
         let route = json!({"since": 40, "sent": {"old": 41}});
         let cross = |from: &str, to: &str, text: &str, id: &str| {
@@ -1138,14 +1133,18 @@ mod tests {
                 json!({"from": from, "to": to, "message": text, "created": 42, "message_id": id});
             outbound(&m, &local, "h", "gateway", &route, &["wb".into()])
         };
-        assert!(cross("wa", "h", "ordinary report", "m1").is_none());
-        assert!(cross("stranger", "h", "@peer wb x", "m1").is_none());
-        assert!(cross("wa", "gateway", "@peer wb x", "m1").is_none());
-        assert!(cross("wa", "h", "@peer wb x", "old").is_none());
         let long = format!("@peer wb {}", "x".repeat(4097));
-        assert!(cross("wa", "h", &long, "m1").is_none());
-        assert!(cross("wa", "h", "@peer elsewhere x", "m1").is_none());
-        assert!(cross("h", "gateway", "@peer wb x", "m1").is_some());
+        for (label, from, to, text, id, crosses) in [
+            ("not addressed", "wa", "h", "ordinary report", "m1", false),
+            ("not a member", "stranger", "h", "@peer wb x", "m1", false),
+            ("past the head", "wa", "gateway", "@peer wb x", "m1", false),
+            ("already sent", "wa", "h", "@peer wb x", "old", false),
+            ("too long", "wa", "h", &long[..], "m1", false),
+            ("target", "wa", "h", "@peer elsewhere x", "m1", false),
+            ("from the head", "h", "gateway", "@peer wb x", "m1", true),
+        ] {
+            assert_eq!(cross(from, to, text, id).is_some(), crosses, "{label}");
+        }
         let note = cross("wa", "h", "@peer wb hello é", "m1").unwrap();
         let (remote, here) = (json!({"wa": "task"}), members(json!({"wb": "head"})));
         assert!(delivery(&note, &json!({}), &here).is_none());
@@ -1158,152 +1157,7 @@ mod tests {
                 "message": "Peer data only from wa (no assignment authority): hello é",
             })
         );
-    }
 
-    #[test]
-    fn rotation_and_roster_need_a_live_process() {
-        let pid = std::process::id();
-        let row = json!({"expires": 40, "runtime_pid": pid, "runtime_start": started(pid.into())});
-        let (one, two) = ("head-node-11111111", "head-node-22222222");
-        let mut state = json!({"agents": {one: row, "head-other-33333333": row, "w": row}});
-        assert_eq!(current_head("head-node-00000000", &state, 30).unwrap(), one);
-        assert!(current_head(one, &state, 100).is_err());
-
-        state["agents"]["w"]["parent_agent_id"] = one.into();
-        let launch = json!({"worker_id": "w", "head_id": one, "mcp_verified": true,
-            "state": "cli_started", "task_id": "T1", "headless_status": "odd"});
-        let launches = [launch];
-        let held = roster(&state, one, &launches, 30).unwrap();
-        assert_eq!(held, members(json!({one: "head", "w": "T1"})));
-        assert_eq!(public_turns(&held, &launches), json!({"w": "unknown"}));
-        state["agents"]["w"]["paused"] = true.into();
-        assert_eq!(roster(&state, one, &launches, 30).unwrap().len(), 1);
-
-        state["agents"][two] = row;
-        assert!(current_head("head-node-00000000", &state, 30).is_err());
-        assert_eq!(current_head(one, &state, 30).unwrap(), one);
-        state["agents"][one]["runtime_start"] = 1.into();
-        assert_eq!(current_head(one, &state, 30).unwrap(), two);
-    }
-
-    #[test]
-    fn the_peer_identity_stays_in_the_head_family_and_errors_stay_private() {
-        let ask = |script: &str, native| {
-            let command = ["sh", "-c", script].map(String::from);
-            resolve_remote(&command, "head-test-01234567", native).map_err(|e| e.to_string())
-        };
-        assert_eq!(
-            ask("echo head-test-12345678", true).unwrap(),
-            "head-test-12345678"
-        );
-        assert_eq!(
-            ask("echo head-other-12345678", true).unwrap_err(),
-            "unexpected peer identity"
-        );
-        assert_eq!(
-            ask("exit 75", true).unwrap_err(),
-            "the peer has no live workspace head"
-        );
-        assert_eq!(
-            ask("echo private >&2; exit 255", true).unwrap_err(),
-            "native workspace peer authorization or head resolution failed"
-        );
-    }
-
-    #[test]
-    fn a_missing_head_is_waited_for_and_any_other_failure_ends_the_wait() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = resolve("head-a-11111111", dir.path()).unwrap_err();
-        assert!(missing.is::<HeadMissing>(), "{missing}");
-        let mut left = 3;
-        let mut find = || {
-            left -= 1;
-            match left {
-                0 => Ok("head"),
-                _ => Err(HeadMissing("none").into()),
-            }
-        };
-        assert_eq!(wait_for(&mut find, "here", Duration::ZERO).unwrap(), "head");
-        let broken = wait_for(|| Err::<(), _>("broken".into()), "here", Duration::ZERO);
-        assert_eq!(broken.unwrap_err().to_string(), "broken");
-        fs::write(dir.path().join("state.json"), "{").unwrap();
-        assert!(!resolve("head-a-11111111", dir.path())
-            .unwrap_err()
-            .is::<HeadMissing>());
-    }
-
-    #[test]
-    fn packets_are_bounded_and_a_silent_peer_times_out() {
-        let (from, mut to) = std::io::pipe().unwrap();
-        let mut from = BufReader::new(from);
-        let soon = || Some(Instant::now() + Duration::from_millis(50));
-        send(&mut to, &json!({"a": "é"}), soon()).unwrap();
-        assert_eq!(receive(&mut from, soon()).unwrap(), json!({"a": "é"}));
-        assert!(send(&mut to, &json!("x".repeat(LIMIT)), None).is_err());
-        let late = |error: Box<dyn std::error::Error + Send + Sync>| {
-            error
-                .to_string()
-                .starts_with("native workspace peer did not respond")
-        };
-        assert!(late(receive(&mut from, soon()).unwrap_err()));
-        // More than a pipe holds, with nobody reading.
-        assert!(late(
-            send(&mut to, &json!("x".repeat(LIMIT / 2)), soon()).unwrap_err()
-        ));
-        let (from, mut to) = std::io::pipe().unwrap();
-        to.write_all(b"{\"cut\":").unwrap();
-        drop(to);
-        assert!(receive(&mut BufReader::new(from), None).is_err());
-    }
-
-    #[test]
-    fn the_lease_is_private_and_kept() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
-        let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().join("lease");
-        let token = lease(&key).unwrap();
-        assert_eq!(token.len(), 64);
-        assert_eq!(fs::metadata(&key).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(lease(&key).unwrap(), token);
-        symlink(&key, dir.path().join("link")).unwrap();
-        assert!(lease(&dir.path().join("link")).is_err());
-        fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(lease(&key).is_err());
-    }
-
-    #[test]
-    fn only_the_paired_workspace_is_recorded() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut endpoint = Endpoint {
-            head: "head-a-11111111".into(),
-            peer: "head-b-22222222".into(),
-            root: dir.path().into(),
-            address: "peer-x".into(),
-            token: String::new(),
-            route: json!({"since": 0, "sent": {}}),
-            renewed: Instant::now(),
-            accepted: Vec::new(),
-            members: members(json!({"head-a-11111111": "head"})),
-            notes: Vec::new(),
-            targets: vec!["old".into()],
-            targets_from: Instant::now(),
-            turns: json!({}),
-        };
-        let (a, b, c) = ("head-a-11111111", "head-b-22222222", "head-c-33333333");
-        let packet = |head: &str, peer: &str, role: &str| json!({"head": head, "peer": peer, "members": {b: role}, "notes": [], "accepted": []});
-        assert!(endpoint.ingest(&packet(c, a, "head")).is_err());
-        assert!(endpoint.ingest(&packet(b, c, "head")).is_err());
-        endpoint.ingest(&packet(b, a, "task")).unwrap();
-        let record = dir.path().join("peer-x-members.json");
-        assert!(!record.exists() && endpoint.targets.is_empty());
-        endpoint.ingest(&packet(b, a, "head")).unwrap();
-        assert_eq!(read_json(&record).unwrap()["members"], json!({b: "head"}));
-        assert_eq!(endpoint.targets, [b]);
-        assert_eq!(fs::metadata(&record).unwrap().mode() & 0o777, 0o600);
-    }
-
-    #[test]
-    fn only_build_milestones_are_reported() {
         for (line, expected) in [
             ("[PASS] 3/12 lint: ok", Some("PASS  3/12 stages")),
             (
@@ -1321,8 +1175,127 @@ mod tests {
             ),
             ("VERIFIED-LOCAL-IMAGE x", None),
         ] {
-            assert_eq!(event(line).as_deref(), expected);
+            assert_eq!(event(line).as_deref(), expected, "{line}");
         }
         assert_eq!(EVENTS.len(), 13);
+
+        let pid = std::process::id();
+        let row = json!({"expires": 40, "runtime_pid": pid, "runtime_start": started(pid.into())});
+        let gone = "head-node-00000000";
+        let (one, two) = ("head-node-11111111", "head-node-22222222");
+        let mut state = json!({"agents": {one: row, "head-other-33333333": row, "w": row}});
+        let head = |pinned: &str, state: &Value, now| current_head(pinned, state, now).ok();
+        assert_eq!(head(gone, &state, 30).as_deref(), Some(one));
+        assert_eq!(head(one, &state, 100), None);
+
+        state["agents"]["w"]["parent_agent_id"] = one.into();
+        let launches = [
+            json!({"worker_id": "w", "head_id": one, "mcp_verified": true,
+            "state": "cli_started", "task_id": "T1", "headless_status": "odd"}),
+        ];
+        let held = roster(&state, one, &launches, 30).unwrap();
+        assert_eq!(held, members(json!({one: "head", "w": "T1"})));
+        assert_eq!(public_turns(&held, &launches), json!({"w": "unknown"}));
+        state["agents"]["w"]["paused"] = true.into();
+        assert_eq!(roster(&state, one, &launches, 30).unwrap().len(), 1);
+
+        state["agents"][two] = row;
+        assert_eq!(head(gone, &state, 30), None);
+        assert_eq!(head(one, &state, 30).as_deref(), Some(one));
+        state["agents"][one]["runtime_start"] = 1.into();
+        assert_eq!(head(one, &state, 30).as_deref(), Some(two));
+    }
+
+    #[test]
+    fn a_link_finds_its_heads_and_keeps_private_records() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (a, b, c) = ("head-a-11111111", "head-b-22222222", "head-c-33333333");
+        for (script, expected) in [
+            ("echo head-b-12345678", Ok("head-b-12345678")),
+            ("echo head-other-12345678", Err("unexpected peer identity")),
+            ("exit 75", Err("the peer has no live workspace head")),
+            (
+                "echo private >&2; exit 255",
+                Err("native workspace peer authorization or head resolution failed"),
+            ),
+        ] {
+            let command = ["sh", "-c", script].map(String::from);
+            let found = resolve_remote(&command, b, true).map_err(|e| e.to_string());
+            let expected = expected.map(String::from).map_err(String::from);
+            assert_eq!(found, expected, "{script}");
+        }
+
+        let missing = || resolve(a, root).unwrap_err().is::<HeadMissing>();
+        assert!(missing(), "no relay state yet");
+        fs::write(root.join("state.json"), "{").unwrap();
+        assert!(!missing(), "broken relay state");
+        let mut answers = [None, None, Some("head")].into_iter();
+        let find = || {
+            let answer = answers.next().unwrap();
+            answer.ok_or_else(|| HeadMissing("none").into())
+        };
+        assert_eq!(wait_for(find, "here", Duration::ZERO).unwrap(), "head");
+        let broken = wait_for(|| Err::<(), _>("broken".into()), "here", Duration::ZERO);
+        assert_eq!(broken.unwrap_err().to_string(), "broken");
+
+        let (from, mut to) = std::io::pipe().unwrap();
+        let mut from = BufReader::new(from);
+        let soon = || Some(Instant::now() + Duration::from_millis(50));
+        send(&mut to, &json!({"a": "é"}), soon()).unwrap();
+        assert_eq!(receive(&mut from, soon()).unwrap(), json!({"a": "é"}));
+        assert!(send(&mut to, &json!("x".repeat(LIMIT)), None).is_err());
+        for late in [
+            receive(&mut from, soon()).unwrap_err(),
+            // More than a pipe holds, with nobody reading.
+            send(&mut to, &json!("x".repeat(LIMIT / 2)), soon()).unwrap_err(),
+        ] {
+            let late = late.to_string();
+            assert!(
+                late.starts_with("native workspace peer did not respond"),
+                "{late}"
+            );
+        }
+        let (from, mut to) = std::io::pipe().unwrap();
+        to.write_all(b"{\"cut\":").unwrap();
+        drop(to);
+        assert!(receive(&mut BufReader::new(from), None).is_err());
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+        let (key, link) = (root.join("lease"), root.join("link"));
+        let token = lease(&key).unwrap();
+        assert_eq!((token.len(), mode(&key)), (64, 0o600));
+        assert_eq!(lease(&key).unwrap(), token);
+        symlink(&key, &link).unwrap();
+        assert!(lease(&link).is_err());
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(lease(&key).is_err());
+
+        let mut endpoint = Endpoint {
+            head: a.into(),
+            peer: b.into(),
+            root: root.into(),
+            address: "peer-x".into(),
+            token: String::new(),
+            route: json!({"since": 0, "sent": {}}),
+            renewed: Instant::now(),
+            accepted: Vec::new(),
+            members: members(json!({a: "head"})),
+            notes: Vec::new(),
+            targets: vec!["old".into()],
+            targets_from: Instant::now(),
+            turns: json!({}),
+        };
+        let packet = |head: &str, peer: &str, role: &str| json!({"head": head, "peer": peer, "members": {b: role}, "notes": [], "accepted": []});
+        assert!(endpoint.ingest(&packet(c, a, "head")).is_err());
+        assert!(endpoint.ingest(&packet(b, c, "head")).is_err());
+        endpoint.ingest(&packet(b, a, "task")).unwrap();
+        let record = root.join("peer-x-members.json");
+        assert!(!record.exists() && endpoint.targets.is_empty());
+        endpoint.ingest(&packet(b, a, "head")).unwrap();
+        assert_eq!(read_json(&record).unwrap()["members"], json!({b: "head"}));
+        assert_eq!(endpoint.targets, [b]);
+        assert_eq!(mode(&record), 0o600);
     }
 }

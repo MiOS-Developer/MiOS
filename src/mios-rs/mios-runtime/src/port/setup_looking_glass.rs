@@ -1975,33 +1975,34 @@ mod tests {
     }
 
     #[test]
-    fn a_drifted_domain_renders_as_python_did_and_then_conforms() {
+    fn domain_client_and_options_follow_the_profile() {
         let cfg = config("");
-        let before = profile_problems(DRIFTED, &cfg, None, Some("s3cret")).unwrap();
-        assert_eq!(before, ["cpu topology is not {'sockets': 1, 'dies': 1, 'cores': 4, 'threads': 2}", "cpu lacks <feature policy='require' name='topoext'/>", "clock offset is not utc", "graphics does not have exactly one SPICE server", "expected one VNC console on 127.0.0.1", "VNC console password does not match [vm.looking_glass].vnc_passwd_file", "unexpected graphics types besides SPICE/VNC", "expected exactly one spicevmc channel com.redhat.spice.0, found 2", "audio backend is not a single type=spice", "no sound device", "no <shmem name='looking-glass'>", "no host serial log: <serial> lacks <log file='/var/log/libvirt/qemu/mios-xbox-current-serial0.log'/> ([vm.looking_glass].serial_log)"]);
-        let out = apply_profile(DRIFTED, &cfg, None, Some("s3cret")).unwrap();
-        assert_eq!(out, RENDERED);
-        assert_eq!(apply_profile(&out, &cfg, None, None).unwrap(), out);
-        let after = profile_problems(&out, &cfg, None, Some("s3cret")).unwrap();
-        assert!(after.is_empty(), "{after:?}");
-        let cleared = apply_profile(&out, &cfg, None, Some("")).unwrap();
-        assert!(!cleared.contains("passwd="));
-    }
-
-    #[test]
-    fn bad_domains_are_refused() {
-        let cfg = config("");
-        let failure = |xml: &str, vcpus| {
-            let failed = apply_profile(xml, &cfg, vcpus, None);
-            failed.unwrap_err().to_string()
+        let problems = |xml: &str| profile_problems(xml, &cfg, None, Some("s3cret")).unwrap();
+        assert_eq!(problems(DRIFTED), ["cpu topology is not {'sockets': 1, 'dies': 1, 'cores': 4, 'threads': 2}", "cpu lacks <feature policy='require' name='topoext'/>", "clock offset is not utc", "graphics does not have exactly one SPICE server", "expected one VNC console on 127.0.0.1", "VNC console password does not match [vm.looking_glass].vnc_passwd_file", "unexpected graphics types besides SPICE/VNC", "expected exactly one spicevmc channel com.redhat.spice.0, found 2", "audio backend is not a single type=spice", "no sound device", "no <shmem name='looking-glass'>", "no host serial log: <serial> lacks <log file='/var/log/libvirt/qemu/mios-xbox-current-serial0.log'/> ([vm.looking_glass].serial_log)"]);
+        assert!(problems(RENDERED).is_empty(), "{:?}", problems(RENDERED));
+        let apply = |xml: &str, vcpus, password| {
+            apply_profile(xml, &cfg, vcpus, password).map_err(|error| error.to_string())
         };
-        assert_eq!(
-            failure(DRIFTED, Some(7)),
-            "7 vCPUs cannot be split into cores of 2 threads"
-        );
+        for (xml, password) in [(DRIFTED, Some("s3cret")), (RENDERED, None)] {
+            assert_eq!(
+                apply(xml, None, password).unwrap(),
+                RENDERED,
+                "{password:?}"
+            );
+        }
         let deep = format!("{}{}", "<a>".repeat(9999), "</a>".repeat(9999));
-        assert_eq!(failure(&deep, None), "XML elements are nested too deeply");
-        assert_eq!(failure("<foo/>", None), "not a libvirt <domain> document");
+        let too_deep = "XML elements are nested too deeply";
+        let odd = "7 vCPUs cannot be split into cores of 2 threads";
+        let foreign = "not a libvirt <domain> document";
+        for (xml, vcpus, why) in [
+            (DRIFTED, Some(7), odd),
+            (&deep[..], None, too_deep),
+            ("<foo/>", None, foreign),
+        ] {
+            assert_eq!(apply(xml, vcpus, None), Err(why.to_owned()), "{vcpus:?}");
+        }
+        let cleared = apply(RENDERED, None, Some("")).unwrap();
+        assert!(!cleared.contains("passwd="));
         for xml in [
             "<domain><name></domain>",
             "<domain a='1' a='2'/>",
@@ -2018,60 +2019,70 @@ mod tests {
             assert!(parse_xml(xml).is_err(), "{xml}");
         }
         let outside = config("serial_log = '/var/log/libvirt/../{domain}.log'");
-        assert!(serial_log_path(&outside, "a").is_err());
-        assert!(serial_log_path(&cfg, "../a").is_err());
-    }
+        for (cfg, domain) in [(&outside, "a"), (&cfg, "../a")] {
+            assert!(
+                serial_log_path(cfg, domain).is_err(),
+                "serial log of {domain}"
+            );
+        }
 
-    #[test]
-    fn the_password_file_is_generated_once_tightened_and_checked() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vm/vnc.passwd");
-        let set = |path: &Path| config(&format!("vnc_passwd_file = '{}'", path.display()));
-        let cfg = set(&path);
-        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
-        assert_eq!(vnc_password(&cfg, false).unwrap(), None);
-        let password = vnc_password(&cfg, true).unwrap().unwrap();
-        assert_eq!(password.len(), VNC_PASSWD_MAX);
-        assert_eq!((mode(&path), mode(parent(&path))), (0o600, 0o700));
-        assert_eq!(fs::read_dir(parent(&path)).unwrap().count(), 1);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(vnc_password(&cfg, true).unwrap(), Some(password));
-        assert_eq!(mode(&path), 0o600);
-
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(vnc_password(&set(&link), true).is_err());
-        fs::write(&path, "123456789\n").unwrap();
-        let refused = vnc_password(&cfg, true).unwrap_err().to_string();
-        assert!(!refused.contains("123456789"));
-        fs::remove_file(&path).unwrap();
-        fs::set_permissions(parent(&path), fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(vnc_password(&cfg, true).is_err());
-        assert_eq!(
-            vnc_password(&config("vnc_console = false"), true).unwrap(),
-            Some(String::new())
-        );
-    }
-
-    #[test]
-    fn framebuffer_sizes_match_upstream() {
+        // Upstream's framebuffer sizes in MiB.
         let sizes = [(1920, 1080), (2560, 1440), (3840, 2160), (5120, 2880)];
         assert_eq!(sizes.map(|s| idd_required_mb(s.0, s.1)), [32, 64, 128, 256]);
-    }
-
-    #[test]
-    fn the_client_follows_one_resize_mode() {
-        let args = client_args(&config("client_auto_resize = true")).unwrap();
         assert_eq!(
-            args.join(" "),
+            client_args(&config("client_auto_resize = true"))
+                .unwrap()
+                .join(" "),
             "app:shmFile=/dev/shm/looking-glass win:autoResize=no win:setGuestRes=yes \
              win:keepAspect=yes egl:scale=0 spice:enable=yes spice:host=127.0.0.1 \
              spice:port=5930 spice:audio=yes"
         );
+
+        let parse = |line: &str| options(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(
+            parse("--render a - --vcpus=6").unwrap()["--render"],
+            ["a", "-"]
+        );
+        assert!(parse("--launch --dry-run").unwrap()["--launch"].is_empty());
+        assert!(parse("--shm-p x").unwrap().contains_key("--shm-path"));
+        for bad in "--gen|--render a|--bogus|x|--json=1|--size-mb q".split('|') {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
-    fn the_driver_plan_and_guest_commands_come_from_the_published_build() {
+    fn password_file_and_driver_plan_use_the_configured_places() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let (path, link) = (root.join("vm/vnc.passwd"), root.join("link"));
+        let password = |path: &Path, create| {
+            let cfg = config(&format!("vnc_passwd_file = '{}'", path.display()));
+            vnc_password(&cfg, create).map_err(|error| error.to_string())
+        };
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+        let set_mode =
+            |path: &Path, mode| fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        assert_eq!(password(&path, false), Ok(None));
+        let generated = password(&path, true).unwrap().unwrap();
+        assert_eq!(generated.len(), VNC_PASSWD_MAX);
+        assert_eq!((mode(&path), mode(parent(&path))), (0o600, 0o700));
+        assert_eq!(fs::read_dir(parent(&path)).unwrap().count(), 1);
+        set_mode(&path, 0o644);
+        assert_eq!(password(&path, true), Ok(Some(generated)));
+        assert_eq!(mode(&path), 0o600);
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(password(&link, true).is_err(), "a symlink");
+        fs::write(&path, "123456789\n").unwrap();
+        assert!(!password(&path, true).unwrap_err().contains("123456789"));
+        fs::remove_file(&path).unwrap();
+        set_mode(parent(&path), 0o777);
+        assert!(
+            password(&path, true).is_err(),
+            "a directory anyone can write"
+        );
+        let off = vnc_password(&config("vnc_console = false"), true).unwrap();
+        assert_eq!(off, Some(String::new()));
+
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let digest = "ab".repeat(32);
@@ -2089,23 +2100,22 @@ mod tests {
                 request.respond(reply).unwrap();
             }
         });
-        let dir = tempfile::tempdir().unwrap();
-        let file = |name: &str, content: &str| {
-            let path = dir.path().join(name);
-            fs::write(&path, content).unwrap();
-            path.display().to_string()
-        };
-        let build = |sha: &str| file(sha, &format!("{{\"commit\": \"{sha}\"}}"));
         let script = "\u{feff}param()\n# BEGIN Protect-MiOSDir (x)\n# why\nfunction Protect-MiOSDir {\n    1   # one\n}\n# END Protect-MiOSDir\n";
-        let known = format!("cdba29f2f6{}", "0".repeat(30));
-        let cfg = |sha: &str| {
+        fs::write(root.join("idd.ps1"), script).unwrap();
+        let built_from = |sha: &str| {
+            fs::write(
+                root.join("build.json"),
+                format!("{{\"commit\": \"{sha}\"}}"),
+            )
+            .unwrap();
             config(&format!(
-                "build_record = '{}'\nidd_downloads = '{base}/downloads'\nguest_script = '{}'",
-                build(sha),
-                file("idd.ps1", script)
+                "build_record = '{0}/build.json'\nidd_downloads = '{base}/downloads'\nguest_script = '{0}/idd.ps1'",
+                root.display()
             ))
         };
-        let plan = idd_plan(&cfg(&known)).unwrap();
+        let known = format!("cdba29f2f6{}", "0".repeat(30));
+        let mut cfg = built_from(&known);
+        let plan = idd_plan(&cfg).unwrap();
         assert_eq!(
             plan.json(),
             format!(
@@ -2114,42 +2124,23 @@ mod tests {
                  \"signer\": \"CN=HostFission\"}}"
             )
         );
-        let missing = idd_plan(&cfg(&"b".repeat(40))).err().unwrap().to_string();
+        let missing = idd_plan(&built_from(&"b".repeat(40)))
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
             missing.contains("no signed upstream IDD build"),
             "{missing}"
         );
         worker.join().unwrap();
 
-        let commands = guest_commands(&cfg(&known), &plan).unwrap();
+        let commands = guest_commands(&cfg, &plan).unwrap();
         assert_eq!(commands.len(), 3);
         assert!(commands[0].starts_with("function Protect-MiOSDir {\n1\n}\n$ErrorActionPreference"));
         assert!(commands[2].ends_with(
             "-ExclusiveMonitor 0 -MirrorDisplays 1 -MirrorTask 'MiOS\\Mirror' -LegacyMirrorTasks @('it''s')"
         ));
-        let mut unset = cfg(&known);
-        unset.remove("guest_mirror_task");
-        assert!(guest_commands(&unset, &plan).is_err());
-    }
-
-    #[test]
-    fn options_follow_argparse() {
-        let parse = |line: &str| options(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
-        assert_eq!(
-            parse("--render a - --vcpus=6").unwrap()["--render"],
-            ["a", "-"]
-        );
-        assert!(parse("--launch --dry-run").unwrap()["--launch"].is_empty());
-        assert!(parse("--shm-p x").unwrap().contains_key("--shm-path"));
-        for bad in [
-            "--gen",
-            "--render a",
-            "--bogus",
-            "x",
-            "--json=1",
-            "--size-mb q",
-        ] {
-            assert!(parse(bad).is_err(), "{bad}");
-        }
+        cfg.remove("guest_mirror_task");
+        assert!(guest_commands(&cfg, &plan).is_err());
     }
 }

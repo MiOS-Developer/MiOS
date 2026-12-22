@@ -508,14 +508,36 @@ fn error_offset(text: &str, error: &serde_json::Error) -> usize {
 mod tests {
     use super::*;
 
-    fn result(line: &str) -> String {
-        salvage(line).map_or("None".into(), |rows| {
-            expose(&Json::Dict(rows).dumps(false, false))
-        })
-    }
-
     #[test]
-    fn salvaged_results_match_the_python() {
+    fn requests_and_results_are_read_as_the_python_did() {
+        let asked = Options {
+            code: "- x".into(),
+            session: "s".into(),
+            net: true,
+            timeout: 600,
+            ..Default::default()
+        };
+        for (args, expected) in [
+            (
+                &["--code", "- x", "--time=9999", "--net", "--sess", "s"][..],
+                Some(Some(asked)),
+            ),
+            (&["--code", "--net"], None),
+            (&["--timeout", "soon"], None),
+            (&["--session", "s", "-h"], Some(None)),
+        ] {
+            let owned: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(Options::parse(&owned).ok(), expected, "{args:?}");
+        }
+
+        assert_eq!(session_id(" "), session_id("default"));
+        assert_eq!(session_id("default"), "cm-37a8eec1ce19687d");
+        let home = Some(Path::new("/home/x"));
+        assert_eq!(workspace_root("~/runs", home).unwrap(), "/home/x/runs");
+        for bad in ["runs", "/a:b", "/a\nb", "/a\rb"] {
+            assert_eq!(workspace_root(bad, home).unwrap_err().1, 2, "{bad:?}");
+        }
+
         for (line, expected) in [
             (r#"{"a": {"b": 1}}"#, r#"{"a": {"b": 1}, "b": 1}"#),
             (r#"[{"a": 1}]"#, r#"{"a": 1}"#),
@@ -532,24 +554,12 @@ mod tests {
                 r#"{"a": [18446744073709551615, "18446744073709551615"], "b": -99999999999999999999, "c": 0.30000000000000004, "d": 0, "e": null}"#,
             ),
         ] {
-            assert_eq!(result(line), expected, "{line}");
+            let result = salvage(line).map_or("None".to_owned(), |rows| {
+                expose(&Json::Dict(rows).dumps(false, false))
+            });
+            assert_eq!(result, expected, "{line}");
         }
-    }
-
-    #[test]
-    fn the_limit_holds_while_a_descendant_keeps_the_pipes() {
-        let started = Instant::now();
-        let limit = Duration::from_millis(300);
-        for script in ["sleep 5 & exit 0", "sleep 5; exit 0"] {
-            assert_eq!(run(&["sh", "-c", script], limit).unwrap(), None);
-        }
-        assert!(started.elapsed() < Duration::from_secs(4));
-        let done = run(&["sh", "-c", "echo a; echo b >&2; kill -9 $$"], limit * 10).unwrap();
-        assert_eq!(done, Some((-9, b"a\n".to_vec(), b"b\n".to_vec())));
-    }
-
-    #[test]
-    fn output_is_cut_but_the_result_line_is_whole() {
+        // The output is cut, but the result line is read whole.
         let reply = envelope("héllo\n{\"n\": 1}\n\n", "boom", 3, 2);
         assert_eq!(
             Json::Dict(reply).dumps(false, false),
@@ -558,34 +568,14 @@ mod tests {
     }
 
     #[test]
-    fn sessions_and_workspaces_are_named_as_before() {
-        assert_eq!(session_id(" "), session_id("default"));
-        assert_eq!(session_id("default"), "cm-37a8eec1ce19687d");
-        let home = Some(Path::new("/home/x"));
-        assert_eq!(workspace_root("~/runs", home).unwrap(), "/home/x/runs");
-        for bad in ["runs", "/a:b", "/a\nb", "/a\rb"] {
-            assert_eq!(workspace_root(bad, home).unwrap_err().1, 2, "{bad:?}");
+    fn the_limit_holds_while_a_descendant_keeps_the_pipes() {
+        let started = Instant::now();
+        let limit = Duration::from_millis(300);
+        for script in ["sleep 5 & exit 0", "sleep 5; exit 0"] {
+            assert_eq!(run(&["sh", "-c", script], limit).unwrap(), None, "{script}");
         }
-    }
-
-    #[test]
-    fn arguments_follow_argparse() {
-        let parse =
-            |args: &[&str]| Options::parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        let options = parse(&["--code", "- x", "--time=9999", "--net", "--sess", "s"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (
-                &*options.code,
-                options.timeout,
-                options.net,
-                &*options.session
-            ),
-            ("- x", 600, true, "s")
-        );
-        assert!(parse(&["--code", "--net"]).is_err());
-        assert!(parse(&["--timeout", "soon"]).is_err());
-        assert_eq!(parse(&["--session", "s", "-h"]), Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let done = run(&["sh", "-c", "echo a; echo b >&2; kill -9 $$"], limit * 10).unwrap();
+        assert_eq!(done, Some((-9, b"a\n".to_vec(), b"b\n".to_vec())));
     }
 }

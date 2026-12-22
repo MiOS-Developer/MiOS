@@ -503,63 +503,56 @@ fn main(_: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn put(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-    }
-
     /// The expected rows are the Python tool's for the same tree.
     #[test]
-    fn every_source_is_listed_once() {
+    fn a_scan_lists_every_source_once_and_never_hangs() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("c");
-        let steam = "Program Files (x86)/Steam/steamapps";
-        put(
-            &root,
-            &format!("{steam}/libraryfolders.vdf"),
-            r#""path" "C:\\Games\\Lib""#,
-        );
-        put(
-            &root,
-            &format!("{steam}/appmanifest_1.acf"),
-            "\"appid\" \"28\"\n\"name\"\t\"Drive\"",
-        );
-        put(
-            &root,
-            &format!("{steam}/appmanifest_2.acf"),
-            r#""appid" "2" "name" "Bad|Pipe""#,
-        );
-        put(
-            &root,
-            "Games/Lib/steamapps/appmanifest_4.acf",
-            r#""appid" "4" "name" "Lib Game""#,
-        );
-        let epic = "ProgramData/Epic/EpicGamesLauncher/Data/Manifests";
-        put(
-            &root,
-            &format!("{epic}/a.item"),
-            r#"{"DisplayName":"Epic","AppName":"Fortune"}"#,
-        );
-        put(&root, &format!("{epic}/b.item"), "{bad");
-        let gog = "Program Files (x86)/GOG Galaxy/Games";
-        put(&root, &format!("{gog}/Witcher/w.exe"), "xx");
-        put(&root, &format!("{gog}/Witcher/small.exe"), "x");
-        put(&root, &format!("{gog}/Witcher/unins000.exe"), "xxx");
-        let app = "Program Files/WindowsApps/Vendor.CamelCase_1.0_x64__abc/AppxManifest.xml";
-        put(&root, app, r#"<P><Application Id="App"/></P>"#);
-        let menu = "Microsoft/Windows/Start Menu/Programs";
-        put(&root, &format!("ProgramData/{menu}/Sub/Tool.lnk"), "");
-        put(&root, &format!("ProgramData/{menu}/DRIVE.lnk"), "");
-        put(&root, &format!("ProgramData/{menu}/Uninstall Tool.lnk"), "");
-        let wide: Vec<u8> = r"C:\WSLG.exe".bytes().flat_map(|b| [b, 0]).collect();
-        put(&root, &format!("ProgramData/{menu}/Linux.lnk"), wide);
-        put(
-            &root,
-            &format!("Users/al/AppData/Roaming/{menu}/Mine.lnk"),
-            "",
-        );
         let root = root.to_str().unwrap();
+        let steam = "Program Files (x86)/Steam/steamapps";
+        let epic = "ProgramData/Epic/EpicGamesLauncher/Data/Manifests";
+        let gog = "Program Files (x86)/GOG Galaxy/Games";
+        let app = "Program Files/WindowsApps/Vendor.CamelCase_1.0_x64__abc";
+        let menu = "ProgramData/Microsoft/Windows/Start Menu/Programs";
+        let own = "Users/al/AppData/Roaming/Microsoft/Windows/Start Menu/Programs";
+        let wide: String = r"C:\WSLG.exe".chars().flat_map(|c| [c, '\0']).collect();
+        for (folder, file, text) in [
+            (steam, "libraryfolders.vdf", r#""path" "C:\\Games\\Lib""#),
+            (
+                steam,
+                "appmanifest_1.acf",
+                "\"appid\" \"28\"\n\"name\"\t\"Drive\"",
+            ),
+            (
+                steam,
+                "appmanifest_2.acf",
+                r#""appid" "2" "name" "Bad|Pipe""#,
+            ),
+            (
+                "Games/Lib/steamapps",
+                "appmanifest_4.acf",
+                r#""appid" "4" "name" "Lib Game""#,
+            ),
+            (
+                epic,
+                "a.item",
+                r#"{"DisplayName":"Epic","AppName":"Fortune"}"#,
+            ),
+            (epic, "b.item", "{bad"),
+            (gog, "Witcher/w.exe", "xx"),
+            (gog, "Witcher/small.exe", "x"),
+            (gog, "Witcher/unins000.exe", "xxx"),
+            (app, "AppxManifest.xml", r#"<P><Application Id="App"/></P>"#),
+            (menu, "Sub/Tool.lnk", ""),
+            (menu, "DRIVE.lnk", ""),
+            (menu, "Uninstall Tool.lnk", ""),
+            (menu, "Linux.lnk", &wide),
+            (own, "Mine.lnk", ""),
+        ] {
+            let path = format!("{root}/{folder}/{file}");
+            fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
         let mut out = Vec::new();
         scan(root, &mut out).unwrap();
         assert_eq!(
@@ -570,93 +563,82 @@ mod tests {
                 "Epic|com.epicgames.launcher://apps/Fortune?action=launch|windows-game",
                 &format!("Witcher|{root}/{gog}/Witcher/w.exe|windows-game"),
                 r"Camel Case|shell:AppsFolder\Vendor.CamelCase_abc!App|windows-app",
-                &format!("Tool|{root}/ProgramData/{menu}/Sub/Tool.lnk|windows-gui"),
-                &format!("Mine|{root}/Users/al/AppData/Roaming/{menu}/Mine.lnk|windows-gui"),
+                &format!("Tool|{root}/{menu}/Sub/Tool.lnk|windows-gui"),
+                &format!("Mine|{root}/{own}/Mine.lnk|windows-gui"),
             ]
         );
-    }
 
-    #[test]
-    fn manifests_give_the_first_application_or_nothing() {
-        let read = |xml: &str| manifest(xml).unwrap();
-        let named = |id: &str, name: &str| Some((id.to_owned(), Some(name.to_owned())));
-        assert_eq!(
-            read(
-                r#"<?xml version="1.0"?><!-- <Application Id="No"/> --><P><DisplayName>Pkg</DisplayName>
-                <Application Id='App' Executable="a>b"><u:VisualElements
-                DisplayName = "Studio &amp; Co &#233;"/></Application>
-                <Application Id="Two"><u:VisualElements DisplayName="Second"/></Application></P>"#
-            ),
-            named("App", "Studio & Co é")
-        );
-        assert_eq!(
-            read(
-                r#"<P><DisplayName>ms-resource:a</DisplayName><DisplayName>Real <!-- c -->&lt;Name</DisplayName>
-                <Application Id="App"><u:VisualElements DisplayName="ms-resource:x"/></Application>
-                <Application Id="Two"><u:VisualElements DisplayName="Second"/></Application></P>"#
-            ),
-            named("App", "Real <Name")
-        );
-        assert_eq!(
-            read("<P><Application Id='App'><V DisplayName='x'/><VisualElements DisplayName='A\r\n\tB'/></Application></P>"),
-            named("App", "A  B")
-        );
-        assert_eq!(read("<P><DisplayName>Library</DisplayName></P>"), None);
-        for broken in [
-            r#"<P><Application Id="App">"#,
-            r#"<P><Application Id="App"/></Q>"#,
-            r#"<P><Application Id="App"/></P"#,
-            r#"<P><Application Id="App"/><DisplayName>a &b</DisplayName></P>"#,
-            r#"<P><Application Id="App"/><DisplayName>a&#0;b</DisplayName></P>"#,
-            r#"<P x="&no;"><Application Id="App"/></P>"#,
-        ] {
-            assert_eq!(read(broken), None, "{broken}");
-        }
-    }
-
-    #[test]
-    fn start_apps_keep_paths_and_uris_and_drop_wsl_exports() {
-        let listed = |status: i32| {
+        // Paths and URIs stay as they are, WSL's own exports go, and a failed PowerShell lists nothing.
+        let apps = [
+            r"Contoso|shell:AppsFolder\Contoso.Studio_abc!App|windows-app",
+            "Proto|proto://l/42!x|windows-app",
+            r"Drive|C:\Tools\d!1.exe|windows-app",
+        ];
+        for (status, expected) in [(0, &apps[..]), (1, &[])] {
             let script = format!(
                 r"printf '%s\r\n' 'Contoso|Contoso.Studio_abc!App' 'Bare|C:\x.exe' \
                 'Auto|Microsoft.AutoGenerated.{{1}}!x' 'Proto|proto://l/42!x' \
                 'Drive|C:\Tools\d!1.exe' none; exit {status}"
             );
             let mut found = Found::default();
-            start_apps(
-                &["sh".into(), "-c".into(), script],
-                Duration::from_secs(8),
-                &mut found,
-            )
-            .unwrap();
-            found.lines
-        };
-        assert_eq!(
-            listed(0).lines().collect::<Vec<_>>(),
-            [
-                r"Contoso|shell:AppsFolder\Contoso.Studio_abc!App|windows-app",
-                "Proto|proto://l/42!x|windows-app",
-                r"Drive|C:\Tools\d!1.exe|windows-app",
-            ]
-        );
-        assert_eq!(listed(1), "");
-    }
+            let shell = ["sh", "-c", &script].map(String::from);
+            start_apps(&shell, Duration::from_secs(8), &mut found).unwrap();
+            let listed: Vec<_> = found.lines.lines().collect();
+            assert_eq!(listed, expected, "exit {status}");
+        }
 
-    #[test]
-    fn a_child_left_holding_the_output_does_not_delay_the_scan() {
+        // A child left holding the output, and a command that closed it, both end at the limit.
         let began = Instant::now();
-        let limit = Duration::from_millis(300);
-        assert_eq!(output("sh", &["-c", "sleep 5 & wait"], limit), None);
-        assert_eq!(output("sh", &["-c", "exec >&-; sleep 5"], limit), None);
+        for script in ["sleep 5 & wait", "exec >&-; sleep 5"] {
+            let printed = output("sh", &["-c", script], Duration::from_millis(300));
+            assert_eq!(printed, None, "{script}");
+        }
         assert!(began.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
-    fn drive_paths_translate_both_ways() {
-        assert_eq!(to_mount(r"C:\Games\A", "/x/c"), "/x/c/Games/A");
-        assert_eq!(to_mount("D:/Games", "/mnt/c"), "/mnt/d/Games");
-        assert_eq!(to_mount("relative", "/mnt/c"), "relative");
-        assert_eq!(to_windows("/mnt/c/Foo/B r.lnk"), r"C:\Foo\B r.lnk");
-        assert_eq!(to_windows("/srv/c/Foo"), "/srv/c/Foo");
+    fn manifests_and_drive_paths_are_read() {
+        for (xml, expected) in [
+            (
+                r#"<?xml version="1.0"?><!-- <Application Id="No"/> --><P><DisplayName>Pkg</DisplayName>
+                <Application Id='App' Executable="a>b"><u:VisualElements
+                DisplayName = "Studio &amp; Co &#233;"/></Application>
+                <Application Id="Two"><u:VisualElements DisplayName="Second"/></Application></P>"#,
+                Some(("App", "Studio & Co é")),
+            ),
+            (
+                r#"<P><DisplayName>ms-resource:a</DisplayName><DisplayName>Real <!-- c -->&lt;Name</DisplayName>
+                <Application Id="App"><u:VisualElements DisplayName="ms-resource:x"/></Application>
+                <Application Id="Two"><u:VisualElements DisplayName="Second"/></Application></P>"#,
+                Some(("App", "Real <Name")),
+            ),
+            (
+                "<P><Application Id='App'><V DisplayName='x'/><VisualElements DisplayName='A\r\n\tB'/></Application></P>",
+                Some(("App", "A  B")),
+            ),
+            ("<P><DisplayName>Library</DisplayName></P>", None),
+            (r#"<P><Application Id="App">"#, None),
+            (r#"<P><Application Id="App"/></Q>"#, None),
+            (r#"<P><Application Id="App"/></P"#, None),
+            (r#"<P><Application Id="App"/><DisplayName>a &b</DisplayName></P>"#, None),
+            (r#"<P><Application Id="App"/><DisplayName>a&#0;b</DisplayName></P>"#, None),
+            (r#"<P x="&no;"><Application Id="App"/></P>"#, None),
+        ] {
+            let expected = expected.map(|(id, name)| (id.to_owned(), Some(name.to_owned())));
+            assert_eq!(manifest(xml).unwrap(), expected, "{xml}");
+        }
+        for (path, root, expected) in [
+            (r"C:\Games\A", "/x/c", "/x/c/Games/A"),
+            ("D:/Games", "/mnt/c", "/mnt/d/Games"),
+            ("relative", "/mnt/c", "relative"),
+        ] {
+            assert_eq!(to_mount(path, root), expected, "{path}");
+        }
+        for (path, expected) in [
+            ("/mnt/c/Foo/B r.lnk", r"C:\Foo\B r.lnk"),
+            ("/srv/c/Foo", "/srv/c/Foo"),
+        ] {
+            assert_eq!(to_windows(path), expected, "{path}");
+        }
     }
 }

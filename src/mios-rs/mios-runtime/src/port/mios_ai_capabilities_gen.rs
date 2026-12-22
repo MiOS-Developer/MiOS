@@ -1113,13 +1113,6 @@ fn search_main(args: &[String]) -> Outcome<i32> {
 mod tests {
     use super::*;
 
-    fn write(dir: &Path, rel: &str, body: &str) -> String {
-        let path = dir.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, body).unwrap();
-        path.display().to_string()
-    }
-
     const SSOT: &str = r#"
 [verbs.b]
 section = "s"
@@ -1140,18 +1133,27 @@ permission = "interactive"
 "#;
 
     #[test]
-    fn capabilities_match_the_python_projection() {
+    fn manifests_and_coverage_follow_the_tree() {
         let dir = tempfile::tempdir().unwrap();
-        let toml = write(dir.path(), "mios.toml", SSOT);
-        let skill = |file: &str, body| write(dir.path(), &format!("skills/{file}"), body);
-        skill("1.json", r#"{"name":"loop1","steps":[{"verb":"loop2"}]}"#);
-        skill(
-            "2.json",
-            r#"{"name":"loop2","body":{"steps":[{"verb":"loop1"},{"verb":"b"},4]}}"#,
-        );
-        skill("3.json", r#"{"steps":[{"verb":"bad"}]}"#);
-        skill("4.json", r#"{"steps":[{"verb":"missing"}]}"#);
-        skill("5.json", "not json");
+        let put = |rel: &str, body: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            path.display().to_string()
+        };
+        let toml = put("mios.toml", SSOT);
+        for (file, body) in [
+            ("1", r#"{"name":"loop1","steps":[{"verb":"loop2"}]}"#),
+            (
+                "2",
+                r#"{"name":"loop2","body":{"steps":[{"verb":"loop1"},{"verb":"b"},4]}}"#,
+            ),
+            ("3", r#"{"steps":[{"verb":"bad"}]}"#),
+            ("4", r#"{"steps":[{"verb":"missing"}]}"#),
+            ("5", "not json"),
+        ] {
+            put(&format!("skills/{file}.json"), body);
+        }
         let doc = capabilities(&toml).unwrap();
         assert_eq!(
             doc.dumps(false, false),
@@ -1162,17 +1164,18 @@ permission = "interactive"
             r#"{"data":[{"kind":"verb","name":"b","tier":"read"},{"kind":"verb","name":"gone"}]}"#;
         let diffs = capability_diffs(&doc, &Json::parse(old).unwrap());
         assert_eq!(diffs.len(), 5);
-        assert_eq!(diffs[3], "- verb:gone (committed, no longer in SSOT)");
-        assert_eq!(diffs[4], "~ verb:b tier 'read' -> 'Write'");
-        skill("6.json", r#"{"steps":7}"#);
-        assert!(capabilities(&toml).is_err());
+        assert_eq!(
+            diffs[3..],
+            [
+                "- verb:gone (committed, no longer in SSOT)",
+                "~ verb:b tier 'read' -> 'Write'",
+            ]
+        );
+        put("skills/6.json", r#"{"steps":7}"#);
+        assert!(capabilities(&toml).is_err(), "steps is not a list");
         assert!(capabilities("/no/such/mios.toml").is_err());
-    }
 
-    #[test]
-    fn verb_manifest_matches_the_python_projection() {
-        let dir = tempfile::tempdir().unwrap();
-        let doc = manifest(&write(dir.path(), "mios.toml", SSOT)).unwrap();
+        let doc = manifest(&toml).unwrap();
         assert_eq!(
             doc.dumps(true, false),
             r#"{"count": 2, "data": [{"conflict_group": "g", "description": "é", "hidden": true, "model_name": "", "name": "b", "parallel_limit": 3, "permission": "Write", "section": "s", "sig": "", "tier": "common"}, {"description": "", "hidden": false, "model_name": "", "name": "bad", "permission": "root", "section": "s", "sig": "", "tier": "common"}], "generated": true, "object": "mios.verb.catalog", "registry_kind": "verb-catalog", "source": "/usr/share/mios/mios.toml#[verbs.*]", "version": "v1"}"#
@@ -1187,33 +1190,28 @@ permission = "interactive"
                 "committed manifest registry_kind != 'verb-catalog'",
             ]
         );
-    }
 
-    #[test]
-    fn headers_are_read_as_before() {
-        let tagger = Tagger::new(3000).unwrap();
-        assert!(tagger.walk("").is_empty());
-        assert_eq!(tagger.existing_hint("-- AI-hint: \"\"\nselect 1;\n"), "");
-    }
-
-    #[test]
-    fn a_new_untagged_file_breaks_the_ceiling() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().display().to_string();
-        let ssot = "# AI-hint: x\n[aihints.foo]\npath = '/usr/lib/foo'\nhint = 'binary'\n";
-        write(dir.path(), "usr/share/mios/mios.toml", ssot);
-        write(dir.path(), "usr/lib/foo", "ELF\0");
-        write(dir.path(), "dist/skipped.sh", "x");
-        write(dir.path(), "data.json", "{}");
+        for (file, body) in [
+            (
+                "usr/share/mios/mios.toml",
+                "# AI-hint: x\n[aihints.foo]\npath = '/usr/lib/foo'\nhint = 'binary'\n",
+            ),
+            ("usr/lib/foo", "ELF\0"),
+            ("dist/skipped.sh", "x"),
+            ("data.json", "{}"),
+        ] {
+            put(&format!("root/{file}"), body);
+        }
+        let root = dir.path().join("root").display().to_string();
         let run =
             || coverage_main(&["--root", &root, "--max-untagged=0"].map(String::from)).unwrap();
-        assert_eq!(run(), 0);
-        write(dir.path(), "new.sh", "x");
-        assert_eq!(run(), 1);
+        assert_eq!(run(), 0, "all tagged");
+        put("root/new.sh", "x");
+        assert_eq!(run(), 1, "a new untagged file");
     }
 
     #[test]
-    fn arguments_are_read_as_argparse_reads_them() {
+    fn arguments_headers_and_hits_keep_their_text() {
         let read = |line: &str| {
             let args: Vec<_> = line.split('|').map(str::to_owned).collect();
             parse(&args, &[("--limit", true), ("--json", false)], true)
@@ -1237,12 +1235,13 @@ permission = "interactive"
                 "argument --json: ignored explicit argument '1'",
             ),
         ] {
-            assert_eq!(read(line).unwrap_err(), error);
+            assert_eq!(read(line).unwrap_err(), error, "{line}");
         }
-    }
 
-    #[test]
-    fn hits_are_printed_as_before() {
+        let tagger = Tagger::new(3000).unwrap();
+        assert!(tagger.walk("").is_empty());
+        assert_eq!(tagger.existing_hint("-- AI-hint: \"\"\nselect 1;\n"), "");
+
         let hit = r#"{"category":"gui","name":"Némo","score":0.98765,"description":"note"}"#;
         assert_eq!(
             hit_line(&Json::parse(hit).unwrap()),

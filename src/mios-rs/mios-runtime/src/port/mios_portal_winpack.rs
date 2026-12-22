@@ -2337,55 +2337,60 @@ mod tests {
     const PLAIN: &str = "UEsDBBQAAAAIAAAAIVA2n/MkEAAAAGMAAAAEAAAAYS5qcytLLFJIVLBVMLTmKqMREwBQSwMEFAAAAAAAAAAhULBNiOIEAAAABAAAAAUAAABiLmZ0bG9sZApQSwMEFAAAAAAAAAAhUMyLT9sFAAAABQAAAAUAAABjLnR4dGtlcHQKUEsBAhQDFAAAAAgAAAAhUDaf8yQQAAAAYwAAAAQAAAAAAAAAAAAAAIABAAAAAGEuanNQSwECFAMUAAAAAAAAACFQsE2I4gQAAAAEAAAABQAAAAAAAAAAAAAAgAEyAAAAYi5mdGxQSwECFAMUAAAAAAAAACFQzItP2wUAAAAFAAAABQAAAAAAAAAAAAAAgAFZAAAAYy50eHRQSwUGAAAAAAMAAwCYAAAAgQAAAAAA";
     const OPTIMIZED: &str = "5AAAAFBLAQIUAxQAAAAIAAAAIVA2n/MkEAAAAGMAAAAEAAAAAAAAAAAAAACAAbIAAABhLmpzUEsBAhQDFAAAAAAAAAAhULBNiOIEAAAABAAAAAUAAAAAAAAAAAAAAIAB5AAAAGIuZnRsUEsBAhQDFAAAAAAAAAAhUMyLT9sFAAAABQAAAAUAAAAAAAAAAAAAAIABCwEAAGMudHh0UEsFBgAAAAADAAMAmAAAAAQAAAAAAFBLAwQUAAAACAAAACFQNp/zJBAAAABjAAAABAAAAGEuanMrSyxSSFSwVTC05iqjERMAUEsDBBQAAAAAAAAAIVCwTYjiBAAAAAQAAAAFAAAAYi5mdGxvbGQKUEsDBBQAAAAAAAAAIVDMi0/bBQAAAAUAAAAFAAAAYy50eHRrZXB0Cg==";
 
-    fn strings(args: &[&str]) -> Vec<String> {
-        args.iter().map(|arg| arg.to_string()).collect()
+    /// A MAR archive with one entry that starts at byte 8.
+    fn mar(name: &str, length: u32) -> Vec<u8> {
+        let row = [
+            &8u32.to_be_bytes()[..],
+            &length.to_be_bytes(),
+            &[0, 0, 1, 0xA4],
+            name.as_bytes(),
+            &[0],
+        ]
+        .concat();
+        let size = (row.len() as u32).to_be_bytes();
+        [b"MAR1", &12u32.to_be_bytes()[..], b"blob", &size, &row].concat()
     }
 
     #[test]
-    fn a_repacked_jar_is_the_one_the_python_wrote() {
-        let replace = BTreeMap::from([("b.ftl".to_owned(), b"new words\n".to_vec())]);
-        for (jar, want) in [
+    fn package_files_are_rewritten_exactly_and_damaged_ones_are_refused() {
+        let words = BTreeMap::from([("b.ftl".to_owned(), b"new words\n".to_vec())]);
+        // A deflated entry too: its packed bytes are gzip's own, its payload is what counts.
+        let script = BTreeMap::from([("a.js".to_owned(), b"var b;\n".repeat(50))]);
+        for (label, jar, want) in [
             (
+                "plain",
                 PLAIN,
                 "23b7060d3dd826d625ace657baaaef4a41a6370e31af903a75a054d75885f53d",
             ),
             (
+                "optimized",
                 OPTIMIZED,
                 "90b11602046232a13a4858d97db341b45e64df7e39ddcea5845511c0aac5fd24",
             ),
         ] {
             let data = STANDARD.decode(jar).unwrap();
             let old = Jar::new(&data, "j").unwrap();
-            assert_eq!(old.payloads().unwrap()["a.js"], b"var a = 1;\n".repeat(9));
-            let new = old.repack(&replace).unwrap();
-            assert_eq!(sha256(&new), want);
-            old.check_repack(&new, &replace).unwrap();
-            // A deflated entry too: its packed bytes are gzip's own, its payload is what counts.
-            let script = BTreeMap::from([("a.js".to_owned(), b"var b;\n".repeat(50))]);
+            let script_was = b"var a = 1;\n".repeat(9);
+            assert_eq!(old.payloads().unwrap()["a.js"], script_was, "{label}");
+            let new = old.repack(&words).unwrap();
+            assert_eq!(sha256(&new), want, "{label}");
+            assert_eq!(old.check_repack(&new, &words), Ok(()), "{label}");
             let new = old.repack(&script).unwrap();
-            old.check_repack(&new, &script).unwrap();
-            assert!(old.check_repack(&new, &replace).is_err());
+            assert_eq!(old.check_repack(&new, &script), Ok(()), "{label}");
+            assert!(old.check_repack(&new, &words).is_err(), "{label}");
         }
-    }
-
-    #[test]
-    fn a_damaged_jar_is_refused_by_entry_name() {
         let mut data = STANDARD.decode(PLAIN).unwrap();
-        let at = data.windows(4).position(|w| w == b"kept").unwrap();
-        data[at] ^= 1;
-        let error = Jar::new(&data, "j").unwrap().payloads().unwrap_err();
-        assert_eq!(error, "j: c.txt fails its CRC/size check");
-        data[36] ^= 0x10;
-        let error = Jar::new(&data, "j").unwrap().payloads().unwrap_err();
-        assert_eq!(error, "j: a.js fails its CRC/size check");
-        assert!(Jar::new(&data[..100], "j").is_err());
+        let kept = data.windows(4).position(|w| w == b"kept").unwrap();
+        for (at, flip, name) in [(kept, 1, "c.txt"), (36, 0x10, "a.js")] {
+            data[at] ^= flip;
+            let error = Jar::new(&data, "j").unwrap().payloads().unwrap_err();
+            assert_eq!(error, format!("j: {name} fails its CRC/size check"));
+        }
+        assert!(Jar::new(&data[..100], "j").is_err(), "cut off");
         let mut ahead = STANDARD.decode(OPTIMIZED).unwrap();
         ahead[0] += 1;
-        assert!(Jar::new(&ahead, "j").is_err());
-    }
+        assert!(Jar::new(&ahead, "j").is_err(), "readahead length");
 
-    #[test]
-    fn icons_carry_the_pixels_the_python_made() {
         let image = Image {
             width: 7,
             height: 5,
@@ -2407,138 +2412,96 @@ mod tests {
         ];
         assert_eq!(image.resize(3, 3).pixels, small);
         let tall = image.resize(4, 9).pixels;
-        assert_eq!(
-            tall[..4],
-            [
-                [15, 0, 0, 51],
-                [73, 0, 0, 104],
-                [141, 0, 0, 160],
-                [203, 0, 0, 213]
-            ]
-        );
+        let top = [
+            [15, 0, 0, 51],
+            [73, 0, 0, 104],
+            [141, 0, 0, 160],
+            [203, 0, 0, 213],
+        ];
+        assert_eq!(tall[..4], top);
         assert_eq!(tall[35], [201, 244, 205, 243]);
-
         let mut png = image.encode().unwrap();
         assert_eq!(Image::decode(&png).unwrap().pixels, image.pixels);
         let last = png.len() - 20;
         png[last] ^= 1;
-        assert!(Image::decode(&png).is_err());
-    }
+        assert!(Image::decode(&png).is_err(), "damaged PNG");
 
-    #[test]
-    fn an_archive_entry_may_not_leave_the_app_folder() {
-        let archive = |name: &str, length: u32| {
-            let mut index = [
-                &8u32.to_be_bytes()[..],
-                &length.to_be_bytes(),
-                &[0, 0, 1, 0xA4],
-            ]
-            .concat();
-            index.extend(name.bytes().chain([0]));
-            let size = index.len() as u32;
-            [
-                b"MAR1",
-                &12u32.to_be_bytes()[..],
-                b"blob",
-                &size.to_be_bytes(),
-                &index,
-            ]
-            .concat()
-        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p.mar");
         let read = |data: Vec<u8>| {
             fs::write(&path, data).unwrap();
             mar_entries(&path)
         };
-        let good = read(archive("browser/omni.ja", 4)).unwrap();
+        let good = read(mar("browser/omni.ja", 4)).unwrap();
         assert_eq!(good["browser/omni.ja"], (8, 4));
+        let mut refused = vec![
+            (
+                mar("x", 5),
+                ": MAR entry x lies outside the archive".to_owned(),
+            ),
+            (b"MAR1".to_vec(), " is not a MAR archive".to_owned()),
+        ];
         for name in ["../x", "/x", "a//x", "C:x", "a\\x", ""] {
-            assert!(read(archive(name, 4))
-                .unwrap_err()
-                .contains("unsafe MAR entry name"));
+            refused.push((mar(name, 4), format!(": unsafe MAR entry name {name:?}")));
         }
-        assert!(read(archive("x", 5))
-            .unwrap_err()
-            .ends_with("lies outside the archive"));
-        assert!(read(b"MAR1".to_vec())
-            .unwrap_err()
-            .ends_with("is not a MAR archive"));
-    }
+        for (data, why) in refused {
+            assert_eq!(read(data), Err(format!("{}{why}", path.display())));
+        }
 
-    #[test]
-    fn only_a_plain_https_url_is_a_home_page() {
-        for good in [
-            "https://portal.example.ts.net/",
-            "HTTPS://h:8443/a?b#c",
-            "https://[::1]/",
-        ] {
-            assert!(is_home(good), "{good}");
-        }
-        for bad in [
-            "http://localhost:8700/",
-            "https://",
-            "https:/x",
-            "https://user:word@h/",
-            "https://h/\"",
-            "https://h/a b",
-            "https://[::1/",
-            "https://a\u{ff0f}b/",
-            "https://a\u{ff20}b/",
-        ] {
-            assert!(!is_home(bad), "{bad}");
-        }
-        let filled = fill_form(
-            "https://{label}.{{{suffix}}}/",
-            &[("label", "p"), ("suffix", "s")],
-        );
-        assert_eq!(filled.unwrap(), "https://p.{s}/");
-        assert!(fill_form("{other}", &[("label", "p")]).is_err());
-    }
-
-    #[test]
-    fn a_repeated_or_stray_ini_line_is_refused() {
         let ini = parse_ini(b"; note\n[App]\nName = A=B\n\n[XRE]\n", "f").unwrap();
         assert_eq!(ini_get(&ini, "App", "Name"), Some("A=B"));
-        assert_eq!(
-            ini_text(&["note"], &ini),
-            b"; note\n[App]\nName=A=B\n\n[XRE]\n"
-        );
-        assert_eq!(
-            parse_ini(b"[A]\nx=1\nx=2\n", "f").unwrap_err(),
-            "f:3: key x repeats"
-        );
-        assert_eq!(
-            parse_ini(b"[A]\n[A]\n", "f").unwrap_err(),
-            "f:2: section [A] repeats"
-        );
-        assert!(parse_ini(b"x=1\n", "f").is_err());
+        let text = ini_text(&["note"], &ini);
+        assert_eq!(text, b"; note\n[App]\nName=A=B\n\n[XRE]\n");
+        for (text, error) in [
+            ("[A]\nx=1\nx=2\n", "f:3: key x repeats"),
+            ("[A]\n[A]\n", "f:2: section [A] repeats"),
+            ("x=1\n", "f:1: \"x=1\" is not a key=value line of a section"),
+        ] {
+            assert_eq!(parse_ini(text.as_bytes(), "f").unwrap_err(), error);
+        }
     }
 
     #[test]
-    fn arguments_and_a_foreign_root_fail_as_before() {
+    fn only_https_home_pages_and_known_arguments_are_taken() {
+        for (url, taken) in [
+            ("https://portal.example.ts.net/", true),
+            ("HTTPS://h:8443/a?b#c", true),
+            ("https://[::1]/", true),
+            ("http://localhost:8700/", false),
+            ("https://", false),
+            ("https:/x", false),
+            ("https://user:word@h/", false),
+            ("https://h/\"", false),
+            ("https://h/a b", false),
+            ("https://[::1/", false),
+            ("https://a\u{ff0f}b/", false),
+            ("https://a\u{ff20}b/", false),
+        ] {
+            assert_eq!(is_home(url), taken, "{url}");
+        }
+        let fill = |form| fill_form(form, &[("label", "p"), ("suffix", "s")]);
+        let filled = fill("https://{label}.{{{suffix}}}/");
+        assert_eq!(filled.unwrap(), "https://p.{s}/");
+        assert!(fill("{other}").is_err());
+
+        let words = |line: &str| -> Vec<String> { line.split(' ').map(str::to_owned).collect() };
+        let empty = tempfile::tempdir().unwrap();
+        let foreign = format!("verify --dir x --root {}", empty.path().display());
         assert_eq!(main(&[]), 2);
-        assert_eq!(main(&strings(&["build"])), 2);
-        assert_eq!(main(&strings(&["verify", "--dir", "x", "--out", "y"])), 2);
-        let both = [
-            "--out",
-            "x",
-            "--home-url",
-            "https://h/",
-            "--allow-local-home",
-        ];
-        assert!(parse_args(true, &strings(&both)).is_err());
-        let args = parse_args(true, &strings(&["--ou=d", "--allow", "--root", "r"]));
+        for (line, code) in [
+            ("build", 2),
+            ("verify --dir x --out y", 2),
+            (foreign.as_str(), 1),
+        ] {
+            assert_eq!(main(&words(line)), code, "{line}");
+        }
+        let both = "--out x --home-url https://h/ --allow-local-home";
+        assert!(parse_args(true, &words(both)).is_err());
+        let args = parse_args(true, &words("--ou=d --allow --root r"));
         let args = args.unwrap().unwrap();
         assert_eq!(
             (args.dir.as_str(), args.root.as_str(), args.allow_local_home),
             ("d", "r", true)
-        );
-        let empty = tempfile::tempdir().unwrap();
-        let root = empty.path().to_string_lossy();
-        assert_eq!(
-            main(&strings(&["verify", "--dir", "x", "--root", &root])),
-            1
         );
     }
 }

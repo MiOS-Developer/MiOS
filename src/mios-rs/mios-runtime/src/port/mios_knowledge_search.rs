@@ -661,12 +661,18 @@ mod tests {
 
     #[test]
     fn arguments_read_as_the_python_read_them() {
-        let args = parsed(&["--js", "-q w", "--top=2", "--collection", "MiOS Docs"]).unwrap();
-        assert!(args.json);
-        assert_eq!((args.query.as_str(), args.top_k), ("-q w", 2));
-        assert_eq!(args.collection, "MiOS Docs");
-        assert_eq!(parsed(&["-5", "--top-k", "-1"]).unwrap().top_k, -1);
-        assert_eq!(parsed(&["--", "-q"]).unwrap().query, "-q");
+        for (argv, expected) in [
+            (
+                &["--js", "-q w", "--top=2", "--collection", "MiOS Docs"][..],
+                ("-q w", "MiOS Docs", 2, true),
+            ),
+            (&["-5", "--top-k", "-1"], ("-5", "", -1, false)),
+            (&["--", "-q"], ("-q", "", 5, false)),
+        ] {
+            let args = parsed(argv).unwrap();
+            let read = (&*args.query, &*args.collection, args.top_k, args.json);
+            assert_eq!(read, expected, "{argv:?}");
+        }
         for (argv, why) in [
             (&["--json"][..], "query is required (or --list-collections)"),
             (&["-1e5", "q"], "unrecognized arguments: -1e5"),
@@ -688,17 +694,29 @@ mod tests {
                 "argument --json: ignored explicit argument '1'",
             ),
         ] {
-            assert_eq!(parsed(argv).err().as_deref(), Some(why));
+            assert_eq!(parsed(argv).err().as_deref(), Some(why), "{argv:?}");
         }
     }
 
-    /// Runs `ask` against a web UI that gives `replies` in order; returns the requests too.
-    fn with_ui<T>(replies: &[(u16, &str)], ask: impl FnOnce(&str) -> T) -> (T, Vec<String>) {
+    #[test]
+    fn a_search_ranks_the_chunks_and_reports_a_refused_or_unreadable_reply() {
+        let known = r#"{"items":[{"id":"c1","name":"MiOS Dócs","description":null},{"id":""},7]}"#;
+        let found = r#"{"documents":[["  a\nb ","third","no meta"]],
+            "metadatas":[[{"source":"s.md"},{"source":"","file_id":"f"}]],"distances":[[0.1234567,1]]}"#;
+        let long = "é".repeat(500);
+        let replies: [(u16, &str); 5] = [
+            (200, known),
+            (200, found),
+            (500, long.as_str()),
+            (200, "<html>"),
+            (200, "[1]"),
+        ];
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
-        std::thread::scope(|scope| {
+        let args = parsed(&["hello", "--threshold", "0.25"]).unwrap();
+        let (reply, failed, sent) = std::thread::scope(|scope| {
             let ui = scope.spawn(|| {
-                let serve = |(status, body): &(u16, &str)| {
+                replies.map(|(status, body)| {
                     let wait = Duration::from_secs(5);
                     let mut request = server.recv_timeout(wait).unwrap().unwrap();
                     let mut sent = String::new();
@@ -709,31 +727,22 @@ mod tests {
                         .find(|h| h.field.equiv("Authorization"));
                     let bearer = bearer.map_or("", |h| h.value.as_str());
                     let seen = format!("{} {} {bearer} {sent}", request.method(), request.url());
-                    let reply = tiny_http::Response::from_string(*body);
-                    request.respond(reply.with_status_code(*status)).unwrap();
+                    let reply = tiny_http::Response::from_string(body);
+                    request.respond(reply.with_status_code(status)).unwrap();
                     seen
-                };
-                replies.iter().map(serve).collect()
+                })
             });
-            (ask(&url), ui.join().unwrap())
-        })
-    }
-
-    #[test]
-    fn a_search_names_the_collections_and_ranks_the_chunks() {
-        let known = r#"{"items":[{"id":"c1","name":"MiOS Dócs","description":null},{"id":""},7]}"#;
-        let found = r#"{"documents":[["  a\nb ","third","no meta"]],
-            "metadatas":[[{"source":"s.md"},{"source":"","file_id":"f"}]],"distances":[[0.1234567,1]]}"#;
-        let args = parsed(&["hello", "--threshold", "0.25"]).unwrap();
-        let (reply, sent) = with_ui(&[(200, known), (200, found)], |url| {
-            let known = collections(url, "/nonexistent", Some("tok"));
+            let known = collections(&url, "/nonexistent", Some("tok"));
             assert_eq!(listing(&known, false), "  c1  MiOS Dócs");
             assert_eq!(resolve(&known, "mios dÓcs"), "c1");
             assert_eq!(resolve(&known, "other"), "other");
-            query(url, "tok", &[text("c1")], &args).unwrap()
+            let ask = || query(&url, "tok", &[text("c1")], &args);
+            let reply = ask().unwrap();
+            let failed = [ask(), ask(), ask()].map(Result::unwrap_err);
+            (reply, failed, ui.join().unwrap())
         });
         assert_eq!(
-            sent,
+            sent[..2],
             [
                 "GET /api/v1/knowledge/ Bearer tok ",
                 r#"POST /api/v1/retrieval/query/collection Bearer tok {"collection_names": ["c1"], "query": "hello", "k": 5, "r": 0.25}"#
@@ -749,16 +758,6 @@ mod tests {
             readable(&args, &hits(&reply, 1)),
             "query: hello\ncollection: (all)\nhits: 1\n\n  1. [0.877] s.md\n     a\n     b\n"
         );
-    }
-
-    #[test]
-    fn a_refused_or_unreadable_search_is_an_error() {
-        let long = "é".repeat(500);
-        let replies = [(500, long.as_str()), (200, "<html>"), (200, "[1]")];
-        let args = parsed(&["q"]).unwrap();
-        let (failed, _) = with_ui(&replies, |url| {
-            replies.map(|_| query(url, "tok", &[], &args).unwrap_err())
-        });
         assert_eq!(failed[0], (text("http 500"), "é".repeat(400)));
         assert!(plain(&failed[1].0).starts_with("Expecting value"));
         assert!(plain(&failed[2].0).contains("object"));

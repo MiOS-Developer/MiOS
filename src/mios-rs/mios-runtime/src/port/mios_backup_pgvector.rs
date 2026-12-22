@@ -575,28 +575,19 @@ fn allowed_by(roles: &toml::Table, role: &str, statements: &str) -> Vec<String> 
 mod tests {
     use super::*;
 
-    fn backup() -> Backup {
-        Backup {
+    #[test]
+    fn snapshots_are_written_packed_and_purged() {
+        let root = tempfile::tempdir().unwrap();
+        let mut backup = Backup {
             db: "mios".into(),
             host: "localhost".into(),
             port: 8600,
             user: "mios".into(),
             container: "mios-pgvector".into(),
-            output_dir: String::new(),
+            output_dir: root.path().join("a/b").to_string_lossy().into_owned(),
             retention_days: 7,
             mock: true,
-        }
-    }
-
-    fn strings(args: &[&str]) -> Vec<String> {
-        args.iter().map(|arg| (*arg).to_owned()).collect()
-    }
-
-    #[test]
-    fn a_snapshot_is_written_and_only_old_ones_are_purged() {
-        let root = tempfile::tempdir().unwrap();
-        let mut backup = backup();
-        backup.output_dir = root.path().join("a/b").to_string_lossy().into_owned();
+        };
         let target = backup.write_snapshot().unwrap();
         let name = target.file_name().unwrap().to_str().unwrap();
         assert!(regex::Regex::new(r"^mios_backup_\d{8}_\d{6}Z\.sql\.zst$")
@@ -616,51 +607,47 @@ mod tests {
         assert!(purge("/no/such", 7).is_err());
         backup.output_dir.clear();
         assert!(backup.write_snapshot().is_err());
-    }
 
-    #[test]
-    fn a_failure_on_either_side_of_the_pipe_is_an_error() {
-        let result = |dump: &str, zstd: &str| {
-            let sh = |script: &str| {
-                let mut command = Command::new("sh");
-                command.args(["-c", script]);
-                command
-            };
-            pack(sh(dump), sh(zstd)).map_err(|e| e.to_string())
+        let sh = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            command
         };
         let much = "head -c 300000 /dev/zero";
-        assert_eq!(result(&format!("{much} >&2; {much}"), "cat"), Ok(()));
-        assert_eq!(
-            result("echo no >&2; exit 1", "cat").unwrap_err(),
-            "pg_dump failed: no\n"
-        );
-        assert_eq!(
-            result(much, "echo full >&2; exit 1").unwrap_err(),
-            "zstd compression failed: full\n"
-        );
-        let no_such = pack(Command::new("yes"), Command::new("/no/such"));
-        assert!(no_such.is_err());
-    }
-
-    #[test]
-    fn the_options_are_read_as_before() {
-        let mut found = backup();
-        let args = ["--db=x", "--port", "5", "--retention-days", "-1", "--mock"];
-        found.parse(&strings(&args)).unwrap();
-        assert_eq!(
-            (found.db.as_str(), found.port, found.retention_days),
-            ("x", 5, -1)
-        );
-        for (args, message) in [
+        for (dump, zstd, want) in [
+            (&format!("{much} >&2; {much}")[..], "cat", Ok(())),
             (
-                &["--port", "abc"][..],
-                "argument --port: invalid int value: 'abc'",
+                "echo no >&2; exit 1",
+                "cat",
+                Err("pg_dump failed: no\n".to_owned()),
             ),
-            (&["--db"], "argument --db: expected one argument"),
-            (&["--db", "--mock"], "argument --db: expected one argument"),
-            (&["--nope"], "unrecognized arguments: --nope"),
+            (
+                much,
+                "echo full >&2; exit 1",
+                Err("zstd compression failed: full\n".to_owned()),
+            ),
         ] {
-            assert_eq!(backup().parse(&strings(args)).unwrap_err(), message);
+            let done = pack(sh(dump), sh(zstd)).map_err(|e| e.to_string());
+            assert_eq!(done, want, "{dump} | {zstd}");
+        }
+        assert!(pack(Command::new("yes"), Command::new("/no/such")).is_err());
+
+        let mut parse = |line: &str| {
+            let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            let done = backup.parse(&args);
+            done.map(|()| (backup.db.clone(), backup.port, backup.retention_days))
+        };
+        assert_eq!(
+            parse("--db=x --port 5 --retention-days -1 --mock"),
+            Ok(("x".to_owned(), 5, -1))
+        );
+        for (line, message) in [
+            ("--port abc", "argument --port: invalid int value: 'abc'"),
+            ("--db", "argument --db: expected one argument"),
+            ("--db --mock", "argument --db: expected one argument"),
+            ("--nope", "unrecognized arguments: --nope"),
+        ] {
+            assert_eq!(parse(line).unwrap_err(), message, "{line}");
         }
     }
 
@@ -680,40 +667,7 @@ mod tests {
         m_b = { account = "no-such-account", services = ["a.service", "b.service"], in = ["m_z"], with = "BYPASSRLS" }
         m_a = { account = "operator", in = ["m_z"] }
     "#;
-
-    fn made(view: &str) -> (Outcome<(u32, u32)>, impl Fn(&str) -> String) {
-        let root = tempfile::tempdir().unwrap();
-        let done = write_files(&view.parse::<toml::Table>().unwrap().into(), root.path());
-        let read = move |name: &str| {
-            let path = root.path().join(name);
-            let mode = fs::metadata(&path).unwrap().mode();
-            assert!(name != "first.env" || mode & 0o777 == 0o600, "{mode:o}");
-            fs::read_to_string(path).unwrap()
-        };
-        (done, read)
-    }
-
-    #[test]
-    fn the_files_are_those_python_makes() {
-        let (done, read) = made(VIEW);
-        assert_eq!(done.unwrap(), (0, 0));
-        assert_eq!(
-            read("pg_hba.conf"),
-            "local  all  all  peer  map=mios\nhost all all ::1/128 trust\n"
-        );
-        assert_eq!(
-            read("pg_ident.conf"),
-            "mios  root  all\nmios  root  all\nmios  root  mios\nmios  no-such-account  m_b\nmios  daemon  m_a\n"
-        );
-        assert_eq!(
-            read("logins"),
-            "no-such-account a.service m_b\nno-such-account b.service m_b\n"
-        );
-        let people = read("passwd");
-        assert!(people.starts_with("root:x:0:0::/:/usr/sbin/nologin\ndaemon:x:"));
-        assert_eq!(people.lines().count(), 2);
-        let sql = read("roles.sql");
-        let tables = "\\set ON_ERROR_STOP on
+    const TABLES: &str = "\\set ON_ERROR_STOP on
 BEGIN;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 CREATE TEMP TABLE login (role text, may text, rows text) ON COMMIT DROP;
@@ -731,30 +685,83 @@ INSERT INTO rights VALUES
   ('m_z', 'SELECT, INSERT', 't2'),
   ('m_z', 'SELECT (id, name)', 'account');
 SELECT format('CREATE ROLE %I', role)";
-        assert!(sql.starts_with(tables), "{sql}");
+
+    #[test]
+    fn sign_in_files_give_each_role_its_rights() {
+        let made = |from: &str, to: &str| {
+            let root = tempfile::tempdir().unwrap();
+            let view = VIEW.replace(from, to).parse::<toml::Table>().unwrap();
+            (write_files(&view.into(), root.path()), root)
+        };
+        let read = |root: &tempfile::TempDir, name: &str| {
+            fs::read_to_string(root.path().join(name)).unwrap()
+        };
+        let (done, open) = made("", "");
+        assert_eq!(done.unwrap(), (0, 0));
+        let (_, closed) = made("closed = false", "closed = true");
+        for (label, root, name, want) in [
+            (
+                "open",
+                &open,
+                "pg_hba.conf",
+                "local  all  all  peer  map=mios\nhost all all ::1/128 trust\n",
+            ),
+            (
+                "open",
+                &open,
+                "pg_ident.conf",
+                "mios  root  all\nmios  root  all\nmios  root  mios\nmios  no-such-account  m_b\nmios  daemon  m_a\n",
+            ),
+            (
+                "open",
+                &open,
+                "logins",
+                "no-such-account a.service m_b\nno-such-account b.service m_b\n",
+            ),
+            (
+                "closed",
+                &closed,
+                "pg_hba.conf",
+                "local  all  all  peer  map=mios\n",
+            ),
+            (
+                "closed",
+                &closed,
+                "logins",
+                "root * mios\nno-such-account a.service m_b\nno-such-account b.service m_b\ndaemon * m_a\n",
+            ),
+        ] {
+            assert_eq!(read(root, name), want, "{label} {name}");
+        }
+        let people = read(&open, "passwd");
+        assert!(people.starts_with("root:x:0:0::/:/usr/sbin/nologin\ndaemon:x:"));
+        assert_eq!(people.lines().count(), 2);
+        let sql = read(&open, "roles.sql");
+        assert!(sql.starts_with(TABLES), "{sql}");
         assert!(sql.ends_with("\\gexec\nCOMMIT;\n\n"), "{sql}");
-        let secret = read("first.env");
+        let sql = read(&closed, "roles.sql");
+        assert!(sql.ends_with("COMMIT;\nALTER ROLE \"mios\" PASSWORD NULL;\n\n"));
+        let secret = read(&open, "first.env");
         assert_eq!(secret.len(), "POSTGRES_PASSWORD=".len() + 43 + 1);
-        assert_ne!(secret, made(VIEW).1("first.env"));
-    }
+        let (_, again) = made("", "");
+        assert_ne!(secret, read(&again, "first.env"), "the same settings");
+        let mode = fs::metadata(open.path().join("first.env")).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
 
-    #[test]
-    fn closed_leaves_no_way_in_without_proof() {
-        let (_, read) = made(&VIEW.replace("closed = false", "closed = true"));
-        assert_eq!(read("pg_hba.conf"), "local  all  all  peer  map=mios\n");
-        assert_eq!(
-            read("logins"),
-            "root * mios\nno-such-account a.service m_b\nno-such-account b.service m_b\ndaemon * m_a\n"
-        );
-        assert!(read("roles.sql").ends_with("COMMIT;\nALTER ROLE \"mios\" PASSWORD NULL;\n\n"));
-    }
+        let server = r#"services.pgvector.user = "root""#;
+        let (done, root) = made(server, &server.replace("root", "no-such-server"));
+        assert!(done.unwrap_err().to_string().contains("no-such-server"));
+        assert!(read(&root, "passwd").starts_with("root:x:0:0:"));
+        let (done, root) = made("closed = false", "closed = 'no'");
+        assert!(done.is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 
-    #[test]
-    fn a_right_that_is_missing_is_found() {
-        let read = "SELECT data FROM sys_env; SELECT 1 FROM no_table";
-        assert_eq!(allowed("mios_sys_env", read), ["SELECT sys_env"]);
+        // The check that other modules' tests make of their own statements.
+        let used = "SELECT data FROM sys_env; SELECT 1 FROM no_table";
+        assert_eq!(allowed("mios_sys_env", used), ["SELECT sys_env"]);
         for refused in ["DELETE FROM sys_env", "SELECT name FROM account"] {
-            assert!(std::panic::catch_unwind(|| allowed("mios_sys_env", refused)).is_err());
+            let found = std::panic::catch_unwind(|| allowed("mios_sys_env", refused));
+            assert!(found.is_err(), "{refused}");
         }
         let delete = "DELETE FROM sys_env WHERE name = $1";
         let given = |verbs: &str| {
@@ -766,19 +773,5 @@ SELECT format('CREATE ROLE %I', role)";
             given("SELECT, DELETE").unwrap(),
             ["DELETE sys_env", "SELECT sys_env"]
         );
-    }
-
-    #[test]
-    fn a_missing_server_account_or_setting_is_an_error() {
-        let server = r#"services.pgvector.user = "root""#;
-        let (done, read) = made(&VIEW.replace(server, &server.replace("root", "no-such-server")));
-        assert!(done.unwrap_err().to_string().contains("no-such-server"));
-        assert!(read("passwd").starts_with("root:x:0:0:"));
-
-        let root = tempfile::tempdir().unwrap();
-        let broken = VIEW.replace("closed = false", "closed = 'no'");
-        let view = broken.parse::<toml::Table>().unwrap().into();
-        assert!(write_files(&view, root.path()).is_err());
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 }

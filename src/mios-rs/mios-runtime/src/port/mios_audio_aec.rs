@@ -569,6 +569,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    const NAME: &str = "r.x:5000/v:l";
     const GOOD: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn script(path: &Path, text: &str) {
@@ -576,147 +577,81 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// The podman calls made for a one-image fleet, and whether the sentinel was written.
-    fn provisioned(pin: bool, recorded: &str, pulled: &str) -> (Vec<String>, bool) {
+    #[test]
+    fn bound_images_are_pulled_verified_and_recorded() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str| dir.path().join(name);
+        let (tsv, sentinel) = (file("tsv"), file("state/done"));
         script(
             &file("podman"),
             &format!(
                 "#!/bin/sh\ncd {}\necho \"$@\" >> log\ncase \"$1 $2\" in\n\
-                 'image exists') [ -e present ] ;;\n'image inspect') echo {pulled} ;;\n\
+                 'image exists') [ -e present ] ;;\n'image inspect') cat pulled ;;\n\
                  pull*) : > present ;;\nesac\n",
                 dir.path().display()
             ),
         );
-        fs::write(
-            file("tsv"),
-            format!("image\tdigest\nr.x:5000/v:l\t{recorded}\n"),
-        )
-        .unwrap();
-        let cfg = toml::from_str(&format!(
-            "ai.firstboot_bound_images = [{{image = \"r.x:5000/v:l\"}}]\n\
-             security.sigstore.firstboot_digest_pin = {pin}"
-        ))
-        .unwrap();
-        let sentinel = file("state/done");
-        let podman = file("podman").display().to_string();
-        provision(&cfg, &podman, &file("tsv"), &file("no-policy"), &sentinel).unwrap();
-        let log = fs::read_to_string(file("log")).unwrap();
-        (log.lines().map(str::to_owned).collect(), sentinel.exists())
-    }
-
-    #[test]
-    fn a_pinned_image_is_pulled_by_digest_verified_and_tagged() {
-        let reference = format!("r.x:5000/v@{GOOD}");
-        let (log, done) = provisioned(true, GOOD, GOOD);
-        assert_eq!(
-            log,
-            [
-                "image exists r.x:5000/v:l".to_owned(),
-                format!("pull {reference}"),
-                format!("image inspect {reference} --format {{{{.Digest}}}}"),
-                format!("tag {reference} r.x:5000/v:l"),
-            ]
-        );
-        assert!(done);
-        let (log, done) = provisioned(true, GOOD, "sha256:other");
-        assert_eq!(log[3..], [format!("rmi --force {reference}")]);
-        assert!(!done);
-    }
-
-    #[test]
-    fn an_unpinned_or_unrecorded_image_is_pulled_by_tag() {
-        for (pin, recorded) in [(false, GOOD), (true, "local")] {
-            let (log, done) = provisioned(pin, recorded, "");
-            assert_eq!(log[1], "pull r.x:5000/v:l");
-            assert!(done);
-        }
-    }
-
-    #[test]
-    fn incomplete_provisioning_never_writes_the_sentinel() {
-        let dir = tempfile::tempdir().unwrap();
-        let (tsv, sentinel) = (dir.path().join("tsv"), dir.path().join("done"));
-        let run = |text: &str| {
-            let cfg = toml::from_str(text).unwrap();
-            let podman = dir.path().join("absent").display().to_string();
-            let done = provision(&cfg, &podman, &tsv, &tsv, &sentinel);
-            assert_eq!(sentinel.exists(), text == "ai.firstboot_bound_images = []");
-            done.map_err(|error| error.to_string())
+        // The error, and whether the sentinel was written.
+        let run = |podman: &str, config: &str| {
+            for made in ["log", "present", "state/done"] {
+                let _ = fs::remove_file(file(made));
+            }
+            let config = toml::from_str(config).unwrap();
+            let podman = file(podman).display().to_string();
+            let done = provision(&config, &podman, &tsv, &file("no-policy"), &sentinel);
+            (done.err().map(|e| e.to_string()), sentinel.exists())
         };
-        assert_eq!(run("x = 1").unwrap_err(), "[ai] must be a table");
-        assert_eq!(
-            run("ai.firstboot_pulls = 'x'").unwrap_err(),
-            "[ai].firstboot_pulls must be a boolean"
-        );
-        run("ai.firstboot_pulls = false").unwrap();
-        run("ai.firstboot_bound_images = [{}, {image = '-x'}, {image = 'r/a:1'}]").unwrap();
+
+        let reference = format!("r.x:5000/v@{GOOD}");
+        let by_digest = |last: &str| {
+            format!(
+                "image exists {NAME}\npull {reference}\n\
+                 image inspect {reference} --format {{{{.Digest}}}}\n{last}\n"
+            )
+        };
+        let verified = by_digest(&format!("tag {reference} {NAME}"));
+        let mismatch = by_digest(&format!("rmi --force {reference}"));
+        let by_tag = format!("image exists {NAME}\npull {NAME}\nimage exists {NAME}\n");
+        for (label, pin, recorded, pulled, calls, written) in [
+            ("verified", true, GOOD, GOOD, &verified, true),
+            ("mismatch", true, GOOD, "sha256:other", &mismatch, false),
+            ("unpinned", false, GOOD, "", &by_tag, true),
+            ("unrecorded", true, "local", "", &by_tag, true),
+        ] {
+            fs::write(&tsv, format!("image\tdigest\n{NAME}\t{recorded}\n")).unwrap();
+            fs::write(file("pulled"), pulled).unwrap();
+            let config = format!(
+                "ai.firstboot_bound_images = [{{image = \"{NAME}\"}}]\n\
+                 security.sigstore.firstboot_digest_pin = {pin}"
+            );
+            assert_eq!(run("podman", &config), (None, written), "{label}");
+            assert_eq!(&fs::read_to_string(file("log")).unwrap(), calls, "{label}");
+        }
+
+        for (config, error, written) in [
+            ("x = 1", Some("[ai] must be a table"), false),
+            (
+                "ai.firstboot_pulls = 'x'",
+                Some("[ai].firstboot_pulls must be a boolean"),
+                false,
+            ),
+            ("ai.firstboot_pulls = false", None, false),
+            (
+                "ai.firstboot_bound_images = [{}, {image = '-x'}, {image = 'r/a:1'}]",
+                None,
+                false,
+            ),
+            ("ai.firstboot_bound_images = []", None, true),
+        ] {
+            let expected = (error.map(str::to_owned), written);
+            assert_eq!(run("absent", config), expected, "{config}");
+        }
         fs::write(&tsv, b"\xff").unwrap();
         assert!(recorded_digest(&tsv, "r/a:1").is_err());
-        run("ai.firstboot_bound_images = []").unwrap();
     }
 
     #[test]
-    fn a_missing_tool_names_its_package_and_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let toml = dir.path().join("mios.toml");
-        fs::write(
-            &toml,
-            "[build.selfhost]\npackage_key = 'p.k.pkgs'\n[build.selfhost.tools]\n\
-             zzz = 'zz-rpm'\nhere = 'x'\naaa = 'aa-rpm'\n[p.k]\npkgs = ['zz-rpm']\n",
-        )
-        .unwrap();
-        script(&dir.path().join("here"), "");
-        fs::write(dir.path().join("aaa"), "not executable").unwrap();
-        assert_eq!(
-            missing_tools(&toml, &[dir.path().into()]).unwrap(),
-            [
-                "missing build dependency: aaa (package aa-rpm); SSOT key p.k.pkgs -- absent from that list: add it",
-                "missing build dependency: zzz (package zz-rpm); SSOT key p.k.pkgs -- listed but not installed in this image",
-            ]
-        );
-        assert!(missing_tools(&dir.path().join("none"), &[]).is_err());
-        for (text, fails) in [
-            ("a = 1", false),
-            ("build.selfhost = 'x'", true),
-            ("build.selfhost.tools = 'x'", true),
-            ("build.selfhost.package_key = 3", true),
-            ("build.selfhost.package_key = 'x'", true),
-        ] {
-            fs::write(&toml, text).unwrap();
-            assert_eq!(missing_tools(&toml, &[]).is_err(), fails, "{text}");
-        }
-    }
-
-    #[test]
-    fn journal_records_lose_escapes_and_secrets() {
-        let mut redactor = Redactor::new().unwrap();
-        let mut lines = |message: &str| {
-            let raw =
-                format!(r#"{{"__REALTIME_TIMESTAMP":"1700000000999999","MESSAGE":{message}}}"#);
-            let text = redactor.record(raw.as_bytes()).unwrap();
-            text.lines().map(|l| l[10..].to_owned()).collect::<Vec<_>>()
-        };
-        let hidden = "[sensitive line redacted]";
-        assert_eq!(
-            lines(r#""\u001b[31mCompiling\u001b[0m é\nTOKEN=hidden\nAuthorization: Bearer abc""#),
-            ["Compiling é", hidden, hidden]
-        );
-        assert_eq!(lines("[104,105,255,10,45]"), ["hi\u{fffd}", "-"]);
-        for text in ["git https://user:pw@host", "token²=abc", "apİ_key: abc"] {
-            assert_eq!(lines(&format!("\"{text}\"")), [hidden]);
-        }
-        assert_eq!(lines(r#""-----BEGIN RSA PRIVATE KEY-----""#), [hidden]);
-        assert_eq!(
-            lines(r#""raw\n-----END RSA PRIVATE KEY-----\nok""#),
-            [hidden, hidden, "ok"]
-        );
-        assert!(redactor.record(b"{}").is_err());
-    }
-
-    #[test]
-    fn a_saved_log_is_private_and_replaces_only_on_data() {
+    fn build_journals_are_private_and_redacted_and_missing_tools_named() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("u.log");
         save(dir.path(), "u", |out| out(b"old\n")).unwrap();
@@ -726,7 +661,64 @@ mod tests {
         assert_eq!(fs::read(&log).unwrap(), b"a\nb");
         assert_eq!(fs::metadata(&log).unwrap().mode() & 0o777, 0o600);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert!(!is_build_unit("mios-ps5-abcdef0-1234567890.service.x"));
-        assert!(!is_build_unit("../mios-ps5-abcdef0-1234567890.service"));
+        for unit in [
+            "mios-ps5-abcdef0-1234567890.service.x",
+            "../mios-ps5-abcdef0-1234567890.service",
+        ] {
+            assert!(!is_build_unit(unit), "{unit}");
+        }
+
+        let mut redactor = Redactor::new().unwrap();
+        let hidden = "[sensitive line redacted]";
+        // In order: the key that one record opens is closed by the next.
+        for (message, expected) in [
+            (
+                r#""\u001b[31mCompiling\u001b[0m é\nTOKEN=hidden\nAuthorization: Bearer abc""#,
+                &["Compiling é", hidden, hidden][..],
+            ),
+            ("[104,105,255,10,45]", &["hi\u{fffd}", "-"]),
+            (r#""git https://user:pw@host""#, &[hidden]),
+            (r#""token²=abc""#, &[hidden]),
+            (r#""apİ_key: abc""#, &[hidden]),
+            (r#""-----BEGIN RSA PRIVATE KEY-----""#, &[hidden]),
+            (
+                r#""raw\n-----END RSA PRIVATE KEY-----\nok""#,
+                &[hidden, hidden, "ok"],
+            ),
+        ] {
+            let raw =
+                format!(r#"{{"__REALTIME_TIMESTAMP":"1700000000999999","MESSAGE":{message}}}"#);
+            let text = redactor.record(raw.as_bytes()).unwrap();
+            let lines: Vec<_> = text.lines().map(|line| &line[10..]).collect();
+            assert_eq!(lines, expected, "{message}");
+        }
+        assert!(redactor.record(b"{}").is_err());
+
+        let toml = dir.path().join("mios.toml");
+        script(&dir.path().join("here"), "");
+        fs::write(dir.path().join("aaa"), "not executable").unwrap();
+        let missing = || {
+            let found = missing_tools(&toml, &[dir.path().into()]).ok()?;
+            Some(found.join("\n"))
+        };
+        assert_eq!(missing(), None, "no such file");
+        for (text, expected) in [
+            (
+                "[build.selfhost]\npackage_key = 'p.k.pkgs'\n[build.selfhost.tools]\n\
+                 zzz = 'zz-rpm'\nhere = 'x'\naaa = 'aa-rpm'\n[p.k]\npkgs = ['zz-rpm']\n",
+                Some(
+                    "missing build dependency: aaa (package aa-rpm); SSOT key p.k.pkgs -- absent from that list: add it\n\
+                     missing build dependency: zzz (package zz-rpm); SSOT key p.k.pkgs -- listed but not installed in this image",
+                ),
+            ),
+            ("a = 1", Some("")),
+            ("build.selfhost = 'x'", None),
+            ("build.selfhost.tools = 'x'", None),
+            ("build.selfhost.package_key = 3", None),
+            ("build.selfhost.package_key = 'x'", None),
+        ] {
+            fs::write(&toml, text).unwrap();
+            assert_eq!(missing().as_deref(), expected, "{text}");
+        }
     }
 }

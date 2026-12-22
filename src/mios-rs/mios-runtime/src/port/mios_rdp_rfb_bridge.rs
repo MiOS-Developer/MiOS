@@ -3160,261 +3160,100 @@ mod tests {
     use super::*;
 
     const VOUT: &str = "HEADLESS-MIOS-RDP";
+    /// The header of a FramebufferUpdate with two rects.
+    const TWO_RECTS: &[u8] = &[0, 0, 0, 2];
 
     fn json(text: &str) -> Json {
         Json::parse(text).unwrap()
     }
 
-    /// A display whose hyprctl prints the monitors in `mons` and logs its evals to `evals`.
-    fn display(dir: &Path, cfg: &str) -> (Display, UnixStream) {
-        fs::write(dir.join("mons"), "[]").unwrap();
-        let script = format!(
-            "#!/bin/sh\ncd '{}'\ncase $1 in eval) echo \"$2\" >> evals; echo ok;; -j) cat mons;; esac\n",
-            dir.display()
-        );
-        fs::write(dir.join("hyprctl"), script).unwrap();
-        fs::set_permissions(dir.join("hyprctl"), fs::Permissions::from_mode(0o755)).unwrap();
-        let (stop, held) = UnixStream::pair().unwrap();
-        let mut display = Display::new(json(cfg), dir.display().to_string(), stop.into());
-        let path = format!("{}:/usr/bin:/bin", dir.display());
-        display.hypr.env.insert("PATH", path);
-        (display, held)
-    }
-
-    fn server() -> (ServerStream, Vec<u8>) {
+    /// The server side after wayvnc's ServerInit for a 30x20 screen.
+    fn server() -> ServerStream {
         let mut server = ServerStream::new(Some((30, 20)));
         let mut init = vec![0, 30, 0, 20, 32];
         init.resize(24, 0);
         let mut out = Vec::new();
         server.feed(&init, &mut out);
         assert_eq!(out.split_off(24), eds_update(0, 0, (30, 20)));
-        (server, out)
+        server
     }
 
     #[test]
-    fn scales_match_the_python_rule() {
-        for (cfg, w, h, dpi, want) in [
-            ("{}", 1100, 2080, None, 2.5),
-            ("{}", 1920, 1080, None, 1.0),
-            ("{}", 3840, 2160, None, 2.0),
-            ("{}", 1920, 1080, Some(160.0), 4.0 / 3.0),
-            (r#"{"virtual_scale":"1.5"}"#, 1920, 1080, None, 1.5),
-            (r#"{"virtual_scale":"x"}"#, 1100, 2080, None, 1.0),
-        ] {
-            assert_eq!(target_scale(&json(cfg), w, h, dpi), want, "{cfg} {w}x{h}");
-        }
-        assert_eq!(valid_scale(1920, 1080, f64::INFINITY), 120.0);
-        let missing = json(r#"{"display_scale_cmd":"/nonexistent"}"#);
-        let (scale, info) = policy_scale(&missing, 1100, 2080, None, VOUT);
-        assert_eq!(
-            (scale, get_text(&info, "source", "")),
-            (2.5, "legacy".into())
-        );
-    }
-
-    #[test]
-    fn versions_hints_and_numbers_are_read_like_python() {
-        let old = parse_version("wayvnc: 0.9.1\nneatvnc: 0.9.5");
-        assert_eq!(old, Some((0, 9, 1)));
-        assert!(!scaled_capture_ok(old) && !scaled_capture_ok(None));
-        assert!(scaled_capture_ok(parse_version("wayvnc: v0.11-dev-3")));
-        assert_eq!(last_dpi("a (96 DPI)\nb (440 DPI)\n"), Some(440.0));
-        assert_eq!(last_dpi("a (96 DPI)\nb (0 DPI)\n"), None, "unknown size");
-        assert_eq!([g(59.951), g(90.0), g(0.05)], ["59.951", "90", "0.05"]);
-        assert_eq!(target_hz(&json(r#"{"target_hz":500}"#)), 90);
-        assert_eq!(target_hz(&json(r#"{"max_fps":30}"#)), 30);
-        assert!(device_name("mios-remote-touch") && !device_name("x\", output = \"HDMI-A-1"));
-    }
-
-    #[test]
-    fn a_slow_client_lowers_the_refresh_and_a_fast_one_restores_it() {
-        let (mut pacer, start) = (Pacer::new(90, 30), Instant::now());
-        let mut at = |s: u64, fps: f64| pacer.update(fps, start + Duration::from_secs(s));
-        assert_eq!(
-            [at(2, 11.0), at(4, 11.0), at(6, 11.0)],
-            [None, None, Some(30)]
-        );
-        assert_eq!(at(8, 29.0), None, "changes are kept apart");
-        assert_eq!(at(10, 1.0), None, "an idle screen changes nothing");
-        assert_eq!(at(12, 29.0), Some(90));
-    }
-
-    #[test]
-    fn client_messages_are_clamped_filtered_and_answered() {
-        let (mut server, _) = server();
+    fn rfb_streams_stay_framed_through_resizes_and_a_lost_upstream() {
+        let mut shown = server();
         let mut client = ClientStream {
             align: 4,
             drop_cursor: true,
             ..Default::default()
         };
-        let (mut up, mut down) = (Vec::new(), Vec::new());
-        let mut feed = |data: &[u8], server: &mut ServerStream| {
-            up.clear();
-            down.clear();
-            client
-                .feed(data, Some(server), &mut up, &mut down)
-                .map(|()| (up.clone(), down.clone()))
-        };
-        // ClientInit, then a pointer at -5,300 split over two reads.
-        assert_eq!(feed(&[1, 5, 0, 0xff], &mut server).unwrap().0, [1]);
-        let moved = feed(&[0xfb, 1, 44], &mut server).unwrap().0;
-        assert_eq!(moved, [5, 0, 0, 0, 0, 19]);
         let mut encodings = vec![2, 0, 0, 2];
         encodings.extend(ENC_CURSOR.to_be_bytes());
         encodings.extend(ENC_EDS.to_be_bytes());
-        let sent = feed(&encodings, &mut server).unwrap().0;
-        assert_eq!(sent, [&[2, 0, 0, 1], &encodings[8..]].concat());
+        let kept = [&[2, 0, 0, 1], &encodings[8..]].concat();
         let mut resize = vec![251, 0, 0, 101, 0, 50, 1, 0];
         resize.resize(24, 0);
-        let (up, down) = feed(&resize, &mut server).unwrap();
-        assert_eq!((up.len(), down), (0, eds_update(1, 0, (100, 48))));
-        assert_eq!(server.target, Some((100, 48)));
-        assert!(feed(&[99], &mut server).is_err());
-        assert!(feed(&[6, 0, 0, 0, 0x7f, 0, 0, 0], &mut server).is_err());
-        assert_eq!(client.resize, Some((100, 48)));
-    }
-
-    #[test]
-    fn old_sized_pixels_are_replaced_until_the_new_size_arrives() {
-        let (mut server, mut out) = server();
-        out.clear();
-        server.target = Some((10, 10));
-        let mut update = vec![0, 0, 0, 2];
-        update.extend(rect(8, 0, 4, 1, ENC_RAW));
-        update.extend([7; 16]);
-        update.extend(rect(0, 0, 30, 20, ENC_DESKTOP_SIZE));
-        for byte in update {
-            server.feed(&[byte], &mut out);
-        }
-        let mut want = vec![0, 0, 0, 2];
-        want.extend(server.filler());
-        want.extend(&eds_update(0, 0, (10, 10))[4..]);
-        assert_eq!(out, want);
-        assert!(server.boundary());
-    }
-
-    #[test]
-    fn a_dead_upstream_leaves_xrdp_between_messages() {
-        let (mut server, mut out) = server();
-        out.clear();
-        let mut half = vec![0, 0, 0, 2];
-        half.extend(rect(0, 0, 4, 4, ENC_RAW));
-        half.extend([7; 20]);
-        server.feed(&half, &mut out);
-        server.inject(b"later", &mut out);
-        assert!(server.resync(&mut out));
-        let want = [&half[..], &[0; 44], &server.filler(), b"later"].concat();
-        assert_eq!(out, want);
-        assert!(
-            !ServerStream::new(None).resync(&mut out),
-            "nothing framed yet"
-        );
-    }
-
-    #[test]
-    fn remote_outputs_are_centred_below_the_primary() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut d, _held) = display(dir.path(), r#"{"primary_output":"DP-1"}"#);
-        let hdmi = json(r#"{"name":"HDMI-A-1","x":0,"y":0,"width":1920,"height":1080,"scale":1}"#);
-        let dp = json(r#"{"name":"DP-1","x":1920,"y":0,"width":2560,"height":1440,"scale":1.6}"#);
-        let sibling = format!(r#"{{"name":"{VOUT}-2","width":800,"height":600,"transform":1}}"#);
-        let own = Some((1100, 2080, 2.5));
-        let both = d.layout(&[hdmi.clone(), json(&sibling), dp], own);
-        assert_eq!(both[VOUT], (2200, 900));
-        assert_eq!(both[&format!("{VOUT}-2")], (2640, 900));
-        assert_eq!(d.layout(&[hdmi], own)[VOUT], (740, 1080));
-        assert_eq!(d.layout(&[], own)[VOUT], (0, 0), "never a negative x");
-    }
-
-    #[test]
-    fn a_config_reload_puts_the_output_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut d, _held) = display(dir.path(), r#"{"reapply_delay_seconds":0}"#);
-        let mons = |w: i64, x: i64, hz: i64| {
-            let own = format!(
-                r#"{{"name":"{VOUT}","x":{x},"y":1080,"width":{w},"height":2080,"scale":2.5,"refreshRate":{hz}}}"#
-            );
-            let local = r#"{"name":"HDMI-A-1","x":0,"y":0,"width":1920,"height":1080,"scale":1}"#;
-            fs::write(dir.path().join("mons"), format!("[{local},{own}]")).unwrap();
-        };
-        mons(1920, 1920, 60);
-        d.applied = Some((1100, 2080, 2.5));
-        assert_eq!(d.event_action("configreloaded>>"), Some(Act::Reload));
-        assert_eq!(
-            d.event_action(&format!("monitorremovedv2>>3,{VOUT},x")),
-            Some(Act::Gone)
-        );
-        assert_eq!(d.event_action("monitoradded>>DP-9"), None);
-        d.reapply_soon("reload".into(), false);
-        d.tick();
-        let evals = fs::read_to_string(dir.path().join("evals")).unwrap();
-        assert_eq!(evals, format!("hl.monitor({{output = \"{VOUT}\", mode = \"1100x2080@90\", position = \"740x1080\", scale = 2.500000, transform = 0}})\n"));
-        assert!(d.reapply.is_some(), "checked again later");
-        mons(1100, 740, 90);
-        assert!(!d.put_back("reload", false), "nothing left to change");
-    }
-
-    #[test]
-    fn the_display_hint_is_private_and_removed_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let (path, at) = (dir.path().join("mios-display-hints.json"), dir.path());
-        write_display_hint(at.to_str().unwrap(), VOUT, Some(439.6));
-        let text = fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            text,
-            format!(r#"{{"outputs": {{"{VOUT}": {{"dpi": 440}}}}}}"#)
-        );
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        write_display_hint(at.to_str().unwrap(), VOUT, None);
-        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"outputs": {}}"#);
-        assert_eq!(
-            fs::read_dir(at).unwrap().count(),
-            1,
-            "no temporary file left"
-        );
-    }
-
-    #[test]
-    fn the_service_answers_each_line_and_refuses_bad_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let (display, _held) = display(dir.path(), "{}");
-        let mut service = Service {
-            display,
-            mirror: String::new(),
-            device_rules: Vec::new(),
-            done: false,
-        };
-        let mut say = |line: &str| {
-            let mut out = Vec::new();
-            assert!(service.answer(line, &mut out));
-            String::from_utf8(out).unwrap()
-        };
-        assert_eq!(say(r#"{"id": 7, "op": "hello"}"#), format!("{{\"ok\": true, \"service\": \"mios-rdp display\", \"version\": 1, \"mode\": \"virtual\", \"output\": \"{VOUT}\", \"target_hz\": 90, \"pacing\": \"adaptive\", \"id\": 7}}\n"));
-        assert_eq!(say("garbage"), "");
-        for (line, error) in [
-            (r#"{"op":"layout","width":8}"#, "not attached"),
-            (r#"{"op":"attach","width":"z"}"#, "bad width"),
-            (r#"{"op":"attach"}"#, "no live Hyprland session"),
+        let refused = |why: &str| Err(format!("{why}; closing the connection"));
+        for (label, data, want) in [
             (
-                r#"{"op":"device_rule","name":"X"}"#,
-                "bad device name \"X\"",
+                "ClientInit and half a pointer message",
+                vec![1, 5, 0, 0xff],
+                Ok((vec![1], vec![])),
+            ),
+            (
+                "the other half, for a pointer at -5,300",
+                vec![0xfb, 1, 44],
+                Ok((vec![5, 0, 0, 0, 0, 19], vec![])),
+            ),
+            ("cursor encoding", encodings, Ok((kept, vec![]))),
+            ("resize", resize, Ok((vec![], eds_update(1, 0, (100, 48))))),
+            (
+                "unknown type",
+                vec![99],
+                refused("unknown client message type 99"),
+            ),
+            (
+                "endless clipboard",
+                vec![6, 0, 0, 0, 0x7f, 0, 0, 0],
+                refused("client message of 2130706440 bytes refused"),
             ),
         ] {
-            assert_eq!(get_text(&json(&say(line)), "error", ""), error);
+            let (mut up, mut down) = (Vec::new(), Vec::new());
+            let fed = client.feed(&data, Some(&mut shown), &mut up, &mut down);
+            if fed.is_err() {
+                client.buf.clear();
+            }
+            assert_eq!(fed.map(|()| (up, down)), want, "{label}");
         }
-        assert!(!dir.path().join("evals").exists());
-    }
+        let asked = Some((100, 48));
+        assert_eq!((shown.target, client.resize), (asked, asked));
 
-    /// xrdp <-> relay <-> wayvnc over real sockets: a wayvnc that dies is replaced unnoticed.
-    #[test]
-    fn the_relay_survives_its_upstream() {
-        let (mut xrdp, client) = UnixStream::pair().unwrap();
-        let (mut wayvnc, up) = UnixStream::pair().unwrap();
-        let (wake_relay, relay_end) = UnixStream::pair().unwrap();
-        let (wake_control, control) = UnixStream::pair().unwrap();
+        // Pixels of the old size are replaced until the new size arrives.
+        let (mut shown, mut out) = (server(), Vec::new());
+        shown.target = Some((10, 10));
+        let old_pixels = rect(8, 0, 4, 1, ENC_RAW);
+        let new_size = rect(0, 0, 30, 20, ENC_DESKTOP_SIZE);
+        for byte in [TWO_RECTS, &old_pixels, &[7; 16], &new_size].concat() {
+            shown.feed(&[byte], &mut out);
+        }
+        let told = eds_update(0, 0, (10, 10)).split_off(4);
+        assert_eq!(out, [TWO_RECTS, &shown.filler(), &told].concat());
+        assert!(shown.boundary());
+
+        // An update cut short by a dead wayvnc is completed before anything else is sent.
+        let (mut cut, mut out) = (server(), Vec::new());
+        let half = [TWO_RECTS, &rect(0, 0, 4, 4, ENC_RAW), &[7; 20]].concat();
+        cut.feed(&half, &mut out);
+        cut.inject(b"later", &mut out);
+        assert!(cut.resync(&mut out));
+        let want = [&half[..], &[0; 44], &cut.filler(), b"later"].concat();
+        assert_eq!(out, want);
+        let unframed = ServerStream::new(None).resync(&mut out);
+        assert!(!unframed, "nothing framed yet");
+
+        // xrdp <-> relay <-> wayvnc over real sockets: a wayvnc that dies is replaced unnoticed.
+        let pair = || UnixStream::pair().unwrap();
+        let ((mut xrdp, client), (mut wayvnc, up)) = (pair(), pair());
+        let ((wake_relay, relay_end), (wake_control, control)) = (pair(), pair());
         for end in [&client, &up, &wake_relay, &relay_end, &wake_control] {
             end.set_nonblocking(true).unwrap();
         }
@@ -3424,7 +3263,7 @@ mod tests {
         let link = Arc::new(Link {
             flow: Mutex::new(Flow {
                 client: ClientStream::default(),
-                server: Some(server().0),
+                server: Some(server()),
                 up: Some(up),
                 down: false,
                 to_client: Vec::new(),
@@ -3446,7 +3285,7 @@ mod tests {
         drop(wayvnc);
         (&control).read_exact(&mut got[..1]).unwrap();
         assert!(link.lock().down && link.lock().ended.is_none());
-        let (mut wayvnc, up) = UnixStream::pair().unwrap();
+        let (mut wayvnc, up) = pair();
         up.set_nonblocking(true).unwrap();
         link.lock().up = Some(up);
         nudge(&link.wake_relay);
@@ -3455,5 +3294,143 @@ mod tests {
         drop(xrdp);
         thread.join().unwrap();
         assert_eq!(link.lock().ended, Some("xrdp closed"));
+    }
+
+    #[test]
+    fn the_remote_output_is_scaled_paced_and_placed() {
+        for (cfg, w, h, dpi, want) in [
+            ("{}", 1100, 2080, None, 2.5),
+            ("{}", 1920, 1080, None, 1.0),
+            ("{}", 3840, 2160, None, 2.0),
+            ("{}", 1920, 1080, Some(160.0), 4.0 / 3.0),
+            (r#"{"virtual_scale":"1.5"}"#, 1920, 1080, None, 1.5),
+            (r#"{"virtual_scale":"x"}"#, 1100, 2080, None, 1.0),
+        ] {
+            assert_eq!(target_scale(&json(cfg), w, h, dpi), want, "{cfg} {w}x{h}");
+        }
+        assert_eq!(valid_scale(1920, 1080, f64::INFINITY), 120.0);
+        let missing = json(r#"{"display_scale_cmd":"/nonexistent"}"#);
+        let (scale, info) = policy_scale(&missing, 1100, 2080, None, VOUT);
+        let source = get_text(&info, "source", "");
+        assert_eq!((scale, &*source), (2.5, "legacy"));
+
+        for (said, version, scaled_capture) in [
+            ("wayvnc: 0.9.1\nneatvnc: 0.9.5", Some((0, 9, 1)), false),
+            ("wayvnc: v0.11-dev-3", Some((0, 11, 0)), true),
+            ("", None, false),
+        ] {
+            let read = parse_version(said);
+            let got = (read, scaled_capture_ok(read));
+            assert_eq!(got, (version, scaled_capture), "{said}");
+        }
+        // xrdp logs 0 for a screen of unknown size.
+        let journals = ["a (96 DPI)\nb (440 DPI)\n", "a (96 DPI)\nb (0 DPI)\n"];
+        assert_eq!(journals.map(last_dpi), [Some(440.0), None]);
+        assert_eq!([59.951, 90.0, 0.05].map(g), ["59.951", "90", "0.05"]);
+        let rates = [r#"{"target_hz":500}"#, r#"{"max_fps":30}"#];
+        assert_eq!(rates.map(|cfg| target_hz(&json(cfg))), [90, 30]);
+        let names = ["mios-remote-touch", "x\", output = \"HDMI-A-1"];
+        assert_eq!(names.map(device_name), [true, false]);
+
+        let (mut pacer, start) = (Pacer::new(90, 30), Instant::now());
+        for (second, fps, want, label) in [
+            (2, 11.0, None, "slow once"),
+            (4, 11.0, None, "slow twice"),
+            (6, 11.0, Some(30), "a slow client lowers the refresh"),
+            (8, 29.0, None, "changes are kept apart"),
+            (10, 1.0, None, "an idle screen changes nothing"),
+            (12, 29.0, Some(90), "a fast client restores the refresh"),
+        ] {
+            let got = pacer.update(fps, start + Duration::from_secs(second));
+            assert_eq!(got, want, "{label}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (at, path) = (dir.path().to_str().unwrap(), |name: &str| {
+            dir.path().join(name)
+        });
+        let read = |name: &str| fs::read_to_string(path(name)).unwrap();
+        let hints = "mios-display-hints.json";
+        write_display_hint(at, VOUT, Some(439.6));
+        let hint = format!(r#"{{"outputs": {{"{VOUT}": {{"dpi": 440}}}}}}"#);
+        assert_eq!(read(hints), hint);
+        let mode = fs::metadata(path(hints)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        write_display_hint(at, VOUT, None);
+        assert_eq!(read(hints), r#"{"outputs": {}}"#);
+        let files = fs::read_dir(at).unwrap().count();
+        assert_eq!(files, 1, "no temporary file left");
+
+        // This hyprctl prints the monitors in `mons` and logs its evals to `evals`.
+        let script = format!(
+            "#!/bin/sh\ncd '{at}'\ncase $1 in eval) echo \"$2\" >> evals; echo ok;; -j) cat mons;; esac\n"
+        );
+        fs::write(path("hyprctl"), script).unwrap();
+        fs::set_permissions(path("hyprctl"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (stop, _held) = UnixStream::pair().unwrap();
+        let mut service = Service {
+            display: Display::new(json("{}"), at.into(), stop.into()),
+            mirror: String::new(),
+            device_rules: Vec::new(),
+            done: false,
+        };
+        let search = format!("{at}:/usr/bin:/bin");
+        service.display.hypr.env.insert("PATH", search);
+        let mut say = |line: &str| {
+            let mut out = Vec::new();
+            assert!(service.answer(line, &mut out), "{line}");
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(say(r#"{"id": 7, "op": "hello"}"#), format!("{{\"ok\": true, \"service\": \"mios-rdp display\", \"version\": 1, \"mode\": \"virtual\", \"output\": \"{VOUT}\", \"target_hz\": 90, \"pacing\": \"adaptive\", \"id\": 7}}\n"));
+        assert_eq!(say("garbage"), "");
+        for (line, error) in [
+            (r#"{"op":"layout","width":8}"#, "not attached"),
+            (r#"{"op":"attach","width":"z"}"#, "bad width"),
+            (r#"{"op":"attach"}"#, "no live Hyprland session"),
+            (
+                r#"{"op":"device_rule","name":"X"}"#,
+                "bad device name \"X\"",
+            ),
+        ] {
+            assert_eq!(get_text(&json(&say(line)), "error", ""), error);
+        }
+        assert!(!path("evals").exists());
+
+        // Remote outputs are centred below the primary.
+        let mut d = service.display;
+        d.cfg = json(r#"{"primary_output":"DP-1"}"#);
+        let local = r#"{"name":"HDMI-A-1","x":0,"y":0,"width":1920,"height":1080,"scale":1}"#;
+        let dp = json(r#"{"name":"DP-1","x":1920,"y":0,"width":2560,"height":1440,"scale":1.6}"#);
+        let second = format!("{VOUT}-2");
+        let sibling = format!(r#"{{"name":"{second}","width":800,"height":600,"transform":1}}"#);
+        let own = Some((1100, 2080, 2.5));
+        let both = d.layout(&[json(local), json(&sibling), dp], own);
+        assert_eq!((both[VOUT], both[&second]), ((2200, 900), (2640, 900)));
+        assert_eq!(d.layout(&[json(local)], own)[VOUT], (740, 1080));
+        assert_eq!(d.layout(&[], own)[VOUT], (0, 0), "never a negative x");
+
+        // A config reload puts the output back.
+        d.cfg = json(r#"{"reapply_delay_seconds":0}"#);
+        d.applied = own;
+        let mons = |w: i64, x: i64, hz: i64| {
+            let remote = format!(
+                r#"{{"name":"{VOUT}","x":{x},"y":1080,"width":{w},"height":2080,"scale":2.5,"refreshRate":{hz}}}"#
+            );
+            fs::write(path("mons"), format!("[{local},{remote}]")).unwrap();
+        };
+        mons(1920, 1920, 60);
+        for (event, want) in [
+            ("configreloaded>>".to_owned(), Some(Act::Reload)),
+            (format!("monitorremovedv2>>3,{VOUT},x"), Some(Act::Gone)),
+            ("monitoradded>>DP-9".to_owned(), None),
+        ] {
+            assert_eq!(d.event_action(&event), want, "{event}");
+        }
+        d.reapply_soon("reload".into(), false);
+        d.tick();
+        assert_eq!(read("evals"), format!("hl.monitor({{output = \"{VOUT}\", mode = \"1100x2080@90\", position = \"740x1080\", scale = 2.500000, transform = 0}})\n"));
+        assert!(d.reapply.is_some(), "checked again later");
+        mons(1100, 740, 90);
+        assert!(!d.put_back("reload", false), "nothing left to change");
     }
 }

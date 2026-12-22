@@ -616,19 +616,25 @@ mod tests {
         "XDG_CURRENT_DESKTOP=Hyprland\nHYPRLAND_INSTANCE_SIGNATURE=sig-1\nWAYLAND_DISPLAY=wayland-1\n\
          LD_PRELOAD=/x\nDISPLAY=\":9 1\"\n";
 
-    /// A broker over a private runtime directory with live compositor sockets and a stub `systemctl`.
-    struct Desk {
-        folder: tempfile::TempDir,
-        broker: Broker,
-        _sockets: [UnixListener; 2],
+    /// The broker's reply to `request` while the session manager prints `manager`, with `root` shown as T.
+    fn ask(broker: &Broker, root: &Path, manager: &str, request: &str) -> String {
+        fs::write(root.join("manager"), manager).unwrap();
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        broker.handle(&mut server).unwrap();
+        drop(server);
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        reply.replace(&root.display().to_string(), "T")
     }
 
-    fn desk(manager: &str, seconds: u64) -> Desk {
+    /// Runs over a private runtime directory with live compositor sockets and a stub `systemctl`.
+    #[test]
+    fn broker_runs_commands_only_in_a_sound_operator_session() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         fs::create_dir_all(root.join("hypr/sig-1")).unwrap();
         fs::create_dir(root.join("bin")).unwrap();
-        fs::write(root.join("manager"), manager).unwrap();
         // Written by a child, so no other test's fork can hold it open for writing when it is run.
         let script =
             "printf '#!/bin/sh\\ncat \"$XDG_RUNTIME_DIR/manager\"\\n' >\"$1\"; chmod 755 \"$1\"";
@@ -637,6 +643,9 @@ mod tests {
             .arg(root.join("bin/systemctl"))
             .status();
         assert!(made.unwrap().success());
+        let control = root.join("hypr/sig-1/.socket.sock");
+        let _sockets =
+            [&control, &root.join("wayland-1")].map(|path| UnixListener::bind(path).unwrap());
         let env = [
             ("PATH", format!("{}/bin:/usr/bin:/bin", root.display())),
             ("XDG_RUNTIME_DIR", root.display().to_string()),
@@ -644,202 +653,139 @@ mod tests {
             ("KEEP", "kept".into()),
             ("BASH_ENV", "/x".into()),
         ];
-        Desk {
-            broker: Broker {
-                // SAFETY: getuid cannot fail.
-                uid: unsafe { libc::getuid() },
-                home: Some("/operator".into()),
-                env: env.map(|(k, v)| (k.into(), v.into())).into(),
-                log_dir: root.join("log"),
-                capture_limit: Duration::from_secs(seconds),
-                probe_limit: Duration::from_secs(20).into(),
-                started: Mutex::default(),
-            },
-            _sockets: ["hypr/sig-1/.socket.sock", "wayland-1"]
-                .map(|name| UnixListener::bind(root.join(name)).unwrap()),
-            folder,
+        let mut broker = Broker {
+            // SAFETY: getuid cannot fail.
+            uid: unsafe { libc::getuid() },
+            home: Some("/operator".into()),
+            env: env.map(|(k, v)| (k.into(), v.into())).into(),
+            log_dir: root.join("log"),
+            capture_limit: Duration::from_secs(20),
+            probe_limit: Duration::from_secs(20).into(),
+            started: Mutex::default(),
+        };
+
+        for (request, reply) in [
+            (
+                "CAPTURE_JSON: printf 'a\\xff\\x7f\\xc3\\xa9'; echo err >&2; kill -9 $$\r\n",
+                "{\"stdout\": \"a\\ufffd\\u007f\\u00e9\", \"stderr\": \"err\\n\", \"exit_code\": -9, \
+                 \"operator_context\": {\"id\": \"T/hypr/sig-1/.socket.sock\", \"platform\": \"linux\", \
+                 \"session_id\": \"sig-1\", \"backend\": \"hyprland\"}}\n",
+            ),
+            (
+                "CAPTURE: echo $KEEP $HOME $DISPLAY $WAYLAND_DISPLAY $GDK_BACKEND; echo err >&2; echo ${LD_PRELOAD-none}${BASH_ENV-}\n",
+                "kept /operator :9 1 wayland-1 wayland\nnone\nerr\n",
+            ),
+            ("\r\n", "ERROR: empty request\n"),
+            (
+                "echo out; echo err >&2; ps -o sid= -p $$ | grep -qw $$ && echo leader\n",
+                "OK\n",
+            ),
+        ] {
+            assert_eq!(ask(&broker, root, HYPRLAND, request), reply, "{request}");
         }
-    }
 
-    impl Desk {
-        fn ask(&self, request: &str) -> String {
-            let (mut client, mut server) = UnixStream::pair().unwrap();
-            client.write_all(request.as_bytes()).unwrap();
-            self.broker.handle(&mut server).unwrap();
-            drop(server);
-            let mut reply = String::new();
-            client.read_to_string(&mut reply).unwrap();
-            reply.replace(&self.folder.path().display().to_string(), "T")
-        }
-    }
-
-    #[test]
-    fn captures_return_output_status_and_context() {
-        let desk = desk(HYPRLAND, 20);
-        assert_eq!(
-            desk.ask("CAPTURE_JSON: printf 'a\\xff\\x7f\\xc3\\xa9'; echo err >&2; kill -9 $$\r\n"),
-            "{\"stdout\": \"a\\ufffd\\u007f\\u00e9\", \"stderr\": \"err\\n\", \"exit_code\": -9, \
-             \"operator_context\": {\"id\": \"T/hypr/sig-1/.socket.sock\", \"platform\": \"linux\", \
-             \"session_id\": \"sig-1\", \"backend\": \"hyprland\"}}\n"
-        );
-        assert_eq!(
-            desk.ask("CAPTURE: echo $KEEP $HOME $DISPLAY $WAYLAND_DISPLAY $GDK_BACKEND; echo err >&2; echo ${LD_PRELOAD-none}${BASH_ENV-}\n"),
-            "kept /operator :9 1 wayland-1 wayland\nnone\nerr\n"
-        );
-        assert_eq!(desk.ask("\r\n"), "ERROR: empty request\n");
-    }
-
-    #[test]
-    fn a_capture_past_its_limit_is_killed_and_reported() {
-        let desk = desk("", 1);
-        assert_eq!(
-            desk.ask("CAPTURE_JSON: echo x; exec sleep 30\n"),
-            "{\"stdout\": \"\", \"stderr\": \"ERROR: capture timeout (>1s)\", \"exit_code\": -1, \
-             \"operator_context\": null}\n"
-        );
-    }
-
-    #[test]
-    fn dispatch_answers_at_once_and_logs_apart() {
-        let desk = desk(HYPRLAND, 20);
-        assert_eq!(
-            desk.ask("echo out; echo err >&2; ps -o sid= -p $$ | grep -qw $$ && echo leader\n"),
-            "OK\n"
-        );
-        let mut child = desk.broker.started.lock().unwrap().pop().unwrap();
+        // The last request was detached: it logs apart, and the next request reaps it.
+        let mut child = broker.started.lock().unwrap().pop().unwrap();
         assert!(child.wait().unwrap().success());
-        desk.broker.started.lock().unwrap().push(child);
-        desk.ask("CAPTURE: true\n");
-        assert!(desk.broker.started.lock().unwrap().is_empty());
-        let log = fs::read_dir(desk.folder.path().join("log"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap();
+        broker.started.lock().unwrap().push(child);
+        ask(&broker, root, HYPRLAND, "CAPTURE: true\n");
+        assert!(broker.started.lock().unwrap().is_empty());
+        let mut logs = fs::read_dir(root.join("log")).unwrap();
+        let log = logs.next().unwrap().unwrap();
         assert_eq!(log.metadata().unwrap().mode() & 0o777, 0o644);
         assert_eq!(
             fs::read_to_string(log.path()).unwrap(),
             "out\nerr\nleader\n"
         );
-    }
 
-    #[test]
-    fn a_bad_session_refuses_apps_but_not_headless_captures() {
-        for (manager, reason) in [
+        broker.capture_limit = Duration::from_secs(1);
+        assert_eq!(
+            ask(&broker, root, "", "CAPTURE_JSON: echo x; exec sleep 30\n"),
+            "{\"stdout\": \"\", \"stderr\": \"ERROR: capture timeout (>1s)\", \"exit_code\": -1, \
+             \"operator_context\": null}\n"
+        );
+        broker.capture_limit = Duration::from_secs(20);
+
+        // A bad session refuses apps but not headless captures.
+        let refused = |why: &str| format!("ERROR: Operator session unavailable: {why}\n");
+        let outside = tempfile::tempdir().unwrap();
+        let display = outside.path().join("wayland-1");
+        let _outside = UnixListener::bind(&display).unwrap();
+        for (from, to, why) in [
             (
-                HYPRLAND.replace("sig-1", "../x"),
+                "sig-1",
+                "../x",
                 "Active compositor signature is unavailable or invalid",
             ),
             (
-                HYPRLAND.replace("WAYLAND_DISPLAY", "W"),
+                "WAYLAND_DISPLAY",
+                "W",
                 "Active compositor display is unavailable",
             ),
             (
-                HYPRLAND.replace("=wayland-1", "=/dev/null"),
+                "wayland-1",
+                "/dev/null",
                 "Active compositor socket is not owned by the operator",
             ),
+            (
+                "wayland-1",
+                display.to_str().unwrap(),
+                "Active compositor socket escaped the operator runtime",
+            ),
         ] {
-            let desk = desk(&manager, 20);
-            assert_eq!(
-                desk.ask("touch \"$XDG_RUNTIME_DIR/ran\"\n"),
-                format!("ERROR: Operator session unavailable: {reason}\n")
-            );
-            assert!(!desk.folder.path().join("ran").exists());
-            assert_eq!(desk.ask("CAPTURE: echo hi${DISPLAY-}\n"), "hi\n");
+            let manager = HYPRLAND.replace(from, to);
+            let app = ask(&broker, root, &manager, "touch \"$XDG_RUNTIME_DIR/ran\"\n");
+            assert_eq!(app, refused(why));
+            assert!(!root.join("ran").exists(), "{why}");
+            let headless = ask(&broker, root, &manager, "CAPTURE: echo hi${DISPLAY-}\n");
+            assert_eq!(headless, "hi\n", "{why}");
         }
-        let desk = desk(HYPRLAND, 20);
-        fs::set_permissions(desk.folder.path(), Permissions::from_mode(0o777)).unwrap();
+
+        // A runtime directory that is not private and owned refuses captures too.
+        let not_private = "Operator runtime directory is not private and owned";
+        fs::set_permissions(root, Permissions::from_mode(0o777)).unwrap();
         assert_eq!(
-            desk.ask("CAPTURE_JSON: echo hi\n"),
-            "{\"stdout\": \"\", \"stderr\": \"Operator session unavailable: Operator runtime \
-             directory is not private and owned\", \"exit_code\": 1}\n"
+            ask(&broker, root, HYPRLAND, "CAPTURE_JSON: echo hi\n"),
+            format!("{{\"stdout\": \"\", \"stderr\": \"Operator session unavailable: {not_private}\", \"exit_code\": 1}}\n")
         );
-    }
-
-    #[test]
-    fn a_symlinked_runtime_directory_is_refused_even_with_a_trailing_slash() {
-        let mut desk = desk(HYPRLAND, 20);
-        let link = desk.folder.path().join("link");
-        std::os::unix::fs::symlink(desk.folder.path(), &link).unwrap();
-        for tail in ["", "/"] {
-            let runtime = format!("{}{tail}", link.display());
-            desk.broker
-                .env
-                .insert("XDG_RUNTIME_DIR".into(), runtime.into());
-            assert_eq!(
-                desk.ask("CAPTURE: echo hi\n"),
-                "ERROR: Operator session unavailable: Operator runtime directory is not private and owned\n"
-            );
-        }
-    }
-
-    #[test]
-    fn the_highest_layer_that_sets_the_probe_timeout_decides() {
-        let folder = tempfile::tempdir().unwrap();
-        for (higher, ms) in [
-            ("", Some(800)),
-            ("probe_timeout_ms = \"\"", Some(800)),
-            ("probe_timeout_ms = [[", Some(800)),
-            ("probe_timeout_ms = 100", Some(100)),
-            ("probe_timeout_ms = 99", None),
-            ("probe_timeout_ms = 30001", None),
-            ("probe_timeout_ms = true", None),
+        fs::set_permissions(root, Permissions::from_mode(0o700)).unwrap();
+        broker.uid += 1;
+        let foreign = ask(&broker, root, HYPRLAND, "CAPTURE: true\n");
+        assert_eq!(foreign, refused(not_private), "another owner");
+        broker.uid -= 1;
+        std::os::unix::fs::symlink(root, root.join("link")).unwrap();
+        for (runtime, reply) in [
+            ("/link", refused(not_private)),
+            ("/link/", refused(not_private)),
+            ("", "hi\n".into()),
         ] {
-            let layers = ["vendor.toml", "host.toml"].map(|name| folder.path().join(name));
-            for (path, line) in layers.iter().zip(["probe_timeout_ms = 800", higher]) {
-                fs::write(path, format!("[desktop.launch]\n{line}\n")).unwrap();
-            }
-            let wanted = ms.map(Duration::from_millis);
-            assert_eq!(configured_probe(&layers), wanted, "{higher}");
+            let path = format!("{}{runtime}", root.display());
+            broker.env.insert("XDG_RUNTIME_DIR".into(), path.into());
+            let found = ask(&broker, root, HYPRLAND, "CAPTURE: echo hi\n");
+            assert_eq!(found, reply, "runtime {runtime:?}");
         }
-    }
 
-    #[test]
-    fn a_session_outside_the_operators_own_runtime_is_refused() {
-        let outside = tempfile::tempdir().unwrap();
-        let display = outside.path().join("wayland-1");
-        let _socket = UnixListener::bind(&display).unwrap();
-        let named = format!("={}", display.display());
-        let mut desk = desk(&HYPRLAND.replace("=wayland-1", &named), 20);
-        assert_eq!(
-            desk.ask("true\n"),
-            "ERROR: Operator session unavailable: Active compositor socket escaped the operator runtime\n"
-        );
-        desk.broker.uid += 1;
-        assert_eq!(
-            desk.ask("CAPTURE: true\n"),
-            "ERROR: Operator session unavailable: Operator runtime directory is not private and owned\n"
-        );
-    }
+        fs::remove_file(&control).unwrap();
+        drop(UnixListener::bind(&control).unwrap());
+        assert!(ask(&broker, root, HYPRLAND, "true\n")
+            .starts_with("ERROR: Operator session unavailable: Connection refused"));
 
-    #[test]
-    fn only_the_owner_and_the_group_may_use_the_socket() {
-        let file = tempfile::NamedTempFile::new().unwrap();
+        let socket = root.join("manager");
         // SAFETY: the static record is copied at once; no other test reads the group file by id.
         let (gid, group) = unsafe {
             let entry = libc::getgrgid(libc::getgid()).as_ref().unwrap();
             let name = std::ffi::CStr::from_ptr(entry.gr_name);
             (entry.gr_gid, name.to_str().unwrap().to_owned())
         };
-        restrict(file.path(), &group).unwrap();
-        let found = file.path().metadata().unwrap();
+        restrict(&socket, &group).unwrap();
+        let found = socket.metadata().unwrap();
         assert_eq!((found.mode() & 0o777, found.gid()), (0o660, gid));
-        assert!(restrict(file.path(), "no-such-group-here").is_err());
+        assert!(restrict(&socket, "no-such-group-here").is_err());
     }
 
     #[test]
-    fn a_dead_compositor_is_refused() {
-        let desk = desk(HYPRLAND, 20);
-        let control = desk.folder.path().join("hypr/sig-1/.socket.sock");
-        fs::remove_file(&control).unwrap();
-        drop(UnixListener::bind(&control).unwrap());
-        assert!(desk
-            .ask("true\n")
-            .starts_with("ERROR: Operator session unavailable: Connection refused"));
-    }
-
-    #[test]
-    fn manager_lines_unquote_as_shlex_does() {
+    fn manager_lines_and_the_probe_timeout_are_read() {
+        // Words as Python's shlex splits them.
         for (line, word) in [
             ("A=b", Some("A=b")),
             (" A='b c'\\ d ", Some("A=b c d")),
@@ -852,6 +798,24 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(shell_word(line).as_deref(), word, "{line}");
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        let layers = ["vendor.toml", "host.toml"].map(|name| folder.path().join(name));
+        for (higher, ms) in [
+            ("", Some(800)),
+            ("probe_timeout_ms = \"\"", Some(800)),
+            ("probe_timeout_ms = [[", Some(800)),
+            ("probe_timeout_ms = 100", Some(100)),
+            ("probe_timeout_ms = 99", None),
+            ("probe_timeout_ms = 30001", None),
+            ("probe_timeout_ms = true", None),
+        ] {
+            for (path, line) in layers.iter().zip(["probe_timeout_ms = 800", higher]) {
+                fs::write(path, format!("[desktop.launch]\n{line}\n")).unwrap();
+            }
+            let wanted = ms.map(Duration::from_millis);
+            assert_eq!(configured_probe(&layers), wanted, "{higher}");
         }
     }
 }

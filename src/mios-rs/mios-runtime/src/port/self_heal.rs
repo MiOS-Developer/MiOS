@@ -708,112 +708,111 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    fn diagnoses_match_the_captured_ones() {
-        for (logs, failure, cause, target, action) in [
+    fn self_heal_diagnoses_logs_and_guards_paths() {
+        // {} in a cause stands for the target.
+        let missing = (
+            "MISSING_VAR_DIRECTORY",
+            "Required state directory or path missing: {}",
+            "create_var_dir",
+        );
+        let port = |cause| ("PORT_CONFLICT", cause, "restart_with_backoff");
+        let exited = (
+            "PROCESS_NONZERO_EXIT",
+            "Process exited with non-zero status 1.",
+            "restart",
+        );
+        for (logs, (failure, cause, action), target) in [
             (
                 "FATAL: data directory does not exist: /var/lib/pg/data\nexit 1",
-                "MISSING_VAR_DIRECTORY",
-                "Required state directory or path missing: /var/lib/pg/data",
+                missing,
                 "/var/lib/pg/data",
-                "create_var_dir",
             ),
             (
                 "open: No such file or directory: '/var/a b' ",
-                "MISSING_VAR_DIRECTORY",
-                "Required state directory or path missing: /var/a b",
+                missing,
                 "/var/a b",
-                "create_var_dir",
             ),
             (
                 "failed to open the store /var/s/x: No such file",
-                "MISSING_VAR_DIRECTORY",
-                "Required state directory or path missing: the store /var/s/x",
+                missing,
                 "the store /var/s/x",
-                "create_var_dir",
             ),
             (
                 "x: No such file or directory\nnext var line: y",
-                "MISSING_VAR_DIRECTORY",
-                "Required state directory or path missing: next var line: y",
+                missing,
                 "next var line: y",
-                "create_var_dir",
+            ),
+            ("/var/lib/x is odd", missing, "/var/lib/x"),
+            (
+                "\u{1b}[31mFATAL: /var/lib/m directory does not exist\u{1b}[0m",
+                missing,
+                "/var/lib/m",
             ),
             (
                 "No such file or directory: /opt/x\nbind :8642 Address already in use",
-                "PORT_CONFLICT",
-                "Port collision detected on port 8642",
+                port("Port collision detected on port 8642"),
                 "",
-                "restart_with_backoff",
-            ),
-            (
-                "Failed to parse /etc/mios/g.toml: syntax error",
-                "CONFIG_SYNTAX_ERROR",
-                "Syntax or parsing error in configuration file: /etc/mios/g.toml",
-                "/etc/mios/g.toml",
-                "patch_config",
-            ),
-            (
-                "/var/lib/x is odd",
-                "MISSING_VAR_DIRECTORY",
-                "Required state directory or path missing: /var/lib/x",
-                "/var/lib/x",
-                "create_var_dir",
             ),
             (
                 "EADDRINUSE",
-                "PORT_CONFLICT",
-                "Port collision detected on port unknown",
+                port("Port collision detected on port unknown"),
                 "",
-                "restart_with_backoff",
+            ),
+            (
+                "Failed to parse /etc/mios/g.toml: syntax error",
+                (
+                    "CONFIG_SYNTAX_ERROR",
+                    "Syntax or parsing error in configuration file: {}",
+                    "patch_config",
+                ),
+                "/etc/mios/g.toml",
             ),
             (
                 "read TIMED OUT",
-                "TRANSIENT_TIMEOUT",
-                "Transient upstream dependency or socket timeout.",
+                (
+                    "TRANSIENT_TIMEOUT",
+                    "Transient upstream dependency or socket timeout.",
+                    "restart",
+                ),
                 "",
-                "restart",
             ),
             (
                 "/usr/bin/x: Permission denied /var/x",
-                "IMMUTABLE_PATH_TARGET",
-                "Unit attempted unauthorized modification of immutable path: /usr/bin/x",
+                (
+                    "IMMUTABLE_PATH_TARGET",
+                    "Unit attempted unauthorized modification of immutable path: {}",
+                    "quarantine",
+                ),
                 "/usr/bin/x",
-                "quarantine",
             ),
-            (
-                "invalid key",
-                "PROCESS_NONZERO_EXIT",
-                "Process exited with non-zero status 1.",
-                "",
-                "restart",
-            ),
-            (
-                "\u{1b}[31mFATAL: /var/lib/m directory does not exist\u{1b}[0m",
-                "MISSING_VAR_DIRECTORY",
-                "Required state directory or path missing: /var/lib/m",
-                "/var/lib/m",
-                "create_var_dir",
-            ),
-            (
-                "",
-                "PROCESS_NONZERO_EXIT",
-                "Process exited with non-zero status 1.",
-                "",
-                "restart",
-            ),
+            ("invalid key", exited, ""),
+            ("", exited, ""),
         ] {
             let found = diagnose(logs);
-            let target = Some(target.to_owned()).filter(|t| !t.is_empty());
             assert_eq!(
-                (
-                    found.failure,
-                    found.cause.as_str(),
-                    found.target,
-                    found.action
-                ),
-                (failure, cause, target, action),
+                (found.failure, found.cause, found.action),
+                (failure, cause.replace("{}", target), action),
                 "{logs}"
             );
+            let target = Some(target).filter(|t| !t.is_empty());
+            assert_eq!(found.target.as_deref(), target, "{logs}");
+        }
+        for (path, safe) in [
+            ("/usr", false),
+            ("usr/lib/x", false),
+            ("//usr/etc/x", false),
+            ("\\usr\\bin", false),
+            ("C:\\usr\\bin", false),
+            ("/srv/data", false),
+            ("", false),
+            ("é", false),
+            ("/etc/mios/a.toml", true),
+            ("var/lib/x", true),
+            ("/run/x", true),
+            ("/tmp/usr/x", true),
+            ("C:\\Users\\AppData\\x", true),
+        ] {
+            assert_eq!(is_path_safe(path), safe, "{path}");
         }
     }
 
@@ -822,7 +821,7 @@ mod tests {
         static UNIT: RefCell<(Vec<&'static str>, Vec<String>)> = const { RefCell::new((vec![], vec![])) };
     }
 
-    /// A failed unit whose start succeeds, and whose journal names a missing directory for var.service.
+    /// A failed unit whose start succeeds unless it is broken.service, and whose journal names a protected path for usr.service.
     fn stub(argv: &[&str], _: Option<&[u8]>, _: Option<Duration>) -> std::io::Result<Finished> {
         let stdout = UNIT.with_borrow_mut(|(ids, calls)| {
             calls.push(argv.join(" "));
@@ -855,78 +854,71 @@ mod tests {
         })
     }
 
-    fn healer(dir: &Path) -> Healer {
-        UNIT.set((vec![], vec![]));
-        Healer {
-            breaker: Breaker::load(dir.join("state/circuit.json")),
-            log_file: dir.join("log/heal.log"),
-            run: stub,
-        }
-    }
-
+    /// How many units were started since the last call.
     fn starts() -> usize {
-        UNIT.with_borrow(|(_, calls)| calls.iter().filter(|c| c.contains(" start ")).count())
+        let (_, calls) = UNIT.take();
+        calls.iter().filter(|c| c.contains(" start ")).count()
     }
 
     #[test]
-    fn starts_stop_at_three_and_the_budget_survives_a_reload() {
-        for unit in ["good.service", "broken.service"] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut healer = healer(dir.path());
+    fn self_heal_starts_only_failed_units_within_their_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state/circuit.json");
+        let mut healer = Healer {
+            breaker: Breaker::load(state.clone()),
+            log_file: dir.path().join("log/heal.log"),
+            run: stub,
+        };
+
+        let changed = "failure changed since observation.";
+        let transient = "unit is transient or persistence is unverified.";
+        let not_idle = "unit is not an idle, verified failed unit.";
+        for (unit, ids, why) in [
+            ("a.service", vec!["new", "old"], changed),
+            ("a.service", vec!["new", "old", "old"], changed),
+            (
+                "rdp@1.service",
+                vec![],
+                "per-connection Accept=yes socket instance cannot be started directly.",
+            ),
+            ("Transient=yes", vec![], transient),
+            ("Transient=", vec![], transient),
+            ("LoadState=not-found", vec![], not_idle),
+            ("ActiveState=active", vec![], not_idle),
+            ("Job=5", vec![], not_idle),
+            ("StateChangeTimestampMonotonic=", vec![], not_idle),
+            ("StateChangeTimestampMonotonic=9x", vec![], not_idle),
+        ] {
+            let label = format!("{unit} {ids:?}");
+            UNIT.with_borrow_mut(|unit| unit.0 = ids);
+            let report = healer.process_unit(unit).unwrap();
+            let message = format!("Skipping '{unit}': {why}");
+            assert_eq!(
+                (report.action, report.message),
+                ("skip", message),
+                "{label}"
+            );
+            assert_eq!((starts(), healer.breaker.attempts.len()), (0, 0), "{label}");
+        }
+        assert!(healer.process_unit("Job=").unwrap().success);
+        assert_eq!(starts(), 1);
+
+        for (unit, success) in [("good.service", true), ("broken.service", false)] {
             for _ in 0..3 {
                 let report = healer.process_unit(unit).unwrap();
-                assert_eq!(report.success, unit == "good.service");
+                assert_eq!(report.success, success, "{unit}");
             }
-            healer.breaker = Breaker::load(dir.path().join("state/circuit.json"));
-            assert!(healer.process_unit(unit).unwrap().quarantined);
+            healer.breaker = Breaker::load(state.clone());
+            assert!(healer.process_unit(unit).unwrap().quarantined, "{unit}");
             let since = healer.breaker.quarantined[unit];
-            assert!(healer.process_unit(unit).unwrap().quarantined);
-            assert_eq!(healer.breaker.quarantined[unit], since);
-            assert_eq!(starts(), 3);
-            assert!(!healer.breaker.is_quarantined(unit, since + 1800.0));
-            assert!(healer.breaker.admit(unit, since + 1800.0));
+            assert!(healer.process_unit(unit).unwrap().quarantined, "{unit}");
+            assert_eq!(healer.breaker.quarantined[unit], since, "{unit}");
+            assert_eq!(starts(), 3, "{unit}");
+            let later = since + 1800.0;
+            assert!(!healer.breaker.is_quarantined(unit, later), "{unit}");
+            assert!(healer.breaker.admit(unit, later), "{unit}");
         }
-    }
 
-    #[test]
-    fn a_failure_that_moved_on_or_cannot_be_started_is_left_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut healer = healer(dir.path());
-        for ids in [vec!["new", "old"], vec!["new", "old", "old"]] {
-            UNIT.with_borrow_mut(|unit| unit.0 = ids);
-            let report = healer.process_unit("a.service").unwrap();
-            assert_eq!(
-                report.message,
-                "Skipping 'a.service': failure changed since observation."
-            );
-        }
-        assert_eq!(healer.process_unit("rdp@1.service").unwrap().action, "skip");
-        assert_eq!((starts(), healer.breaker.attempts.len()), (0, 0));
-    }
-
-    #[test]
-    fn only_an_idle_persistent_failed_unit_is_started() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut healer = healer(dir.path());
-        for unit in [
-            "Transient=yes",
-            "Transient=",
-            "LoadState=not-found",
-            "ActiveState=active",
-            "Job=5",
-            "StateChangeTimestampMonotonic=",
-            "StateChangeTimestampMonotonic=9x",
-        ] {
-            assert_eq!(healer.process_unit(unit).unwrap().action, "skip", "{unit}");
-        }
-        assert_eq!((starts(), healer.breaker.attempts.len()), (0, 0));
-        assert!(healer.process_unit("Job=").unwrap().success);
-    }
-
-    #[test]
-    fn a_protected_path_ends_the_pass_and_is_logged() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut healer = healer(dir.path());
         let message = "Remediation aborted: target '/usr/bin/x' violates immutability rules (/usr protected).";
         for _ in 0..3 {
             assert_eq!(healer.run_once().unwrap_err(), message);
@@ -935,33 +927,9 @@ mod tests {
         // Quarantined now, so the pass reaches the timer behind it.
         assert_eq!((healer.run_once().unwrap().len(), starts()), (2, 1));
         let log = fs::read_to_string(&healer.log_file).unwrap();
-        let (at, rest) = log.lines().next().unwrap().split_at(38);
+        let line = log.lines().find(|line| line.contains("usr.service"));
+        let (at, rest) = line.unwrap().split_at(38);
         assert!(at.starts_with("{\"timestamp\": \"20") && at.ends_with("Z\", "));
         assert_eq!(rest, format!("\"unit_name\": \"usr.service\", \"failure_type\": \"IMMUTABLE_PATH_TARGET\", \"root_cause\": \"Unit attempted unauthorized modification of immutable path: /usr/bin/x\", \"action_taken\": \"quarantine\", \"success\": false, \"quarantined\": false, \"message\": \"{message}\"}}"));
-    }
-
-    #[test]
-    fn only_configuration_state_and_temporary_paths_are_safe() {
-        for path in [
-            "/usr",
-            "usr/lib/x",
-            "//usr/etc/x",
-            "\\usr\\bin",
-            "C:\\usr\\bin",
-            "/srv/data",
-            "",
-            "é",
-        ] {
-            assert!(!is_path_safe(path), "{path}");
-        }
-        for path in [
-            "/etc/mios/a.toml",
-            "var/lib/x",
-            "/run/x",
-            "/tmp/usr/x",
-            "C:\\Users\\AppData\\x",
-        ] {
-            assert!(is_path_safe(path), "{path}");
-        }
     }
 }

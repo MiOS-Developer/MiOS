@@ -800,13 +800,6 @@ mod tests {
         Rules::new(&toml::from_str(text).unwrap())
     }
 
-    fn everyone() -> Vec<Person> {
-        let Json::List(rows) = Json::parse(ROWS).unwrap() else {
-            panic!()
-        };
-        mios_access::people(&rows)
-    }
-
     fn machine() -> Machine {
         let login = |(name, uid, shell): &(&str, i64, &str)| Login {
             name: name.to_string(),
@@ -841,10 +834,15 @@ mod tests {
         steps.iter().map(|step| step.what.as_str()).collect()
     }
 
-    /// The lines and commands of the Python for the same people and the same machine.
     #[test]
-    fn logins_follow_the_people() {
-        let steps = plan(&everyone(), &machine(), &rules(ON));
+    fn logins_portals_and_forge_follow_the_people() {
+        let Json::List(rows) = Json::parse(ROWS).unwrap() else {
+            panic!()
+        };
+        let (people, machine) = (mios_access::people(&rows), machine());
+        let [on, open, off] = [ON, "[accounts]", ""].map(rules);
+
+        let steps = plan(&people, &machine, &on);
         assert_eq!(
             lines(&steps),
             [
@@ -889,108 +887,76 @@ mod tests {
                 quiet("usermod -e 1 dora"),
             ]
         );
-    }
 
-    #[test]
-    fn an_open_database_gives_only_administrators_a_new_login() {
-        let steps = plan(&everyone(), &machine(), &rules("[accounts]"));
+        // An open database gives only administrators a new login.
+        let steps = plan(&people, &machine, &open);
         let what = lines(&steps);
-        assert!(what.contains(&"create the login anna"));
-        assert!(what
-            .iter()
-            .any(|line| line.starts_with("not create newp: this machine's PostgreSQL")));
+        assert!(what.contains(&"create the login anna"), "{what:?}");
+        let refused = "not create newp: this machine's PostgreSQL";
+        assert!(what.iter().any(|w| w.starts_with(refused)), "{what:?}");
         // Without [accounts].keep nothing protects this one.
-        assert!(what.contains(&"block mios-editor: PostgreSQL gives no login"));
-    }
+        let blocked = "block mios-editor: PostgreSQL gives no login";
+        assert!(what.contains(&blocked), "{what:?}");
 
-    #[test]
-    fn portals_run_for_people_with_a_login_only() {
         let active = ["carl", "old", "user"].map(str::to_owned).into();
-        let steps = portal_plan(&everyone(), &machine().logins, &active, &rules(ON));
+        for (rules, expected) in [
+            (&on, ["start the Portal of bob", "stop the Portal of old"]),
+            (&off, ["stop the Portal of carl", "stop the Portal of old"]),
+        ] {
+            let steps = portal_plan(&people, &machine.logins, &active, rules);
+            assert_eq!(lines(&steps), expected, "portals: {}", rules.portals);
+        }
         assert_eq!(
-            lines(&steps),
-            ["start the Portal of bob", "stop the Portal of old"]
-        );
-        let stop = Change::StopPortal.command("old").0.join(" ");
-        assert_eq!(
-            stop,
+            Change::StopPortal.command("old").0.join(" "),
             "systemctl stop mios-portal-person@old.socket mios-portal-person@old.service \
              mios-ttyd-person@old.service"
         );
-        let off = portal_plan(&everyone(), &machine().logins, &active, &rules(""));
-        assert_eq!(
-            lines(&off),
-            ["stop the Portal of carl", "stop the Portal of old"]
-        );
-    }
 
-    #[test]
-    fn the_last_check_refuses_what_no_plan_may_ask() {
-        let rules = rules(ON);
-        let refused = |name, uid, change| rules.refuse_change(name, uid, &change).is_some();
-        for name in [
-            "user",
-            "root",
-            "mios",
-            "mios-editor",
-            "mios-cli-1",
-            "-o",
-            "a:b",
-            "a\nb",
-            "",
-        ] {
-            assert!(refused(name, None, Change::Expire(BLOCKED)), "{name:?}");
-        }
-        assert!(refused("anna", Some(1000), Change::Expire(BLOCKED)));
-        assert!(refused("anna", Some(983), Change::StartPortal));
-        assert!(refused("anna", None, Change::Create(0, String::new())));
-        assert!(refused("anna", None, Change::Create(2001, "a:0:0".into())));
-        assert!(refused(
-            "anna",
-            Some(2001),
-            Change::Password("$6$a$b\nroot:$6$a$b".into())
-        ));
-        for group in ["wheel", "docker", "root", "S-1-5-32-544", "a b"] {
-            assert!(
-                refused("anna", Some(2001), Change::Group("-a", group.into())),
-                "{group}"
-            );
-        }
-        assert!(!refused(
-            "anna",
-            Some(2001),
-            Change::Group("-a", "video".into())
-        ));
-        assert_eq!(rules.groups, ["render", "video"].map(str::to_owned).into());
-    }
-
-    #[test]
-    fn a_wrong_range_of_numbers_falls_back() {
-        for uids in [
-            "[1000, 3000]",
-            "[3000, 2000]",
-            "[2000, 70000]",
-            "[2000]",
-            "2000",
-        ] {
-            let rules = rules(&format!("[accounts.people]\nuids = {uids}"));
-            assert_eq!(rules.uids, DEFAULT_UIDS, "{uids}");
-        }
-        assert_eq!(
-            rules("[accounts.people]\nuids = [3000, 4000]").uids,
-            3000..=4000
-        );
-    }
-
-    #[test]
-    fn forge_is_compared() {
         let table = "ID Username Email\n1 mios m@x true\n2 user u true\n3 Bob b true\n";
         assert_eq!(
-            compare_forge(&everyone(), table, "mios".into()),
+            compare_forge(&people, table, "mios".into()),
             [
                 "would give anna a login on Forge",
                 "would block bob on Forge: PostgreSQL gives no access"
             ]
         );
+    }
+
+    #[test]
+    fn the_rules_refuse_what_no_plan_may_ask() {
+        let on = rules(ON);
+        assert_eq!(on.groups, ["render", "video"].map(str::to_owned).into());
+        #[rustfmt::skip]
+        let names = ["user", "root", "mios", "mios-editor", "mios-cli-1", "-o", "a:b", "a\nb", ""];
+        let groups = ["wheel", "docker", "root", "S-1-5-32-544", "a b"];
+        let group = |name: &str| Change::Group("-a", name.into());
+        let injected = Change::Password("$6$a$b\nroot:$6$a$b".into());
+        let cases = [
+            ("anna", Some(1000), Change::Expire(BLOCKED), true),
+            ("anna", Some(983), Change::StartPortal, true),
+            ("anna", None, Change::Create(0, String::new()), true),
+            ("anna", None, Change::Create(2001, "a:0:0".into()), true),
+            ("anna", Some(2001), injected, true),
+            ("anna", Some(2001), group("video"), false),
+        ]
+        .into_iter()
+        .chain(names.map(|name| (name, None, Change::Expire(BLOCKED), true)))
+        .chain(groups.map(|name| ("anna", Some(2001), group(name), true)));
+        for (name, uid, change, refused) in cases {
+            let reason = on.refuse_change(name, uid, &change);
+            assert_eq!(reason.is_some(), refused, "{name:?} {uid:?} {change:?}");
+        }
+
+        for (uids, expected) in [
+            ("[1000, 3000]", DEFAULT_UIDS),
+            ("[3000, 2000]", DEFAULT_UIDS),
+            ("[2000, 70000]", DEFAULT_UIDS),
+            ("[2000]", DEFAULT_UIDS),
+            ("2000", DEFAULT_UIDS),
+            ("[3000, 4000]", 3000..=4000),
+        ] {
+            let rules = rules(&format!("[accounts.people]\nuids = {uids}"));
+            assert_eq!(rules.uids, expected, "{uids}");
+        }
     }
 }

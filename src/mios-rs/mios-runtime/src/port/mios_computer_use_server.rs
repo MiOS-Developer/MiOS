@@ -1280,6 +1280,7 @@ mod tests {
     /// `body` as a program. A child writes it, so no other test's fork can hold it open for writing.
     fn program(at: &Path, body: &str) -> String {
         let at = at.to_str().unwrap();
+        let body = body.replace("TARGET", SESSION);
         let script = format!("#!/bin/sh\ncd \"${{0%/*}}\"\n{body}\n");
         let write = r#"cat > "$1" && chmod 700 "$1""#;
         let argv = ["sh", "-c", write, "-", at];
@@ -1287,12 +1288,13 @@ mod tests {
         at.into()
     }
 
-    fn desk(dir: &Path, token: &str) -> Desk {
+    /// A desk with the token `sek`, whose programs are stubs that write their arguments to `log`.
+    fn desk(dir: &Path) -> Desk {
         let config = r#"
             security.allowlist_hosts = ["localhost", "::1"]
             desktop.launch = { overall_timeout_ms = 5000, probe_timeout_ms = 5000 }
             computer_use = { bind_address = "127.0.0.1", server_port = 11438, allowed_origins = ["http://ok.example"] }"#;
-        let env = |name: &str| (name == "MIOS_CU_AUTH_TOKEN").then(|| token.to_owned());
+        let env = |name: &str| (name == "MIOS_CU_AUTH_TOKEN").then(|| "sek".to_owned());
         let (mut desk, bind) = Desk::new(&config.parse().unwrap(), &env).unwrap();
         assert_eq!((&*bind, desk.port), ("127.0.0.1", 11438));
         let stub = r#"echo "$*" >> log
@@ -1307,7 +1309,7 @@ case "$1 $2" in
   atspi-query*) ;;
   *) echo '{"ok":true,"provenance_taint":false}' ;;
 esac"#;
-        desk.computer_use = program(&dir.join("cu"), &stub.replace("TARGET", SESSION));
+        desk.computer_use = program(&dir.join("cu"), stub);
         let stub = r#"echo "launch $1 $MIOS_EXECUTION_SESSION" >> log
 case "$1" in
   none) echo hi ;;
@@ -1316,7 +1318,7 @@ case "$1" in
   other) echo '{"dispatched":true,"execution_target":TARGET}' ;;
   *) echo noise; echo '{"fired":true,"execution_target":TARGET}'; echo tail ;;
 esac"#;
-        desk.launcher = program(&dir.join("launch"), &stub.replace("TARGET", SESSION));
+        desk.launcher = program(&dir.join("launch"), stub);
         desk
     }
 
@@ -1329,6 +1331,7 @@ esac"#;
         }
     }
 
+    /// `request` is the method and path, then any headers on lines of their own.
     fn ask(desk: &Desk, request: &str, body: &str) -> (u16, String) {
         let host = ["", "host: localhost:1\r\n"][usize::from(!request.contains("host:"))];
         let (start, headers) = request.split_once('\n').unwrap_or((request, ""));
@@ -1346,66 +1349,70 @@ esac"#;
     }
 
     #[test]
-    fn the_rest_surface_answers_as_before() {
+    fn the_desk_guards_answers_launches_and_ends_commands() {
         let dir = tempfile::tempdir().unwrap();
-        let desk = desk(dir.path(), "");
+        let mut desk = desk(dir.path());
+        let log = dir.path().join("log");
+
+        // A web page or a caller without the token operates nothing.
+        let status = |request: &str, headers: &str, body: &str| {
+            ask(&desk, &format!("{request}\n{headers}"), body).0
+        };
+        for headers in [
+            "origin: https://evil.example",
+            "origin: null",
+            "origin: http://[x",
+            "host: evil.example:1",
+            "host: u@localhost",
+            "host: [::1]evil.example",
+        ] {
+            assert_eq!(status("GET /windows", headers, ""), 403, "{headers}");
+        }
+        let write = r#"{"id":1,"method":"tools/call","params":{"name":"cu.key"}}"#;
+        for (request, body) in [
+            ("POST /input/key", "{}"),
+            ("POST /window/focus", "{}"),
+            ("POST /launch", "{}"),
+            ("POST /mcp", write),
+            ("POST /a2a", r#"{"id":1,"method":"message/stream"}"#),
+        ] {
+            for headers in ["authorization: Bearer no", "x-mios-token: se"] {
+                assert_eq!(status(request, headers, body), 401, "{request} {headers}");
+            }
+        }
+        assert!(!log.exists());
+        for headers in [
+            "x-mios-token: sek",
+            "authorization: Bearer sek\r\norigin: http://ok.example",
+            "x-mios-token: sek\r\nhost: [::1]:80\r\norigin: http://LOCALHOST:8200",
+        ] {
+            assert_eq!(status("POST /input/key", headers, "{}"), 200, "{headers}");
+        }
+        fs::remove_file(&log).unwrap();
+        desk.token.clear();
+
         let all =
             r#"{"x": 5, "y": 2.5, "button": null, "text": "hé \"x\"", "name": true, "hwnd": 7}"#;
+        let ok = r#"{"ok":true,"provenance_taint":false}"#;
+        let seen = r#"{"ok":true,"provenance_taint":true}"#;
+        let no_object = r#"{"detail":"the body must be a JSON object"}"#;
+        let shot = r#"{"image_b64":"UE5Hw6k=","bytes":5,"provenance_taint":true}"#;
+        let typed = r#"{"ok":true,"output":"typed hé \"x\""}"#;
         for (request, body, status, answer) in [
-            (
-                "GET /screenshot",
-                "",
-                200,
-                r#"{"image_b64":"UE5Hw6k=","bytes":5,"provenance_taint":true}"#,
-            ),
-            (
-                "POST /input/%63lick",
-                all,
-                200,
-                r#"{"ok":true,"provenance_taint":false}"#,
-            ),
-            (
-                "POST /input/click",
-                "{bad",
-                200,
-                r#"{"ok":true,"provenance_taint":false}"#,
-            ),
-            (
-                "POST /input/type",
-                all,
-                200,
-                r#"{"ok":true,"output":"typed hé \"x\""}"#,
-            ),
-            (
-                "POST /input/key",
-                all,
-                200,
-                r#"{"ok":true,"provenance_taint":false}"#,
-            ),
-            (
-                "POST /window/move",
-                all,
-                200,
-                r#"{"ok":true,"provenance_taint":false}"#,
-            ),
+            ("GET /screenshot", "", 200, shot),
+            ("POST /input/%63lick", all, 200, ok),
+            ("POST /input/click", "{bad", 200, ok),
+            ("POST /input/type", all, 200, typed),
+            ("POST /input/key", all, 200, ok),
+            ("POST /window/move", all, 200, ok),
             (
                 "POST /input/zz",
                 all,
                 404,
                 r#"{"error":"unknown input action zz"}"#,
             ),
-            (
-                "POST /atspi/query",
-                all,
-                200,
-                r#"{"ok":true,"provenance_taint":true}"#,
-            ),
-            (
-                "POST /ground",
-                r#"{"query":"q"}"#,
-                200,
-                r#"{"ok":true,"provenance_taint":true}"#,
-            ),
+            ("POST /atspi/query", all, 200, seen),
+            ("POST /ground", r#"{"query":"q"}"#, 200, seen),
             (
                 "POST /ground",
                 r#"{"query":"fail"}"#,
@@ -1424,19 +1431,9 @@ esac"#;
                 200,
                 r#"{"error":"exit -9","provenance_taint":true}"#,
             ),
-            (
-                "POST /input/click",
-                "[1]",
-                400,
-                r#"{"detail":"the body must be a JSON object"}"#,
-            ),
+            ("POST /input/click", "[1]", 400, no_object),
             ("POST /input/a%2Fb", "{}", 404, r#"{"detail":"Not Found"}"#),
-            (
-                "POST /input/%+1",
-                "\u{feff}[1]",
-                400,
-                r#"{"detail":"the body must be a JSON object"}"#,
-            ),
+            ("POST /input/%+1", "\u{feff}[1]", 400, no_object),
             (
                 "POST /input/%+1",
                 "{}",
@@ -1446,37 +1443,6 @@ esac"#;
             ("DELETE /mcp", "", 405, ""),
             ("HEAD /health", "", 405, "GET"),
             ("GET /mcp", "", 200, "listen"),
-        ] {
-            assert_eq!(
-                ask(&desk, request, body),
-                (status, answer.into()),
-                "{request} {body}"
-            );
-        }
-        let windows = ask(&desk, "GET /windows?x=1", "").1;
-        let end =
-            r#""capabilities":{"launch":true,"target_precondition":true},"provenance_taint":true}"#;
-        assert!(windows.ends_with(end), "{windows}");
-        let log = fs::read_to_string(dir.path().join("log")).unwrap();
-        let log: Vec<_> = log.lines().collect();
-        assert!(!Path::new(log[0].strip_prefix("screenshot ").unwrap()).exists());
-        let did = [
-            "600",
-            "click 5 2.5 None",
-            "click 0 0 left",
-            "type hé \"x\"",
-            "key True",
-            "window-move 7 5 2.5",
-            "atspi-query  --json",
-        ];
-        assert_eq!(log[1..8], did);
-    }
-
-    #[test]
-    fn mcp_and_a2a_answer_as_before() {
-        let dir = tempfile::tempdir().unwrap();
-        let desk = desk(dir.path(), "");
-        for (request, body, status, answer) in [
             (
                 "POST /mcp",
                 r#"{"id":1,"method":"ping"}"#,
@@ -1526,110 +1492,54 @@ esac"#;
                 r#"{"contextId":"c 1","protocolVersion":"0.3.0","messages":[{"role":"agent","parts":[{"kind":"text","text":"{\"ok\": false, \"output\": \"\", \"error\": \"boom\", \"provenance_taint\": true}"}],"contextId":"c 1"}]}"#,
             ),
         ] {
-            assert_eq!(
-                ask(&desk, request, body),
-                (status, answer.into()),
-                "{request} {body}"
-            );
+            let got = ask(&desk, request, body);
+            assert_eq!(got, (status, answer.into()), "{request} {body}");
         }
+        let windows = ask(&desk, "GET /windows?x=1", "").1;
+        let end =
+            r#""capabilities":{"launch":true,"target_precondition":true},"provenance_taint":true}"#;
+        assert!(windows.ends_with(end), "{windows}");
+        let did = fs::read_to_string(&log).unwrap();
+        let did: Vec<_> = did.lines().collect();
+        assert!(!Path::new(did[0].strip_prefix("screenshot ").unwrap()).exists());
+        let expected = [
+            "600",
+            "click 5 2.5 None",
+            "click 0 0 left",
+            "type hé \"x\"",
+            "key True",
+            "window-move 7 5 2.5",
+            "atspi-query  --json",
+        ];
+        assert_eq!(did[1..8], expected);
         desk.remember("big", "x".repeat(CONTEXTS_MAX));
         desk.remember("new", "y".into());
         assert_eq!(desk.contexts.lock().unwrap().len(), 1);
-    }
 
-    #[test]
-    fn a_web_page_or_a_caller_without_the_token_operates_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let desk = desk(dir.path(), "sek");
-        for headers in [
-            "origin: https://evil.example",
-            "origin: null",
-            "origin: http://[x",
-            "host: evil.example:1",
-            "host: u@localhost",
-            "host: [::1]evil.example",
-        ] {
-            let request = format!("GET /windows\n{headers}");
-            assert_eq!(ask(&desk, &request, "").0, 403, "{headers}");
-        }
-        let write = r#"{"id":1,"method":"tools/call","params":{"name":"cu.key"}}"#;
-        let send = r#"{"id":1,"method":"message/stream"}"#;
-        let asks = [
-            ("POST /input/key", "{}"),
-            ("POST /window/focus", "{}"),
-            ("POST /launch", "{}"),
-            ("POST /mcp", write),
-            ("POST /a2a", send),
-        ];
-        for (request, body) in asks {
-            for headers in ["authorization: Bearer no", "x-mios-token: se"] {
-                let request = format!("{request}\n{headers}");
-                assert_eq!(ask(&desk, &request, body).0, 401, "{request}");
-            }
-        }
-        assert!(!dir.path().join("log").exists());
-        for headers in [
-            "x-mios-token: sek",
-            "authorization: Bearer sek\r\norigin: http://ok.example",
-            "x-mios-token: sek\r\nhost: [::1]:80\r\norigin: http://LOCALHOST:8200",
-        ] {
-            let request = format!("POST /input/key\n{headers}");
-            assert_eq!(ask(&desk, &request, "{}").0, 200, "{headers}");
-        }
-    }
-
-    #[test]
-    fn a_launch_needs_the_exact_session_and_a_window_to_count() {
-        let dir = tempfile::tempdir().unwrap();
-        let desk = desk(dir.path(), "");
+        // A launch needs the exact session, and a window to count.
         let launch = |app: &str, target: &str| {
             let body = format!(r#"{{"app":"{app}","execution_target":{target}}}"#);
             ask(&desk, "POST /launch", &body)
         };
         let other = SESSION.replace("s1", "s2");
         let more = SESSION.replace('}', r#","extra":1}"#);
+        let unnamed = "A named application and exact execution session are required";
+        let gone = "Requested execution session is no longer current";
+        let unbound = "Launch did not produce a session-bound receipt";
+        let unconfirmed = "Launch receipt did not confirm the requested session";
         for (app, target, why) in [
-            (
-                "",
-                SESSION,
-                "A named application and exact execution session are required",
-            ),
-            (
-                "x",
-                "null",
-                "A named application and exact execution session are required",
-            ),
-            (
-                "x",
-                &other,
-                "Requested execution session is no longer current",
-            ),
-            (
-                "x",
-                &more,
-                "Requested execution session is no longer current",
-            ),
-            (
-                "none",
-                SESSION,
-                "Launch did not produce a session-bound receipt",
-            ),
-            (
-                "bad",
-                SESSION,
-                "Launch receipt did not confirm the requested session",
-            ),
-            (
-                "69",
-                SESSION,
-                "Launch receipt did not confirm the requested session",
-            ),
+            ("", SESSION, unnamed),
+            ("x", "null", unnamed),
+            ("x", &other, gone),
+            ("x", &more, gone),
+            ("none", SESSION, unbound),
+            ("bad", SESSION, unconfirmed),
+            ("69", SESSION, unconfirmed),
         ] {
             let answer = format!(r#"{{"error":"{why}","launched":false}}"#);
             assert_eq!(launch(app, target), (409, answer), "{app} {target}");
         }
-        let log = fs::read_to_string(dir.path().join("log")).unwrap();
-        assert!(!log.contains("launch x"));
+        assert!(!fs::read_to_string(&log).unwrap().contains("launch x"));
         let sent =
             format!(r#"{{"dispatched":true,"confirmed":false,"execution_target":{SESSION}}}"#);
         assert_eq!(launch("other", SESSION), (200, sent));
@@ -1637,14 +1547,10 @@ esac"#;
             r#"{{"dispatched":true,"confirmed":true,"execution_target":{SESSION},"ok":true,"launched":true,"windows":[{{"title":"Text Editor","mapped":true}}]}}"#
         );
         assert_eq!(launch("Text Editor", SESSION), (200, shown));
-        let log = fs::read_to_string(dir.path().join("log")).unwrap();
-        assert!(log.contains("launch Text Editor loc"));
-    }
+        let did = fs::read_to_string(&log).unwrap();
+        assert!(did.contains("launch Text Editor loc"));
 
-    #[test]
-    fn a_command_ends_with_its_time_its_permission_or_its_listener() {
-        let dir = tempfile::tempdir().unwrap();
-        let desk = desk(dir.path(), "");
+        // A command ends with its time, its permission or its listener.
         let started = Instant::now();
         let mut call = call(&desk);
         let done = call.cu(&["type", "slow"], Duration::from_millis(200));
@@ -1669,36 +1575,32 @@ esac"#;
     }
 
     #[test]
-    fn a_port_out_of_range_stops_the_start_and_an_unreadable_one_is_the_usual() {
-        let port = |port: &str| {
-            let env = |name: &str| (name == "MIOS_CU_SERVER_PORT").then(|| port.to_owned());
-            let config = toml::Value::Table(toml::Table::new());
-            Desk::new(&config, &env).ok().map(|(desk, _)| desk.port)
-        };
-        assert_eq!(
-            [" 80 ", "x", "70000", "-1"].map(port),
-            [Some(80), Some(11438), None, None]
-        );
-    }
-
-    #[test]
-    fn a_malformed_head_is_no_request() {
-        let read = |head: &str| Request::read(&mut head.as_bytes()).unwrap().is_some();
-        assert!(read("GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
-        for head in [
-            "",
-            "GET /\r\n\r\n",
-            "GET / HTTP/1.1\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: a\r\n folded: b\r\n\r\n",
-            "GET / HTTP/1.1\r\nHost: a\r\n",
+    fn ports_heads_and_chunked_bodies_are_read_strictly() {
+        // An unreadable port is the usual one; one out of range stops the start.
+        for (port, used) in [
+            (" 80 ", Some(80)),
+            ("x", Some(11438)),
+            ("70000", None),
+            ("-1", None),
         ] {
-            assert!(!read(head), "{head:?}");
+            let env = |name: &str| (name == "MIOS_CU_SERVER_PORT").then(|| port.to_owned());
+            let desk = Desk::new(&toml::Value::Table(toml::Table::new()), &env);
+            assert_eq!(desk.ok().map(|(desk, _)| desk.port), used, "{port:?}");
         }
-    }
 
-    #[test]
-    fn a_body_in_chunks_is_read_whole_or_refused() {
+        for (head, valid) in [
+            ("GET / HTTP/1.1\r\nHost: a\r\n\r\n", true),
+            ("", false),
+            ("GET /\r\n\r\n", false),
+            ("GET / HTTP/1.1\r\n\r\n", false),
+            ("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", false),
+            ("GET / HTTP/1.1\r\nHost: a\r\n folded: b\r\n\r\n", false),
+            ("GET / HTTP/1.1\r\nHost: a\r\n", false),
+        ] {
+            let request = Request::read(&mut head.as_bytes()).unwrap();
+            assert_eq!(request.is_some(), valid, "{head:?}");
+        }
+
         let read = |body: &str| read_chunks(&mut body.as_bytes()).ok();
         let whole = "2;a=b\r\n{\"\r\n0A\r\nab\r\ncdef\"}\r\n0\r\nx: y\r\n\r\n";
         assert_eq!(read(whole).unwrap(), b"{\"ab\r\ncdef\"}");

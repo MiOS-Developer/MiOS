@@ -771,111 +771,103 @@ fn tag(options: &Options, limit: i64) -> Outcome<i32> {
 mod tests {
     use super::*;
 
-    fn tree() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, text) in [
-            ("a.py", "#!/usr/bin/env python3\r\n\"\"\"Counts\r\nthings.\r\n\"\"\"\r\nfrom .peer import x\r\nclass Box:\r\n    def run(self): \"mios-ai-tag.service localhost:8080\"\r\n"),
-            ("b.md", "---\ndescription: \"A guide\"\n---\n# T\n/etc/mios/x.toml\n"),
-            ("c.css", "x\n"),
-            ("sub/run", "#!/bin/sh\n# AI-hint: old one\n#   wrapped\n# AI-functions: gone\nsource /lib/a.sh\nf() { :; }\n"),
-            ("dist/skipped.sh", "# A skipped file\n"),
-            ("usr/bin/tool", "\x7fELF\0# not a header\n"),
-            ("usr/share/mios/mios.toml", "[aihints]\nnote = 1\n[aihints.tool]\npath = \"/usr/bin/tool\"\nhint = \"Compiled.\"\n"),
-        ] {
-            let path = dir.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        dir
-    }
-
-    fn call(dir: &Path, more: &[&str]) -> i32 {
-        let mut args = vec!["--root".to_owned(), dir.to_string_lossy().into_owned()];
-        args.extend(more.iter().map(|arg| arg.to_string()));
-        tag(&parse(&args).unwrap(), 0).unwrap()
-    }
-
     #[test]
-    fn headers_match_the_python_tagger() {
-        let dir = tree();
-        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
-        let (hints, manifest) = (at("hints.json"), at("manifest"));
-        let forced = format!(r#"{{"{}": "\"Forced  hint\"", "x": null}}"#, at("c.css"));
-        std::fs::write(&hints, forced).unwrap();
-        let more = ["--no-llm", "--hints-json", &hints, "--manifest", &manifest];
-        assert_eq!(call(dir.path(), &more), 0);
+    fn headers_come_from_the_file_a_sidecar_or_the_teacher() {
+        let run = |line: &str| {
+            let args: Vec<_> = line.split_whitespace().map(String::from).collect();
+            main(&args)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = &*dir.path().to_string_lossy();
+        let at = |name: &str| format!("{root}/{name}");
         let read = |name: &str| std::fs::read_to_string(at(name)).unwrap();
-        assert!(read("a.py").starts_with("#!/usr/bin/env python3\r\n# AI-hint: Counts things.\r\n# AI-related: .peer, mios-ai-tag, mios-ai-tag.service, localhost:8080\r\n# AI-functions: run, class Box\r\n\"\"\"Counts\r\n"));
-        assert_eq!(read("b.md"), "---\ndescription: \"A guide\"\n---\n<!-- AI-hint: A guide\n     AI-related: /etc/mios/x.toml -->\n# T\n/etc/mios/x.toml\n");
-        assert_eq!(read("c.css"), "/* AI-hint: Forced hint */\nx\n");
-        assert_eq!(read("sub/run"), "#!/bin/sh\n# AI-hint: old one wrapped\n# AI-related: /lib/a.sh\n# AI-functions: f\nsource /lib/a.sh\nf() { :; }\n");
-        assert_eq!(read("dist/skipped.sh"), "# A skipped file\n");
-        let done = ["a.py", "b.md", "c.css", "sub/run"].map(|name| at(name) + "\n");
-        assert_eq!(read("manifest"), done.concat());
+        let write = |name: &str, text: &str| {
+            let path = at(name);
+            std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
 
-        // A second run resumes: what the manifest names is left alone.
-        std::fs::write(at("c.css"), "y\n").unwrap();
-        assert_eq!(call(dir.path(), &more), 0);
-        assert_eq!(read("c.css"), "y\n");
-    }
-
-    #[test]
-    fn a_compiled_program_has_its_sidecar_hint_and_is_never_written() {
-        let dir = tree();
-        let root = dir.path().to_string_lossy().into_owned();
-        let tool = format!("{root}/usr/bin/tool");
+        // Each file before, and after when it changes. The headers are the ones the Python tagger wrote.
+        let files = [
+            ("a.py", "#!/usr/bin/env python3\r\n\"\"\"Counts\r\nthings.\r\n\"\"\"\r\nfrom .peer import x\r\nclass Box:\r\n    def run(self): \"mios-ai-tag.service localhost:8080\"\r\n",
+             Some("#!/usr/bin/env python3\r\n# AI-hint: Counts things.\r\n# AI-related: .peer, mios-ai-tag, mios-ai-tag.service, localhost:8080\r\n# AI-functions: run, class Box\r\n\"\"\"Counts\r\nthings.\r\n\"\"\"\r\nfrom .peer import x\r\nclass Box:\r\n    def run(self): \"mios-ai-tag.service localhost:8080\"\r\n")),
+            ("b.md", "---\ndescription: \"A guide\"\n---\n# T\n/etc/mios/x.toml\n",
+             Some("---\ndescription: \"A guide\"\n---\n<!-- AI-hint: A guide\n     AI-related: /etc/mios/x.toml -->\n# T\n/etc/mios/x.toml\n")),
+            ("c.css", "x\n", Some("/* AI-hint: Forced hint */\nx\n")),
+            ("sub/run", "#!/bin/sh\n# AI-hint: old one\n#   wrapped\n# AI-functions: gone\nsource /lib/a.sh\nf() { :; }\n",
+             Some("#!/bin/sh\n# AI-hint: old one wrapped\n# AI-related: /lib/a.sh\n# AI-functions: f\nsource /lib/a.sh\nf() { :; }\n")),
+            ("dist/skipped.sh", "# A skipped file\n", None),
+            ("usr/bin/tool", "\x7fELF\0# not a header\n", None),
+            ("usr/share/mios/mios.toml", "[aihints]\nnote = 1\n[aihints.tool]\npath = \"/usr/bin/tool\"\nhint = \"Compiled.\"\n", None),
+        ];
+        for (name, before, _) in files {
+            write(name, before);
+        }
         let tagger = Tagger::new(&toml::Value::Integer(0)).unwrap();
-        assert_eq!(tagger.walk(std::slice::from_ref(&root))[0], tool);
+        let tool = at("usr/bin/tool");
+        assert_eq!(tagger.walk(&[root.to_owned()])[0], tool);
         assert!(tagger.walk(&[String::new()]).is_empty());
-        assert_eq!(tagger.hint_for(&tool, "", &root), "Compiled.");
-        let before = std::fs::read(&tool).unwrap();
-        assert_eq!(call(dir.path(), &["--no-llm"]), 0);
-        assert_eq!(std::fs::read(&tool).unwrap(), before);
-    }
+        assert_eq!(tagger.hint_for(&tool, "", root), "Compiled.");
 
-    #[test]
-    fn a_failed_teacher_falls_back_to_the_files_own_words() {
-        let dir = tempfile::tempdir().unwrap();
+        let forced = format!(r#"{{"{root}/c.css": "\"Forced  hint\"", "x": null}}"#);
+        write("hints.json", &forced);
+        let tag_all = format!(
+            "--root {root} --no-llm --hints-json {root}/hints.json --manifest {root}/manifest"
+        );
+        assert_eq!(run(&tag_all), 0);
+        let mut done = String::new();
+        for (name, before, after) in files {
+            assert_eq!(read(name), after.unwrap_or(before), "{name}");
+            if after.is_some() {
+                done += &format!("{}\n", at(name));
+            }
+        }
+        assert_eq!(read("manifest"), done);
+        // A second run resumes: what the manifest names is left alone.
+        write("c.css", "y\n");
+        assert_eq!(run(&tag_all), 0);
+        assert_eq!(read("c.css"), "y\n");
+
+        // A teacher that fails or answers in another shape leaves the file's own words.
+        let good = r#"{"choices":[{"message":{"content":" \"Starts it.\"\nmore"}}]}"#;
+        let odd = r#"{"choices":[{"message":{"content":[{"text":"x"}]}}]}"#;
+        let taught = [
+            ("taught/a.sh", 500, "{}", "Starts the thing"),
+            ("taught/b.sh", 200, good, "Starts it."),
+            ("taught/c.sh", 200, odd, "Starts the thing"),
+        ];
+        for (name, ..) in taught {
+            write(name, "# Starts the thing\n");
+        }
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", server.server_addr());
-        for name in ["a.sh", "b.sh", "c.sh"] {
-            std::fs::write(dir.path().join(name), "# Starts the thing\n").unwrap();
-        }
         let worker = std::thread::spawn(move || {
-            let good = r#"{"choices":[{"message":{"content":" \"Starts it.\"\nmore"}}]}"#;
-            let odd = r#"{"choices":[{"message":{"content":[{"text":"x"}]}}]}"#;
-            for (status, body) in [(500, "{}"), (200, good), (200, odd)] {
+            for (_, status, body, _) in taught {
                 let request = server.recv().unwrap();
                 assert_eq!(request.url(), "/v1/chat/completions");
                 let reply = tiny_http::Response::from_string(body).with_status_code(status);
                 request.respond(reply).unwrap();
             }
         });
-        assert_eq!(call(dir.path(), &["--teacher-endpoint", &url]), 0);
+        let asking = format!("--root {root}/taught --teacher-endpoint {url}");
+        assert_eq!(run(&asking), 0);
         worker.join().unwrap();
-        let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
-        assert!(read("a.sh").starts_with("# AI-hint: Starts the thing\n"));
-        assert!(read("b.sh").starts_with("# AI-hint: Starts it.\n"));
-        assert!(read("c.sh").starts_with("# AI-hint: Starts the thing\n"));
-    }
-
-    #[test]
-    fn selftest_and_command_line() {
-        let run = |args: &[&str]| main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!(run(&["--selftest"]), 0);
-        assert_eq!(run(&["--dry", "--root=/nonexistent", "--limit", "-5"]), 0);
-        for bad in [
-            &[][..],
-            &["--root"],
-            &["--root", ".", "extra"],
-            &["--root", ".", "--t", "x"],
-            &["--root", ".", "--limit", "x"],
-        ] {
-            assert_eq!(run(bad), 2, "{bad:?}");
+        for (name, _, _, hint) in taught {
+            let want = format!("# AI-hint: {hint}\n# Starts the thing\n");
+            assert_eq!(read(name), want, "{name}");
         }
-        assert_eq!(
-            run(&["--root", "/nonexistent", "--manifest", "/nonexistent/x"]),
-            1
-        );
+
+        for (line, code) in [
+            ("--selftest", 0),
+            ("--dry --root=/nonexistent --limit -5", 0),
+            ("", 2),
+            ("--root", 2),
+            ("--root . extra", 2),
+            ("--root . --t x", 2),
+            ("--root . --limit x", 2),
+            ("--root /nonexistent --manifest /nonexistent/x", 1),
+        ] {
+            assert_eq!(run(line), code, "{line:?}");
+        }
     }
 }

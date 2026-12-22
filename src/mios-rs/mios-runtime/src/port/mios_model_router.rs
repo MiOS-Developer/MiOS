@@ -704,23 +704,34 @@ fn main(_args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn router(lanes: &[(&str, u16)], cooldown: &str) -> Arc<Router> {
+    fn with(key: &str, value: &str) -> Result<Router, String> {
+        Router::new(&|name: &str| (name == key).then(|| value.to_owned()))
+    }
+
+    fn router_to(lanes: &[(&str, u16)]) -> Router {
         let row = |(name, port): &(&str, u16)| json!({"name": name, "base": format!("http://127.0.0.1:{port}/v1"), "model": format!("m-{name}")});
         let rows = Value::from_iter(lanes.iter().map(row)).to_string();
-        let env = |name: &str| match name {
-            "MIOS_ROUTER_DEPLOYMENTS" => Some(rows.clone()),
-            "MIOS_ROUTER_COOLDOWN_S" => Some(cooldown.to_owned()),
-            _ => None,
-        };
-        Arc::new(Router::new(&env).unwrap())
+        with("MIOS_ROUTER_DEPLOYMENTS", &rows).unwrap()
+    }
+
+    fn listen() -> (TcpListener, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    /// A caller that has sent `request`, and the router's end of its connection.
+    fn caller(request: &str) -> (TcpStream, TcpStream, SocketAddr) {
+        let (front, port) = listen();
+        let mut caller = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (served, peer) = front.accept().unwrap();
+        caller.write_all(request.as_bytes()).unwrap();
+        (caller, served, peer)
     }
 
     /// Send `request` through the router and return its raw reply.
     fn call(router: &Router, request: &str) -> String {
-        let front = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut caller = TcpStream::connect(front.local_addr().unwrap()).unwrap();
-        let (served, peer) = front.accept().unwrap();
-        caller.write_all(request.as_bytes()).unwrap();
+        let (mut caller, served, peer) = caller(request);
         let _ = router.serve(&served, peer);
         drop(served);
         let mut text = String::new();
@@ -734,10 +745,9 @@ mod tests {
     }
 
     /// A lane that answers one request per reply and returns the bodies it was sent.
-    fn lane(replies: &'static [&str]) -> (u16, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let answer = move |reply: &&str| {
+    fn lane(replies: Vec<&'static str>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let (listener, port) = listen();
+        let answer = move |reply: &str| {
             let (mut socket, _) = listener.accept().unwrap();
             let mut request = receive(BufReader::new(&socket), Left::Length(0)).unwrap();
             assert_eq!(request.start, "POST /v1/chat/completions HTTP/1.1");
@@ -746,136 +756,99 @@ mod tests {
             socket.write_all(reply.as_bytes()).unwrap();
             body
         };
-        let seen = move || replies.iter().map(answer).collect();
+        let seen = move || replies.into_iter().map(answer).collect();
         (port, std::thread::spawn(seen))
     }
 
     #[test]
-    fn a_failing_lane_is_cooled_and_the_next_one_answers() {
-        let (light, light_saw) = lane(&["HTTP/1.1 500 no\r\nContent-Length: 0\r\n\r\n"]);
-        let good = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{\"i\r\n5\r\nd\":1}\r\n0\r\n\r\n";
-        let (igpu, igpu_saw) = lane(Box::leak(Box::new([good, good])));
-        let router = router(&[("light", light), ("igpu", igpu)], "30");
-        router
-            .lanes
-            .iter()
-            .for_each(|lane| lane.healthy.store(true, Relaxed));
-        let asked = r#"{"model": "mios-heavy", "seed": 18446744073709551616, "s": "\ud83d", "n": {"model": 1}}"#;
-        for request in [asked, "[1]"] {
-            let text = call(&router, &post(request));
-            assert!(
-                text.starts_with(
-                    "HTTP/1.1 200 OK\r\nx-mios-lane: igpu\r\nx-mios-model: m-igpu\r\n"
-                ),
-                "{text}"
-            );
-            assert!(text.ends_with("\r\n\r\n{\"id\":1}"), "{text}");
-        }
-        assert_eq!(light_saw.join().unwrap().len(), 1);
-        let kept =
-            r#"{"seed":18446744073709551616,"s":"\ud83d","n":{"model": 1},"model":"m-igpu"}"#;
-        assert_eq!(igpu_saw.join().unwrap(), [kept, r#"{"model":"m-igpu"}"#]);
-    }
-
-    #[test]
-    fn a_stream_the_lane_breaks_off_has_no_final_chunk() {
-        const HEAD: &str =
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\ndata: 0\n\r\n";
-        let (port, _) = lane(Box::leak(Box::new([HEAD, "HTTP/1.1 200 OK\r\n\r\nok"])));
-        let router = router(&[("light", port)], "0");
-        let text = call(&router, &post(r#"{"stream":true}"#));
-        assert!(text.contains("content-type: text/event-stream; charset=utf-8\r\n"));
-        assert!(text.ends_with("\r\n\r\n8\r\ndata: 0\n\r\n"), "{text}");
-        assert!(call(&router, &post(r#"{"stream":1}"#)).ends_with("\r\n\r\n2\r\nok\r\n0\r\n\r\n"));
-    }
-
-    #[test]
-    fn an_http_1_0_caller_gets_a_stream_without_chunk_framing() {
-        let (port, _) =
-            lane(&["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"]);
-        let router = router(&[("light", port)], "0");
-        let text = call(
-            &router,
-            &post(r#"{"stream":1}"#).replacen("HTTP/1.1", "HTTP/1.0", 1),
-        );
-        assert!(text.ends_with("connection: close\r\n\r\nok"), "{text}");
-        assert!(!text.contains("chunked"), "{text}");
-    }
-
-    #[test]
-    fn a_body_is_read_in_every_encoding_python_detects() {
-        let want = "{\"a\":\"\u{e9}\u{1f600}\"}";
-        let wide = |mark: &[u8], order: fn(u16) -> [u8; 2]| {
-            let units = want.encode_utf16().flat_map(order);
-            mark.iter().copied().chain(units).collect::<Vec<u8>>()
+    fn each_request_goes_to_the_first_lane_that_answers() {
+        let ok = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{\"i\r\n5\r\nd\":1}\r\n0\r\n\r\n";
+        let cut = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\ndata: 0\n\r\n";
+        let bare = "HTTP/1.1 200 OK\r\n\r\nok";
+        let framed = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+        let whole = "content-length: 8\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"id\":1}";
+        let events = |framing: &str, body: &str| {
+            format!("content-type: text/event-stream; charset=utf-8\r\n{framing}connection: close\r\n\r\n{body}")
         };
-        let bodies = [
-            want.as_bytes().to_vec(),
-            format!("\u{feff}{want}").into_bytes(),
-            wide(&[0xFF, 0xFE], u16::to_le_bytes),
-            wide(&[], u16::to_le_bytes),
-            wide(&[0xFE, 0xFF], u16::to_be_bytes),
-            wide(&[], u16::to_be_bytes),
+        let chunked = "transfer-encoding: chunked\r\n";
+        let odd = r#"{"model": "mios-heavy", "seed": 18446744073709551616, "s": "\ud83d", "n": {"model": 1}}"#;
+        let (cut_short, stream) = (post(r#"{"stream":true}"#), post(r#"{"stream":1}"#));
+        let old = stream.replacen("HTTP/1.1", "HTTP/1.0", 1);
+        // Request, the lane's reply, the caller's reply after the lane's marks.
+        let rows = [
+            (post(odd), ok, whole.to_owned()),
+            (post("[1]"), ok, whole.to_owned()),
+            // A stream the lane breaks off has no final chunk.
+            (cut_short, cut, events(chunked, "8\r\ndata: 0\n\r\n")),
+            (stream, bare, events(chunked, "2\r\nok\r\n0\r\n\r\n")),
+            // An HTTP/1.0 caller cannot read chunks.
+            (old, framed, events("", "ok")),
         ];
-        for body in bodies {
-            assert_eq!(decode(&body).as_deref(), Some(want));
+        let sent = [
+            r#"{"seed":18446744073709551616,"s":"\ud83d","n":{"model": 1},"model":"m-igpu"}"#,
+            r#"{"model":"m-igpu"}"#,
+            r#"{"stream":true,"model":"m-igpu"}"#,
+            r#"{"stream":1,"model":"m-igpu"}"#,
+            r#"{"stream":1,"model":"m-igpu"}"#,
+        ];
+        let (light, light_saw) = lane(vec!["HTTP/1.1 500 no\r\nContent-Length: 0\r\n\r\n"]);
+        let (igpu, igpu_saw) = lane(rows.iter().map(|row| row.1).collect());
+        let router = router_to(&[("light", light), ("igpu", igpu)]);
+        for lane in &router.lanes {
+            lane.healthy.store(true, Relaxed);
         }
-        assert!(decode(b"{\0}").is_none() && decode(b"\"\xff\"").is_none());
-        assert_eq!(decode(b"").as_deref(), Some(""));
-    }
+        for (request, reply, want) in &rows {
+            let marks = "HTTP/1.1 200 OK\r\nx-mios-lane: igpu\r\nx-mios-model: m-igpu\r\n";
+            let text = call(&router, request);
+            assert_eq!(text, format!("{marks}{want}"), "{request} {reply}");
+        }
+        assert!(router.lanes[0].cooling());
+        assert_eq!(light_saw.join().unwrap().len(), 1);
+        assert_eq!(igpu_saw.join().unwrap(), sent);
 
-    #[test]
-    fn a_caller_that_hangs_up_closes_the_lane_and_tries_no_other() {
-        let light = TcpListener::bind("127.0.0.1:0").unwrap();
-        let igpu = TcpListener::bind("127.0.0.1:0").unwrap();
+        // A caller that hangs up closes the lane, and no other lane is tried.
+        let ((light, light_port), (igpu, igpu_port)) = (listen(), listen());
         igpu.set_nonblocking(true).unwrap();
-        let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
-        let router = router(&[("light", port(&light)), ("igpu", port(&igpu))], "30");
-        let front = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut caller = TcpStream::connect(front.local_addr().unwrap()).unwrap();
-        let (served, peer) = front.accept().unwrap();
-        caller.write_all(post("{}").as_bytes()).unwrap();
-        let serving = router.clone();
-        let serving = std::thread::spawn(move || serving.serve(&served, peer));
-        let (mut upstream, _) = light.accept().unwrap();
-        drop(caller);
-        upstream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        upstream.read_to_end(&mut Vec::new()).unwrap();
-        serving.join().unwrap().unwrap();
+        let router = router_to(&[("light", light_port), ("igpu", igpu_port)]);
+        let (caller, served, peer) = caller(&post("{}"));
+        std::thread::scope(|threads| {
+            let serving = threads.spawn(|| router.serve(&served, peer));
+            let (mut upstream, _) = light.accept().unwrap();
+            drop(caller);
+            let wait = Some(Duration::from_secs(5));
+            upstream.set_read_timeout(wait).unwrap();
+            upstream.read_to_end(&mut Vec::new()).unwrap();
+            serving.join().unwrap().unwrap();
+        });
         assert!(igpu.accept().is_err() && !router.lanes[0].cooling());
-    }
 
-    #[test]
-    fn no_lane_left_is_a_503_and_gaming_moves_the_front_door() {
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let router = router(&[("light", closed), ("cpu", closed)], "30");
+        let closed = listen().1;
+        let router = router_to(&[("light", closed), ("cpu", closed)]);
         let failed = |last: &str| {
             format!(
                 r#"{{"error":{{"message":"all lanes for mios-orchestrator unavailable ({last}: backend unavailable)","type":"service_unavailable"}}}}"#
             )
         };
-        let text = call(&router, &post("{nope"));
-        assert!(
-            text.starts_with("HTTP/1.1 503 ") && text.ends_with(&failed("cpu")),
-            "{text}"
-        );
-        let set = "POST /gaming HTTP/1.1\r\nContent-Length: 8\r\n\r\n{\"on\":1}";
-        let state = json!({"gaming": true, "front_door": ["cpu", "igpu", "light"]}).to_string();
-        assert!(call(&router, set).ends_with(&state));
-        assert!(call(&router, &post("")).ends_with(&failed("light")));
-        let text = call(&router, "PUT /gaming HTTP/1.1\r\n\r\n");
-        assert!(text.contains("405 ") && text.contains("allow: GET, POST\r\n"));
-        assert!(call(&router, "garbage\r\n\r\n").starts_with("HTTP/1.1 400 "));
+        let gaming = json!({"gaming": true, "front_door": ["cpu", "igpu", "light"]}).to_string();
+        let on = "POST /gaming HTTP/1.1\r\nContent-Length: 8\r\n\r\n{\"on\":1}";
+        let refused = "405 Method Not Allowed\r\nallow: GET, POST\r\n";
+        let detail = r#"{"detail":"Method Not Allowed"}"#;
+        for (request, head, tail) in [
+            (&*post("{nope"), "503 ", failed("cpu")),
+            (on, "200 ", gaming),
+            (&post(""), "503 ", failed("light")),
+            ("PUT /gaming HTTP/1.1\r\n\r\n", refused, detail.into()),
+            ("garbage\r\n\r\n", "400 ", "\r\n\r\n".into()),
+        ] {
+            let text = call(&router, request);
+            let head = format!("HTTP/1.1 {head}");
+            let as_wanted = text.starts_with(&head) && text.ends_with(&tail);
+            assert!(as_wanted, "{request}: {text}");
+        }
     }
 
     #[test]
-    fn bare_defaults_are_the_vendor_configuration() {
+    fn settings_default_to_the_vendor_file_and_bodies_come_in_any_unicode_encoding() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"
@@ -886,27 +859,45 @@ mod tests {
             vendor["routing"]["router_ctx"].as_integer(),
             Some(router.context as i64)
         );
-        for (lane, key) in
-            router
-                .lanes
-                .iter()
-                .zip(["cpu_node", "llm_light", "llm_igpu", "llm_heavy"])
-        {
-            let host = if lane.name == "igpu" {
-                "127.0.0.1"
-            } else {
-                "localhost"
-            };
-            assert_eq!(
-                lane.base,
-                format!("http://{host}:{}/v1", vendor["ports"][key])
-            );
+        for (lane, (name, host, key)) in router.lanes.iter().zip([
+            ("cpu", "localhost", "cpu_node"),
+            ("light", "localhost", "llm_light"),
+            ("igpu", "127.0.0.1", "llm_igpu"),
+            ("heavy", "localhost", "llm_heavy"),
+        ]) {
+            let base = format!("http://{host}:{}/v1", vendor["ports"][key]);
+            assert_eq!((&*lane.name, &lane.base), (name, &base));
         }
-        let old = |name: &str| (name == "MIOS_ROUTER_CTX").then(|| "32768".to_owned());
-        assert_eq!(Router::new(&old).unwrap().context, 32768);
-        let bad = |name: &str| {
-            (name == "MIOS_ROUTER_DEPLOYMENTS").then(|| r#"[{"name":"x"}]"#.to_owned())
+        assert_eq!(with("MIOS_ROUTER_CTX", "32768").unwrap().context, 32768);
+        let cooldown = with("MIOS_ROUTER_COOLDOWN_S", "0").unwrap().cooldown;
+        assert_eq!(cooldown, Duration::ZERO);
+        assert_eq!(
+            with("MIOS_ROUTER_DEPLOYMENTS", r#"[{"name":"x"}]"#).err(),
+            Some("MIOS_ROUTER_DEPLOYMENTS needs a list of {name, base, model}".into())
+        );
+
+        let text = "{\"a\":\"\u{e9}\u{1f600}\"}";
+        let wide = |mark: &[u8], order: fn(u16) -> [u8; 2]| {
+            let units = text.encode_utf16().flat_map(order);
+            mark.iter().copied().chain(units).collect::<Vec<u8>>()
         };
-        assert!(Router::new(&bad).is_err());
+        let (le, be) = (u16::to_le_bytes, u16::to_be_bytes);
+        for (label, body, want) in [
+            ("UTF-8", text.into(), Some(text)),
+            (
+                "UTF-8, marked",
+                format!("\u{feff}{text}").into(),
+                Some(text),
+            ),
+            ("UTF-16LE", wide(b"", le), Some(text)),
+            ("UTF-16LE, marked", wide(b"\xFF\xFE", le), Some(text)),
+            ("UTF-16BE", wide(b"", be), Some(text)),
+            ("UTF-16BE, marked", wide(b"\xFE\xFF", be), Some(text)),
+            ("half a UTF-16 unit", b"{\0}".to_vec(), None),
+            ("broken UTF-8", b"\"\xff\"".to_vec(), None),
+            ("empty", Vec::new(), Some("")),
+        ] {
+            assert_eq!(decode(&body).as_deref(), want, "{label}");
+        }
     }
 }

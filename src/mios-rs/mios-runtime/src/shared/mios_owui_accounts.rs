@@ -1173,89 +1173,8 @@ mod tests {
         dict([("id", id), ("email", email), ("name", id), ("role", role)])
     }
 
-    fn told(steps: &[Step]) -> Vec<String> {
-        steps.iter().map(Step::to_string).collect()
-    }
-
-    #[test]
-    fn only_mios_makes_an_administrator() {
-        let folder = Path::new("/x");
-        let found = cfg(folder, "").unwrap();
-        assert_eq!(
-            [
-                &*found.owner,
-                &found.legacy_owner_email,
-                &found.url,
-                &found.listen,
-                &found.local_hosts[0]
-            ],
-            [
-                "user",
-                "mios@localhost",
-                "http://127.0.0.1:9",
-                "0.0.0.0",
-                "box"
-            ]
-        );
-        for wrong in [
-            "role = 'admin'",
-            "default_role = 'admin'",
-            "others_role = 'owner'",
-        ] {
-            assert!(
-                cfg(folder, &format!("[owui.accounts]\n{wrong}")).is_err(),
-                "{wrong}"
-            );
-        }
-        assert!(settings(&toml::Value::Table(toml::Table::new())).is_err());
-    }
-
-    #[test]
-    fn people_come_from_rows_and_the_owner_always() {
-        let cfg = cfg(Path::new("/x"), "").unwrap();
-        let owner = person("user", 1000, true);
-        assert_eq!(people_of(&cfg, None), (vec![owner.clone()], false));
-        let rows = r#"[{"name":"ana","uid":1001},{"name":"Robert'); DROP","uid":1003},{"name":"bo","uid":null,
-            "is_admin":true},{"name":"off","enabled":false},{"name":"mios-cli-2a","uid":1004},{"name":"ana"}]"#;
-        let Json::List(rows) = Json::parse(rows).unwrap() else {
-            panic!()
-        };
-        let wanted = vec![person("ana", 1001, false), person("bo", 0, true), owner];
-        assert_eq!(people_of(&cfg, Some(rows)), (wanted, true));
-    }
-
-    // The texts are what the Python's plan and describe gave.
-    #[test]
-    fn the_plan_follows_mios_and_deletes_nothing() {
-        let cfg = cfg(Path::new("/x"), "").unwrap();
-        let persons = [
-            person("user", 1000, true),
-            person("ana", 1001, false),
-            person("bo", 1002, true),
-        ];
-        let before = user("k", "mios@localhost", "admin");
-        let stranger = user("x", "X@example.test", "admin");
-        let (steps, notes) = plan(&persons, &[before.clone(), stranger.clone()], &cfg, true);
-        assert_eq!(
-            told(&steps),
-            [
-                "make mios@localhost the owner's account user@localhost (its chats stay with it)",
-                "create ana@localhost (user)",
-                "create bo@localhost (admin)",
-                "give X@example.test the role pending",
-            ]
-        );
-        assert!(notes.is_empty());
-
-        let (steps, notes) = plan(&persons[..1], &[before.clone(), stranger], &cfg, false);
-        assert_eq!((steps.len(), notes.len()), (1, 1), "nobody loses anything");
-        let both = [before, user("n", "user@localhost", "admin")];
-        let (steps, notes) = plan(&persons[..1], &both, &cfg, true);
-        assert!(steps.is_empty() && notes[0].contains("two accounts of the owner"));
-    }
-
-    /// A stand-in for Open WebUI: what it was asked, and `answer` to it.
-    fn server(answer: fn(&str) -> (u16, &'static str)) -> (String, Arc<Mutex<Vec<String>>>) {
+    /// A stand-in for Open WebUI and what it was asked. Below /open it lets anyone sign up.
+    fn server() -> (String, Arc<Mutex<Vec<String>>>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -1263,7 +1182,31 @@ mod tests {
         std::thread::spawn(move || {
             for mut request in server.incoming_requests() {
                 let mut line = format!("{} {}", request.method(), request.url());
-                let (status, body) = answer(&line);
+                let (status, body): (u16, &str) = match line.as_str() {
+                    "GET /api/config" => (
+                        200,
+                        r#"{"features":{"auth_trusted_header":true,"enable_signup":false}}"#,
+                    ),
+                    "GET /open/api/config" => (
+                        200,
+                        r#"{"features":{"auth_trusted_header":true,"enable_signup":true}}"#,
+                    ),
+                    "POST /api/v1/auths/signin" => {
+                        (200, r#"{"token":"t","role":"admin","id":"k"}"#)
+                    }
+                    "GET /api/v1/users/?skip=0&limit=100000" => {
+                        (200, r#"[{"id":"k"},{"id":""},3]"#)
+                    }
+                    "GET /api/v1/auths/admin/config" => (
+                        200,
+                        r#"{"ENABLE_SIGNUP":true,"X":1,"DEFAULT_USER_ROLE":"pending"}"#,
+                    ),
+                    "POST /api/v1/auths/admin/config" => (200, "{}"),
+                    "POST /api/v1/users/k/update" => {
+                        (403, r#"{"detail":"only the primary admin"}"#)
+                    }
+                    _ => (404, "not found"),
+                };
                 for header in request.headers() {
                     let name = header.field.as_str().as_str();
                     if name.eq_ignore_ascii_case(HEADER)
@@ -1282,175 +1225,94 @@ mod tests {
         (url, log)
     }
 
-    fn healthy(line: &str) -> (u16, &'static str) {
-        match line {
-            "GET /api/config" => (
-                200,
-                r#"{"features":{"auth_trusted_header":true,"enable_signup":false}}"#,
-            ),
-            "POST /api/v1/auths/signin" => (200, r#"{"token":"t","role":"admin","id":"k"}"#),
-            "GET /api/v1/users/?skip=0&limit=100000" => (200, r#"[{"id":"k"},{"id":""},3]"#),
-            "GET /api/v1/auths/admin/config" => (
-                200,
-                r#"{"ENABLE_SIGNUP":true,"X":1,"DEFAULT_USER_ROLE":"pending"}"#,
-            ),
-            "POST /api/v1/auths/admin/config" => (200, "{}"),
-            "POST /api/v1/users/k/update" => (403, r#"{"detail":"only the primary admin"}"#),
-            _ => (404, "not found"),
+    #[test]
+    fn mios_decides_whose_accounts_there_are() {
+        let folder = Path::new("/x");
+        let found = cfg(folder, "").unwrap();
+        for (found, wanted) in [
+            (&found.owner, "user"),
+            (&found.legacy_owner_email, "mios@localhost"),
+            (&found.url, "http://127.0.0.1:9"),
+            (&found.listen, "0.0.0.0"),
+            (&found.local_hosts[0], "box"),
+        ] {
+            assert_eq!(found, wanted);
         }
-    }
-
-    #[test]
-    fn it_signs_in_through_the_header_only_as_a_known_administrator() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut cfg = cfg(folder.path(), "").unwrap();
-        let password = || Ok(("password".into(), Json::Null));
-        assert_eq!(
-            admin_session_of(&cfg, password).unwrap().0,
-            "password",
-            "no header"
-        );
-        let line = format!("# x\nWEBUI_AUTH_TRUSTED_EMAIL_HEADER = no\nWEBUI_AUTH_TRUSTED_EMAIL_HEADER={HEADER} \n");
-        fs::write(&cfg.signin_secret, line).unwrap();
-        cfg.url = "http://127.0.0.1:9".into();
-        assert_eq!(
-            admin_session_of(&cfg, password).unwrap().0,
-            "password",
-            "not up"
-        );
-
-        let (url, log) = server(healthy);
-        cfg.url = url;
-        let refused = admin_session_of(&cfg, password).unwrap_err().to_string();
-        assert!(refused.contains("cannot be read") && refused.ends_with("nobody is signed in"));
-        assert!(!log
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|line| line.starts_with("POST")));
-
-        fs::write(&cfg.database, unpack(DATABASE)).unwrap();
-        let (url, session) = admin_session_of(&cfg, password).unwrap();
-        assert_eq!((url, text(&session, "id")), (cfg.url.clone(), "k"));
-        let last = log.lock().unwrap().last().cloned().unwrap();
-        let wanted = r#"POST /api/v1/auths/signin [mios@localhost] {"email": "", "password": ""}"#;
-        assert_eq!(
-            last, wanted,
-            "never as user@localhost, which would make an account"
-        );
-    }
-
-    #[test]
-    fn changes_go_through_its_api() {
-        let (url, log) = server(healthy);
-        let mut client = OpenWebUi::new(&url, HEADER);
-        let nobody = client.sign_in(&["a@b", ""], &BTreeSet::new()).unwrap_err();
-        assert!(nobody.to_string().contains("signs in none of a@b as"));
-        client
-            .sign_in(&["A@b"], &["a@b".to_owned()].into())
-            .unwrap();
-        assert_eq!(client.users().unwrap().len(), 1);
-        assert_eq!(
-            client.keep_defaults("pending").unwrap().unwrap(),
-            "set ENABLE_SIGNUP = False"
-        );
-        let last = log.lock().unwrap().last().cloned().unwrap();
-        let form = r#"{"ENABLE_SIGNUP": false, "X": 1, "DEFAULT_USER_ROLE": "pending"}"#;
-        assert_eq!(
-            last,
-            format!("POST /api/v1/auths/admin/config [Bearer t] {form}")
-        );
-
-        let step = Step::Rename {
-            user: user("k", "mios@localhost", "user"),
-            email: "user@localhost".into(),
-            name: "user".into(),
-        };
-        assert_eq!(
-            client.apply(&step).unwrap_err().to_string(),
-            "Open WebUI refused to make mios@localhost the owner's account user@localhost (its chats stay with it): \
-             403 only the primary admin"
-        );
-        let last = log.lock().unwrap().last().cloned().unwrap();
-        assert!(last.ends_with(
-            r#" [Bearer t] {"role": "admin", "name": "user", "email": "user@localhost", "profile_image_url": "/user.png"}"#
-        ));
-        let down = OpenWebUi::new("http://127.0.0.1:9", HEADER).ready();
-        assert!(matches!(down, Err(Refused::NotAnswering(_))));
-        let (url, _) = server(|_| {
+        let only_mios =
+            "[owui.accounts]: only MiOS makes an administrator (the owner, or account.is_admin)";
+        for (wrong, why) in [
+            ("role = 'admin'", only_mios),
+            ("default_role = 'admin'", only_mios),
             (
-                200,
-                r#"{"features":{"auth_trusted_header":true,"enable_signup":true}}"#,
-            )
-        });
-        let open = OpenWebUi::new(&url, HEADER).ready().unwrap_err();
-        assert!(matches!(open, Refused::Because(why) if why.contains("lets anyone sign up")));
-    }
-
-    #[test]
-    fn its_database_is_read_and_copied_with_its_log() {
-        let folder = tempfile::tempdir().unwrap();
-        let cfg = cfg(folder.path(), "").unwrap();
-        let admins = || admins_in(&cfg.database).map(|found| found.into_iter().collect::<Vec<_>>());
-        fs::write(&cfg.database, unpack(DATABASE)).unwrap();
-        assert_eq!(admins().unwrap(), ["bo@localhost", "mios@localhost"]);
-        let mut log = unpack(LOG);
-        fs::write(format!("{}-wal", cfg.database), &log).unwrap();
-        assert_eq!(admins().unwrap(), ["ana@localhost", "mios@localhost"]);
-
-        let copies = Path::new(&cfg.backup_dir);
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        let copy = backup(&cfg.database, &cfg.backup_dir, 2).unwrap();
-        assert_eq!((mode(copies), mode(Path::new(&copy))), (0o700, 0o600));
-        let whole: Vec<_> = admins_in(&copy).unwrap().into_iter().collect();
-        assert_eq!(
-            whole,
-            ["ana@localhost", "mios@localhost"],
-            "the copy needs no log"
-        );
-        for _ in 0..2 {
-            backup(&cfg.database, &cfg.backup_dir, 2).unwrap();
+                "others_role = 'owner'",
+                "[owui.accounts].others_role must be one of admin, user, pending",
+            ),
+        ] {
+            let refused = cfg(folder, &format!("[owui.accounts]\n{wrong}")).unwrap_err();
+            assert_eq!(refused.to_string(), why, "{wrong}");
         }
-        assert!(fs::read_dir(copies).unwrap().count() == 2 && !Path::new(&copy).exists());
+        assert!(settings(&toml::Value::Table(toml::Table::new())).is_err());
 
-        // A torn commit is none.
-        let end = log.len() - 1;
-        log[60] ^= 1;
-        log.truncate(end);
-        fs::write(format!("{}-wal", cfg.database), &log).unwrap();
-        assert_eq!(admins().unwrap(), ["bo@localhost", "mios@localhost"]);
+        let cfg = found;
+        let owner = person("user", 1000, true);
+        assert_eq!(people_of(&cfg, None), (vec![owner.clone()], false));
+        let rows = r#"[{"name":"ana","uid":1001},{"name":"Robert'); DROP","uid":1003},{"name":"bo","uid":null,
+            "is_admin":true},{"name":"off","enabled":false},{"name":"mios-cli-2a","uid":1004},{"name":"ana"}]"#;
+        let Json::List(rows) = Json::parse(rows).unwrap() else {
+            panic!()
+        };
+        let (ana, bo) = (person("ana", 1001, false), person("bo", 0, true));
+        let wanted = vec![ana.clone(), bo.clone(), owner.clone()];
+        assert_eq!(people_of(&cfg, Some(rows)), (wanted, true));
 
-        // A log that is there and cannot be read is not ignored, and half a database is none.
-        let wal = format!("{}-wal", cfg.database);
-        fs::remove_file(&wal).unwrap();
-        std::os::unix::fs::symlink(&wal, &wal).unwrap();
-        assert!(admins().is_err());
-        fs::remove_file(&wal).unwrap();
-        fs::write(&cfg.database, &unpack(DATABASE)[..3584]).unwrap();
-        assert!(admins().is_err() && backup(&cfg.database, &cfg.backup_dir, 2).is_err());
-        fs::write(&cfg.database, unpack(DATABASE)).unwrap();
+        // The texts are what the Python's plan and describe gave.
+        let steps = [
+            "make mios@localhost the owner's account user@localhost (its chats stay with it)",
+            "create ana@localhost (user)",
+            "create bo@localhost (admin)",
+            "give X@example.test the role pending",
+        ];
+        let persons = [owner, ana, bo];
+        let stranger = user("x", "X@example.test", "admin");
+        let second = user("n", "user@localhost", "admin");
+        for (persons, other, complete, steps, note) in [
+            (&persons[..], &stranger, true, &steps[..], ""),
+            // Nobody but the owner is known, so nobody loses anything.
+            (
+                &persons[..1],
+                &stranger,
+                false,
+                &steps[..1],
+                "only the owner is known",
+            ),
+            (
+                &persons[..1],
+                &second,
+                true,
+                &[],
+                "two accounts of the owner",
+            ),
+        ] {
+            let users = [user("k", "mios@localhost", "admin"), other.clone()];
+            let (found, notes) = plan(persons, &users, &cfg, complete);
+            let found: Vec<_> = found.iter().map(Step::to_string).collect();
+            assert_eq!(found, steps, "{note}");
+            assert_eq!(notes.len(), usize::from(!note.is_empty()), "{note}");
+            assert!(notes.iter().all(|found| found.contains(note)), "{notes:?}");
+        }
 
-        fs::write(format!("{}-journal", cfg.database), "x").unwrap();
-        assert!(admins().unwrap_err().to_string().contains("cut short"));
-        assert!(backup(&cfg.database, &cfg.backup_dir, 2).is_err());
-        assert_eq!(
-            fs::read_dir(copies).unwrap().count(),
-            2,
-            "no broken copy stays"
-        );
-    }
-
-    #[test]
-    fn columns_are_found_past_comments_and_quotes() {
         let sql = "CREATE TABLE \"user\" /* (x) */ (id TEXT DEFAULT 'a,/*' /* a, **/, -- it's, b\n [name] \
                    NUMERIC(1, 2), \"email\" TEXT, role TEXT, UNIQUE (email))";
         assert_eq!(column_names(sql)[..4], ["id", "name", "email", "role"]);
     }
 
     #[test]
-    fn the_people_map_names_only_people_with_a_login() {
+    fn accounts_change_through_the_api_and_its_database_is_copied() {
         let folder = tempfile::tempdir().unwrap();
-        let cfg = cfg(folder.path(), "").unwrap();
+        let mut cfg = cfg(folder.path(), "").unwrap();
+        let mode = |path: &str| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        // The people map names only people with a login.
         assert!(read_people_map(&cfg.people_map).is_empty());
         let persons = [
             person("bo", 1002, true),
@@ -1463,10 +1325,108 @@ mod tests {
             fs::read_to_string(&cfg.people_map).unwrap(),
             "{\n \"1000\": \"user@localhost\",\n \"1002\": \"bo@localhost\"\n}\n"
         );
-        let mode = fs::metadata(&cfg.people_map).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o644);
+        assert_eq!(mode(&cfg.people_map), 0o644);
         assert_eq!(read_people_map(&cfg.people_map)[&1002], "bo@localhost");
         fs::write(&cfg.people_map, r#"{"1000":"a","x":"b"}"#).unwrap();
         assert!(read_people_map(&cfg.people_map).is_empty());
+
+        // It signs in through the header, and only as a known administrator.
+        let password = || Ok(("password".into(), Json::Null));
+        let signed_in = |why: &str| {
+            let (url, _) = admin_session_of(&cfg, password).unwrap();
+            assert_eq!(url, "password", "{why}");
+        };
+        signed_in("no header");
+        let line = format!("# x\nWEBUI_AUTH_TRUSTED_EMAIL_HEADER = no\nWEBUI_AUTH_TRUSTED_EMAIL_HEADER={HEADER} \n");
+        fs::write(&cfg.signin_secret, line).unwrap();
+        signed_in("not up");
+        let (url, log) = server();
+        cfg.url = url;
+        let last = || log.lock().unwrap().last().cloned().unwrap();
+        let refused = admin_session_of(&cfg, password).unwrap_err().to_string();
+        assert!(refused.contains("cannot be read") && refused.ends_with("nobody is signed in"));
+        let asked = log.lock().unwrap().clone();
+        assert!(!asked.iter().any(|line| line.starts_with("POST")));
+        fs::write(&cfg.database, unpack(DATABASE)).unwrap();
+        let (url, session) = admin_session_of(&cfg, password).unwrap();
+        assert_eq!((&url, text(&session, "id")), (&cfg.url, "k"));
+        assert_eq!(
+            last(),
+            r#"POST /api/v1/auths/signin [mios@localhost] {"email": "", "password": ""}"#,
+            "never as user@localhost, which would make an account"
+        );
+
+        let mut client = OpenWebUi::new(&url, HEADER);
+        let nobody = client.sign_in(&["a@b", ""], &BTreeSet::new()).unwrap_err();
+        assert!(nobody.to_string().contains("signs in none of a@b as"));
+        client
+            .sign_in(&["A@b"], &["a@b".to_owned()].into())
+            .unwrap();
+        assert_eq!(client.users().unwrap().len(), 1);
+        assert_eq!(
+            client.keep_defaults("pending").unwrap().unwrap(),
+            "set ENABLE_SIGNUP = False"
+        );
+        assert_eq!(
+            last(),
+            r#"POST /api/v1/auths/admin/config [Bearer t] {"ENABLE_SIGNUP": false, "X": 1, "DEFAULT_USER_ROLE": "pending"}"#
+        );
+        let step = Step::Rename {
+            user: user("k", "mios@localhost", "user"),
+            email: "user@localhost".into(),
+            name: "user".into(),
+        };
+        assert_eq!(
+            client.apply(&step).unwrap_err().to_string(),
+            "Open WebUI refused to make mios@localhost the owner's account user@localhost (its chats stay with it): \
+             403 only the primary admin"
+        );
+        assert!(last().ends_with(
+            r#" [Bearer t] {"role": "admin", "name": "user", "email": "user@localhost", "profile_image_url": "/user.png"}"#
+        ));
+        let down = OpenWebUi::new("http://127.0.0.1:9", HEADER).ready();
+        assert!(matches!(down, Err(Refused::NotAnswering(_))));
+        let open = OpenWebUi::new(&format!("{url}/open"), HEADER).ready();
+        assert!(matches!(open, Err(Refused::Because(why)) if why.contains("lets anyone sign up")));
+
+        // Its database is read and copied with its log, and the copy needs none.
+        let admins =
+            |file: &str| admins_in(file).map(|found| found.into_iter().collect::<Vec<_>>());
+        let copy = || backup(&cfg.database, &cfg.backup_dir, 2);
+        let copies = || fs::read_dir(&cfg.backup_dir).unwrap().count();
+        let (old, new) = (
+            ["bo@localhost", "mios@localhost"],
+            ["ana@localhost", "mios@localhost"],
+        );
+        assert_eq!(admins(&cfg.database).unwrap(), old);
+        let (mut log, wal) = (unpack(LOG), format!("{}-wal", cfg.database));
+        fs::write(&wal, &log).unwrap();
+        assert_eq!(admins(&cfg.database).unwrap(), new);
+        let first = copy().unwrap();
+        assert_eq!((mode(&cfg.backup_dir), mode(&first)), (0o700, 0o600));
+        assert_eq!(admins(&first).unwrap(), new);
+        for _ in 0..2 {
+            copy().unwrap();
+        }
+        assert!(copies() == 2 && !Path::new(&first).exists());
+
+        // A torn commit is none.
+        log[60] ^= 1;
+        log.pop();
+        fs::write(&wal, &log).unwrap();
+        assert_eq!(admins(&cfg.database).unwrap(), old);
+
+        // A log that is there and cannot be read is not ignored, and half a database is none.
+        fs::remove_file(&wal).unwrap();
+        std::os::unix::fs::symlink(&wal, &wal).unwrap();
+        assert!(admins(&cfg.database).is_err());
+        fs::remove_file(&wal).unwrap();
+        fs::write(&cfg.database, &unpack(DATABASE)[..3584]).unwrap();
+        assert!(admins(&cfg.database).is_err() && copy().is_err());
+        fs::write(&cfg.database, unpack(DATABASE)).unwrap();
+        fs::write(format!("{}-journal", cfg.database), "x").unwrap();
+        let cut = admins(&cfg.database).unwrap_err().to_string();
+        assert!(cut.contains("cut short") && copy().is_err());
+        assert_eq!(copies(), 2, "no broken copy stays");
     }
 }

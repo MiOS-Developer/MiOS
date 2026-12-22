@@ -840,16 +840,19 @@ mod tests {
                 self.link(node, "/dev/null");
             }
         }
+        /// An NVIDIA GPU at `address` with the driver bound.
+        fn bind(&self, address: &str, class: &str, information: &str) {
+            let device = format!("/sys/bus/pci/devices/{address}");
+            self.write(&format!("{device}/vendor"), "0x10de\n");
+            self.write(&format!("{device}/class"), class);
+            self.link(&format!("{device}/driver"), "/x/nvidia");
+            let path = format!("/proc/driver/nvidia/gpus/{address}/information");
+            self.write(&path, information);
+        }
         /// One bound GPU, and a toolkit that prints a spec for it plus `extra` device nodes.
         fn nvidia(&self, extra: &str) {
-            let device = "/sys/bus/pci/devices/0000:01:00.0";
-            self.write(&format!("{device}/vendor"), "0x10de\n");
-            self.write(&format!("{device}/class"), "0x030000\n");
-            self.link(&format!("{device}/driver"), "/x/nvidia");
-            self.write(
-                "/proc/driver/nvidia/gpus/0000:01:00.0/information",
-                "Model: X\nDevice Minor: \t 0\n",
-            );
+            let information = "Model: X\nDevice Minor: \t 0\n";
+            self.bind("0000:01:00.0", "0x030000\n", information);
             for node in ["/dev/nvidia0", "/dev/nvidiactl"] {
                 self.link(node, "/dev/null");
             }
@@ -890,42 +893,20 @@ mod tests {
     }
 
     #[test]
-    fn the_amd_file_and_state_match_the_python() {
-        let f = Fixture::new();
-        f.amd();
-        assert_eq!(f.refresh("all", false).0, 0);
-        let file = fs::read_to_string(f.out("amd.json")).unwrap();
-        let node = |path: &str| {
-            format!(r#"{{"path":"{path}","type":"c","major":1,"minor":3,"permissions":"r"}}"#)
-        };
-        let nodes = ["/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"].map(node);
-        let edits = format!(
-            r#""containerEdits":{{"deviceNodes":[{}]}}"#,
-            nodes.join(",")
-        );
-        assert_eq!(
-            Json::parse(&file).unwrap().compact(false, true),
-            format!(
-                r#"{{"cdiVersion":"0.6.0","kind":"amd.com/gpu","devices":[{{"name":"0",{edits}}},{{"name":"all",{edits}}}]}}"#
-            )
-        );
-        assert_eq!(f.out("amd.json").metadata().unwrap().mode() & 0o777, 0o644);
-        assert_eq!(
-            fs::read_to_string(f.out(".mios-cdi-state")).unwrap(),
-            "{\n  \"owner\": \"mios-cdi-gen\",\n  \"version\": 1,\n  \"files\": {\n    \"amd.json\": \"a024498ce89e923b48cab4dbe87907b1b7ba296125853cafcc9aa1edbf1fb2ee\"\n  }\n}\n"
-        );
-    }
+    fn only_proven_hardware_is_published_and_only_own_files_are_touched() {
+        let mut f = Fixture::new();
+        let driver = "/sys/bus/pci/devices/0000:01:00.0/driver";
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
 
-    #[test]
-    fn a_detached_gpu_loses_only_its_recorded_spec() {
-        let f = Fixture::new();
+        // A detached GPU loses its recorded spec, and the operator's file stays.
         f.nvidia("");
         assert!(f.host.nvidia_owned());
         assert_eq!(f.refresh("nvidia", true).0, 0);
-        assert!(!f.out("").exists());
+        assert!(!f.out("").exists(), "a dry run wrote");
         assert_eq!(f.refresh("nvidia", false).0, 0);
+        assert!(f.out("nvidia.yaml").exists());
         fs::write(f.out("operator.json"), "keep").unwrap();
-        f.link("/sys/bus/pci/devices/0000:01:00.0/driver", "/x/vfio-pci");
+        f.link(driver, "/x/vfio-pci");
         assert!(!f.host.nvidia_owned());
         let (code, summary) = f.refresh("nvidia", false);
         assert_eq!(
@@ -933,50 +914,75 @@ mod tests {
             (1, Some(&text("unavailable")))
         );
         assert!(!f.out("nvidia.yaml").exists() && f.out("operator.json").exists());
-    }
 
-    #[test]
-    fn unrecorded_edited_and_linked_files_are_refused_and_kept() {
-        let f = Fixture::new();
+        // The AMD file and the state, byte for byte.
         f.amd();
-        f.write("/out/amd.json", "admin");
-        assert!(f.error("amd", "output").starts_with("refusing unmanaged"));
-        fs::remove_file(f.out("amd.json")).unwrap();
-        assert_eq!(f.refresh("amd", false).0, 0);
+        assert_eq!(f.refresh("all", false).0, 0);
+        let nodes = ["/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"].map(|path| {
+            format!(r#"{{"path":"{path}","type":"c","major":1,"minor":3,"permissions":"r"}}"#)
+        });
+        let edits = format!(
+            r#""containerEdits":{{"deviceNodes":[{}]}}"#,
+            nodes.join(",")
+        );
+        assert_eq!(
+            Json::parse(&read(f.out("amd.json")))
+                .unwrap()
+                .compact(false, true),
+            format!(
+                r#"{{"cdiVersion":"0.6.0","kind":"amd.com/gpu","devices":[{{"name":"0",{edits}}},{{"name":"all",{edits}}}]}}"#
+            )
+        );
+        assert_eq!(f.out("amd.json").metadata().unwrap().mode() & 0o777, 0o644);
+        assert_eq!(
+            read(f.out(".mios-cdi-state")),
+            "{\n  \"owner\": \"mios-cdi-gen\",\n  \"version\": 1,\n  \"files\": {\n    \"amd.json\": \"a024498ce89e923b48cab4dbe87907b1b7ba296125853cafcc9aa1edbf1fb2ee\"\n  }\n}\n"
+        );
+
+        // Edited, unrecorded, linked and foreign files are refused and kept.
         fs::write(f.out("amd.json"), "admin").unwrap();
-        assert!(f.error("amd", "output").starts_with("preserving modified"));
-        assert_eq!(fs::read(f.out("amd.json")).unwrap(), b"admin");
+        let output_error = |f: &Fixture, start: &str| {
+            let error = f.error("amd", "output");
+            assert!(error.starts_with(start), "{start}: {error}");
+        };
+        output_error(&f, "preserving modified");
         fs::remove_file(f.out(".mios-cdi-state")).unwrap();
+        output_error(&f, "refusing unmanaged");
         f.link("/out/.mios-cdi-state", "amd.json");
-        assert!(f.error("amd", "output").starts_with("refusing non-regular"));
+        output_error(&f, "refusing non-regular");
         f.link("/out/.mios-cdi-lock", "amd.json");
         assert!(f.error("amd", "output").contains("symbolic links"));
-    }
+        assert_eq!(read(f.out("amd.json")), "admin");
 
-    #[test]
-    fn a_foreign_lock_and_ledger_are_refused_and_kept() {
-        let mut f = Fixture::new();
-        f.amd();
+        for name in ["amd.json", ".mios-cdi-state", ".mios-cdi-lock"] {
+            fs::remove_file(f.out(name)).unwrap();
+        }
         let state = f.out(".mios-cdi-state");
         let ledger = r#"{"owner":"mios-cdi-gen","version":1,"files":{}}"#;
-        f.write("/out/.mios-cdi-state", ledger);
+        fs::write(&state, ledger).unwrap();
         let mine = f.host.uid;
         assert!(load_state(&state, mine).is_ok());
         let error = load_state(&state, mine + 1).unwrap_err().to_string();
         assert!(error.starts_with("refusing foreign-owned"), "{error}");
         f.host.uid = mine + 1;
-        assert!(f
-            .error("amd", "output")
-            .contains("owned by the current user"));
+        let error = f.error("amd", "output");
+        assert!(error.contains("owned by the current user"), "{error}");
         assert!(!f.out("amd.json").exists());
-        assert_eq!(fs::read_to_string(state).unwrap(), ledger);
-    }
+        assert_eq!(read(state), ledger);
+        f.host.uid = mine;
+        assert_eq!(f.refresh("amd", false).0, 0);
+        assert!(f.out("amd.json").exists());
 
-    #[test]
-    fn a_toolkit_spec_must_match_the_probed_hardware() {
-        let f = Fixture::new();
+        // A plain file is no device node.
+        fs::remove_file(f.host.at("/dev/dri/renderD128")).unwrap();
+        f.write("/dev/dri/renderD128", "");
+        assert_eq!(f.refresh("amd", false).0, 1);
+        assert!(!f.out("amd.json").exists());
+
+        // The toolkit's spec must name exactly the probed hardware.
         f.link("/dev/nvidia7", "/dev/null");
         f.link("/dev/secret", "/dev/null");
+        fs::create_dir_all(f.host.at("/dev/x")).unwrap();
         for (extra, reason) in [
             (r#",{"path":"/dev/nvidia7"}"#, "advertises an unprobed"),
             (
@@ -988,63 +994,44 @@ mod tests {
             (",", "invalid CDI JSON"),
         ] {
             f.nvidia(extra);
-            fs::create_dir_all(f.host.at("/dev/x")).unwrap();
             let error = f.error("nvidia", "nvidia");
-            assert!(error.contains(reason), "{error}");
+            assert!(error.contains(reason), "{extra}: {error}");
         }
         fs::remove_file(&f.host.toolkit).unwrap();
         assert!(f.error("nvidia", "nvidia").ends_with("is unavailable"));
-    }
-
-    #[test]
-    fn a_missed_or_vanishing_gpu_and_a_plain_file_are_not_published() {
-        let f = Fixture::new();
+        // A toolkit that unbinds the GPU while it runs.
         f.nvidia("");
-        let gone = ["sh", "-c", "echo \"rm '$1'\" >>\"$0\""];
-        let driver = f.host.at("/sys/bus/pci/devices/0000:01:00.0/driver");
-        let argv = [&gone[..], &[&f.host.toolkit, &driver]].concat();
+        let unbind = format!("echo \"rm '{}'\" >>\"$0\"", f.host.at(driver));
+        let argv = ["sh", "-c", &unbind, &f.host.toolkit];
         assert_eq!(run(&argv, None, None).unwrap().code, 0);
         assert!(f.error("nvidia", "nvidia").contains("ownership changed"));
         f.nvidia("");
-        let second = "/sys/bus/pci/devices/0000:02:00.0";
-        f.write(&format!("{second}/vendor"), "0x10de");
-        f.write(&format!("{second}/class"), "0x030200");
-        f.link(&format!("{second}/driver"), "/x/nvidia");
-        f.write(
-            "/proc/driver/nvidia/gpus/0000:02:00.0/information",
-            "Device Minor: 1",
-        );
+        f.bind("0000:02:00.0", "0x030200", "Device Minor: 1");
         f.link("/dev/nvidia1", "/dev/null");
         assert!(f.error("nvidia", "nvidia").contains("every probed"));
-        f.amd();
-        fs::remove_file(f.host.at("/dev/dri/renderD128")).unwrap();
-        f.write("/dev/dri/renderD128", "");
-        assert_eq!(f.refresh("amd", false).0, 1);
-        assert!(!f.out("amd.json").exists());
     }
 
     #[test]
-    fn the_scope_floor_holds_under_path_tricks() {
+    fn the_scope_floor_and_the_arguments() {
         let scope = scope(&[]);
         for path in ["/dev/../dev/mem", "//dev/kmem", "/proc/kcore", "/sys"] {
             let mounts = Json::List(vec![dict([("hostPath", text(path))])]);
             let spec = dict([("containerEdits", dict([("mounts", mounts)]))]);
             assert!(scope.check(&spec).is_err(), "{path}");
         }
-    }
-
-    #[test]
-    fn arguments_follow_argparse() {
-        let parse = |line: &str| {
+        for (line, expected) in [
+            (
+                "--vendor=amd --output-dir /x --dry-run",
+                Ok(("amd".into(), "/x".into(), true)),
+            ),
+            ("--vendor", Err(2)),
+            ("--vendor bad", Err(2)),
+            ("--output-dir --json", Err(2)),
+            ("x", Err(2)),
+        ] {
             let args: Vec<_> = line.split_whitespace().map(String::from).collect();
-            options(&args).map(|o| (o.vendor, o.output_dir, o.dry_run))
-        };
-        assert_eq!(
-            parse("--vendor=amd --output-dir /x --dry-run"),
-            Ok(("amd".into(), "/x".into(), true))
-        );
-        for line in ["--vendor", "--vendor bad", "--output-dir --json", "x"] {
-            assert_eq!(parse(line).err(), Some(2), "{line}");
+            let parsed = options(&args).map(|o| (o.vendor, o.output_dir, o.dry_run));
+            assert_eq!(parsed, expected, "{line}");
         }
     }
 }

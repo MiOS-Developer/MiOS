@@ -341,69 +341,58 @@ fn log(text: &str) {
 mod tests {
     use super::*;
 
-    fn status(line: &str) -> i32 {
-        let args: Vec<String> = line.split_whitespace().map(String::from).collect();
-        main(&args)
-    }
-
+    /// This host has no layers, so a 2 also shows that the refusal came before anything was read.
     #[test]
-    fn a_wrong_command_line_exits_2_before_anything_is_read() {
-        for line in [
-            "identity",
-            "identity password",
-            "identity username --x",
-            "get",
-            "get foo",
-            "apply",
-            "apply --all shadow",
-            "apply --bad shadow",
-            "apply nope",
-            "show",
-            "show forge",
-            "show code_server --x",
+    fn the_exit_status_tells_misuse_from_a_missing_credential() {
+        for (want, line) in [
+            (2, "identity"),
+            (2, "identity password"),
+            (2, "identity username --x"),
+            (2, "get"),
+            (2, "get foo"),
+            (2, "apply"),
+            (2, "apply --all shadow"),
+            (2, "apply --bad shadow"),
+            (2, "apply nope"),
+            (2, "show"),
+            (2, "show forge"),
+            (2, "show code_server --x"),
+            (3, "username"),
+            (3, "hash"),
+            (3, "bogus"),
+            (3, "get a.b"),
+            (3, "apply --all"),
+            (3, "identity username --operator"),
+            // An installer asks for the name then.
+            (0, "identity username"),
         ] {
-            assert_eq!(status(line), 2, "{line}");
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            assert_eq!(main(&args), want, "{line}");
         }
     }
 
     #[test]
-    fn a_host_without_layers_refuses_but_lets_an_installer_ask() {
-        for line in ["username", "hash", "bogus", "get a.b", "apply --all"] {
-            assert_eq!(status(line), 3, "{line}");
-        }
-        assert_eq!(status("identity username"), 0);
-        assert_eq!(status("identity username --operator"), 3);
-    }
-
-    #[test]
-    fn a_broken_file_hides_no_name_and_the_machine_keeps_its_own() {
+    fn names_and_settings_come_from_the_layers_and_secrets_never_do() {
         let dir = tempfile::tempdir().unwrap();
-        let file = |name: &str, text: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, text).unwrap();
-            path
-        };
-        let vendor = file(
-            "v",
-            "[identity]\nusername = 'v'\nhostname = 'v'\n[settings_page]\nfixed = ['identity.hostname']",
-        );
-        let broken = file("b", "[identity\nusername = 'b'");
-        let user = file("u", "[identity]\nusername = 'u'\nhostname = 'u'");
-        let absent = dir.path().join("absent");
-        let machine = [vendor.clone(), broken.clone()];
-        let every = [vendor, broken.clone(), absent.clone(), user];
-        let name = |key: &str| {
-            let data = readable(&every, &machine, key).unwrap();
-            mc::identity_field(&data, key).unwrap()
-        };
-        assert_eq!(name("username"), "u");
-        assert_eq!(name("hostname"), "v");
-        assert!(readable(&[broken, absent], &[], "username").is_none());
-    }
+        let [vendor, broken, user, absent] = ["v", "b", "u", "absent"].map(|f| dir.path().join(f));
+        for (file, text) in [
+            (
+                &vendor,
+                "[identity]\nusername = 'v'\nhostname = 'v'\n\
+                       [settings_page]\nfixed = ['identity.hostname']",
+            ),
+            (&broken, "[identity\nusername = 'b'"),
+            (&user, "[identity]\nusername = 'u'\nhostname = 'u'"),
+        ] {
+            std::fs::write(file, text).unwrap();
+        }
+        let every = [vendor, broken, absent, user];
+        for (key, want) in [("username", "u"), ("hostname", "v")] {
+            let data = readable(&every, &every[..2], key).unwrap();
+            assert_eq!(mc::identity_field(&data, key).unwrap(), want, "{key}");
+        }
+        assert!(readable(&every[1..3], &[], "username").is_none());
 
-    /// What the Python printed for the same settings.
-    #[test]
-    fn a_setting_is_plain_text_and_a_secret_never_is() {
         let data: Value = r#"
             [identity]
             username = "alice"
@@ -430,6 +419,7 @@ mod tests {
         "#
         .parse()
         .unwrap();
+        // What the Python printed for the same settings.
         for (name, want) in [
             ("t.n", Ok("81")),
             ("t.f", Ok("1.5")),
@@ -447,11 +437,8 @@ mod tests {
             ("identity.default_password", Err("is a secret path")),
             ("portal.password", Err("is a secret path")),
         ] {
-            assert_eq!(
-                setting(&data, name).unwrap(),
-                want.map(String::from),
-                "{name}"
-            );
+            let got = setting(&data, name).unwrap();
+            assert_eq!(got, want.map(String::from), "{name}");
         }
         let error = setting(&data, "t.bad").unwrap_err().to_string();
         assert_eq!(error, "unresolved reference in '${MIOS_NOPE_X}'");

@@ -311,114 +311,80 @@ pub const TOOLS: &[crate::Tool] = &[("mios-pc-control", main)];
 mod tests {
     use super::*;
 
-    fn planned(line: &[&str]) -> Result<Option<(String, String)>, Refusal> {
-        let args: Vec<String> = line[1..].iter().map(|arg| arg.to_string()).collect();
-        plan(line[0], &args).map(|call| {
-            call.map(|(path, body, _)| {
-                let body = body.map(|body| body.dumps(false, true));
-                (path, body.unwrap_or_default())
-            })
-        })
+    /// A subcommand and its arguments, separated by `|`.
+    fn split(line: &str) -> (&str, Vec<String>) {
+        let mut words = line.split('|');
+        (words.next().unwrap(), words.map(String::from).collect())
     }
 
     #[test]
-    fn requests_match_python() {
-        for (line, path, body) in [
+    fn a_command_line_becomes_one_call_after_the_health_check() {
+        // The path and body as Python sends them, or the exit code of a refusal.
+        for (line, want) in [
+            ("launch|my|app", Ok(r#"launch {"app": "my app"}"#)),
+            ("window-list", Ok("windows")),
+            ("window-focus| 1_000 ", Ok(r#"window/focus {"hwnd": 1000}"#)),
             (
-                &["launch", "my", "app"][..],
-                "launch",
-                r#"{"app": "my app"}"#,
-            ),
-            (&["window-list"], "windows", ""),
-            (
-                &["window-focus", " 1_000 "],
-                "window/focus",
-                r#"{"hwnd": 1000}"#,
+                "window-close|5|--force",
+                Ok(r#"window/close {"hwnd": 5, "force": true}"#),
             ),
             (
-                &["window-close", "5", "--force"],
-                "window/close",
-                r#"{"hwnd": 5, "force": true}"#,
+                "window-center|+7|--force",
+                Ok(r#"window/center {"hwnd": 7}"#),
             ),
             (
-                &["window-center", "+7", "--force"],
-                "window/center",
-                r#"{"hwnd": 7}"#,
+                "window-move|1|-2|3",
+                Ok(r#"window/move {"hwnd": 1, "x": -2, "y": 3}"#),
             ),
             (
-                &["window-move", "1", "-2", "3"],
-                "window/move",
-                r#"{"hwnd": 1, "x": -2, "y": 3}"#,
+                "window-resize|1|2|3",
+                Ok(r#"window/resize {"hwnd": 1, "width": 2, "height": 3}"#),
             ),
             (
-                &["window-resize", "1", "2", "3"],
-                "window/resize",
-                r#"{"hwnd": 1, "width": 2, "height": 3}"#,
+                "ui-set-value|n|é b|c",
+                Ok(r#"ui/set-value {"name": "n", "text": "\u00e9 b c"}"#),
+            ),
+            ("mouse-move|3", Ok(r#"input/mouse-move {"x": 3, "y": 0}"#)),
+            (
+                "click",
+                Ok(r#"input/click {"x": 0, "y": 0, "button": "left"}"#),
             ),
             (
-                &["ui-set-value", "n", "é b", "c"],
-                "ui/set-value",
-                r#"{"name": "n", "text": "\u00e9 b c"}"#,
+                "type|a|--handle|12|b|--hwnd|zz",
+                Ok(r#"input/type {"text": "a b", "hwnd": 12}"#),
             ),
             (
-                &["mouse-move", "3"],
-                "input/mouse-move",
-                r#"{"x": 3, "y": 0}"#,
+                "type|a|--handle",
+                Ok(r#"input/type {"text": "a --handle"}"#),
             ),
             (
-                &["click"],
-                "input/click",
-                r#"{"x": 0, "y": 0, "button": "left"}"#,
+                "key-combo|Ctrl+C",
+                Ok(r#"input/key-combo {"combo": "Ctrl+C"}"#),
             ),
-            (
-                &["type", "a", "--handle", "12", "b", "--hwnd", "zz"],
-                "input/type",
-                r#"{"text": "a b", "hwnd": 12}"#,
-            ),
-            (
-                &["type", "a", "--handle"],
-                "input/type",
-                r#"{"text": "a --handle"}"#,
-            ),
-            (
-                &["key-combo", "Ctrl+C"],
-                "input/key-combo",
-                r#"{"combo": "Ctrl+C"}"#,
-            ),
+            ("launch", Err(64)),
+            ("window-focus", Err(64)),
+            ("window-move|1|2", Err(64)),
+            ("ui-set-value|n", Err(64)),
+            ("window-close|--force", Err(1)),
+            ("window-focus|0x1", Err(1)),
+            ("click|1__0", Err(1)),
+            ("mouse-move|", Err(1)),
         ] {
-            assert_eq!(
-                planned(line),
-                Ok(Some((path.into(), body.into()))),
-                "{line:?}"
-            );
+            let (sub, args) = split(line);
+            let got = plan(sub, &args).map(|call| {
+                let (path, body, _) = call.unwrap();
+                body.map_or(path.clone(), |body| {
+                    format!("{path} {}", body.dumps(false, true))
+                })
+            });
+            let got = got.as_deref().map_err(|refusal| refusal.0);
+            assert_eq!(got, want, "{line}");
         }
-        assert_eq!(planned(&["bogus"]), Ok(None));
-    }
+        assert_eq!(plan("bogus", &[]), Ok(None));
 
-    #[test]
-    fn bad_arguments_never_become_a_request() {
-        for (line, code) in [
-            (&["launch"][..], 64),
-            (&["window-focus"], 64),
-            (&["window-move", "1", "2"], 64),
-            (&["ui-set-value", "n"], 64),
-            (&["window-close", "--force"], 1),
-            (&["window-focus", "0x1"], 1),
-            (&["click", "1__0"], 1),
-            (&["mouse-move", ""], 1),
-        ] {
-            assert_eq!(
-                planned(line).map_err(|refusal| refusal.0),
-                Err(code),
-                "{line:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn health_comes_first_and_each_call_asks_for_its_verdict() {
-        let run = |line: &[&str], healthy: bool| {
-            let args: Vec<String> = line[1..].iter().map(|arg| arg.to_string()).collect();
+        // The verdict each call asks for; an executor that is down is reported before bad arguments.
+        let run = |line: &str, healthy: bool| {
+            let (sub, args) = split(line);
             let asked = std::cell::RefCell::new(Vec::new());
             let ask = |path: &str, _: Option<&Json>, _: u64, required: Option<&str>| {
                 let required = required.unwrap_or("-");
@@ -429,75 +395,79 @@ mod tests {
                     Err((1, "down".to_owned()))
                 }
             };
-            let done = act(line[0], false, &args, plan(line[0], &args), ask);
-            (done.map_err(|refusal| refusal.0), asked.into_inner())
+            let done = act(sub, false, &args, plan(sub, &args), ask);
+            (
+                done.map_err(|refusal| refusal.0),
+                asked.into_inner().join(", "),
+            )
         };
         let ok = || Ok(r#"{"ok": true}"#.to_owned());
-        for (line, done, second) in [
-            (&["key", "a"][..], ok(), Some("input/key -")),
-            (&["launch", "a"], ok(), Some("launch launched")),
-            (&["ui-list"], ok(), Some("ui/list ok")),
-            (&["launch"], Err(64), None),
-            (&["click", "x"], Err(1), None),
+        for (line, done, asked) in [
+            ("key|a", ok(), "health ok, input/key -"),
+            ("launch|a", ok(), "health ok, launch launched"),
+            ("ui-list", ok(), "health ok, ui/list ok"),
+            ("launch", Err(64), "health ok"),
+            ("click|x", Err(1), "health ok"),
         ] {
-            let mut asked = vec!["health ok".to_owned()];
-            asked.extend(second.map(str::to_owned));
-            assert_eq!(run(line, true), (done, asked), "{line:?}");
-            let down = (Err(1), vec!["health ok".to_owned()]);
-            assert_eq!(run(line, false), down, "{line:?}");
+            assert_eq!(run(line, true), (done, asked.into()), "{line}");
+            assert_eq!(run(line, false), (Err(1), "health ok".into()), "{line}");
+        }
+
+        for (sub, json, args, command) in [
+            (
+                "bogus",
+                false,
+                "it's|b",
+                r"& 'W:\x' -Action 'bogus'  'it''s' 'b'",
+            ),
+            ("a'b", true, "", r"& 'W:\x' -Action 'a''b' -Json"),
+        ] {
+            let args: Vec<_> = args.split_terminator('|').map(String::from).collect();
+            assert_eq!(powershell(r"W:\x", sub, json, &args), command);
         }
     }
 
     #[test]
-    fn window_table_matches_python() {
-        let reply = Json::parse(
-            r#"{"ok":true,"windows":[{"hwnd":5,"pid":7,"x":-1,"y":2.0,"w":1e20,"h":null,"title":"é A"},{"hwnd":1},3]}"#,
-        )
-        .unwrap();
-        let text = window_table(&reply);
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines[..3],
-            [
-                "hwnd pid x y w h title",
-                "5 7 -1 2.0 1e+20 None é A",
-                "1 0 0 0 0 0 "
-            ]
-        );
-        assert_eq!(lines[3], reply.dumps(false, true));
-        for (windows, rows) in [("{}", 1), (r#""""#, 1), ("[]", 1), ("null", 2), ("5", 2)] {
+    fn replies_become_a_window_table_or_an_image_file() {
+        // The rows, and whether the raw reply follows them.
+        for (windows, rows, raw) in [
+            (
+                r#"[{"hwnd":5,"pid":7,"x":-1,"y":2.0,"w":1e20,"h":null,"title":"é A"},{"hwnd":1},3]"#,
+                "\n5 7 -1 2.0 1e+20 None é A\n1 0 0 0 0 0 ",
+                true,
+            ),
+            ("{}", "", false),
+            (r#""""#, "", false),
+            ("[]", "", false),
+            ("null", "", true),
+            ("5", "", true),
+        ] {
             let reply = Json::parse(&format!(r#"{{"ok":true,"windows":{windows}}}"#)).unwrap();
-            assert_eq!(window_table(&reply).lines().count(), rows, "{windows}");
+            let mut table = format!("hwnd pid x y w h title{rows}");
+            if raw {
+                table.push('\n');
+                table.push_str(&reply.dumps(false, true));
+            }
+            assert_eq!(window_table(&reply), table, "{windows}");
         }
-    }
 
-    #[test]
-    fn a_broken_screenshot_leaves_no_file() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("x.png").display().to_string();
-        let save = |reply: &str| save_screenshot(&Json::parse(reply).unwrap(), &path);
-        assert!(save(r#"{"ok":true}"#).is_err());
-        assert!(save(r#"{"image_b64":"a b="}"#).is_err());
-        assert!(!std::path::Path::new(&path).exists());
-        assert_eq!(
-            save(r#"{"image_b64":"iVBORw==","width":3}"#).unwrap(),
-            format!("[mios-pc-control] screenshot saved to {path} (3xNone)")
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG");
-        assert!(save(r#"{"image_b64":"aGl="}"#).is_ok());
-        assert_eq!(std::fs::read(&path).unwrap(), b"hi");
-    }
-
-    #[test]
-    fn powershell_arguments_stay_quoted() {
-        let args = ["it's".to_owned(), "b".to_owned()];
-        assert_eq!(
-            powershell(r"W:\x", "bogus", false, &args),
-            r"& 'W:\x' -Action 'bogus'  'it''s' 'b'"
-        );
-        assert_eq!(
-            powershell(r"W:\x", "a'b", true, &[]),
-            r"& 'W:\x' -Action 'a''b' -Json"
-        );
+        for (reply, size, file) in [
+            (r#"{"ok":true}"#, Err(1), None),
+            (r#"{"image_b64":"a b="}"#, Err(1), None),
+            (
+                r#"{"image_b64":"iVBORw==","width":3}"#,
+                Ok("3xNone"),
+                Some(&b"\x89PNG"[..]),
+            ),
+            (r#"{"image_b64":"aGl="}"#, Ok("NonexNone"), Some(&b"hi"[..])),
+        ] {
+            let saved = save_screenshot(&Json::parse(reply).unwrap(), &path);
+            let want =
+                size.map(|size| format!("[mios-pc-control] screenshot saved to {path} ({size})"));
+            assert_eq!(saved.map_err(|refusal| refusal.0), want, "{reply}");
+            assert_eq!(std::fs::read(&path).ok().as_deref(), file, "{reply}");
+        }
     }
 }

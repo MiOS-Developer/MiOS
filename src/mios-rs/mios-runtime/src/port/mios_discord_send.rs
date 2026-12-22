@@ -511,166 +511,134 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
 
-    fn args(line: &[&str]) -> Vec<String> {
-        line.iter().map(|arg| arg.to_string()).collect()
-    }
-
-    /// Answer each request with the next (status, body) and return "METHOD path body" for all of them.
-    fn serve(replies: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let api = format!("http://{}", server.server_addr());
-        let worker = std::thread::spawn(move || {
-            let answer = |(status, body)| {
-                let mut request = server.recv().unwrap();
-                let mut sent = String::new();
-                request.as_reader().read_to_string(&mut sent).unwrap();
-                let auth = request
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"));
-                assert_eq!(auth.unwrap().value.as_str(), "Bot tok");
-                let seen = format!("{} {} {sent}", request.method(), request.url());
-                let reply = tiny_http::Response::from_string(body).with_status_code(status);
-                request.respond(reply).unwrap();
-                seen
-            };
-            replies.into_iter().map(answer).collect()
-        });
-        (api, worker)
-    }
-
-    fn client(api: &str) -> Discord<'_> {
-        Discord {
-            api,
-            token: "tok",
-            timeout: Duration::from_secs(5),
-        }
+    fn cells<const N: usize>(row: &str) -> [&str; N] {
+        let cells: Vec<_> = row.split(" | ").collect();
+        cells.try_into().unwrap()
     }
 
     #[test]
-    fn arguments_read_as_argparse_reads_them() {
+    fn a_message_goes_to_the_named_person_or_the_failure_is_reported() {
         let options = [("--user", true), ("--dry-run", false), ("--devpath", true)];
-        let read = |line: &[&str]| parse(&options, &args(line));
-        let got = read(&["- it em", "-5", "--user=x y", "--dry-run"]).unwrap();
-        assert_eq!(got.words, ["- it em", "-5"]);
-        assert_eq!((got.last("--user"), got.split), (Some("x y"), false));
-        let got = read(&["--user", "x", "--", "--foo"]).unwrap();
-        assert_eq!(
-            (got.last("--user"), &got.words),
-            (Some("x"), &args(&["--foo"]))
-        );
-        assert!(read(&["a", "--user", "x", "b"]).unwrap().split);
-        assert!(read(&["--help"]).unwrap_err().is_none());
-        for wrong in [
-            &["-foo"][..],
-            &["--dry", "x"],
-            &["--user"],
-            &["--user", "--dry-run"],
-            &["--dry-run=1"],
-        ] {
-            assert!(read(wrong).unwrap_err().is_some(), "{wrong:?}");
-        }
-    }
-
-    #[test]
-    fn a_name_is_looked_up_and_messaged() {
-        let (api, worker) = serve(vec![
-            (200, r#"[{"id":"1"},{"id":"2"}]"#),
-            (403, "{}"),
+        for (line, want) in [
             (
-                200,
-                r#"[{"user":{"id":"7","username":"other"}},{"user":{"id":"8","username":"Kabu.Test"}}]"#,
+                "- it em|-5|--user=x y|--dry-run",
+                r#"["- it em", "-5"] Some("x y") false"#,
             ),
-            (200, r#"{"id":"900"}"#),
-            (200, r#"{"id":"901"}"#),
-        ]);
-        let sent = client(&api).send(Some("@kabu.t"), "", "héy").unwrap();
-        assert_eq!(
-            sent.dumps(false, true),
-            r#"{"success": true, "channel": "900", "message_id": "901", "dm_to": "@kabu.t"}"#
-        );
-        assert_eq!(
-            worker.join().unwrap(),
-            [
-                "GET /users/@me/guilds ",
-                "GET /guilds/1/members/search?query=kabu.t&limit=5 ",
-                "GET /guilds/2/members/search?query=kabu.t&limit=5 ",
-                r#"POST /users/@me/channels {"recipient_id": "8"}"#,
-                r#"POST /channels/900/messages {"content": "h\u00e9y"}"#,
-            ]
-        );
-    }
+            ("--user|x|--|--foo", r#"["--foo"] Some("x") false"#),
+            ("a|--user|x|b", r#"["a", "b"] Some("x") true"#),
+            ("--help", "help"),
+            ("-foo", "unrecognized arguments: -foo"),
+            ("--dry|x", "unrecognized arguments: --dry"),
+            ("--user", "argument --user: expected one argument"),
+            ("--user|--dry-run", "argument --user: expected one argument"),
+            ("--dry-run=1", "argument --dry-run: takes no value"),
+        ] {
+            let args: Vec<_> = line.split('|').map(String::from).collect();
+            let got = match parse(&options, &args) {
+                Ok(got) => format!("{:?} {:?} {}", got.words, got.last("--user"), got.split),
+                Err(error) => error.unwrap_or("help".into()),
+            };
+            assert_eq!(got, want, "{line}");
+        }
 
-    #[test]
-    fn refusals_are_reported_not_hidden() {
-        let (api, worker) = serve(vec![
-            (403, r#"{"message": "Missing Access"}"#),
-            (500, ""),
-            (200, "[]"),
-            (200, "null"),
-        ]);
-        assert_eq!(
-            client(&api)
-                .send(None, "55", "hi")
-                .unwrap_err()
-                .dumps(false, true),
-            r#"{"success": false, "error": "Discord API HTTP 403", "detail": "{\"message\": \"Missing Access\"}"}"#
-        );
-        let error = client(&api).send(Some("77"), "", "hi").unwrap_err();
-        assert_eq!(
-            error.get("error"),
-            Some(&text("open-DM failed: HTTP Error 500"))
-        );
-        let error = client(&api).send(Some("nobody"), "", "hi").unwrap_err();
-        assert_eq!(
-            error.get("error").and_then(Json::as_str),
-            Some("could not resolve discord user 'nobody' (bot must share a guild and have the GUILD_MEMBERS intent)")
-        );
-        let error = client(&api).send(None, "55", "hi").unwrap_err();
-        assert_eq!(
-            error.get("error"),
-            Some(&text("send failed: the reply is not a JSON object"))
-        );
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn the_channel_directory_matches_dms_only() {
         let known = r#"{"platforms":{"discord":[{"type":"dm","id":"0","name":""},
             {"type":"channel","id":"1","name":"kabu"},{"type":"dm","id":"2","name":"@Kabu_"}]}}"#;
         let known = Json::parse(known).unwrap();
-        assert_eq!(in_directory(&known, "kabu"), Some(Some("2".into())));
-        assert_eq!(in_directory(&known, "kabu_long"), Some(Some("2".into())));
-        assert_eq!(in_directory(&known, "ka"), None);
-        assert_eq!(in_directory(&known, "@"), None);
+        for (name, id) in [
+            ("kabu", Some("2")),
+            ("kabu_long", Some("2")),
+            ("ka", None),
+            ("@", None),
+        ] {
+            let want = id.map(|id| Some(id.to_owned()));
+            assert_eq!(in_directory(&known, name), want, "{name}");
+        }
+
+        // Each request that must arrive | the status | and the body of its answer
+        let talk = [
+            r#"GET /users/@me/guilds  | 200 | [{"id":"1"},{"id":"2"}]"#,
+            "GET /guilds/1/members/search?query=kabu.t&limit=5  | 403 | {}",
+            r#"GET /guilds/2/members/search?query=kabu.t&limit=5  | 200 | [{"user":{"id":"7","username":"other"}},{"user":{"id":"8","username":"Kabu.Test"}}]"#,
+            r#"POST /users/@me/channels {"recipient_id": "8"} | 200 | {"id":"900"}"#,
+            r#"POST /channels/900/messages {"content": "h\u00e9y"} | 200 | {"id":"901"}"#,
+            r#"POST /channels/55/messages {"content": "hi"} | 403 | {"message": "Missing Access"}"#,
+            r#"POST /users/@me/channels {"recipient_id": "77"} | 500 | "#,
+            "GET /users/@me/guilds  | 200 | []",
+            r#"POST /channels/55/messages {"content": "hi"} | 200 | null"#,
+        ]
+        .map(cells::<3>);
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            talk.map(|[_, status, body]| {
+                let mut request = server.recv().unwrap();
+                let mut sent = String::new();
+                request.as_reader().read_to_string(&mut sent).unwrap();
+                let mut headers = request.headers().iter();
+                let auth = headers.find(|h| h.field.equiv("Authorization"));
+                assert_eq!(auth.unwrap().value.as_str(), "Bot tok");
+                let seen = format!("{} {} {sent}", request.method(), request.url());
+                let status: u16 = status.parse().unwrap();
+                let reply = tiny_http::Response::from_string(body).with_status_code(status);
+                request.respond(reply).unwrap();
+                seen
+            })
+        });
+        let discord = Discord {
+            api: &api,
+            token: "tok",
+            timeout: Duration::from_secs(5),
+        };
+        // user or #channel | message | what the program prints
+        for row in [
+            r#"@kabu.t | héy | {"success": true, "channel": "900", "message_id": "901", "dm_to": "@kabu.t"}"#,
+            r#"#55 | hi | {"success": false, "error": "Discord API HTTP 403", "detail": "{\"message\": \"Missing Access\"}"}"#,
+            r#"77 | hi | {"success": false, "error": "open-DM failed: HTTP Error 500"}"#,
+            r#"nobody | hi | {"success": false, "error": "could not resolve discord user 'nobody' (bot must share a guild and have the GUILD_MEMBERS intent)"}"#,
+            r#"#55 | hi | {"success": false, "error": "send failed: the reply is not a JSON object"}"#,
+        ] {
+            let [to, content, want] = cells(row);
+            let got = match to.strip_prefix('#') {
+                Some(channel) => discord.send(None, channel, content),
+                None => discord.send(Some(to), "", content),
+            };
+            assert_eq!(got.is_ok(), want.starts_with(r#"{"success": true"#), "{to}");
+            let got = got.unwrap_or_else(|error| error);
+            assert_eq!(got.dumps(false, true), want, "{to}");
+        }
+        assert_eq!(worker.join().unwrap(), talk.map(|row| row[0]));
     }
 
     #[test]
     fn a_hotplug_probes_the_device_and_reports_the_refresh() {
         let root = tempfile::tempdir().unwrap();
-        let device = root.path().join("devices/gpu");
-        fs::create_dir_all(&device).unwrap();
-        fs::write(device.join("driver_probe"), "").unwrap();
+        let probe = root.path().join("devices/gpu/driver_probe");
+        fs::create_dir_all(probe.parent().unwrap()).unwrap();
         let cdi_gen = root.path().join("cdi");
-        let go = |action, dry_run| {
-            hotplug(action, "/devices/gpu", root.path(), &cdi_gen, dry_run).unwrap()
-        };
-        assert_eq!(
-            go("add", true).get("cdi_triggered"),
-            Some(&Json::Bool(false))
-        );
-        assert_eq!(fs::read(device.join("driver_probe")).unwrap(), b"");
-
-        fs::copy("/bin/echo", &cdi_gen).unwrap();
-        let done = go("add", false);
-        assert_eq!(done.get("cdi_triggered"), Some(&Json::Bool(true)));
-        assert_eq!(done.get("cdi_result"), Some(&text("--json")));
-        assert_eq!(fs::read(device.join("driver_probe")).unwrap(), b"1\n");
-
-        fs::copy("/bin/false", &cdi_gen).unwrap();
-        let done = go("remove", false);
-        assert_eq!(done.get("cdi_result"), Some(&text("cdi_gen_error: ")));
-        fs::set_permissions(&cdi_gen, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(go("remove", false).get("cdi_result"), Some(&Json::Null));
+        // The generator and its mode, the event, "refreshed result", what the probe got.
+        for (program, mode, action, dry_run, want, probed) in [
+            ("", 0, "add", true, "false null", ""),
+            ("/bin/echo", 0o755, "add", false, r#"true "--json""#, "1\n"),
+            (
+                "/bin/false",
+                0o755,
+                "remove",
+                false,
+                r#"false "cdi_gen_error: ""#,
+                "",
+            ),
+            ("/bin/false", 0o644, "remove", false, "false null", ""),
+        ] {
+            fs::write(&probe, "").unwrap();
+            if !program.is_empty() {
+                fs::copy(program, &cdi_gen).unwrap();
+                fs::set_permissions(&cdi_gen, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let done = hotplug(action, "/devices/gpu", root.path(), &cdi_gen, dry_run).unwrap();
+            let field = |name| done.get(name).unwrap().dumps(false, true);
+            let got = field("cdi_triggered") + " " + &field("cdi_result");
+            assert_eq!(got, want, "{action} {program} {mode:o}");
+            assert_eq!(fs::read_to_string(&probe).unwrap(), probed, "{action}");
+        }
     }
 }

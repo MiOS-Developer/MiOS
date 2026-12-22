@@ -644,12 +644,8 @@ fn main(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn words(line: &str) -> Vec<String> {
-        line.split_whitespace().map(str::to_owned).collect()
-    }
-
     #[test]
-    fn sizes_and_counts() {
+    fn sizes_counts_and_options_are_parsed() {
         for (given, bytes) in [
             ("0", 0),
             ("Unlimited", 0),
@@ -666,37 +662,40 @@ mod tests {
         for bad in ["5x", "5bb", "1.5", ".5k", "1.k", "1.2.3k", "-5", "k", "5é"] {
             assert!(parse_size(bad).is_err(), "{bad}");
         }
-        assert_eq!(parse_count("1.5k").unwrap(), 1500);
-        assert_eq!(parse_count("1M").unwrap(), 1_000_000);
-        assert!(["2.x", "k", "infk", "1.5"]
-            .iter()
-            .all(|bad| parse_count(bad).is_err()));
-        assert_eq!(format_size(0), "0 B");
-        assert_eq!(format_size(1536), "1.50 KiB");
-    }
-
-    #[test]
-    fn options_follow_the_parser() {
-        let (command, found) = arguments(&words("--json get --path=x")).unwrap();
-        assert_eq!((command, found["--path"].as_str()), ("get", "x"));
-        assert!(found.contains_key("--json"));
-        assert_eq!(arguments(&[]).unwrap().0, "reconcile");
-        for bad in [
-            "bogus",
-            "set",
-            "get --path -x",
-            "get --path x --json",
-            "get --path x y",
-            "reconcile --check=1",
+        for (given, count) in [("1.5k", 1500), ("1M", 1_000_000)] {
+            assert_eq!(parse_count(given).unwrap(), count, "{given}");
+        }
+        for bad in ["2.x", "k", "infk", "1.5"] {
+            assert!(parse_count(bad).is_err(), "{bad}");
+        }
+        for (bytes, shown) in [(0, "0 B"), (1536, "1.50 KiB")] {
+            assert_eq!(format_size(bytes), shown);
+        }
+        for (line, parsed) in [
+            (
+                "--json get --path=x",
+                Ok(r#"get {"--json": "", "--path": "x"}"#),
+            ),
+            ("", Ok("reconcile {}")),
+            ("bogus", Err(2)),
+            ("set", Err(2)),
+            ("get --path -x", Err(2)),
+            ("get --path x --json", Err(2)),
+            ("get --path x y", Err(2)),
+            ("reconcile --check=1", Err(2)),
         ] {
-            assert_eq!(arguments(&words(bad)).unwrap_err(), 2, "{bad}");
+            let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            let seen = arguments(&words).map(|(command, found)| format!("{command} {found:?}"));
+            assert_eq!(seen, parsed.map(str::to_owned), "{line}");
         }
     }
 
     #[test]
-    fn status_follows_the_thresholds() {
-        let tenant = tempfile::tempdir().unwrap();
-        std::fs::write(tenant.path().join("data"), [0; 900]).unwrap();
+    fn tenants_get_their_limits_status_and_alerts() {
+        let root = tempfile::tempdir().unwrap();
+        let tenant = root.path().join("b.c");
+        std::fs::create_dir_all(tenant.join("sub")).unwrap();
+        std::fs::write(tenant.join("data"), [0; 900]).unwrap();
         for (bytes, files, status) in [
             (0, 0, "OK"),
             (1126, 2, "OK"),
@@ -705,17 +704,12 @@ mod tests {
             (900, 0, "EXCEEDED"),
             (0, 1, "EXCEEDED"),
         ] {
-            set_quota(tenant.path(), Some(bytes), Some(files)).unwrap();
-            let seen = Usage::of(tenant.path()).unwrap();
+            set_quota(&tenant, Some(bytes), Some(files)).unwrap();
+            let seen = Usage::of(&tenant).unwrap();
             assert_eq!((seen.limits, seen.status), ((bytes, files), status));
         }
-    }
 
-    #[test]
-    fn tenants_get_their_limits_and_alerts() {
-        let root = tempfile::tempdir().unwrap();
-        let tenant = root.path().join("b.c");
-        std::fs::create_dir_all(tenant.join("sub")).unwrap();
+        std::fs::remove_file(tenant.join("data")).unwrap();
         std::fs::write(tenant.join("sub/data"), [0; 950]).unwrap();
         std::os::unix::fs::symlink("nowhere", tenant.join("broken")).unwrap();
         std::fs::write(tenant.join(META), r#"{"k":"é"}"#).unwrap();
