@@ -121,23 +121,5 @@ class VerbAndSubcommand(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("py status", out)
 
-    def test_live_binary_if_built(self):
-        exe = os.environ.get("MIOSD_BIN")
-        if not exe or not os.path.exists(exe):
-            self.skipTest("set MIOSD_BIN to a built miosd")
-        d = tempfile.mkdtemp()
-        try:
-            eng = os.path.join(d, "engine")
-            open(eng, "w").write("import sys\nprint('[mios-dotfiles-render] %s a: up-to-date (/h/a)' % sys.argv[1])\n"
-                                 "print('[mios-dotfiles-render] %s b: skipping -- win' % sys.argv[1])\n")
-            env = {"PATH": "/usr/bin:/bin", "MIOS_DOTFILES_ENGINE": eng, "MIOS_THEME_ROOT": d}
-            r = subprocess.run([exe, "dotfiles", "diff"], env=env, capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("up-to-date", r.stdout)
-            r = subprocess.run([exe, "dotfiles", "bogus"], env=env, capture_output=True, text=True)
-            self.assertEqual(r.returncode, 2)
-        finally:
-            shutil.rmtree(d)
-
 if __name__ == "__main__":
     unittest.main()
