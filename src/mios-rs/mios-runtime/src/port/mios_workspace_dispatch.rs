@@ -1,13 +1,16 @@
 // AI-hint: Wakes the verified head and worker panes of a workspace that have relay work waiting, and journals each delivery privately.
 // AI-related: usr/libexec/mios/mios-workspace-dispatch, usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_worker_launch.py, usr/share/mios/mios.toml
-use crate::support::{self, Json, Outcome};
+use crate::{
+    shared::sqlite::Sqlite,
+    support::{self, Json, Outcome},
+};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt},
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::LazyLock,
@@ -338,298 +341,6 @@ fn chat(pid: i64, cwd: &str) -> Outcome<Option<String>> {
     })
 }
 
-fn be(bytes: &[u8], at: usize, size: usize) -> Outcome<usize> {
-    let part = bytes.get(at..at + size).ok_or("short database page")?;
-    Ok(part.iter().fold(0, |n, b| n << 8 | usize::from(*b)))
-}
-fn varint(bytes: &[u8], at: &mut usize) -> Outcome<usize> {
-    let mut value = 0usize;
-    for i in 0..9 {
-        let byte = be(bytes, *at, 1)?;
-        *at += 1;
-        if i == 8 {
-            return Ok(value << 8 | byte);
-        }
-        value = value << 7 | byte & 0x7f;
-        if byte < 0x80 {
-            break;
-        }
-    }
-    Ok(value)
-}
-
-#[derive(Debug, PartialEq)]
-enum Cell {
-    Null,
-    Int(i64),
-    Text(String),
-    Other,
-}
-fn cells(record: &[u8]) -> Outcome<Vec<Cell>> {
-    let mut at = 0;
-    let mut data = varint(record, &mut at)?;
-    let end = data;
-    let mut row = vec![];
-    while at < end {
-        let kind = varint(record, &mut at)?;
-        let size = match kind {
-            0 | 8 | 9 => 0,
-            1..=4 => kind,
-            5 => 6,
-            6 | 7 => 8,
-            _ => kind.saturating_sub(12) / 2,
-        };
-        let body = record
-            .get(data..data.saturating_add(size))
-            .ok_or("short database row")?;
-        data += size;
-        row.push(match kind {
-            0 => Cell::Null,
-            1..=6 => {
-                let unused = 64 - 8 * size as u32;
-                Cell::Int(((be(body, 0, size)? as i64) << unused) >> unused)
-            }
-            8 | 9 => Cell::Int(kind as i64 - 8),
-            k if k >= 13 && k % 2 == 1 => Cell::Text(String::from_utf8_lossy(body).into()),
-            _ => Cell::Other,
-        });
-    }
-    Ok(row)
-}
-
-/// A read-only look at an SQLite file and its committed write-ahead log. It takes no lock and writes nothing.
-struct Database {
-    file: File,
-    wal: Option<File>,
-    frames: HashMap<usize, u64>,
-    page: usize,
-    usable: usize,
-}
-impl Database {
-    fn open(path: &Path) -> Outcome<Self> {
-        // A live rollback journal means a write is under way or was cut short.
-        let mut mark = [0; 1];
-        if File::open(beside(path, "-journal")).is_ok_and(|f| f.read_exact_at(&mut mark, 0).is_ok())
-            && mark != [0]
-        {
-            return Err("database is being written".into());
-        }
-        let file = File::open(path)?;
-        let mut head = [0; 100];
-        file.read_exact_at(&mut head, 0)?;
-        if !head.starts_with(b"SQLite format 3\0") {
-            return Err("not a readable database".into());
-        }
-        let page = match be(&head, 16, 2)? {
-            1 => 65536,
-            n => n,
-        };
-        let usable = page - usize::from(head[20]).min(page);
-        if usable < 480 {
-            return Err("invalid database page size".into());
-        }
-        let wal = File::open(beside(path, "-wal")).ok();
-        let mut db = Database {
-            file,
-            wal,
-            frames: HashMap::new(),
-            page,
-            usable,
-        };
-        db.index_log()?;
-        // A new database holds its text encoding (1 is UTF-8) only in the log until the first checkpoint.
-        if be(&db.load(1)?, 56, 4)? != 1 {
-            return Err("not a readable database".into());
-        }
-        Ok(db)
-    }
-    fn index_log(&mut self) -> Outcome<()> {
-        let Some(wal) = &self.wal else {
-            return Ok(());
-        };
-        let mut log = BufReader::new(wal);
-        let mut head = [0; 32];
-        if log.read_exact(&mut head).is_err()
-            || be(&head, 0, 4)? & !1 != 0x377f_0682
-            || be(&head, 8, 4)? != self.page
-        {
-            return Ok(());
-        }
-        let big = head[3] & 1 == 1;
-        let sum = |(mut a, mut b): (u32, u32), data: &[u8]| {
-            let word = |w: &[u8]| {
-                let w = [w[0], w[1], w[2], w[3]];
-                if big {
-                    u32::from_be_bytes(w)
-                } else {
-                    u32::from_le_bytes(w)
-                }
-            };
-            for pair in data.as_chunks::<8>().0 {
-                a = a.wrapping_add(word(pair)).wrapping_add(b);
-                b = b.wrapping_add(word(&pair[4..])).wrapping_add(a);
-            }
-            (a, b)
-        };
-        let stated = |b: &[u8], at| -> Outcome<(u32, u32)> {
-            Ok((be(b, at, 4)? as u32, be(b, at + 4, 4)? as u32))
-        };
-        let mut running = sum((0, 0), &head[..24]);
-        if running != stated(&head, 24)? {
-            return Ok(());
-        }
-        let (mut frame, mut at, mut open) = (vec![0; 24 + self.page], 32, vec![]);
-        while log.read_exact(&mut frame).is_ok() {
-            running = sum(sum(running, &frame[..8]), &frame[24..]);
-            if frame[8..16] != head[16..24] || running != stated(&frame, 16)? {
-                break;
-            }
-            open.push((be(&frame, 0, 4)?, at + 24));
-            at += frame.len() as u64;
-            if be(&frame, 4, 4)? != 0 {
-                self.frames.extend(open.drain(..));
-            }
-        }
-        Ok(())
-    }
-    fn load(&self, number: usize) -> Outcome<Vec<u8>> {
-        let mut bytes = vec![0; self.page];
-        match (self.frames.get(&number), &self.wal) {
-            (Some(at), Some(wal)) => wal.read_exact_at(&mut bytes, *at)?,
-            _ => self.file.read_exact_at(
-                &mut bytes,
-                (number.checked_sub(1).ok_or("invalid database page")? * self.page) as u64,
-            )?,
-        }
-        Ok(bytes)
-    }
-    fn rows(&self, root: usize) -> Outcome<Vec<Vec<Cell>>> {
-        let (mut pages, mut rows, mut visited) = (vec![root], vec![], HashSet::new());
-        while let Some(number) = pages.pop() {
-            if !visited.insert(number) {
-                return Err("database page cycle".into());
-            }
-            let page = self.load(number)?;
-            let base = if number == 1 { 100 } else { 0 };
-            let cell = |table: usize, i: usize| be(&page, base + table + 2 * i, 2);
-            let total = be(&page, base + 3, 2)?;
-            match page[base] {
-                5 => {
-                    pages.push(be(&page, base + 8, 4)?);
-                    for i in 0..total {
-                        pages.push(be(&page, cell(12, i)?, 4)?);
-                    }
-                }
-                13 => {
-                    for i in 0..total {
-                        rows.push(cells(&self.payload(&page, cell(8, i)?)?)?);
-                    }
-                }
-                _ => return Err("unsupported database table".into()),
-            }
-        }
-        Ok(rows)
-    }
-    fn payload(&self, page: &[u8], mut at: usize) -> Outcome<Vec<u8>> {
-        let size = varint(page, &mut at)?;
-        varint(page, &mut at)?;
-        if size > 64 << 20 {
-            return Err("database row too large".into());
-        }
-        let (most, least) = (self.usable - 35, (self.usable - 12) * 32 / 255 - 23);
-        let local = if size <= most {
-            size
-        } else {
-            let spill = least + (size - least) % (self.usable - 4);
-            if spill <= most { spill } else { least }
-        };
-        let mut data = page
-            .get(at..at + local)
-            .ok_or("short database cell")?
-            .to_vec();
-        let mut next = if local < size {
-            be(page, at + local, 4)?
-        } else {
-            0
-        };
-        while data.len() < size {
-            let more = self.load(next)?;
-            next = be(&more, 0, 4)?;
-            data.extend_from_slice(&more[4..self.usable.min(4 + size - data.len())]);
-        }
-        Ok(data)
-    }
-    /// Every queued item of `thread`: its `updated_at_ms` when `dated`, else NULL.
-    fn queued(&self, thread: &str, dated: bool) -> Outcome<Vec<Cell>> {
-        let table = |row: &Vec<Cell>| {
-            let is = |i: usize, name: &str| matches!(row.get(i), Some(Cell::Text(t)) if t == name);
-            is(0, "table") && is(1, "queued_items")
-        };
-        let schema = self.rows(1)?;
-        let Some([_, _, _, Cell::Int(root), Cell::Text(sql)]) =
-            schema.iter().find(|r| table(r)).map(Vec::as_slice)
-        else {
-            return Err("no queued_items table".into());
-        };
-        let (mut depth, mut quoted, mut names) = (0, None, vec![String::new()]);
-        for c in sql.chars() {
-            match (quoted, c) {
-                (Some(q), _) if q == c => quoted = None,
-                (None, '\'' | '"' | '`') => quoted = Some(c),
-                (None, '(') => depth += 1,
-                (None, ')') => depth -= 1,
-                (None, ',') if depth == 1 => {
-                    names.push(String::new());
-                    continue;
-                }
-                _ => {}
-            }
-            if depth > 0 {
-                if let Some(name) = names.last_mut() {
-                    name.push(c);
-                }
-            }
-        }
-        let column = |name: &str| {
-            names
-                .iter()
-                .position(|n| {
-                    n.trim_start_matches(|c: char| c == '(' || c.is_whitespace())
-                        .split_whitespace()
-                        .next()
-                        .is_some_and(|w| {
-                            w.trim_matches(['"', '`', '[', ']'])
-                                .eq_ignore_ascii_case(name)
-                        })
-                })
-                .ok_or("queued_items has another shape")
-        };
-        let owner = column("thread_id")?;
-        let updated = if dated {
-            column("updated_at_ms")?
-        } else {
-            usize::MAX
-        };
-        Ok(self
-            .rows(usize::try_from(*root)?)?
-            .into_iter()
-            .filter(|row| matches!(row.get(owner), Some(Cell::Text(t)) if t == thread))
-            .map(|mut row| {
-                if updated < row.len() {
-                    row.swap_remove(updated)
-                } else {
-                    Cell::Null
-                }
-            })
-            .collect())
-    }
-}
-fn beside(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    name.into()
-}
-
 /// Backpressure only: does the client's own queue hold items for `thread`, all older than `stale_before` when given?
 /// The client has no queue listing; an unknown format leaves the time-based throttling.
 fn queue_busy(thread: &str, home: &Path, stale_before: Option<i64>) -> Outcome<bool> {
@@ -647,33 +358,22 @@ fn queue_busy(thread: &str, home: &Path, stale_before: Option<i64>) -> Outcome<b
         if !info.is_file() || info.uid() != uid() {
             continue;
         }
-        // A checkpoint during the scan would mix two versions, so scan again.
-        let version = || {
-            [path.clone(), beside(&path, "-wal")].map(|p| {
-                fs::metadata(p)
-                    .ok()
-                    .map(|m| (m.len(), m.mtime(), m.mtime_nsec()))
-            })
+        let database = Sqlite {
+            path: &path,
+            wait: Duration::from_millis(100),
+            limit: None,
         };
-        for _ in 0..3 {
-            let before = version();
-            let found =
-                Database::open(&path).and_then(|db| db.queued(thread, stale_before.is_some()));
-            if before != version() {
-                continue;
-            }
-            let Ok(items) = found else { break };
-            let Some(limit) = stale_before else {
-                return Ok(!items.is_empty());
-            };
-            // Text and blobs sort above every number, so one of them is the newest.
-            let newest = items.iter().try_fold(0, |top, cell| match cell {
-                Cell::Int(n) => Some(top.max(*n)),
-                Cell::Null => Some(top),
-                _ => None,
-            });
-            return Ok(newest.is_some_and(|n| n > 0 && n <= limit * 1000));
-        }
+        // Text and blobs sort above every number, so one of them is the newest.
+        let sought = stale_before.map_or("count(*)", |_| "max(updated_at_ms)");
+        let owner = thread.replace('\'', "''");
+        let sql = format!("SELECT {sought} AS n FROM queued_items WHERE thread_id = '{owner}';");
+        let Ok(rows) = database.read(&sql) else {
+            continue;
+        };
+        return Ok(match rows.first().and_then(|row| row.get("n")) {
+            Some(Json::Int(n)) => *n > 0 && stale_before.is_none_or(|limit| *n <= limit * 1000),
+            _ => false,
+        });
     }
     Ok(false)
 }
@@ -1936,19 +1636,8 @@ impl Dispatcher {
             let mut generation = None;
             for line in listed.lines() {
                 let fields: Vec<_> = line.split('|').collect();
-                let [
-                    id,
-                    owner,
-                    head,
-                    slot,
-                    dead,
-                    pid,
-                    launch,
-                    window,
-                    session,
-                    storage,
-                    total,
-                ] = fields[..]
+                let [id, owner, head, slot, dead, pid, launch, window, session, storage, total] =
+                    fields[..]
                 else {
                     continue;
                 };
@@ -3342,6 +3031,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
 
     fn dispatcher(state: &Path) -> Dispatcher {
         let config = r#"{"keybindings":{"socket_name":"s"},"mcp":{"agents":{"state_directory":"a/b"},"tmux":{"workspace":{
@@ -3458,89 +3148,52 @@ mod tests {
         assert!(!wake_screen(&draft.replace("pauses.", "pauses. x"), true));
     }
 
-    // A client queue as SQLite wrote it, with 512-byte pages, an overflowing row and one commit still in the log.
-    const STORE: (usize, &[(usize, &str)]) = (
-        3072,
-        &[
-            (
-                0,
-                "53514c69746520666f726d617420330002000202004020200000000200000006",
-            ),
-            (43, "0100000004"),
-            (59, "01"),
-            (95, "02002e9d980d00000001016a00016a"),
-            (
-                362,
-                "811301071725250181697461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420494e5445474552205052494d415259204b45592c20227468726561645f69642220544558542c20626f64792044454641554c542027612c62272c20757064617465645f61745f6d7320494e544547455229050000000201f6000000000601fb01f6",
-            ),
-            (700, "811f0106000f82380268"),
-            (860, "03e9811f0006000f82380268"),
-            (1017, "05020000000401"),
-            (1534, "03ea0d0000000200bc00015e00bc"),
-            (1724, "811f0106000f82380268"),
-            (1884, "03e9811f0006000f82380268"),
-            (2046, "03e80d000000010068000068"),
-            (2152, "870d0206000f8e140268"),
-            (2559, "030d00000003001a00015e00bc001a"),
-            (2586, "811f0506000f82380268"),
-            (2746, "03ed811f0406000f82380268"),
-            (2908, "03ec811f0306000f82380268"),
-            (3070, "03eb"),
-        ],
-    );
-    const LOG: (usize, &[(usize, &str)]) = (
-        1640,
-        &[
-            (
-                0,
-                "377f0682002de21800000200000000014ca8b605779e8d53db81ab5fe7e9217b00000001000000004ca8b605779e8d53aab17581efc362e553514c69746520666f726d617420330002000202004020200000000200000007",
-            ),
-            (99, "0100000004"),
-            (115, "01"),
-            (151, "02002e9d980d00000001016a00016a"),
-            (
-                418,
-                "811301071725250181697461626c657175657565645f6974656d737175657565645f6974656d7302435245415445205441424c45207175657565645f6974656d7328696420494e5445474552205052494d415259204b45592c20227468726561645f69642220544558542c20626f64792044454641554c542027612c62272c20757064617465645f61745f6d7320494e54454745522900000002000000004ca8b605779e8d53082454b1d4670b7f050000000301f1000000000701fb01f601f1",
-            ),
-            (780, "811f0106000f82380268"),
-            (940, "03e9811f0006000f82380268"),
-            (
-                1092,
-                "06050000000502000000040100000007000000074ca8b605779e8d5372cdf8ba172968ba0d0000000101f30001f3",
-            ),
-            (1627, "0b0905001500026c6174650bb8"),
-        ],
-    );
-
-    fn unpack((size, parts): (usize, &[(usize, &str)])) -> Vec<u8> {
-        let mut bytes = vec![0; size];
-        for (at, hex) in parts {
-            for i in 0..hex.len() / 2 {
-                bytes[at + i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
-            }
+    #[test]
+    fn a_client_queue_is_read_while_the_client_writes() {
+        let home = tempfile::tempdir().unwrap();
+        let busy = |thread, stale| queue_busy(thread, home.path(), stale).unwrap();
+        assert!(!busy("h", None));
+        let path = home.path().join("queue_1.sqlite");
+        let client = Connection::open(&path).unwrap();
+        client
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                CREATE TABLE queued_items(id INTEGER PRIMARY KEY, thread_id TEXT, updated_at_ms INTEGER);
+                INSERT INTO queued_items(thread_id, updated_at_ms) VALUES
+                    ('h', 1), ('h', 2000), ('h', NULL), ('none', NULL), ('it''s', 3000),
+                    ('text', 1), ('text', 'x'), ('blob', 1), ('blob', x'31');
+                BEGIN IMMEDIATE; INSERT INTO queued_items(thread_id) VALUES('late');",
+            )
+            .unwrap();
+        for thread in ["h", "none", "it's", "text", "blob"] {
+            assert!(busy(thread, None), "{thread}");
         }
-        bytes
+        assert!(busy("h", Some(2)) && !busy("h", Some(1)) && busy("it's", Some(3)));
+        for thread in ["none", "text", "blob", "other"] {
+            assert!(!busy(thread, Some(9)), "{thread}");
+        }
+        assert!(!busy("late", None) && !busy("other", None));
+        client.execute_batch("COMMIT;").unwrap();
+        assert!(busy("late", None));
     }
 
     #[test]
-    fn a_client_queue_is_read_with_its_log() {
+    fn a_queue_that_cannot_be_read_leaves_the_next_one() {
         let home = tempfile::tempdir().unwrap();
+        let busy = || queue_busy("h", home.path(), None).unwrap();
         let path = home.path().join("queue_1.sqlite");
-        let busy = |thread, stale| queue_busy(thread, home.path(), stale).unwrap();
-        assert!(!busy("h", None));
-        fs::write(&path, unpack(STORE)).unwrap();
-        assert!(!busy("late", None));
-        fs::write(beside(&path, "-wal"), unpack(LOG)).unwrap();
-        assert!(busy("late", None) && busy("h", None) && !busy("other", None));
-        assert!(busy("h", Some(2)) && !busy("h", Some(1)));
-        assert!(busy("late", Some(3)) && !busy("late", Some(2)) && !busy("other", Some(9)));
-        // A torn frame was never committed.
-        let mut torn = unpack(LOG);
-        *torn.last_mut().unwrap() ^= 1;
-        fs::write(beside(&path, "-wal"), torn).unwrap();
-        assert!(!busy("late", None));
-        fs::write(&path, b"another format").unwrap();
-        assert!(!busy("h", None));
+        let client = Connection::open(&path).unwrap();
+        client
+            .execute_batch(
+                "CREATE TABLE queued_items(thread_id); INSERT INTO queued_items VALUES('h');",
+            )
+            .unwrap();
+        for unreadable in [&b"another format"[..], b""] {
+            fs::write(home.path().join("queue_2.sqlite"), unreadable).unwrap();
+            assert!(busy());
+        }
+        client.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        assert!(!busy());
     }
 
     #[test]

@@ -1,8 +1,12 @@
 // AI-hint: Installs the MiOS verbs tool in the web UI with specs derived from mios.toml, then sets the web UI's agent-pipe provider type and native MCP connection.
 // AI-related: usr/share/mios/owui/tools/mios_verbs.py, usr/libexec/mios/mios-hermes-firstboot, usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py, src/mios-rs/mios-runtime/src/shared/mios_owui_accounts.rs
 use crate::{
-    shared::{mios_agent_helpers::admin_user_id, mios_credentials, mios_owui_accounts},
-    support::{at, config, http, run, standard_flags, Json, Outcome, Reply},
+    shared::{
+        mios_agent_helpers::admin_user_id,
+        mios_credentials, mios_owui_accounts,
+        sqlite::{first, Sqlite},
+    },
+    support::{at, config, http, standard_flags, Json, Outcome, Reply},
 };
 use mios_resolver::runtime;
 use regex::Regex;
@@ -22,13 +26,6 @@ const ID: &str = "mios_verbs";
 const NAME: &str = "MiOS Verbs";
 const META: &str = r#"{"description": "MiOS shell verbs exposed as native tool_calls.", "manifest": {"title": "MiOS Verbs", "author": "MiOS", "version": "1.0.0"}}"#;
 const NOW: &str = "CAST(strftime('%s','now') AS INTEGER)";
-
-/// Runs one statement per input line, as the sqlite3 shell does, where the host has no such shell.
-const PYTHON_SHELL: &str = r#"import sqlite3, sys
-c = sqlite3.connect(sys.argv[1], isolation_level=None)
-for line in sys.stdin:
-    for row in c.execute(line):
-        print("" if row[0] is None else row[0])"#;
 
 fn main(args: &[String]) -> i32 {
     let doc = format!(
@@ -79,9 +76,15 @@ fn install_local_tools() -> i32 {
             return 0;
         }
     }
+    // Queries go through `write` too: `read` cannot undo what a web UI that died in a write left behind.
+    let db = Sqlite {
+        path: Path::new(DB),
+        wait: Duration::from_secs(5),
+        limit: None,
+    };
     let install = || {
         install(
-            &through_any_client,
+            &db,
             &fs::read_to_string(SOURCE)?
                 .replace("\r\n", "\n")
                 .replace('\r', "\n"),
@@ -115,42 +118,8 @@ fn unique<T: PartialEq>(rows: Vec<T>) -> Vec<T> {
     kept
 }
 
-/// Runs a script of one statement per line and returns the first column of each row.
-type Sql<'a> = &'a dyn Fn(&str) -> Outcome<Vec<String>>;
-
-fn through_any_client(script: &str) -> Outcome<Vec<String>> {
-    let shell = "sqlite3 -batch -bail -init /dev/null -cmd";
-    let shell: Vec<_> = shell.split(' ').chain([".timeout 5000", DB]).collect();
-    let python = ["python3", "-I", "-c", PYTHON_SHELL, DB];
-    let container = "podman exec -i mios-open-webui python3 -I -c";
-    let inside = [PYTHON_SHELL, "/app/backend/data/webui.db"];
-    let container: Vec<_> = container.split(' ').chain(inside).collect();
-    query(&shell, script)
-        .or_else(|| query(&python, script))
-        .or_else(|| query(&container, script))
-        .unwrap_or_else(|| Err("none of sqlite3, python3 and podman is installed".into()))
-}
-
-/// None when the program is not installed.
-fn query(argv: &[&str], script: &str) -> Option<Outcome<Vec<String>>> {
-    let done = match run(argv, Some(script.as_bytes()), None) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(Err(error.into())),
-        Ok(done) => done,
-    };
-    Some(if done.code == 0 {
-        String::from_utf8(done.stdout)
-            .map(|out| out.lines().map(String::from).collect())
-            .map_err(Into::into)
-    } else {
-        let error = String::from_utf8_lossy(&done.stderr);
-        let last = error.trim().lines().last().unwrap_or("no message");
-        Err(format!("database: {last}").into())
-    })
-}
-
-/// A text value for SQL. Hex keeps any content inside its one line and its own literal.
-fn sql_text(value: &str) -> String {
+/// A text value for SQL. Hex carries a NUL too, which would end a quoted literal.
+pub(super) fn sql_text(value: &str) -> String {
     let mut out = String::from("CAST(X'");
     for byte in value.bytes() {
         let _ = write!(out, "{byte:02x}");
@@ -158,13 +127,41 @@ fn sql_text(value: &str) -> String {
     out + "' AS TEXT)"
 }
 
-fn install(sql: Sql, source: &str, targets: &[String], config: &Value) -> Outcome<i32> {
-    let columns = sql("SELECT name FROM pragma_table_info('tool');\n")?;
+/// `values`, the row's id first, of each row of `from`. `Sqlite` turns bytes that are no UTF-8 into U+FFFD, so a
+/// real one comes escaped and a bare one is refused: writing it back would lose the bytes.
+pub(super) fn json_rows<T: serde::de::DeserializeOwned>(
+    db: &Sqlite,
+    values: &str,
+    from: &str,
+) -> Outcome<Vec<T>> {
+    let row = |row: &String| {
+        if row.contains('\u{fffd}') {
+            let cells: Vec<serde_json::Value> = serde_json::from_str(row)?;
+            return Err(format!("row {} is not UTF-8", cells[0]).into());
+        }
+        Ok(serde_json::from_str(row)?)
+    };
+    let script =
+        format!(r"SELECT replace(json_array({values}), char(65533), '\ufffd') FROM {from}");
+    first(&db.write(&script)?).iter().map(row).collect()
+}
+
+/// The oldest admin, whose id may be of any type.
+pub(super) fn admin(db: &Sqlite) -> Outcome<Option<String>> {
+    let found = admin_user_id(|query| {
+        let rows: Vec<[String; 1]> = json_rows(db, "coalesce(id||'','')", &format!("({query})"))?;
+        Ok(rows.into_iter().next().map(|[id]| id))
+    })?;
+    Ok(found.filter(|user| !user.is_empty()))
+}
+
+fn install(db: &Sqlite, source: &str, targets: &[String], config: &Value) -> Outcome<i32> {
+    let columns = first(&db.write("SELECT name FROM pragma_table_info('tool')")?);
     let has = |need: &str| columns.iter().any(|column| column == need);
     if !has("content") || !has("specs") {
         return Err(format!("tool table schema unexpected ({columns:?})").into());
     }
-    attach(sql, targets)?;
+    attach(db, targets)?;
     let (specs, dispatch) = derive_specs(config, source);
     if specs.is_empty() {
         // Installing nothing would silently strip every MiOS tool.
@@ -182,26 +179,26 @@ fn install(sql: Sql, source: &str, targets: &[String], config: &Value) -> Outcom
         sql_text(&specs),
         sql_text(META),
     );
-    let installed = sql(&format!(
-        "SELECT json_array(coalesce(content,''), coalesce(specs,'')) FROM tool WHERE id={id};\n"
-    ))?;
-    if let Some(row) = installed.first() {
-        let old: (String, String) = serde_json::from_str(row)?;
-        if old == (content, specs) {
+    let installed: Vec<(String, String, String)> = json_rows(
+        db,
+        "id, coalesce(content,''), coalesce(specs,'')",
+        &format!("tool WHERE id={id}"),
+    )?;
+    if let Some((_, old_content, old_specs)) = installed.first() {
+        if *old_content == content && *old_specs == specs {
             log(&format!("{ID} already current ({size} chars) -- no change"));
             return Ok(0);
         }
-        sql(&format!("UPDATE tool SET content={new_content}, specs={new_specs}, meta={meta}, updated_at={NOW} WHERE id={id};\n"))?;
+        db.write(&format!("UPDATE tool SET content={new_content}, specs={new_specs}, meta={meta}, updated_at={NOW} WHERE id={id}"))?;
         log(&format!("updated {ID} ({size} chars)"));
         return Ok(0);
     }
-    let admin = admin_user_id(|query| Ok(sql(&format!("{query};\n"))?.into_iter().next()))?;
-    let Some(user) = admin.filter(|user| !user.is_empty()) else {
+    let Some(user) = admin(db)? else {
         log("no admin user found yet -- run mios-owui-bootstrap-admin first");
         return Ok(0);
     };
     let (owner, name) = (sql_text(&user), sql_text(NAME));
-    sql(&format!("INSERT INTO tool (id, user_id, name, content, specs, meta, created_at, updated_at) VALUES ({id}, {owner}, {name}, {new_content}, {new_specs}, {meta}, {NOW}, {NOW});\n"))?;
+    db.write(&format!("INSERT INTO tool (id, user_id, name, content, specs, meta, created_at, updated_at) VALUES ({id}, {owner}, {name}, {new_content}, {new_specs}, {meta}, {NOW}, {NOW})"))?;
     let short: String = user.chars().take(8).collect();
     log(&format!(
         "created {ID} ({size} chars, attributed to admin {short}...)"
@@ -210,14 +207,14 @@ fn install(sql: Sql, source: &str, targets: &[String], config: &Value) -> Outcom
 }
 
 /// Adds the tool to every model row of `targets` that lacks it, all or none.
-fn attach(sql: Sql, targets: &[String]) -> Outcome<()> {
-    let select = |id: &String| {
-        let id = sql_text(id);
-        format!("SELECT json_array(id, coalesce(meta,'')) FROM model WHERE id={id};\n")
-    };
+fn attach(db: &Sqlite, targets: &[String]) -> Outcome<()> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for id in targets {
+        let from = format!("model WHERE id={}", sql_text(id));
+        rows.extend(json_rows(db, "id, coalesce(meta,'')", &from)?);
+    }
     let (mut changes, mut attached) = (String::new(), Vec::new());
-    for row in sql(&targets.iter().map(select).collect::<String>())? {
-        let (id, text): (String, String) = serde_json::from_str(&row)?;
+    for (id, text) in rows {
         // Text that is not JSON starts over; JSON that would not survive the way back is refused.
         let mut meta = match Json::parse(&text) {
             Ok(_) => Json::parse_exact(&text).map_err(|e| format!("model row '{id}': {e}"))?,
@@ -239,7 +236,7 @@ fn attach(sql: Sql, targets: &[String]) -> Outcome<()> {
         attached.push(id);
     }
     if !attached.is_empty() {
-        sql(&format!("BEGIN IMMEDIATE;\n{changes}COMMIT;\n"))?;
+        db.write(&format!("BEGIN IMMEDIATE;\n{changes}COMMIT;"))?;
     }
     for id in attached {
         log(&format!("attached {ID} to model row '{id}'"));
@@ -1221,25 +1218,33 @@ desc = "It's"
     fn it_attaches_then_installs_once_and_updates() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("webui.db");
-        let argv = ["python3", "-I", "-c", PYTHON_SHELL, path.to_str().unwrap()];
-        let sql = |script: &str| query(&argv, script).unwrap();
+        let db = Sqlite {
+            path: &path,
+            wait: Duration::from_millis(100),
+            limit: None,
+        };
+        let sql = |script: &str| first(&db.create(script).unwrap());
         let ids = ["mios-ai", "it's", "absent"].map(String::from);
-        let run = |source: &str| install(&sql, source, &ids, &config());
-        sql("CREATE TABLE tool (id TEXT);\n").unwrap();
+        let run = |source: &str| install(&db, source, &ids, &config());
+        sql("CREATE TABLE tool (id TEXT);");
         assert!(run("").is_err());
         sql(r#"DROP TABLE tool;
 CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);
 CREATE TABLE model (id TEXT, meta JSON, updated_at INTEGER);
 CREATE TABLE tool (id TEXT, user_id TEXT, name TEXT, content TEXT, specs JSON, meta JSON, created_at INTEGER, updated_at INTEGER);
 INSERT INTO model VALUES ('mios-ai','{"b": "é", "tool_ids": ["x", "x"]}',1), ('it''s','{"a": "\ud83d"}',1);
-"#).unwrap();
-        let metas = || sql("SELECT meta FROM model ORDER BY rowid;\n").unwrap();
+"#);
+        let metas = || sql("SELECT meta FROM model ORDER BY rowid;");
         let before = metas();
         assert!(run(PYTHON).is_err(), "half an emoji would be lost");
         assert_eq!(metas(), before);
-        sql("UPDATE model SET meta='not json' WHERE id='it''s';\n").unwrap();
+        sql("UPDATE model SET meta=CAST(X'7b2261223a22ff227d' AS TEXT) WHERE id='it''s';");
+        let error = run(PYTHON).unwrap_err().to_string();
+        assert_eq!(error, r#"row "it's" is not UTF-8"#);
+        assert_eq!(metas()[0], before[0]);
+        sql("UPDATE model SET meta='not json' WHERE id='it''s';");
         let empty = Value::Table(toml::Table::new());
-        assert_eq!(install(&sql, PYTHON, &ids, &empty).unwrap(), 1);
+        assert_eq!(install(&db, PYTHON, &ids, &empty).unwrap(), 1);
         assert_eq!(
             metas(),
             [
@@ -1249,21 +1254,36 @@ INSERT INTO model VALUES ('mios-ai','{"b": "é", "tool_ids": ["x", "x"]}',1), ('
         );
         let tool = || {
             let columns = "user_id,name,length(content),json_array_length(specs)";
-            sql(&format!("SELECT json_array({columns}) FROM tool;\n")).unwrap()
+            sql(&format!("SELECT json_array({columns}) FROM tool;"))
         };
         assert_eq!(run(PYTHON).unwrap(), 0);
         assert!(tool().is_empty(), "nobody to attribute it to yet");
-        sql("INSERT INTO user VALUES ('younger','admin',9), ('0123456789','admin',2);\n").unwrap();
+        sql("INSERT INTO user VALUES ('younger','admin',9), ('0123456789','admin',2);");
         run(PYTHON).unwrap();
         let content = with_dispatch_map(PYTHON, &derive_specs(&config(), PYTHON).1);
         let size = content.chars().count();
         assert_eq!(tool(), [format!(r#"["0123456789","MiOS Verbs",{size},4]"#)]);
-        sql("UPDATE tool SET updated_at=5, meta='kept';\n").unwrap();
-        let old = || sql("SELECT meta FROM tool WHERE updated_at=5;\n").unwrap();
+        sql("UPDATE tool SET updated_at=5, meta='kept';");
+        let old = || sql("SELECT meta FROM tool WHERE updated_at=5;");
         run(PYTHON).unwrap();
         assert_eq!(old(), ["kept"], "a current install is left alone");
         run(&PYTHON.replace("return 1", "return 2")).unwrap();
         assert!(old().is_empty());
+
+        sql("PRAGMA journal_mode=WAL; UPDATE model SET meta='{}' WHERE id='mios-ai';");
+        let web_ui = rusqlite::Connection::open(&path).unwrap();
+        web_ui
+            .execute_batch("BEGIN IMMEDIATE; UPDATE model SET updated_at=7 WHERE id='mios-ai';")
+            .unwrap();
+        let error = run(PYTHON).unwrap_err().to_string();
+        assert_eq!(error, "database is locked");
+        web_ui.execute_batch("COMMIT;").unwrap();
+        run(PYTHON).unwrap();
+        assert_eq!(metas()[0], r#"{"toolIds": ["mios_verbs"]}"#);
+        drop(web_ui);
+        fs::write(&path, "no database at all, only text").unwrap();
+        let error = run(PYTHON).unwrap_err().to_string();
+        assert_eq!(error, "file is not a database");
         assert_eq!(json(META).dumps(false, true), META);
     }
 

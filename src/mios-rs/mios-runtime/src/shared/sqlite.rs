@@ -2,13 +2,16 @@
 // AI-related: src/mios-rs/mios-runtime/src/shared/mios_owui_accounts.rs, src/mios-rs/mios-runtime/src/port/mios_daemon.rs
 use crate::support::{Json, Outcome};
 use rusqlite::{
-    backup::Backup, config::DbConfig, fallible_iterator::FallibleIterator, types::ValueRef, Batch,
-    Connection, Error, ErrorCode, OpenFlags,
+    backup::Backup, config::DbConfig, fallible_iterator::FallibleIterator, ffi, types::ValueRef,
+    Batch, Connection, Error, ErrorCode, OpenFlags,
 };
 use std::{
     fs::{self, File},
-    io::Read,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    io::{ErrorKind, Read},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
@@ -99,49 +102,125 @@ impl Sqlite<'_> {
 
     /// Calls `work` with a connection that leaves every file as it is.
     fn view<T>(&self, work: impl Fn(&Connection) -> Outcome<T>) -> Outcome<T> {
-        let path = std::path::absolute(self.path)?;
-        for _ in 0..5 {
-            let mut head = Vec::new();
-            let file = File::open(&path).map_err(|_| "unable to open database file")?;
-            file.take(20).read_to_end(&mut head)?;
-            let logs = head.starts_with(b"SQLite format 3\0") && head.get(19) == Some(&2);
-            let read_only = OpenFlags::SQLITE_OPEN_READ_ONLY;
-            let uri = |how: &str| {
-                let flags = read_only | OpenFlags::SQLITE_OPEN_URI;
-                self.open(Path::new(&format!("file:{}?{how}", escaped(&path))), flags)
-            };
-            if !logs {
-                return work(&self.open(&path, read_only)?);
+        // The log is beside the file itself, not beside a link to it. A pipe would be waited for.
+        let path = fs::canonicalize(self.path).ok().filter(|p| p.is_file());
+        let path = path.ok_or(MISSING)?;
+        let end = Instant::now() + self.wait;
+        loop {
+            match self.look(&path, &work) {
+                Ok(Some(found)) => return Ok(found),
+                Ok(None) => {}
+                // A program that has just opened the database makes the index of its log first.
+                Err(why) if why.to_string() == UNREADY => {}
+                Err(why) => return Err(why),
             }
-            if beside(&path, "-shm").exists() {
-                return work(&uri("mode=ro&readonly_shm=1")?);
+            if Instant::now() > end {
+                return Err("database is locked".into());
             }
-            // Nobody has the database open, and SQLite would make the shared memory file to read it. What a writer
-            // that starts meanwhile may spoil is read again.
-            let before = versions(&path);
-            let done = if before[1].is_some_and(|log| log.0 > 0) {
-                let private = tempfile::tempdir()?;
-                let copy = private.path().join("db");
-                fs::copy(&path, &copy)?;
-                fs::copy(beside(&path, "-wal"), beside(&copy, "-wal"))?;
-                work(&self.open(&copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?)
-            } else {
-                uri("mode=ro&immutable=1").and_then(|db| work(&db))
-            };
-            if before == versions(&path) && !beside(&path, "-shm").exists() {
-                return done;
-            }
+            std::thread::sleep(Duration::from_millis(2));
         }
-        Err("the database keeps changing".into())
+    }
+
+    /// One try of `view`; None when the files changed so that nothing can be said.
+    fn look<T>(&self, path: &Path, work: impl Fn(&Connection) -> Outcome<T>) -> Outcome<Option<T>> {
+        let file = File::open(path).map_err(|_| MISSING)?;
+        let mut head = Vec::new();
+        (&file).take(20).read_to_end(&mut head)?;
+        let read_only = |how: &str| {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+            let uri = format!("file:{}?mode=ro{how}", escaped(path));
+            work(&self.open(Path::new(&uri), flags)?)
+        };
+        let before = versions(path)?;
+        // A page of 65536 bytes is written as 1. SQLite would take what is missing of a last page for zeros.
+        let page = head.get(16..18).map_or(0, |size| match (size[0], size[1]) {
+            (0, 1) => 65536,
+            (high, low) => u64::from(high) << 8 | u64::from(low),
+        });
+        if head.starts_with(HEADER) && page > 0 && before[0].is_some_and(|of| of.0 % page != 0) {
+            return Err("database disk image is malformed".into());
+        }
+        let done = if head.starts_with(HEADER) && head.get(19) == Some(&2) {
+            // While SQLite's shared lock is held nobody who closes the database takes the files beside it away.
+            if !share(&file)? {
+                return Ok(None);
+            }
+            match versions(path)? {
+                [_, Some(_), Some(_), _] => return read_only("&readonly_shm=1").map(Some),
+                // SQLite would make the missing file to read these.
+                [_, Some(log), None, _] if log.0 > 0 => self.apart(path, "-wal", &work),
+                _ => read_only("&immutable=1"),
+            }
+        } else {
+            match read_only("") {
+                // A program died in the middle of a write, and only a writer may undo that in the file itself.
+                Err(why) if why.to_string() == HALF_WRITTEN => self.apart(path, "-journal", &work),
+                done => return done.map(Some),
+            }
+        };
+        // A writer that started meanwhile may have spoiled this one.
+        (before == versions(path)?).then_some(done).transpose()
+    }
+
+    /// Calls `work` with a private copy of the database and the file beside it.
+    fn apart<T>(
+        &self,
+        path: &Path,
+        suffix: &str,
+        work: impl Fn(&Connection) -> Outcome<T>,
+    ) -> Outcome<T> {
+        let private = tempfile::tempdir()?;
+        let copy = private.path().join("db");
+        fs::copy(path, &copy)?;
+        match fs::copy(beside(path, suffix), beside(&copy, suffix)) {
+            // A writer came in between, which `look` sees.
+            Err(why) if why.kind() == ErrorKind::NotFound => {}
+            done => drop(done?),
+        }
+        work(&self.open(&copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?)
     }
 }
 
-/// Length, time of change and inode of the database and of its write-ahead log.
-fn versions(path: &Path) -> [Option<(u64, i64, i64, u64)>; 2] {
-    [path.to_owned(), beside(path, "-wal")].map(|path| {
-        let of = fs::metadata(path).ok()?;
-        Some((of.len(), of.mtime(), of.mtime_nsec(), of.ino()))
-    })
+const HEADER: &[u8] = b"SQLite format 3\0";
+const MISSING: &str = "unable to open database file";
+const UNREADY: &str = "the log of the database is not ready";
+const HALF_WRITTEN: &str = "the database holds an unfinished change";
+
+/// Takes SQLite's shared lock on a database until `file` is closed; false while another program has it alone. The
+/// lock is the descriptor's, so no other close in this process drops it.
+fn share(file: &File) -> Outcome<bool> {
+    // SAFETY: flock is plain integers, for which zero is valid.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_RDLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    // SHARED_FIRST and SHARED_SIZE of SQLite's file format.
+    (lock.l_start, lock.l_len) = (0x4000_0002, 510);
+    // SAFETY: the descriptor is open and the kernel only reads the lock.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &lock) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EAGAIN | libc::EACCES | libc::EINTR) => Ok(false),
+        _ => Err(error.into()),
+    }
+}
+
+type Version = Option<(u64, i64, i64, u64)>;
+
+/// Length, time of change and inode of the database and of the files SQLite keeps beside it. One that is there but
+/// cannot be reached is an error: without it the database would look older than it is.
+fn versions(path: &Path) -> Outcome<[Version; 4]> {
+    let mut found = [None; 4];
+    for (version, suffix) in found.iter_mut().zip(["", "-wal", "-shm", "-journal"]) {
+        let file = beside(path, suffix);
+        *version = match fs::metadata(&file) {
+            Ok(of) => Some((of.len(), of.mtime(), of.mtime_nsec(), of.ino())),
+            Err(why) if why.kind() == ErrorKind::NotFound => None,
+            Err(why) => return Err(format!("{}: {why}", file.display()).into()),
+        };
+    }
+    Ok(found)
 }
 
 fn beside(path: &Path, suffix: &str) -> PathBuf {
@@ -201,9 +280,18 @@ pub fn first(rows: &[Json]) -> Vec<String> {
 
 /// SQLite's own words, without the statement: that may hold a secret.
 fn said(error: Error) -> String {
-    let missing = "unable to open database file";
     match error {
-        Error::SqliteFailure(code, _) if code.code == ErrorCode::CannotOpen => missing.into(),
+        Error::SqliteFailure(code, _) if code.code == ErrorCode::CannotOpen => MISSING.into(),
+        Error::SqliteFailure(code, _)
+            if code.extended_code.get() == ffi::SQLITE_READONLY_RECOVERY =>
+        {
+            UNREADY.into()
+        }
+        Error::SqliteFailure(code, _)
+            if code.extended_code.get() == ffi::SQLITE_READONLY_ROLLBACK =>
+        {
+            HALF_WRITTEN.into()
+        }
         Error::SqliteFailure(_, Some(text)) => text,
         Error::SqlInputError { msg, .. } => msg,
         Error::SqliteFailure(code, None) => code.to_string(),
@@ -314,12 +402,113 @@ mod tests {
             fs::copy(dir.path().join(name), crashed.join(name)).unwrap();
         }
         let path = crashed.join("db");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
         for name in ["db-shm", "none"] {
             let before = files(&crashed);
-            assert_eq!(first(&at(&path).read(ALL).unwrap()), ["1", "2", "3"]);
+            assert_eq!(first(&at(&link).read(ALL).unwrap()), ["1", "2", "3"]);
             assert_eq!(files(&crashed), before);
             let _ = fs::remove_file(crashed.join(name));
         }
+        // Shared memory without a log, for which SQLite would make an empty one.
+        fs::rename(crashed.join("db-wal"), crashed.join("db-shm")).unwrap();
+        let before = files(&crashed);
+        assert_eq!(first(&at(&path).read("SELECT 7;").unwrap()), ["7"]);
+        assert_eq!(files(&crashed), before);
+        // A log that is there but out of reach.
+        std::os::unix::fs::symlink("db-wal", crashed.join("db-wal")).unwrap();
+        assert!(said(at(&path).read(ALL)).contains("db-wal: "));
+    }
+
+    #[test]
+    fn an_unfinished_change_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let big = "INSERT INTO t SELECT randomblob(900) FROM generate;";
+        at(&path)
+            .create("CREATE TABLE t(a); CREATE TABLE generate(i); INSERT INTO generate VALUES(1),(2),(3),(4),(5),(6),(7),(8);")
+            .unwrap();
+        let writer = Connection::open(&path).unwrap();
+        let script = format!("PRAGMA cache_size=1; BEGIN; {}", big.repeat(20));
+        writer.execute_batch(&script).unwrap();
+        let crashed = dir.path().join("crashed");
+        fs::create_dir(&crashed).unwrap();
+        for name in ["db", "db-journal"] {
+            fs::copy(dir.path().join(name), crashed.join(name)).unwrap();
+        }
+        let before = files(&crashed);
+        let count = "SELECT count(*) FROM t; SELECT count(*) FROM generate;";
+        let path = crashed.join("db");
+        assert_eq!(first(&at(&path).read(count).unwrap()), ["0", "8"]);
+        assert_eq!(files(&crashed), before);
+    }
+
+    #[test]
+    fn a_program_that_keeps_opening_and_closing_spoils_no_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        if let Ok(path) = std::env::var("MIOS_TEST_SQLITE_WRITER") {
+            if let Some(path) = path.strip_prefix("alone:") {
+                let db = Connection::open(path).unwrap();
+                db.execute_batch(
+                    "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; CREATE TABLE t(a);",
+                )
+                .unwrap();
+                std::thread::sleep(Duration::from_millis(400));
+                return db.execute_batch("INSERT INTO t VALUES(5);").unwrap();
+            }
+            loop {
+                let db = Connection::open(&path).unwrap();
+                db.busy_timeout(Duration::from_secs(5)).unwrap();
+                db.execute_batch("UPDATE t SET a = a + 1;").unwrap();
+            }
+        }
+        let db = Sqlite {
+            wait: Duration::from_secs(10),
+            ..at(&path)
+        };
+        db.create("PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES(1);")
+            .unwrap();
+        // SQLite's locks are between processes.
+        let me = std::env::current_exe().unwrap();
+        let test = "a_program_that_keeps_opening_and_closing_spoils_no_read";
+        let start = |path: String| {
+            std::process::Command::new(&me)
+                .arg(test)
+                .env("MIOS_TEST_SQLITE_WRITER", path)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut writer = start(path.display().to_string());
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut wrong = Vec::new();
+        let mut last = 0;
+        while Instant::now() < end {
+            match db.read("SELECT a FROM t;") {
+                Ok(rows) => {
+                    let now = first(&rows)[0].parse().unwrap();
+                    assert!(now >= last);
+                    last = now;
+                }
+                Err(why) => wrong.push(why.to_string()),
+            }
+        }
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        assert_eq!(wrong, Vec::<String>::new());
+        assert!(last > 1);
+        // One that keeps the database for itself is waited for.
+        let path = dir.path().join("alone");
+        let mut writer = start(format!("alone:{}", path.display()));
+        while !beside(&path, "-wal").exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(said(at(&path).read(ALL)), "database is locked");
+        let db = Sqlite { path: &path, ..db };
+        assert_eq!(first(&db.read(ALL).unwrap()), ["5"]);
+        writer.wait().unwrap();
     }
 
     #[test]
@@ -337,6 +526,11 @@ mod tests {
         bytes[4096..].fill(0xff);
         fs::write(&path, &bytes).unwrap();
         assert_eq!(said(db.read(ALL)), "database disk image is malformed");
+        fs::write(&path, &bytes[..bytes.len() - 100]).unwrap();
+        assert_eq!(
+            said(db.read("SELECT 1;")),
+            "database disk image is malformed"
+        );
         fs::write(&path, "no database at all, only text").unwrap();
         assert_eq!(said(db.read(ALL)), "file is not a database");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);

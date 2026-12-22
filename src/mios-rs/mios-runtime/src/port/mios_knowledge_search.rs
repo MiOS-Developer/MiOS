@@ -1,10 +1,10 @@
 // AI-hint: Searches the Open WebUI knowledge collections for agents outside it, and the local pgvector knowledge when no web UI login is available.
 // AI-related: usr/libexec/mios/mios-knowledge-search, usr/libexec/mios/mios-pg-query, src/mios-rs/mios-runtime/src/shared/mios_agent_helpers.rs, src/mios-rs/mios-runtime/src/shared/mios_credentials.rs
 use crate::{
-    shared::{mios_agent_helpers::kb_embed, mios_credentials},
+    shared::{mios_agent_helpers::kb_embed, mios_credentials, sqlite::Sqlite},
     support::{at, http, quiet_pipe, run, Json, Outcome},
 };
-use std::{env, io::ErrorKind, path::Path, time::Duration};
+use std::{env, fs, path::Path, time::Duration};
 
 pub const TOOLS: &[crate::Tool] = &[("mios-knowledge-search", main)];
 
@@ -277,9 +277,7 @@ fn list<'a>(row: &'a Json, key: &str) -> &'a [Json] {
 fn admin_token(url: &str, db: &str) -> Option<String> {
     let set = |name| env::var(name).unwrap_or_default().trim().to_owned();
     let named = |path: &str| {
-        let key = Path::new(path)
-            .is_file()
-            .then(|| std::fs::read_to_string(path));
+        let key = Path::new(path).is_file().then(|| fs::read_to_string(path));
         key.and_then(Result::ok).map(|key| key.trim().to_owned())
     };
     let stored = || {
@@ -339,40 +337,14 @@ fn request(
     http(method, url, &headers, body, Duration::from_secs(limit))
 }
 
-/// What the sqlite3 command does in `rows`, for a host that has only Python's module.
-const SQLITE_MODULE: &str = "import json, sqlite3, sys
-from urllib.parse import quote
-db = sqlite3.connect(f'file:{quote(sys.argv[1])}?mode=ro', uri=True, timeout=60)
-found = db.execute(sys.argv[2])
-names = [column[0] for column in found.description]
-json.dump([dict(zip(names, row)) for row in found], sys.stdout, default=str)
-";
-
-/// The rows of a read-only query on webui.db; none when it cannot be read.
+/// The rows of a query on webui.db; none when it cannot be read.
 fn rows(db: &str, sql: &str) -> Vec<Json> {
-    if !Path::new(db).is_file() {
-        return Vec::new();
-    }
-    let limit = Some(Duration::from_secs(65));
-    let wait = ".timeout 60000";
-    let shell = ["sqlite3", "-readonly", "-cmd", wait, "-json", db, sql];
-    let done = run(&shell, None, limit).or_else(|error| {
-        if error.kind() != ErrorKind::NotFound {
-            return Err(error);
-        }
-        run(
-            &["python3", "-I", "-c", SQLITE_MODULE, db, sql],
-            None,
-            limit,
-        )
-    });
-    let Some(done) = done.ok().filter(|done| done.code == 0) else {
-        return Vec::new();
+    let db = Sqlite {
+        path: Path::new(db),
+        wait: Duration::from_secs(60),
+        limit: Some(Duration::from_secs(65)),
     };
-    match Json::parse(&String::from_utf8_lossy(&done.stdout)) {
-        Ok(Json::List(rows)) => rows,
-        _ => Vec::new(),
-    }
+    db.read(sql).unwrap_or_default()
 }
 
 /// Each collection's id, name and description: from the web UI, else from webui.db.
@@ -762,5 +734,34 @@ mod tests {
         assert_eq!(failed[0], (text("http 500"), "é".repeat(400)));
         assert!(plain(&failed[1].0).starts_with("Expecting value"));
         assert!(plain(&failed[2].0).contains("object"));
+    }
+
+    #[test]
+    fn webui_db_gives_what_it_holds_and_nothing_when_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("web.db");
+        let db = path.to_str().unwrap();
+        let known = || listing(&collections("", db, None), false);
+        assert_eq!(known(), "(no collections)");
+        assert!(!path.exists());
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE knowledge(id, name, description, created_at);
+                 INSERT INTO knowledge VALUES ('a', 'old', NULL, 1), ('b', 'nëw', 'x', 2), (7, 'n', '', 3);
+                 BEGIN IMMEDIATE; DELETE FROM knowledge;",
+            )
+            .unwrap();
+        assert_eq!(known(), "  b  nëw\n  a  old");
+        let link = dir.path().join("elsewhere/web.db");
+        fs::create_dir(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../web.db", &link).unwrap();
+        let linked = collections("", link.to_str().unwrap(), None);
+        assert_eq!(listing(&linked, false), known());
+        assert!(rows(db, "SELECT key FROM api_key").is_empty());
+        drop(writer);
+        fs::write(&path, "no database at all, only text").unwrap();
+        assert_eq!(known(), "(no collections)");
     }
 }

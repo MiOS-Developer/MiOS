@@ -1,6 +1,9 @@
 // AI-hint: Asks the small local model for starter chips drawn from the verb catalog and recent MiOS activity, and hands them to Open WebUI.
 // AI-related: usr/libexec/mios/mios-suggestion-refresh, usr/lib/systemd/system/mios-suggestion-refresh.service, usr/libexec/mios/mios-owui-apply-system-prompt, usr/share/mios/mios.toml
-use crate::support::{at, config, http, run, Json, Outcome};
+use crate::{
+    shared::sqlite::Sqlite,
+    support::{at, config, http, run, Json, Outcome},
+};
 use mios_resolver::{
     layers::{merge_layer_files, resolve_layer_paths},
     ports::derive_ports,
@@ -27,14 +30,6 @@ const BASELINE: [&str; 8] = [
     "Summarize what happened today",
     "Search my files for project notes",
 ];
-/// Runs inside the Open WebUI container, for hosts without the sqlite3 command.
-const CONTAINER_QUERY: &str = r#"
-import json, sqlite3, sys
-db = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True)
-rows = db.execute(sys.stdin.read())
-names = [c[0] for c in rows.description]
-print(json.dumps([dict(zip(names, r)) for r in rows]))
-"#;
 
 fn var(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.into())
@@ -85,49 +80,16 @@ fn activity(program: &str) -> [Vec<String>; 2] {
     .map(|sql| pg(program, sql))
 }
 
-/// Read-only rows from Open WebUI's database, one object per row.
 fn webui(db: &str, sql: &str) -> Outcome<Vec<Json>> {
     if !Path::new(db).is_file() {
         return Err("no Open WebUI database".into());
     }
-    let limit = Some(Duration::from_secs(30));
-    let command = [
-        "sqlite3",
-        "-readonly",
-        "-batch",
-        "-cmd",
-        ".timeout 5000",
-        "-json",
-        db,
-        sql,
-    ];
-    let done = match run(&command, None, limit) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(
-            &[
-                "podman",
-                "exec",
-                "-i",
-                "mios-open-webui",
-                "python3",
-                "-c",
-                CONTAINER_QUERY,
-            ],
-            Some(sql.as_bytes()),
-            limit,
-        ),
-        done => done,
+    Sqlite {
+        path: Path::new(db),
+        wait: Duration::from_secs(5),
+        limit: Some(Duration::from_secs(30)),
     }
-    .map_err(|e| format!("neither sqlite3 nor podman could read the Open WebUI database: {e}"))?;
-    if done.code != 0 {
-        return Err("the Open WebUI database could not be read".into());
-    }
-    match String::from_utf8(done.stdout)?.trim() {
-        "" => Ok(Vec::new()),
-        text => match Json::parse(text)? {
-            Json::List(rows) => Ok(rows),
-            _ => Err("unexpected Open WebUI database output".into()),
-        },
-    }
+    .read(sql)
 }
 
 fn row_is_current(rows: &[Json]) -> bool {
@@ -539,18 +501,63 @@ mod tests {
     }
 
     #[test]
-    fn only_a_missing_or_renamed_model_row_needs_the_repair() {
-        for (rows, current) in [
-            (r#"[{"base_model_id": null}]"#, true),
-            (r#"[{"base_model_id": "MiOS AI"}]"#, false),
-            ("[]", false),
-        ] {
-            let Ok(Json::List(rows)) = Json::parse(rows) else {
-                panic!()
-            };
-            assert_eq!(row_is_current(&rows), current);
+    fn a_current_model_row_needs_no_repair_and_the_newest_admin_key_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, link) = (dir.path().join("webui.db"), dir.path().join("link.db"));
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let (db, link) = (file.to_str().unwrap(), link.to_str().unwrap());
+        // Opening a pipe would wait for its writer.
+        let pipe = dir.path().join("pipe");
+        assert_eq!(
+            run(&["mkfifo", pipe.to_str().unwrap()], None, None)
+                .unwrap()
+                .code,
+            0
+        );
+        for none in [db, pipe.to_str().unwrap()] {
+            let refused = webui(none, "SELECT 1").unwrap_err();
+            assert_eq!(refused.to_string(), "no Open WebUI database");
         }
-        assert!(webui("/nonexistent/webui.db", "SELECT 1").is_err());
+        assert!(!file.exists());
+
+        // Open WebUI's side: it stays connected, with everything still in its write-ahead log.
+        let owner = rusqlite::Connection::open(&file).unwrap();
+        owner
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE model (id TEXT, base_model_id TEXT);
+                 INSERT INTO model VALUES ('it''s', NULL), ('renamed', 'MiOS AI');
+                 CREATE TABLE user (id TEXT, role TEXT);
+                 INSERT INTO user VALUES ('a', 'admin'), ('u', 'user');
+                 CREATE TABLE api_key (user_id TEXT, key TEXT, created_at INTEGER);",
+            )
+            .unwrap();
+        assert_eq!(admin_token(db), None);
+        owner
+            .execute_batch(
+                "INSERT INTO api_key VALUES ('a', 'old', 1), ('a', 'new', 2), ('u', 'other', 3);
+                 BEGIN IMMEDIATE; UPDATE api_key SET key = 'unsaved';",
+            )
+            .unwrap();
+        for db in [db, link] {
+            assert_eq!(admin_token(db).as_deref(), Some("new"));
+            repair_model_row(db, "it's").unwrap();
+            for id in ["renamed", "missing"] {
+                let sql = format!("SELECT base_model_id FROM model WHERE id = '{id}'");
+                assert!(!row_is_current(&webui(db, &sql).unwrap()), "{id}");
+            }
+        }
+
+        let broken = dir.path().join("broken.db");
+        std::fs::write(
+            &broken,
+            "not a database, but long enough to look at".repeat(9),
+        )
+        .unwrap();
+        let broken = broken.to_str().unwrap();
+        assert_eq!(admin_token(broken), None);
+        let refused = repair_model_row(broken, "it's").unwrap_err();
+        assert_eq!(refused.to_string(), "file is not a database");
     }
 
     #[test]

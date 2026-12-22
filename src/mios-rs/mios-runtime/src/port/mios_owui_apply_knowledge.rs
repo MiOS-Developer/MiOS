@@ -1,12 +1,14 @@
 // AI-hint: Registers the MiOS documentation files in the web UI's database as one Knowledge collection bound to the MiOS model rows, and has the web UI index them when it holds no vectors.
 // AI-related: usr/libexec/mios/mios-owui-apply-knowledge, usr/libexec/mios/mios-hermes-firstboot, usr/libexec/mios/mios-cache-clear
+use super::mios_owui_bootstrap_admin::usable_key;
 use crate::{
     shared::{
         mios_agent_helpers::admin_user_id,
         mios_credentials::{operator_load, surface_password, RANDOM_OPT_IN},
         mios_owui_accounts::admin_session,
+        sqlite::{first, Sqlite},
     },
-    support::{at, config, http, run, Json, Outcome, Reply},
+    support::{at, config, http, Json, Outcome, Reply},
 };
 use mios_resolver::{emit, names, stack_offset_of};
 use std::{
@@ -63,17 +65,6 @@ const CORPUS: &[(&str, &str)] = &[
     ("/usr/share/mios/mios.toml", "bea0bece-95f5-5926-bbfb-33d8ce1fed3d"),
     ("/usr/share/doc/mios/reference/PACKAGES.md", "f00d780b-aae4-53ed-9db1-6a6a37b674b4"),
 ];
-
-/// Stands in for the sqlite3 command where that is not installed: PATH MODE, one statement per line on stdin.
-const PYTHON_SHELL: &str = r#"import sqlite3, sys, urllib.parse
-try:
-    db = sqlite3.connect("file:%s?mode=%s" % (urllib.parse.quote(sys.argv[1]), sys.argv[2]), uri=True, isolation_level=None)
-    for line in sys.stdin:
-        for row in db.execute(line):
-            print("" if row[0] is None else row[0])
-except sqlite3.Error as why:
-    sys.exit(f"Error: {why}")
-"#;
 
 struct Site {
     db: String,
@@ -168,17 +159,15 @@ fn register(
         log("FATAL: no source files readable");
         return Ok(2);
     }
-    let tables = sql(&site.db, false, "SELECT name FROM sqlite_master;\n")?;
+    let db = database(&site.db);
+    let tables = first(&db.write("SELECT name FROM sqlite_master")?);
     for table in ["file", "knowledge", "knowledge_file", "model"] {
         if !tables.iter().any(|name| name == table) {
             log(&format!("FATAL: table '{table}' missing in {}", site.db));
             return Ok(3);
         }
     }
-    let admin = admin_user_id(|query| {
-        let rows = sql(&site.db, false, &format!("{query};\n"))?;
-        Ok(rows.into_iter().next())
-    })?;
+    let admin = admin_user_id(|query| value(&db, query).map(Some))?;
     let Some(admin) = admin.filter(|id| !id.is_empty()) else {
         log("no admin user yet -- skipping (run mios-owui-bootstrap-admin first)");
         return Ok(0);
@@ -187,9 +176,9 @@ fn register(
     let query = state_query(&sources, &targets);
     let mut tries = 0;
     let report = loop {
-        let state = sql(&site.db, false, &format!("{query};\n"))?.concat();
+        let state = value(&db, &query)?;
         let (script, report) = changes(site, &sources, &targets, &admin, &query, &state)?;
-        match sql(&site.db, false, &script) {
+        match db.write(&script) {
             Ok(_) => break report,
             // The web UI wrote one of these rows since they were read.
             Err(why) if tries < 3 && why.to_string().contains("malformed JSON") => tries += 1,
@@ -222,42 +211,31 @@ fn sources(corpus: &[(String, String)]) -> Vec<Source> {
     corpus.iter().filter_map(read).collect()
 }
 
-/// Run a script of one statement per line on one connection and return the first column of each row. The first error
-/// ends it and undoes the open transaction.
-fn sql(db: &str, readonly: bool, script: &str) -> Outcome<Vec<String>> {
-    // A bare name such as `-x` would mean something else to the shell.
-    let path = if db.starts_with('/') {
-        db.to_owned()
-    } else {
-        format!("./{db}")
-    };
-    let mut shell = vec!["sqlite3", "-batch", "-bail", "-init", "/dev/null"];
-    shell.extend(["-list", "-noheader", "-cmd", ".timeout 5000"]);
-    shell.extend(readonly.then_some("-readonly"));
-    shell.push(&path);
-    let mode = if readonly { "ro" } else { "rw" };
-    let python = [
-        "python3",
-        "-I",
-        "-X",
-        "utf8",
-        "-c",
-        PYTHON_SHELL,
-        &path,
-        mode,
-    ];
-    let done = run(&shell, Some(script.as_bytes()), None)
-        .or_else(|_| run(&python, Some(script.as_bytes()), None))
-        .map_err(|why| format!("neither sqlite3 nor python3 can be run: {why}"))?;
-    if done.code != 0 {
-        return Err(String::from_utf8_lossy(&done.stderr).trim().into());
+fn database(path: &str) -> Sqlite<'_> {
+    Sqlite {
+        path: Path::new(path),
+        wait: Duration::from_secs(5),
+        limit: None,
     }
-    let text = String::from_utf8(done.stdout)?;
-    Ok(text.lines().map(String::from).collect())
 }
 
+/// The one text `query` selects, empty for none. Bytes that are no UTF-8 are an error: written back they would be
+/// another text, and `changes` would have cleared vectors before its script fails.
+fn value(db: &Sqlite, query: &str) -> Outcome<String> {
+    let text = first(&db.write(query)?).concat();
+    if text.contains(char::REPLACEMENT_CHARACTER) {
+        let same = format!("SELECT ({query}) = {}", quoted(&text));
+        if first(&db.write(&same)?) != ["1"] {
+            return Err("a stored value is not UTF-8".into());
+        }
+    }
+    Ok(text)
+}
+
+/// A NUL would end the script.
 fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    let text = text.replace('\'', "''").replace('\0', "'||char(0)||'");
+    format!("'{text}'")
 }
 
 fn dict(rows: &[(&str, Json)]) -> Json {
@@ -517,9 +495,11 @@ fn token(db: &str, base: &str) -> String {
 
 fn stored_key(db: &str) -> Option<String> {
     let query = "SELECT a.key FROM api_key a JOIN user u ON u.id = a.user_id \
-                 WHERE u.role = 'admin' ORDER BY a.created_at DESC LIMIT 1;\n";
-    let key = sql(db, true, query).ok()?.into_iter().next()?;
-    Some(key).filter(|key| !key.is_empty())
+                 WHERE u.role = 'admin' ORDER BY a.created_at DESC LIMIT 1";
+    let key = first(&database(db).read(query).ok()?).pop()?;
+    usable_key(&key)
+        .filter(|key| !key.is_empty())
+        .map(Into::into)
 }
 
 fn session_token(session: &Json) -> Option<String> {
@@ -622,10 +602,12 @@ fn heal(site: &Site, sources: &[Source], api: impl FnOnce() -> (String, String))
     let store = format!("{}/chroma.sqlite3", site.vectors);
     let count = format!(
         "SELECT count(*) FROM embeddings e JOIN segments s ON e.segment_id = s.id \
-         JOIN collections c ON s.collection = c.id WHERE c.name = '{COLLECTION}';\n"
+         JOIN collections c ON s.collection = c.id WHERE c.name = '{COLLECTION}'"
     );
     if Path::new(&store).is_file()
-        && sql(&store, true, &count).is_ok_and(|rows| rows.concat() != "0")
+        && database(&store)
+            .read(&count)
+            .is_ok_and(|rows| first(&rows) != ["0"])
     {
         return;
     }
@@ -687,7 +669,6 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
         fs::write(path("d.md"), "a\r\nb\rc é \0😀\"'\n").unwrap();
         fs::write(path("t.json"), "{}\n").unwrap();
         fs::write(path("bad.md"), b"\xff").unwrap();
-        fs::write(path("w.db"), "").unwrap();
         let site = Site {
             db: path("w.db"),
             vectors: path("vectors"),
@@ -695,12 +676,12 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
                 .map(|name| (path(name), format!("id-{name}")))
                 .into(),
         };
-        sql(&site.db, false, tables).unwrap();
+        database(&site.db).create(tables).unwrap();
         (folder, site)
     }
 
     fn ask(site: &Site, query: &str) -> Vec<String> {
-        sql(&site.db, false, &format!("{query};\n")).unwrap()
+        first(&database(&site.db).write(query).unwrap())
     }
 
     fn apply(site: &Site) -> Outcome<i32> {
@@ -787,10 +768,60 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
         let state = ask(&site, &query).concat();
         let (script, _) = changes(&site, &sources, &targets, "adm", &query, &state).unwrap();
         ask(&site, "UPDATE model SET meta='{}'");
-        let why = sql(&site.db, false, &script).unwrap_err().to_string();
+        let why = database(&site.db).write(&script).unwrap_err().to_string();
         assert!(why.contains("malformed JSON"), "{why}");
         assert_eq!(ask(&site, "SELECT meta FROM model"), ["{}"]);
         assert_eq!(ask(&site, "SELECT count(*) FROM file"), ["0"]);
+    }
+
+    #[test]
+    fn a_damaged_database_is_refused_and_one_in_use_is_brought_up_to_date() {
+        let (folder, site) = site(TABLES);
+        ask(&site, "PRAGMA journal_mode=WAL");
+        let web = rusqlite::Connection::open(&site.db).unwrap();
+        web.execute_batch(
+            "BEGIN; UPDATE user SET id='a''\nb' WHERE id='adm'; COMMIT; BEGIN; SELECT * FROM file;",
+        )
+        .unwrap();
+        assert_eq!(apply(&site).unwrap(), 0);
+        web.execute_batch("COMMIT;").unwrap();
+        let owners = "SELECT group_concat(DISTINCT user_id) FROM file";
+        let owners: String = web.query_row(owners, [], |row| row.get(0)).unwrap();
+        assert_eq!(owners, "a'\nb");
+        web.execute_batch(
+            "DELETE FROM file; UPDATE user SET id='a'||char(0)||'b' WHERE id<>'late';",
+        )
+        .unwrap();
+        assert_eq!(apply(&site).unwrap(), 0);
+        let owners: String = web
+            .query_row("SELECT user_id FROM file", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(owners, "a\0b");
+        drop(web);
+
+        fs::write(folder.path().join("t.json"), "changed\n").unwrap();
+        let vectors = format!("{}/file-id-t.json", site.vectors);
+        fs::create_dir_all(&vectors).unwrap();
+        ask(
+            &site,
+            "UPDATE model SET meta=CAST(X'7B2261223A22FF227D' AS TEXT)",
+        );
+        let refused = || {
+            let why = apply(&site).unwrap_err().to_string();
+            assert_eq!(why, "a stored value is not UTF-8");
+            assert!(Path::new(&vectors).exists());
+        };
+        refused();
+        ask(&site, "UPDATE model SET meta='{}'; UPDATE user SET id=CAST(X'61FF62' AS TEXT) WHERE id<>'late'");
+        refused();
+        ask(&site, "UPDATE user SET id='\u{fffd}' WHERE id<>'late'");
+        ask(&site, "UPDATE model SET meta='{\"a\": \"\u{fffd}\"}'");
+        assert_eq!(apply(&site).unwrap(), 0);
+        assert!(!Path::new(&vectors).exists());
+
+        fs::write(&site.db, "no database, only text").unwrap();
+        let why = apply(&site).unwrap_err().to_string();
+        assert_eq!(why, "file is not a database");
     }
 
     /// The requests are the ones the Python sent.
@@ -798,6 +829,20 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
     fn a_collection_without_vectors_is_indexed() {
         let (_folder, site) = site(TABLES);
         assert_eq!(stored_key(&site.db).as_deref(), Some("new"));
+        // The next way to a token is tried for a key that is none.
+        for (stored, key) in [
+            ("'sk'||char(10)", Some("sk")),
+            ("'sk-r'||char(13)", Some("sk-r")),
+            ("char(13)", None),
+            ("X'61FF62'", None),
+            ("''", None),
+        ] {
+            ask(
+                &site,
+                &format!("UPDATE api_key SET key=CAST({stored} AS TEXT)"),
+            );
+            assert_eq!(stored_key(&site.db).as_deref(), key, "{stored}");
+        }
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
@@ -829,13 +874,12 @@ INSERT INTO model VALUES ('it''s','{\"custom\": 1.50, \"n\": \"é\", \"knowledge
         );
         fs::create_dir(&site.vectors).unwrap();
         let store = format!("{}/chroma.sqlite3", site.vectors);
-        fs::write(&store, "").unwrap();
         let tables = format!(
             "CREATE TABLE embeddings(segment_id);\nCREATE TABLE segments(id, collection);\n\
              CREATE TABLE collections(id, name);\nINSERT INTO collections VALUES (1,'{COLLECTION}');\n\
              INSERT INTO segments VALUES (2,1);\nINSERT INTO embeddings VALUES (2);\n"
         );
-        sql(&store, false, &tables).unwrap();
+        database(&store).create(&tables).unwrap();
         heal(&site, &sources(&site.corpus), || panic!("it has vectors"));
     }
 }
