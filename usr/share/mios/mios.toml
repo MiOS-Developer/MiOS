@@ -6523,8 +6523,6 @@ oversize = [
 "usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_mcp_federation.py" = 994
 "usr/lib/mios/mios_toml.py" = 1814
-"usr/lib/mios/mios_translate.py" = 1027
-"usr/lib/mios/mios_worker_launch.py" = 3035
 "usr/libexec/mios/audio/wakeword.py" = 862
 "usr/libexec/mios/mios-blade-enroll" = 821
 "usr/libexec/mios/mios-computer-use" = 1864
@@ -6533,7 +6531,6 @@ oversize = [
 "usr/libexec/mios/mios-gamepad-hypr3d" = 1743
 "usr/libexec/mios/mios-ipkvm-manager" = 923
 "usr/libexec/mios/mios-manual" = 1807
-"usr/libexec/mios/mios-mcp-server" = 4614
 "usr/libexec/mios/mios-mon.py" = 3050
 "usr/libexec/mios/mios-portal-probe" = 922
 "usr/libexec/mios/mios-portal-winpack" = 1203
@@ -7298,7 +7295,7 @@ schema_boundary = "usr/lib/mios/agent-pipe/mios_mcp_schema.py"
 endpoints = [
   { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
-  { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "mcp", transport = "streamable-http", file = "tools/native/mios-agent-relay/src/front/http.rs", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
 ]
 
@@ -7764,8 +7761,8 @@ sha256 = "10ca7af43fa0c83ae0e4e892171bad260a7055caee43507aa5b56f1a1a7e997f"
 [mcp.servers.mios_terminal]
 enabled = true
 transport = "stdio"
-command = "/usr/lib/mios/mcp/.venv/bin/python3"
-args = ["/usr/libexec/mios/mios-mcp-server", "--tmux-only"]
+command = "/usr/libexec/mios/mios-mcp-server"
+args = ["--tmux-only"]
 tier = "common"
 namespace = "terminal_"
 note = "Native MiOS terminal component; installed in every MiOS image."
@@ -30644,7 +30641,7 @@ scope = [
   "usr/lib/mios/agent-pipe/**", "usr/lib/mios/agents/**",
   "usr/lib/mios/gateway-agent/**", "usr/share/mios/owui/**",
   "usr/share/mios/hermes/**", "automation/support/**",
-  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**", "usr/lib/mios/mios_translate.py",
+  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**",
   "usr/libexec/mios/mios-codemode-api.py", "usr/libexec/mios/prompt/pruning.py",
   "usr/libexec/mios/rag/memory-compact.py", "usr/libexec/mios/graph/traversal.py",
   "automation/cicd/02-distill-agent-weights.py",
@@ -31101,7 +31098,7 @@ Description = "MiOS agent relay observation for the Portal status view"
 ConditionGroup = "mios-ai"
 [user_units."mios-status-agents.service".Service]
 Type = "exec"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish"
+ExecStart = "/usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish"
 Restart = "on-failure"
 RestartSec = 10
 Nice = 10
@@ -39508,8 +39505,6 @@ files = [
   "usr/lib/mios/mios_oscontrol_client.py",
   "usr/lib/mios/mios_people.py",
   "usr/lib/mios/mios_toml.py",
-  "usr/lib/mios/mios_translate.py",
-  "usr/lib/mios/mios_worker_launch.py",
   "usr/lib/mios/paths.sh",
   "usr/lib/mios/selinux-rdp.sh",
   "usr/lib/mios/test_mios_callers.py",

@@ -178,7 +178,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     mios-gen sync --root /tmp/build; \
     CTX=/tmp/build bash /tmp/build/automation/01-system-files-overlay.sh; \
     install_packages_strict mcp; \
-    python3.13 /tmp/build/usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
+    /usr/libexec/mios/mios-mcp-server --install-native --source-root /tmp/build; \
     chmod +x /tmp/build/automation/build.sh /tmp/build/automation/*.sh 2>/dev/null || true; \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \

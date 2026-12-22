@@ -81,11 +81,11 @@ function Install-MiosNativeMcp([string]$Machine) {
     & {
         $ErrorActionPreference = 'Continue'
         if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
-        $script:_mcpInstallOut = @(& wsl.exe -d $distribution -u root --exec python3.13 /usr/libexec/mios/mios-mcp-server --install-native --source-root / --root / 2>&1 | ForEach-Object { "$_" })
+        $script:_mcpInstallOut = @(& wsl.exe -d $distribution -u root --exec /usr/libexec/mios/mios-mcp-server --install-native --source-root / --root / 2>&1 | ForEach-Object { "$_" })
         $script:_mcpInstallRc = $LASTEXITCODE
     }
     $script:_mcpInstallOut | ForEach-Object { Write-Log "mios-mcp-install: $_" }
-    if ($script:_mcpInstallRc -ne 0) { throw "Native MiOS-MCP install failed (exit $($script:_mcpInstallRc)): python3.13 /usr/libexec/mios/mios-mcp-server --install-native in $distribution" }
+    if ($script:_mcpInstallRc -ne 0) { throw "Native MiOS-MCP install failed (exit $($script:_mcpInstallRc)): /usr/libexec/mios/mios-mcp-server --install-native in $distribution" }
     # Python sources are single-quoted for the guest: no double quote reaches a native argument on either PowerShell.
     # No 2>$null: Windows PowerShell turns any stderr line (wsl.exe prints config notices there) into a terminating error.
     # The probe account is the MiOS login (Get-MiosLinuxLogin), never a uid literal; an unusable login is fatal.

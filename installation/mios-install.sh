@@ -1535,7 +1535,12 @@ prepare_fedora_host() {
     write_host_identity "${LINUX_USER}" || return 1
     claim_login || return 1
     export MIOS_IDENTITY_USERNAME="${LINUX_USER}"
-    if ! python3.13 /usr/libexec/mios/mios-mcp-server --install-native --source-root /; then
+    # The runtime's installer is one of the native programs, which this source has yet to build.
+    if [[ ! -x /usr/libexec/mios/mios-mcp-server ]] && ! bash /automation/55-native-build.sh; then
+        log_err "The native programs could not be built"
+        return 1
+    fi
+    if ! /usr/libexec/mios/mios-mcp-server --install-native --source-root /; then
         log_err "The MCP runtime could not be installed"
         return 1
     fi

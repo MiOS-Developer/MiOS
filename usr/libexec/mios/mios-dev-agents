@@ -22,7 +22,7 @@ packages=(gh "${plan[@]:4}")
 rpm -q "${packages[@]}" >/dev/null || dnf5 -y install "${packages[@]}"
 prefix=${plan[0]}
 if [[ ! -x "$prefix/npm/bin/codex" || ! -x "$prefix/native/zcode" || ! -x "$prefix/bin/vibe" ]]; then
-    /usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --install
+    /usr/libexec/mios/mios-mcp-server --agent-cli --install
 fi
 if ! command -v jules >/dev/null; then
     npm install --global --prefix /usr/local "${plan[1]}"

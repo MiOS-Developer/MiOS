@@ -12,7 +12,7 @@ R = Path('/workspace/MiOS')
 async def main():
     env = {'PATH': f'{P}/bin:{P}/native:/usr/bin:/bin', 'LANG': 'C.UTF-8',
            'HOME': str(P/'mcp-home'), 'PYTHONDONTWRITEBYTECODE': '1'}
-    params = StdioServerParameters(command=str(P/'env'), args=[str(P/'venv/bin/python'), str(R/'usr/libexec/mios/mios-mcp-server'), '--tmux-only'], env=env, cwd=str(P))
+    params = StdioServerParameters(command=str(P/'env'), args=[str(P/'native/mios-agent-relay'), 'run', 'mios-mcp-server', '--tmux-only'], env=env, cwd=str(P))
     async with Client(params, read_timeout_seconds=60) as client:
         result = await client.list_tools()
         names = [t.name for t in result.tools]

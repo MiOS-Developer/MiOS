@@ -1088,6 +1088,18 @@ pub fn install_native(source_root: &Path, target_root: &Path) -> Res<()> {
     near(&binary, fs::rename(&temporary, &binary))?;
     for relative in RUNTIME_FILES {
         let (from, to) = (source.join(relative), target.join(relative));
+        // A program under another name is a link, which may lead nowhere in a source tree: the
+        // target gets the same link, beside the program it names.
+        if let Some(names) = fs::read_link(&from).ok().filter(|names| names.is_relative()) {
+            make_dir(to.parent())?;
+            if fs::read_link(&to).ok().as_ref() != Some(&names) && realpath(&from)? != realpath(&to)? {
+                let temporary = to.with_extension("new");
+                let _ = fs::remove_file(&temporary);
+                near(&temporary, std::os::unix::fs::symlink(&names, &temporary))?;
+                near(&to, fs::rename(&temporary, &to))?;
+            }
+            continue;
+        }
         if !from.is_file() {
             continue;
         }
@@ -1315,7 +1327,8 @@ cat > cfg.json <<X
 X
 mkdir links; ln -s nowhere links/jules
 cp stub/py3 stub/python3.13
-mkdir -p src/usr/share/mios/vendored/tmux-mcp src/usr/bin src/wheels target
+mkdir -p src/usr/share/mios/vendored/tmux-mcp src/usr/bin src/usr/libexec/mios src/wheels target/usr/libexec/mios
+echo old > target/usr/libexec/mios/mios-mcp-server; ln -s mios-agent-relay src/usr/libexec/mios/mios-mcp-server
 echo new > tmux-mcp; tar -czf src/asset.tgz tmux-mcp; mv font.zip src
 echo mios > src/usr/bin/mios; touch -d @1000000 src/usr/bin/mios; echo notice > src/usr/share/mios/vendored/tmux-mcp/THIRD-PARTY-NOTICES.txt
 tar -cf src/usr/share/mios/vendored/one.tar --transform s,tmux-mcp,bundled, tmux-mcp
@@ -1389,6 +1402,8 @@ X
         );
         let read = |name: &str| fs::read_to_string(target.join(name)).unwrap();
         assert_eq!(read("usr/libexec/mios/tmux-mcp"), "new\n");
+        let link = fs::read_link(target.join("usr/libexec/mios/mios-mcp-server")).unwrap();
+        assert_eq!(link, Path::new("mios-agent-relay"));
         assert_eq!(
             read("usr/share/licenses/tmux-mcp/THIRD-PARTY-NOTICES.txt"),
             "notice\n"

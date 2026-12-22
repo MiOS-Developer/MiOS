@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub const SANDBOX_IMAGE: &str = "localhost/mios-coderun-sandbox:latest";
-pub const DEFAULT_PYTHON: &str = "/usr/lib/mios/mcp/.venv/bin/python3";
 pub const SERVER_SCRIPT: &str = "/usr/libexec/mios/mios-mcp-server";
 
 #[derive(Debug, PartialEq)]
@@ -112,14 +111,9 @@ pub fn plan(args: &[String], env: &HashMap<String, String>, mcp_dir: &Path, has_
     if is_exec(&bin) {
         return Plan::Exec(Exec { argv: vec![bin.display().to_string()], cwd: None, set_env: vec![], logs: vec![format!("starting MCP server binary: {d}/server")] });
     }
-    let mut logs = vec![format!("no custom MCP entrypoint -- serving built-in verb relay over Streamable-HTTP on 127.0.0.1:{port}")];
-    let python = get("MIOS_MCP_PYTHON").unwrap_or_else(|| DEFAULT_PYTHON.into());
-    if !is_exec(Path::new(&python)) {
-        logs.push(format!("MCP SDK interpreter missing: {python}"));
-        return Plan::Fail { logs, stderr: String::new(), code: 1 };
-    }
+    let logs = vec![format!("no custom MCP entrypoint -- serving built-in verb relay over Streamable-HTTP on 127.0.0.1:{port}")];
     Plan::Exec(Exec {
-        argv: vec![python, SERVER_SCRIPT.into(), "--http".into()],
+        argv: vec![SERVER_SCRIPT.into(), "--http".into()],
         cwd: None,
         set_env: vec![("MIOS_MCP_HTTP".into(), "1".into())],
         logs,
