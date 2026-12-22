@@ -766,6 +766,7 @@ async fn bridge<S>(
 /// Copy frames both ways until either side ends, then close both. `encode_text` sends the browser's text frames as
 /// binary (the terminal); `trace_desktop` logs which side closed first, never a payload.
 pub fn bridge_ws<S>(
+    app: &Arc<App>,
     ws: WebSocket,
     upstream: WebSocketStream<S>,
     encode_text: bool,
@@ -774,7 +775,7 @@ pub fn bridge_ws<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let beat = (WS_PING, WS_PING);
+    let beat = browser_beat(app);
     Box::pin(bridge(ws, upstream, encode_text, trace_desktop, beat))
 }
 
@@ -1297,12 +1298,13 @@ mod tests {
 
     /// A bridge between a client and the server side of a second connection, both held by the test.
     async fn bridged(
-        beat: Beat,
+        toml: &str,
     ) -> (
         impl Stream<Item = Message> + Unpin,
         impl Sink<Message> + Unpin,
         WebSocket,
     ) {
+        let app = App::for_test(toml, &[]);
         let (hand, mut given) = tokio::sync::mpsc::unbounded_channel();
         let service = serve(Router::new().fallback(any(
             move |upgrade: WebSocketUpgrade| async move {
@@ -1318,7 +1320,7 @@ mod tests {
                     let upstream = connect_async(format!("ws://127.0.0.1:{service}/"))
                         .await
                         .unwrap();
-                    bridge(ws, upstream.0, true, true, beat).await;
+                    bridge_ws(&app, ws, upstream.0, true, true).await;
                 })
             },
         )))
@@ -1337,7 +1339,7 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_gets_bytes_and_a_vanished_browser_ends_it() {
         let (_silent, mut to, mut service) =
-            bridged((Duration::from_millis(200), Duration::from_millis(200))).await;
+            bridged("[portal.terminal]\nws_ping_interval_s = 1\nws_ping_timeout_s = 1").await;
         // The client is never read, so it answers no ping.
         assert!(to.send(Message::text("0ls")).await.is_ok());
         let first = service.recv().await.unwrap().unwrap();
@@ -1347,7 +1349,7 @@ mod tests {
             .unwrap();
         assert!(matches!(end, Some(Ok(ws::Message::Close(Some(f)))) if f.code == 1000));
 
-        let (mut from, _to, service) = bridged((WS_PING, WS_PING)).await;
+        let (mut from, _to, service) = bridged("").await;
         drop(service);
         let end = timeout(Duration::from_secs(5), from.next()).await.unwrap();
         assert!(matches!(end, Some(Message::Close(Some(f))) if f.code == CloseCode::Normal));

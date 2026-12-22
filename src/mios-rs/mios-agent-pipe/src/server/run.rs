@@ -7,7 +7,7 @@ use crate::{
     access::{authn, hitlflow, policy},
     app::App,
     auth::{self, Scope},
-    context::promptver::PromptRegistry,
+    context::{promptver::PromptRegistry, tokenize::Tokenizer},
     ctx, devices, dispatch, dock_pins,
     federation::{a2a, a2a_client, http_caps},
     host_guard,
@@ -43,7 +43,7 @@ use crate::{
 };
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Request},
+    extract::{ConnectInfo, DefaultBodyLimit, Request},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version},
     middleware::{from_fn, from_fn_with_state, map_response, Next},
     response::{IntoResponse, Response},
@@ -52,18 +52,19 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::FutureExt;
+use regex::Regex;
 use serde_json::json;
 use sockets::{is_unix, listen, systemd_sockets, Listener};
 use std::{
     convert::Infallible,
     future::Future,
     io,
-    net::Shutdown,
+    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr},
     os::fd::{AsFd, OwnedFd},
     panic::AssertUnwindSafe,
     path::Path,
     pin::pin,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 use tokio::{
@@ -127,6 +128,7 @@ fn prepare(app: &Arc<App>) -> Result<(), String> {
     app.part::<AgentRegistry>().check()?;
     app.part::<Portal>().check()?;
     memory::check_provider(app);
+    app.part::<Tokenizer>();
     app.part::<RoutingDomains>();
     app.part::<RoutingPhrases>();
     app.part::<DispatchCfg>();
@@ -407,6 +409,7 @@ fn application(
         .with_state(app.clone());
     let http = routes
         .route_layer(from_fn(http_routes_only))
+        .layer(from_fn(name_client))
         .method_not_allowed_fallback(|| async { method_not_allowed() })
         .fallback(move |request: Request| not_found(known.clone(), request))
         .layer(DefaultBodyLimit::disable())
@@ -487,6 +490,16 @@ async fn http_routes_only(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// Tells the handlers who asks, as the gates found it: a proxy may have named the caller.
+async fn name_client(mut request: Request, next: Next) -> Response {
+    let scope = request.extensions().get::<Scope>();
+    if let Some(client) = scope.and_then(|scope| authn::ip_address(&scope.client)) {
+        let client = ConnectInfo(SocketAddr::new(client, 0));
+        request.extensions_mut().insert(client);
+    }
+    next.run(request).await
+}
+
 /// Marks this server's own refusal, whose Allow header axum writes afterwards.
 #[derive(Clone)]
 struct OwnRefusal;
@@ -529,6 +542,27 @@ fn nothing_here() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({"detail": "Not Found"}))).into_response()
 }
 
+/// Whether a Host header is a host and a port, and nothing that would lead a redirect elsewhere.
+fn is_host(text: &str) -> bool {
+    static HOST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?xi)^ (?: [a-z0-9._~%!$&'()*+,;=-]+
+                | \[ (?: ([a-f0-9]*:[a-f0-9.:]+) | (?-i:v)[a-f0-9]+\.[a-z0-9._~!$&'()*+,;=:-]+ ) \] )
+            (?: :0*([0-9]*) )? $",
+        )
+        .expect("a valid pattern")
+    });
+    HOST.captures(text).is_some_and(|found| {
+        found
+            .get(1)
+            .is_none_or(|ip| ip.as_str().parse::<Ipv6Addr>().is_ok())
+            && !text.ends_with(':')
+            && found
+                .get(2)
+                .is_none_or(|port| port.is_empty() || port.as_str().parse::<u16>().is_ok())
+    })
+}
+
 /// A path that has a route with or without a final slash redirects there; `known` answers 404 only without one.
 async fn not_found(known: Router, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -537,13 +571,10 @@ async fn not_found(known: Router, request: Request) -> Response {
         Some(_) => path.trim_end_matches('/').to_owned(),
         None => format!("{path}/"),
     };
-    let host = parts
-        .headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok());
-    let (Some(host), false) = (host, other.is_empty() || is_websocket_only(&other)) else {
+    let scope = auth::scope(&parts);
+    if other.is_empty() || is_websocket_only(&other) {
         return nothing_here();
-    };
+    }
     let Ok(probe) = Request::get(&other).body(Body::empty()) else {
         return nothing_here();
     };
@@ -556,7 +587,22 @@ async fn not_found(known: Router, request: Request) -> Response {
         .query()
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let location = format!("{}://{host}{other}{query}", auth::scope(&parts).scheme);
+    let host = parts.headers.get(header::HOST);
+    let host = host.and_then(|host| host.to_str().ok());
+    let place = match (host.filter(|host| is_host(host)), scope.server) {
+        (Some(host), _) => format!("{}://{host}", scope.scheme),
+        // No host, or one that could change the path: the address the caller reached.
+        (None, Some(here)) => match (scope.scheme.as_str(), here.port()) {
+            ("http", 80) | ("https", 443) => match here.ip() {
+                IpAddr::V6(ip) => format!("{}://[{ip}]", scope.scheme),
+                ip => format!("{}://{ip}", scope.scheme),
+            },
+            (scheme, _) => format!("{scheme}://{here}"),
+        },
+        // A unix socket has no address.
+        (None, None) => String::new(),
+    };
+    let location = format!("{place}{other}{query}");
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -802,7 +848,6 @@ mod tests {
     use serde_json::Value;
     use std::{
         collections::{BTreeMap, BTreeSet},
-        net::SocketAddr,
         os::unix::fs::PermissionsExt,
         path::PathBuf,
         sync::{
@@ -821,17 +866,24 @@ mod tests {
         App::for_test("", &[])
     }
 
-    /// What `work` returns, or None when it ends in the placeholder of a module nobody has ported yet.
-    fn ported<T>(outcome: std::thread::Result<T>) -> Option<T> {
-        outcome
-            .map_err(|panic| {
-                let text = panic.downcast_ref::<String>().map(String::as_str);
-                let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
-                if !text.is_some_and(|text| text.starts_with("not yet implemented")) {
-                    std::panic::resume_unwind(panic);
-                }
-            })
-            .ok()
+    /// The routes of `toolsearch`, whose router is not ported yet: every other one must be there.
+    const UNPORTED: [(&str, &str); 2] = [("GET", "/v1/tool-search"), ("GET", "/v1/app-search")];
+
+    type Routed = Router<Arc<App>>;
+
+    /// The routers that are ported, and whether that is all of them.
+    fn ported_routers() -> (Vec<(&'static str, Routed)>, bool) {
+        let built = ROUTERS.iter().filter_map(|(name, router)| {
+            let built = std::panic::catch_unwind(router);
+            assert!(
+                built.is_ok() || *name == "toolsearch",
+                "{name} has no router"
+            );
+            Some((*name, built.ok()?))
+        });
+        let built: Vec<_> = built.collect();
+        let whole = built.len() == ROUTERS.len();
+        (built, whole)
     }
 
     // ---- the framework's own answers ----
@@ -1046,11 +1098,7 @@ mod tests {
                 .headers_mut()
                 .insert("host", HeaderValue::from_static(host));
             request.extensions_mut().insert(scope);
-            let answered = AssertUnwindSafe(ask(&router, request)).catch_unwind().await;
-            let Some((_, _, text)) = ported(answered) else {
-                eprintln!("not ported yet: a gate");
-                return;
-            };
+            let (_, _, text) = ask(&router, request).await;
             let answer: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(answer["error"]["type"], kind, "{host}");
         }
@@ -1124,12 +1172,8 @@ mod tests {
             .collect();
         assert_eq!(python.len(), 142);
         let mut served: BTreeMap<(String, String), &str> = BTreeMap::new();
-        let mut waiting = Vec::new();
-        for (name, router) in ROUTERS {
-            let Some(router) = ported(std::panic::catch_unwind(router)) else {
-                waiting.push(name);
-                continue;
-            };
+        let (routers, whole) = ported_routers();
+        for (name, router) in routers {
             for (method, path) in routes_of(router).await {
                 // axum answers HEAD on every GET route; `http_routes_only` refuses it where Python does.
                 if method == "HEAD" && !is_proxied(&path) {
@@ -1149,16 +1193,143 @@ mod tests {
                 }
             }
         }
-        let missing: Vec<_> = python
+        let missing: BTreeSet<_> = python
             .iter()
             .filter(|route| !served.contains_key(*route))
+            .map(|(method, path)| (method.as_str(), path.as_str()))
             .collect();
-        if waiting.is_empty() {
-            assert!(missing.is_empty(), "not served: {missing:?}");
-            // Merging also refuses two routers that overlap.
-            let _ = application(&app(), routes(), |router| router);
-        } else {
-            eprintln!("not ported yet: {waiting:?}; not served: {missing:?}");
+        let expected = if whole { &[][..] } else { &UNPORTED[..] };
+        assert_eq!(missing, expected.iter().copied().collect());
+    }
+
+    /// Every route of the server as Python's router answers it with the final slash added or taken away.
+    #[tokio::test]
+    async fn every_route_redirects_from_its_other_spelling() {
+        // Merging also refuses two routers that overlap.
+        let (routers, whole) = ported_routers();
+        let all = routers
+            .into_iter()
+            .fold(Router::new(), |all, (_, router)| all.merge(router));
+        let router = application(&app(), all, |router| router);
+        let parameter = regex::Regex::new(r"\{[^}]+\}").unwrap();
+        for (method, path) in python_routes() {
+            if !whole && UNPORTED.contains(&(method.as_str(), path.as_str())) {
+                continue;
+            }
+            let path = parameter.replace_all(&path, "1");
+            let other = format!("{path}/");
+            // "//" is no other spelling of "/", and a proxied path keeps its slash.
+            if path == "/" || is_proxied(&other) {
+                continue;
+            }
+            let (status, headers, text) = ask(&router, request("GET", &other)).await;
+            if is_websocket_only(&path) {
+                assert_eq!(
+                    (status, text.as_str()),
+                    (404, r#"{"detail":"Not Found"}"#),
+                    "{other}"
+                );
+                continue;
+            }
+            assert_eq!(status, 307, "{other}");
+            assert_eq!(headers["location"], format!("https://localhost{path}"));
+        }
+        for (method, path, status, text) in [
+            ("GET", "//", 404, r#"{"detail":"Not Found"}"#),
+            ("GET", "/passport/nope", 404, r#"{"detail":"Not Found"}"#),
+            (
+                "GET",
+                "/passport/verify",
+                405,
+                r#"{"detail":"Method Not Allowed"}"#,
+            ),
+            (
+                "POST",
+                "/passport/public-key",
+                405,
+                r#"{"detail":"Method Not Allowed"}"#,
+            ),
+        ] {
+            let (got, _, body) = ask(&router, request(method, path)).await;
+            assert_eq!((got, body.as_str()), (status, text), "{method} {path}");
+        }
+
+        // Host, address reached and scheme, and where the Python sends them.
+        for (host, server, scheme, want) in [
+            (None, None, "http", ""),
+            (
+                None,
+                Some("127.0.0.1:8700"),
+                "http",
+                "http://127.0.0.1:8700",
+            ),
+            (None, Some("127.0.0.1:443"), "https", "https://127.0.0.1"),
+            (None, Some("[::1]:80"), "http", "http://[::1]"),
+            (None, Some("[::1]:443"), "http", "http://[::1]:443"),
+            (Some("A.b:08700"), None, "http", "http://A.b:08700"),
+            (Some("[fd7a::1]:1"), None, "http", "http://[fd7a::1]:1"),
+            (
+                Some("10.0.0.1/x"),
+                Some("127.0.0.1:1"),
+                "http",
+                "http://127.0.0.1:1",
+            ),
+            (
+                Some("x@10.0.0.1"),
+                Some("127.0.0.1:1"),
+                "http",
+                "http://127.0.0.1:1",
+            ),
+            (
+                Some("10.0.0.1:65536"),
+                Some("127.0.0.1:1"),
+                "http",
+                "http://127.0.0.1:1",
+            ),
+            (
+                Some("10.0.0.1:"),
+                Some("127.0.0.1:1"),
+                "http",
+                "http://127.0.0.1:1",
+            ),
+            (Some("[1::2::3]"), None, "http", ""),
+            (Some(""), None, "http", ""),
+        ] {
+            let mut request = request("GET", "/portal/desktop/?a=1");
+            let headers = request.headers_mut();
+            headers.remove("host");
+            if let Some(host) = host {
+                headers.insert("host", host.parse().unwrap());
+            }
+            let scope = request.extensions_mut().get_mut::<Scope>().unwrap();
+            scope.server = server.map(|here| here.parse().unwrap());
+            scope.scheme = scheme.into();
+            let (status, headers, _) = ask(&router, request).await;
+            let want = format!("{want}/portal/desktop?a=1");
+            assert_eq!(
+                (status, headers["location"].to_str().unwrap()),
+                (307, &*want),
+                "{host:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_handler_learns_the_client_the_gates_found() {
+        let who = |client: Option<axum::Extension<ConnectInfo<SocketAddr>>>| async move {
+            client.map_or("nobody".into(), |client| client.0 .0.ip().to_string())
+        };
+        let router = application(&app(), Router::new().route("/who", get(who)), |router| {
+            router
+        });
+        for (client, seen) in [
+            ("100.64.0.9", "100.64.0.9"),
+            ("fd7a::1", "fd7a::1"),
+            ("", "nobody"),
+        ] {
+            let mut request = request("GET", "/who");
+            request.extensions_mut().get_mut::<Scope>().unwrap().client = client.into();
+            assert_eq!(ask(&router, request).await.2, seen);
         }
     }
 

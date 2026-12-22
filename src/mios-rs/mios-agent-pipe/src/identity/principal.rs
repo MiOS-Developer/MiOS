@@ -57,6 +57,24 @@ impl Part for PassportKeys {
     }
 }
 
+impl PassportKeys {
+    /// The path of one of an agent's key files; None for a name that could leave the key directory.
+    /// Names arrive in messages and requests, so every key path is built here.
+    fn key_file(&self, agent: &str, file: &str) -> Option<PathBuf> {
+        is_agent_name(agent).then(|| self.key_dir.join(agent).join(file))
+    }
+}
+
+/// The whole name matches `[a-z0-9][a-z0-9_-]{0,62}`, the names `mios-passport` makes keys for.
+fn is_agent_name(name: &str) -> bool {
+    name.len() <= 63
+        && !name.starts_with(['_', '-'])
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
 /// The hex SHA-256 of a text.
 pub(crate) fn text_digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text))
@@ -176,7 +194,13 @@ pub fn passport_load_priv(app: &Arc<App>) -> Option<SigningKey> {
                 return None;
             }
             let agent = &keys.agent_name;
-            let path = keys.key_dir.join(agent).join("private.key");
+            let Some(path) = keys.key_file(agent, "private.key") else {
+                warning!(
+                    "passport: {} is not a valid agent name -- writes will be unsigned",
+                    py::repr_str(agent)
+                );
+                return None;
+            };
             let read = std::fs::read(&path);
             if matches!(&read, Err(e) if e.kind() == ErrorKind::NotFound) {
                 warning!(
@@ -209,21 +233,22 @@ pub fn passport_load_priv(app: &Arc<App>) -> Option<SigningKey> {
 /// The id of this service's current key; `<agent>-v1` until a rotation writes one.
 pub fn passport_kid(app: &Arc<App>) -> String {
     let keys = app.part::<PassportKeys>();
-    std::fs::read_to_string(keys.key_dir.join(&keys.agent_name).join("kid"))
-        .ok()
+    keys.key_file(&keys.agent_name, "kid")
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|kid| kid.trim().to_owned())
         .filter(|kid| !kid.is_empty())
         .unwrap_or_else(|| format!("{}-v1", keys.agent_name))
 }
 
-/// An agent's public key; only keys that were found are remembered.
+/// An agent's public key; an invalid name has none, and only keys that were found are remembered.
 pub fn passport_load_public(app: &Arc<App>, agent: &str) -> Option<VerifyingKey> {
     let keys = app.part::<PassportKeys>();
+    let path = keys.key_file(agent, "public.key")?;
     let mut known = keys.public.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(key) = known.get(agent) {
         return Some(*key);
     }
-    let read = std::fs::read(keys.key_dir.join(agent).join("public.key"));
+    let read = std::fs::read(path);
     if matches!(&read, Err(e) if e.kind() == ErrorKind::NotFound) {
         return None;
     }
@@ -403,6 +428,65 @@ MCowBQYDK2VwAyEAA6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=
             passport_verify(&app, &json!("nope"), None).1,
             "envelope_not_dict"
         );
+    }
+
+    #[test]
+    fn an_agent_name_never_leaves_the_key_directory() {
+        let longest = "a".repeat(63);
+        for name in ["agent-pipe", "a", "9", "9_b-", &longest] {
+            assert!(is_agent_name(name), "{name}");
+        }
+        let too_long = "a".repeat(64);
+        let refused = [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "-a",
+            "_a",
+            "Agent",
+            "aGent",
+            "a.b",
+            "a..b",
+            "a/b",
+            "../agent-pipe",
+            "a\\b",
+            "a b",
+            "a\n",
+            "a\0",
+            "\u{e9}",
+            "a\u{661}",
+            &too_long,
+        ];
+        for name in refused {
+            assert!(!is_agent_name(name), "{name:?}");
+        }
+
+        // Every name below reaches a real, usable key when it is joined into a path.
+        let (dir, _) = keyed_app();
+        let nested = dir.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let own = dir.path().join("agent-pipe");
+        let absolute = own.to_str().unwrap();
+        for name in ["../agent-pipe", "../nested/../agent-pipe", absolute] {
+            assert!(nested.join(name).join("public.key").exists(), "{name}");
+            let env = [
+                ("MIOS_PASSPORT_KEY_DIR", nested.to_str().unwrap()),
+                ("MIOS_PASSPORT_AGENT_NAME", name),
+            ];
+            let app = App::for_test("", &env);
+            assert_eq!(app.part::<PassportKeys>().agent_name, name);
+            assert!(passport_load_public(&app, name).is_none(), "{name}");
+            assert!(passport_load_priv(&app).is_none(), "{name}");
+            assert_eq!(passport_kid(&app), format!("{name}-v1"));
+            assert!(passport_sign(&app, "t", &json!({})).is_none());
+            let (_, mut envelope) = signed_by_python();
+            envelope["agent"] = json!(name);
+            assert_eq!(
+                passport_verify(&app, &envelope, None),
+                (false, format!("no_public_key:{name}"))
+            );
+        }
     }
 
     #[test]

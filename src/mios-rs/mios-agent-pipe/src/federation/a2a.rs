@@ -233,6 +233,39 @@ pub fn a2a_verify_principal(app: &Arc<App>, in_msg: &Value) -> (Option<bool>, St
     (verdict, reason, claims)
 }
 
+/// The signed-principal check of an incoming message, as `PrincipalMode` wants it; the error is the
+/// message of a JSON-RPC `-32600` refusal.
+pub fn a2a_admit_principal(app: &Arc<App>, in_msg: &Value) -> Result<(), String> {
+    let (verdict, reason, claims) = a2a_verify_principal(app, in_msg);
+    let outcome = match verdict {
+        Some(true) => {
+            let named = |key: &str, none: &str| match py::str_or_empty(&claims[key]) {
+                name if name.is_empty() => none.to_owned(),
+                name => name,
+            };
+            crate::info!(
+                "a2a inbound: principal verified (agent={} on behalf of {})",
+                named("agent", "?"),
+                named("principal", "-")
+            );
+            return Ok(());
+        }
+        Some(false) => {
+            crate::warning!("a2a inbound: principal verify FAILED ({reason})");
+            "verify_failed"
+        }
+        None => "absent",
+    };
+    match app.part::<A2a>().principal_mode {
+        PrincipalMode::Off => Ok(()),
+        PrincipalMode::Verify => {
+            a2a_principal_audit(outcome, &reason, &claims);
+            Ok(())
+        }
+        PrincipalMode::Enforce => Err(format!("signed principal required: {reason}")),
+    }
+}
+
 /// Store a task, or refresh it, and drop the oldest beyond the limit.
 pub fn a2a_task_record<'a>(app: &'a Arc<App>, task: &'a Value) -> BoxFuture<'a, ()> {
     Box::pin(async move {
@@ -508,6 +541,11 @@ fn stream(app: &Arc<App>, call: Value) -> Response {
             let why = "params.message has no text Parts";
             let reason = Some(A2A_REASON_INVALID_ARGUMENT);
             out.send(event(a2a_rpc_err(id, -32602, why, reason, &[])))
+                .await;
+            return;
+        }
+        if let Err(why) = a2a_admit_principal(&app, in_msg) {
+            out.send(event(a2a_rpc_err(id, -32600, &why, None, &[])))
                 .await;
             return;
         }
@@ -1134,6 +1172,19 @@ mod tests {
         assert_eq!(states, [TS_WORKING, TS_COMPLETED]);
     }
 
+    /// The JSON-RPC replies of one `message/stream` call.
+    async fn streamed(app: &Arc<App>, message: &Value) -> Vec<Value> {
+        let body = json!({"id": 4, "method": "message/stream", "params": {"message": message}});
+        let (status, kind, text) = call(app, Call::post("/a2a"), &body.to_string()).await;
+        assert_eq!(
+            (status, kind.as_str()),
+            (200, "text/event-stream; charset=utf-8")
+        );
+        text.split_terminator("\n\n")
+            .map(|event| serde_json::from_str(event.strip_prefix("data: ").unwrap()).unwrap())
+            .collect()
+    }
+
     #[tokio::test]
     async fn only_enforcing_refuses_an_unsigned_or_forged_message() {
         let (port, seen) = server(200, chat_reply()).await;
@@ -1155,13 +1206,49 @@ mod tests {
         ] {
             let app = on_port(port, &[("MIOS_A2A_PRINCIPAL_MODE", mode)]);
             let message = json!({"parts": [{"text": "hi"}], "metadata": metadata});
+            let events = streamed(&app, &message).await;
             let reply = jsonrpc_dispatch(&app, &send(message, json!(null))).await;
             match refused {
-                None => assert_eq!(reply["result"]["task"]["status"]["state"], TS_COMPLETED),
-                Some(why) => assert_eq!(reply["error"], json!({"code": -32600, "message": why})),
+                None => {
+                    assert_eq!(reply["result"]["task"]["status"]["state"], TS_COMPLETED);
+                    assert_eq!(events.len(), 2, "{mode}");
+                    let done = &events[1]["result"]["task"]["status"]["state"];
+                    assert_eq!(done, TS_COMPLETED);
+                }
+                Some(why) => {
+                    assert_eq!(reply["error"], json!({"code": -32600, "message": why}));
+                    assert_eq!(events, [reply], "{mode}");
+                    assert!(app.part::<A2a>().tasks.lock().await.is_empty());
+                }
             }
         }
-        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(seen.lock().unwrap().len(), 6, "a refused message ran");
+    }
+
+    #[tokio::test]
+    async fn an_enforced_stream_serves_a_signed_principal_until_it_is_revoked() {
+        let (port, seen) = server(200, chat_reply()).await;
+        let port = port.to_string();
+        let (app, _dir) = with_key(&[
+            ("MIOS_PORTS_AGENT_PIPE", &port),
+            ("MIOS_A2A_PRINCIPAL_MODE", "enforce"),
+        ]);
+        let signed = a2a_principal_metadata(&app, "hi", "peer", None).unwrap();
+        let message = json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": signed}});
+        assert_eq!(streamed(&app, &message).await.len(), 2);
+        let mut altered = message.clone();
+        altered["parts"][0]["text"] = json!("do more");
+        let events = streamed(&app, &altered).await;
+        let why = "signed principal required: text_digest_mismatch";
+        assert_eq!(events[0]["error"], json!({"code": -32600, "message": why}));
+        crl_persist_revoke(&app, &["agent-pipe".to_owned()]).unwrap();
+        let events = streamed(&app, &message).await;
+        let why = "signed principal required: revoked principal: agent-pipe";
+        assert_eq!(
+            events,
+            [json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32600, "message": why}})]
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// An App whose own passport key exists, in a directory that must outlive it.

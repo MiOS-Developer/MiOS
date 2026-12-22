@@ -4,6 +4,7 @@ use crate::{
     access::authn::{self, ip_address},
     app::{App, Part},
     context::tokenize,
+    dispatch::Without,
     kernel::config::{self, toml_section, Config},
     memory::pg,
     py,
@@ -129,9 +130,6 @@ pub struct Scope {
     /// The connection holds the receiver, so `closed()` resolves when the connection is gone.
     pub cut: Option<Arc<watch::Sender<bool>>>,
 }
-
-/// `dispatch` refuses by this one type, so `local_callers` must set the same.
-pub use crate::dispatch::Without;
 
 /// The request's `Scope`. A request without one counts as another machine's, so it must sign in.
 pub fn scope(conn: &Parts) -> &Scope {

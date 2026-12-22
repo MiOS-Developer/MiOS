@@ -353,7 +353,9 @@ impl Registry {
             return Ok(0);
         }
         if !self.file().is_file() {
-            eprintln!("[mios-registry] FAIL: flag on but registry.json absent (run: mios-registry generate)");
+            eprintln!(
+                "[mios-registry] FAIL: flag on but registry.json absent (run: mios-registry generate)"
+            );
             return Ok(1);
         }
         let committed = Json::parse(&read(&self.file())?)?;
@@ -858,7 +860,7 @@ mod tests {
         );
         assert_eq!(
             sent().dumps(false, true),
-            r#"{"params": ["new", "k"], "sql": "UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;"}"#
+            r#"{"sql": "UPDATE agent_memory SET fact = $1, ts = now() WHERE mem_key = $2;", "params": ["new", "k"]}"#
         );
         let list = args(&["list", "--scope", "global", "--limit", "5"]);
         assert_eq!(
@@ -867,7 +869,7 @@ mod tests {
         );
         assert_eq!(
             sent().dumps(false, true),
-            r#"{"params": ["global"], "sql": "SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;"}"#
+            r#"{"sql": "SELECT coalesce(json_agg(row_to_json(t)),'[]') FROM (SELECT mem_key AS key, scope, fact, source FROM agent_memory WHERE scope = $1 ORDER BY ts DESC LIMIT 5) t;", "params": ["global"]}"#
         );
     }
 
