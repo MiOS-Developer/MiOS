@@ -1,5 +1,6 @@
 // AI-hint: The Rule-of-Two gate: untrusted input, sensitive access and a state change may not all meet in one tool call.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/ruleof2.py, src/mios-rs/mios-agent-pipe/src/access/quarantine.rs, src/mios-rs/mios-agent-pipe/src/access/sandbox.rs
+use crate::access::sandbox::resolve_profile;
 use serde_json::{json, Value};
 
 /// MODE_OFF, MODE_AUDIT and MODE_ENFORCE.
@@ -40,7 +41,7 @@ pub fn normalize_mode(mode: &str) -> Mode {
 
 /// Whether verbs of this tier run confined; "" and unknown tiers count as state-changing.
 pub fn is_state_change(permission_tier: &str) -> bool {
-    todo!("port")
+    resolve_profile(permission_tier, None).confined()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,5 +95,46 @@ pub fn evaluate(
         sensitive,
         state_change: is_state_change(permission_tier),
         mode,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_modes_are_off() {
+        for (text, mode) in [
+            (" ENFORCE ", Mode::Enforce),
+            ("audit", Mode::Audit),
+            ("off", Mode::Off),
+            ("bogus", Mode::Off),
+            ("", Mode::Off),
+        ] {
+            assert_eq!(normalize_mode(text), mode, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_reads_leave_the_state_alone() {
+        assert!(!is_state_change("read"));
+        assert!(["write", "interactive", "zzz", ""].map(is_state_change) == [true; 4]);
+    }
+
+    #[test]
+    fn the_gate_needs_all_three_properties() {
+        let action =
+            |tainted, tier, sensitive| evaluate(tainted, tier, sensitive, Mode::Enforce).action();
+        assert_eq!(action(true, "write", true), "gate");
+        assert_eq!(action(true, "read", true), "proceed");
+        assert_eq!(action(true, "write", false), "proceed");
+        assert_eq!(action(false, "write", true), "proceed");
+        assert_eq!(evaluate(true, "write", true, Mode::Off).action(), "proceed");
+        assert_eq!(
+            evaluate(true, "write", true, Mode::Audit)
+                .to_dict()
+                .to_string(),
+            r#"{"properties":{"untrusted_input":true,"sensitive_access":true,"state_change":true},"count":3,"all_three":true,"mode":"audit","action":"audit"}"#
+        );
     }
 }

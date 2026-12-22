@@ -1,38 +1,410 @@
 // AI-hint: The Portal's static assets: icons in the configured palette, web app manifest, installed-app head tags, service worker, offline and sign-in pages.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/portal_assets.py, src/mios-rs/mios-agent-pipe/src/routing/portal_glass.rs, usr/share/mios/portal
-use crate::app::App;
-use serde_json::Value;
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
-/// `purpose` is "any" (the rounded tile), "maskable" (full bleed) or "monochrome" (the bare mark).
+use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
+use image::{
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+    imageops, ImageEncoder, Rgba, RgbaImage,
+};
+use serde_json::{json, Map, Value};
+
+use super::portal_glass::{self, colors, default_color, is_hex};
+use crate::{
+    app::{App, Part},
+    kernel::config::section,
+    py,
+};
+
+/// The icon's tile, wave and word mark: a palette value that is not #RRGGBB is replaced by the shipped one.
+fn icon_colors(app: &App, merged: Option<&Value>) -> [String; 3] {
+    let palette = colors(app, merged);
+    ["bg", "cursor", "fg"].map(|role| {
+        hex_color(&palette, role)
+            .unwrap_or_else(|| default_color(role))
+            .to_owned()
+    })
+}
+
+fn hex_color<'a>(palette: &'a Map<String, Value>, role: &str) -> Option<&'a str> {
+    let color = palette.get(role)?.as_str()?;
+    is_hex(color, 6..=6).then_some(color)
+}
+
+/// `html.escape(text, quote=True)`
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+/// `purpose` is "any" (the rounded tile), "maskable" (full bleed, the mark inside the central 80% a launcher's mask
+/// never cuts) or "monochrome" (the bare mark, which the system tints).
 /// Without `merged` the palette comes from the layered configuration.
 pub fn icon_svg(app: &Arc<App>, merged: Option<&Value>, purpose: &str) -> String {
-    todo!("port")
+    let [bg, accent, fg] = icon_colors(app, merged);
+    let tokens = portal_glass::style_tokens(app, merged.unwrap_or(&Value::Null));
+    let font = tokens["font_sans"].as_str().filter(|font| !font.is_empty());
+    let font = escape(font.unwrap_or("system-ui,sans-serif"));
+    let mark = |wave: &str| {
+        format!(
+            r#"<path d="M48 372 q68 -86 136 0 t136 0 t144 0" stroke="{wave}" stroke-width="26" fill="none" stroke-linecap="round"/><text x="256" y="250" font-family="{font}" font-size="208" font-weight="700" fill="{fg}" text-anchor="middle">Mi</text>"#
+        )
+    };
+    let body = match purpose {
+        "maskable" => format!(
+            r#"<rect width="512" height="512" fill="{bg}"/><g transform="translate(51.2 51.2) scale(.8)">{}</g>"#,
+            mark(&accent)
+        ),
+        "monochrome" => mark(&fg),
+        _ => format!(
+            r#"<rect width="512" height="512" rx="104" fill="{bg}"/>{}"#,
+            mark(&accent)
+        ),
+    };
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">{body}</svg>"#)
+}
+
+/// The wave of `icon_svg`: start, control and end of its three curves.
+const WAVE: [[(f32, f32); 3]; 3] = [
+    [(48.0, 372.0), (116.0, 286.0), (184.0, 372.0)],
+    [(184.0, 372.0), (252.0, 458.0), (320.0, 372.0)],
+    [(320.0, 372.0), (388.0, 286.0), (464.0, 372.0)],
+];
+const SANS_BOLD: [&str; 8] = [
+    "Inter-Bold.otf",
+    "Inter-Bold.ttf",
+    "Geist-Bold.otf",
+    "Geist-Bold.ttf",
+    "DejaVuSans-Bold.ttf",
+    "LiberationSans-Bold.ttf",
+    "NotoSans-Bold.ttf",
+    "Cantarell-Bold.otf",
+];
+
+/// The last PNG icons drawn, the most recently used last.
+struct Drawn(Mutex<Vec<(Drawing, Vec<u8>)>>);
+type Drawing = ([String; 3], u32);
+const DRAWN_MAX: usize = 16;
+
+impl Part for Drawn {
+    fn build(_app: &App) -> Self {
+        Drawn(Mutex::default())
+    }
 }
 
 /// The "any" icon as a `size` x `size` PNG. It draws at four times the size, so call it off the async threads.
 pub fn icon_png(app: &Arc<App>, merged: Option<&Value>, size: u32) -> Result<Vec<u8>, String> {
-    todo!("port")
+    let drawing = (icon_colors(app, merged), size);
+    let drawn = app.part::<Drawn>();
+    let held = || drawn.0.lock().unwrap_or_else(PoisonError::into_inner);
+    {
+        let mut held = held();
+        if let Some(at) = held.iter().position(|(key, _)| *key == drawing) {
+            let hit = held.remove(at);
+            let png = hit.1.clone();
+            held.push(hit);
+            return Ok(png);
+        }
+    }
+    let png = draw_icon(&bold_font(app)?, &drawing.0, size)?;
+    let mut held = held();
+    held.retain(|(key, _)| *key != drawing);
+    held.push((drawing, png.clone()));
+    let extra = held.len().saturating_sub(DRAWN_MAX);
+    held.drain(..extra);
+    Ok(png)
+}
+
+/// The system's bold sans font: fontconfig's choice, else one of the usual files.
+fn bold_font(app: &App) -> Result<FontVec, String> {
+    let load = |path: &Path| FontVec::try_from_vec(std::fs::read(path).ok()?).ok();
+    let argv = ["fc-match", "-f", "%{file}", "sans-serif:bold"];
+    if let Ok(found) = mios_runtime::support::run(&argv, None, Some(Duration::from_secs(5))) {
+        let path = String::from_utf8_lossy(&found.stdout);
+        if let Some(font) = Some(path.trim())
+            .filter(|path| !found.timed_out && !path.is_empty())
+            .and_then(|path| load(Path::new(path)))
+        {
+            return Ok(font);
+        }
+    }
+    let files = font_files(app);
+    SANS_BOLD
+        .iter()
+        .find_map(|name| load(files.get(*name)?))
+        .ok_or_else(|| "no bold sans font to draw the icon with".into())
+}
+
+/// Every file of the font folders by its name; the person's folder comes first.
+fn font_files(app: &App) -> HashMap<String, PathBuf> {
+    let env = |key: &str| app.env().get(key).filter(|value| !value.is_empty());
+    let own = env("XDG_DATA_HOME").map(PathBuf::from);
+    let own = own.or_else(|| Some(Path::new(env("HOME")?).join(".local/share")));
+    let shared = env("XDG_DATA_DIRS").map_or("/usr/local/share:/usr/share", String::as_str);
+    let mut files = HashMap::new();
+    for root in own.into_iter().chain(shared.split(':').map(PathBuf::from)) {
+        let mut folders = vec![root.join("fonts")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    folders.push(entry.path());
+                } else if let Ok(name) = entry.file_name().into_string() {
+                    files.entry(name).or_insert_with(|| entry.path());
+                }
+            }
+        }
+    }
+    files
+}
+
+/// The mark of `icon_svg`, drawn four times larger and scaled down.
+fn draw_icon(font: &FontVec, colors: &[String; 3], size: u32) -> Result<Vec<u8>, String> {
+    if !(1..=4096).contains(&size) {
+        return Err(format!("an icon cannot be {size} pixels wide"));
+    }
+    let [bg, accent, fg] = [&colors[0], &colors[1], &colors[2]].map(|color| rgb(color));
+    let side = 4 * size;
+    let k = side as f32 / 512.0;
+
+    // The tile. Outside its corners the colour stays and only the alpha is 0, so scaling down leaves no dark rim.
+    let radius = (104.0 * k).round_ties_even();
+    let edge = side as f32;
+    let mut im = RgbaImage::from_fn(side, side, |x, y| {
+        let past = |at: u32| {
+            let at = at as f32 + 0.5;
+            (radius - at).max(at - (edge - radius)).max(0.0)
+        };
+        let inside = past(x).hypot(past(y)) <= radius;
+        Rgba([bg[0], bg[1], bg[2], if inside { 255 } else { 0 }])
+    });
+
+    // The wave: every pixel within half the stroke of the curve, which also rounds its joints and ends.
+    let half = (26.0 * k).round_ties_even() / 2.0;
+    for [start, control, end] in WAVE {
+        let at = |n: u8| {
+            let t = f32::from(n) / 32.0;
+            let on = |a: f32, b: f32, c: f32| {
+                ((1.0 - t).powi(2) * a + 2.0 * (1.0 - t) * t * b + t * t * c) * k
+            };
+            (on(start.0, control.0, end.0), on(start.1, control.1, end.1))
+        };
+        for n in 0..32 {
+            stroke(&mut im, at(n), at(n + 1), half, accent);
+        }
+    }
+
+    // The word mark, centred on its advance width, on the baseline.
+    let em = font.units_per_em().ok_or("the font has no em size")?;
+    let pixels = (208.0 * k).round_ties_even();
+    let font = font.as_scaled(PxScale::from(pixels * font.height_unscaled() / em));
+    let (big, small) = (font.glyph_id('M'), font.glyph_id('i'));
+    let step = font.h_advance(big) + font.kern(big, small);
+    let left = 256.0 * k - (step + font.h_advance(small)) / 2.0;
+    for (glyph, x) in [(big, left), (small, left + step)] {
+        let glyph = glyph.with_scale_and_position(font.scale(), point(x, 250.0 * k));
+        let outline = font
+            .outline_glyph(glyph)
+            .ok_or("the font draws no letters")?;
+        let corner = outline.px_bounds().min;
+        outline.draw(|x, y, cover| {
+            let (x, y) = (corner.x + x as f32, corner.y + y as f32);
+            if x < 0.0 || y < 0.0 {
+                return;
+            }
+            if let Some(pixel) = im.get_pixel_mut_checked(x as u32, y as u32) {
+                for (under, over) in pixel.0.iter_mut().zip(fg) {
+                    let mixed = f32::from(*under) + (f32::from(over) - f32::from(*under)) * cover;
+                    *under = mixed.round() as u8;
+                }
+            }
+        });
+    }
+
+    let small = imageops::resize(&im, size, size, imageops::FilterType::Lanczos3);
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Best, FilterType::Adaptive)
+        .write_image(&small, size, size, image::ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(png)
+}
+
+/// Paints every pixel within `half` of the line from `a` to `b`.
+fn stroke(im: &mut RgbaImage, a: (f32, f32), b: (f32, f32), half: f32, color: [u8; 3]) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx * dx + dy * dy;
+    let span = |a: f32, b: f32, end: u32| {
+        (a.min(b) - half).max(0.0) as u32..((a.max(b) + half).ceil() as u32 + 1).min(end)
+    };
+    for y in span(a.1, b.1, im.height()) {
+        for x in span(a.0, b.0, im.width()) {
+            let (px, py) = (x as f32 + 0.5 - a.0, y as f32 + 0.5 - a.1);
+            let along = ((px * dx + py * dy) / length).clamp(0.0, 1.0);
+            if (px - along * dx).hypot(py - along * dy) <= half {
+                im.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
+            }
+        }
+    }
+}
+
+/// The three bytes of a #RRGGBB colour.
+fn rgb(color: &str) -> [u8; 3] {
+    let value = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0);
+    let [_, red, green, blue] = value.to_be_bytes();
+    [red, green, blue]
 }
 
 /// A file of /usr/share/mios/portal; empty when it cannot be read.
-pub fn read_portal_asset(app: &Arc<App>, name: &str) -> Vec<u8> {
-    todo!("port")
+pub fn read_portal_asset(_app: &Arc<App>, name: &str) -> Vec<u8> {
+    std::fs::read(Path::new("/usr/share/mios/portal").join(name)).unwrap_or_default()
+}
+
+/// A text value on one line, cut to `limit` characters; "" when it is not text.
+fn words(value: &Value, limit: usize) -> String {
+    let line = py::squeeze(value.as_str().unwrap_or(""));
+    py::head(&line, limit).to_owned()
+}
+
+fn or<'a>(text: &'a str, fallback: &'a str) -> &'a str {
+    if text.is_empty() {
+        fallback
+    } else {
+        text
+    }
+}
+
+/// The web app manifest: [desktop.portal.gecko].name, [portal.home].title and nav, [portal.app] and [colors].bg.
+/// Its display_override puts the Portal's own top bar in the title bar of a desktop install.
+fn manifest(app: &App, merged: Option<&Value>) -> Value {
+    let vendor;
+    let merged = match merged {
+        Some(merged) => merged,
+        None => {
+            vendor = portal_glass::vendor(app);
+            &vendor
+        }
+    };
+    let home = section(merged, "portal.home");
+    let own = section(merged, "portal.app");
+    let title = words(&home["title"], 40);
+    let title = or(&title, "MiOS");
+    let name = words(&section(merged, "desktop.portal.gecko")["name"], 40);
+    let short_name = words(&own["short_name"], 24);
+    let nav: HashMap<&str, String> = home["nav"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some((item["id"].as_str()?, words(&item["label"], 40))))
+        .collect();
+    let png = |size: u32, purpose: Option<&str>| {
+        let mut icon = json!({"src": format!("/portal/icon-{size}.png"), "sizes": format!("{size}x{size}"), "type": "image/png"});
+        if let Some(purpose) = purpose {
+            icon["purpose"] = purpose.into();
+        }
+        icon
+    };
+    let svg = |file: &str, purpose: &str| json!({"src": format!("/portal/{file}.svg"), "sizes": "any", "type": "image/svg+xml", "purpose": purpose});
+    let pinned = own["shortcuts"].as_array().into_iter().flatten();
+    let shortcuts: Vec<Value> = pinned
+        .filter_map(Value::as_str)
+        .filter_map(|id| Some((id, nav.get(id).filter(|label| !label.is_empty())?)))
+        .map(|(id, label)| json!({"name": label, "url": format!("/#/{id}"), "icons": [png(192, None)]}))
+        .collect();
+    let mut out = json!({
+        "id": "/",
+        "name": or(&name, title),
+        "short_name": or(&short_name, py::head(title, 24)),
+        "description": words(&own["description"], 200),
+        "lang": "en",
+        "dir": "ltr",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "display_override": ["window-controls-overlay", "standalone"],
+        "orientation": "any",
+        "categories": ["productivity", "utilities"],
+        "launch_handler": {"client_mode": ["navigate-existing", "auto"]},
+        "prefer_related_applications": false,
+        "icons": [
+            png(192, Some("any")),
+            png(512, Some("any")),
+            svg("icon", "any"),
+            svg("icon-maskable", "maskable"),
+            svg("icon-monochrome", "monochrome"),
+        ],
+        "shortcuts": shortcuts,
+    });
+    if let Some(bg) = hex_color(&colors(app, Some(merged)), "bg") {
+        out["background_color"] = bg.into();
+        out["theme_color"] = bg.into();
+    }
+    if let Some(out) = out.as_object_mut().filter(|out| out["description"] == "") {
+        out.shift_remove("description");
+    }
+    out
 }
 
 /// The web app manifest as JSON text; without `merged`, the vendor configuration's.
 pub fn manifest_json(app: &Arc<App>, merged: Option<&Value>) -> String {
-    todo!("port")
+    py::dumps(&manifest(app, merged))
 }
 
 /// The installed-app tags for the head of a page without the home shell.
 pub fn pwa_head(app: &Arc<App>, merged: Option<&Value>) -> String {
-    todo!("port")
+    let palette = colors(app, merged);
+    let theme: String = [("dark", "bg"), ("light", "fg")]
+        .into_iter()
+        .filter_map(|(scheme, role)| Some((scheme, hex_color(&palette, role)?)))
+        .map(|(scheme, color)| format!(r#"<meta name="theme-color" media="(prefers-color-scheme: {scheme})" content="{color}">"#))
+        .collect();
+    let title = escape(manifest(app, merged)["short_name"].as_str().unwrap_or(""));
+    format!(
+        concat!(
+            r#"<link rel="manifest" href="/portal/manifest.webmanifest">"#,
+            r#"<link rel="icon" href="/portal/icon.svg" type="image/svg+xml">"#,
+            r#"<link rel="icon" type="image/png" sizes="192x192" href="/portal/icon-192.png">"#,
+            r#"<link rel="apple-touch-icon" sizes="192x192" href="/portal/icon-192.png">"#,
+            r#"<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">"#,
+            r#"<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">"#,
+            r#"<meta name="apple-mobile-web-app-title" content="{title}">"#,
+            r#"<meta name="color-scheme" content="dark light">{theme}"#,
+        ),
+        title = title,
+        theme = theme,
+    )
 }
 
-/// The page the service worker shows while the network is gone.
+/// The page the service worker shows while the network is gone: static, with no host, person or data in it.
 pub fn offline_html(app: &Arc<App>, merged: Option<&Value>) -> String {
-    todo!("port")
+    let theme = portal_glass::theme_attr(app, merged.unwrap_or(&Value::Null));
+    let head = pwa_head(app, merged) + &portal_glass::glass_head(app, merged);
+    format!(
+        concat!(
+            "<!DOCTYPE html>\n",
+            r#"<html lang="en" data-theme="{theme}"><head><meta charset="utf-8">"#,
+            r#"<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">"#,
+            r#"<title>MiOS &middot; Offline</title>{head}<style>{css}</style></head><body class="mh-msg">"#,
+            r#"<main class="mios-glass" role="status" aria-live="polite">"#,
+            r#"<div class="brand">Mi<b>OS</b></div><span class="mh-pill off">Offline</span>"#,
+            "<h1>No connection to MiOS</h1>",
+            "<p>This device cannot reach the Portal right now. Pages with live data need the connection, so none of ",
+            "them are kept here.</p>",
+            r#"<div class="row"><button type="button" class="primary" id="again">Try again</button></div></main>"#,
+            r#"<script>document.documentElement.style.setProperty("--mh-device-px",1/(window.devicePixelRatio||1)+"px");"#,
+            r#"document.getElementById("again").onclick=function(){{location.reload();}};"#,
+            r#"addEventListener("online",function(){{location.reload();}});</script></body></html>"#,
+        ),
+        theme = theme,
+        head = head,
+        css = PAGE_CSS,
+    )
 }
 
 /// The service worker. SHELL is all it keeps: the app shell, nothing a sign-in shows. NEVER lists the prefixes
@@ -192,3 +564,92 @@ header b{color:#F35C15}
   <div class="frame f-hidden"><object data="data:text/html,<body style='margin:0;height:100%25;display:flex;align-items:center;justify-content:center;background:%23ff6e40;color:%23000;font:800 30px sans-serif'>INSIDE F</body>"></object></div></div>
 <div class="gap">&#8595; end &#8595;</div>
 </body></html>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routing::portal_glass::tests::{app, sha};
+
+    #[test]
+    fn icons_take_the_palette_and_the_font() {
+        let app = app();
+        let any = icon_svg(&app, None, "any");
+        assert!(any.starts_with(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="104" fill="#123456"/><path "##));
+        // The configured #abc is no #RRGGBB, so the word mark is the shipped colour.
+        assert!(any.contains(r##"font-family="-apple-system,&quot;Segoe UI&quot;" font-size="208" font-weight="700" fill="#E7DFD3""##));
+        let hashes = ["any", "maskable", "monochrome"].map(|p| sha(&icon_svg(&app, None, p)));
+        assert_eq!(
+            hashes,
+            [
+                "b5873474603a4370c5b4379465c642f25106ed11dd6c900edaeb37c2e7b09e72",
+                "c63f95a73d9fc187c9fed98c5130b101fe233fe33f1892f5bea21099c373ee90",
+                "a3fe9e52ca51d341ec86459a9a38640705d5f0374b3df4e183afb96f15f4ee8e",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_manifest_and_the_head_tags_follow_the_configuration() {
+        let app = app();
+        let text = manifest_json(&app, None);
+        assert!(
+            text.contains(
+                r#""name": "MiOS Portal", "short_name": "Mi\"OS", "description": "One place","#
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            sha(&text),
+            "1b60091fc8e94bd9da6bc7fd7dd91d2951b1ff18b649e1291ccb22cddba6b129"
+        );
+        assert_eq!(
+            sha(&pwa_head(&app, None)),
+            "3744f528352e8854ac4e5a5c31eb76cab7f65c68a7606e514c5aa03c8b82492d"
+        );
+        let bare = manifest(&app, Some(&json!({"colors": {"bg": "red;}"}})));
+        assert_eq!(
+            (&bare["name"], &bare["shortcuts"]),
+            (&json!("MiOS"), &json!([]))
+        );
+        assert!(bare.get("description").is_none() && bare.get("theme_color").is_none());
+    }
+
+    #[test]
+    fn the_offline_page_is_the_shared_glass() {
+        assert_eq!(
+            sha(&offline_html(
+                &app(),
+                Some(&crate::kernel::config::merged(&app()))
+            )),
+            "a2b7b8080fd71adebc0d1e6774a1d463c806f38a8b839cb04868a970bc5158e5"
+        );
+    }
+
+    #[test]
+    fn the_png_is_the_svg_mark() {
+        let app = app();
+        if bold_font(&app).is_err() {
+            return; // a machine without fonts serves the shipped PNG
+        }
+        let merged = json!({"colors": {"bg": "#010203", "cursor": "#F0F0F0", "fg": "#40E040"}});
+        let png = icon_png(&app, Some(&merged), 192).unwrap();
+        let im = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(im.dimensions(), (192, 192));
+        // The tile, the crest of the wave and the stem of the i, on the 512 grid.
+        for (x, y, color) in [
+            (256, 40, [1, 2, 3, 255]),
+            (116, 329, [240, 240, 240, 255]),
+            (354, 200, [64, 224, 64, 255]),
+        ] {
+            assert_eq!(
+                im.get_pixel(x * 192 / 512, y * 192 / 512).0,
+                color,
+                "{x},{y}"
+            );
+        }
+        assert_eq!(im.get_pixel(0, 0).0[3], 0, "the corners are clear");
+        assert_eq!(icon_png(&app, Some(&merged), 192).unwrap(), png);
+        assert_eq!(app.part::<Drawn>().0.lock().unwrap().len(), 1);
+        assert!(icon_png(&app, Some(&merged), 0).is_err());
+    }
+}

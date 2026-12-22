@@ -1,7 +1,18 @@
 // AI-hint: Writes of the agent plane: builds the signed, audit-stamped CREATE statement of a row and mirrors the row to PostgreSQL in the background.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/dbwrite.py, src/mios-rs/mios-agent-pipe/src/db.rs, src/mios-rs/mios-agent-pipe/src/memory/pg.rs
-use crate::{app::App, ctx};
-use serde_json::Value;
+use crate::{
+    app::App,
+    ctx,
+    identity::principal,
+    kernel::config::Config,
+    memory::pg,
+    observability::{
+        audit,
+        trace::{SpanId, TraceId},
+    },
+    py,
+};
+use serde_json::{Map, Value};
 use std::{future::Future, sync::Arc};
 
 /// Run a write in the background. Without a running async runtime it is dropped, as in Python.
@@ -23,7 +34,16 @@ pub fn db_fire_post(app: &Arc<App>, sql: String) {
 
 /// Write a row to PostgreSQL in the background, without its null fields.
 pub fn pg_mirror(app: &Arc<App>, table: &str, fields: &Value, rls_owner: Option<&str>) {
-    todo!("port")
+    if !app.part::<Config>().pg_enabled {
+        return;
+    }
+    let row = Value::Object(set_fields(fields, &[]));
+    if !py::truthy(&row) {
+        return;
+    }
+    let (app, table) = (app.clone(), table.to_owned());
+    let owner = rls_owner.map(str::to_owned);
+    db_fire(async move { pg::insert(&app, &table, &row, owner.as_deref()).await });
 }
 
 /// The keyword arguments of `db_create` and `db_write`: `Create { now_fields: &["ts"], ..Create::default() }`.
@@ -49,17 +69,180 @@ impl Default for Create<'_> {
     }
 }
 
+/// The fields with a value, without those in `skip`.
+fn set_fields(fields: &Value, skip: &[&str]) -> Map<String, Value> {
+    fields
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, value)| !value.is_null() && !skip.contains(&name.as_str()))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// Tie an event to the request it happened in, unless it already names one.
+fn trace(fields: &mut Value) {
+    let trace_id = ctx::get::<TraceId>().unwrap_or_default().0;
+    if let (false, Some(fields)) = (trace_id.is_empty(), fields.as_object_mut()) {
+        fields.entry("trace_id").or_insert(trace_id.into());
+        let span_id = ctx::get::<SpanId>().unwrap_or_default().0;
+        if !span_id.is_empty() {
+            fields.entry("span_id").or_insert(span_id.into());
+        }
+    }
+}
+
 /// The CREATE statement for `db::post`, ending in ";". It already mirrors the row unless told not to.
 pub fn db_create(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_>) -> String {
-    todo!("port")
+    let mut fields = fields.clone();
+    if table == "event" {
+        trace(&mut fields);
+        fields = audit::stamp(app, fields);
+    } else if table == "session" {
+        fields = audit::stamp_session(app, fields);
+    }
+    if options.passport_sign {
+        let mut signed: Map<String, Value> = options
+            .now_fields
+            .iter()
+            .map(|name| ((*name).to_owned(), Value::from("time::now()")))
+            .collect();
+        signed.extend(set_fields(&fields, options.now_fields));
+        if let Some(envelope) = principal::passport_sign(app, table, &Value::Object(signed)) {
+            fields["passport"] = envelope;
+        }
+    }
+    let now = options
+        .now_fields
+        .iter()
+        .map(|name| format!("{name} = time::now()"));
+    let given = set_fields(&fields, options.now_fields)
+        .into_iter()
+        .map(|(name, value)| format!("{name} = {}", py::dumps(&value)));
+    let mut sql = format!(
+        "CREATE {table} SET {}",
+        now.chain(given).collect::<Vec<_>>().join(", ")
+    );
+    if !options.extra.is_empty() {
+        sql = format!("{sql} {}", options.extra);
+    }
+    if options.mirror {
+        pg_mirror(app, table, &fields, None);
+    }
+    sql + ";"
 }
 
 /// `db_create` for one tool's run, tied to the session it ran in ("" for none), where the firewall looks for taints.
 pub fn tool_call_sql(app: &Arc<App>, row: &Value, session_id: &str) -> String {
-    todo!("port")
+    let session = session_id.trim();
+    let mut row = row.clone();
+    if !session.is_empty() {
+        row["session_id"] = session.into();
+    }
+    let now_ts = Create {
+        now_fields: &["ts"],
+        ..Create::default()
+    };
+    link_session(db_create(app, "tool_call", &row, now_ts), session)
+}
+
+/// The statement with its row linked to the session.
+fn link_session(sql: String, session: &str) -> String {
+    // The link becomes part of the statement, so only a conversation key's own characters may be in it. PostgreSQL
+    // gets the id as a parameter, whatever it holds.
+    let is_key = (1..=200).contains(&session.len())
+        && session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b));
+    if !is_key {
+        return sql;
+    }
+    let open = sql.trim_end().trim_end_matches(';');
+    format!("{open}, session = {session};")
 }
 
 /// Store a row in the background.
 pub fn db_write(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_>) {
-    todo!("port")
+    let sql = db_create(
+        app,
+        table,
+        fields,
+        Create {
+            mirror: true,
+            ..options
+        },
+    );
+    if !app.part::<Config>().pg_primary {
+        db_fire_post(app, sql);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn offline() -> Arc<App> {
+        App::for_test(
+            "",
+            &[
+                ("MIOS_PGVECTOR_ENABLE", "0"),
+                ("MIOS_DB_URL", "http://127.0.0.1:9"),
+            ],
+        )
+    }
+
+    const UNSIGNED: Create<'_> = Create {
+        now_fields: &["ts"],
+        extra: "",
+        passport_sign: false,
+        mirror: true,
+    };
+
+    #[test]
+    fn a_row_becomes_the_statement_python_builds() {
+        let row = json!({"b": "é\"x", "none": null, "ts": 5, "n": 1.0, "o": {"k": [true]}});
+        let sql = db_create(
+            &offline(),
+            "note",
+            &row,
+            Create {
+                extra: "RETURN id",
+                ..UNSIGNED
+            },
+        );
+        assert_eq!(
+            sql,
+            r#"CREATE note SET ts = time::now(), b = "\u00e9\"x", n = 1.0, o = {"k": [true]} RETURN id;"#
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_takes_the_trace_of_its_request_unless_it_has_one() {
+        ctx::scope(async {
+            let mut row = json!({"trace_id": "own"});
+            trace(&mut row);
+            assert_eq!(row, json!({"trace_id": "own"}));
+            ctx::set(TraceId("t".into()));
+            ctx::set(SpanId("s".into()));
+            trace(&mut row);
+            assert_eq!(row, json!({"trace_id": "own", "span_id": "s"}));
+            let mut row = json!({"kind": "k"});
+            trace(&mut row);
+            assert_eq!(row, json!({"kind": "k", "trace_id": "t", "span_id": "s"}));
+        })
+        .await;
+    }
+
+    #[test]
+    fn only_a_conversation_key_is_spliced_into_the_statement() {
+        let link = |session: &str| link_session("CREATE tool_call SET a = 1;".into(), session);
+        assert_eq!(
+            link("a:b.c-1_"),
+            "CREATE tool_call SET a = 1, session = a:b.c-1_;"
+        );
+        for session in ["", "a;b", "é", "a b", &"a".repeat(201)] {
+            assert_eq!(link(session), "CREATE tool_call SET a = 1;");
+        }
+    }
 }

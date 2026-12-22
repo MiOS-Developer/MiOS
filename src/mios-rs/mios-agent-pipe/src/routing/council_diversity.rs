@@ -1,7 +1,13 @@
 // AI-hint: Compares the embeddings of a council's answers before they are merged: near-duplicates are dropped, and when all agree one answer is shipped without the aggregator model.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/council_diversity.py, src/mios-rs/mios-agent-pipe/src/routing/swarm.rs, src/mios-rs/mios-agent-pipe/src/kernel/clusterhealth.rs
-use crate::app::{App, Part};
-use futures_util::future::BoxFuture;
+use crate::{
+    app::{App, Part},
+    kernel::config::Config,
+    py,
+    routing::toolsearch::cosine,
+    server::enrich::{embed_one, SEARCH_QUERY},
+};
+use futures_util::future::{join_all, BoxFuture};
 use serde_json::Value;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -32,7 +38,14 @@ pub fn note_aggregator(app: &Arc<App>, bypassed: bool) {
 
 /// The percentage of aggregations bypassed so far, to two decimals.
 pub fn bypassed_pct(app: &Arc<App>) -> f64 {
-    todo!("port")
+    let stats = app.part::<CouncilStats>();
+    let total = stats.total.load(Ordering::Relaxed);
+    if total == 0 {
+        return 0.0;
+    }
+    let share = 100.0 * stats.bypassed.load(Ordering::Relaxed) as f64 / total as f64;
+    // Formatting rounds the exact binary value, as Python's round() does.
+    format!("{share:.2}").parse().unwrap_or(share)
 }
 
 /// The council agreed, so `node`, its most central answer, stands for all of it.
@@ -43,6 +56,108 @@ pub struct Bypass {
     pub council_size: usize,
 }
 
+/// The similarity of every pair of answers, 1.0 on the diagonal.
+struct Similarity(Vec<Vec<f64>>);
+
+impl Similarity {
+    fn of(vectors: &[Vec<f64>], compare: impl Fn(&[f64], &[f64]) -> f64) -> Similarity {
+        let mut rows = vec![vec![1.0; vectors.len()]; vectors.len()];
+        for i in 0..vectors.len() {
+            for j in i + 1..vectors.len() {
+                rows[i][j] = compare(&vectors[i], &vectors[j]);
+                rows[j][i] = rows[i][j];
+            }
+        }
+        Similarity(rows)
+    }
+
+    /// An answer's mean similarity to the others.
+    fn mean(&self, i: usize) -> f64 {
+        let others = self.0[i].iter().enumerate().filter(|(j, _)| *j != i);
+        sum(others.map(|(_, s)| *s)) / (self.0.len() - 1) as f64
+    }
+
+    /// The mean over all pairs when every pair is more alike than `threshold`.
+    fn agreement(&self, threshold: f64) -> Option<f64> {
+        let rows = self.0.iter().enumerate();
+        let pairs: Vec<f64> = rows.flat_map(|(i, row)| row[i + 1..].to_vec()).collect();
+        let agreed = !pairs.is_empty() && pairs.iter().all(|s| *s > threshold);
+        agreed.then(|| sum(pairs.iter().copied()) / pairs.len() as f64)
+    }
+
+    /// The answer closest to all the others; the first of equals.
+    fn medoid(&self) -> usize {
+        lowest(0..self.0.len(), |i| -self.mean(i)).map_or(0, |(i, _)| i)
+    }
+
+    /// The answers that are not near-duplicates: the one least like the rest, then always the one least
+    /// like those already chosen, until that one is over `threshold`.
+    fn diverse(&self, threshold: f64) -> Vec<usize> {
+        let mut left: Vec<usize> = (0..self.0.len()).collect();
+        let mut chosen = Vec::new();
+        let mut next = lowest(left.iter().copied(), |i| self.mean(i));
+        while let Some((i, _)) = next {
+            chosen.push(i);
+            left.retain(|j| *j != i);
+            next = lowest(left.iter().copied(), |i| {
+                let to_chosen = chosen.iter().map(|q| self.0[i][*q]);
+                to_chosen.fold(f64::NEG_INFINITY, f64::max)
+            })
+            .filter(|(_, nearest)| *nearest <= threshold);
+        }
+        chosen
+    }
+}
+
+/// Python's `sum()` of floats, which carries the rounding error along: equal answers list the same similarities
+/// in different orders and must still get equal means.
+fn sum(values: impl Iterator<Item = f64>) -> f64 {
+    let (total, lost) = values.fold((0.0_f64, 0.0), |(total, lost), value| {
+        let next = total + value;
+        let (large, small) = if total.abs() >= value.abs() {
+            (total, value)
+        } else {
+            (value, total)
+        };
+        (next, lost + ((large - next) + small))
+    });
+    total + lost
+}
+
+/// The first item with the lowest score, and that score.
+fn lowest(
+    items: impl Iterator<Item = usize>,
+    score: impl Fn(usize) -> f64,
+) -> Option<(usize, f64)> {
+    items
+        .map(|i| (i, score(i)))
+        .reduce(|best, next| if next.1 < best.1 { next } else { best })
+}
+
+/// The configured gates over the nodes of one council.
+fn gate(
+    config: &Config,
+    mut nodes: Vec<Value>,
+    alike: &Similarity,
+) -> (Vec<Value>, Option<Bypass>) {
+    if config.council_aggregator_bypass {
+        if let Some(mean_similarity) = alike.agreement(config.council_aggregator_bypass_threshold) {
+            let bypass = Bypass {
+                node: nodes[alike.medoid()].clone(),
+                mean_similarity,
+                council_size: nodes.len(),
+            };
+            return (nodes, Some(bypass));
+        }
+    }
+    if config.council_diversity_gate {
+        let keep = alike.diverse(config.council_diversity_threshold);
+        let mut at = 0..;
+        nodes.retain(|_| at.next().is_some_and(|i| keep.contains(&i)));
+    }
+    (nodes, None)
+}
+
 /// The nodes to merge, by their `output`, and the bypass if the council agreed (then the nodes are unchanged).
 /// The configuration says which gates are on; with none on, or when embedding fails, the nodes come back as given.
 /// The caller records the `aggregator_bypass` event.
@@ -50,5 +165,130 @@ pub fn apply_council_gates<'a>(
     app: &'a Arc<App>,
     nodes: Vec<Value>,
 ) -> BoxFuture<'a, (Vec<Value>, Option<Bypass>)> {
-    Box::pin(async move { todo!("port") })
+    Box::pin(async move {
+        let config = app.part::<Config>();
+        if !(config.council_diversity_gate || config.council_aggregator_bypass) || nodes.len() < 2 {
+            return (nodes, None);
+        }
+        let texts: Vec<String> = nodes
+            .iter()
+            .map(|node| py::str_or_empty(&node["output"]))
+            .collect();
+        let embeddings = texts
+            .iter()
+            .map(|text| embed_one(app, text, Some(SEARCH_QUERY), "apply_council_gates", false));
+        let vectors: Option<Vec<Vec<f64>>> = join_all(embeddings)
+            .await
+            .into_iter()
+            .map(|vector| vector.filter(|v| !v.is_empty()))
+            .collect();
+        match vectors {
+            Some(vectors) => gate(&config, nodes, &Similarity::of(&vectors, cosine)),
+            None => (nodes, None),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// These vectors have length one, near enough, so their product is their cosine.
+    fn alike(names: &str) -> Similarity {
+        let vector = |name| match name {
+            "A" => vec![1.0, 0.0, 0.0],
+            "B" => vec![0.0, 1.0, 0.0],
+            "C" => vec![0.0, 0.0, 1.0],
+            "An" => vec![0.9999, 0.01414, 0.0],
+            _ => vec![0.8, 0.6, 0.0],
+        };
+        let vectors: Vec<_> = names.split(' ').map(vector).collect();
+        Similarity::of(&vectors, |a, b| a.iter().zip(b).map(|(x, y)| x * y).sum())
+    }
+
+    #[test]
+    fn equal_answers_get_equal_means() {
+        let row = [1.0, 0.1, 0.2, 0.3, 0.7];
+        let total = |order: [usize; 5]| sum(order.into_iter().map(|i| row[i]));
+        assert_eq!(total([0, 1, 2, 3, 4]), 2.3);
+        assert_eq!(total([0, 1, 3, 4, 2]), 2.3);
+        assert_eq!(total([1, 2, 3, 4, 0]), 2.3);
+    }
+
+    fn nodes(names: &str) -> Vec<Value> {
+        names
+            .split(' ')
+            .map(|name| json!({ "output": name }))
+            .collect()
+    }
+
+    fn with_gates(gates: &str) -> Arc<App> {
+        App::for_test(
+            &format!("[ports]\nagent_pipe = 8700\nllm_light = 8500\n[council]\n{gates}"),
+            &[],
+        )
+    }
+
+    #[test]
+    fn choices_match_the_python() {
+        for (names, diverse, agreed, medoid) in [
+            ("A A", vec![0], true, 0),
+            ("A B", vec![0, 1], false, 0),
+            ("A A B", vec![2, 0], false, 0),
+            ("A An Am", vec![2, 0], false, 1),
+            ("Am A An B", vec![3, 1, 0], false, 0),
+            ("A B C", vec![0, 1, 2], false, 0),
+            ("A A A", vec![0], true, 0),
+        ] {
+            let alike = alike(names);
+            assert_eq!(alike.diverse(0.92), diverse, "{names}");
+            assert_eq!(alike.agreement(0.95).is_some(), agreed, "{names}");
+            assert_eq!(alike.medoid(), medoid, "{names}");
+        }
+    }
+
+    #[test]
+    fn agreement_ships_one_answer_and_otherwise_duplicates_are_dropped() {
+        let both = with_gates("diversity_gate = true\naggregator_bypass = true\n");
+        let config = both.part::<Config>();
+        let (kept, bypass) = gate(&config, nodes("A A A"), &alike("A A A"));
+        let bypass = bypass.unwrap();
+        assert_eq!((kept, bypass.council_size), (nodes("A A A"), 3));
+        assert_eq!(bypass.node["output"], "A");
+        assert!((bypass.mean_similarity - 1.0).abs() < 1e-9);
+        // The survivors keep their own order, not the order they were chosen in.
+        let (kept, bypass) = gate(&config, nodes("Am A An B"), &alike("Am A An B"));
+        assert!(kept == nodes("Am A B") && bypass.is_none());
+
+        let bypass_only = with_gates("aggregator_bypass = true\n");
+        let (kept, bypass) = gate(&bypass_only.part(), nodes("A A B"), &alike("A A B"));
+        assert!(kept == nodes("A A B") && bypass.is_none());
+    }
+
+    #[test]
+    fn the_share_of_bypasses_rounds_as_python_does() {
+        let cases = [
+            (0, 0, 0.0),
+            (2, 4, 50.0),
+            (1, 3, 33.33),
+            (1, 32, 3.12),
+            (3, 32, 9.38),
+            (7, 9, 77.78),
+        ];
+        for (bypassed, total, expected) in cases {
+            let app = App::for_test("", &[]);
+            (0..total).for_each(|i| note_aggregator(&app, i < bypassed));
+            assert_eq!(bypassed_pct(&app), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_gate_or_a_council_nothing_is_embedded() {
+        for (gates, names) in [("", "A A"), ("diversity_gate = true\n", "A")] {
+            let app = with_gates(gates);
+            let (kept, bypass) = apply_council_gates(&app, nodes(names)).await;
+            assert!(kept == nodes(names) && bypass.is_none());
+        }
+    }
 }

@@ -54,3 +54,26 @@ pub fn evaluate(
         mode,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untrusted_content_and_one_privilege_are_enough() {
+        let action =
+            |tainted, tier, sensitive| evaluate(tainted, tier, sensitive, Mode::Enforce).action();
+        assert_eq!(action(true, "read", true), "gate");
+        assert_eq!(action(true, "write", false), "gate");
+        assert_eq!(action(true, "unknown", false), "gate");
+        assert_eq!(action(true, "read", false), "proceed");
+        assert_eq!(action(false, "write", true), "proceed");
+        assert_eq!(evaluate(true, "write", true, Mode::Off).action(), "proceed");
+        assert_eq!(
+            evaluate(true, "read", true, Mode::Audit)
+                .to_dict()
+                .to_string(),
+            r#"{"properties":{"untrusted_input":true,"sensitive_access":true,"state_change":false},"privileged":true,"bites":true,"mode":"audit","action":"audit"}"#
+        );
+    }
+}
