@@ -24,6 +24,9 @@ shlex = "2.0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# `mios-inputd osk`: the on-screen keyboard's input method (zwp_input_method_v2) on the session's Wayland seat.
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,6 +1,7 @@
 // AI-hint: Self-contained interactive on-screen keyboard for MiOS Dock and mobile surfaces.
 // Styled with Phosh OSK mobile/terminal navigation bar and complete QWERTY/symbols layout.
-// Types into the focused search field, else sends each key to the active window through the compositor (hl.dsp.send_shortcut).
+// Types into the focused search field; else, while a text field holds the input method (imBridge: OskBridge.qml), commits
+// plain text through it; else sends each key to the active window through the compositor (hl.dsp.send_shortcut).
 // AI-related: usr/share/mios/quickshell/DockExpanded.qml, usr/share/mios/quickshell/Sidebar.qml, usr/share/mios/quickshell/Glass.qml
 import QtQuick
 import Quickshell as QS
@@ -10,6 +11,8 @@ import Quickshell.Io
 KeyboardLayout {
     id: keyboardRoot
     property var targetInput: null
+    // OskBridge.qml (the seat's input method) or null. Text without Ctrl/Alt/Super goes through it while it is active.
+    property QtObject imBridge: null
     implicitHeight: DockConfig.oskHeight
     onCharacter: (value, xkbKey) => dispatchChar(value, xkbKey)
     onSpecial: (xkbKey, fallbackChar) => dispatchKey(xkbKey, fallbackChar)
@@ -22,6 +25,8 @@ KeyboardLayout {
             targetInput.text = (targetInput.text || "") + charStr
             if (typeof targetInput.cursorPosition === "number")
                 targetInput.cursorPosition = targetInput.text.length
+        } else if (imBridge && imBridge.active && !ctrlActive && !altActive && !superActive) {
+            imBridge.commit(charStr)   // the key's label already carries Shift/Caps
         } else {
             const chord = chordFor(charStr)
             const mods = buildMods().split(" ").filter(m => m && m !== "SHIFT")

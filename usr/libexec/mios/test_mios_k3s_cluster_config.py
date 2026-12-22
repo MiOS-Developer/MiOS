@@ -76,9 +76,10 @@ def vote(machines, agents=(), storage=None):
     return P.voters(machines, list(agents), storage or {}, tuple(C["server_storage"]), C["unlisted_storage"], FULL)
 
 
-def section(machines, local, role, agents=(), storage=None):
+def section(machines, local, role, agents=(), storage=None, member=False):
     cluster = dict(C, role=role, storage=storage or {})
-    return P.cluster_section({"k3s": dict(machines=machines, agents=list(agents), machine_name=local, cluster=cluster)})
+    return P.cluster_section({"k3s": dict(machines=machines, agents=list(agents), machine_name=local, cluster=cluster)},
+                             member=member)
 
 
 class TestRoster(unittest.TestCase):
@@ -114,6 +115,39 @@ class TestRoster(unittest.TestCase):
     def test_two_eligible_run_one_server(self):
         self.assertEqual(vote(["a", "b"]), ["a"])
         self.assertEqual(section(["a", "b"], "b", "")["role"], AGENT)
+
+    def test_sitting_voter_keeps_its_server_role(self):
+        """Two live etcd voters, two eligible machines: the second one restarts as a server.
+        Demoting it would cost the cluster its quorum (Dec 21: b550 refused on every restart)."""
+        self.assertEqual(section(["a", "b"], "b", SERVER, member=True)["role"], SERVER)
+        # with a WSL agent in the roster too (the live b550 + PS5 + X570 shape)
+        self.assertEqual(section(["a", "b", "wsl"], "b", SERVER, ["wsl"], member=True)["role"], SERVER)
+        # a NEW machine without member data is still refused: the rule for new clusters holds
+        with self.assertRaisesRegex(P.ConfigError, "runs 1 server"):
+            section(["a", "b"], "b", SERVER, member=False)
+        # the exception never makes a second cluster-init, an agent, or a slow disk a voter
+        with self.assertRaises(P.ConfigError):
+            section(["a", "b"], "b", INIT, member=True)
+        with self.assertRaises(P.ConfigError):
+            section(["a", "b", "wsl"], "wsl", SERVER, ["wsl"], member=True)
+        with self.assertRaisesRegex(P.ConfigError, "refused as a server"):
+            section(["a", "b"], "b", SERVER, storage={"b": BAD[0]}, member=True)
+        # no role set: still resolves to agent, member data or not
+        self.assertEqual(section(["a", "b"], "b", "", member=True)["role"], AGENT)
+
+    def test_etcd_member_reads_the_ssot_dir(self):
+        self.assertTrue(C["etcd_member_dir"], "[k3s.cluster].etcd_member_dir must be set in the vendor SSOT")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "member")
+            self.assertFalse(P.etcd_member(dict(C, etcd_member_dir=d)), "missing dir")
+            os.mkdir(d)
+            self.assertFalse(P.etcd_member(dict(C, etcd_member_dir=d)), "empty dir")
+            os.mkdir(os.path.join(d, "snap"))
+            self.assertTrue(P.etcd_member(dict(C, etcd_member_dir=d)))
+            self.assertFalse(P.etcd_member(dict(C, etcd_member_dir="")), "\"\" turns it off")
+            doc = {"k3s": dict(machines=["a", "b"], agents=[], machine_name="b",
+                               cluster=dict(C, role=SERVER, storage={}, etcd_member_dir=d))}
+            self.assertEqual(P.cluster_section(doc)["role"], SERVER, "default reads the dir")
 
     def test_the_rule_holds_for_a_larger_fleet_size(self):
         # servers = 5: the largest odd count the eligible machines allow, not "5 or 1".

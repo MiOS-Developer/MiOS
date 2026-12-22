@@ -11,7 +11,7 @@
 //               Escape returns focus to the app grid
 //   apps        the installed apps, labels on up to label_lines lines shrunk to fit, the full name in a tooltip on
 //               hover and on keyboard/controller focus
-//   keyboard    the slot the Phosh on-screen keyboard (stevia, `mios-gen dock osk`) is placed into, shown by the
+//   keyboard    the MiOS glass keyboard (VirtualKeyboard, the layout the Portal Android app ports), shown by the
 //               keyboard toggle; the choice is remembered per output in the user state file
 // Keyboard and controller (mios-inputd delivers pads as keys / `quickshell ipc call dock ...`): Tab / Shift+Tab move
 // between sections, arrows inside one, Return activates, Menu or "m" opens the move picker for the selected window,
