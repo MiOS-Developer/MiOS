@@ -310,6 +310,12 @@ fn chain(error: &dyn std::error::Error) -> String {
     text
 }
 
+/// A header's bytes as httpx reads them: UTF-8, or else one character per byte.
+fn header_text(bytes: &[u8]) -> String {
+    std::str::from_utf8(bytes)
+        .map_or_else(|_| bytes.iter().map(|b| *b as char).collect(), Into::into)
+}
+
 async fn plain(request: &Request) -> Result<Response, Error> {
     let classify = |e: reqwest::Error| match (e.is_connect(), e.is_timeout()) {
         (true, true) => Error::ConnectTimeout(chain(&e)),
@@ -341,12 +347,7 @@ async fn plain(request: &Request) -> Result<Response, Error> {
         headers: response
             .headers()
             .iter()
-            .map(|(k, v)| {
-                (
-                    k.to_string(),
-                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                )
-            })
+            .map(|(k, v)| (k.to_string(), header_text(v.as_bytes())))
             .collect(),
         url: request.url.clone(),
         body: limited(

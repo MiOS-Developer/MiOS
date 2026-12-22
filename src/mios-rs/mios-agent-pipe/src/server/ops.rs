@@ -262,14 +262,7 @@ fn labelled_json(headers: &HeaderMap) -> bool {
 }
 
 async fn lora_load(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
-    let checked = if body.is_empty() || labelled_json(&headers) {
-        LoraLoadRequest::from_body(&body)
-    } else {
-        // The bytes count as one JSON text, which names no field.
-        let text = Value::from(String::from_utf8_lossy(&body));
-        LoraLoadRequest::from_body(text.to_string().as_bytes())
-    };
-    let wanted = match checked {
+    let wanted = match LoraLoadRequest::from_body(&headers, &body) {
         Ok(wanted) => wanted,
         Err(refusal) => return refusal,
     };
