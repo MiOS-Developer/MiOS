@@ -12,7 +12,7 @@ use std::{
     fs::{self, File, OpenOptions, Permissions, TryLockError},
     io::{ErrorKind, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{mpsc, Mutex},
     time::{Duration, Instant},
@@ -607,6 +607,10 @@ impl Desktop {
         limit: Option<Duration>,
     ) -> Res<Json> {
         let worker = witness.s("pane");
+        if !is_pane(worker) {
+            // An empty target would be whatever pane is active on the server.
+            return moved();
+        }
         let given = |key: &str| args.get(key).filter(|value| value.truthy());
         let word = |key: &str| {
             given(key).map_or_else(String::new, |value| {
@@ -627,7 +631,8 @@ impl Desktop {
                         .trim()
                         .parse()
                         .map_err(|_| "lines must be an integer")?,
-                    Some(value) => value.number().map_or(1, |lines| lines as i64),
+                    Some(Json::Bool(_)) => 1,
+                    Some(value) => value.number().ok_or("lines must be an integer")? as i64,
                 };
                 let from = format!("-{}", lines.max(1));
                 let mut cmd = vec!["capture-pane", "-p", "-t", worker, "-S", &from];
@@ -667,11 +672,15 @@ impl Desktop {
                 }))
             }
             "execute-command" => {
-                let seconds = given("timeoutSeconds")
-                    .or(self.config.get("timeout_s"))
-                    .and_then(Json::number)
-                    .ok_or("timeoutSeconds must be a number")?;
-                let allowed = Duration::try_from_secs_f64(seconds).unwrap_or_default();
+                let seconds = match given("timeoutSeconds").or(self.config.get("timeout_s")) {
+                    Some(Json::Str(text)) => text.trim().parse().ok(),
+                    Some(Json::Bool(_)) => Some(1.0),
+                    value => value.and_then(Json::number),
+                }
+                .ok_or("timeoutSeconds must be a number")?;
+                // Less than nothing has passed already; more than a Duration holds never does.
+                let allowed =
+                    Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX);
                 let allowed = limit.map_or(allowed, |limit| allowed.min(limit));
                 self.execute(slot, worker, &word("command"), allowed)
             }
@@ -684,10 +693,15 @@ impl Desktop {
     fn execute(&self, slot: i64, worker: &str, command: &str, allowed: Duration) -> Res<Json> {
         let socket = self.ui.s("socket");
         let channel = format!("mios-ovf-{}", token_hex(8)?);
-        let directory = tempfile::Builder::new()
-            .prefix(&format!("{channel}-"))
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir()?;
+        let prefix = format!("{channel}-");
+        let private = |root: PathBuf| {
+            tempfile::Builder::new()
+                .prefix(&prefix)
+                .permissions(Permissions::from_mode(0o700))
+                .tempdir_in(root)
+        };
+        let directory = private(env("TMPDIR").unwrap_or_else(|| "/tmp".into()).into())
+            .or_else(|_| private("/tmp".into()))?;
         let path = |name: &str| directory.path().join(name);
         let (out, code, script) = (path("out"), path("rc"), path("cmd.sh"));
         let quoted = |path: &Path| sh_quote(&path.to_string_lossy());
@@ -877,6 +891,27 @@ mod tests {
         assert_eq!((late.s("output"), late.int("exitCode")), ("part", Some(-1)));
         assert!(late.is_true("timedOut"));
 
+        // A wait longer than the clock can hold still waits, up to the caller's limit.
+        let endless = obj! { "command" => "sleep 0.3; echo end", "timeoutSeconds" => 1e30 };
+        let endless = desktop
+            .call_parked(
+                "execute-command",
+                3,
+                &endless,
+                &witness,
+                Some(Duration::from_secs(20)),
+            )
+            .unwrap();
+        assert!(endless.dumps(false, true).contains(r#""output": "end""#));
+        let worded = obj! { "command" => "echo five", "timeoutSeconds" => " 5 " };
+        assert!(call("execute-command", worded).is_ok());
+        assert_eq!(
+            call("capture-pane", obj! { "lines" => arr![1] })
+                .unwrap_err()
+                .to_string(),
+            "lines must be an integer"
+        );
+
         let state = call("pane-state", obj! {}).unwrap();
         let state = state.get("structuredContent").unwrap();
         assert!(state.is_true("isAlive") && state.int("width") == Some(120));
@@ -894,6 +929,8 @@ mod tests {
             "unsupported parked overflow tmux operation: run-in-repl"
         );
 
+        let unproven = desktop.call_parked("send-keys", 3, &obj! { "keys" => "x" }, &obj! {}, None);
+        assert!(unproven.is_err());
         let refused = || desktop.verify_parked(3).unwrap_err().to_string();
         let expected = "worker moved outside its managed workspace";
         desktop.mark(&worker, "@mios-mcp-owner", "other").unwrap();
