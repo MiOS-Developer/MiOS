@@ -1,20 +1,4 @@
-=== MiOS core image test build, Rust port 1f665f6c1, cloud container. 03:28:29Z ===
-   |
-16 ~ toml.workspace = true
-17 + [lints]
-18 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-16 ~ toml.workspace = true
-17 + [lints]
-   |
-warning: `mios-ssh-ca` (manifest) generated 1 warning
-warning: mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_task`
-  * `bin` target `mios-task`
-warning: missing `[lints]` to inherit `[workspace.lints]`
-  --> mios-task/Cargo.toml
+=== MiOS core image test build, Rust port 1f665f6c1, cloud container. 03:29:59Z ===
    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
 help: to inherit `workspace.lints, add:
    |
@@ -258,6 +242,22 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling mios-edge-status v0.3.0 (/build/tools/native/mios-edge-status)
    Compiling mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
    Compiling postgres v0.19.15
+   Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
+   Compiling mios-ssh-ca v0.3.0 (/build/tools/native/mios-ssh-ca)
+   Compiling mios-wallpaperd v0.3.0 (/build/tools/native/mios-wallpaperd)
+   Compiling mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
+   Compiling mios-flatpaks v0.3.0 (/build/tools/native/mios-flatpaks)
+   Compiling mios-pip-gravity v0.3.0 (/build/tools/native/mios-pip-gravity)
+   Compiling mios-displays v0.3.0 (/build/tools/native/mios-displays)
+   Compiling mios-flatpak v0.3.0 (/build/tools/native/mios-flatpak)
+   Compiling mios-shot v0.3.0 (/build/tools/native/mios-shot)
+   Compiling mios-toml-get v0.3.0 (/build/tools/native/mios-toml-get)
+   Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
+   Compiling mios-browser v0.3.0 (/build/tools/native/mios-browser)
+   Compiling mios-config v0.3.0 (/build/src/mios-rs/mios-config)
+   Compiling mios-probe v0.3.0 (/build/src/mios-rs/mios-probe)
+   Compiling mios-fanctl v0.3.0 (/build/tools/native/mios-fanctl)
+   Compiling miosd v0.3.0 (/build/src/mios-rs/miosd)
 time="2026-12-22T03:27:25Z" level=warning msg="can't raise ambient capability CAP_AUDIT_CONTROL: operation not permitted"
 time="2026-12-22T03:27:25Z" level=warning msg="can't raise ambient capability CAP_AUDIT_READ: operation not permitted"
 time="2026-12-22T03:27:25Z" level=warning msg="can't raise ambient capability CAP_AUDIT_WRITE: operation not permitted"
