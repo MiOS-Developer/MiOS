@@ -208,7 +208,7 @@ pub fn linked_to_miosd(root: &Path, path: &Path) -> bool {
         return false;
     };
     let Ok(row) = regex::Regex::new(&format!(
-        r#"(?:\(\s*|NAME: &str = )"{}"\s*[,;]"#,
+        r#"(?:\(\s*|const \w+: &str = )"{}"\s*[,;]"#,
         regex::escape(name)
     )) else {
         return false;
