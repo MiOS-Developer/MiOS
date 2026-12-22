@@ -275,7 +275,11 @@ fn install(
 /// such as half an emoji: starting over would erase the model's settings.
 fn attached(meta: &str, valid: bool) -> Outcome<Option<String>> {
     let mut meta = match Json::parse(meta) {
-        Ok(Json::Dict(rows)) => rows,
+        // Written back, so a value `Json` would change is refused.
+        Ok(Json::Dict(_)) => match Json::parse_exact(meta)? {
+            Json::Dict(rows) => rows,
+            _ => Vec::new(),
+        },
         Ok(_) => return Err("meta is not an object".into()),
         Err(error) if valid => return Err(format!("meta is unreadable: {error}").into()),
         Err(_) => Vec::new(),
