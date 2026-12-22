@@ -1,4 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:05:51Z ===
+=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:06:36Z ===
    |
 23 ~ toml = { workspace = true }
 24 + [lints]
@@ -292,10 +292,10 @@ help: to clarify your intent to not inherit, add:
 25 + [lints]
    |
 warning: `mios-fanctl` (manifest) generated 2 warnings
-    Checking mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
-    Checking mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
-    Checking mios-ai-config v0.3.0 (/build/tools/native/mios-ai-config)
-    Checking mios-bake-plan v0.3.0 (/build/tools/native/mios-bake-plan)
-    Checking mios-render-quadlets v0.3.0 (/build/tools/native/mios-render-quadlets)
-    Checking mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
-    Checking mios-gen v0.3.0 (/build/tools/native/mios-gen)
+   Compiling mios-resolver v0.3.0 (/build/tools/native/mios-resolver)
+   Compiling mios-unit-gen v0.3.0 (/build/tools/native/mios-unit-gen)
+   Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
+   Compiling mios-ai-config v0.3.0 (/build/tools/native/mios-ai-config)
+   Compiling mios-bake-plan v0.3.0 (/build/tools/native/mios-bake-plan)
+   Compiling mios-render-quadlets v0.3.0 (/build/tools/native/mios-render-quadlets)
+   Compiling mios-gen v0.3.0 (/build/tools/native/mios-gen)
