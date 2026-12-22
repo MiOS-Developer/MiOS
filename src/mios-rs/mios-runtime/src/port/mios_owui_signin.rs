@@ -14,7 +14,7 @@ use std::{
     fmt::Write as _,
     fs,
     io::{self, BufRead, BufReader, Cursor, Error, ErrorKind, Read, Write},
-    net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     os::{
         fd::AsRawFd,
         unix::fs::{DirEntryExt, MetadataExt},
@@ -486,6 +486,8 @@ struct Door {
     portal: String,
     /// Set on the tailnet's listener: the Portal's tailnet listener, which signs people in under this name.
     tailnet_portal: Option<String>,
+    /// Which account and control group hold the caller's end of a connection.
+    owner: fn(SocketAddr, SocketAddr) -> Option<mios_callers::Caller>,
     /// Where the control groups of people's logins are.
     logins: String,
 }
@@ -626,7 +628,7 @@ impl Door {
             return None;
         }
         let (peer, here) = (caller.peer_addr().ok()?, caller.local_addr().ok()?);
-        let (uid, group) = mios_callers::owner(peer, here)?;
+        let (uid, group) = (self.owner)(peer, here)?;
         let email = accounts::read_people_map(&self.cfg.people_map).remove(&i64::from(uid))?;
         (!email.is_empty() && in_own_login(&self.logins, uid, group)).then_some(email)
     }
@@ -904,6 +906,7 @@ fn doors() -> Outcome<[(TcpListener, Arc<Door>); 2]> {
             owui: format!("{loopback}:{}", port("open_webui_app")?),
             portal: format!("{loopback}:{}", port("agent_pipe")?),
             tailnet_portal,
+            owner: mios_callers::owner,
             logins: CGROUPS.into(),
             cfg: cfg.clone(),
         }))
@@ -1064,6 +1067,7 @@ mod tests {
             owui: address.clone(),
             portal: address.clone(),
             tailnet_portal: tailnet.then_some(address),
+            owner: mios_callers::owner,
             logins: folder.path().join("none").to_str().unwrap().into(),
         };
         Bench {
@@ -1206,6 +1210,58 @@ mod tests {
             "401",
             "on the tailnet the kernel names nobody"
         );
+    }
+
+    #[test]
+    fn whom_the_kernel_names_signs_in_only_as_a_known_person() {
+        let mut bench = bench(SECRET, false);
+        let own = bench._folder.path().join("user-1000.slice");
+        // The kernel's answer is given: the socket is in the group whose number the login's folder has.
+        std::os::unix::fs::symlink("/", &own).unwrap();
+        bench.door.logins = bench._folder.path().to_str().unwrap().into();
+        bench.door.owner = |_, _| Some((1000, fs::metadata("/").unwrap().ino()));
+        let people = |bench: &Bench, uid: &str| {
+            let row = json!({ uid: "user@localhost" });
+            fs::write(&bench.door.cfg.people_map, row.to_string()).unwrap();
+        };
+        people(&bench, "1000");
+        let address = "Host: 127.0.0.1:8200\r\nOrigin: http://127.0.0.1:8200\r\n";
+        for answer in [bench.signin(""), bench.ask(SIGNIN, address)] {
+            assert_eq!(status(&answer), "200");
+            let sent = bench.sent();
+            assert_eq!(sent.get(&SECRET.to_lowercase()), Some("user@localhost"));
+        }
+        let page = |headers: &str| {
+            let host = "Host: localhost\r\nAccept: text/html\r\n";
+            let answer = bench.ask("GET / HTTP/1.1", &format!("{host}{headers}"));
+            bench.sent();
+            answer
+        };
+        let first = page("Cookie: mios_portal=good\r\n");
+        let mark = first.split(&format!("{MARK}=")).nth(1).unwrap();
+        let mark = mark.split(';').next().unwrap();
+        let other = page(&format!("Cookie: {MARK}={mark}\r\n"));
+        assert!(
+            other.contains("clear-site-data: \"storage\"\r\n"),
+            "{other}"
+        );
+        let rebound = "Host: evil.example:8200\r\nOrigin: http://evil.example:8200\r\n";
+        assert_eq!(status(&bench.ask(SIGNIN, rebound)), "401");
+        people(&bench, "1005");
+        assert_eq!(status(&bench.signin("")), "401", "no person's account");
+        people(&bench, "1000");
+        bench.door.tailnet_portal = Some("127.0.0.1:1".into());
+        assert_eq!(status(&bench.signin("")), "401", "somebody else's device");
+        bench.door.tailnet_portal = None;
+        // Now the login's folder is another group than the socket's.
+        fs::remove_file(&own).unwrap();
+        fs::create_dir(&own).unwrap();
+        assert_eq!(
+            status(&bench.signin("")),
+            "401",
+            "a service that serves others"
+        );
+        assert!(bench.seen.try_recv().is_err());
     }
 
     #[test]
