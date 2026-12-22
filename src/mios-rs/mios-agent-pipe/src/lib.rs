@@ -7,6 +7,7 @@ pub mod app;
 pub mod argval;
 pub mod ast_diff;
 pub mod auth;
+pub mod cli;
 pub mod context;
 pub mod ctx;
 pub mod db;

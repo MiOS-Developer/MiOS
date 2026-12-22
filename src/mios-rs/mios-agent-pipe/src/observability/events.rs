@@ -27,3 +27,20 @@ pub struct TraceSpan {
     pub duration_ms: f64,
     pub attrs: Map<String, Value>,
 }
+
+/// Python's `round(value, digits)`.
+pub(super) fn round(value: f64, digits: usize) -> f64 {
+    format!("{value:.digits$}").parse().unwrap_or(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::round;
+
+    #[test]
+    fn halves_round_as_in_python() {
+        let rounded = [(0.125, 2), (0.375, 2), (2.0005, 3), (2.675, 2), (1e22, 3)]
+            .map(|(value, digits)| round(value, digits));
+        assert_eq!(rounded, [0.12, 0.38, 2.001, 2.67, 1e22]);
+    }
+}
