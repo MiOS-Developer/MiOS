@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14568 keys.
+Registry total: 14572 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -120,7 +120,7 @@ Registry total: 14568 keys.
 | `hermes` | 4 | `MIOS_HERMES_` |
 | `gpu` | 38 | `MIOS_GPU_` |
 | `sandbox` | 6 | `MIOS_SANDBOX_` |
-| `laws` | 43 | `MIOS_LAWS_` |
+| `laws` | 45 | `MIOS_LAWS_` |
 | `boot_trust` | 13 | `MIOS_BOOT_TRUST_` |
 | `pkg` | 2 | `MIOS_PKG_` |
 | `ttyd` | 15 | `MIOS_TTYD_` |
@@ -144,7 +144,7 @@ Registry total: 14568 keys.
 | `shell_session` | 10 | `MIOS_SHELL_SESSION_` |
 | `powershell` | 8 | `MIOS_POWERSHELL_` |
 | `consensus` | 7 | `MIOS_CONSENSUS_` |
-| `drift` | 101 | `MIOS_DRIFT_` |
+| `drift` | 102 | `MIOS_DRIFT_` |
 | `dispatch` | 117 | `MIOS_DISPATCH_` |
 | `council` | 4 | `MIOS_COUNCIL_` |
 | `web_research` | 12 | `MIOS_WEB_RESEARCH_` |
@@ -192,7 +192,7 @@ Registry total: 14568 keys.
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
 | `desktop` | 1272 | `MIOS_DESKTOP_` |
-| `image` | 31 | `MIOS_IMAGE_` |
+| `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
 | `deployment` | 64 | `MIOS_DEPLOYMENT_` |
