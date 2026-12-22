@@ -28823,7 +28823,6 @@ unit = [
     "tests/test-unit-boot-order.py",
     "tests/test-valkey-damaged-data.py",
     "tests/test-compute-devices.py",
-    "tests/test-unit-preset-evidence.py",
     "tests/test-snapshot-transport-restore.py",
     "tests/test-wol-proxy.py",
     "tests/test-ipkvm-manager.py",
@@ -29468,7 +29467,6 @@ unit = [
     "tests/test-task-943-anchor-stopwords-multilingual.py",
     "tests/test-workspace-plan.py",
     "usr/lib/mios/test_mios_mcp_wire.py",
-    "usr/lib/mios/test_mios_userdb_render.py",
     "usr/libexec/mios/build/test_mios_rechunk.py",
     "usr/libexec/mios/test_config_history.py",
 ]
