@@ -263,7 +263,7 @@ impl Ledger {
         }
         let mut text = String::new();
         file.read_to_string(&mut text)?;
-        let row = Json::parse(&text)?;
+        let row = strict_json(&text)?;
         if row.s("launch_id") != launch_id {
             return blocked("invalid_receipt");
         }

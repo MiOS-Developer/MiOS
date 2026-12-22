@@ -597,7 +597,7 @@ mod tests {
     #[test]
     #[ignore = "started by the other tests"]
     fn probe() {
-        let args = Json::parse(&env("BOOT_ARGS").unwrap()).unwrap();
+        let args = strict_json(&env("BOOT_ARGS").unwrap()).unwrap();
         let args = obj! { "args" => args };
         let words = args.list("args").iter();
         let words: Vec<String> = words.map(|w| w.as_str().unwrap().into()).collect();
@@ -803,7 +803,7 @@ esac
             format!("-c projects.\"{worktree}\".trust_level=\"trusted\" go\n")
         );
         assert_eq!(read("status"), "5\n");
-        let plan = Json::parse(&read("plan")).unwrap();
+        let plan = strict_json(&read("plan")).unwrap();
         let lease = dir.path().join(format!("state/worker-launches/{ID}.lease"));
         let token = plan.at("worker.token").and_then(Json::as_str).unwrap();
         assert_eq!(fs::read_to_string(&lease).unwrap(), token);

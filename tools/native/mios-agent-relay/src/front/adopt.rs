@@ -637,7 +637,7 @@ mod tests {
             std::process::exit(viewer_bootstrap(&ledger, &row, &launch).unwrap());
         }
         set_verified_workspace(Some("workspace_head".into()));
-        let ask = Json::parse(&env("ADOPT_ASK").unwrap()).unwrap();
+        let ask = strict_json(&env("ADOPT_ASK").unwrap()).unwrap();
         let ctx = head_context(false).unwrap();
         let store = ledger(None).unwrap();
         let answers = ask.list("each").iter().map(|args| {
@@ -811,7 +811,7 @@ esac"#;
                 || fs::read_to_string(self.file("out")).ok(),
                 || self.tmux("capture-pane -p -t %0"),
             );
-            let Json::List(answers) = Json::parse(&text).unwrap() else {
+            let Json::List(answers) = strict_json(&text).unwrap() else {
                 panic!("{text}")
             };
             answers

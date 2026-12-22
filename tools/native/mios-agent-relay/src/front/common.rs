@@ -57,6 +57,11 @@ impl From<&str> for Fail {
 pub fn blocked<T>(code: &str) -> Res<T> {
     Err(Fail::Blocked(code.into()))
 }
+/// JSON from another program or a file. Unlike `Json::parse` it refuses NaN and half a surrogate pair, which would
+/// not leave this program as they came in.
+pub fn strict_json(text: &str) -> support::Outcome<Json> {
+    Ok(serde_json::from_str(text)?)
+}
 /// `raise ValueError(text)`
 pub fn fail<T>(text: impl Into<String>) -> Res<T> {
     Err(Fail::Other(text.into()))

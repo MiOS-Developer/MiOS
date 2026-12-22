@@ -81,7 +81,7 @@ fn run(args: &[String]) -> Res<i32> {
             let items = std::io::stdin()
                 .read_to_string(&mut raw)
                 .map_err(Fail::from)
-                .and_then(|_| Ok(Json::parse(&raw)?));
+                .and_then(|_| Ok(strict_json(&raw)?));
             match items {
                 Ok(items) => registry(
                     "handoff",

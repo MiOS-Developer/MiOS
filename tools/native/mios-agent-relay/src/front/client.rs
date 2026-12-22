@@ -350,7 +350,7 @@ impl Wire {
     }
     /// One line from the server; anything that is not JSON-RPC is skipped.
     fn receive(&self, line: &str) {
-        let mut message = match Json::parse(line) {
+        let mut message = match strict_json(line) {
             Ok(message) => message,
             Err(error) => {
                 // An answer that cannot be read still ends its request.
@@ -456,7 +456,7 @@ fn answered(line: &str) -> Option<Json> {
                     (1, "method", Some(_)) => return None,
                     (1, "id", Some(value)) => {
                         let word = value.split([',', '}']).next().unwrap_or_default();
-                        id = Json::parse(word.trim()).ok();
+                        id = strict_json(word.trim()).ok();
                     }
                     _ => {}
                 }
@@ -1061,7 +1061,7 @@ done"#
     #[test]
     fn invalid_rows_and_results_are_refused_and_unknown_members_dropped() {
         let fits = |kind: &str, text: &str| {
-            fit(&Json::parse(text).unwrap(), kind).map(|row| row.compact(false, false))
+            fit(&strict_json(text).unwrap(), kind).map(|row| row.compact(false, false))
         };
         for (kind, text) in [
             ("tool", r#"{"name":"t","inputSchema":{}}"#),
@@ -1126,7 +1126,7 @@ done"#
     #[test]
     fn output_schemas_judge_like_json_schema() {
         let judge = |schema: &str, value: &str| {
-            let (schema, value) = (Json::parse(schema).unwrap(), Json::parse(value).unwrap());
+            let (schema, value) = (strict_json(schema).unwrap(), strict_json(value).unwrap());
             conform(&value, &schema, &schema, 0, &Cell::new(STEPS_MAX)).is_ok()
         };
         for (schema, good, bad) in [

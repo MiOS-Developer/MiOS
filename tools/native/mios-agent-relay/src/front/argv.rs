@@ -710,7 +710,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("brief.md");
         std::fs::write(&path, " BRIEF\r\n").unwrap();
-        let Json::List(rows) = Json::parse(LAUNCHES).unwrap() else {
+        let Json::List(rows) = strict_json(LAUNCHES).unwrap() else {
             panic!("not a list")
         };
         for row in rows {

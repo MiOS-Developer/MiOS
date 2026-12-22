@@ -46,7 +46,7 @@ fn set_mode(path: &Path, mode: u32) -> Res<()> {
     )
 }
 fn json_file(path: &Path) -> Res<Json> {
-    Ok(Json::parse(&near(path, fs::read_to_string(path))?)?)
+    Ok(strict_json(&near(path, fs::read_to_string(path))?)?)
 }
 fn sha256(path: &Path) -> Res<String> {
     let mut hash = Sha256::new();
@@ -1254,7 +1254,7 @@ pub fn resolve_native_agent_executable(cfg_cli: &Json, row: &Json) -> Res<String
         return validate_native_executable(&value.to_string_lossy(), &key, name);
     }
     if let Some(raw) = env("MIOS_AGENT_NATIVE_PATHS") {
-        let map = Json::parse(&raw)
+        let map = strict_json(&raw)
             .map_err(|error| format!("MIOS_AGENT_NATIVE_PATHS must be valid JSON: {error}"))?;
         if !matches!(map, Json::Dict(_)) {
             return fail("MIOS_AGENT_NATIVE_PATHS must be a JSON object");

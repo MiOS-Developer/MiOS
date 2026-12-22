@@ -574,11 +574,11 @@ pub fn decode(text: &str) -> Result<Message, Reject> {
             error: rpc_error(code, message),
         }
     };
-    let row = match Json::parse(text) {
+    let row = match strict_json(text) {
         Ok(row) => row,
         Err(_) => {
             let (text, whole) = repair(text);
-            let row = Json::parse(&text).map(odd_numbers).unwrap_or(Json::Null);
+            let row = strict_json(&text).map(odd_numbers).unwrap_or(Json::Null);
             if !whole || row == Json::Null {
                 return Err(reject(&row, PARSE_ERROR, "Parse error"));
             }
@@ -1351,7 +1351,7 @@ mod tests {
     }
     impl Handler for Sample {
         fn list_tools(&self, _: &Ctx) -> Result<Json, RpcError> {
-            Ok(obj! { "tools" => Json::parse(self.0).unwrap() })
+            Ok(obj! { "tools" => strict_json(self.0).unwrap() })
         }
         fn call_tool(&self, ctx: &Ctx, name: &str, args: Json) -> Result<Json, RpcError> {
             match name {
@@ -1368,7 +1368,7 @@ mod tests {
                     "isError" => args.is_true("e"), "_meta" => obj! { "m" => 1 }, "x" => 2,
                 }),
                 "gate" => {
-                    let schema = Json::parse(r#"{"type":"object","properties":{"approve":{"type":"boolean","title":"Approve","description":"Run gate?"}},"required":["approve"]}"#).unwrap();
+                    let schema = strict_json(r#"{"type":"object","properties":{"approve":{"type":"boolean","title":"Approve","description":"Run gate?"}},"required":["approve"]}"#).unwrap();
                     let asked = ctx
                         .elicit
                         .as_ref()
@@ -1441,14 +1441,14 @@ mod tests {
         fn hear(&mut self) -> String {
             let mut line = String::new();
             self.from.read_line(&mut line).unwrap();
-            Json::parse(&line).unwrap().dumps(true, false)
+            strict_json(&line).unwrap().dumps(true, false)
         }
         #[track_caller]
         fn ask(&mut self, line: &str, expected: &str) {
             self.say(line);
             assert_eq!(
                 self.hear(),
-                Json::parse(expected).unwrap().dumps(true, false),
+                strict_json(expected).unwrap().dumps(true, false),
                 "{line}"
             );
         }

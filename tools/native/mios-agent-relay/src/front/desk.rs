@@ -391,7 +391,7 @@ pub fn workspace_call(action: &str, ui: Option<&Json>, arguments: Json) -> Res<J
     let body = request.dumps(false, true);
     let done = capture_within(relay, body, Duration::from_secs(15))?;
     let stderr = text(&done.stderr);
-    let mut receipt = Json::parse(&text(&done.stdout)).map_err(|error| {
+    let mut receipt = strict_json(&text(&done.stdout)).map_err(|error| {
         Fail::Other(format!(
             "failed to parse workspace response: {error}; stderr: {stderr}"
         ))
@@ -430,7 +430,7 @@ self_start = true
     #[test]
     #[ignore = "started by the other tests with their own environment"]
     fn call() {
-        let ask = Json::parse(&env("DESK_CALL").unwrap()).unwrap();
+        let ask = strict_json(&env("DESK_CALL").unwrap()).unwrap();
         let get = |key| ask.get(key).and_then(Json::as_str);
         let answer = match ask.s("do") {
             "human" => human_tmux_context(get("socket"), get("pane")).map(|c| c.to_json()),
@@ -527,7 +527,7 @@ self_start = true
             let done = capture(cmd, None, Duration::from_secs(30)).unwrap();
             let out = text(&done.stdout);
             let line = out.lines().find_map(|line| line.strip_prefix("ANSWER "));
-            Json::parse(line.unwrap_or_else(|| panic!("{out}{}", text(&done.stderr)))).unwrap()
+            strict_json(line.unwrap_or_else(|| panic!("{out}{}", text(&done.stderr)))).unwrap()
         }
         fn context(&self, socket: &str, pane: &str, vars: &[(&str, &str)]) -> Json {
             self.ask(
@@ -536,7 +536,7 @@ self_start = true
             )
         }
         fn sent(&self) -> Json {
-            Json::parse(&fs::read_to_string(self.file("sent")).unwrap()).unwrap()
+            strict_json(&fs::read_to_string(self.file("sent")).unwrap()).unwrap()
         }
         fn ambient(&self) -> String {
             format!("{},{},0", self.socket, self.pid)

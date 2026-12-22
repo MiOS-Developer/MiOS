@@ -423,7 +423,7 @@ mod tests {
     #[test]
     #[ignore = "started by the other tests"]
     fn probe() {
-        let ask = Json::parse(&env("HEADCTX_ASK").unwrap()).unwrap();
+        let ask = strict_json(&env("HEADCTX_ASK").unwrap()).unwrap();
         let row = ask.get("row").cloned().unwrap_or(Json::Null);
         let answer = match ask.s("do") {
             "ambient" => ambient(),
@@ -577,7 +577,7 @@ mod tests {
                             .map(|(k, v)| (k, v.as_str().unwrap())),
                     )
                     .current_dir(self.path(dir)));
-                return Json::parse(&fs::read_to_string(out).unwrap()).unwrap();
+                return strict_json(&fs::read_to_string(out).unwrap()).unwrap();
             };
             // `from`: the probe runs in that directory while the pane's own process stays in DIR.
             let start = match ask.s("from") {
@@ -596,7 +596,7 @@ mod tests {
                 assert!(Instant::now() < end, "no answer from the pane");
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Json::parse(&fs::read_to_string(out).unwrap()).unwrap()
+            strict_json(&fs::read_to_string(out).unwrap()).unwrap()
         }
     }
 

@@ -365,7 +365,7 @@ fn text_result(text: &str, error: bool) -> Json {
 fn write_text(result: &mut Json, data: &Json, first: bool) {
     let mut blocks = result.list("content").to_vec();
     for block in &mut blocks {
-        if block.s("type") == "text" && (first || Json::parse(block.s("text")).is_ok()) {
+        if block.s("type") == "text" && (first || strict_json(block.s("text")).is_ok()) {
             block.put("text", data.dumps(false, true));
             if first {
                 break;
@@ -1041,7 +1041,7 @@ impl Bridge {
             .list("content")
             .iter()
             .filter(|block| block.s("type") == "text")
-            .find_map(|block| Json::parse(block.s("text")).ok())
+            .find_map(|block| strict_json(block.s("text")).ok())
             .unwrap_or(Json::Null)
     }
 

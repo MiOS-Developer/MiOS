@@ -322,9 +322,9 @@ fn parse(path: &Path, text: &str) -> Res<Json> {
             })
         })
         .ok()?;
-        Json::parse(&text).ok()
+        strict_json(&text).ok()
     };
-    Json::parse(text)
+    strict_json(text)
         .or_else(|error| held().ok_or_else(|| Fail::Other(format!("{}: {error}", path.display()))))
 }
 
@@ -674,8 +674,8 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(
-            Json::parse(&read(home.join(".config/opencode/opencode.json"))).unwrap(),
-            Json::parse(r#"{"mcp":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"enabled":true,"type":"local"},"u":{"type":"local"}},"provider":{"p":{}}}"#).unwrap()
+            strict_json(&read(home.join(".config/opencode/opencode.json"))).unwrap(),
+            strict_json(r#"{"mcp":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"enabled":true,"type":"local"},"u":{"type":"local"}},"provider":{"p":{}}}"#).unwrap()
         );
         assert!(read(home.join(".codex/config.toml"))
             .starts_with("model = \"kept\"\n\n[mcp_servers.mios-control]\n"));
@@ -733,8 +733,8 @@ mod tests {
         );
         run(base, "true", &echo).unwrap();
         assert_eq!(
-            Json::parse(&read(path)).unwrap(),
-            Json::parse(r#"{"mcp":{"servers":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"type":"local"}},"u":{"type":"local"}}}"#).unwrap()
+            strict_json(&read(path)).unwrap(),
+            strict_json(r#"{"mcp":{"servers":{"mios-control":{"command":["/usr/bin/env","/usr/libexec/mios/mios-mcp-server"],"type":"local"}},"u":{"type":"local"}}}"#).unwrap()
         );
     }
 

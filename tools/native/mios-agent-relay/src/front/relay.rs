@@ -335,7 +335,7 @@ fn exchange(cfg: &Json, state: &Path, request: &Json, limit: Duration) -> Res<(b
             Fail::Other(told) => Fail::Other(format!("{binary}: {told}")),
             other => other,
         })?;
-    let reply = Json::parse(std::str::from_utf8(&done.stdout).map_err(|error| error.to_string())?)?;
+    let reply = strict_json(std::str::from_utf8(&done.stdout).map_err(|error| error.to_string())?)?;
     Ok((
         done.code == 0 && reply.get("ok").is_some_and(Json::truthy),
         reply,

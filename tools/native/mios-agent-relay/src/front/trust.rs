@@ -469,7 +469,7 @@ fn read_settings(path: &Path, stop: &Path) -> Res<Json> {
         Fail::Blocked(_) => Err(error),
         _ => blocked("folder_trust_unowned"),
     })?;
-    match raw.map(|raw| Json::parse(&keep_exact(&raw))) {
+    match raw.map(|raw| strict_json(&keep_exact(&raw))) {
         None => Ok(obj! {}),
         Some(Ok(data @ Json::Dict(_))) => Ok(data),
         Some(_) => blocked("folder_trust_unverified"),
@@ -1209,7 +1209,7 @@ mod tests {
         );
         assert_eq!(fs::metadata(&claude).unwrap().mode() & 0o777, 0o600);
         let folders =
-            Json::parse(&fs::read_to_string(home.join(".copilot/config.json")).unwrap()).unwrap();
+            strict_json(&fs::read_to_string(home.join(".copilot/config.json")).unwrap()).unwrap();
         assert_eq!(folders, obj! { "trustedFolders" => arr!["/o", wt] });
         put(
             ".codex/config.toml",

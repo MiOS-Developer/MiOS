@@ -349,7 +349,7 @@ pub fn load_session() -> Json {
 fn load_from(path: &Path, ttl: i64) -> Json {
     let held = fs::read_to_string(path)
         .ok()
-        .and_then(|text| Json::parse(&text).ok())
+        .and_then(|text| strict_json(&text).ok())
         .unwrap_or(Json::Null);
     let last = held.get("updated").and_then(Json::number).unwrap_or(0.0);
     let fresh = now() - last <= ttl as f64;
@@ -424,7 +424,7 @@ fn load_tools(dir: &Path) -> Vec<Json> {
         })
         .collect();
     paths.sort();
-    let read = |path: &PathBuf| Json::parse(&fs::read_to_string(path)?);
+    let read = |path: &PathBuf| strict_json(&fs::read_to_string(path)?);
     paths
         .iter()
         .filter_map(|path| {
@@ -444,7 +444,7 @@ fn load_tools(dir: &Path) -> Vec<Json> {
 fn tool_input(given: &str) -> String {
     match given {
         "" => "{}".into(),
-        _ => match Json::parse(given) {
+        _ => match strict_json(given) {
             // A longer integer than Json holds would round, so the model's own text goes.
             Ok(_) if matches("(?s).*[0-9]{19}.*", given) => given.trim().into(),
             Ok(args) => args.dumps(false, true),
@@ -885,7 +885,7 @@ fn status_error(status: u16, page: &[u8]) -> String {
         _ => "APIStatusError",
     };
     let page = text(page);
-    match (Json::parse(&page), page.trim()) {
+    match (strict_json(&page), page.trim()) {
         (Ok(body), _) => format!(
             "{kind}: Error code: {status} - {}",
             body.dumps(false, false)
@@ -967,7 +967,7 @@ fn read_turn(
             ),
             Err(error) => return Err(error),
         };
-        let chunk = Json::parse(&data).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))?;
+        let chunk = strict_json(&data).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))?;
         if let Some(error) = chunk.get("error").filter(|error| error.truthy()) {
             let said = match error.s("message") {
                 "" => "An error occurred during streaming",
@@ -1132,7 +1132,7 @@ pub fn chat_main(args: &[String]) -> i32 {
             let path = format!("{LIB}/schemas/{}.schema.json", words[1]);
             schema = fs::read_to_string(&path)
                 .ok()
-                .and_then(|text| Json::parse(&text).ok())
+                .and_then(|text| strict_json(&text).ok())
                 .filter(Json::truthy);
             if schema.is_none() {
                 tell(&format!("mios: schema '{}' not found at {path}", words[1]));
@@ -1321,7 +1321,7 @@ mod tests {
                     // This one stays silent until the client gives up.
                     let _ = (&link).read(&mut [0]);
                 }
-                Json::parse(&text(&body)).unwrap()
+                strict_json(&text(&body)).unwrap()
             };
             replies.into_iter().map(one).collect()
         });

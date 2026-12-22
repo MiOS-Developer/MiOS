@@ -50,7 +50,7 @@ fn receipt(path: &Path, now: f64) -> Option<Json> {
     }
     let mut text = String::new();
     file.take(RECEIPT_MAX + 1).read_to_string(&mut text).ok()?;
-    let row = Json::parse(&text).ok()?;
+    let row = strict_json(&text).ok()?;
     let named = |key| matches(r"head-[\w.-]{1,123}", row.s(key));
     if !named("head") || !named("peer") {
         return None;
@@ -279,7 +279,7 @@ fn public_rows(reply: &Json, max_bytes: usize) -> Res<(Json, bool)> {
         _ => {
             let mut blocks = reply.list("content").iter();
             let text = blocks.find(|block| block.s("type") == "text");
-            Json::parse(text.ok_or("no observation text")?.s("text"))?
+            strict_json(text.ok_or("no observation text")?.s("text"))?
         }
     };
     if !matches!(data, Json::Dict(_)) || data.dumps(false, true).len() > max_bytes {
@@ -516,7 +516,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn json(text: &str) -> Json {
-        Json::parse(text).unwrap()
+        strict_json(text).unwrap()
     }
     fn write_receipt(directory: &Path, sampled: i64, peer: &str, rest: &str) -> std::path::PathBuf {
         let digest = Sha256::digest(peer);

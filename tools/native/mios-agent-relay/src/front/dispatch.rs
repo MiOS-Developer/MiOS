@@ -71,7 +71,7 @@ fn pick(row: &Json, keys: &[&str]) -> Json {
 
 fn relay_state(ledger: &Ledger) -> Res<Json> {
     let path = ledger.root.with_file_name("state.json");
-    let state = Json::parse(&std::fs::read_to_string(path)?)?;
+    let state = strict_json(&std::fs::read_to_string(path)?)?;
     match (state.get("agents"), state.get("messages")) {
         (Some(Json::Dict(_)), Some(Json::List(_))) => Ok(state),
         _ => fail("malformed relay state"),
@@ -1064,7 +1064,7 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> Json {
-        Json::parse(text).unwrap()
+        strict_json(text).unwrap()
     }
     fn code<T: std::fmt::Debug>(done: Res<T>) -> String {
         match done {

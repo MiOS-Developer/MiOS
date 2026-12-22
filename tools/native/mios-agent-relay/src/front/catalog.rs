@@ -390,7 +390,7 @@ fn ask(
     )
     .map_err(|error| no_answer(error.as_ref()))?;
     let raw = String::from_utf8_lossy(&reply.body);
-    match Json::parse(&raw) {
+    match strict_json(&raw) {
         Ok(data) => Ok(data),
         Err(_) if reply.status >= 300 => Ok(obj! {
             "success" => false, "error" => format!("HTTP {}: {raw}", reply.status),
@@ -439,7 +439,7 @@ fn save(tools: Vec<Json>) {
     let _ = write(text);
 }
 fn from_disk() -> Option<Tools> {
-    match Json::parse(&std::fs::read_to_string(cache_file()).ok()?) {
+    match strict_json(&std::fs::read_to_string(cache_file()).ok()?) {
         Ok(Json::List(rows)) if !rows.is_empty() => Some(Arc::new(rows)),
         _ => None,
     }
@@ -947,7 +947,7 @@ mod tests {
                 }
                 "call" => {
                     let (name, args) = rest.split_once(' ').unwrap();
-                    handle_tools_call(name, &Json::parse(args).unwrap(), "desktop")
+                    handle_tools_call(name, &strict_json(args).unwrap(), "desktop")
                         .unwrap_or_else(|error| arr![error.code, error.message])
                 }
                 _ => unreachable!("{line}"),
@@ -1052,7 +1052,7 @@ args = ["path", ""]
         assert_eq!(done.code, 0, "{}", text(&done.stderr));
         let out = std::fs::read_to_string(at("out")).unwrap();
         let cache = std::fs::read_to_string(at("cache/tools.json")).unwrap_or_default();
-        (Json::parse(&out).unwrap(), text(&done.stderr), cache)
+        (strict_json(&out).unwrap(), text(&done.stderr), cache)
     }
     fn tools(names: &[&str]) -> (&'static str, u16, String) {
         let rows: Vec<Json> = names

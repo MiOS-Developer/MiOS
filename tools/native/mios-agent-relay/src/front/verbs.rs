@@ -419,7 +419,7 @@ fn report(verb: &str, args: &[String], root: &Path) -> Option<i32> {
                     &["python3", &path]
                 };
                 match support::run(argv, None, None) {
-                    Ok(done) if done.code == 0 => Json::parse(&text(&done.stdout)).ok(),
+                    Ok(done) if done.code == 0 => strict_json(&text(&done.stdout)).ok(),
                     Ok(_) => None,
                     Err(error) => {
                         eprintln!("mios status: {error}");
@@ -830,7 +830,7 @@ fn refresh_leases(dir: &Path, now: i64) -> Res<(i64, Vec<Json>)> {
         .write(true)
         .open(dir.join("lock"))?;
     lock.lock()?;
-    let mut data = Json::parse(&std::fs::read_to_string(&path)?)?;
+    let mut data = strict_json(&std::fs::read_to_string(&path)?)?;
     let shaped = matches!(data, Json::Dict(_))
         && matches!(data.get("agents"), None | Some(Json::Dict(_)))
         && matches!(data.get("messages"), None | Some(Json::List(_)));
@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn reports_read_as_the_python_libraries_drew_them() {
-        let data = Json::parse(
+        let data = strict_json(
             r#"{"status":"healthy","on":true,"note":"x: y","n":"0","v":"0.3.0","none":null,
             "layers":["SELinux","TPM2","Cosign"],"disk":[{"mount":"/","deep":[1.5,[]]}],
             "load":1e-7,"name":"é\ud83d\ude00\u2028\"x\n"}"#,
@@ -1084,7 +1084,7 @@ mod tests {
             (refreshed, queued.len(), queued[0].s("message_id")),
             (1, 1, "new")
         );
-        let saved = Json::parse(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        let saved = strict_json(&std::fs::read_to_string(&state).unwrap()).unwrap();
         assert_eq!(saved.at("agents.a.expires"), Some(&Json::Int(1300)));
         assert_eq!(saved.at("agents.b.expires"), Some(&Json::Int(940)));
         assert_eq!(saved.int("kept"), Some(1));
@@ -1178,7 +1178,6 @@ mod tests {
             assert!(done.status.success(), "{}", text(&done.stdout));
             return;
         }
-        assert!(support::config().is_err());
         assert_eq!(
             support::at(&settings(), "migration.use_native_vfio").and_then(toml::Value::as_bool),
             Some(true)

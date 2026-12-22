@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn a_published_frame_is_reduced_and_replaces_the_last_one() {
-        let frame = Json::parse(
+        let frame = strict_json(
             r#"{"schema":"s","ts":1.5,"agents":[{"agent_id":"a","runtime_pid":3,"source":"/state/x","online":true},{"source":"blade/2/x","kind":null},"junk",{"source":null},{"source":""}],"subagents":null,"panes":[1],"sources":[{"state":"ready","kind":"relay","source":"peer"}]}"#,
         )
         .unwrap();

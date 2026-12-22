@@ -297,7 +297,7 @@ fn rosters(directory: &Path, head: Option<&str>) -> Res<impl Iterator<Item = Res
         if info.is_symlink() || info.uid() != uid() || info.mode() & 0o077 != 0 {
             continue;
         }
-        let record = Json::parse(&fs::read_to_string(entry.path())?)?;
+        let record = strict_json(&fs::read_to_string(entry.path())?)?;
         if !matches!(record, Json::Dict(_)) {
             return fail("malformed peer roster");
         }
@@ -409,7 +409,7 @@ fn read_witness(path: &Path) -> Option<Json> {
     if !info.is_file() || info.uid() != uid() || info.mode() & 0o077 != 0 || info.len() > 1 << 20 {
         return None;
     }
-    Json::parse(&fs::read_to_string(path).ok()?).ok()
+    strict_json(&fs::read_to_string(path).ok()?).ok()
 }
 fn witnesses(
     witness: &Json,
@@ -570,7 +570,7 @@ fn review_request(row: &Json, message: &str) -> Res<Option<(Json, String)>> {
     if message.chars().count() > 1024 {
         return Ok(None);
     }
-    let Ok(value) = Json::parse(message) else {
+    let Ok(value) = strict_json(message) else {
         return Ok(None);
     };
     if value.s("event") != REVIEW_REQUEST_EVENT {
@@ -693,7 +693,7 @@ mod tests {
 
     const REVISION: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     fn json(text: &str) -> Json {
-        Json::parse(text).unwrap()
+        strict_json(text).unwrap()
     }
     fn code<T: std::fmt::Debug>(result: Res<T>) -> String {
         match result.unwrap_err() {

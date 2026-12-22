@@ -99,7 +99,7 @@ fn read_document(path: &Path) -> Res<Option<(Json, String)>> {
         return blocked("fleet_document_too_large");
     }
     let raw = String::from_utf8(raw).map_err(|error| Fail::Other(error.to_string()))?;
-    Ok(Some((Json::parse(&raw)?, sha256(&raw))))
+    Ok(Some((strict_json(&raw)?, sha256(&raw))))
 }
 fn sha256(text: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -471,7 +471,7 @@ fn cost(task: &Json) -> (bool, i64, &str) {
 pub fn fleet_registry_state(root: &Path) -> Res<Json> {
     // The task tool applies overrides, dependency edges, priority and non-epic filtering.
     let next = fleet_task(root, &["next", "--json", "--limit", "5000"])?;
-    let Json::List(eligible) = Json::parse(&next)? else {
+    let Json::List(eligible) = strict_json(&next)? else {
         return fail("the task tool did not answer with a list");
     };
     // It omits completed and claimed records, so receipts are reconciled against the store itself.
@@ -505,7 +505,7 @@ fn task_rows(store: &str, doc: &str) -> Res<Vec<Json>> {
     let mut rows: Vec<Json> = Vec::new();
     let mut by_id: HashMap<String, usize> = HashMap::new();
     for line in store.lines().filter(|line| !line.trim().is_empty()) {
-        let row = Json::parse(line)?;
+        let row = strict_json(line)?;
         let id = word(&row, "id")?.to_owned();
         match by_id.get(&id) {
             Some(&at) => rows[at] = row,
@@ -536,7 +536,7 @@ fn task_rows(store: &str, doc: &str) -> Res<Vec<Json>> {
         if !line.starts_with('{') {
             continue;
         }
-        let mut change = Json::parse(line)?;
+        let mut change = strict_json(line)?;
         let id = change.take("id").ok_or("an override has no id")?;
         let id = id.as_str().unwrap_or_default();
         let at = *by_id
@@ -1001,7 +1001,7 @@ fn retired_receipts(ctx: &Json, receipts: &[Json], relay_dir: &Path) -> BTreeSet
     let listing = ["list-panes", "-a", "-F", "#{@mios-worker-launch-id}"];
     let panes = socket.and_then(|socket| tmux(socket, &listing).ok());
     let state = std::fs::read_to_string(relay_dir.join("state.json")).ok();
-    let state = state.and_then(|text| Json::parse(&text).ok());
+    let state = state.and_then(|text| strict_json(&text).ok());
     let agents = state.as_ref().and_then(|state| state.get("agents"));
     let (Some(panes), Some(Json::Dict(_)), Some(agents)) = (panes, agents, agents) else {
         return BTreeSet::new();
@@ -1182,7 +1182,7 @@ mod tests {
     use std::{fmt, os::unix::fs::PermissionsExt};
 
     fn json(text: &str) -> Json {
-        Json::parse(text).unwrap()
+        strict_json(text).unwrap()
     }
     fn code<T: fmt::Debug>(done: Res<T>) -> String {
         match done {

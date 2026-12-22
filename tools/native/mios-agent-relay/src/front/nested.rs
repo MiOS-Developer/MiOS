@@ -542,7 +542,7 @@ impl Plan {
             .split(breaks)
             .map(str::trim)
             .filter(|line| translate && line.starts_with('{') && line.ends_with('}'))
-            .filter_map(|line| Json::parse(line).ok())
+            .filter_map(|line| strict_json(line).ok())
             .collect();
         if !frames.is_empty() {
             match ext::translate(&obj! { "source" => "auto", "frames" => frames }) {
@@ -822,7 +822,7 @@ mod tests {
         ] }
     }
     fn args(text: &str) -> Json {
-        Json::parse(text).unwrap()
+        strict_json(text).unwrap()
     }
     fn command(text: &str) -> String {
         let plan = plan(&args(text), &cli()).unwrap();

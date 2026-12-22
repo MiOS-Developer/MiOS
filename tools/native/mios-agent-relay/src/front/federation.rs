@@ -317,7 +317,7 @@ impl Member {
         member
     }
     fn read_cache(&self) -> Option<Tools> {
-        let data = Json::parse(&fs::read_to_string(&self.cache_path).ok()?).ok()?;
+        let data = strict_json(&fs::read_to_string(&self.cache_path).ok()?).ok()?;
         if data.s("fingerprint") != self.fingerprint {
             return None;
         }
@@ -821,7 +821,7 @@ pub fn open(http: bool) -> Option<Arc<Federation>> {
 pub fn discover_tailnet_upstreams(port: u16, status_json: Option<&str>) -> Vec<Json> {
     let asked = || output(&["tailscale", "status", "--json"], Duration::from_secs(5)).ok();
     let text = status_json.map(str::to_owned).or_else(asked);
-    let data = text.and_then(|text| Json::parse(&text).ok());
+    let data = text.and_then(|text| strict_json(&text).ok());
     let peers = data.as_ref().and_then(|data| data.get("Peer"));
     let mut found: Vec<Json> = Vec::new();
     for (_, peer) in peers.map(JsonExt::rows).unwrap_or_default() {

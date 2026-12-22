@@ -303,7 +303,7 @@ fn terminal_rows(clis: &Json) -> Res<Vec<Json>> {
     let mut names: Vec<&str> = clis.list("tools").iter().map(|row| row.s("name")).collect();
     names.sort_unstable();
     let names = names.to_json().dumps(false, true);
-    match Json::parse(&TERMINAL_ROWS.replace(r#"["AGENTS"]"#, &names))? {
+    match strict_json(&TERMINAL_ROWS.replace(r#"["AGENTS"]"#, &names))? {
         Json::List(rows) => Ok(rows),
         _ => fail("terminal tool rows are not a list"),
     }

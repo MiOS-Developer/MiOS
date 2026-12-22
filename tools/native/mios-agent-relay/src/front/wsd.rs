@@ -176,7 +176,7 @@ fn time_label(seconds: i64) -> String {
     }
 }
 fn read(path: &Path) -> Res<Json> {
-    Ok(Json::parse(&fs::read_to_string(path)?)?)
+    Ok(strict_json(&fs::read_to_string(path)?)?)
 }
 fn agent<'a>(state: &'a Json, id: &str) -> &'a Json {
     state.get("agents").and_then(|a| a.get(id)).unwrap_or(&NONE)
@@ -335,7 +335,7 @@ fn chat(pid: i64, cwd: &str) -> Res<Option<String>> {
         let id = &name[name.len() - 42..name.len() - 6];
         let mut line = String::new();
         BufReader::new(File::open(&path)?).read_line(&mut line)?;
-        let first = Json::parse(&line)?;
+        let first = strict_json(&line)?;
         let meta = first.get("payload").ok_or("a chat has no payload")?;
         // The approval reviewer keeps a chat open in the same process and
         // directory. It cannot receive workspace messages.
@@ -2170,7 +2170,7 @@ impl Service {
             file => file?,
         };
         for line in BufReader::new(file).lines() {
-            let e = Json::parse(&line?)?;
+            let e = strict_json(&line?)?;
             let (status, at) = (e.s("status"), e.int("at").unwrap_or_default());
             // An answered tool prompt has no recipient.
             let Some(to) = e.get("recipient").and_then(Json::as_str) else {
@@ -2691,7 +2691,7 @@ mod tests {
             .tempdir_in("/tmp")
             .unwrap();
         fs::create_dir(dir.path().join("relay")).unwrap();
-        let service = Service::new(&Json::parse(DATA).unwrap(), dir.path()).unwrap();
+        let service = Service::new(&strict_json(DATA).unwrap(), dir.path()).unwrap();
         (dir, service)
     }
     fn worker(id: &str, pane: &str, kind: &str, task: &str) -> Worker {
@@ -2816,7 +2816,7 @@ mod tests {
     #[test]
     fn a_review_sample_and_its_prompts_match() {
         let (_dir, service) = service();
-        let (data, team) = (Json::parse(RELAY).unwrap(), team());
+        let (data, team) = (strict_json(RELAY).unwrap(), team());
         let [state, rows] = [0, 1].map(|at| match &data {
             Json::List(parts) => parts[at].clone(),
             _ => Json::Null,
@@ -3010,7 +3010,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         }
         fn rows(&self, id: &str) -> Vec<String> {
             let text = fs::read_to_string(self.service.journal()).unwrap_or_default();
-            let rows = text.lines().map(|line| Json::parse(line).unwrap());
+            let rows = text.lines().map(|line| strict_json(line).unwrap());
             rows.filter(|row| row.s("recipient") == id)
                 .map(|row| {
                     format!("{} {}", row.s("status"), row.s("reason"))
@@ -3123,7 +3123,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
         );
         desk.tag("%2", &[("@mios-worker-launch-id", "other")]);
         desk.tag("%3", &[("@mios-worker-launch-id", "L4")]);
-        let rows = Json::parse(
+        let rows = strict_json(
             r#"[[], {"t4": {"id": "t4", "number": 4, "owner": "y", "title": "Task title"}}]"#,
         )
         .unwrap();
@@ -3206,7 +3206,7 @@ d "$@"; while IFS= read -rN1 c; do case $c in $'\n') echo "$b" >> "$4"; b=;; *) 
             ),
         ] {
             assert_ne!(DATA.replace(from, to), DATA);
-            let data = Json::parse(&DATA.replace(from, to)).unwrap();
+            let data = strict_json(&DATA.replace(from, to)).unwrap();
             let refused = Service::new(&data, Path::new("/x")).err().unwrap();
             assert_eq!(refused.to_string(), text);
         }

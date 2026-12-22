@@ -417,7 +417,7 @@ fn claim_and_split(
         fleet::fleet_task(&root, &["claim", task, worker, "--exact"])
     })?;
     let listed = fleet::fleet_task(&root, &["next", "--json", "--limit", "5000"])?;
-    if !claimed(&Json::parse(&listed)?, task, worker) {
+    if !claimed(&strict_json(&listed)?, task, worker) {
         return claim_failed();
     }
     fleet::fleet_locked(|| {
@@ -656,7 +656,7 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
         std::fs::remove_dir_all(&dir).unwrap();
         let answers = answers.unwrap_or_else(|_| panic!("{}{log}", text(&made.stderr)));
         assert!(!kept.is_empty() && !kept.contains(LEASED));
-        let Ok(Json::List(answers)) = Json::parse(&answers) else {
+        let Ok(Json::List(answers)) = strict_json(&answers) else {
             panic!("{log}");
         };
         // The Python launcher's own answers to these calls on this fixture.

@@ -340,7 +340,7 @@ impl<'a> PaneServer<'a> {
         let (events, received) = sync_channel(512);
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines() {
-                let Some(event) = line.ok().and_then(|line| Json::parse(&line).ok()) else {
+                let Some(event) = line.ok().and_then(|line| strict_json(&line).ok()) else {
                     return;
                 };
                 if events.send(event).is_err() {
@@ -491,7 +491,7 @@ impl<'a> PaneServer<'a> {
         }
         must(&result, "content")?;
         let first = result.list("content").first().ok_or("IndexError")?;
-        Json::parse(first.s("text")).map_err(|_| "JSONDecodeError".into())
+        strict_json(first.s("text")).map_err(|_| "JSONDecodeError".into())
     }
 
     fn connect(&mut self) -> Res<()> {
@@ -838,7 +838,7 @@ impl<'a> PaneServer<'a> {
             return Ok(());
         };
         let relay = ledger.root.parent().ok_or("KeyError")?.join("state.json");
-        let relay = Json::parse(&fs::read_to_string(relay)?).map_err(|_| "JSONDecodeError")?;
+        let relay = strict_json(&fs::read_to_string(relay)?).map_err(|_| "JSONDecodeError")?;
         let agents = must(&relay, "agents")?;
         for key in ["head_id", "worker_id"] {
             let agent = must(agents, row.s(key))?;
@@ -1204,7 +1204,7 @@ mod tests {
             let mut told = OpenOptions::new().write(true).open(&pipes[1]).unwrap();
             let mut names = Vec::new();
             for line in asked.lines() {
-                let ask = Json::parse(&line.unwrap()).unwrap();
+                let ask = strict_json(&line.unwrap()).unwrap();
                 let Some(id) = ask.int("id") else { continue };
                 let params = val(&ask, "params");
                 let name = filled(params, "tool").unwrap_or(ask.s("method"));
@@ -1466,7 +1466,7 @@ mod tests {
         assert_eq!(reason(&missing), "FileNotFoundError");
         let denied = Fail::from(std::io::Error::from_raw_os_error(13));
         assert_eq!(reason(&denied), "PermissionError");
-        let json = Fail::from(Json::parse("{\"token\"").unwrap_err());
+        let json = Fail::from(strict_json("{\"token\"").unwrap_err());
         assert_eq!(reason(&json), "JSONDecodeError");
         assert_eq!(reason(&"/home/x is odd".into()), "OSError");
     }

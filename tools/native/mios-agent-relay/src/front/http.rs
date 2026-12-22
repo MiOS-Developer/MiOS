@@ -10,7 +10,9 @@ use super::{
 };
 use crate::obj;
 use mios_runtime::{
-    shared::mios_callers::{self as callers, Caller, Seal, WhileAllowed, RECHECK, WITHOUT},
+    shared::mios_callers::{
+        self as callers, Caller, Refusal, Seal, WhileAllowed, RECHECK, WITHOUT,
+    },
     support::Json,
 };
 use signal_hook::{
@@ -81,12 +83,12 @@ impl Reply {
         self
     }
     /// A refusal by `callers::admit`.
-    fn refused(status: u16) -> Reply {
-        let reply = Reply::json(status, callers::refusal(status));
-        if status == 401 {
-            return reply.with("www-authenticate", "Bearer");
+    fn refused(refusal: Refusal) -> Reply {
+        let reply = Reply::json(refusal.status(), refusal.body());
+        match refusal {
+            Refusal::Account => reply.with("www-authenticate", "Bearer"),
+            _ => reply,
         }
-        reply
     }
 }
 fn rpc_refusal(status: u16, id: &Json, code: i64, message: &str) -> Reply {
@@ -534,7 +536,7 @@ impl<'a> Conn<'a> {
                 }
             }
             if !watch.goes_on() {
-                return Err(Some(Reply::refused(401)));
+                return Err(Some(Reply::refused(Refusal::Account)));
             }
         }
     }
@@ -934,16 +936,16 @@ impl Front {
             more.any(|id| self.seal.open(id, &[&uid.to_string()]).is_none())
         };
         if admitted.is_ok() && caller.is_some_and(foreign) {
-            admitted = Err(404);
+            admitted = Err(Refusal::Session);
         }
         if let Some(line) = lock(&self.lines).open.get_mut(&id) {
             line.new = false;
-            line.admitted = !matches!(admitted, Err(401 | 503));
+            line.admitted = matches!(admitted, Ok(_) | Err(Refusal::Session));
         }
         let (caller, session) = match (caller, admitted) {
             (Some(caller), Ok(session)) => (caller, session),
             (_, refused) => {
-                let reply = Reply::refused(refused.err().unwrap_or(401));
+                let reply = Reply::refused(refused.err().unwrap_or(Refusal::Account));
                 let sent = conn.send(reply, &mut Watch::new(&|| false));
                 // Without an owner the client is gone, and more of its requests would only be looked up in vain.
                 return sent && caller.is_some();
@@ -1270,7 +1272,7 @@ impl Front {
                 if live.is_none() {
                     wire.close();
                 }
-                Reply::refused(401)
+                Reply::refused(Refusal::Account)
             }
             _ => {
                 let message = "Session terminated before the request completed";
@@ -1378,7 +1380,7 @@ impl Front {
         let request = match proto::decode(text) {
             Ok(Message::Request(request)) => request,
             Ok(Message::Notification { .. }) => {
-                if Json::parse(text).is_ok_and(|row| row.has("id")) {
+                if strict_json(text).is_ok_and(|row| row.has("id")) {
                     return unread(&Json::Null);
                 }
                 return match proto::served(version) {
@@ -1424,7 +1426,7 @@ impl Front {
             }
             Err(RecvTimeoutError::Timeout) => {
                 wire.close();
-                Reply::refused(401)
+                Reply::refused(Refusal::Account)
             }
             _ => Reply::text(500, "Internal Server Error"),
         }
@@ -1475,7 +1477,7 @@ impl Front {
 /// Who the Portal says holds this token, for the address of remote control on this machine: Some(None) when it
 /// refuses, None when it gives no usable answer.
 fn ask_portal(settings: &str, authorization: &str) -> Option<Option<Json>> {
-    let settings = Json::parse(&std::fs::read_to_string(settings).ok()?).ok()?;
+    let settings = strict_json(&std::fs::read_to_string(settings).ok()?).ok()?;
     if !settings.get("hosted")?.truthy() {
         return None;
     }
@@ -1495,7 +1497,7 @@ fn ask_portal(settings: &str, authorization: &str) -> Option<Option<Json>> {
     let asked = agent.get(url).header("authorization", authorization);
     let mut answer = asked.call().ok()?;
     let status = answer.status().as_u16();
-    let body = Json::parse(&answer.body_mut().read_to_string().ok()?).ok()?;
+    let body = strict_json(&answer.body_mut().read_to_string().ok()?).ok()?;
     match status {
         200 if body.is_true("signed_in") && body.get("user").is_some_and(Json::truthy) => {
             Some(Some(body))
@@ -2030,7 +2032,7 @@ mod tests {
         let version = (VERSION, "2026-07-28");
         let run = |more: &[(&str, &str)], body: &str| {
             let reply = front.modern(&call(&Method::POST, more), &front.handler, body.as_bytes());
-            let answer = Json::parse(&reply.body).unwrap_or(Json::Null);
+            let answer = strict_json(&reply.body).unwrap_or(Json::Null);
             let code = answer.at("error.code").and_then(Json::number);
             (reply.status, code.map(|code| code as i64))
         };
@@ -2138,8 +2140,8 @@ mod tests {
                 .map(|row| (format!("mcp-param-{}", row.0), row.1.into()));
             let headers = Headers(rows.collect());
             let (schema, arguments) = (
-                Json::parse(schema).unwrap(),
-                Json::parse(arguments).unwrap(),
+                strict_json(schema).unwrap(),
+                strict_json(arguments).unwrap(),
             );
             let refused = mirrored(&schema, &arguments, &headers)
                 .err()
@@ -2155,7 +2157,7 @@ mod tests {
             r#"{"allOf":[{"properties":{"x":{"type":"string","x-mcp-header":"X"}}}]}"#,
             r#"{"properties":{"x":{"type":"string","x-mcp-header":"a b"}}}"#,
         ] {
-            assert!(mirrors(&Json::parse(schema).unwrap()).is_none(), "{schema}");
+            assert!(mirrors(&strict_json(schema).unwrap()).is_none(), "{schema}");
         }
     }
 
