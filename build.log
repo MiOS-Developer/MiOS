@@ -1,66 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:27:39Z ===
-  * `lib` target `mios_ascii_sweep`
-  * `bin` target `mios-ascii-sweep`
-warning: `mios-ascii-sweep` (manifest) generated 1 warning
-warning: /build/tools/native/mios-ssot-lint/Cargo.toml: file `/build/tools/native/mios-ssot-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ssot_lint`
-  * `bin` target `mios-ssot-lint`
-warning: `mios-ssot-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-hardcode-lint/Cargo.toml: file `/build/tools/native/mios-hardcode-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_hardcode_lint`
-  * `bin` target `mios-hardcode-lint`
-warning: `mios-hardcode-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-template-conform/Cargo.toml: file `/build/tools/native/mios-template-conform/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_template_conform`
-  * `bin` target `mios-template-conform`
-warning: `mios-template-conform` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toolchain-pin/Cargo.toml: file `/build/tools/native/mios-toolchain-pin/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toolchain_pin`
-  * `bin` target `mios-toolchain-pin`
-warning: `mios-toolchain-pin` (manifest) generated 1 warning
-warning: /build/tools/native/mios-unit-sandbox-lint/Cargo.toml: file `/build/tools/native/mios-unit-sandbox-lint/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_unit_sandbox_lint`
-  * `bin` target `mios-unit-sandbox-lint`
-warning: `mios-unit-sandbox-lint` (manifest) generated 1 warning
-warning: /build/tools/native/mios-version-check/Cargo.toml: file `/build/tools/native/mios-version-check/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_version_check`
-  * `bin` target `mios-version-check`
-warning: `mios-version-check` (manifest) generated 1 warning
-warning: /build/tools/native/mios-edge-status/Cargo.toml: file `/build/tools/native/mios-edge-status/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_edge_status`
-  * `bin` target `mios-edge-status`
-warning: `mios-edge-status` (manifest) generated 1 warning
-warning: /build/tools/native/mios-comment-lex/Cargo.toml: file `/build/tools/native/mios-comment-lex/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_comment_lex`
-  * `bin` target `mios-comment-lex`
-warning: `mios-comment-lex` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpaks/Cargo.toml: file `/build/tools/native/mios-flatpaks/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpaks`
-  * `bin` target `mios-flatpaks`
-warning: `mios-flatpaks` (manifest) generated 1 warning
-warning: /build/tools/native/mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_size_ceiling`
-  * `bin` target `mios-size-ceiling`
-warning: `mios-size-ceiling` (manifest) generated 1 warning
-warning: /build/tools/native/mios-task/Cargo.toml: file `/build/tools/native/mios-task/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_task`
-  * `bin` target `mios-task`
-warning: `mios-task` (manifest) generated 1 warning
-warning: /build/tools/native/mios-displays/Cargo.toml: file `/build/tools/native/mios-displays/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_displays`
-  * `bin` target `mios-displays`
-warning: `mios-displays` (manifest) generated 1 warning
-warning: /build/tools/native/mios-wallpaperd/Cargo.toml: file `/build/tools/native/mios-wallpaperd/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_wallpaperd`
-  * `bin` target `mios-wallpaperd`
-warning: `mios-wallpaperd` (manifest) generated 1 warning
-warning: /build/tools/native/mios-mcp-runner/Cargo.toml: file `/build/tools/native/mios-mcp-runner/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_mcp_runner`
-  * `bin` target `mios-mcp-runner`
-warning: `mios-mcp-runner` (manifest) generated 1 warning
-warning: /build/tools/native/mios-flatpak/Cargo.toml: file `/build/tools/native/mios-flatpak/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_flatpak`
-  * `bin` target `mios-flatpak`
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:28:24Z ===
 warning: `mios-flatpak` (manifest) generated 1 warning
 warning: /build/tools/native/mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
   * `lib` target `mios_toml_get`
@@ -299,3 +237,65 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling crypto-common v0.1.7
    Compiling parking v2.2.1
    Compiling bytes v1.12.1
+   Compiling parking_lot_core v0.9.12
+   Compiling mio v1.2.2
+   Compiling parking_lot v0.12.5
+   Compiling hybrid-array v0.4.16
+   Compiling subtle v2.6.1
+   Compiling thiserror v2.0.19
+   Compiling block-buffer v0.10.4
+   Compiling slab v0.4.12
+   Compiling cmov v0.5.4
+   Compiling ctutils v0.4.9
+   Compiling digest v0.10.7
+   Compiling num-traits v0.2.19
+   Compiling crossbeam-utils v0.8.22
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.3
+   Compiling futures-io v0.3.34
+   Compiling const-oid v0.10.3
+   Compiling digest v0.11.3
+   Compiling concurrent-queue v2.5.0
+   Compiling cpufeatures v0.3.2
+   Compiling event-listener v5.4.2
+   Compiling unicode-ident v1.0.24
+   Compiling proc-macro2 v1.0.107
+   Compiling event-listener-strategy v0.5.4
+   Compiling futures-lite v2.6.1
+   Compiling socket2 v0.6.5
+   Compiling tinyvec v1.13.3
+   Compiling base64 v0.23.1
+   Compiling either v1.17.0
+   Compiling byteorder v1.5.0
+   Compiling itertools v0.14.0
+   Compiling unicode-normalization v0.1.26
+   Compiling quote v1.0.47
+   Compiling tokio v1.53.1
+   Compiling getrandom v0.3.4
+   Compiling chacha20 v0.10.2
+   Compiling futures-sink v0.3.34
+   Compiling unicode-properties v0.1.5
+   Compiling unicode-bidi v0.3.18
+   Compiling stringprep v0.1.5
+   Compiling chrono v0.4.45
+   Compiling unicode-truncate v2.0.1
+   Compiling rand v0.10.5
+   Compiling wayland-sys v0.31.11
+   Compiling syn v3.0.10
+   Compiling signal-hook v0.3.18
+   Compiling zerocopy v0.8.66
+   Compiling sha2 v0.11.3
+   Compiling md-5 v0.11.0
+   Compiling hmac v0.13.0
+   Compiling kasuari v0.4.13
+   Compiling polling v3.12.0
+   Compiling async-task v4.8.0
+   Compiling siphasher v1.0.5
+   Compiling fallible-iterator v0.2.0
+   Compiling downcast-rs v1.2.1
+   Compiling winnow v1.0.4
+   Compiling zvariant_utils v4.2.0
+   Compiling wayland-backend v0.3.17
+   Compiling postgres-protocol v0.6.13
+   Compiling phf_shared v0.13.1
+   Compiling ratatui-core v0.1.2
