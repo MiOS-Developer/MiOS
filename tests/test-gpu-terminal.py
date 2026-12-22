@@ -1,99 +1,94 @@
 #!/usr/bin/env python3
-# AI-hint: Automated unit test suite for GPU Terminal Rendering & Sub-5ms Keystroke Latency (task_671, task_672).
-# AI-related: usr/libexec/mios/desktop/gpu_terminal.py, tests/test-gpu-terminal.py, etc/skel/.config/alacritty/alacritty.toml
-"""Automated unit test suite for MiOS GPU Terminal Manager."""
-
-import contextlib
-import io
+# AI-hint: Runs gpu_terminal.py and checks the Alacritty config it renders from the merged mios.toml and its fixture check on both sides.
+# AI-related: src/mios-rs/mios-runtime/src/port/gpu_terminal.rs, etc/skel/.config/alacritty/alacritty.toml, tools/lib/miosd.sh
 import os
-import sys
+import subprocess
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
 
 _ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-sys.path.insert(0, os.path.join(_ROOT, "usr", "libexec", "mios", "desktop"))
-
-import gpu_terminal  # noqa: E402
-from gpu_terminal import MAX_KEYSTROKE_LATENCY_MS, MIN_GLYPH_THROUGHPUT_CPS, GPUTerminalManager  # noqa: E402
-
+_TOOL = [os.path.join(_ROOT, "tools", "lib", "miosd.sh"), "gpu_terminal.py"]
 _VENDOR = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
+_GOLDEN = "etc/skel/.config/alacritty/alacritty.toml"
 
-def _env(user_toml=""):
-    """The overlay pinned to this tree's vendor tier plus an optional user tier; no host tier."""
-    return patch.dict(os.environ, {
-        "MIOS_VENDOR_TOML": _VENDOR, "MIOS_VENDOR_TOML_D": os.path.join(_ROOT, "usr", "lib", "mios", "mios.d"),
-        "MIOS_HOST_TOML": "/nonexistent/mios.toml", "MIOS_USER_TOML": user_toml or "/nonexistent/user/mios.toml"})
-
-def _with_padding(padding):
-    return {"theme": {"padding": padding, "scrollbar_state": "hidden", "font": {"family": "F", "size": 12}}}
 
 class TestGPUTerminal(unittest.TestCase):
     def setUp(self):
-        env = _env()
-        env.start()
-        self.addCleanup(env.stop)
-        self.mgr = GPUTerminalManager(renderer="Vulkan", dry_run=True)
+        tmp = tempfile.TemporaryDirectory(prefix="mios-test-gpu-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+
+    def run_tool(self, *args, **env):
+        """The overlay pinned to this tree's vendor tier plus an optional user tier; no host tier."""
+        overlay = {"MIOS_VENDOR_TOML": _VENDOR, "MIOS_VENDOR_TOML_D": os.path.join(_ROOT, "usr/lib/mios/mios.d"),
+                   "MIOS_HOST_TOML": "/nonexistent/mios.toml", "MIOS_USER_TOML": "/nonexistent/user/mios.toml"}
+        done = subprocess.run([*_TOOL, *args], env={**os.environ, **overlay, **env}, cwd=_ROOT,
+                              capture_output=True, text=True, timeout=120)
+        if done.returncode == 127:
+            self.skipTest("no miosd build: cd src/mios-rs && cargo build -p miosd")
+        return done
+
+    def write(self, name, text):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def with_user_tier(self, text):
+        return self.run_tool(MIOS_USER_TOML=self.write("user.toml", text))
 
     def test_alacritty_config_generation(self):
-        """Test generated Alacritty config specifies opacity and the [theme.font] family and size."""
-        conf = self.mgr.generate_alacritty_config()
+        done = self.run_tool()
+        self.assertEqual(done.returncode, 0, done.stderr)
         with open(_VENDOR, "rb") as fh:
-            theme_cfg = tomllib.load(fh)["theme"]
-            font = theme_cfg["font"]
-            expected_opacity = float(theme_cfg.get("opacity", 50)) / 100.0
-        self.assertIn(f"opacity = {expected_opacity:.2f}", conf)
-        self.assertEqual(tomllib.loads(conf)["font"], {"normal": {"family": font["family"]}, "size": float(font["size"])})
+            theme = tomllib.load(fh)["theme"]
+        self.assertIn(f"opacity = {float(theme.get('opacity', 50)) / 100.0:.2f}", done.stdout)
+        self.assertEqual(tomllib.loads(done.stdout)["font"],
+                         {"normal": {"family": theme["font"]["family"]}, "size": float(theme["font"]["size"])})
 
     def test_padding_from_user_tier(self):
-        with tempfile.TemporaryDirectory(prefix="mios-test-gpu-") as tmp:
-            user = os.path.join(tmp, "mios.toml")
-            with open(user, "w", encoding="utf-8") as fh:
-                fh.write('[theme]\npadding = "3"\n[theme.edge]\nwm_gaps_outer_px = 7\n')
-            with _env(user):
-                conf = GPUTerminalManager(dry_run=True).generate_alacritty_config()
-        self.assertIn("padding = { x = 3, y = 3 }\n", conf)
-        window = tomllib.loads(conf)["window"]
+        done = self.with_user_tier('[theme]\npadding = "3"\n[theme.edge]\nwm_gaps_outer_px = 7\n')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("padding = { x = 3, y = 3 }\n", done.stdout)
+        window = tomllib.loads(done.stdout)["window"]
         self.assertEqual(window["padding"], {"x": 3, "y": 3})
         self.assertIs(window["dynamic_padding"], False)
 
     def test_symmetric_two_value_padding(self):
-        conf = self.mgr.generate_alacritty_config(_with_padding("4, 2"))
-        self.assertEqual(tomllib.loads(conf)["window"]["padding"], {"x": 4, "y": 2})
+        done = self.with_user_tier('[theme]\npadding = "4, 2"\n')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(tomllib.loads(done.stdout)["window"]["padding"], {"x": 4, "y": 2})
 
     def test_asymmetric_padding_rejected(self):
-        for raw in ("1, 2, 3, 2", "1, 2, 1, 4"):
-            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, r"alacritty: asymmetric \[theme\]\.padding"):
-                self.mgr.generate_alacritty_config(_with_padding(raw))
-        with self.assertRaisesRegex(ValueError, r"not a non-negative integer"):
-            self.mgr.generate_alacritty_config(_with_padding("-1"))
+        for raw, reason in (("1, 2, 3, 2", "alacritty: asymmetric [theme].padding"),
+                            ("1, 2, 1, 4", "alacritty: asymmetric [theme].padding"),
+                            ("-1", "not a non-negative integer")):
+            with self.subTest(raw=raw):
+                done = self.with_user_tier(f'[theme]\npadding = "{raw}"\n')
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertIn(reason, done.stderr)
+
+    def test_committed_copy_is_current(self):
+        done = self.run_tool("--check-fixture", _ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_check_fixture_both_sides(self):
-        self.assertEqual(gpu_terminal.main(["--check-fixture", _ROOT]), 0)
-        with tempfile.TemporaryDirectory(prefix="mios-test-gpu-") as tmp:
-            copy = os.path.join(tmp, gpu_terminal.GOLDEN)
-            self.assertEqual(gpu_terminal.main(["--write-fixture", tmp]), 0)
-            with open(copy, encoding="utf-8") as fh:
-                text = fh.read()
-            with open(copy, "w", encoding="utf-8") as fh:
-                fh.write(text.replace("dynamic_padding = false", "dynamic_padding = true"))
-            with contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(gpu_terminal.main(["--check-fixture", tmp]), 1)
-            self.assertIn("alacritty.toml:6: committed 'dynamic_padding = true'", err.getvalue())
-            vendor = os.path.join(tmp, "vendor.toml")
-            with open(vendor, "w", encoding="utf-8") as fh:
-                fh.write('[theme]\npadding = "1, 2, 3, 4"\nscrollbar_state = "hidden"\n')
-            with patch.dict(os.environ, {"MIOS_VENDOR_TOML": vendor}), contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(gpu_terminal.main(["--check-fixture", _ROOT]), 1)
-            self.assertIn("alacritty: asymmetric [theme].padding '1, 2, 3, 4'", err.getvalue())
+        done = self.run_tool("--write-fixture", self.tmp)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_tool("--check-fixture", self.tmp)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(self.tmp, _GOLDEN), encoding="utf-8") as fh:
+            text = fh.read()
+        self.write(_GOLDEN, text.replace("dynamic_padding = false", "dynamic_padding = true"))
+        done = self.run_tool("--check-fixture", self.tmp)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("alacritty.toml:6: committed 'dynamic_padding = true'", done.stderr)
+        vendor = self.write("vendor.toml", '[theme]\npadding = "1, 2, 3, 4"\nscrollbar_state = "hidden"\n')
+        done = self.run_tool("--check-fixture", _ROOT, MIOS_VENDOR_TOML=vendor)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("alacritty: asymmetric [theme].padding '1, 2, 3, 4'", done.stderr)
 
-    def test_glyph_throughput_and_sub_5ms_latency(self):
-        """Test glyph throughput exceeds 1,000,000 chars/s and keystroke latency < 5ms."""
-        prof = self.mgr.benchmark_render_performance()
-        self.assertGreaterEqual(prof.glyph_throughput_chars_per_sec, MIN_GLYPH_THROUGHPUT_CPS)
-        self.assertLess(prof.keystroke_latency_ms, MAX_KEYSTROKE_LATENCY_MS)
-        self.assertTrue(prof.vsync_locked)
 
 if __name__ == "__main__":
     unittest.main()

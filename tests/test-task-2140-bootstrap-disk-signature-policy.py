@@ -6,13 +6,13 @@ import os
 import pathlib
 import stat
 import subprocess
-import sys
 import tempfile
 import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PRODUCER = ROOT / "usr/libexec/mios/mios-sigpolicy-firstboot"
+PRODUCER = [str(ROOT / "tools/lib/miosd.sh"), "mios-sigpolicy-firstboot"]
+INSTALLED = ROOT / "usr/libexec/mios/mios-sigpolicy-firstboot"
 UNIT = ROOT / "usr/lib/systemd/system/mios-sigpolicy-firstboot.service"
 SSOT = ROOT / "usr/share/mios/mios.toml"
 
@@ -28,12 +28,14 @@ class Producer(unittest.TestCase):
         stub.write_text(f"#!/bin/sh\necho \"$@\" >> {d}/calls\n"
                         f"[ \"$1\" = status ] && {{ echo '{status}'; exit 0; }}\nexit {bootc_rc}\n")
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-        env = dict(os.environ, MIOS_TOML_ROOT=str(d), MIOS_RESOLVER_NATIVE="0",
+        env = dict(os.environ, MIOS_TOML_ROOT=str(d),
                    MIOS_VENDOR_TOML=str(d / "usr/share/mios/mios.toml"), MIOS_VENDOR_TOML_D=str(d / "none.d"),
                    MIOS_HOST_TOML=str(d / "none-host.toml"), MIOS_USER_TOML=str(d / "none-user.toml"),
                    MIOS_SIGPOLICY_BOOTC=str(stub),
                    MIOS_SIGPOLICY_STATE_DIR=str(d / "state"))
-        r = subprocess.run([sys.executable, str(PRODUCER)], env=env, capture_output=True, text=True)
+        r = subprocess.run(PRODUCER, env=env, capture_output=True, text=True)
+        if r.returncode == 127:
+            self.skipTest("no miosd build: cd src/mios-rs && cargo build -p miosd")
         calls = (d / "calls").read_text() if (d / "calls").exists() else ""
         sentinel = (d / "state/.sigpolicy-enforce-firstboot-done").exists()
         return r, calls, sentinel
@@ -82,7 +84,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("ExecStart=/usr/libexec/mios/mios-sigpolicy-firstboot", u)
         self.assertIn("ConditionPathExists=!/var/lib/mios/.sigpolicy-enforce-firstboot-done", u)
         self.assertIn("Type=oneshot", u)
-        self.assertTrue(os.access(PRODUCER, os.X_OK))
+        self.assertEqual((INSTALLED.parent / os.readlink(INSTALLED)).resolve(), ROOT / "usr/bin/miosd")
 
     def test_preset_enables_unit(self):
         p = (ROOT / "usr/lib/systemd/system-preset/90-mios.preset").read_text()

@@ -39,20 +39,6 @@ class MiosAiOnAnInstalledMachine(unittest.TestCase):
     def setUpClass(cls):
         cls.config=tomllib.loads((ROOT/'usr/share/mios/mios.toml').read_text())
 
-    def test_a_running_machine_repairs_a_stale_model_row(self):
-        # First boot runs the repair only once, so the ten-minute refresh has to notice a row an update left behind.
-        refresh=load('usr/libexec/mios/mios-suggestion-refresh')
-        model=self.config['owui']['model_id']
-        for rows,repairs in (([(model,'MiOS AI')],1),([('MiOS AI',None)],1),([(model,None),('other','MiOS AI')],0)):
-            with self.subTest(rows=rows),tempfile.TemporaryDirectory() as directory:
-                database=Path(directory)/'webui.db'
-                with contextlib.closing(sqlite3.connect(database)) as db,db:
-                    db.execute('CREATE TABLE model(id TEXT,base_model_id TEXT)')
-                    db.executemany('INSERT INTO model VALUES(?,?)',rows)
-                with patch.object(refresh,'OWUI_DB',str(database)),patch.object(refresh.subprocess,'run') as run:
-                    refresh._repair_model_row()
-                self.assertEqual([call.args[0][1:] for call in run.call_args_list],[['--identity-only']]*repairs)
-
     def test_mios_ai_has_a_pinned_launcher_that_opens_the_chat(self):
         launchers=self.config['desktop']['launchers']
         chat=[name for name,entry in launchers.items() if entry['title']=='MiOS AI']

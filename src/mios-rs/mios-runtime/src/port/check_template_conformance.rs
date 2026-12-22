@@ -91,6 +91,13 @@ fn check(args: &[String]) -> Outcome<i32> {
     let home = home.as_str();
     let cli = parse(args, home);
     let root = Path::new(&cli.root);
+    // Off an installed MiOS the checkout being checked supplies its own templates.
+    let ssot = |home: &str| Path::new(home).join("usr/share/mios/mios.toml").is_file();
+    let home = if env("MIOS_THEME_ROOT").is_empty() && !ssot(home) && ssot(&cli.root) {
+        cli.root.as_str()
+    } else {
+        home
+    };
     if root.join("usr/share/mios/mios.toml").is_file() {
         if let Some(native) = native_checker(Path::new(home)) {
             let error = Command::new(&native)
