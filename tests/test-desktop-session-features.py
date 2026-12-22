@@ -281,7 +281,18 @@ beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
         # The dock's keyboard is the glass VirtualKeyboard; the Stevia keyboard is no longer started next to it.
         self.assertNotIn('"dock", "osk"', dock)
         self.assertNotIn("sm.puri.OSK0", dock)
-        self.assertIn("oskShown: root.oskWanted && !dock.keyboardHeight", dock)
+        self.assertIn("oskShown: dock.toggleKeyboardShown", dock)
+        self.assertIn("toggleKeyboardShown: root.oskWanted && !keyboardHeight", dock)
+        # An open keyboard (text-field or toggle) adds its height to the expanded dock, capped below the top bar, and the
+        # panel ends above the keyboard's visible part, never at the keyboard item (it keeps its height after closing).
+        self.assertIn("expandedTarget: Math.min(expandedHeight + keyboardReveal + (toggleKeyboardShown ? DockConfig.oskHeight : 0)", dock)
+        self.assertIn("Math.max(0, expandedTarget - compactVisualHeight) * drawerProgress", dock)
+        self.assertNotIn("anchors.bottom: mobileKeys.top", dock)
+        self.assertIn("anchors.bottomMargin: dock.keyboardReveal", dock)
+        # On a short output the window previews give way first, so the tabs stay above the keyboard.
+        ex = (base / "DockExpanded.qml").read_text()
+        self.assertIn("visible: ex.windows.length > 0 && ex.previewRoom >= DockConfig.previewHeight / 2", ex)
+        self.assertIn("height: visible ? Math.min(DockConfig.previewHeight, ex.previewRoom) : 0", ex)
 
     def test_keys_name_the_active_window(self):
         """The dock around the keyboard takes the keyboard focus, and a key sent to no window goes to the focused surface."""
