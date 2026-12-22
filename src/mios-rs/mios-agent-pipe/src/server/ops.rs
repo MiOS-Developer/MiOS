@@ -8,7 +8,7 @@ use crate::{
     events::AgentEventHub,
     federation::{a2a, a2a_client::A2aPeers},
     http,
-    kernel::config::{cfg_bool, cfg_num, env_str, is_on, toml_section, Config},
+    kernel::config::{cfg_bool, cfg_num, env_str, toml_section, Config},
     manifest_rag::{self, ManifestRag, Tuning},
     observability::{drift_monitor, session_events},
     psi::{self, PsiSampler},
@@ -153,13 +153,15 @@ async fn ceph_json(app: &App, args: &[&str]) -> Result<Option<Value>, String> {
     if !done.status.success() {
         return Ok(None);
     }
-    let answer: Value = serde_json::from_str(&String::from_utf8_lossy(&done.stdout))
+    let answer = py::loads(&String::from_utf8_lossy(&done.stdout))
         .map_err(|e| format!("ceph did not print JSON: {e}"))?;
     Ok(Some(answer).filter(|answer| !answer.is_null()))
 }
 
 fn cephfs_enabled(app: &App) -> bool {
-    is_on(&env_str(app, "MIOS_STORAGE_CEPHFS_ENABLE", "false"))
+    // Untrimmed, unlike `is_on`: the sandbox reads it the same way.
+    let set = env_str(app, "MIOS_STORAGE_CEPHFS_ENABLE", "false").to_lowercase();
+    matches!(set.as_str(), "1" | "true" | "yes" | "on")
 }
 
 async fn cephfs_users(State(app): State<Arc<App>>) -> Response {

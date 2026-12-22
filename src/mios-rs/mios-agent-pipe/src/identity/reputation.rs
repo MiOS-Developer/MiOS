@@ -5,10 +5,7 @@ use crate::{
     py,
 };
 use serde_json::{json, Map, Value};
-use std::{
-    collections::BTreeMap,
-    sync::{Mutex, MutexGuard, PoisonError},
-};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Counts {
@@ -35,7 +32,18 @@ impl Counts {
 /// server.py's `_A2A_REPUTATION`: `app.part::<PeerReputation>()`.
 #[derive(Default)]
 pub struct PeerReputation {
-    stats: Mutex<BTreeMap<String, Counts>>,
+    /// In the order the peers were first met; there are only a few.
+    stats: Mutex<Vec<(String, Counts)>>,
+}
+
+/// The counts of `peer`, new ones when it has none.
+fn counts_of<'a>(stats: &'a mut Vec<(String, Counts)>, peer: &str) -> &'a mut Counts {
+    let at = stats.iter().position(|(known, _)| known == peer);
+    let at = at.unwrap_or_else(|| {
+        stats.push((peer.to_owned(), Counts::default()));
+        stats.len() - 1
+    });
+    &mut stats[at].1
 }
 
 impl Part for PeerReputation {
@@ -45,7 +53,7 @@ impl Part for PeerReputation {
 }
 
 impl PeerReputation {
-    fn stats(&self) -> MutexGuard<'_, BTreeMap<String, Counts>> {
+    fn stats(&self) -> MutexGuard<'_, Vec<(String, Counts)>> {
         self.stats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -54,7 +62,7 @@ impl PeerReputation {
             return;
         }
         let mut stats = self.stats();
-        let counts = stats.entry(peer_id.to_owned()).or_default();
+        let counts = counts_of(&mut stats, peer_id);
         if ok {
             counts.ok += 1;
             counts.streak_bad = 0;
@@ -66,7 +74,9 @@ impl PeerReputation {
 
     /// 0 to 1; 0.5 without history.
     pub fn score(&self, peer_id: &str) -> f64 {
-        self.stats().get(peer_id).map_or(NEUTRAL, Counts::score)
+        let stats = self.stats();
+        let known = stats.iter().find(|(peer, _)| peer == peer_id);
+        known.map_or(NEUTRAL, |(_, counts)| counts.score())
     }
 
     /// Best first; equal scores keep their order.
@@ -98,7 +108,9 @@ impl PeerReputation {
 
     /// `{peer_id, ok, bad, streak_bad}` rows, sorted by peer.
     pub fn rows(&self) -> Vec<Value> {
-        self.stats()
+        let mut stats = self.stats().clone();
+        stats.sort_by(|a, b| a.0.cmp(&b.0));
+        stats
             .iter()
             .map(|(peer, counts)| {
                 json!({
@@ -126,7 +138,11 @@ impl PeerReputation {
             };
             (!peer.is_empty()).then_some((peer, counts))
         };
-        *self.stats() = rows.iter().filter_map(read).collect();
+        let mut stats = Vec::new();
+        for (peer, counts) in rows.iter().filter_map(read) {
+            *counts_of(&mut stats, &peer) = counts;
+        }
+        *self.stats() = stats;
     }
 }
 
@@ -154,6 +170,14 @@ mod tests {
                 "one": {"ok": 0, "bad": 1, "streak_bad": 1, "score": 0.183},
             })
         );
+        let met: Vec<_> = peers
+            .snapshot()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(met, ["p1", "bad", "one"]);
         let ids = ["bad", "new", "one", "p1", "new2"].map(String::from);
         assert_eq!(peers.rank(&ids), ["p1", "new", "new2", "one", "bad"]);
         peers.record("p1", true);

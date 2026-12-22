@@ -1,5 +1,6 @@
 // AI-hint: Reads the JSON object out of a small model's answer, repairing the usual mistakes (comments, trailing commas, missing brackets).
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/jsonsalvage.py
+use crate::py;
 use regex::{Captures, Regex};
 use serde_json::{map::Entry, Map, Value};
 use std::{borrow::Cow, sync::LazyLock};
@@ -63,7 +64,7 @@ fn paired(text: &str) -> Cow<'_, str> {
 }
 
 fn object(text: &str) -> Option<Map<String, Value>> {
-    serde_json::from_str(text).ok()
+    serde_json::from_str(&py::whole_zeros(text)).ok()
 }
 
 /// `text` with its brackets closed: the lists first, then the objects.

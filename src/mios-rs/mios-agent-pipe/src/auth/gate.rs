@@ -592,6 +592,10 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
             false => respond(status, headers, mios_callers::refusal(status)),
         }
     };
+    // The gates that ask what a program of this machine may do see no websocket.
+    if websocket && scope.as_ref().is_some_and(|scope| scope.is_unix_socket) {
+        return refused(403);
+    }
     const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");
     let sealed = header_text(&conn.headers, SESSION.as_str());
     let scope = scope.unwrap_or_default();
