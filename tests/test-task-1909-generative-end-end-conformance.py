@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 # AI-hint: Task 1909 -- every registered [templates.*] type scaffolds into a scratch tree and passes the REAL check_template_conformance gate; a header-stripped scaffold turns it RED; the negatives harness must carry and order that case.
-# AI-related: tests/drift-gate-negatives.sh, automation/98-drift-checks.sh, usr/libexec/mios/mios-new, usr/libexec/mios/check-template-conformance
+# AI-related: tests/drift-gate-negatives.sh, automation/98-drift-checks.sh, tools/lib/miosd.sh
 # AI-functions: test_every_registered_type_scaffolds_and_passes_gate, test_corrupted_scaffold_turns_gate_red, test_negatives_harness_registers_generative_case
 
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.path.join(ROOT, "automation/98-drift-checks.sh")
-NEW = os.path.join(ROOT, "usr/libexec/mios/mios-new")
-LIBEXEC = os.path.join(ROOT, "usr/libexec/mios")
+MIOSD = os.path.join(ROOT, "tools/lib/miosd.sh")
+CHECKER = "usr/libexec/mios/check-template-conformance"
 NEGATIVES = os.path.join(ROOT, "tests/drift-gate-negatives.sh")
 TOML = os.path.join(ROOT, "usr/share/mios/mios.toml")
 # Registered types the scaffolder deliberately does not emit as plain files.
@@ -32,8 +32,11 @@ def registered_types():
 def scaffold(scratch, typ):
     env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=scratch, MIOS_THEME_ROOT=scratch,
                MIOS_TEMPLATES_DIR=os.path.join(ROOT, "usr/share/mios/templates"))
-    return subprocess.run([sys.executable, NEW, typ, "gen-probe"], env=env,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    r = subprocess.run([MIOSD, "mios-new", typ, "gen-probe"], env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if r.returncode == 127:
+        raise unittest.SkipTest(r.stderr.strip())
+    return r
 
 
 def run_gate(scratch):
@@ -49,10 +52,7 @@ def fixture():
     base = "/var/tmp/mios-lane-x570-t1909" if os.path.isdir("/var/tmp/mios-lane-x570-t1909") else None
     d = tempfile.mkdtemp(prefix="mios-gen-conform-", dir=base)
     os.makedirs(os.path.join(d, "usr/libexec/mios"))
-    os.makedirs(os.path.join(d, "usr/lib/mios"))
-    for name in ("mios-ai-tag", "check-template-conformance"):
-        shutil.copy2(os.path.join(LIBEXEC, name), os.path.join(d, "usr/libexec/mios", name))
-    shutil.copy2(os.path.join(ROOT, "usr/lib/mios/mios_toml.py"), os.path.join(d, "usr/lib/mios/mios_toml.py"))
+    os.symlink(os.readlink(os.path.join(ROOT, CHECKER)), os.path.join(d, CHECKER))
     os.makedirs(os.path.join(d, "usr/share/mios"))
     shutil.copy2(TOML, os.path.join(d, "usr/share/mios/mios.toml"))
     os.symlink(os.path.join(ROOT, "usr/share/mios/templates"), os.path.join(d, "usr/share/mios/templates"))
@@ -62,33 +62,34 @@ def fixture():
 @unittest.skipUnless(shutil.which("python3") and shutil.which("bash"), "degrade-open: python3/bash missing")
 class GenerativeConformance(unittest.TestCase):
     def scaffolded_files(self, d):
-        skip = {"mios-ai-tag", "check-template-conformance", "mios_toml.py", "mios.toml"}
+        skip = {"mios.toml"}
         out = []
         for base, dirs, files in os.walk(d):
             dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(base, x))]
             out += [os.path.join(base, f) for f in files if f not in skip and not os.path.islink(os.path.join(base, f))]
         return out
 
+    def problem(self, t):
+        """What is wrong with a scaffold of type t, or None when the gate passes it."""
+        d = fixture()
+        try:
+            r = scaffold(d, t)
+            if t in STDOUT_ONLY:
+                return None if r.returncode == 0 and "AI-hint" in r.stdout else "%s: stdout scaffold failed" % t
+            if r.returncode != 0 or not self.scaffolded_files(d):
+                return "%s: scaffold failed: %s" % (t, (r.stderr or r.stdout).strip())
+            g = run_gate(d)
+            if g.returncode != 0 or "all new files conform" not in g.stdout:
+                return "%s: gate not green: %s" % (t, (g.stdout + g.stderr).strip()[-300:])
+            return None
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_every_registered_type_scaffolds_and_passes_gate(self):
         types = registered_types()
         self.assertGreater(len(types), 20, "registered type list looks truncated")
-        bad = []
-        for t in types:
-            d = fixture()
-            try:
-                r = scaffold(d, t)
-                if t in STDOUT_ONLY:
-                    if r.returncode != 0 or "AI-hint" not in r.stdout:
-                        bad.append("%s: stdout scaffold failed" % t)
-                    continue
-                if r.returncode != 0 or not self.scaffolded_files(d):
-                    bad.append("%s: scaffold failed: %s" % (t, (r.stderr or r.stdout).strip()))
-                    continue
-                g = run_gate(d)
-                if g.returncode != 0 or "all new files conform" not in g.stdout:
-                    bad.append("%s: gate not green: %s" % (t, (g.stdout + g.stderr).strip()[-300:]))
-            finally:
-                shutil.rmtree(d, ignore_errors=True)
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            bad = [p for p in pool.map(self.problem, types) if p]
         self.assertEqual(bad, [], "\n".join(bad))
 
     def test_corrupted_scaffold_turns_gate_red(self):

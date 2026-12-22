@@ -1896,13 +1896,14 @@ check_template_conformance() {
         return 0
     fi
     local tool="$ROOT/usr/libexec/mios/check-template-conformance"
-    if [[ ! -L "$tool" ]]; then
+    # In a checkout the tool is a link whose target exists only once installed.
+    if [[ ! -e "$tool" && ! -L "$tool" ]]; then
         _violation "check-template-conformance not found -- a tracked deliverable is missing, so this check cannot run"
         return 1
     fi
     local errors strict=0
     _template_conformance_is_strict && strict=1
-    if ! errors=$(MIOS_STRICT="$strict" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" "$ROOT/tools/lib/miosd.sh" check-template-conformance --root "$ROOT" 2>&1); then
+    if ! errors=$(MIOS_STRICT="$strict" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" "$_self_dir/../tools/lib/miosd.sh" check-template-conformance --root "$ROOT" 2>&1); then
         printf '%s\n' "$errors" >&2
         _violation "template conformance check failed -- new/modified files must follow their templates"
     elif [[ "$errors" == *"Warning: mios-ai-tag"* ]]; then

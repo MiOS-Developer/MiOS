@@ -688,6 +688,37 @@ mod tests {
     }
 
     #[test]
+    fn shipped_globs_drop_vendored_and_generated_files_only() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: Value = fs::read_to_string(shipped).unwrap().parse().unwrap();
+        let set = exclusions(&shipped).unwrap();
+        for path in [
+            "usr/share/mios/x/node_modules/a/package.json",
+            "tools/native/target/debug/a.json",
+            "tools/web/dist/app.ts",
+            "src/vendor/lib/x.toml",
+            "usr/lib/__pycache__/a.json",
+        ] {
+            assert!(set.is_match(path), "{path}");
+        }
+        for path in [
+            "usr/share/mios/x.json",
+            "tools/native/mios-gen/src/a.toml",
+            "tools/targets/a.json",
+            "tools/vendorish/a.json",
+            "dist",
+        ] {
+            assert!(!set.is_match(path), "{path}");
+        }
+        assert!(exclusions(&Value::Table(Default::default()))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn globs_and_hints_read_as_in_python() {
         let globs = "[template_exclude]\nglobs = ['target/', 'tools/*/tests/*/*']";
         let set = exclusions(&globs.parse().unwrap()).unwrap();
@@ -700,6 +731,10 @@ mod tests {
             ("tools/x/tests/a.sh", false),
         ] {
             assert_eq!(set.is_match(path), want, "{path}");
+        }
+        for bad in ["'target/'", "[3]"] {
+            let config = format!("[template_exclude]\nglobs = {bad}");
+            assert!(exclusions(&config.parse().unwrap()).is_err(), "{bad}");
         }
         let nested = exclusions(&"[template_exclude]\nglobs = ['a/b/']".parse().unwrap()).unwrap();
         assert!(!nested.is_match("a/b/c.sh"));
