@@ -3052,6 +3052,7 @@ dependencies = [
  "base64 0.22.1",
  "bcrypt",
  "chrono",
+ "ed25519-dalek",
  "hmac 0.12.1",
  "libc",
  "mios-resolver",
