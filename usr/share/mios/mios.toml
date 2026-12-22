@@ -23400,7 +23400,8 @@ RestartSec = "10s"
 [containers.mios-k3s.Unit]
 StartLimitIntervalSec = "900"
 StartLimitBurst = "5"
-After = "network-online.target mios-webtools-firstboot.service mios-k3s-cluster-config.service"
+# The control plane needs its cluster config, not optional web-tools image builds.
+After = "network-online.target mios-k3s-cluster-config.service"
 # [k3s.cluster].role = "agent" runs k3s-agent.service instead; the marker is written by
 # mios-k3s-cluster-config.service, ordered before this so the condition sees this boot's role.
 ConditionMemory = ">=8G"
