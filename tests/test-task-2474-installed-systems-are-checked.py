@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Task 2474: install-provenance record from media and verify against running image."""
-import json, os, subprocess, sys, tarfile, tempfile, tomllib, unittest
+import json, os, subprocess, tarfile, tempfile, tomllib, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TOOL = ROOT / "usr/libexec/mios/mios-install-provenance"
+MIOSD = ROOT / "tools/lib/miosd.sh"
 
 
 class T(unittest.TestCase):
@@ -27,7 +27,11 @@ class T(unittest.TestCase):
     def run_tool(self, *a, bootc="/nonexistent"):
         env = dict(os.environ, MIOS_INSTALL_PROVENANCE_RECORD=str(self.rec),
                    MIOS_INSTALL_PROVENANCE_BOOTC=bootc)
-        return subprocess.run([sys.executable, str(TOOL), *a], env=env, capture_output=True, text=True)
+        r = subprocess.run(["bash", str(MIOSD), "mios-install-provenance", *a], env=env,
+                           capture_output=True, text=True)
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())
+        return r
 
     def test_match(self):
         d = self.run_tool("record", str(self.media)).stdout.strip()

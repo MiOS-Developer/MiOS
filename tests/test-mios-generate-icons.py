@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Proves the icon emitter consumes mios-sync-theme's shared palette projection, preserves the old SVG golden, and honors a layered accent override offline.
-# AI-related: usr/libexec/mios/mios-generate-icons, usr/libexec/mios/mios-sync-theme, usr/lib/mios/mios_toml.py, tests/golden/mios-generate-icons.json
+# AI-related: src/mios-rs/mios-runtime/src/port/mios_generate_icons.rs, tools/lib/miosd.sh, usr/libexec/mios/mios-sync-theme, usr/lib/mios/mios_toml.py, tests/golden/mios-generate-icons.json
 import hashlib
 import json
 import os
@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SYNC_THEME = ROOT / "usr/libexec/mios/mios-sync-theme"
-GENERATE_ICONS = ROOT / "usr/libexec/mios/mios-generate-icons"
+MIOSD = ROOT / "tools/lib/miosd.sh"
 GOLDEN = ROOT / "tests/golden/mios-generate-icons.json"
 VENDOR = ROOT / "usr/share/mios/mios.toml"
 
@@ -54,6 +54,16 @@ class GenerateIconsPaletteTests(unittest.TestCase):
             "MIOS_RESOLVER_NATIVE": "0",
             "MIOS_GEN": "/usr/bin/true",
         }
+        for name in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR"):
+            if name in os.environ:
+                self.env[name] = os.environ[name]
+
+    def generate_icons(self, env):
+        result = subprocess.run(["bash", str(MIOSD), "mios-generate-icons"], env=env,
+                                capture_output=True, text=True, check=False)
+        if result.returncode == 127:
+            self.skipTest(result.stderr.strip())
+        return result
 
     def generate(self, host_text=""):
         self.run_index += 1
@@ -72,10 +82,7 @@ class GenerateIconsPaletteTests(unittest.TestCase):
         self.assertTrue(theme_json.is_file(), projected.stdout + projected.stderr)
         icon_env = dict(self.env, MIOS_THEME_JSON=str(theme_json), MIOS_ICON_DIR=str(icon_dir),
                         MIOS_TOML=str(VENDOR))
-        emitted = subprocess.run(
-            [sys.executable, str(GENERATE_ICONS)], env=icon_env,
-            capture_output=True, text=True, check=False,
-        )
+        emitted = self.generate_icons(icon_env)
         self.assertEqual(0, emitted.returncode, emitted.stdout + emitted.stderr)
         self.assertTrue(icon_dir.is_relative_to(self.root))
         self.assertTrue(icon_dir.is_dir())
@@ -113,8 +120,7 @@ class GenerateIconsPaletteTests(unittest.TestCase):
         output = self.root / "synthetic-icons"
         env = dict(self.env, MIOS_THEME_JSON=str(theme_json), MIOS_ICON_DIR=str(output),
                    MIOS_TOML=str(VENDOR))
-        result = subprocess.run([sys.executable, str(GENERATE_ICONS)], env=env,
-                                capture_output=True, text=True, check=False)
+        result = self.generate_icons(env)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         svg = (output / "apps/scalable/mios-auditor.svg").read_text(encoding="utf-8")
         self.assertIn('stroke="#C248A6"', svg)
@@ -125,8 +131,7 @@ class GenerateIconsPaletteTests(unittest.TestCase):
         output = self.root / "must-not-be-created"
         env = dict(self.env, MIOS_THEME_JSON=str(self.root / "missing-theme.json"),
                    MIOS_ICON_DIR=str(output), MIOS_TOML=str(VENDOR))
-        result = subprocess.run([sys.executable, str(GENERATE_ICONS)], env=env,
-                                capture_output=True, text=True, check=False)
+        result = self.generate_icons(env)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("cannot load resolved palette", result.stderr)
         self.assertFalse(output.exists())

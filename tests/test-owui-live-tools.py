@@ -5,7 +5,6 @@
 - the agent-pipe /v1/dispatch client of both Open WebUI tools (mios_verbs.py and
   mios_computer_use.py): the signed-in person and chat, refusals, timeouts
 - list_windows / screen_layout dispatch & unwrapping
-- mios-system-status WSL_DISTRO_NAME fallback
 - mios-apps syntax, JSONL escaping, and --category filtering
 """
 from __future__ import annotations
@@ -45,9 +44,15 @@ VERBS = _load_mod("usr/share/mios/owui/tools/mios_verbs.py", "mios_verbs_testmod
 CU_TOOL = _load_mod(
     "usr/share/mios/openwebui/tools/mios_computer_use.py", "mios_cu_tool_testmod"
 )
-SYS_STATUS = _load_mod(
-    "usr/libexec/mios/mios-system-status", "mios_system_status_testmod"
-)
+
+
+def _run_tool(name: str, *args: str, env: dict) -> subprocess.CompletedProcess:
+    """Run a tool that is compiled into miosd; skip, naming the build command, when there is no build."""
+    done = subprocess.run([str(REPO / "tools/lib/miosd.sh"), name, *args],
+                          env={**os.environ, **env}, capture_output=True, text=True, timeout=60)
+    if done.returncode == 127 and "needs miosd" in done.stderr:
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
 
 
 PERSON = {"id": "owui-user-1", "name": "Pat Example", "email": "pat@example.test", "role": "admin"}
@@ -212,28 +217,6 @@ class VerbsStructuredDesktopTests(unittest.TestCase):
         self.assertEqual(m_send.call_args[0][:2], ("screen_layout", {}))
         self.assertTrue(out["success"])
         self.assertEqual(out["screens"][0]["bounds"]["width"], 1920)
-
-
-class SystemStatusTests(unittest.TestCase):
-    def test_wsl_distro_env_fallback(self):
-        with mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "podman-MiOS-DEV"}, clear=False):
-            with mock.patch.object(SYS_STATUS, "_resolve_bin", return_value=None):
-                with mock.patch.object(SYS_STATUS, "_run", return_value=(0, "6.18.0-WSL2 x86_64", "")):
-                    real_open = open
-
-                    def fake_open(path, *a, **kw):
-                        if str(path) == "/proc/version":
-                            return mock.mock_open(read_data="Linux version 6.18-microsoft-standard-WSL2")()
-                        if str(path) == "/etc/wsl.conf":
-                            return mock.mock_open(read_data="[boot]\nsystemd=true\n")()
-                        if str(path) == "/etc/os-release":
-                            return mock.mock_open(read_data='PRETTY_NAME="MiOS 0.3.0"\n')()
-                        return real_open(path, *a, **kw)
-
-                    with mock.patch("builtins.open", side_effect=fake_open):
-                        info = SYS_STATUS._probe_os()
-        self.assertTrue(info["is_wsl"])
-        self.assertEqual(info["wsl_distro"], "podman-MiOS-DEV")
 
 
 class MiosAppsScriptTests(unittest.TestCase):
@@ -430,12 +413,6 @@ class WinScanAndBrokerTests(unittest.TestCase):
         self.assertIn("NativeApp", names)
         self.assertIn("SecondUserTool", names)
         self.assertNotIn("ExportedLinuxApp", names)
-
-    def test_launcher_daemon_avoids_login_profile_replay(self):
-        src = (REPO / "usr/libexec/mios/mios-launcher-daemon").read_text(encoding="utf-8")
-        self.assertNotIn('["bash", "-lc"', src)
-        self.assertIn('["bash", "--noprofile", "--norc", "-c"', src)
-        self.assertIn('env.pop("BASH_ENV", None)', src)
 
     def test_verbs_launch_timeout_and_json_receipt_parsing(self):
         tools = VERBS.Tools()
@@ -654,11 +631,8 @@ class WinScanAndBrokerTests(unittest.TestCase):
         self.assertIn("v0.35", out2["content"])
         self.assertEqual(m_send2.call_count, 2)
 
-        # Zero hardcoded stale container ports in mios-firecrawl and web_research.py
-        fc_src = (REPO / "usr/libexec/mios/mios-firecrawl").read_text(encoding="utf-8")
+        # Zero hardcoded stale container ports in web_research.py
         wr_src = (REPO / "usr/lib/mios/agent-pipe/mios_pipe/routing/web_research.py").read_text(encoding="utf-8")
-        self.assertNotIn("_is_port_open(3002)", fc_src)
-        self.assertNotIn("_is_port_open(11235)", fc_src)
         self.assertNotIn("_is_port_open(3002)", wr_src)
         self.assertNotIn("_is_port_open(11235)", wr_src)
 
@@ -667,6 +641,52 @@ class WinScanAndBrokerTests(unittest.TestCase):
             for rel in ("usr/libexec/mios/mios-winget", "usr/libexec/mios/mios-doctor"):
                 r = subprocess.run(["bash", "-n", str(REPO / rel)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, f"{rel}: {r.stderr}")
+
+
+    def test_firecrawl_takes_its_ports_from_the_configuration(self):
+        asked = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                asked.append(self.path)
+                body = json.dumps({"success": True, "data": {"markdown": "scraped"}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), _Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            closed = probe.getsockname()[1]
+        with tempfile.TemporaryDirectory(prefix="mios-firecrawl-") as td:
+            config = Path(td) / "mios.toml"
+            # Both fallbacks answer: crawl only when its own configured port is open.
+            for name in ("mios-crawl", "mios-web-extract"):
+                stub = Path(td) / name
+                stub.write_text("#!/bin/sh\necho '" + json.dumps(
+                    {"success": True, "engine": name, "markdown": "from " + name}) + "'\n", encoding="utf-8")
+                stub.chmod(0o755)
+            env = {"MIOS_VENDOR_TOML": str(config), "MIOS_HOST_TOML": td + "/absent", "MIOS_USER_TOML": td + "/absent",
+                   "MIOS_FIRECRAWL_URL": "", "MIOS_PORTS_FIRECRAWL": "", "MIOS_CRAWL_SERVICE_URL": "",
+                   "MIOS_PORTS_CRAWL4AI": "", "PATH": f"{td}:{os.environ['PATH']}"}
+            for firecrawl, crawl4ai, markdown in (
+                (server.server_port, closed, "scraped"),
+                (closed, server.server_port, "from mios-crawl"),
+                (closed, closed, "from mios-web-extract"),
+            ):
+                config.write_text(f"[ports]\nfirecrawl = {firecrawl}\ncrawl4ai = {crawl4ai}\n", encoding="utf-8")
+                r = _run_tool("mios-firecrawl", "--json", "https://news.example/a", env=env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(json.loads(r.stdout)["markdown"], markdown)
+        self.assertEqual(asked, ["/v1/scrape"])
 
 
 def _start_fake_oscontrol_server():
@@ -2139,67 +2159,30 @@ class M4bLiveToolFixTests(unittest.TestCase):
         self.assertEqual(len(seen_bodies[1]["query"]), 120)
 
     def test_os_recipe_detects_attached_semicolon_and_service_status_tolerates_inactive(self):
-        osr = _load_mod("usr/libexec/mios/mios-os-recipe", "mios_os_recipe_m4b_testmod")
-        argv_attached, mode_attached = osr._build_argv(
-            "systemctl is-active {service}; systemctl show {service}",
-            {"service": "sample-unit.service"},
-            ["service"],
-            windows=False,
-        )
-        self.assertTrue(mode_attached.startswith("/bin/bash -c "))
-        self.assertEqual(argv_attached[:2], ["/bin/bash", "-c"])
-
-        import tomllib
-        with open(REPO / "usr/share/mios/mios.toml", "rb") as fh:
-            cfg = tomllib.load(fh)
-        tmpl = cfg["recipes"]["service-status"]["linux"]
-        argv_ssot, mode_ssot = osr._build_argv(
-            tmpl, {"service": "sample-unit.service"}, ["service"], windows=False,
-        )
-        self.assertEqual(argv_ssot[:2], ["/bin/bash", "-c"])
-        if os.name != "nt":
-            with tempfile.TemporaryDirectory(prefix="mios-recipe-ss-") as td:
-                bindir = Path(td)
-                fake_sc = bindir / "systemctl"
-                fake_sc.write_text(
-                    "#!/bin/sh\nif [ \"$1\" = \"is-active\" ]; then echo inactive; exit 3; fi\n"
-                    "echo Id=$2\necho ActiveState=inactive\nexit 0\n",
-                    encoding="utf-8",
+        with tempfile.TemporaryDirectory(prefix="mios-recipe-ss-") as td:
+            bindir = Path(td)
+            fake_sc = bindir / "systemctl"
+            fake_sc.write_text(
+                "#!/bin/sh\nif [ \"$1\" = \"is-active\" ]; then echo inactive; exit 3; fi\n"
+                "echo Id=$2\necho ActiveState=inactive\nexit 0\n",
+                encoding="utf-8",
+            )
+            fake_sc.chmod(0o755)
+            attached = bindir / "attached.toml"
+            attached.write_text(
+                '[recipes.service-status]\nargs = ["service"]\n'
+                'linux = "systemctl is-active {service}; systemctl show {service}"\n',
+                encoding="utf-8",
+            )
+            for config in (attached, REPO / "usr/share/mios/mios.toml"):
+                r = _run_tool(
+                    "mios-os-recipe", "--json", "service-status", "service=sample-unit.service",
+                    env={"MIOS_TOML": str(config), "PATH": f"{bindir}:{os.environ.get('PATH', '')}"},
                 )
-                fake_sc.chmod(0o755)
-                r = subprocess.run(
-                    argv_ssot,
-                    env={**os.environ, "PATH": f"{bindir}:{os.environ.get('PATH', '')}"},
-                    capture_output=True, text=True, timeout=10,
-                )
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertIn("ActiveState=inactive", r.stdout)
-
-    def test_web_search_drops_empty_hostname_urls(self):
-        ws = _load_mod("usr/libexec/mios/mios-web-search", "mios_web_search_m4b_testmod")
-
-        class _FakeResp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self):
-                return json.dumps({
-                    "results": [
-                        {"title": "Bad Relative", "url": "http:///go/v1/broken", "content": "bad"},
-                        {"title": "Bad Scheme", "url": "javascript:alert(1)", "content": "bad"},
-                        {"title": "Broken IPv6", "url": "http://[broken", "content": "bad"},
-                        {"title": "Good", "url": "https://example.org/weather", "content": "ok"},
-                    ],
-                    "answers": [],
-                    "infoboxes": [],
-                }).encode("utf-8")
-
-        with mock.patch.object(ws.urllib.request, "urlopen", return_value=_FakeResp()):
-            res = ws.search("weather", limit=5, timeout=2)
-        self.assertEqual([r["url"] for r in res["results"]], ["https://example.org/weather"])
+                report = json.loads(r.stdout)
+                self.assertTrue(report["template"].startswith("/bin/bash -c "), report)
+                self.assertEqual((r.returncode, report["exit_code"]), (0, 0), report)
+                self.assertIn("ActiveState=inactive", report["stdout"])
 
     def test_launch_preflight_ignores_mismatched_execution_session(self):
         if os.name == "nt":

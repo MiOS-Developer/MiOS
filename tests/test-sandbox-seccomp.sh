@@ -6,13 +6,21 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXEC="${ROOT}/usr/libexec/mios/mios-sandbox-exec"
 GEN="${ROOT}/usr/libexec/mios/mios-seccomp-filter"
+MIOSD="${ROOT}/tools/lib/miosd.sh"
 
 log() { printf '[test-sandbox-seccomp] %s\n' "$*"; }
 die() { printf '[test-sandbox-seccomp] ERROR: %s\n' "$*" >&2; exit 1; }
 ok()  { printf '[test-sandbox-seccomp]   [ OK ] %s\n' "$*"; }
 
 [[ -f "$EXEC" ]] || die "wrapper not found at $EXEC"
-[[ -f "$GEN"  ]] || die "generator not found at $GEN"
+# In a checkout the generator is a link to a miosd that is not installed.
+[[ -L "$GEN" || -f "$GEN" ]] || die "generator not found at $GEN"
+gen() { bash "$MIOSD" mios-seccomp-filter "$@"; }
+rc=0; missing="$(gen --describe 2>&1 >/dev/null)" || rc=$?
+if [[ "$rc" -eq 127 ]]; then
+    log "SKIP: $missing"
+    exit 77
+fi
 
 TMP="$(mktemp -d /tmp/mios-seccomp-test.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
@@ -22,14 +30,14 @@ export MIOS_SANDBOX_LOG="${TMP}/sandbox.log"
 # ------------------------------------------------------------ generator tier --
 log "generator tier"
 ARCH="$(python3 -c 'import platform; m = platform.machine(); print("x86_64" if m in ("AMD64", "x86_64") else m)')"
-python3 "$GEN" --arch "$ARCH" --out "${TMP}/f.bpf" || die "the generator failed on this host"
+gen --arch "$ARCH" --out "${TMP}/f.bpf" || die "the generator failed on this host"
 size="$(wc -c <"${TMP}/f.bpf")"
 [[ "$size" -gt 0 && $((size % 8)) -eq 0 ]] \
     || die "the emitted program is not a whole number of sock_filters ($size bytes)"
 ok "the filter builds ($size bytes, $((size / 8)) instructions)"
 
 set +e
-python3 "$GEN" --arch riscv64 --out "${TMP}/n.bpf" 2>/dev/null
+gen --arch riscv64 --out "${TMP}/n.bpf" 2>/dev/null
 rc=$?
 set -e
 [[ "$rc" -ne 0 ]] || die "an unsupported architecture produced a filter instead of refusing"
@@ -38,16 +46,16 @@ ok "an unsupported architecture is refused, not silently unfiltered ($rc)"
 
 # Artifact assertions that need no bwrap, so the CI path stays a real gate.
 # Manual ch62.
-python3 - "$GEN" "${TMP}/f.bpf" "$ARCH" <<'PYEOF' || die "the emitted program does not match its own denylist"
+python3 - "$MIOSD" "${TMP}/f.bpf" "$ARCH" <<'PYEOF' || die "the emitted program does not match its own denylist"
 import os, struct, subprocess, sys
 sys.path.insert(0, os.path.join(os.getcwd(), "usr/lib/mios/agent-pipe"))
 from mios_pipe.access import seccomp as S
-gen, blob_path, arch = sys.argv[1], sys.argv[2], sys.argv[3]
+miosd, blob_path, arch = sys.argv[1], sys.argv[2], sys.argv[3]
 blob = open(blob_path, "rb").read()
 ins = [struct.unpack("<HBBI", blob[i:i + 8]) for i in range(0, len(blob), 8)]
 want_arch = S.AUDIT_ARCH[arch]
 assert ins[1][3] == want_arch, f"arch word {ins[1][3]:#x} != {want_arch:#x}"
-out = subprocess.run([sys.executable, gen, "--arch", arch, "--describe"], capture_output=True, text=True).stdout
+out = subprocess.run(["bash", miosd, "mios-seccomp-filter", "--arch", arch, "--describe"], capture_output=True, text=True).stdout
 denied = int([w.split("=")[1] for w in out.split() if w.startswith("denied=")][0])
 assert denied > 0, "the filter denies nothing"
 assert len(ins) == 3 + denied + 2, f"{len(ins)} instructions for {denied} denied"
@@ -56,7 +64,7 @@ print(f"  arch={want_arch:#x} denied={denied} insns={len(ins)}")
 PYEOF
 ok "the emitted program names this host's arch and matches its denylist"
 
-desc="$(python3 "$GEN" --arch "$ARCH" --describe)"
+desc="$(gen --arch "$ARCH" --describe)"
 for sc in ptrace mount chroot init_module bpf keyctl; do
     grep -q " ${sc}$" <<<"$desc" || die "the baseline floor lost ${sc}"
 done
@@ -124,8 +132,14 @@ if ! bwrap --ro-bind / / --dev /dev --unshare-net --die-with-parent \
     log "      running the confined checks WITH the network (seccomp unaffected)"
 fi
 
+# The shipped wrapper, unchanged, with this checkout's generator beside it.
+live="${TMP}/live"; mkdir -p "$live"
+cp "$EXEC" "${live}/mios-sandbox-exec"
+printf '#!/bin/bash\nexec bash %q mios-seccomp-filter "$@"\n' "$MIOSD" > "${live}/mios-seccomp-filter"
+chmod +x "${live}/mios-seccomp-filter"
+
 run_confined() {
-    bash "$EXEC" --level enforce "${NET_ARG[@]}" --workspace "$ws" -- /bin/sh -c "$1" 2>&1
+    bash "${live}/mios-sandbox-exec" --level enforce "${NET_ARG[@]}" --workspace "$ws" -- /bin/sh -c "$1" 2>&1
 }
 
 # bwrap works (checked above), so a failure HERE is the wrapper's.

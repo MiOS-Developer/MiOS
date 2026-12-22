@@ -143,16 +143,21 @@ fn refresh_gui(base: &Env, manager: &str, runtime: &Path, uid: u32) -> Outcome<E
     }
     let control = control_socket(runtime, &signature);
     for path in [&control, &runtime.join(display)] {
-        let found = fs::symlink_metadata(path)?;
-        if !found.file_type().is_socket() || found.uid() != uid {
-            return Err("Active compositor socket is not owned by the operator".into());
-        }
+        owned_socket(path, uid)?;
         if !path.canonicalize()?.starts_with(runtime.canonicalize()?) {
             return Err("Active compositor socket escaped the operator runtime".into());
         }
     }
     probe_socket(&control)?;
     Ok(env)
+}
+
+fn owned_socket(path: &Path, uid: u32) -> Outcome<()> {
+    let found = fs::symlink_metadata(path)?;
+    if !found.file_type().is_socket() || found.uid() != uid {
+        return Err("Active compositor socket is not owned by the operator".into());
+    }
+    Ok(())
 }
 
 fn control_socket(runtime: &Path, signature: &str) -> PathBuf {
@@ -809,6 +814,18 @@ mod tests {
         assert_eq!(
             desk.ask("CAPTURE: true\n"),
             "ERROR: Operator session unavailable: Operator runtime directory is not private and owned\n"
+        );
+    }
+
+    #[test]
+    fn a_socket_of_another_user_is_refused() {
+        let desk = desk(HYPRLAND, 20);
+        let control = desk.folder.path().join("hypr/sig-1/.socket.sock");
+        owned_socket(&control, desk.broker.uid).unwrap();
+        let error = owned_socket(&control, desk.broker.uid + 1).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Active compositor socket is not owned by the operator"
         );
     }
 

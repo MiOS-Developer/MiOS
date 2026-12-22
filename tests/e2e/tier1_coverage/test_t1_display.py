@@ -21,9 +21,10 @@ import tomllib
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
+sys.path.append(os.path.join(REPO_ROOT, "tests", "fixtures", "mios-rdp"))
 
+from fakehypr import VOUT, Desktop, DisplayService, until
 from tests.e2e.e2e_framework import E2ETestCase, IsolatedEnvironment, run_standalone
-
 
 
 class TestTier1Display(E2ETestCase):
@@ -31,22 +32,37 @@ class TestTier1Display(E2ETestCase):
     suite_name = "T1_Display_Remote_Glass"
 
     def test_feature_14_rfb_bridge_contract(self):
-        """Feature 14: Verify mios-rdp-rfb-bridge implements socket2 reload and cursor overlay."""
-        bridge_script = "/usr/libexec/mios/mios-rdp-rfb-bridge"
-        self.assert_true(os.path.exists(bridge_script), f"Missing {bridge_script}")
+        """Feature 14: Verify mios-rdp-rfb-bridge scales and places the remote output and restores it after a reload."""
+        with IsolatedEnvironment() as env:
+            env.write_file("#!/bin/sh\nexit 1\n", "mios-gen", mode=0o755)  # no policy: the bridge's own scale rule
+            desktop = Desktop(env.root)
+            desktop.open_events()
+            cfg = {"runtime_dir": env.root, "mode": "virtual", "virtual_output": VOUT, "linger_seconds": 0,
+                   "reapply_delay_seconds": 0.01, "display_scale_cmd": env.path("mios-gen")}
+            bridge = None
+            try:
+                bridge = DisplayService(cfg, desktop.env)
+                placed = lambda: [desktop.monitor(VOUT)[k] for k in ("width", "height", "scale", "x", "y")]
+                reply = bridge.call("attach", width=1100, height=2080)
+                self.assert_true(reply["ok"], f"attach refused: {reply}")
+                self.assert_equal(placed(), [1100, 2080, 2.5, 740, 1080])
 
-        with open(bridge_script, "r", encoding="utf-8") as f:
-            content = f.read()
+                # Item 1: a config reload, announced on socket2, is undone
+                until(lambda: len(desktop.conns) == 1)
+                desktop.config_reload(VOUT)
+                self.assert_equal(placed(), [1920, 1080, 1.0, 1920, 0])
+                desktop.send_event("configreloaded>>")
+                until(lambda: placed() == [1100, 2080, 2.5, 740, 1080])
 
-        # Item 1: socket2 reload watching
-        self.assert_in("configreloaded", content)
-        self.assert_in("monitoradded", content)
-
-        # Item 2: cursor overlay
-        self.assert_in("overlay_cursor", content)
-
-        # Item 5: non-negative x placement fallback
-        self.assert_in("noprimary", content)
+                # Item 5: without a local output the remote one is at 0,0, never at a negative x
+                with desktop.edit() as state:
+                    state["mons"] = [m for m in state["mons"] if m["name"] == VOUT]
+                bridge.call("layout", width=2080, height=1100)
+                self.assert_equal(placed(), [2080, 1100, 2.5, 0, 0])
+            finally:
+                if bridge:
+                    bridge.stop()
+                desktop.close()
 
     def test_feature_15_quickshell_mobile_ui_scale(self):
         """Feature 15: Verify QuickShell QML uses Mobile.uiScale()."""
