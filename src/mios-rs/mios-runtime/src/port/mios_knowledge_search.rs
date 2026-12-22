@@ -432,11 +432,15 @@ fn listing(known: &[Json], json: bool) -> String {
     known.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
+/// How many characters of a query are sent.
+fn longest(set: Option<String>) -> usize {
+    let set = set.and_then(|set| set.trim().parse::<i64>().ok());
+    set.map_or(4000, |set| set.max(1) as usize)
+}
+
 /// The web UI's reply, or what failed and up to 400 characters of its answer.
 fn query(url: &str, token: &str, ids: &[Json], args: &Args) -> Result<Json, (Json, String)> {
-    let longest = env::var("MIOS_KNOWLEDGE_SEARCH_MAX_QUERY_CHARS").ok();
-    let longest = longest.and_then(|set| set.trim().parse::<i64>().ok());
-    let longest = longest.map_or(4000, |set| set.max(1) as usize);
+    let longest = longest(env::var("MIOS_KNOWLEDGE_SEARCH_MAX_QUERY_CHARS").ok());
     let body = dict([
         ("collection_names", Json::List(ids.to_vec())),
         ("query", text(&first(&args.query, longest))),
@@ -762,5 +766,20 @@ mod tests {
         assert_eq!(failed[0], (text("http 500"), "é".repeat(400)));
         assert!(plain(&failed[1].0).starts_with("Expecting value"));
         assert!(plain(&failed[2].0).contains("object"));
+    }
+
+    #[test]
+    fn from_test_owui_live_tools() {
+        for (set, want) in [
+            (None, 4000),
+            (Some("120"), 120),
+            (Some("x"), 4000),
+            (Some("0"), 1),
+        ] {
+            assert_eq!(longest(set.map(str::to_owned)), want, "{set:?}");
+        }
+        let args = parsed(&["x".repeat(10000).as_str()]).unwrap();
+        let (_, sent) = with_ui(&[(200, "{}")], |url| query(url, "tok", &[], &args));
+        assert!(sent[0].contains(&format!(r#""query": "{}""#, "x".repeat(4000))));
     }
 }

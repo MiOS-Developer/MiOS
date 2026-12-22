@@ -4,7 +4,9 @@ usage: st.py [--window motion|text|none] [--seconds N] -- cmd args...   (cmd get
 import json, os, subprocess, sys, time, glob, signal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BRIDGE = os.environ.get("ST_BRIDGE", os.path.join(HERE, "..", "mios-rdp-rfb-bridge"))
+# The bridge's start command: ST_BRIDGE, or this checkout's miosd.
+BRIDGE = [os.environ["ST_BRIDGE"]] if os.environ.get("ST_BRIDGE") else [
+    os.path.join(HERE, "..", "..", "..", "tools", "lib", "miosd.sh"), "mios-rdp-rfb-bridge"]
 RT = "/run/user/1000"
 OUT = "HEADLESS-MIOS-SCALETEST"
 
@@ -57,7 +59,7 @@ def main():
                "virtual_workspace": "scaletest", "virtual_initial_mode": f"{w}x{h}", "keep_virtual_output": False,
                "linger_seconds": 0, "target_hz": 90, "min_hz": 30, "refresh_pacing": "fixed", "output_scale": True,
                "virtual_scale": "auto", "runtime_dir": RT, "hints_dir": HERE, "primary_output": "HDMI-A-1"}, open(cfgp, "w"))
-    ds = subprocess.Popen(["python3", "-I", BRIDGE, "--display-service", "--config", cfgp], stdin=subprocess.PIPE,
+    ds = subprocess.Popen([*BRIDGE, "--display-service", "--config", cfgp], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, env=ENV)
     def req(op, **kw):
         kw.update(op=op, id=int(time.time() * 1000))
