@@ -17,16 +17,11 @@ for _arg in "$@"; do
     esac
 done
 
-command -v python3 >/dev/null 2>&1 || {
-    echo "[mios-sync-theme] python3 not found" >&2
-    exit 1
-}
-
 # The bridge is two registry surfaces (theme-bridge-json, theme-bridge-css); the engine owns every token.
-_engine="$(dirname "$0")/mios-dotfiles-render"
+_engine="${MIOS_DOTFILES_RENDER:-$(dirname "$0")/mios-dotfiles-render}"
 _bridge_dir="$OUT_DIR"
 [[ "$CHECK_ONLY" == 0 ]] || _bridge_dir="$(mktemp -d)"
-MIOS_THEME_OUT_DIR="$_bridge_dir" python3 "$_engine" render theme-bridge-json theme-bridge-css >/dev/null
+MIOS_THEME_OUT_DIR="$_bridge_dir" "$_engine" render theme-bridge-json theme-bridge-css >/dev/null
 if [[ "$CHECK_ONLY" == 1 ]]; then
     for _f in theme.json mios-theme.css; do
         echo "-- would write ${OUT_DIR}/${_f} --"

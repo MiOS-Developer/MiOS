@@ -72,11 +72,16 @@ class GenerateIconsPaletteTests(unittest.TestCase):
         icon_dir = run_root / "icons"
         run_root.mkdir()
         self.host.write_text(host_text, encoding="utf-8")
-        sync_env = dict(self.env, MIOS_THEME_OUT_DIR=str(theme_dir))
+        engine = run_root / "mios-dotfiles-render"
+        engine.write_text(f'#!/bin/sh\nexec bash "{MIOSD}" mios-dotfiles-render "$@"\n', encoding="utf-8")
+        engine.chmod(0o755)
+        sync_env = dict(self.env, MIOS_THEME_OUT_DIR=str(theme_dir), MIOS_DOTFILES_RENDER=str(engine))
         projected = subprocess.run(
             ["bash", str(SYNC_THEME), "--bridge-only"], env=sync_env,
             capture_output=True, text=True, check=False,
         )
+        if projected.returncode == 127:
+            self.skipTest(projected.stderr.strip())
         self.assertEqual(0, projected.returncode, projected.stdout + projected.stderr)
         theme_json = theme_dir / "theme.json"
         self.assertTrue(theme_json.is_file(), projected.stdout + projected.stderr)

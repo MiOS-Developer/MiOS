@@ -346,7 +346,7 @@ class TestSentinelCredentialNoLeak(unittest.TestCase):
 
     def test_mios_credential_cli_never_leaks_sentinel_on_success_or_failure(self):
         import subprocess
-        cred_bin = self.root / "usr/libexec/mios/mios-credential"
+        cred = ["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-credential"]
         vendor = self.dir / "vendor.toml"
         user = self.dir / "user.toml"
         vendor.write_text(
@@ -365,11 +365,14 @@ class TestSentinelCredentialNoLeak(unittest.TestCase):
             "MIOS_HOST_TOML": str(self.dir / "missing-host.toml"),
             "MIOS_USER_TOML": str(user),
             "MIOS_TOML": str(vendor),
+            **{name: os.environ[name] for name in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR") if name in os.environ},
         }
         # Success paths: check, username, hash (outputs sha512-crypt, never plaintext).
         for args in (["check"], ["username"], ["hash"]):
-            proc = subprocess.run([sys.executable, str(cred_bin), *args],
+            proc = subprocess.run([*cred, *args],
                                   capture_output=True, text=True, env=base_env, timeout=15)
+            if proc.returncode == 127:
+                self.skipTest(proc.stderr.strip())
             self.assertEqual(proc.returncode, 0, (args, proc.stderr))
             self._assert_no_sentinel(proc.stdout, proc.stderr)
             if args == ["hash"]:
@@ -383,7 +386,7 @@ class TestSentinelCredentialNoLeak(unittest.TestCase):
             (["bake-hash"], {"MIOS_USER_PASSWORD_HASH": self.SENTINEL}),
         ):
             env = {**base_env, **extra_env}
-            proc = subprocess.run([sys.executable, str(cred_bin), *args],
+            proc = subprocess.run([*cred, *args],
                                   capture_output=True, text=True, env=env, timeout=15)
             self.assertNotEqual(proc.returncode, 0, (args, proc.stdout))
             self._assert_no_sentinel(proc.stdout, proc.stderr)
