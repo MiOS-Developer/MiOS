@@ -1,61 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:50:43Z ===
->>> Running %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
->>> Finished %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
->>> Scriptlet output:
->>> Git LFS initialized.
->>> 
-[142/190] Installing yq-0:4.53.3-2.fc45 100% | 177.8 MiB/s |  13.9 MiB |  00m00s
-[143/190] Installing ShellCheck-0:0.11. 100% | 306.6 MiB/s |  22.4 MiB |  00m00s
-[144/190] Installing buildah-2:1.46.1-1 100% | 247.5 MiB/s |  33.4 MiB |  00m00s
-[145/190] Installing gh-0:2.104.0-1.fc4 100% | 200.5 MiB/s |  40.1 MiB |  00m00s
-[146/190] Installing just-0:1.59.0-1.fc 100% | 141.3 MiB/s |   5.8 MiB |  00m00s
-[147/190] Installing libffi-devel-0:3.5 100% |   8.7 MiB/s |  35.6 KiB |  00m00s
-[148/190] Installing python3-devel-0:3. 100% |  52.0 MiB/s |   2.5 MiB |  00m00s
-[149/190] Installing python3-pyflakes-0 100% | 873.7 KiB/s | 368.7 KiB |  00m00s
-[150/190] Removing selinux-policy-0:45. 100% |  45.0   B/s |  18.0   B |  00m00s
-[151/190] Removing llvm-libs-0:23.1.6-1 100% |   1.4 KiB/s |  25.0   B |  00m00s
-[152/190] Removing openssl-1:4.0.3-1.fc 100% |  31.5 KiB/s | 516.0   B |  00m00s
-[153/190] Removing llvm-filesystem-0:23 100% |   2.3 KiB/s |   7.0   B |  00m00s
-[154/190] Removing selinux-policy-targe 100% |   4.4 KiB/s |   1.7 KiB |  00m00s
-[155/190] Removing openssl-libs-1:4.0.3 100% |   1.2 KiB/s |  23.0   B |  00m00s
-[156/190] Removing glibc-0:2.44-2.fc45. 100% | 746.0   B/s | 103.0   B |  00m00s
-[157/190] Removing glibc-minimal-langpa 100% |   3.1 KiB/s | 100.0   B |  00m00s
-[158/190] Removing glibc-gconv-extra-0: 100% |   3.5 KiB/s | 630.0   B |  00m00s
-[159/190] Removing glibc-common-0:2.44- 100% |   1.0   B/s |  52.0   B |  00m28s
-Complete!
-[packages.sh] Installing 'mcp' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:02:10 ago on 2026-12-22 02:23:38.
-Repositories loaded.
-Package "nodejs-1:22.23.4-5.fc45.x86_64" is already installed.
-Package "nodejs-npm-2:10.9.9-1.22.23.4.5.fc45.x86_64" is already installed.
-Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
-Package "python3.12-3.12.16-2.fc45.x86_64" is already installed.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "ripgrep-15.2.0-1.fc45.x86_64" is already installed.
-Package "curl-8.21.0-9.fc45.x86_64" is already installed.
-Package "tar-2:1.35-10.fc45.x86_64" is already installed.
-Package "gzip-1.14-4.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "libatomic-16.2.1-3.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "bash-5.3.15-2.fc45.x86_64" is already installed.
-Package "coreutils-9.11-6.fc45.x86_64" is already installed.
-Package "python3.13-3.13.18-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "fontconfig-2.18.4-1.fc45.x86_64" is already installed.
-Package "oh-my-posh-30.5.0-1.fc45.x86_64" is already installed.
-Package "btop-1.4.7-2.fc45.x86_64" is already installed.
-Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
-Package "python3-rich-15.0.0-4.fc45.noarch" is already installed.
-Package "python3-textual-8.1.1-3.fc45.noarch" is already installed.
-Package "python3-psutil-7.2.2-10.fc45.x86_64" is already installed.
-
-Nothing to do.
-warn: It looks like you have an existing installation of Rust at:
-warn: /usr/sbin
-warn: This could mean one of the following:
-warn: - You have already installed rustup: you can quit the installer right now.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:51:28Z ===
 warn: - You haven't installed rustup yet, but have Rust installed from elsewhere.
 warn: In the latter case, rustup can coexist with and adopt your existing Rust.
 warn: To adopt, please reply `yes`, or set RUSTUP_INIT_SKIP_PATH_CHECK to yes,
@@ -299,3 +242,60 @@ CFLAGS_x86_64_unknown_linux_gnu = None
 cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
 CFLAGS_x86_64-unknown-linux-gnu = None
 [55-native-build] stable toolchain with x86_64-unknown-linux-musl and rust-lld in /usr/lib/mios/rustup
+[build] MIOS_IDENTITY_USERNAME=user
+[build] MIOS_IDENTITY_HOSTNAME=user
+[build] MIOS_AI_MODEL=granite4.1:8b
+[build] MIOS_AI_EMBED_MODEL=nomic-embed-text
+[build] MIOS_BAKE_BOUND_IMAGES=0
+[mios-gen sync] 1/41 [index.untracked]
+[mios-gen sync] registered intent-to-add: usr/share/mios/flatpak-list
+[mios-gen sync] 2/41 [metrics.ceiling]
+[mios-gen sync] 3/41 [ports.projection]
+[mios-gen sync] 4/41 [globals.projection]
+[mios-gen sync] 5/41 [agent-interaction.projection]
+[mios-gen sync] 6/41 [ide-agents.catalog]
+[mios-gen sync] 7/41 [host-tuning.projection]
+[mios-gen sync] 8/41 [flatpak-overrides.projection]
+[mios-gen sync] 9/41 [hyprland.projection]
+[mios-gen sync] 10/41 [desktop.projection]
+[mios-gen sync] 11/41 [manpages.projection]
+[mios-gen sync] 12/41 [dotfiles.projection]
+[mios-gen sync] 13/41 [portal.projection]
+[mios-gen sync] 14/41 [wsl.reference]
+[mios-gen sync] 15/41 [llamacpp.light-tiers]
+[mios-gen sync] 16/41 [k3s.workloads]
+[mios-gen sync] 17/41 [k3s.tailscale-frontdoors]
+[mios-gen sync] 18/41 [udev.usb-storage]
+[mios-gen sync] 19/41 [firewalld.streaming]
+[mios-gen sync] 20/41 [chrony.projection]
+[mios-gen sync] 21/41 [nut.projection]
+[mios-gen sync] 22/41 [quadlets.projection]
+[mios-gen sync] 23/41 [names.registry]
+[mios-gen sync] 24/41 [topology.matrix]
+[mios-gen sync] 25/41 [atlas.projection]
+[mios-gen sync] 26/41 [indexes.projection]
+[mios-gen sync] 27/41 [boundaries.manifest]
+[mios-gen sync] 28/41 [workspace.manifest]
+[mios-gen sync] 29/41 [deployment.projection]
+[mios-gen sync] 30/41 [security.policy]
+[mios-gen sync] 31/41 [artifacts.prompt]
+[mios-gen sync] 32/41 [toolchain.pin]
+[mios-gen sync] 33/41 [ai.config]
+[mios-gen sync] 34/41 [env.baseline]
+[mios-gen sync] 35/41 [agents.projection]
+[mios-gen sync] 36/41 [ai.manifests]
+[mios-gen sync] 37/41 [ai.verb-catalog]
+[mios-gen sync] 38/41 [ai.surface]
+[mios-gen sync] 39/41 [ai.metadata]
+[mios-gen sync] 40/41 [corpus.ledger]
+[mios-gen sync] 41/41 [skills.archive]
+[mios-gen sync] completed 41 declared stages
+[01-system-files-overlay] STEP Rootfs-native overlay
+[01-system-files-overlay] OK Staged /usr/share/mios/VERSION -> $
+[01-system-files-overlay] OK Staged /usr/share/pixmaps/mios.png and /usr/share/icons/hicolor/256x256/apps/mios.png
+[01-system-files-overlay] Stage 1: overlay usr
+[01-system-files-overlay] Stage 3: overlay etc
+[01-system-files-overlay] OK Stage 3a: force-installed /etc/wsl.conf
+[01-system-files-overlay] OK Stage 3a: force-installed /usr/lib/wsl.conf reference
+[01-system-files-overlay] Stage 5b: deploy .dotfiles to /usr/share/mios/dotfiles and /etc/skel
+[01-system-files-overlay] STEP Normalize systemd file permissions
