@@ -10,8 +10,10 @@ from __future__ import annotations
 """Automated tests for WS-DURA remote delta backup synchronization (task_352 / task_2585)."""
 
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -535,6 +537,45 @@ class br_TestBackupRemote(unittest.TestCase):
             backend="local",
         )
         self.assertTrue(ok, f"Verification failed: {msg}")
+
+    def test_only_a_delivered_snapshot_is_recorded_as_sent(self):
+        path = lambda name: os.path.join(self.test_dir, name)
+        for name in ("src", "records"):
+            os.makedirs(path(name))
+        with open(path("src/a"), "wb") as f:
+            f.write(b"must reach the target")
+        chunk = br_backup_remote.hash_bytes(b"must reach the target") + ".chunk.zst"
+
+        def run(*options, dest="target"):
+            argv = ["mios-backup-remote", "--source", path("src"), "--manifest-dir", path("records"),
+                    "--dest", path(dest), "--json", *options]
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+                code = br_backup_remote.main()
+            return code, json.loads(out.getvalue())
+
+        # What earlier versions left behind after a dry run: a record of chunks never sent.
+        stale = path("records/manifest_stale.json")
+        with open(stale, "w") as f:
+            json.dump(br_backup_remote.create_snapshot_manifest(path("src")), f)
+
+        code, report = run("--dry-run", "--retention-count", "1")
+        self.assertEqual((code, report["new_chunks_count"]), (0, 1))
+        with open(path("blocked"), "w"):
+            pass
+        code, report = run(dest="blocked/target")
+        self.assertEqual((code, report["status"]), (1, "failed"))
+        with mock.patch.object(br_backup_remote, "verify_remote_manifest", return_value=(False, "bad")):
+            self.assertEqual(run("--verify")[0], 1)
+        self.assertEqual(os.listdir(path("records")), ["manifest_stale.json"])
+
+        code, report = run("--verify")
+        self.assertEqual((code, report["new_chunks_count"]), (0, 1))
+        self.assertTrue(os.path.isfile(path("target/" + chunk)))
+        self.assertEqual(run("--verify")[1]["new_chunks_count"], 0)
+        # Another target has none of it.
+        self.assertEqual(run("--verify", dest="second")[1]["new_chunks_count"], 1)
+        self.assertTrue(os.path.isfile(path("second/" + chunk)))
 
     def test_prune_old_manifests(self):
         manifest_dir = os.path.join(self.test_dir, "manifests")
