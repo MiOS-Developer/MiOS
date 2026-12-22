@@ -812,7 +812,7 @@ mod tests {
             ("Field 1/1", "Log text Field 1/1", false),
         ] {
             let found = routine_prompt(title, &asked.replacen(from, to, 1));
-            assert_eq!(found == Some("system_status"), routine, "{to}");
+            assert_eq!(found, routine.then_some("system_status"), "{to}");
         }
         assert_eq!(routine_prompt("Worker", &asked), None);
     }

@@ -724,7 +724,14 @@ self_start = true
                 .unwrap();
         }
         let few = format!("{}:{}", desk.file("bin"), desk.file("few"));
-        assert!(deliver(&[("PATH", &few)]).int("pid").is_some());
+        fs::remove_file(desk.file("ready")).unwrap();
+        let run = deliver(&[("PATH", &few)]);
+        let pid = run.int("pid").unwrap();
+        assert!(run.is_true("gone"));
+        assert_eq!(
+            fs::read_to_string(desk.file("ready")).unwrap().trim(),
+            format!("--self-exit {pid} {pid}")
+        );
         desk.stub("systemctl", "exit 1");
         let off = "[mcp.tmux.workspace.dispatch]\nself_start = false\n";
         fs::write(desk.file("user.toml"), off).unwrap();
