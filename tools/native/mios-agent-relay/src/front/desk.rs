@@ -570,6 +570,8 @@ self_start = true
         ] {
             assert_eq!(&desk.context(socket, pane, &[]), want, "{socket} {pane}");
         }
+        let plain = [("LC_ALL", "C"), ("LANG", "C")];
+        assert_eq!(desk.context(socket, "%0", &plain), good);
         assert!(desk.context(socket, "%99", &[]).has("error"));
         let mode = |bits| fs::set_permissions(desk.root.path(), fs::Permissions::from_mode(bits));
         mode(0o750).unwrap();

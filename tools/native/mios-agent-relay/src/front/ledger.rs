@@ -761,6 +761,10 @@ mod tests {
         );
         for (task, leads) in [
             ("/a:b", true),
+            ("   /teamwork inspect the fixture", true),
+            (" /teamwork", true),
+            ("/var/tmp is a path", false),
+            ("inspect the fixture and mention /teamwork", false),
             ("/a\nmore", true),
             ("/", false),
             ("/usr/bin/foo", false),
@@ -771,9 +775,13 @@ mod tests {
             ("/go\x0bnow", true),
             ("/go\u{200b}", false),
         ] {
-            assert_eq!(
-                !worker_prompt(&row(task), "brief").starts_with("brief"),
-                leads,
+            let start = if leads {
+                format!("{}\n\nbrief\n\nIf", task.trim_start_matches(space))
+            } else {
+                "brief\n\nIf".into()
+            };
+            assert!(
+                worker_prompt(&row(task), "brief").starts_with(&start),
                 "{task:?}"
             );
         }

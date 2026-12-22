@@ -1291,6 +1291,30 @@ mod tests {
         assert!(off.tools().is_empty() && off.visible().is_none());
         let refused = off.call("mios_tmux_list_slots", &obj! {}).unwrap();
         assert_eq!(message(&refused), "unknown or disallowed MiOS tmux tool");
+
+        // Only an object may be structured content; a list stays in the text.
+        for (upstream, slot, data) in [
+            ("list-slots", None, r#"[{"slot": 1, "isAlive": true}]"#),
+            ("list-slots", None, "[]"),
+            (
+                "close-pane",
+                Some(1),
+                r#"[{"slot": 1, "action": "killed"}]"#,
+            ),
+            ("notify", None, r#"[{"slot": 1, "action": "killed"}]"#),
+            ("pane-state", Some(1), r#"{"slot": 1, "isAlive": true}"#),
+        ] {
+            let json = strict_json(data).unwrap();
+            let given = text_result(data, false).with(&obj! { "structuredContent" => &json });
+            let done = off.finish(upstream, given, json.clone(), slot, false);
+            let object = matches!(json, Json::Dict(_));
+            assert_eq!(message(&done), data);
+            assert_eq!(
+                done.get("structuredContent"),
+                object.then_some(&json),
+                "{data}"
+            );
+        }
     }
 
     /// Owns the directory SWEEP_OWNED names until it is killed; its child outlives it.
@@ -1474,6 +1498,7 @@ mod tests {
         // A slot in use refuses a workflow; another one is found, and its shell is reclaimed.
         let slots = || {
             let listed = bridge.call("mios_tmux_list_slots", &obj! {}).unwrap();
+            assert!(!listed.has("structuredContent"));
             let Json::List(rows) = Bridge::payload(&listed) else {
                 panic!("{listed:?}")
             };

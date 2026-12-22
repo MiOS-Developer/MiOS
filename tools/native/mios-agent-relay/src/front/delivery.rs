@@ -1417,26 +1417,80 @@ mod tests {
         assert_eq!(val(&last, "goal_dispatch").s("state"), "verified");
         assert_eq!(last.s("native_goal"), "complete");
         assert_eq!(last.s("goal_message_id"), "x");
+        assert_eq!(last.s("goal_task_id"), "t2");
+        let evidence = obj! { "state" => "received", "message_id" => "x" };
+        assert!(crate::front::fleet::handoff_goal_verified(&last, &evidence));
     }
 
-    fn a_paused_goal_and_another_threads_binding_are_left_alone() {
-        let mut poll = 0;
-        let (names, last) = drive(obj! { "handoff_message_id" => "x" }, move |name, _| {
-            if name == "thread/goal/get" {
-                return obj! { "result" => obj! { "goal" => goal("mine", "paused") } };
+    fn a_goal_that_is_not_its_own_is_left_alone() {
+        let bound = obj! { "handoff_message_id" => "x" };
+        // An adapter without exact message IDs keeps the task it had, too.
+        let old = obj! { "goal_task_id" => "old", "goal_message_id" => "old-message" };
+        let stopped = bound.clone().with(&obj! { "paused" => true });
+        let deferred = "goal_dispatch_deferred_paused";
+        let unsettled = "worker_goal_reconciliation_required";
+        for (changes, held, writes, told, dispatch) in [
+            (&bound, "paused", 0, deferred, "deferred_no_write"),
+            (&old, "paused", 0, deferred, ""),
+            (&stopped, "active", 0, "worker_goal_binding_changed", ""),
+            // The write was never answered, and another goal is active after it.
+            (&bound, "active", 1, unsettled, "unconfirmed"),
+        ] {
+            let mut poll = 0;
+            let (names, last) = drive(changes.clone(), move |name, _| {
+                match name {
+                    "thread/goal/get" => {
+                        return obj! { "result" => obj! { "goal" => goal("mine", held) } }
+                    }
+                    "thread/goal/set" => return obj! { "error" => obj! { "code" => -32000 } },
+                    "turn/start" => {
+                        return obj! { "result" => obj! { "turn" => obj! { "id" => "turn", "status" => "inProgress" } } }
+                    }
+                    _ => poll += 1,
+                }
+                (poll <= 2)
+                    .then(|| mail(message("x", "/goal t2 exact")))
+                    .to_json()
+            });
+            let count = |wanted: &str| names.iter().filter(|name| *name == wanted).count();
+            assert_eq!(count("thread/goal/set"), writes, "{changes:?} {names:?}");
+            assert_eq!(count("mios_agent_ack"), 0, "{changes:?}");
+            assert_eq!(last.s("native_goal"), told, "{changes:?}");
+            let state = val(&last, "goal_dispatch").s("state");
+            assert_eq!(state, dispatch, "{changes:?}");
+            for key in ["goal_task_id", "goal_message_id"] {
+                assert_eq!(last.get(key), changes.get(key), "{changes:?} {key}");
             }
-            poll += 1;
-            (poll == 1)
-                .then(|| mail(message("x", "/goal t2 exact")))
-                .to_json()
-        });
-        assert!(!names.iter().any(|name| name == "thread/goal/set"));
-        assert_eq!(last.s("native_goal"), "goal_dispatch_deferred_paused");
-        assert_eq!(val(&last, "goal_dispatch").s("state"), "deferred_no_write");
+        }
 
         let other = obj! { "handoff_message_id" => "x", "worktree" => "/other" };
         let (_, last) = drive(other, |_, _| Json::Null);
         assert_eq!(last.s("blocker"), "headless_resume_mismatch");
+    }
+
+    /// Only the end of the running turn frees the worker, and an ended turn does not start again.
+    fn a_late_event_of_another_turn_changes_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let (ledger, row) = receipt(temp.path());
+        let child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pane = PaneServer::new(child, row, &ledger).unwrap();
+        for (method, turn, status, running) in [
+            ("started", "current", "inProgress", Some("current")),
+            ("completed", "old", "failed", Some("current")),
+            ("completed", "current", "completed", None),
+            ("started", "current", "inProgress", None),
+        ] {
+            let turn = obj! { "id" => turn, "status" => status };
+            let params = obj! { "threadId" => THREAD, "turn" => turn };
+            let event = obj! { "method" => format!("turn/{method}"), "params" => params };
+            pane.event(&event).unwrap();
+            assert_eq!(pane.active_turn.as_deref(), running, "{event:?}");
+        }
+        pane.close().unwrap();
     }
 
     fn a_request_ends_at_its_deadline_even_with_messages_waiting() {
@@ -1608,7 +1662,8 @@ mod tests {
             for scenario in [
                 head_mail_starts_one_turn_and_an_outage_replays_nothing as fn(),
                 an_unanswered_goal_write_is_reconciled_and_never_repeated,
-                a_paused_goal_and_another_threads_binding_are_left_alone,
+                a_goal_that_is_not_its_own_is_left_alone,
+                a_late_event_of_another_turn_changes_nothing,
                 a_request_ends_at_its_deadline_even_with_messages_waiting,
                 an_update_keeps_local_edits_and_private_commits,
                 a_checkout_that_could_lose_work_is_not_touched,

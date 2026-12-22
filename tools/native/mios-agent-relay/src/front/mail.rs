@@ -791,6 +791,7 @@ mod tests {
             ("worker", obj! { "paused" => true }),
             ("agent", obj! { "expires" => 100 }),
             ("agent", obj! { "closed" => true }),
+            ("agent", obj! { "paused" => true }),
             ("agent", obj! { "parent_agent_id" => "x" }),
         ] {
             let (worker, agent) = (
