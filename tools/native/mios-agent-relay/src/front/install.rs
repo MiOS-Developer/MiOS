@@ -727,10 +727,7 @@ pub fn install_agent_clis() -> Res<()> {
         );
     }
     let cfg = agent_cli_config()?;
-    let failed = install_payloads(&cfg, Path::new("/usr/bin"))?;
-    super::clients::project_agent_wrappers(Some(&cfg))?;
-    // Every account must also be able to reach the interpreters the tools link to.
-    run(Command::new("chmod").args(["-R", "a+rX", word(&cfg, "linux_prefix")?]))?;
+    let failed = install_into(&cfg, Path::new("/usr/bin"), Path::new("/usr/local"))?;
     let missing = match failed.is_empty() {
         true => String::new(),
         false => format!("; not installed: {}", failed.join(", ")),
@@ -738,6 +735,16 @@ pub fn install_agent_clis() -> Res<()> {
     println!("Installed global agent CLIs{missing}");
     Ok(())
 }
+
+/// Payloads first: a CLI that is not installed gets no entry in BIN.
+fn install_into(cfg: &Json, bin: &Path, local: &Path) -> Res<Vec<String>> {
+    let failed = install_payloads(cfg, bin)?;
+    super::clients::wrap(cfg, bin, local)?;
+    // Every account must also be able to reach the interpreters the tools link to.
+    run(Command::new("chmod").args(["-R", "a+rX", word(cfg, "linux_prefix")?]))?;
+    Ok(failed)
+}
+
 /// Each CLI installs on its own: one that fails warns and the rest go on, unless its row says required = true.
 /// Returns those that failed; LINKS is where a cloud row's own command is linked.
 fn install_payloads(cfg: &Json, links: &Path) -> Res<Vec<String>> {
@@ -1315,6 +1322,7 @@ cat > stub/py3 <<'X'
 #!/bin/sh
 echo "py3 $*" >> "$LOG"; mkdir -p "$3/bin"
 for name in python uv; do printf '#!/bin/sh\necho "%s $* $UV_TOOL_BIN_DIR" >> "$LOG"\n' $name > "$3/bin/$name"; chmod 755 "$3/bin/$name"; done
+echo 'mkdir -p "$UV_TOOL_BIN_DIR"; cd "$UV_TOOL_BIN_DIR"; echo > aider; chmod 755 aider' >> "$3/bin/uv"
 X
 chmod 755 stub/*
 sha() { sha256sum < "www/$1" | cut -d' ' -f1; }
@@ -1371,8 +1379,12 @@ X
     /// The part of the test below that needs the stub PATH, in a process of its own.
     fn install_child(base: &Path) {
         let cfg = json_file(&base.join("cfg.json")).unwrap();
-        let failed = install_payloads(&cfg, &base.join("links")).unwrap();
+        let links = base.join("links");
+        let failed = install_into(&cfg, &links, &base.join("local")).unwrap();
         assert_eq!(failed, ["bad"]);
+        // A first install already gives its CLI an entry; one that brought none gets none.
+        let entry = |name: &str| links.join(name).is_file();
+        assert_eq!(["zcode", "one", "aider"].map(entry), [true, false, true]);
         let zcode = base.join("pre fix/zcode");
         assert_eq!(fs::read_dir(zcode.join("versions")).unwrap().count(), 1);
         // Provenance that matches is reused without a build; any other refuses.
@@ -1712,6 +1724,17 @@ X
             let why = install_native(&source, &target).unwrap_err().to_string();
             assert_eq!(why, want, "{path}");
             assert_eq!(fs::read(&binary).unwrap(), b"previous", "{path}");
+        }
+
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let vendor: toml::Value = toml::from_str(&fs::read_to_string(vendor).unwrap()).unwrap();
+        let cfg = &from_toml(&vendor["agent_cli"]);
+        let wanted = python_agent_packages(cfg).unwrap();
+        for key in ["aider_package", "vibe_package"] {
+            assert!(wanted.contains(&word(cfg, key).unwrap()), "{key}");
         }
 
         let row = obj! { "name" => "example", "kind" => "python", "package" => "example" };

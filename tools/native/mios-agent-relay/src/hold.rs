@@ -412,10 +412,14 @@ mod tests {
     fn input_reaches_the_child_and_after_rows_run() {
         let dir = tempfile::tempdir().unwrap();
         let (got, ran) = (dir.path().join("got"), dir.path().join("ran"));
-        let plan = json!({"argv":shell(&format!("cat > {}", got.display())),"input":"request",
+        let plan = json!({"argv":shell(&format!("(ls -l /proc/$$/fd | grep -c hold-kept; cat) > {}", got.display())),"input":"request",
             "after":[["/nonexistent/tool"],["/bin/sh","-c",format!("echo yes > {}", ran.display())]]});
+        // SAFETY: the name is a C string; without MFD_CLOEXEC a child would inherit the descriptor.
+        let fd = unsafe { libc::memfd_create(c"mios-hold-kept".as_ptr(), 0) };
+        fs::write(format!("/proc/self/fd/{fd}"), plan.to_string()).unwrap();
+        let plan = read_plan(Some(&fd.to_string())).unwrap();
         assert_eq!(hold(&plan).unwrap(), 0);
-        assert_eq!(fs::read_to_string(got).unwrap(), "request");
+        assert_eq!(fs::read_to_string(got).unwrap(), "0\nrequest");
         assert_eq!(fs::read_to_string(ran).unwrap(), "yes\n");
     }
 

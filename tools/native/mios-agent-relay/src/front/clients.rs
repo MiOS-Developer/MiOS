@@ -15,6 +15,17 @@ use std::{
     time::Duration,
 };
 
+/// Programs a launch runs; tests put stand-ins on PATH.
+pub const GENERATOR: &str = if cfg!(test) {
+    "mios-gen"
+} else {
+    "/usr/libexec/mios/mios-gen"
+};
+pub const AI_CONFIG: &str = if cfg!(test) {
+    "mios-ai-config"
+} else {
+    "/usr/bin/mios-ai-config"
+};
 const SERVER: &str = "/usr/libexec/mios/mios-mcp-server";
 const OWNED: &str = "mios-control";
 const MCP_ENV_VARS: &str = r#"env_vars = ["MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE", "TMUX", "TMUX_PANE", "MIOS_AGENT_RELAY_STATE", "MIOS_WORKER_LAUNCH_ID", "MIOS_AGENT_ROLE", "MIOS_AI_ENDPOINT", "MIOS_AI_MODEL"]"#;
@@ -34,8 +45,8 @@ pub fn project_agent_clients(home: Option<&Path>) -> Res<()> {
         &cli,
         &named("MIOS_AI_ENDPOINT", "MIOS_AI_ENDPOINT")?,
         &named("MIOS_AI_GATEWAY_MODEL", "MIOS_AI_AGENT_MODEL")?,
-        "/usr/libexec/mios/mios-gen",
-        "/usr/bin/mios-ai-config",
+        GENERATOR,
+        AI_CONFIG,
     )?;
     // Skills are an aid; never block the agent's launch.
     if let Err(error) = project_agent_skills(&home, cli.get("skills"), &exports) {
@@ -526,7 +537,7 @@ pub fn project_agent_wrappers(cfg: Option<&Json>) -> Res<()> {
     wrap(&cfg, Path::new("/usr/bin"), Path::new("/usr/local"))
 }
 
-fn wrap(cfg: &Json, bin: &Path, local: &Path) -> Res<()> {
+pub(super) fn wrap(cfg: &Json, bin: &Path, local: &Path) -> Res<()> {
     let prefix = Path::new(text_at(cfg, "linux_prefix")?);
     for row in cfg.list("tools") {
         if row.s("kind") == "cloud" || row.is_true("system_owned") {

@@ -254,7 +254,7 @@ fn local_inference_problem() -> Res<Option<&'static str>> {
         Json::Int(seconds) if *seconds > 0 => Duration::from_secs(*seconds as u64 + 10),
         _ => return fail("[mcp.tmux].timeout_s must be a positive integer"),
     };
-    let mut probe = Command::new("/usr/bin/mios-ai-config");
+    let mut probe = Command::new(clients::AI_CONFIG);
     probe.args(["--root", "/", "--probe-inference"]);
     Ok(match capture(probe, Some(b""), budget) {
         Ok(done) if done.code == 0 => None,
@@ -615,6 +615,7 @@ fn serve_http(words: &[&str], app: &Arc<server::App>) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::nested;
     use super::*;
 
     #[test]
@@ -716,5 +717,317 @@ mod tests {
             let item = if hosted { &cloud } else { &npm };
             assert_eq!(program(name, &cfg, item, hosted), found, "{name} {made:?}");
         }
+    }
+
+    /// A stand-in agent CLI: records its program, words, processes and environment, and its pane's tags.
+    const CLI: &str = r##"#!/bin/sh
+case "$0 $1" in *"/opencode --version") exit;; esac
+printf '%s\n' "$0" "$@" >"$OUT/argv"; echo "$$ $PPID" >"$OUT/pids"; env >"$OUT/env"
+[ -z "$TMUX_PANE" ] || tmux display-message -p -t "$TMUX_PANE" "$TAGS" >"$OUT/during"
+exit 7
+"##;
+    /// A stand-in waiter: keeps the plan and what it was asked, and starts nothing.
+    const WAITER: &str = r##"#!/bin/sh
+[ "$1" != --hold-version ] || { echo 1; exit; }
+echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
+"##;
+
+    /// Each row runs `--launch-agent` in a process of its own, in a pane or without a terminal.
+    #[test]
+    fn a_launch_keeps_to_its_own_pane_and_runs_the_right_program() {
+        if let Some(words) = env("ENTRY_ARGS") {
+            let words: Vec<String> = words.split('|').map(str::to_owned).collect();
+            std::process::exit(main(&words));
+        }
+        let held = tempfile::tempdir().unwrap();
+        let dir = held.path().canonicalize().unwrap();
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o700)).unwrap();
+        let at = |path: &str| dir.join(path).display().to_string();
+        let put = |path: &str, text: &str| {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        let read = |path: &str| std::fs::read_to_string(dir.join(path)).unwrap_or_default();
+        let compat = "cli/compat/codex-cloud/bin/codex.js";
+        for path in [
+            "cli/npm/bin/opencode",
+            "cli/npm/bin/codex",
+            "cli/native/agy",
+        ] {
+            put(path, CLI);
+        }
+        put("bin/mios-gen", "#!/bin/sh\necho \"$*\" >>\"$OUT/gen\"\n");
+        put(
+            "bin/mios-ai-config",
+            "#!/bin/sh\ncase $3 in --probe-inference) echo >\"$OUT/probed\";; *) cat;; esac\n",
+        );
+        let own = "exec \"$ENTRY_EXE\" --exact front::entry::tests::a_launch_keeps_to_its_own_pane_and_runs_the_right_program --nocapture";
+        put(
+            "bin/mios",
+            &format!("#!/bin/sh\nexport ENTRY_ARGS=\"--launch-agent|$2\"\n{own}\n"),
+        );
+        put("waiter", WAITER);
+        put("old-waiter", "#!/bin/sh\necho '{\"ok\":false}'\nexit 2\n");
+        put("brief.md", "BRIEF");
+        for waiter in ["absent", "waiter", "old-waiter"] {
+            let table = format!(
+                "[agent_cli]\nlinux_prefix = \"{0}/cli\"\n[mcp.agents]\nbinary = \"{0}/{waiter}\"\n\
+                 [keybindings]\nsocket_name = \"mios-test-not-this-socket\"\n\
+                 [mcp.tmux.workspace.head]\nprompt_file = \"{0}/brief.md\"\n\
+                 [mcp.tmux.workspace.head.prompt_args]\nagy = [\"{{prompt}}\"]\ncodex = [\"{{prompt}}\"]\n",
+                dir.display()
+            );
+            put(&format!("{waiter}.toml"), &table);
+        }
+        let git = |words: &str| {
+            let mut run = Command::new("git");
+            run.arg("-C").arg(at("repo")).args(words.split(' '));
+            assert!(run.status().unwrap().success(), "{words}");
+        };
+        std::fs::create_dir(at("repo")).unwrap();
+        git("init -q");
+        git(
+            "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m x",
+        );
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let exe = std::env::current_exe().unwrap();
+        let tags = names::PANE_TAGS.map(|tag| format!("#{{{tag}}}")).join("|");
+        let clean = |mut run: Command| {
+            run.env_clear()
+                .current_dir(at("repo"))
+                .env("PATH", format!("{}:{}", at("bin"), env("PATH").unwrap()))
+                .env("HOME", &dir)
+                .env("ENTRY_EXE", &exe)
+                .env("TAGS", &tags)
+                .env("MIOS_VENDOR_TOML", vendor)
+                .env("MIOS_USER_TOML", at("none"));
+            run
+        };
+        let socket = at("tmux.sock");
+        let mut server = clean(Command::new("tmux"));
+        let start = "-f /dev/null new-session -d -x 80 -y 24";
+        server
+            .args(["-S", &socket])
+            .args(start.split(' '))
+            .arg("sleep 600");
+        assert!(server.status().unwrap().success());
+        let ask = |words: &[&str]| tmux(&socket, words).unwrap();
+        let shown = |pane: &str| ask(&["display-message", "-p", "-t", pane, &tags]);
+
+        // The shell wrapper of a nested workflow, as the bridge builds it.
+        let cli = obj! { "tools" => crate::arr![obj! { "name" => "opencode", "kind" => "npm" }] };
+        let wrapper = |task_id: Option<&str>| {
+            let mut args = obj! { "agent" => "opencode", "task" => "work" };
+            if let Some(id) = task_id {
+                args.put("task_id", id);
+            }
+            let plan = nested::plan(&args, &cli).unwrap();
+            plan.command(1, "mios agent", None)
+        };
+        let (plain, tasked) = (wrapper(None), wrapper(Some("task-1")));
+        let launch = format!("ENTRY_ARGS='--launch-agent|opencode' {own}");
+        let as_head = format!("MIOS_AGENT_ROLE=head {launch}");
+        let (id, other) = ("a".repeat(64), "b".repeat(64));
+        let foreign = format!("MIOS_WORKER_LAUNCH_ID={other} {launch}");
+        // case, command, waiter, tags before, marked with the launch id, tags seen by the CLI, tags after
+        for row in "\
+            nested-head-pane launch absent claude|head|running no claude|head|running claude|head|running
+            nested-inherited-head-role head absent claude|head|running no claude|head|running claude|head|running
+            nested-worker-pane launch absent codex|worker|waiting no codex|worker|waiting codex|worker|waiting
+            nested-designated-worker launch absent codex|worker|running yes codex|worker|running codex|worker|running
+            nested-foreign-launch-id foreign absent codex|worker|running yes - codex|worker|running
+            own-agent launch absent || no opencode|| ||
+            own-head head absent || no opencode|head| ||
+            own-agent-state-set launch absent ||running no opencode||running ||
+            own-agent-old-waiter launch old-waiter || no opencode|| ||
+            own-agent-waiter launch waiter || no - opencode||
+            wrapper plain absent || no opencode|worker|running ||
+            wrapper-with-a-task tasked absent || no opencode|worker|running ||waiting"
+            .lines()
+        {
+            let row: Vec<&str> = row.split_whitespace().collect();
+            let [case, command, waiter, before, marked, during, after] = row[..] else {
+                panic!("{row:?}")
+            };
+            let during = during.trim_start_matches('-');
+            let command = match command {
+                "head" => &as_head,
+                "foreign" => &foreign,
+                "plain" => &plain,
+                "tasked" => &tasked,
+                _ => &launch,
+            };
+            let out = format!("out/{case}");
+            std::fs::create_dir_all(dir.join(&out)).unwrap();
+            let host = format!("MIOS_HOST_TOML={}", at(&format!("{waiter}.toml")));
+            let record = format!("OUT={}", at(&out));
+            // The gate holds the command until its pane is tagged; tmux gives a pane its client's PATH.
+            let script = format!(
+                "PATH=\"$HOME/bin:$PATH\"; tmux wait-for go; sh -c {}; echo $? >\"$OUT/code\"; tmux wait-for -S done; sleep 600",
+                sh_quote(&format!("echo $$ >\"$OUT/launcher\"; {command}"))
+            );
+            let pane = ask(&[
+                "new-window",
+                "-d",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-c",
+                &at("repo"),
+                "-e",
+                &host,
+                "-e",
+                &record,
+                &script,
+            ]);
+            let mark = |tag: &str, value: &str| {
+                if !value.is_empty() {
+                    ask(&["set-option", "-p", "-t", &pane, tag, value]);
+                }
+            };
+            for (tag, value) in names::PANE_TAGS.iter().zip(before.split('|')) {
+                mark(tag, value);
+            }
+            mark("@mios-worker-launch-id", if marked == "yes" { &id } else { "" });
+            ask(&["wait-for", "-S", "go"]);
+            let mut wait = Command::new("tmux");
+            wait.args(["-S", &socket, "wait-for", "done"]);
+            capture(wait, None, Duration::from_secs(60)).unwrap();
+            let refused = case.contains("foreign");
+            let code = if refused { "1\n" } else { "7\n" };
+            let seen = |file: &str| read(&format!("{out}/{file}"));
+            assert_eq!(
+                seen("code"),
+                code,
+                "{case}: {}",
+                ask(&["capture-pane", "-p", "-t", &pane])
+            );
+            assert_eq!(seen("during").trim_end(), during, "{case}");
+            assert_eq!(shown(&pane), after, "{case}");
+            let ran = !refused && waiter != "waiter";
+            assert_eq!(!seen("argv").is_empty(), ran, "{case}");
+            assert!(!seen("env").contains(desk::AGENT_LAUNCH_PANE_ENV), "{case}");
+            if waiter == "old-waiter" {
+                assert!(seen("pids").ends_with(&format!(" {}", seen("launcher"))));
+            }
+            if waiter == "waiter" {
+                // It takes over the launcher's process and clears the tags after the CLI.
+                let launcher = seen("launcher");
+                assert_eq!(seen("waiter"), format!("{} --hold\n", launcher.trim_end()));
+                let plan = strict_json(&seen("plan")).unwrap();
+                assert_eq!(plan.list("argv"), [at("cli/npm/bin/opencode").to_json()]);
+                for row in plan.list("after") {
+                    let Json::List(row) = row else {
+                        panic!("{row:?}")
+                    };
+                    let row: Vec<&str> = row.iter().filter_map(Json::as_str).collect();
+                    output(&row, Duration::from_secs(3)).unwrap();
+                }
+                assert_eq!(shown(&pane), "||");
+            }
+        }
+        ask(&["kill-server"]);
+
+        let endpoint = "http://127.0.0.1:8700/v1";
+        let theirs = "https://operator.example/v1";
+        // agent, configured provider, words, program, its words, whether MiOS answers for it
+        for (row, line) in "\
+            codex-cloud - - cli/npm/bin/codex cloud no
+            codex - - cli/npm/bin/codex BRIEF no
+            codex-cloud - - COMPAT cloud no
+            codex-cloud - |cloud|exec|--env|environment COMPAT cloud|exec|--env|environment no
+            codex-cloud - |--help COMPAT cloud|--help no
+            codex-cloud - |--version COMPAT --version no
+            codex - - cli/npm/bin/codex BRIEF no
+            codex openai - cli/npm/bin/codex BRIEF no
+            codex - |-m|mios-ai cli/npm/bin/codex -c|model_provider=\"mios\"|-m|mios-ai|BRIEF yes
+            agy - - cli/native/agy BRIEF no"
+            .lines()
+            .enumerate()
+        {
+            let line = line.replace("COMPAT", compat);
+            let cells = line
+                .split_whitespace()
+                .map(|cell| if cell == "-" { "" } else { cell });
+            let cells: Vec<&str> = cells.collect();
+            let [name, provider, words, program, ran, local] = cells[..] else {
+                panic!("{line}")
+            };
+            let local = local == "yes";
+            if row == 2 {
+                put(compat, CLI);
+            }
+            let out = format!("out/{row}");
+            std::fs::create_dir_all(dir.join(&out)).unwrap();
+            let set = match provider {
+                "" => String::new(),
+                named => format!("model_provider = \"{named}\"\n"),
+            };
+            put(&format!("{out}/config.toml"), &set);
+            let mut shell = clean(Command::new("sh"));
+            shell
+                .args(["-c", own])
+                .env("ENTRY_ARGS", format!("--launch-agent|{name}{words}"))
+                .env("OUT", at(&out))
+                .env("CODEX_HOME", at(&out))
+                .env("MIOS_HOST_TOML", at("absent.toml"))
+                .env("MIOS_AI_ENDPOINT", endpoint)
+                .env("OPENAI_BASE_URL", endpoint)
+                .env("OPENAI_API_BASE", theirs)
+                .env("MIOS_AGENT_ROLE", "head");
+            let child = shell.stdin(std::process::Stdio::null()).spawn().unwrap();
+            let pid = child.id();
+            let done = child.wait_with_output().unwrap();
+            let case = format!("{name} {provider} {words}");
+            assert_eq!(done.status.code(), Some(7), "{case}");
+            let seen = |file: &str| read(&format!("{out}/{file}"));
+            let mut want = vec![at(program)];
+            if name == "codex" {
+                for tool in ledger::WORKSPACE_AUTO_TOOLS {
+                    want.push("-c".into());
+                    want.push(format!(
+                        "mcp_servers.mios-control.tools.{tool}.approval_mode=\"approve\""
+                    ));
+                }
+            }
+            want.extend(ran.split('|').map(str::to_owned));
+            let argv = seen("argv");
+            assert_eq!(argv.lines().collect::<Vec<_>>(), want, "{case}");
+            // Nothing stays behind to wait on the CLI.
+            assert!(seen("pids").starts_with(&format!("{pid} ")), "{case}");
+            assert_eq!(dir.join(&out).join("probed").exists(), local, "{case}");
+            let projection = format!(
+                "render-agent-interaction --root / --home {} --runtime\n",
+                dir.display()
+            );
+            // Asking for help or the version writes nothing.
+            let runs = if words.starts_with("|--") { 0 } else { 2 };
+            assert_eq!(seen("gen"), projection.repeat(runs), "{case}");
+            let vars = seen("env");
+            let var = |name: &str| {
+                let mut found = vars
+                    .lines()
+                    .filter_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+                found.next()
+            };
+            assert_eq!(var("OPENAI_BASE_URL"), local.then_some(endpoint), "{case}");
+            assert_eq!(var("OPENAI_API_BASE"), Some(theirs), "{case}");
+        }
+
+        std::fs::create_dir(at("out/update")).unwrap();
+        let mut shell = clean(Command::new("sh"));
+        shell
+            .args(["-c", own])
+            .env("ENTRY_ARGS", "--agent-cli|--update|--dry-run")
+            .env("OUT", at("out/update"))
+            .env("MIOS_HOST_TOML", at("absent.toml"));
+        assert!(shell.status().unwrap().success());
+        let update = "ide-agents update --root / --runtime --dry-run\n";
+        assert_eq!(read("out/update/gen"), update);
     }
 }
