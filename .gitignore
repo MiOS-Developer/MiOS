@@ -1356,6 +1356,18 @@ usr/share/mios/virtio/*.iso
 !/usr/lib/mios/agent-pipe/test_mios_fleet_runtime.py
 !/usr/share/doc/mios/fleet-runtime-repairs.md
 !/usr/lib/mios/agent-pipe/mios_pipe/routing/portal_proxy.py
+# Guacamole relay backpressure regressions and reference-only portal viewer patches.
+!/usr/lib/mios/agent-pipe/test_mios_guac_backpressure.py
+!/usr/lib/mios/agent-pipe/test_mios_guac_relay_loopback.py
+!/usr/lib/mios/agent-pipe/test_mios_guac_mobile_fill.py
+!/usr/lib/mios/agent-pipe/test_mios_portal_ios_viewer.py
+!/tools/patches/portal/b550-installed-ios-frame-20261208.patch
+!/tools/patches/portal/b550-installed-mobile-fill-20261208.patch
+!/tools/patches/portal/x570-installed-ios-frame-20261208.patch
+!/tools/patches/portal/phone_mode.py
+!/tools/patches/portal/private_output_apply.py
+!/tools/patches/portal/test_phone_mode.py
+!/tools/patches/portal/test_private_output_apply.py
 
 !/usr/share/mios/node/
 !/usr/share/mios/node/Containerfile
