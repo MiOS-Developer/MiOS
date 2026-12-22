@@ -26906,6 +26906,18 @@ list = [
 shim_max_lines = 15
 retired = []
 libexec_bash_ceiling = 159   # shrink-only: bash/sh-shebang executables under usr/libexec/mios (check_libexec_bash_ratchet)
+# task_2185 check_shim_delegates (tools/check-shim-delegates.py): an optional `crate` makes the ported
+# shim's exec line name that crate's binary, and the crate a resolved workspace member with a src entry point.
+[langx.ported.vfio-check]
+toggle = "use_native_vfio"
+fixture = "tests/test-task-1681-port-vfio-config-vfio.py"
+bash = "usr/libexec/mios/vfio-check.sh"
+crate = "miosd"
+[langx.ported.vfio-toggle]
+toggle = "use_native_vfio"
+fixture = "tests/test-task-1681-port-vfio-config-vfio.py"
+bash = "usr/libexec/mios/vfio-toggle.sh"
+crate = "miosd"
 # [template_validation] -- golden compiler fail-closed allowlist (task 1916)
 # mios-template-compile validates every registered template type; a type with no
 # validator fails unless listed here with the reason it cannot be validated. A
