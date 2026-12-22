@@ -17587,6 +17587,7 @@ tests/test-portal-glass-ssot-parity.py			1	7	eec5f47b1494	STAY	local-scoped		0		
 tests/test-portal-glass-ssot-parity.py			3	28	f174dd060dc2	STAY	ai-header		0				0
 tests/test-portal-glass-ssot-parity.py			1	10	fa4e51d75f7d	STAY	local-scoped		0				0
 tests/test-portal-glass-ssot-parity.py			1	4	ffa09ad49f1c	STAY	local-scoped		0				0
+tests/test-portal-glass-ssot-parity.py			1	10	fff51e6d20bf	STAY	inline-scoped		0				0
 tests/test-portal-home.sh			1	14	09fa1f802d82	STAY	local-scoped		0				0
 tests/test-portal-home.sh			4	65	5e4f28783357	STAY	ai-header		0				0
 tests/test-portal-login-session.py			1	17	4d27f42d7fba	STAY	local-scoped		0				0
@@ -49944,7 +49945,6 @@ usr/share/mios/mios.toml			3	40	1784a5afbfa6	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	13	178547a9a0e3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	9	17872b3789c9	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			2	24	1795e1b231a1	STAY	local-scoped		0				0
-usr/share/mios/mios.toml			1	17	179df32552a2	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	6	17c259f4087e	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	12	17c703f6f0ba	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	22	17d22b64d121	STAY	inline-scoped		0				0
@@ -50725,6 +50725,7 @@ usr/share/mios/mios.toml			1	24	39ddc4f9d0ef	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	8	39e81a282810	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			4	71	39eb3178b285	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	37	39f024cc9b3f	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	32	39f657301ea4	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	3a027fd95755	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	3a0e26389f9c	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	10	3a10d297ed10	STAY	inline-scoped		0				0
