@@ -277,8 +277,7 @@ def _run_extra_launch():
 # ==============================================================================
 import contextlib
 import base64
-import importlib.machinery
-import importlib.util
+import importlib
 import io
 import json
 from pathlib import Path
@@ -314,14 +313,6 @@ def tearDownModule():
 
 
 class ClientContracts(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        loader = importlib.machinery.SourceFileLoader(
-            "mios_pc_control_contract", str(_CLIENT_ROOT / "usr/libexec/mios/mios-pc-control"))
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        cls.pc = importlib.util.module_from_spec(spec)
-        loader.exec_module(cls.pc)
-
     def setUp(self):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
@@ -718,14 +709,45 @@ class ClientContracts(unittest.TestCase):
         run.assert_called_once();http.assert_not_called()
 
     def run_pc(self, command, body):
-        def response(request, **kwargs):
-            return self.response({"ok": True} if request.full_url.endswith("/health") else body)
-        with patch.object(client.urllib.request, "urlopen", side_effect=response), \
-                patch.object(sys, "argv", ["mios-pc-control"] + command), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as result:
-                self.pc.main()
-        return result.exception.code
+        """Exit code of mios-pc-control against a loopback executor that is healthy and answers `body`."""
+        import http.server
+        import threading
+        asked = []
+
+        class Executor(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                asked.append(self.path)
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                reply = json.dumps({"ok": True} if self.path == "/health" else body).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            do_GET = do_POST = answer
+
+            def log_message(self, *args):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Executor) as server, \
+                tempfile.TemporaryDirectory() as temp:
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+            config = Path(temp) / "mios.toml"
+            config.write_text(f"[ports]\noscontrol={server.server_port}\n")
+            absent = str(Path(temp) / "absent")
+            env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
+            env.update(MIOS_VENDOR_TOML=str(config), **{key: absent for key in (
+                "MIOS_HOST_TOML", "MIOS_USER_TOML", "MIOS_VENDOR_TOML_D", "MIOS_HOST_TOML_D", "MIOS_USER_TOML_D")})
+            try:
+                done = subprocess.run(["bash", str(_CLIENT_ROOT / "tools/lib/miosd.sh"), "mios-pc-control", *command],
+                                      env=env, capture_output=True, text=True, timeout=30)
+            finally:
+                server.shutdown()
+        if done.returncode == 127:
+            self.skipTest(done.stderr.strip())
+        self.assertEqual(len(asked), 2, (asked, done.stderr))
+        self.assertEqual(asked[0], "/health")
+        return done.returncode
 
     def test_pc_reads_and_mouse_routes_require_real_verdict(self):
         for command, body in ((["window-list", "--json"], {"ok": True, "windows": []}),
