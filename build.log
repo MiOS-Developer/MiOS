@@ -1,33 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:44:20Z ===
-Complete!
-[packages.sh] Installing 'utils' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:05:21 ago on 2026-12-22 02:38:37.
-Repositories loaded.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "curl-8.21.0-13.fc45.x86_64" is already installed.
-Package "btop-1.4.7-2.fc45.x86_64" is already installed.
-Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
-Package "lm_sensors-3.6.0-25.fc45.x86_64" is already installed.
-Package "smartmontools-1:7.5-11.fc45.x86_64" is already installed.
-Package "tuned-2.29.0-1.fc45.noarch" is already installed.
-Package "fuse-2.9.9-26.fc45.x86_64" is already installed.
-Package "fuse3-3.18.3-1.fc45.x86_64" is already installed.
-Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
-Package "unzip-6.0-71.fc45.x86_64" is already installed.
-Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
-Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
-Package "jq-1.8.2-5.fc45.x86_64" is already installed.
-Package "yq-4.53.3-2.fc45.x86_64" is already installed.
-Package "patch-2.8.1-1.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "distrobox-1.8.2.6-1.fc45.noarch" is already installed.
-Package "just-1.59.0-1.fc45.x86_64" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-requests-2.34.2-2.fc45.noarch" is already installed.
-Package "lsof-4.99.6-2.fc45.x86_64" is already installed.
-Package "socat-1.8.1.3-1.fc45.x86_64" is already installed.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:45:26Z ===
 
 Package                         Arch   Version              Repository             Size
 Changing reason:
@@ -298,4 +269,33 @@ Complete!
 [RUN] 2/21   9% [==......................] total 00:06:20 stage 00:00:00
   10-locale-theme.sh
   Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[10-locale-theme] 'MiOS' 0.3.0 locale + dark theme
+[10-locale-theme] Flatpak global dark theme + cursor overrides
+[10-locale-theme] OK System Flatpak overrides, gschema overrides, dconf update applied
+[PASS] 3/21  14% [===.....................] total 00:06:23 stage 00:00:03
+  10-locale-theme.sh
+  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 3/21  14% [===.....................] total 00:06:24 stage 00:00:00
+  11-user.sh
+  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[11-user] 'MiOS' 0.3.0 user & authentication
+[11-user] Configuring PAM via authselect
+Backup stored at /var/lib/authselect/backups/2026-12-22-02-44-24.3qJBao
+Profile "local" was selected.
+[11-user] Creating login user (UID 1000) via sysusers
+[11-user] Added user -> /etc/subuid (user:100000:65536)
+[11-user] Added user -> /etc/subgid (user:100000:65536)
+[11-user] OK Account user made with a locked password; it takes its password at runtime (mios-owner-password)
+[11-user] Fixing home directory ownership
+[11-user] OK User & authentication configured
+[PASS] 4/21  19% [====....................] total 00:06:30 stage 00:00:06
+  11-user.sh
+  Stages: PASS 4 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 17
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 4/21  19% [====....................] total 00:06:30 stage 00:00:00
+  12-hostname.sh
+  Stages: PASS 4 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 17
   Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
