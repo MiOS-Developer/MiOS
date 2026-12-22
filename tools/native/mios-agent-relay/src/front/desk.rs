@@ -26,14 +26,12 @@ fn show(socket: &str, target: &str, format: &str) -> Res<Vec<String>> {
     let line = tmux(socket, &["display-message", "-p", "-t", target, format])?;
     Ok(line.split('|').map(str::to_owned).collect())
 }
-/// (socket, server pid) of TMUX; only the socket when TMUX is not `socket,pid,index`.
+/// (socket, server pid) of TMUX; no pid when TMUX is not `socket,pid,index`.
 fn ambient() -> Option<(String, Option<String>)> {
     let value = env("TMUX")?;
     let parts: Vec<&str> = value.rsplitn(3, ',').collect();
-    Some(match parts[..] {
-        [_, pid, socket] => (socket.into(), Some(pid.into())),
-        _ => (value, None),
-    })
+    let pid = (parts.len() == 3).then(|| parts[1].to_owned());
+    Some((parts.last()?.to_string(), pid))
 }
 
 /// Bind a private MiOS terminal or the caller's witnessed tmux pane.
@@ -52,13 +50,16 @@ pub fn human_tmux_context(socket: Option<&str>, pane: Option<&str>) -> Res<Optio
     let keys = need(&data, "keybindings")?;
     // Rebuilding from components drops repeated and trailing slashes.
     let path: PathBuf = Path::new(&socket).components().collect();
+    // Exactly two leading slashes are a root of their own, never a resolved path.
+    let odd_root = socket.starts_with("//") && !socket.starts_with("///");
     let socket = path.to_string_lossy().into_owned();
     let server = ambient()
         .filter(|held| held.0 == socket && env("TMUX_PANE").as_ref() == Some(&pane))
         .and_then(|held| held.1)
         .filter(|pid| is_number(pid));
     let native = path.file_name().and_then(|n| n.to_str()) == need(keys, "socket_name")?.as_str();
-    let indirect = path.components().any(|part| part == Component::ParentDir)
+    let indirect = odd_root
+        || path.components().any(|part| part == Component::ParentDir)
         || path.ancestors().any(Path::is_symlink);
     if !path.is_absolute()
         || path.as_os_str().len() >= 104
@@ -486,6 +487,7 @@ self_start = true
             ("mios-human", "%0"),
             (&format!("{link}/mios-human"), "%0"),
             (&above, "%0"),
+            (&format!("/{}", desk.socket), "%0"),
             (&format!("/{}/mios-human", "x".repeat(100)), "%0"),
         ] {
             assert_eq!(
@@ -608,6 +610,14 @@ self_start = true
         assert!(
             error.starts_with("failed to parse workspace response: ")
                 && error.ends_with("; stderr: oops\n")
+        );
+        // TMUX without an index still names its socket.
+        let short = format!("{},{}", desk.socket, desk.pid);
+        open(obj! {}, &[("TMUX", &short), ("TMUX_PANE", "%0")]);
+        let sent = desk.sent();
+        assert_eq!(
+            (sent.s("session"), sent.s("socket")),
+            ("ops", desk.socket.as_str())
         );
         // An ambient pane that does not hold up refuses the call.
         let failed = open(
