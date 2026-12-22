@@ -748,6 +748,9 @@ mod tests {
         seen.lock().unwrap().push((path.into(), params.clone()));
         let part = &params["message"]["parts"][0];
         let reply = match part["text"].as_str() {
+            None if part["data"]["g"] == "mark" => {
+                json!({"result": {"error": "own words", "_fallback": true}})
+            }
             None => json!({"error": {"code": -32602, "message": "no frames"}}),
             Some("boom") => {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "\u{e9}".repeat(300));
@@ -996,6 +999,10 @@ mod tests {
             );
         }
         assert_eq!(send("bare", "mark", None).await, json!({"b": 1}));
+        // The peer's own mark on a refused frame also asks for the text.
+        app.part::<A2aPeers>().lock().peers["one"]["payload_format"] =
+            pn::FORMAT_SEMANTIC_FRAME.into();
+        assert_eq!(send("one", "mark", None).await, json!({"b": 1}));
         assert_eq!(
             send("bare", "auth", None).await,
             json!({"error": "rpc error", "code": -32001, "peer_id": "bare"})
@@ -1017,7 +1024,7 @@ mod tests {
             counts,
             [
                 ("bare", &json!(1), &json!(4)),
-                ("one", &json!(2), &json!(0))
+                ("one", &json!(3), &json!(0))
             ]
         );
     }

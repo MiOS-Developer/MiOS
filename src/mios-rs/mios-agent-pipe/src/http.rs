@@ -132,12 +132,12 @@ impl Request {
         if let Some((name, _)) = self.headers.iter().find(|(_, value)| !sendable(value)) {
             return Err(Error::Other(format!("Illegal value for header {name}")));
         }
-        // The URL parser below would drop these and go on; httpx refuses them.
-        if self.url.starts_with(char::is_whitespace) || self.url.contains(char::is_control) {
-            return Err(Error::Other("Illegal character in the URL".into()));
+        if !requestable(&self.url) {
+            return Err(Error::Other("Invalid URL".into()));
         }
         for _ in 0..=20 {
-            let response = if self.url.starts_with("https://") {
+            let scheme = self.url.get(..8).unwrap_or_default();
+            let response = if scheme.eq_ignore_ascii_case("https://") {
                 by_curl(&self).await?
             } else {
                 plain(&self).await?
@@ -326,6 +326,22 @@ fn chain(error: &dyn std::error::Error) -> String {
 /// variable is unset ("Bearer ") must fail here instead of going out empty.
 fn sendable(value: &str) -> bool {
     value.is_ascii() && value.trim_matches([' ', '\t', '\x0b', '\x0c']) == value
+}
+
+/// Whether httpx would send to this URL. The URL parser here is a browser's: it repairs `http:/host` and
+/// `http:host`, ends the host at a backslash, decodes `%` in it and drops line breaks, so it would reach a host
+/// that the Python refuses to name.
+fn requestable(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    !url.starts_with(char::is_whitespace)
+        && !url.contains(|c: char| c.is_ascii_control())
+        && !host.is_empty()
+        && !host.contains('%')
+        && !authority.contains('\\')
 }
 
 /// A header's bytes as httpx reads them: UTF-8, or else one character per byte.
@@ -587,17 +603,36 @@ mod tests {
             };
             assert_eq!(why, "Illegal value for header Authorization");
         }
-        for url in [format!(" {at}/echo"), format!("{at}/ec\nho")] {
-            assert!(matches!(get(&url).send().await, Err(Error::Other(_))));
+        let host = at.strip_prefix("http://").unwrap();
+        for url in [
+            format!(" {at}/echo"),
+            format!("{at}/ec\nho"),
+            format!("http:{host}/echo"),
+            format!("http:/{host}/echo"),
+            format!("http:///{host}/echo"),
+            format!("{at}\\echo"),
+            format!("{at}\\@{host}/echo"),
+            format!("http://%31{}/echo", &host[1..]),
+        ] {
+            let Error::Other(why) = get(&url).send().await.err().unwrap() else {
+                panic!("{url:?} was sent");
+            };
+            assert_eq!(why, "Invalid URL", "{url:?}");
         }
+        let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
+        assert!(get(spelled).send().await.is_ok());
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
     }
 
     #[tokio::test]
     async fn https_failures_are_reported_and_header_breaks_refused() {
-        let refused = get("https://127.0.0.1:1/").send().await.err().unwrap();
-        assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
+        for url in ["https://127.0.0.1:1/", "HTTPS://127.0.0.1:1/"] {
+            let Error::Connect(why) = get(url).send().await.err().unwrap() else {
+                panic!("{url} did not fail to connect");
+            };
+            assert!(why.contains("curl"), "{url} went out without curl: {why}");
+        }
         assert!(get("https://127.0.0.1:1/")
             .header("A", "b\nurl = file:///etc/passwd")
             .send()
