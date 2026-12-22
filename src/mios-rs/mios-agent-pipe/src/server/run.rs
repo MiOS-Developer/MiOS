@@ -1442,7 +1442,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_encoded_path_finds_its_route_only_past_the_gates() {
+    async fn an_encoded_path_is_the_plain_one_for_gates_and_routes() {
         let app = App::for_test(
             "[security]\napi_require_auth = true\nallowlist_hosts = [\"localhost\"]\n[ports]\nagent_pipe = 1\npgvector = 2",
             &[],
@@ -1450,8 +1450,9 @@ mod tests {
         let gated = application(&app, stub_routes(), |router| gates(&app, router));
         let open = application(&app, stub_routes(), |router| router);
         for (path, behind_gates, without) in [
-            ("/v1%2fmodels", 401, 200),
-            ("/%76%31/model%73?a=%41", 401, 200),
+            ("/v1%2fmodels", 200, 200),
+            ("/%76%31/model%73?a=%41", 200, 200),
+            ("/%761%2fnothing", 401, 404),
             ("/healt%68", 200, 200),
             ("/healt%68/", 307, 307),
             ("/healt%2568", 404, 404),
