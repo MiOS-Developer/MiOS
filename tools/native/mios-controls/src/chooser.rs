@@ -3,12 +3,14 @@
 use crate::{feed, workspace};
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode as K, KeyEvent, KeyEventKind,
-        KeyModifiers, MouseButton, MouseEvent, MouseEventKind as M,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind as M,
     },
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use mios_resolver::layers;
 use ratatui::{prelude::*, widgets::Paragraph};
 use serde_json::{json, Value};
 use std::{
@@ -19,11 +21,11 @@ use std::{
         fs::PermissionsExt,
         process::{CommandExt, ExitStatusExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const SERVER: &str = "/usr/libexec/mios/mios-mcp-server";
@@ -82,7 +84,17 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
     let mut set: HashMap<&str, &str> = HashMap::new();
     let mut words = Vec::new();
     let mut it = args.iter().map(String::as_str).peekable();
+    // A leading dash still makes a value when it is a number or holds a space, as the previous parser read it.
+    let value_like = |v: &str| {
+        !v.starts_with('-')
+            || v.contains(' ')
+            || v[1..].bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    };
     while let Some(arg) = it.next() {
+        if arg == "--" {
+            words.extend(it.by_ref().map(str::to_lowercase));
+            break;
+        }
         let (name, inline) = arg
             .split_once('=')
             .map_or((arg, None), |(n, v)| (n, Some(v)));
@@ -117,7 +129,7 @@ fn parse(args: &[String], env: impl Fn(&str) -> bool) -> Result<(View, bool), (u
             }
             (Some(_), Some(v)) => v,
             (Some(_), None) => it
-                .next_if(|v| !v.starts_with('-') || *v == "-")
+                .next_if(|v| value_like(v))
                 .ok_or_else(|| usage(format!("argument {option}: expected one argument")))?,
         };
         if let Some(allowed) = values.filter(|v| !v.is_empty() && !v.contains(&value)) {
@@ -194,7 +206,7 @@ fn main(args: &[String]) -> u8 {
             return Err(io::Error::other("this view needs a terminal"));
         }
         match view {
-            View::Monitor(start) => monitor(&request, start),
+            View::Monitor(start) => monitor(&request, start, None),
             _ => choose(&request, view == View::Clients(true)),
         }
     });
@@ -227,27 +239,52 @@ fn hold_interrupt(args: &[String]) {
     }
 }
 
-fn config() -> io::Result<toml::Value> {
-    mios_resolver::resolve_merged(None, false).map_err(|e| io::Error::other(e.to_string()))
+/// The merged configuration without the layers that cannot be read or parsed: a typing error in one of them
+/// must not empty the client list.
+fn merged(mut paths: Vec<PathBuf>) -> toml::Value {
+    layers::merge_layer_files(&paths)
+        .or_else(|_| {
+            paths.retain(|p| layers::merge_layer_files(&[p]).is_ok());
+            layers::merge_layer_files(&paths)
+        })
+        .unwrap_or_else(|_| toml::Value::Table(Default::default()))
+}
+fn config() -> toml::Value {
+    merged(layers::resolve_layer_paths(None))
 }
 fn request(piped: bool) -> io::Result<Value> {
     if piped {
-        let request = serde_json::from_reader(io::stdin().lock())
+        let mut request: Value = serde_json::from_reader(io::stdin().lock())
             .map_err(|e| io::Error::other(format!("the request on stdin is not JSON: {e}")))?;
+        if request.is_null() {
+            request = json!({});
+        }
+        if !request.is_object() {
+            return Err(io::Error::other(
+                "the request on stdin is not a JSON object",
+            ));
+        }
         // The keyboard, and every client started from here, must read the terminal and not the spent pipe.
         rustix::stdio::dup2_stdin(fs::File::open("/dev/tty")?)?;
         return Ok(request);
     }
     Ok(probe(SERVER).unwrap_or_else(|_| {
-        let Ok(Ok(mut data)) = config().map(serde_json::to_value) else {
-            return json!({});
-        };
-        let mut agents = data["agent_cli"]["tools"].take();
-        for row in agents.as_array_mut().into_iter().flatten() {
-            row["installed"] = true.into();
-        }
-        json!({"workspace": data["mcp"]["tmux"]["workspace"], "colors": data["colors"], "agents": agents})
+        let data = serde_json::to_value(config()).ok();
+        data.as_ref().and_then(offline).unwrap_or_else(|| json!({}))
     }))
+}
+/// The request the configuration alone gives; None when its client list is malformed.
+fn offline(data: &Value) -> Option<Value> {
+    let mut agents = match &data["agent_cli"]["tools"] {
+        Value::Null => Vec::new(),
+        tools => tools.as_array()?.clone(),
+    };
+    for row in &mut agents {
+        row.as_object_mut()?.insert("installed".into(), true.into());
+    }
+    Some(
+        json!({"workspace": data["mcp"]["tmux"]["workspace"], "colors": data["colors"], "agents": agents}),
+    )
 }
 /// The server's executable checks, read without starting a CLI or an observation stream.
 fn probe(server: &str) -> io::Result<Value> {
@@ -258,14 +295,20 @@ fn probe(server: &str) -> io::Result<Value> {
     let mut command = if native {
         Command::new(server)
     } else {
-        let config = config()?;
+        let config = config();
         let python = config.get("mcp").and_then(|m| m.get("python"));
         let mut c = Command::new(python.and_then(toml::Value::as_str).unwrap_or("python3"));
         c.arg(server);
         c
     };
+    command.arg("--monitor-request");
+    let text = output(command, Duration::from_secs(15))?;
+    Ok(serde_json::from_slice(&text)?)
+}
+/// What COMMAND prints; an error when it fails or has not ended within LIMIT.
+fn output(mut command: Command, limit: Duration) -> io::Result<Vec<u8>> {
+    let end = Instant::now() + limit;
     let mut child = command
-        .arg("--monitor-request")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -278,27 +321,39 @@ fn probe(server: &str) -> io::Result<Value> {
             let _ = tx.send(read);
         });
     }
-    let text = rx.recv_timeout(Duration::from_secs(15));
-    if text.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
+    let text = rx.recv_timeout(limit);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if text.is_err() || Instant::now() >= end {
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
     let text = text.map_err(io::Error::other)??;
     if !status.success() {
         return Err(io::Error::other(status.to_string()));
     }
-    Ok(serde_json::from_slice(&text)?)
+    Ok(text)
 }
 
-/// One monitor view, until the operator leaves it.
-fn monitor(request: &Value, start: &'static str) -> io::Result<()> {
+/// One monitor view, until the operator leaves it. The previous SCREEN stays up until this one can draw.
+fn monitor(request: &Value, start: &'static str, screen: Option<Screen>) -> io::Result<()> {
     let mut request = request.clone();
-    if request["observation_command"].is_null() {
+    if !request.is_object() {
+        request = json!({});
+    }
+    if !request["observation_command"].is_array()
+        || !request["observation_request"]["config"]["max_state_bytes"].is_u64()
+    {
         // Without the relay's configuration the agent rows stay stale; the local system rows do not need it.
         request["observation_command"] = json!(["true"]);
         request["observation_request"] = json!({"config": {"max_state_bytes": 0}});
     }
     let feed = feed::start(&request, start == "system")?;
+    drop(screen);
     match workspace::show(feed.frames, start, feed.journal)? {
         0 => Ok(()),
         code => Err(io::Error::other(format!("the monitor exited ({code})"))),
@@ -325,6 +380,8 @@ struct Chooser {
     offset: usize,
     status: &'static str,
     probing: Option<Receiver<io::Result<Value>>>,
+    /// Where the left button went down.
+    pressed: Option<Position>,
     /// Where the last frame put the client rows, the input, and the lines a touch screen taps to change views.
     rows: Rect,
     field: Rect,
@@ -353,6 +410,7 @@ impl Chooser {
             offset: 0,
             status: "Arrows + Enter · F1 refresh",
             probing: None,
+            pressed: None,
             rows: Rect::default(),
             field: Rect::default(),
             taps: [Rect::default(); 2],
@@ -482,6 +540,18 @@ impl Chooser {
                 self.input.drain(..at);
                 self.at = 0;
             }
+            K::Char('k') if ctrl => self.input.truncate(at),
+            K::Char('w') if ctrl => {
+                let word = self.input[..at].trim_end();
+                let start = word.rfind(char::is_whitespace).map_or(0, |i| {
+                    i + word[i..].chars().next().map_or(0, char::len_utf8)
+                });
+                self.at = self.input[..start].chars().count();
+                self.input.drain(start..at);
+            }
+            K::Char('a') if ctrl => self.at = 0,
+            K::Char('e') if ctrl => self.at = self.input.chars().count(),
+            K::Char('d') if ctrl => self.edit(K::Delete, false),
             K::Char(c) if !ctrl => {
                 self.input.insert(at, c);
                 self.at += 1;
@@ -500,28 +570,43 @@ impl Chooser {
             _ => (),
         }
     }
+    /// Only the first pasted line, as text: a line end in it must not launch, nor a control key act.
+    fn paste(&mut self, text: &str) {
+        if !self.table {
+            let line = text.split(['\r', '\n']).next().unwrap_or("");
+            let line: String = line.chars().filter(|c| !c.is_control()).collect();
+            let rest: String = self.input.chars().skip(self.at).collect();
+            self.input.truncate(self.input.len() - rest.len());
+            self.input += &line;
+            self.at = self.input.chars().count();
+            self.input += &rest;
+        }
+    }
     fn mouse(&mut self, mouse: MouseEvent) -> Step {
         let at = Position::new(mouse.column, mouse.row);
         let last = self.agents.len().saturating_sub(self.rows.height.into());
         match mouse.kind {
             M::ScrollDown => self.offset = (self.offset + 1).min(last),
             M::ScrollUp => self.offset = self.offset.saturating_sub(1),
-            M::Down(MouseButton::Left) if self.rows.contains(at) => {
-                let row = self.offset + usize::from(at.y - self.rows.y);
-                self.table = true;
-                if row == self.cursor {
+            M::Down(MouseButton::Left) => {
+                self.pressed = Some(at);
+                self.table = self.rows.contains(at) || self.table && !self.field.contains(at);
+            }
+            // A tap acts when it ends, so that no mouse report is left over for the client to read as typing.
+            M::Up(MouseButton::Left) => {
+                let Some(from) = self.pressed.take() else {
+                    return Step::Stay;
+                };
+                let within = |area: &Rect| area.contains(from) && area.contains(at);
+                let row = self.offset + usize::from(at.y.saturating_sub(self.rows.y));
+                if within(&self.rows) && row < self.agents.len() {
+                    self.cursor = row;
                     return self.highlighted();
                 }
-                if row < self.agents.len() {
-                    self.cursor = row;
+                // A phone has no function keys and shows no view names.
+                if !self.lean && self.taps.iter().any(within) {
+                    return Step::Monitor("agents");
                 }
-            }
-            M::Down(MouseButton::Left) if self.field.contains(at) => self.table = false,
-            // A phone has no function keys and shows no view names.
-            M::Down(MouseButton::Left)
-                if !self.lean && self.taps.iter().any(|t| t.contains(at)) =>
-            {
-                return Step::Monitor("agents")
             }
             _ => (),
         }
@@ -596,7 +681,7 @@ impl Chooser {
         };
         let color = ink(if hint { "subtle" } else { "fg" });
         let before: String = self.input.chars().take(self.at).collect();
-        let column = Span::raw(before).width() as u16;
+        let column = Span::raw(before).width().min(usize::from(u16::MAX) - 1) as u16;
         let scroll = (column + 1).saturating_sub(field.width);
         f.render_widget(Paragraph::new(text).fg(color).scroll((0, scroll)), field);
         if !self.table && field.width > 0 {
@@ -617,7 +702,12 @@ impl Screen {
     fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         let screen = Screen;
-        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
         Ok(screen)
     }
 }
@@ -625,6 +715,7 @@ impl Drop for Screen {
     fn drop(&mut self) {
         let _ = execute!(
             io::stdout(),
+            DisableBracketedPaste,
             DisableMouseCapture,
             LeaveAlternateScreen,
             crossterm::cursor::Show
@@ -636,13 +727,15 @@ impl Drop for Screen {
 fn choose(request: &Value, lean: bool) -> io::Result<()> {
     let mut chooser = Chooser::new(request, lean);
     loop {
+        let screen = Screen::enter()?;
         match pick(&mut chooser)? {
             Step::Launch(client) => {
+                drop(screen);
                 launch(&client, AGENTS);
                 chooser = Chooser::new(request, lean);
             }
             Step::Monitor(start) => {
-                if let Err(e) = monitor(request, start) {
+                if let Err(e) = monitor(request, start, Some(screen)) {
                     eprintln!("mios-mon: {e}");
                     chooser.status = "Monitor unavailable";
                 }
@@ -653,7 +746,6 @@ fn choose(request: &Value, lean: bool) -> io::Result<()> {
 }
 /// Shows the chooser until it asks for something this screen does not do itself.
 fn pick(chooser: &mut Chooser) -> io::Result<Step> {
-    let _screen = Screen::enter()?;
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     loop {
         term.draw(|f| chooser.draw(f))?;
@@ -666,6 +758,10 @@ fn pick(chooser: &mut Chooser) -> io::Result<Step> {
         let step = match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => chooser.key(key),
             Event::Mouse(mouse) => chooser.mouse(mouse),
+            Event::Paste(text) => {
+                chooser.paste(&text);
+                Step::Stay
+            }
             _ => Step::Stay,
         };
         if step != Step::Stay {
@@ -815,6 +911,7 @@ mod tests {
             ),
             ("--client-chooser --mini --ai", View::Clients(true), false),
             ("-h --once", View::Help, false),
+            ("--root -1 -- --mini", View::Monitor("system"), false),
         ] {
             assert_eq!(parse(&args(line), none), Ok((view, piped)), "{line}");
         }
@@ -827,6 +924,7 @@ mod tests {
             ("--tab ai", 64, "--tab ai is not supported here"),
             ("AI", 64, "--ai is not supported here"),
             ("--tab flash", 64, "--tab flash is not supported here"),
+            ("-- --metal", 64, "--metal is not supported here"),
             ("--tab", 2, "error: argument --tab: expected one argument"),
             (
                 "--tab logs",
@@ -934,17 +1032,30 @@ mod tests {
         press(&mut c, K::Char('x'));
         assert_eq!(c.input, "9");
         assert_eq!(press(&mut c, K::Enter), Step::Launch("claude".into()));
-        let click = |x, y| MouseEvent {
-            kind: M::Down(MouseButton::Left),
-            column: x,
-            row: y,
-            modifiers: KeyModifiers::NONE,
+        // One tap starts a client, and only once the button is up again.
+        let mouse = |c: &mut Chooser, kind: fn(MouseButton) -> M, x, y| {
+            c.mouse(MouseEvent {
+                kind: kind(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
         };
-        assert_eq!(c.mouse(click(8, 5)), Step::Stay);
+        assert_eq!(mouse(&mut c, M::Down, 8, 5), Step::Stay);
+        assert_eq!(mouse(&mut c, M::Up, 20, 5), Step::Launch("opencode".into()));
         assert_eq!(c.cursor, 2);
-        assert_eq!(c.mouse(click(20, 5)), Step::Launch("opencode".into()));
-        c.mouse(click(3, 10));
+        assert_eq!(mouse(&mut c, M::Up, 8, 5), Step::Stay);
+        mouse(&mut c, M::Down, 3, 10);
         assert!(!c.table);
+        assert_eq!(mouse(&mut c, M::Up, 8, 5), Step::Stay);
+        c.status = "";
+        mouse(&mut c, M::Down, 8, 4);
+        assert_eq!(mouse(&mut c, M::Up, 8, 4), Step::Stay);
+        assert_eq!((c.cursor, c.status), (1, "Choose an installed client"));
+        let mut full = chooser(false);
+        frame(&mut full, 60, 14);
+        mouse(&mut full, M::Down, 5, 0);
+        assert_eq!(mouse(&mut full, M::Up, 5, 0), Step::Monitor("agents"));
     }
 
     #[test]
@@ -964,6 +1075,78 @@ mod tests {
         assert_eq!((c.input.as_str(), c.at), ("codex", 2));
         press(&mut c, K::Delete);
         assert_eq!(c.input, "coex");
+    }
+
+    #[test]
+    fn a_paste_types_its_first_line_and_launches_nothing() {
+        let mut c = chooser(true);
+        c.paste("co\x1bdéx\r\nclaude\n");
+        assert_eq!((c.input.as_str(), c.at), ("codéx", 5));
+        c.table = true;
+        c.paste("1");
+        assert_eq!(c.input, "codéx");
+        c.table = false;
+        c.paste(" next words ");
+        c.edit(K::Char('w'), true);
+        assert_eq!(c.input, "codéx next ");
+        c.edit(K::Char('a'), true);
+        c.edit(K::Char('d'), true);
+        c.edit(K::Right, false);
+        c.edit(K::Char('k'), true);
+        assert_eq!((c.input.as_str(), c.at), ("o", 1));
+        // Wider than a screen coordinate can count.
+        c.paste(&"é".repeat(70_000));
+        frame(&mut c, 20, 5);
+    }
+
+    #[test]
+    fn odd_configuration_and_requests_never_panic() {
+        let tools = |tools: Value| offline(&json!({"agent_cli": {"tools": tools}}));
+        assert_eq!(
+            tools(json!([{"name": "codex"}])).unwrap()["agents"],
+            json!([{"name": "codex", "installed": true}])
+        );
+        assert_eq!(tools(json!(["codex"])), None);
+        assert_eq!(tools(json!({"name": "codex"})), None);
+        assert_eq!(
+            offline(&json!({"agent_cli": 1})).unwrap()["agents"],
+            json!([])
+        );
+        for odd in [
+            json!([1]),
+            json!({"agents": [1, {"name": 2}, null], "colors": 3}),
+        ] {
+            frame(&mut Chooser::new(&odd, false), 30, 8);
+        }
+    }
+
+    #[test]
+    fn a_broken_layer_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let layer = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let vendor = layer("vendor.toml", "[mcp]\npython = \"py\"\n");
+        let user = layer("user.toml", "[mcp\n");
+        let found = merged(vec![vendor, user]);
+        assert_eq!(found["mcp"]["python"].as_str(), Some("py"));
+    }
+
+    #[test]
+    fn a_probe_that_does_not_end_is_stopped() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            output(c, Duration::from_millis(400))
+        };
+        assert_eq!(sh("printf ok").unwrap(), b"ok");
+        assert!(sh("printf ok; exit 3").is_err());
+        let start = Instant::now();
+        assert!(sh("exec sleep 20").is_err());
+        assert!(sh("printf ok; exec sleep 20 >&-").is_err());
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
