@@ -1,74 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:13:18Z ===
-[05-repos] OK Pinned dnf $releasever to 45 (/etc/dnf/vars/releasever)
-[05-repos] Import Fedora 45 GPG key
-[05-repos] Add Fedora 45 repository
-[miosd] rendered repo file at /etc/yum.repos.d/fedora-45.repo
-[05-repos] OK Rendered fedora-45.repo via miosd
-[05-repos] STEP Phase 1: pre-upgrade core systemd/filesystem
-Updating and loading repositories:
- Fedora 45 Updates - x86_64             100% |  21.6 KiB/s |  10.3 KiB |  00m00s
- Fedora 45 - x86_64                     100% |  43.9 KiB/s |  21.0 KiB |  00m00s
-Repositories loaded.
-Packages for argument 'fedora-release' available, but not installed.
-
-Nothing to do.
-[05-repos] STEP Phase 2: distro-upgrade and userspace alignment
-Updating and loading repositories:
- Fedora 45 - x86_64 - Updates Archive   100% |   5.9 KiB/s |   3.4 KiB |  00m01s
- Fedora 45 - x86_64 - Updates           100% |  10.7 KiB/s |  10.3 KiB |  00m01s
- Fedora 45 Updates - x86_64             100% |  10.7 KiB/s |  10.3 KiB |  00m01s
- Fedora 45 - x86_64                     100% |  21.6 KiB/s |  21.0 KiB |  00m01s
- Fedora 45 - x86_64                     100% |  21.6 KiB/s |  21.0 KiB |  00m01s
-Repositories loaded.
-Nothing to do.
-Updating and loading repositories:
-Last metadata expiration check: 0:00:03 ago on 2026-12-22 03:12:37.
-Repositories loaded.
-Nothing to do.
-Removed 0 files, 0 directories (total of 0 B). 0 errors occurred.
-[05-repos] Query installed versions of systemd glibc dbus-broker filesystem via rpm -q
-systemd-262.2-1.fc45.x86_64
-glibc-2.44-3.fc45.x86_64
-dbus-broker-37-9.fc45.x86_64
-filesystem-3.18-59.fc45.x86_64
-[05-repos] Install selected MiOS self-development dependencies
-[packages.sh] Installing 'containers' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:00:06 ago on 2026-12-22 03:12:37.
-Repositories loaded.
-Package "podman-5:6.2.1-1.fc45.x86_64" is already installed.
-Package "podman-compose-1.6.0-2.fc45.noarch" is already installed.
-Package "buildah-2:1.46.1-1.fc45.x86_64" is already installed.
-Package "skopeo-1:1.25.1-2.fc45.x86_64" is already installed.
-Package "bootc-1.17.1-1.fc45.x86_64" is already installed.
-Package "osbuild-198-1.fc45.x86_64" is already installed.
-Package "osbuild-composer-183-1.fc45.x86_64" is already installed.
-Package "osbuild-selinux-198-1.fc45.x86_64" is already installed.
-Package "weldr-client-36.2-3.fc45.x86_64" is already installed.
-Package "rpm-ostree-2026.3-2.fc45.x86_64" is already installed.
-Package "crun-1.31-1.fc45.x86_64" is already installed.
-Package "crun-krun-1.31-1.fc45.x86_64" is already installed.
-Package "netavark-2:2.1.0-1.fc45.x86_64" is already installed.
-Package "aardvark-dns-2:2.1.0-1.fc45.x86_64" is already installed.
-Package "slirp4netns-1.3.1-5.fc45.x86_64" is already installed.
-Package "composefs-1.0.8-7.fc45.x86_64" is already installed.
-Package "container-selinux-4:2.251.0-1.fc45.noarch" is already installed.
-Package "qemu-img-2:11.1.3-1.fc45.x86_64" is already installed.
-Package "image-builder-92.0.0-1.fc45.x86_64" is already installed.
-Package "dracut-live-111-5.fc45.x86_64" is already installed.
-Package "squashfs-tools-4.7.4-2.fc45.x86_64" is already installed.
-Package "containers-common-5:0.70.0-1.fc45.noarch" is already installed.
-Package "toolbox-0.4-1.fc45.x86_64" is already installed.
-Package "kubernetes1.37-client-1.37.4-2.fc45.x86_64" is already installed.
-Package "helm-4.2.2-1.fc45.x86_64" is already installed.
-
-Nothing to do.
-[packages.sh] Installing 'build-toolchain' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:00:11 ago on 2026-12-22 03:12:37.
-Repositories loaded.
-Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
-Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:14:03Z ===
 Package "gcc-c++-16.2.1-3.fc45.x86_64" is already installed.
 Package "cpp-16.2.1-3.fc45.x86_64" is already installed.
 Package "cmake-4.3.0-7.fc45.x86_64" is already installed.
@@ -299,3 +229,73 @@ Profile "local" was selected.
   12-hostname.sh
   Stages: PASS 4 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 17
   Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[12-hostname] Set default hostname template
+[render-hostname] wrote /usr/lib/mios/hostname.default: user
+[12-hostname] OK hostname.default rendered via miosd
+[PASS] 5/21  23% [=====...................] total 00:01:20 stage 00:00:08
+  12-hostname.sh
+  Stages: PASS 5 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 16
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 5/21  23% [=====...................] total 00:01:21 stage 00:00:00
+  31-subuid-alloc.sh
+  Stages: PASS 5 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 16
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[31-subuid-alloc] Allocating deterministic subordinate UID/GID blocks (task_421)
+[mios-subuid-alloc] Synchronized 4 user range(s) deterministically.
+  - mios (UID 1000): 100000..165535
+  - user (UID 1000): 165536..231071
+  - core (UID 1001): 231072..296607
+  - cephadm (UID 1005): 427680..493215
+[mios-subuid-alloc] Collision Check: PASS
+[31-subuid-alloc] OK Deterministic subuid/subgid generated via mios-subuid-alloc
+[PASS] 6/21  28% [======..................] total 00:01:29 stage 00:00:08
+  31-subuid-alloc.sh
+  Stages: PASS 6 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 15
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 6/21  28% [======..................] total 00:01:29 stage 00:00:00
+  33-generate-quadlets.sh
+  Stages: PASS 6 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 15
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[33-generate-quadlets] Generating Quadlets with native mios-gen from /tmp/build/usr/share/mios/mios.toml
+[33-generate-quadlets] Removing the base image's privileged Cockpit container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-ai.pod
+[pod-gen]   wrote //usr/share/containers/systemd/mios-system.pod
+[pod-gen]   wrote //usr/share/containers/systemd/mios-webtools.pod
+[pod-gen]   wrote //usr/share/containers/systemd/mios-adguard.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-agent-bridge.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-cpu-node.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-enforcer.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-forge.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-forgejo-runner.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-guacamole.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-guacd.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-headscale.container
+[pod-gen]   wrote //usr/share/containers/systemd/users/mios-ide.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-k3s.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-llm-heavy.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-llm-igpu.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-llm-light.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-llm-worker@.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-login-db.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-login-vote.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-node-container.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-open-webui.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-otelcol.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-pgvector.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-piper.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-pxe-hub.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-radosgw.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-searxng.container
+[pod-gen]   wrote //usr/share/containers/systemd/users/mios-sunshine.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-webtools-crawl4ai.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-webtools-firecrawl-api.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-webtools-firecrawl-worker.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-webtools-redis.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios-whisper.container
+[pod-gen]   wrote //usr/share/containers/systemd/mios.network
+[pod-gen]   wrote //usr/share/containers/systemd/bootc-image-builder.image
+[pod-gen]   wrote //usr/share/containers/systemd/mios-llm-heavy.image
+[pod-gen]   wrote //usr/share/containers/systemd/mios-micro.image
+[pod-gen] wrote 38 Quadlet unit(s) to //usr/share/containers/systemd
+[33-generate-quadlets] OK Quadlets generated into //usr/share/containers/systemd via native mios-gen
+[33-generate-quadlets] unit generation: rust=[slice,path,timer,service,socket,mount,target,other] python=[]
