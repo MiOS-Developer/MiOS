@@ -8,7 +8,7 @@ use crate::{
     federation::a2a_client::A2aPeers,
     http,
     kernel::{
-        config::{env_set, env_str, toml_section, Config},
+        config::{env_str, toml_section, Config},
         httpclient::DEFAULT_TIMEOUT,
     },
     lifecycle::capreg,
@@ -28,7 +28,10 @@ use crate::{
             load_recipe_catalog, recipe_to_openai_tool, verb_to_openai_tool, VerbCatalog,
         },
     },
-    server::enrich::{cap_skills, offline_posture},
+    server::{
+        enrich::{cap_skills, offline_posture},
+        settings::Settings,
+    },
     transport::{mcp_gateway::current_mcp_inventory_items, mcp_schema::mcp_tool_to_openai_tool},
 };
 use axum::{
@@ -450,21 +453,14 @@ async fn route_plan(State(app): Here, body: Bytes) -> Json<Value> {
 // ---- the state of the service ----------------------------------------------------------------
 
 async fn cost(State(app): Here) -> Json<Value> {
-    let table = toml_section(&app, "cost");
-    let enabled = env_set(&app, "MIOS_COST_ACCOUNTING_ENABLE")
-        .or_else(|| table.get("enable").map(py::str))
-        .unwrap_or_default();
-    let enabled = !matches!(
-        enabled.trim().to_lowercase().as_str(),
-        "false" | "0" | "no" | "off" | ""
-    );
-    let budget = table.get("budget_usd").and_then(py::float).unwrap_or(0.0);
+    let settings = app.part::<Settings>();
+    let budget = settings.cost_budget_usd;
     let model = app.part::<CostModel>();
     let ledger = app.part::<CostLedger>();
     Json(joined(
         json!({
             "object": "mios.cost",
-            "enabled": enabled,
+            "enabled": settings.cost_accounting_enable,
             "budget_usd": budget,
             "over_budget": ledger.over_budget(budget),
             "model": {
@@ -670,7 +666,9 @@ async fn skills_show(State(app): Here, Query(query): Params) -> Response {
 }
 
 /// Work with effects and a record of its own: it finishes even when the client leaves, which drops the handler.
-async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Option<T> {
+async fn to_the_end<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
     ctx::spawn(work).await.ok()
 }
 

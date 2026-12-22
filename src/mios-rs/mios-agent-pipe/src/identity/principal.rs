@@ -2,9 +2,9 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/identity/principal.py, src/mios-rs/mios-agent-pipe/src/federation/a2a.rs
 use crate::{
     app::{App, Part},
-    info,
-    kernel::config::env_str,
-    py, warning,
+    info, py,
+    server::settings::Settings,
+    warning,
 };
 use base64::{
     alphabet,
@@ -45,17 +45,12 @@ pub struct PassportKeys {
 
 impl Part for PassportKeys {
     fn build(app: &App) -> Self {
-        let enable = env_str(app, "MIOS_PASSPORT_ENABLE", "true").to_lowercase();
+        let settings = app.part::<Settings>();
         PassportKeys {
-            enable: !matches!(enable.as_str(), "false" | "0" | "no"),
-            algo: env_str(app, "MIOS_PASSPORT_ALGO", "ed25519"),
-            key_dir: env_str(
-                app,
-                "MIOS_PASSPORT_KEY_DIR",
-                "/var/lib/mios/agent-passports",
-            )
-            .into(),
-            agent_name: env_str(app, "MIOS_PASSPORT_AGENT_NAME", "agent-pipe"),
+            enable: settings.passport_enable,
+            algo: settings.passport_algo.clone(),
+            key_dir: settings.passport_key_dir.clone().into(),
+            agent_name: settings.passport_agent_name.clone(),
             private: OnceLock::new(),
             public: Mutex::default(),
         }
