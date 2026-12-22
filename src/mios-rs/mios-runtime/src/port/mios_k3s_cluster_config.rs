@@ -38,7 +38,10 @@ fn main(args: &[String]) -> i32 {
         return code;
     }
     match project(args.iter().any(|arg| arg == "--check")) {
-        Ok(()) => 0,
+        Ok(text) => {
+            print!("{text}");
+            0
+        }
         Err((code, text)) => {
             eprintln!("{NAME}: {text}");
             code
@@ -46,20 +49,20 @@ fn main(args: &[String]) -> i32 {
     }
 }
 
-fn project(check: bool) -> Result<(), Failure> {
+fn project(check: bool) -> Result<String, Failure> {
     let doc = base_view().map_err(|text| (1, text))?;
-    let (section, text) = plan(&doc).map_err(|text| (2, text))?;
-    if check {
-        print!(
-            "{}",
-            text.as_deref()
-                .unwrap_or("# standalone: no cluster drop-in\n")
-        );
-        return Ok(());
-    }
     let dir = std::env::var_os("MIOS_K3S_CONFIG_DIR")
         .map_or_else(|| PathBuf::from("/etc/rancher/k3s"), PathBuf::from);
-    apply(&dir, &section, text)
+    settle(&doc, &dir, check)
+}
+
+/// Put `doc`'s cluster section into effect under `dir`; `check` only returns the drop-in.
+fn settle(doc: &Table, dir: &Path, check: bool) -> Result<String, Failure> {
+    let (section, text) = plan(doc).map_err(|text| (2, text))?;
+    if check {
+        return Ok(text.unwrap_or_else(|| "# standalone: no cluster drop-in\n".into()));
+    }
+    apply(dir, &section, text).map(|()| String::new())
 }
 
 /// Write or remove the drop-in and the marker under `dir`, and mint the first server's token.
@@ -420,13 +423,57 @@ fn render(section: &Table, node_address: Option<&Value>) -> Result<Option<String
     for san in sans {
         out += &format!("  - {}\n", quoted(san.trim()));
     }
-    let kept = section
-        .get("etcd_snapshot_retention")
-        .map_or(Some(0), Value::as_integer)
-        .filter(|count| *count >= 0)
-        .ok_or("[k3s.cluster].etcd_snapshot_retention must be a non-negative integer")?;
+    let count = |key: &str| {
+        section
+            .get(key)
+            .map_or(Some(0), Value::as_integer)
+            .filter(|count| *count >= 0)
+            .ok_or_else(|| format!("[k3s.cluster].{key} must be a non-negative integer"))
+    };
+    let kept = count("etcd_snapshot_retention")?;
     if kept > 0 {
         out += &format!("etcd-snapshot-retention: {kept}\n");
+    }
+
+    // The upstream timings suit a LAN: over a tailnet one slow sync or relayed hop costs the
+    // leader, and k3s then restarts on every voter at once.
+    let mut list = |key: &str, flags: &[String]| {
+        out += &format!("{key}+:\n");
+        for flag in flags {
+            out += &format!("  - {}\n", quoted(flag));
+        }
+    };
+    let (beat, elect) = (count("etcd_heartbeat_ms")?, count("etcd_election_ms")?);
+    if (beat, elect) != (0, 0) {
+        if beat == 0 || elect / 5 < beat {
+            return Err("[k3s.cluster].etcd_election_ms must be set with etcd_heartbeat_ms and be at least 5x it (etcd's own rule)".into());
+        }
+        let flags = [
+            format!("heartbeat-interval={beat}"),
+            format!("election-timeout={elect}"),
+        ];
+        list("etcd-arg", &flags);
+    }
+    let lease = count("lease_duration_s")?;
+    let (renew, retry) = (count("lease_renew_s")?, count("lease_retry_s")?);
+    if (lease, renew, retry) != (0, 0, 0) {
+        if !(lease > renew && renew > retry && retry > 0) {
+            return Err(
+                "[k3s.cluster].lease_duration_s > lease_renew_s > lease_retry_s, all set".into(),
+            );
+        }
+        let flags = [
+            format!("leader-elect-lease-duration={lease}s"),
+            format!("leader-elect-renew-deadline={renew}s"),
+            format!("leader-elect-retry-period={retry}s"),
+        ];
+        for component in [
+            "kube-controller-manager-arg",
+            "kube-scheduler-arg",
+            "kube-cloud-controller-manager-arg",
+        ] {
+            list(component, &flags);
+        }
     }
     Ok(Some(out))
 }
@@ -764,5 +811,289 @@ mod tests {
         write_atomic(&token, "x").unwrap();
         assert_eq!(mode(&token), 0o600);
         assert_eq!(fs::read_dir(token.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn from_test_mios_k3s_cluster_config() {
+        let cluster = &VENDOR["k3s"]["cluster"];
+        let list = |key: &str| strings(cluster.get(key)).unwrap();
+        let (known, grade) = (list("storage_classes"), list("server_storage"));
+        let slow: Vec<&str> = known.into_iter().filter(|c| !grade.contains(c)).collect();
+        let full = cluster["servers"].as_integer().unwrap() as usize;
+        assert!(!slow.is_empty() && full >= 3);
+        assert_ne!(
+            string(cluster.as_table().unwrap(), "etcd_member_dir"),
+            Ok("")
+        );
+
+        // `local` in a fleet, as [k3s] and [k3s.cluster] name it; `more` ends in the storage table.
+        let fleet = |machines: &[&str], agents: &[&str], local: &str, role: &str, more: &str| {
+            host(&format!(
+                "[k3s]\nmachines = {machines:?}\nagents = {agents:?}\nmachine_name = {local:?}\n\
+                 [k3s.cluster]\nrole = {role:?}\nserver_url = \"https://h:8450\"\netcd_member_dir = \"\"\n\
+                 [k3s.cluster.storage]\n{more}"
+            ))
+        };
+        let settled = |doc: &Table| {
+            cluster_section(doc["k3s"].as_table().unwrap())
+                .map(|section| section["role"].as_str().unwrap().to_owned())
+        };
+
+        // Every fleet shape: an odd number of voters, never two, chosen in roster order.
+        let names: Vec<String> = (0..2 * full).map(|at| format!("m{at}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        for size in 1..=names.len() {
+            for down in 0..size {
+                let machines = &names[..size];
+                let (unfit, fit) = machines.split_at(down);
+                let storage: String = unfit
+                    .iter()
+                    .map(|m| format!("{m} = {:?}\n", slow[0]))
+                    .collect();
+                for (agents, storage) in [(&[][..], &*storage), (unfit, "")] {
+                    let is_voter = |local: &&&str| {
+                        settled(&fleet(machines, agents, local, "", storage))
+                            .is_err_and(|why| why.contains("voter requires"))
+                    };
+                    let voters: Vec<&str> = machines.iter().filter(is_voter).copied().collect();
+                    assert!(voters.len() != 2 && voters.len() % 2 == 1, "{voters:?}");
+                    let want = if fit.len() < 3 {
+                        1
+                    } else {
+                        quorum(fit.len(), full)
+                    };
+                    assert_eq!(voters, fit[..want], "{size} machines, {down} unfit");
+                }
+            }
+        }
+
+        let trio = &names[..full];
+        let with_agent = [trio, &["wsl"]].concat();
+        let first_slow = format!("m0 = {:?}", slow[0]);
+        let b_slow = format!("b = {:?}", slow[0]);
+        let both_slow = format!("a = {0:?}\n{b_slow}", slow[0]);
+        let b_fast = format!("b = {:?}", grade[0]);
+        let stranger = format!("stranger = {:?}", grade[0]);
+        let one_server = format!("fleet of {full} machines runs 1 server");
+        // (machines, agents, this machine, role, storage, settled role or refusal)
+        type Case<'a> = (
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a str,
+            &'a str,
+            &'a str,
+            Result<&'a str, &'a str>,
+        );
+        let cases: &[Case] = &[
+            (trio, &[], "m2", "", &first_slow, Ok("agent")),
+            (trio, &[], "m2", "server", &first_slow, Err(&one_server)),
+            (
+                trio,
+                &[],
+                "m1",
+                "server-init",
+                &first_slow,
+                Ok("server-init"),
+            ),
+            (trio, &[], "m1", "server-init", "", Err("voter requires")),
+            (&with_agent, &["wsl"], "wsl", "", "", Ok("agent")),
+            (
+                &with_agent,
+                &["wsl"],
+                "wsl",
+                "server",
+                "",
+                Err("configured as a server"),
+            ),
+            (&with_agent, &["wsl"], "m1", "server", "", Ok("server")),
+            (&["a"], &["b"], "a", "", "", Err("unknown machine")),
+            (
+                &["a", "b"],
+                &[],
+                "a",
+                "",
+                &both_slow,
+                Err("no eligible server"),
+            ),
+            (
+                &["a", "b"],
+                &[],
+                "a",
+                "server-init",
+                &stranger,
+                Err("outside [k3s].machines"),
+            ),
+            (
+                &["a"],
+                &[],
+                "a",
+                "server-init",
+                "a = \"tape\"",
+                Err("must map machine names"),
+            ),
+            (&[], &[], "b", "agent", &b_slow, Ok("agent")),
+            (&[], &[], "b", "server", &b_fast, Ok("server")),
+            (&[], &[], "", "server-init", "", Ok("server-init")),
+        ];
+        for (machines, agents, local, role, storage, want) in cases {
+            let got = settled(&fleet(machines, agents, local, role, storage));
+            match want {
+                Ok(role) => assert_eq!(got.as_deref(), Ok(*role), "{local} {storage}"),
+                Err(why) => assert!(got.as_ref().is_err_and(|e| e.contains(why)), "{got:?}"),
+            }
+        }
+        for class in &slow {
+            for machines in [&[][..], &["a", "b"]] {
+                let doc = fleet(machines, &[], "b", "server", &format!("b = {class:?}"));
+                let why = settled(&doc).unwrap_err();
+                assert!(
+                    why.starts_with(&format!("b ({class}) refused as a server")),
+                    "{why}"
+                );
+            }
+        }
+        for key in [
+            "servers",
+            "storage_classes",
+            "server_storage",
+            "unlisted_storage",
+        ] {
+            let mut doc = VENDOR.clone();
+            doc["k3s"]["cluster"].as_table_mut().unwrap().remove(key);
+            assert!(settled(&doc).unwrap_err().contains(key), "{key}");
+        }
+
+        // Optional keys left out keep the k3s defaults.
+        let mut bare = host("[k3s.cluster]\nrole = \"server-init\"");
+        bare["k3s"]["cluster"]
+            .as_table_mut()
+            .unwrap()
+            .retain(|key, _| {
+                !["etcd_", "lease_", "tls_san"]
+                    .iter()
+                    .any(|optional| key.starts_with(optional))
+            });
+        let bare = plan(&bare).unwrap().1.unwrap();
+        assert_eq!(bare.lines().count(), 4, "{bare}");
+
+        let unset = "etcd_heartbeat_ms = 0\netcd_election_ms = 0\nlease_duration_s = 0\nlease_renew_s = 0\nlease_retry_s = 0";
+        let joined = "server_url = \"https://h:8450\"";
+        let timed = "etcd-arg+:\n  - \"heartbeat-interval=500\"\n  - \"election-timeout=5000\"\n";
+        let elected = "  - \"leader-elect-lease-duration=60s\"\n  - \"leader-elect-renew-deadline=40s\"\n  - \"leader-elect-retry-period=10s\"\n";
+        let elected = format!(
+            "kube-controller-manager-arg+:\n{elected}kube-scheduler-arg+:\n{elected}kube-cloud-controller-manager-arg+:\n{elected}"
+        );
+        let head = "# Generated by mios-k3s-cluster-config from [k3s.cluster]. Do not edit.\n";
+        let token =
+            "token-file: \"/etc/rancher/k3s/cluster-token\"\nflannel-iface: \"tailscale0\"\n";
+        let ip = "node-ip: \"100.64.0.5\"\n";
+        let kept = "etcd-snapshot-retention: 14\n";
+        // (role, [k3s.cluster] keys over the vendor's, node-ip set, the drop-in below its header)
+        for (role, keys, addressed, want) in [
+            ("server-init", "", false, format!("cluster-init: true\n{token}{kept}{timed}{elected}")),
+            (
+                "server-init",
+                "tls_san = [\"k3s.example.net\"]\netcd_heartbeat_ms = 0\netcd_election_ms = 0",
+                true,
+                format!("cluster-init: true\n{token}{ip}tls-san+:\n  - \"k3s.example.net\"\n{kept}{elected}"),
+            ),
+            (
+                "server",
+                "server_url = \"https://h:8450\"\nlease_duration_s = 0\nlease_renew_s = 0\nlease_retry_s = 0",
+                true,
+                format!("server: \"https://h:8450\"\n{token}{ip}{kept}{timed}"),
+            ),
+            ("server-init", unset, false, format!("cluster-init: true\n{token}{kept}")),
+            // Server flags would stop `k3s agent`.
+            (
+                "agent",
+                "server_url = \"https://h:8450\"\ntls_san = [\"k3s.example.net\"]",
+                true,
+                format!("server: \"https://h:8450\"\n{token}{ip}"),
+            ),
+        ] {
+            let address = if addressed { "100.64.0.5" } else { "" };
+            let doc = host(&format!(
+                "[k3s]\nnode_ip = {address:?}\n[k3s.cluster]\nrole = {role:?}\n{keys}"
+            ));
+            assert_eq!(plan(&doc).unwrap().1.unwrap(), format!("{head}{want}"), "{role} {keys}");
+        }
+
+        for (keys, reason) in [
+            ("etcd_election_ms = 0", "etcd_election_ms must be set"),
+            ("etcd_heartbeat_ms = 0", "etcd_election_ms must be set"),
+            ("etcd_election_ms = 2499", "at least 5x"),
+            ("etcd_heartbeat_ms = -1", "non-negative"),
+            ("lease_renew_s = 60", "all set"),
+            ("lease_retry_s = 40", "all set"),
+            ("lease_retry_s = 0", "all set"),
+            ("lease_duration_s = \"60\"", "non-negative"),
+            ("flannel_iface = \"eth0 eth1\"", "an interface name"),
+            ("servers = 0", "odd positive"),
+            ("storage_classes = []", "storage_classes"),
+            ("storage_classes = [\"tape\"]", "outside storage_classes"),
+            ("server_storage = [\"tape\"]", "outside storage_classes"),
+        ] {
+            let why = refusal(&format!("[k3s.cluster]\nrole = \"server-init\"\n{keys}"));
+            assert!(why.contains(reason), "{keys}: {why}");
+        }
+        let why = refusal("[k3s]\nmachines = [\"a\"]\nagents = \"a\"");
+        assert!(why.contains("expected lists"), "{why}");
+        for role in ["server-init", "server", "agent"] {
+            for (keys, reason) in [
+                ("token_file = \"relative\"", "absolute path"),
+                (
+                    "flannel_iface = \"wsl-mirrored-node-ip\"",
+                    "native K3s agent guard",
+                ),
+            ] {
+                let why = refusal(&format!("[k3s.cluster]\nrole = {role:?}\n{joined}\n{keys}"));
+                assert!(why.contains(reason), "{role} {keys}: {why}");
+            }
+        }
+
+        // One host through its life: what each role leaves in the config directory.
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("k3s");
+        let (dropin, marker, token) = (
+            dir.join(DROPIN),
+            dir.join(AGENT_MARKER),
+            dir.join("cluster-token"),
+        );
+        let doc = |role: &str, url: &str| {
+            host(&format!(
+                "[k3s.cluster]\nrole = {role:?}\nserver_url = {url:?}\ntoken_file = {token:?}"
+            ))
+        };
+        let files = || (dropin.exists(), marker.exists(), token.exists());
+        let url = "https://h:8450";
+        let quiet = Ok(String::new());
+        let standalone = settle(&host(""), &dir, true);
+        assert_eq!(standalone, Ok("# standalone: no cluster drop-in\n".into()));
+        assert!(!dir.exists(), "--check writes nothing");
+        assert_eq!(settle(&host(""), &dir, false), quiet);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        for role in ["agent", "server"] {
+            let (code, why) = settle(&doc(role, url), &dir, false).unwrap_err();
+            assert!(code == 3 && why.contains("missing"), "{role}: {code} {why}");
+            assert_eq!(settle(&doc(role, ""), &dir, false).unwrap_err().0, 2);
+            assert_eq!(files(), (false, false, false), "{role}");
+        }
+        assert_eq!(settle(&doc("server-init", ""), &dir, false), quiet);
+        assert_eq!(files(), (true, false, true));
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&dropin), mode(&token)), (0o600, 0o600));
+        let secret = fs::read_to_string(&token).unwrap();
+        let text = fs::read_to_string(&dropin).unwrap();
+        assert!(text.contains("cluster-init: true") && !text.contains(secret.trim()));
+        for (role, left) in [
+            ("", (false, false, true)),
+            ("agent", (true, true, true)),
+            ("server", (true, false, true)),
+        ] {
+            assert_eq!(settle(&doc(role, url), &dir, false), quiet, "{role}");
+            assert_eq!(files(), left, "{role}");
+            assert_eq!(fs::read_to_string(&token).unwrap(), secret, "{role}");
+        }
     }
 }

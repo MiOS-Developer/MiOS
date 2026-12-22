@@ -556,24 +556,33 @@ fn operate(root: &Path, ssot: Outcome<toml::Value>, action: &str) -> Result<(), 
     Ok(())
 }
 
-fn main(args: &[String]) -> i32 {
-    // A parse error can quote the file, and a tier may hold secrets.
-    let ssot = || config().map_err(|_| "the MiOS configuration could not be read".into());
-    let root = Path::new("/");
-    let (code, text) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+/// The exit status and what to print; None for arguments it does not know.
+fn respond(
+    root: &Path,
+    ssot: impl Fn() -> Outcome<toml::Value>,
+    args: &[&str],
+) -> Option<(i32, String)> {
+    Some(match args {
         ["-h" | "--help"] => (0, USAGE.to_owned()),
         ["--allow-role-projection"] => allow_role_projection(root, ssot()),
         ["--render-projector-dropin"] => (0, PROJECTOR_CONDITION.to_owned()),
         [] | ["--install" | "--start"] => {
-            match operate(root, ssot(), args.first().map_or("", String::as_str)) {
+            match operate(root, ssot(), args.first().unwrap_or(&"")) {
                 Ok(()) => (0, String::new()),
                 Err(line) => (1, line),
             }
         }
-        _ => {
-            let _ = std::io::stderr().write_all(USAGE.as_bytes());
-            return 2;
-        }
+        _ => return None,
+    })
+}
+
+fn main(args: &[String]) -> i32 {
+    // A parse error can quote the file, and a tier may hold secrets.
+    let ssot = || config().map_err(|_| "the MiOS configuration could not be read".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some((code, text)) = respond(Path::new("/"), ssot, &args) else {
+        let _ = std::io::stderr().write_all(USAGE.as_bytes());
+        return 2;
     };
     // systemd acts on the status, so a closed log must not change it.
     let _ = std::io::stdout().write_all(text.as_bytes());
@@ -1079,5 +1088,17 @@ mod tests {
         fs::remove_file(under(root, GUARD)).unwrap();
         put(root, GUARD, "#!/bin/sh\n", 0o755);
         assert_eq!(status(), 255);
+    }
+
+    #[test]
+    fn from_test_mios_k3s_cluster_config() {
+        let ssot = || Err("not read".into());
+        assert_eq!(
+            respond(Path::new("/nonexistent"), ssot, &["--render-projector-dropin"]),
+            Some((
+                0,
+                "[Service]\nExecCondition=/usr/libexec/mios/mios-k3s-agent-guard --allow-role-projection\n".into()
+            ))
+        );
     }
 }

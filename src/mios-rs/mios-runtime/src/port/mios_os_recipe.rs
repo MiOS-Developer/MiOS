@@ -498,4 +498,40 @@ mod tests {
         assert!(error.to_string().starts_with("no-such-program-x: "));
         assert!(capture(&[], limit).is_err());
     }
+
+    #[test]
+    fn from_test_mios_fleet_runtime() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let ssot: Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        let spec = ssot["recipes"]["service-status"].as_table().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("injected");
+        // Bash takes an exported function before the program on PATH.
+        let stub = "BASH_FUNC_systemctl%%=() { printf '<%s>' \"$@\"; echo; [ \"$1 $2\" != 'is-active mios-inactive' ]; }";
+        for unit in [
+            "mios-agent-pipe".to_owned(),
+            "mios-agent-pipe.service".into(),
+            "mios-inactive".into(),
+            format!("mios-agent-pipe; touch {}", sentinel.display()),
+            "literal unit with spaces".into(),
+        ] {
+            let params = HashMap::from([("service", unit.clone())]);
+            let recipe = template(spec, "linux").unwrap();
+            let argv = build_argv(recipe, &params, &names(spec, "args"), false).unwrap();
+            let argv = [vec!["env".into(), stub.into()], argv].concat();
+            let (code, stdout, stderr) = capture(&argv, Duration::from_secs(10)).unwrap();
+            assert_eq!((code, stderr.as_str()), (0, ""), "{unit}");
+            let calls: Vec<&str> = stdout.lines().collect();
+            assert_eq!(calls.len(), 2, "{unit}: {stdout}");
+            assert_eq!(calls[0], format!("<is-active><{unit}>"));
+            assert!(
+                calls[1].starts_with(&format!("<show><{unit}><")),
+                "{stdout}"
+            );
+            assert!(!sentinel.exists(), "{unit}");
+        }
+    }
 }
