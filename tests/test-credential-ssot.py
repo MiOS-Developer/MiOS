@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import base64
 import importlib.util
-import inspect
 import json
 import os
 import re
@@ -34,7 +33,7 @@ BOOT = os.path.abspath(os.environ.get("MIOS_BOOTSTRAP_DIR") or
                        os.environ.get("MIOS_BOOTSTRAP_ROOT") or
                        "/var/lib/mios-build/repos/mios-bootstrap-build")
 LIB = os.path.join(ROOT, "usr", "lib", "mios")
-CRED_CLI = os.path.join(ROOT, "usr", "libexec", "mios", "mios-credential")
+CRED_CLI = ["bash", os.path.join(ROOT, "tools", "lib", "miosd.sh"), "mios-credential"]
 AU = os.path.join(BOOT, "field", "autounattend")
 VENTOY = os.path.join(BOOT, "field", "resources", "ventoy")
 PWSH = shutil.which("pwsh")
@@ -69,7 +68,8 @@ XBOX_SPEC_TABLES = _main_ssot_tables("windows.xbox.preferences", "windows.xbox.s
 
 
 def _clean_env(extra: dict) -> dict:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
     env.update({"MIOS_DB_AUTHORITATIVE": "0", "PYTHONDONTWRITEBYTECODE": "1"})
     env.update(extra)
     return env
@@ -216,7 +216,7 @@ class TestResolverPython(unittest.TestCase):
 # ============================================================================ CLI
 class TestCredentialCli(unittest.TestCase):
     def _run(self, fx: Fixture, *args):
-        return subprocess.run([sys.executable, CRED_CLI, *args], env=fx.env,
+        return subprocess.run([*CRED_CLI, *args], env=fx.env,
                               capture_output=True, text=True, timeout=60)
 
     def test_username_hash_and_json(self):
@@ -275,7 +275,7 @@ class TestBakeHash(unittest.TestCase):
 
     def _run(self, fx: Fixture, **env):
         fx.env.update(env)
-        r = subprocess.run([sys.executable, CRED_CLI, "bake-hash"], env=fx.env,
+        r = subprocess.run([*CRED_CLI, "bake-hash"], env=fx.env,
                            capture_output=True, text=True, timeout=60)
         for plain in (V_PASS, U_PASS, "fixture-host-pass"):
             self.assertNotIn(plain, r.stdout + r.stderr, "a plaintext password reached the output")
@@ -436,7 +436,7 @@ class TestWindowsAnswerFiles(unittest.TestCase):
         fork = Fixture(VENDOR)
         try:
             js = main.path("resolved.json")
-            r = subprocess.run([sys.executable, CRED_CLI, "win-json", "--out", js], env=main.env,
+            r = subprocess.run([*CRED_CLI, "win-json", "--out", js], env=main.env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
             out = fork.path("a.xml")
@@ -1769,7 +1769,7 @@ class TestParity(unittest.TestCase):
 
     def _cli_get(self, fx, key):
         env = self._parity_env(fx)
-        r = subprocess.run([sys.executable, CRED_CLI, "get", key], env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([*CRED_CLI, "get", key], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
@@ -1793,7 +1793,7 @@ class TestParity(unittest.TestCase):
             refusal_user = fx._w("home-public/.config/mios/mios.toml",
                                  f'[identity]\ndefault_password = "{OP_PASS}"\n')
             env = dict(self._parity_env(fx), MIOS_USER_TOML=refusal_user)
-            r = subprocess.run([sys.executable, CRED_CLI, "get", "identity.default_password"], env=env,
+            r = subprocess.run([*CRED_CLI, "get", "identity.default_password"], env=env,
                                capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 2, "a secret path was printed")
             self.assertEqual(r.stdout, "", "the public reader emitted a secret scalar")
@@ -1946,86 +1946,45 @@ def _scrub_fixture_root_owner(data, log, check=False, *, scrub):
         return scrub(data, log, check=check)
 
 
-_RECORDER = f"""#!{sys.executable}
-import json, os, sys, time
-stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
-with open(os.environ["FAKE_CALLS"], "a") as fh:
-    fh.write(json.dumps({{"argv": [os.path.basename(sys.argv[0])] + sys.argv[1:], "stdin": stdin}}) + "\\n")
-if "generate-access-token" in sys.argv:
-    print("fixture-token-0001")
-if os.path.basename(sys.argv[0]) == "podman" and os.environ.get("FAKE_FORGE_API"):
-    import urllib.request
-    def api(action):
-        body=json.dumps({{"action":action,"stdin":stdin,"argv":sys.argv[1:]}}).encode()
-        request=urllib.request.Request(os.environ["FAKE_FORGE_API"]+"/__fixture_cli",data=body,headers={{"Content-Type":"application/json"}})
-        return json.load(urllib.request.urlopen(request,timeout=10))
-    if "--help" in sys.argv:
-        state=api("help")
-        if state.get("supported"):print("--password-stdin")
-    elif "stat" in sys.argv:
-        print(api("storage")["storage"])
-    elif "list" in sys.argv:
-        state=api("list")
-        if state.get("fail"):sys.exit(125)
-        print("ID Username Email IsActive IsAdmin")
-        if state.get("exists"):print(str(state["id"])+" "+state["user"]+" fixture@example.invalid true true")
-    elif "create" in sys.argv or "change-password" in sys.argv:
-        state=api("create" if "create" in sys.argv else "change-password")
-        if state.get("fail"):
-            print("fixture rejected password: "+stdin,file=sys.stderr)
-            sys.exit(1)
-if "try-restart" in sys.argv and "--no-block" not in sys.argv:
-    time.sleep(2)       # a synchronous restart of a unit ordered After= the oneshot blocks
-if "try-restart" in sys.argv and os.environ.get("FAKE_RESTART_FAIL"):
-    sys.exit(1)
-if "--property=ActiveState" in sys.argv:
-    print(os.environ.get("FAKE_ACTIVE_STATE", "active"))
+# A tool in the program's own root: it hands its arguments and stdin to TestApply._tool and gives back the answer.
+_STUB = """#!/bin/sh
+call=/calls/$$
+for word in "${0##*/}" "$@"; do printf '%s\\0' "$word"; done >$call.argv
+cat >$call.stdin
+mkfifo $call.status
+echo $$ >/calls/queue
+read -r status <$call.status
+cat $call.stderr >&2
+cat $call.stdout
+exit "$status"
 """
-_RUN_CLI = """import os, runpy, stat, sys
-sys.path.insert(0, os.environ["FAKE_LIB"])
-import mios_credentials as mc
-# The fake apply tools exercise system-caller policy only. Kernel identity remains
-# the actual uid; ownership-dependent writes stay in the explicit fixture below.
-_operator_load = mc.operator_load
-def _system_fixture_view(getpw=None, euid=None):
-    return _operator_load(getpw=getpw, euid=0 if euid is None else euid)
-mc.operator_load = _system_fixture_view
-""" + inspect.getsource(_scrub_fixture_root_owner) + """
-_scrub = mc.scrub_leftovers
-mc.scrub_leftovers = lambda data, log, check=False: _scrub_fixture_root_owner(data, log, check, scrub=_scrub)
-mc.CREDSTORE_DIR = os.environ["FAKE_CREDSTORE"]
-mc.ROOT_REPO = os.environ["FAKE_ROOT_REPO"]
-mc.SHADOW_FILE = os.environ["FAKE_SHADOW"]
-if os.environ.get("FAKE_LOCK_FAIL"):
-    def _no_lock(_data):
-        raise OSError(13, "Permission denied")
-    mc.apply_lock = _no_lock
-if os.environ.get("FAKE_STATE_PROBE_RAISE"):
-    import subprocess
-    _run = mc._run
-    def _probe(cmd, **kwargs):
-        if "--property=ActiveState" in cmd:
-            if os.environ["FAKE_STATE_PROBE_RAISE"] == "timeout":
-                raise subprocess.TimeoutExpired(cmd, 60)
-            raise OSError(5, "Input/output error")
-        return _run(cmd, **kwargs)
-    mc._run = _probe
-if os.environ.get("FAKE_LEDGER_RO") or os.environ.get("FAKE_LEDGER_RECORD_RO"):
-    import errno
-    _save = mc.Ledger._save
-    def _ro(self):
-        if os.environ.get("FAKE_LEDGER_RO") or self._load().get("portal"):
-            raise OSError(errno.EROFS, "Read-only file system")
-        return _save(self)
-    mc.Ledger._save = _ro
-sys.argv = [os.environ["FAKE_CLI"]] + sys.argv[1:]
-runpy.run_path(os.environ["FAKE_CLI"], run_name="__main__")
-"""
-_ARGON2_STUB = '''class PasswordHasher:
-    def hash(self, secret):
-        import hashlib
-        return "$argon2id$v=19$m=65536,t=3,p=4$Zml4dHVyZXNhbHQ$" + hashlib.sha256(b"salt" + secret.encode()).hexdigest()
-'''
+
+
+def _binary(name: str) -> str | None:
+    """The first real program `name` on PATH: a wrapper script would not find its target in another root."""
+    for folder in os.get_exec_path():
+        path = os.path.join(folder, name)
+        if os.access(path, os.X_OK) and os.path.isfile(path):
+            with open(path, "rb") as fh:
+                if fh.read(4) == b"\x7fELF":
+                    return path
+    return None
+
+
+def _miosd() -> str:
+    """The build that tools/lib/miosd.sh starts."""
+    target = os.path.join(ROOT, "src", "mios-rs", "target")
+    native = os.environ.get("MIOS_NATIVE_BIN_DIR")
+    for path in (os.environ.get("MIOS_MIOSD_BIN"), native and os.path.join(native, "miosd"),
+                 *(os.path.join(target, d, "miosd") for d in ("release", "x86_64-unknown-linux-musl/release",
+                                                              "aarch64-unknown-linux-musl/release", "debug")),
+                 "/usr/bin/miosd"):
+        if path and os.access(path, os.X_OK) and "mios-credential" in subprocess.run(
+                [path, "run"], capture_output=True, text=True).stdout.split():
+            return path
+    raise unittest.SkipTest("mios-credential needs miosd: cd src/mios-rs && cargo build --release -p miosd")
+
+
 V_DEFAULT = "fixture-vendor-default"
 
 
@@ -2080,17 +2039,6 @@ class _FakeForgejo(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/landed":
             return self._reply(200)
-        if self.path == "/__fixture_cli":
-            action=body.get("action")
-            if action == "help":return self._reply(200,{"supported":st.get("stdin_supported",True)})
-            if action == "storage":return self._reply(200,{"storage":st.get("storage","1:1001")})
-            if action == "list":return self._reply(200,{"fail":st.get("list_fail",False),"exists":st.get("exists",False),"id":st.get("id",1001),"user":st["user"]})
-            lines=body.get("stdin","").splitlines()
-            st["cli_attempts"]=st.get("cli_attempts",0)+1
-            if st.get("cli_fail") or len(lines)!=2 or lines[0]!=lines[1] or not lines[0] or (action=="create" and st.get("exists")):
-                return self._reply(200,{"fail":True})
-            st["password"]=lines[0];st["exists"]=True;st["id"]=st.get("id",1001);st["patches"]+=1
-            return self._reply(200,{"fail":False})
         kind, who, pw = self._auth()
         basic_ok = st.get("exists",False) and kind == "basic" and who == st["user"] and pw == st["password"]
         if self.path == "/api/v1/version":
@@ -2128,38 +2076,56 @@ class _FakeForgejo(http.server.BaseHTTPRequestHandler):
 
 
 class TestApply(unittest.TestCase):
-    """mios-credential apply against fake podman/systemctl/chpasswd (an otherwise empty PATH)
-    and a threaded fake Forgejo. The secret must reach each surface and nowhere else; the
-    credential is the operator tier's (u.toml), the vendor default is never applied."""
+    """mios-credential apply against fake podman/systemctl/chpasswd and a threaded fake Forgejo.
+    The program runs in a root directory of its own (chroot), so its fixed paths -- the credstore,
+    /etc/shadow, the repository at / -- are temporary files. The secret must reach each surface and
+    nowhere else; the credential is the operator tier's (u.toml), the vendor default is never applied."""
+
+    _applied_ide = None
+
+    @classmethod
+    def setUpClass(cls):
+        """One root with the program, a shell and git; each test hard-links its own from it."""
+        cls.base = None
+        if os.geteuid() != 0:
+            return
+        cls.base = tempfile.mkdtemp(prefix="mios-cred-base-")
+        cls.addClassCleanup(shutil.rmtree, cls.base, True)
+        libraries = set()
+        for name, source in (("miosd", _miosd()), *((t, _binary(t)) for t in ("sh", "cat", "mkfifo", "git"))):
+            if source:
+                os.makedirs(os.path.join(cls.base, "bin"), exist_ok=True)
+                shutil.copy(source, os.path.join(cls.base, "bin", name))
+                linked = subprocess.run(["ldd", source], capture_output=True, text=True).stdout
+                libraries.update(re.findall(r"(/\S+) \(0x", linked))
+        for path in libraries:
+            os.makedirs(cls.base + os.path.dirname(path), exist_ok=True)
+            shutil.copy(path, cls.base + path)
 
     def setUp(self):
-        self.d = tempfile.mkdtemp(prefix="mios-cred-apply-")
-        self.addCleanup(shutil.rmtree, self.d, True)
-        self.bin = os.path.join(self.d, "bin")
-        os.mkdir(self.bin)
+        self.root = tempfile.mkdtemp(prefix="mios-cred-root-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.inner = "/fixture/tiers/mios-cred-apply-site"      # self.d as the program sees it
+        self.d = self.root + self.inner
+        self.store = os.path.join(self.root, "run", "credstore")
+        if self.base:
+            shutil.copytree(self.base, self.root, copy_function=os.link, dirs_exist_ok=True)
+        for name in ("bin", "calls", "dev", "etc", "run", "tmp", "proc/self/fd", self.inner.lstrip("/")):
+            os.makedirs(os.path.join(self.root, name), exist_ok=True)
+        _envfile(os.path.join(self.root, "dev"), "null", "")
+        # The program lists only the operator's drop-ins by descriptor, and this root has no /proc.
+        for fd in range(3, 64):
+            os.symlink(self.inner + "/u.d", os.path.join(self.root, "proc/self/fd", str(fd)))
         for tool in ("podman", "systemctl", "chpasswd"):
-            p = os.path.join(self.bin, tool)
-            with open(p, "w") as fh:
-                fh.write(_RECORDER)
-            os.chmod(p, 0o755)
-        for tool in ("python3", "openssl", "sh", "git"):
-            real = shutil.which(tool)
-            if real:
-                os.symlink(real, os.path.join(self.bin, tool))
-        self.runner = os.path.join(self.d, "run-cli.py")
-        with open(self.runner, "w") as fh:
-            fh.write(_RUN_CLI)
-        self.stub = os.path.join(self.d, "argon2-stub")
-        os.makedirs(os.path.join(self.stub, "argon2"))
-        with open(os.path.join(self.stub, "argon2", "__init__.py"), "w") as fh:
-            fh.write(_ARGON2_STUB)
-        self.nokdf = os.path.join(self.d, "no-argon2")      # shadows cryptography: no Argon2id
-        os.makedirs(os.path.join(self.nokdf, "cryptography"))
-        with open(os.path.join(self.nokdf, "cryptography", "__init__.py"), "w") as fh:
-            fh.write("")
-        for sub in ("inbox", "root-repo", "libexec"):
+            _envfile(os.path.join(self.root, "bin"), tool, _STUB, 0o755)
+        self.recorded, self.restart_fail, self.active_state, self.on_systemctl = [], False, "active", None
+        queue = os.path.join(self.root, "calls", "queue")
+        os.mkfifo(queue)
+        self.queue = os.fdopen(os.open(queue, os.O_RDWR), "r+b", buffering=0)
+        threading.Thread(target=self._serve_tools, args=(self.queue,), daemon=True).start()
+        self.addCleanup(self.queue.write, b"stop\n")
+        for sub in ("inbox", "libexec"):
             os.mkdir(os.path.join(self.d, sub))
-        self.calls = os.path.join(self.d, "calls.jsonl")
         _FakeForgejo.state = {"user": OP_USER, "password": "fixture-old-pass", "exists": False, "patches": 0, "requests": [],
                               "tokens": [{"id": 7, "name": "mios-credential-apply-111"}, {"id": 8, "name": "laptop"}]}
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FakeForgejo)
@@ -2171,8 +2137,59 @@ class TestApply(unittest.TestCase):
         self.surfaces = '["portal", "forge", "code_server", "ttyd", "shadow"]'
         self.backoff = 300
 
+    def _serve_tools(self, queue):
+        line = b""
+        while True:
+            line += queue.read(1)
+            if not line.endswith(b"\n"):
+                continue
+            if line == b"stop\n":
+                return queue.close()
+            call, line = os.path.join(self.root, "calls", line.decode().strip()), b""
+            with open(call + ".argv") as fh:
+                argv = fh.read().split("\0")[:-1]
+            with open(call + ".stdin") as fh:
+                stdin = fh.read()
+            self.recorded.append({"argv": argv, "stdin": stdin})
+            code, out, err = self._tool(argv, stdin)
+            for stream, text in (("stdout", out), ("stderr", err), ("status", f"{code}\n")):
+                with open(f"{call}.{stream}", "w") as fh:
+                    fh.write(text)
+            os.unlink(call + ".status")         # the next process may get the same number
+
+    def _tool(self, argv, stdin):
+        """What the stub tool `argv` answers: exit status, stdout, stderr."""
+        st = _FakeForgejo.state
+        if argv[0] == "systemctl":
+            if self.on_systemctl:
+                self.on_systemctl()
+            if "--property=ActiveState" in argv:
+                return (0, self.active_state + "\n", "") if self.active_state else (1, "", "")
+            return int(self.restart_fail and "try-restart" in argv), "", ""
+        if argv[0] != "podman":
+            return 0, "", ""
+        if "generate-access-token" in argv:
+            return 0, "fixture-token-0001\n", ""
+        if "--help" in argv:
+            return 0, "--password-stdin\n" if st.get("stdin_supported", True) else "", ""
+        if "stat" in argv:
+            return 0, st.get("storage", "1:1001") + "\n", ""
+        if "list" in argv:
+            if st.get("list_fail"):
+                return 125, "", ""
+            row = f"{st.get('id', 1001)} {st['user']} fixture@example.invalid true true\n" if st.get("exists") else ""
+            return 0, "ID Username Email IsActive IsAdmin\n" + row, ""
+        if "create" in argv or "change-password" in argv:
+            lines = stdin.splitlines()
+            st["cli_attempts"] = st.get("cli_attempts", 0) + 1
+            if (st.get("cli_fail") or len(lines) != 2 or lines[0] != lines[1] or not lines[0]
+                    or ("create" in argv and st.get("exists"))):
+                return 1, "", "fixture rejected password: " + stdin
+            st["password"] = lines[0]; st["exists"] = True; st["id"] = st.get("id", 1001); st["patches"] += 1
+        return 0, "", ""
+
     def _vendor(self) -> str:
-        d = self.d
+        d = self.inner
         return f'''[identity]
 username = "{OP_USER}"
 default_password = "{V_DEFAULT}"
@@ -2182,7 +2199,7 @@ etc_dir = "{d}"
 var_dir = "{d}/var"
 install_env = "{d}/install.env"
 var_credential_apply_dir = "${{MIOS_VAR_DIR}}/ledger"
-var_ide_dir = "{self.agents}"
+var_ide_dir = "{d}/agents"
 libexec_dir = "{d}/libexec"
 run_credential_inbox_dir = "{d}/inbox"
 [network]
@@ -2211,8 +2228,10 @@ retry_backoff_max_s = 86400
 enabled = false
 '''
 
-    def _apply(self, *args, password=OP_PASS, operator=None, argon2=True, extra=None, popen=False, edited=False):
-        vendor = _envfile(self.d, "vendor.toml", self._vendor(), 0o644)
+    def _apply(self, *args, password=OP_PASS, operator=None, popen=False, edited=False):
+        if not self.base:
+            self.skipTest("only root can give mios-credential a root directory of its own")
+        _envfile(self.d, "vendor.toml", self._vendor(), 0o644)
         user = os.path.join(self.d, "u.toml")
         want = operator if operator is not None else (
             f'[identity]\ndefault_password = "{password}"\n' if password is not None else None)
@@ -2223,28 +2242,17 @@ enabled = false
             _envfile(self.d, "u.toml", want)
             if not edited:      # set up as an old file: only edited=True is a hand edit after queued saves
                 os.utime(user, ns=(10**18, 10**18))
-        env = _clean_env({"MIOS_VENDOR_TOML": vendor, "MIOS_VENDOR_TOML_D": os.path.join(self.d, "v.d"),
-                          "MIOS_HOST_TOML": os.path.join(self.d, "h.toml"),
-                          "MIOS_HOST_TOML_D": os.path.join(self.d, "h.d"),
-                          "MIOS_USER_TOML": user, "MIOS_USER_TOML_D": os.path.join(self.d, "u.d"),
-                          "MIOS_RESOLVER_NATIVE": "0", "PATH": self.bin, "FAKE_CALLS": self.calls,
-                          "FAKE_LIB": LIB, "FAKE_CLI": CRED_CLI, "FAKE_CREDSTORE": os.path.join(self.d, "credstore"),
-                          "FAKE_ROOT_REPO": os.path.join(self.d, "root-repo"),
-                          "FAKE_SHADOW": os.path.join(self.d, "shadow"),
-                          "FAKE_FORGE_API": f"http://127.0.0.1:{self.srv.server_port}",
-                          "PYTHONPATH": {True: self.stub, False: "", "none": self.nokdf}[argon2]})
-        env.update(extra or {})
+        env = {f"MIOS_{tier}_TOML{kind}": f"{self.inner}/{name}{end}"
+               for tier, name in (("HOST", "h"), ("USER", "u"), ("VENDOR", "v"))
+               for kind, end in (("", ".toml"), ("_D", ".d"))}
+        env.update(MIOS_VENDOR_TOML=f"{self.inner}/vendor.toml", PATH="/bin", HOME="/", MIOS_DB_AUTHORITATIVE="0")
+        argv = [shutil.which("chroot"), self.root, "/bin/miosd", "run", "mios-credential", "apply", *args]
         if popen:
-            return subprocess.Popen([sys.executable, self.runner, "apply", *args], env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        return subprocess.run([sys.executable, self.runner, "apply", *args], env=env,
-                              capture_output=True, text=True, timeout=120)
+            return subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
 
     def _recorded(self):
-        if not os.path.exists(self.calls):
-            return []
-        with open(self.calls) as fh:
-            return [json.loads(line) for line in fh]
+        return list(self.recorded)
 
     def _mints(self):
         return len([c for c in self._recorded() if "generate-access-token" in c["argv"]])
@@ -2379,6 +2387,22 @@ enabled = false
         self.assertIn("honoured only by owui", r.stderr)
         self.assertEqual((self._mints(), _FakeForgejo.state["patches"]), (0, 0))
 
+    # A debug build needs seconds for one hash, so one applied IDE with its ledger serves two tests.
+    def _keep_applied_ide(self):
+        kept = tempfile.mkdtemp(prefix="mios-cred-ide-")
+        self.addClassCleanup(shutil.rmtree, kept, ignore_errors=True)
+        for name, path in (("home", self.agents), ("ledger", os.path.join(self.d, "var", "ledger"))):
+            subprocess.run(["cp", "-a", path, os.path.join(kept, name)], check=True)
+        type(self)._applied_ide = kept
+
+    def _apply_or_reuse_ide(self):
+        if not self._applied_ide:
+            self.assertEqual(self._apply("code_server").returncode, 0)
+            return
+        for name, path in (("home", self.agents), ("ledger", os.path.join(self.d, "var", "ledger"))):
+            os.makedirs(path, exist_ok=True)
+            subprocess.run(["cp", "-a", os.path.join(self._applied_ide, name, "."), path], check=True)
+
     def test_positive_code_server_argon2_0600_as_the_owner(self):
         cfg_dir = os.path.join(self.agents, ".config", "code-server")
         os.makedirs(cfg_dir)
@@ -2403,36 +2427,14 @@ enabled = false
         self.assertIn("code_server: unchanged", r.stderr)
         self.assertEqual(os.stat(cfg).st_mtime_ns, mtime)
         self._assert_private(r)
-
-    def test_code_server_rejects_auth_and_exact_hash_drift_after_apply(self):
-        self.assertEqual(self._apply("code_server").returncode, 0)
-        cfg = os.path.join(self.agents, ".config", "code-server", "config.yaml")
-        original = open(cfg, encoding="utf-8").read()
-        for bad in (original.replace("auth: password", "auth: none"),
-                    re.sub(r'(?m)^hashed-password:.*$', 'hashed-password: "fixture-other-hash"', original),
-                    original + "password: fixture-extra-password\n"):
-            with self.subTest(config=bad):
-                _envfile(os.path.dirname(cfg), "config.yaml", bad)
-                result = self._apply("--check", "code_server")
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("code_server: drift", result.stderr)
-                self.assertEqual(open(cfg, encoding="utf-8").read(), bad, "check repaired the config")
-                result = self._apply("code_server")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("code_server: changed", result.stderr)
-                self.assertEqual(open(cfg, encoding="utf-8").read(), original)
-
-    def test_positive_code_server_argon2id_from_the_images_cryptography(self):
+        self._keep_applied_ide()
         try:
             from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
         except ImportError:
-            self.skipTest("python3-cryptography without Argon2id")
+            self.skipTest("everything but the hash's value was checked: python3-cryptography has no Argon2id")
         import base64
-        r = self._apply("code_server", argon2=False)        # no argon2-cffi: the image's cryptography
-        self.assertEqual(r.returncode, 0, r.stderr)
-        with open(os.path.join(self.agents, ".config", "code-server", "config.yaml")) as fh:
-            m = re.search(r'^hashed-password: "\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)'
-                          r'\$([A-Za-z0-9+/]+)"$', fh.read(), re.M)
+        m = re.search(r'^hashed-password: "\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)'
+                      r'\$([A-Za-z0-9+/]+)"$', text, re.M)
         self.assertTrue(m, "not an argon2id PHC string")
         pad = lambda t: base64.b64decode(t + "=" * (-len(t) % 4))  # noqa: E731
         salt, want = pad(m.group(4)), pad(m.group(5))
@@ -2440,25 +2442,49 @@ enabled = false
         got = Argon2id(salt=salt, length=len(want), iterations=int(m.group(2)), lanes=int(m.group(3)),
                        memory_cost=int(m.group(1))).derive(OP_PASS.encode())
         self.assertEqual(got, want, "the PHC string does not verify the operator credential")
-        self._assert_private(r)
 
-    def test_negative_code_server_never_writes_an_unsalted_hash(self):
-        r = self._apply("code_server", argon2="none")       # neither argon2-cffi nor Argon2id
-        self.assertIn("code_server: failed (no argon2 implementation", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.agents, ".config", "code-server", "config.yaml")))
+    def test_positive_code_server_rejects_auth_and_exact_hash_drift_after_apply(self):
+        self._apply_or_reuse_ide()
+        cfg = os.path.join(self.agents, ".config", "code-server", "config.yaml")
+        result = self._apply("--check", "code_server")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        def held():
+            with open(cfg, encoding="utf-8") as fh:
+                return fh.read()
+        original = held()
+        no_auth = original.replace("auth: password", "auth: none")
+        other_hash = re.sub(r'(?m)^hashed-password:.*$', 'hashed-password: "fixture-other-hash"', original)
+        extra = "password: fixture-extra-password\n"
+        every_defect = other_hash.replace("auth: password", "auth: none") + extra
+        for bad in (no_auth, other_hash, original + extra, every_defect):
+            with self.subTest(config=bad):
+                _envfile(os.path.dirname(cfg), "config.yaml", bad)
+                result = self._apply("--check", "code_server")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("code_server: drift", result.stderr)
+                self.assertEqual(held(), bad, "check repaired the config")
+        result = self._apply("code_server")                 # every defect at once: each hash is slow by design
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("code_server: changed", result.stderr)
+        unmanaged = original[:original.index("auth: password")]
+        self.assertTrue(held().startswith(unmanaged + "auth: password\n"), held())
+        self.assertRegex(held()[len(unmanaged):], r'\Aauth: password\nhashed-password: "\$argon2id\$[^"\n]+"\n\Z')
+        result = self._apply("--check", "code_server")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_negative_code_server_refuses_links_in_the_ide_home(self):
         secret = _envfile(self.d, "root-only.txt", "fixture-root-only-line\n", 0o600)
         cfg_dir = os.path.join(self.agents, ".config", "code-server")
         os.makedirs(cfg_dir)
-        os.symlink(secret, os.path.join(cfg_dir, "config.yaml"))
+        os.symlink(f"{self.inner}/root-only.txt", os.path.join(cfg_dir, "config.yaml"))
         r = self._apply("code_server")
         self.assertIn("code_server: failed (refusing", r.stderr)
         self.assertTrue(os.path.islink(os.path.join(cfg_dir, "config.yaml")), "the link was replaced")
         with open(secret) as fh:
             self.assertEqual(fh.read(), "fixture-root-only-line\n")
         shutil.rmtree(os.path.join(self.agents, ".config"))
-        os.symlink(self.d, os.path.join(self.agents, ".config"))       # a symlinked .config
+        os.symlink(self.inner, os.path.join(self.agents, ".config"))       # a symlinked .config
         r = self._apply("code_server")
         self.assertIn("code_server: failed (refusing", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.d, "code-server")))
@@ -2504,7 +2530,7 @@ enabled = false
         self.assertIn("inbox: 0004-1.toml: merged identity.default_password", r.stderr)
         self.assertIn("portal: changed", r.stderr)
         self.assertEqual(sorted(os.listdir(inbox)), ["0003-1.toml"], "an empty dir or a FIFO was left queued")
-        with open(os.path.join(self.d, "credstore", "mios.portal.password")) as fh:
+        with open(os.path.join(self.store, "mios.portal.password")) as fh:
             self.assertEqual(fh.read(), "fixture-after-plants")
 
     def test_negative_refused_operator_credential_writes_nothing(self):
@@ -2513,37 +2539,48 @@ enabled = false
             self.assertEqual(r.returncode, 3, r.stderr)
             self.assertIn("identity.default_password is refused", r.stderr)
             self.assertNotIn("12345678", r.stdout + r.stderr)
-            self.assertFalse(os.path.exists(os.path.join(self.d, "credstore")), "a refused value wrote a surface")
+            self.assertFalse(os.path.exists(self.store), "a refused value wrote a surface")
             self.assertEqual(self._recorded(), [], "a refused value reached a tool")
             self.assertEqual(_FakeForgejo.state["patches"], 0)
         r = self._apply("portal", operator='[identity]\ndefault_password = "fixture-a-good-value"\n')
         self.assertEqual(r.returncode, 0, r.stderr)           # control: a valid string still applies
 
+    def _unwritable_ledger(self):
+        """A full directory where the ledger's state file belongs: no write can replace it, not even root's."""
+        state = os.path.join(self.d, "var", "ledger", "state.json")
+        if os.path.isfile(state):
+            os.unlink(state)
+        os.makedirs(os.path.join(state, "taken"), exist_ok=True)
+
     def test_ledger_write_failure_is_reported_for_its_surface(self):
-        r = self._apply("portal", extra={"FAKE_LEDGER_RECORD_RO": "1"})
+        self.on_systemctl = self._unwritable_ledger             # after the credential is in place
+        r = self._apply("--no-restart", "portal")
         self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertNotIn("Traceback", r.stderr, "a read-only ledger crashed the reconciler")
+        self.assertNotIn("Traceback", r.stderr, "an unwritable ledger crashed the reconciler")
         self.assertIn("portal: changed", r.stderr)
         self.assertIn("portal: the ledger was not written", r.stderr)
-        with open(os.path.join(self.d, "credstore", "mios.portal.password")) as fh:
+        with open(os.path.join(self.store, "mios.portal.password")) as fh:
             self.assertEqual(fh.read(), OP_PASS)
 
     def test_restart_intent_must_be_durable_before_changing_credentials(self):
-        r = self._apply("portal", extra={"FAKE_LEDGER_RO": "1"})
+        self._unwritable_ledger()
+        r = self._apply("portal")
         self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "credstore")), "credentials changed without durable activation intent")
+        self.assertFalse(os.path.exists(self.store), "credentials changed without durable activation intent")
         self.assertEqual(self._recorded(), [])
 
     def test_restart_enqueue_failure_is_retried_after_files_already_match(self):
-        targets = {"portal": os.path.join(self.d, "credstore", "mios.portal.password"),
+        targets = {"portal": os.path.join(self.store, "mios.portal.password"),
                    "code_server": os.path.join(self.agents, ".config", "code-server", "config.yaml"),
-                   "ttyd": os.path.join(self.d, "credstore", "mios.ttyd.password")}
+                   "ttyd": os.path.join(self.store, "mios.ttyd.password")}
         expected = {"portal": ["mios-agent-pipe.service"], "code_server": ["mios-agents.service"],
                     "ttyd": ["mios-ttyd-bash.service", "mios-ttyd-powershell.service"]}
         state_file = os.path.join(self.d, "var", "ledger", "state.json")
         for surface, path in targets.items():
             with self.subTest(surface=surface):
-                result = self._apply(surface, extra={"FAKE_RESTART_FAIL": "1"})
+                self.restart_fail = True
+                result = self._apply(surface)
+                self.restart_fail = False
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("consumer activation pending", result.stderr)
                 with open(state_file, encoding="utf-8") as fh:
@@ -2578,7 +2615,8 @@ enabled = false
         self.assertIn("consumer activation pending (--check; no change)", result.stderr)
         self.assertEqual(open(state_file, "rb").read(), before)
         # A unit's own pre-start hook must not fail or restart itself.
-        result = self._apply("--no-restart", "code_server", extra={"FAKE_ACTIVE_STATE": "activating"})
+        self.active_state = "activating"
+        result = self._apply("--no-restart", "code_server")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("code_server: unchanged", result.stderr)
         self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
@@ -2588,24 +2626,26 @@ enabled = false
         self.assertEqual(len([c for c in self._recorded()[calls:] if "try-restart" in c["argv"]]), 4)
 
     def test_no_restart_prepares_inactive_consumers_for_their_next_start(self):
-        result = self._apply("--no-restart", "portal", "code_server", "ttyd", extra={"FAKE_ACTIVE_STATE": "inactive"})
+        self.active_state = "inactive"
+        result = self._apply("--no-restart", "portal", "code_server", "ttyd")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("consumer activation pending", result.stderr)
         self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
         with open(os.path.join(self.d, "var", "ledger", "state.json"), encoding="utf-8") as fh:
             self.assertFalse(any((json.load(fh).get("_restart_pending") or {}).values()))
 
-    def test_no_restart_probe_exceptions_leave_unknown_consumers_pending(self):
-        for failure in ("timeout", "oserror"):
+    def test_no_restart_probe_failures_leave_unknown_consumers_pending(self):
+        for failure in ("no answer", "not executable"):
             with self.subTest(failure=failure):
-                result = self._apply("--no-restart", "portal", "code_server", "ttyd",
-                                     extra={"FAKE_STATE_PROBE_RAISE": failure})
+                self.active_state = None
+                os.chmod(os.path.join(self.root, "bin", "systemctl"), 0o755 if failure == "no answer" else 0o644)
+                result = self._apply("--no-restart", "portal", "code_server", "ttyd")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("consumer activation pending", result.stderr)
                 self.assertFalse([c for c in self._recorded() if "try-restart" in c["argv"]])
                 with open(os.path.join(self.d, "var", "ledger", "state.json"), encoding="utf-8") as fh:
                     self.assertEqual(json.load(fh)["_restart_pending"]["code_server"], ["mios-agents.service"])
-                with open(os.path.join(self.d, "credstore", "mios.portal.password"), encoding="utf-8") as fh:
+                with open(os.path.join(self.store, "mios.portal.password"), encoding="utf-8") as fh:
                     self.assertEqual(fh.read(), OP_PASS)
 
     def test_concurrent_applies_are_serialized(self):
@@ -2628,9 +2668,10 @@ enabled = false
     def test_owui_verify_rechecks_an_applied_admin(self):
         self.surfaces = '["owui"]'
         seen = os.path.join(self.d, "owui-argv")
+        inner = self.inner
         _envfile(os.path.join(self.d, "libexec"), "mios-owui-bootstrap-admin",
-                 f'#!/bin/sh\necho "$*" >> {seen}\n'
-                 f'[ -e {self.d}/db-recreated ] && echo "admin user created (role=admin)" >&2\nexit 0\n', 0o755)
+                 f'#!/bin/sh\necho "$*" >> {inner}/owui-argv\n'
+                 f'[ -e {inner}/db-recreated ] && echo "admin user created (role=admin)" >&2\nexit 0\n', 0o755)
         argv = lambda: open(seen).read().splitlines() if os.path.exists(seen) else []  # noqa: E731
         self.assertIn("owui: changed", self._apply("owui").stderr)
         self.assertEqual(argv(), [""])
@@ -2644,7 +2685,7 @@ enabled = false
         self.assertIn("owui: --verify re-created the admin", r.stderr)
 
     def _ttyd_pw(self):
-        with open(os.path.join(self.d, "credstore", "mios.ttyd.password")) as fh:
+        with open(os.path.join(self.store, "mios.ttyd.password")) as fh:
             return fh.read()
 
     def test_ttyd_gets_its_own_login_never_the_operator_credential(self):
@@ -2652,7 +2693,7 @@ enabled = false
         _envfile(self.d, "h.toml", f'[identity]\ndefault_password = "{OP_PASS}"\n', 0o644)
         r = self._apply("ttyd")                                 # the operator saved OP_PASS
         self.assertEqual(r.returncode, 0, r.stderr)
-        store = os.path.join(self.d, "credstore")
+        store = self.store
         gen = self._ttyd_pw()
         self.assertNotIn(gen, (OP_PASS, V_DEFAULT, ""), "ttyd took a shared credential")
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(store, "mios.ttyd.password")).st_mode), 0o400)
@@ -2687,7 +2728,7 @@ enabled = false
         made_shared = f'[identity]\ndefault_password = "{own}"\n[ttyd]\nauth_pass = "{own}"\n'
         r = self._apply("ttyd", operator=made_shared)       # the operator credential becomes ttyd's login
         self.assertIn("ttyd: failed (ttyd's own login equals a credential another surface uses", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "credstore", "mios.ttyd.password")))
+        self.assertFalse(os.path.exists(os.path.join(self.store, "mios.ttyd.password")))
         self.assertEqual(sorted(restarts(before)), sorted(ttyd), "the running ttyd kept the withdrawn login on argv")
         self.assertNotIn(own, r.stdout + r.stderr)
         before = len(self._recorded())
@@ -2700,10 +2741,11 @@ enabled = false
                 r = self._apply("ttyd", operator=f'[identity]\ndefault_password = "{OP_PASS}"\n[ttyd]\nauth_pass = "{own}"\n')
                 self.assertEqual(r.returncode, 0, r.stderr)
                 before = len(self._recorded())
-                r = self._apply(*(("--no-restart",) if deferred else ()), "ttyd", operator=made_shared,
-                                extra={} if deferred else {"FAKE_RESTART_FAIL": "1"})
+                self.restart_fail = not deferred
+                r = self._apply(*(("--no-restart",) if deferred else ()), "ttyd", operator=made_shared)
+                self.restart_fail = False
                 self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertFalse(os.path.exists(os.path.join(self.d, "credstore", "mios.ttyd.password")))
+                self.assertFalse(os.path.exists(os.path.join(self.store, "mios.ttyd.password")))
                 self.assertEqual(sorted(restarts(before)), [] if deferred else sorted(ttyd))
                 with open(os.path.join(self.d, "var", "ledger", "state.json"), encoding="utf-8") as fh:
                     self.assertEqual(sorted(json.load(fh)["_restart_pending"]["ttyd"]), sorted(ttyd))
@@ -2733,7 +2775,7 @@ enabled = false
         self.assertEqual(self._portal_pw(), "fixture-next-operator")
 
     def _portal_pw(self):
-        with open(os.path.join(self.d, "credstore", "mios.portal.password")) as fh:
+        with open(os.path.join(self.store, "mios.portal.password")) as fh:
             return fh.read()
 
     def test_forge_defers_absent_account_until_operator_sets_a_credential(self):
@@ -2810,7 +2852,7 @@ enabled = false
     def test_positive_portal_credstore_and_restart_only_on_change(self):
         r = self._apply("portal")
         self.assertEqual(r.returncode, 0, r.stderr)
-        p = os.path.join(self.d, "credstore", "mios.portal.password")
+        p = os.path.join(self.store, "mios.portal.password")
         self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o400)
         with open(p) as fh:
             self.assertEqual(fh.read(), OP_PASS)
@@ -2835,7 +2877,7 @@ enabled = false
         r = self._apply("--check", "portal")
         self.assertEqual(r.returncode, 1)
         self.assertIn("portal: drift", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "credstore")))
+        self.assertFalse(os.path.exists(self.store))
         self.assertFalse(os.path.exists(os.path.join(self.d, "var")), "check created ledger directories/key/lock")
         self.assertEqual(self._recorded(), [])
 
@@ -2850,12 +2892,13 @@ enabled = false
         self.assertEqual(snapshot(), before)
 
     def test_mutating_apply_fails_closed_when_lock_cannot_be_acquired(self):
-        result = self._apply("portal", extra={"FAKE_LOCK_FAIL": "1"})
+        _envfile(self.d, "var", "")                             # no directory can hold the lock
+        result = self._apply("portal")
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("no lock", result.stderr)
         self.assertIn("nothing was changed", result.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "credstore")))
-        self.assertFalse(os.path.exists(os.path.join(self.d, "var")))
+        self.assertFalse(os.path.exists(self.store))
+        self.assertEqual(os.path.getsize(os.path.join(self.d, "var")), 0)
         self.assertEqual(self._recorded(), [])
 
     def test_shadow_follows_only_an_operator_set_credential(self):
@@ -2875,7 +2918,7 @@ enabled = false
     def _shadow(self, password):
         h = subprocess.run(["openssl", "passwd", "-6", "-stdin"], input=password + "\n", capture_output=True,
                            text=True, check=True).stdout.strip()
-        _envfile(self.d, "shadow", f"root:!:19000::::::\n{OP_USER}:{h}:19000:0:99999:7:::\n")
+        _envfile(os.path.join(self.root, "etc"), "shadow", f"root:!:19000::::::\n{OP_USER}:{h}:19000:0:99999:7:::\n")
 
     def test_shadow_login_already_set_to_the_credential_is_unchanged(self):
         import ctypes.util
@@ -2898,10 +2941,10 @@ enabled = false
         evil = os.path.join(self.d, "evil")
         os.mkdir(evil)
         marker = os.path.join(self.d, "evil-ran")
-        _envfile(evil, "mios-owui-bootstrap-admin", f"#!/bin/sh\ntouch {marker}\n", 0o755)
+        _envfile(evil, "mios-owui-bootstrap-admin", f"#!/bin/sh\n: >{self.inner}/evil-ran\n", 0o755)
         hostile = (f'[identity]\nusername = "root"\ndefault_password = "{OP_PASS}"\n'
                    f'[security.credential_apply]\nsurfaces = ["shadow", "owui"]\n'
-                   f'[paths]\nlibexec_dir = "{evil}"\n[network]\nloopback = "10.9.9.9"\n')
+                   f'[paths]\nlibexec_dir = "{self.inner}/evil"\n[network]\nloopback = "10.9.9.9"\n')
         self.surfaces = '["shadow"]'
         r = self._apply("--all", operator=hostile)
         ch = [c for c in self._recorded() if c["argv"][0] == "chpasswd"]
@@ -2915,7 +2958,7 @@ enabled = false
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("operator tier unresolved", r.stderr)
         self.assertNotIn("fixture-broken-secret", r.stdout + r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "credstore")), "a broken tier wrote the credstore")
+        self.assertFalse(os.path.exists(self.store), "a broken tier wrote the credstore")
         self.assertEqual(self._recorded(), [])
 
     def test_owui_records_only_a_reconciled_admin(self):
@@ -2946,7 +2989,7 @@ enabled = false
         self.assertEqual(os.listdir(inbox), [])
         # The Portal now accepts OP_PASS (the credstore): only a request that proves it merges.
         _envfile(inbox, "0001-1.toml", _request(hostile, OP_PASS))
-        os.symlink(os.path.join(self.d, "root-only.txt"), os.path.join(inbox, "0002-1.toml"))
+        os.symlink(f"{self.inner}/root-only.txt", os.path.join(inbox, "0002-1.toml"))
         forged = {"identity.default_password": "fixture-forged-save"}
         _envfile(inbox, "0003-1.toml", _request(forged, "fixture-a-guess"))      # keyed by a guess
         _envfile(inbox, "0004-1.toml", _request(forged, None))                   # no proof at all
@@ -2973,7 +3016,7 @@ enabled = false
         self.assertIn("# the operator's own note", text)
         self.assertNotIn("paths", doc)
         self.assertEqual(stat.S_IMODE(os.stat(user).st_mode), 0o600)
-        with open(os.path.join(self.d, "credstore", "mios.portal.password")) as fh:
+        with open(os.path.join(self.store, "mios.portal.password")) as fh:
             self.assertEqual(fh.read(), "fixture-portal-saved")
         self.assertNotIn("fixture-portal-saved", r.stdout + r.stderr)
 
@@ -2997,14 +3040,14 @@ enabled = false
         self.assertNotIn("fixture-shadowed-save", result.stdout + result.stderr)
         self.assertEqual(open(user, "rb").read(), before)
         self.assertTrue(os.path.exists(pending), "an ineffective save was consumed")
-        with open(os.path.join(self.d, "credstore", "mios.portal.password"), encoding="utf-8") as fh:
+        with open(os.path.join(self.store, "mios.portal.password"), encoding="utf-8") as fh:
             self.assertEqual(fh.read(), OP_PASS)
         # Once the higher-priority pin is removed, the SAME authenticated request can land.
         os.unlink(fragment)
         result = self._apply("portal")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(os.path.exists(pending))
-        with open(os.path.join(self.d, "credstore", "mios.portal.password"), encoding="utf-8") as fh:
+        with open(os.path.join(self.store, "mios.portal.password"), encoding="utf-8") as fh:
             self.assertEqual(fh.read(), "fixture-shadowed-save")
 
     def test_unmerged_save_stays_queued_with_every_later_one(self):
@@ -3031,7 +3074,7 @@ enabled = false
             doc = tomllib.load(fh)
         self.assertEqual((doc["identity"]["default_password"], doc["tailscale"]["serve"]["enabled"]),
                          ("fixture-newer-save", True))
-        with open(os.path.join(self.d, "credstore", "mios.portal.password")) as fh:
+        with open(os.path.join(self.store, "mios.portal.password")) as fh:
             self.assertEqual(fh.read(), "fixture-newer-save")
 
     def test_scrub_reports_a_read_only_target_instead_of_failing(self):
@@ -3128,13 +3171,13 @@ enabled = false
             self.assertNotIn(OP_PASS, fh.read(), "the Portal's current credential was written to the inbox")
         r = self._apply("portal", password=None, operator=f'[identity]\ndefault_password = "{OP_PASS}"\n')
         self.assertIn(f"inbox: {name}: merged identity.default_password, tailscale.serve.enabled", r.stderr)
-        with open(os.path.join(self.d, "credstore", "mios.portal.password")) as fh:
+        with open(os.path.join(self.store, "mios.portal.password")) as fh:
             self.assertEqual(fh.read(), 'fixture "quoted" \\ save')
 
     def test_scrub_removes_the_old_copies_of_the_credential(self):
         _envfile(self.d, "secrets.env", "HA_PASSWORD=keep\nMIOS_IDENTITY_DEFAULT_PASSWORD=fixture-rotated\n")
-        repo = os.path.join(self.d, "root-repo")
-        git = shutil.which("git")
+        repo = self.root
+        git = _binary("git")
         if git:
             subprocess.run([git, "init", "-q", repo], check=True)
             forge = f"127.0.0.1:{self.srv.server_address[1]}"
