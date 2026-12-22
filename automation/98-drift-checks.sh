@@ -4485,6 +4485,30 @@ check_projection_registry() {
     fi
 }
 
+# One check for every generator nothing else compares: each [laws.projection_registry]
+# row carrying `self_check` has its generator's own compare mode run against the tree.
+# The gate names the native tools those rows call; each is resolved here (native_bin)
+# and handed over as name=path. A tool that is not built is a violation, never a pass.
+check_projection_self_checks() {
+    local bin t p tools=""
+    bin="$(_gate_bin)" || bin=""
+    if [[ -z "$bin" ]]; then
+        _violation "mios-gate is not built, so check_projection_self_checks could not run -- build it: cd src/mios-rs && cargo build -p mios-gate"
+        return
+    fi
+    while IFS= read -r t; do
+        [[ -n "$t" ]] || continue
+        if [[ "$t" == mios-gen ]]; then p="$(native_bin "$t" "${MIOS_GEN_BIN:-}")" || continue
+        else p="$(native_bin "$t")" || continue; fi
+        tools+="${tools:+|}$t=$p"
+    done < <("$bin" projection-self-checks --root "$ROOT" --list-tools)
+    if MIOS_PROJECTION_TOOLS="$tools" "$bin" projection-self-checks --root "$ROOT"; then
+        echo "[98-drift-checks]   every self-checked projection equals its generator's rendering"
+    else
+        _violation "a projection differs from its generator's own rendering, or its self-check could not run -- re-run bash tools/sync-generated.sh"
+    fi
+}
+
 check_db_seed_coverage() {
     _need_python || return 0
     if MIOS_DRIFT_ROOT="$ROOT" python3 tools/drift-checks.py db-seed-coverage
@@ -5526,6 +5550,7 @@ main() {
     _run_check check_bash_thin_glue_budget
     _run_check check_usr_over_etc
     _run_check check_projection_registry
+    _run_check check_projection_self_checks
     _run_check check_projection_coverage
     _run_check check_projector_coverage
     _run_check check_db_seed_coverage
