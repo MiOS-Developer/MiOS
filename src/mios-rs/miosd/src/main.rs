@@ -529,6 +529,15 @@ enum Commands {
         /// sync only: regenerate just the /etc/mios/theme bridge
         #[arg(long)]
         bridge_only: bool,
+        /// sync only: global theme refresh, also apply the SSOT dotfiles to HOME (task 2028)
+        #[arg(long)]
+        apply_home: bool,
+        /// sync only: select the global theme refresh (task 2028)
+        #[arg(long)]
+        global: bool,
+        /// sync only: global theme refresh preview, writes nothing (task 2028)
+        #[arg(long)]
+        check: bool,
         /// Repo/system root for the native render|capture verbs (task 2014)
         #[arg(long, default_value = ".")]
         root: String,
@@ -2207,6 +2216,9 @@ async fn main() {
             names,
             dry_run,
             bridge_only,
+            apply_home,
+            global,
+            check,
             root,
         } => {
             if matches!(verb.as_str(), "status" | "sync") {
@@ -2214,6 +2226,15 @@ async fn main() {
                 a.extend(names.iter().cloned());
                 if *bridge_only {
                     a.push("--bridge-only".to_string());
+                }
+                if *global {
+                    a.push("--global".to_string());
+                }
+                if *apply_home {
+                    a.push("--apply-home".to_string());
+                }
+                if *check {
+                    a.push("--check".to_string());
                 }
                 std::process::exit(miosd::dotfiles::cmd::run(&a));
             }

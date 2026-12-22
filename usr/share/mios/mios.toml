@@ -18,6 +18,7 @@ use_rust_argval = true # mios_argval enum gate: compiled mios_argval_native when
 use_native_vfio = true # `mios vfio|vfio-check|vfio-toggle` run `miosd vfio config|check|toggle`; false falls back to the shell scripts
 use_rust_unit_gen = true # false: automation/33-generate-quadlets.sh renders every unit family with tools/mios-unit-ref.py (byte-identical rollback)
 use_rust_tune = true # `mios tune --dry-run|--apply` is served by `miosd tune`; the interactive flow stays in tune-performance.sh
+use_native_sync_theme = true # task_2028: mios-sync-theme execs `miosd dotfiles sync --global`; false (or miosd absent / pre-2028) runs the bash path below it
 # task_2183 strangler-fig ratchet (check_migration_ratchet): non-shim bash under automation/ and
 # usr/libexec/mios/ may only fall; cargo #[test]/proptest!/trycmd cases may only rise. Lower the first
 # and raise the second when you port or add; never the reverse.
