@@ -77,6 +77,8 @@ use wire::{Io, Stream, Wire};
 
 /// The longest request head.
 const HEAD_BYTES: usize = 16 * 1024;
+/// As many headers as such a head can hold: only its size is limited, and the shortest header takes four bytes.
+const HEADERS: usize = HEAD_BYTES / 4;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -766,6 +768,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(KEEP_ALIVE)
             .max_header_size(HEAD_BYTES)
+            .max_headers(HEADERS)
             .serve_connection(hyper_util::rt::TokioIo::new(io), service)
             .with_upgrades());
         let mut stopping = false;
@@ -808,6 +811,10 @@ async fn answer(
     if hosts.next().is_none() && request.version() == Version::HTTP_11 || hosts.next().is_some() {
         return refused("Invalid HTTP request received.");
     }
+    let (path, query) = (request.uri().path(), request.uri().query());
+    if !path.is_ascii() || !query.unwrap_or_default().is_ascii() {
+        return refused("Invalid HTTP request received.");
+    }
     let websocket = is_websocket(request.headers());
     if websocket && !is_handshake(&request) {
         return refused("Failed to open a WebSocket connection.");
@@ -842,13 +849,12 @@ async fn answer(
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         wire.upgraded();
-    } else if websocket && response.status() == StatusCode::FORBIDDEN {
-        // A refused websocket ends its connection.
-        let headers = [
-            (header::CONTENT_TYPE, "text/plain"),
-            (header::CONNECTION, "close"),
-        ];
-        return (headers, response).into_response();
+    } else if websocket {
+        let headers = response.headers_mut();
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        headers
+            .entry(header::CONTENT_TYPE)
+            .or_insert(HeaderValue::from_static("text/plain"));
     }
     response
 }
@@ -856,7 +862,7 @@ async fn answer(
 /// The address the gates and routes see where it is not the one sent: an escaped letter, digit or `-._~:@` of the path
 /// is that character, and a whole URL is a path that nothing serves. An escaped `/`, `?`, `#` or `%` stays escaped.
 fn plain_uri(uri: &Uri) -> Option<Uri> {
-    if uri.scheme().is_some() {
+    if uri.authority().is_some() {
         return format!("/{uri}").parse().ok();
     }
     let path = uri.path();
@@ -1557,6 +1563,18 @@ mod tests {
             .await;
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         }
+        // A refusal of the request line reaches no handler; a whole address names no route.
+        for (target, status) in [("/who?a=\u{e9}", 400), ("http://x/who", 404)] {
+            let answer = exchange(tcp().await.unwrap(), &ask(target)).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+        }
+        let many = format!(
+            "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}\r\n",
+            "a:\r\n".repeat(HEADERS - 20)
+        );
+        assert!(exchange(tcp().await.unwrap(), &many)
+            .await
+            .starts_with("HTTP/1.1 200 "));
         let long = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
             "x".repeat(HEAD_BYTES)
