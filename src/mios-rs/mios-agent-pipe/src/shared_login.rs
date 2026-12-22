@@ -1,12 +1,41 @@
 // AI-hint: Asks the login database that all MiOS machines share. An answer counts only when the server could still save after reading it.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/shared_login.py, src/mios-rs/mios-runtime/src/shared/mios_db_login.rs, usr/share/mios/mios.toml [shared_login]
-use crate::app::{App, Part};
-use futures_util::future::BoxFuture;
-use serde_json::Value;
-use std::{
-    os::fd::BorrowedFd,
-    sync::{Arc, Mutex, PoisonError},
+//! A server that was cut off or replaced still has its old copy, and there a login that ended meanwhile looks fine. So every
+//! answer ends with a save, and counts only when PostgreSQL finished it. A copy cannot save. With three machines or more a
+//! save also needs a second machine (synchronous_standby_names), so a server that is cut off cannot finish one. With two it
+//! can: until it sees that the other one took over, it still knows its own logins (login-db.sh).
+use crate::{
+    app::{App, Part},
+    ctx,
+    kernel::config::{self, TierDirs},
+    memory::pg,
+    py,
 };
+use futures_util::future::BoxFuture;
+use mios_runtime::shared::mios_db_login;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    io::Read,
+    os::fd::BorrowedFd,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
+    time::Duration,
+};
+use tokio::time::{timeout_at, Instant};
+use tokio_postgres::{error::Severity, AsyncMessage, Client, NoTls};
+
+/// For one question, over all servers.
+const TIMEOUT: Duration = Duration::from_secs(2);
+/// A save that changes no table.
+const SAVE: &str = "SELECT pg_logical_emit_message(true, 'mios', 'shared login')";
+/// Exists while this machine shares its logins.
+const USED: &str = "/var/lib/mios/agent-pipe/shared-login";
+/// No PostgreSQL connection text, so no server answers.
+const UNKNOWN: &str = "unknown";
 
 pub struct SharedLogin {
     /// Connection texts, the server that can save first. Empty when the machines share nothing.
@@ -15,31 +44,657 @@ pub struct SharedLogin {
 
 impl Part for SharedLogin {
     fn build(app: &App) -> Self {
-        todo!("port")
+        let servers = match app.test_toml() {
+            Some(view) => connections(view).unwrap_or_else(|_| vec![UNKNOWN.into()]),
+            None => configured(&TierDirs::of(app), Path::new(USED)),
+        };
+        SharedLogin {
+            servers: Mutex::new(servers),
+        }
     }
+}
+
+/// `[shared_login].machines` from the files that only root writes: the Portal's own settings page could name another
+/// database there, and with it another owner. While one of the files is broken, nobody knows whether it names them. Then a
+/// machine that shared its logins refuses them all: its own database still has the ones from before.
+fn configured(tiers: &TierDirs, used: &Path) -> Vec<String> {
+    let refuse = |why: String| {
+        crate::error!(
+            "shared login: nobody can sign in through the tailnet until this is repaired: {why}"
+        );
+        vec![UNKNOWN.into()]
+    };
+    let servers = match root_view(tiers, true) {
+        Ok(view) => match connections(&view) {
+            Ok(servers) => servers,
+            Err(why) => return refuse(why),
+        },
+        Err(why) if used.exists() => return refuse(why),
+        Err(_) => {
+            return root_view(tiers, false)
+                .and_then(|view| connections(&view))
+                .unwrap_or_else(refuse)
+        }
+    };
+    let _ = if servers.is_empty() {
+        std::fs::remove_file(used)
+    } else {
+        std::fs::write(used, "")
+    };
+    servers
+}
+
+/// The shipped and the machine's own settings. `strict` makes a file that exists but cannot be read or parsed an error;
+/// otherwise it is left out.
+fn root_view(tiers: &TierDirs, strict: bool) -> Result<Value, String> {
+    let mut paths = tiers.layer_paths();
+    paths.truncate(paths.len().saturating_sub(tiers.own().len()));
+    let mut view = json!({});
+    for path in paths {
+        match config::read_layer(&path) {
+            Ok(Some(layer)) => config::deep_merge(&mut view, layer),
+            Ok(None) if !strict || std::fs::symlink_metadata(&path).is_err() => {}
+            Ok(None) => return Err(format!("{}: not a regular file", path.display())),
+            Err(_) if !strict => {}
+            Err(_) => {
+                return Err(format!(
+                    "{}: unreadable or does not parse as TOML",
+                    path.display()
+                ))
+            }
+        }
+    }
+    if strict && view == json!({}) {
+        return Err("no vendor or host mios.toml could be read".into());
+    }
+    Ok(view)
+}
+
+/// The connection text of every machine in `view`, in their order.
+fn connections(view: &Value) -> Result<Vec<String>, String> {
+    let mut wanted = json!({ "ports": {} });
+    if let Some(login) = view.get("shared_login") {
+        wanted["shared_login"] = login.clone();
+    }
+    if let Some(port) = login_port(&view["ports"]) {
+        wanted["ports"]["login_db"] = port.into();
+    }
+    let wanted = toml::Value::try_from(wanted).map_err(|e| e.to_string())?;
+    let machines = mios_db_login::shared(&wanted, mios_db_login::SHARED);
+    let machines = machines.map_err(|e| e.to_string())?;
+    Ok(machines.into_iter().map(|(_, text)| text).collect())
+}
+
+/// `[ports].login_db`, derived from `[ports.categories]` where a category has it; the last category by name wins.
+fn login_port(ports: &Value) -> Option<i64> {
+    const NAME: &str = "login_db";
+    let mut port = ports[NAME].as_i64();
+    let categories = ports["categories"].as_object().into_iter().flatten();
+    let mut categories: Vec<_> = categories.collect();
+    categories.sort_by_key(|(name, _)| *name);
+    for (_, category) in categories {
+        let number = |key: &str, default| category.get(key).map_or(Some(default), py::int);
+        let (Some(base), Some(stride)) = (number("base", 0), number("stride", 1)) else {
+            continue;
+        };
+        let members = category["members"].as_array().into_iter().flatten();
+        for (place, _) in (0i64..).zip(members).filter(|(_, member)| **member == NAME) {
+            port = Some(base.saturating_add(place.saturating_mul(stride)));
+        }
+        port = category["pinned"].get(NAME).and_then(py::int).or(port);
+    }
+    port
+}
+
+fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether the machines share a login database. Without one, this machine's own PostgreSQL answers.
 pub fn enabled(app: &Arc<App>) -> bool {
-    !app.part::<SharedLogin>()
-        .servers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .is_empty()
+    !held(&app.part::<SharedLogin>().servers).is_empty()
 }
 
-/// Keep this machine's key, which systemd opened for this service only. The caller still closes `fd`.
+/// Connections nobody is using, by server, and this machine's key once systemd handed it over.
+#[derive(Default)]
+struct Links {
+    free: Mutex<HashMap<String, Vec<Link>>>,
+    key: Mutex<Option<Vec<u8>>>,
+}
+
+impl Part for Links {
+    fn build(_app: &App) -> Self {
+        Self::default()
+    }
+}
+
+/// Keep this machine's key, which systemd opened for this service only (OpenFile=). Every other program of the same Linux
+/// account is kept out of this process as well, or it could take the key from here. The caller still closes `fd`.
 pub fn take_key(app: &Arc<App>, fd: BorrowedFd<'_>) -> Result<(), String> {
-    todo!("port")
+    // SAFETY: PR_SET_DUMPABLE takes plain numbers and touches no memory of ours.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        let why = std::io::Error::last_os_error();
+        return Err(format!(
+            "other programs cannot be kept out of this one: {why}"
+        ));
+    }
+    let mut key = Vec::new();
+    let file = fd.try_clone_to_owned().map(std::fs::File::from);
+    file.and_then(|file| file.take(65536).read_to_end(&mut key))
+        .map_err(|e| format!("the key of this machine cannot be read: {e}"))?;
+    *held(&app.part::<Links>().key) = Some(key);
+    Ok(())
 }
 
-/// The rows of one statement (empty when it has none), or None when no machine can say yes; then
-/// nobody knows whether a change was saved. `params` is an object that fills the `%(name)s` places.
-/// Dropping the future does not interrupt the save.
+/// An open connection. Dropping it closes the socket at once, whatever is still running on it.
+struct Link {
+    client: Client,
+    /// PostgreSQL sent a warning since this was last cleared.
+    warned: Arc<AtomicBool>,
+    _driver: ctx::Owned<()>,
+}
+
+async fn connect(app: &Arc<App>, server: &str) -> Result<Link, &'static str> {
+    if server.contains("sslmode=verify-full") {
+        return Err(if held(&app.part::<Links>().key).is_some() {
+            "this build has no TLS for PostgreSQL, and a login never travels without it"
+        } else {
+            "this machine's key was not handed over"
+        });
+    }
+    let config: tokio_postgres::Config = server.parse().map_err(|_| "no connection text")?;
+    let (client, mut connection) = config
+        .connect(NoTls)
+        .await
+        .map_err(|_| "cannot be reached")?;
+    let warned = Arc::new(AtomicBool::new(false));
+    let seen = warned.clone();
+    let driver = ctx::spawn_owned(async move {
+        while let Some(Ok(message)) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+            // The driver hears of a warning before the statement it belongs to ends.
+            if let AsyncMessage::Notice(notice) = message {
+                if notice.parsed_severity() == Some(Severity::Warning) {
+                    seen.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    });
+    Ok(Link {
+        client,
+        warned,
+        _driver: driver,
+    })
+}
+
+/// Whether this only asks, so it may run twice. PostgreSQL refuses it when it changes data after all, for example through
+/// a function.
+fn is_question(sql: &str) -> bool {
+    sql.trim_start().to_uppercase().starts_with("SELECT ")
+}
+
+enum Failed {
+    /// The server failed before it was told to save, so another one may do the same.
+    NothingSaved(&'static str),
+    /// Nobody knows whether it saved.
+    Unknown(&'static str),
+}
+
+async fn answer(link: &Link, sql: &str, params: &Value) -> Result<Vec<Value>, Failed> {
+    let nothing = Failed::NothingSaved;
+    link.warned.store(false, Ordering::SeqCst);
+    let begin = if is_question(sql) {
+        "BEGIN READ ONLY"
+    } else {
+        "BEGIN"
+    };
+    let run = |sql| link.client.batch_execute(sql);
+    run(begin)
+        .await
+        .map_err(|_| nothing("the connection ended"))?;
+    let rows = pg::query(&link.client, sql, params).await;
+    let rows = rows.map_err(|_| nothing("the statement failed"))?;
+    run(SAVE).await.map_err(|_| nothing("it cannot save"))?;
+    run("COMMIT")
+        .await
+        .map_err(|_| Failed::Unknown("the answer to the save was lost"))?;
+    // A save whose wait for the other machine was interrupted ends with a warning only, and can still be lost.
+    if link.warned.load(Ordering::SeqCst) {
+        return Err(Failed::Unknown("the save was not confirmed"));
+    }
+    Ok(rows)
+}
+
+/// The rows of one statement (empty when it has none), or None when no machine can say yes; then nobody knows whether a
+/// change was saved. `params` is an object that fills the `%(name)s` places. Only a question (a SELECT) is ever asked
+/// twice, and it cannot change anything. Dropping the future does not interrupt the save.
 pub fn ask<'a>(
     app: &'a Arc<App>,
     sql: &'a str,
     params: Option<&'a Value>,
 ) -> BoxFuture<'a, Option<Vec<Value>>> {
-    Box::pin(async move { todo!("port") })
+    let (app, sql) = (app.clone(), sql.to_owned());
+    let params = params.cloned().unwrap_or(Value::Null);
+    Box::pin(async move {
+        let question = ctx::spawn(async move { ask_servers(&app, &sql, &params).await });
+        question.await.ok().flatten()
+    })
+}
+
+async fn ask_servers(app: &Arc<App>, sql: &str, params: &Value) -> Option<Vec<Value>> {
+    let end = Instant::now() + TIMEOUT;
+    let (part, links) = (app.part::<SharedLogin>(), app.part::<Links>());
+    let servers = held(&part.servers).clone();
+    for server in &servers {
+        // A free connection may have ended meanwhile, so a new one follows it.
+        for reuse in [true, false] {
+            let free = if reuse {
+                let link = held(&links.free).get_mut(server).and_then(Vec::pop);
+                if link.is_none() {
+                    continue;
+                }
+                link
+            } else {
+                None
+            };
+            let outcome = async {
+                let link = match free {
+                    Some(link) => link,
+                    None => timeout_at(end, connect(app, server))
+                        .await
+                        .unwrap_or(Err("cannot be reached in time"))
+                        .map_err(Failed::NothingSaved)?,
+                };
+                let rows = timeout_at(end, answer(&link, sql, params))
+                    .await
+                    .unwrap_or(Err(Failed::Unknown("no answer in time")))?;
+                Ok((link, rows))
+            }
+            .await;
+            let (why, repeat) = match outcome {
+                Ok((link, rows)) => {
+                    let mut free = held(&links.free);
+                    free.entry(server.clone()).or_default().push(link);
+                    drop(free);
+                    // The one that can save comes first.
+                    held(&part.servers).sort_by_key(|one| one != server);
+                    return Some(rows);
+                }
+                Err(Failed::NothingSaved(why)) => (why, true),
+                Err(Failed::Unknown(why)) => (why, is_question(sql)),
+            };
+            crate::warning!("shared login: a server gave no answer ({why})");
+            if !repeat || Instant::now() >= end {
+                // The next question starts with another one.
+                held(&part.servers).sort_by_key(|one| one == server);
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// A server that speaks just enough of PostgreSQL's protocol to answer, refuse or go away at a chosen moment.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Does {
+        SayYes,
+        /// A copy.
+        CannotSave,
+        WarnAboutTheSave,
+        NeverAnswerTheSave,
+        HaveEnded,
+        LoseTheAnswer,
+        NotGreet,
+    }
+
+    pub struct Server {
+        pub url: String,
+        /// Every statement, over all connections.
+        pub asked: Arc<Mutex<Vec<String>>>,
+        /// The statements whose COMMIT arrived.
+        pub saved: Arc<Mutex<Vec<String>>>,
+    }
+
+    type Rows = Arc<dyn Fn(&str) -> Vec<Value> + Send + Sync>;
+
+    /// Its first connection behaves like the first of `does`, and so on; the last one counts for all others.
+    pub async fn server(
+        does: &[Does],
+        rows: impl Fn(&str) -> Vec<Value> + Send + Sync + 'static,
+    ) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = Server {
+            url: format!("host=127.0.0.1 port={port} user=x dbname=x"),
+            asked: Arc::default(),
+            saved: Arc::default(),
+        };
+        let (asked, saved, rows) = (server.asked.clone(), server.saved.clone(), Arc::new(rows));
+        let does = does.to_vec();
+        tokio::spawn(async move {
+            let mut turn = 0;
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let does = does[turn.min(does.len() - 1)];
+                turn += 1;
+                tokio::spawn(serve(
+                    socket,
+                    does,
+                    asked.clone(),
+                    saved.clone(),
+                    rows.clone(),
+                ));
+            }
+        });
+        server
+    }
+
+    fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![kind];
+        out.extend((body.len() as u32 + 4).to_be_bytes());
+        out.extend(body);
+        out
+    }
+
+    fn table(rows: &[Value]) -> Vec<u8> {
+        let Some(first) = rows.first().and_then(Value::as_object) else {
+            return message(b'n', b"");
+        };
+        let count = (first.len() as u16).to_be_bytes();
+        let mut head = count.to_vec();
+        for (name, value) in first {
+            head.extend(name.as_bytes());
+            head.extend([0; 7]);
+            head.extend(if value.is_number() { 20u32 } else { 25 }.to_be_bytes());
+            head.extend([255, 255, 255, 255, 255, 255, 0, 1]);
+        }
+        let mut out = message(b'T', &head);
+        for row in rows {
+            let mut cells = count.to_vec();
+            for value in row.as_object().unwrap().values() {
+                let bytes = match value {
+                    Value::Null => {
+                        cells.extend((-1i32).to_be_bytes());
+                        continue;
+                    }
+                    Value::Number(n) => n.as_i64().unwrap().to_be_bytes().to_vec(),
+                    text => text.as_str().unwrap().as_bytes().to_vec(),
+                };
+                cells.extend((bytes.len() as u32).to_be_bytes());
+                cells.extend(bytes);
+            }
+            out.extend(message(b'D', &cells));
+        }
+        out
+    }
+
+    async fn serve(
+        mut socket: TcpStream,
+        does: Does,
+        asked: Arc<Mutex<Vec<String>>>,
+        saved: Arc<Mutex<Vec<String>>>,
+        rows: Rows,
+    ) -> Option<()> {
+        let size = socket.read_u32().await.ok()?;
+        let mut greeting = vec![0; size as usize - 4];
+        socket.read_exact(&mut greeting).await.ok()?;
+        if does == Does::NotGreet {
+            std::future::pending::<()>().await;
+        }
+        let ready = message(b'Z', b"I");
+        let hello = [message(b'R', &[0; 4]), ready.clone()].concat();
+        socket.write_all(&hello).await.ok()?;
+        let mut last = String::new();
+        loop {
+            let kind = socket.read_u8().await.ok()?;
+            let size = socket.read_u32().await.ok()?;
+            let mut body = vec![0; size as usize - 4];
+            socket.read_exact(&mut body).await.ok()?;
+            let sql = match kind {
+                b'Q' => body.split(|b| *b == 0).next(),
+                b'P' => body.split(|b| *b == 0).nth(1),
+                b'S' => {
+                    socket.write_all(&ready).await.ok()?;
+                    continue;
+                }
+                _ => continue,
+            };
+            let sql = String::from_utf8(sql?.to_vec()).ok()?;
+            held(&asked).push(sql.clone());
+            if does == Does::HaveEnded {
+                return None;
+            }
+            let mut answer = Vec::new();
+            if kind == b'P' {
+                answer = [message(b'1', b""), message(b'2', b""), table(&rows(&sql))].concat();
+                last = sql;
+            } else if sql == SAVE && does == Does::CannotSave {
+                let refusal = b"SERROR\0VERROR\0C25006\0Mread-only\0\0";
+                let refusal = [message(b'E', refusal), ready.clone()].concat();
+                socket.write_all(&refusal).await.ok()?;
+                continue;
+            } else if sql == "COMMIT" {
+                if does == Does::NeverAnswerTheSave {
+                    let _ = socket.read_u8().await;
+                    return None;
+                }
+                held(&saved).push(last.clone());
+                if does == Does::LoseTheAnswer {
+                    return None;
+                }
+                if does == Does::WarnAboutTheSave {
+                    let warning = b"SWARNUNG\0VWARNING\0C01000\0Mcanceling wait\0\0";
+                    answer = message(b'N', warning);
+                }
+            }
+            answer.extend(message(b'C', b"OK\0"));
+            if kind == b'Q' {
+                answer.extend(&ready);
+            }
+            socket.write_all(&answer).await.ok()?;
+        }
+    }
+
+    /// An App whose shared login database is these servers.
+    pub fn app(servers: &[&Server]) -> Arc<App> {
+        let app = App::for_test("", &[]);
+        let servers = servers.iter().map(|server| server.url.clone()).collect();
+        assert!(app.preset(SharedLogin {
+            servers: Mutex::new(servers)
+        }));
+        app
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fake::Does, *};
+    use std::os::fd::AsFd;
+
+    const CHANGE: &str = "DELETE FROM portal_code WHERE code_hash = 'x' RETURNING login";
+
+    /// Servers a, b, ... that behave like this and answer with their name.
+    async fn servers(all: &[&[Does]]) -> (Arc<App>, Vec<fake::Server>) {
+        let mut made = Vec::new();
+        for (name, does) in ["a", "b", "c"].iter().zip(all) {
+            made.push(fake::server(does, move |_| vec![json!({ "from": name })]).await);
+        }
+        (fake::app(&made.iter().collect::<Vec<_>>()), made)
+    }
+
+    async fn asked(app: &Arc<App>, sql: &str) -> Option<String> {
+        let rows = ask(app, sql, None).await?;
+        Some(rows[0]["from"].as_str().unwrap().into())
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_read_first_and_saved_after() {
+        let (app, made) = servers(&[&[Does::SayYes]]).await;
+        for _ in 0..2 {
+            assert_eq!(asked(&app, "SELECT 1").await.as_deref(), Some("a"));
+            let said = std::mem::take(&mut *held(&made[0].asked));
+            assert_eq!(said, ["BEGIN READ ONLY", "SELECT 1", SAVE, "COMMIT"]);
+        }
+        assert_eq!(asked(&app, CHANGE).await.as_deref(), Some("a"));
+        assert_eq!(held(&made[0].asked)[0], "BEGIN");
+        // The free connection was used each time.
+        assert_eq!(held(&app.part::<Links>().free)[&made[0].url].len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_cannot_save_is_never_a_yes_and_the_other_one_is_asked() {
+        for does in [
+            Does::CannotSave,
+            Does::WarnAboutTheSave,
+            Does::NeverAnswerTheSave,
+            Does::HaveEnded,
+            Does::NotGreet,
+        ] {
+            let (alone, _made) = servers(&[&[does]]).await;
+            assert_eq!(asked(&alone, "SELECT 1").await, None, "{does:?}");
+            let (app, _made) = servers(&[&[does], &[Does::SayYes]]).await;
+            if asked(&app, "SELECT 1").await.is_none() {
+                assert_eq!(
+                    asked(&app, "SELECT 1").await.as_deref(),
+                    Some("b"),
+                    "{does:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_time_limit_covers_all_servers() {
+        for does in [Does::NeverAnswerTheSave, Does::NotGreet] {
+            let (app, _made) = servers(&[&[does], &[does], &[does]]).await;
+            let began = Instant::now();
+            assert_eq!(asked(&app, "SELECT 1").await, None);
+            assert!(began.elapsed() < TIMEOUT + Duration::from_millis(500));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_whose_answer_is_lost_is_not_repeated() {
+        for does in [Does::LoseTheAnswer, Does::WarnAboutTheSave] {
+            let (app, made) = servers(&[&[does, Does::SayYes], &[Does::SayYes]]).await;
+            assert_eq!(asked(&app, CHANGE).await, None);
+            assert_eq!(*held(&made[0].saved), [CHANGE]);
+            assert!(held(&made[1].asked).is_empty());
+            // A question changes nothing, so it is asked again.
+            let (app, _made) = servers(&[&[does], &[Does::SayYes]]).await;
+            assert_eq!(asked(&app, "SELECT 1").await.as_deref(), Some("b"));
+        }
+        // A server that saved nothing does not stop the next one.
+        let (app, made) = servers(&[&[Does::CannotSave], &[Does::SayYes]]).await;
+        assert_eq!(asked(&app, CHANGE).await.as_deref(), Some("b"));
+        assert!(held(&made[0].saved).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_free_connection_that_ended_is_replaced() {
+        let (app, made) = servers(&[&[Does::HaveEnded, Does::SayYes]]).await;
+        let url = &made[0].url;
+        let link = connect(&app, url).await.ok().unwrap();
+        held(&app.part::<Links>().free).insert(url.clone(), vec![link]);
+        assert_eq!(asked(&app, CHANGE).await.as_deref(), Some("a"));
+        assert_eq!(*held(&made[0].saved), [CHANGE]);
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_stops_waiting_does_not_interrupt_the_save() {
+        let (app, made) = servers(&[&[Does::SayYes]]).await;
+        assert!(futures_util::FutureExt::now_or_never(ask(&app, CHANGE, None)).is_none());
+        tokio::time::timeout(TIMEOUT, async {
+            while held(&made[0].saved).is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_login_travels_without_tls() {
+        let app = App::for_test(
+            "[ports]\nlogin_db = 1\n[shared_login]\nmachine = 'one'\nmachines = { one = '192.0.2.1' }",
+            &[],
+        );
+        assert!(enabled(&app));
+        assert_eq!(ask(&app, "SELECT 1", None).await, None);
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, b"key").unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        take_key(&app, file.as_fd()).unwrap();
+        let why = connect(&app, "sslmode=verify-full").await.err().unwrap();
+        assert!(why.contains("no TLS"));
+        assert_eq!(held(&app.part::<Links>().key).as_deref(), Some(&b"key"[..]));
+    }
+
+    #[test]
+    fn only_the_files_root_writes_name_the_servers() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        let write = |name: &str, text: &str| std::fs::write(path(name), text).unwrap();
+        let tiers = TierDirs {
+            vendor: path("vendor"),
+            vendor_d: path("vendor.d"),
+            host: path("host"),
+            host_d: path("host.d"),
+            user: path("user"),
+            user_d: path("user.d"),
+        };
+        let used = path("used");
+        write(
+            "vendor",
+            "[ports.categories.data]\nbase = 8600\nstride = 5\nmembers = ['other', 'login_db']\n\
+             [shared_login]\nmachine = ''\nmachines = {}\n",
+        );
+        for (tier, name) in [("host", "two"), ("user", "evil")] {
+            write(
+                tier,
+                &format!("[shared_login]\nmachine = 'one'\nmachines = {{ one = '192.0.2.1', {name} = '192.0.2.2' }}\n"),
+            );
+        }
+        let shared = configured(&tiers, &used);
+        let start: Vec<_> = shared
+            .iter()
+            .map(|s| s.split(" dbname").next().unwrap())
+            .collect();
+        assert_eq!(
+            start,
+            [
+                "host=one hostaddr=127.0.0.1 port=8605",
+                "host=two hostaddr=192.0.2.2 port=8605"
+            ]
+        );
+        assert!(shared
+            .iter()
+            .all(|s| s.contains("user=one sslmode=verify-full")));
+        assert!(used.exists());
+        // A broken file does not bring the machine's own logins back.
+        write("host", "broken = [");
+        assert_eq!(configured(&tiers, &used), [UNKNOWN]);
+        // Without categories the plain port counts, and the machines keep the order of the file.
+        write("vendor", "ports = { login_db = 5 }");
+        write(
+            "host",
+            "[shared_login]\nmachine = 'one'\nmachines = { two = '192.0.2.2', one = '192.0.2.1' }\n",
+        );
+        let shared = configured(&tiers, &used);
+        assert!(shared[0].starts_with("host=two hostaddr=192.0.2.2 port=5 "));
+        assert!(shared[1].starts_with("host=one hostaddr=127.0.0.1 port=5 "));
+        write("host", "");
+        assert!(configured(&tiers, &used).is_empty() && !used.exists());
+        // Nor does it lock anyone out of a machine that does not share its logins.
+        write("host", "broken = [");
+        assert!(configured(&tiers, &used).is_empty());
+    }
 }
