@@ -1,65 +1,191 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:34:33Z ===
->>> Creating group 'mios-whisper' with GID 832.
->>> Creating group 'mios-headscale' with GID 833.
->>> Creating group 'mios-virt' with GID 800.
->>> Creating group 'agent' with GID 870.
->>> Creating group 'cephadm' with GID 1005.
->>> Creating group 'greetd' with GID 954.
->>> Creating user 'greetd' (greetd daemon) with UID 954 and GID 954.
->>> Creating user 'mios' ('MiOS' system account) with UID 799 and GID 798.
->>> Creating user 'core' (Podman Machine User) with UID 1001 and GID 1001.
->>> Suggested user ID 977 for cockpit-systemd-service already used.
->>> Creating user 'cockpit-systemd-service' ('MiOS' Cockpit systemd-service helper) with UID 959 and GID 959.
->>> Suggested user ID 976 for cockpit-wsinstance-socket already used.
->>> Creating user 'cockpit-wsinstance-socket' ('MiOS' Cockpit wsinstance socket helper) with UID 958 and GID 958.
->>> Suggested user ID 975 for cockpit-wsinstance-http already used.
->>> Creating user 'cockpit-wsinstance-http' ('MiOS' Cockpit wsinstance http worker) with UID 957 and GID 957.
->>> Suggested user ID 974 for cockpit-session-socket already used.
->>> Creating user 'cockpit-session-socket' ('MiOS' Cockpit session socket helper) with UID 956 and GID 956.
->>> Creating user 'cockpit-wsinstance-https' ('MiOS' Cockpit wsinstance https worker) with UID 973 and GID 955.
->>> Creating user 'mios-ai' ('MiOS' core AI-agent user) with UID 850 and GID 850.
->>> Creating user 'mios-guacamole' ('MiOS' Guacamole web) with UID 810 and GID 810.
->>> Creating user 'mios-guacd' ('MiOS' Guacamole daemon) with UID 811 and GID 811.
->>> Creating user 'mios-postgres' ('MiOS' Guacamole Postgres) with UID 812 and GID 812.
->>> Creating user 'mios-pxe-hub' ('MiOS' PXE hub) with UID 813 and GID 813.
->>> Creating user 'mios-crowdsec' ('MiOS' CrowdSec dashboard) with UID 814 and GID 814.
->>> Creating user 'mios-forge' ('MiOS' Forge (Forgejo)) with UID 816 and GID 816.
->>> Creating user 'mios-open-webui' ('MiOS' Open WebUI) with UID 817 and GID 817.
->>> Creating user 'mios-searxng' ('MiOS' SearXNG metasearch) with UID 818 and GID 818.
->>> Creating user 'mios-hermes' ('MiOS' Hermes-Agent gateway) with UID 820 and GID 820.
->>> Creating user 'mios-agent-pipe' ('MiOS' Agent Pipe (router + refine + critic FastAPI)) with UID 822 and GID 822.
->>> Creating user 'mios-crawl4ai' ('MiOS' crawl4ai web crawler (fetch -> markdown)) with UID 824 and GID 824.
->>> Creating user 'mios-adguard' ('MiOS' AdGuard Home DNS resolver) with UID 825 and GID 825.
->>> Creating user 'mios-pgvector' ('MiOS' PostgreSQL+pgvector unified agent DB) with UID 826 and GID 826.
->>> Creating user 'mios-llamacpp' ('MiOS' mios-llm-light llama.cpp lane) with UID 827 and GID 827.
->>> Creating user 'mios-codemode' ('MiOS' Code Mode sandbox workspace) with UID 828 and GID 828.
->>> Creating user 'mios-otelcol' ('MiOS' OTelCol collector) with UID 829 and GID 829.
->>> Creating user 'mios-piper' ('MiOS' Piper streaming TTS engine) with UID 831 and GID 831.
->>> Creating user 'mios-whisper' ('MiOS' whisper.cpp streaming STT engine) with UID 832 and GID 832.
->>> Creating user 'mios-headscale' ('MiOS' Headscale mesh VPN coordinator) with UID 833 and GID 833.
->>> Creating user 'mios-virt' ('MiOS' Virtualization Service) with UID 800 and GID 800.
->>> Creating user 'agent' ('MiOS' agent login (user-CA certificates)) with UID 870 and GID 870.
->>> Creating user 'cephadm' (cephadm user for mgr/cephadm) with UID 1005 and GID 1005.
->>> 
-[ 27/128] Upgrading clevis-0:25-1.fc45. 100% |   3.9 MiB/s | 140.3 KiB |  00m00s
-[ 28/128] Upgrading clevis-luks-0:25-1. 100% |   3.1 MiB/s |  81.9 KiB |  00m00s
-[ 29/128] Upgrading clevis-systemd-0:25 100% |   8.6 KiB/s |   3.6 KiB |  00m00s
-[ 30/128] Upgrading gettext-envsubst-0: 100% |   2.6 MiB/s |  72.0 KiB |  00m00s
-[ 31/128] Upgrading gettext-runtime-0:1 100% | 880.7 KiB/s | 726.6 KiB |  00m01s
-[ 32/128] Upgrading grub2-tools-1:2.12- 100% |  19.0 MiB/s |   7.8 MiB |  00m00s
-[ 33/128] Upgrading grub2-tools-minimal 100% | 120.7 MiB/s |   4.1 MiB |  00m00s
-[ 34/128] Upgrading dbus-1:1.16.6-1.fc4 100% | 121.1 KiB/s | 124.0   B |  00m00s
-[ 35/128] Upgrading udisks2-0:2.12.0-1. 100% |   3.6 MiB/s |   3.2 MiB |  00m01s
-[ 36/128] Upgrading bind-libs-32:9.18.5 100% | 161.0 MiB/s |   3.7 MiB |  00m00s
-[ 37/128] Upgrading bind-utils-32:9.18. 100% |  15.3 MiB/s | 672.3 KiB |  00m00s
-[ 38/128] Upgrading udisks2-btrfs-0:2.1 100% |  65.6 MiB/s | 604.2 KiB |  00m00s
-[ 39/128] Upgrading udisks2-iscsi-0:2.1 100% | 200.7 MiB/s | 616.5 KiB |  00m00s
-[ 40/128] Upgrading udisks2-lvm2-0:2.12 100% | 216.6 MiB/s | 665.4 KiB |  00m00s
-[ 41/128] Upgrading grub2-efi-x64-1:2.1 100% | 173.8 MiB/s |   6.3 MiB |  00m00s
-[ 42/128] Upgrading grub2-pc-1:2.12-84. 100% | 425.8 KiB/s | 436.0   B |  00m00s
-[ 43/128] Upgrading clevis-dracut-0:25- 100% |  60.9 KiB/s |  23.1 KiB |  00m00s
->>> Running sysusers scriptlet: moby-engine-0:29.10.2-1.fc45.x86_64
->>> Finished sysusers scriptlet: moby-engine-0:29.10.2-1.fc45.x86_64
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:36:03Z ===
+Package "smartmontools-1:7.5-11.fc45.x86_64" is already installed.
+Package "tuned-2.29.0-1.fc45.noarch" is already installed.
+Package "fuse-2.9.9-26.fc45.x86_64" is already installed.
+Package "fuse3-3.18.3-1.fc45.x86_64" is already installed.
+Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
+Package "unzip-6.0-71.fc45.x86_64" is already installed.
+Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
+Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
+Package "jq-1.8.2-5.fc45.x86_64" is already installed.
+Package "yq-4.53.3-2.fc45.x86_64" is already installed.
+Package "patch-2.8.1-1.fc45.x86_64" is already installed.
+Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
+Package "distrobox-1.8.2.6-1.fc45.noarch" is already installed.
+Package "just-1.59.0-1.fc45.x86_64" is already installed.
+Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
+Package "python3-requests-2.34.2-2.fc45.noarch" is already installed.
+Package "lsof-4.99.6-2.fc45.x86_64" is already installed.
+Package "socat-1.8.1.3-1.fc45.x86_64" is already installed.
+
+Package                         Arch   Version              Repository             Size
+Changing reason:
+ fuse3                          x86_64 0:3.18.3-1.fc45      @System           139.1 KiB
+   External User -> User                                                               
+ lsof                           x86_64 0:4.99.6-2.fc45      @System           586.8 KiB
+   External User -> User                                                               
+ socat                          x86_64 0:1.8.1.3-1.fc45     @System             1.4 MiB
+   External User -> User                                                               
+Installing:
+ 7zip-standalone                x86_64 0:26.06-1.fc45       fedora-45-updates   1.7 MiB
+ ansible-core                   noarch 0:2.22.1-1.fc45      fedora-45-updates  16.2 MiB
+ bc                             x86_64 0:1.08.2-5.fc45      fedora-45         236.3 KiB
+ cloud-init                     noarch 0:26.2-2.fc45        fedora-45           6.8 MiB
+ driverctl                      noarch 0:0.121-3.fc45       fedora-45          41.4 KiB
+ iotop-c                        x86_64 0:1.33-1.fc45        fedora-45-updates 188.2 KiB
+ libei                          x86_64 0:1.6.0-3.fc45       fedora-45         123.5 KiB
+ nvtop                          x86_64 0:3.4.0-1.fc45       fedora-45-updates 305.7 KiB
+ plocate                        x86_64 0:1.1.25-4.fc45      fedora-45-updates 554.5 KiB
+ rasdaemon                      x86_64 0:0.8.0-10.fc45      fedora-45         267.8 KiB
+ ruby                           x86_64 0:4.0.10-41.fc45     fedora-45-updates  97.9 KiB
+ ruby-devel                     x86_64 0:4.0.10-41.fc45     fedora-45-updates   1.6 MiB
+ strace                         x86_64 0:7.3-1.fc45         fedora-45-updates   2.8 MiB
+ tmt                            noarch 0:1.81.0-1.fc45      fedora-45-updates   8.3 MiB
+ tree                           x86_64 0:2.3.1-2.fc45       fedora-45         120.9 KiB
+ tuned-ppd                      noarch 0:2.29.0-1.fc45      fedora-45-updates   7.0 KiB
+ vim-enhanced                   x86_64 2:9.2.1514-1.fc45    fedora-45-updates   4.6 MiB
+ wget2-wget                     x86_64 0:2.3.0-3.fc45       fedora-45-updates  42.0   B
+Installing dependencies:
+ dhcpcd                         x86_64 0:10.5.2-2.fc45      fedora-45-updates 531.7 KiB
+ fmf                            noarch 0:1.7.0-8.fc45       fedora-45         296.7 KiB
+ gpm-libs                       x86_64 0:1.20.7-54.fc45     fedora-45          31.5 KiB
+ libsodium                      x86_64 0:1.0.22-2.fc45      fedora-45         481.5 KiB
+ libtraceevent                  x86_64 0:1.8.4-6.fc45       fedora-45           1.4 MiB
+ perl-DBD-SQLite                x86_64 0:1.78-4.fc45        fedora-45         575.1 KiB
+ perl-DBI                       x86_64 0:1.656-1.fc45       fedora-45-updates   2.2 MiB
+ perl-File-Find                 noarch 0:1.44-527.fc45      fedora-45          42.0 KiB
+ perl-Math-BigInt               noarch 1:2.0050.03-527.fc45 fedora-45           1.1 MiB
+ perl-Math-Complex              noarch 0:1.63-527.fc45      fedora-45          85.1 KiB
+ perl-Module-Load               noarch 1:0.36-527.fc45      fedora-45          14.9 KiB
+ python3-configobj              noarch 0:5.0.9-11.fc45      fedora-45         400.1 KiB
+ python3-docutils               noarch 0:0.23-2.fc45        fedora-45           5.6 MiB
+ python3-filelock               noarch 0:3.20.3-4.fc45      fedora-45         101.6 KiB
+ python3-flexcache              noarch 0:0.3-15.fc45        fedora-45          58.0 KiB
+ python3-flexparser             noarch 0:0.4-13.fc45        fedora-45         271.0 KiB
+ python3-jinja2                 noarch 0:3.1.6-10.fc45      fedora-45           3.3 MiB
+ python3-jsonpatch              noarch 0:1.33-18.fc45       fedora-45          76.1 KiB
+ python3-jsonpointer            noarch 0:2.4-11.fc45        fedora-45          46.0 KiB
+ python3-markupsafe             x86_64 0:3.0.2-10.fc45      fedora-45          62.8 KiB
+ python3-oauthlib               noarch 0:3.3.1-3.fc45       fedora-45           1.0 MiB
+ python3-pint                   noarch 0:0.26.2-1.fc45      fedora-45-updates   4.1 MiB
+ python3-resolvelib             noarch 0:1.0.1-15.fc45      fedora-45          92.6 KiB
+ python3-ruamel-yaml            noarch 0:0.19.1-4.fc45      fedora-45           1.9 MiB
+ python3-ruamel-yaml+oldlibyaml noarch 0:0.19.1-4.fc45      fedora-45           0.0   B
+ python3-ruamel-yaml-clib       x86_64 0:0.2.15-6.fc45      fedora-45         253.5 KiB
+ ruby-default-gems              noarch 0:4.0.10-41.fc45     fedora-45-updates  61.5 KiB
+ ruby-libs                      x86_64 0:4.0.10-41.fc45     fedora-45-updates  15.5 MiB
+ rubygem-psych                  x86_64 0:5.3.1-41.fc45      fedora-45-updates 141.5 KiB
+ rubygems                       noarch 0:4.0.25-1.fc45      fedora-45-updates   1.7 MiB
+ rubypick                       noarch 0:1.1.1-25.fc45      fedora-45           4.4 KiB
+ sshpass                        x86_64 0:1.09-13.fc45       fedora-45          42.4 KiB
+ vim-common                     noarch 2:9.2.1514-1.fc45    fedora-45-updates  39.0 MiB
+ wget2                          x86_64 0:2.3.0-3.fc45       fedora-45-updates   1.2 MiB
+ wget2-libs                     x86_64 0:2.3.0-3.fc45       fedora-45-updates 377.6 KiB
+ xxd                            x86_64 2:9.2.1514-1.fc45    fedora-45-updates  33.3 KiB
+
+Transaction Summary:
+ Installing:        54 packages
+ Changing reason:    3 packages
+
+Total size of inbound packages is 34 MiB. Need to download 34 MiB.
+After this operation, 126 MiB extra will be used (install 126 MiB, remove 0 B).
+[ 1/54] tuned-ppd-0:2.29.0-1.fc45.noarc 100% | 116.8 KiB/s |  18.9 KiB |  00m00s
+[ 2/54] tree-0:2.3.1-2.fc45.x86_64      100% | 354.3 KiB/s |  65.9 KiB |  00m00s
+[ 3/54] wget2-wget-0:2.3.0-3.fc45.x86_6 100% |  40.1 KiB/s |   8.9 KiB |  00m00s
+[ 4/54] bc-0:1.08.2-5.fc45.x86_64       100% | 541.5 KiB/s | 126.7 KiB |  00m00s
+[ 5/54] rasdaemon-0:0.8.0-10.fc45.x86_6 100% | 361.2 KiB/s |  89.2 KiB |  00m00s
+[ 6/54] plocate-0:1.1.25-4.fc45.x86_64  100% | 650.3 KiB/s | 180.8 KiB |  00m00s
+[ 7/54] driverctl-0:0.121-3.fc45.noarch 100% |  87.7 KiB/s |  26.0 KiB |  00m00s
+[ 8/54] nvtop-0:3.4.0-1.fc45.x86_64     100% | 423.5 KiB/s | 132.1 KiB |  00m00s
+[ 9/54] ruby-0:4.0.10-41.fc45.x86_64    100% | 388.0 KiB/s |  43.5 KiB |  00m00s
+[10/54] 7zip-standalone-0:26.06-1.fc45. 100% |   2.1 MiB/s | 764.3 KiB |  00m00s
+[11/54] iotop-c-0:1.33-1.fc45.x86_64    100% |   1.4 MiB/s |  89.5 KiB |  00m00s
+[12/54] libei-0:1.6.0-3.fc45.x86_64     100% | 285.0 KiB/s |  57.3 KiB |  00m00s
+[13/54] wget2-0:2.3.0-3.fc45.x86_64     100% |   1.7 MiB/s | 304.5 KiB |  00m00s
+[14/54] gpm-libs-0:1.20.7-54.fc45.x86_6 100% | 138.3 KiB/s |  20.5 KiB |  00m00s
+[15/54] vim-enhanced-2:9.2.1514-1.fc45. 100% |   4.0 MiB/s |   2.2 MiB |  00m01s
+[16/54] tmt-0:1.81.0-1.fc45.noarch      100% |   4.0 MiB/s |   1.5 MiB |  00m00s
+[17/54] xxd-2:9.2.1514-1.fc45.x86_64    100% | 600.9 KiB/s |  31.8 KiB |  00m00s
+[18/54] ruby-devel-0:4.0.10-41.fc45.x86 100% | 948.4 KiB/s | 330.0 KiB |  00m00s
+[19/54] wget2-libs-0:2.3.0-3.fc45.x86_6 100% | 588.0 KiB/s | 154.1 KiB |  00m00s
+[20/54] python3-pint-0:0.26.2-1.fc45.no 100% |  12.2 MiB/s | 861.6 KiB |  00m00s
+[21/54] cloud-init-0:26.2-2.fc45.noarch 100% |   4.8 MiB/s |   2.1 MiB |  00m00s
+[22/54] strace-0:7.3-1.fc45.x86_64      100% |   3.2 MiB/s |   1.6 MiB |  00m00s
+[23/54] libsodium-0:1.0.22-2.fc45.x86_6 100% | 618.8 KiB/s | 209.8 KiB |  00m00s
+[24/54] fmf-0:1.7.0-8.fc45.noarch       100% | 392.2 KiB/s | 116.1 KiB |  00m00s
+[25/54] sshpass-0:1.09-13.fc45.x86_64   100% | 142.6 KiB/s |  27.1 KiB |  00m00s
+[26/54] ansible-core-0:2.22.1-1.fc45.no 100% |   6.1 MiB/s |   4.5 MiB |  00m01s
+[27/54] python3-ruamel-yaml-clib-0:0.2. 100% | 379.9 KiB/s | 104.1 KiB |  00m00s
+[28/54] python3-docutils-0:0.23-2.fc45. 100% |   2.9 MiB/s |   1.2 MiB |  00m00s
+[29/54] vim-common-2:9.2.1514-1.fc45.no 100% |  18.3 MiB/s |   8.5 MiB |  00m00s
+[30/54] ruby-libs-0:4.0.10-41.fc45.x86_ 100% |  23.3 MiB/s |   4.4 MiB |  00m00s
+[31/54] rubygems-0:4.0.25-1.fc45.noarch 100% |   3.0 MiB/s | 461.9 KiB |  00m00s
+[32/54] perl-DBD-SQLite-0:1.78-4.fc45.x 100% |   3.4 MiB/s | 200.4 KiB |  00m00s
+[33/54] python3-flexcache-0:0.3-15.fc45 100% | 183.8 KiB/s |  27.0 KiB |  00m00s
+[34/54] python3-jinja2-0:3.1.6-10.fc45. 100% |   1.4 MiB/s | 642.7 KiB |  00m00s
+[35/54] python3-ruamel-yaml-0:0.19.1-4. 100% | 747.2 KiB/s | 321.3 KiB |  00m00s
+[36/54] perl-DBI-0:1.656-1.fc45.x86_64  100% |  13.2 MiB/s | 827.0 KiB |  00m00s
+[37/54] dhcpcd-0:10.5.2-2.fc45.x86_64   100% |   4.4 MiB/s | 253.3 KiB |  00m00s
+[38/54] python3-ruamel-yaml+oldlibyaml- 100% |  82.1 KiB/s |   9.4 KiB |  00m00s
+[39/54] python3-configobj-0:5.0.9-11.fc 100% |   1.4 MiB/s |  80.7 KiB |  00m00s
+[40/54] python3-resolvelib-0:1.0.1-15.f 100% | 254.1 KiB/s |  46.0 KiB |  00m00s
+[41/54] python3-jsonpatch-0:1.33-18.fc4 100% | 552.4 KiB/s |  32.0 KiB |  00m00s
+[42/54] python3-flexparser-0:0.4-13.fc4 100% | 291.0 KiB/s |  55.3 KiB |  00m00s
+[43/54] rubygem-psych-0:5.3.1-41.fc45.x 100% |   1.1 MiB/s |  59.6 KiB |  00m00s
+[44/54] perl-File-Find-0:1.44-527.fc45. 100% | 148.1 KiB/s |  25.0 KiB |  00m00s
+[45/54] rubypick-0:1.1.1-25.fc45.noarch 100% | 202.2 KiB/s |   9.9 KiB |  00m00s
+[46/54] python3-oauthlib-0:3.3.1-3.fc45 100% |   3.5 MiB/s | 268.5 KiB |  00m00s
+[47/54] ruby-default-gems-0:4.0.10-41.f 100% | 768.2 KiB/s |  39.2 KiB |  00m00s
+[48/54] python3-jsonpointer-0:2.4-11.fc 100% | 376.7 KiB/s |  21.5 KiB |  00m00s
+[49/54] python3-filelock-0:3.20.3-4.fc4 100% | 246.4 KiB/s |  45.6 KiB |  00m00s
+[50/54] python3-markupsafe-0:3.0.2-10.f 100% | 118.7 KiB/s |  31.9 KiB |  00m00s
+[51/54] perl-Module-Load-1:0.36-527.fc4 100% | 131.7 KiB/s |  17.0 KiB |  00m00s
+[52/54] libtraceevent-0:1.8.4-6.fc45.x8 100% | 867.0 KiB/s | 283.5 KiB |  00m00s
+[53/54] perl-Math-Complex-0:1.63-527.fc 100% | 221.0 KiB/s |  46.0 KiB |  00m00s
+[54/54] perl-Math-BigInt-1:2.0050.03-52 100% | 899.7 KiB/s | 233.9 KiB |  00m00s
+--------------------------------------------------------------------------------
+[54/54] Total                           100% |  16.4 MiB/s |  33.7 MiB |  00m02s
+Running transaction
+[ 1/59] Verify package files            100% | 509.0   B/s |  54.0   B |  00m00s
+[ 2/59] Prepare transaction             100% | 271.0   B/s |  54.0   B |  00m00s
+[ 3/59] Installing ruby-libs-0:4.0.10-4 100% | 165.3 MiB/s |  15.5 MiB |  00m00s
+[ 4/59] Installing ruby-0:4.0.10-41.fc4 100% |   4.0 MiB/s |  99.5 KiB |  00m00s
+[ 5/59] Installing rubypick-0:1.1.1-25. 100% | 243.9 KiB/s |   5.1 KiB |  00m00s
+[ 6/59] Installing python3-ruamel-yaml+ 100% | 121.1 KiB/s | 124.0   B |  00m00s
+[ 7/59] Installing python3-ruamel-yaml- 100% | 210.5 MiB/s |   1.9 MiB |  00m00s
+[ 8/59] Installing python3-ruamel-yaml- 100% |  83.3 MiB/s | 255.9 KiB |  00m00s
+[ 9/59] Installing rubygems-0:4.0.25-1. 100% |  43.5 MiB/s |   1.8 MiB |  00m00s
+[10/59] Installing ruby-default-gems-0: 100% |   2.7 MiB/s |  70.1 KiB |  00m00s
+[11/59] Installing rubygem-psych-0:5.3. 100% |  36.7 MiB/s | 150.4 KiB |  00m00s
+[12/59] Installing xxd-2:9.2.1514-1.fc4 100% |   1.1 MiB/s |  34.4 KiB |  00m00s
+[13/59] Installing vim-common-2:9.2.151 100% | 172.2 MiB/s |  39.4 MiB |  00m00s
+[14/59] Installing wget2-libs-0:2.3.0-3 100% |  74.0 MiB/s | 378.8 KiB |  00m00s
+[15/59] Installing wget2-0:2.3.0-3.fc45 100% |  30.5 MiB/s |   1.2 MiB |  00m00s
+[16/59] Installing sshpass-0:1.09-13.fc 100% |   1.9 MiB/s |  43.9 KiB |  00m00s
+[17/59] Installing python3-resolvelib-0 100% |  24.5 MiB/s | 100.4 KiB |  00m00s
+[18/59] Installing python3-oauthlib-0:3 100% |  76.6 MiB/s |   1.1 MiB |  00m00s
+[19/59] Installing python3-markupsafe-0 100% |  32.7 MiB/s |  67.1 KiB |  00m00s
+[20/59] Installing python3-jinja2-0:3.1 100% | 275.3 MiB/s |   3.3 MiB |  00m00s
+[21/59] Installing python3-jsonpointer- 100% |   2.5 MiB/s |  49.0 KiB |  00m00s
+[22/59] Installing python3-jsonpatch-0: 100% |   4.1 MiB/s |  78.9 KiB |  00m00s
+[23/59] Installing python3-flexparser-0 100% | 134.1 MiB/s | 274.6 KiB |  00m00s
+[24/59] Installing python3-flexcache-0: 100% |  30.1 MiB/s |  61.6 KiB |  00m00s
+[25/59] Installing python3-pint-0:0.26. 100% | 102.7 MiB/s |   4.2 MiB |  00m00s
+[26/59] Installing python3-filelock-0:3 100% |  35.3 MiB/s | 108.4 KiB |  00m00s
+[27/59] Installing fmf-0:1.7.0-8.fc45.n 100% |  12.3 MiB/s | 314.7 KiB |  00m00s
+[28/59] Installing python3-docutils-0:0 100% |  98.2 MiB/s |   5.7 MiB |  00m00s
+[29/59] Installing python3-configobj-0: 100% | 197.6 MiB/s | 404.6 KiB |  00m00s
+[30/59] Installing perl-Module-Load-1:0 100% |  15.5 MiB/s |  15.9 KiB |  00m00s
+[31/59] Installing perl-Math-Complex-0: 100% |  84.0 MiB/s |  86.0 KiB |  00m00s
+[32/59] Installing perl-Math-BigInt-1:2 100% | 212.8 MiB/s |   1.1 MiB |  00m00s
+[33/59] Installing perl-DBI-0:1.656-1.f 100% |  59.2 MiB/s |   2.3 MiB |  00m00s
+[34/59] Installing perl-DBD-SQLite-0:1. 100% |  94.4 MiB/s | 579.8 KiB |  00m00s
+[35/59] Installing perl-File-Find-0:1.4 100% |  20.8 MiB/s |  42.5 KiB |  00m00s
+[36/59] Installing libtraceevent-0:1.8. 100% |  42.5 MiB/s |   1.4 MiB |  00m00s
+[37/59] Installing libsodium-0:1.0.22-2 100% | 117.8 MiB/s | 482.6 KiB |  00m00s
+[38/59] Installing gpm-libs-0:1.20.7-54 100% |  90.8 KiB/s |  32.3 KiB |  00m00s
+>>> Running sysusers scriptlet: dhcpcd-0:10.5.2-2.fc45.x86_64
+>>> Finished sysusers scriptlet: dhcpcd-0:10.5.2-2.fc45.x86_64
 >>> Scriptlet output:
 >>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
 >>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
@@ -75,14 +201,36 @@
 >>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
 >>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
 >>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> Creating group 'dhcpcd' with GID 951.
+>>> Creating user 'dhcpcd' (Minimalistic DHCP client) with UID 951 and GID 951.
 >>> 
-[ 44/128] Upgrading moby-engine-0:29.10 100% | 143.0 MiB/s | 111.7 MiB |  00m01s
-[ 45/128] Upgrading kmscon-0:10.1.3-3.f 100% |   3.3 MiB/s |   1.5 MiB |  00m00s
-[ 46/128] Upgrading passt-0:0^20261204. 100% |  50.8 MiB/s |   1.7 MiB |  00m00s
-[ 47/128] Upgrading toolbox-0:0.4-1.fc4 100% | 200.9 MiB/s |  12.5 MiB |  00m00s
-[ 48/128] Upgrading vim-minimal-2:9.2.1 100% |   3.9 MiB/s |   1.8 MiB |  00m00s
->>> Running sysusers scriptlet: dnsmasq-0:2.93-4.fc45.x86_64
->>> Finished sysusers scriptlet: dnsmasq-0:2.93-4.fc45.x86_64
+[39/59] Installing dhcpcd-0:10.5.2-2.fc 100% | 349.1 KiB/s | 536.6 KiB |  00m02s
+[40/59] Installing cloud-init-0:26.2-2. 100% |   4.3 MiB/s |   7.1 MiB |  00m02s
+>>> Running %post scriptlet: cloud-init-0:26.2-2.fc45.noarch
+>>> Finished %post scriptlet: cloud-init-0:26.2-2.fc45.noarch
+>>> Scriptlet output:
+>>> Created symlink '/etc/systemd/system/cloud-init.target.wants/cloud-config.service' → '/usr/lib/systemd/system/cloud-config.service'.
+>>> Created symlink '/etc/systemd/system/cloud-init.target.wants/cloud-final.service' → '/usr/lib/systemd/system/cloud-final.service'.
+>>> Created symlink '/etc/systemd/system/cloud-init.target.wants/cloud-init-main.service' → '/usr/lib/systemd/system/cloud-init-main.service'.
+>>> Created symlink '/etc/systemd/system/cloud-init.target.wants/cloud-init-local.service' → '/usr/lib/systemd/system/cloud-init-local.service'.
+>>> 
+[41/59] Installing vim-enhanced-2:9.2.1 100% | 103.5 MiB/s |   4.6 MiB |  00m00s
+[42/59] Installing rasdaemon-0:0.8.0-10 100% |   9.4 MiB/s | 270.4 KiB |  00m00s
+[43/59] Installing tmt-0:1.81.0-1.fc45. 100% |  92.9 MiB/s |   8.5 MiB |  00m00s
+[44/59] Installing ansible-core-0:2.22. 100% |  72.9 MiB/s |  16.8 MiB |  00m00s
+[45/59] Installing wget2-wget-0:2.3.0-3 100% |  18.9 KiB/s | 444.0   B |  00m00s
+[46/59] Installing ruby-devel-0:4.0.10- 100% |  91.7 MiB/s |   1.7 MiB |  00m00s
+[47/59] Installing tuned-ppd-0:2.29.0-1 100% |   5.2 KiB/s |   8.6 KiB |  00m02s
+>>> [RPM] /etc/tuned/ppd.conf created as /etc/tuned/ppd.conf.rpmnew
+>>> Running %post scriptlet: tuned-ppd-0:2.29.0-1.fc45.noarch
+>>> Finished %post scriptlet: tuned-ppd-0:2.29.0-1.fc45.noarch
+>>> Scriptlet output:
+>>> Created symlink '/etc/systemd/system/graphical.target.wants/tuned-ppd.service' → '/usr/lib/systemd/system/tuned-ppd.service'.
+>>> 
+[48/59] Installing tree-0:2.3.1-2.fc45. 100% |   4.8 MiB/s | 122.2 KiB |  00m00s
+[49/59] Installing strace-0:7.3-1.fc45. 100% |   6.7 MiB/s |   2.8 MiB |  00m00s
+>>> Running sysusers scriptlet: plocate-0:1.1.25-4.fc45.x86_64
+>>> Finished sysusers scriptlet: plocate-0:1.1.25-4.fc45.x86_64
 >>> Scriptlet output:
 >>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
 >>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
@@ -98,134 +246,21 @@
 >>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
 >>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
 >>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> Creating group 'plocate' with GID 950.
 >>> 
-[ 49/128] Upgrading dnsmasq-0:2.93-4.fc 100% |   1.8 MiB/s | 834.7 KiB |  00m00s
-[ 50/128] Upgrading irqbalance-2:1.9.5- 100% | 329.8 KiB/s | 142.8 KiB |  00m00s
-[ 51/128] Upgrading libcap-ng-python3-0 100% |  18.9 MiB/s |  96.8 KiB |  00m00s
-[ 52/128] Upgrading which-0:2.26-1.fc45 100% |   3.3 MiB/s |  85.6 KiB |  00m00s
-[ 53/128] Upgrading sudo-0:1.9.17-19.p2 100% |  68.4 MiB/s |   5.1 MiB |  00m00s
-[ 54/128] Upgrading shadow-utils-2:4.20 100% |  22.0 MiB/s |   3.9 MiB |  00m00s
-[ 55/128] Upgrading rpm-sequoia-0:1.10. 100% | 246.0 MiB/s |   2.5 MiB |  00m00s
-[ 56/128] Upgrading publicsuffix-list-d 100% |  24.2 MiB/s |  74.2 KiB |  00m00s
-[ 57/128] Upgrading makedumpfile-0:1.8. 100% |  28.4 MiB/s | 843.8 KiB |  00m00s
-[ 58/128] Upgrading libpcap-14:1.11.1-1 100% |  64.0 MiB/s | 459.0 KiB |  00m00s
-[ 59/128] Upgrading ipcalc-0:1.2.1-1.fc 100% |   4.4 MiB/s | 111.8 KiB |  00m00s
-[ 60/128] Upgrading hwdata-0:0.414-1.fc 100% | 364.4 MiB/s |  10.2 MiB |  00m00s
-[ 61/128] Upgrading gpgme-0:2.3.1-1.fc4 100% |  20.6 MiB/s | 632.2 KiB |  00m00s
-[ 62/128] Upgrading expat-0:2.11.0-1.fc 100% |  13.1 MiB/s | 374.8 KiB |  00m00s
-[ 63/128] Upgrading device-mapper-persi 100% |   6.8 MiB/s |   3.0 MiB |  00m00s
->>> Running sysusers scriptlet: dbus-common-1:1.16.6-1.fc45.noarch
->>> Finished sysusers scriptlet: dbus-common-1:1.16.6-1.fc45.noarch
+[50/59] Installing plocate-0:1.1.25-4.f 100% | 341.4 KiB/s | 558.1 KiB |  00m02s
+>>> Running %post scriptlet: plocate-0:1.1.25-4.fc45.x86_64
+>>> Finished %post scriptlet: plocate-0:1.1.25-4.fc45.x86_64
 >>> Scriptlet output:
->>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
->>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
->>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
->>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
->>> <stdin>:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
->>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
->>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
->>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
->>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
->>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
->>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
->>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
->>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
->>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> Created symlink '/etc/systemd/system/timers.target.wants/plocate-updatedb.timer' → '/usr/lib/systemd/system/plocate-updatedb.timer'.
+>>> touch: cannot touch '/var/lib/rpm-state/plocate_start_now': No such file or directory
 >>> 
-[ 64/128] Upgrading dbus-common-1:1.16. 100% |  10.6 KiB/s |  13.6 KiB |  00m01s
-[ 65/128] Upgrading ca-certificates-0:2 100% |  26.3 KiB/s |   2.4 MiB |  01m35s
-[ 66/128] Removing nss-0:3.134.0-1.fc45 100% |   6.2 KiB/s |  19.0   B |  00m00s
-[ 67/128] Removing nss-softokn-0:3.134. 100% |  64.0   B/s |  26.0   B |  00m00s
-[ 68/128] Removing kmscon-0:10.1.2-1.fc 100% |  45.0   B/s |  19.0   B |  00m00s
-[ 69/128] Removing bind-utils-32:9.18.5 100% |  74.0   B/s |  79.0   B |  00m01s
->>> [RPM] file /usr/share/man/man8/tsig-keygen-9.8.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man8/ddns-confgen-9.8.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/nsupdate-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/nslookup-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/nsec3hash-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/named-nzd2nzf-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/named-compilezone-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/named-checkzone-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/host-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/dnstap-read-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/dig-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/delv-9.1.gz: remove failed: No such file or directory
->>> [RPM] file /usr/share/man/man1/arpaname-9.1.gz: remove failed: No such file or directory
-[ 70/128] Removing grub2-pc-1:2.12-83.f 100% | 230.0   B/s |   3.0   B |  00m00s
-[ 71/128] Removing grub2-efi-x64-1:2.12 100% |   1.0 KiB/s |  17.0   B |  00m00s
-[ 72/128] Removing grub2-pc-modules-1:2 100% |  99.3 KiB/s | 305.0   B |  00m00s
-[ 73/128] Removing clevis-dracut-0:24-1 100% |  17.6 KiB/s |  18.0   B |  00m00s
-[ 74/128] Removing clevis-systemd-0:24- 100% | 214.0   B/s |   3.0   B |  00m00s
-[ 75/128] Removing clevis-luks-0:24-1.f 100% |   1.4 KiB/s |  18.0   B |  00m00s
-[ 76/128] Removing publicsuffix-list-da 100% |   3.9 KiB/s |   4.0   B |  00m00s
-[ 77/128] Removing hwdata-0:0.413-1.fc4 100% |  31.0   B/s |  11.0   B |  00m00s
-[ 78/128] Removing dbus-common-1:1.16.4 100% |  43.0   B/s |  16.0   B |  00m00s
-[ 79/128] Removing ca-certificates-0:20 100% |  22.3 KiB/s | 640.0   B |  00m00s
-[ 80/128] Removing nss-sysinit-0:3.134. 100% |  16.0   B/s |   7.0   B |  00m00s
-[ 81/128] Removing moby-engine-0:29.9.3 100% | 561.0   B/s | 909.0   B |  00m02s
-[ 82/128] Removing grub2-tools-1:2.12-8 100% |  65.0   B/s |  78.0   B |  00m01s
-[ 83/128] Removing grub2-tools-minimal- 100% | 962.0   B/s |  26.0   B |  00m00s
-[ 84/128] Removing gettext-runtime-0:1. 100% |   4.0 KiB/s |  66.0   B |  00m00s
-[ 85/128] Removing gettext-libs-0:1.0-4 100% |   6.8 KiB/s |  14.0   B |  00m00s
-[ 86/128] Removing nss-softokn-freebl-0 100% |  13.7 KiB/s |  14.0   B |  00m00s
-[ 87/128] Removing nss-util-0:3.134.0-1 100% |   5.9 KiB/s |   6.0   B |  00m00s
-[ 88/128] Removing udisks2-lvm2-0:2.11. 100% |   4.9 KiB/s |   5.0   B |  00m00s
-[ 89/128] Removing udisks2-iscsi-0:2.11 100% |   4.9 KiB/s |   5.0   B |  00m00s
-[ 90/128] Removing udisks2-btrfs-0:2.11 100% |  11.0   B/s |   5.0   B |  00m00s
-[ 91/128] Removing udisks2-0:2.11.2-1.f 100% |  90.0   B/s | 108.0   B |  00m01s
-[ 92/128] Removing libcap-ng-python3-0: 100% |  22.0   B/s |   9.0   B |  00m00s
-[ 93/128] Removing dnsmasq-0:2.93-2.fc4 100% |  14.0   B/s |  23.0   B |  00m02s
-[ 94/128] Removing containerd-0:2.4.2-1 100% | 431.0   B/s | 517.0   B |  00m01s
-[ 95/128] Removing runc-2:1.5.3-1.fc45. 100% |   3.6 KiB/s | 132.0   B |  00m00s
-[ 96/128] Removing docker-cli-0:29.9.3- 100% |  18.6 KiB/s | 494.0   B |  00m00s
-[ 97/128] Removing clevis-0:24-1.fc45.x 100% |   1.2 KiB/s |  29.0   B |  00m00s
-[ 98/128] Removing curl-0:8.21.0-9.fc45 100% | 750.0   B/s |  18.0   B |  00m00s
-[ 99/128] Removing vim-minimal-2:9.2.13 100% | 625.0   B/s |  15.0   B |  00m00s
-[100/128] Removing toolbox-0:0.3-7.fc45 100% |   1.1 KiB/s |  30.0   B |  00m00s
-[101/128] Removing passt-0:0^20261002.g 100% |  67.0   B/s |  30.0   B |  00m00s
-[102/128] Removing irqbalance-2:1.9.5-3 100% |  12.0   B/s |  15.0   B |  00m01s
-[103/128] Removing passt-selinux-0:0^20 100% |  11.0   B/s |   5.0   B |  00m00s
-[104/128] Removing vim-data-2:9.2.1302- 100% |   6.8 KiB/s |   7.0   B |  00m00s
-[105/128] Removing moby-filesystem-0:29 100% | 222.0   B/s |   2.0   B |  00m00s
-[106/128] Removing dbus-1:1.16.4-2.fc45 100% |  97.7 KiB/s | 100.0   B |  00m00s
-[107/128] Removing grub2-common-1:2.12- 100% |  55.7 KiB/s |  57.0   B |  00m00s
-[108/128] Removing libcap-ng-0:0.9.6-1. 100% | 800.0   B/s |  12.0   B |  00m00s
-[109/128] Removing shadow-utils-subid-2 100% | 642.0   B/s |   9.0   B |  00m00s
-[110/128] Removing libcurl-0:8.21.0-9.f 100% |   3.4 KiB/s |   7.0   B |  00m00s
-[111/128] Removing libpathrs-0:0.2.6-1. 100% |  15.6 KiB/s |  16.0   B |  00m00s
-[112/128] Removing dbus-libs-1:1.16.4-2 100% |   6.8 KiB/s |   7.0   B |  00m00s
-[113/128] Removing libudisks2-0:2.11.2- 100% |   5.9 KiB/s |   6.0   B |  00m00s
-[114/128] Removing nspr-0:4.41.0-1.fc45 100% |   2.9 KiB/s |  12.0   B |  00m00s
-[115/128] Removing libtextstyle-0:1.0-4 100% | 384.0   B/s |   5.0   B |  00m00s
-[116/128] Removing gettext-envsubst-0:1 100% | 692.0   B/s |   9.0   B |  00m00s
-[117/128] Removing bind-libs-32:9.18.51 100% |  11.2 KiB/s |  23.0   B |  00m00s
-[118/128] Removing libtsm-0:4.8.0-1.fc4 100% | 615.0   B/s |   8.0   B |  00m00s
-[119/128] Removing which-0:2.25-2.fc45. 100% | 625.0   B/s |  15.0   B |  00m00s
-[120/128] Removing sudo-0:1.9.17-18.p2. 100% |   5.3 KiB/s | 167.0   B |  00m00s
-[121/128] Removing shadow-utils-2:4.20. 100% |  22.8 KiB/s | 421.0   B |  00m00s
-[122/128] Removing rpm-sequoia-0:1.10.3 100% | 692.0   B/s |   9.0   B |  00m00s
-[123/128] Removing makedumpfile-0:1.7.9 100% |   2.0 KiB/s |  28.0   B |  00m00s
-[124/128] Removing libpcap-14:1.10.7-1. 100% |   1.1 KiB/s |  14.0   B |  00m00s
-[125/128] Removing ipcalc-0:1.2.0-4.fc4 100% | 360.0   B/s |   9.0   B |  00m00s
-[126/128] Removing gpgme-0:2.0.1-6.fc45 100% | 800.0   B/s |  20.0   B |  00m00s
-[127/128] Removing expat-0:2.9.0-1.fc45 100% | 560.0   B/s |  14.0   B |  00m00s
-[128/128] Removing device-mapper-persis 100% |   0.0   B/s |  54.0   B |  01m51s
->>> Running %posttrans scriptlet: grub2-common-1:2.12-84.fc45.noarch
->>> Finished %posttrans scriptlet: grub2-common-1:2.12-84.fc45.noarch
->>> Scriptlet output:
->>> /usr/bin/grub2-probe: error: failed to get canonical path of `overlay'.
->>> 
->>> Running %posttrans scriptlet: grub2-efi-x64-1:2.12-84.fc45.x86_64
->>> Finished %posttrans scriptlet: grub2-efi-x64-1:2.12-84.fc45.x86_64
->>> Scriptlet output:
->>> grub2-probe: error: failed to get canonical path of `overlay'.
->>> cp: cannot create regular file '/boot/efi/EFI/fedora': No such file or directory
->>> 
->>> Running %posttrans scriptlet: grub2-pc-1:2.12-84.fc45.x86_64
->>> Finished %posttrans scriptlet: grub2-pc-1:2.12-84.fc45.x86_64
->>> Scriptlet output:
->>> grub2-probe: error: failed to get canonical path of `overlay'.
->>> 
+[51/59] Installing nvtop-0:3.4.0-1.fc45 100% |  10.4 MiB/s | 307.6 KiB |  00m00s
+[52/59] Installing libei-0:1.6.0-3.fc45 100% |  30.4 MiB/s | 124.6 KiB |  00m00s
+[53/59] Installing iotop-c-0:1.33-1.fc4 100% |   8.0 MiB/s | 189.5 KiB |  00m00s
+[54/59] Installing driverctl-0:0.121-3. 100% |  97.8 KiB/s |  43.6 KiB |  00m00s
+[55/59] Installing bc-0:1.08.2-5.fc45.x 100% |   8.7 MiB/s | 239.8 KiB |  00m00s
+[56/59] Installing 7zip-standalone-0:26 100% | 248.8 KiB/s |   1.7 MiB |  00m07s
 >>> Running %triggerin scriptlet: systemd-0:262.2-1.fc45.x86_64
 >>> Finished %triggerin scriptlet: systemd-0:262.2-1.fc45.x86_64
 >>> Scriptlet output:
@@ -245,57 +280,22 @@
 >>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
 >>> 
 Complete!
-Updating and loading repositories:
-Last metadata expiration check: 0:04:14 ago on 2026-12-22 02:30:05.
-Repositories loaded.
-Package                                             Arch   Version         Repository      Size
-Downgrading:
- bootupd                                            x86_64 0:0.3.2-1.fc45  fedora-45    3.3 MiB
-   replacing bootupd                                x86_64 0:0.4.0-1.fc45  <unknown>    3.5 MiB
- console-login-helper-messages                      noarch 0:0.22.0-2.fc45 fedora-45   13.9 KiB
-   replacing console-login-helper-messages          noarch 0:0.23.1-1.fc45 <unknown>   13.2 KiB
- console-login-helper-messages-issuegen             noarch 0:0.22.0-2.fc45 fedora-45    5.8 KiB
-   replacing console-login-helper-messages-issuegen noarch 0:0.23.1-1.fc45 <unknown>    5.7 KiB
- console-login-helper-messages-motdgen              noarch 0:0.22.0-2.fc45 fedora-45    1.4 KiB
-   replacing console-login-helper-messages-motdgen  noarch 0:0.23.1-1.fc45 <unknown>    1.4 KiB
- console-login-helper-messages-profile              noarch 0:0.22.0-2.fc45 fedora-45  927.0   B
-   replacing console-login-helper-messages-profile  noarch 0:0.23.1-1.fc45 <unknown>  927.0   B
-
-Transaction Summary:
- Replacing:          5 packages
- Downgrading:        5 packages
-
-Total size of inbound packages is 1 MiB. Need to download 1 MiB.
-After this operation, 293 KiB will be freed (install 3 MiB, remove 4 MiB).
-[1/5] console-login-helper-messages-iss 100% | 104.4 KiB/s |  12.1 KiB |  00m00s
-[2/5] console-login-helper-messages-0:0 100% |  93.2 KiB/s |  14.1 KiB |  00m00s
-[3/5] console-login-helper-messages-pro 100% |  24.3 KiB/s |   8.7 KiB |  00m00s
-[4/5] console-login-helper-messages-mot 100% |  28.6 KiB/s |  10.4 KiB |  00m00s
-[5/5] bootupd-0:0.3.2-1.fc45.x86_64     100% |   3.4 MiB/s |   1.3 MiB |  00m00s
---------------------------------------------------------------------------------
-[5/5] Total                             100% |   1.7 MiB/s |   1.3 MiB |  00m01s
-Running transaction
-[ 1/12] Verify package files            100% |   1.0 KiB/s |   5.0   B |  00m00s
-[ 2/12] Prepare transaction             100% |  70.0   B/s |  10.0   B |  00m00s
-[ 3/12] Downgrading console-login-helpe 100% |   5.0 MiB/s |  15.5 KiB |  00m00s
-[ 4/12] Downgrading console-login-helpe 100% |  20.7 KiB/s |   7.1 KiB |  00m00s
-[ 5/12] Downgrading console-login-helpe 100% |   5.2 KiB/s |   2.1 KiB |  00m00s
-[ 6/12] Downgrading console-login-helpe 100% | 679.7 KiB/s |   1.4 KiB |  00m00s
-[ 7/12] Downgrading bootupd-0:0.3.2-1.f 100% |  81.5 MiB/s |   3.3 MiB |  00m00s
-[ 8/12] Removing console-login-helper-m 100% |   8.0   B/s |   3.0   B |  00m00s
-[ 9/12] Removing console-login-helper-m 100% |   1.0   B/s |   3.0   B |  00m02s
-[10/12] Removing console-login-helper-m 100% |   5.0   B/s |   6.0   B |  00m01s
-[11/12] Removing console-login-helper-m 100% | 625.0   B/s |  10.0   B |  00m00s
-[12/12] Removing bootupd-0:0.4.0-1.fc45 100% |   8.0   B/s |  25.0   B |  00m03s
-Complete!
-Removed 0 files, 0 directories (total of 0 B). 0 errors occurred.
-[05-repos] Query installed versions of systemd glibc dbus-broker filesystem via rpm -q
-systemd-262.2-1.fc45.x86_64
-glibc-2.44-3.fc45.x86_64
-dbus-broker-37-9.fc45.x86_64
-filesystem-3.18-59.fc45.x86_64
-[05-repos] Install selected MiOS self-development dependencies
-[packages.sh] Installing 'containers' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:04:28 ago on 2026-12-22 02:30:05.
-Repositories loaded.
+[PASS] 2/21   9% [==......................] total 00:06:30 stage 00:06:16
+  05-repos.sh
+  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 2/21   9% [==......................] total 00:06:31 stage 00:00:00
+  10-locale-theme.sh
+  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[10-locale-theme] 'MiOS' 0.3.0 locale + dark theme
+[10-locale-theme] Flatpak global dark theme + cursor overrides
+[10-locale-theme] OK System Flatpak overrides, gschema overrides, dconf update applied
+[PASS] 3/21  14% [===.....................] total 00:06:34 stage 00:00:03
+  10-locale-theme.sh
+  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+[RUN] 3/21  14% [===.....................] total 00:06:34 stage 00:00:00
+  11-user.sh
+  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
