@@ -34187,7 +34187,7 @@
     },
     {
       "path": "usr/lib/systemd/system/mios-podman-gc.service",
-      "hint": "Systemd unit that executes a forced Podman system prune to reclaim disk space from unused images and containers, specifically targeting WSL and non-containerized environments.",
+      "hint": "Weekly removal of untagged leftover images older than a week. Tagged images, containers and networks are never touched.",
       "related": [],
       "functions": [],
       "doc": null,
