@@ -756,8 +756,10 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
             link = bindir / "mios-pc-vision"
             link.symlink_to(vision)
             target = ROOT / "src/mios-rs/target"
-            build = next((b for b in [*target.glob("release/miosd"), *target.glob("*/release/miosd"),
-                                      *target.glob("debug/miosd")] if os.access(b, os.X_OK)), None)
+            named = [Path(os.environ[name], *rest) for name, rest in (("MIOS_MIOSD_BIN", ()), ("MIOS_NATIVE_BIN_DIR", ("miosd",)))
+                     if os.environ.get(name)]
+            build = next((b for b in [*named, *target.glob("release/miosd"), *target.glob("*/release/miosd"),
+                                      *target.glob("debug/miosd"), Path("/usr/bin/miosd")] if os.access(b, os.X_OK)), None)
             if build is None:
                 self.skipTest("mios-pc-vision needs miosd: cd src/mios-rs && cargo build -p miosd")
             Path(tmp, "usr/bin").mkdir()

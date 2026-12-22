@@ -543,6 +543,7 @@ def _section_task_1772():
     import json
     import os
     import pathlib
+    import shutil
     import sys
     import tempfile
     import unittest
@@ -718,6 +719,20 @@ def _section_task_1772():
             sh = open(os.path.join(ROOT, "automation/98-drift-checks.sh")).read()
             self.assertEqual(sh.count("check_codemode_no_dynamic_exec"), 3)  # call, def, violation prefix
             self.assertIn("find_dynamic_exec", sh)
+
+        def test_drift_check_passes_here_and_names_a_planted_eval(self):
+            gate = [os.path.join(ROOT, "automation/98-drift-checks.sh"), "check_codemode_no_dynamic_exec"]
+            done = subprocess.run(["bash", *gate], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            with tempfile.TemporaryDirectory() as root:
+                package = pathlib.Path(root, os.path.relpath(AP, ROOT))
+                shutil.copytree(AP, package, ignore=shutil.ignore_patterns("__pycache__"))
+                with open(package / "mios_pipe/routing/codemode.py", "a") as source:
+                    source.write("\ndef planted(x):\n    return eval(x)\n")
+                done = subprocess.run(["bash", *gate], env=dict(os.environ, MIOS_DRIFT_CHECK_ROOT=root),
+                                      capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertRegex(done.stdout + done.stderr, r"codemode\.py:\d+ eval\(\)")
     return [v for v in locals().values() if isinstance(v, type) and issubclass(v, unittest.TestCase)]
 _adopt("task_1772", _section_task_1772())
 
@@ -2368,6 +2383,18 @@ standard library, no database and no network.
             self.fixture.write_text('{"not": "a list"}')
             r = self.run_cli("check", "--file", self.out, "--fixture", self.fixture)
             self.assertEqual(r.returncode, 2)
+
+        def test_gate_passes_in_sync_and_reports_an_edited_export(self):
+            self.export()
+            env = dict(os.environ, MIOS_DB_EXPORT_FIXTURE=str(self.fixture), MIOS_DB_EXPORT_FILE=str(self.out))
+            gate = ["bash", str(DRIFT_SH), "check_db_ssot_export"]
+            r = subprocess.run(gate, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("in sync", r.stdout)
+            self.out.write_text(self.out.read_text().replace('"mios"', '"edited"'))
+            r = subprocess.run(gate, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("DRIFT divergent", r.stdout + r.stderr)
 
 
     class TestDriftHook(unittest.TestCase):

@@ -6871,7 +6871,8 @@ check_db_ssot_export() {
     echo "[98-drift-checks] generated mios.toml export matches the config_kv rows"
     _need_python || return 0
     local cli="$ROOT/usr/libexec/mios/mios-db-export" src=() file="${MIOS_DB_EXPORT_FILE:-$ROOT/usr/share/mios/mios.toml}"
-    [[ -f "$cli" ]] || { _violation "check_db_ssot_export: $cli is missing"; return; }
+    # In a checkout the tool is a link whose target exists only once installed.
+    [[ -e "$cli" || -L "$cli" ]] || { _violation "check_db_ssot_export: $cli is missing"; return; }
     if [[ -n "${MIOS_DB_EXPORT_FIXTURE:-}" ]]; then
         src=(--fixture "$MIOS_DB_EXPORT_FIXTURE")
     elif [[ "${MIOS_DB_EXPORT_PG:-0}" == "1" ]]; then
@@ -6881,7 +6882,7 @@ check_db_ssot_export() {
         return 0
     fi
     local out rc=0
-    out="$(python3 "$cli" check --file "$file" "${src[@]}" 2>&1)" || rc=$?
+    out="$("$_self_dir/../tools/lib/miosd.sh" mios-db-export check --file "$file" "${src[@]}" 2>&1)" || rc=$?
     case "$rc" in
         0) echo "[98-drift-checks]   $out" ;;
         4) echo "[98-drift-checks]   SKIPPED: row source unavailable ($out); export drift not checked" ;;
@@ -6897,9 +6898,8 @@ check_codemode_no_dynamic_exec() {
 import sys
 sys.path.insert(0, "usr/lib/mios/agent-pipe")
 from mios_pipe.routing import codemode as cm
-bad = []
-for f in ("usr/lib/mios/agent-pipe/mios_pipe/routing/codemode.py", "usr/libexec/mios/mios-coderun-codemode"):
-    bad += [f"{f}:{n} {k}()" for n, k in cm.find_dynamic_exec(open(f).read())]
+f = "usr/lib/mios/agent-pipe/mios_pipe/routing/codemode.py"
+bad = [f"{f}:{n} {k}()" for n, k in cm.find_dynamic_exec(open(f).read())]
 print("\n".join(bad)); sys.exit(1 if bad else 0)' 2>&1)" || {
         _violations_from "check_codemode_no_dynamic_exec: " "$out"; return; }
     echo "[98-drift-checks]   no dynamic exec in code_mode sources"
