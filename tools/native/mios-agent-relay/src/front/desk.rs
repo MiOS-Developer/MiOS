@@ -531,8 +531,14 @@ self_start = true
                 vars,
             )
         }
+        fn open(&self, arguments: Json, vars: &[(&str, &str)]) -> Json {
+            self.ask(obj! { "do" => "open", "arguments" => arguments }, vars)
+        }
+        /// The request the relay got since the last look.
         fn sent(&self) -> Json {
-            strict_json(&fs::read_to_string(self.file("sent")).unwrap()).unwrap()
+            let sent = fs::read_to_string(self.file("sent")).unwrap();
+            fs::remove_file(self.file("sent")).unwrap();
+            strict_json(&sent).unwrap()
         }
         fn ambient(&self) -> String {
             format!("{},{},0", self.socket, self.pid)
@@ -543,109 +549,95 @@ self_start = true
     const FOREIGN: &str = "desktop pane is not in the native MiOS session";
 
     #[test]
-    fn a_native_pane_is_bound_and_forged_bindings_are_refused() {
+    fn a_pane_is_bound_only_by_its_own_proof() {
         let desk = Desk::new("mios-human");
-        let good = obj! { "socket" => desk.socket, "pane" => "%0", "window" => "@0", "session" => "ops", "tmux" => desk.ambient() };
-        assert_eq!(desk.context(&desk.socket, "%0", &[]), good);
-        let doubled = desk.socket.replace("/mios-human", "//mios-human");
-        assert_eq!(desk.context(&doubled, "%0", &[]), good);
-        assert_eq!(desk.context("", "", &[]), Json::Null);
-
+        let socket = desk.socket.as_str();
+        let good = obj! { "socket" => socket, "pane" => "%0", "window" => "@0", "session" => "ops", "tmux" => desk.ambient() };
+        let invalid = obj! { "error" => INVALID };
         let link = desk.file("alias");
         std::os::unix::fs::symlink(desk.root.path(), &link).unwrap();
-        let above = desk.file("bin/../mios-human");
-        for (socket, pane) in [
-            (desk.socket.as_str(), "ops"),
-            (&desk.socket, ""),
-            ("mios-human", "%0"),
-            (&format!("{link}/mios-human"), "%0"),
-            (&above, "%0"),
-            (&format!("/{}", desk.socket), "%0"),
-            (&format!("/{}/mios-human", "x".repeat(100)), "%0"),
+        for (socket, pane, want) in [
+            (socket, "%0", &good),
+            (&socket.replace("/mios-human", "//mios-human"), "%0", &good),
+            ("", "", &Json::Null),
+            (socket, "ops", &invalid),
+            (socket, "", &invalid),
+            ("mios-human", "%0", &invalid),
+            (&format!("{link}/mios-human"), "%0", &invalid),
+            (&desk.file("bin/../mios-human"), "%0", &invalid),
+            (&format!("/{socket}"), "%0", &invalid),
+            (&format!("/{}/mios-human", "x".repeat(100)), "%0", &invalid),
         ] {
-            assert_eq!(
-                desk.context(socket, pane, &[]).s("error"),
-                INVALID,
-                "{socket} {pane}"
-            );
+            assert_eq!(&desk.context(socket, pane, &[]), want, "{socket} {pane}");
         }
-        assert!(desk.context(&desk.socket, "%99", &[]).has("error"));
-        fs::set_permissions(desk.root.path(), fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(desk.context(socket, "%99", &[]).has("error"));
+        let mode = |bits| fs::set_permissions(desk.root.path(), fs::Permissions::from_mode(bits));
+        mode(0o750).unwrap();
         assert_eq!(
-            desk.context(&desk.socket, "%0", &[]).s("error"),
+            desk.context(socket, "%0", &[]).s("error"),
             "MiOS desktop socket must be private and owned by the caller"
         );
-    }
+        mode(0o700).unwrap();
 
-    #[test]
-    fn a_pane_on_another_socket_needs_its_own_server_as_witness() {
+        // A parked pane enters the window that witnesses its head.
+        for step in [
+            "new-session -d -s mios-workspace-0 sleep 300",
+            "set-option -p -t %1 @mios-workspace-worker %0 ; set-option -p -t %0 @mios-workspace-window @0",
+        ] {
+            desk.tmux(step);
+            assert_eq!(desk.context(socket, "%1", &[]).s("error"), FOREIGN, "{step}");
+        }
+        desk.tmux("set-option -w -t @0 @mios-workspace-head %0");
+        let parked = desk.context(socket, "%1", &[]);
+        assert_eq!(
+            ["pane", "window", "session"].map(|key| parked.s(key)),
+            ["%1", "@0", "ops"]
+        );
+        // The workspace opens in the head's session, not in the parking one.
+        desk.open(obj! {}, &[("TMUX", &desk.ambient()), ("TMUX_PANE", "%1")]);
+        assert_eq!(desk.sent().s("session"), "ops");
+
+        // A pane on another socket needs its own server as witness.
         let desk = Desk::new("default");
         let (here, forged) = (desk.ambient(), format!("{},999999,0", desk.socket));
+        let (here, forged) = (("TMUX", here.as_str()), ("TMUX", forged.as_str()));
         let pane = ("TMUX_PANE", "%0");
-        assert_eq!(desk.context(&desk.socket, "%0", &[]).s("error"), INVALID);
-        let other = [("TMUX", here.as_str()), ("TMUX_PANE", "%9")];
-        assert_eq!(desk.context(&desk.socket, "%0", &other).s("error"), INVALID);
-
-        let agent = |vars: &[(&str, &str)]| desk.ask(obj! { "do" => "agent" }, vars);
-        let bound = [("TMUX", here.as_str()), pane];
-        assert_eq!(agent(&bound).s("session"), "ops");
-        assert_eq!(agent(&bound[..1]), Json::Null);
-        assert_eq!(agent(&[("TMUX", &forged), pane]).s("error"), FOREIGN);
+        for vars in [&[][..], &[here, ("TMUX_PANE", "%9")]] {
+            let answer = desk.context(&desk.socket, "%0", vars);
+            assert_eq!(answer.s("error"), INVALID, "{vars:?}");
+        }
         // Only a proved private helper stays headless; an explicit binding still binds.
-        let private = [
-            ("TMUXOS_HELPER", "1"),
-            ("MIOS_TMUX_PRIVATE_SOCKET", desk.socket.as_str()),
-        ];
-        let helper = [bound[0], bound[1], private[0], private[1]];
-        assert_eq!(agent(&helper), Json::Null);
-        assert_eq!(agent(&helper[..3]).s("session"), "ops");
-        assert_eq!(
-            agent(&[("TMUX", &forged), pane, private[0], private[1]]).s("error"),
-            FOREIGN
-        );
-        let explicit = [
-            ("MIOS_TMUX_UI_SOCKET", desk.socket.as_str()),
-            ("MIOS_TMUX_UI_PANE", "%0"),
-        ];
-        assert_eq!(
-            agent(&[&helper[..], &explicit].concat()).s("session"),
-            "ops"
-        );
+        let helper = ("TMUXOS_HELPER", "1");
+        let private = ("MIOS_TMUX_PRIVATE_SOCKET", desk.socket.as_str());
+        let ui_socket = ("MIOS_TMUX_UI_SOCKET", desk.socket.as_str());
+        let ui_pane = ("MIOS_TMUX_UI_PANE", "%0");
+        for (vars, key, want) in [
+            (&[here, pane][..], "session", "ops"),
+            (&[here], "", ""),
+            (&[forged, pane], "error", FOREIGN),
+            (&[here, pane, helper, private], "", ""),
+            (&[here, pane, helper], "session", "ops"),
+            (&[forged, pane, helper, private], "error", FOREIGN),
+            (
+                &[here, pane, helper, private, ui_socket, ui_pane],
+                "session",
+                "ops",
+            ),
+        ] {
+            let answer = desk.ask(obj! { "do" => "agent" }, vars);
+            assert_eq!(answer == Json::Null, key.is_empty(), "{vars:?}");
+            assert_eq!(answer.s(key), want, "{vars:?}");
+        }
     }
 
     #[test]
-    fn a_parked_pane_enters_the_window_that_witnesses_its_head() {
-        let desk = Desk::new("mios-human");
-        desk.tmux("new-session -d -s mios-workspace-0 sleep 300");
-        assert_eq!(desk.context(&desk.socket, "%1", &[]).s("error"), FOREIGN);
-        desk.tmux("set-option -p -t %1 @mios-workspace-worker %0");
-        desk.tmux("set-option -p -t %0 @mios-workspace-window @0");
-        assert_eq!(desk.context(&desk.socket, "%1", &[]).s("error"), FOREIGN);
-        desk.tmux("set-option -w -t @0 @mios-workspace-head %0");
-        let parked = desk.context(&desk.socket, "%1", &[]);
-        assert_eq!(
-            (parked.s("pane"), parked.s("window"), parked.s("session")),
-            ("%1", "@0", "ops")
-        );
-
-        // The workspace opens in the head's session, not in the parking one.
-        let here = desk.ambient();
-        let ask = obj! { "do" => "open", "arguments" => obj! {} };
-        desk.ask(ask, &[("TMUX", &here), ("TMUX_PANE", "%1")]);
-        assert_eq!(desk.sent().s("session"), "ops");
-    }
-
-    #[test]
-    fn one_request_reaches_the_adapter_and_its_answer_or_error_comes_back() {
+    fn calls_reach_their_program_under_the_layered_policy() {
         let desk = Desk::new("mios-human");
         let root = desk.root.path().to_str().unwrap();
         let ui = obj! { "socket" => "/ui/sock", "pane" => "%7", "session" => "kept" };
         let extra = obj! { "slot" => 2, "note" => "é", "socket" => "/other" };
-        let answer = desk.ask(
-            obj! { "do" => "claim", "ui" => ui, "arguments" => extra },
-            &[],
-        );
-        assert!(answer.is_true("managed"));
+        let claim = obj! { "do" => "claim", "ui" => ui, "arguments" => extra };
+        assert!(desk.ask(claim, &[]).is_true("managed"));
         let sent = desk.sent();
         let workspace = obj! { "worker_panes" => 4, "dispatch" => obj! { "self_start" => true } };
         let (python, adapter) = ("/usr/bin/env", desk.file("bin/mios-mcp-server"));
@@ -658,70 +650,60 @@ self_start = true
         for (key, value) in workspace.rows() {
             assert_eq!(sent.get("workspace").unwrap().get(key), Some(value));
         }
-
-        let open = |arguments: Json, vars: &[(&str, &str)]| {
-            desk.ask(obj! { "do" => "open", "arguments" => arguments }, vars)
-        };
         // No binding at all: the SSOT session, and the server `tmux -L` finds.
-        open(obj! { "directory" => "given" }, &[("TMUX_TMPDIR", root)]);
+        desk.open(obj! { "directory" => "given" }, &[("TMUX_TMPDIR", root)]);
         let sent = desk.sent();
         assert_eq!((sent.s("session"), sent.s("directory")), ("mios", "given"));
         assert!(sent.s("socket").ends_with("/mios-human") && !sent.has("head"));
-
-        let failed = open(
-            obj! {},
-            &[("DESK_REPLY", r#"{"ok": false, "error": "no room"}"#)],
-        );
-        assert_eq!(failed.s("error"), "no room");
-        let failed = open(
-            obj! {},
-            &[("DESK_REPLY", r#"{"ok": true}"#), ("DESK_EXIT", "3")],
-        );
-        assert_eq!(failed.s("error"), "oops\n");
-        let failed = open(obj! {}, &[("DESK_REPLY", "junk")]);
-        let error = failed.s("error");
-        assert!(
-            error.starts_with("failed to parse workspace response: ")
-                && error.ends_with("; stderr: oops\n")
-        );
         // TMUX without an index still names its socket.
         let short = format!("{},{}", desk.socket, desk.pid);
-        open(obj! {}, &[("TMUX", &short), ("TMUX_PANE", "%0")]);
+        desk.open(obj! {}, &[("TMUX", &short), ("TMUX_PANE", "%0")]);
         let sent = desk.sent();
         assert_eq!(
             (sent.s("session"), sent.s("socket")),
             ("ops", desk.socket.as_str())
         );
-        // An ambient pane that does not hold up refuses the call.
-        let failed = open(
-            obj! {},
-            &[("TMUX", "/nowhere/mios-human,1,0"), ("TMUX_PANE", "x")],
+        // The last row: an ambient pane that does not hold up refuses the call.
+        let refused = r#"{"ok": false, "error": "no room"}"#;
+        let junk = "failed to parse workspace response: ";
+        for (vars, start, end) in [
+            (&[("DESK_REPLY", refused)][..], "no room", ""),
+            (
+                &[("DESK_REPLY", r#"{"ok": true}"#), ("DESK_EXIT", "3")],
+                "oops\n",
+                "",
+            ),
+            (&[("DESK_REPLY", "junk")], junk, "; stderr: oops\n"),
+            (
+                &[("TMUX", "/nowhere/mios-human,1,0"), ("TMUX_PANE", "x")],
+                INVALID,
+                "",
+            ),
+        ] {
+            let failed = desk.open(obj! {}, vars);
+            let error = failed.s("error");
+            if end.is_empty() {
+                assert_eq!(error, start, "{vars:?}");
+            }
+            assert!(error.starts_with(start) && error.ends_with(end), "{error}");
+        }
+
+        // Delivery runs only without a user manager and ends with its guard.
+        let deliver = |vars: &[(&str, &str)]| desk.ask(obj! { "do" => "deliver" }, vars);
+        let managed = deliver(&[("DESK_MANAGER", "0")]);
+        assert_eq!(managed.get("pid"), Some(&Json::Null));
+        let run = deliver(&[]);
+        let pid = run.int("pid").unwrap();
+        assert!(run.is_true("gone"));
+        assert_eq!(
+            fs::read_to_string(desk.file("ready")).unwrap().trim(),
+            format!("--self-exit {pid} {pid}")
         );
-        assert_eq!(failed.s("error"), INVALID);
-    }
+        let off = "[mcp.tmux.workspace.dispatch]\nself_start = false\n";
+        fs::write(desk.file("user.toml"), off).unwrap();
+        assert_eq!(deliver(&[]).get("pid"), Some(&Json::Null));
 
-    #[test]
-    fn a_broken_overlay_costs_only_its_own_settings() {
-        let desk = Desk::new("ops-human");
-        let ask = || desk.ask(obj! { "do" => "open", "arguments" => obj! {} }, &[]);
-        let host = "[keybindings]\nsocket_name = \"ops-human\"\nterminal_session = \"ops\"\n";
-        fs::write(desk.file("host.toml"), host).unwrap();
-        fs::write(desk.file("user.toml"), "x = = 1\n").unwrap();
-        assert_eq!(desk.context(&desk.socket, "%0", &[]).s("window"), "@0");
-        assert!(ask().is_true("managed"));
-        assert_eq!(desk.sent().s("session"), "ops");
-        assert!(desk
-            .ask(obj! { "do" => "deliver" }, &[])
-            .int("pid")
-            .is_some());
-        // The shipped file is not optional.
-        fs::write(desk.file("mios.toml"), "x = = 1\n").unwrap();
-        assert!(ask().has("error"));
-    }
-
-    #[test]
-    fn a_person_cannot_change_what_the_host_fixed() {
-        let desk = Desk::new("mios-human");
+        // A person cannot change what the host fixed.
         let fixed = r#"[settings_page]
 fixed = ["mcp.agents.binary", "mcp.tmux.workspace.worker_panes", "mcp.tmux.workspace.extra", "keybindings"]
 "#;
@@ -735,60 +717,43 @@ extra = 1
 free = 2
 "#;
         fs::write(desk.file("host.toml"), fixed).unwrap();
-        for own in [
-            own.to_owned(),
-            format!("settings_page = {{ fixed = [] }}\n{own}"),
-        ] {
-            fs::write(desk.file("user.toml"), own).unwrap();
-            let answer = desk.ask(obj! { "do" => "open", "arguments" => obj! {} }, &[]);
-            assert!(answer.is_true("managed"), "{answer:?}");
+        for unfix in ["", "settings_page = { fixed = [] }\n"] {
+            fs::write(desk.file("user.toml"), format!("{unfix}{own}")).unwrap();
+            let answer = desk.open(obj! {}, &[]);
+            assert!(answer.is_true("managed"), "{unfix}: {answer:?}");
             let sent = desk.sent();
             let workspace = sent.get("workspace").unwrap();
-            assert_eq!(sent.s("session"), "mios");
-            assert_eq!(workspace.int("worker_panes"), Some(4));
-            assert!(!workspace.has("extra") && workspace.int("free") == Some(2));
+            assert_eq!(sent.s("session"), "mios", "{unfix}");
+            assert_eq!(workspace.int("worker_panes"), Some(4), "{unfix}");
+            assert!(
+                !workspace.has("extra") && workspace.int("free") == Some(2),
+                "{unfix}"
+            );
         }
-    }
 
-    #[test]
-    fn a_child_left_holding_the_output_does_not_hold_the_call() {
-        let shell = |line: &str| {
+        // A broken overlay costs only its own settings; the shipped file is not optional.
+        let desk = Desk::new("ops-human");
+        let host = "[keybindings]\nsocket_name = \"ops-human\"\nterminal_session = \"ops\"\n";
+        fs::write(desk.file("host.toml"), host).unwrap();
+        fs::write(desk.file("user.toml"), "x = = 1\n").unwrap();
+        assert_eq!(desk.context(&desk.socket, "%0", &[]).s("window"), "@0");
+        assert!(desk.open(obj! {}, &[]).is_true("managed"));
+        assert_eq!(desk.sent().s("session"), "ops");
+        let run = desk.ask(obj! { "do" => "deliver" }, &[]);
+        assert!(run.int("pid").is_some());
+        fs::write(desk.file("mios.toml"), "x = = 1\n").unwrap();
+        assert!(desk.open(obj! {}, &[]).has("error"));
+
+        // A child left holding the output does not hold the call.
+        let shell = |line: &str, wait| {
             let mut cmd = Command::new("sh");
             cmd.args(["-c", line]);
-            cmd
+            capture_within(cmd, "x".into(), Duration::from_millis(wait))
         };
         let began = Instant::now();
-        let held = capture_within(
-            shell("sleep 5 & echo hi"),
-            "x".into(),
-            Duration::from_millis(300),
-        );
+        let held = shell("sleep 5 & echo hi", 300);
         assert!(matches!(held, Err(Fail::Timeout(_))) && began.elapsed().as_secs() < 3);
-        let done = capture_within(shell("cat; exit 3"), "x".into(), Duration::from_secs(5));
-        let done = done.unwrap();
+        let done = shell("cat; exit 3", 5000).unwrap();
         assert_eq!((done.code, text(&done.stdout)), (3, "x".into()));
-    }
-
-    #[test]
-    fn delivery_runs_only_without_a_user_manager_and_ends_with_its_guard() {
-        let desk = Desk::new("mios-human");
-        let deliver = |vars: &[(&str, &str)]| desk.ask(obj! { "do" => "deliver" }, vars);
-        assert_eq!(
-            deliver(&[("DESK_MANAGER", "0")]).get("pid"),
-            Some(&Json::Null)
-        );
-        let run = deliver(&[]);
-        let pid = run.int("pid").unwrap();
-        assert!(run.is_true("gone"));
-        assert_eq!(
-            fs::read_to_string(desk.file("ready")).unwrap().trim(),
-            format!("--self-exit {pid} {pid}")
-        );
-        fs::write(
-            desk.file("user.toml"),
-            "[mcp.tmux.workspace.dispatch]\nself_start = false\n",
-        )
-        .unwrap();
-        assert_eq!(deliver(&[]).get("pid"), Some(&Json::Null));
     }
 }
