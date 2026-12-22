@@ -273,26 +273,7 @@ class TestInvocationSessions(unittest.TestCase):
 
 
 
-class TestVisualProvenance(unittest.IsolatedAsyncioTestCase):
-    async def test_untrusted_observations_and_clean_action_receipts(self):
-        server = load_module("usr/libexec/mios/mios-computer-use-server", "visual_test")
-        async def capture(args):
-            Path(args[1]).write_bytes(b"fixture")
-            return 0, "", ""
-        with patch.object(server, "_run", capture):
-            result = await server._call_tool("cu.screenshot", {})
-            self.assertTrue(result["provenance_taint"])
-            self.assertEqual(result["bytes"], 7)
-            self.assertTrue(json.loads((await server.ex_screenshot()).body)["provenance_taint"])
-        with patch.object(server, "_run_json", return_value={"provenance_taint": False}):
-            for tool in ("cu.ground", "cu.atspi_query", "cu.window_list"):
-                self.assertTrue((await server._call_tool(tool, {}))["provenance_taint"])
-            self.assertFalse((await server._call_tool("cu.click", {}))["provenance_taint"])
-        with patch.object(server, "_run", return_value=(0, "fixture", "")):
-            message = {"parts": [{"text": json.dumps({"op": "ground"})}]}
-            task = await server._a2a_handle_send({"message": message})
-            self.assertTrue(json.loads(task["artifacts"][0]["parts"][0]["text"])["provenance_taint"])
-
+class TestVisualProvenance(unittest.TestCase):
     def test_dispatch_classifies_screen_reads(self):
         import tomllib
         cfg = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
@@ -304,50 +285,6 @@ class TestVisualProvenance(unittest.IsolatedAsyncioTestCase):
             self.assertIn(name, cfg["verbs"])
             self.assertTrue(fw._classify_verb_taint(name, {})[0], name)
         self.assertFalse(fw._classify_verb_taint("cu_click", {})[0])
-
-
-class TestRegisteredLaunchSessionGuard(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        from unittest.mock import AsyncMock,MagicMock
-        self.server=load_module("usr/libexec/mios/mios-computer-use-server","mios_registered_launch_test")
-        self.target={"id":"local-fixture","platform":"linux","session_id":"session-one","backend":"hyprland"}
-        self.before={"local":True,"execution_target":self.target,"windows":[]}
-        self.after=dict(self.before,windows=[{"id":"recorder","title":"Recorder","mapped":True}])
-        self.proc=MagicMock(returncode=0)
-        self.proc.communicate=AsyncMock(return_value=(json.dumps({"dispatched":True,"execution_target":self.target}).encode(),b""))
-        self.proc.wait=AsyncMock()
-        self.stack=__import__("contextlib").ExitStack();self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.object(self.server,"_toml",return_value={"desktop":{"launch":{"overall_timeout_ms":1500,"probe_timeout_ms":500}}}))
-        self.run=self.stack.enter_context(patch.object(self.server,"_run_json",new=AsyncMock(side_effect=[self.before,self.after])))
-        self.spawn=self.stack.enter_context(patch.object(self.server.asyncio,"create_subprocess_exec",new=AsyncMock(return_value=self.proc)))
-    async def test_changed_target_is_refused_before_launch_side_effect(self):
-        other=dict(self.target,session_id="new-login")
-        result=await self.server._launch_in_session("Recorder",other)
-        self.assertIs(result["launched"],False)
-        self.spawn.assert_not_awaited()
-    async def test_exact_target_precondition_and_real_window_prove_launch(self):
-        result=await self.server._launch_in_session("Recorder",self.target)
-        self.assertIs(result["launched"],True)
-        self.assertEqual(result["execution_target"],self.target)
-        self.assertEqual(self.spawn.await_args.kwargs["env"]["MIOS_EXECUTION_SESSION"],self.target["id"])
-    async def test_dispatch_alone_is_never_claimed_as_a_window(self):
-        self.run.side_effect=[self.before,self.before]
-        result=await self.server._launch_in_session("Recorder",self.target)
-        self.assertIs(result["dispatched"],True)
-        self.assertIs(result["confirmed"],False)
-        self.assertNotIn("launched",result)
-    async def test_unknown_changed_dispatch_receipt_is_not_retried(self):
-        self.proc.communicate.return_value=(json.dumps({"dispatched":True,"execution_target":dict(self.target,session_id="changed")}).encode(),b"")
-        result=await self.server._launch_in_session("Recorder",self.target)
-        self.assertIs(result["launched"],False)
-        self.assertEqual(self.spawn.await_count,1)
-    async def test_launch_name_is_literal_argv_and_not_a_shell_command(self):
-        name="Recorder; touch /must-not-execute"
-        self.run.side_effect=[self.before,self.before]
-        result=await self.server._launch_in_session(name,self.target)
-        self.assertEqual(self.spawn.await_args.args[1],name)
-        self.assertNotIn("shell",self.spawn.await_args.kwargs)
-        self.assertIs(result["dispatched"],True)
 
 
 class TestWindowDestinationProvenance(unittest.TestCase):
@@ -712,61 +649,43 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
                 CU._invocation_window_list(True, local_only=True)
 
     def test_symlinked_libexec_tools_resolve_real_lib_paths(self):
-        """The CUA/PC-control tools start when invoked through symlinks: the scripts find ../../lib/mios, miosd its tool name."""
+        """The CUA/PC-control tools start when invoked through symlinks: the script finds ../../lib/mios, miosd its tool name."""
         libexec = ROOT / "usr" / "libexec" / "mios"
         with tempfile.TemporaryDirectory(prefix="mios-symlink-cua-") as tmp:
             bindir = Path(tmp) / "local" / "bin"
             bindir.mkdir(parents=True)
             env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-            for name, argv in (
-                ("mios-computer-use", ["--openai-tools"]),
-                ("mios-pc-control", ["--help"]),
-            ):
-                link = bindir / name
-                link.symlink_to(libexec / name)
-                res = subprocess.run(
-                    [sys.executable, str(link), *argv],
-                    capture_output=True,
-                    text=True,
-                    env=env,
-                    cwd=tmp,
-                )
-                self.assertEqual(res.returncode, 0, f"{name} symlink failed: {res.stderr}")
+            link = bindir / "mios-computer-use"
+            link.symlink_to(libexec / "mios-computer-use")
+            res = subprocess.run([sys.executable, str(link), "--openai-tools"], capture_output=True, text=True, env=env, cwd=tmp)
+            self.assertEqual(res.returncode, 0, f"mios-computer-use symlink failed: {res.stderr}")
 
-            srv_link = bindir / "mios-computer-use-server"
-            srv_link.symlink_to(libexec / "mios-computer-use-server")
-            srv_res = subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    "import runpy, sys; mod = runpy.run_path(sys.argv[1], run_name='symlink_check'); "
-                    "assert 'mios_toml' in sys.modules and callable(mod.get('main'))",
-                    str(srv_link),
-                ],
-                capture_output=True,
-                text=True,
-                env=env,
-                cwd=tmp,
-            )
-            self.assertEqual(srv_res.returncode, 0, f"mios-computer-use-server symlink failed: {srv_res.stderr}")
-
-            vision = Path(tmp, "usr/libexec/mios/mios-pc-vision")
-            vision.parent.mkdir(parents=True)
-            vision.symlink_to(os.readlink(libexec / "mios-pc-vision"))
-            link = bindir / "mios-pc-vision"
-            link.symlink_to(vision)
             target = ROOT / "src/mios-rs/target"
             named = [Path(os.environ[name], *rest) for name, rest in (("MIOS_MIOSD_BIN", ()), ("MIOS_NATIVE_BIN_DIR", ("miosd",)))
                      if os.environ.get(name)]
             build = next((b for b in [*named, *target.glob("release/miosd"), *target.glob("*/release/miosd"),
                                       *target.glob("debug/miosd"), Path("/usr/bin/miosd")] if os.access(b, os.X_OK)), None)
             if build is None:
-                self.skipTest("mios-pc-vision needs miosd: cd src/mios-rs && cargo build -p miosd")
+                self.skipTest("the compiled tools need miosd: cd src/mios-rs && cargo build -p miosd")
+            installed = Path(tmp, "usr/libexec/mios")
+            installed.mkdir(parents=True)
             Path(tmp, "usr/bin").mkdir()
             Path(tmp, "usr/bin/miosd").symlink_to(build)
-            res = subprocess.run([str(link), "--help"], capture_output=True, text=True, env=env, cwd=tmp)
-            self.assertEqual(res.returncode, 0, f"mios-pc-vision symlink failed: {res.stderr}")
-            self.assertIn("usage: mios-pc-vision", res.stdout)
+            Path(tmp, "usr/share").symlink_to(ROOT / "usr/share")
+            # The server has no help: an unusable port stops it before it listens, after it read its settings.
+            for name, argv, port, code, says in (
+                ("mios-pc-vision", ["--help"], "", 0, "usage: mios-pc-vision"),
+                ("mios-pc-control", ["--help"], "", 0, "mios-pc-control"),
+                ("mios-computer-use-server", [], "70000", 1, "server_port must be 0-65535"),
+            ):
+                with self.subTest(tool=name):
+                    (installed / name).symlink_to(os.readlink(libexec / name))
+                    link = bindir / name
+                    link.symlink_to(installed / name)
+                    res = subprocess.run([str(link), *argv], capture_output=True, text=True, cwd=tmp, timeout=60,
+                                         env={**env, "MIOS_CU_SERVER_PORT": port} if port else env)
+                    self.assertEqual(res.returncode, code, res.stderr)
+                    self.assertIn(says, res.stdout + res.stderr)
 
 
 if __name__ == "__main__":

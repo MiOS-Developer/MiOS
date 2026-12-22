@@ -1633,4 +1633,52 @@ esac"#;
         let chunk = "100000\r\n".to_owned() + &"x".repeat(1 << 20) + "\r\n";
         assert_eq!(read(&chunk.repeat(5)).unwrap().len() as u64, BODY_MAX + 1);
     }
+
+    #[test]
+    fn from_test_cua_wayland_py() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = desk(dir.path());
+        desk.token.clear();
+        let log = dir.path().join("log");
+
+        // What was read from the screen is untrusted, whichever tool read it; a click's receipt is not.
+        for (tool, arguments, untrusted) in [
+            ("cu.screenshot", "{}", true),
+            ("cu.ground", r#"{"query":"q"}"#, true),
+            ("cu.atspi_query", "{}", true),
+            ("cu.window_list", "{}", true),
+            ("cu.click", "{}", false),
+        ] {
+            let body = format!(
+                r#"{{"id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{arguments}}}}}"#
+            );
+            let (status, answer) = ask(&desk, "POST /mcp", &body);
+            assert_eq!(status, 200, "{tool}");
+            let taint = format!(r#"\"provenance_taint\": {untrusted}"#);
+            assert!(answer.contains(&taint), "{tool}: {answer}");
+        }
+
+        // A receipt from another session is refused and not tried again, and a name is one argument, never a command.
+        let stub = r#"printf '%s|' "$@" >> launches
+case "$1" in
+  moved) echo '{"dispatched":true,"execution_target":TARGET}' | sed s/s1/s2/ ;;
+  *) echo '{"dispatched":true,"execution_target":TARGET}' ;;
+esac"#;
+        desk.launcher = program(&dir.path().join("launch"), stub);
+        let command = "Recorder; touch must-not-exist";
+        for (app, status, says) in [
+            ("moved", 409, r#""launched":false"#),
+            (command, 200, r#""dispatched":true,"confirmed":false"#),
+        ] {
+            let body = format!(r#"{{"app":"{app}","execution_target":{SESSION}}}"#);
+            let (got, answer) = ask(&desk, "POST /launch", &body);
+            assert_eq!(got, status, "{app}: {answer}");
+            assert!(answer.contains(says), "{app}: {answer}");
+        }
+        let launches = fs::read_to_string(dir.path().join("launches")).unwrap();
+        assert_eq!(launches, format!("moved|{command}|"));
+        assert!(!dir.path().join("must-not-exist").exists());
+        assert!(!Path::new("must-not-exist").exists());
+        assert!(log.exists());
+    }
 }

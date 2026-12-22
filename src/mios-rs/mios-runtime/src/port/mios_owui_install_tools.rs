@@ -289,7 +289,7 @@ fn texts<'a>(table: &'a Value, dotted: &str) -> impl Iterator<Item = &'a str> {
 /// Every [ai.tool_catalogue] verb plus [owui.verbs_tool].extra_verbs, minus owned_elsewhere. A verb the Tools class
 /// implements keeps its method name and the parameters that method takes; any other gets its model-facing name and a
 /// place in the returned name -> verb map, which the installed copy dispatches through agent-pipe.
-fn derive_specs(config: &Value, source: &str) -> (Vec<Json>, Json) {
+pub(crate) fn derive_specs(config: &Value, source: &str) -> (Vec<Json>, Json) {
     let none = Value::Table(toml::Table::new());
     let verbs = config.get("verbs").unwrap_or(&none);
     let owui = at(config, "owui.verbs_tool").unwrap_or(&none);
