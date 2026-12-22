@@ -142,7 +142,8 @@ pub fn head_context(require_worktree: bool) -> Res<Json> {
         .find(|(name, _)| name == "MIOS_HEAD_RELAY_ID")
         .ok_or("the head has no relay id")?;
     let generation = field(&receipt, "generation")?;
-    let head_id = generation_head_id(&base.1, generation.as_str().unwrap_or_default());
+    let tag = generation.as_str().ok_or("the generation is not text")?;
+    let head_id = generation_head_id(&base.1, tag);
     let (worktree, blocker) = match verified_head_worktree(&ui) {
         Ok(path) => (Some(path), None),
         Err(Fail::Blocked(code)) if !require_worktree => (None, Some(code)),
@@ -191,12 +192,14 @@ pub fn provider_preflight(row: &Json) -> Res<String> {
 }
 pub fn native_executable(row: &Json) -> Res<PathBuf> {
     let table = agent_cli_config()?;
-    let folder = match row.s("kind") {
-        "npm" => "npm/bin",
-        "native" => "native",
+    let folder = match field(row, "kind")?.as_str() {
+        Some("npm") => "npm/bin",
+        Some("native") => "native",
         _ => "bin",
     };
-    let prefix = Path::new(table.s("linux_prefix"));
+    // Without a prefix the path would name a program beneath the current directory.
+    let prefix = field(&table, "linux_prefix")?.as_str();
+    let prefix = Path::new(prefix.ok_or("[agent_cli].linux_prefix is not text")?);
     let path = prefix.join(folder).join(row.s("name"));
     if !executable(&path) {
         return blocked("harness_not_installed");
@@ -297,6 +300,8 @@ pub fn find_worker() -> Res<Option<(Ledger, Json)>> {
     if !is_pane(&pane) || !socket.starts_with('/') {
         return unbound(!marker.is_empty());
     }
+    // An unreadable policy is an error, not proof that this pane has no worker.
+    need(&*config()?, "keybindings.socket_name")?;
     let Ok(Some(candidate)) = desk::human_tmux_context(Some(socket), Some(&pane)) else {
         return unbound(claims_worker);
     };
@@ -397,11 +402,11 @@ pub fn startup_witness(row: &Json, launch_id: &str) -> Res<Json> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let head_ui = ui.clone().with(&obj! {
-        "pane" => head_pane, "session" => row.s("session"), "window" => row.s("window"),
+        "pane" => head_pane, "session" => field(row, "session")?, "window" => field(row, "window")?,
     });
     let head = desk::workspace_call("launch-context", Some(&head_ui), obj! {})?;
     if !head.get("managed").is_some_and(Json::truthy)
-        || head.get("generation") != row.get("generation")
+        || head.get("generation") != Some(field(row, "generation")?)
         || head.s("head") != head_pane
     {
         return blocked("stale_generation");
@@ -521,6 +526,12 @@ mod tests {
             let receipt = obj! { "ok" => true, "result" => result };
             fs::write(self.path("receipt"), receipt.dumps(false, true)).unwrap();
         }
+        /// mios.toml without the lines that hold WORD.
+        fn drop_setting(&self, word: &str) {
+            let toml = fs::read_to_string(self.path("mios.toml")).unwrap();
+            let kept: Vec<&str> = toml.lines().filter(|line| !line.contains(word)).collect();
+            fs::write(self.path("mios.toml"), kept.join("\n")).unwrap();
+        }
         fn tmux_command(&self) -> Command {
             let mut cmd = Command::new("tmux");
             cmd.args(["-u", "-S", &self.path("mios-human")]);
@@ -557,13 +568,23 @@ mod tests {
             words.extend(PROBE.map(String::from));
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let Some(pane) = pane else {
-                run(Command::new(words[0]).args(&words[1..]));
+                run(Command::new(words[0])
+                    .args(&words[1..])
+                    .envs(
+                        ask.get("env")
+                            .into_iter()
+                            .flat_map(Json::rows)
+                            .map(|(k, v)| (k, v.as_str().unwrap())),
+                    )
+                    .current_dir(self.path(dir)));
                 return Json::parse(&fs::read_to_string(out).unwrap()).unwrap();
             };
-            let line = format!(
-                "until [ -e {out}.go ]; do sleep .02; done; exec {}",
-                sh_join(&words)
-            );
+            // `from`: the probe runs in that directory while the pane's own process stays in DIR.
+            let start = match ask.s("from") {
+                "" => format!("exec {}", sh_join(&words)),
+                from => format!("(cd {} && {}); sleep 60", self.path(from), sh_join(&words)),
+            };
+            let line = format!("until [ -e {out}.go ]; do sleep .02; done; {start}");
             let dir = self.path(dir);
             self.tmux(&["respawn-pane", "-k", "-t", pane, "-c", &dir, &line]);
             self.tmux(&["set", "-p", "-t", pane, "remain-on-exit", "on"]);
@@ -609,6 +630,17 @@ mod tests {
         let ctx = loose.get("ok").unwrap();
         assert_eq!(ctx.get("head_worktree"), Some(&Json::Null));
         assert_eq!(ctx.s("worktree_blocker"), "worktree_root_required");
+        let ask = obj! { "do" => "head", "strict" => true, "from" => "repo" };
+        let own = desk.ask(Some("%0"), "repo/sub", ask, |_| ());
+        assert_eq!(own.get("ok").unwrap().s("head_worktree"), desk.path("repo"));
+
+        // The pane's address alone is no binding: this process is not in it.
+        let pid = desk.tmux(&["display-message", "-p", "#{pid}"]);
+        let env =
+            obj! { "TMUX" => format!("{},{pid},0", desk.path("mios-human")), "TMUX_PANE" => "%0" };
+        let outside = obj! { "do" => "head", "strict" => true, "env" => env };
+        let outside = desk.ask(None, "repo", outside, |_| ());
+        assert_eq!(outside.s("blocked"), "pane_process_not_owned");
         desk.receipt("g1", false);
         assert_eq!(head("repo", true).s("blocked"), "wrong_workspace");
     }
@@ -659,6 +691,20 @@ mod tests {
         assert_eq!(other.s("blocked"), "worker_binding_unverified");
         desk.receipt("g2", true);
         assert_eq!(witness(&launch, &row).s("blocked"), "stale_generation");
+        // Two missing generations are not a match, and no head is named without its session.
+        let gone = r#"{"ok": true, "result": {"managed": true, "head": "%0"}}"#;
+        fs::write(desk.path("receipt"), gone).unwrap();
+        for key in ["generation", "session"] {
+            let mut row = row.clone();
+            row.take(key);
+            assert_eq!(
+                witness(&launch, &row).s("error"),
+                format!("'{key}' is missing")
+            );
+        }
+        // Without its policy the pane cannot be read, which does not make it an ordinary terminal.
+        desk.drop_setting("socket_name");
+        assert!(find(obj! {}).s("error").contains("keybindings"));
     }
 
     #[test]
@@ -666,12 +712,17 @@ mod tests {
         let desk = Desk::new();
         let ask = |what: &str, row: Json| {
             let ask = obj! { "do" => what, "row" => row };
-            desk.ask(None, "", ask, |_| ())
+            desk.ask(None, "cli", ask, |_| ())
         };
         let tool = ask("executable", obj! { "kind" => "npm", "name" => "tool" });
         assert_eq!(tool.s("ok"), desk.path("cli/npm/bin/tool"));
         let tool = ask("executable", obj! { "kind" => "native", "name" => "tool" });
         assert_eq!(tool.s("blocked"), "harness_not_installed");
+        assert!(ask("executable", obj! { "name" => "tool" }).has("error"));
+        // npm/bin/tool also exists beneath the current directory.
+        desk.drop_setting("linux_prefix");
+        let tool = ask("executable", obj! { "kind" => "npm", "name" => "tool" });
+        assert_eq!(tool.s("error"), "'linux_prefix' is missing");
 
         let keys = |keys: Json| {
             provider_preflight(
