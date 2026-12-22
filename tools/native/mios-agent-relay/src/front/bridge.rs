@@ -1243,6 +1243,10 @@ impl Drop for Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::process::CommandExt,
+    };
 
     fn sh(script: &str) -> String {
         output(&["sh", "-c", script], Duration::from_secs(30)).unwrap()
@@ -1289,6 +1293,15 @@ mod tests {
         assert_eq!(message(&refused), "unknown or disallowed MiOS tmux tool");
     }
 
+    /// Owns the directory SWEEP_OWNED names until it is killed; its child outlives it.
+    #[test]
+    #[ignore = "started by only_a_dead_owners_server_is_swept"]
+    fn owner() {
+        let _held = claim_private_directory(Path::new(&env("SWEEP_OWNED").unwrap())).unwrap();
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        println!("claimed");
+        child.wait().unwrap();
+    }
     fn only_a_dead_owners_server_is_swept() {
         let base = tempfile::tempdir_in("/tmp").unwrap();
         let server = |name: &str| {
@@ -1315,6 +1328,25 @@ mod tests {
         assert_eq!(sweep_orphan_bridges(links.path()), 0);
         assert_eq!(sweep_orphan_bridges(base.path()), 1);
         assert!(gone(orphan.1) && !orphan.0.exists());
+
+        let killed = server("killed");
+        let mut owner = Command::new(std::env::current_exe().unwrap());
+        owner.args(["--ignored", "--exact", "--nocapture"]);
+        owner.arg("front::bridge::tests::owner");
+        owner.env("SWEEP_OWNED", &killed.0).process_group(0);
+        let mut owner = owner.stdout(Stdio::piped()).spawn().unwrap();
+        let told = BufReader::new(owner.stdout.take().unwrap()).lines();
+        assert!(told
+            .map_while(Result::ok)
+            .any(|line| line.contains("claimed")));
+        assert_eq!(sweep_orphan_bridges(base.path()), 0);
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+        let group = format!("-{}", owner.id());
+        sh(&format!("kill -0 {group}")); // the child still runs
+        assert_eq!(sweep_orphan_bridges(base.path()), 1);
+        sh(&format!("kill -9 {group}"));
+        assert!(gone(killed.1) && !killed.0.exists());
         for (path, pid) in [&owned, &unknown] {
             assert!(proc_stat(*pid).is_ok() && path.is_dir());
             sh(&format!(

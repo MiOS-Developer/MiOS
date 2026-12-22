@@ -829,15 +829,41 @@ mod tests {
     fn templates_and_settings_are_read_exactly() {
         let yolo = "--approval-mode yolo";
         let skip = "--dangerously-skip-permissions";
+        let danger = "--sandbox danger-full-access";
+        let bypass = "--permission-mode bypasspermissions";
         for (template, flag) in [
             ("claude -p {task} --dangerously-skip-permissions", skip),
+            (
+                "codex exec {task} --dangerously-bypass-approvals-and-sandbox",
+                "--dangerously-bypass-approvals-and-sandbox",
+            ),
+            (
+                "copilot --exec {task} --allow-all-tools",
+                "--allow-all-tools",
+            ),
+            ("gemini -p {task} --yolo", "--yolo"),
+            ("gemini -p {task} -y", "-y"),
+            ("gemini -p {task} --approval-mode yolo", yolo),
+            ("gemini -p {task} --approval-mode  yolo", yolo),
+            ("gemini -p {task} --approval-mode\tyolo", yolo),
+            ("gemini -p {task} --approval-mode \"yolo\"", yolo),
             ("gemini -p {task} --approval-mode=YOLO", yolo),
             ("gemini --approval-mode='yolo'", yolo),
             ("x \"--approval-mode=yolo\"", yolo),
             ("codex -a  never", "-a never"),
             (
-                "claude --permission-mode bypassPermissions",
-                "--permission-mode bypasspermissions",
+                "codex exec {task} --ask-for-approval never",
+                "--ask-for-approval never",
+            ),
+            ("codex exec {task} --sandbox=danger-full-access", danger),
+            (
+                "codex exec {task} --sandbox danger-full-access -a never",
+                danger,
+            ),
+            ("claude --permission-mode bypassPermissions", bypass),
+            (
+                "claude -p {task} --permission-mode=bypassPermissions",
+                bypass,
             ),
             ("x --yo\\lo", "--yolo"),
             ("x --yolo=1", "--yolo"),

@@ -1873,6 +1873,51 @@ mod tests {
         assert_eq!(current_lease(&moved, "old", true), lost);
     }
 
+    /// Only a launch whose processes, pane and lease are all gone gives its place back.
+    fn retired(dir: &Path) {
+        struct Panes(String);
+        impl Drop for Panes {
+            fn drop(&mut self) {
+                let _ = tmux(&self.0, &["kill-server"]);
+            }
+        }
+        let panes = Panes(dir.join("s").display().to_string());
+        let on = |line: &str| tmux(&panes.0, &line.split(' ').collect::<Vec<_>>()).unwrap();
+        on("-f /dev/null new-session -d sleep 60");
+        let launch = "a".repeat(64);
+        let own = std::process::id();
+        let ctx = obj! { "generation" => "new", "socket" => &panes.0, "ui" => obj! { "socket" => &panes.0 } };
+        let row = obj! {
+            "state" => "cli_started", "generation" => "old", "execution" => "headless", "worker_id" => "w",
+            "launch_id" => &launch, "cli_pid" => 40_000_001, "bootstrap_pid" => 40_000_002, "socket" => &panes.0,
+        };
+        let none = r#"{"agents": {}}"#;
+        let leased = format!(r#"{{"agents": {{"w": {{"expires": {}}}}}}}"#, now() + 300.0);
+        for (change, tag, state, gone) in [
+            (obj! {}, "", none, true),
+            (obj! { "generation" => "new" }, "", none, false),
+            (obj! { "cli_pid" => own }, "", none, false),
+            (obj! { "bootstrap_pid" => own }, "", none, false),
+            (obj! { "cli_pid" => Json::Null }, "", none, false),
+            (obj! { "state" => "dispatching" }, "", none, false),
+            (obj! { "execution" => "interactive" }, "", none, false),
+            (obj! { "socket" => "/other" }, "", none, false),
+            (obj! {}, &launch, none, false),
+            (obj! {}, "", &leased, false),
+            (obj! {}, "", "broken", false),
+        ] {
+            tmux(
+                &panes.0,
+                &["set-option", "-p", "@mios-worker-launch-id", tag],
+            )
+            .unwrap();
+            std::fs::write(dir.join("state.json"), state).unwrap();
+            let found = retired_receipts(&ctx, &[row.clone().with(&change)], dir);
+            let want = BTreeSet::from_iter(gone.then(|| launch.clone()));
+            assert_eq!(found, want, "{change:?} {tag:.4} {state}");
+        }
+    }
+
     /// A run belongs to one head, holds its ledger alone and wakes when stopped.
     fn runs(dir: &Path) {
         let start = |data: &Json| {
@@ -1928,7 +1973,7 @@ mod tests {
 
     #[test]
     fn documents_revisions_and_runs_on_a_live_host() {
-        for scenario in [documents, revisions, pages, rounds, runs] {
+        for scenario in [documents, revisions, pages, rounds, retired, runs] {
             scenario(tempfile::tempdir().unwrap().path());
         }
     }

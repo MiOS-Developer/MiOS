@@ -916,6 +916,17 @@ mod tests {
         );
         assert!(head[2].at("inputSchema.properties.token").is_none());
         assert_eq!((&head[1], &head[5]), (&tool(SELF), &tool("other")));
+        let bounds = ["online_only", "limit"].map(|key| {
+            let schema = head[3].at(&format!("inputSchema.properties.{key}"));
+            schema.unwrap().dumps(false, true)
+        });
+        assert_eq!(
+            bounds,
+            [
+                r#"{"type": "string", "enum": ["true", "false"]}"#,
+                r#"{"type": "string", "pattern": "^[1-9][0-9]{0,2}$"}"#
+            ]
+        );
         assert_eq!(
             head[7].at("inputSchema.properties.prepare.items.required"),
             Some(&arr!["worker", "task", "objective", "id", "action"])
@@ -938,6 +949,7 @@ mod tests {
         let kept: Vec<_> = kept.map(|row| row.0.as_str()).collect();
         assert_eq!(kept, ["to", "message", "message_id"]);
         assert_eq!(send[0].at("inputSchema.required"), Some(&kept.to_json()));
+        assert_eq!(worker_rows(vec![tool(ADOPT)]), Ok(vec![]));
         let worker = worker_rows(rows()).unwrap();
         let names: Vec<_> = worker.iter().map(|row| row.s("name")).collect();
         assert_eq!(names, [SELF, "mios_agent_ack", "mios_agent_list", "other"]);
