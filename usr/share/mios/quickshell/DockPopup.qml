@@ -75,12 +75,48 @@ QS.Scope {
                      centerX: rect[0] - dockRoot.monX + rect[2] / 2, sourceKind: "phone", pinned: pinned})
     }
 
+    // A touch-sized square button on the dock glass: a glyph, a hover fill (error tint when destructive).
+    component CardButton: GlassSurface {
+        id: cb
+        property string glyph: ""
+        property bool destructive: false
+        property bool selected: false
+        signal triggered()
+        width: popups.touch
+        height: popups.touch
+        color: cbHit.containsMouse || cb.selected
+            ? popups.theme.withAlpha(cb.destructive ? popups.theme.error : popups.theme.accent, popups.theme.hoverOpacity)
+            : "transparent"
+        Text {
+            anchors.centerIn: parent
+            text: cb.glyph
+            color: cb.destructive && cbHit.containsMouse ? popups.theme.error : popups.theme.fg
+            font.family: popups.theme.fontFamily
+            font.pixelSize: popups.theme.fontSize
+        }
+        MouseArea { id: cbHit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: cb.triggered() }
+    }
+
+    // The quiet heading over one group of controls (popups group their controls by what they act on).
+    component SectionLabel: Text {
+        width: parent.width
+        height: implicitHeight + Glass.inset
+        verticalAlignment: Text.AlignBottom
+        leftPadding: Glass.gap
+        textFormat: Text.PlainText
+        color: popups.theme.muted
+        font.family: popups.theme.fontFamily
+        font.pixelSize: popups.theme.smallFontSize
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: 1
+    }
+
     component PreviewAction: GlassSurface {
         id: action
         property string label: ""
         signal triggered()
         width: parent.width
-        height: Glass.bar
+        height: popups.touch
         color: actionHit.containsMouse ? popups.theme.withAlpha(popups.theme.accent, popups.theme.hoverOpacity) : "transparent"
         Text {
             anchors.fill: parent; anchors.leftMargin: Glass.gap; anchors.rightMargin: Glass.gap
@@ -108,9 +144,11 @@ QS.Scope {
     property var previewTargetRect: [0, 0, 48, 48]
     property string previewSourceKind: "icon"
 
-    readonly property int cardWidth: 236
-    // a 16:10 live view under a control-tall title bar (design-exempt: aspect ratio, not a design token)
-    readonly property int cardHeight: Math.round(cardWidth * 10 / 16) + Glass.control + 2 * Glass.inset
+    readonly property int cardWidth: DockConfig.previewCardWidth
+    // One finger-sized row ([desktop.hyprland.hyprbars.mobile].touch_target) for every button in these popups.
+    readonly property real touch: Glass.touchTarget
+    // a 16:10 live view under a touch-tall title bar (design-exempt: aspect ratio, not a design token)
+    readonly property int cardHeight: Math.round(cardWidth * 10 / 16) + touch
     readonly property int previewW: Math.max(cardWidth + 2 * Glass.gap,
         Math.min(Math.round(screenW / ui) - 2 * Glass.gap,
                  Math.max(1, previewWindows.length) * (cardWidth + Glass.gap) + Glass.gap))
@@ -119,6 +157,13 @@ QS.Scope {
     function showPreview(opts) {
         if (!opts || !Array.isArray(opts.windows) || opts.windows.length === 0) {
             hidePreviewImmediate()
+            return
+        }
+        // Same app while its preview is up: keep the open preview (and its pin/options), only refresh the windows.
+        // Re-opening it restarted the grow animation each time the pointer crossed the icon.
+        if (previewOpen && opts.entry && previewEntry === opts.entry) {
+            previewDismissTimer.stop()
+            previewWindows = opts.windows
             return
         }
         menuOpen = false
@@ -149,7 +194,7 @@ QS.Scope {
 
     Timer {
         id: previewDismissTimer
-        interval: 220
+        interval: DockConfig.previewDismissMs
         repeat: false
         onTriggered: {
             if (!popups.previewPinned && !popups.previewHovered && !popups.dockRoot.tilePreviewHold) {
@@ -245,7 +290,16 @@ QS.Scope {
         margins.top: activeRect.y
         implicitWidth: activeRect.width
         implicitHeight: activeRect.height
-        mask: QS.Region { item: previewMorph.glass }
+        // Input everywhere on the glass but over the dock icon it grows out of (MeltPopup.qml: covering the trigger
+        // took its hover, which closed the preview, which gave the hover back -- open/close over and over).
+        mask: QS.Region {
+            item: previewMorph.glass
+            QS.Region {
+                intersection: QS.Intersection.Subtract
+                x: previewWin.fromRect.x - previewWin.activeRect.x; y: previewWin.fromRect.y - previewWin.activeRect.y
+                width: previewWin.fromRect.width; height: previewWin.fromRect.height
+            }
+        }
         HyprlandFocusGrab {
             windows: [previewWin, popups.dockRoot.dockWindow]
             active: popups.previewOpen && popups.previewPinned
@@ -336,32 +390,25 @@ QS.Scope {
                                     anchors.fill: parent
                                     spacing: 0
 
-                                    // Card title bar: status dot + title + minimize/restore + close
+                                    // Card title bar: state dot, title, then three touch-sized buttons (options, minimize or
+                                    // restore, close). Minimal: no text badge -- the dot's colour is the state.
                                     Item {
                                         width: parent.width
-                                        height: Glass.control
+                                        height: popups.touch
 
-                                        GlassSurface {
-                                            id: stateBadge
+                                        Rectangle {
+                                            id: stateDot
                                             anchors.left: parent.left
+                                            anchors.leftMargin: Glass.inset
                                             anchors.verticalCenter: parent.verticalCenter
-                                            width: badgeLabel.implicitWidth + Glass.gap
-                                            height: Glass.control
-                                            color: winCard.modelData.minimized
-                                                ? popups.theme.withAlpha(popups.theme.warning, popups.theme.hoverOpacity)
-                                                : popups.theme.withAlpha(popups.theme.success, popups.theme.hoverOpacity)
-                                            Text {
-                                                id: badgeLabel
-                                                anchors.centerIn: parent
-                                                text: popups.phonePreview ? (popups.remoteAttached ? "Connected" : "Offline") : (winCard.modelData.minimized ? "Minimized" : "Live")
-                                                color: popups.theme.fg
-                                                font.family: popups.theme.fontFamily
-                                                font.pixelSize: popups.theme.smallFontSize
-                                            }
+                                            width: Glass.inset; height: width; radius: width / 2
+                                            color: popups.phonePreview ? (popups.remoteAttached ? popups.theme.success : popups.theme.muted)
+                                                 : winCard.modelData.minimized ? popups.theme.warning
+                                                 : winCard.modelData.activated ? popups.theme.cursor : popups.theme.success
                                         }
 
                                         Text {
-                                            anchors.left: stateBadge.right
+                                            anchors.left: stateDot.right
                                             anchors.leftMargin: Glass.inset
                                             anchors.right: cardActions.left
                                             anchors.rightMargin: Glass.inset
@@ -377,75 +424,39 @@ QS.Scope {
                                             id: cardActions
                                             anchors.right: parent.right
                                             anchors.verticalCenter: parent.verticalCenter
-                                            spacing: Glass.inset
                                             z: 3
-
-                                            GlassSurface {
+                                            CardButton {
                                                 visible: !popups.phonePreview
-                                                width: Glass.control; height: Glass.control
-                                                color: Glass.fill
-                                                Text { anchors.centerIn: parent; text: "⚙"; color: popups.theme.fg; font.pixelSize: popups.theme.smallFontSize }
-                                                MouseArea {
-                                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                                    onClicked: {
-                                                        popups.previewSettingsAddress = popups.previewSettingsAddress === winCard.modelData.address ? "" : winCard.modelData.address
-                                                        popups.previewPinned = true
-                                                    }
+                                                glyph: "⋯"
+                                                selected: popups.previewSettingsAddress === winCard.modelData.address
+                                                onTriggered: {
+                                                    popups.previewSettingsAddress = popups.previewSettingsAddress === winCard.modelData.address ? "" : winCard.modelData.address
+                                                    popups.previewPinned = true
                                                 }
                                             }
-                                            GlassSurface {
+                                            CardButton {
                                                 visible: !popups.phonePreview
-                                                width: Glass.control
-                                                height: Glass.control
-                                                color: minBtnMouse.containsMouse ? popups.theme.warning : popups.theme.withAlpha(popups.theme.subtle, popups.theme.outlineOpacity)
-                                                Text {
-                                                    anchors.centerIn: parent
-                                                    text: winCard.modelData.minimized ? "▴" : "▾"
-                                                    color: popups.theme.fg
-                                                    font.family: popups.theme.fontFamily
-                                                    font.pixelSize: popups.theme.smallFontSize
-                                                }
-                                                MouseArea {
-                                                    id: minBtnMouse
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: {
-                                                        if (winCard.modelData.minimized && winCard.modelData.address) {
-                                                            DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
-                                                        } else if (winCard.modelData.address) {
-                                                            DockLamp.minimize(winCard.modelData.address)
-                                                        }
-                                                        popups.hidePreviewImmediate()
+                                                glyph: winCard.modelData.minimized ? "▴" : "▾"
+                                                onTriggered: {
+                                                    if (winCard.modelData.minimized && winCard.modelData.address) {
+                                                        DockLamp.restore(winCard.modelData.address, popups.previewSourceKind, popups.previewTargetRect)
+                                                    } else if (winCard.modelData.address) {
+                                                        DockLamp.minimize(winCard.modelData.address)
                                                     }
+                                                    popups.hidePreviewImmediate()
                                                 }
                                             }
-
-                                            GlassSurface {
-                                                width: Glass.control
-                                                height: Glass.control
+                                            CardButton {
                                                 visible: !popups.phonePreview
-                                                color: closeBtnMouse.containsMouse ? popups.theme.error : popups.theme.withAlpha(popups.theme.subtle, popups.theme.outlineOpacity)
-                                                Text {
-                                                    anchors.centerIn: parent
-                                                    text: "×"
-                                                    color: popups.theme.fg
-                                                    font.family: popups.theme.fontFamily
-                                                    font.pixelSize: popups.theme.smallFontSize
-                                                }
-                                                MouseArea {
-                                                    id: closeBtnMouse
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: {
-                                                        if (winCard.modelData.address) {
-                                                            DockLamp.closeWindow(winCard.modelData.address)
-                                                        } else if (winCard.modelData.toplevel && typeof winCard.modelData.toplevel.close === "function") {
-                                                            winCard.modelData.toplevel.close()
-                                                        }
-                                                        popups.hidePreviewImmediate()
+                                                glyph: "×"
+                                                destructive: true
+                                                onTriggered: {
+                                                    if (winCard.modelData.address) {
+                                                        DockLamp.closeWindow(winCard.modelData.address)
+                                                    } else if (winCard.modelData.toplevel && typeof winCard.modelData.toplevel.close === "function") {
+                                                        winCard.modelData.toplevel.close()
                                                     }
+                                                    popups.hidePreviewImmediate()
                                                 }
                                             }
                                         }
@@ -456,7 +467,7 @@ QS.Scope {
                                     ScreencopyView {
                                         visible: popups.phonePreview
                                         width: parent.width
-                                        height: visible ? parent.height - Glass.control : 0
+                                        height: visible ? parent.height - popups.touch : 0
                                         captureSource: popups.phonePreview && popups.previewOpen && winCard.modelData.toplevel ? winCard.modelData.toplevel : null
                                         live: captureSource !== null
                                         paintCursor: false
@@ -465,7 +476,7 @@ QS.Scope {
                                     DockPreview {
                                         visible: !popups.phonePreview
                                         width: parent.width
-                                        height: visible ? parent.height - Glass.control : 0
+                                        height: visible ? parent.height - popups.touch : 0
                                         win: winCard.modelData
                                         theme: popups.theme
                                         icon: popups.previewIcon
@@ -478,7 +489,7 @@ QS.Scope {
                                 MouseArea {
                                     id: cardMouse
                                     anchors.fill: parent
-                                    anchors.topMargin: Glass.control + Glass.inset
+                                    anchors.topMargin: popups.touch
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
@@ -503,13 +514,15 @@ QS.Scope {
                         spacing: Glass.gap / 2
                         visible: popups.phonePreview || popups.previewSettingsAddress !== ""
                         Text {
+                            visible: popups.phonePreview
                             width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
                             font.family: popups.theme.fontFamily; font.pixelSize: popups.theme.smallFontSize; color: popups.theme.fg
-                            text: popups.phonePreview ? (popups.remoteAttached ? String(popups.remoteStats.output) + " · " + String(popups.remoteStats.codec || "negotiating") + "\n" + Number(popups.remoteStats.fps || 0).toFixed(1) + " RDP FPS · " + Math.round(popups.remoteStats.capture_to_ack_ms_p50 || 0) + " ms" : "No remote device connected") : "Window options"
+                            text: popups.remoteAttached ? String(popups.remoteStats.output) + " · " + String(popups.remoteStats.codec || "negotiating") + "\n" + Number(popups.remoteStats.fps || 0).toFixed(1) + " RDP FPS · " + Math.round(popups.remoteStats.capture_to_ack_ms_p50 || 0) + " ms" : "No remote device connected"
                         }
+                        SectionLabel { visible: !popups.phonePreview; text: "Window" }
                         PreviewAction {
                             visible: !popups.phonePreview
-                            label: popups.pipEnabled ? "Picture-in-Picture: on" : "Picture-in-Picture: off"
+                            label: popups.pipEnabled ? "Picture-in-picture  ·  on" : "Picture-in-picture  ·  off"
                             enabled: popups.pipTarget !== null && !pipControl.running
                             onTriggered: popups.togglePip()
                         }
@@ -518,19 +531,21 @@ QS.Scope {
                             text: popups.pipError; visible: text !== ""
                             color: popups.theme.error; font.pixelSize: popups.theme.smallFontSize
                         }
+                        SectionLabel { visible: !popups.phonePreview; text: "Effects" }
                         PreviewAction {
                             visible: !popups.phonePreview
-                            label: popups.selectedShaderPane ? "Disable ShaderGlass" : "Enable ShaderGlass"
+                            label: popups.selectedShaderPane ? "ShaderGlass  ·  on" : "ShaderGlass  ·  off"
                             onTriggered: popups.shellState.shaderAction(popups.selectedShaderPane ? "detach" : "attach", popups.previewSettingsAddress)
                         }
                         PreviewAction {
                             visible: !popups.phonePreview
-                            label: "Choose shader and parameters…"
+                            label: "Shader and parameters…"
                             onTriggered: {
                                 popups.shellState.shaderAction("browse", popups.previewSettingsAddress)
                                 popups.hidePreviewImmediate()
                             }
                         }
+                        SectionLabel { visible: popups.phonePreview; text: "Device" }
                         PreviewAction {
                             visible: popups.phonePreview
                             label: popups.remoteStats.paused ? "Resume display and input" : "Pause display and input"
@@ -588,7 +603,14 @@ QS.Scope {
         margins.top: activeRect.y
         implicitWidth: activeRect.width
         implicitHeight: activeRect.height
-        mask: QS.Region { item: menuMorph.glass }
+        mask: QS.Region {           // the icon it grows out of keeps its pointer (see the preview's mask)
+            item: menuMorph.glass
+            QS.Region {
+                intersection: QS.Intersection.Subtract
+                x: menuWin.fromRect.x - menuWin.activeRect.x; y: menuWin.fromRect.y - menuWin.activeRect.y
+                width: menuWin.fromRect.width; height: menuWin.fromRect.height
+            }
+        }
 
         HyprlandFocusGrab {
             windows: [menuWin]
@@ -653,7 +675,7 @@ QS.Scope {
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            text: (popups.menuIsStarred ? "★ " : "") + (popups.menuIsPinned ? "📌" : "")
+                            text: popups.menuIsStarred ? "★" : ""
                             color: popups.theme.cursor
                             font.family: popups.theme.fontFamily
                             font.pixelSize: popups.theme.smallFontSize
@@ -677,7 +699,7 @@ QS.Scope {
 
                         visible: visibleItem
                         width: menuContentCol.width
-                        height: visibleItem ? Glass.bar : 0
+                        height: visibleItem ? popups.touch : 0
                         color: rowMouse.containsMouse
                             ? popups.theme.withAlpha(destructive ? popups.theme.error : popups.theme.accent, popups.theme.hoverOpacity)
                             : "transparent"
@@ -702,7 +724,7 @@ QS.Scope {
                                 text: mrow.label
                                 color: mrow.destructive ? popups.theme.error : popups.theme.fg
                                 font.family: popups.theme.fontFamily
-                                font.pixelSize: popups.theme.smallFontSize
+                                font.pixelSize: popups.theme.fontSize
                                 elide: Text.ElideRight
                             }
                         }
@@ -719,11 +741,12 @@ QS.Scope {
                         }
                     }
 
-                    // 1. Pin / Unpin to Dock
+                    // Grouped by what each row acts on: the dock's own list, this app's windows, then closing.
+                    SectionLabel { visible: popups.menuAppId !== ""; text: "Dock" }
                     MenuRow {
                         visibleItem: popups.menuAppId !== ""
-                        iconText: popups.menuIsPinned ? "⊘" : "📌"
-                        label: popups.menuIsPinned ? "Remove Pin from Dock" : "Pin to Dock"
+                        iconText: popups.menuIsPinned ? "−" : "+"
+                        label: popups.menuIsPinned ? "Unpin from dock" : "Pin to dock"
                         onTriggered: DockLamp.togglePin(popups.menuAppId, popups.theme.dockPinned)
                     }
 
@@ -731,17 +754,13 @@ QS.Scope {
                     MenuRow {
                         visibleItem: popups.menuAppId !== ""
                         iconText: popups.menuIsStarred ? "☆" : "★"
-                        label: popups.menuIsStarred ? "Remove favourite" : "Add favourite"
+                        label: popups.menuIsStarred ? "Remove from favourites" : "Add to favourites"
                         onTriggered: DockLamp.toggleStar(popups.menuAppId)
                     }
 
-                    Rectangle {
-                        width: parent.width
-                        height: Glass.hairline
-                        color: popups.theme.outlineColor
-                    }
+                    SectionLabel { text: "Windows" }
 
-                    // 5. Launch New Window
+                    // Launch New Window
                     MenuRow {
                         visibleItem: popups.menuEntry !== null && typeof popups.menuEntry.execute === "function"
                         iconText: "＋"
@@ -763,7 +782,7 @@ QS.Scope {
                     MenuRow {
                         visibleItem: popups.menuFirstRunning !== null
                         iconText: "▾"
-                        label: "Minimize Window"
+                        label: "Minimize"
                         onTriggered: {
                             if (popups.menuFirstRunning && popups.menuFirstRunning.address) {
                                 DockLamp.minimize(popups.menuFirstRunning.address)
@@ -781,11 +800,11 @@ QS.Scope {
                         }
                     }
 
-                    // 8. Close Window
+                    Item { width: parent.width; height: Glass.inset; visible: popups.menuTargetAddress !== "" }
                     MenuRow {
                         visibleItem: popups.menuTargetAddress !== ""
                         iconText: "×"
-                        label: "Close Window"
+                        label: "Close window"
                         destructive: true
                         onTriggered: DockLamp.closeWindow(popups.menuTargetAddress)
                     }

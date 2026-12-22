@@ -260,9 +260,9 @@ class TestDockStackingAdversarial(unittest.TestCase):
         with open(dock_popup_qml, "r", encoding="utf-8") as f:
             popup_src = f.read()
         self.assertIn("ScreencopyView", popup_src)
-        self.assertIn("Pin to Dock", popup_src)
-        self.assertIn("Remove Pin from Dock", popup_src)
-        self.assertIn('label: popups.menuIsStarred ? "Remove favourite" : "Add favourite"', popup_src)
+        self.assertIn("Pin to dock", popup_src)
+        self.assertIn("Unpin from dock", popup_src)
+        self.assertIn('label: popups.menuIsStarred ? "Remove from favourites" : "Add to favourites"', popup_src)
         self.assertIn("onTriggered: DockLamp.toggleStar(popups.menuAppId)", popup_src)
         self.assertIn("DockLamp.reorderMode", sidebar)
         self.assertIn("dockPopups.openContextMenu", sidebar)

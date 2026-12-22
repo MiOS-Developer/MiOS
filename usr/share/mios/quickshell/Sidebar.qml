@@ -406,7 +406,10 @@ QS.Scope {
         }
         property int hoveredAppIndex: -1
         property int hoveredMinIndex: -1
-        readonly property real hoverMagScale: 1.15
+        // Hover grows the ICON only ([desktop.dock].hover_scale). The tile, its hit area and the rect published to
+        // DockLamp stay put: scaling the whole tile moved every icon rect on each hover, which re-published the lamp
+        // geometry and moved the preview's origin under the pointer.
+        readonly property real hoverMagScale: DockConfig.hoverScale
 
         readonly property var allMinimizedTiles: {
             const outName = root.screen ? root.screen.name : ""
@@ -529,7 +532,7 @@ QS.Scope {
                     app_id: appId,
                     desktop_id: desktopId,
                     classes: DockLamp.classesForEntry(e, extra),
-                    scale: dock.hoveredAppIndex === i ? dock.hoverMagScale : 1
+                    scale: 1
                 })
             }
             const mins = dock.minimizedTiles || []
@@ -539,7 +542,7 @@ QS.Scope {
                 list.push({
                     kind: "minimized",
                     address: m.address,
-                    scale: dock.hoveredMinIndex === j ? dock.hoverMagScale : 1
+                    scale: 1
                 })
             }
             list.push({kind: "phone", scale: 1})
@@ -760,10 +763,6 @@ QS.Scope {
                             Accessible.name: modelData.name
                             width: dock.tileWidth
                             height: dock.theme.dockHeight
-                            scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
-                            Behavior on scale {
-                                NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
-                            }
                             GlassSurface {
                                 anchors.fill: parent
                                 anchors.topMargin: Glass.inset
@@ -779,6 +778,8 @@ QS.Scope {
                                 height: width
                                 source: QS.Quickshell.iconPath(modelData.icon, true)
                                 fillMode: Image.PreserveAspectFit
+                                scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0
+                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
                             }
                             // Star badge on dock icon when starred/favourited
                             Text {
@@ -797,10 +798,15 @@ QS.Scope {
                                 anchors.bottom: parent.bottom
                                 anchors.bottomMargin: Glass.inset
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                width: Glass.gap + (appTile.allWindows.length > 1 ? Glass.inset : 0)
+                                // One quiet mark per state: focused = a long accent pill, open = a short pill (longer for
+                                // several windows), only minimized = a warning dot.
+                                width: appTile.running && appTile.running.activated ? 2 * Glass.gap
+                                     : appTile.running ? Glass.gap + (appTile.allWindows.length > 1 ? Glass.inset : 0)
+                                     : Glass.inset / 2
                                 height: Glass.inset / 2
                                 color: appTile.running && appTile.running.activated ? dock.theme.cursor
                                      : (appTile.running ? dock.theme.subtle : dock.theme.warning)
+                                Behavior on width { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
                             }
                             // Long-highlight (hover >= 400ms) live window preview timer
                             Timer {
@@ -962,10 +968,6 @@ QS.Scope {
                             readonly property var tileWindows: root.windowsForMinTile(modelData)
                             width: dock.tileWidth
                             height: dock.theme.dockHeight
-                            scale: minMouse.containsMouse ? dock.hoverMagScale : 1.0
-                            Behavior on scale {
-                                NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
-                            }
                             GlassSurface {
                                 anchors.fill: parent
                                 anchors.topMargin: Glass.inset
@@ -982,6 +984,8 @@ QS.Scope {
                                 width: Math.min(dock.tileWidth, dock.theme.appIcon)
                                 height: width
                                 opacity: 0.85
+                                scale: minMouse.containsMouse ? dock.hoverMagScale : 1.0
+                                Behavior on scale { NumberAnimation { duration: DockConfig.hoverMs; easing.type: Easing.OutCubic } }
                                 source: minTile.iconSource
                                 fillMode: Image.PreserveAspectFit
                             }
