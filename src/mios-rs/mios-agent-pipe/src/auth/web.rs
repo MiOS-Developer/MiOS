@@ -35,7 +35,7 @@ pub(super) fn credential(headers: &HeaderMap) -> String {
 }
 
 /// A cookie as Python's http.cookies reads it; the last when there are several.
-pub(super) fn cookie(conn: &Parts, name: &str) -> Option<String> {
+pub(crate) fn cookie(conn: &Parts, name: &str) -> Option<String> {
     let headers = conn.headers.get_all(header::COOKIE);
     let all: Vec<String> = headers.iter().map(latin1).collect();
     all.iter()
@@ -118,7 +118,7 @@ pub(super) fn quote(text: &str, safe: &str) -> String {
 }
 
 /// The fields of a query, empty ones too; of two with one name the last.
-pub(super) fn query(conn: &Parts) -> HashMap<String, String> {
+pub(crate) fn query(conn: &Parts) -> HashMap<String, String> {
     let text = conn.uri.query().unwrap_or_default();
     let pairs = text.split('&').filter(|pair| !pair.is_empty());
     pairs
@@ -128,7 +128,7 @@ pub(super) fn query(conn: &Parts) -> HashMap<String, String> {
 }
 
 /// The filled-in fields of a posted form, or the answer for a body that cannot be read.
-pub(super) async fn form(conn: &Parts, body: Body) -> Result<HashMap<String, String>, Response> {
+pub(crate) async fn form(conn: &Parts, body: Body) -> Result<HashMap<String, String>, Response> {
     let bytes = whole(conn, body).await?;
     let text = String::from_utf8_lossy(&bytes);
     let pairs = text.split('&').filter_map(|pair| pair.split_once('='));

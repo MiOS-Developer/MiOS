@@ -37,7 +37,7 @@ def check(name, cond, detail=""):
 def sign_real(table, fields):
     """Deterministic fake passport: binds to a hash of (table, sorted-fields)."""
     blob = table + "|" + repr(sorted(fields.items()))
-    return {"sig": hashlib.sha256(blob.encode("utf-8")).hexdigest(), "table": table}
+    return {"sig": hashlib.sha256(blob.encode("utf-8")).hexdigest(), "table": table, "agent": fields["agent"]}
 
 def sign_nokey(table, fields):
     """No key provisioned -> degrade-open (unsigned)."""
@@ -171,6 +171,14 @@ def t_verify_claims_tampered_under_valid_sig():
     v, r, _ = ap.verify(forged, text, verify_real)
     check("verify: tampered principal under old sig rejected", v is False, r)
     check("verify: reason bad_signature for claim tamper", r == "bad_signature")
+
+def t_verify_signer_must_be_the_claimed_agent():
+    """A key that signs claims naming another agent is not that agent."""
+    meta = ap.build_metadata("agentX", "alice", "peer1", "ctx42", "x", sign_real)
+    for signer in ("agentY", "", None):
+        meta["passport"]["agent"] = signer
+        v, r, _ = ap.verify(_wrap(meta), "x", verify_real)
+        check("verify: other signer rejected", v is False and r == "agent_mismatch", r)
 
 def t_verify_absent_and_malformed():
     text = "x"
@@ -322,6 +330,7 @@ def main():
     t_verify_unsigned_degrade()
     t_verify_bad_signature()
     t_verify_claims_tampered_under_valid_sig()
+    t_verify_signer_must_be_the_claimed_agent()
     t_verify_absent_and_malformed()
     t_verify_empty_text_consistency()
     t_constants()
@@ -364,7 +373,7 @@ def _check_a2a_passport(name: str, ok: bool, detail: str = "") -> None:
     print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
 
 def _fake_sign(table, claims):
-    return {"t": table, "h": P.text_digest(repr(sorted(claims.items()))), "sig": "FAKE"}
+    return {"t": table, "h": P.text_digest(repr(sorted(claims.items()))), "sig": "FAKE", "agent": claims["agent"]}
 
 def _fake_verify(envelope, payload):
     table, claims = payload

@@ -777,7 +777,13 @@ async def _dispatch_mios_verb_inner_raw(
     try:
         _sbx_profile = _dispatch_sandbox_profile(tool)
         cmd, _sbx_ws = _sandbox_wrap_cmd(tool, cmd, _sbx_profile, session_id=session_id)
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        if SANDBOX_ENFORCE:
+            return {
+                "success": False, "tool": tool, "args": args,
+                "output": "", "stderr": f"sandbox: could not confine this tool: {e}",
+                "exit_code": 126, "latency_ms": 0,
+            }
         _sbx_profile, _sbx_ws = mios_sandbox.resolve_profile(""), None
     t0 = time.time()
     try:

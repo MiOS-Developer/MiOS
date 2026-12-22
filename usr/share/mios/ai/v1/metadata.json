@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5784,
-  "total_metadata_entries": 4394,
-  "total_hints": 4388,
+  "total_files_scanned": 5785,
+  "total_metadata_entries": 4395,
+  "total_hints": 4389,
   "total_functions_indexed": 3566,
-  "total_related_links": 9752,
+  "total_related_links": 9755,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -20790,6 +20790,18 @@
       "has_shebang": false
     },
     {
+      "path": "tools/native/mios-inputd/src/touchpad.rs",
+      "hint": "A controller's own touchpad while Guide is held: replayed on a virtual touchpad with extra fingers, so the",
+      "related": [
+        "tools/native/mios-inputd/src/runtime.rs",
+        "tools/native/mios-inputd/src/linux.rs (TouchpadNode"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "tools/native/mios-inputd/src/vm.rs",
       "hint": "Focus-guarded VM client escape commands; capture state remains client-owned.",
       "related": [
@@ -36503,9 +36515,10 @@
     },
     {
       "path": "usr/lib/udev/rules.d/70-mios-input.rules",
-      "hint": "Classify the native input bridge outputs: the virtual pointer and keyboard stay visible, the virtual pads are hidden from libinput.",
+      "hint": "Classify the native input bridge outputs: the virtual pointer, keyboard and Guide touchpad mirror stay visible, the virtual pads are hidden from libinput; controller touchpads get uaccess for mios-inputd.",
       "related": [
         "tools/native/mios-inputd/src/linux.rs",
+        "tools/native/mios-inputd/src/touchpad.rs",
         "keybindings.global.controller"
       ],
       "functions": [],
