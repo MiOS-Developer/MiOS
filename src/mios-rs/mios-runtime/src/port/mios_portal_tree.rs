@@ -184,6 +184,17 @@ fn say(line: String) -> Outcome<()> {
 }
 
 /// Name the path an I/O error is about.
+/// `root`'s mios-dotfiles-render. In a source checkout that is a link to a miosd which is not there: then this one.
+pub(super) fn renderer(root: &Path) -> Result<Command, String> {
+    let own = root.join("usr/libexec/mios/mios-dotfiles-render");
+    if own.is_file() {
+        return Ok(Command::new(own));
+    }
+    let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    command.args(["run", "mios-dotfiles-render"]);
+    Ok(command)
+}
+
 fn on<T>(path: &Path, result: io::Result<T>) -> Outcome<T> {
     result.map_err(|error| format!("{}: {error}", path.display()).into())
 }
@@ -361,8 +372,7 @@ fn stage(root: &Path, out: &Path, versions: &Path, options: &Options) -> Outcome
     }
     // The committed render must be current: a stale tree would build an older SSOT. It is the vendor
     // layer's render, so the host and user layers stay out of the comparison.
-    let renderer = root.join("usr/libexec/mios/mios-dotfiles-render");
-    let current = Command::new(&renderer)
+    let current = renderer(root)?
         .arg("check")
         .args(surfaces)
         .env("MIOS_THEME_ROOT", root)
@@ -372,7 +382,7 @@ fn stage(root: &Path, out: &Path, versions: &Path, options: &Options) -> Outcome
         .env("MIOS_USER_TOML", "/nonexistent.toml")
         .env_remove("MIOS_TOML")
         .status();
-    if !on(&renderer, current)?.success() {
+    if !on(Path::new("mios-dotfiles-render"), current)?.success() {
         return Err(
             "the committed product tree drifted from the SSOT (mios-dotfiles-render check)".into(),
         );

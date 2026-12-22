@@ -449,15 +449,7 @@ impl Ctx {
         if surfaces.is_empty() {
             bail!("no [dotfiles.registry.*] surface renders into {prefix}");
         }
-        let renderer = self.root.join("usr/libexec/mios/mios-dotfiles-render");
-        let mut command = if renderer.is_file() {
-            Command::new(&renderer)
-        } else {
-            let mut own = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-            own.args(["run", "mios-dotfiles-render"]);
-            own
-        };
-        let status = command
+        let status = tree::renderer(&self.root)?
             .arg("check")
             .args(surfaces)
             .env("MIOS_THEME_ROOT", &self.root)
@@ -471,7 +463,7 @@ impl Ctx {
             .env_remove("MIOS_TOML")
             .stdout(Stdio::null())
             .status()
-            .map_err(|e| format!("{}: {e}", renderer.display()))?;
+            .map_err(|e| format!("mios-dotfiles-render: {e}"))?;
         if !status.success() {
             bail!("the committed product tree drifted from the SSOT (mios-dotfiles-render check)");
         }

@@ -228,7 +228,7 @@ class Release:
         os.makedirs(self.no_bin)
         self.programs = os.path.join(base, "programs")   # what the tool and its starter run; no tailscale
         os.makedirs(self.programs)
-        for name in ("bash", "curl", "dirname", "git", "grep", "gzip", "python3", "xz"):
+        for name in ("bash", "curl", "dirname", "find", "git", "grep", "gzip", "python3", "xz"):
             found = shutil.which(name)
             if found:
                 os.symlink(found, os.path.join(self.programs, name))

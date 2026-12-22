@@ -24,13 +24,13 @@ NEEDED = [
     "usr/lib/mios/mios_toml.py",
     "usr/lib/mios/mios_theme_bridge.py",
     "usr/libexec/mios/mios_cli.py",
-    "usr/libexec/mios/mios-dotfiles-render",
     "usr/share/mios/portal/icon-512.png",
     "usr/share/mios/reference/alias-derivation.tsv",
     "usr/lib/mios/portal/mios-autoconfig.cfg",
     "usr/lib/mios/portal/distribution/policies.json",
     "usr/lib/mios/portal/browser/defaults/preferences/mios-portal.js",
     "tools/drift-checks.py",
+    "tools/mios_tracked.py",
     "automation/67-bake-portal.sh",
     "usr/bin/mios-portal",
 ]
@@ -203,19 +203,22 @@ class Root:
         return subprocess.run([sys.executable, "-I", *argv], capture_output=True, text=True, env=self.env(),
                               cwd=self.path, timeout=120)
 
-    def stager(self, *argv):
-        """mios-portal-tree, which is compiled into miosd."""
-        proc = subprocess.run([os.path.join(REPO, "tools/lib/miosd.sh"), "mios-portal-tree", *argv],
+    def tool(self, name, *argv):
+        """A tool compiled into miosd."""
+        proc = subprocess.run([os.path.join(REPO, "tools/lib/miosd.sh"), name, *argv],
                               capture_output=True, text=True, env=self.env(), cwd=self.path, timeout=120)
         if proc.returncode == 127:
-            raise unittest.SkipTest("mios-portal-tree needs miosd: cd src/mios-rs && cargo build -p miosd")
+            raise unittest.SkipTest(name + " needs miosd: cd src/mios-rs && cargo build -p miosd")
         return proc
 
+    def stager(self, *argv):
+        return self.tool("mios-portal-tree", *argv)
+
     def render(self, *names):
-        return self.run(self.p("usr/libexec/mios/mios-dotfiles-render"), "render", *(names or SURFACES))
+        return self.tool("mios-dotfiles-render", "render", *(names or SURFACES))
 
     def check(self):
-        return self.run(self.p("usr/libexec/mios/mios-dotfiles-render"), "check", *SURFACES)
+        return self.tool("mios-dotfiles-render", "check", *SURFACES)
 
     def gate(self):
         return self.run(self.p("tools/drift-checks.py"), "portal-product")

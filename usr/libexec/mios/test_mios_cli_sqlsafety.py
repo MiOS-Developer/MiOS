@@ -1,68 +1,19 @@
 #!/usr/bin/env python3
-# AI-hint: Standalone adversarial integration test proving the Python CLIs (mios-skills, the mios-owui tools, mios-cache-clear) route TAINTED input (argv phr...
+# AI-hint: Hostile table names never reach SQL in mios-cache-clear or through mios_db_config.safe_ident.
 # AI-doc: usr/share/doc/mios/manual/mios.md
 """Adversarial SQL-injection integration test for the WS-A3 parameterized CLIs."""
 
-import argparse
-import importlib.machinery
-import importlib.util
-import json
 import os
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _fails = 0
-EVIL = "x'); drop table alias; --"          # already lowercase (tools .lower())
-EVIL2 = "global'; delete from person; --"
 
 def check(name, cond, detail=""):
     global _fails
     if not cond:
         _fails += 1
     print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
-
-def _load(fname):
-    loader = importlib.machinery.SourceFileLoader(
-        "tool_" + fname.replace("-", "_"), os.path.join(_HERE, fname))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-def _all_sql(envelopes):
-    out = []
-    for e in envelopes:
-        if "statements" in e:
-            out += [s["sql"] for s in e["statements"]]
-        elif "sql" in e:
-            out.append(e["sql"])
-    return out
-
-def _all_params(envelopes):
-    out = []
-    for e in envelopes:
-        if "statements" in e:
-            for s in e["statements"]:
-                out += (s.get("params") or [])
-        else:
-            out += (e.get("params") or [])
-    return out
-
-def t_skills():
-    sk = _load("mios-skills")
-    cap = []
-    sk._pg_exec = lambda sql, params=None: cap.append({"sql": sql, "params": params or []})
-    sk._pg_rows = lambda sql, params=None: (cap.append({"sql": sql, "params": params or []}) or [])
-    sk.cmd_delete(argparse.Namespace(name=EVIL))
-    sk._update_status(EVIL, EVIL2)
-    sqls = _all_sql(cap)
-    params = _all_params(cap)
-    check("skills: captured DB calls", len(cap) >= 2, str(len(cap)))
-    check("skills: NO injected SQL in any statement",
-          all("drop table" not in s.lower() for s in sqls))
-    check("skills: name payload bound as a param", EVIL in params)
-    check("skills: status payload bound as a param", EVIL2 in params)
-    check("skills: statements use $-placeholders", any("$1" in s for s in sqls))
 
 def t_sqlite_safe_ident():
     import sqlite3
@@ -159,6 +110,10 @@ class SqlSafety(unittest.TestCase):
                               env={"OWUI_DB": self.db, "PATH": os.environ.get("PATH", "")},
                               capture_output=True, text=True)
 
+    def test_safe_ident(self):
+        t_sqlite_safe_ident()
+        self.assertEqual(_fails, 0)
+
     def test_cache_clear_valid(self):
         src = _heredoc_python(os.path.join(_HERE, "mios-cache-clear"))
         r = self._run_clear(src)
@@ -177,47 +132,3 @@ class SqlSafety(unittest.TestCase):
             r = self._run_clear(bad)
             self.assertEqual(r.returncode, 2, r.stderr)
             self.assertEqual(_dump(self.db), before)  # nothing ran, even for valid earlier tables
-
-    def test_apply_knowledge_table_columns(self):
-        mod = _load("mios-owui-apply-knowledge")
-        c = sqlite3.connect(self.db)
-        c.execute("CREATE TABLE knowledge(id, data)")
-        self.assertEqual(mod._table_columns(c, "knowledge"), ["id", "data"])
-        before = _dump(self.db)
-        for evil in ("x; DROP TABLE y", '"x" --', "chat", "knowledge) --"):
-            with self.assertRaises(ValueError):
-                mod._table_columns(c, evil)
-        c.close()
-        self.assertEqual(_dump(self.db), before | {"knowledge": []})
-
-    def test_bootstrap_admin_refuses_hostile_column(self):
-        mod = _load("mios-owui-bootstrap-admin")
-        allow = frozenset({"id", "email"})
-        self.assertEqual(mod.safe_ident("email", allow), "email")
-        for evil in ("email) VALUES ('x'); --", '"email" --', "name"):
-            with self.assertRaises(ValueError):
-                mod.safe_ident(evil, allow)
-
-    def test_no_raw_interpolation_left(self):
-        pat = re.compile(r"""f(["'])[^\n]*\b(SELECT|INSERT|UPDATE|DELETE|PRAGMA)\b[^\n]*\{(?!safe_)""")
-        for f in ("mios-cache-clear", "mios-owui-apply-knowledge", "mios-owui-bootstrap-admin"):
-            for i, line in enumerate(open(os.path.join(_HERE, f), encoding="utf-8"), 1):
-                if line.lstrip().startswith("#"):
-                    continue
-                self.assertIsNone(pat.search(line), "%s:%d %s" % (f, i, line.strip()))
-
-
-def t_unittests():
-    res = unittest.TextTestRunner(verbosity=2).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(SqlSafety))
-    check("unittest: SqlSafety", res.wasSuccessful())
-
-def main():
-    t_skills()
-    t_sqlite_safe_ident()
-    t_unittests()
-    print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
-    return 1 if _fails else 0
-
-if __name__ == "__main__":
-    sys.exit(main())

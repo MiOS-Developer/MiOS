@@ -25,7 +25,6 @@ NEEDED = [
     "usr/share/mios/mios.toml",
     "usr/share/mios/reference/alias-derivation.tsv",
     "usr/libexec/mios/mios_cli.py",
-    "usr/libexec/mios/mios-dotfiles-render",
     "usr/share/mios/portal/icon-512.png",
     "tools/stage-portal.sh",
     "tools/lib/miosd.sh",
