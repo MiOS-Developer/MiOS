@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14472 keys.
+Registry total: 14513 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -106,7 +106,7 @@ Registry total: 14472 keys.
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
 | `network` | 20 | `MIOS_NETWORK_` |
 | `registry` | 6 | `MIOS_REGISTRY_` |
-| `k3s` | 149 | `MIOS_K3S_` |
+| `k3s` | 155 | `MIOS_K3S_` |
 | `management_mesh` | 5 | `MIOS_MANAGEMENT_MESH_` |
 | `power` | 4 | `MIOS_POWER_` |
 | `hardware` | 22 | `MIOS_HARDWARE_` |
@@ -170,7 +170,7 @@ Registry total: 14472 keys.
 | `ide` | 55 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
-| `keybindings` | 574 | `MIOS_KEYBINDINGS_` |
+| `keybindings` | 585 | `MIOS_KEYBINDINGS_` |
 | `browser` | 23 | `MIOS_BROWSER_` |
 | `owui` | 45 | `MIOS_OWUI_` |
 | `recipes` | 90 | `MIOS_RECIPES_` |
@@ -183,7 +183,7 @@ Registry total: 14472 keys.
 | `enhanced_session` | 4 | `MIOS_ENHANCED_SESSION_` |
 | `remote` | 281 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
-| `containers` | 804 | `MIOS_CONTAINERS_` |
+| `containers` | 805 | `MIOS_CONTAINERS_` |
 | `nanokvm` | 54 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
@@ -191,11 +191,11 @@ Registry total: 14472 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1265 | `MIOS_DESKTOP_` |
+| `desktop` | 1272 | `MIOS_DESKTOP_` |
 | `image` | 31 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
-| `deployment` | 61 | `MIOS_DEPLOYMENT_` |
+| `deployment` | 62 | `MIOS_DEPLOYMENT_` |
 | `hwcaps` | 3 | `MIOS_HWCAPS_` |
 | `packages` | 143 | `MIOS_PACKAGES_` |
 | `browser_ai` | 5 | `MIOS_BROWSER_AI_` |
@@ -306,7 +306,7 @@ Registry total: 14472 keys.
 | `presets` | 4 | `MIOS_PRESETS_` |
 | `devcontainer` | 6 | `MIOS_DEVCONTAINER_` |
 | `scripts` | 7 | `MIOS_SCRIPTS_` |
-| `user_units` | 523 | `MIOS_USER_UNITS_` |
+| `user_units` | 538 | `MIOS_USER_UNITS_` |
 | `unit_templates` | 6 | `MIOS_UNIT_TEMPLATES_` |
 
 <!-- END GENERATED: names-registry -->

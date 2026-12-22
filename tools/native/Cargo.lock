@@ -2404,8 +2404,8 @@ version = "0.3.0"
 name = "mios-fanctl"
 version = "0.3.0"
 dependencies = [
- "crossterm 0.28.1",
- "ratatui 0.29.0",
+ "crossterm 0.29.0",
+ "ratatui 0.30.2",
  "serde",
  "serde_json",
  "toml",
@@ -2415,12 +2415,16 @@ dependencies = [
 name = "mios-flatpak"
 version = "0.3.0"
 dependencies = [
+ "mios-resolver",
  "toml",
 ]
 
 [[package]]
 name = "mios-flatpaks"
 version = "0.3.0"
+dependencies = [
+ "mios-resolver",
+]
 
 [[package]]
 name = "mios-gen"
@@ -2429,9 +2433,13 @@ dependencies = [
  "clap",
  "flate2",
  "miette",
+ "mios-ai-config",
+ "mios-bake-plan",
  "mios-inputd",
+ "mios-render-quadlets",
  "mios-resolver",
  "mios-service-core",
+ "mios-template-compile",
  "mios-unit-gen",
  "regex",
  "rustix 1.1.4",
@@ -2482,6 +2490,8 @@ dependencies = [
  "shlex 2.0.1",
  "tempfile",
  "toml",
+ "wayland-client",
+ "wayland-protocols-misc",
 ]
 
 [[package]]
@@ -2502,7 +2512,9 @@ dependencies = [
 name = "mios-launch"
 version = "0.3.0"
 dependencies = [
+ "mios-resolver",
  "mios-service-core",
+ "mios-wallpaperd",
  "serde_json",
  "windows-sys 0.61.2",
 ]
@@ -4834,6 +4846,19 @@ dependencies = [
  "bitflags 2.13.1",
  "wayland-backend",
  "wayland-client",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-misc"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags 2.13.1",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
 ]
 

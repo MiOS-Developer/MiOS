@@ -2,6 +2,7 @@
 Description=MiOS RDP remote display (per-attach wayvnc + RFB bridge on UNIX sockets, fronted by xrdp)
 Documentation=man:wayvnc(1) man:xrdp.ini(5)
 ConditionPathExists=/usr/bin/wayvnc
+ConditionUser=!@system
 StartLimitIntervalSec=120
 StartLimitBurst=30
 

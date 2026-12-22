@@ -432,7 +432,7 @@ else:
        MIOS_TOML="$ROOT/usr/share/mios/mios.toml" \
        MIOS_VENDOR_TOML="$ROOT/usr/share/mios/mios.toml" \
        MIOS_PACKAGES_DIR="$ROOT/usr/share/mios/ai/v1/packages" \
-       python3 "$ROOT/usr/libexec/mios/mios-registry" verify >/dev/null 2>"$ROOT/.pkgreg.err"; then
+       "$ROOT/tools/lib/miosd.sh" mios-registry verify >/dev/null 2>"$ROOT/.pkgreg.err"; then
         rm -f "$ROOT/.pkgreg.err" 2>/dev/null || true
         echo "[98-drift-checks]   package registry in sync with mios.toml SSOT"
     else
@@ -6183,7 +6183,7 @@ check_no_generated_prose_in_resolvers() {
 # --- generated manual chapters in docs match SSOT output verbatim ---
 check_manual_generated() {
     echo "[98-drift-checks] generated manual chapters in docs match SSOT output verbatim"
-    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 usr/libexec/mios/mios-manual             --root "$ROOT" render --check 2>&1)" || { _violations_from "" "$out"; return; }
+    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" bash tools/lib/miosd.sh mios-manual --root "$ROOT" render --check 2>&1)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
@@ -6270,14 +6270,14 @@ check_llms_txt() {
 # --- every pruned comment still lands in a doc ---
 check_comment_landing() {
     echo "[98-drift-checks] every pruned comment still lands in a doc"
-    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 usr/libexec/mios/mios-manual --root "$ROOT" landing --check 2>&1)" || { _violations_from "" "$out"; return; }
+    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" bash tools/lib/miosd.sh mios-manual --root "$ROOT" landing --check 2>&1)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 
 # --- the corpus ledger regenerates verbatim from the tracked tree ---
 check_manual_ledger() {
     echo "[98-drift-checks] the corpus ledger regenerates verbatim from the tracked tree"
-    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" python3 usr/libexec/mios/mios-manual --root "$ROOT" ledger --check 2>&1)" || { _violations_from "" "$out"; return; }
+    local out; out="$(cd "$ROOT" && MIOS_ROOT="$ROOT" bash tools/lib/miosd.sh mios-manual --root "$ROOT" ledger --check 2>&1)" || { _violations_from "" "$out"; return; }
     echo "[98-drift-checks]   $out"
 }
 

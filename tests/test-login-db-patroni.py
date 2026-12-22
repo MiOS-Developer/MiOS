@@ -149,7 +149,7 @@ def files():
     level = next((l for l in db_unit.splitlines() if l.startswith("PodmanArgs=--security-opt=label=level:")), "missing")
     check("the vote runs etcd from [image.sidecars] on the host network, only where `vote` says so",
           f"Image={sidecars['etcd']}\n" in vote_unit and "Network=host\n" in vote_unit
-          and "ExecCondition=/usr/bin/python3 /usr/libexec/mios/db/mios-login-db.py vote\n" in vote_unit
+          and "ExecCondition=/usr/libexec/mios/db/mios-login-db.py vote\n" in vote_unit
           and "Exec=/usr/local/bin/etcd --config-file /login/vote.yml\n" in vote_unit and "User=826\n" in vote_unit, vote_unit)
     check("both containers know the machines' names and share the folder's SELinux level",
           all("Volume=/var/lib/mios/login/hosts:/etc/hosts:ro\n" in u and level + "\n" in u for u in (vote_unit, db_unit)), level)

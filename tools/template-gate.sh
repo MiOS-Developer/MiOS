@@ -95,7 +95,7 @@ stage_scaffold() {
         [ -n "$t" ] || continue
         count=$((count + 1))
         if ! MIOS_DRIFT_CHECK_ROOT="$scratch" MIOS_TEMPLATES_DIR="$ROOT/usr/share/mios/templates" MIOS_MIOSD= \
-            python3 "$ROOT/usr/libexec/mios/mios-new" "$t" "$probe" -o "$scratch/$t/$probe" >/dev/null 2>&1; then
+            "$ROOT/tools/lib/miosd.sh" mios-new "$t" "$probe" -o "$scratch/$t/$probe" >/dev/null 2>&1; then
             echo "[template-gate] FAIL: scaffold of registered type '$t' failed" >&2
             fails=$((fails + 1))
         elif [ -z "$(find "$scratch/$t" -type f -size +0 2>/dev/null | head -1)" ]; then

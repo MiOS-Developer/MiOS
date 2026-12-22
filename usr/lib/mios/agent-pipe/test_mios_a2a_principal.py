@@ -302,6 +302,14 @@ def t_passport_real_roundtrip():
           and env.get("op_hash") == ap._passport_op_hash("tbl", {"x": 1}))
     ok, reason = ap._passport_verify(env, payload_for_hash=("tbl", {"x": 1}))
     check("roundtrip: verify valid signature + matching payload", ok is True and reason == "ok", reason)
+    # A sender names the key to check against: a path must never pick a key outside the directory.
+    outside = tempfile.mkdtemp()
+    os.rename(os.path.join(kd, agent), os.path.join(outside, agent))
+    for name in (os.path.join(outside, agent), os.path.join("..", os.path.basename(outside), agent)):
+        ap._passport_pub_cache.clear()
+        check(f"load_public: the file exists for {name[:3]}", os.path.isfile(os.path.join(kd, name, "public.key")))
+        check("load_public: a path is not an agent name", ap._passport_load_public(name) is None)
+    os.rename(os.path.join(outside, agent), os.path.join(kd, agent))
     okt, rt = ap._passport_verify(env, payload_for_hash=("tbl", {"x": 2}))
     check("roundtrip: tampered payload -> op_hash_mismatch", okt is False and rt == "op_hash_mismatch", rt)
 

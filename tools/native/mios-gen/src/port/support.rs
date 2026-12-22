@@ -22,13 +22,6 @@ pub fn text(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn toml_file(path: &Path) -> Result<toml::Value, String> {
-    text(path)?
-        .parse::<toml::Table>()
-        .map(toml::Value::Table)
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// `a.b.c` in `value`.
 pub fn at<'a>(value: &'a toml::Value, dotted: &str) -> Option<&'a toml::Value> {
     dotted.split('.').try_fold(value, |v, k| v.get(k))

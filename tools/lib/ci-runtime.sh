@@ -137,7 +137,7 @@ PY
             # shellcheck disable=SC2086
             dnf install -y --setopt=install_weak_deps=False $MIOS_PORTAL_VERIFY_PACKAGES
             python3 -c "import PIL, zlib; print(\"Portal verifier:\", PIL.__version__, zlib.ZLIB_RUNTIME_VERSION)"
-            exec python3 ./usr/libexec/mios/mios-portal-tree verify-run --run /run/mios-portal
+            exec ./tools/lib/miosd.sh mios-portal-tree verify-run --run /run/mios-portal
         '
 )
 

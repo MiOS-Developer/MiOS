@@ -1212,7 +1212,7 @@ OPERATOR_CREDENTIAL_PY
 
 # The machine's uid-1000 login takes the chosen name; home, password and files stay.
 claim_login() {
-    python3 "${ROOT}/usr/libexec/mios/user/uid_enforce.py" "${LINUX_USER}" && return 0
+    "${ROOT}/usr/libexec/mios/user/uid_enforce.py" "${LINUX_USER}" && return 0
     log_err "The uid-1000 login could not be named ${LINUX_USER}"
     return 1
 }

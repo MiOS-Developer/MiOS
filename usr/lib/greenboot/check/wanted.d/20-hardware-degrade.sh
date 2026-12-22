@@ -542,12 +542,8 @@ persist_to_postgres() {
     local pg_query_bin=""
     if [[ -x "/usr/libexec/mios/mios-pg-query" ]]; then
         pg_query_bin="/usr/libexec/mios/mios-pg-query"
-    elif [[ -f "/usr/libexec/mios/mios-pg-query" ]] && command -v python3 >/dev/null 2>&1; then
-        pg_query_bin="python3 /usr/libexec/mios/mios-pg-query"
     elif [[ -x "/workspaces/MiOS/usr/libexec/mios/mios-pg-query" ]]; then
         pg_query_bin="/workspaces/MiOS/usr/libexec/mios/mios-pg-query"
-    elif [[ -f "/workspaces/MiOS/usr/libexec/mios/mios-pg-query" ]] && command -v python3 >/dev/null 2>&1; then
-        pg_query_bin="python3 /workspaces/MiOS/usr/libexec/mios/mios-pg-query"
     elif command -v psql >/dev/null 2>&1; then
         pg_query_bin="psql -U postgres -d postgres -c"
     fi

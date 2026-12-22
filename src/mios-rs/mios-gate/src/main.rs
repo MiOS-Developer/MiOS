@@ -38,6 +38,9 @@ mod static_linkage;
 mod stubs;
 mod version_literals;
 
+#[cfg(any(target_os = "linux", windows))]
+mod folded;
+
 use std::process::ExitCode;
 
 /// Exit codes are the gate's contract and predate this binary: 0 clean,
@@ -114,6 +117,10 @@ const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\
                              signature-policy, single-layered-loader, static-linkage, version-literals-ssot\n";
 
 fn main() -> ExitCode {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
+        return code;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(tool) = args.first().and_then(|name| port::tool(name)) {
         // An exit status outside 0..=255 cannot come from a tool here; report it as a failure.

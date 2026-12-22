@@ -63,7 +63,7 @@ def installations(tmp):
                          ("Containerfile", "automation/01-system-files-overlay.sh")):
         check(f"{script} still brings all of usr/", text in (ROOT / script).read_text(), text)
     unit = (ROOT / "usr/share/containers/systemd/mios-pgvector.container").read_text()
-    check("the server's unit makes and uses them", "ExecStartPre=/usr/bin/python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector" in unit and
+    check("the server's unit makes and uses them", "ExecStartPre=/usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector" in unit and
           "hba_file=/run/mios-pgvector/pg_hba.conf" in unit and "ident_file=/run/mios-pgvector/pg_ident.conf" in unit)
     check("no unit has a database password", not re.search(r"POSTGRES\w*_PASSWORD=", "".join(f.read_text() for f in (ROOT / "usr/share/containers/systemd").glob("*.container"))))
     return kinds["image"]

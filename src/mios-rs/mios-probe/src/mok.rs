@@ -283,7 +283,7 @@ fn enroll_ublue(root: &Path, cfg: &Cfg) -> Result<u8, String> {
     Ok(0)
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = PathBuf::from(std::env::var("MIOS_ROOT").unwrap_or_else(|_| "/".into()));
     let usage = "usage: mios-mok gen [KEY_DIR] | enroll [--key DER] | enroll-ublue | status [--key DER]";

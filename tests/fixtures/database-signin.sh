@@ -84,7 +84,7 @@ server() {
 }
 admin() { as mios-pgvector psql -p 8600 -U mios -d mios -v ON_ERROR_STOP=1 -XqAt "$@"; }
 # The settings of this machine, and what mios-pgvector.service does with them at a start or reload.
-settings() { as mios-pgvector bash -c 'printf "[pgvector.signin]\n%s\n" "$1" > /tmp/host.toml; chmod 644 /tmp/host.toml' - "$1"; as mios-pgvector python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector; }
+settings() { as mios-pgvector bash -c 'printf "[pgvector.signin]\n%s\n" "$1" > /tmp/host.toml; chmod 644 /tmp/host.toml' - "$1"; as mios-pgvector /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector; }
 reload() {
     settings "$1"
     if [ "$WITHOUT" = without ]; then as mios-pgvector bash -c 'printf "local all all trust\nhost all all 127.0.0.1/32 trust\n" > /run/mios-pgvector/pg_hba.conf'; fi
@@ -93,7 +93,7 @@ reload() {
 }
 tcp() { local who="$1"; shift; as "$who" env PGPASSWORD=mios psql -h 127.0.0.1 -p 8600 -U mios -d mios -w -v ON_ERROR_STOP=1 -XqAt "$@"; }
 socket() { local who="$1" role="$2"; shift 2; as "$who" psql -h /run/mios-pgvector/socket -p 8600 -U "$role" -d mios -w -v ON_ERROR_STOP=1 -XqAt "$@"; }
-query() { local who="$1"; shift; as "$who" python3 /usr/libexec/mios/mios-pg-query "$@"; }
+query() { local who="$1"; shift; as "$who" /usr/libexec/mios/mios-pg-query "$@"; }
 
 echo "== Today: a database that already exists, with a person in it"
 server postgres -c port=8600 -c listen_addresses=127.0.0.1
@@ -135,7 +135,7 @@ works "also with mios-db" as root /usr/libexec/mios/mios-db --pg 'SELECT count(*
 echo "== Every program can do its own work, and nothing else"
 may() { local role="$1" who="$2"; shift 2; as mios-pgvector bash -c 'echo "$1 * $2" > /run/mios-pgvector/logins' - "$who" "$role"; as "$who" "$@"; }
 cannot() { refused "$1 cannot $2" socket "$3" "$1" -c "$4"; }
-works "mios_agents: remembers" may mios_agents mios-ai bash -c 'echo "{\"sql\": \"INSERT INTO agent_memory (mem_key, scope, fact) VALUES (\$1, \$2, \$3)\", \"params\": [\"k\", \"global\", \"f\"]}" | python3 /usr/libexec/mios/mios-pg-query --exec-json'
+works "mios_agents: remembers" may mios_agents mios-ai bash -c 'echo "{\"sql\": \"INSERT INTO agent_memory (mem_key, scope, fact) VALUES (\$1, \$2, \$3)\", \"params\": [\"k\", \"global\", \"f\"]}" | /usr/libexec/mios/mios-pg-query --exec-json'
 works "mios_agent_pipe: its own database code" may mios_agent_pipe mios-ai python3 -c '
 import asyncio, sys, traceback
 sys.path.insert(0, "/usr/lib/mios/agent-pipe")
@@ -154,12 +154,12 @@ sys.path.insert(0, "/usr/lib/mios")
 import mios_db_config
 assert isinstance(mios_db_config.load_db_config(), dict) and mios_db_config._LOAD_DB_CONFIG_CACHE is not None'
 works "mios_backup: the whole database, as in the backup service" may mios_backup root bash -c 'python3 /usr/lib/mios/mios_db_login.py pg_dump --no-password | grep "^k1"'
-works "mios_optimize: the real program" may mios_optimize root python3 /usr/libexec/mios/db/mios-pgvector-optimize.py
-works "mios_account_sync: reads the people" may mios_account_sync root python3 /usr/libexec/mios/mios-pg-query "SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]') FROM account a"
-works "mios_sys_env: the real program" may mios_sys_env root python3 /usr/libexec/mios/mios-sys-env refresh
-works "mios_passport: the list of keys" may mios_passport root python3 /usr/libexec/mios/mios-passport list
-works "mios_operator: the name on the dashboard" may mios_operator "$OPERATOR" python3 /usr/libexec/mios/mios-pg-query "SELECT name FROM account WHERE kind = 'user' ORDER BY id LIMIT 1"
-as mios-pgvector python3 /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector
+works "mios_optimize: the real program" may mios_optimize root /usr/libexec/mios/db/mios-pgvector-optimize.py
+works "mios_account_sync: reads the people" may mios_account_sync root /usr/libexec/mios/mios-pg-query "SELECT coalesce(jsonb_agg(to_jsonb(a)), '[]') FROM account a"
+works "mios_sys_env: the real program" may mios_sys_env root /usr/libexec/mios/mios-sys-env refresh
+works "mios_passport: the list of keys" may mios_passport root /usr/libexec/mios/mios-passport list
+works "mios_operator: the name on the dashboard" may mios_operator "$OPERATOR" /usr/libexec/mios/mios-pg-query "SELECT name FROM account WHERE kind = 'user' ORDER BY id LIMIT 1"
+as mios-pgvector /usr/libexec/mios/db/mios-db-signin.py /run/mios-pgvector
 cannot mios_agents "read a password hash" mios-ai "SELECT password_hash FROM account"
 cannot mios_agents "make anyone an administrator" mios-ai "UPDATE account SET is_admin = true"
 cannot mios_agent_pipe "make anyone an administrator" mios-ai "UPDATE account SET is_admin = true"

@@ -610,7 +610,7 @@ pub fn login_step(
             .create(dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?,
     }
-    if crate::generate_typed_key(identity, key_type, comment, TOOL_TIMEOUT, true)? {
+    if super::generate_typed_key(identity, key_type, comment, TOOL_TIMEOUT, true)? {
         report.push(format!(
             "created the mesh SSH identity {}",
             identity.display()
