@@ -33,6 +33,12 @@ foreach ($var in @('$script:_MiosTomlCache', '$DevDistro')) {
     if ($st.Count -ne 1) { throw "$canonical has no single top-level $var assignment; nothing was changed." }
     $lifted += $st[0].Extent.Text
 }
+# The mios.toml reader build-mios.ps1 imports: the lifted steps read their values through it, and the worker carries it.
+$tomlModule = Join-Path (Split-Path -Parent $canonical) 'automation\lib\MiOS.Toml.psm1'
+if (-not (Test-Path -LiteralPath $tomlModule -PathType Leaf)) { throw "$tomlModule is missing; nothing was changed." }
+Import-Module $tomlModule -Force -DisableNameChecking -ErrorAction Stop
+Set-MiosTomlLayerProvider { Resolve-MiosTomlLayers }
+$script:MiosTomlSource = [IO.File]::ReadAllText($tomlModule)
 # build-mios.ps1 runs without StrictMode, so its statements and steps do here too. Its worker is compiled from the
 # same text that was parsed here, and this token's elevation is the one Phase 4 branches on.
 Set-StrictMode -Off
