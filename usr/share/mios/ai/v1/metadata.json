@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5785,
-  "total_metadata_entries": 4395,
-  "total_hints": 4389,
-  "total_functions_indexed": 3567,
-  "total_related_links": 9755,
+  "total_files_scanned": 5812,
+  "total_metadata_entries": 4420,
+  "total_hints": 4414,
+  "total_functions_indexed": 3596,
+  "total_related_links": 9873,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -8216,6 +8216,39 @@
       "has_shebang": true
     },
     {
+      "path": "tests/fixtures/pam/pam-converse.c",
+      "hint": "Test harness: one PAM sign-in against a throwaway PAM folder (pam_start_confdir), unprivileged. It answers the",
+      "related": [
+        "tests/test-sign-in-pam.py",
+        "tests/fixtures/pam/pam_mios_test_unix.c"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/fixtures/pam/pam_mios_test_key.c",
+      "hint": "Test stand-in for a FIDO2 key that is plugged in and touched: succeeds while the file touched=<path> exists,",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "tests/fixtures/pam/pam_mios_test_unix.c",
+      "hint": "Test stand-in for pam_unix against a fake user database (db=<file> of \"user:password\" lines), so PAM",
+      "related": [
+        "tests/test-sign-in-pam.py",
+        "tests/fixtures/pam/pam-converse.c"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "tests/fixtures/shell-appmenu/menu_app.py",
       "hint": "GTK 3 fixture application for tests/test-shell-appmenu-live.py: a GtkApplication that exports a real menubar",
       "related": [
@@ -11022,6 +11055,22 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-ide-ssh.py",
+      "hint": "ssh into the IDE container ([ide.ssh], off by default): the SSOT keys and their off defaults, the loopback user socket and its per-connection service, the sshd command line (keys only, no password, no PAM, nothing from /etc/ssh), a real key login through that command line run unprivileged over a pipe (the way the socket hands a connection to sshd -i), and the podman exec into the running IDE container. Runs as an ordinary user; starts no listener.",
+      "related": [
+        "/usr/libexec/mios/mios-ide-ssh",
+        "/usr/lib/systemd/user/mios-ide-ssh.socket",
+        "/usr/lib/systemd/user/mios-ide-ssh@.service",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [
+        "IdeSsh"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-igpu-rpc-rust-e2e.py",
       "hint": "Comprehensive 4-tier E2E test suite for MiOS iGPU Inference Lane, RPC Compute Fabric, and Rust Hardcode-Lint Consolidation (task_191, task_192, task_3454).",
       "related": [
@@ -12188,6 +12237,19 @@
         "tools/native/mios-inputd/src/main.rs",
         "tools/native/mios-gen/src/global_bindings.rs",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-mios-wsl-sshd-ports.py",
+      "hint": "Tests for usr/libexec/mios/mios-wsl-sshd-ports and the sshd.service drop-in that runs it: off by default ([remote.transports.ssh].wsl_mirrored_drop_admin); switched on, under WSL mirrored networking the guest's sshd drops [ports].ssh from its configured ports and keeps the rest, podman's machine port too (the Windows host's admin sshd holds [ports].ssh on the shared ports); NAT guests, Blades and bare metal keep their configured ports; a failing helper never stops sshd. Fake systemd-detect-virt, wslinfo, sshd -T and mios-toml-get only.",
+      "related": [
+        "usr/libexec/mios/mios-wsl-sshd-ports",
+        "usr/share/mios/mios.toml [remote.transports.ssh] [units.\"sshd.service.d/10-mios-wsl2.conf\"]",
+        "usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf"
       ],
       "functions": [],
       "doc": null,
@@ -14092,6 +14154,22 @@
       "related": [
         "usr/lib/mios/agent-pipe/mios_shm_kv.py",
         "tests/test-shm-kv.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-sign-in-pam.py",
+      "hint": "PAM conversation tests of ADR-0033 D2/D3, unprivileged: the stacks `mios-credential sign-in render` builds are loaded from a throwaway PAM folder (pam_start_confdir) with a fake user database, the real pam_google_authenticator/pam_u2f when their files are given, pam_mios_approve.so built from source and a fake Portal on a unix socket. Every method and mode, wrong and empty codes, timeouts, a database that does not answer, a forged socket. Never a live /etc/pam.d, never root.",
+      "related": [
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "tests/fixtures/pam/pam-converse.c",
+        "tests/fixtures/pam/pam_mios_test_unix.c",
+        "tests/fixtures/pam/pam_mios_test_key.c",
+        "usr/lib/pam.d/mios-second-factor"
       ],
       "functions": [],
       "doc": null,
@@ -26310,6 +26388,35 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+      "hint": "ADR-0033 D2/D3 in the Portal: approval requests of sign-ins (opened by pam_mios_approve.so or the Portal's own second step, shown on the person's unlocked MiOS desktops by ApprovalPrompt.qml, answered with one of three numbers), connection notices, and the TOTP code check and enrolment page. Everything is a confirmed save in portal_code of the login database; no answer is a no. With [security.sign_in].mode = \"off\" (the vendor default) the PAM and desktop routes refuse and the Portal asks the password alone.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/devices.py",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/share/mios/quickshell/ApprovalPrompt.qml",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/share/mios/mios.toml [security.sign_in]",
+        "usr/lib/systemd/system/mios-sign-in.socket",
+        "tests/test-sign-in-approvals.py"
+      ],
+      "functions": [
+        "sign_in_settings",
+        "open_request",
+        "answer_of",
+        "connected",
+        "totp_ok",
+        "pending",
+        "answer",
+        "password",
+        "second_factor_page"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
       "hint": "Extracted module for auth.py.",
       "related": [],
@@ -31512,6 +31619,32 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/mios_sign_in.py",
+      "hint": "ADR-0033 D2: the second factor of every MiOS sign-in, built from [security.sign_in]. It checks the settings, renders the PAM substack mios-second-factor and switches the listed services' stacks to it (reversibly), and renders the root-only TOTP files PAM reads from the store the Portal keeps. system-auth, password-auth, sudo and sshd are never touched.",
+      "related": [
+        "usr/share/mios/mios.toml [security.sign_in]",
+        "usr/libexec/mios/mios-credential (sign-in)",
+        "usr/lib/pam.d/mios-second-factor",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "tests/test-sign-in-pam.py",
+        "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md"
+      ],
+      "functions": [
+        "settings",
+        "substack",
+        "switch_service",
+        "totp_file",
+        "render",
+        "own_logins",
+        "cli",
+        "SignInError"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/mios_theme_bridge.py",
       "hint": "bridge.* tokens for mios-dotfiles-render (registry surfaces theme-bridge-json, theme-bridge-css); the geometry is the",
       "related": [
@@ -31658,6 +31791,19 @@
         "tokens",
         "snapshot"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/pam/pam_mios_approve.c",
+      "hint": "PAM module of ADR-0033 D3: after the password, it asks the local Portal (over its root-only unix socket) to",
+      "related": [
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/pam.d/mios-second-factor",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
@@ -33929,6 +34075,19 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-keys.service",
+      "hint": "The trusted USB key watch: locks every screen when the last key leaves, powers off after the grace time, runs the 48-hour mesh rule. Preset-disabled and [security.keys].mode = \"off\" by default.",
+      "related": [
+        "/usr/libexec/mios/mios-keys",
+        "/etc/usbguard/IPCAccessControl.d/:mios-keys",
+        "usr/share/mios/quickshell/KeyWarning.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-kvmfr-load.service",
       "hint": "Systemd unit to load the kvmfr kernel module and configure permissions for /dev/kvmfr0, enabling shared memory support for Looking Glass guest display.",
       "related": [
@@ -34836,6 +34995,46 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/systemd/system/mios-sign-in-helper.socket",
+      "hint": "ADR-0033: the root helper's socket for sign-ins that run as the person (hyprlock, wayvnc). Everybody may connect; mios-sign-in-helper answers each caller only for its own account and only with its right password. The folder is root's, so nobody else can put a socket there. Disabled by default.",
+      "related": [
+        "usr/libexec/mios/mios-sign-in-helper",
+        "usr/lib/systemd/system/mios-sign-in-helper@.service",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/mios_sign_in.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sign-in-helper@.service",
+      "hint": "ADR-0033: one answer of the sign-in helper per connection (Accept=yes): a code or an approval for the caller's own account. Root, because PAM's code file and the Portal's socket are root's alone; it writes only its own state folder.",
+      "related": [
+        "usr/libexec/mios/mios-sign-in-helper",
+        "usr/lib/systemd/system/mios-sign-in-helper.socket"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/system/mios-sign-in.socket",
+      "hint": "ADR-0033 D3: the Portal's root-only socket. pam_mios_approve.so (PAM stacks of greetd, login, cockpit, mios-rdp, mios-remote-login) opens approval requests here and `mios-credential apply second_factor` asks the Portal to copy the code apps; only root can connect, and the module refuses a socket or folder anyone else could have made. Disabled by default; mios-agent-pipe.service takes it at its next start once enabled.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/systemd/system/mios-agent-pipe.service"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/systemd/system/mios-sigpolicy-firstboot.service",
       "hint": "First-boot signature-policy enforcement unit (oneshot, sentinel-guarded, degrade-open). Runs mios-sigpolicy-firstboot once; the script no-ops unless [security.sigstore] requests on-disk enforcement.",
       "related": [],
@@ -35602,7 +35801,7 @@
     },
     {
       "path": "usr/lib/systemd/system/sshd.service.d/10-mios-wsl2.conf",
-      "hint": "Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality.",
+      "hint": "Configures sshd.service to only start if not in a WSL environment or if a podman-specific SSH config exists, preventing port 22 collisions with Windows host services while ensuring podman-machine functionality. Under WSL mirrored networking with [remote.transports.ssh].wsl_mirrored_drop_admin (off by default), mios-wsl-sshd-ports drops [ports].ssh from the ports of sshd (it keeps [ports].ssh_wsl and the podman machine port), since the Windows admin sshd holds [ports].ssh; otherwise it adds nothing.",
       "related": [],
       "functions": [],
       "doc": null,
@@ -36085,6 +36284,32 @@
       "path": "usr/lib/systemd/user/mios-head-feed.service",
       "hint": "Runs `miosd head-feed serve`, which nudges the MiOS AI workspace head when it idles at an empty prompt ([mcp.tmux.workspace.feed]).",
       "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-ide-ssh.socket",
+      "hint": "Where an editor app reaches the IDE container over ssh ([ide.ssh], off by default): loopback at [ports].ide_ssh, published on the tailnet only by [tailscale.serve.routes.ide_ssh]. Every connection starts mios-ide-ssh@.service, which runs sshd in inetd mode inside the IDE container as the operator.",
+      "related": [
+        "/usr/libexec/mios/mios-ide-ssh",
+        "/usr/lib/systemd/user/mios-ide-ssh@.service",
+        "/usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/systemd/user/mios-ide-ssh@.service",
+      "hint": "One ssh connection to the IDE container ([ide.ssh]): mios-ide-ssh serve runs sshd in inetd mode inside the running mios-ide container on this connection, as the operator, keys only.",
+      "related": [
+        "/usr/libexec/mios/mios-ide-ssh",
+        "/usr/lib/systemd/user/mios-ide-ssh.socket",
+        "/usr/share/mios/mios.toml"
+      ],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -39778,6 +40003,19 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-disk-encrypt",
+      "hint": "In-place LUKS2 encryption, run by hand only: read-only plan per disk, backup-check, and apply for one disk at a time after the owner's yes and a fresh verified backup. apply is refused unless [security.luks].in_place_apply = true (off by default); no unit runs this tool.",
+      "related": [
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/share/mios/mios.toml [security.luks]",
+        "usr/libexec/mios/test_mios_disk_encrypt.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-doc-distill",
       "hint": "Day-N+1 runner -- distils source comments into the manual and re-renders every derived section, refusing to touch a read-only tree so a booted immutable host no-ops instead of failing.",
       "related": [
@@ -40670,6 +40908,27 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-ide-ssh",
+      "hint": "ssh into the IDE container ([ide.ssh], off by default: [ide.ssh].enabled and the user socket): one connection of the operator's mios-ide-ssh.socket (stdin and stdout are the socket) becomes sshd in inetd mode inside the running mios-ide container, as the operator through `podman exec -i`, keys only (the keys of the operator's ~/.ssh/authorized_keys on the host, copied at each connection), no password, no PAM, no root. The container's own host key is made once in [ide.ssh].state_dir. `args` prints the sshd command line without starting anything.",
+      "related": [
+        "/usr/share/mios/mios.toml",
+        "/usr/lib/systemd/user/mios-ide-ssh.socket",
+        "/usr/lib/systemd/user/mios-ide-ssh@.service",
+        "/usr/share/containers/systemd/users/mios-ide.container",
+        "/tests/test-ide-ssh.py"
+      ],
+      "functions": [
+        "settings",
+        "sshd_argv",
+        "prepare",
+        "serve",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-ingest",
       "hint": "Python script for offline ingestion of local files (md, txt, rst, org) into the Postgres+pgvector knowledge table via parameterized mios-pg-query (extended-protocol bound params), utilizing mios-summarize to generate tiered L0/L1 metadata for the viking:// vault.",
       "related": [
@@ -40816,6 +41075,23 @@
       "functions": [
         "_mios_toml_value"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-keys",
+      "hint": "Trusted USB keys (ADR-0033 D4-D9): enrol, the key watch service (lock on removal, power off after grace, 48-hour mesh rule from signed records), status, cancel, records. Off by default ([security.keys].mode, preset-disabled unit); a failing guard does nothing.",
+      "related": [
+        "usr/share/mios/mios.toml [security.keys] [security.keys.fido2]",
+        "/etc/mios/keys/usb-rules.toml",
+        "usr/lib/systemd/system/mios-keys.service",
+        "etc/usbguard/IPCAccessControl.d/:mios-keys",
+        "usr/share/mios/quickshell/KeyWarning.qml",
+        "usr/libexec/mios/mios-usbguard",
+        "usr/libexec/mios/test_mios_keys.py"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -42288,6 +42564,29 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/mios-sign-in-helper",
+      "hint": "ADR-0033 D2/D3, the owner's choice of 5 December 04:50: the small root helper for sign-ins that run as the person (hyprlock, wayvnc). pam_mios_approve.so asks it on mios-sign-in-helper.socket; it answers only for the caller's own account (the kernel says which), only with that account's right password, checks a code against PAM's root-only code file, and relays approvals to the Portal's root-only socket. One connection, one answer; systemd starts it per connection.",
+      "related": [
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/systemd/system/mios-sign-in-helper.socket",
+        "usr/lib/systemd/system/mios-sign-in-helper@.service",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "tests/test-sign-in-helper.py"
+      ],
+      "functions": [
+        "answer",
+        "check_code",
+        "password_ok",
+        "relay",
+        "serve",
+        "main"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/mios-sigpolicy-firstboot",
       "hint": "First-boot signature-policy enforcement bootstrap. When [security.sigstore] opts in (policy_mode = sigstoreSigned or enforce_on_disk = true) run the one-time `bootc switch --enforce-container-sigpolicy` on the booted image so the on-disk policy.json gates `bootc upgrade`. Disabled = clean no-op; every failure degrades open (exit 0, sentinel NOT written).",
       "related": [
@@ -43274,6 +43573,19 @@
       ],
       "functions": [],
       "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-wsl-sshd-ports",
+      "hint": "Writes the sshd port arguments of a WSL guest before sshd starts (sshd.service ExecStartPre). Off unless [remote.transports.ssh].wsl_mirrored_drop_admin is true. Then, under WSL mirrored networking the guest shares the Windows host's addresses and ports, and the Windows host's own admin sshd holds [ports].ssh, so the guest's sshd listens on every port of its configuration but [ports].ssh, and always on [ports].ssh_wsl (\"-p\" per port, which makes sshd ignore the Port lines; the list comes from `sshd -T`, so podman's machine port stays; without that list sshd keeps its configured ports). Everywhere else (NAT guests, Blades, bare metal) the file is empty and sshd keeps its configured ports.",
+      "related": [
+        "usr/share/mios/mios.toml [ports].ssh [ports].ssh_wsl [remote.transports.ssh].wsl_mirrored_drop_admin [units.\"sshd.service.d/10-mios-wsl2.conf\"]",
+        "automation/46-sshd-port.sh",
+        "tests/test-mios-wsl-sshd-ports.py"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/manual/windows.md",
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -44525,6 +44837,18 @@
       "has_shebang": true
     },
     {
+      "path": "usr/libexec/mios/test_mios_disk_encrypt.py",
+      "hint": "Tests of mios-disk-encrypt plan/apply/backup-check and its off-by-default apply gate ([security.luks].in_place_apply). Unprivileged, fake programs and a pseudo-terminal, no loop devices.",
+      "related": [
+        "usr/libexec/mios/mios-disk-encrypt",
+        "usr/share/mios/mios.toml [security.luks]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "usr/libexec/mios/test_mios_find_ranker.py",
       "hint": "Unit-proves the mios-find launch-disambiguation ranker reads its",
       "related": [
@@ -44629,6 +44953,21 @@
         "TestCli",
         "TestCopiedTree"
       ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/test_mios_keys.py",
+      "hint": "Tests of mios-keys (ADR-0033 D4-D9): every D6 case with jumping clocks, cancel, postpone, partition, peer reboot, forged records, crash, broken settings, X570. Unprivileged, fakes only.",
+      "related": [
+        "usr/libexec/mios/mios-keys",
+        "usr/share/mios/mios.toml [security.keys]",
+        "etc/usbguard/rules.conf",
+        "etc/usbguard/IPCAccessControl.d/:mios-keys",
+        "usr/lib/systemd/system/mios-keys.service"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
@@ -46606,6 +46945,40 @@
         "automation/lib/common.sh",
         "usr/share/mios/mios.toml",
         "usr/share/doc/mios/adr/0021-native-tier-consolidation.md"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/doc/mios/adr/0033-one-password-second-factor-and-trusted-keys.md",
+      "hint": "ADR-0033 (accepted; on main only the second factor of task auth, shipped off by [security.sign_in].mode = \"off\"): one password for every MiOS sign-in on every machine, always with a second factor (FIDO2 key, TOTP code, or an approval prompt on the owner's other screens); two trusted USB keys whose removal locks the screen and shuts the machine down after a grace time; a 48-hour mesh rule that shuts every Blade/Node down with locked disks; FIDO2 disk unlock, recovery codes shown once, and an in-place encryption tool that only plans and asks. Above all: how nobody, the owner included, is locked out by a bug. Read it before touching PAM, the Portal sign-in, USBGuard key rules, LUKS keyslots or anything that shuts a machine down.",
+      "related": [
+        "usr/lib/pam.d/",
+        "etc/pam.d/greetd",
+        "usr/lib/ssh/sshd_config.d/50-mios-hardened.conf",
+        "usr/lib/mios/agent-pipe/mios_pipe/auth.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/devices.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/shared_login.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "usr/lib/mios/mios_sign_in.py",
+        "usr/lib/mios/pam/pam_mios_approve.c",
+        "usr/share/mios/quickshell/ApprovalPrompt.qml",
+        "usr/libexec/mios/mios-sign-in-helper",
+        "usr/libexec/mios/db/mios-login-db.py",
+        "usr/libexec/mios/mios-credential",
+        "usr/lib/mios/mios_credentials.py",
+        "usr/libexec/mios/mios-usbguard",
+        "etc/usbguard/rules.conf",
+        "usr/lib/usbguard/usbguard-daemon.conf",
+        "usr/libexec/mios/mios-luks-enroll",
+        "usr/libexec/mios/sec/mios-luks-rotate",
+        "usr/libexec/mios/sec/fido2_enroll.py",
+        "usr/libexec/mios/sec/fido2_manager.py",
+        "usr/share/mios/quickshell/PolkitPrompt.qml",
+        "etc/xdg/hypr/hypridle.conf",
+        "usr/share/mios/mios.toml [identity] [auth] [shared_login] [security.sign_in] [security.credential_apply] [security.operator_tier] [security.usb_approvals] [security.disk_encryption] [security.luks] [security.luks_rotate] [storage.backup]"
       ],
       "functions": [],
       "doc": null,
@@ -54222,6 +54595,21 @@
       "has_shebang": false
     },
     {
+      "path": "usr/share/mios/quickshell/ApprovalPrompt.qml",
+      "hint": "ADR-0033 D3: the MiOS dialog that asks the person at this unlocked desktop whether a sign-in somewhere else may go",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
+        "usr/share/mios/quickshell/PolkitPrompt.qml",
+        "usr/share/mios/quickshell/SecretPrompt.qml",
+        "usr/share/mios/quickshell/Config.qml",
+        "usr/share/mios/mios.toml [security.sign_in]"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/share/mios/quickshell/Config.qml",
       "hint": "MiOS shell surfaces share one app drawer and follow compositor output hotplug.",
       "related": [],
@@ -54374,6 +54762,19 @@
         "usr/share/mios/quickshell/Glass.qml",
         "usr/share/mios/quickshell/Theme.qml",
         "usr/share/mios/mios.toml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/KeyWarning.qml",
+      "hint": "Trusted-key countdown under the top bar (ADR-0033 D5-D7): removal power-off with Cancel, the 48-hour rule with",
+      "related": [
+        "usr/libexec/mios/mios-keys",
+        "usr/lib/systemd/system/mios-keys.service",
+        "usr/share/mios/quickshell/Config.qml"
       ],
       "functions": [],
       "doc": null,
