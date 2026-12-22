@@ -1,6 +1,6 @@
 // AI-hint: Every Exec line in a shipped systemd unit that points into /usr/libexec/mios names an executable the tree has or the build compiles.
 // AI-related: src/mios-rs/mios-gate/src/port/mod.rs, src/mios-rs/mios-gate/src/port/support.rs, usr/share/mios/mios.toml, usr/lib/systemd/system
-use super::support::{at, ssot, text_lossy, under, Check, Ctx};
+use super::support::{at, linked_to_miosd, ssot, text_lossy, under, Check, Ctx};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
@@ -61,6 +61,7 @@ fn scan(root: &Path, built: &BTreeSet<&str>) -> Result<(usize, Vec<String>), Str
             let file = target.trim_start_matches('/');
             let at = format!("{rel}:{} {directive}={target}", index + 1);
             match root.join(file).metadata() {
+                Err(_) if linked_to_miosd(root, &root.join(file)) => {}
                 Err(_) => bad.push(format!(
                     "{at} dangling (no {file} and not in [unit_projection].built_libexec)"
                 )),

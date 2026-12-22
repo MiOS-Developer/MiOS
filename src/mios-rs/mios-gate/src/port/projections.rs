@@ -1,6 +1,7 @@
 // AI-hint: Law 8 projection registry check: every registered generator and gate function exists, and each row's rendered output passes the validator its consumer runs.
 // AI-related: usr/share/mios/mios.toml, automation/98-drift-checks.sh
-use super::support::{at, repr, repr_list, repr_str, ssot, strings, text, under, Check, Ctx, SSOT};
+use super::support::{at, repr, repr_list, repr_str, ssot, strings, text, tool_present, under};
+use super::support::{Check, Ctx, SSOT};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
@@ -37,7 +38,7 @@ fn projection_registry(ctx: &Ctx) -> Check {
     let mut findings = Vec::new();
     for row in rows {
         let (generator, check) = (field(row, "generator"), field(row, "check"));
-        if !generator.is_empty() && !root.join(&generator).exists() {
+        if !generator.is_empty() && !tool_present(root, &root.join(&generator)) {
             findings.push(format!(
                 "Projection generator '{generator}' missing from disk"
             ));

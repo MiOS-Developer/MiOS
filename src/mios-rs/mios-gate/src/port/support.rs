@@ -196,6 +196,32 @@ pub fn tracked_modes(root: &Path) -> Result<BTreeMap<String, String>, String> {
     Ok(modes)
 }
 
+/// Whether `path` is a tool: a file of its own, or a link to miosd under a name that mios-runtime
+/// answers to. The link dangles in a checkout, where miosd is not installed.
+pub fn tool_present(root: &Path, path: &Path) -> bool {
+    path.exists() || linked_to_miosd(root, path)
+}
+
+pub fn linked_to_miosd(root: &Path, path: &Path) -> bool {
+    let to_miosd = std::fs::read_link(path).is_ok_and(|to| to.ends_with("bin/miosd"));
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Ok(row) = regex::Regex::new(&format!(
+        r#"(?:\(\s*|NAME: &str = )"{}"\s*[,;]"#,
+        regex::escape(name)
+    )) else {
+        return false;
+    };
+    let tools = root.join("src/mios-rs/mios-runtime/src/port");
+    to_miosd
+        && std::fs::read_dir(tools).is_ok_and(|entries| {
+            entries.flatten().any(|e| {
+                std::fs::read_to_string(e.path()).is_ok_and(|source| row.is_match(&source))
+            })
+        })
+}
+
 /// Whether a check's subject is there: Ok(false) when this tree never had it (skip), an error when
 /// it is tracked but gone from the worktree.
 pub fn present(root: &Path, path: &Path) -> Result<bool, String> {
@@ -400,6 +426,31 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         assert!(tracked_modes(tmp.path()).is_err());
         assert_eq!(present(tmp.path(), &tmp.path().join("gone")), Ok(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_counts_only_for_a_name_miosd_answers_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, port) = (
+            tmp.path().join("usr/libexec/mios"),
+            tmp.path().join("src/mios-rs/mios-runtime/src/port"),
+        );
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&port).unwrap();
+        std::fs::write(port.join("a.rs"), "&[(\"known\", main)]").unwrap();
+        std::fs::write(port.join("b.rs"), "const NAME: &str = \"named\";").unwrap();
+        let there = |name: &str, to: &str| {
+            let link = bin.join(name);
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            tool_present(tmp.path(), &link)
+        };
+        assert!(there("known", "../../bin/miosd"));
+        assert!(there("named", "../../bin/miosd"));
+        assert!(!there("unknown", "../../bin/miosd"));
+        std::fs::remove_file(bin.join("known")).unwrap();
+        assert!(!there("known", "../../bin/other"));
+        assert!(!tool_present(tmp.path(), &bin.join("absent")));
     }
 
     #[test]

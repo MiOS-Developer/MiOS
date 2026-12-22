@@ -1,7 +1,7 @@
 // AI-hint: Checks of the verb and agent tables in mios.toml: backend scripts exist and do something, agents are fully declared, the committed verb catalog is current, and the smoke manifest names only real things.
 // AI-related: src/mios-rs/mios-gate/src/port/support.rs, usr/share/mios/mios.toml, usr/share/mios/ai/v1/tools.generated.json, usr/lib/mios/agent-pipe/mios_pipe/lifecycle/manifest.py
 use super::support::{at, present, repr, repr_list, repr_str, ssot, strings, toml_file, under};
-use super::support::{Check, Ctx, SSOT};
+use super::support::{tool_present, Check, Ctx, SSOT};
 use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -511,7 +511,9 @@ impl Smoke<'_> {
                 continue;
             };
             for item in items {
-                if FILE_KINDS.contains(&kind.as_str()) && !self.root.join(item).exists() {
+                if FILE_KINDS.contains(&kind.as_str())
+                    && !tool_present(self.root, &self.root.join(item))
+                {
                     self.missing.push(item.to_owned());
                 } else if kind == "manpages" && !self.manpages.contains(item) {
                     self.missing
