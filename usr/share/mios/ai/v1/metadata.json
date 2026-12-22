@@ -3,7 +3,7 @@
   "total_files_scanned": 5785,
   "total_metadata_entries": 4395,
   "total_hints": 4389,
-  "total_functions_indexed": 3566,
+  "total_functions_indexed": 3567,
   "total_related_links": 9755,
   "entries": [
     {
@@ -9901,6 +9901,7 @@
         "SteamNotifications",
         "SessionServices",
         "OnScreenKeyboard",
+        "KeyboardKeys",
         "LockScreen",
         "LockingOnRequest",
         "Launchers",

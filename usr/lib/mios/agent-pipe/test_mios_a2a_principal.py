@@ -321,6 +321,44 @@ def t_passport_real_roundtrip():
     okt, rt = ap._passport_verify(env, payload_for_hash=("tbl", {"x": 2}))
     check("roundtrip: tampered payload -> op_hash_mismatch", okt is False and rt == "op_hash_mismatch", rt)
 
+def t_passport_rotation_takes_effect():
+    """A rotated key must stop verifying, and this service must sign with its new one, without a restart."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+    except Exception:  # noqa: BLE001 -- crypto lib optional on the build host
+        check("rotation: cryptography unavailable -> skipped", True)
+        return
+    kd, agent = _empty_keydir(), "testagent"
+    os.makedirs(os.path.join(kd, agent), exist_ok=True)
+
+    def provision():
+        # The same replace-by-rename that mios-passport does.
+        priv = Ed25519PrivateKey.generate()
+        for name, data in (
+                ("private.key", priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                   serialization.NoEncryption())),
+                ("public.key", priv.public_key().public_bytes(serialization.Encoding.PEM,
+                                                              serialization.PublicFormat.SubjectPublicKeyInfo))):
+            path = os.path.join(kd, agent, name)
+            with open(path + ".new", "wb") as fh:
+                fh.write(data)
+            os.replace(path + ".new", path)
+
+    ap.configure(passport_enable=True, passport_algo="ed25519", passport_key_dir=kd, passport_agent_name=agent)
+    check("rotation: no key yet -> unsigned", ap._passport_sign("tbl", {"x": 1}) is None)
+    provision()
+    old = ap._passport_sign("tbl", {"x": 1})
+    check("rotation: a key provisioned later is used", ap._passport_verify(old, ("tbl", {"x": 1})) == (True, "ok"))
+    provision()
+    check("rotation: the old key stops verifying",
+          ap._passport_verify(old, ("tbl", {"x": 1})) == (False, "invalid_signature"))
+    new = ap._passport_sign("tbl", {"x": 1})
+    check("rotation: signs with the new key", ap._passport_verify(new, ("tbl", {"x": 1})) == (True, "ok"))
+    os.unlink(os.path.join(kd, agent, "public.key"))
+    check("rotation: a deleted key verifies nothing",
+          ap._passport_verify(new, ("tbl", {"x": 1})) == (False, "no_public_key:testagent"))
+
 def main():
     t_text_digest()
     t_build_claims()
@@ -341,6 +379,7 @@ def main():
     t_passport_load_public_missing()
     t_passport_verify_branches()
     t_passport_real_roundtrip()
+    t_passport_rotation_takes_effect()
     print(f"\n{'ok' if _fails == 0 else str(_fails) + ' FAILED'}")
     return 1 if _fails else 0
 
