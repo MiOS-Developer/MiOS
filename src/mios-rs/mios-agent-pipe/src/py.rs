@@ -33,6 +33,11 @@ pub fn str_or_empty(value: &Value) -> String {
     }
 }
 
+/// `text.strip()`, which also takes the control characters 0x1c to 0x1f.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
 /// `repr(value)`
 pub fn repr(value: &Value) -> String {
     match value {
@@ -518,6 +523,12 @@ mod tests {
         let table = from_toml(&table);
         assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));
         assert_eq!(float(&table["b"]), Some(f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn strip_takes_what_python_calls_space() {
+        assert_eq!(strip("\u{1c}\u{a0} a\u{0} b\t\u{85}\u{1f}"), "a\u{0} b");
+        assert_eq!(strip("\u{200b}a\u{7f}"), "\u{200b}a\u{7f}");
     }
 
     #[test]

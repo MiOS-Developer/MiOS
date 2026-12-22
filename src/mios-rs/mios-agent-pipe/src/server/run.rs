@@ -60,7 +60,7 @@ use std::{
     convert::Infallible,
     future::Future,
     io,
-    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr},
+    net::{Ipv6Addr, Shutdown, SocketAddr},
     os::fd::{AsFd, OwnedFd},
     panic::AssertUnwindSafe,
     path::Path,
@@ -550,7 +550,7 @@ fn nothing_here() -> Response {
 }
 
 /// Whether a Host header is a host and a port, and nothing that would lead a redirect elsewhere.
-fn is_host(text: &str) -> bool {
+pub(super) fn is_host(text: &str) -> bool {
     static HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?xi)^ (?: [a-z0-9._~%!$&'()*+,;=-]+
@@ -578,7 +578,6 @@ async fn not_found(known: Router, request: Request) -> Response {
         Some(_) => path.trim_end_matches('/').to_owned(),
         None => format!("{path}/"),
     };
-    let scope = auth::scope(&parts);
     if other.is_empty() || is_websocket_only(&other) {
         return nothing_here();
     }
@@ -592,24 +591,10 @@ async fn not_found(known: Router, request: Request) -> Response {
     let query = parts
         .uri
         .query()
+        .filter(|query| !query.is_empty())
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let host = parts.headers.get(header::HOST);
-    let host = host.and_then(|host| host.to_str().ok());
-    let place = match (host.filter(|host| is_host(host)), scope.server) {
-        (Some(host), _) => format!("{}://{host}", scope.scheme),
-        // No host, or one that could change the path: the address the caller reached.
-        (None, Some(here)) => match (scope.scheme.as_str(), here.port()) {
-            ("http", 80) | ("https", 443) => match here.ip() {
-                IpAddr::V6(ip) => format!("{}://[{ip}]", scope.scheme),
-                ip => format!("{}://{ip}", scope.scheme),
-            },
-            (scheme, _) => format!("{scheme}://{here}"),
-        },
-        // A unix socket has no address.
-        (None, None) => String::new(),
-    };
-    let location = format!("{place}{other}{query}");
+    let location = format!("{}{other}{query}", ops::base_url(&parts));
     (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::LOCATION, location)],
@@ -939,6 +924,7 @@ mod tests {
             .route("/health", get(|| async { "ok" }))
             .route("/v1/models", get(|| async { "models" }))
             .route("/v1/dispatch", post(|| async { "done" }))
+            .route("/sw.js", get(|| async { "" }))
             .route(
                 "/portal/dock-pins",
                 get(|| async { "" }).merge(put(|| async { "" })),
@@ -1005,7 +991,7 @@ mod tests {
             ),
             (
                 "POST",
-                "/v1/dispatch/",
+                "/v1/dispatch/?",
                 307,
                 "location",
                 "https://localhost/v1/dispatch",
@@ -1455,6 +1441,33 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_encoded_path_finds_its_route_only_past_the_gates() {
+        let app = App::for_test(
+            "[security]\napi_require_auth = true\nallowlist_hosts = [\"localhost\"]\n[ports]\nagent_pipe = 1\npgvector = 2",
+            &[],
+        );
+        let gated = application(&app, stub_routes(), |router| gates(&app, router));
+        let open = application(&app, stub_routes(), |router| router);
+        for (path, behind_gates, without) in [
+            ("/v1%2fmodels", 401, 200),
+            ("/%76%31/model%73?a=%41", 401, 200),
+            ("/healt%68", 200, 200),
+            ("/healt%68/", 307, 307),
+            ("/healt%2568", 404, 404),
+        ] {
+            let get = || {
+                let mut request = request("GET", path);
+                if let Some(plain) = plain_path(request.uri()) {
+                    *request.uri_mut() = plain;
+                }
+                request
+            };
+            assert_eq!(ask(&gated, get()).await.0, behind_gates, "{path}");
+            assert_eq!(ask(&open, get()).await.0, without, "{path}");
+        }
+    }
+
     async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, text: &str) -> String {
         stream.write_all(text.as_bytes()).await.unwrap();
         let mut answer = String::new();
@@ -1575,6 +1588,11 @@ mod tests {
         );
         let answer = exchange(tcp().await.unwrap(), &many).await;
         assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        let many: String = (0..400).map(|i| format!("X-{i}: a\r\n")).collect();
+        let many = format!("GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{many}\r\n");
+        assert!(exchange(tcp().await.unwrap(), &many)
+            .await
+            .starts_with("HTTP/1.1 200 "));
         let long = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
             "x".repeat(HEAD_BYTES)

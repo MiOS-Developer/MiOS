@@ -44,8 +44,15 @@ use axum::{
 };
 use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
 use futures_util::{future::BoxFuture, StreamExt};
+use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, convert::Infallible, future::Future, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    convert::Infallible,
+    future::Future,
+    sync::{Arc, LazyLock},
+};
 use tokio::sync::Mutex;
 
 /// What to do with an incoming message whose signed principal is missing or wrong.
@@ -473,8 +480,12 @@ fn unauthorized() -> Response {
 
 /// The body as JSON, of any size, as the Python reads it.
 async fn json_body(body: Body) -> Option<Value> {
-    let bytes = axum::body::to_bytes(body, usize::MAX).await.ok()?;
-    py::loads_bytes(&bytes).ok()
+    parse_json(&axum::body::to_bytes(body, usize::MAX).await.ok()?)
+}
+
+/// `json.loads` of bytes.
+pub(super) fn parse_json(bytes: &[u8]) -> Option<Value> {
+    py::loads_bytes(bytes).ok()
 }
 
 /// Work that goes on when the caller hangs up, so that a task does not stay in the working state.
@@ -777,7 +788,7 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     if !py::truthy(&body["text"]) {
         let parts = body["message"]["parts"].as_array().into_iter().flatten();
         text = parts.map(|part| py::str_or_empty(&part["text"])).collect();
-        text = text.trim().to_owned();
+        text = py::strip(&text).to_owned();
     }
     if text.is_empty() {
         return error(StatusCode::BAD_REQUEST, "missing 'text' or 'message'");
@@ -800,8 +811,28 @@ async fn peer_dispatch(State(app): State<Arc<App>>, body: Body) -> Response {
     reply.await.map(Json).into_response()
 }
 
+/// Whether `Value` holds every number of this JSON text as it stands. A whole number beyond 64 bits
+/// becomes the nearest float and `-0` becomes `-0.0`, so different payloads would get one digest.
+fn numbers_kept(text: &[u8]) -> bool {
+    static PIECES: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).ok());
+    let (Some(pieces), Ok(text)) = (&*PIECES, std::str::from_utf8(text)) else {
+        return false;
+    };
+    pieces
+        .find_iter(text)
+        .map(|piece| piece.as_str())
+        .all(|piece| {
+            piece.contains(['"', '.', 'e', 'E'])
+                || piece != "-0" && (piece.parse::<i64>().is_ok() || piece.parse::<u64>().is_ok())
+        })
+}
+
 async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
-    let Some(body) = json_body(body).await else {
+    let raw = axum::body::to_bytes(body, usize::MAX).await.ok();
+    let text = raw.as_deref().and_then(|raw| py::json_text(raw).ok());
+    let read = text.and_then(|text| Some((py::loads(&text).ok()?, numbers_kept(text.as_bytes()))));
+    let Some((body, exact)): Option<(Value, bool)> = read else {
         return error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
     let envelope = &body["envelope"];
@@ -810,7 +841,10 @@ async fn passport_check(State(app): State<Arc<App>>, body: Body) -> Response {
     }
     let (table, fields) = (py::str_or_empty(&body["table"]), &body["fields"]);
     let payload = (!table.is_empty() && fields.is_object()).then_some((table.as_str(), fields));
-    let (ok, reason) = principal::passport_verify(&app, envelope, payload);
+    let (ok, reason) = match principal::passport_verify(&app, envelope, payload) {
+        (true, _) if !exact => (false, "verify_error:a whole number is out of range".into()),
+        verdict => verdict,
+    };
     Json(json!({
         "ok": ok,
         "reason": reason,
@@ -828,7 +862,7 @@ async fn passport_public_key(
 ) -> Response {
     let settings = app.part::<Settings>();
     let asked = query.get("agent").filter(|agent| !agent.is_empty());
-    let agent = asked.unwrap_or(&settings.passport_agent_name).trim();
+    let agent = py::strip(asked.unwrap_or(&settings.passport_agent_name));
     let Some(key) = principal::passport_load_public(&app, agent) else {
         return error(StatusCode::NOT_FOUND, format!("no public key for {agent}"));
     };
@@ -1019,6 +1053,57 @@ mod tests {
         let shared = r#"{"contextId":"a b","protocolVersion":"1.0","messages":[]}"#;
         for path in ["/a2a/contexts/a%20b", "/v1/contexts/a%20b"] {
             assert_eq!(get(&app, path).await, (200, shared.to_owned()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signature_covers_the_numbers_as_they_were_sent() {
+        let (_dir, app) = principal::tests::keyed_app();
+        for (signed, sent, ok) in [
+            (json!(1.8446744073709552e19), "1.8446744073709552e19", true),
+            (json!(1.8446744073709552e19), "18446744073709551615", false),
+            (json!(1.8446744073709552e19), "18446744073709551616", false),
+            (json!(u64::MAX), "18446744073709551615", true),
+            (
+                json!(-9.223372036854775808e18),
+                "-9223372036854775809",
+                false,
+            ),
+            (json!(-0.0), "-0.0", true),
+            (json!(-0.0), "-0", false),
+            (json!("\"-0"), r#""\"-0""#, true),
+        ] {
+            let envelope = principal::passport_sign(&app, "t", &json!({"a": signed})).unwrap();
+            let body = format!(r#"{{"envelope":{envelope},"table":"t","fields":{{"a":{sent}}}}}"#);
+            let (status, reply) = post(&app, "/passport/verify", &body).await;
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!((status, &reply["ok"]), (200, &json!(ok)), "{signed} {sent}");
+        }
+    }
+
+    #[test]
+    fn json_is_read_in_every_unicode_encoding() {
+        let text = r#"{"é":"😀"}"#;
+        for mark in ["", "\u{feff}"] {
+            let marked = format!("{mark}{text}");
+            let two = || marked.encode_utf16();
+            let four = || marked.chars().map(u32::from);
+            for sent in [
+                two().flat_map(u16::to_le_bytes).collect::<Vec<u8>>(),
+                two().flat_map(u16::to_be_bytes).collect(),
+                four().flat_map(u32::to_le_bytes).collect(),
+                four().flat_map(u32::to_be_bytes).collect(),
+                marked.clone().into_bytes(),
+            ] {
+                assert_eq!(parse_json(&sent), Some(json!({"é": "😀"})), "{sent:x?}");
+            }
+        }
+        for damaged in [
+            &b"\xff\xfe{\0}"[..],
+            b"\xff\xfe\x00\xd8",
+            b"\0\0\0{\0\x11\0\0",
+        ] {
+            assert_eq!(parse_json(damaged), None, "{damaged:x?}");
         }
     }
 
