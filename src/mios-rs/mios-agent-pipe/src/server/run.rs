@@ -59,7 +59,7 @@ use std::{
     convert::Infallible,
     future::Future,
     io,
-    net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr},
+    net::{Ipv6Addr, Shutdown, SocketAddr},
     os::fd::{AsFd, OwnedFd},
     panic::AssertUnwindSafe,
     path::Path,
