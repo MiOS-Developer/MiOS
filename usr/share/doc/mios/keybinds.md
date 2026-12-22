@@ -177,7 +177,7 @@ the table above says. The keyboard never sends arrow keys to the window behind i
 field's text is never read. It opens on its own (`[desktop.dock.osk].auto`) only on the
 active local session with no typing keyboard attached (CEC remotes, power keys, the
 bridge's own virtual keyboard, mice that also expose keyboard interfaces, and the KVMs in
-`[keybindings.global.controller.osk].ignore_keyboards` do not count); `quickshell ipc call osk toggle` shows or hides
+`[desktop.dock.osk].ignore_keyboards` do not count); `quickshell ipc call osk toggle` shows or hides
 it either way, and `mios-inputd osk check` prints what it sees.
 
 ### 3.1 Desktop

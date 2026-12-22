@@ -4562,7 +4562,6 @@ identity_sources = ["usb_serial", "uniq", "phys"]
 enabled = true
 socket = "mios/osk.sock"
 request_timeout_ms = 40
-ignore_keyboards = ["3346:1009"]
 [keybindings.global.controller.osk.controls]
 BTN_DPAD_UP = "up"
 BTN_DPAD_DOWN = "down"
@@ -7576,6 +7575,7 @@ show = "expanded+touch"
 height_px = 220
 auto = true
 nav_repeat_ms = [450, 45]
+ignore_keyboards = ["3346:1009"]
 command = ["/usr/bin/phosh-osk-stevia", "--replace"]
 layer = "overlay"
 namespace = "mios-dock"

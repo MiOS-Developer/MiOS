@@ -8966,11 +8966,6 @@ identity_sources = ["usb_serial", "uniq", "phys"]
 enabled = true
 socket = "mios/osk.sock"             # under $XDG_RUNTIME_DIR
 request_timeout_ms = 40
-# USB ids (vvvv:pppp) whose keyboard interfaces never count as a typing keyboard, so they don't stop the dock
-# keyboard opening over a focused field: KVMs that emulate a USB keyboard (whoever types through one types on their
-# own keyboard elsewhere). 3346:1009 = Sipeed NanoKVM Pro. Mice that also expose keyboard interfaces (first HID
-# interface = boot mouse, e.g. Razer Viper Mini) are skipped without a listing.
-ignore_keyboards = ["3346:1009"]
 
 [keybindings.global.controller.osk.controls]
 BTN_DPAD_UP = "up"
@@ -31624,6 +31619,11 @@ show = "expanded+touch"           # default of the toggle per output until the u
 height_px = 220                   # keyboard height inside the dock
 auto = true                       # open the dock keyboard when a text field takes focus on the local seat and no typing keyboard is attached (live controller test passed on the PS5 2026-12-21; `quickshell ipc call osk toggle` works either way)
 nav_repeat_ms = [450, 45]         # a held d-pad direction on the keyboard: first repeat after, then every
+# USB ids (vvvv:pppp) whose keyboard interfaces never count as a typing keyboard, so they don't stop `auto`: KVMs that
+# emulate a USB keyboard (whoever types through one types on their own keyboard elsewhere). 3346:1009 = Sipeed
+# NanoKVM Pro. Mice that also expose keyboard interfaces (first HID interface = boot mouse, e.g. Razer Viper Mini)
+# are skipped without a listing. Read by `mios-inputd osk`.
+ignore_keyboards = ["3346:1009"]
 command = ["/usr/bin/phosh-osk-stevia", "--replace"]   # retired: `mios-gen dock osk` (Stevia nested in the dock) is no longer started by the shell
 layer = "overlay"                 # the dock's layer
 namespace = "mios-dock"           # the dock's layer namespace: the dock's glass and yield rules apply to the keyboard too
