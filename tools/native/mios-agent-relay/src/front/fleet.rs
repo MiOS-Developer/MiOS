@@ -758,21 +758,36 @@ fn fleet_tick(run: &Run, token: &str) -> Res<Option<&'static str>> {
     {
         return blocked("stale_generation");
     }
-    let mut token = token.to_owned();
-    // Compaction may have renewed this exact head's lease since refill started.
-    if verified_workspace().as_deref() == Some("workspace_head") {
-        let part = |key| word(&ctx, key).map(str::to_owned);
-        let head = (
-            part("head_id")?,
-            part("generation")?,
-            part("socket")?,
-            part("head_pane")?,
-        );
-        let held = lock(&mail::HEAD_LEASES).get(&head).cloned();
-        token = held.ok_or_else(|| Fail::Blocked("head_registration_required".into()))?;
-    }
+    let witnessed = verified_workspace().as_deref() == Some("workspace_head");
+    let token = current_lease(&ctx, token, witnessed)?;
     fleet_lease(&ctx, &token)?;
     let page = fleet_workflow(&ctx, None)?.unwrap_or(Json::Null);
+    admit_page(run, &page, &token, |request| {
+        worker::call(names::LAUNCH, request)
+    })
+}
+/// Compaction may have renewed this exact head's lease since refill started.
+fn current_lease(ctx: &Json, token: &str, witnessed: bool) -> Res<String> {
+    if !witnessed {
+        return Ok(token.to_owned());
+    }
+    let part = |key| word(ctx, key).map(str::to_owned);
+    let head = (
+        part("head_id")?,
+        part("generation")?,
+        part("socket")?,
+        part("head_pane")?,
+    );
+    let held = lock(&mail::HEAD_LEASES).get(&head).cloned();
+    held.ok_or_else(|| Fail::Blocked("head_registration_required".into()))
+}
+/// LAUNCH each task the page offers until the run is stopped. Some(state) ends the run.
+fn admit_page(
+    run: &Run,
+    page: &Json,
+    token: &str,
+    mut launch: impl FnMut(&Json) -> Json,
+) -> Res<Option<&'static str>> {
     if page.s("state") != "ready" {
         let why = page.get("blocker").and_then(Json::as_str);
         return blocked(why.unwrap_or("fleet_explicit_start_required"));
@@ -795,7 +810,7 @@ fn fleet_tick(run: &Run, token: &str) -> Res<Option<&'static str>> {
             "head_token" => token, "agent" => get(&run.data, "agent"),
             "generation" => get(&run.data, "generation"),
         });
-        let mut reply = worker::call(names::LAUNCH, &request);
+        let mut reply = launch(&request);
         if starting(&reply) && get(&reply, "launch_id").truthy() {
             let deadline = Instant::now() + Duration::from_secs(30);
             let store = headctx::ledger(None)?;
@@ -882,7 +897,13 @@ pub fn fleet_control(ctx: &Json, name: &str, args: &Json) -> Res<Json> {
         if name == names::STOP {
             return stop_run(ctx, args);
         }
-        start_run(ctx, args, &fleet_dir().join("tasks.json"))
+        let config = headctx::settings()?;
+        let data = planned_run(ctx, args, &fleet_dir().join("tasks.json"), &config)?;
+        harness_ready(args.s("agent"), &config)?;
+        if lock(&FLEET).run.is_some() {
+            return blocked("fleet_run_already_active");
+        }
+        begin_run(data, token, &headctx::ledger(None)?, fleet_refill)
     })
 }
 fn stop_run(ctx: &Json, args: &Json) -> Res<Json> {
@@ -901,69 +922,75 @@ fn stop_run(ctx: &Json, args: &Json) -> Res<Json> {
         _ => blocked("fleet_run_not_owned"),
     }
 }
-fn start_run(ctx: &Json, args: &Json, path: &Path) -> Res<Json> {
+/// The run's data once the human's words, the target and the published fleet at PATH allow it.
+fn planned_run(ctx: &Json, args: &Json, path: &Path, config: &Json) -> Res<Json> {
     // Natural-language intent belongs to the head's human conversation. A
     // manifest, boot, relay registration, context read or timer is never consent.
     let instruction = args.s("instruction");
     if !(1..=4096).contains(&instruction.trim().len()) || instruction.contains('\0') {
         return blocked("fleet_human_instruction_required");
     }
-    let config = headctx::settings()?;
     // The launch refuses a bound that is not an integer, and by then the task is claimed.
-    let most = need(&config, "mcp.tmux")?
+    let most = need(config, "mcp.tmux")?
         .int("max_slots")
         .unwrap_or(0)
         .min(64);
-    let target = match args.int("target") {
-        Some(target) if (1..=most).contains(&target) => target,
-        _ => return blocked("fleet_target_out_of_range"),
-    };
+    if !args.int("target").is_some_and(|n| (1..=most).contains(&n)) {
+        return blocked("fleet_target_out_of_range");
+    }
     let (manifest, checksum) = fleet_document(path)?;
     if field(&manifest, "run_id")? != get(args, "run_id") {
         return blocked("fleet_manifest_mismatch");
     }
-    let node = fleet_identity(ctx, &manifest, &config)?.0;
+    let node = fleet_identity(ctx, &manifest, config)?.0;
     fleet_plan(&manifest, &node)?;
     let revision = fleet_revision(ctx, word(&manifest, "release")?)?;
-    let catalog = agent_cli_config()?;
-    let row = catalog
-        .list("tools")
-        .iter()
-        .find(|row| row.s("name") == args.s("agent"));
-    let Some(row) = row else {
-        return blocked("harness_not_catalogued");
-    };
-    ledger::interactive_args(row, &ledger::worker_prompt_templates(&config)?)?;
-    headctx::native_executable(row)?;
-    if headctx::provider_preflight(row)? == "login_required" {
-        return blocked("login_required");
-    }
-    if lock(&FLEET).run.is_some() {
-        return blocked("fleet_run_already_active");
-    }
-    let held = run_lock(&headctx::ledger(None)?)?;
     let mut data = Json::Dict(Vec::new());
     for key in ["run_id", "generation", "target", "agent"] {
         data.put(key, get(args, key));
     }
+    Ok(data.with(&obj! {
+        "head_id" => get(ctx, "head_id"), "node" => node, "checksum" => checksum,
+        "baseline" => revision,
+    }))
+}
+fn harness_ready(agent: &str, config: &Json) -> Res<()> {
+    let catalog = agent_cli_config()?;
+    let mut rows = catalog.list("tools").iter();
+    let Some(row) = rows.find(|row| row.s("name") == agent) else {
+        return blocked("harness_not_catalogued");
+    };
+    ledger::interactive_args(row, &ledger::worker_prompt_templates(config)?)?;
+    headctx::native_executable(row)?;
+    if headctx::provider_preflight(row)? == "login_required" {
+        return blocked("login_required");
+    }
+    Ok(())
+}
+/// Make DATA the one run of this process and of STORE, and REFILL it in its own thread.
+fn begin_run(
+    data: Json,
+    token: &str,
+    store: &Ledger,
+    refill: fn(Arc<Run>, String, File),
+) -> Res<Json> {
+    let held = run_lock(store)?;
+    let reply = obj! {
+        "state" => "authorized", "run_id" => get(&data, "run_id"), "node" => get(&data, "node"),
+        "target" => get(&data, "target"),
+    };
     let run = Arc::new(Run {
-        data: data.with(&obj! {
-            "head_id" => get(ctx, "head_id"), "node" => node, "checksum" => checksum,
-            "baseline" => revision,
-        }),
+        data,
         stopped: Mutex::new(false),
         stop: Condvar::new(),
     });
     lock(&FLEET).run = Some(run.clone());
-    let token = args.s("head_token").to_owned();
-    if let Err(error) = std::thread::Builder::new().spawn(move || fleet_refill(run, token, held)) {
+    let token = token.to_owned();
+    if let Err(error) = std::thread::Builder::new().spawn(move || refill(run, token, held)) {
         lock(&FLEET).run = None;
         return Err(error.into());
     }
-    Ok(obj! {
-        "state" => "authorized", "run_id" => get(args, "run_id"), "node" => node,
-        "target" => target,
-    })
+    Ok(reply)
 }
 /// The lock that keeps one run per ledger across processes; closing the file ends it.
 fn run_lock(store: &Ledger) -> Res<File> {
@@ -1034,11 +1061,22 @@ fn retired_receipts(ctx: &Json, receipts: &[Json], relay_dir: &Path) -> BTreeSet
 /// This head's page of the published fleet, or None when there is none or ARGS is not part of it.
 /// Read-only until the current authenticated head explicitly starts this run.
 pub fn fleet_workflow(ctx: &Json, args: Option<&Json>) -> Res<Option<Json>> {
-    workflow(ctx, args, &fleet_dir().join("tasks.json"))
+    let host = Host {
+        config: &headctx::settings,
+        store: &|| headctx::ledger(None),
+        registry: &fleet_registry_state,
+    };
+    workflow(ctx, args, &fleet_dir().join("tasks.json"), &host)
 }
-fn workflow(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
+/// What a page needs of this machine: the settings, the launch receipts, and the task registry of a checkout.
+struct Host<'a> {
+    config: &'a dyn Fn() -> Res<Arc<Json>>,
+    store: &'a dyn Fn() -> Res<Ledger>,
+    registry: &'a dyn Fn(&Path) -> Res<Json>,
+}
+fn workflow(ctx: &Json, args: Option<&Json>, path: &Path, host: &Host) -> Res<Option<Json>> {
     let args = args.filter(|args| args.truthy());
-    let code = match page(ctx, args, path) {
+    let code = match page(ctx, args, path, host) {
         Err(Fail::Blocked(code)) => code,
         Err(Fail::Other(_)) => "fleet_manifest_invalid".into(),
         // A silent command says nothing about the manifest.
@@ -1049,7 +1087,7 @@ fn workflow(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
         None => Ok(Some(obj! { "state" => "waiting", "blocker" => code })),
     }
 }
-fn page(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
+fn page(ctx: &Json, args: Option<&Json>, path: &Path, host: &Host) -> Res<Option<Json>> {
     let reserved = args.is_some_and(|args| {
         args.s("request_id").starts_with("fleet-r-") || args.s("worker_id").starts_with("fleet-w-")
     });
@@ -1066,7 +1104,7 @@ fn page(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
             return Ok(None);
         }
     }
-    let config = headctx::settings()?;
+    let config = (host.config)()?;
     let data = config.clone();
     let node = field(field(&data, "shared_login")?, "machine")?;
     if !items(&manifest, "head_nodes")?.contains(node) {
@@ -1118,7 +1156,7 @@ fn page(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
     }
     // Reconcile across head generations by stable worker ID. Never replay
     // dispatching, uncertain, failed, or exited launches as new requests.
-    let store = headctx::ledger(None)?;
+    let store = (host.store)()?;
     let places: BTreeMap<String, usize> = assignments
         .iter()
         .enumerate()
@@ -1166,7 +1204,7 @@ fn page(ctx: &Json, args: Option<&Json>, path: &Path) -> Res<Option<Json>> {
         "assignments" => assignments, "target" => get(&run, "target"),
         "agent" => get(&run, "agent"), "head_revision" => revision,
     });
-    let plan = fleet_window(plan, &manifest, &fleet_registry_state(&root)?)?;
+    let plan = fleet_window(plan, &manifest, &(host.registry)(&root)?)?;
     if let Some(args) = args {
         let mut offered = plan.list("assignments").iter();
         if !offered.any(|task| get(task, "task_id") == get(args, "task_id")) {
@@ -1328,7 +1366,24 @@ mod tests {
             held | {"task": {"owner": null}} | handoff_claim_unavailable
             held | {"open": {"owner": ""}} | handoff_claim_unavailable
             held | {"row": {"native_goal": "active"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "active"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "blocked"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "paused"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "usageLimited"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "budgetLimited"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "goal_dispatch_deferred_blocked"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "worker_goal_reconciliation_required"}} | handoff_prior_goal_unresolved
+            free | {"row": {"native_goal": "complete"}} | Ok(true)
             held | {"row": {"native_goal": "complete"}} | Ok(true)
+            held | {"row": {"head_id": "other"}} | handoff_workspace_changed
+            held | {"row": {"paused": true}} | handoff_claim_unavailable
+            held | {"row": {"worker_id": "other"}} | handoff_workspace_changed
+            held | {"row": {"mcp_verified": false}} | handoff_worker_not_idle
+            held | {"task": {"owner": "other"}} | handoff_claim_unavailable
+            held | {"task": {"status": "paused"}} | handoff_claim_unavailable
+            held | {"worker": {"expires": 10}} | handoff_lease_unavailable
+            held | {"head": {"paused": true}} | handoff_lease_unavailable
+            held | {"row": {"handoff_at": 9}} | Ok(true)
             held | {"row": {"current_task_id": "x"}} | handoff_prior_changed
             held | {"row": {"headless_status": "running"}} | handoff_worker_not_idle
             held | {"row": {"handoff_capable_pid": 8}} | handoff_worker_not_idle
@@ -1367,6 +1422,7 @@ mod tests {
             {"headless_status": "running"} | {} | [] | "running"
             {"goal_dispatch_protocol": "zz", "goal_dispatch_pid": 11} | {} | [] | "unsupported_goal_protocol"
             {"native_goal": "goal_dispatch_deferred_blocked"} | {} | [] | "native_goal_blocked"
+            {"native_goal": "blocked"} | {} | [] | "native_goal_blocked"
             {"headless_status": "x"} | {} | [] | "adapter_not_waiting"
             {} | {} | [{"status": "queued"}] | "unread_mail"
             {} | {"expires": 20} | [] | "lease_unavailable""#,
@@ -1378,28 +1434,55 @@ mod tests {
             assert_eq!(got.dumps(false, true), want, "{change} {agent:?} {inbox}");
         }
 
+        pages_are_bounded_and_refill_only_what_is_verified();
+
         // A dispatch is bound and read back exactly.
         let row = json(
             r#"{"generation": "g", "head_id": "h", "worker_id": "w", "launch_id": "l", "current_task_id": "new", "handoff_digest": "d", "handoff_at": 10, "cli_pid": 11, "resume_chat": "c"}"#,
         );
         let id = "dispatch-957ec3bacf957ddeb29a886f9e8863f6dc8bc33d6e7d";
         assert_eq!(handoff_message_id(&row).as_str(), Some(id));
+        for key in DISPATCH_KEYS {
+            let other = row.clone().with(&obj! { key => "changed" });
+            assert_ne!(handoff_message_id(&other).as_str(), Some(id), "{key}");
+        }
         let bind = |row: &Json, change| bind_dispatch_mode(&row.clone().with(&change));
         assert_eq!(
             bind(&row, obj! { "handoff_message_id" => "x" }),
             Ok(row.clone())
         );
         let exact = obj! { "goal_dispatch_protocol" => names::GOAL_DISPATCH_PROTOCOL, "goal_dispatch_pid" => 11 };
+        // The adapter that knows the protocol is another process than the running CLI.
+        let earlier = exact.clone().with(&obj! { "goal_dispatch_pid" => 12 });
+        let earlier = bind(&row, earlier).unwrap();
+        assert!(!earlier.has("handoff_message_id"));
         let bound = bind(&row, exact).unwrap();
         assert_eq!(bound.s("handoff_message_id"), id);
         let other = bind(&bound, obj! { "goal_dispatch_protocol" => "zz" });
         assert_eq!(code(other), "handoff_goal_protocol_unsupported");
         let sent = obj! { "message_id" => id, "from" => "h", "to" => "w", "created" => 10, "status" => "received" };
-        let twice = [sent.clone(), sent];
-        assert!(!handoff_delivery(&row, &twice[..1]).truthy());
-        let evidence = handoff_delivery(&bound, &twice[..1]);
-        assert_eq!(evidence.s("state"), "received");
-        assert_eq!(handoff_delivery(&bound, &twice).s("state"), "unconfirmed");
+        let stale = bound.clone().with(&obj! { "handoff_message_id" => "x" });
+        for row in [&row, &stale] {
+            assert!(!handoff_delivery(row, std::slice::from_ref(&sent)).truthy());
+        }
+        // One message of this dispatch counts, among any others.
+        for [messages, want] in table(
+            r#"
+            [] | unconfirmed
+            [{}] | received
+            [{"status": "queued"}] | queued
+            [{"status": "queued"}, {}] | unconfirmed
+            [{"message_id": "x"}, {"to": "x"}, {"from": "x"}, {"created": 9}] | unconfirmed
+            [{"message_id": "x"}, {}] | received"#,
+        ) {
+            let Json::List(changes) = json(messages) else {
+                panic!("{messages}")
+            };
+            let mail: Vec<Json> = changes.iter().map(|c| sent.clone().with(c)).collect();
+            let want = obj! { "message_id" => id, "state" => want };
+            assert_eq!(handoff_delivery(&bound, &mail), want, "{messages}");
+        }
+        let evidence = handoff_delivery(&bound, &[sent]);
         assert!(!handoff_goal_verified(&bound, &evidence));
         let goal = obj! { "message_id" => id, "task_id" => "new", "thread_id" => "c", "state" => "verified" };
         let bound = bound.with(&obj! { "goal_dispatch" => goal });
@@ -1416,8 +1499,119 @@ mod tests {
         assert_eq!(roadmap_cost(&rows[0]), arr![false, 0, "Z"]);
         let blank = json(r#"{"goal": " ", "size": "M"}"#);
         assert_eq!(roadmap_cost(&blank), arr![true, 1, "Z"]);
+        let mut ranked = [
+            r#"{"id": "unlinked", "size": "S", "priority": "P0"}"#,
+            r#"{"id": "large", "goal": "g", "size": "L", "priority": "P0"}"#,
+            r#"{"id": "unknown", "goal": "g", "size": null}"#,
+            r#"{"id": "small", "epic": "e", "size": "S", "priority": "P2"}"#,
+            r#"{"id": "first", "goal": "g", "size": "S", "priority": "P1"}"#,
+            r#"{"id": "second", "goal": "g", "size": "S", "priority": "P1"}"#,
+        ]
+        .map(json);
+        ranked.sort_by(|a, b| cost(a).cmp(&cost(b)));
+        assert_eq!(
+            ranked.each_ref().map(|row| row.s("id")),
+            ["first", "second", "small", "large", "unknown", "unlinked"]
+        );
         assert!(task_rows(store, "no block").is_err());
         assert!(task_rows(store, &doc.replace("task_2", "task_9")).is_err());
+    }
+
+    /// COUNT tasks on two nodes, and their registry with every CHANGES row over its record.
+    fn wide(count: usize, changes: &str) -> (Json, Json) {
+        let tasks: Vec<Json> = (0..count)
+            .map(|i| task(i).with(&obj! { "title" => format!("Task {i}") }))
+            .collect();
+        let row = |task: &Json| {
+            task.clone()
+                .with(&obj! { "owner" => "", "status" => "pending" })
+        };
+        let mut rows: Vec<Json> = tasks.iter().map(row).collect();
+        let open: Vec<Json> = rows
+            .iter()
+            .filter(|row| get(&json(changes), row.s("id")).s("status").is_empty())
+            .cloned()
+            .collect();
+        for row in &mut rows {
+            *row = row.clone().with(get(&json(changes), row.s("id")));
+        }
+        let rows = rows.into_iter().map(|row| (row.s("id").to_owned(), row));
+        let registry = arr![open, Json::Dict(rows.collect())];
+        (manifest().with(&obj! { "tasks" => tasks }), registry)
+    }
+    fn offered(page: &Json) -> Vec<&str> {
+        page.list("assignments")
+            .iter()
+            .map(|row| row.s("task_id"))
+            .collect()
+    }
+    fn pages_are_bounded_and_refill_only_what_is_verified() {
+        let started = |run: &Json, target: i64, state: &str, count: usize| {
+            let mut plan = fleet_plan(run, "node-a").unwrap();
+            let Some(Json::List(mut rows)) = plan.take("assignments") else {
+                panic!()
+            };
+            for row in &mut rows[..count] {
+                row.put("receipt", obj! { "state" => state });
+            }
+            plan.with(&obj! { "assignments" => rows, "target" => target })
+        };
+        let (run, registry) = wide(2012, "{}");
+        let first = fleet_window(started(&run, 12, "", 0), &run, &registry).unwrap();
+        assert_eq!(first.list("assignments").len(), 12);
+        assert_eq!(first.int("eligible_count"), Some(1006));
+        assert!(canonical(&first).len() < 32768);
+        // A finished task frees its slot only with evidence of the review.
+        for (evidence, want, verified) in [
+            ("", &[][..], 0),
+            (
+                r#", "verification_evidence": "reviewed results""#,
+                &["task-24"],
+                1,
+            ),
+        ] {
+            let done = format!(r#"{{"task-0": {{"status": "completed"{evidence}}}}}"#);
+            let registry = wide(2012, &done).1;
+            let running = started(&run, 12, "cli_started", 12);
+            let page = fleet_window(running, &run, &registry).unwrap();
+            assert_eq!(offered(&page), want, "{evidence}");
+            assert_eq!(page.int("verified_count"), Some(verified), "{evidence}");
+        }
+
+        let (run, _) = wide(12, "{}");
+        let changed = |at: usize, change: Json| {
+            let mut tasks = run.list("tasks").to_vec();
+            tasks[at] = tasks[at].clone().with(&change);
+            run.clone().with(&obj! { "tasks" => tasks })
+        };
+        let relay = obj! { "title" => "Improve mios-agent-relay worker recovery" };
+        let relay = changed(10, relay);
+        let taken = r#"{"task-10": {"owner": "another-owner"}}"#;
+        for (changes, want) in [("{}", ["task-10", "task-0"]), (taken, ["task-0", "task-2"])] {
+            let page = fleet_window(started(&relay, 2, "", 0), &relay, &wide(12, changes).1);
+            assert_eq!(offered(&page.unwrap()), want, "{changes}");
+        }
+        // Task 0 failed, 2 is another lane's, 4 and 6 share a scope and 8 is not open.
+        let shared = changed(4, obj! { "scope" => "path/6" });
+        let mut registry = wide(12, r#"{"task-2": {"owner": "another-lane"}}"#).1;
+        if let Json::List(parts) = &mut registry {
+            if let Json::List(open) = &mut parts[0] {
+                open.retain(|row| row.s("id") != "task-8");
+            }
+        }
+        let page = fleet_window(started(&shared, 12, "blocked", 1), &shared, &registry).unwrap();
+        assert_eq!(page.int("recovery_count"), Some(1));
+        assert_eq!(offered(&page), ["task-4", "task-10"]);
+
+        // Each node gets its own half, under IDs that never change.
+        let plan = |node: &str| fleet_plan(&run, node).unwrap().list("assignments").to_vec();
+        assert_eq!(plan("node-a").len(), 6);
+        assert_eq!(plan("node-a"), plan("node-a"));
+        for key in ["task_id", "worker_id", "request_id"] {
+            let all = [plan("node-a"), plan("node-b")].concat();
+            let ids: BTreeSet<&str> = all.iter().map(|row| row.s(key)).collect();
+            assert_eq!(ids.len(), 12, "{key}");
+        }
     }
 
     /// Only a private document of root is read. Leaves DIR open to everyone.
@@ -1426,6 +1620,13 @@ mod tests {
             return;
         }
         let path = dir.join("tasks.json");
+        let host = Host {
+            config: &|| fail("not asked"),
+            store: &|| fail("not asked"),
+            registry: &|_| fail("not asked"),
+        };
+        let workflow =
+            |ctx: &Json, args: Option<&Json>, path: &Path| super::workflow(ctx, args, path, &host);
         let mode = |path: &Path, bits| {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
         };
@@ -1484,6 +1685,26 @@ mod tests {
         }
 
         let mismatch = "fleet_registry_mismatch";
+        // [workspace] comes first, but a checkout of another repository is passed over.
+        let other = root.with_file_name("elsewhere");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, "init -q");
+        git(&other, "commit --allow-empty -qm other");
+        std::os::unix::fs::symlink(&root, root.with_file_name("link")).unwrap();
+        let own = Ok(root.clone());
+        let stray = obj! { "head_worktree" => other.to_str() };
+        for (head, primary, bases, want) in [
+            (&ctx, "main", arr!["~/none"], own.clone()),
+            (&ctx, "elsewhere", arr!["~/none", "~/link"], own),
+            (&stray, "main", arr!["~/link"], blocked(mismatch)),
+        ] {
+            let trees = obj! { "root" => "~/w", "base_repos" => bases, "base_fallback" => "~/f" };
+            let mcp = obj! { "tmux" => obj! { "workspace" => obj! { "worktrees" => trees } } };
+            let place =
+                obj! { "root" => home.canonicalize().unwrap().to_str(), "primary" => primary };
+            let config = obj! { "mcp" => mcp, "workspace" => place };
+            assert_eq!(registry_in(head, &config, home), want, "{head:?} {primary}");
+        }
         for (bases, want) in [
             (arr!["~/none", "~/main"], &*format!("Ok({root:?})")),
             (arr!["~/none"], mismatch),
@@ -1500,6 +1721,182 @@ mod tests {
             };
             assert_eq!(code(registry_in(&ctx, &config, home)), want, "{bases:?}");
         }
+    }
+
+    /// A published fleet starts nothing until its head says so, and then never launches a task twice.
+    fn pages(dir: &Path) {
+        if uid() != 0 {
+            return;
+        }
+        let root = dir.canonicalize().unwrap().join("head");
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &str| {
+            let who = "-c user.name=t -c user.email=t@example.invalid";
+            let line = format!("git -C {} {who} {args}", root.display());
+            let argv: Vec<_> = line.split(' ').collect();
+            output(&argv, Duration::from_secs(20))
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        git("init -q -b main");
+        git("commit --allow-empty -qm release");
+        let release = git("rev-parse HEAD");
+        let (run, registry) = wide(12, "{}");
+        let run = run.with(&obj! { "release" => &release });
+        let path = dir.join("tasks.json");
+        std::fs::write(&path, run.dumps(false, true)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sum = fleet_document(&path).unwrap().1;
+        let trees = obj! { "root" => "~/w", "base_repos" => arr![], "base_fallback" => "~/f" };
+        let workspace = obj! { "worktrees" => trees };
+        let config = Arc::new(obj! {
+            "shared_login" => obj! { "machine" => "node-a" },
+            "workspace" => obj! { "root" => dir.canonicalize().unwrap().to_str(), "primary" => "head" },
+            "mcp" => obj! { "tmux" => obj! { "max_slots" => 32, "workspace" => workspace } },
+        });
+        let store = || Ledger::new(&dir.canonicalize()?.join("launches"), 100);
+        let asked = Cell::new(0);
+        let host = Host {
+            config: &|| Ok(config.clone()),
+            store: &store,
+            registry: &|_| {
+                asked.set(asked.get() + 1);
+                Ok(registry.clone())
+            },
+        };
+        let ctx = obj! {
+            "visible" => true, "head_worktree" => root.to_str(), "head_id" => "head-a", "generation" => "gen",
+        };
+        let ask = |args: Option<&Json>| workflow(&ctx, args, &path, &host);
+        let task = fleet_plan(&run, "node-a").unwrap().list("assignments")[0].clone();
+        let task = task.with(&obj! { "revision" => &release });
+
+        let idle = ask(None).unwrap().unwrap();
+        assert_eq!(idle.s("state"), "awaiting_instruction");
+        assert!(!idle.has("assignments"));
+        assert_eq!(code(ask(Some(&task))), "fleet_explicit_start_required");
+        assert_eq!(asked.get(), 0);
+        assert!(!dir.join("launches").exists() && lock(&FLEET).run.is_none());
+
+        let args = obj! {
+            "run_id" => "fleet-a", "generation" => "gen", "target" => 13, "agent" => "agy",
+            "head_token" => "t".repeat(48), "instruction" => "Please start thirteen agents now",
+        };
+        for (change, want) in [
+            (
+                obj! { "instruction" => " " },
+                "fleet_human_instruction_required",
+            ),
+            (obj! { "target" => 0 }, "fleet_target_out_of_range"),
+            (obj! { "target" => true }, "fleet_target_out_of_range"),
+            (obj! { "target" => 33 }, "fleet_target_out_of_range"),
+            (obj! { "run_id" => "other" }, "fleet_manifest_mismatch"),
+        ] {
+            let args = args.clone().with(&change);
+            assert_eq!(code(planned_run(&ctx, &args, &path, &config)), want);
+        }
+        for (change, want) in [
+            (
+                obj! { "generation" => "old" },
+                "fleet_lease_or_generation_invalid",
+            ),
+            (
+                obj! { "head_token" => "no" },
+                "fleet_lease_or_generation_invalid",
+            ),
+            // No relay here vouches for this token.
+            (obj! {}, "head_relay_auth_required"),
+        ] {
+            let args = args.clone().with(&change);
+            assert_eq!(code(fleet_control(&ctx, names::START, &args)), want);
+        }
+        assert!(lock(&FLEET).run.is_none());
+
+        let data = planned_run(&ctx, &args, &path, &config).unwrap();
+        let expected = obj! {
+            "run_id" => "fleet-a", "generation" => "gen", "target" => 13, "agent" => "agy",
+            "head_id" => "head-a", "node" => "node-a", "checksum" => sum, "baseline" => release,
+        };
+        assert_eq!(data, expected);
+        let refill = |run: Arc<Run>, _: String, _held: File| {
+            run.wait(Duration::from_secs(60));
+        };
+        let begin = || begin_run(data.clone(), "token", &store()?, refill);
+        assert_eq!(begin().unwrap().int("target"), Some(13));
+        assert_eq!(code(begin()), "fleet_run_already_active");
+
+        let page = ask(None).unwrap().unwrap();
+        assert_eq!(page.s("state"), "ready");
+        assert_eq!(page.list("assignments").len(), 6);
+        assert_eq!(ask(Some(&task)).unwrap().unwrap().s("state"), "ready");
+        // A launch of an earlier head keeps the task.
+        let record = |head: &str| {
+            task.clone()
+                .with(&obj! { "head_id" => head, "request_fingerprint" => "test" })
+        };
+        let store = store().unwrap();
+        let receipt = store.reserve(&record("previous-head")).unwrap().0;
+        let page = ask(None).unwrap().unwrap();
+        assert_eq!(
+            page.list("active")[0].get("receipt"),
+            Some(&public(&receipt))
+        );
+        let other = task.clone().with(&obj! { "task" => "changed" });
+        assert_eq!(code(ask(Some(&other))), "fleet_assignment_mismatch");
+        assert_eq!(code(ask(Some(&task))), "fleet_assignment_already_reserved");
+        let again = store.reserve(&record("new-head"));
+        assert_eq!(code(again), "worker_or_worktree_already_reserved");
+
+        let run = lock(&FLEET).run.clone().unwrap();
+        let reply = stop_run(&ctx, &args).unwrap();
+        assert!(reply.get("workers_detached") == Some(&Json::Bool(false)) && run.stopping());
+        lock(&FLEET).run = None;
+    }
+
+    /// One round launches what its page offers under the head's current lease, and nothing once stopped.
+    fn rounds(_: &Path) {
+        let run = Run {
+            data: obj! { "agent" => "agy", "generation" => "gen" },
+            stopped: Mutex::new(false),
+            stop: Condvar::new(),
+        };
+        let page = fleet_plan(&wide(12, "{}").0, "node-a").unwrap();
+        let page = page.with(&obj! { "active_count" => 0, "recovery_count" => 0 });
+        assert_eq!(page.s("state"), "ready");
+        let mut asked = Vec::new();
+        for (state, calls) in [(None, 6), (Some("stopped"), 6)] {
+            let done = admit_page(&run, &page, "token", |request| {
+                asked.push(request.clone());
+                obj! { "state" => "admitted" }
+            });
+            assert_eq!((done, asked.len()), (Ok(state), calls));
+            run.end();
+        }
+        for (request, task) in asked.iter().zip(page.list("assignments")) {
+            let bound = obj! { "head_token" => "token", "agent" => "agy", "generation" => "gen" };
+            assert_eq!(*request, task.clone().with(&bound));
+        }
+        for (recovery, state) in [(0, "quiescent"), (1, "recovery_required")] {
+            let page = page
+                .clone()
+                .with(&obj! { "assignments" => arr![], "recovery_count" => recovery });
+            let done = admit_page(&run, &page, "token", |_| panic!("nothing is offered"));
+            assert_eq!(done, Ok(Some(state)));
+        }
+
+        let ctx = obj! {
+            "head_id" => "head-rounds", "generation" => "gen", "socket" => "/private", "head_pane" => "%8",
+        };
+        let key = ["head-rounds", "gen", "/private", "%8"].map(str::to_owned);
+        let [head, generation, socket, pane] = key;
+        lock(&mail::HEAD_LEASES).insert((head, generation, socket, pane), "new".into());
+        let moved = ctx.clone().with(&obj! { "head_pane" => "%9" });
+        assert_eq!(current_lease(&ctx, "old", true), Ok("new".into()));
+        assert_eq!(current_lease(&ctx, "old", false), Ok("old".into()));
+        let lost = blocked("head_registration_required");
+        assert_eq!(current_lease(&moved, "old", true), lost);
     }
 
     /// Only a launch whose processes, pane and lease are all gone gives its place back.
@@ -1602,7 +1999,7 @@ mod tests {
 
     #[test]
     fn documents_revisions_and_runs_on_a_live_host() {
-        for scenario in [documents, revisions, retired, runs] {
+        for scenario in [documents, revisions, pages, rounds, retired, runs] {
             scenario(tempfile::tempdir().unwrap().path());
         }
     }
