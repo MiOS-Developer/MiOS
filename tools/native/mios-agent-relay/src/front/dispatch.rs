@@ -53,6 +53,10 @@ fn active_task(row: &Json) -> Res<&str> {
         task => Ok(task),
     }
 }
+/// `text.lstrip()`: Python also strips the four separator controls.
+fn left_stripped(text: &str) -> &str {
+    text.trim_start_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
 fn first(rows: &[Json], count: usize) -> &[Json] {
     &rows[..rows.len().min(count)]
 }
@@ -166,7 +170,7 @@ fn plan_item(item: &Json, keys: &[&str]) -> bool {
     item.rows().len() == keys.len()
         && keys.iter().all(|key| {
             let value = item.s(key);
-            !value.trim().is_empty() && value.chars().count() <= 512
+            !left_stripped(value).is_empty() && value.chars().count() <= 512
         })
         && ["worker", "task", "id"]
             .iter()
@@ -184,7 +188,7 @@ fn check_jobs(jobs: Option<&Json>) -> Res<Vec<Json>> {
             || !["worker", "task", "id"]
                 .iter()
                 .all(|key| seen.insert((*key, job.s(key))))
-            || job.s("objective").trim_start().starts_with('/')
+            || left_stripped(job.s("objective")).starts_with('/')
         {
             return blocked("invalid_plan_item");
         }
@@ -355,7 +359,7 @@ fn repair_proposal(row: &Json, inbox: &[Json], old: &str) -> Res<(Json, Option<J
         ["/goal", wrong, text]
             if is_id(wrong)
                 && wrong != task
-                && !text.trim().is_empty()
+                && !left_stripped(text).is_empty()
                 && text.chars().count() <= 1500 =>
         {
             text
@@ -398,6 +402,12 @@ fn repair_proposal(row: &Json, inbox: &[Json], old: &str) -> Res<(Json, Option<J
     }
 }
 
+/// This head's launch whose handoff was sent as OLD; a launch without a handoff matches no ID.
+fn dispatched_as(row: &Json, ctx: &Json, old: &str) -> bool {
+    headctx::matches_head(row, ctx)
+        && row.get("handoff_message_id").and_then(Json::as_str) == Some(old)
+}
+
 /// The verified sender previews a replacement, then binds it after delivery.
 pub fn repair_dispatch(old: &str) -> Res<Json> {
     let ctx = headctx::head_context(true)?;
@@ -405,7 +415,7 @@ pub fn repair_dispatch(old: &str) -> Res<Json> {
     let ledger = headctx::ledger(None)?;
     let index = claims(&tasks(&root)?.1)?;
     let mut found = receipts(&ledger)?;
-    found.retain(|row| headctx::matches_head(row, &ctx) && row.s("handoff_message_id") == old);
+    found.retain(|row| dispatched_as(row, &ctx, old));
     let ([one], true) = (&found[..], truth(&ctx, "visible")) else {
         return blocked("repair_ambiguous_binding");
     };
@@ -748,11 +758,12 @@ fn board(
         let evidence = fleet::handoff_delivery(row, items(inbox));
         let unverified = evidence.truthy() && !fleet::handoff_goal_verified(row, &evidence);
         if let View::Recovery(held) = view {
+            let id = claim.get("id").and_then(Json::as_str);
             let alias = claim.int("number").map(|n| format!("task_{n}"));
             let why = if unverified {
                 "review_handoff"
             } else if held.contains(active)
-                || held.contains(claim.s("id"))
+                || id.is_some_and(|id| held.contains(id))
                 || alias.is_some_and(|alias| held.contains(&alias))
             {
                 "peer_claim"
@@ -1125,6 +1136,12 @@ mod tests {
             full.compact(false, true),
             r#"{"registry":"/r/tasks.jsonl","waiting":[{"launch_id":"2222","worker_id":"w2","from_task_id":"T-2","report_id":"r1","acknowledged":true,"waiting_since":20,"dispatch_mode":"legacy","owned":[]}],"available":2,"proposed_refill":[{"worker_id":"w2","launch_id":"2222","from_task_id":"T-2","report_id":"r1","task_id":"T-5"}],"dispatch_attention":[{"worker_id":"w0","task_id":"T-0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","state":"queued","goal_state":null}],"candidates":[{"id":"T-5","number":5,"priority":null,"size":null,"title":null,"workstream":null,"goal":"g","epic":null}]}"#
         );
+        // A peer that holds no task claims nothing, not even a launch whose task is unknown.
+        let gone =
+            launch(&obj! { "launch_id" => "4444", "worker_id" => "w3", "task_id" => "gone" });
+        let idle_peer = View::Recovery(["".to_owned()].into());
+        let answer = board("h", &state, (&[], &index), &[gone], &idle_peer, "").unwrap();
+        assert_eq!(answer.list("review")[0].s("reason"), "review_claim");
         let twice = [
             rows[1].clone(),
             rows[2].clone().with(&obj! { "number" => 1 }),
@@ -1186,6 +1203,13 @@ mod tests {
             code(check_jobs(Some(&arr![job("answer", " /goal x")]))),
             "invalid_plan_item"
         );
+        // Python's strip() counts the separator controls as blank.
+        for hidden in ["\u{1c}/goal x", " \u{1f}"] {
+            assert_eq!(
+                code(check_jobs(Some(&arr![job("answer", hidden)]))),
+                "invalid_plan_item"
+            );
+        }
         assert_eq!(
             code(check_jobs(Some(&arr![job("stop", "Go")]))),
             "invalid_plan_item"
@@ -1235,6 +1259,10 @@ mod tests {
             code(repair_proposal(&row, &[original.clone(), changed], old)),
             "repair_message_changed"
         );
+        assert!(dispatched_as(&row, &row, old));
+        assert!(!dispatched_as(&row, &obj! { "head_id" => "other" }, old));
+        let idle = launch(&obj! { "launch_id" => "1111" });
+        assert!(!dispatched_as(&idle, &idle, ""));
         let right = original.with(&obj! { "message" => "/goal T-0 implement it" });
         assert_eq!(
             code(repair_proposal(&row, &[right], old)),
