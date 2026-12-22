@@ -1350,12 +1350,8 @@ X
             .collect()
     }
 
-    /// Runs only in the process the test below starts, which has the stub PATH.
-    #[test]
-    fn install_child() {
-        let Some(base) = env("INSTALL_FIXTURE").map(PathBuf::from) else {
-            return;
-        };
+    /// The part of the test below that needs the stub PATH, in a process of its own.
+    fn install_child(base: &Path) {
         let cfg = json_file(&base.join("cfg.json")).unwrap();
         let failed = install_payloads(&cfg, &base.join("links")).unwrap();
         assert_eq!(failed, ["bad"]);
@@ -1387,14 +1383,18 @@ X
             text(&added),
             format!("py3 -m venv {at}/target/opt/venv\npython -m pip install --no-index --find-links {at}/src/wheels mcp openai \n")
         );
-        let read = |name: &str| fs::read_to_string(target.join(name)).unwrap();
-        assert_eq!(read("usr/libexec/mios/tmux-mcp"), "new\n");
-        assert_eq!(
-            read("usr/share/licenses/tmux-mcp/THIRD-PARTY-NOTICES.txt"),
-            "notice\n"
-        );
-        assert_eq!(read("usr/share/fonts/geist-nerd/s.ttf"), "hi");
-        assert_eq!(read("usr/share/fonts/geist-nerd/LICENSE").len(), 40);
+        for (name, want) in [
+            ("libexec/mios/tmux-mcp", "new\n"),
+            (
+                "share/licenses/tmux-mcp/THIRD-PARTY-NOTICES.txt",
+                "notice\n",
+            ),
+            ("share/fonts/geist-nerd/s.ttf", "hi"),
+            ("share/fonts/geist-nerd/LICENSE", &"a".repeat(40)),
+        ] {
+            let found = fs::read_to_string(target.join("usr").join(name)).unwrap();
+            assert_eq!(found, want, "{name}");
+        }
         let program = target.join("usr/bin/mios").metadata().unwrap();
         assert_eq!(
             (program.mode() & 0o777, program.mtime()),
@@ -1416,6 +1416,9 @@ X
 
     #[test]
     fn every_payload_installs_from_verified_downloads() {
+        if let Some(base) = env("INSTALL_FIXTURE") {
+            return install_child(Path::new(&base));
+        }
         let held = scratch("mios-install-test-").unwrap();
         let base = held.path();
         let server = std::sync::Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
@@ -1438,7 +1441,7 @@ X
         let done = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "front::install::tests::install_child",
+                "front::install::tests::every_payload_installs_from_verified_downloads",
                 "--nocapture",
             ])
             .env(
@@ -1499,48 +1502,6 @@ X
         assert!(npm.symlink_metadata().unwrap().is_file());
     }
 
-    #[test]
-    fn a_download_with_another_digest_is_refused() {
-        let held = scratch("mios-install-test-").unwrap();
-        let (from, to) = (held.path().join("from"), held.path().join("to"));
-        fs::write(&from, "x").unwrap();
-        let url = format!("file://{}", from.display());
-        let digest = sha256(&from).unwrap();
-        assert_eq!(
-            download_agent_asset(&url, &digest.to_uppercase(), &to),
-            Ok(())
-        );
-        assert_eq!(
-            download_agent_asset(&url, &"0".repeat(64), &to),
-            fail(format!("Agent asset SHA-256 mismatch: {url}"))
-        );
-        assert_eq!(
-            download_agent_asset(&url, "", &to),
-            fail("SSOT agent asset SHA-256 is missing or invalid")
-        );
-    }
-
-    #[test]
-    fn python_packages_come_from_the_registry_once() {
-        let row = obj! { "name" => "example", "kind" => "python", "package" => "example" };
-        let other = row
-            .clone()
-            .with(&obj! { "kind" => "cloud", "package" => "other" });
-        let system = row
-            .clone()
-            .with(&obj! { "system_owned" => true, "package" => "host" });
-        let cfg = obj! { "tools" => arr![row, row, other, system] };
-        assert_eq!(python_agent_packages(&cfg), Ok(vec!["example"]));
-        for bad in [Json::Null, Json::Str("".into()), Json::Str("--help".into())] {
-            let row = row.clone().with(&obj! { "package" => bad });
-            let why = python_agent_packages(&obj! { "tools" => arr![row] }).unwrap_err();
-            assert_eq!(
-                why.to_string(),
-                "Missing or invalid agent package for example"
-            );
-        }
-    }
-
     fn tar(rows: &[(&str, u8, &str, u32, &str)]) -> Vec<u8> {
         let mut out = Vec::new();
         for (name, kind, link, mode, data) in rows {
@@ -1562,10 +1523,8 @@ X
         out
     }
 
-    #[test]
-    fn bundles_fill_gaps_and_never_leave_the_tree() {
-        let held = scratch("mios-install-test-").unwrap();
-        let tree = held.path().join("a/b/tree");
+    fn bundles_fill_gaps_and_never_leave_the_tree(base: &Path) {
+        let tree = base.join("a/b/tree");
         fs::create_dir_all(&tree).unwrap();
         fs::write(tree.join("kept"), "tracked").unwrap();
         fs::write(tree.join("0-bad.tar"), "not a tar archive".repeat(64)).unwrap();
@@ -1591,157 +1550,189 @@ X
         fs::write(tree.join("1-odd.tar"), &bundle).unwrap();
         fs::write(tree.join("2-cut.tar"), &bundle[..700]).unwrap();
         unpack_vendored_bundles(&tree).unwrap();
-        let read = |name: &str| fs::read_to_string(tree.join(name)).unwrap();
-        let mode = |name: &str| tree.join(name).metadata().unwrap().mode() & 0o7777;
-        assert_eq!(read("kept"), "tracked");
-        assert_eq!((read("d/file"), mode(&long)), ("data".into(), 0o604));
-        assert_eq!(read(&long), "named by the attributes");
-        assert_eq!(
-            (
-                read("first"),
-                tree.join("first").metadata().unwrap().mtime()
-            ),
-            ("old".into(), -1000)
-        );
-        assert_eq!(printable("a\x1b[2J\né"), "a\\u{1b}[2J\\né");
-        assert_eq!(
-            fs::read_link(tree.join("d/link")).unwrap(),
-            Path::new("file")
-        );
+        for (name, want) in [
+            ("kept", "tracked"),
+            ("d/file", "data"),
+            (&long, "named by the attributes"),
+            ("first", "old"),
+        ] {
+            assert_eq!(fs::read_to_string(tree.join(name)).unwrap(), want, "{name}");
+        }
         // The hard link is the file itself, so its own mode is the one both keep.
         assert!(tree.join("hard").symlink_metadata().unwrap().is_file());
-        assert_eq!(
-            (
-                mode("d/file"),
-                tree.join("hard").metadata().unwrap().mtime()
-            ),
-            (0o644, 1_000_000)
-        );
+        let status = |name: &str| tree.join(name).metadata().unwrap();
+        for (name, mode) in [(long.as_str(), 0o604), ("d/file", 0o644)] {
+            assert_eq!(status(name).mode() & 0o7777, mode, "{name}");
+        }
+        for (name, mtime) in [("first", -1000), ("hard", 1_000_000)] {
+            assert_eq!(status(name).mtime(), mtime, "{name}");
+        }
+        let link = fs::read_link(tree.join("d/link")).unwrap();
+        assert_eq!(link, Path::new("file"));
         for absent in ["none", "d/up", "d/abs", "pipe"] {
             assert!(!lexists(&tree.join(absent)), "{absent}");
         }
-        assert_eq!(fs::read_dir(held.path()).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(held.path().join("a/b")).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn a_corrupt_native_archive_leaves_the_old_binary() {
-        let held = scratch("mios-install-test-").unwrap();
-        let (source, target) = (held.path().join("source"), held.path().join("target"));
-        let asset = source.join("asset.tgz");
-        let binary = target.join("usr/libexec/tmux-mcp");
-        for path in [&source.join("usr/share/mios"), &target.join("usr/libexec")] {
-            fs::create_dir_all(path).unwrap();
-        }
-        fs::write(&asset, "corrupt").unwrap();
-        fs::write(&binary, "previous").unwrap();
-        let ssot = |path: &str| {
-            let table = format!(
-                "[mcp.tmux]\nbinary = \"/usr/libexec/tmux-mcp\"\n[mcp.tmux.assets.{ARCH}]\npath = \"{path}\"\nsha256 = \"00\"\n"
-            );
-            fs::write(source.join("usr/share/mios/mios.toml"), table).unwrap();
-            install_native(&source, &target).unwrap_err().to_string()
-        };
-        assert_eq!(ssot("asset.tgz"), "tmux-mcp asset checksum mismatch");
-        assert_eq!(
-            ssot("../elsewhere"),
-            "tmux-mcp asset is outside source root"
-        );
-        assert_eq!(fs::read(&binary).unwrap(), b"previous");
-    }
-
-    #[test]
-    fn zip_members_are_checked_against_the_directory() {
-        let zip = font_zip();
-        let (stored, deflated) = (
-            ("s.ttf".into(), b"hi".to_vec()),
-            ("d/LICENSE".into(), vec![b'a'; 40]),
-        );
-        assert_eq!(unzip(&zip, |_| true), Some(vec![stored, deflated.clone()]));
-        assert_eq!(
-            unzip(&zip, |name| name.contains("LICENSE")),
-            Some(vec![deflated])
-        );
-        let mut bad = zip.clone();
-        bad[36] ^= 1;
-        assert_eq!(unzip(&bad, |_| true), None);
-        assert_eq!(unzip(b"PK", |_| true), None);
-    }
-
-    #[test]
-    fn version_two_banners() {
-        for version in ["opencode v2.5.1\n", "2.0.0", "opencode v2.6.0-beta.1"] {
-            assert!(is_opencode_v2_banner(version), "{version}");
-        }
-        for version in ["1.19.6", "opencode v1.19.6", "error: expected v2.5.1", ""] {
-            assert!(!is_opencode_v2_banner(version), "{version}");
+        for dir in [base, &base.join("a/b")] {
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 1, "{}", dir.display());
         }
     }
 
-    #[test]
-    fn native_executables_are_trusted_only_when_nobody_else_can_change_them() {
-        let held = scratch("mios-install-test-").unwrap();
-        let base = held.path().canonicalize().unwrap();
+    /// Trusted only when nobody else can change them. "B" stands for `base` in every row.
+    fn native_executables_are_checked(base: &Path) {
+        let base = base.canonicalize().unwrap();
         let at = |name: &str| base.join(name).display().to_string();
+        let short = |found: Res<String>| {
+            let b = |text: String| text.replace(&base.display().to_string(), "B");
+            found.map(b).map_err(|why| b(why.to_string()))
+        };
+        fs::create_dir(base.join("native")).unwrap();
         for (name, mode) in [
             ("ok", 0o755),
             ("group", 0o775),
             ("open", 0o757),
             ("plain", 0o644),
+            ("native/mine", 0o600),
         ] {
             fs::write(base.join(name), "").unwrap();
             set_mode(&base.join(name), mode).unwrap();
         }
         symlink("ok", base.join("link")).unwrap();
-        let check =
-            |raw: &str| validate_native_executable(raw, "SRC", "nm").map_err(|why| why.to_string());
-        assert_eq!(check(&at("link")), Ok(at("ok")));
-        assert_eq!(check(&at("ok/")), Ok(at("ok")));
-        assert_eq!(check(&at("group")), Ok(at("group")));
-        for (raw, why) in [
-            (String::new(), "must be a non-empty path string".into()),
-            ("/a\tb".into(), "contains control characters".into()),
-            ("ok".into(), "must be an absolute path".into()),
-            (at("."), format!("is not a regular file: {}", at("."))),
-            (at("plain"), format!("is not executable: {}", at("plain"))),
+        symlink("nowhere", base.join("native/gone")).unwrap();
+        for (mode, raw, want) in [
+            (0o755, at("link"), Ok("B/ok")),
+            (0o755, at("ok/"), Ok("B/ok")),
+            (0o755, at("group"), Ok("B/group")),
+            (0o755, "".into(), Err("must be a non-empty path string")),
+            (0o755, "/a\tb".into(), Err("contains control characters")),
+            (0o755, "ok".into(), Err("must be an absolute path")),
+            (0o755, at("."), Err("is not a regular file: B/.")),
+            (0o755, at("plain"), Err("is not executable: B/plain")),
             (
+                0o755,
                 at("open"),
-                format!("must not be group/world-writable: {}", at("open")),
+                Err("must not be group/world-writable: B/open"),
             ),
+            (
+                0o777,
+                at("ok"),
+                Err("parent directory is world-writable: B"),
+            ),
+            (0o1777, at("ok"), Ok("B/ok")),
         ] {
-            assert_eq!(check(&raw), Err(format!("nm: SRC {why}")));
+            set_mode(&base, mode).unwrap();
+            let want = want
+                .map(String::from)
+                .map_err(|why| format!("nm: SRC {why}"));
+            let found = short(validate_native_executable(&raw, "SRC", "nm"));
+            assert_eq!(found, want, "{raw} {mode:o}");
         }
-        set_mode(&base, 0o777).unwrap();
-        assert_eq!(
-            check(&at("ok")),
-            Err(format!(
-                "nm: SRC parent directory is world-writable: {}",
-                base.display()
-            ))
-        );
-        set_mode(&base, 0o1777).unwrap();
-        assert_eq!(check(&at("ok")), Ok(at("ok")));
-
-        let native = base.join("native");
-        fs::create_dir(&native).unwrap();
-        fs::write(native.join("mine"), "").unwrap();
-        set_mode(&native.join("mine"), 0o600).unwrap();
-        symlink("nowhere", native.join("gone")).unwrap();
         let cfg =
             obj! { "linux_prefix" => at(""), "native_paths" => obj! { "mapped" => at("ok") } };
-        let find = |row: Json| {
-            resolve_native_agent_executable(&cfg, &row)
-                .map_err(|why| why.to_string().replace(&at(""), "B/"))
-        };
-        for (row, answer) in [
-            (obj! { "name" => "mapped" }, Ok(at("ok"))),
-            (obj! { "name" => "other", "executable" => at("ok") }, Ok(at("ok"))),
+        for (row, want) in [
+            (obj! { "name" => "mapped" }, Ok("B/ok")),
+            (obj! { "name" => "other", "executable" => at("ok") }, Ok("B/ok")),
             (obj! { "name" => "other" }, Err("other is not installed; run sudo mios agents --install")),
             (obj! { "name" => "gone" }, Err("B/native/gone is not a regular executable file")),
             (obj! { "name" => "mine" }, Err("B/native/mine is not executable by this user (mode 600); an update ran as root: sudo chmod 0755 B/native/mine")),
             (obj! { "name" => "sys", "system_owned" => true, "executable" => at("ok") }, Err("sys: system agent payload must be a non-empty path string")),
         ] {
-            assert_eq!(find(row), answer.map_err(String::from));
+            let found = short(resolve_native_agent_executable(&cfg, &row));
+            assert_eq!(found, want.map(String::from).map_err(String::from), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn only_checked_packages_archives_and_executables_are_used() {
+        let held = scratch("mios-install-test-").unwrap();
+        let at = |name: &str| held.path().join(name);
+        for dir in [
+            "bundles",
+            "trust",
+            "source/usr/share/mios",
+            "target/usr/libexec",
+        ] {
+            fs::create_dir_all(at(dir)).unwrap();
+        }
+        bundles_fill_gaps_and_never_leave_the_tree(&at("bundles"));
+        native_executables_are_checked(&at("trust"));
+
+        fs::write(at("from"), "x").unwrap();
+        let url = format!("file://{}", at("from").display());
+        for (digest, want) in [
+            (sha256(&at("from")).unwrap().to_uppercase(), Ok(())),
+            (
+                "0".repeat(64),
+                fail(format!("Agent asset SHA-256 mismatch: {url}")),
+            ),
+            (
+                "".into(),
+                fail("SSOT agent asset SHA-256 is missing or invalid"),
+            ),
+        ] {
+            assert_eq!(
+                download_agent_asset(&url, &digest, &at("to")),
+                want,
+                "{digest:?}"
+            );
+        }
+
+        // A corrupt archive leaves the old binary.
+        let (source, target) = (at("source"), at("target"));
+        let binary = target.join("usr/libexec/tmux-mcp");
+        fs::write(source.join("asset.tgz"), "corrupt").unwrap();
+        fs::write(&binary, "previous").unwrap();
+        for (path, want) in [
+            ("asset.tgz", "tmux-mcp asset checksum mismatch"),
+            ("../elsewhere", "tmux-mcp asset is outside source root"),
+        ] {
+            let table = format!(
+                "[mcp.tmux]\nbinary = \"/usr/libexec/tmux-mcp\"\n[mcp.tmux.assets.{ARCH}]\npath = \"{path}\"\nsha256 = \"00\"\n"
+            );
+            fs::write(source.join("usr/share/mios/mios.toml"), table).unwrap();
+            let why = install_native(&source, &target).unwrap_err().to_string();
+            assert_eq!(why, want, "{path}");
+            assert_eq!(fs::read(&binary).unwrap(), b"previous", "{path}");
+        }
+
+        let row = obj! { "name" => "example", "kind" => "python", "package" => "example" };
+        let with = |more: Json| row.clone().with(&more);
+        let other = with(obj! { "kind" => "cloud", "package" => "other" });
+        let system = with(obj! { "system_owned" => true, "package" => "host" });
+        let cfg = obj! { "tools" => arr![row.clone(), row.clone(), other, system] };
+        assert_eq!(python_agent_packages(&cfg), Ok(vec!["example"]));
+        for bad in [Json::Null, "".to_json(), "--help".to_json()] {
+            let cfg = obj! { "tools" => arr![with(obj! { "package" => bad.clone() })] };
+            let why = python_agent_packages(&cfg).unwrap_err().to_string();
+            assert_eq!(
+                why, "Missing or invalid agent package for example",
+                "{bad:?}"
+            );
+        }
+
+        let zip = font_zip();
+        let mut bad = zip.clone();
+        bad[36] ^= 1;
+        let stored = ("s.ttf".to_string(), b"hi".to_vec());
+        let deflated = ("d/LICENSE".to_string(), vec![b'a'; 40]);
+        for (case, bytes, part, want) in [
+            ("whole", &zip[..], "", Some(vec![stored, deflated.clone()])),
+            ("one member", &zip, "LICENSE", Some(vec![deflated])),
+            ("bad checksum", &bad, "", None),
+            ("cut", b"PK", "", None),
+        ] {
+            assert_eq!(unzip(bytes, |name| name.contains(part)), want, "{case}");
+        }
+        assert_eq!(printable("a\x1b[2J\né"), "a\\u{1b}[2J\\né");
+        for (banner, v2) in [
+            ("opencode v2.5.1\n", true),
+            ("2.0.0", true),
+            ("opencode v2.6.0-beta.1", true),
+            ("1.19.6", false),
+            ("opencode v1.19.6", false),
+            ("error: expected v2.5.1", false),
+            ("", false),
+        ] {
+            assert_eq!(is_opencode_v2_banner(banner), v2, "{banner:?}");
         }
     }
 }
