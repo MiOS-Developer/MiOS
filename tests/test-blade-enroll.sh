@@ -77,7 +77,18 @@ assert_fail() {
 TMP_DIR="$(mktemp -d /tmp/test-blade-enroll.XXXXXX)"
 trap '[[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]] && rm -rf "$TMP_DIR"' EXIT
 
-ENROLL_TOOL="${ROOT_DIR}/usr/libexec/mios/mios-blade-enroll"
+enroll() {
+    "${ROOT_DIR}/tools/lib/miosd.sh" mios-blade-enroll "$@"
+}
+
+if ! enroll --help >/dev/null 2>"${TMP_DIR}/probe"; then
+    cat "${TMP_DIR}/probe" >&2
+    if grep -q "needs miosd: " "${TMP_DIR}/probe"; then
+        log "SKIP: no miosd build" >&2
+        exit 77
+    fi
+    exit 1
+fi
 
 log "=== MiOS Blade Pre-Enrollment & TPM EK Parser Test Suite (task_473, task_2706) ==="
 
@@ -87,19 +98,19 @@ log "=== MiOS Blade Pre-Enrollment & TPM EK Parser Test Suite (task_473, task_27
 if [[ "$DRY_RUN" == "true" ]]; then
     log "Running in dry-run mode: verifying tool syntax and CLI dry-run flags"
 
-    if bash -n "$0" && python3 -m py_compile "$ENROLL_TOOL"; then
-        assert_pass "Python compilation and bash test script syntax check"
+    if bash -n "$0"; then
+        assert_pass "bash test script syntax check"
     else
         assert_fail "Syntax verification failed"
     fi
 
-    if "$ENROLL_TOOL" --help >/dev/null; then
+    if enroll --help >/dev/null; then
         assert_pass "mios-blade-enroll --help exit status 0"
     else
         assert_fail "mios-blade-enroll --help execution"
     fi
 
-    if "$ENROLL_TOOL" manifest blade-mock-01 --mock --dry-run >/dev/null; then
+    if enroll manifest blade-mock-01 --mock --dry-run >/dev/null; then
         assert_pass "mios-blade-enroll manifest --mock --dry-run exit status 0"
     else
         assert_fail "mios-blade-enroll manifest --mock --dry-run execution"
@@ -114,14 +125,14 @@ fi
 # -----------------------------------------------------------------------------
 log "Test 1: CLI tooling and help verification"
 
-HELP_OUTPUT="$("$ENROLL_TOOL" --help)"
+HELP_OUTPUT="$(enroll --help)"
 if echo "$HELP_OUTPUT" | grep -q "Declarative SSOT blade pre-enrollment registry"; then
     assert_pass "mios-blade-enroll --help displays application banner"
 else
     assert_fail "mios-blade-enroll --help missing expected banner"
 fi
 
-if "$ENROLL_TOOL" status >/dev/null; then
+if enroll status >/dev/null; then
     assert_pass "mios-blade-enroll status executed successfully on host config"
 else
     assert_fail "mios-blade-enroll status execution failed"
@@ -157,7 +168,7 @@ ek_fingerprint   = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f200
 roles            = ["storage"]
 EOF
 
-PARSE_OUTPUT="$("$ENROLL_TOOL" parse --config "$VALID_CONFIG")"
+PARSE_OUTPUT="$(enroll parse --config "$VALID_CONFIG")"
 diag "$PARSE_OUTPUT"
 
 if echo "$PARSE_OUTPUT" | grep -q "Successfully parsed and validated 2 blade declaration(s)"; then
@@ -188,7 +199,7 @@ ek_fingerprint = "*"
 EOF
 
 set +e
-ERR_WILDCARD="$("$ENROLL_TOOL" parse --config "$WILDCARD_CONFIG" 2>&1)"
+ERR_WILDCARD="$(enroll parse --config "$WILDCARD_CONFIG" 2>&1)"
 RET_WILDCARD=$?
 set -e
 
@@ -222,7 +233,7 @@ ek_fingerprint = ""
 EOF
 
 set +e
-ERR_EMPTY="$("$ENROLL_TOOL" parse --config "$EMPTY_CONFIG" 2>&1)"
+ERR_EMPTY="$(enroll parse --config "$EMPTY_CONFIG" 2>&1)"
 RET_EMPTY=$?
 set -e
 
@@ -244,7 +255,7 @@ wireguard_ip = "10.42.0.97"
 EOF
 
 set +e
-ERR_MISSING="$("$ENROLL_TOOL" parse --config "$MISSING_CONFIG" 2>&1)"
+ERR_MISSING="$(enroll parse --config "$MISSING_CONFIG" 2>&1)"
 RET_MISSING=$?
 set -e
 
@@ -278,7 +289,7 @@ ek_fingerprint = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8
 EOF
 
 set +e
-ERR_MAC="$("$ENROLL_TOOL" parse --config "$BAD_MAC_CONFIG" 2>&1)"
+ERR_MAC="$(enroll parse --config "$BAD_MAC_CONFIG" 2>&1)"
 RET_MAC=$?
 set -e
 
@@ -302,7 +313,7 @@ fi
 log "Test 6: Admission policy manifest generation for coordinator"
 
 MANIFEST_OUT="${TMP_DIR}/admission/blade-compute-01.json"
-"$ENROLL_TOOL" manifest blade-compute-01 --config "$VALID_CONFIG" --output "$MANIFEST_OUT"
+enroll manifest blade-compute-01 --config "$VALID_CONFIG" --output "$MANIFEST_OUT"
 
 if [[ -f "$MANIFEST_OUT" ]]; then
     assert_pass "Admission manifest file generated at expected location"
@@ -332,7 +343,7 @@ assert_pass "Admission manifest JSON schema and fields validated"
 
 # Test manifest-all command
 MANIFEST_ALL_DIR="${TMP_DIR}/admission_all"
-"$ENROLL_TOOL" manifest-all --config "$VALID_CONFIG" --dir "$MANIFEST_ALL_DIR"
+enroll manifest-all --config "$VALID_CONFIG" --dir "$MANIFEST_ALL_DIR"
 
 if [[ -f "${MANIFEST_ALL_DIR}/blade-compute-01.json" && -f "${MANIFEST_ALL_DIR}/blade-storage-02.json" ]]; then
     assert_pass "manifest-all generated policy files for all declared blades"
@@ -346,7 +357,7 @@ fi
 log "Test 7: EK verification against registered blades (matching vs mismatch)"
 
 # 7a: Matching fingerprint
-MATCH_OUT="$("$ENROLL_TOOL" verify-ek blade-compute-01 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 --config "$VALID_CONFIG")"
+MATCH_OUT="$(enroll verify-ek blade-compute-01 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 --config "$VALID_CONFIG")"
 diag "Matching verify: $MATCH_OUT"
 if echo "$MATCH_OUT" | grep -q "\[OK\] TPM EK fingerprint verified"; then
     assert_pass "EK verification succeeded for matching candidate fingerprint"
@@ -356,7 +367,7 @@ fi
 
 # 7b: Mismatched fingerprint
 set +e
-MISMATCH_ERR="$("$ENROLL_TOOL" verify-ek blade-compute-01 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad --config "$VALID_CONFIG" 2>&1)"
+MISMATCH_ERR="$(enroll verify-ek blade-compute-01 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad --config "$VALID_CONFIG" 2>&1)"
 RET_MISMATCH=$?
 set -e
 
@@ -375,7 +386,7 @@ fi
 
 # 7c: Wildcard candidate rejection in verify-ek
 set +e
-WILD_VERIFY_ERR="$("$ENROLL_TOOL" verify-ek blade-compute-01 "*" --config "$VALID_CONFIG" 2>&1)"
+WILD_VERIFY_ERR="$(enroll verify-ek blade-compute-01 "*" --config "$VALID_CONFIG" 2>&1)"
 RET_WILD_VERIFY=$?
 set -e
 
@@ -390,7 +401,7 @@ fi
 # -----------------------------------------------------------------------------
 log "Test 8: Mock blade hardware enrollment workflow (--mock)"
 
-MOCK_STATUS="$("$ENROLL_TOOL" status --mock)"
+MOCK_STATUS="$(enroll status --mock)"
 diag "Mock status: $MOCK_STATUS"
 if echo "$MOCK_STATUS" | grep -q "blade-mock-01" && echo "$MOCK_STATUS" | grep -q "blade-mock-02"; then
     assert_pass "Mock mode status lists synthetic mock blade records"
@@ -398,14 +409,14 @@ else
     assert_fail "Mock mode status missing expected mock blades"
 fi
 
-MOCK_PARSE="$("$ENROLL_TOOL" parse --mock)"
+MOCK_PARSE="$(enroll parse --mock)"
 if echo "$MOCK_PARSE" | grep -q "Successfully parsed and validated 2 blade declaration(s)"; then
     assert_pass "Mock mode parse validated mock blades"
 else
     assert_fail "Mock mode parse failed"
 fi
 
-MOCK_VERIFY="$("$ENROLL_TOOL" verify-ek blade-mock-01 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 --mock)"
+MOCK_VERIFY="$(enroll verify-ek blade-mock-01 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 --mock)"
 if echo "$MOCK_VERIFY" | grep -q "\[OK\] TPM EK fingerprint verified"; then
     assert_pass "Mock mode EK verification succeeded for blade-mock-01"
 else
@@ -413,7 +424,7 @@ else
 fi
 
 MOCK_DIR="${TMP_DIR}/mock_out"
-"$ENROLL_TOOL" manifest-all --dir "$MOCK_DIR" --mock >/dev/null
+enroll manifest-all --dir "$MOCK_DIR" --mock >/dev/null
 if [[ -f "${MOCK_DIR}/blade-mock-01.json" && -f "${MOCK_DIR}/blade-mock-02.json" ]]; then
     assert_pass "Mock mode manifest-all generated both mock admission policies"
 else

@@ -75,7 +75,7 @@ if [[ "$AUTH" == "true" ]]; then
     if [[ ! -x "$_mat_bin" && -f "${SCRIPT_DIR}/../usr/libexec/mios/materialize-build-ctx.py" ]]; then
         _mat_bin="${SCRIPT_DIR}/../usr/libexec/mios/materialize-build-ctx.py"
     fi
-    if python3 "$_mat_bin"; then
+    if "$_mat_bin"; then
         mios_ok "Materialized to ${MIOS_BUILD_CTX}"
     else
         mios_warn "Materialization failed; falling back to TOML"

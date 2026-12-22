@@ -382,7 +382,7 @@ if [[ "$MIOS_REPO" = "/" ]]; then
     done
     if [ -n "$_mat_py" ]; then
         _log "invoking materialize-build-ctx.py for DB-driven build context"
-        if MIOS_BUILD_CTX="$BUILD_CTX" python3 "$_mat_py" 2>&1 | tee -a "$LOG_FILE"; then
+        if MIOS_BUILD_CTX="$BUILD_CTX" "$_mat_py" 2>&1 | tee -a "$LOG_FILE"; then
             _log "materialize-build-ctx.py completed successfully"
         else
             _log "WARN: materialize-build-ctx.py exited non-zero; falling back to static config"
