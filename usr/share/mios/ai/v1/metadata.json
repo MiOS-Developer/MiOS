@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5756,
-  "total_metadata_entries": 4370,
-  "total_hints": 4364,
+  "total_files_scanned": 5759,
+  "total_metadata_entries": 4372,
+  "total_hints": 4366,
   "total_functions_indexed": 3573,
-  "total_related_links": 9693,
+  "total_related_links": 9700,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -20504,6 +20504,19 @@
         "host_service_env",
         "seat_pad_name_matches"
       ],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "tools/native/mios-inputd/src/osk.rs",
+      "hint": "`mios-inputd osk serve`: the MiOS glass keyboard's link to the focused text field. It holds the session's",
+      "related": [
+        "usr/share/mios/quickshell/OskBridge.qml",
+        "usr/share/mios/quickshell/Sidebar.qml",
+        "src/runtime.rs (PadRoute)"
+      ],
+      "functions": [],
       "doc": null,
       "comment_style": "slash",
       "has_shebang": false
@@ -54197,6 +54210,20 @@
       "related": [
         "usr/share/mios/quickshell/Config.qml",
         "usr/share/mios/quickshell/NotifModel.qml"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "slash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/mios/quickshell/OskBridge.qml",
+      "hint": "The glass keyboard's link to the focused text field: runs `mios-inputd osk serve`, which holds the seat's",
+      "related": [
+        "tools/native/mios-inputd/src/osk.rs",
+        "usr/share/mios/quickshell/Sidebar.qml",
+        "VirtualKeyboard.qml",
+        "Config.qml"
       ],
       "functions": [],
       "doc": null,
