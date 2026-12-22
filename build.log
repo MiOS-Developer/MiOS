@@ -1,6 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:00:35Z ===
-warning: /build/tools/native/mios-ascii-sweep/Cargo.toml: file `/build/tools/native/mios-ascii-sweep/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_ascii_sweep`
+=== MiOS core image test build, Rust port 9775bdc60, cloud container. 02:01:21Z ===
   * `bin` target `mios-ascii-sweep`
 warning: `mios-ascii-sweep` (manifest) generated 1 warning
 warning: /build/tools/native/mios-ssot-lint/Cargo.toml: file `/build/tools/native/mios-ssot-lint/src/main.rs` found to be present in multiple build targets:
@@ -299,3 +297,5 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
    Compiling mios-browser v0.3.0 (/build/tools/native/mios-browser)
    Compiling mios-config v0.3.0 (/build/src/mios-rs/mios-config)
+   Compiling mios-probe v0.3.0 (/build/src/mios-rs/mios-probe)
+   Compiling miosd v0.3.0 (/build/src/mios-rs/miosd)
