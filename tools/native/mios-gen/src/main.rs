@@ -62,7 +62,7 @@ mod tmux_os;
 mod wl_device_proxy;
 mod wl_screenless;
 mod wsl_kernel;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod folded;
 
 use ai::{ai_manifest, pipe_boundaries};
@@ -1821,7 +1821,7 @@ fn run_egress_firewall(root: &Path, check: bool) -> Result<(), (String, i32)> {
 }
 
 fn main() -> ExitCode {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
         return code;
     }

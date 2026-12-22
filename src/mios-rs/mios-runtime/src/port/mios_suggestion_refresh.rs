@@ -672,7 +672,7 @@ mod tests {
         assert!(seen[1].starts_with("/v1/chat/completions  {"));
         assert_eq!(
             seen[2],
-            r#"/api/v1/configs/suggestions Bearer k {"suggestions":[{"content":"Open maps","title":["Open maps",""]}]}"#
+            r#"/api/v1/configs/suggestions Bearer k {"suggestions":[{"title":["Open maps",""],"content":"Open maps"}]}"#
         );
     }
 }

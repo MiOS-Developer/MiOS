@@ -32,6 +32,7 @@ pub fn readable_layers(root: Option<&Path>) -> Result<Vec<PathBuf>, ResolverErro
 
 /// The merged SSOT under `root`. Errors only when the vendor layer is missing or broken.
 pub fn resolve_tolerant(root: &Path) -> Result<toml::Value, String> {
+    let _reuse = layers::Reuse::start();
     let kept = readable_layers(Some(root)).map_err(|e| e.to_string())?;
     layers::merge_layer_files(&kept).map_err(|e| e.to_string())
 }

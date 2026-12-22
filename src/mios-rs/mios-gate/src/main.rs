@@ -37,7 +37,7 @@ mod static_linkage;
 mod stubs;
 mod version_literals;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod folded;
 
 use std::process::ExitCode;
@@ -116,7 +116,7 @@ const USAGE: &str = "usage: mios-gate <check> [--root DIR] [--format text|json]\
                              signature-policy, single-layered-loader, static-linkage, version-literals-ssot\n";
 
 fn main() -> ExitCode {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = mios_resolver::folded::run(folded::PROGRAMS) {
         return code;
     }

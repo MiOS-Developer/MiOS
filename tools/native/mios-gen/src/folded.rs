@@ -6,6 +6,7 @@ use std::process::Termination;
 #[path = "../../generate-names-registry/src/main.rs"]
 mod generate_names_registry;
 
+#[allow(clippy::unit_arg)] // some of them return nothing
 pub const PROGRAMS: &[Program] = &[
     ("generate-names-registry", || generate_names_registry::main().report()),
     ("mios-ai-config", || mios_ai_config::main().report()),

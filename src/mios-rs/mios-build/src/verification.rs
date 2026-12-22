@@ -203,15 +203,19 @@ pub fn windows_build(root: &Path, binary: &str, output: &Path) -> Result<PathBuf
         .filter(|v| !v.is_empty())
         .ok_or("missing SSOT toolchain channel")?;
     let config = config(root)?;
-    let policy = config.windows.ok_or("missing [build.native.windows]")?;
-    let driver = windows_driver(&policy)?;
+    let policy = config
+        .windows
+        .as_ref()
+        .ok_or("missing [build.native.windows]")?;
+    let driver = windows_driver(policy)?;
     if policy.rustflags != ["-C", "target-feature=+crt-static"] {
         return Err("invalid SSOT Windows build policy".into());
     }
     let plan = super::native_target_plan(root, "windows")?;
+    let host = super::folded_host(&config, binary, "windows").unwrap_or(binary);
     let selected = plan
         .iter()
-        .find(|t| t.binary == binary)
+        .find(|t| t.binary == host)
         .ok_or_else(|| format!("{binary} is not a catalogued Windows executable"))?;
     toolchain_check(root, false)?;
     run(
@@ -258,7 +262,7 @@ pub fn windows_build(root: &Path, binary: &str, output: &Path) -> Result<PathBuf
                 "-p",
                 &selected.package,
                 "--bin",
-                binary,
+                host,
                 "--target-dir",
             ])
             .arg(output)
@@ -275,12 +279,12 @@ pub fn windows_build(root: &Path, binary: &str, output: &Path) -> Result<PathBuf
         if subcommand == "clippy" {
             cmd.args(["--", "-D", "warnings"]);
         }
-        run(&mut cmd, &format!("Windows {subcommand} for {binary}"))?;
+        run(&mut cmd, &format!("Windows {subcommand} for {host}"))?;
     }
     let artifact = output
         .join(&policy.target)
         .join("release")
-        .join(format!("{binary}.exe"));
+        .join(format!("{host}.exe"));
     artifact_check(root, &artifact, "windows", "x86_64")?;
     let staged = root
         .join("tools/native/target")
@@ -327,11 +331,38 @@ pub fn windows_build_catalog(root: &Path, output: &Path) -> Result<usize, String
     if plan.is_empty() {
         return Err("native Windows catalog selects zero artifacts".into());
     }
+    let config = config(root)?;
+    let staged = root.join("tools/native/target");
+    let staged = staged.join(&config.windows.as_ref().ok_or("missing [build.native.windows]")?.target);
     for selected in &plan {
         windows_build(root, &selected.binary, output)?;
         println!("[native-build] verified Windows {}", selected.binary);
     }
-    Ok(plan.len())
+    link_windows_names(&config, &staged.join("release"))
+}
+
+/// Gives every program folded on Windows its own file name for its host, and returns how many programs
+/// `directory` then has. The host's file is linked, or copied where the volume has no hard links.
+fn link_windows_names(config: &super::NativeConfig, directory: &Path) -> Result<usize, String> {
+    let mut count = 0;
+    for name in super::shipped_names(config, "windows") {
+        count += 1;
+        let Some(host) = super::folded_host(config, name, "windows") else {
+            continue;
+        };
+        let source = directory.join(format!("{host}.exe"));
+        let link = directory.join(format!("{name}.exe"));
+        match std::fs::remove_file(&link) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("replace {}: {e}", link.display()));
+            }
+            _ => (),
+        }
+        std::fs::hard_link(&source, &link)
+            .or_else(|_| std::fs::copy(&source, &link).map(|_| ()))
+            .map_err(|e| format!("name {} {name}: {e}", source.display()))?;
+    }
+    Ok(count)
 }
 
 /// Compatibility commands belong to one installed artifact. Inspect the image-
@@ -491,7 +522,12 @@ pub fn runtime_check(
     let mut count = 0;
     for category in config.categories.values() {
         for binary in &category.binaries {
-            if !super::builds_apart(&config, binary, platform) {
+            let shipped = if platform == "windows" {
+                super::supports_platform(&config, binary, platform)
+            } else {
+                super::builds_apart(&config, binary, platform)
+            };
+            if !shipped {
                 continue;
             }
             let directory = bin_dir
@@ -546,11 +582,7 @@ pub fn runtime_check(
 pub fn windows_install(root: &Path, source: &Path, destination: &Path) -> Result<usize, String> {
     let count = runtime_check(root, "windows", "x86_64", Some(source))?;
     let config = config(root)?;
-    let mut names: Vec<String> = config
-        .categories
-        .values()
-        .flat_map(|group| group.binaries.iter())
-        .filter(|binary| super::builds_apart(&config, binary, "windows"))
+    let mut names: Vec<String> = super::shipped_names(&config, "windows")
         .map(|binary| format!("{binary}.exe"))
         .collect();
     names.sort();
@@ -580,10 +612,14 @@ pub fn windows_install(root: &Path, source: &Path, destination: &Path) -> Result
     std::fs::create_dir(&staged)
         .and_then(|()| std::fs::create_dir(&previous))
         .map_err(|e| e.to_string())?;
-    for name in &names {
-        std::fs::copy(source.join(name), staged.join(name))
+    for name in super::shipped_names(&config, "windows")
+        .filter(|name| super::folded_host(&config, name, "windows").is_none())
+        .map(|name| format!("{name}.exe"))
+    {
+        std::fs::copy(source.join(&name), staged.join(&name))
             .map_err(|e| format!("Windows stage {name}: {e}"))?;
     }
+    link_windows_names(&config, &staged)?;
     runtime_check(root, "windows", "x86_64", Some(&staged))?;
     let mut replaced = Vec::new();
     let result = (|| -> Result<(), String> {

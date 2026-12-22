@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 description = "MiOS living-wallpaper + desktop-services daemon: silent WorkerW WebView host, folded WSLg gui-watch, one Windows service."
 
+# The same program as a library, so its host binaries ([build.native.folded], [build.native.folded_windows]) can run it.
+[lib]
+path = "src/main.rs"
+
 [[bin]]
 name = "mios-wallpaperd"
 path = "src/main.rs"

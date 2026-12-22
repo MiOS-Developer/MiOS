@@ -310,7 +310,7 @@ drift-gate: agent-pipe-check
 # A caller's GITHUB_TOKEN (or GH_TOKEN) reaches it the same way, as the optional mios_github_token
 # secret that authenticates the bake's GitHub API calls; without one they stay anonymous.
 build: preflight flight-status
-    _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     [ -d .git ] || { echo "[FAIL] .git is not a directory (a linked git worktree?): the Containerfile copies .git into the build context, so build from a full clone" >&2; exit 3; }; \
     if [ "${MIOS_BUILD_PORTAL:-required}" = skip ]; then mkdir .staged-portal || exit 3; else bash tools/stage-portal.sh || exit 3; fi; \
@@ -374,7 +374,7 @@ build-logged: artifact
     echo "[START] CHECKPOINT: Starting 'MiOS' build" | tee -a "${LOG_FILE}"
     echo "Unified log will be available at: ${LOG_FILE}" | tee -a "${LOG_FILE}"
     echo "" | tee -a "${LOG_FILE}"
-    set -o pipefail; _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    set -o pipefail; _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
@@ -399,7 +399,7 @@ build-logged: artifact
     echo ""
 
 build-verbose: artifact
-    _MIOS_CRED="python3 ./usr/libexec/mios/mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
+    _MIOS_CRED="./tools/lib/miosd.sh mios-credential"; _MIOS_VENDOR="{{justfile_directory()}}/usr/share/mios/mios.toml"; \
     MIOS_IDENTITY_USERNAME="${MIOS_IDENTITY_USERNAME:-$(MIOS_VENDOR_TOML="$_MIOS_VENDOR" $_MIOS_CRED username)}" || { echo "[FAIL] SSOT [identity].username unresolved on the build host" >&2; exit 3; }; \
     bash tools/stage-portal.sh || exit 3; \
     trap 'rm -rf -- .staged-portal' EXIT; \
@@ -464,7 +464,7 @@ portal-install RUN="":
 # markers too. The manual is authored prose plus derived marker interiors --
 # `mios-manual render` (below, and in drift-gate) is the only writer.
 manual:
-    @echo "[manual] retired -- run: python3 ./usr/libexec/mios/mios-manual render"
+    @echo "[manual] retired -- run: tools/lib/miosd.sh mios-manual render"
     @exit 1
 
 

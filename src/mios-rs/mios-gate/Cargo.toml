@@ -18,7 +18,7 @@ tar = "0.4"
 toml.workspace = true
 
 # The programs built into this one ([build.native.folded]).
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 mios-aiplane-lint = { path = "../../../tools/native/mios-aiplane-lint" }
 mios-ascii-sweep = { path = "../../../tools/native/mios-ascii-sweep" }
 mios-comment-lex = { path = "../../../tools/native/mios-comment-lex" }
@@ -29,8 +29,10 @@ mios-size-ceiling = { path = "../../../tools/native/mios-size-ceiling" }
 mios-ssot-lint = { path = "../../../tools/native/mios-ssot-lint" }
 mios-template-conform = { path = "../../../tools/native/mios-template-conform" }
 mios-toolchain-pin = { path = "../../../tools/native/mios-toolchain-pin" }
-mios-unit-sandbox-lint = { path = "../../../tools/native/mios-unit-sandbox-lint" }
 mios-version-check = { path = "../../../tools/native/mios-version-check" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mios-unit-sandbox-lint = { path = "../../../tools/native/mios-unit-sandbox-lint" }
 
 [dev-dependencies]
 tempfile.workspace = true
