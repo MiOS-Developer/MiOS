@@ -23,7 +23,7 @@ use crate::{
         endpoints::EndpointHints,
         lanes_resolver::lane_resolver_current,
         toolconflict::ConflictGate,
-        verbcatalog::VerbCatalog,
+        verbcatalog::{catalog_divergences, VerbCatalog},
     },
     scheduler::{
         preempt::PreemptScheduler,
@@ -36,8 +36,14 @@ use crate::{
 };
 use axum::{extract::State, routing::get, Json};
 use futures_util::future::join_all;
+use mios_runtime::shared::mios_db_config;
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 /// The service's version, as the FastAPI application declared it.
 const VERSION: &str = "0.2.0";
@@ -272,11 +278,66 @@ fn with(first: &Value, more: Value) -> Value {
     Value::Object(all)
 }
 
-/// Settings where the file and the database disagree: null, not 0, because nothing here compares them
-/// yet, and operators wait for 0 before they let the database decide. The count belongs to the
-/// configuration database's module, which has no Rust reader yet.
-fn config_divergences() -> Value {
-    Value::Null
+/// How long an answer waits for the configuration database, which may accept a connection and then say nothing.
+const COMPARE_LIMIT: Duration = Duration::from_millis(500);
+
+/// The configuration database's contents that were last compared with the files.
+#[derive(Default)]
+struct Compared {
+    last: Mutex<Option<Arc<toml::Value>>>,
+    /// Held while a comparison runs, also one that no answer waits for any more.
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Part for Compared {
+    fn build(_: &App) -> Self {
+        Compared::default()
+    }
+}
+
+/// Settings and verbs on which the files and the configuration database were seen to differ; operators
+/// wait for 0 before they let the database decide.
+async fn config_divergences(app: &Arc<App>) -> usize {
+    // A test's App must not reach a database that happens to run on this machine.
+    if app.test_toml().is_none() {
+        let compared = app.part::<Compared>();
+        let turn = compared.turn.clone();
+        in_turn(turn, move || compare_settings(&compared.last)).await;
+    }
+    mios_db_config::get_divergences() + catalog_divergences(app)
+}
+
+/// Runs `work` off the async threads, one at a time, and waits for it no longer than the limit.
+async fn in_turn(turn: Arc<tokio::sync::Mutex<()>>, work: impl FnOnce() + Send + 'static) {
+    let run = async {
+        let turn = turn.lock_owned().await;
+        let done = tokio::task::spawn_blocking(move || {
+            work();
+            drop(turn);
+        });
+        let _ = done.await;
+    };
+    let _ = tokio::time::timeout(COMPARE_LIMIT, run).await;
+}
+
+/// Compares every section the database holds, once for each time it was read. The verb catalog compares
+/// the verbs itself.
+fn compare_settings(compared: &Mutex<Option<Arc<toml::Value>>>) {
+    let Some(database) = mios_db_config::load_db_config() else {
+        return;
+    };
+    let mut last = compared.lock().unwrap_or_else(PoisonError::into_inner);
+    if last
+        .as_ref()
+        .is_some_and(|last| Arc::ptr_eq(last, &database))
+    {
+        return;
+    }
+    let names = database.as_table().into_iter().flat_map(|t| t.keys());
+    for name in names.filter(|name| *name != "verbs") {
+        mios_db_config::section(name);
+    }
+    *last = Some(database);
 }
 
 // ---- cluster health --------------------------------------------------------------------------
@@ -479,9 +540,10 @@ async fn cluster_health(State(app): State<Arc<App>>) -> Json<Value> {
         "aggregator_calls_bypassed_pct": bypassed_pct(&app),
         "agents": agents,
     });
+    let divergences = config_divergences(&app).await;
     let tail = json!({
         "lane_resolver": lane_resolver_current(&app).map(|resolver| resolver.snapshot()),
-        "config_divergences": config_divergences(),
+        "config_divergences": divergences,
         "ts": py::now() as i64,
         "psi": app.part::<PsiSampler>().get_metrics_dict(),
     });
@@ -609,6 +671,7 @@ fn agent_entries(registry: &Registry) -> Value {
 }
 
 async fn health(State(app): State<Arc<App>>) -> Json<Value> {
+    let divergences = config_divergences(&app).await;
     let shown = app.part::<Shown>();
     let config = app.part::<Config>();
     let dci = app.part::<Dci>();
@@ -621,7 +684,7 @@ async fn health(State(app): State<Arc<App>>) -> Json<Value> {
         "version": VERSION,
         "backend": config.backend,
         "backend_model": config.backend_model,
-        "config_divergences": config_divergences(),
+        "config_divergences": divergences,
         "router": {
             "enabled": config.router_enabled,
             "model": config.router_model,
@@ -898,7 +961,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs the modules the routes report on; run it once they are ported"]
     async fn the_routes_answer_with_every_block() {
         let app = App::for_test(
             "[ports]\nagent_pipe = 8700\npgvector = 5433\n[agents.a0]\nendpoint = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\n\
@@ -918,6 +980,7 @@ mod tests {
         assert_eq!(cluster["object"], "mios.cluster.health");
         assert_eq!(cluster["agents"][0]["effective_up"], false);
         assert!(cluster["psi"].is_object());
+        assert_eq!(cluster["config_divergences"], 0);
 
         let scheduler: Value = ask("/v1/scheduler").await;
         for field in [
@@ -936,5 +999,51 @@ mod tests {
         );
         assert_eq!(health["agents"]["a0"]["model"], "m");
         assert_eq!(health["psi"]["highest_resource"], Value::Null);
+        assert_eq!(health["config_divergences"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_silent_database_holds_up_neither_the_answer_nor_more_than_one_thread() {
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
+        let (release, silent) = std::sync::mpsc::channel::<()>();
+        in_turn(turn.clone(), move || {
+            let _ = silent.recv();
+        })
+        .await;
+        let (ran, second) = std::sync::mpsc::channel();
+        let again = ran.clone();
+        in_turn(turn.clone(), move || again.send(()).unwrap()).await;
+        assert!(second.try_recv().is_err());
+        release.send(()).unwrap();
+        in_turn(turn, move || ran.send(()).unwrap()).await;
+        assert!(second.try_recv().is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an empty PostgreSQL named by MIOS_PGVECTOR_HOST, _USER, _DB and MIOS_PORTS_PGVECTOR"]
+    async fn settings_the_database_holds_differently_are_counted() {
+        let login = mios_runtime::shared::mios_db_login::login().unwrap();
+        let url = mios_runtime::shared::mios_db_login::url(&login);
+        let (sql, link) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(link);
+        // Two settings differ and one is the same; the verb is not counted here, but by the verb catalog.
+        sql.batch_execute(
+            "CREATE TABLE config_kv (scope text, key text, value jsonb, layer int);
+             CREATE TABLE domain_verb (domain text, description text, verb_name text);
+             CREATE TABLE verb (name text, sig text, desc_default text, section text, examples jsonb, tier text,
+                permission text, cmd text, model_name text, hidden bool, aliases jsonb, conflict_group text,
+                parallel_limit int, max_result_chars int, params jsonb);
+             INSERT INTO config_kv VALUES ('dispatch', 'agent_concurrency', '-1', 0), ('ai', 'only_here', '1', 0),
+                ('ai', 'db_authoritative', 'false', 0), ('verbs', 'only_here', '{\"sig\": \"x\"}', 0);",
+        )
+        .await
+        .unwrap();
+        let app = App::from_process();
+        config_divergences(&app).await;
+        drop(app.part::<Compared>().turn.lock().await); // a slow machine may pass the limit
+        assert_eq!(config_divergences(&app).await, 2);
+        assert_eq!(config_divergences(&app).await, 2);
     }
 }

@@ -714,7 +714,6 @@ Prior fixes this session (reuse the pattern if it matches this failure):
     }
 
     #[tokio::test]
-    #[ignore = "needs lanes_resolver and httpclient, not ported yet"]
     async fn one_judge_decides_unless_it_cannot() {
         assert!(!judge_answer_satisfied(&app("http://127.0.0.1:1", false, &[]), "q", " ").await);
         for (says, expected) in [
@@ -728,7 +727,6 @@ Prior fixes this session (reuse the pattern if it matches this failure):
     }
 
     #[tokio::test]
-    #[ignore = "needs lanes_resolver and httpclient, not ported yet"]
     async fn a_panel_overrides_the_single_judge() {
         let even = &[("a", 1.0), ("b", 1.0), ("c", 1.0)][..];
         let heavy = &[("a", 3.0), ("b", 0.5), ("c", 0.5)][..];
@@ -755,7 +753,6 @@ Prior fixes this session (reuse the pattern if it matches this failure):
     }
 
     #[tokio::test]
-    #[ignore = "needs lanes_resolver, httpclient, jsonsalvage, hitlflow and session_events, not ported yet"]
     async fn a_failed_step_is_corrected_or_given_up() {
         let node = json!({"tool": "broken", "args": {"x": 1}});
         let failed = json!({"stderr": "unknown verb", "exit_code": 2});
