@@ -1313,6 +1313,7 @@ case "$1" in
   none) echo hi ;;
   bad) echo '{"dispatched":true,"execution_target":TARGET}'; exit 1 ;;
   69) echo '{"launched":true,"execution_target":TARGET}'; exit 69 ;;
+  moved) echo '{"dispatched":true,"execution_target":TARGET}' | sed s/s1/s2/ ;;
   other) echo '{"dispatched":true,"execution_target":TARGET}' ;;
   *) echo noise; echo '{"fired":true,"execution_target":TARGET}'; echo tail ;;
 esac"#;
@@ -1532,6 +1533,24 @@ esac"#;
                 "{request} {body}"
             );
         }
+        // What a screen says is data from others; the receipt of an action is not.
+        for (tool, seen) in [
+            ("screenshot", r#""bytes\": 5, \"provenance_taint\": true"#),
+            ("ground", r#""provenance_taint\": true"#),
+            ("atspi_query", r#""provenance_taint\": true"#),
+            ("window_list", r#""provenance_taint\": true"#),
+            ("click", r#""provenance_taint\": false"#),
+        ] {
+            let body =
+                format!(r#"{{"id":1,"method":"tools/call","params":{{"name":"cu.{tool}"}}}}"#);
+            let (status, answer) = ask(&desk, "POST /mcp", &body);
+            assert!(status == 200 && answer.contains(seen), "{tool} {answer}");
+        }
+        let body = r#"{"id":1,"method":"message/send","params":{"message":{"parts":[{"text":"{\"op\":\"ground\"}"}]}}}"#;
+        let answer = ask(&desk, "POST /a2a", body).1;
+        assert!(
+            answer.contains(r#"\"ok\": true"#) && answer.contains(r#"\"provenance_taint\": true"#)
+        );
         desk.remember("big", "x".repeat(CONTEXTS_MAX));
         desk.remember("new", "y".into());
         assert_eq!(desk.contexts.lock().unwrap().len(), 1);
@@ -1615,6 +1634,11 @@ esac"#;
                 "Launch did not produce a session-bound receipt",
             ),
             (
+                "moved",
+                SESSION,
+                "Launch receipt did not confirm the requested session",
+            ),
+            (
                 "bad",
                 SESSION,
                 "Launch receipt did not confirm the requested session",
@@ -1630,15 +1654,22 @@ esac"#;
         }
         let log = fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(!log.contains("launch x"));
+        assert_eq!(log.matches("launch moved").count(), 1);
         let sent =
             format!(r#"{{"dispatched":true,"confirmed":false,"execution_target":{SESSION}}}"#);
-        assert_eq!(launch("other", SESSION), (200, sent));
+        let marker = dir.path().join("ran");
+        let literal = format!("Recorder; touch {}", marker.display());
+        for app in ["other", &literal] {
+            assert_eq!(launch(app, SESSION), (200, sent.clone()));
+        }
+        assert!(!marker.exists());
         let shown = format!(
             r#"{{"dispatched":true,"confirmed":true,"execution_target":{SESSION},"ok":true,"launched":true,"windows":[{{"title":"Text Editor","mapped":true}}]}}"#
         );
         assert_eq!(launch("Text Editor", SESSION), (200, shown));
         let log = fs::read_to_string(dir.path().join("log")).unwrap();
         assert!(log.contains("launch Text Editor loc"));
+        assert!(log.contains(&format!("launch {literal} loc")));
     }
 
     #[test]
