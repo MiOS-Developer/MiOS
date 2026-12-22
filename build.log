@@ -1,11 +1,4 @@
-=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:30:39Z ===
-warning: `mios-flatpak` (manifest) generated 1 warning
-warning: /build/tools/native/mios-toml-get/Cargo.toml: file `/build/tools/native/mios-toml-get/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_toml_get`
-  * `bin` target `mios-toml-get`
-warning: `mios-toml-get` (manifest) generated 1 warning
-warning: /build/tools/native/mios-pip-gravity/Cargo.toml: file `/build/tools/native/mios-pip-gravity/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_pip_gravity`
+=== MiOS core image test build, Rust port d41bb2191, cloud container. 01:31:24Z ===
   * `bin` target `mios-pip-gravity`
 warning: `mios-pip-gravity` (manifest) generated 1 warning
 warning: /build/tools/native/mios-fanctl/Cargo.toml: file `/build/tools/native/mios-fanctl/src/main.rs` found to be present in multiple build targets:
@@ -299,3 +292,10 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
    Compiling x11rb v0.14.0
    Compiling mios-shot v0.3.0 (/build/tools/native/mios-shot)
+   Compiling tar v0.4.46
+   Compiling mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
+   Compiling mios-fanctl v0.3.0 (/build/tools/native/mios-fanctl)
+   Compiling mios-ssh-ca v0.3.0 (/build/tools/native/mios-ssh-ca)
+   Compiling mios-wallpaperd v0.3.0 (/build/tools/native/mios-wallpaperd)
+   Compiling mios-config v0.3.0 (/build/src/mios-rs/mios-config)
+   Compiling mios-task v0.3.0 (/build/tools/native/mios-task)
