@@ -23,6 +23,15 @@ const RECEIPT_MAX: u64 = 1 << 20;
 /// Seconds a receipt proves its peer, and how far ahead its clock may run.
 const FRESH_S: f64 = 20.0;
 const SKEW_S: f64 = 2.0;
+/// The turns a roster may report; any other reads as unknown.
+const TURNS: [&str; 6] = [
+    "running",
+    "waiting",
+    "blocked",
+    "failed",
+    "completed",
+    "paused",
+];
 
 /// One private, self-consistent peer receipt taken no later than NOW.
 fn receipt(path: &Path, now: f64) -> Option<Json> {
@@ -122,7 +131,8 @@ pub fn workspace_inventory(mut frame: Json, directory: &Path, now: Option<f64>) 
         let state = if ready { "ready" } else { "unavailable" };
         obj! { "source" => source, "kind" => "mcp", "state" => state }
     };
-    let mut members: Vec<usize> = Vec::new();
+    // The workspace rows in the order they joined; a peer names its roster, so lookups stay cheap.
+    let (mut members, mut joined) = (Vec::new(), BTreeSet::new());
     let mut partial = latest.is_empty();
     if latest.is_empty() {
         let source = "workspace/peer-link";
@@ -162,27 +172,28 @@ pub fn workspace_inventory(mut frame: Json, directory: &Path, now: Option<f64>) 
                 Some(Json::Dict(rows)) => Some(&rows[..]),
                 Some(_) => None,
             };
-            let (Some(node), Some(roster), Some(_)) = (node, table(roster), table(turns)) else {
+            let (Some(node), Some(roster), Some(turns)) = (node, table(roster), table(turns))
+            else {
                 partial = true;
                 continue;
             };
             let node: String = node.chars().take(128).collect();
+            let turns: BTreeMap<&str, &Json> =
+                turns.iter().map(|(who, turn)| (&**who, turn)).collect();
             for (who, task) in roster {
                 let Some(task) = task.as_str().filter(|task| task.chars().count() <= 180) else {
                     continue;
                 };
                 let held = at.get(who).copied();
                 let taken = live.contains(who)
-                    || !local && held.is_some_and(|index| members.contains(&index));
+                    || !local && held.is_some_and(|index| joined.contains(&index));
                 if taken != local || !matches(r"[\w.-]{1,128}", who) {
                     continue;
                 }
                 let role = if who == head { "head" } else { "worker" };
-                let turn = match row.get(turns).map_or("", |turns| turns.s(who)) {
-                    turn @ ("running" | "waiting" | "blocked" | "failed" | "completed"
-                    | "paused") => turn,
-                    _ => "unknown",
-                };
+                let turn = turns.get(&**who).and_then(|turn| turn.as_str());
+                let turn = turn.filter(|turn| TURNS.contains(turn));
+                let turn = turn.unwrap_or("unknown");
                 let index = held.unwrap_or(agents.len());
                 if held.is_none() {
                     at.insert(who.clone(), index);
@@ -205,7 +216,7 @@ pub fn workspace_inventory(mut frame: Json, directory: &Path, now: Option<f64>) 
                     agents[index].put(key, value);
                 }
                 agents[index].put("workspace_local", local);
-                if !members.contains(&index) {
+                if joined.insert(index) {
                     members.push(index);
                 }
             }
@@ -213,9 +224,9 @@ pub fn workspace_inventory(mut frame: Json, directory: &Path, now: Option<f64>) 
     }
     children.retain(|row| {
         let held = at.get(row.s("agent_id"));
-        !held.is_some_and(|index| members.contains(index))
+        !held.is_some_and(|index| joined.contains(index))
     });
-    let workers = members.iter().map(|index| &agents[*index]);
+    let workers = members.iter().map(|index: &usize| &agents[*index]);
     let workers: Vec<Json> = workers
         .filter(|row| row.s("workspace_role") == "worker")
         .cloned()
