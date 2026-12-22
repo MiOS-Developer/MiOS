@@ -715,7 +715,7 @@ mod tests {
 ["gemini", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
 ["copilot", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
 ["gemini", false, ["--include-directories", "/tmp", "/go x"], ["--include-directories", "/tmp", "-i", "/go x"]],
-["gemini", false, ["--policy", "/tmp", "/go x"], ["--policy", "/tmp", "-i", "/go x"]],
+["gemini", false, ["--policy", "/dev/null", "/go x"], ["--policy", "/dev/null", "-i", "/go x"]],
 ["agy", false, ["--model", "x", "fix", "--mode", "y", "it"], ["--model", "x", "-i", "fix it", "--mode", "y"]],
 ["copilot", true, ["--interactive=/go x"], ["--interactive=/go x\n\nBRIEF"]],
 ["copilot", true, ["-i", "fix"], ["-i", "BRIEF\n\nOperator instruction:\nfix"]],
