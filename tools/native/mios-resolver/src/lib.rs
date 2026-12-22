@@ -14,8 +14,8 @@ pub mod popup;
 // Public compatibility path; all name definitions live in the same module.
 pub use names as aliases;
 pub mod db_overlay;
-pub mod folded;
 pub mod emit;
+pub mod folded;
 pub use emit::{emit_build, emit_install_env, emit_json, emit_ps, emit_repos, emit_shell};
 pub mod error {
     use miette::Diagnostic;
@@ -23,17 +23,6 @@ pub mod error {
 
     #[derive(Error, Debug, Diagnostic)]
     pub enum ResolverError {
-        #[error("Failed to parse TOML layer at {path}: {source}")]
-        #[diagnostic(
-            code(mios_resolver::layer_parse),
-            help("Check TOML syntax in layer file")
-        )]
-        LayerParse {
-            path: String,
-            #[source]
-            source: toml::de::Error,
-        },
-
         #[error("Type shape or schema mismatch: {msg}")]
         #[diagnostic(code(mios_resolver::type_shape))]
         TypeShape { msg: String },
@@ -142,8 +131,8 @@ pub mod framerate;
 pub mod palette;
 pub mod ports;
 pub mod sigstore;
-pub mod tolerant;
 pub mod terminal_tuis;
+pub mod tolerant;
 pub mod walk;
 
 use crate::error::ResolverError;
@@ -187,6 +176,7 @@ fn merged_from(
     paths: Vec<std::path::PathBuf>,
     db_overlay: bool,
 ) -> Result<Value, ResolverError> {
+    let _reuse = layers::Reuse::start();
     let mut merged = layers::merge_layer_files(&paths)?;
     let database = db_overlay::maybe_apply_db_overlay(&mut merged, db_overlay);
     let (below, above) = fixed::split(root_dir, paths);
@@ -204,6 +194,7 @@ pub fn resolve_merged_readable(
     root_dir: Option<&Path>,
     db_overlay: bool,
 ) -> Result<(Value, Vec<std::path::PathBuf>), ResolverError> {
+    let _reuse = layers::Reuse::start();
     let paths = layers::resolve_layer_paths(root_dir);
     let (mut merged, refused) = layers::merge_readable_layer_files(&paths)?;
     let database = db_overlay::maybe_apply_db_overlay(&mut merged, db_overlay);
@@ -217,6 +208,7 @@ pub fn resolve_merged_readable(
 /// `resolve_merged` for a reader that must survive a broken host or user file, as `mios_toml.load_merged()`
 /// does: such a file is left out. The vendor file stays mandatory.
 pub fn resolve_merged_tolerant(root_dir: Option<&Path>) -> Result<Value, ResolverError> {
+    let _reuse = layers::Reuse::start();
     merged_from(root_dir, tolerant::readable_layers(root_dir)?, false)
 }
 
