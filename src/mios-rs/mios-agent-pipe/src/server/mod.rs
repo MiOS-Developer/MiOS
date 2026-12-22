@@ -3,4 +3,5 @@
 pub mod enrich;
 pub mod ops;
 pub mod registries;
+pub mod run;
 pub mod settings;
