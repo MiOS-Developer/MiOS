@@ -3475,6 +3475,74 @@ echo "$*" >>"$FAKE_DIR/log"
     }
 
     #[test]
+    fn route_defaults_fill_in_and_are_checked() {
+        let render = |defaults: &str, route: &str| {
+            let data = format!(
+                "network.loopback = \"127.0.0.1\"\nports = {{ web = 3000 }}\n\
+                 [tailscale.serve]\nenabled = true\ndefaults = {{ {defaults} }}\n\
+                 [tailscale.serve.routes.web]\nenabled = true\nupstream = \"web\"\n{route}"
+            );
+            let (eps, errors) = Node::new(data.parse().unwrap(), "", Places::default()).routes();
+            let eps: Vec<_> = eps.iter().map(Endpoint::key).collect();
+            (eps.join(" "), errors.join("\n"))
+        };
+        let shared = r#"proto = "https", path = "/""#;
+        let made = |key: &str| (key.to_owned(), String::new());
+        assert_eq!(render(shared, ""), made("https:3000:/"));
+        assert_eq!(render(shared, r#"proto = "tcp""#), made("tcp:3000:"));
+        for (defaults, why) in [
+            ("", "web: proto must be https|tcp"),
+            (
+                r#"proto = "ftp", path = "/""#,
+                "web: proto must be https|tcp",
+            ),
+            (r#"proto = "https", path = "x""#, "web: path must be /"),
+        ] {
+            let (eps, errors) = render(defaults, "");
+            assert_eq!(eps, "", "{defaults}");
+            assert!(errors.starts_with(why), "{errors}");
+        }
+    }
+
+    #[test]
+    fn only_the_shipped_portal_takes_the_root_from_a_hand_made_handler() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: Value = toml::from_str(&fs::read_to_string(shipped).unwrap()).unwrap();
+        let render = |data: &Value| Node::new(data.clone(), "", Places::default()).routes();
+        let portal_plan = |data: &Value| {
+            let (mut eps, _) = render(data);
+            eps.retain(|ep| ep.name == "portal");
+            let live = Owned::from([("https:443:/".into(), "/tmp".into())]);
+            let plan = plan_serve(&eps, &live, &Owned::new());
+            plan.iter().map(|(action, _)| *action).collect::<Vec<_>>()
+        };
+        assert_eq!(portal_plan(&shipped), ["replace"]);
+        let mut left = shipped.clone();
+        left["tailscale"]["serve"]["reclaim_root"] = false.into();
+        assert_eq!(portal_plan(&left), ["conflict"]);
+
+        let mut all = shipped.clone();
+        let routes = all["tailscale"]["serve"]["routes"].as_table_mut().unwrap();
+        for (_, route) in routes.iter_mut() {
+            route["enabled"] = true.into();
+        }
+        for data in [&shipped, &all] {
+            let (eps, errors) = render(data);
+            assert!(
+                !errors.iter().any(|error| error.contains("proto must")),
+                "{errors:?}"
+            );
+            assert!(eps.iter().any(|ep| ep.name == "portal"));
+            for ep in eps.iter().filter(|ep| ep.path != "/") {
+                assert!(!ep.reclaim, "{}", ep.name);
+            }
+        }
+    }
+
+    #[test]
     fn enrolls_with_a_private_key_file_and_keeps_the_key_out_of_sight() {
         let root = tempfile::tempdir().unwrap();
         let (code, said, log) =
