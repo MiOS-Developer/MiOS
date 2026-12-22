@@ -897,6 +897,7 @@ mod tests {
 
     /// Runs `script` lines in a process of its own, so its environment and cache are its own.
     #[test]
+    #[ignore = "the process `play` starts"]
     fn child() {
         let Some(out) = env("CATALOG_CHILD_OUT") else {
             return;
@@ -995,7 +996,14 @@ args = ["path", ""]
     type Routes = Vec<(&'static str, u16, String)>;
     /// What each step of `script` gave and what the process said. agent-pipe answers a path with
     /// its routes in turn, the last one again and again; without routes nothing listens.
-    fn play(script: &str, routes: Routes, extra: &[(&str, &str)]) -> (Json, String, String) {
+    /// `expected` is the text of the steps in `shown`.
+    fn play(
+        script: &str,
+        routes: Routes,
+        extra: &[(&str, &str)],
+        shown: impl std::slice::SliceIndex<[Json], Output = [Json]>,
+        expected: &str,
+    ) -> (Vec<Json>, String, String) {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         std::fs::write(at("mios.toml"), FIXTURE).unwrap();
@@ -1036,7 +1044,7 @@ args = ["path", ""]
         });
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", "front::catalog::tests::child"])
-            .arg("--nocapture")
+            .args(["--ignored", "--nocapture"])
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", dir.path())
@@ -1049,10 +1057,15 @@ args = ["path", ""]
         let done = capture(cmd, None, Duration::from_secs(30)).unwrap();
         server.unblock();
         pipe.join().unwrap();
-        assert_eq!(done.code, 0, "{}", text(&done.stderr));
+        assert_eq!(done.code, 0, "{script}: {}", text(&done.stderr));
         let out = std::fs::read_to_string(at("out")).unwrap();
         let cache = std::fs::read_to_string(at("cache/tools.json")).unwrap_or_default();
-        (strict_json(&out).unwrap(), text(&done.stderr), cache)
+        let Json::List(seen) = strict_json(&out).unwrap() else {
+            panic!("{script}: {out}")
+        };
+        let shown = Json::List(seen[shown].to_vec()).dumps(false, false);
+        assert_eq!(shown, expected, "{script}");
+        (seen, text(&done.stderr), cache)
     }
     fn tools(names: &[&str]) -> (&'static str, u16, String) {
         let rows: Vec<Json> = names
@@ -1072,28 +1085,126 @@ args = ["path", ""]
         }
     }
 
-    /// The text the Python server gave for the same file.
     #[test]
-    fn without_agent_pipe_the_ssot_answers_in_file_order() {
-        let (seen, said, cache) = play("list\nresources\ncall zfetch {}\nrefresh", vec![], &[]);
-        assert_eq!(
-            seen.dumps(false, false),
-            r#"[[{"name": "zfetch", "description": "Fetch é", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}, "mode": {"description": "How", "enum": ["fast", "slow", null], "type": ["string", "null"]}}, "required": ["url", "mode"], "additionalProperties": false}, "annotations": {"readOnlyHint": true, "openWorldHint": true}}, {"name": "Facing", "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}, "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}}, {"name": "mios_recipe__open_folder", "description": "MiOS OS recipe open-folder", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "os": {"type": "string", "description": "Target OS; defaults to host"}}, "required": [], "additionalProperties": true}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}}], [-32000, "agent-pipe unreachable: [Errno 111] Connection refused"], [-32000, "agent-pipe unreachable: [Errno 111] Connection refused"], false]"#
+    fn a_gated_tool_needs_a_yes() {
+        let [yes, one] = [Json::Bool(true), Json::Int(1)].map(|v| obj! { "approve" => v });
+        let declined = Some("operator declined");
+        let unclear = Some("operator did not approve");
+        for (tool, reply, refusal) in [
+            ("risky", Ok(("accept", yes.clone())), None),
+            ("safe", Ok(("decline", Json::Null)), None),
+            ("risky", Err("no Back-channel"), None),
+            ("risky", Ok(("decline", yes.clone())), declined),
+            ("risky", Ok(("cancel", yes)), unclear),
+            ("risky", Ok(("accept", one)), unclear),
+            ("risky", Err("boom"), Some("elicitation failed: boom")),
+        ] {
+            let row = format!("{tool} {reply:?}");
+            let reply = reply.map(|(a, c)| (a.to_string(), c)).map_err(String::from);
+            let gate = elicit_gate(Some(&move |_, _| reply.clone()), tool, &["risky".into()]);
+            assert_eq!(gate.as_deref(), refusal, "{row}");
+        }
+        assert_eq!(elicit_gate(None, "risky", &["risky".into()]), None);
+    }
+
+    /// The expected texts are what the Python server gave for the same file.
+    #[test]
+    fn a_server_process_answers_from_agent_pipe_its_cache_or_the_ssot() {
+        let (_, said, cache) = play(
+            "list\nresources\ncall zfetch {}\nrefresh",
+            vec![],
+            &[],
+            ..,
+            r#"[[{"name": "zfetch", "description": "Fetch é", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}, "mode": {"description": "How", "enum": ["fast", "slow", null], "type": ["string", "null"]}}, "required": ["url", "mode"], "additionalProperties": false}, "annotations": {"readOnlyHint": true, "openWorldHint": true}}, {"name": "Facing", "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false}, "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}}, {"name": "mios_recipe__open_folder", "description": "MiOS OS recipe open-folder", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "os": {"type": "string", "description": "Target OS; defaults to host"}}, "required": [], "additionalProperties": true}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}}], [-32000, "agent-pipe unreachable: [Errno 111] Connection refused"], [-32000, "agent-pipe unreachable: [Errno 111] Connection refused"], false]"#,
         );
         assert_eq!(
             said,
             "[mios-mcp] /v1/tools unreachable + cold cache; served 3 SSOT-floor tools (verbs+recipes from mios.toml)\n"
         );
         assert_eq!(cache, "");
-        let (seen, _, _) = play("list", vec![], &[("MIOS_TOML", "/nonexistent/mios.toml")]);
-        assert_eq!(
-            seen.dumps(false, false),
-            r#"[[-32000, "agent-pipe unreachable + no cache + no SSOT floor: <urlopen error [Errno 111] Connection refused>"]]"#
+        let (seen, said, _) = play(
+            "warm\ncard",
+            vec![],
+            &[],
+            1..,
+            r##"[{"$schema": "https://modelcontextprotocol.io/schemas/server-card.json", "name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "protocolVersion": "2030-01-01", "supportedProtocolVersions": ["2030-01-01", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"], "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "transports": ["streamable-http", "stdio"], "capabilities": {"tools": {}, "resources": {}, "elicitation": {}}, "structuredOutput": true, "tools": [{"name": "zfetch", "description": "Fetch é", "hasOutputSchema": true}, {"name": "Facing", "description": "", "hasOutputSchema": true}, {"name": "mios_recipe__open_folder", "description": "MiOS OS recipe open-folder", "hasOutputSchema": true}]}]"##,
         );
-    }
+        assert_eq!(
+            said,
+            "[mios-mcp] seeded 3 tools from mios.toml SSOT floor\n"
+        );
+        assert_eq!(
+            registry(&seen[1..]).dumps(false, false),
+            r##"{"object": "mios.mcp.registry.local", "protocolVersion": "2026-07-28", "servers": [{"name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "card": "/.well-known/mcp/server-card.json"}]}"##
+        );
 
-    #[test]
-    fn a_partial_or_failed_answer_never_replaces_the_last_good_catalog() {
+        let user = tempfile::tempdir().unwrap();
+        let home = user.path().to_str().unwrap();
+        let file = user.path().join(".config/mios/mios.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let confirm = format!(
+            "confirm\nwrite {0} [mcp.elicitation]\\nconfirm_tools = [\"u\"]\nconfirm\nwrite {0} [broken\nconfirm",
+            file.display()
+        );
+        let dispatched = vec![
+            ("/v1/dispatch", 200, "[1]".into()),
+            ("/v1/dispatch", 502, "bad é".into()),
+        ];
+        for (script, routes, extra, expected) in [
+            (
+                "list",
+                vec![],
+                ("MIOS_TOML", "/nonexistent/mios.toml"),
+                r#"[[-32000, "agent-pipe unreachable + no cache + no SSOT floor: <urlopen error [Errno 111] Connection refused>"]]"#,
+            ),
+            (
+                "allows zfetch alpha Facing gone mios_tmux_x\ncall x {}\nscope workspace_head\nallows zfetch mios_agent_send\n\
+                 verified workspace_head\nallows zfetch mios_tmux_x mios_agent_send",
+                vec![],
+                ("MIOS_MCP_TOOL_SCOPE", " Catalogue "),
+                r#"[[true, false, true, false, true], [-32601, "x is outside MIOS_MCP_TOOL_SCOPE=catalogue"], null, [false, false], null, [true, false, false]]"#,
+            ),
+            (
+                "allows x\nscope workspace_worker\nallows x mios_agent_probe\nverified workspace_worker\n\
+                 allows x mios_agent_probe mios_agent_next mios_tmux_worker_launch\nscope odd\nallows x mios_agent_probe",
+                vec![],
+                ("MIOS_MCP_TOOL_SCOPE", ""),
+                "[[true], null, [false, true], null, [true, true, false, false], null, [false, false]]",
+            ),
+            (
+                confirm.as_str(),
+                vec![],
+                ("HOME", home),
+                r#"[["risky"], null, ["u"], null, ["risky"]]"#,
+            ),
+            (
+                "call x {}\ncall x {}",
+                dispatched,
+                ("PATH", "/usr/bin:/bin"),
+                r#"[{"content": [{"type": "text", "text": "{\"success\": true, \"result\": [1]}"}], "structuredContent": {"success": true, "result": [1]}, "isError": false}, {"content": [{"type": "text", "text": "{\"success\": false, \"error\": \"HTTP 502: bad é\"}"}], "structuredContent": {"success": false, "error": "HTTP 502: bad é"}, "isError": true}]"#,
+            ),
+        ] {
+            play(script, routes, &[extra], .., expected);
+        }
+
+        let broken = user.path().join("mios.toml");
+        std::fs::write(&broken, "[ports]\nagent_pipe = 2\n[broken\n").unwrap();
+        let (seen, said, _) = play(
+            "allows zfetch x\ncall zfetch {}\nlist",
+            vec![],
+            &[
+                ("MIOS_USER_TOML", broken.to_str().unwrap()),
+                ("MIOS_AGENT_PIPE_URL", ""),
+                ("MIOS_MCP_TOOL_SCOPE", "catalogue"),
+            ],
+            ..2,
+            r#"[[true, false], [-32000, "agent-pipe unreachable: [Errno 111] Connection refused"]]"#,
+        );
+        let Json::List(rows) = &seen[2] else { panic!() };
+        assert!(rows[0].at("annotations").unwrap().is_true("openWorldHint"));
+        assert_eq!(said.lines().count(), 1, "{said}");
+
+        // A partial or failed answer never replaces the last good catalog.
         let good = ["a", "b", "c", "mios_skill__x"];
         let routes = vec![
             tools(&good),
@@ -1107,15 +1218,13 @@ args = ["path", ""]
             "list\nlist\nrefresh\nlist\nlist\nrefresh\nlist",
             routes,
             &[],
+            2..3,
+            "[false]",
         );
-        let Json::List(seen) = seen else { panic!() };
         for held in [0, 1, 3, 4] {
-            assert_eq!(names(&seen[held]), good);
+            assert_eq!(names(&seen[held]), good, "step {held}");
         }
-        assert_eq!(
-            (&seen[2], &seen[5]),
-            (&Json::Bool(false), &Json::Bool(true))
-        );
+        assert_eq!(seen[5], Json::Bool(true));
         assert_eq!(names(&seen[6]), ["a", "mios_skill__y"]);
         assert_eq!(cache, seen[6].dumps(false, true));
         assert_eq!(
@@ -1124,10 +1233,7 @@ args = ["path", ""]
              [mios-mcp] /v1/tools unreachable (agent-pipe error: boom); served 4 CACHED tools\n\
              [mios-mcp] /v1/tools unreachable (agent-pipe error: HTTP 500: oops); served 4 CACHED tools\n"
         );
-    }
 
-    #[test]
-    fn calls_reach_the_route_of_their_kind_and_keep_refusals() {
         let routes = vec![
             ("/v1/resources", 200, r#"{"error": "db"}"#.into()),
             (
@@ -1148,150 +1254,26 @@ args = ["path", ""]
             ("HTTPS_PROXY", "http://127.0.0.1:1"),
             ("HTTP_PROXY", "http://127.0.0.1:1"),
         ];
-        let (seen, _, _) = play(script, routes, &proxy);
-        let Json::List(seen) = seen else { panic!() };
+        let (seen, _, _) = play(
+            script,
+            routes,
+            &proxy,
+            4..,
+            r#"[[-32602, "missing tool name"], [-32000, "db"], [{"text": "x"}], [-32002, "none"], [-32602, "missing resource uri"]]"#,
+        );
         let sent: Vec<_> = seen[..4]
             .iter()
             .map(|row| row.get("structuredContent").unwrap())
-            .map(|row| (row.s("at"), row.s("got"), row.s("without")))
+            .map(|row| [row.s("at"), row.s("without"), row.s("got")].join(" "))
             .collect();
         assert_eq!(
             sent,
             [
-                (
-                    "/v1/dispatch",
-                    r#"{"tool": "zfetch", "args": {"a": "\u00e9"}}"#,
-                    "desktop"
-                ),
-                (
-                    "/skills/run",
-                    r#"{"name": "my.s", "params": {}}"#,
-                    "desktop"
-                ),
-                (
-                    "/v1/dispatch",
-                    r#"{"tool": "os_recipe", "args": {"name": "o", "params": {"p": 1}, "os": "linux"}}"#,
-                    "desktop"
-                ),
-                (
-                    "/v1/dispatch",
-                    r#"{"tool": "os_recipe", "args": {"name": "o", "params": {}}}"#,
-                    "desktop"
-                ),
+                r#"/v1/dispatch desktop {"tool": "zfetch", "args": {"a": "\u00e9"}}"#,
+                r#"/skills/run desktop {"name": "my.s", "params": {}}"#,
+                r#"/v1/dispatch desktop {"tool": "os_recipe", "args": {"name": "o", "params": {"p": 1}, "os": "linux"}}"#,
+                r#"/v1/dispatch desktop {"tool": "os_recipe", "args": {"name": "o", "params": {}}}"#,
             ]
-        );
-        assert_eq!(
-            Json::List(seen[4..].to_vec()).dumps(false, false),
-            r#"[[-32602, "missing tool name"], [-32000, "db"], [{"text": "x"}], [-32002, "none"], [-32602, "missing resource uri"]]"#
-        );
-        let routes = vec![
-            ("/v1/dispatch", 200, "[1]".into()),
-            ("/v1/dispatch", 502, "bad é".into()),
-        ];
-        let (seen, _, _) = play("call x {}\ncall x {}", routes, &[]);
-        assert_eq!(
-            seen.dumps(false, false),
-            r#"[{"content": [{"type": "text", "text": "{\"success\": true, \"result\": [1]}"}], "structuredContent": {"success": true, "result": [1]}, "isError": false}, {"content": [{"type": "text", "text": "{\"success\": false, \"error\": \"HTTP 502: bad é\"}"}], "structuredContent": {"success": false, "error": "HTTP 502: bad é"}, "isError": true}]"#
-        );
-    }
-
-    #[test]
-    fn scopes_only_narrow() {
-        let run = |script: &str, scope: &str| {
-            play(script, vec![], &[("MIOS_MCP_TOOL_SCOPE", scope)])
-                .0
-                .compact(false, true)
-        };
-        assert_eq!(
-            run(
-                "allows zfetch alpha Facing gone mios_tmux_x\ncall x {}\nscope workspace_head\nallows zfetch mios_agent_send\n\
-                 verified workspace_head\nallows zfetch mios_tmux_x mios_agent_send",
-                " Catalogue "
-            ),
-            r#"[[true,false,true,false,true],[-32601,"x is outside MIOS_MCP_TOOL_SCOPE=catalogue"],null,[false,false],null,[true,false,false]]"#
-        );
-        assert_eq!(
-            run(
-                "allows x\nscope workspace_worker\nallows x mios_agent_probe\nverified workspace_worker\n\
-                 allows x mios_agent_probe mios_agent_next mios_tmux_worker_launch\nscope odd\nallows x mios_agent_probe",
-                ""
-            ),
-            "[[true],null,[false,true],null,[true,true,false,false],null,[false,false]]"
-        );
-    }
-
-    #[test]
-    fn a_broken_overlay_is_left_out() {
-        let user = tempfile::tempdir().unwrap();
-        let file = user.path().join("mios.toml");
-        std::fs::write(&file, "[ports]\nagent_pipe = 2\n[broken\n").unwrap();
-        let extra = [
-            ("MIOS_USER_TOML", file.to_str().unwrap()),
-            ("MIOS_AGENT_PIPE_URL", ""),
-            ("MIOS_MCP_TOOL_SCOPE", "catalogue"),
-        ];
-        let (seen, said, _) = play("allows zfetch x\ncall zfetch {}\nlist", vec![], &extra);
-        let Json::List(seen) = seen else { panic!() };
-        assert_eq!(
-            Json::List(seen[..2].to_vec()).compact(false, true),
-            r#"[[true,false],[-32000,"agent-pipe unreachable: [Errno 111] Connection refused"]]"#
-        );
-        let Json::List(tools) = &seen[2] else {
-            panic!()
-        };
-        assert!(tools[0].at("annotations").unwrap().is_true("openWorldHint"));
-        assert_eq!(said.lines().count(), 1, "{said}");
-    }
-
-    #[test]
-    fn a_gated_tool_needs_a_yes_and_the_list_follows_the_file() {
-        let user = tempfile::tempdir().unwrap();
-        let file = user.path().join(".config/mios/mios.toml");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let script = format!(
-            "confirm\nwrite {0} [mcp.elicitation]\\nconfirm_tools = [\"u\"]\nconfirm\nwrite {0} [broken\nconfirm",
-            file.display()
-        );
-        let home = user.path().to_str().unwrap();
-        let (seen, _, _) = play(&script, vec![], &[("HOME", home)]);
-        assert_eq!(
-            seen.compact(false, true),
-            r#"[["risky"],null,["u"],null,["risky"]]"#
-        );
-        let gate = |tool: &str, reply: Result<(&str, Json), &str>| {
-            let reply = reply.map(|(a, c)| (a.to_string(), c)).map_err(String::from);
-            elicit_gate(Some(&move |_, _| reply.clone()), tool, &["risky".into()])
-        };
-        let yes = obj! { "approve" => true };
-        assert_eq!(gate("risky", Ok(("accept", yes.clone()))), None);
-        assert_eq!(gate("safe", Ok(("decline", Json::Null))), None);
-        assert_eq!(gate("risky", Err("no Back-channel")), None);
-        assert_eq!(elicit_gate(None, "risky", &["risky".into()]), None);
-        let refused = |reply| gate("risky", reply).unwrap();
-        assert_eq!(refused(Ok(("decline", yes.clone()))), "operator declined");
-        assert_eq!(refused(Ok(("cancel", yes))), "operator did not approve");
-        assert_eq!(
-            refused(Ok(("accept", obj! { "approve" => 1 }))),
-            "operator did not approve"
-        );
-        assert_eq!(refused(Err("boom")), "elicitation failed: boom");
-    }
-
-    #[test]
-    fn the_card_and_registry_describe_this_server() {
-        let (seen, said, _) = play("warm\ncard", vec![], &[]);
-        assert_eq!(
-            said,
-            "[mios-mcp] seeded 3 tools from mios.toml SSOT floor\n"
-        );
-        let Json::List(seen) = seen else { panic!() };
-        assert_eq!(
-            seen[1].dumps(false, false),
-            r##"{"$schema": "https://modelcontextprotocol.io/schemas/server-card.json", "name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "protocolVersion": "2030-01-01", "supportedProtocolVersions": ["2030-01-01", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"], "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "transports": ["streamable-http", "stdio"], "capabilities": {"tools": {}, "resources": {}, "elicitation": {}}, "structuredOutput": true, "tools": [{"name": "zfetch", "description": "Fetch é", "hasOutputSchema": true}, {"name": "Facing", "description": "", "hasOutputSchema": true}, {"name": "mios_recipe__open_folder", "description": "MiOS OS recipe open-folder", "hasOutputSchema": true}]}"##
-        );
-        assert_eq!(
-            registry(&seen[1..]).dumps(false, false),
-            r##"{"object": "mios.mcp.registry.local", "protocolVersion": "2026-07-28", "servers": [{"name": "mios-mcp-server", "version": "0.1.0", "description": "MiOS verb, recipe and skill catalogue (local-only).", "remotes": [{"type": "streamable-http", "url": "http://h:1/mcp"}], "card": "/.well-known/mcp/server-card.json"}]}"##
         );
     }
 }
