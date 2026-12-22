@@ -797,8 +797,8 @@ esac
         // The waiter clears the tags; a launch without one clears its own.
         assert_eq!(read("during"), "codex|worker|running\n");
         assert_eq!(read("after"), "codex|worker|running\n");
-        let (unheld, row, told) = launched(obj! {}, false);
-        assert_eq!((told.as_str(), row.s("state")), ("", "cli_started"));
+        let (unheld, left, told) = launched(obj! {}, false);
+        assert_eq!((told.as_str(), left.s("state")), ("", "cli_started"));
         for (file, text) in [("during", "codex|worker|running\n"), ("after", "||\n")] {
             let seen = fs::read_to_string(unheld.path().join(file)).unwrap();
             assert_eq!(seen, text, "{file}");
