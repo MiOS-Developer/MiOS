@@ -49,6 +49,11 @@ FocusScope {
     property string pane: "apps"             // apps | services | swarm (Terminals launches the real emulator, no pane)
     readonly property bool portalPane: pane === "services" || pane === "swarm"
     property bool dragging: false            // a preview is being dragged onto a target chip
+    // Height left for the window previews once search, targets, status, the tabs and one row of apps have theirs. On a
+    // short output with the keyboard open the preview strip shrinks first (and hides below half its height), so the tabs
+    // never end up under the keyboard.
+    readonly property real previewRoom: col.height - searchRow.height - paneRow.height - theme.appTile - 3 * gap
+        - (targetRow.visible ? targetRow.height + gap : 0) - (statusLine.visible ? statusLine.height + gap : 0)
 
     // ---- windows: every Hyprland window of this session, minimized (special workspaces) included ---------------------
     readonly property var windows: {
@@ -141,6 +146,7 @@ FocusScope {
 
         // search + keyboard toggle
         Item {
+            id: searchRow
             width: parent.width
             height: ex.theme.appIcon
             TextInput {
@@ -242,9 +248,9 @@ FocusScope {
         // windows: previews, minimized ones included; edge to edge, no frames
         ListView {
             id: windowRow
-            visible: ex.windows.length > 0
+            visible: ex.windows.length > 0 && ex.previewRoom >= DockConfig.previewHeight / 2
             width: parent.width
-            height: visible ? DockConfig.previewHeight : 0
+            height: visible ? Math.min(DockConfig.previewHeight, ex.previewRoom) : 0
             orientation: ListView.Horizontal
             spacing: ex.gap
             clip: !ex.dragging
@@ -308,6 +314,7 @@ FocusScope {
         }
 
         Text {
+            id: statusLine
             visible: ex.status !== ""
             width: parent.width
             text: ex.status

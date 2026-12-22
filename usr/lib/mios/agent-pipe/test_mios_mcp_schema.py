@@ -438,6 +438,22 @@ class CustomProjectionTests(unittest.TestCase):
             with self.subTest(format=value), self.assertRaises(S.ClientToolSchemaError):
                 S.ClientToolProjection(self.body(value))
 
+    def test_oversized_or_costly_grammars_are_refused(self):
+        def refused(*definitions):
+            tools = [{"type": "custom", "name": f"t{i}", "format": {
+                "type": "grammar", "syntax": "regex", "definition": d}} for i, d in enumerate(definitions)]
+            try:
+                S.ClientToolProjection({"tools": tools, "messages": []})
+            except S.ClientToolSchemaError as exc:
+                return str(exc)
+            return ""
+        self.assertIn("size limit", refused("a?" * 150000))
+        self.assertIn("size limit", refused("a" * 9000, "b" * 9000))
+        self.assertEqual("", refused("a" * 8000, "b" * 8000))
+        self.assertIn("parser limits", refused(r"\w*" * 5000))
+        words = "|".join(f"{i * 2654435761 & 0xffffffff:08x}" for i in range(1800))
+        self.assertEqual("", refused(words))
+
     def test_invalid_custom_wrapper_never_becomes_a_call(self):
         p = S.ClientToolProjection(self.body())
         with self.assertRaises(S.ClientToolResponseError):

@@ -53,12 +53,11 @@ public final class MiOSKeyboardView extends View {
     private static final String[] LETTERS_1 = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
     private static final String[] LETTERS_2 = {"a", "s", "d", "f", "g", "h", "j", "k", "l"};
     private static final String[] LETTERS_3 = {"z", "x", "c", "v", "b", "n", "m"};
-    private static final String[] SYMBOLS_1 = {"~", "`", "@", "$", "_", "&", "-", "+", "(", ")"};
-    private static final String[] SYMBOLS_2 = {"*", "/", "=", "%", "\"", "'", ":", ";", "!", "?"};
-    private static final String[] SYMBOLS_3 = {"\\", "|", "[", "]", "{", "}", "<", ">", ",", "."};
-    private static final String[][] SYMBOL_NUMBER_ROW = {
-            {"[", "{"}, {"]", "}"}, {"{", "["}, {"}", "]"}, {"#", "#"}, {"%", "%"},
-            {"^", "^"}, {"*", "*"}, {"+", "+"}, {"=", "="}, {"\\", "|"}};
+    // Symbol layer: every printable character the letter layer lacks, each once. The digits stay on their row and
+    // / | - , . on the bottom row, as on the desktop keyboard's compact layout (Kabu, Dec 22: no repeated keys).
+    private static final String[] SYMBOLS_1 = {"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"};
+    private static final String[] SYMBOLS_2 = {"`", "~", "_", "=", "+", "[", "]", "{", "}"};
+    private static final String[] SYMBOLS_3 = {"\\", ";", ":", "'", "\"", "<", ">", "?"};
     private static final String[][] NUMBER_ROW = {
             {"1", "!"}, {"2", "@"}, {"3", "#"}, {"4", "$"}, {"5", "%"},
             {"6", "^"}, {"7", "&"}, {"8", "*"}, {"9", "("}, {"0", ")"}};
@@ -171,10 +170,10 @@ public final class MiOSKeyboardView extends View {
         r0.add(new Key("\u2193", "Down", 0.9f, true));
         r0.add(new Key("\u2192", "Right", 0.9f, true));
         rows.add(r0);
-        // Row 1: digits (symbols layer: brackets and operators)
+        // Row 1: digits; Shift shows their symbols, except on the symbol layer (which already shows them below)
         List<Key> r1 = new ArrayList<>();
-        for (String[] k : symbols ? SYMBOL_NUMBER_ROW : NUMBER_ROW) {
-            String t = shift ? k[1] : k[0];
+        for (String[] k : NUMBER_ROW) {
+            String t = shift && !symbols ? k[1] : k[0];
             r1.add(new Key(t, t, 1f, false));
         }
         rows.add(r1);
