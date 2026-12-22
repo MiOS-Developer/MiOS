@@ -1,5 +1,5 @@
 {
-  "count": 124,
+  "count": 136,
   "data": [
     {
       "description": "Send a sub-task to another registered agent (by peer id or skill) and get its answer back to fold into your own reasoning; you stay in control. Not a final reply. To pass the session: transfer_session_to_agent.",
@@ -20,6 +20,126 @@
       "section": "Messaging",
       "sig": "mode, agent, task",
       "tier": "common"
+    },
+    {
+      "description": "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network. Never pairs.",
+      "hidden": true,
+      "model_name": "android_connect",
+      "name": "android_connect",
+      "permission": "write",
+      "section": "Computer-use",
+      "sig": "endpoint=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "List attached Android phones (serial, state, model) and phones announcing wireless debugging on this network.",
+      "hidden": false,
+      "model_name": "android_devices",
+      "name": "android_devices",
+      "permission": "read",
+      "section": "Computer-use",
+      "sig": "",
+      "tier": "rare"
+    },
+    {
+      "description": "Install or update an app on the Android phone from an APK file on this computer.",
+      "hidden": true,
+      "model_name": "android_install",
+      "name": "android_install",
+      "permission": "write",
+      "section": "Package management",
+      "sig": "path, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Press a key on the Android phone: BACK, HOME, ENTER, APP_SWITCH, WAKEUP or any KEYCODE name.",
+      "hidden": false,
+      "model_name": "android_key",
+      "name": "android_key",
+      "permission": "write",
+      "section": "Computer-use",
+      "sig": "key, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Newest log lines of the Android phone, optionally of one running app.",
+      "hidden": true,
+      "model_name": "android_logs",
+      "name": "android_logs",
+      "permission": "read",
+      "section": "Computer-use",
+      "sig": "package=\"\"?, lines=0?, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Open an http(s) URL on the Android phone, or start an installed app by package name.",
+      "hidden": false,
+      "model_name": "android_open",
+      "name": "android_open",
+      "permission": "write",
+      "section": "Computer-use",
+      "sig": "target, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Save the Android phone's screen to a PNG file.",
+      "hidden": false,
+      "model_name": "android_screenshot",
+      "name": "android_screenshot",
+      "permission": "read",
+      "section": "Computer-use",
+      "sig": "path, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Run a shell command on the Android phone and return its output and exit code.",
+      "hidden": true,
+      "model_name": "android_shell",
+      "name": "android_shell",
+      "permission": "write",
+      "section": "Computer-use",
+      "sig": "command, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Swipe on the Android phone from x1,y1 to x2,y2, for example to scroll.",
+      "hidden": false,
+      "model_name": "android_swipe",
+      "name": "android_swipe",
+      "permission": "write",
+      "section": "Computer-use",
+      "sig": "x1, y1, x2, y2, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Tap the Android phone at x,y, or on the one element with this exact text or id. Refused when none or several match.",
+      "hidden": false,
+      "model_name": "android_tap",
+      "name": "android_tap",
+      "permission": "write",
+      "section": "Computer-use",
+      "sig": "x=-1?, y=-1?, text=\"\"?, id=\"\"?, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "Type text into the focused field on the Android phone. Printable ASCII only; other text is refused.",
+      "hidden": false,
+      "model_name": "android_type",
+      "name": "android_type",
+      "permission": "write",
+      "section": "Computer-use",
+      "sig": "text, serial=\"\"?",
+      "tier": "rare"
+    },
+    {
+      "description": "List the elements on the Android phone's screen (text, description, id, class, clickable, centre x,y); filter keeps those containing a text.",
+      "hidden": false,
+      "model_name": "android_ui",
+      "name": "android_ui",
+      "permission": "read",
+      "section": "Computer-use",
+      "sig": "filter=\"\"?, serial=\"\"?",
+      "tier": "rare"
     },
     {
       "description": "Semantic search of installed apps from a fuzzy description ('my note-taking app'); returns {name, category, launch, score}. Full list: list_installed_apps; to launch: launch_windows_app.",

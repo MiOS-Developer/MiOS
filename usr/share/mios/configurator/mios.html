@@ -55,8 +55,8 @@ offbox_accept = ["caller_key", "whois"]
 tailnet_allow_users = []
 tailnet_allow_tags = []
 tailscaled_socket = "/run/tailscale/tailscaled.sock"
-firewall_high_privilege_verbs = ["service_restart", "container_restart", "pc_type", "pc_key", "pc_click", "text_create", "text_str_replace", "text_insert", "powershell_run", "minimize_window", "maximize_window", "restore_window", "resize_window", "position_window", "winget_install", "winget_upgrade", "winget_uninstall", "flatpak_install", "flatpak_upgrade", "flatpak_uninstall"]
-taint_verbs = ["cu_screenshot", "cu_verify", "cu_act", "cu_ground", "cu_atspi_query", "cu_window_list", "pc_screenshot"]
+firewall_high_privilege_verbs = ["service_restart", "container_restart", "pc_type", "pc_key", "pc_click", "text_create", "text_str_replace", "text_insert", "powershell_run", "minimize_window", "maximize_window", "restore_window", "resize_window", "position_window", "winget_install", "winget_upgrade", "winget_uninstall", "flatpak_install", "flatpak_upgrade", "flatpak_uninstall", "android_install", "android_shell"]
+taint_verbs = ["cu_screenshot", "cu_verify", "cu_act", "cu_ground", "cu_atspi_query", "cu_window_list", "pc_screenshot", "android_screenshot", "android_ui", "android_logs"]
 text_view_taint_prefixes = ["/etc/", "/usr/", "/boot/", "/sys/", "/proc/", "/dev/", "/mnt/c/Windows/", "/mnt/c/Program Files/", "/mnt/c/Program Files (x86)/"]
 internal_tld_suffixes = [".local", ".lan", ".internal"]
 arbiter_deny = []
@@ -1185,7 +1185,7 @@ groups = [
 { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "btop", "dashboard", "rde", "mons", "shell", "dotfiles", "templates", "template_gate", "variants"] },
 { id = "input-devices", label = "Keyboard, mouse and controller", text = "Shortcuts and what each button does.", applies = "after you sign in again", tables = ["keybindings"] },
 { id = "assistant", label = "MiOS AI", text = "Your assistant, its models, memory and web research.", applies = "after the next restart", tables = ["mios", "ai", "browser_ai", "nodes", "lanes", "llamacpp", "gpu", "hwcaps", "owui", "web_research", "search", "knowledge", "memory", "lsfs", "pgvector", "database", "finetune", "artifacts"] },
-{ id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
+{ id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "android", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
 { id = "programs", label = "Apps and services", text = "Programs, the services MiOS runs and where they answer.", applies = "after the next restart", tables = ["apps", "flatpak", "browser", "aliases", "mios-find", "quadlets", "services", "containers", "pods", "images", "cockpit", "guacamole", "streaming", "ide", "workspace", "ttyd", "ports", "urls"] },
 { id = "networking", label = "Network", text = "Tailscale, the firewall, names and addresses.", applies = "after the next restart", tables = ["network", "networks", "tailscale", "headscale", "management_mesh", "firewall", "adguard", "k3s"] },
 { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell", "nanokvm"] },
@@ -2123,6 +2123,13 @@ fields = [
 { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
 { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
 { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
+{ key = "android.adb.binary", label = "ADB program", text = "Name or full path of the program that talks to the phone." },
+{ key = "android.adb.serial", label = "Android phone to use", text = "Only needed with several phones: its hardware serial, or its address without the port. Empty: the only one attached." },
+{ key = "android.adb.hosts", label = "Android phone addresses", text = "Empty: every phone that announces wireless debugging on this network and already trusts this computer." },
+{ key = "android.adb.timeout_s", label = "Longest wait for the phone (seconds)", min = 1 },
+{ key = "android.adb.install_timeout_s", label = "Longest wait for an app install on the phone (seconds)", min = 1 },
+{ key = "android.adb.log_max_lines", label = "Most phone log lines per call", min = 1 },
+{ key = "android.adb.output_max_chars", label = "Longest screen list or log from the phone (characters)", min = 1, max = 6000 },
 { key = "security.principal_bind_mode", label = "[security].principal_bind_mode — bind the memory owner to the authenticated caller-key", text = "Off = trust the forwarded user · verify = audit a mismatch, still trust · enforce = the token-bound account IS the owner" },
 { key = "security.rule_of_two_mode", label = "[security].rule_of_two_mode — CaMeL \"Rule of Two\": gate a dispatch holding ALL THREE of untrusted-input + sensitive-read + state-change", text = "Off = not consulted · audit = log + proceed · enforce = route to HITL / block" },
 { key = "pgvector.rls_enable", label = "[pgvector].rls_enable — emit the DB-side SET LOCAL owner GUC so Postgres RLS policies enforce per-owner isolation. REQUIRES principal_bind_mode = enforce", text = "Else nothing is emitted — degrade-permissive on a spoofable owner" },
@@ -2330,7 +2337,7 @@ fields = [
 { key = "packages.ha", text = "pacemaker + corosync (HA clustering)" },
 { key = "packages.freeipa", text = "FreeIPA identity domain client" },
 { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
-{ key = "packages.android", text = "android-tools, scrcpy, waydroid" },
+{ key = "packages.android", text = "android-tools (adb, fastboot), waydroid" },
 { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
 { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
 { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
@@ -3540,7 +3547,7 @@ hidpi_scale_factor = 1.0
 restore_token_path = ""
 grounding_model = ""
 require_approval = true
-approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller"]
+approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller", "android_tap", "android_swipe", "android_type", "android_key", "android_shell"]
 approval_read_actions = ["find", "list-element", "screenshot", "ground", "atspi", "window-list"]
 enable = true
 server_port = 11438
@@ -4597,6 +4604,9 @@ verbs = ["memory", "knowledge_search", "remember", "recall", "ingest", "summariz
 [routing.domains.computer_use]
 desc = "GUI pixel/element control of the screen via mouse and keyboard"
 verbs = ["windows_input", "linux_input", "pc_uia_tree", "pc_uia_set_value", "cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo", "pc_screenshot", "pc_type", "pc_key", "pc_click", "pc_find_element", "pc_click_element", "pc_list_elements", "virtual_controller"]
+[routing.domains.android]
+desc = "see or control the operator's Android PHONE over ADB: its screen, taps, typing, apps, links, logs"
+verbs = ["android_devices", "android_connect", "android_screenshot", "android_ui", "android_tap", "android_swipe", "android_type", "android_key", "android_open", "android_install", "android_logs", "android_shell"]
 [routing.domains.code_shell]
 desc = "run code, shell, PowerShell commands, or named OS recipes (incl. explaining what a script/code does)"
 verbs = ["run_code", "os_recipe", "code_mode", "powershell_run", "shell_session", "coderun"]
@@ -7931,7 +7941,7 @@ enable = true
 pkgs = ["git", "tmux", "vim-enhanced", "wget2-wget", "curl", "btop", "nvtop", "fastfetch", "lm_sensors", "smartmontools", "rasdaemon", "tuned", "tuned-ppd", "fuse", "fuse3", "fuse-overlayfs", "7zip-standalone", "unzip", "zstd", "rsync", "tree", "plocate", "jq", "yq", "bc", "patch", "openssl", "distrobox", "just", "driverctl", "tmt", "ansible-core", "python3-pip", "python3-requests", "ruby", "ruby-devel", "cloud-init", "libei", "strace", "lsof", "iotop", "socat"]
 [packages.android]
 enable = true
-pkgs = ["waydroid"]
+pkgs = ["android-tools", "waydroid"]
 [packages.looking-glass-build]
 enable = true
 pkgs = ["cmake", "gcc", "gcc-c++", "make", "binutils", "pkgconf-pkg-config", "libglvnd-devel", "fontconfig", "fontconfig-devel", "spice-protocol", "nettle-devel", "gnutls-devel", "libXi-devel", "libXinerama-devel", "libXcursor-devel", "libXpresent-devel", "libXScrnSaver-devel", "libxkbcommon-x11-devel", "wayland-devel", "wayland-protocols-devel", "libdecor-devel", "pipewire-devel", "libsamplerate-devel", "fuse3-devel", "libXrandr-devel", "binutils-devel", "dejavu-sans-mono-fonts"]
@@ -11556,7 +11566,7 @@ allow_orphans = []
 [legibility]
 max_tracked_files = 4508
 max_bootstrap_files = 224
-max_tracked_mb = 388
+max_tracked_mb = 390
 tracked_mb_headroom = 1
 ratchet_headroom_files = 5
 ratchet_headroom_lines_pct = 1
@@ -12178,6 +12188,14 @@ rndis_product_ids = ["18d1:4ee3", "18d1:4ee4"]
 host_addr = "10.42.0.1"
 node_addr = "10.42.0.2"
 prefix_len = 30
+[android.adb]
+binary = "adb"
+serial = ""
+hosts = []
+timeout_s = 15
+install_timeout_s = 600
+log_max_lines = 200
+output_max_chars = 5500
 [security_enroll]
 comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, tests/test-task-1698-port-security-enrollment-tools.py"
 audit_log = "/var/log/mios/security-audit.jsonl"

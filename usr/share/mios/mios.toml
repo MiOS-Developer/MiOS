@@ -2014,6 +2014,8 @@ firewall_high_privilege_verbs = [
     "flatpak_install",
     "flatpak_upgrade",
     "flatpak_uninstall",
+    "android_install",
+    "android_shell",
 ]
 # WS-A14: verbs whose OWN execution introduces session taint (downstream
 # high-privilege verbs then get firewall-checked). UNIONED with the built-in
@@ -2022,6 +2024,7 @@ firewall_high_privilege_verbs = [
 taint_verbs = [
     "cu_screenshot", "cu_verify", "cu_act", "cu_ground",
     "cu_atspi_query", "cu_window_list", "pc_screenshot",
+    "android_screenshot", "android_ui", "android_logs",
 ]
 text_view_taint_prefixes = [
     "/etc/",
@@ -2952,7 +2955,7 @@ groups = [
   { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "btop", "dashboard", "rde", "mons", "shell", "dotfiles", "templates", "template_gate", "variants"] },
   { id = "input-devices", label = "Keyboard, mouse and controller", text = "Shortcuts and what each button does.", applies = "after you sign in again", tables = ["keybindings"] },
   { id = "assistant", label = "MiOS AI", text = "Your assistant, its models, memory and web research.", applies = "after the next restart", tables = ["mios", "ai", "browser_ai", "nodes", "lanes", "llamacpp", "gpu", "hwcaps", "owui", "web_research", "search", "knowledge", "memory", "lsfs", "pgvector", "database", "finetune", "artifacts"] },
-  { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
+  { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "android", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
   { id = "programs", label = "Apps and services", text = "Programs, the services MiOS runs and where they answer.", applies = "after the next restart", tables = ["apps", "flatpak", "browser", "aliases", "mios-find", "quadlets", "services", "containers", "pods", "images", "cockpit", "guacamole", "streaming", "ide", "workspace", "ttyd", "ports", "urls"] },
   { id = "networking", label = "Network", text = "Tailscale, the firewall, names and addresses.", applies = "after the next restart", tables = ["network", "networks", "tailscale", "headscale", "management_mesh", "firewall", "adguard", "k3s"] },
   { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell", "nanokvm"] },
@@ -3899,6 +3902,13 @@ fields = [
   { key = "dispatch.compact_context", label = "Short prompts for small graphics cards", text = "For cards with this context or less.", min = 0 },
   { key = "dispatch.autonomy.autonomous_priority", text = "Low | normal | high" },
   { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
+  { key = "android.adb.binary", label = "ADB program", text = "Name or full path of the program that talks to the phone." },
+  { key = "android.adb.serial", label = "Android phone to use", text = "Only needed with several phones: its hardware serial, or its address without the port. Empty: the only one attached." },
+  { key = "android.adb.hosts", label = "Android phone addresses", text = "Empty: every phone that announces wireless debugging on this network and already trusts this computer." },
+  { key = "android.adb.timeout_s", label = "Longest wait for the phone (seconds)", min = 1 },
+  { key = "android.adb.install_timeout_s", label = "Longest wait for an app install on the phone (seconds)", min = 1 },
+  { key = "android.adb.log_max_lines", label = "Most phone log lines per call", min = 1 },
+  { key = "android.adb.output_max_chars", label = "Longest screen list or log from the phone (characters)", min = 1, max = 6000 },
   { key = "security.principal_bind_mode", label = "[security].principal_bind_mode — bind the memory owner to the authenticated caller-key", text = "Off = trust the forwarded user · verify = audit a mismatch, still trust · enforce = the token-bound account IS the owner" },
   { key = "security.rule_of_two_mode", label = "[security].rule_of_two_mode — CaMeL \"Rule of Two\": gate a dispatch holding ALL THREE of untrusted-input + sensitive-read + state-change", text = "Off = not consulted · audit = log + proceed · enforce = route to HITL / block" },
   { key = "pgvector.rls_enable", label = "[pgvector].rls_enable — emit the DB-side SET LOCAL owner GUC so Postgres RLS policies enforce per-owner isolation. REQUIRES principal_bind_mode = enforce", text = "Else nothing is emitted — degrade-permissive on a spoofable owner" },
@@ -4106,7 +4116,7 @@ fields = [
   { key = "packages.ha", text = "pacemaker + corosync (HA clustering)" },
   { key = "packages.freeipa", text = "FreeIPA identity domain client" },
   { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
-  { key = "packages.android", text = "android-tools, scrcpy, waydroid" },
+  { key = "packages.android", text = "android-tools (adb, fastboot), waydroid" },
   { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
   { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
   { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
@@ -7107,7 +7117,7 @@ require_approval   = true        # write-class ops (click/type/key) go through t
 # verb whose `action` argument is in approval_read_actions stays automatic.
 # The gate records an ask-to-run proposal: the operator replies "yes" in the same
 # chat (keyed by the conversation), or approves it via /v1/hitl/approve and retries.
-approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller"]
+approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller", "android_tap", "android_swipe", "android_type", "android_key", "android_shell"]
 approval_read_actions = ["find", "list-element", "screenshot", "ground", "atspi", "window-list"]
 # mios-computer-use-server (the dual MCP+A2A node server) bind. Loopback-only in
 # vendor; set bind_address to the tailnet IP in your /etc overlay + firewall the
@@ -9052,6 +9062,10 @@ verbs = ["memory", "knowledge_search", "remember", "recall", "ingest", "summariz
 desc  = "GUI pixel/element control of the screen via mouse and keyboard"
 verbs = ["windows_input", "linux_input", "pc_uia_tree", "pc_uia_set_value", "cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo", "pc_screenshot", "pc_type", "pc_key", "pc_click", "pc_find_element", "pc_click_element", "pc_list_elements", "virtual_controller"]
 
+[routing.domains.android]
+desc  = "see or control the operator's Android PHONE over ADB: its screen, taps, typing, apps, links, logs"
+verbs = ["android_devices", "android_connect", "android_screenshot", "android_ui", "android_tap", "android_swipe", "android_type", "android_key", "android_open", "android_install", "android_logs", "android_shell"]
+
 [routing.domains.code_shell]
 desc  = "run code, shell, PowerShell commands, or named OS recipes (incl. explaining what a script/code does)"
 verbs = ["run_code", "os_recipe", "code_mode", "powershell_run", "shell_session", "coderun"]
@@ -9946,6 +9960,209 @@ cmd        = "mios-pc-control screenshot {path}"
   [verbs.pc_screenshot.params.path]
   type = "string"
   aliases = ["out", "file"]
+
+# Android phone. No sandbox_profile: a confined run has no network, so it cannot reach the operator's adb server.
+[verbs.android_devices]
+section    = "Computer-use"
+sig        = ''
+desc       = "List attached Android phones (serial, state, model) and phones announcing wireless debugging on this network."
+model_name = "android_devices"
+examples   = ["is my phone connected", "which android devices are attached", "list phones on adb"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android devices"
+
+[verbs.android_connect]
+hidden = true
+section    = "Computer-use"
+sig        = 'endpoint=""?'
+desc       = "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network. Never pairs."
+model_name = "android_connect"
+examples   = ["connect to my phone over wifi", "reconnect the pixel over adb"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android connect --{endpoint*}"
+  [verbs.android_connect.params.endpoint]
+  type = "string"
+  default = ""
+
+[verbs.android_screenshot]
+section    = "Computer-use"
+sig        = 'path, serial=""?'
+desc       = "Save the Android phone's screen to a PNG file."
+model_name = "android_screenshot"
+examples   = ["take a screenshot of my phone", "show me what is on the android screen"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android screenshot{serial?--serial} -- {path!}"
+  [verbs.android_screenshot.params.path]
+  type = "string"
+  aliases = ["out", "file"]
+  [verbs.android_screenshot.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_ui]
+section    = "Computer-use"
+sig        = 'filter=""?, serial=""?'
+desc       = "List the elements on the Android phone's screen (text, description, id, class, clickable, centre x,y); filter keeps those containing a text."
+model_name = "android_ui"
+examples   = ["what can I tap on the phone", "read the text on my phone's screen"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android ui{serial?--serial}{filter?--filter}"
+  [verbs.android_ui.params.filter]
+  type = "string"
+  default = ""
+  [verbs.android_ui.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_tap]
+section    = "Computer-use"
+sig        = 'x=-1?, y=-1?, text=""?, id=""?, serial=""?'
+desc       = "Tap the Android phone at x,y, or on the one element with this exact text or id. Refused when none or several match."
+model_name = "android_tap"
+examples   = ["tap Settings on my phone", "press the button at 300,900 on the android screen"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android tap{serial?--serial}{text?--text}{id?--id} --{x*}{y*}"
+  [verbs.android_tap.params.x]
+  type = "integer"
+  default = -1
+  [verbs.android_tap.params.y]
+  type = "integer"
+  default = -1
+  [verbs.android_tap.params.text]
+  type = "string"
+  default = ""
+  [verbs.android_tap.params.id]
+  type = "string"
+  default = ""
+  [verbs.android_tap.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_swipe]
+section    = "Computer-use"
+sig        = 'x1, y1, x2, y2, serial=""?'
+desc       = "Swipe on the Android phone from x1,y1 to x2,y2, for example to scroll."
+model_name = "android_swipe"
+examples   = ["scroll down on my phone", "swipe left on the android screen"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android swipe{serial?--serial} -- {x1!} {y1!} {x2!} {y2!}"
+  [verbs.android_swipe.params.x1]
+  type = "integer"
+  [verbs.android_swipe.params.y1]
+  type = "integer"
+  [verbs.android_swipe.params.x2]
+  type = "integer"
+  [verbs.android_swipe.params.y2]
+  type = "integer"
+  [verbs.android_swipe.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_type]
+section    = "Computer-use"
+sig        = 'text, serial=""?'
+desc       = "Type text into the focused field on the Android phone. Printable ASCII only; other text is refused."
+model_name = "android_type"
+examples   = ["type hello world on my phone", "enter this address on the android phone"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android type{serial?--serial} -- {text!}"
+  [verbs.android_type.params.text]
+  type = "string"
+  [verbs.android_type.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_key]
+section    = "Computer-use"
+sig        = 'key, serial=""?'
+desc       = "Press a key on the Android phone: BACK, HOME, ENTER, APP_SWITCH, WAKEUP or any KEYCODE name."
+model_name = "android_key"
+examples   = ["press back on my phone", "go to the android home screen", "wake the phone's screen"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android key{serial?--serial} -- {key!}"
+  [verbs.android_key.params.key]
+  type = "string"
+  [verbs.android_key.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_open]
+section    = "Computer-use"
+sig        = 'target, serial=""?'
+desc       = "Open an http(s) URL on the Android phone, or start an installed app by package name."
+model_name = "android_open"
+examples   = ["open this page on my phone", "start chrome on the android phone"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android open{serial?--serial} -- {target!}"
+  [verbs.android_open.params.target]
+  type = "string"
+  aliases = ["url", "package"]
+  [verbs.android_open.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_install]
+hidden = true
+section    = "Package management"
+sig        = 'path, serial=""?'
+desc       = "Install or update an app on the Android phone from an APK file on this computer."
+model_name = "android_install"
+examples   = ["install this apk on my phone", "update the android app from the build"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android install{serial?--serial} -- {path!}"
+  [verbs.android_install.params.path]
+  type = "string"
+  aliases = ["apk", "file"]
+  [verbs.android_install.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_logs]
+hidden = true
+section    = "Computer-use"
+sig        = 'package=""?, lines=0?, serial=""?'
+desc       = "Newest log lines of the Android phone, optionally of one running app."
+model_name = "android_logs"
+examples   = ["show the phone's logcat", "why does the app crash on my phone"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android logs{serial?--serial}{package?--package}{lines?--lines}"
+  [verbs.android_logs.params.package]
+  type = "string"
+  default = ""
+  [verbs.android_logs.params.lines]
+  type = "integer"
+  default = 0
+  [verbs.android_logs.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_shell]
+hidden = true
+section    = "Computer-use"
+sig        = 'command, serial=""?'
+desc       = "Run a shell command on the Android phone and return its output and exit code."
+model_name = "android_shell"
+examples   = ["run getprop on my phone", "check the phone's battery with dumpsys"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android shell{serial?--serial} -- sh -c {command!}"
+  [verbs.android_shell.params.command]
+  type = "string"
+  aliases = ["cmd"]
+  [verbs.android_shell.params.serial]
+  type = "string"
+  default = ""
 
 [verbs.cu_screenshot]
 permission = "read"
@@ -16391,6 +16608,7 @@ pkgs = [
 [packages.android]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 pkgs = [
+    "android-tools",
     "waydroid",
 ]
 
@@ -28106,7 +28324,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 388
+max_tracked_mb    = 390
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -36795,6 +37013,16 @@ rndis_product_ids   = ["18d1:4ee3", "18d1:4ee4"]     # RNDIS-only, RNDIS+ADB: re
 host_addr           = "10.42.0.1"                    # address given to the host end
 node_addr           = "10.42.0.2"                    # handset end
 prefix_len          = 30
+# ADB access to an Android phone for the android_* tools (consumer: `miosd android`). Pair the phone once by hand
+# with `adb pair`; MiOS only ever connects with that key. A wireless debugging port changes, so name no port here.
+[android.adb]
+binary            = "adb"      # program name or absolute path (package android-tools)
+serial            = ""         # the phone to use when several are attached: hardware serial, address without port, or adb serial; "" = the only one
+hosts             = []         # addresses to connect to; empty = every phone that announces wireless debugging on this network
+timeout_s         = 15         # longest wait for one adb call
+install_timeout_s = 600        # longest wait for one app install
+log_max_lines     = 200        # most log lines one call returns
+output_max_chars  = 5500       # longest element list or log; a tool result is cut at 6000 characters
 [security_enroll]
 comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, tests/test-task-1698-port-security-enrollment-tools.py"
 audit_log = "/var/log/mios/security-audit.jsonl"

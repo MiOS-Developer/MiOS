@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5756,
-  "total_metadata_entries": 4370,
-  "total_hints": 4364,
-  "total_functions_indexed": 3573,
-  "total_related_links": 9693,
+  "total_files_scanned": 5757,
+  "total_metadata_entries": 4371,
+  "total_hints": 4365,
+  "total_functions_indexed": 3582,
+  "total_related_links": 9696,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -5802,6 +5802,29 @@
       "functions": [],
       "doc": null,
       "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "src/mios-rs/miosd/src/android.rs",
+      "hint": "`miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs and never changes a phone setting. Exit codes are the EXIT_* constants.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/libexec/mios/mios-launcher-daemon",
+        "usr/lib/mios/agent-pipe/mios_pipe/context/template.py"
+      ],
+      "functions": [
+        "run",
+        "Config",
+        "Adb",
+        "parse_devices",
+        "parse_mdns",
+        "remote_quote",
+        "input_text_command",
+        "parse_ui",
+        "find_element"
+      ],
+      "doc": null,
+      "comment_style": "slash",
       "has_shebang": false
     },
     {
