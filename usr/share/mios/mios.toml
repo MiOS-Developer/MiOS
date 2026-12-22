@@ -3905,6 +3905,7 @@ fields = [
   { key = "android.adb.binary", label = "ADB program", text = "Name or full path of the program that talks to the phone." },
   { key = "android.adb.serial", label = "Android phone to use", text = "Only needed with several phones: its hardware serial, or its address without the port. Empty: the only one attached." },
   { key = "android.adb.hosts", label = "Android phone addresses", text = "Empty: every phone that announces wireless debugging on this network and already trusts this computer." },
+  { key = "android.adb.vm_app", label = "Phone app that runs a virtual machine", text = "Android stalls a big virtual machine once its app leaves the screen. MiOS lifts that app's memory limit each time it connects. Empty: leave the limit alone." },
   { key = "android.adb.timeout_s", label = "Longest wait for the phone (seconds)", min = 1 },
   { key = "android.adb.install_timeout_s", label = "Longest wait for an app install on the phone (seconds)", min = 1 },
   { key = "android.adb.log_max_lines", label = "Most phone log lines per call", min = 1 },
@@ -9976,7 +9977,7 @@ cmd        = "/usr/libexec/mios/miosd android devices"
 hidden = true
 section    = "Computer-use"
 sig        = 'endpoint=""?'
-desc       = "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network. Never pairs."
+desc       = "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network; a plugged-in phone counts as connected. Never pairs."
 model_name = "android_connect"
 examples   = ["connect to my phone over wifi", "reconnect the pixel over adb"]
 tier       = "rare"
@@ -37019,6 +37020,7 @@ prefix_len          = 30
 binary            = "adb"      # program name or absolute path (package android-tools)
 serial            = ""         # the phone to use when several are attached: hardware serial, address without port, or adb serial; "" = the only one
 hosts             = []         # addresses to connect to; empty = every phone that announces wireless debugging on this network
+vm_app            = "com.android.virtualization.terminal" # app hosting a VM on the phone: connect and open lift its memory limit, else the VM hangs when it leaves the screen; "" = leave it
 timeout_s         = 15         # longest wait for one adb call
 install_timeout_s = 600        # longest wait for one app install
 log_max_lines     = 200        # most log lines one call returns

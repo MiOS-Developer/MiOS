@@ -1,4 +1,4 @@
-// AI-hint: `miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs and never changes a phone setting. Exit codes are the EXIT_* constants.
+// AI-hint: `miosd android <op>`: drives an Android phone over ADB (devices, connect, screenshot, ui, tap, swipe, type, key, open, install, logs, shell) for the android_* verbs. Settings come from [android.adb]; it never pairs, and the one thing it changes by itself is the memory limit of [android.adb].vm_app. Exit codes are the EXIT_* constants.
 // AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-launcher-daemon, usr/lib/mios/agent-pipe/mios_pipe/context/template.py
 // AI-functions: run, Config, Adb, parse_devices, parse_mdns, remote_quote, input_text_command, parse_ui, find_element
 
@@ -42,7 +42,7 @@ pub struct AndroidArgs {
 pub enum AndroidCommand {
     /// Attached phones and the wireless debugging endpoints announced on this network
     Devices,
-    /// Connect with the key the phone already trusts: HOST[:PORT], else [android.adb].hosts, else every announced endpoint
+    /// Connect with the key the phone already trusts: HOST[:PORT], else [android.adb].hosts, else every announced endpoint; a plugged-in phone counts as connected
     Connect { endpoint: Option<String> },
     /// Save the screen as a PNG
     Screenshot { path: PathBuf },
@@ -114,6 +114,7 @@ pub struct Config {
     pub binary: String,
     pub serial: String,
     pub hosts: Vec<String>,
+    pub vm_app: String,
     pub timeout: Duration,
     pub install_timeout: Duration,
     pub log_max_lines: usize,
@@ -147,6 +148,11 @@ impl Config {
                 .and_then(|v| v.as_array())
                 .and_then(|a| a.iter().map(|h| h.as_str().map(str::to_owned)).collect())
                 .ok_or_else(|| bad("hosts"))?,
+            vm_app: text("vm_app")
+                .map(str::trim)
+                .filter(|a| a.is_empty() || package_name(a))
+                .ok_or_else(|| bad("vm_app"))?
+                .into(),
             timeout: Duration::from_secs(positive("timeout_s")?.into()),
             install_timeout: Duration::from_secs(positive("install_timeout_s")?.into()),
             log_max_lines: positive("log_max_lines")? as usize,
@@ -427,6 +433,16 @@ fn first_line(text: &str) -> &str {
         .unwrap_or("(no output)")
 }
 
+/// The uid of exactly this package, for the phone's first user: "package:NAME uid:10174,1010174".
+fn package_uid(list: &str, name: &str) -> Option<u32> {
+    list.lines().find_map(|line| {
+        let (package, uids) = line.trim().strip_prefix("package:")?.split_once(" uid:")?;
+        (package == name)
+            .then(|| uids.split(',').next()?.trim().parse().ok())
+            .flatten()
+    })
+}
+
 fn package_name(name: &str) -> bool {
     let part = |p: &str| {
         p.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -679,16 +695,22 @@ impl<'a> Adb<'a> {
         if named.is_empty() {
             targets = announced(&found, |_| true);
         }
-        if targets.is_empty() {
+        // A phone that is plugged in, or connected already, needs no connecting: it counts as connected.
+        let mut connected: Vec<Device> = Vec::new();
+        if endpoint.is_none() {
+            connected = self.list()?;
+            connected.retain(|d| d.state == "device");
+        }
+        if targets.is_empty() && connected.is_empty() {
             return fail(
                 EXIT_NO_DEVICE,
-                "no phone announces wireless debugging here; give HOST:PORT (Developer options, Wireless debugging shows it) or set [android.adb].hosts",
+                "no phone is plugged in or announces wireless debugging here; give HOST:PORT (Developer options, Wireless debugging shows it) or set [android.adb].hosts",
             );
         }
-        let mut connected = Vec::new();
         let mut failures = Vec::new();
         for target in &targets {
             match self.connect_one(target) {
+                Ok(device) if connected.contains(&device) => {}
                 Ok(device) => connected.push(device),
                 Err(e) if e.code == EXIT_NO_ADB => return Err(e),
                 Err(e) => failures.push(e),
@@ -699,9 +721,38 @@ impl<'a> Adb<'a> {
                 eprintln!("[miosd] android: {}", e.message);
             }
         }
+        for device in &connected {
+            self.lift_vm_limit(&device.serial);
+        }
         match (connected.is_empty(), failures.into_iter().next()) {
             (true, Some(e)) => Err(e),
             _ => Ok(json!({ "connected": connected })),
+        }
+    }
+
+    /// Android halves an app's memory limit when it leaves the screen. A virtual machine larger than
+    /// that is then reclaimed without end and hangs until the phone restarts. The exemption takes one
+    /// app and is lost when the phone restarts, so it is asked for again each time. A phone without
+    /// the app, or an Android without the limiter, needs none: that is said and nothing fails.
+    fn lift_vm_limit(&self, serial: &str) {
+        let app = &self.config.vm_app;
+        if app.is_empty() {
+            return;
+        }
+        let lifted = self
+            .remote(serial, &format!("cmd package list packages -U {app}"))
+            .map(|out| package_uid(&out.text(), app))
+            .and_then(|uid| match uid {
+                Some(uid) => self
+                    .remote(serial, &format!("am memory-limiter ignore {uid}"))
+                    .map(|_| ()),
+                None => Ok(()),
+            });
+        if let Err(e) = lifted {
+            eprintln!(
+                "[miosd] android: {serial}: the memory limit of {app} stays: {}",
+                e.message
+            );
         }
     }
 
@@ -854,6 +905,9 @@ impl<'a> Adb<'a> {
                 format!("{target} is not installed or has no screen to open"),
             );
         };
+        if target == self.config.vm_app {
+            self.lift_vm_limit(&serial);
+        }
         start(&serial, &format!("-n {}", remote_quote(activity)))?;
         Ok(json!({ "serial": serial, "opened": activity }))
     }
@@ -1231,6 +1285,7 @@ esac"#,
                 binary: self.dir.path().join("adb").display().to_string(),
                 serial: String::new(),
                 hosts: Vec::new(),
+                vm_app: "com.example.vm".into(),
                 timeout: Duration::from_secs(20),
                 install_timeout: Duration::from_secs(20),
                 log_max_lines: 5,
@@ -1624,6 +1679,7 @@ esac"#,
             );
         }
         // adb ends with 0 in all of these.
+        phone.answer("devices", "");
         phone.answer("connect", "failed to authenticate to 192.168.2.170:44185\n");
         assert_eq!(code(phone.run(None, &["connect"])), EXIT_UNAUTHORIZED);
         phone.answer(
@@ -1650,6 +1706,63 @@ esac"#,
         phone.answer("devices", PIXEL);
         Adb::new(&config, None).connect(None).unwrap();
         assert_eq!(code(phone.run(None, &["connect", "--", "-x"])), EXIT_FAILED);
+    }
+
+    const PACKAGES: &str = r#"[ "$2" = list ] && printf 'package:com.example.vm.extra uid:10009\npackage:com.example.vm uid:10174,1010174\n' || printf '%s/.Main\n' "$8""#;
+
+    #[test]
+    fn connect_and_open_lift_the_memory_limit_of_the_vm_app_only() {
+        const LIFTED: &str = "am[memory-limiter][ignore][10174]\n";
+        let phone = Phone::new(PIXEL);
+        phone.on_phone("cmd", PACKAGES);
+        phone.run(None, &["connect"]).unwrap();
+        assert!(phone.read("phone.log").ends_with(LIFTED));
+
+        phone.answer("phone.log", "");
+        phone.run(None, &["open", "com.example.vm"]).unwrap();
+        let want = format!("{LIFTED}am[start][-n][com.example.vm/.Main]\n");
+        assert!(phone.read("phone.log").ends_with(&want), "before the start");
+
+        phone.answer("phone.log", "");
+        phone.run(None, &["open", "com.example.other"]).unwrap();
+        assert!(!phone.read("phone.log").contains("memory-limiter"));
+
+        let mut config = phone.config();
+        config.vm_app.clear();
+        phone.answer("phone.log", "");
+        Adb::new(&config, None).connect(None).unwrap();
+        assert_eq!(phone.read("phone.log"), "");
+    }
+
+    #[test]
+    fn a_plugged_in_phone_counts_as_connected() {
+        let phone = Phone::new("2B071FDH300EDZ\tdevice usb:1-2\n");
+        phone.on_phone("cmd", PACKAGES);
+        phone.answer("connect", "cannot connect to 192.168.2.170:44185: refused\n");
+        for mdns in [MDNS, ""] {
+            phone.answer("mdns", mdns);
+            phone.answer("phone.log", "");
+            let (text, _) = phone.run(None, &["connect"]).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["connected"][0]["transport"], "usb");
+            assert!(phone.read("phone.log").contains("memory-limiter"));
+        }
+        // An address that was asked for by name is still reported as unreachable.
+        let asked = phone.run(None, &["connect", "192.168.2.170:44185"]);
+        assert_eq!(code(asked), EXIT_NO_DEVICE);
+    }
+
+    #[test]
+    fn a_phone_without_the_vm_app_or_the_limiter_still_connects() {
+        let phone = Phone::new(PIXEL);
+        phone.on_phone("cmd", "echo package:com.example.vm.extra uid:10009");
+        phone.run(None, &["connect"]).unwrap();
+        assert!(!phone.read("phone.log").contains("am["));
+        phone.on_phone("cmd", PACKAGES);
+        phone.on_phone("am", "echo 'Error: unknown command' >&2; exit 255");
+        phone.run(None, &["connect"]).unwrap();
+        assert!(phone.read("phone.log").contains("memory-limiter"));
+        assert_eq!(package_uid("package:a.b uid:x\n", "a.b"), None);
     }
 
     #[test]
