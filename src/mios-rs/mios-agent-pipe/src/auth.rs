@@ -130,11 +130,8 @@ pub struct Scope {
     pub cut: Option<Arc<watch::Sender<bool>>>,
 }
 
-/// `mios_callers.without`: what the caller of this request may not do (the header `mios_callers::WITHOUT`), "" when it may
-/// do everything. `local_callers` sets it, and `dispatch` must refuse a tool that operates the desktop when it says
-/// "desktop".
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Without(pub String);
+/// `dispatch` refuses by this one type, so `local_callers` must set the same.
+pub use crate::dispatch::Without;
 
 /// The request's `Scope`. A request without one counts as another machine's, so it must sign in.
 pub fn scope(conn: &Parts) -> &Scope {
