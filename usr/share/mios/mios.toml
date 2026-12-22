@@ -18899,7 +18899,7 @@ gui_applications     = true
 dns_tunneling        = true
 auto_proxy           = true
 host_address_loopback = true        # .wslconfig [experimental] hostAddressLoopback, written ONLY when the resolved mode is mirrored (Windows 11 22H2+)
-tether_route_metric  = 900          # route metric Windows gives a USB phone network, so Wi-Fi and wired links stay the default route (same value as usr/lib/NetworkManager/conf.d/30-mios-tether-metric.conf); 0 = leave Windows alone
+tether_route_metric  = 900          # route metric Windows gives a USB phone network, so Wi-Fi and wired links stay the default route; also keeps Windows from dropping Wi-Fi beside it (same value as usr/lib/NetworkManager/conf.d/30-mios-tether-metric.conf); 0 = leave Windows alone
 keep_alive           = true         # MiOS-DEV starts at the Windows account's logon and stays open (usr/share/mios/windows/mios-wsl-keepalive.ps1), also after `wsl --shutdown`; false removes that again
 kms                  = "vkms"       # the KMS device MiOS-DEV's MiOS (Hyprland) desktop runs on: "vkms" = the virtual KMS driver [wsl2.kernel] builds and loads | "none" = no KMS (the MiOS rows stay dimmed and [firewall.windows].requires_wsl2 holds the vnc forward)
 instance_idle_timeout = -1          # .wslconfig [general] instanceIdleTimeout in ms; -1 = the utility VM never idles out (replaces the keepalive loop's job)

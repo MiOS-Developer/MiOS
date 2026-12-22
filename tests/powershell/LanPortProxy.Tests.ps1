@@ -325,6 +325,15 @@ function global:New-ScheduledTaskTrigger { param([switch]$Once, [switch]$AtStart
 function global:Get-CimClass { param($ClassName, $Namespace) [pscustomobject]@{ Name = $ClassName } }
 function global:New-CimInstance { param($CimClass, [switch]$ClientOnly, $Property) [pscustomobject]$Property }
 function global:Get-NetAdapter { param($ErrorAction) }
+# The Wi-Fi policy it sets, on a host where it is set exactly when the tether task is there.
+$global:WifiPolicy = $null
+function global:Get-ItemProperty {
+    param($Path, $Name, $ErrorAction)
+    if ($null -ne $global:WifiPolicy -or $global:Tasks.Contains('\MiOS\MiOS-Tether-Metric')) { [pscustomobject]@{ fMinimizeConnections = 0 } }
+}
+function global:New-Item { param($Path, $ItemType, [switch]$Force, $ErrorAction) if ($Path -notlike 'HKLM:*') { Microsoft.PowerShell.Management\New-Item @PSBoundParameters } }
+function global:New-ItemProperty { param($Path, $Name, $PropertyType, $Value, [switch]$Force, $ErrorAction) $global:WifiPolicy = $Value }
+function global:gpupdate.exe { }
 function global:New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) [pscustomobject]@{ UserId = [string]$UserId } }
 function global:New-ScheduledTaskSettingsSet { param([switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, [switch]$StartWhenAvailable, $MultipleInstances, $ExecutionTimeLimit) [pscustomobject]@{} }
 function global:New-ScheduledTask {

@@ -5210,15 +5210,35 @@ function New-MiosEventTrigger {
     New-CimInstance -CimClass $class -ClientOnly -Property @{ Enabled = $true; Subscription = $Subscription }
 }
 
+function Test-MiosWifiKept {
+    # Whether Windows keeps Wi-Fi beside an Ethernet link. By default it drops Wi-Fi once traffic falls, and a USB phone
+    # counts as Ethernet, so the route metric alone leaves the phone as the only connection.
+    0 -eq (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy' -Name fMinimizeConnections -ErrorAction SilentlyContinue).fMinimizeConnections
+}
+
+function Set-MiosWifiKept {
+    param([Parameter(Mandatory)][bool]$Keep)
+    if ((Test-MiosWifiKept) -eq $Keep) { return }
+    $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy'
+    if ($Keep) {
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force -ErrorAction Stop | Out-Null }
+        New-ItemProperty -Path $key -Name fMinimizeConnections -PropertyType DWord -Value 0 -Force -ErrorAction Stop | Out-Null
+    } else { Remove-ItemProperty -Path $key -Name fMinimizeConnections -ErrorAction Stop }
+    & gpupdate.exe /target:computer /force 2>&1 | Out-Null
+    Write-Log "tether metric: Windows $(if ($Keep) { 'keeps Wi-Fi connected beside a USB phone or wired link' } else { 'default Wi-Fi handling restored' })"
+}
+
 function Register-MiosTetherMetric {
     # Update-MiosTetherMetric as a SYSTEM task at startup and at each network connection, and once now.
     param([Parameter(Mandatory)][string]$OperatorSid)
     if ($OperatorSid -notmatch '^S-1-5-21(-[0-9]+){4}$') { throw "tether metric: '$OperatorSid' is not an account SID" }
     $want = Get-MiosTetherMetricTask -OperatorSid $OperatorSid
     if (-not $want.Metric) {
+        # The policy is MiOS's only where its task is, so an operator's own setting stays.
         if (Get-ScheduledTask -TaskPath $want.Path -TaskName $want.Name -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskPath $want.Path -TaskName $want.Name -Confirm:$false -ErrorAction Stop
             Write-Log "tether metric: removed $($want.Path)$($want.Name) ([wsl2].tether_route_metric is off)"
+            Set-MiosWifiKept -Keep $false
         }
         return
     }
@@ -5231,6 +5251,7 @@ function Register-MiosTetherMetric {
     Register-ScheduledTask -TaskPath $want.Path -TaskName $want.Name -InputObject $task -Force -ErrorAction Stop | Out-Null
     $r = Update-MiosTetherMetric -Metric $want.Metric
     Write-Log "tether metric: $($want.Path)$($want.Name) keeps USB phone networks at metric $($want.Metric) (now: $($r.Status))"
+    Set-MiosWifiKept -Keep $true
 }
 
 function Get-MiosLanExposureDrift {
@@ -5323,6 +5344,7 @@ function Get-MiosLanExposureDrift {
             [string]$task.Actions[0].Arguments -cne $tether.Argument -or [string]$task.Principal.UserId -notin @('SYSTEM', 'S-1-5-18')) {
             $drift.Add('register the USB tether metric task')
         }
+        if (-not (Test-MiosWifiKept)) { $drift.Add('keep Wi-Fi connected beside a USB phone or wired link') }
     } elseif ($task) { $drift.Add('remove the USB tether metric task') }
     return $drift.ToArray()
 }
@@ -5455,7 +5477,7 @@ function Get-MiosLanExposureWorkerScript {
         'Test-MiosPrefixWithin', 'Resolve-MiosWslNetworkingMode', 'Get-MiosLanExposurePlan', 'Get-MiosVendorPortSet',
         'Resolve-MiosBuilderDistribution', 'Resolve-MiosWslVmAddress', 'Set-MiosLanFirewallRules', 'Set-MiosLanPortProxy',
         'Update-MiosLanPortProxyTarget', 'Get-MiosLanPortProxyRefreshTask', 'Register-MiosLanPortProxyRefresh',
-        'Update-MiosTetherMetric', 'Get-MiosTetherMetricTask', 'New-MiosEventTrigger', 'Register-MiosTetherMetric',
+        'Update-MiosTetherMetric', 'Get-MiosTetherMetricTask', 'New-MiosEventTrigger', 'Test-MiosWifiKept', 'Set-MiosWifiKept', 'Register-MiosTetherMetric',
         'Test-MiosWslNatAddress', 'Test-MiosLanExposureLayerText', 'Initialize-MiosPipePeerApi', 'Read-MiosPipeLine',
         'Invoke-MiosLanExposureRequest', 'ConvertTo-MiosLanExposureReply', 'Invoke-MiosLanExposureWorker')
     $functions = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names }, $true))
