@@ -30,7 +30,7 @@ reqwest = { version = "0.12", default-features = false, features = ["stream", "j
 serde.workspace = true
 # Values keep insertion order, as the Python dicts they replace do, and floats survive a round trip: audit records are hashed.
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
-# TLS for the shared login database only: a login never travels without it, and the server is checked against the machines' own CA.
+# TLS for the shared login database only: a login never travels without it, and the server is checked against the listed certificates of the machines.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2.workspace = true
 tempfile.workspace = true
