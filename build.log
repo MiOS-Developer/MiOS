@@ -1,171 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:24:46Z ===
- openssl-libs                        x86_64 1:4.0.4-1.fc45               updates      6.7 MiB
-   replacing openssl-libs            x86_64 1:4.0.3-1.fc45               <unknown>    6.7 MiB
- selinux-policy                      noarch 0:45.34-1.fc45               updates     32.1 KiB
-   replacing selinux-policy          noarch 0:45.26-1.fc45               <unknown>   32.1 KiB
- selinux-policy-targeted             noarch 0:45.34-1.fc45               updates     18.9 MiB
-   replacing selinux-policy-targeted noarch 0:45.26-1.fc45               <unknown>   18.9 MiB
-Installing:
- ShellCheck                          x86_64 0:0.11.0-5.fc45              fedora      22.4 MiB
- binutils                            x86_64 0:2.47-1.fc45                fedora      28.4 MiB
- buildah                             x86_64 2:1.46.1-1.fc45              updates     33.4 MiB
- cargo                               x86_64 0:1.100.1-1.fc45             updates     23.4 MiB
- clang                               x86_64 0:23.1.8-2.fc45              updates     66.5 MiB
- clippy                              x86_64 0:1.100.1-1.fc45             updates     12.3 MiB
- cmake                               x86_64 0:4.3.0-7.fc45               updates     40.4 MiB
- cmake-filesystem                    x86_64 0:4.3.0-7.fc45               updates      0.0   B
- cpp                                 x86_64 0:16.2.1-3.fc45              updates     42.6 MiB
- createrepo_c                        x86_64 0:1.2.6-1.fc45               updates    194.2 KiB
- gcc                                 x86_64 0:16.2.1-3.fc45              updates    121.8 MiB
- gcc-c++                             x86_64 0:16.2.1-3.fc45              updates     46.8 MiB
- gh                                  x86_64 0:2.104.0-1.fc45             updates     40.0 MiB
- git-lfs                             x86_64 0:3.7.1-6.fc45               fedora      14.0 MiB
- glibc-devel                         x86_64 0:2.44-3.fc45                updates      2.3 MiB
- golang                              x86_64 0:1.27.5-2.fc45              updates     10.3 MiB
- golang-bin                          x86_64 0:1.27.5-2.fc45              updates     88.6 MiB
- just                                x86_64 0:1.59.0-1.fc45              updates      5.8 MiB
- libffi-devel                        x86_64 0:3.5.2-3.fc45               fedora      33.9 KiB
- lld                                 x86_64 0:23.1.8-2.fc45              updates     42.5 KiB
- make                                x86_64 1:4.4.1-13.fc45              fedora       1.8 MiB
- mingw64-crt                         noarch 0:14.0.0-3.fc45              fedora     136.7 MiB
- mingw64-gcc                         x86_64 0:16.2.1-3.fc45              updates    116.0 MiB
- mingw64-headers                     noarch 0:14.0.0-2.fc45              fedora      91.2 MiB
- musl-devel                          x86_64 0:1.2.6-2.fc45               fedora     597.0 KiB
- musl-gcc                            x86_64 0:1.2.6-2.fc45               fedora       7.2 KiB
- musl-libc-static                    x86_64 0:1.2.6-2.fc45               fedora      10.9 MiB
- ninja-build                         x86_64 0:1.13.2-6.fc45              fedora     497.5 KiB
- openssl-devel                       x86_64 1:4.0.4-1.fc45               updates      4.7 MiB
- patch                               x86_64 0:2.8.1-1.fc45               updates    226.7 KiB
- python3-aiohttp                     x86_64 0:3.14.3-7.fc45              updates      4.5 MiB
- python3-cryptography                x86_64 0:50.0.0-1.fc45              fedora       7.0 MiB
- python3-devel                       x86_64 0:3.15.3-1.fc45              updates      2.5 MiB
- python3-jsonschema                  noarch 0:4.26.0-10.fc45             fedora     923.6 KiB
- python3-pillow                      x86_64 0:12.3.0-8.fc45              updates      4.5 MiB
- python3-pydantic                    noarch 0:2.13.5-4.fc45              updates      5.2 MiB
- python3-pyflakes                    noarch 0:3.1.0-11.fc45              fedora     360.6 KiB
- python3-pytest                      noarch 0:9.1.1-1.fc45               fedora      24.3 MiB
- rpm-sign                            x86_64 0:6.1.0-1.fc45               fedora      18.9 KiB
- rust                                x86_64 0:1.100.1-1.fc45             updates     97.4 MiB
- rustfmt                             x86_64 0:1.100.1-1.fc45             updates      5.7 MiB
- rustup                              x86_64 0:1.29.3-1.fc45              updates      9.8 MiB
- selinux-policy-devel                noarch 0:45.34-1.fc45               updates     23.2 MiB
- unzip                               x86_64 0:6.0-71.fc45                fedora     441.8 KiB
- yq                                  x86_64 0:4.53.3-2.fc45              fedora      13.8 MiB
- zip                                 x86_64 0:3.0-46.fc45                fedora     694.1 KiB
-Installing dependencies:
- R-srpm-macros                       noarch 0:1.3.7-3.fc45               fedora       3.5 KiB
- add-determinism                     x86_64 0:0.7.3-3.fc45               fedora       2.2 MiB
- annobin-docs                        noarch 0:13.28-1.fc45               fedora      99.7 KiB
- annobin-plugin-gcc                  x86_64 0:13.28-1.fc45               fedora     709.4 KiB
- ansible-srpm-macros                 noarch 0:1-22.fc45                  fedora      35.7 KiB
- build-reproducibility-srpm-macros   noarch 0:0.7.3-3.fc45               fedora       1.2 KiB
- clang-libs                          x86_64 0:23.1.8-2.fc45              updates    110.5 MiB
- clang-resource-filesystem           x86_64 0:23.1.8-2.fc45              updates     15.3 KiB
- cmake-data                          noarch 0:4.3.0-7.fc45               updates      9.4 MiB
- cmake-rpm-macros                    noarch 0:4.3.0-7.fc45               updates      8.4 KiB
- cmake-srpm-macros                   noarch 0:4.3.0-7.fc45               updates    524.0   B
- createrepo_c-libs                   x86_64 0:1.2.6-1.fc45               updates    273.6 KiB
- dwz                                 x86_64 0:0.17-3.fc45                fedora     291.1 KiB
- ed                                  x86_64 0:1.22.6-1.fc45              fedora     150.9 KiB
- efi-srpm-macros                     noarch 0:6-9.fc45                   fedora      40.3 KiB
- elfutils-debuginfod-client          x86_64 0:0.197-1.fc45               updates     79.9 KiB
- emacs-filesystem                    x86_64 1:30.2-3.fc45                fedora       0.0   B
- erlang-srpm-macros                  noarch 0:0.4.2-1.fc45               updates      2.0 KiB
- filesystem-srpm-macros              noarch 0:3.18-59.fc45               fedora      38.2 KiB
- fonts-srpm-macros                   noarch 1:5.0.0-4.fc45               fedora      55.8 KiB
- forge-srpm-macros                   noarch 0:0.4.0-5.fc45               fedora      38.9 KiB
- fpc-srpm-macros                     noarch 0:1.3-17.fc45                fedora     144.0   B
- gap-srpm-macros                     noarch 0:2-3.fc45                   fedora       2.1 KiB
- gcc-plugin-annobin                  x86_64 0:16.2.1-3.fc45              updates     57.0 KiB
- ghc-srpm-macros                     noarch 0:1.10-2.fc45                fedora     792.0   B
- gnat-srpm-macros                    noarch 0:7-3.fc45                   fedora       1.0 KiB
- gnome-srpm-macros                   noarch 0:1.0-2.fc45                 fedora       3.5 KiB
- go-filesystem                       x86_64 0:3.8.0-3.fc45               fedora       0.0   B
- go-srpm-macros                      noarch 0:3.8.0-3.fc45               fedora      61.9 KiB
- golang-src                          noarch 0:1.27.5-2.fc45              updates     90.9 MiB
- gpgverify                           noarch 0:2.2-5.fc45                 fedora       8.7 KiB
- java-srpm-macros                    noarch 0:1-9.fc45                   fedora     870.0   B
- jsoncpp                             x86_64 0:1.9.6-3.fc44               fedora     285.6 KiB
- kernel-headers                      x86_64 0:7.3.3-300.fc45             updates      7.1 MiB
- kernel-srpm-macros                  noarch 0:1.0-30.fc45                fedora       1.9 KiB
- libgit2_1.9                         x86_64 0:1.9.7-3.fc45               fedora       1.4 MiB
- libimagequant                       x86_64 0:4.1.0-3.fc45               fedora     678.9 KiB
- libmpc                              x86_64 0:1.4.1-2.fc45               fedora     168.8 KiB
- libraqm                             x86_64 0:0.10.1-5.fc45              fedora      32.5 KiB
- libstdc++-devel                     x86_64 0:16.2.1-3.fc45              updates     41.3 MiB
- libxcrypt-devel                     x86_64 0:4.5.2-4.fc45               fedora      31.0 KiB
- linkdupes                           x86_64 0:0.7.3-3.fc45               fedora     782.1 KiB
- lld-libs                            x86_64 0:23.1.8-2.fc45              updates      6.3 MiB
- llhttp                              x86_64 0:9.4.4-1.fc45               updates     97.2 KiB
- lua-srpm-macros                     noarch 0:1-18.fc45                  fedora       1.3 KiB
- m4                                  x86_64 0:1.4.21-3.fc45              fedora     881.1 KiB
- meson-srpm-macros                   noarch 0:1.12.1-3.fc45              updates      1.7 KiB
- mingw-binutils-generic              x86_64 0:2.46.0-2.fc45              fedora       5.8 MiB
- mingw-filesystem-base               noarch 0:152-1.fc45                 fedora      36.2 KiB
- mingw64-binutils                    x86_64 0:2.46.0-2.fc45              fedora      19.9 MiB
- mingw64-cpp                         x86_64 0:16.2.1-3.fc45              updates     43.9 MiB
- mingw64-filesystem                  noarch 0:152-1.fc45                 fedora      11.5 KiB
- mingw64-libgcc                      x86_64 0:16.2.1-3.fc45              updates      1.4 MiB
- mingw64-winpthreads                 noarch 0:14.0.0-3.fc45              updates    345.2 KiB
- mingw64-winpthreads-static          noarch 0:14.0.0-3.fc45              updates    297.7 KiB
- musl-filesystem                     x86_64 0:1.2.6-2.fc45               fedora       0.0   B
- musl-libc                           x86_64 0:1.2.6-2.fc45               fedora     851.3 KiB
- ocaml-srpm-macros                   noarch 0:11-4.fc45                  fedora       1.9 KiB
- openblas-srpm-macros                noarch 0:2-22.fc45                  fedora     112.0   B
- package-notes-srpm-macros           noarch 0:0.20-2.fc45                fedora       1.6 KiB
- perl-srpm-macros                    noarch 0:1-65.fc45                  fedora     861.0   B
- policycoreutils-devel               x86_64 0:3.11-2.fc45                fedora     341.4 KiB
- pyproject-srpm-macros               noarch 0:1.24.2-1.fc45              updates      4.0 KiB
- python-srpm-macros                  noarch 0:3.15-3.fc45                updates     51.8 KiB
- python3-aiohappyeyeballs            noarch 0:2.7.1-2.fc45               fedora      88.8 KiB
- python3-aiosignal                   noarch 0:1.4.0-9.fc45               fedora      25.0 KiB
- python3-annotated-types             noarch 0:0.8.0-1.fc45               fedora      83.8 KiB
- python3-attrs                       noarch 0:26.1.0-4.fc45              fedora     441.4 KiB
- python3-frozenlist                  x86_64 0:1.8.0-9.fc45               fedora     154.7 KiB
- python3-iniconfig                   noarch 0:2.3.0-5.fc45               fedora      49.6 KiB
- python3-jsonschema-specifications   noarch 0:2025.9.1-4.fc45            fedora      46.1 KiB
- python3-libdnf5                     x86_64 0:5.4.10.0-1.fc45            updates     10.3 MiB
- python3-multidict                   x86_64 0:6.7.1-4.fc45               fedora     338.5 KiB
- python3-olefile                     noarch 0:0.47-15.fc45               fedora     347.3 KiB
- python3-packaging                   noarch 0:26.2-4.fc45                fedora       1.0 MiB
- python3-pluggy                      noarch 0:1.6.0-8.fc45               fedora     216.0 KiB
- python3-propcache                   x86_64 0:0.5.2-4.fc45               fedora     154.8 KiB
- python3-pydantic-core               x86_64 0:2.46.5-8.fc45              updates      5.3 MiB
- python3-referencing                 noarch 0:0.37.0-4.fc45              fedora     339.6 KiB
- python3-rpds-py                     x86_64 0:2026.6.3-6.fc45            fedora     704.4 KiB
- python3-typing-inspection           noarch 0:0.4.5-2.fc45               updates     95.8 KiB
- python3-yarl                        x86_64 0:1.25.1-1.fc45              fedora     614.5 KiB
- qt5-srpm-macros                     noarch 0:5.15.18-3.fc45             fedora     500.0   B
- qt6-srpm-macros                     noarch 0:6.12.1-1.fc45              updates    472.0   B
- redhat-rpm-config                   noarch 0:345-5.fc45                 updates    184.2 KiB
- rhash                               x86_64 0:1.4.5-5.fc45               fedora     354.8 KiB
- rust-srpm-macros                    noarch 0:28.5-2.fc45                fedora       5.5 KiB
- rust-std-static                     x86_64 0:1.100.1-1.fc45             updates    176.2 MiB
- tree-sitter-srpm-macros             noarch 0:0.4.6-2.fc45               fedora       8.6 KiB
- vim-filesystem                      noarch 2:9.2.1514-1.fc45            updates     40.0   B
- zig-srpm-macros                     noarch 0:1-9.fc45                   fedora       1.3 KiB
-
-Transaction Summary:
- Installing:       137 packages
- Upgrading:         10 packages
- Replacing:         10 packages
- Changing reason:   31 packages
-
-Total size of inbound packages is 454 MiB. Need to download 454 MiB.
-After this operation, 2 GiB extra will be used (install 2 GiB, remove 190 MiB).
-[  1/147] musl-gcc-0:1.2.6-2.fc45.x86_6 100% | 153.1 KiB/s |  11.9 KiB |  00m00s
-[  2/147] ninja-build-0:1.13.2-6.fc45.x 100% |   1.1 MiB/s | 203.1 KiB |  00m00s
-[  3/147] make-1:4.4.1-13.fc45.x86_64   100% |   2.7 MiB/s | 588.3 KiB |  00m00s
-[  4/147] yq-0:4.53.3-2.fc45.x86_64     100% |  17.5 MiB/s |   4.7 MiB |  00m00s
-[  5/147] mingw64-crt-0:14.0.0-3.fc45.n 100% |  14.7 MiB/s |   5.2 MiB |  00m00s
-[  6/147] rpm-sign-0:6.1.0-1.fc45.x86_6 100% |  59.0 KiB/s |  20.8 KiB |  00m00s
-[  7/147] ShellCheck-0:0.11.0-5.fc45.x8 100% |  11.5 MiB/s |   3.2 MiB |  00m00s
-[  8/147] python3-cryptography-0:50.0.0 100% |  34.1 MiB/s |   1.9 MiB |  00m00s
-[  9/147] unzip-0:6.0-71.fc45.x86_64    100% | 482.1 KiB/s | 199.6 KiB |  00m00s
-[ 10/147] python3-jsonschema-0:4.26.0-1 100% |   1.2 MiB/s | 226.9 KiB |  00m00s
-[ 11/147] zip-0:3.0-46.fc45.x86_64      100% | 628.5 KiB/s | 264.6 KiB |  00m00s
-[ 12/147] python3-pyflakes-0:3.1.0-11.f 100% | 681.4 KiB/s |  93.3 KiB |  00m00s
-[ 13/147] mingw64-filesystem-0:152-1.fc 100% |   1.5 MiB/s | 134.5 KiB |  00m00s
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:25:31Z ===
 [ 14/147] python3-packaging-0:26.2-4.fc 100% |   6.6 MiB/s | 238.0 KiB |  00m00s
 [ 15/147] python3-pluggy-0:1.6.0-8.fc45 100% |   2.0 MiB/s |  61.3 KiB |  00m00s
 [ 16/147] python3-jsonschema-specificat 100% | 950.3 KiB/s |  27.6 KiB |  00m00s
@@ -299,3 +132,170 @@ After this operation, 2 GiB extra will be used (install 2 GiB, remove 190 MiB).
 [144/147] glibc-0:2.44-3.fc45.x86_64    100% |   5.1 MiB/s |   2.5 MiB |  00m00s
 [145/147] selinux-policy-targeted-0:45. 100% |  14.0 MiB/s |   6.8 MiB |  00m00s
 [146/147] llvm-libs-0:23.1.8-2.fc45.x86 100% |  43.1 MiB/s |  36.2 MiB |  00m01s
+[147/147] golang-src-0:1.27.5-2.fc45.no 100% |   1.3 MiB/s |  15.4 MiB |  00m12s
+--------------------------------------------------------------------------------
+[147/147] Total                         100% |  30.3 MiB/s | 454.3 MiB |  00m15s
+Running transaction
+[  1/190] Verify package files          100% |  93.0   B/s | 147.0   B |  00m02s
+[  2/190] Prepare transaction           100% | 436.0   B/s | 157.0   B |  00m00s
+[  3/190] Upgrading glibc-0:2.44-3.fc45 100% |  36.2 MiB/s |   7.2 MiB |  00m00s
+[  4/190] Upgrading glibc-common-0:2.44 100% |  11.2 MiB/s |   1.0 MiB |  00m00s
+[  5/190] Upgrading glibc-gconv-extra-0 100% |  28.0 MiB/s |   7.8 MiB |  00m00s
+[  6/190] Upgrading glibc-minimal-langp 100% | 121.1 KiB/s | 124.0   B |  00m00s
+[  7/190] Upgrading openssl-libs-1:4.0. 100% | 223.6 MiB/s |   6.7 MiB |  00m00s
+[  8/190] Installing libmpc-0:1.4.1-2.f 100% |  41.6 MiB/s | 170.4 KiB |  00m00s
+[  9/190] Installing make-1:4.4.1-13.fc 100% |   1.9 MiB/s |   1.8 MiB |  00m01s
+[ 10/190] Installing python3-attrs-0:26 100% |  74.2 MiB/s | 455.7 KiB |  00m00s
+[ 11/190] Installing python3-rpds-py-0: 100% | 115.3 MiB/s | 708.3 KiB |  00m00s
+[ 12/190] Installing python3-referencin 100% |  85.3 MiB/s | 349.2 KiB |  00m00s
+[ 13/190] Installing mingw-binutils-gen 100% | 149.0 MiB/s |   5.8 MiB |  00m00s
+[ 14/190] Installing python3-frozenlist 100% |  17.2 MiB/s | 158.8 KiB |  00m00s
+[ 15/190] Installing python3-multidict- 100% |  83.9 MiB/s | 343.5 KiB |  00m00s
+[ 16/190] Installing python3-propcache- 100% |  52.0 MiB/s | 159.9 KiB |  00m00s
+[ 17/190] Installing llhttp-0:9.4.4-1.f 100% |  32.1 MiB/s |  98.6 KiB |  00m00s
+[ 18/190] Upgrading selinux-policy-0:45 100% |  17.8 KiB/s |  34.5 KiB |  00m02s
+[ 19/190] Upgrading selinux-policy-targ 100% |  16.5 MiB/s |  15.1 MiB |  00m01s
+[ 20/190] Installing vim-filesystem-2:9 100% | 674.1 KiB/s |   4.7 KiB |  00m00s
+[ 21/190] Installing libstdc++-devel-0: 100% | 351.6 MiB/s |  41.5 MiB |  00m00s
+[ 22/190] Installing cmake-filesystem-0 100% |   2.3 MiB/s |   9.4 KiB |  00m00s
+[ 23/190] Installing ninja-build-0:1.13 100% |  17.5 MiB/s | 500.6 KiB |  00m00s
+[ 24/190] Installing cmake-rpm-macros-0 100% |   4.4 MiB/s |   9.0 KiB |  00m00s
+[ 25/190] Installing libgit2_1.9-0:1.9. 100% | 200.0 MiB/s |   1.4 MiB |  00m00s
+[ 26/190] Installing python3-yarl-0:1.2 100% | 121.5 MiB/s | 622.0 KiB |  00m00s
+[ 27/190] Installing python3-aiosignal- 100% |  13.7 MiB/s |  28.0 KiB |  00m00s
+[ 28/190] Installing python3-jsonschema 100% |  13.5 MiB/s |  55.5 KiB |  00m00s
+[ 29/190] Installing cpp-0:16.2.1-3.fc4 100% | 145.8 MiB/s |  42.6 MiB |  00m00s
+[ 30/190] Installing createrepo_c-libs- 100% |  53.7 MiB/s | 274.7 KiB |  00m00s
+[ 31/190] Installing elfutils-debuginfo 100% |   2.1 MiB/s |  82.2 KiB |  00m00s
+[ 32/190] Installing binutils-0:2.47-1. 100% |  27.7 MiB/s |  28.4 MiB |  00m01s
+[ 33/190] Installing unzip-0:6.0-71.fc4 100% |  11.8 MiB/s | 445.3 KiB |  00m00s
+[ 34/190] Installing zip-0:3.0-46.fc45. 100% |  23.5 MiB/s | 698.0 KiB |  00m00s
+[ 35/190] Installing jsoncpp-0:1.9.6-3. 100% |  56.1 MiB/s | 287.1 KiB |  00m00s
+[ 36/190] Installing rhash-0:1.4.5-5.fc 100% |  11.3 MiB/s | 360.1 KiB |  00m00s
+[ 37/190] Installing m4-0:1.4.21-3.fc45 100% |  23.4 MiB/s | 887.6 KiB |  00m00s
+[ 38/190] Installing ed-0:1.22.6-1.fc45 100% |   5.5 MiB/s | 153.2 KiB |  00m00s
+[ 39/190] Installing libimagequant-0:4. 100% |  55.4 MiB/s | 680.5 KiB |  00m00s
+[ 40/190] Installing libraqm-0:0.10.1-5 100% |  10.9 MiB/s |  33.6 KiB |  00m00s
+[ 41/190] Installing python3-pydantic-c 100% | 279.3 MiB/s |   5.3 MiB |  00m00s
+[ 42/190] Installing python3-libdnf5-0: 100% | 224.4 MiB/s |  10.3 MiB |  00m00s
+[ 43/190] Installing policycoreutils-de 100% |  10.8 MiB/s | 344.3 KiB |  00m00s
+[ 44/190] Installing selinux-policy-dev 100% |  44.7 MiB/s |  23.4 MiB |  00m01s
+[ 45/190] Installing dwz-0:0.17-3.fc45. 100% |  12.4 MiB/s | 292.5 KiB |  00m00s
+[ 46/190] Installing add-determinism-0: 100% |  74.4 MiB/s |   2.2 MiB |  00m00s
+[ 47/190] Installing linkdupes-0:0.7.3- 100% |  29.4 MiB/s | 783.5 KiB |  00m00s
+[ 48/190] Installing build-reproducibil 100% | 757.8 KiB/s |   1.5 KiB |  00m00s
+[ 49/190] Upgrading llvm-filesystem-0:2 100% | 531.2 KiB/s |   1.1 KiB |  00m00s
+[ 50/190] Upgrading llvm-libs-0:23.1.8- 100% | 371.0 MiB/s | 146.2 MiB |  00m00s
+[ 51/190] Installing lld-libs-0:23.1.8- 100% | 224.1 MiB/s |   6.3 MiB |  00m00s
+[ 52/190] Installing clang-resource-fil 100% |   5.4 MiB/s |  16.7 KiB |  00m00s
+[ 53/190] Installing clang-libs-0:23.1. 100% | 331.1 MiB/s | 110.6 MiB |  00m00s
+[ 54/190] Installing qt6-srpm-macros-0: 100% | 365.2 KiB/s | 748.0   B |  00m00s
+[ 55/190] Installing pyproject-srpm-mac 100% |   2.3 MiB/s |   4.6 KiB |  00m00s
+[ 56/190] Installing meson-srpm-macros- 100% |   1.9 MiB/s |   1.9 KiB |  00m00s
+[ 57/190] Installing erlang-srpm-macros 100% |   1.3 MiB/s |   2.6 KiB |  00m00s
+[ 58/190] Installing cmake-srpm-macros- 100% | 785.2 KiB/s | 804.0   B |  00m00s
+[ 59/190] Installing annobin-docs-0:13. 100% |  49.2 MiB/s | 100.8 KiB |  00m00s
+[ 60/190] Installing zig-srpm-macros-0: 100% |   1.8 MiB/s |   1.9 KiB |  00m00s
+[ 61/190] Installing tree-sitter-srpm-m 100% |   4.7 MiB/s |   9.6 KiB |  00m00s
+[ 62/190] Installing rust-srpm-macros-0 100% |   6.2 MiB/s |   6.4 KiB |  00m00s
+[ 63/190] Installing qt5-srpm-macros-0: 100% | 757.8 KiB/s | 776.0   B |  00m00s
+[ 64/190] Installing perl-srpm-macros-0 100% |   1.1 MiB/s |   1.1 KiB |  00m00s
+[ 65/190] Installing package-notes-srpm 100% |   2.0 MiB/s |   2.1 KiB |  00m00s
+[ 66/190] Installing openblas-srpm-macr 100% | 382.8 KiB/s | 392.0   B |  00m00s
+[ 67/190] Installing ocaml-srpm-macros- 100% |   1.0 MiB/s |   2.1 KiB |  00m00s
+[ 68/190] Installing lua-srpm-macros-0: 100% |   1.9 MiB/s |   1.9 KiB |  00m00s
+[ 69/190] Installing kernel-srpm-macros 100% |   2.3 MiB/s |   2.3 KiB |  00m00s
+[ 70/190] Installing java-srpm-macros-0 100% |   1.1 MiB/s |   1.1 KiB |  00m00s
+[ 71/190] Installing gnome-srpm-macros- 100% |   4.0 MiB/s |   4.1 KiB |  00m00s
+[ 72/190] Installing gnat-srpm-macros-0 100% |   1.2 MiB/s |   1.3 KiB |  00m00s
+[ 73/190] Installing ghc-srpm-macros-0: 100% |   1.0 MiB/s |   1.0 KiB |  00m00s
+[ 74/190] Installing gap-srpm-macros-0: 100% |   2.6 MiB/s |   2.7 KiB |  00m00s
+[ 75/190] Installing fpc-srpm-macros-0: 100% | 410.2 KiB/s | 420.0   B |  00m00s
+[ 76/190] Installing filesystem-srpm-ma 100% |  38.0 MiB/s |  38.9 KiB |  00m00s
+[ 77/190] Installing efi-srpm-macros-0: 100% |  20.2 MiB/s |  41.3 KiB |  00m00s
+[ 78/190] Installing ansible-srpm-macro 100% |  35.4 MiB/s |  36.2 KiB |  00m00s
+[ 79/190] Installing gpgverify-0:2.2-5. 100% |   4.6 MiB/s |   9.4 KiB |  00m00s
+[ 80/190] Installing emacs-filesystem-1 100% | 793.0 KiB/s | 812.0   B |  00m00s
+[ 81/190] Installing cmake-0:4.3.0-7.fc 100% | 220.8 MiB/s |  40.4 MiB |  00m00s
+[ 82/190] Installing cmake-data-0:4.3.0 100% |  44.8 MiB/s |  10.1 MiB |  00m00s
+[ 83/190] Installing kernel-headers-0:7 100% |  98.9 MiB/s |   7.2 MiB |  00m00s
+[ 84/190] Installing glibc-devel-0:2.44 100% |  42.0 MiB/s |   2.4 MiB |  00m00s
+[ 85/190] Installing libxcrypt-devel-0: 100% |   1.5 MiB/s |  33.3 KiB |  00m00s
+[ 86/190] Installing gcc-0:16.2.1-3.fc4 100% | 280.7 MiB/s | 121.8 MiB |  00m00s
+[ 87/190] Installing rust-0:1.100.1-1.f 100% | 252.4 MiB/s |  97.4 MiB |  00m00s
+[ 88/190] Installing rust-std-static-0: 100% | 397.7 MiB/s | 176.2 MiB |  00m00s
+[ 89/190] Installing cargo-0:1.100.1-1. 100% | 202.1 MiB/s |  23.4 MiB |  00m00s
+[ 90/190] Installing gcc-c++-0:16.2.1-3 100% | 249.0 MiB/s |  46.8 MiB |  00m00s
+[ 91/190] Installing annobin-plugin-gcc 100% | 115.7 MiB/s | 711.1 KiB |  00m00s
+[ 92/190] Installing gcc-plugin-annobin 100% |  11.5 MiB/s |  58.7 KiB |  00m00s
+[ 93/190] Installing redhat-rpm-config- 100% |  55.9 KiB/s | 190.4 KiB |  00m03s
+[ 94/190] Installing forge-srpm-macros- 100% |  13.1 MiB/s |  40.3 KiB |  00m00s
+[ 95/190] Installing fonts-srpm-macros- 100% |  27.8 MiB/s |  57.0 KiB |  00m00s
+[ 96/190] Installing go-srpm-macros-0:3 100% |  30.8 MiB/s |  63.0 KiB |  00m00s
+[ 97/190] Installing R-srpm-macros-0:1. 100% |   2.1 MiB/s |   4.4 KiB |  00m00s
+[ 98/190] Installing python-srpm-macros 100% |  25.9 MiB/s |  53.1 KiB |  00m00s
+[ 99/190] Installing mingw-filesystem-b 100% |   9.2 MiB/s |  37.9 KiB |  00m00s
+[100/190] Installing mingw64-filesystem 100% |   1.7 MiB/s | 216.4 KiB |  00m00s
+[101/190] Installing mingw64-crt-0:14.0 100% | 518.3 MiB/s | 136.8 MiB |  00m00s
+[102/190] Installing mingw64-winpthread 100% |  42.4 MiB/s | 347.3 KiB |  00m00s
+[103/190] Installing mingw64-headers-0: 100% | 348.0 MiB/s |  91.5 MiB |  00m00s
+[104/190] Installing mingw64-libgcc-0:1 100% | 238.1 MiB/s |   1.4 MiB |  00m00s
+[105/190] Installing mingw64-winpthread 100% | 145.6 MiB/s | 298.1 KiB |  00m00s
+[106/190] Installing mingw64-binutils-0 100% | 234.7 MiB/s |  20.0 MiB |  00m00s
+[107/190] Installing mingw64-cpp-0:16.2 100% | 267.4 MiB/s |  43.9 MiB |  00m00s
+[108/190] Installing golang-src-0:1.27. 100% | 179.0 MiB/s |  92.0 MiB |  00m01s
+[109/190] Installing python3-typing-ins 100% |  24.4 MiB/s |  99.9 KiB |  00m00s
+[110/190] Installing python3-annotated- 100% |  42.5 MiB/s |  86.9 KiB |  00m00s
+[111/190] Installing python3-aiohappyey 100% |  30.5 MiB/s |  93.8 KiB |  00m00s
+[112/190] Installing python3-olefile-0: 100% | 114.2 MiB/s | 350.7 KiB |  00m00s
+[113/190] Installing musl-filesystem-0: 100% | 531.2 KiB/s | 544.0   B |  00m00s
+[114/190] Installing musl-libc-0:1.2.6- 100% | 104.1 MiB/s | 852.7 KiB |  00m00s
+[115/190] Installing musl-devel-0:1.2.6 100% |  44.2 MiB/s | 634.1 KiB |  00m00s
+[116/190] Installing go-filesystem-0:3. 100% | 382.8 KiB/s | 392.0   B |  00m00s
+[117/190] Installing golang-bin-0:1.27. 100% | 151.5 MiB/s |  88.6 MiB |  00m01s
+[118/190] Installing golang-0:1.27.5-2. 100% | 429.0 MiB/s |  10.3 MiB |  00m00s
+[119/190] Installing python3-pluggy-0:1 100% |  54.3 MiB/s | 222.4 KiB |  00m00s
+[120/190] Installing python3-packaging- 100% | 144.5 MiB/s |   1.0 MiB |  00m00s
+[121/190] Installing python3-iniconfig- 100% |  10.5 MiB/s |  54.0 KiB |  00m00s
+[122/190] Installing python3-pytest-0:9 100% | 218.2 MiB/s |  24.4 MiB |  00m00s
+[123/190] Installing musl-gcc-0:1.2.6-2 100% | 359.7 KiB/s |   7.9 KiB |  00m00s
+[124/190] Installing musl-libc-static-0 100% | 419.6 MiB/s |  10.9 MiB |  00m00s
+[125/190] Installing python3-pillow-0:1 100% | 169.7 MiB/s |   4.6 MiB |  00m00s
+[126/190] Installing python3-aiohttp-0: 100% | 173.2 MiB/s |   4.5 MiB |  00m00s
+[127/190] Installing python3-pydantic-0 100% | 183.2 MiB/s |   5.3 MiB |  00m00s
+[128/190] Installing mingw64-gcc-0:16.2 100% | 301.5 MiB/s | 116.1 MiB |  00m00s
+[129/190] Installing clang-0:23.1.8-2.f 100% | 320.0 MiB/s |  66.6 MiB |  00m00s
+[130/190] Installing clippy-0:1.100.1-1 100% | 195.9 MiB/s |  12.3 MiB |  00m00s
+[131/190] Installing rustfmt-0:1.100.1- 100% | 134.9 MiB/s |   5.7 MiB |  00m00s
+[132/190] Installing lld-0:23.1.8-2.fc4 100% | 105.2 KiB/s |  45.6 KiB |  00m00s
+[133/190] Installing patch-0:2.8.1-1.fc 100% |   7.7 MiB/s | 228.2 KiB |  00m00s
+[134/190] Installing createrepo_c-0:1.2 100% |   6.0 MiB/s | 198.1 KiB |  00m00s
+[135/190] Installing python3-jsonschema 100% |  29.0 MiB/s | 948.6 KiB |  00m00s
+[136/190] Installing python3-cryptograp 100% | 173.3 MiB/s |   7.1 MiB |  00m00s
+[137/190] Installing rustup-0:1.29.3-1. 100% | 146.0 MiB/s |   9.8 MiB |  00m00s
+[138/190] Installing openssl-devel-1:4. 100% |   6.5 MiB/s |   5.7 MiB |  00m01s
+[139/190] Upgrading openssl-1:4.0.4-1.f 100% |  20.4 MiB/s |   2.0 MiB |  00m00s
+[140/190] Installing rpm-sign-0:6.1.0-1 100% | 938.4 KiB/s |  19.7 KiB |  00m00s
+[141/190] Installing git-lfs-0:3.7.1-6. 100% |  10.6 MiB/s |  14.1 MiB |  00m01s
+>>> Running %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
+>>> Finished %post scriptlet: git-lfs-0:3.7.1-6.fc45.x86_64
+>>> Scriptlet output:
+>>> Git LFS initialized.
+>>> 
+[142/190] Installing yq-0:4.53.3-2.fc45 100% | 177.8 MiB/s |  13.9 MiB |  00m00s
+[143/190] Installing ShellCheck-0:0.11. 100% | 306.6 MiB/s |  22.4 MiB |  00m00s
+[144/190] Installing buildah-2:1.46.1-1 100% | 247.5 MiB/s |  33.4 MiB |  00m00s
+[145/190] Installing gh-0:2.104.0-1.fc4 100% | 200.5 MiB/s |  40.1 MiB |  00m00s
+[146/190] Installing just-0:1.59.0-1.fc 100% | 141.3 MiB/s |   5.8 MiB |  00m00s
+[147/190] Installing libffi-devel-0:3.5 100% |   8.7 MiB/s |  35.6 KiB |  00m00s
+[148/190] Installing python3-devel-0:3. 100% |  52.0 MiB/s |   2.5 MiB |  00m00s
+[149/190] Installing python3-pyflakes-0 100% | 873.7 KiB/s | 368.7 KiB |  00m00s
+[150/190] Removing selinux-policy-0:45. 100% |  45.0   B/s |  18.0   B |  00m00s
+[151/190] Removing llvm-libs-0:23.1.6-1 100% |   1.4 KiB/s |  25.0   B |  00m00s
+[152/190] Removing openssl-1:4.0.3-1.fc 100% |  31.5 KiB/s | 516.0   B |  00m00s
+[153/190] Removing llvm-filesystem-0:23 100% |   2.3 KiB/s |   7.0   B |  00m00s
+[154/190] Removing selinux-policy-targe 100% |   4.4 KiB/s |   1.7 KiB |  00m00s
+[155/190] Removing openssl-libs-1:4.0.3 100% |   1.2 KiB/s |  23.0   B |  00m00s
+[156/190] Removing glibc-0:2.44-2.fc45. 100% | 746.0   B/s | 103.0   B |  00m00s
+[157/190] Removing glibc-minimal-langpa 100% |   3.1 KiB/s | 100.0   B |  00m00s
+[158/190] Removing glibc-gconv-extra-0: 100% |   3.5 KiB/s | 630.0   B |  00m00s
