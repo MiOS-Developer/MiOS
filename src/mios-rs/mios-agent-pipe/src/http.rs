@@ -100,7 +100,8 @@ impl Request {
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Request {
         // `post` sets a content type; a caller's own takes its place.
         if name.eq_ignore_ascii_case("content-type") {
-            self.headers.retain(|(have, _)| !have.eq_ignore_ascii_case(name));
+            self.headers
+                .retain(|(have, _)| !have.eq_ignore_ascii_case(name));
         }
         self.headers.push((name.into(), value.into()));
         self
@@ -130,6 +131,10 @@ impl Request {
     pub async fn send(mut self) -> Result<Response, Error> {
         if let Some((name, _)) = self.headers.iter().find(|(_, value)| !sendable(value)) {
             return Err(Error::Other(format!("Illegal value for header {name}")));
+        }
+        // The URL parser below would drop these and go on; httpx refuses them.
+        if self.url.starts_with(char::is_whitespace) || self.url.contains(char::is_control) {
+            return Err(Error::Other("Illegal character in the URL".into()));
         }
         for _ in 0..=20 {
             let response = if self.url.starts_with("https://") {
@@ -581,6 +586,9 @@ mod tests {
                 panic!("{value:?} was sent");
             };
             assert_eq!(why, "Illegal value for header Authorization");
+        }
+        for url in [format!(" {at}/echo"), format!("{at}/ec\nho")] {
+            assert!(matches!(get(&url).send().await, Err(Error::Other(_))));
         }
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");

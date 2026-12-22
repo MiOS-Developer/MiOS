@@ -308,9 +308,8 @@ async fn load_peers(app: &App, own_port: u16) -> Vec<Value> {
 }
 
 fn peer_id(cfg: &Value) -> String {
-    py::str_or_empty(either(&cfg["id"], &cfg["peer_id"]))
-        .trim()
-        .to_owned()
+    let id = py::str_or_empty(either(&cfg["id"], &cfg["peer_id"]));
+    py::strip(&id).to_owned()
 }
 
 /// Fetches one peer's card and lists what it can do. A failure is kept in the peer's state.
@@ -610,14 +609,18 @@ async fn post_message(
         };
     }
     let result = &reply["result"];
-    let value = if result.is_object() {
+    let mut value = if result.is_object() {
         either(&result["task"], either(&result["message"], result)).clone()
     } else {
         json!({})
     };
+    // The Python keeps its own mark for "resend as text" in this object, so it also obeys a peer's.
+    let mark = value
+        .as_object_mut()
+        .and_then(|v| v.shift_remove("_fallback"));
     Reply {
+        refused_shape: mark.is_some_and(|mark| py::truthy(&mark)) && py::truthy(&value["error"]),
         value,
-        refused_shape: false,
     }
 }
 
@@ -751,7 +754,12 @@ mod tests {
             }
             Some("odd") => json!([1]),
             Some("junk") => return (StatusCode::OK, "x".into()),
-            Some("mark") => return (StatusCode::OK, "\u{feff}{\"result\":{\"b\":1}}".into()),
+            Some("mark") => {
+                return (
+                    StatusCode::OK,
+                    "\u{feff}{\"result\":{\"b\":1,\"_fallback\":true}}".into(),
+                )
+            }
             Some("auth") => json!({"error": {"code": -32001, "message": ""}}),
             Some(_) => json!({"result": {"task": {"id": "t1"}}}),
         };
