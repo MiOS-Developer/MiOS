@@ -1716,9 +1716,9 @@ mod tests {
     #[test]
     fn a_process_without_home_uses_the_home_of_its_account() {
         let accounts =
-            "root:x:0:0:root:/root:/bin/sh\nbad\nmios-ai:x:990:990::/var/lib/mios:/bin/sh\n";
+            "root:x:0:0:root:/root:/bin/sh\nbad\nmios-ai:x:990:991::/var/lib/mios:/bin/sh\n";
         assert_eq!(home_of(accounts, 990).unwrap(), "/var/lib/mios");
-        assert_eq!(home_of(accounts, 99), None);
+        assert_eq!(home_of(accounts, 991), None);
         let user = |env: &[(&str, &str)]| TierDirs::of(&App::for_test("", env)).user;
         assert_eq!(user(&[("HOME", "")]), Path::new("/.config/mios/mios.toml"));
     }
