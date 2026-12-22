@@ -3982,7 +3982,7 @@ def check_skip_list_covered() -> int:
     return 0
 
 def check_template_self_conformance() -> int:
-    import os, sys, subprocess, tempfile
+    import os, sys, tempfile
 
     root = os.environ.get("MIOS_DRIFT_ROOT", ".")
     tmpl_dir = os.path.join(root, "usr/share/mios/templates")
@@ -3990,10 +3990,11 @@ def check_template_self_conformance() -> int:
     conform_tool = os.path.join(root, "usr/libexec/mios/check-template-conformance")
 
     # All three are tracked deliverables (Law 16); returning 0 here asserted that
-    # "every template scaffolds" while scaffolding none of them.
+    # "every template scaffolds" while scaffolding none of them. The two tools are
+    # links whose target exists only once installed.
     subjects = ((tmpl_dir, os.path.isdir(tmpl_dir)),
-                (scaffold_script, os.path.isfile(scaffold_script)),
-                (conform_tool, os.path.isfile(conform_tool)))
+                (scaffold_script, os.path.lexists(scaffold_script)),
+                (conform_tool, os.path.lexists(conform_tool)))
     missing = [p for p, ok in subjects if not ok]
     if missing:
         print("template self-conformance subject missing: %s" % ", ".join(
@@ -4014,20 +4015,17 @@ def check_template_self_conformance() -> int:
     # One root per template -- match regexes anchor at the root, and the
     # `quadlet` umbrella and `quadlet-container` claim the same destination.
     scaffolded = 0
-    walk_env = dict(os.environ, MIOS_THEME_ROOT=os.path.abspath(root),
-                    MIOS_TOML_ROOT=os.path.abspath(root))
+    walk_env = dict(MIOS_THEME_ROOT=os.path.abspath(root), MIOS_TOML_ROOT=os.path.abspath(root))
     for t in sorted(templates):
         if t in ("conformance-grandfathered.list", "PLACEHOLDERS.md"):
             continue
         with tempfile.TemporaryDirectory() as scaffold_root:
             # mios-new prefers installed templates; grade the tree's own.
-            env = dict(os.environ, MIOS_DRIFT_CHECK_ROOT=scaffold_root,
+            env = dict(MIOS_DRIFT_CHECK_ROOT=scaffold_root,
                        MIOS_THEME_ROOT=scaffold_root,
                        MIOS_TEMPLATES_DIR=os.path.join(os.path.abspath(root),
                                                        "usr/share/mios/templates"))
-            res = subprocess.run(
-                [sys.executable, scaffold_script, t, "testmock"],
-                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            res = _run_miosd_tool("mios-new", t, "testmock", **env)
             if res.returncode != 0:
                 failures.append("Template %r failed to scaffold: %s"
                                 % (t, (res.stderr or res.stdout or "").strip()
@@ -4035,10 +4033,7 @@ def check_template_self_conformance() -> int:
                 continue
             scaffolded += 1
 
-            res = subprocess.run(
-                [sys.executable, conform_tool, "--root", scaffold_root],
-                env=walk_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True)
+            res = _run_miosd_tool("check-template-conformance", "--root", scaffold_root, **walk_env)
             if res.returncode == 0:
                 continue
             out = ((res.stdout or "") + (res.stderr or "")).strip()
@@ -4931,7 +4926,7 @@ def check_doc_port_scheme() -> int:
     for f in code_exemptions:
         if not os.path.isfile(os.path.join(root, f)):
             viol.append(f"[docs].retired_code_exemptions names a missing file: {f}")
-    for c_dir in ("usr/libexec/mios", "usr/lib/mios"):
+    for c_dir in ("usr/libexec/mios", "usr/lib/mios", "src/mios-rs/mios-runtime/src"):
         full_c = os.path.join(root, c_dir)
         if not os.path.isdir(full_c):
             continue
@@ -4946,6 +4941,9 @@ def check_doc_port_scheme() -> int:
                     continue
                 rel_path = os.path.relpath(full_path, root).replace("\\", "/")
                 for idx, line in enumerate(text_lines(full_path, binary_ok=True), 1):
+                    # A module's tests end its file; the ports there are test data.
+                    if fname.endswith(".rs") and line.startswith("#[cfg(test)]"):
+                        break
                     m = pat.search(line)
                     if m:
                         if rel_path in code_exemptions:

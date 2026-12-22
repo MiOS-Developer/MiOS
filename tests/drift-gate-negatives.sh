@@ -5514,17 +5514,18 @@ test_doc_port_scheme() {
     _neg_gate check_doc_port_scheme || die "check_doc_port_scheme failed after doc restoration"
 
     # A retired port in a code file must fail and name file + port.
-    local code_file="${ROOT}/usr/libexec/mios/negprobe-retired-port.sh"
-    local code_probe_port; code_probe_port="$(printf '%s%s' 86 40)"
-    printf '#!/bin/sh\nLEGACY_PORT=%s\n' "$code_probe_port" > "$code_file"
-    if _neg_gate check_doc_port_scheme; then
-        rm -f "$code_file"
-        die "check_doc_port_scheme passed despite a retired port in code file"
-    fi
-    rm -f "$code_file"
-    if ! grep -q "retired port ${code_probe_port} in code file usr/libexec/mios/negprobe-retired-port.sh" <<<"$_NEG_GATE_OUT"; then
-        die "check_doc_port_scheme failure output did not name planted port $code_probe_port and its file"
-    fi
+    local code_rel code_probe_port; code_probe_port="$(printf '%s%s' 86 40)"
+    for code_rel in usr/libexec/mios/negprobe-retired-port.sh src/mios-rs/mios-runtime/src/port/negprobe_retired_port.rs; do
+        printf '// probe\nLEGACY_PORT=%s\n' "$code_probe_port" > "${ROOT}/${code_rel}"
+        if _neg_gate check_doc_port_scheme; then
+            rm -f "${ROOT}/${code_rel}"
+            die "check_doc_port_scheme passed despite a retired port in code file ${code_rel}"
+        fi
+        rm -f "${ROOT}/${code_rel}"
+        if ! grep -q "retired port ${code_probe_port} in code file ${code_rel}" <<<"$_NEG_GATE_OUT"; then
+            die "check_doc_port_scheme failure output did not name planted port $code_probe_port and its file ${code_rel}"
+        fi
+    done
     _neg_gate check_doc_port_scheme || die "check_doc_port_scheme failed after code restoration"
 
     log "check_doc_port_scheme negative test passed"
@@ -6871,6 +6872,7 @@ test_template_conformance_fail_closed() {
             none:0) ;;
             none:*) rm -rf "$scratch"; die "check-template-conformance did not degrade open on an interactive run: ${out}" ;;
             *:0) rm -rf "$scratch"; die "check-template-conformance passed with no file to check under $v" ;;
+            *) grep -q "no files to check" <<<"$out" || { rm -rf "$scratch"; die "check-template-conformance failed for another reason under $v: ${out}"; } ;;
         esac
     done
     rm -rf "$scratch"
