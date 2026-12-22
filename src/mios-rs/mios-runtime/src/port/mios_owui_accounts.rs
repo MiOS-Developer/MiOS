@@ -597,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn accounts_and_web_search_of_a_served_open_webui_follow_the_ssot() {
+    fn a_served_open_webui_follows_the_ssot() {
         let folder = tempfile::tempdir().unwrap();
         let dir = folder.path().to_str().unwrap();
         let database = format!("{dir}/webui.db");
@@ -723,41 +723,8 @@ mod tests {
         let (url, _) = serve(|_, _| "null".into());
         let refused = request(&url, "/x", "t", None).unwrap_err();
         assert_eq!(refused.to_string(), "HTTP 403");
-    }
 
-    #[test]
-    fn declared_people_are_listed_and_only_stored_suggestions_are_cleared() {
-        let data = |text: &str| toml::Value::Table(text.parse().unwrap());
-        let config = r#"
-            identity.username = "user"
-            accounts.groups = ["video"]
-            accounts.people = { uids = [2000, 2999], targets = ["linux"], admin_groups = ["wheel"], admin_services = [], reserved_prefixes = [] }
-            tailscale.services = { portal = {} }
-        "#;
-        let users = r#"
-            [users]
-            bert = { uid = 2002, admin = true, services = ["portal"], machines = ["m1", "m9"] }
-            carl = { uid = 2003, groups = ["wheel"] }
-            fred = { uid = 2005, os = ["linux"], enabled = false }"#;
-        let (lines, status) = validate(&data(&format!("{config}{users}")));
-        assert_eq!(status, 5);
-        assert_eq!(
-            lines,
-            [
-                "bert: uid 2002, administrator, machines m1, m9, os none, services portal",
-                "fred: uid 2005, not an administrator, machines *, os linux, services none, switched off",
-                "refused [users.carl]: groups wheel make an administrator: that needs admin = true",
-            ]
-        );
-        let nobody = "mios.toml declares no person besides the owner";
-        assert_eq!(validate(&data(config)), (vec![nobody.into()], 0));
-        let (lines, status) = people_pass(&data(users), false).unwrap();
-        assert_eq!(status, 6);
-        assert!(lines[0].ends_with("mios.toml cannot say who the people are: nothing changes"));
-
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("webui.db");
-        let database = path.to_str().unwrap();
+        let database = &format!("{dir}/suggestions.db");
         let sql = |statement: &str| sqlite(database, statement).unwrap();
         let clear = || clear_suggestions(database).unwrap();
         assert!(clear().0.contains("not present yet"));
@@ -812,155 +779,140 @@ mod tests {
     }
 
     #[test]
-    fn from_test_mios_people() {
+    fn the_login_database_follows_the_declared_people() {
         const OWNER: &str = r#"{"name":"user","kind":"user","uid":1000,"is_admin":true,"enabled":true,"meta":null},
             {"name":"hermes","kind":"service","uid":null,"enabled":true,"meta":null},
             {"name":"mios-cli-1a2b3c","kind":"user","uid":null,"enabled":true,"meta":null}"#;
         const KABU: &str = r#"{"name":"kabu","kind":"user","uid":null,"is_admin":true,"enabled":true,"meta":null}"#;
         const ANNA: &str = r#"{"name":"anna","kind":"user","uid":2001,"enabled":true,"meta":{"services":["portal"]}}"#;
         const GABOO: &str = r#"{"name":"gaboo","kind":"user","uid":2000,"enabled":true,"meta":{"source":"mios.toml"}}"#;
+        let data = |text: &str| toml::Value::Table(text.parse().unwrap());
+        let config = r#"
+            identity.username = "user"
+            accounts.groups = ["video"]
+            accounts.people = { uids = [2000, 2999], targets = ["linux"], admin_groups = ["wheel"], admin_services = [], reserved_prefixes = [] }
+            tailscale.services = { portal = {} }
+        "#;
+        let users = r#"
+            [users]
+            bert = { uid = 2002, admin = true, services = ["portal"], machines = ["m1", "m9"] }
+            carl = { uid = 2003, groups = ["wheel"] }
+            fred = { uid = 2005, os = ["linux"], enabled = false }"#;
+        let (lines, status) = validate(&data(&format!("{config}{users}")));
+        assert_eq!(status, 5);
+        assert_eq!(
+            lines,
+            [
+                "bert: uid 2002, administrator, machines m1, m9, os none, services portal",
+                "fred: uid 2005, not an administrator, machines *, os linux, services none, switched off",
+                "refused [users.carl]: groups wheel make an administrator: that needs admin = true",
+            ]
+        );
         let vendor = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../../usr/share/mios/mios.toml"
         );
-        let vendor: toml::Table = fs::read_to_string(vendor).unwrap().parse().unwrap();
-        let person = |uid| {
-            let text = format!(
-                "display = 'Gaboo'\nuid = {uid}\nmachines = ['*']\nos = ['linux', 'windows']"
-            );
-            toml::Value::Table(text.parse().unwrap())
-        };
+        let vendor = data(&fs::read_to_string(vendor).unwrap());
         // The vendor file with a host tier that declares these people.
         let with_people = |declared: &[(&str, i64)]| {
-            let mut data = toml::Value::Table(vendor.clone());
-            let users = data.as_table_mut().unwrap().entry("users");
+            let mut all = vendor.clone();
+            let users = all.as_table_mut().unwrap().entry("users");
             let users = users.or_insert_with(|| toml::Table::new().into());
             for (name, uid) in declared {
-                let users = users.as_table_mut().unwrap();
-                users.insert((*name).into(), person(*uid));
+                let person = data(&format!(
+                    "display = 'Gaboo'\nuid = {uid}\nmachines = ['*']\nos = ['linux', 'windows']"
+                ));
+                users.as_table_mut().unwrap().insert((*name).into(), person);
             }
-            data
+            all
         };
-        let none = "mios.toml declares no person besides the owner".to_owned();
-        assert_eq!(validate(&with_people(&[])), (vec![none], 0));
-        let (lines, status) = validate(&with_people(&[("gaboo", 2000)]));
+        let nobody = with_people(&[]);
+        let none = "mios.toml declares no person besides the owner";
+        for (label, declared) in [("small file", &data(config)), ("vendor file", &nobody)] {
+            assert_eq!(validate(declared), (vec![none.into()], 0), "{label}");
+        }
+        let gaboo = with_people(&[("gaboo", 2000)]);
+        let (lines, status) = validate(&gaboo);
         assert_eq!((lines.len(), status), (1, 0));
         assert!(lines[0].starts_with("gaboo: uid 2000, not an administrator, machines *, "));
+        let (lines, status) = people_pass(&data(users), false).unwrap();
+        assert_eq!(status, 6);
+        assert!(lines[0].ends_with("mios.toml cannot say who the people are: nothing changes"));
 
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
         // Answers with `answer`, or fails without it, and keeps what it is told to write.
         let query = "case $1 in --exec-json) cat >>\"$0.written\"; echo >>\"$0.written\";; *) cat \"$0.answer\";; esac";
         fs::write(path("query"), query).unwrap();
-        let gaboo = &[("gaboo", 2000)][..];
-        let one_refused = &[("gaboo", 2000), ("anna", 1000)][..];
+        let one_refused = with_people(&[("gaboo", 2000), ("anna", 1000)]);
+        let mut no_schema = gaboo.clone();
+        no_schema["accounts"]
+            .as_table_mut()
+            .unwrap()
+            .remove("people");
         let owner = format!("[{OWNER}]");
         let older = format!("[{OWNER}, {KABU}, {ANNA}]");
         let known = format!("[{OWNER}, {GABOO}]");
-        let nobody = "The login database does not answer or does not know the owner yet";
+        let owner = owner.as_str();
+        let silent = "The login database does not answer or does not know the owner yet";
         let copy = "This machine holds a copy of the shared login database";
+        let schema = "[accounts.people] has no ";
+        let add = "add gaboo (uid 2000, not an administrator";
+        let would = format!("would {add}");
         let left = ["anna", "kabu"].map(|name| format!("left as it is: {name} (in the login database, not declared in mios.toml and not made from it)"));
-        let left = left.each_ref().map(String::as_str);
-        let refused = [
-            "refused [users.anna]: uid 1000 is the owner's",
-            "add gaboo (uid 2000",
-        ];
-        // (case, people, whether the file still has [accounts.people], --check, answer; status, line starts, steps saved)
-        type Case<'a> = (
-            &'a str,
-            &'a [(&'a str, i64)],
-            bool,
-            bool,
-            Option<&'a str>,
-            i32,
-            &'a [&'a str],
-            usize,
-        );
-        let cases: &[Case] = &[
-            (
-                "check",
-                gaboo,
-                true,
-                true,
-                Some(&owner),
-                0,
-                &["would add gaboo (uid 2000, not an administrator"],
-                0,
-            ),
-            (
-                "pass",
-                gaboo,
-                true,
-                false,
-                Some(&owner),
-                0,
-                &["add gaboo (uid 2000, not an administrator"],
-                1,
-            ),
-            ("no answer", gaboo, true, false, None, 4, &[nobody], 0),
-            (
-                "no owner yet",
-                gaboo,
-                true,
-                false,
-                Some("[]"),
-                4,
-                &[nobody],
-                0,
-            ),
-            ("a copy", gaboo, true, false, Some("t"), 0, &[copy], 0),
+        let left = left.join("\n");
+        let refused = "refused [users.anna]: uid 1000 is the owner's\nadd gaboo (uid 2000";
+        // (case, mios.toml, --check, answer, status, how each line starts, steps saved)
+        for (case, data, check, answer, want, starts, saved) in [
+            ("check", &gaboo, true, Some(owner), 0, &*would, 0),
+            ("pass", &gaboo, false, Some(owner), 0, add, 1),
+            ("no answer", &gaboo, false, None, 4, silent, 0),
+            ("no owner yet", &gaboo, false, Some("[]"), 4, silent, 0),
+            ("a copy", &gaboo, false, Some("t"), 0, copy, 0),
             (
                 "older vendor file",
-                gaboo,
+                &no_schema,
                 false,
-                false,
-                Some(&known),
+                Some(&*known),
                 6,
-                &["[accounts.people] has no "],
+                schema,
                 0,
             ),
             (
                 "one refused",
-                one_refused,
-                true,
+                &one_refused,
                 false,
-                Some(&owner),
+                Some(owner),
                 5,
-                &refused,
+                refused,
                 1,
             ),
-            ("rows of others", &[], true, true, Some(&older), 0, &left, 0),
+            ("rows of others", &nobody, true, Some(&*older), 0, &*left, 0),
             (
                 "rows of others stay",
-                &[],
-                true,
+                &nobody,
                 false,
-                Some(&older),
+                Some(&*older),
                 0,
-                &["Nothing to change"],
+                "Nothing to change",
                 0,
             ),
-        ];
-        for (case, declared, schema, check, answer, want, starts, saved) in cases {
-            let mut data = with_people(declared);
-            if !schema {
-                data["accounts"].as_table_mut().unwrap().remove("people");
-            }
+        ] {
             let _ = fs::remove_file(path("query.written"));
             let _ = fs::remove_file(path("query.answer"));
             if let Some(answer) = answer {
                 fs::write(path("query.answer"), answer).unwrap();
             }
             let database = || Ok(people::Database(vec!["sh".into(), path("query")]));
-            let (lines, status) = people_pass_on(&data, *check, || "m".into(), database).unwrap();
-            assert_eq!(status, *want, "{case}: {lines:?}");
-            assert_eq!(lines.len(), starts.len(), "{case}: {lines:?}");
-            for (line, start) in lines.iter().zip(*starts) {
+            let (lines, status) = people_pass_on(data, check, || "m".into(), database).unwrap();
+            assert_eq!(status, want, "{case}: {lines:?}");
+            assert_eq!(lines.len(), starts.lines().count(), "{case}: {lines:?}");
+            for (line, start) in lines.iter().zip(starts.lines()) {
                 assert!(line.starts_with(start), "{case}: {line}");
             }
             let written = fs::read_to_string(path("query.written")).unwrap_or_default();
-            assert_eq!(written.lines().count(), usize::from(*saved > 0), "{case}");
-            assert_eq!(written.matches("\"sql\"").count(), *saved, "{case}");
+            assert_eq!(written.lines().count(), usize::from(saved > 0), "{case}");
+            assert_eq!(written.matches("\"sql\"").count(), saved, "{case}");
         }
     }
 }

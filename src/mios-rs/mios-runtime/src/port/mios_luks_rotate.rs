@@ -577,161 +577,131 @@ luksKillSlot) [ -e $d/nokill ] && { echo "kill refused" >&2; exit 1; }; read a; 
 esac
 "#;
 
-    fn lab() -> (tempfile::TempDir, Engine, Vec<toml::Value>) {
+    #[test]
+    fn a_rotation_moves_the_key_or_leaves_the_old_one_working() {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let read = |name: &str| fs::read_to_string(path(name)).unwrap();
+        let exists = |name: &str| dir.path().join(name).exists();
         // Written by a child, so no other test thread's fork holds it open for writing when it runs.
-        let copy = [
-            "sh",
-            "-c",
-            "cat > \"$0\"; chmod 755 \"$0\"",
-            &path("cryptsetup"),
-        ];
+        let copy = "cat > \"$0\"; chmod 755 \"$0\"";
+        let copy = ["sh", "-c", copy, &path("cryptsetup")];
         run(&copy, Some(FAKE.as_bytes()), None).unwrap();
-        fs::write(path("slot.0"), "old\n").unwrap();
-        fs::write(path("key"), "old\n").unwrap();
-        let entry = format!("device = '/dev/osd0'\nkeyfile = '{}'", path("key"));
         let engine = Engine {
             cryptsetup: path("cryptsetup"),
             backup_dir: path("headers"),
             audit_log: path("log/audit.log"),
         };
-        let devices = vec![toml::from_str(&entry).unwrap()];
-        (dir, engine, devices)
-    }
+        let entry = format!("device = '/dev/osd0'\nkeyfile = '{}'", path("key"));
+        let devices: [toml::Value; 1] = [toml::from_str(&entry).unwrap()];
 
-    #[test]
-    fn a_rotation_moves_the_key_and_keeps_it_out_of_argv_and_the_log() {
-        let (dir, engine, devices) = lab();
-        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        // An unwritable keyfile or a malformed entry stops it before cryptsetup runs. A directory
+        // is taken as the passphrase itself, so this one would unlock the device.
+        fs::create_dir(path("key")).unwrap();
+        let held = format!("{}\n", path("key"));
+        fs::write(path("slot.0"), &held).unwrap();
+        engine.rotate_all(&devices, false).unwrap();
+        assert_eq!(read("slot.0"), held);
+        let malformed = [devices[0].clone(), "/dev/osd1".into()];
+        assert!(engine.rotate_all(&malformed, false).is_err());
+        assert!(!exists("argv"));
+        fs::remove_dir(path("key")).unwrap();
+
+        let start = || ["slot.0", "key"].map(|name| fs::write(path(name), "old\n").unwrap());
+        start();
         engine.rotate_all(&devices, false).unwrap();
         let key = read("key");
         assert_eq!((key.len(), read("slot.1")), (65, key.clone()));
-        assert!(!dir.path().join("slot.0").exists());
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir.path().join("key")), 0o600);
-        let backup = fs::read_dir(dir.path().join("headers"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap();
-        assert_eq!(mode(&backup.path()), 0o600);
-        let log = read("log/audit.log");
+        assert!(!exists("slot.0"));
+        let mut backups = fs::read_dir(path("headers")).unwrap();
+        let backup = backups.next().unwrap().unwrap().path();
+        for file in [dir.path().join("key"), backup] {
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{file:?}");
+        }
+        let (log, argv) = (read("log/audit.log"), read("argv"));
         assert!(log.starts_with(
             r#"{"status": "success", "device": "/dev/osd0", "old_slot": 0, "new_slot": 1, "backup_header": "#
         ));
-        assert!(!log.contains(key.trim()) && !read("argv").contains(key.trim()));
-        let verbs: Vec<String> = read("argv")
-            .lines()
-            .map(|line| line.split(' ').next().unwrap().to_owned())
-            .collect();
+        assert!(!log.contains(key.trim()) && !argv.contains(key.trim()));
+        let verbs = argv.lines().map(|line| line.split(' ').next().unwrap());
         assert_eq!(
-            verbs.join(" "),
+            verbs.collect::<Vec<_>>().join(" "),
             "open luksDump luksHeaderBackup luksAddKey open luksKillSlot open open"
         );
-    }
 
-    #[test]
-    fn a_failed_step_leaves_the_old_key_working() {
-        let (dir, engine, devices) = lab();
-        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
-        let fails = |current: &str| {
+        fs::remove_file(path("slot.1")).unwrap();
+        start();
+        for (fault, current, new_stays, why) in [
+            (
+                "none",
+                "wrong",
+                false,
+                "Current passphrase validation failed for device /dev/a",
+            ),
+            (
+                "corrupt",
+                "old",
+                false,
+                "ABORTED ROTATION: New keyslot 1 failed unlocking verification on /dev/a. Old keyslot 0 preserved intact.",
+            ),
+            (
+                "nokill",
+                "old",
+                true,
+                "Failed to kill slot 0 on /dev/a: kill refused",
+            ),
+        ] {
+            let _ = fs::remove_file(path("corrupt"));
+            fs::write(path(fault), "").unwrap();
             let done = engine.rotate("/dev/a", current, Some("n2".into()));
-            done.err().unwrap().to_string()
-        };
-        assert_eq!(
-            fails("wrong"),
-            "Current passphrase validation failed for device /dev/a"
-        );
-        fs::write(dir.path().join("corrupt"), "").unwrap();
-        assert_eq!(
-            fails("old"),
-            "ABORTED ROTATION: New keyslot 1 failed unlocking verification on /dev/a. Old keyslot 0 preserved intact."
-        );
-        assert_eq!(read("slot.0"), "old\n");
-        assert!(!dir.path().join("slot.1").exists());
-        fs::remove_file(dir.path().join("corrupt")).unwrap();
-        fs::write(dir.path().join("nokill"), "").unwrap();
+            assert_eq!(done.err().unwrap().to_string(), why, "{fault}");
+            assert_eq!(read("slot.0"), "old\n", "{fault}");
+            assert_eq!(exists("slot.1"), new_stays, "{fault}");
+        }
         engine.rotate_all(&devices, false).unwrap();
         assert_eq!(read("key"), "old\n");
-        assert_eq!(
-            fails("old"),
-            "Failed to kill slot 0 on /dev/a: kill refused"
-        );
-    }
 
-    #[test]
-    fn a_device_without_a_free_slot_is_left_alone() {
-        let (dir, engine, _) = lab();
+        // With every slot taken, nothing is added or killed.
         for slot in 1..SLOTS {
-            fs::write(dir.path().join(format!("slot.{slot}")), "other\n").unwrap();
+            fs::write(path(&format!("slot.{slot}")), "other\n").unwrap();
         }
+        fs::remove_file(path("argv")).unwrap();
         let why = engine.rotate("/dev/a", "old", None).err().unwrap();
         assert!(why.to_string().starts_with("No available free keyslots"));
-        let calls = fs::read_to_string(dir.path().join("argv")).unwrap();
+        let calls = read("argv");
         assert!(!calls.contains("luksAddKey") && !calls.contains("luksKillSlot"));
     }
 
     #[test]
-    fn an_unwritable_keyfile_or_malformed_entry_stops_the_rotation_first() {
-        let (dir, engine, mut devices) = lab();
-        let key = dir.path().join("key");
-        fs::remove_file(&key).unwrap();
-        fs::create_dir(&key).unwrap();
-        // A directory is taken as the passphrase itself, so this one would unlock the device.
-        let held = format!("{}\n", key.display());
-        fs::write(dir.path().join("slot.0"), &held).unwrap();
-        engine.rotate_all(&devices, false).unwrap();
-        let kept = fs::read_to_string(dir.path().join("slot.0")).unwrap();
-        assert_eq!(kept, held);
-        devices.push("/dev/osd1".into());
-        assert!(engine.rotate_all(&devices, false).is_err());
-        assert!(!dir.path().join("argv").exists());
-    }
-
-    #[test]
-    fn slots_are_read_from_either_dump() {
+    fn header_dumps_and_command_lines_are_read() {
         for odd in ["[1]", r#"{"keyslots":[]}"#, r#"{"keyslots":{"0":null}}"#] {
             assert!(json_header(odd.as_bytes()).is_none(), "{odd}");
         }
-        let found = json_header(
-            br#"{"keyslots":{"5":{"type":"luks2"},"0":{"state":"active"},"1":{"type":""}}}"#,
-        )
-        .unwrap();
-        assert_eq!((found.active, found.free[0]), (vec![0, 5], 2));
-        let found = text_header(
-            "Key Slot 1: ENABLED\n\tkeyslot 3: luks2\nKey Slot 0: DISABLED\nKey Slot 1: ENABLED\n",
-        )
-        .unwrap();
-        assert_eq!(
-            (found.active, found.free.len(), found.free[0]),
-            (vec![1, 3], 30, 0)
-        );
-    }
+        let seen = |header: Header| (header.active, header.free.len(), header.free[0]);
+        let json = br#"{"keyslots":{"5":{"type":"luks2"},"0":{"state":"active"},"1":{"type":""}}}"#;
+        assert_eq!(json_header(json).map(seen), Some((vec![0, 5], 29, 2)));
+        let text =
+            "Key Slot 1: ENABLED\n\tkeyslot 3: luks2\nKey Slot 0: DISABLED\nKey Slot 1: ENABLED\n";
+        assert_eq!(seen(text_header(text).unwrap()), (vec![1, 3], 30, 0));
 
-    #[test]
-    fn the_command_line_is_checked_before_anything_runs() {
-        let parse = |line: &str| {
-            let args: Vec<String> = line.split_whitespace().map(String::from).collect();
-            parse(&args)
-        };
-        let asked = parse("--js rotate --dev=/dev/a --cur k").ok().unwrap();
+        let parse = |line: &str| parse(&line.split('|').map(String::from).collect::<Vec<_>>());
+        let asked = parse("--js|rotate|--dev=/dev/a|--cur|k").ok().unwrap();
         assert!(asked.json);
         assert_eq!(asked.option("--device"), "/dev/a");
         assert_eq!(asked.option("--current-key"), "k");
-        for bad in [
-            "bogus",
-            "rotate",
-            "rotate --device --current-key",
-            "status --device x --json",
-            "auto-rotate x",
-            "status --device -1e5",
+        for (line, status) in [
+            ("bogus", Some(2)),
+            ("rotate", Some(2)),
+            ("rotate|--device|--current-key", Some(2)),
+            ("rotate|--device|x|--current-key|--new-key=a b", Some(2)),
+            ("status|--device|x|--json", Some(2)),
+            ("auto-rotate|x", Some(2)),
+            ("status|--device|-1e5", Some(2)),
+            ("status|--device|-1.5", None),
+            ("status|-h", Some(0)),
         ] {
-            assert_eq!(parse(bad).err(), Some(2), "{bad}");
+            assert_eq!(parse(line).err(), status, "{line}");
         }
-        assert_eq!(parse("status -h").err(), Some(0));
-        assert!(parse("status --device -1.5").is_ok());
-        let spaced = ["rotate", "--device", "x", "--current-key", "--new-key=a b"];
-        assert_eq!(super::parse(&spaced.map(String::from)).err(), Some(2));
     }
 }

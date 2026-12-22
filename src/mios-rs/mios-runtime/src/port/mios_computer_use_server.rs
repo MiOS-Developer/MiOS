@@ -1300,7 +1300,8 @@ mod tests {
         let stub = r#"echo "$*" >> log
 case "$1 $2" in
   screenshot*) stat -c %a "$2" >> log; printf 'PNG\303\251' > "$2" ;;
-  window-list*) echo '{"windows":[{"title":"Text Editor","mapped":true},{"title":"Text Editor","mapped":false},7],"local":true,"execution_target":TARGET}' ;;
+  window-list*) rows=; [ -e ran ] && rows=',{"id":"custom","title":"CustomApp","mapped":true}'
+    echo '{"windows":[{"title":"Text Editor","mapped":true},{"title":"Text Editor","mapped":false},7'"$rows"'],"local":true,"execution_target":TARGET}' ;;
   "ground fail") echo ' boom ' >&2; exit 4 ;;
   "ground list") echo '[1,2.0]' ;;
   "ground kill") kill -9 $$ ;;
@@ -1316,6 +1317,8 @@ case "$1" in
   bad) echo '{"dispatched":true,"execution_target":TARGET}'; exit 1 ;;
   69) echo '{"launched":true,"execution_target":TARGET}'; exit 69 ;;
   other) echo '{"dispatched":true,"execution_target":TARGET}' ;;
+  CustomApp) : > ran; echo '{"success":true,"target":"CustomApp","already_running":true,"execution_target":TARGET}' ;;
+  "Custom App") : > ran; echo '{"dispatched":true,"fired":false,"launched":true,"execution_target":TARGET}'; exit 69 ;;
   *) echo noise; echo '{"fired":true,"execution_target":TARGET}'; echo tail ;;
 esac"#;
         desk.launcher = program(&dir.join("launch"), stub);
@@ -1535,6 +1538,7 @@ esac"#;
             ("none", SESSION, unbound),
             ("bad", SESSION, unconfirmed),
             ("69", SESSION, unconfirmed),
+            ("Custom App", SESSION, unconfirmed),
         ] {
             let answer = format!(r#"{{"error":"{why}","launched":false}}"#);
             assert_eq!(launch(app, target), (409, answer), "{app} {target}");
@@ -1543,10 +1547,20 @@ esac"#;
         let sent =
             format!(r#"{{"dispatched":true,"confirmed":false,"execution_target":{SESSION}}}"#);
         assert_eq!(launch("other", SESSION), (200, sent));
-        let shown = format!(
-            r#"{{"dispatched":true,"confirmed":true,"execution_target":{SESSION},"ok":true,"launched":true,"windows":[{{"title":"Text Editor","mapped":true}}]}}"#
-        );
-        assert_eq!(launch("Text Editor", SESSION), (200, shown));
+        // The CustomApp window is there only once its launcher ran.
+        fs::remove_file(dir.path().join("ran")).unwrap();
+        for (app, window) in [
+            ("Text Editor", r#"{"title":"Text Editor","mapped":true}"#),
+            (
+                "CustomApp",
+                r#"{"id":"custom","title":"CustomApp","mapped":true}"#,
+            ),
+        ] {
+            let shown = format!(
+                r#"{{"dispatched":true,"confirmed":true,"execution_target":{SESSION},"ok":true,"launched":true,"windows":[{window}]}}"#
+            );
+            assert_eq!(launch(app, SESSION), (200, shown), "{app}");
+        }
         let did = fs::read_to_string(&log).unwrap();
         assert!(did.contains("launch Text Editor loc"));
 
@@ -1618,39 +1632,5 @@ esac"#;
         }
         let chunk = "100000\r\n".to_owned() + &"x".repeat(1 << 20) + "\r\n";
         assert_eq!(read(&chunk.repeat(5)).unwrap().len() as u64, BODY_MAX + 1);
-    }
-
-    #[test]
-    fn from_test_mios_oscontrol_py() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut desk = desk(dir.path(), "");
-        // The window is there only once the launcher ran.
-        let windows = r#"rows=; [ -e ran ] && rows='{"id":"custom","title":"CustomApp","mapped":true}'
-echo '{"local":true,"execution_target":TARGET,"windows":['"$rows"']}'"#;
-        desk.computer_use = program(&dir.path().join("cu"), &windows.replace("TARGET", SESSION));
-        for (says, code, launched) in [
-            (
-                r#""success":true,"target":"CustomApp","already_running":true"#,
-                0,
-                true,
-            ),
-            (
-                r#""dispatched":true,"fired":false,"launched":true"#,
-                69,
-                false,
-            ),
-        ] {
-            let _ = fs::remove_file(dir.path().join("ran"));
-            let stub =
-                format!(": > ran; echo '{{{says},\"execution_target\":{SESSION}}}'; exit {code}");
-            desk.launcher = program(&dir.path().join("launch"), &stub);
-            let body = format!(r#"{{"app":"CustomApp","execution_target":{SESSION}}}"#);
-            let (status, answer) = ask(&desk, "POST /launch", &body);
-            let answer = Json::parse(&answer).unwrap();
-            assert!(dir.path().join("ran").exists(), "{says}");
-            assert_eq!(status, if launched { 200 } else { 409 }, "{says}");
-            assert!(is(&answer, "launched", launched), "{says}");
-            assert_eq!(is(&answer, "confirmed", true), launched, "{says}");
-        }
     }
 }

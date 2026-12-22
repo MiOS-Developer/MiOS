@@ -398,8 +398,9 @@ mod tests {
             "# MiOS Container Secrets Environment File (0600)\n# Managed by mios-secret-init / rotate-quadlet-secrets.py\nFOO=a=b\nK3S_TOKEN=keep\nHA_PASSWORD=HEX\nPOSTGRES_PASSWORD=HEX\nPOSTGRESQL_PASSWORD=HEX\nRAG_OPENAI_API_KEY=HEX\nWEBUI_SECRET_KEY=HEX\nSEARXNG_SECRET=HEX\nWEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-MiOS-Signin-HEX\n"
         );
         assert_eq!((mode(&file), mode(&folder)), (0o600, 0o700));
+        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
         for (name, key) in SERVICE_FILES {
-            let line = fs::read_to_string(folder.join(name)).unwrap();
+            let line = read(name);
             assert!(line.starts_with(&format!("{key}=")), "{name}");
             assert!(text.contains(&line), "{name}");
             assert_eq!(mode(&folder.join(name)), 0o600, "{name}");
@@ -417,6 +418,25 @@ mod tests {
         let after = inodes();
         assert_ne!(after[0], before[0]);
         assert_eq!(after[1], before[1]);
+
+        // An absent file is created; after that a changed key replaces its own service's file only.
+        let mut keys = init(&home.path().join("new.env")).unwrap();
+        write_service_files(&keys, &folder).unwrap();
+        let before = SERVICE_FILES.map(|(name, _)| read(name));
+        set(&mut keys, "SEARXNG_SECRET", "new".into());
+        write_service_files(&keys, &folder).unwrap();
+        for ((name, _), old) in SERVICE_FILES.iter().zip(&before) {
+            assert_eq!(read(name) != *old, *name == "searxng.env", "{name}");
+        }
+        assert_eq!(read("searxng.env"), "SEARXNG_SECRET=new\n");
+
+        // A key that cannot be put in place leaves what was there, and no draft.
+        let taken = home.path().join("taken");
+        fs::create_dir_all(taken.join("kept")).unwrap();
+        assert!(publish(&taken, "SECRET=1\n").is_err());
+        assert!(taken.join("kept").is_dir());
+        // s.env, d, new.env and taken: the writes that worked left no draft either.
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 4);
 
         // An unreadable or linked file is refused and left alone.
         let refused = home.path().join("refused");
@@ -463,37 +483,11 @@ mod tests {
         let (one, two) = (call(&["--rot", "K"]), call(&["--rotate=K"]));
         let (one, two) = (one.unwrap(), two.unwrap());
         assert!(one.starts_with("K=") && one.len() == 66 && one != two);
-        for args in [&["--bogus"][..], &["--rotate"], &["--secrets", "x"], &["x"]] {
-            assert!(call(args).is_err(), "{args:?}");
-        }
-    }
-
-    #[test]
-    fn from_test_sec() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join("secrets");
-        // A changed key replaces its own service's file only.
-        let mut keys = init(&home.path().join("s.env")).unwrap();
-        assert!(!keys.iter().any(|row| row.0.contains("IDENTITY")));
-        write_service_files(&keys, &folder).unwrap();
-        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
-        let before = SERVICE_FILES.map(|(name, _)| read(name));
-        set(&mut keys, "SEARXNG_SECRET", "new".into());
-        write_service_files(&keys, &folder).unwrap();
-        for ((name, _), old) in SERVICE_FILES.iter().zip(&before) {
-            assert_eq!(read(name) != *old, *name == "searxng.env", "{name}");
-        }
-        assert_eq!(read("searxng.env"), "SEARXNG_SECRET=new\n");
-
-        // A key that cannot be put in place leaves what was there, and no draft.
-        let taken = home.path().join("taken");
-        fs::create_dir_all(taken.join("kept")).unwrap();
-        assert!(publish(&taken, "SECRET=1\n").is_err());
-        assert!(taken.join("kept").is_dir());
-        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
-
         let made: std::collections::HashSet<_> =
             (0..1000).map(|_| random_hex(32).unwrap()).collect();
         assert_eq!(made.len(), 1000);
+        for args in [&["--bogus"][..], &["--rotate"], &["--secrets", "x"], &["x"]] {
+            assert!(call(args).is_err(), "{args:?}");
+        }
     }
 }

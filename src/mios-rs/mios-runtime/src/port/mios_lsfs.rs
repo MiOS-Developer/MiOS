@@ -566,7 +566,7 @@ mod tests {
         assert_eq!(fs_.versions("a/b"), [2, 3, 4]);
         fs::create_dir_all(fs_.history("c")).unwrap();
         fs::write(fs_.history("c").join("7"), b"\xff").unwrap();
-        // In order; c is a file, so nothing fits below it.
+        // In order; c is a file, so nothing fits below it. A search sees only the current text.
         let session = r#"
 rollback|a/b => 0 {"ok": true, "path": "a/b", "version": 5, "indexed": false, "embedded": false, "restored_from": 3}
 rollback|a/b|--vers=99 => 1 {"ok": false, "error": "no such version", "versions": [3, 4, 5]}
@@ -577,6 +577,15 @@ write|c/b|x => 1 file error
 rollback|c|--version|7 => 2 stream did not contain valid UTF-8
 tasks|add|t|--status|bad => 2 usage error
 tasks|list => 1 {"ok": false, "tasks": []}
+write|n/a.md|firewall blocks port 8080 => 0 {"ok": true, "path": "n/a.md", "version": 1, "indexed": false, "embedded": false}
+search|firewall => 0 {"ok": true, "mode": "lexical", "query": "firewall", "hits": [{"path": "n/a.md", "score": 1.0, "snippet": "firewall blocks port 8080"}]}
+search|backup => 0 {"ok": true, "mode": "lexical", "query": "backup", "hits": []}
+write|n/a.md|nightly database backup => 0 {"ok": true, "path": "n/a.md", "version": 2, "indexed": false, "embedded": false}
+search|firewall => 0 {"ok": true, "mode": "lexical", "query": "firewall", "hits": []}
+search|backup => 0 {"ok": true, "mode": "lexical", "query": "backup", "hits": [{"path": "n/a.md", "score": 1.0, "snippet": "nightly database backup"}]}
+rollback|n/a.md => 0 {"ok": true, "path": "n/a.md", "version": 3, "indexed": false, "embedded": false, "restored_from": 1}
+search|firewall => 0 {"ok": true, "mode": "lexical", "query": "firewall", "hits": [{"path": "n/a.md", "score": 1.0, "snippet": "firewall blocks port 8080"}]}
+search|backup => 0 {"ok": true, "mode": "lexical", "query": "backup", "hits": []}
 "#;
         for line in session.trim().lines() {
             let (args, expected) = line.split_once(" => ").unwrap();
@@ -630,33 +639,5 @@ tasks|list => 1 {"ok": false, "tasks": []}
             r#"0 {"ok": true, "mode": "semantic", "query": "q", "hits": [{"path": "p", "version": 4, "score": 0.91, "snippet": "snip"}]}"#
         );
         worker.join().unwrap();
-    }
-
-    #[test]
-    fn from_test_mios_lsfs() {
-        let dir = tempfile::tempdir().unwrap();
-        let fs_ = store(dir.path());
-        let hit = |word: &str| {
-            call(&fs_, &["search", word])
-                .0
-                .contains(r#""path": "n/a.md""#)
-        };
-        // Each step, and which of the two texts a search then finds: only the current one.
-        for (step, firewall, backup) in [
-            (
-                &["write", "n/a.md", "firewall blocks port 8080"][..],
-                true,
-                false,
-            ),
-            (&["write", "n/a.md", "nightly database backup"], false, true),
-            (&["rollback", "n/a.md"], true, false),
-        ] {
-            assert_eq!(call(&fs_, step).1, 0, "{step:?}");
-            assert_eq!(
-                (hit("firewall"), hit("backup")),
-                (firewall, backup),
-                "{step:?}"
-            );
-        }
     }
 }
