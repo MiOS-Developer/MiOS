@@ -1351,9 +1351,15 @@ mod tests {
 
         // Only evidence that holds in every part makes a success a delivery.
         let result = |more: &str, evidence: &str| {
-            status(&format!(
+            let done = ask(&format!(
                 r#"{{"source":"agy","frames":[{{"event":"result","result":{{"status":"SUCCESS","response":"ok"{more}}}}}]{evidence}}}"#
-            ))
+            ));
+            let events = rows(&done.unwrap(), "events").unwrap().to_vec();
+            assert!(
+                is(events[0].get("text"), "ok"),
+                "the answer comes before the end"
+            );
+            text_of(events[1].get("status").unwrap())
         };
         assert_eq!(result("", ""), "unverified");
         for (from, to, verdict) in [
