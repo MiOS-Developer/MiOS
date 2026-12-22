@@ -847,6 +847,13 @@ mod tests {
             Some("[bold #primary_surface]  \\[a\n\n b[/]\n\n[#subtle]t \\[x][/]")
         );
 
+        let Some(Json::Dict(colors)) = skin.get("colors") else {
+            panic!("the skin has no colors");
+        };
+        let colored = colors.iter().map(|(role, c)| (role.as_str(), c.as_str()));
+        let expected: Vec<_> = ROLES.iter().map(|(r, t)| (*r, format!("#{t}"))).collect();
+        assert!(colored.eq(expected.iter().map(|(r, c)| (*r, Some(c.as_str())))));
+
         let (config, victim) = (dir.path().join("config.yaml"), dir.path().join("victim"));
         fs::write(&config, "a: 1\n").unwrap();
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();

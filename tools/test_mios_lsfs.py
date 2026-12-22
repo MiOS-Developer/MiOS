@@ -1,14 +1,14 @@
 """LSFS-01: write/search round-trip, rollback, path confinement (filesystem-only mode)."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, tempfile, unittest
 
-CLI = os.path.join(os.path.dirname(__file__), "..", "usr", "libexec", "mios", "mios-lsfs")
+MIOSD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "miosd.sh")
 
 
 class LsfsTest(unittest.TestCase):
     def run_cli(self, *a):
-        with tempfile.TemporaryDirectory() as _:
-            pass
-        r = subprocess.run([sys.executable, CLI, *a], capture_output=True, text=True, env=self.env)
+        r = subprocess.run([MIOSD, "mios-lsfs", *a], capture_output=True, text=True, env=self.env)
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())
         return r.returncode, json.loads(r.stdout)
 
     def setUp(self):

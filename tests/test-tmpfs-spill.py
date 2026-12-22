@@ -1,244 +1,138 @@
 #!/usr/bin/env python3
-# AI-hint: Automated unit test suite for WS-STRG automated tmpfs spillover to NVMe storage under memory pressure.
-# AI-related: usr/libexec/mios/mem/mios-tmpfs-spill, usr/lib/systemd/system/mios-tmpfs-spill.service
-"""Automated tests for WS-STRG tmpfs spill-to-NVMe manager (task_354 / task_2587)."""
+# AI-hint: Tests of mios-tmpfs-spill as a program: which files leave tmpfs under memory pressure, the links left behind, the quota, the restore and the [memory.tmpfs_spill] policy.
+# AI-related: usr/libexec/mios/mem/mios-tmpfs-spill, usr/lib/systemd/system/mios-tmpfs-spill.service, src/mios-rs/mios-runtime/src/port/mios_tmpfs_spill.rs
+"""mios-tmpfs-spill moves idle files to disk, keeps their paths readable and never touches secrets or files in use."""
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import json
 import os
-import shutil
-import sys
+import subprocess
 import tempfile
 import time
 import tomllib
 import unittest
-from unittest import mock
+from pathlib import Path
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-_ROOT = os.path.normpath(os.path.join(_HERE, ".."))
-_SPILL_PATH = os.path.join(_ROOT, "usr", "libexec", "mios", "mem", "mios-tmpfs-spill")
+_ROOT = Path(__file__).resolve().parent.parent
+_SSOT = _ROOT / "usr/share/mios/mios.toml"
+IDLE_SHIPPED = tomllib.loads(_SSOT.read_text(encoding="utf-8"))["memory"]["tmpfs_spill"]["min_idle_seconds"]
 
-loader = importlib.machinery.SourceFileLoader("tmpfs_spill", _SPILL_PATH)
-spec = importlib.util.spec_from_loader("tmpfs_spill", loader)
-if spec and spec.loader:
-    tmpfs_spill = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = tmpfs_spill
-    spec.loader.exec_module(tmpfs_spill)
-else:
-    raise ImportError(f"Could not load tmpfs_spill module from {_SPILL_PATH}")
 
 class TestTmpfsSpill(unittest.TestCase):
-    """Validates memory pressure detection, security exclusions, symlink migration, LRU quota eviction, and restoration."""
-
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp(prefix="mios_test_tmpfs_spill_")
-        self.src_dir = os.path.join(self.test_dir, "mock_tmp")
-        self.target_dir = os.path.join(self.test_dir, "mock_nvme_spill")
-        os.makedirs(self.src_dir, exist_ok=True)
-        os.makedirs(self.target_dir, exist_ok=True)
-        with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
-            self.ssot = tomllib.load(fh)
-        self.policy = tmpfs_spill.spill_policy(self.ssot)
-        patcher = mock.patch.object(tmpfs_spill, "spill_policy", side_effect=lambda: self.policy)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        tmp = tempfile.TemporaryDirectory(prefix="mios-spill-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.src, self.target = self.dir / "src", self.dir / "out"
+        self.src.mkdir()
+        self.vendor = _SSOT
 
-    def tearDown(self):
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir, ignore_errors=True)
+    def tool(self, *args) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_MOCK_")}
+        env |= {"MIOS_VENDOR_TOML": str(self.vendor), "MIOS_HOST_TOML": os.devnull, "MIOS_USER_TOML": os.devnull}
+        run = subprocess.run([_ROOT / "tools/lib/miosd.sh", "mios-tmpfs-spill", "--source-dir", self.src,
+                              "--target-dir", self.target, "--json", *map(str, args)],
+                             capture_output=True, text=True, env=env)
+        if run.returncode == 127:
+            self.skipTest(run.stderr.strip())
+        return run
 
-    def test_psi_pressure_and_ram_ratio_detection(self):
-        # Mock PSI
-        psi = tmpfs_spill.read_memory_pressure_psi(mock_psi=75.5)
-        self.assertEqual(psi["some_avg10"], 75.5)
-        self.assertTrue(psi["available"])
+    def report(self, *args) -> dict:
+        run = self.tool(*args)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
 
-        # Mock RAM
-        ram_ratio = tmpfs_spill.get_available_memory_ratio(mock_ratio=0.08)
-        self.assertEqual(ram_ratio, 0.08)
+    def spill(self, *args) -> dict:
+        """One pass under high pressure, with the shipped idle window unless `args` override it."""
+        return self.report("--mock-psi", 75, "--mock-ram-ratio", 0.5, "--min-file-size", 1000, *args)
 
-    def test_security_sensitive_exclusions(self):
-        """Do NOT migrate security-sensitive RAM keys, tokens, or credentials."""
-        self.assertTrue(tmpfs_spill.is_file_security_sensitive("id_rsa", "/tmp/id_rsa"))
-        self.assertTrue(tmpfs_spill.is_file_security_sensitive("token.jwt", "/tmp/token.jwt"))
-        self.assertTrue(tmpfs_spill.is_file_security_sensitive("agent.key", "/tmp/agent.key"))
-        self.assertTrue(tmpfs_spill.is_file_security_sensitive("db_password.txt", "/tmp/db_password.txt"))
-        self.assertTrue(tmpfs_spill.is_file_security_sensitive("daemon.sock", "/tmp/daemon.sock"))
+    def file(self, name: str, data: bytes = b"X" * 4096, age: float = 0) -> Path:
+        path = self.src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        os.utime(path, (time.time() - age,) * 2)
+        return path
 
-        # Legitimate build cache / data files should not be excluded
-        self.assertFalse(tmpfs_spill.is_file_security_sensitive("model_weights.bin", "/tmp/model_weights.bin"))
-        self.assertFalse(tmpfs_spill.is_file_security_sensitive("libtorch.so.tmp", "/tmp/libtorch.so.tmp"))
-        self.assertFalse(tmpfs_spill.is_file_security_sensitive("rustc_build_artifact.o", "/tmp/rustc_build_artifact.o"))
+    def policy(self, text: str) -> None:
+        self.vendor = self.dir / "mios.toml"
+        self.vendor.write_text(text)
 
-    def test_scan_spillable_files_and_lru_ordering(self):
-        # Create 3 files with different access times and sizes
-        file_old = os.path.join(self.src_dir, "build_old.o")
-        with open(file_old, "wb") as f:
-            f.write(b"O" * 5000)
-        os.utime(file_old, (time.time() - 500, time.time() - 500))
+    def test_pressure_and_ram_ratio_are_reported(self):
+        status = self.report("--status", "--mock-psi", 75.5, "--mock-ram-ratio", 0.08)
+        self.assertEqual((status["psi_some_avg10"], status["ram_available_ratio"]), (75.5, 0.08))
 
-        file_new = os.path.join(self.src_dir, "build_new.o")
-        with open(file_new, "wb") as f:
-            f.write(b"N" * 6000)
-        os.utime(file_new, (time.time() - 10, time.time() - 10))
+    def test_security_sensitive_files_stay(self):
+        secret = [self.file(name) for name in ("id_rsa", "token.jwt", "agent.key", "db_password.txt", "daemon.sock")]
+        plain = [self.file(name) for name in ("model_weights.bin", "libtorch.so.tmp", "rustc_build_artifact.o")]
+        self.assertEqual(self.spill("--min-idle-seconds", 0)["files_spilled"], len(plain))
+        self.assertEqual([p.name for p in secret if p.is_symlink()], [])
+        self.assertEqual([p.name for p in plain if not p.is_symlink()], [])
 
-        file_small = os.path.join(self.src_dir, "small.txt")
-        with open(file_small, "wb") as f:
-            f.write(b"S" * 100)
+    def test_oldest_access_goes_first_and_small_files_stay(self):
+        self.file("build_new.o", b"N" * 6000, age=10)
+        old = self.file("build_old.o", b"O" * 5000, age=500)
+        self.file("small.txt", b"S" * 100)
+        self.file("auth_token.secret", b"SECRET_KEY_DATA" * 500)
+        res = self.spill("--min-idle-seconds", 0)
+        self.assertEqual(res["files_scanned"], 2)
+        self.assertEqual([Path(d["source"]).name for d in res["spilled_details"]], [old.name, "build_new.o"])
 
-        # Sensitive file (should be ignored)
-        file_secret = os.path.join(self.src_dir, "auth_token.secret")
-        with open(file_secret, "wb") as f:
-            f.write(b"SECRET_KEY_DATA" * 500)
+    def test_a_spilled_file_reads_the_same_and_can_be_restored(self):
+        content = b"TENSOR_ARRAY_DATA_PAYLOAD_12345" * 100
+        path = self.file("tensor_cache.bin", content)
+        res = self.spill("--min-idle-seconds", 0)
+        self.assertEqual(res["bytes_spilled"], len(content))
+        moved = Path(res["spilled_details"][0]["target"])
+        self.assertTrue(moved.is_file() and moved.parent == self.target)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(path.read_bytes(), content)
 
-        candidates = tmpfs_spill.scan_spillable_files(source_dir=self.src_dir, min_size_bytes=1000)
+        self.assertEqual(self.report("--unspill"), {"unspill_count": 1, "unspill_bytes": len(content)})
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(path.read_bytes(), content)
 
-        # Expect exactly 2 candidates (old and new), excluding small.txt and auth_token.secret
-        self.assertEqual(len(candidates), 2)
-        # Oldest accessed file must be first in LRU order
-        self.assertEqual(candidates[0]["filename"], "build_old.o")
-        self.assertEqual(candidates[1]["filename"], "build_new.o")
+    def test_over_quota_linked_copies_are_kept(self):
+        paths = [self.file(f"file_{i}.bin", b"DATA" * 1000) for i in range(3)]
+        self.assertEqual(self.spill("--min-idle-seconds", 0)["files_spilled"], 3)
+        late = self.file("late.bin")
+        res = self.spill("--min-idle-seconds", 0, "--max-spill-bytes", 9000)
+        self.assertEqual((res["files_scanned"], res["files_spilled"], res["evicted_files"]), (1, 0, 0))
+        self.assertFalse(late.is_symlink())
+        for path in paths:
+            self.assertEqual(path.read_bytes(), b"DATA" * 1000)
 
-    def test_execute_spill_and_symlink_transparency(self):
-        """Verify spilling moves file to NVMe and creates a transparent symlink at original path."""
-        orig_file = os.path.join(self.src_dir, "tensor_cache.bin")
-        orig_content = b"TENSOR_ARRAY_DATA_PAYLOAD_12345" * 100
-        with open(orig_file, "wb") as f:
-            f.write(orig_content)
-
-        ledger = tmpfs_spill.load_spill_ledger(self.target_dir)
-        ok, dest_path, b_spilled = tmpfs_spill.execute_spill_file(
-            src_path=orig_file,
-            target_dir=self.target_dir,
-            ledger=ledger,
-        )
-
-        self.assertTrue(ok)
-        self.assertTrue(os.path.isfile(dest_path))
-        self.assertTrue(os.path.islink(orig_file))
-
-        # Reading from the symlinked original path must transparently yield the original content
-        with open(orig_file, "rb") as f:
-            read_back = f.read()
-        self.assertEqual(read_back, orig_content)
-        self.assertEqual(b_spilled, len(orig_content))
-
-    def test_spill_quota_lru_eviction(self):
-        ledger = tmpfs_spill.load_spill_ledger(self.target_dir)
-
-        # Create 3 spilled files in target
-        for i in range(3):
-            src_f = os.path.join(self.src_dir, f"file_{i}.bin")
-            with open(src_f, "wb") as f:
-                f.write(b"DATA" * 1000)
-            tmpfs_spill.execute_spill_file(src_f, self.target_dir, ledger)
-            time.sleep(0.01)
-
-        tmpfs_spill.save_spill_ledger(self.target_dir, ledger)
-        self.assertEqual(len(ledger["spilled_files"]), 3)
-
-        # Over quota (12000 > 9000 bytes), but every copy still backs a /tmp path: nothing is deleted.
-        self.assertEqual(tmpfs_spill.enforce_spill_quota_lru(self.target_dir, max_spill_bytes=9000, ledger=ledger), [])
-        for i in range(3):
-            with open(os.path.join(self.src_dir, f"file_{i}.bin"), "rb") as f:
-                self.assertEqual(f.read(), b"DATA" * 1000)
-
-        # An orphan, whose original path is gone, is evicted; the live files stay readable.
-        os.remove(os.path.join(self.src_dir, "file_1.bin"))
-        evicted = tmpfs_spill.enforce_spill_quota_lru(self.target_dir, max_spill_bytes=9000, ledger=ledger)
-        self.assertEqual(len(evicted), 1)
-        self.assertEqual(len(ledger["spilled_files"]), 2)
-        for i in (0, 2):
-            self.assertTrue(os.path.isfile(os.path.join(self.src_dir, f"file_{i}.bin")))
-
-    def test_unspill_restoration(self):
-        orig_file = os.path.join(self.src_dir, "unspill_me.dat")
-        with open(orig_file, "wb") as f:
-            f.write(b"RESTORE_CONTENT_DATA")
-
-        ledger = tmpfs_spill.load_spill_ledger(self.target_dir)
-        ok, dest_path, _ = tmpfs_spill.execute_spill_file(orig_file, self.target_dir, ledger)
-        self.assertTrue(ok)
-        self.assertTrue(os.path.islink(orig_file))
-
-        # Unspill
-        restored_cnt, restored_bytes = tmpfs_spill.unspill_files(self.target_dir, ledger)
-        self.assertEqual(restored_cnt, 1)
-        self.assertGreater(restored_bytes, 0)
-        self.assertFalse(os.path.islink(orig_file))
-        self.assertTrue(os.path.isfile(orig_file))
-
-    def test_evaluate_and_spill_under_high_psi(self):
-        # Create a 2MB temporary compiler file
-        compile_file = os.path.join(self.src_dir, "rust_codegen.o")
-        with open(compile_file, "wb") as f:
-            f.write(b"BYTECODE" * (256 * 1024))
-        idle = time.time() - 2 * self.policy[0]
-        os.utime(compile_file, (idle, idle))
-
-        # High PSI pressure (75% > 60% threshold)
-        res = tmpfs_spill.evaluate_and_spill(
-            source_dir=self.src_dir,
-            target_dir=self.target_dir,
-            psi_threshold=60.0,
-            min_file_size=1024,
-            mock_psi=75.0,
-        )
-
-        self.assertTrue(res["is_under_pressure"])
-        self.assertTrue(res["spill_action_taken"])
+    def test_only_pressure_over_the_threshold_moves_an_idle_file(self):
+        path = self.file("rust_codegen.o", b"BYTECODE" * (256 * 1024), age=2 * IDLE_SHIPPED)
+        res = self.spill("--psi-threshold", 80)
+        self.assertFalse(res["is_under_pressure"] or res["spill_action_taken"] or path.is_symlink())
+        res = self.spill("--psi-threshold", 60)
+        self.assertTrue(res["is_under_pressure"] and res["spill_action_taken"])
         self.assertEqual(res["files_spilled"], 1)
-        self.assertTrue(os.path.islink(compile_file))
+        self.assertTrue(path.is_symlink())
 
     def test_files_in_use_are_never_moved(self):
-        idle = time.time() - 2 * self.policy[0]
-        tree = os.path.join(self.src_dir, "BUILDROOT")
-        os.makedirs(tree)
-        paths = {name: os.path.join(where, name) for name, where in
-                 (("fresh.o", self.src_dir), ("open.o", self.src_dir), ("packaged.so", tree))}
-        for path in paths.values():
-            with open(path, "wb") as f:
-                f.write(b"X" * 4096)
-        for name in ("open.o", "packaged.so"):
-            os.utime(paths[name], (idle, idle))
-        with open(paths["open.o"], "rb"):
-            res = tmpfs_spill.evaluate_and_spill(
-                source_dir=self.src_dir, target_dir=self.target_dir, min_file_size=1024, mock_psi=75.0)
-        self.assertEqual(res["files_scanned"], 0)
-        for path in paths.values():
-            self.assertFalse(os.path.islink(path), path)
+        paths = [self.file("fresh.o"), self.file("open.o", age=2 * IDLE_SHIPPED),
+                 self.file("BUILDROOT/packaged.so", age=2 * IDLE_SHIPPED)]
+        with open(paths[1], "rb"):
+            self.assertEqual(self.spill()["files_scanned"], 0)
+        self.assertEqual([p for p in paths if p.is_symlink()], [])
 
     def test_the_ssot_decides_what_counts_as_in_use(self):
-        tree = os.path.join(self.src_dir, "operator-tree")
-        os.makedirs(tree)
-        path = os.path.join(tree, "a.bin")
-        with open(path, "wb") as f:
-            f.write(b"X" * 4096)
-        old = time.time() - 60
-        os.utime(path, (old, old))
-        run = lambda: tmpfs_spill.evaluate_and_spill(
-            source_dir=self.src_dir, target_dir=self.target_dir, min_file_size=1024, mock_psi=75.0)["files_spilled"]
-        self.assertEqual(run(), 0)                          # 60 s idle is inside the shipped window
-        self.policy = (30.0, ["operator-*"])
-        self.assertEqual(run(), 0)                          # the override excludes this tree
-        self.policy = (30.0, [])
-        self.assertEqual(run(), 1)
+        self.file("operator-tree/a.bin", age=60)
+        self.assertEqual(self.spill()["files_spilled"], 0, "60 s idle is inside the shipped window")
+        for trees, spilled in (('["operator-*"]', 0), ("[]", 1)):
+            self.policy(f"[memory.tmpfs_spill]\nmin_idle_seconds = 30\nactive_tree_exclusions = {trees}\n")
+            self.assertEqual(self.spill()["files_spilled"], spilled, trees)
 
     def test_unreadable_policy_moves_nothing(self):
-        path = os.path.join(self.src_dir, "a.bin")
-        with open(path, "wb") as f:
-            f.write(b"X" * 4096)
-        with mock.patch.object(tmpfs_spill, "spill_policy", side_effect=KeyError("memory")), self.assertRaises(KeyError):
-            tmpfs_spill.evaluate_and_spill(source_dir=self.src_dir, target_dir=self.target_dir, min_file_size=1, mock_psi=75.0)
-        self.assertFalse(os.path.islink(path))
+        path = self.file("a.bin", age=2 * IDLE_SHIPPED)
+        self.policy("[mios]\nname = 'x'\n")
+        run = self.tool("--mock-psi", 75, "--min-file-size", 1)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("memory", run.stderr)
+        self.assertFalse(path.is_symlink())
 
-def main() -> int:
-    suite = unittest.TestLoader().loadTestsFromTestCase(TestTmpfsSpill)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main(verbosity=2)

@@ -744,15 +744,18 @@ mod tests {
     #[test]
     fn quota_stops_spilling_and_only_orphans_are_evicted() {
         let (_dir, mut o) = setup();
-        let paths = ["1", "2", "3"].map(|name| file(&o, name, 5000));
-        o.quota = 9000;
-        assert_eq!(evaluate(&o, policy).unwrap().moved.len(), 2);
+        let paths = ["1", "2", "3", "4"].map(|name| file(&o, name, 5000));
+        o.quota = 13000;
+        assert_eq!(evaluate(&o, policy).unwrap().moved.len(), 3);
         let mut ledger = Ledger::load(&o.target);
-        assert_eq!(ledger.evict(5000), 0);
+        assert_eq!(ledger.evict(9000), 0);
         let gone = paths.iter().find(|path| path.is_symlink()).unwrap();
         fs::remove_file(gone).unwrap();
-        assert_eq!(ledger.evict(5000), 1);
-        assert_eq!(ledger.spilled_files.len(), 1);
+        assert_eq!(ledger.evict(9000), 1);
+        assert_eq!(ledger.spilled_files.len(), 2);
+        assert_eq!(fs::read_dir(&o.target).unwrap().count(), 3); // two copies and the ledger
+        let mut live = paths.iter().filter(|path| *path != gone);
+        assert!(live.all(|path| fs::read(path).is_ok()));
     }
 
     #[test]
