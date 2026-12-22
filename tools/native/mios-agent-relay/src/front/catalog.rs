@@ -940,6 +940,27 @@ mod tests {
                     .map(scope_allows)
                     .collect::<Vec<_>>()
                     .to_json(),
+                // The worker tools the scopes let through.
+                "workers" => {
+                    let rows = crate::front::worker::tool_rows();
+                    let names = rows.iter().map(|row| row.s("name"));
+                    let mut names: Vec<_> = names.filter(|name| scope_allows(name)).collect();
+                    names.sort_unstable();
+                    names.to_json()
+                }
+                // Terminal-only stdio, terminal-only HTTP server, a request that came over HTTP.
+                "local" => [
+                    (true, false, false),
+                    (true, true, false),
+                    (false, false, true),
+                ]
+                .map(|(only, http, request)| local_worker_tools(only, http, request))
+                .to_vec()
+                .to_json(),
+                "bind-http" => {
+                    crate::front::server::bind_workspace_stdio(true);
+                    Json::Null
+                }
                 "confirm" => elicit_confirm_tools().to_json(),
                 "write" => {
                     let (path, text) = rest.split_once(' ').unwrap();
@@ -1210,6 +1231,79 @@ args = ["path", ""]
         ] {
             play(script, routes, &[extra], .., expected);
         }
+
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let head = r#"["mios_tmux_fleet_start", "mios_tmux_fleet_stop", "mios_tmux_worker_context", "mios_tmux_worker_launch", "mios_tmux_worker_status", "mios_tmux_worker_stop"]"#;
+        let named = "allows file_edit run_in_shell web_search skill_lookup mios_tmux_fleet_start mios_tmux_fleet_stop mios_tmux_worker_launch mios_workspace_release_slot mios_tmux_send_keys";
+        let bound = |role: &str| {
+            format!("verified {role}\nbind-http\nallows file_edit\nverified {role}\n{named}\nscope unknown\nallows file_edit")
+        };
+        for (scope, script, expected) in [
+            // The catalogue of the vendor file.
+            (
+                "catalogue",
+                "allows launch_windows_app windows_desktop_type_text windows_desktop_press_key windows_desktop_screenshot create_file file_edit web_search fetch_page run_in_shell mios_tmux_execute_command\n\
+                 allows agent_route delegate_subtask_to_peer_agent mios_agent_send transfer_session_to_agent service_restart mios_recipe__reboot mios_tmux_nested_workflow"
+                    .to_owned(),
+                format!("[[{}true], [{}false]]", "true, ".repeat(9), "false, ".repeat(6)),
+            ),
+            ("", "allows agent_route\nlocal".into(), "[[true], [false, false, false]]".into()),
+            (
+                "workspace_head",
+                "workers\nlocal".into(),
+                format!("[{head}, [true, false, false]]"),
+            ),
+            (
+                "workspace_worker",
+                "workers\nlocal".into(),
+                r#"[["mios_agent_worker_context"], [true, false, false]]"#.into(),
+            ),
+            ("workspace_operator", "workers".into(), "[[]]".into()),
+            ("workspace_head,workspace_worker", "workers".into(), "[[]]".into()),
+            ("workspace_head,unknown", "workers".into(), "[[]]".into()),
+            (
+                "workspace_head",
+                bound("workspace_head"),
+                format!("[null, null, [false], null, [{}false], null, [false]]", "true, ".repeat(8)),
+            ),
+            (
+                "workspace_worker",
+                bound("workspace_worker"),
+                format!(
+                    "[null, null, [false], null, [{}{}false], null, [false]]",
+                    "true, ".repeat(4),
+                    "false, ".repeat(4)
+                ),
+            ),
+        ] {
+            let extra = [("MIOS_TOML", vendor), ("MIOS_MCP_TOOL_SCOPE", scope)];
+            play(&script, vec![], &extra, .., &expected);
+        }
+        // An older agent-pipe sends descriptions that say nothing; an undeclared tier is not read-only.
+        let live = r#"{"tools": [
+            {"type": "function", "x-mios-verb": "crawl", "x-mios-permission": "read", "x-mios-read-only": true,
+             "x-mios-section": "Discovery / resolution",
+             "function": {"name": "fetch_url_markdown", "description": "d", "parameters": {
+                 "type": "object", "properties": {"url": {"type": "string", "description": ""},
+                                                  "os": {"type": "string", "description": "value for os"},
+                                                  "keep": {"type": "string", "description": "value for other"}}}}},
+            {"type": "function", "x-mios-permission": "write", "x-mios-destructive": true,
+             "function": {"name": "wipe", "description": "", "parameters": {"type": "object", "properties": {}}}},
+            {"type": "function", "x-mios-skill": "s",
+             "function": {"name": "mios_skill__s", "description": "s", "parameters": null}},
+            {"type": "function", "x-mios-verb": "handoff", "x-mios-permission": "read",
+             "function": {"name": "transfer_session_to_agent", "description": "d",
+                          "parameters": {"type": "object", "properties": {}}}}]}"#;
+        play(
+            "list",
+            vec![("/v1/tools", 200, live.into())],
+            &[("MIOS_TOML", vendor)],
+            ..,
+            r#"[[{"name": "fetch_url_markdown", "description": "d", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}, "os": {"type": "string"}, "keep": {"type": "string", "description": "value for other"}}}, "annotations": {"readOnlyHint": true, "openWorldHint": true}}, {"name": "wipe", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}}, {"name": "mios_skill__s", "description": "s", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": false}}, {"name": "transfer_session_to_agent", "description": "d", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}}]]"#,
+        );
 
         let broken = user.path().join("mios.toml");
         std::fs::write(&broken, "[ports]\nagent_pipe = 2\n[broken\n").unwrap();
