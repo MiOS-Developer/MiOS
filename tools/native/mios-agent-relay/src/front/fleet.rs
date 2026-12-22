@@ -1190,6 +1190,13 @@ mod tests {
             other => format!("{other:?}"),
         }
     }
+    /// One row a line, its cells between bars.
+    fn table<const N: usize>(text: &str) -> Vec<[&str; N]> {
+        let lines = text.trim().lines().map(|line| line.trim().split(" | "));
+        lines
+            .map(|line| line.collect::<Vec<_>>().try_into().unwrap())
+            .collect()
+    }
 
     fn task(i: usize) -> Json {
         let title = if i == 4 {
@@ -1208,345 +1215,225 @@ mod tests {
             "tasks" => (0..6).map(task).collect::<Vec<_>>(), "release" => "a".repeat(40),
         }
     }
-    fn plan(target: i64) -> Json {
-        fleet_plan(&manifest(), "node-a")
-            .unwrap()
-            .with(&obj! { "target" => target })
-    }
-    /// The open tasks, with CHANGES to the full records.
-    fn registry(changes: &[(usize, Json)]) -> Json {
-        let row = |i| obj! { "id" => format!("task-{i}"), "owner" => "", "status" => "pending" };
-        let rows = (0..6).map(|i| {
-            let change = changes.iter().find(|c| c.0 == i).map_or(&NULL, |c| &c.1);
-            (format!("task-{i}"), row(i).with(change))
-        });
-        arr![
-            (0..6).map(row).collect::<Vec<_>>(),
-            Json::Dict(rows.collect())
-        ]
-    }
-    fn receive(plan: &mut Json, state: &str) {
-        if let Some(Json::List(mut rows)) = plan.take("assignments") {
+    /// The page for TARGET workers when the first has the receipt STATE and the full record of task-2 has CHANGE.
+    fn window(target: i64, state: &str, manifest: &Json, change: &str) -> Res<Json> {
+        let mut plan = fleet_plan(&self::manifest(), "node-a")?.with(&obj! { "target" => target });
+        if let (false, Some(Json::List(mut rows))) =
+            (state == "-", plan.get("assignments").cloned())
+        {
             rows[0].put("receipt", obj! { "state" => state });
             plan.put("assignments", rows);
         }
-    }
-    fn ids(page: &Json, key: &str) -> Vec<String> {
-        let rows = page.list(key).iter();
-        rows.map(|row| row.s("task_id").into()).collect()
-    }
-
-    #[test]
-    fn a_plan_and_its_pages_match_the_python() {
-        let whole = fleet_plan(&manifest(), "node-a").unwrap();
-        assert!(sha256(&whole.dumps(false, true)).starts_with("c5832c8331d2c9df"));
-        let page = fleet_window(plan(2), &manifest(), &registry(&[])).unwrap();
-        assert!(sha256(&page.dumps(false, true)).starts_with("696b040dee455db9"));
-        // The harness task goes first while no active worker holds one.
-        assert_eq!(ids(&page, "assignments"), ["task-4", "task-0"]);
-        for (key, value, why) in [
-            ("run_id", arr!["-x"], "fleet_manifest_mismatch"),
-            ("release", arr!["a".repeat(41)], "fleet_manifest_mismatch"),
-            (
-                "head_nodes",
-                arr![arr!["node-a", "node-a"]],
-                "fleet_manifest_mismatch",
-            ),
-            (
-                "head_nodes",
-                arr![arr!["node-b"]],
-                "fleet_manifest_mismatch",
-            ),
-            ("tasks", arr![arr![]], "fleet_manifest_mismatch"),
-            (
-                "tasks",
-                arr![arr![task(0).with(&obj! {"scope" => " "})]],
-                "fleet_task_invalid",
-            ),
-            (
-                "tasks",
-                arr![arr![task(0).with(&obj! {"node" => "z"})]],
-                "fleet_task_invalid",
-            ),
-            (
-                "tasks",
-                arr![arr![task(0).with(&obj! {"node" => true})]],
-                "fleet_task_invalid",
-            ),
-            (
-                "tasks",
-                arr![arr![task(0).with(&obj! {"task" => 3})]],
-                "fleet_task_invalid",
-            ),
-            (
-                "tasks",
-                arr![arr![task(0).with(&obj! {"task" => "x".repeat(16384)})]],
-                "fleet_brief_too_long",
-            ),
-        ] {
-            let Json::List(value) = value else { panic!() };
-            let bad = manifest().with(&obj! { key => value[0] });
-            assert_eq!(code(fleet_plan(&bad, "node-a")), why);
-        }
-    }
-
-    #[test]
-    fn a_window_keeps_capacity_recovery_and_scopes() {
-        let owner = plan(9).list("assignments")[1].s("worker_id").to_owned();
-        let mut lost = plan(9);
-        receive(&mut lost, "exited");
-        let rows = registry(&[(2, obj! { "owner" => owner })]);
-        let page = fleet_window(lost, &manifest(), &rows).unwrap();
-        assert_eq!(ids(&page, "recovery"), ["task-0", "task-2"]);
-        assert_eq!(
-            page.list("recovery")[1].s("blocker"),
-            "claim_without_receipt"
-        );
-        assert_eq!(ids(&page, "assignments"), ["task-4"]);
-
-        let mut busy = plan(9);
-        receive(&mut busy, "cli_started");
-        let seen = obj! { "status" => "done", "verification_evidence" => " seen " };
-        let page = fleet_window(busy.clone(), &manifest(), &registry(&[(2, seen)])).unwrap();
-        assert_eq!(
-            (page.int("active_count"), page.int("verified_count")),
-            (Some(1), Some(1))
-        );
-        assert_eq!(ids(&page, "assignments"), ["task-4", "task-2"]);
-
-        // A full head offers nothing, and work in a scope already taken waits.
-        let full = busy.clone().with(&obj! { "target" => 1 });
-        let page = fleet_window(full, &manifest(), &registry(&[])).unwrap();
-        assert!(ids(&page, "assignments").is_empty());
-        let mut shared = manifest();
-        let tasks = (0..6)
-            .map(|i| task(i).with(&obj! { "scope" => if i == 2 { " PATH/0" } else { "path/0" } }));
-        shared.put("tasks", tasks.collect::<Vec<_>>());
-        let page = fleet_window(busy, &shared, &registry(&[])).unwrap();
-        assert!(ids(&page, "assignments").is_empty());
-        assert_eq!(page.int("eligible_count"), Some(2));
-        // Evidence counts only for finished work, whatever another record holds there.
-        let odd = obj! { "status" => None::<bool>, "verification_evidence" => arr!["x"] };
-        let page = fleet_window(plan(9), &manifest(), &registry(&[(2, odd)])).unwrap();
-        assert_eq!(page.int("verified_count"), Some(0));
-        let odd = obj! { "status" => "done", "verification_evidence" => arr!["x"] };
-        assert!(fleet_window(plan(9), &manifest(), &registry(&[(2, odd)])).is_err());
-        let over = fleet_window(plan(65), &manifest(), &registry(&[]));
-        assert_eq!(code(over), "fleet_target_out_of_range");
+        let row = |i| obj! { "id" => format!("task-{i}"), "owner" => "", "status" => "pending" };
+        let mut full = Json::Dict((0..6).map(|i| (format!("task-{i}"), row(i))).collect());
+        full.put("task-2", row(2).with(&json(change)));
+        fleet_window(
+            plan,
+            manifest,
+            &arr![(0..6).map(row).collect::<Vec<_>>(), full],
+        )
     }
 
     const LANE: &str = r#"{"ctx": {"head_id": "h", "generation": "g", "window": "@1", "session": "s", "socket": "sock", "head_pane": "%1", "visible": true}, "row": {"head_id": "h", "generation": "g", "window": "@1", "session": "s", "socket": "sock", "head_pane": "%1", "worker_id": "w", "launch_id": "l", "state": "cli_started", "task_id": "old", "execution": "headless", "headless_status": "waiting", "mcp_verified": true, "cli_pid": 11, "verified_reviewer_pid": 11, "handoff_capable_pid": 11, "resume_chat": "c"}, "item": {"launch_id": "l", "worker_id": "w", "from_task_id": "old", "task_id": "new", "report_id": "r"}, "task": {"owner": "w", "status": "pending"}, "open": {"id": "new", "owner": "w"}, "head": {"expires": 100}, "worker": {"expires": 100, "parent_agent_id": "h"}, "mail": {"from": "w", "to": "h", "message_id": "r", "created": 10, "status": "received"}}"#;
 
     #[test]
-    fn a_handoff_is_refused_for_the_same_reasons_as_the_python() {
-        let check = |changes: &[(&str, &str)], claim: bool| {
-            let mut lane = json(LANE);
-            for (part, change) in changes {
-                let changed = get(&lane, part).clone().with(&json(change));
-                lane.put(part, changed);
+    fn plans_pages_and_handoffs_match_the_python() {
+        let whole = fleet_plan(&manifest(), "node-a").unwrap();
+        assert!(sha256(&whole.dumps(false, true)).starts_with("c5832c8331d2c9df"));
+        let long = format!(
+            r#"task | {{"task": "{}"}} | fleet_brief_too_long"#,
+            "x".repeat(16384)
+        );
+        let faults = r#"
+            run | {"run_id": "-x"} | fleet_manifest_mismatch
+            run | {"release": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} | fleet_manifest_mismatch
+            run | {"head_nodes": ["node-a", "node-a"]} | fleet_manifest_mismatch
+            run | {"head_nodes": ["node-b"]} | fleet_manifest_mismatch
+            run | {"tasks": []} | fleet_manifest_mismatch
+            task | {"scope": " "} | fleet_task_invalid
+            task | {"node": "z"} | fleet_task_invalid
+            task | {"node": true} | fleet_task_invalid
+            task | {"task": 3} | fleet_task_invalid"#;
+        for [part, change, want] in [table(faults), table(&long)].concat() {
+            let bad = match part {
+                "run" => json(change),
+                _ => obj! { "tasks" => arr![task(0).with(&json(change))] },
+            };
+            let done = fleet_plan(&manifest().with(&bad), "node-a");
+            assert_eq!(code(done), want, "{part} {change:.60}");
+        }
+
+        let page = window(2, "-", &manifest(), "{}").unwrap();
+        assert!(sha256(&page.dumps(false, true)).starts_with("696b040dee455db9"));
+        // Tasks 0, 2 and 4 are this head's; the shared manifest has them all in one scope.
+        let mut shared = manifest();
+        let scope = |i| if i == 2 { " PATH/0" } else { "path/0" };
+        let tasks = (0..6).map(|i| task(i).with(&obj! { "scope" => scope(i) }));
+        shared.put("tasks", tasks.collect::<Vec<_>>());
+        for [name, target, state, change, want] in table(
+            r#"
+            harness task first | 2 | - | {} | {"assignments": ["task-4", "task-0"]}
+            recovery | 9 | exited | {"owner": "OWNER"} | {"recovery": ["task-0", "task-2"], "assignments": ["task-4"]}
+            verified | 9 | cli_started | {"status": "done", "verification_evidence": " seen "} | {"active_count": 1, "verified_count": 1, "assignments": ["task-4", "task-2"]}
+            full head | 1 | cli_started | {} | {"assignments": []}
+            shared scope | 9 | cli_started | {} | {"assignments": [], "eligible_count": 2}
+            evidence of unfinished work | 9 | - | {"status": null, "verification_evidence": ["x"]} | {"verified_count": 0}"#,
+        ) {
+            let change = change.replace("OWNER", whole.list("assignments")[1].s("worker_id"));
+            let run = if name == "shared scope" {
+                &shared
+            } else {
+                &manifest()
+            };
+            let page = window(target.parse().unwrap(), state, run, &change).unwrap();
+            let Json::Dict(want) = json(want) else {
+                panic!("{name}")
+            };
+            for (key, want) in want {
+                let got = match get(&page, &key) {
+                    Json::List(rows) => rows
+                        .iter()
+                        .map(|row| row.s("task_id"))
+                        .collect::<Vec<_>>()
+                        .to_json(),
+                    other => other.clone(),
+                };
+                assert_eq!(got, want, "{name}: {key}");
             }
-            let part = |key| get(&lane, key);
+            if name == "recovery" {
+                let blocker = page.list("recovery")[1].s("blocker");
+                assert_eq!(blocker, "claim_without_receipt");
+            }
+        }
+        let odd = r#"{"status": "done", "verification_evidence": ["x"]}"#;
+        assert!(window(9, "-", &manifest(), odd).is_err());
+        assert_eq!(
+            code(window(65, "-", &manifest(), "{}")),
+            "fleet_target_out_of_range"
+        );
+
+        // A damaged receipt (handoff_at, handoff_message_id) never reads as one without prior work.
+        for [claim, changes, want] in table(
+            r#"
+            held | {} | Ok(true)
+            held | {"item": {"report_id": ""}} | invalid_handoff
+            held | {"item": {"extra": "x"}} | invalid_handoff
+            held | {"row": {"generation": "old"}} | handoff_workspace_changed
+            held | {"ctx": {"visible": false}} | handoff_workspace_changed
+            held | {"row": {"adopted": true}} | adopted_lane_not_dispatchable
+            held | {"head": {"expires": 20}} | handoff_lease_unavailable
+            held | {"worker": {"paused": true}} | handoff_lease_unavailable
+            held | {"worker": {"parent_agent_id": "o"}} | handoff_parent_changed
+            held | {"task": {"status": "done"}} | handoff_claim_unavailable
+            held | {"task": {"owner": null}} | handoff_claim_unavailable
+            held | {"open": {"owner": ""}} | handoff_claim_unavailable
+            held | {"row": {"native_goal": "active"}} | handoff_prior_goal_unresolved
+            held | {"row": {"native_goal": "complete"}} | Ok(true)
+            held | {"row": {"current_task_id": "x"}} | handoff_prior_changed
+            held | {"row": {"headless_status": "running"}} | handoff_worker_not_idle
+            held | {"row": {"handoff_capable_pid": 8}} | handoff_worker_not_idle
+            held | {"mail": {"to": "w", "status": "queued"}} | handoff_mail_pending
+            held | {"mail": {"status": "queued"}} | handoff_report_required
+            held | {"mail": {"message_id": "review-1"}} | handoff_report_required
+            held | {"row": {"handoff_at": 10}} | handoff_report_required
+            held | {"row": {"handoff_at": ""}} | Err(Other("handoff_at is not a number"))
+            held | {"row": {"handoff_message_id": "x"}} | Err(Other("current_task_id is missing"))
+            held | {"row": {"current_task_id": "new", "handoff_digest": "a86556a3b2d9be37ab20c547ce73f7ba2440274cf69a3eccc3ea6c8ea2c3a175"}} | Ok(false)
+            held | {"row": {"current_task_id": "old", "handoff_digest": "d", "handoff_at": 5, "handoff_message_id": "dispatch-9ab1e249061a6272466215349df315b449860fb8ef53"}} | handoff_goal_unverified
+            free | {"task": {"owner": ""}, "open": {"owner": null}} | Ok(true)
+            held | {"task": {"owner": ""}, "open": {"owner": null}} | handoff_claim_unavailable
+            free | {"task": {"owner": ""}, "open": {"owner": 7}} | handoff_claim_unavailable"#,
+        ) {
+            let changes = json(changes);
+            let part = |key| get(&json(LANE), key).clone().with(get(&changes, key));
             let registry = arr![arr![part("open")], obj! { "new" => part("task") }];
             let agents = obj! { "h" => part("head"), "w" => part("worker") };
             let relay = obj! { "agents" => agents, "messages" => arr![part("mail")] };
-            let done = handoff_check(
-                part("row"),
-                part("ctx"),
-                part("item"),
-                &registry,
-                &relay,
-                20.0,
-                claim,
+            let (row, ctx, item) = (part("row"), part("ctx"), part("item"));
+            let done = handoff_check(&row, &ctx, &item, &registry, &relay, 20.0, claim == "free");
+            assert_eq!(
+                code(done.map(|done| done.truthy())),
+                want,
+                "{claim} {changes:?}"
             );
-            done.map_or_else(|error| error.to_string(), |done| done.truthy().to_string())
-        };
-        for (part, change, want) in [
-            ("row", r#"{}"#, "true"),
-            ("item", r#"{"report_id": ""}"#, "invalid_handoff"),
-            ("item", r#"{"extra": "x"}"#, "invalid_handoff"),
-            (
-                "row",
-                r#"{"generation": "old"}"#,
-                "handoff_workspace_changed",
-            ),
-            ("ctx", r#"{"visible": false}"#, "handoff_workspace_changed"),
-            (
-                "row",
-                r#"{"adopted": true}"#,
-                "adopted_lane_not_dispatchable",
-            ),
-            ("head", r#"{"expires": 20}"#, "handoff_lease_unavailable"),
-            ("worker", r#"{"paused": true}"#, "handoff_lease_unavailable"),
-            (
-                "worker",
-                r#"{"parent_agent_id": "o"}"#,
-                "handoff_parent_changed",
-            ),
-            ("task", r#"{"status": "done"}"#, "handoff_claim_unavailable"),
-            ("task", r#"{"owner": null}"#, "handoff_claim_unavailable"),
-            ("open", r#"{"owner": ""}"#, "handoff_claim_unavailable"),
-            (
-                "row",
-                r#"{"native_goal": "active"}"#,
-                "handoff_prior_goal_unresolved",
-            ),
-            ("row", r#"{"native_goal": "complete"}"#, "true"),
-            (
-                "row",
-                r#"{"current_task_id": "x"}"#,
-                "handoff_prior_changed",
-            ),
-            (
-                "row",
-                r#"{"headless_status": "running"}"#,
-                "handoff_worker_not_idle",
-            ),
-            (
-                "row",
-                r#"{"handoff_capable_pid": 8}"#,
-                "handoff_worker_not_idle",
-            ),
-            (
-                "mail",
-                r#"{"to": "w", "status": "queued"}"#,
-                "handoff_mail_pending",
-            ),
-            ("mail", r#"{"status": "queued"}"#, "handoff_report_required"),
-            (
-                "mail",
-                r#"{"message_id": "review-1"}"#,
-                "handoff_report_required",
-            ),
-            ("row", r#"{"handoff_at": 10}"#, "handoff_report_required"),
-            // A damaged receipt never reads as one without prior work.
-            ("row", r#"{"handoff_at": ""}"#, "handoff_at is not a number"),
-            (
-                "row",
-                r#"{"handoff_message_id": "x"}"#,
-                "current_task_id is missing",
-            ),
-            (
-                "row",
-                r#"{"current_task_id": "new", "handoff_digest": "a86556a3b2d9be37ab20c547ce73f7ba2440274cf69a3eccc3ea6c8ea2c3a175"}"#,
-                "false",
-            ),
-            (
-                "row",
-                r#"{"current_task_id": "old", "handoff_digest": "d", "handoff_at": 5, "handoff_message_id": "dispatch-9ab1e249061a6272466215349df315b449860fb8ef53"}"#,
-                "handoff_goal_unverified",
-            ),
-        ] {
-            assert_eq!(check(&[(part, change)], false), want, "{part} {change}");
         }
-        let free = [("task", r#"{"owner": ""}"#), ("open", r#"{"owner": null}"#)];
-        assert_eq!(check(&free, true), "true");
-        assert_eq!(check(&free, false), "handoff_claim_unavailable");
-        let taken = [("task", r#"{"owner": ""}"#), ("open", r#"{"owner": 7}"#)];
-        assert_eq!(check(&taken, true), "handoff_claim_unavailable");
-    }
 
-    #[test]
-    fn a_dispatch_is_bound_and_read_back_exactly() {
+        for [change, agent, inbox, want] in table(
+            r#"
+            {} | {} | [] | null
+            {"paused": 1} | {} | [] | "paused"
+            {"state": "exited"} | {} | [] | "adapter_not_started"
+            {"cli_pid": true} | {} | [] | "adapter_unverified"
+            {"headless_status": "running"} | {} | [] | "running"
+            {"goal_dispatch_protocol": "zz", "goal_dispatch_pid": 11} | {} | [] | "unsupported_goal_protocol"
+            {"native_goal": "goal_dispatch_deferred_blocked"} | {} | [] | "native_goal_blocked"
+            {"headless_status": "x"} | {} | [] | "adapter_not_waiting"
+            {} | {} | [{"status": "queued"}] | "unread_mail"
+            {} | {"expires": 20} | [] | "lease_unavailable""#,
+        ) {
+            let lane = json(LANE);
+            let part = |key, change| get(&lane, key).clone().with(&json(change));
+            let (row, agent) = (part("row", change), part("worker", agent));
+            let got = worker_refill_blocker(&row, &agent, &NULL, &json(inbox), 20.0);
+            assert_eq!(got.dumps(false, true), want, "{change} {agent:?} {inbox}");
+        }
+
+        // A dispatch is bound and read back exactly.
         let row = json(
             r#"{"generation": "g", "head_id": "h", "worker_id": "w", "launch_id": "l", "current_task_id": "new", "handoff_digest": "d", "handoff_at": 10, "cli_pid": 11, "resume_chat": "c"}"#,
         );
         let id = "dispatch-957ec3bacf957ddeb29a886f9e8863f6dc8bc33d6e7d";
         assert_eq!(handoff_message_id(&row).as_str(), Some(id));
-        let old = row.clone().with(&obj! { "handoff_message_id" => "x" });
-        assert_eq!(bind_dispatch_mode(&old), Ok(row.clone()));
+        let bind = |row: &Json, change| bind_dispatch_mode(&row.clone().with(&change));
+        assert_eq!(
+            bind(&row, obj! { "handoff_message_id" => "x" }),
+            Ok(row.clone())
+        );
         let exact = obj! { "goal_dispatch_protocol" => names::GOAL_DISPATCH_PROTOCOL, "goal_dispatch_pid" => 11 };
-        let bound = bind_dispatch_mode(&row.clone().with(&exact)).unwrap();
+        let bound = bind(&row, exact).unwrap();
         assert_eq!(bound.s("handoff_message_id"), id);
-        let other = bound
-            .clone()
-            .with(&obj! { "goal_dispatch_protocol" => "zz" });
-        assert_eq!(
-            code(bind_dispatch_mode(&other)),
-            "handoff_goal_protocol_unsupported"
-        );
-
+        let other = bind(&bound, obj! { "goal_dispatch_protocol" => "zz" });
+        assert_eq!(code(other), "handoff_goal_protocol_unsupported");
         let sent = obj! { "message_id" => id, "from" => "h", "to" => "w", "created" => 10, "status" => "received" };
-        assert!(!handoff_delivery(&row, std::slice::from_ref(&sent)).truthy());
-        let evidence = handoff_delivery(&bound, std::slice::from_ref(&sent));
+        let twice = [sent.clone(), sent];
+        assert!(!handoff_delivery(&row, &twice[..1]).truthy());
+        let evidence = handoff_delivery(&bound, &twice[..1]);
         assert_eq!(evidence.s("state"), "received");
-        assert_eq!(
-            handoff_delivery(&bound, &[sent.clone(), sent]).s("state"),
-            "unconfirmed"
-        );
+        assert_eq!(handoff_delivery(&bound, &twice).s("state"), "unconfirmed");
         assert!(!handoff_goal_verified(&bound, &evidence));
         let goal = obj! { "message_id" => id, "task_id" => "new", "thread_id" => "c", "state" => "verified" };
-        assert!(handoff_goal_verified(
-            &bound.with(&obj! { "goal_dispatch" => goal }),
-            &evidence
-        ));
-    }
+        let bound = bound.with(&obj! { "goal_dispatch" => goal });
+        assert!(handoff_goal_verified(&bound, &evidence));
 
-    #[test]
-    fn only_an_idle_verified_worker_takes_work() {
-        let agent = obj! { "expires" => 100, "parent_agent_id" => "h" };
-        let blocker = |change: &str, agent: &Json, inbox: Json| {
-            let row = get(&json(LANE), "row").clone().with(&json(change));
-            worker_refill_blocker(&row, agent, &NULL, &inbox, 20.0).dumps(false, true)
-        };
-        for (change, want) in [
-            (r#"{}"#, "null"),
-            (r#"{"paused": 1}"#, "\"paused\""),
-            (r#"{"state": "exited"}"#, "\"adapter_not_started\""),
-            (r#"{"cli_pid": true}"#, "\"adapter_unverified\""),
-            (r#"{"headless_status": "running"}"#, "\"running\""),
-            (
-                r#"{"goal_dispatch_protocol": "zz", "goal_dispatch_pid": 11}"#,
-                "\"unsupported_goal_protocol\"",
-            ),
-            (
-                r#"{"native_goal": "goal_dispatch_deferred_blocked"}"#,
-                "\"native_goal_blocked\"",
-            ),
-            (r#"{"headless_status": "x"}"#, "\"adapter_not_waiting\""),
-        ] {
-            assert_eq!(blocker(change, &agent, arr![]), want);
-        }
-        let unread = arr![obj! { "status" => "queued" }];
-        assert_eq!(blocker("{}", &agent, unread), "\"unread_mail\"");
-        let late = agent.clone().with(&obj! { "expires" => 20 });
-        assert_eq!(blocker("{}", &late, arr![]), "\"lease_unavailable\"");
-    }
-
-    #[test]
-    fn overrides_reach_records_by_id_or_number() {
+        // Overrides reach records by id or number.
         let store = "{\"id\": \"a\", \"number\": 1, \"size\": \"L\"}\n\n{\"id\": \"b\", \"number\": 2}\n{\"id\": \"a\", \"number\": 1, \"goal\": \"g\"}\n";
         let doc = "x\n<!-- overrides:begin -->\n- {\"id\": \"task_2\", \"owner\": \"me\"}\nnote\n {\"id\": \"a\", \"size\": \"S\"}\n<!-- overrides:end -->\n{\"id\": \"zz\"}";
         let rows = task_rows(store, doc).unwrap();
         assert_eq!(
-            Json::List(rows.clone()).dumps(false, true),
+            rows.to_json().dumps(false, true),
             r#"[{"id": "a", "number": 1, "goal": "g", "size": "S"}, {"id": "b", "number": 2, "owner": "me"}]"#
         );
         assert_eq!(roadmap_cost(&rows[0]), arr![false, 0, "Z"]);
-        assert_eq!(
-            roadmap_cost(&json(r#"{"goal": " ", "size": "M"}"#)),
-            arr![true, 1, "Z"]
-        );
+        let blank = json(r#"{"goal": " ", "size": "M"}"#);
+        assert_eq!(roadmap_cost(&blank), arr![true, 1, "Z"]);
         assert!(task_rows(store, "no block").is_err());
         assert!(task_rows(store, &doc.replace("task_2", "task_9")).is_err());
     }
 
-    #[test]
-    fn only_a_private_root_document_is_read() {
+    /// Only a private document of root is read. Leaves DIR open to everyone.
+    fn documents(dir: &Path) {
         if uid() != 0 {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tasks.json");
+        let path = dir.join("tasks.json");
         let mode = |path: &Path, bits| {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
         };
         assert!(matches!(fleet_document(&path), Err(Fail::Other(_))));
         assert_eq!(workflow(&NULL, None, &path), Ok(None));
         let reserved = obj! { "request_id" => "fleet-r-1", "worker_id" => "w" };
-        assert_eq!(
-            code(workflow(&NULL, Some(&reserved), &path)),
-            "fleet_manifest_missing"
-        );
+        let missing = workflow(&NULL, Some(&reserved), &path);
+        assert_eq!(code(missing), "fleet_manifest_missing");
         std::fs::write(&path, "{\"a\": 1}").unwrap();
         mode(&path, 0o644);
         let sum = "f9d86028c6e0d64e225186f96acb69338b2c59764df79162107f5c4bb34d1310";
@@ -1558,139 +1445,120 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", &path).unwrap();
         assert!(matches!(fleet_document(&path), Err(Fail::Other(_))));
-        mode(dir.path(), 0o777);
+        mode(dir, 0o777);
         assert_eq!(code(fleet_document(&path)), "fleet_directory_unsafe");
     }
 
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let dir = dir.to_str().unwrap();
-        let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-        let argv = [&["git", "-C", dir], &who[..], args].concat();
-        output(&argv, Duration::from_secs(20))
-            .unwrap()
-            .trim()
-            .into()
-    }
-
-    #[test]
-    fn a_head_may_be_ahead_of_the_release_but_not_beside_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("main");
+    /// A head may be ahead of the release but not beside it, and its registry is the first configured checkout of its
+    /// own repository.
+    fn revisions(home: &Path) {
+        let git = |dir: &Path, args: &str| {
+            let who = "-c user.name=t -c user.email=t@example.invalid";
+            let line = format!("git -C {} {who} {args}", dir.display());
+            let argv: Vec<_> = line.split(' ').collect();
+            let text = output(&argv, Duration::from_secs(20)).unwrap();
+            text.trim().to_owned()
+        };
+        let root = home.canonicalize().unwrap().join("main");
         std::fs::create_dir(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["commit", "--allow-empty", "-qm", "release"]);
-        let release = git(&root, &["rev-parse", "HEAD"]);
+        git(&root, "init -q -b main");
+        git(&root, "commit --allow-empty -qm release");
+        let release = git(&root, "rev-parse HEAD");
         let linked = root.with_file_name("linked");
         git(
             &root,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--detach",
-                linked.to_str().unwrap(),
-            ],
+            &format!("worktree add -q --detach {}", linked.display()),
         );
         let ctx = obj! { "head_worktree" => linked.to_str() };
         assert_eq!(fleet_revision(&ctx, &release), Ok(release.clone()));
-        git(&linked, &["commit", "--allow-empty", "-qm", "ahead"]);
-        assert_eq!(
-            fleet_revision(&ctx, &release),
-            Ok(git(&linked, &["rev-parse", "HEAD"]))
-        );
-        git(&linked, &["checkout", "-q", "--orphan", "other"]);
-        git(&linked, &["commit", "--allow-empty", "-qm", "beside"]);
-        assert_eq!(
-            code(fleet_revision(&ctx, &release)),
-            "fleet_head_revision_or_visibility"
-        );
-        assert_eq!(
-            code(fleet_revision(&ctx, "main")),
-            "fleet_manifest_mismatch"
-        );
+        git(&linked, "commit --allow-empty -qm ahead");
+        let ahead = git(&linked, "rev-parse HEAD");
+        assert_eq!(fleet_revision(&ctx, &release), Ok(ahead));
+        git(&linked, "checkout -q --orphan other");
+        git(&linked, "commit --allow-empty -qm beside");
+        for (release, want) in [
+            (&*release, "fleet_head_revision_or_visibility"),
+            ("main", "fleet_manifest_mismatch"),
+        ] {
+            assert_eq!(code(fleet_revision(&ctx, release)), want, "{release}");
+        }
 
-        // The registry is the first configured checkout of the head's own repository.
-        let bases = |bases: Json| {
+        let mismatch = "fleet_registry_mismatch";
+        for (bases, want) in [
+            (arr!["~/none", "~/main"], &*format!("Ok({root:?})")),
+            (arr!["~/none"], mismatch),
+            (arr![], mismatch),
+            (arr![1], "invalid [mcp.tmux.workspace.worktrees]"),
+            (NULL.clone(), "missing [mcp.tmux.workspace.worktrees]"),
+        ] {
             let trees = obj! { "root" => "~/w", "base_repos" => bases, "base_fallback" => "~/f" };
             let mcp = obj! { "tmux" => obj! { "workspace" => obj! { "worktrees" => trees } } };
-            registry_in(&ctx, &obj! { "mcp" => mcp }, dir.path())
-        };
-        assert_eq!(bases(arr!["~/none", "~/main"]), Ok(root.clone()));
-        assert_eq!(code(bases(arr!["~/none"])), "fleet_registry_mismatch");
-        assert_eq!(code(bases(arr![])), "fleet_registry_mismatch");
-        let invalid = "invalid [mcp.tmux.workspace.worktrees]";
-        assert_eq!(code(bases(arr![1])), invalid);
-        assert_eq!(
-            code(registry_in(&ctx, &obj! {}, dir.path())),
-            "missing [mcp.tmux.workspace.worktrees]"
-        );
+            let config = if bases == NULL {
+                obj! {}
+            } else {
+                obj! { "mcp" => mcp }
+            };
+            assert_eq!(code(registry_in(&ctx, &config, home)), want, "{bases:?}");
+        }
     }
 
-    #[test]
-    fn a_run_belongs_to_one_head_and_wakes_when_stopped() {
+    /// A run belongs to one head, holds its ledger alone and wakes when stopped.
+    fn runs(dir: &Path) {
+        let start = |data: &Json| {
+            let run = Arc::new(Run {
+                data: data.clone(),
+                stopped: Mutex::new(false),
+                stop: Condvar::new(),
+            });
+            lock(&FLEET).run = Some(run.clone());
+            run
+        };
         let ctx = obj! { "head_id" => "h", "generation" => "g" };
-        let run = Arc::new(Run {
-            data: ctx
-                .clone()
-                .with(&obj! { "run_id" => "r", "agent" => "a", "checksum" => "c" }),
-            stopped: Mutex::new(false),
-            stop: Condvar::new(),
-        });
-        assert_eq!(
-            code(fleet_authorized(&ctx, "c", None)),
-            "fleet_explicit_start_required"
-        );
-        lock(&FLEET).run = Some(run.clone());
-        assert_eq!(fleet_authorized(&ctx, "c", Some("a")), Ok(run.data.clone()));
         let old = obj! { "head_id" => "h", "generation" => "old" };
-        for (ctx, sum, agent) in [(&old, "c", "a"), (&ctx, "d", "a"), (&ctx, "c", "b")] {
-            let refused = fleet_authorized(ctx, sum, Some(agent));
-            assert_eq!(code(refused), "fleet_explicit_start_required");
-        }
-        assert_eq!(code(stop_run(&old, &run.data)), "fleet_run_not_owned");
-        let waiter = run.clone();
+        let data = ctx
+            .clone()
+            .with(&obj! { "run_id" => "r", "agent" => "a", "checksum" => "c" });
+        let refused = |ctx: &Json, sum: &str, agent: Option<&str>| {
+            let why = code(fleet_authorized(ctx, sum, agent));
+            assert_eq!(
+                why, "fleet_explicit_start_required",
+                "{ctx:?} {sum} {agent:?}"
+            );
+        };
+        refused(&ctx, "c", None);
+        let run = start(&data);
+        assert_eq!(fleet_authorized(&ctx, "c", Some("a")), Ok(data.clone()));
+        refused(&old, "c", Some("a"));
+        refused(&ctx, "d", Some("a"));
+        refused(&ctx, "c", Some("b"));
+        assert_eq!(code(stop_run(&old, &data)), "fleet_run_not_owned");
         let started = Instant::now();
-        let waiter = std::thread::spawn(move || waiter.wait(Duration::from_secs(30)));
-        let reply = fleet_locked(|| fleet_locked(|| stop_run(&ctx, &run.data))).unwrap();
+        let waiter = std::thread::spawn(move || run.wait(Duration::from_secs(30)));
+        let reply = fleet_locked(|| fleet_locked(|| stop_run(&ctx, &data))).unwrap();
         assert_eq!(reply.s("state"), "stopping");
         assert!(waiter.join().unwrap() && started.elapsed() < Duration::from_secs(10));
-        assert_eq!(
-            code(fleet_authorized(&ctx, "c", None)),
-            "fleet_explicit_start_required"
-        );
+        refused(&ctx, "c", None);
 
-        // Whatever ends the loop, the run and its lock are given up and the reason is kept.
-        let dir = tempfile::tempdir().unwrap();
         let store = Ledger {
-            root: dir.path().into(),
-            capacity: 1,
-        };
-        let run = Arc::new(Run {
-            data: run.data.clone(),
-            stopped: Mutex::new(false),
-            stop: Condvar::new(),
-        });
-        lock(&FLEET).run = Some(run.clone());
-        fleet_refill(run, "t".repeat(32), run_lock(&store).unwrap());
-        let last = std::mem::replace(&mut lock(&FLEET).last, Json::Null);
-        assert_eq!(
-            (last.s("state"), last.s("head_id"), last.s("run_id")),
-            ("blocked", "h", "r")
-        );
-        assert!(lock(&FLEET).run.is_none() && run_lock(&store).is_ok());
-    }
-
-    #[test]
-    fn one_run_holds_a_ledger() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Ledger {
-            root: dir.path().into(),
+            root: dir.into(),
             capacity: 1,
         };
         let held = run_lock(&store).unwrap();
         assert_eq!(held.metadata().unwrap().mode() & 0o777, 0o600);
         assert_eq!(code(run_lock(&store)), "fleet_run_already_active");
         drop(held);
-        assert!(run_lock(&store).is_ok());
+        // Whatever ends the loop, the run and its lock are given up and the reason is kept.
+        fleet_refill(start(&data), "t".repeat(32), run_lock(&store).unwrap());
+        let last = std::mem::replace(&mut lock(&FLEET).last, Json::Null);
+        let last = ["state", "head_id", "run_id"].map(|key| last.s(key).to_owned());
+        assert_eq!(last, ["blocked", "h", "r"]);
+        assert!(lock(&FLEET).run.is_none() && run_lock(&store).is_ok());
+    }
+
+    #[test]
+    fn documents_revisions_and_runs_on_a_live_host() {
+        for scenario in [documents, revisions, runs] {
+            scenario(tempfile::tempdir().unwrap().path());
+        }
     }
 }

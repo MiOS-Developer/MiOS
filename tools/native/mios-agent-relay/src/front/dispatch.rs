@@ -1069,8 +1069,15 @@ mod tests {
     fn code<T: std::fmt::Debug>(done: Res<T>) -> String {
         match done {
             Err(Fail::Blocked(code)) => code,
-            other => panic!("{other:?}"),
+            other => format!("{other:?}"),
         }
+    }
+    /// One row a line, its cells between bars.
+    fn table<const N: usize>(text: &str) -> Vec<[&str; N]> {
+        let lines = text.trim().lines().map(|line| line.trim().split(" | "));
+        lines
+            .map(|line| line.collect::<Vec<_>>().try_into().unwrap())
+            .collect()
     }
     /// A verified idle launch of head h, changed by FIELDS.
     fn launch(fields: &Json) -> Json {
@@ -1083,25 +1090,20 @@ mod tests {
 
     // Every expected text below is the Python launcher's answer to the same input.
     #[test]
-    fn the_board_reads_as_the_launcher_wrote_it() {
+    fn boards_plans_and_repairs_answer_as_the_launcher() {
         let state = parse(
             r#"{"agents":{"h":{"expires":9000000000,"runtime_pid":1,"runtime_start":2},"w0":{"parent_agent_id":"h","expires":9000000000},"w1":{"parent_agent_id":"h","expires":9000000000},"w2":{"parent_agent_id":"h","expires":9000000000},"w3":{"parent_agent_id":"h","expires":9000000000}},"messages":[{"from":"h","to":"w0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","status":"queued","created":11},{"from":"w2","to":"h","message_id":"r1","status":"received","created":20},{"from":"w2","to":"h","message_id":"r2","status":"received","created":20},{"from":"w3","to":"h","message_id":"startup-1","status":"received","created":20}]}"#,
         );
-        let rows: Vec<Json> = [
-            ("w0", "pending", ""),
-            ("w1", "in_progress", ""),
-            ("w2", "completed", ""),
-            ("w3", "in_progress", ""),
-            ("", "pending", ""),
-            ("", "pending", "g"),
-            ("w3", "pending", ""),
+        let rows = [
+            r#"{"id":"T-0","number":0,"owner":"w0","status":"pending","goal":""}"#,
+            r#"{"id":"T-1","number":1,"owner":"w1","status":"in_progress","goal":""}"#,
+            r#"{"id":"T-2","number":2,"owner":"w2","status":"completed","goal":""}"#,
+            r#"{"id":"T-3","number":3,"owner":"w3","status":"in_progress","goal":""}"#,
+            r#"{"id":"T-4","number":4,"owner":"","status":"pending","goal":""}"#,
+            r#"{"id":"T-5","number":5,"owner":"","status":"pending","goal":"g"}"#,
+            r#"{"id":"T-6","number":6,"owner":"w3","status":"pending","goal":""}"#,
         ]
-        .iter()
-        .enumerate()
-        .map(|(n, (owner, status, goal))| {
-            obj! { "id" => format!("T-{n}"), "number" => n, "owner" => owner, "status" => status, "goal" => goal }
-        })
-        .collect();
+        .map(parse);
         let eligible = [5, 4, 6].map(|n: usize| rows[n].clone());
         let launches = [
             r#"{"launch_id":"3333","worker_id":"w3","task_id":"T-3","native_goal":"active"}"#,
@@ -1112,15 +1114,8 @@ mod tests {
         .map(|fields| launch(&parse(fields)));
         let index = claims(&rows).unwrap();
         let show = |view| {
-            board(
-                "h",
-                &state,
-                (&eligible, &index),
-                &launches,
-                &view,
-                "/r/tasks.jsonl",
-            )
-            .unwrap()
+            let tasks = (&eligible[..], &index);
+            board("h", &state, tasks, &launches, &view, "/r/tasks.jsonl").unwrap()
         };
         assert_eq!(
             show(View::Brief).compact(false, true),
@@ -1137,102 +1132,90 @@ mod tests {
             r#"{"registry":"/r/tasks.jsonl","waiting":[{"launch_id":"2222","worker_id":"w2","from_task_id":"T-2","report_id":"r1","acknowledged":true,"waiting_since":20,"dispatch_mode":"legacy","owned":[]}],"available":2,"proposed_refill":[{"worker_id":"w2","launch_id":"2222","from_task_id":"T-2","report_id":"r1","task_id":"T-5"}],"dispatch_attention":[{"worker_id":"w0","task_id":"T-0","message_id":"dispatch-28f0bf154d05cd4f988f02e5275ca478ffe00e809797","state":"queued","goal_state":null}],"candidates":[{"id":"T-5","number":5,"priority":null,"size":null,"title":null,"workstream":null,"goal":"g","epic":null}]}"#
         );
         // A peer that holds no task claims nothing, not even a launch whose task is unknown.
-        let gone =
-            launch(&obj! { "launch_id" => "4444", "worker_id" => "w3", "task_id" => "gone" });
+        let gone = launch(&parse(
+            r#"{"launch_id":"4444","worker_id":"w3","task_id":"gone"}"#,
+        ));
         let idle_peer = View::Recovery(["".to_owned()].into());
         let answer = board("h", &state, (&[], &index), &[gone], &idle_peer, "").unwrap();
         assert_eq!(answer.list("review")[0].s("reason"), "review_claim");
-        let twice = [
-            rows[1].clone(),
-            rows[2].clone().with(&obj! { "number" => 1 }),
-        ];
+        let second = rows[2].clone().with(&obj! { "number" => 1 });
+        let twice = [rows[1].clone(), second];
         assert_eq!(code(claims(&twice)), "ambiguous_task_alias");
-    }
 
-    #[test]
-    fn a_continuation_needs_an_idle_worker_a_live_claim_and_a_fresh_id() {
+        // A continuation needs an idle worker, a live claim and a fresh id.
         let state = parse(
             r#"{"agents":{"w3":{"parent_agent_id":"h","expires":9000000000}},"messages":[{"from":"w3","to":"h","message_id":"old"}]}"#,
         );
-        let row = launch(&obj! { "launch_id" => "3333", "worker_id" => "w3", "task_id" => "T-3" });
-        let claim = obj! { "owner" => "w3", "status" => "in_progress" };
-        let item = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "id" => "new" };
-        assert_eq!(check_continuation(&row, &state, &claim, &item), Ok(()));
-        for (key, value, refusal) in [
-            ("headless_status", "running", "running"),
-            ("native_goal", "blocked", "native_goal_blocked"),
-            ("native_goal", "complete", "review_completed_goal"),
-            ("checkout_status", "operation", "checkout_review"),
-            ("handoff_message_id", "x", "verify_handoff_first"),
-            ("current_task_id", "T-4", "claim_changed"),
-        ] {
-            let row = row.clone().with(&obj! { key => value });
-            assert_eq!(
-                code(check_continuation(&row, &state, &claim, &item)),
-                refusal
-            );
+        let row = launch(&parse(
+            r#"{"launch_id":"3333","worker_id":"w3","task_id":"T-3"}"#,
+        ));
+        for [change, owner, id, want] in table(
+            r#"
+            {} | w3 | new | Ok(())
+            {"headless_status":"running"} | w3 | new | running
+            {"native_goal":"blocked"} | w3 | new | native_goal_blocked
+            {"native_goal":"complete"} | w3 | new | review_completed_goal
+            {"checkout_status":"operation"} | w3 | new | checkout_review
+            {"handoff_message_id":"x"} | w3 | new | verify_handoff_first
+            {"current_task_id":"T-4"} | w3 | new | claim_changed
+            {} | w1 | new | claim_changed
+            {} | w3 | old | existing_receipt"#,
+        ) {
+            let row = row.clone().with(&parse(change));
+            let claim = obj! { "owner" => owner, "status" => "in_progress" };
+            let item = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "id" => id };
+            let done = check_continuation(&row, &state, &claim, &item);
+            assert_eq!(code(done), want, "{change} {owner} {id}");
         }
-        let foreign = obj! { "owner" => "w1", "status" => "in_progress" };
-        assert_eq!(
-            code(check_continuation(&row, &state, &foreign, &item)),
-            "claim_changed"
-        );
-        let old = item.with(&obj! { "id" => "old" });
-        assert_eq!(
-            code(check_continuation(&row, &state, &claim, &old)),
-            "existing_receipt"
-        );
-    }
 
-    #[test]
-    fn plans_and_confirmations_are_checked_once() {
-        let item = obj! { "worker" => "w", "task" => "t", "objective" => "Go", "id" => "m" };
-        let job = |action, objective| {
-            item.clone()
-                .with(&obj! { "action" => action, "objective" => objective })
-        };
-        assert!(check_plan(Some(&arr![item])).is_ok());
-        assert_eq!(
-            code(check_plan(Some(&arr![item, item]))),
-            "invalid_plan_item"
-        );
-        assert_eq!(code(check_plan(None)), "invalid_plan");
-        assert!(check_jobs(Some(&arr![job("launch", "Go")])).is_ok());
-        assert_eq!(code(check_jobs(Some(&arr![item]))), "invalid_plan_item");
-        assert_eq!(
-            code(check_jobs(Some(&arr![job("answer", " /goal x")]))),
-            "invalid_plan_item"
-        );
         // Python's strip() counts the separator controls as blank.
-        for hidden in ["\u{1c}/goal x", " \u{1f}"] {
-            assert_eq!(
-                code(check_jobs(Some(&arr![job("answer", hidden)]))),
-                "invalid_plan_item"
-            );
+        for [kind, changes, want] in table(
+            r#"
+            plan | [{}] | Ok(())
+            plan | [{},{}] | invalid_plan_item
+            jobs | [{"action":"launch"}] | Ok(())
+            jobs | [{}] | invalid_plan_item
+            jobs | [{"action":"answer","objective":" /goal x"}] | invalid_plan_item
+            jobs | [{"action":"answer","objective":"\u001c/goal x"}] | invalid_plan_item
+            jobs | [{"action":"answer","objective":" \u001f"}] | invalid_plan_item
+            jobs | [{"action":"stop"}] | invalid_plan_item"#,
+        ) {
+            let item = parse(r#"{"worker":"w","task":"t","objective":"Go","id":"m"}"#);
+            let list = parse(changes);
+            let list = items(&list).iter().map(|change| item.clone().with(change));
+            let list = Json::List(list.collect());
+            let done = match kind {
+                "plan" => check_plan(Some(&list)).map(|_| ()),
+                _ => check_jobs(Some(&list)).map(|_| ()),
+            };
+            assert_eq!(code(done), want, "{kind} {changes}");
         }
-        assert_eq!(
-            code(check_jobs(Some(&arr![job("stop", "Go")]))),
-            "invalid_plan_item"
-        );
+        assert_eq!(code(check_plan(None)), "invalid_plan");
 
         let head = |id: &str| -> HeadKey { (id.into(), "g".into(), "s".into(), "%1".into()) };
-        let pending = |confirm: &str| Pending {
-            confirm: confirm.into(),
+        let pending = Pending {
+            confirm: "yes".into(),
             made: Instant::now(),
             revision: "r".into(),
             jobs: vec![],
         };
-        let mut runs = BTreeMap::from([(head("h"), pending("yes"))]);
-        assert!(take_confirmed(&mut runs, &head("h"), "no").is_err());
-        assert!(take_confirmed(&mut runs, &head("other"), "yes").is_err());
-        assert!(take_confirmed(&mut runs, &head("h"), "yes").is_ok());
-        assert!(take_confirmed(&mut runs, &head("h"), "yes").is_err());
+        let mut runs = BTreeMap::from([(head("h"), pending)]);
+        for (n, (id, confirm, ok)) in [
+            ("h", "no", false),
+            ("other", "yes", false),
+            ("h", "yes", true),
+            ("h", "yes", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let taken = take_confirmed(&mut runs, &head(id), confirm);
+            assert_eq!(taken.is_ok(), ok, "{n}: {id} {confirm}");
+        }
         assert_eq!(outcome(blocked("claim_changed")), "claim_changed".to_json());
         assert_eq!(outcome(fail("broken pipe")), "check_receipt".to_json());
-    }
 
-    #[test]
-    fn a_wrong_goal_token_is_previewed_then_bound() {
+        // A wrong goal token is previewed, then bound.
         let row = launch(&parse(DISPATCHED))
             .with(&obj! { "native_goal" => "worker_goal_dispatch_invalid" });
         let old = row.s("handoff_message_id");
@@ -1268,6 +1251,32 @@ mod tests {
             code(repair_proposal(&row, &[right], old)),
             "repair_requires_wrong_task_token"
         );
+
+        // List bounds are refused, not defaulted.
+        for [args, want] in table(
+            r#"
+            {} | Ok((true, 25))
+            {"online_only":"false","limit":"100"} | Ok((false, 100))
+            {"limit":"0"} | invalid_list_limit
+            {"limit":"101"} | invalid_list_limit
+            {"limit":"1000"} | invalid_list_limit
+            {"limit":""} | invalid_list_limit
+            {"limit":" 5"} | invalid_list_limit
+            {"limit":"007"} | invalid_list_limit
+            {"limit":5} | invalid_list_limit
+            {"limit":null} | invalid_list_limit
+            {"online_only":true} | invalid_list_online_only"#,
+        ) {
+            assert_eq!(code(list_bounds(&parse(args))), want, "{args}");
+        }
+        let rows = [(true, 0), (false, 0), (false, 2)].map(
+            |(online, pending)| obj! { "agent_id" => "a", "online" => online, "pending" => pending, "label" => "x" },
+        );
+        assert_eq!(
+            list_page(&rows, Some((true, 1))).compact(false, true),
+            r#"{"agents":[{"agent_id":"a","online":true,"pending":0}],"registered":3,"offline_hidden":1,"returned":1,"truncated":true}"#
+        );
+        assert!(!list_page(&rows, None).has("returned"));
     }
 
     struct Server(String);
@@ -1300,11 +1309,8 @@ mod tests {
         );
         let save = |state: &Json, start: u64| {
             let head = obj! { "expires" => 9_000_000_000_i64, "runtime_pid" => own, "runtime_start" => start };
-            let agents = state
-                .get("agents")
-                .unwrap()
-                .clone()
-                .with(&obj! { "h" => head });
+            let agents = state.get("agents").unwrap().clone();
+            let agents = agents.with(&obj! { "h" => head });
             let state = state.clone().with(&obj! { "agents" => agents });
             let path = place.path().join("state.json");
             std::fs::write(path, state.compact(false, true)).unwrap();
@@ -1350,37 +1356,5 @@ mod tests {
         state.put("messages", Json::Null);
         save(&state, start(own));
         assert!(matches!(bind("w", false, true), Err(Fail::Other(_))));
-    }
-
-    #[test]
-    fn list_bounds_are_refused_not_defaulted() {
-        assert_eq!(list_bounds(&obj! {}), Ok((true, 25)));
-        assert_eq!(
-            list_bounds(&obj! { "online_only" => "false", "limit" => "100" }),
-            Ok((false, 100))
-        );
-        for bad in [
-            arr!["0", "101", "1000", "", " 5", "007", 5],
-            arr![None::<i64>],
-        ] {
-            for limit in items(&bad) {
-                assert_eq!(
-                    code(list_bounds(&obj! { "limit" => limit })),
-                    "invalid_list_limit"
-                );
-            }
-        }
-        assert_eq!(
-            code(list_bounds(&obj! { "online_only" => true })),
-            "invalid_list_online_only"
-        );
-        let rows = [(true, 0), (false, 0), (false, 2)].map(
-            |(online, pending)| obj! { "agent_id" => "a", "online" => online, "pending" => pending, "label" => "x" },
-        );
-        assert_eq!(
-            list_page(&rows, Some((true, 1))).compact(false, true),
-            r#"{"agents":[{"agent_id":"a","online":true,"pending":0}],"registered":3,"offline_hidden":1,"returned":1,"truncated":true}"#
-        );
-        assert!(!list_page(&rows, None).has("returned"));
     }
 }
