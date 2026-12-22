@@ -36,7 +36,7 @@ const COMMANDS: [(&str, &[&str], &[&str]); 6] = [
     ),
 ];
 
-type Files = BTreeMap<String, Vec<u8>>;
+pub(super) type Files = BTreeMap<String, Vec<u8>>;
 type Versions = BTreeMap<String, String>;
 type Options = BTreeMap<String, String>;
 
@@ -944,10 +944,10 @@ fn check_import(project: &Path, engine: Option<&String>) -> Outcome<()> {
 }
 
 /// Width, height and 8-bit RGBA pixels.
-type Image = (usize, usize, Vec<u8>);
+pub(super) type Image = (usize, usize, Vec<u8>);
 
 /// The branding icon set as {file name: bytes}.
-fn icons(source: &Path) -> Outcome<Files> {
+pub(super) fn icons(source: &Path) -> Outcome<Files> {
     if !source.is_file() {
         return Err(format!(
             "[desktop.portal.gecko].icon_source {} does not exist",
@@ -985,7 +985,7 @@ fn icons(source: &Path) -> Outcome<Files> {
 }
 
 /// Lanczos over premultiplied alpha, in the fixed-point steps the committed icons were always made with.
-fn resize(image: &Image, width: usize, height: usize) -> Image {
+pub(super) fn resize(image: &Image, width: usize, height: usize) -> Image {
     let (w, h, pixels) = image;
     if (*w, *h) == (width, height) {
         return image.clone();
@@ -1090,7 +1090,7 @@ fn gzip(option: &str, data: &[u8]) -> Outcome<support::Finished> {
 }
 
 /// An 8-bit RGB or RGBA PNG without interlacing.
-fn decode(png: &[u8]) -> Outcome<Image> {
+pub(super) fn decode(png: &[u8]) -> Outcome<Image> {
     let mut rest = png
         .strip_prefix(b"\x89PNG\r\n\x1a\n")
         .ok_or("not a PNG image")?;
@@ -1143,7 +1143,7 @@ fn decode(png: &[u8]) -> Outcome<Image> {
     Ok((width, height, pixels))
 }
 
-fn encode((width, height, pixels): &Image) -> Outcome<Vec<u8>> {
+pub(super) fn encode((width, height, pixels): &Image) -> Outcome<Vec<u8>> {
     // Unfiltered rows: a flat mark packs smaller without PNG's row prediction.
     let raw: Vec<u8> = pixels
         .chunks_exact(width * 4)
