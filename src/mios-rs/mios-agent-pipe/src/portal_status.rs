@@ -89,6 +89,15 @@ impl Part for Ssot {
     }
 }
 
+/// The view's script as it was when the server started, so it always fits the answers this server gives.
+pub struct Script(String);
+
+impl Part for Script {
+    fn build(app: &App) -> Self {
+        Script(String::from_utf8_lossy(&read_portal_asset(app, "status.js")).into_owned())
+    }
+}
+
 /// The last answer and what it cost to read. One aggregate is built at a time; the rest wait for it.
 struct Board {
     /// The one user trusted to write spec.json: its writer runs as root.
@@ -1279,10 +1288,7 @@ async fn portal_status_js(app: axum::extract::State<Arc<App>>, request: Parts) -
     if !portal_authed(&app, &request) {
         return refused();
     }
-    let script = off_loop(&app, |app| {
-        let script = read_portal_asset(app, "status.js");
-        status_js(&String::from_utf8_lossy(&script), poll_s(app))
-    });
+    let script = off_loop(&app, |app| status_js(&app.part::<Script>().0, poll_s(app)));
     let headers = [
         (CONTENT_TYPE, "application/javascript"),
         (CACHE_CONTROL, "no-cache"),

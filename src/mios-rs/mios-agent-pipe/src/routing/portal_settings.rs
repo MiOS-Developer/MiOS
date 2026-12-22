@@ -90,11 +90,11 @@ fn own_values(
         let at = [path, &[key.as_str()]].concat();
         let base = base.and_then(|table| table.as_object()?.get(key));
         let below = below.and_then(|table| table.as_object()?.get(key));
-        match value {
-            Value::Object(table) if !table.is_empty() || base.is_none() => {
+        match (config::as_table(value), value) {
+            (Some(table), _) if !table.is_empty() || base.is_none() => {
                 out.extend(own_values(table, merged, base, below, &at));
             }
-            value if base != Some(value) => {
+            (_, value) if base != Some(value) => {
                 let below = base.and(below).map(config::toml_inline);
                 out.push(json!({"path": at, "below": below}));
             }

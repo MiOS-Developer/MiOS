@@ -262,7 +262,7 @@ fn rgb(color: &str) -> [u8; 3] {
 }
 
 /// A file of /usr/share/mios/portal; empty when it cannot be read.
-pub fn read_portal_asset(_app: &Arc<App>, name: &str) -> Vec<u8> {
+pub fn read_portal_asset(_app: &App, name: &str) -> Vec<u8> {
     std::fs::read(Path::new("/usr/share/mios/portal").join(name)).unwrap_or_default()
 }
 

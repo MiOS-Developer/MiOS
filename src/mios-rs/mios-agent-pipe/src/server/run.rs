@@ -78,6 +78,8 @@ use wire::{Io, Stream, Wire};
 
 /// The longest request head.
 const HEAD_BYTES: usize = 16 * 1024;
+/// The stack of each thread, as large as the main one's usual limit. Only what is used takes memory.
+const THREAD_STACK: usize = 8 << 20;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -110,6 +112,8 @@ fn process() -> Result<i32, String> {
     prepare(&app)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // Parsers descend once per nested bracket; an overflow here would end the whole server.
+        .thread_stack_size(THREAD_STACK)
         .build()
         .map_err(|e| format!("cannot start: {e}"))?;
     let served = runtime.block_on(run(&app, inherited.listeners, person));
@@ -137,6 +141,7 @@ fn prepare(app: &Arc<App>) -> Result<(), String> {
     app.part::<AgentCatalog>();
     app.part::<AllowlistHosts>();
     app.part::<PortalServices>();
+    app.part::<portal_status::Script>();
     Ok(())
 }
 
