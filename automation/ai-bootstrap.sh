@@ -27,10 +27,10 @@ else
     echo "[ai-bootstrap] WARN: tools/sync-wiki.py not found"
 fi
 
-if [[ -f "usr/libexec/mios/mios-manual" ]]; then
+if [[ -L "usr/libexec/mios/mios-manual" ]]; then
     echo "[ai-bootstrap] Generating manual audit index"
     [[ -f "tools/dev/journal-sync.py" ]] && { python3 tools/dev/journal-sync.py || true; }
-    python3 usr/libexec/mios/mios-manual audit --json > usr/share/mios/reference/audit-index.json || echo "[ai-bootstrap] WARN: manual audit index generation failed"
+    bash tools/lib/miosd.sh mios-manual audit --json > usr/share/mios/reference/audit-index.json || echo "[ai-bootstrap] WARN: manual audit index generation failed"
 fi
 
 if [[ -d "agents/research" ]]; then

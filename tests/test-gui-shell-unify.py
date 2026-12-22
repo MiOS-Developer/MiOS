@@ -474,16 +474,12 @@ def contract_defect2_virtual_keyboard_osk(ref: str = None) -> list[str]:
         if "oskShown" not in de:
             problems.append("DockExpanded.qml does not bind VirtualKeyboard visibility to oskShown")
 
-    # Sidebar.qml: must pass safe numeric arguments to mios-gen dock osk and issue D-Bus SetVisible
+    # Sidebar.qml: the dock's keyboard is the glass VirtualKeyboard; the Stevia keyboard is no longer started.
     sb = read(f"{QS}/Sidebar.qml", ref)
     if not sb:
         problems.append("Sidebar.qml missing")
-    else:
-        if 'command: [DockConfig.backend, "dock", "osk"' in sb:
-            if '"--bottom"' not in sb or '"--width"' not in sb or '"--height"' not in sb:
-                problems.append("Sidebar.qml passes invalid or missing arguments to mios-gen dock osk")
-        if "sm.puri.OSK0" not in sb:
-            problems.append("Sidebar.qml does not interface with sm.puri.OSK0 D-Bus service for stevia unfolding")
+    elif 'command: [DockConfig.backend, "dock", "osk"' in sb or "sm.puri.OSK0" in sb:
+        problems.append("Sidebar.qml still starts the Stevia keyboard next to the glass keyboard")
 
     return problems
 

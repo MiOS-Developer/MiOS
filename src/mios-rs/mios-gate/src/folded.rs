@@ -3,6 +3,7 @@
 use mios_resolver::folded::Program;
 use std::process::Termination;
 
+#[allow(clippy::unit_arg)] // some of them return nothing
 pub const PROGRAMS: &[Program] = &[
     ("mios-aiplane-lint", || mios_aiplane_lint::main().report()),
     ("mios-ascii-sweep", || mios_ascii_sweep::main().report()),
@@ -14,6 +15,7 @@ pub const PROGRAMS: &[Program] = &[
     ("mios-ssot-lint", || mios_ssot_lint::main().report()),
     ("mios-template-conform", || mios_template_conform::main().report()),
     ("mios-toolchain-pin", || mios_toolchain_pin::main().report()),
+    #[cfg(target_os = "linux")]
     ("mios-unit-sandbox-lint", || mios_unit_sandbox_lint::main().report()),
     ("mios-version-check", || mios_version_check::main().report()),
 ];
@@ -29,6 +31,9 @@ mod tests {
             .iter()
             .filter_map(toml::Value::as_str)
             .collect();
+        if cfg!(windows) {
+            declared.retain(|name| *name != "mios-unit-sandbox-lint");
+        }
         declared.sort_unstable();
         let answered: Vec<&str> = super::PROGRAMS.iter().map(|(name, _)| *name).collect();
         assert_eq!(answered, declared);

@@ -215,7 +215,7 @@ start_mios_mcp_gateway() {
         tailscale "${ts_args[@]}" serve --bg "$mcp_port" >/dev/null 2>&1 || true
     fi
     if [[ -x /usr/libexec/mios/mios-a2a-discover ]]; then
-        MIOS_A2A_TAILNET_DISCOVER=1 "$mcp_py" /usr/libexec/mios/mios-a2a-discover >/dev/null 2>&1 || true
+        MIOS_A2A_TAILNET_DISCOVER=1 /usr/libexec/mios/mios-a2a-discover >/dev/null 2>&1 || true
     fi
 }
 
