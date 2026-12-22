@@ -354,56 +354,46 @@ def su_main() -> int:
           "non-addressable" % (len(keys), len(covered & keys), len(reg)))
     return 0
 
-"""Fail if the daemon governor has a hole: an ungated loop, a dead knob, or a drifted fallback."""
+"""Fail if the daemon governor has a dead knob or a drifted fallback.
+
+That every autonomous task obeys host pressure is tested in the daemon itself.
+"""
 import os
 import re
-import subprocess
 import sys
 import tomllib
 
 dg_ROOT = os.environ.get("MIOS_ROOT", ".")
-dg_DAEMON = os.path.join(dg_ROOT, "usr/libexec/mios/mios-daemon")
 dg_SSOT = os.path.join(dg_ROOT, "usr/share/mios/mios.toml")
 dg_CHAT = os.path.join(dg_ROOT, "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py")
 
-# Loops that serve interactive requests rather than initiating autonomous work;
-# gating these would throttle a human, which is the opposite of the intent.
-dg_EXEMPT_LOOPS = {"daemon_agent_server_loop"}
 # Knobs consumed outside the daemon (agent-pipe owns the budget plane).
 dg_ELSEWHERE = {"conversation_token_ceil", "autonomous_token_ceil",
              "autonomous_max_inflight", "window_s"}
 
-def dg_loops_missing_pressure_gate(src: str) -> list:
-    lines = src.split("\n")
-    starts = [(i, m.group(1)) for i, l in enumerate(lines)
-              if (m := re.match(r"^def (\w+_loop)\(", l))]
-    missing = []
-    for idx, (i, name) in enumerate(starts):
-        end = starts[idx + 1][0] if idx + 1 < len(starts) else len(lines)
-        if name in dg_EXEMPT_LOOPS:
-            continue
-        if "_pressure_should_skip" not in "\n".join(lines[i:end]):
-            missing.append(name)
-    return missing
-
 def dg__consumer_sources(root: str) -> list:
-    """Code that may consume a knob: no test_* files, no comment lines -- a knob
+    """Code that may consume a knob: no tests, no comment lines -- a knob
     merely NAMED in a docstring or an AI-hint is not a consumer."""
     out = []
-    for base in ("usr/libexec/mios", "usr/lib/mios"):
+    for base in ("usr/libexec/mios", "usr/lib/mios", "src/mios-rs/mios-runtime/src"):
         for dirpath, _, names in os.walk(os.path.join(root, base)):
             if "__pycache__" in dirpath:
                 continue
             for n in names:
-                if n.startswith("test_") or not (n.endswith(".py") or n.startswith("mios-")):
+                path = os.path.join(dirpath, n)
+                # A link starts a compiled tool, whose source is scanned instead.
+                if n.startswith("test_") or os.path.islink(path) \
+                        or not (n.endswith((".py", ".rs")) or n.startswith("mios-")):
                     continue
                 try:
-                    text = open(os.path.join(dirpath, n), encoding="utf-8",
-                                errors="replace").read()
+                    text = open(path, encoding="utf-8", errors="replace").read()
                 except OSError:
                     continue
+                comment = "#"
+                if n.endswith(".rs"):
+                    text, comment = text.split("\n#[cfg(test)]\nmod ")[0], "//"
                 code = "\n".join(l for l in text.split("\n")
-                                 if not l.lstrip().startswith("#"))
+                                 if not l.lstrip().startswith(comment))
                 out.append(code)
     return out
 
@@ -429,13 +419,10 @@ def dg_drifted_fallbacks(ssot: dict) -> list:
     return out
 
 def dg_main() -> int:
-    src = open(dg_DAEMON, encoding="utf-8").read()
     data = tomllib.load(open(dg_SSOT, "rb"))
     daemon_keys = [k for k, v in data.get("daemon", {}).items() if not isinstance(v, dict)]
     budget_keys = [k for k, v in data.get("budget", {}).items() if not isinstance(v, dict)]
     bad = []
-    bad += [f"autonomous loop without the host-pressure gate: {n}"
-            for n in dg_loops_missing_pressure_gate(src)]
     bad += [f"SSOT knob declared but never consumed: [daemon].{k}"
             for k in dg_dead_knobs(dg_ROOT, daemon_keys)]
     bad += [f"agent-pipe budget fallback drifted from the SSOT -- {d}"
@@ -443,9 +430,8 @@ def dg_main() -> int:
     if bad:
         print("\n".join(bad), file=sys.stderr)
         return 1
-    total = len(re.findall(r"^def \w+_loop\(", src, re.M))
-    print(f"daemon governor complete ({total - len(dg_EXEMPT_LOOPS)} autonomous loops gated, "
-          f"{len(daemon_keys)} [daemon] + {len(budget_keys)} [budget] knobs consumed)")
+    print(f"daemon governor complete ({len(daemon_keys)} [daemon] + "
+          f"{len(budget_keys)} [budget] knobs consumed)")
     return 0
 
 """Gate: no firstboot script aborts on an egress failure (Law 12).
