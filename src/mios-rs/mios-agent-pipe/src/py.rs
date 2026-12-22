@@ -68,7 +68,7 @@ fn printable(c: char) -> bool {
 
 /// A number's text without the underscores Python allows between two digits; None where one stands elsewhere.
 fn digits(text: &str) -> Option<String> {
-    let text = text.trim();
+    let text = strip(text);
     let bytes = text.as_bytes();
     let digit = |at: Option<usize>| {
         at.and_then(|at| bytes.get(at))
@@ -130,6 +130,47 @@ pub fn int(value: &Value) -> Option<i64> {
     }
 }
 
+/// `int(value)` as a JSON number: beyond the integers JSON values hold here it is the nearest float, never a capped number.
+pub fn integer(value: &Value) -> Option<Value> {
+    // 2 to the power 64
+    const PAST_U64: f64 = 18446744073709551616.0;
+    let whole = |f: f64| {
+        if (0.0..PAST_U64).contains(&f) {
+            Value::from(f as u64)
+        } else if f == (f as i64) as f64 {
+            Value::from(f as i64)
+        } else {
+            Value::from(f)
+        }
+    };
+    match value {
+        Value::Bool(b) => Some(i64::from(*b).into()),
+        Value::Number(n) if !n.is_f64() => Some(value.clone()),
+        Value::Number(n) => n
+            .as_f64()
+            .filter(|f| f.is_finite())
+            .map(|f| whole(f.trunc())),
+        Value::String(text) => {
+            let text = digits(text)?;
+            let number = text.strip_prefix(['+', '-']).unwrap_or(&text);
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let small = text.parse::<i64>().map(Value::from);
+            small
+                .or_else(|_| text.parse::<u64>().map(Value::from))
+                .ok()
+                .or_else(|| {
+                    text.parse()
+                        .ok()
+                        .filter(|f: &f64| f.is_finite())
+                        .map(Value::from)
+                })
+        }
+        _ => None,
+    }
+}
+
 /// `float(value)`, or None where Python raises.
 pub fn float(value: &Value) -> Option<f64> {
     match value {
@@ -158,6 +199,11 @@ pub fn tail(text: &str, n: usize) -> &str {
 /// `len(text)`
 pub fn len(text: &str) -> usize {
     text.chars().count()
+}
+
+/// `text.strip()`: Python also takes the separators U+001C to U+001F for white space.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 
 /// `" ".join(text.split())`
@@ -383,6 +429,35 @@ mod tests {
             (int(&json!(" 7 ")), int(&json!(2.9)), int(&json!("2.9"))),
             (Some(7), Some(2), None)
         );
+        for (given, number) in [
+            (json!(1e19), json!(10000000000000000000u64)),
+            (json!(-1e19), json!(-1e19)),
+            (json!(1e25), json!(1e25)),
+            (json!(-2.9), json!(-2)),
+            (json!(-0.5), json!(0)),
+            (json!(u64::MAX), json!(u64::MAX)),
+            (json!("18446744073709551615"), json!(u64::MAX)),
+            (json!("+18446744073709551615"), json!(u64::MAX)),
+            (json!("-9223372036854775808"), json!(i64::MIN)),
+            (
+                json!("123456789012345678901234567890"),
+                json!(123456789012345678901234567890f64),
+            ),
+            (json!(" \u{1c}1_000\u{1f}"), json!(1000)),
+        ] {
+            assert_eq!(integer(&given), Some(number), "{given}");
+        }
+        for given in [
+            json!("1.5"),
+            json!("1e3"),
+            json!("-"),
+            json!(""),
+            json!(null),
+            json!([]),
+        ] {
+            assert_eq!(integer(&given), None, "{given}");
+        }
+        assert_eq!(strip("\u{1c} \u{85}a\u{1d}b\u{a0}\u{1f}"), "a\u{1d}b");
         assert_eq!(
             repr_str("a\u{a0}\u{200b}\u{e000}\u{e0001} é\u{7f}"),
             r"'a\xa0\u200b\ue000\U000e0001 é\x7f'"

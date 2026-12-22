@@ -77,6 +77,8 @@ use wire::{Io, Stream, Wire};
 
 /// The longest request head.
 const HEAD_BYTES: usize = 16 * 1024;
+/// As many headers as such a head can hold: only its size is limited, and the shortest header takes four bytes.
+const HEADERS: usize = HEAD_BYTES / 4;
 /// How long an open connection may wait for its next whole request head.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
@@ -766,6 +768,7 @@ async fn connection(stream: Stream, mut scope: Scope, serving: Arc<Serving>) {
             .timer(hyper_util::rt::TokioTimer::new())
             .header_read_timeout(KEEP_ALIVE)
             .max_header_size(HEAD_BYTES)
+            .max_headers(HEADERS)
             .serve_connection(hyper_util::rt::TokioIo::new(io), service)
             .with_upgrades());
         let mut stopping = false;
@@ -808,11 +811,22 @@ async fn answer(
     if hosts.next().is_none() && request.version() == Version::HTTP_11 || hosts.next().is_some() {
         return refused("Invalid HTTP request received.");
     }
+    let (path, query) = (request.uri().path(), request.uri().query());
+    if !path.is_ascii() || !query.unwrap_or_default().is_ascii() {
+        return refused("Invalid HTTP request received.");
+    }
     let websocket = is_websocket(request.headers());
     if websocket && !is_handshake(&request) {
         return refused("Failed to open a WebSocket connection.");
     }
     let mut request = request.map(Body::new);
+    // Only a proxy is asked for a whole address: here it is the name of a path that no route has.
+    if request.uri().authority().is_some() {
+        let Ok(path) = format!("/{}", request.uri()).parse() else {
+            return refused("Invalid HTTP request received.");
+        };
+        *request.uri_mut() = path;
+    }
     if websocket {
         scope.scheme = "ws".into();
     }
@@ -833,12 +847,18 @@ async fn answer(
             .flatten()
             .and_then(Result::ok)
     };
-    let Some(Ok(response)) = answered else {
+    let Some(Ok(mut response)) = answered else {
         crate::error!("a request handler failed");
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         wire.upgraded();
+    } else if websocket {
+        let headers = response.headers_mut();
+        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        headers
+            .entry(header::CONTENT_TYPE)
+            .or_insert(HeaderValue::from_static("text/plain"));
     }
     response
 }
@@ -1494,6 +1514,18 @@ mod tests {
             .await;
             assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         }
+        // A refusal of the request line reaches no handler; a whole address names no route.
+        for (target, status) in [("/who?a=\u{e9}", 400), ("http://x/who", 404)] {
+            let answer = exchange(tcp().await.unwrap(), &ask(target)).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{answer}");
+        }
+        let many = format!(
+            "GET /who HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{}\r\n",
+            "a:\r\n".repeat(HEADERS - 20)
+        );
+        assert!(exchange(tcp().await.unwrap(), &many)
+            .await
+            .starts_with("HTTP/1.1 200 "));
         let long = format!(
             "GET /who HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
             "x".repeat(HEAD_BYTES)
