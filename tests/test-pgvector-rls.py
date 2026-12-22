@@ -41,7 +41,7 @@ class MockPgVectorRLSKernel:
     """Simulates PostgreSQL 16 + pgvector engine enforcing:
     1. Transaction-scoped SET LOCAL mios.owner_user = %(principal)s (set_config GUC).
     2. Row-Level Security (RLS) policy:
-       USING (NULLIF(current_setting('mios.owner_user', true), '') IS NULL OR owner_user IS NULL OR owner_user = current_setting('mios.owner_user', true))
+       USING (current_setting('mios.owner_user', true) IS NULL OR owner_user IS NULL OR owner_user = current_setting('mios.owner_user', true))
     3. 4-tier memory tables: scratch, agent_memory, knowledge, mios_rag.
     4. K-LRU access counter atomic increments and hot-tier promotion.
     5. Cold eviction sweep with hot/pinned immunity.
