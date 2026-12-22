@@ -22,13 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(test))]
-const BRIEF: &str = "/usr/share/mios/ai/worker-startup.md";
-#[cfg(test)]
-const BRIEF: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../usr/share/mios/ai/worker-startup.md"
-);
 const PROBE_LIMIT: Duration = Duration::from_secs(5);
 const POLICY_LIMIT: u64 = 2 * 1024 * 1024;
 /// What a head session leaves in the environment and its worker must not inherit.
@@ -484,6 +477,9 @@ fn succeeds(mut cmd: Command, limit: Duration) -> Res<bool> {
 
 fn verified_remote_account(program: &str) -> bool {
     let bases = ["/usr/lib/mios/agent-cli", "/usr/local/lib/mios/agent-cli"];
+    signed_in_beneath(&bases.map(Path::new), program)
+}
+fn signed_in_beneath(bases: &[&Path], program: &str) -> bool {
     let verified = || -> Res<bool> {
         let program = fs::canonicalize(program)?;
         let info = fs::metadata(&program)?;
@@ -620,6 +616,7 @@ mod tests {
 case $1 in
 --hold-version) echo 1; exit;;
 --hold) cat <&$2 >$BOOT_DIR/plan; eval "exec $2<&-"
+    [ -z "$BOOT_DIRTY" ] || echo x >$BOOT_DIR/wt/dirty
     BOOT_ARGS=$BOOT_CLI "$BOOT_EXE" front::boot::tests::probe --exact --ignored
     echo $? >$BOOT_DIR/status; exit;;
 --workspace) echo '{"ok":true,"result":{"managed":true,"generation":"g","head":"%0"}}'; exit;;
@@ -642,7 +639,7 @@ esac
 
     /// Bootstrap one worker, its receipt changed by EDIT, in a pane of a private tmux server:
     /// (its folder, the receipt afterwards, what it told its stderr).
-    fn launched(edit: Json) -> (tempfile::TempDir, Json, String) {
+    fn launched(mut edit: Json) -> (tempfile::TempDir, Json, String) {
         let held = tempfile::tempdir().unwrap();
         let dir = held.path().canonicalize().unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -653,6 +650,8 @@ esac
             &codex,
             "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\nexit 5\n",
         );
+        let agy = "#!/bin/sh\necho \"$*\" >$BOOT_DIR/cli.out\nexit 5\n";
+        script(&dir.join("cli/native/agy"), agy);
         let overlay = format!(
             "[agent_cli]\nlinux_prefix=\"{0}/cli\"\n[mcp.agents]\nbinary=\"{0}/relay\"\n\
              [keybindings]\nsocket_name=\"mios-human\"\n",
@@ -683,7 +682,12 @@ esac
                 server.env_remove(key);
             }
         }
-        let cli = arr!["cli", codex.to_string_lossy().to_string(), "go"];
+        let dirty = edit.take("dirty").map_or("", |_| "1");
+        let cli = match edit.s("agent") {
+            // Its folder is trusted by the session settings this one already has.
+            "agy" => arr!["cli", at("cli/native/agy"), "--settings", "{}", "-i", "go"],
+            _ => arr!["cli", codex.to_string_lossy().to_string(), "go"],
+        };
         server
             .args(["-S", &socket, "-f", "/dev/null", "new-session", "-d"])
             .args("-s main -x 150 -c".split(' '))
@@ -693,6 +697,7 @@ esac
             .env("BOOT_EXE", std::env::current_exe().unwrap())
             .env("BOOT_CLI", cli.dumps(false, true))
             .env("BOOT_HELD", "1")
+            .env("BOOT_DIRTY", dirty)
             .env("MIOS_VENDOR_TOML", vendor)
             .env("MIOS_HOST_TOML", at("host.toml"))
             .env("MIOS_USER_TOML", at("none"))
@@ -772,6 +777,29 @@ esac
         assert_eq!(mode & 0o777, 0o600);
         assert!(!canonical(&row).contains(token) && !plan.list("argv").is_empty());
         assert_eq!(plan.list("after").len(), 3);
+        // The CLI gets its own words and then the one prompt.
+        let argv = plan.list("argv").iter().filter_map(Json::as_str);
+        let argv: Vec<&str> = argv.collect();
+        let brief = fs::read_to_string(BRIEF).unwrap();
+        let [.., disable, daemon, prompt] = &argv[..] else {
+            panic!("{argv:?}")
+        };
+        assert_eq!([*disable, *daemon], ["--disable", "daemon_auto_start"]);
+        assert_eq!(*prompt, worker_prompt(&row, &brief));
+
+        // A folder that changed, or settings of its own, stop the CLI before it runs.
+        let agy = obj! { "agent" => "agy", "prompt_template" => arr!["-i", "{prompt}"] };
+        for (edit, blocker) in [
+            (obj! { "dirty" => 1 }, "folder_trust_dirty_worktree"),
+            (agy, "folder_trust_conflicting_settings"),
+        ] {
+            let (dir, row, _) = launched(edit);
+            let status = fs::read_to_string(dir.path().join("status")).unwrap();
+            assert_eq!(status, "2\n", "{blocker}");
+            let seen = ["state", "blocker", "folder_trust"].map(|key| row.s(key));
+            assert_eq!(seen, ["blocked", blocker, "blocked"]);
+            assert!(!dir.path().join("cli.out").exists(), "{blocker}");
+        }
         assert_eq!(read("calls").matches("unregister").count(), 0);
 
         let (mode, damaged) = ("unsupported_worker_execution", "worker_startup_unverified");
@@ -866,13 +894,22 @@ esac
             ("agy", false, false, None, go, "owner_opt_in_required", go),
             ("agy", true, true, None, go, "unsupported", go),
             ("codex", false, true, None, go, "unsupported", go),
+            ("codex", true, true, None, go, "unsupported", go),
+            ("claude", false, true, None, go, "unsupported", go),
+            ("vibe", false, true, None, go, "unsupported", go),
             ("agy", false, true, Some(false), go, unverified, go),
             ("agy", false, true, Some(true), go, requested, added),
             ("agy", false, true, None, twice, present, twice),
         ] {
             let mut argv: Vec<String> = words.split(' ').map(String::from).collect();
-            let ask = |_: &str| signed_in.unwrap();
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |program: &str| {
+                asked.borrow_mut().push(program.to_owned());
+                signed_in.unwrap()
+            };
             let told = worker_remote_control(agent, headless, allowed, &mut argv, ask);
+            let once = signed_in.map(|_| "/x/agy".to_owned());
+            assert_eq!(asked.into_inner(), Vec::from_iter(once), "{agent}");
             assert_eq!(
                 (told, argv.join(" ").as_str()),
                 (status, ran),
@@ -881,12 +918,57 @@ esac
         }
         assert!(!verified_remote_account("/bin/sh"));
 
-        // Only a policy that root alone can write counts, never one of any other account.
+        // Only root's own program of the known build is asked, and only for its version and status.
         let held = tempfile::tempdir().unwrap();
         let (dir, root) = (held.path(), uid() == 0);
+        let dir = &fs::canonicalize(dir).unwrap();
+        let (program, log) = (dir.join("agy"), dir.join("log"));
+        let version = "--version pipe\n";
+        let both = "--version pipe\nlogin --status /dev/null /dev/null\n";
+        for (build, status, mode, owner, signed_in, calls) in [
+            ("1.5.30", 0, 0o755, 0, true, both),
+            ("1.5.30", 1, 0o755, 0, false, both),
+            ("1.5.31", 0, 0o755, 0, false, version),
+            ("1.5.30", 0, 0o755, 1000, false, ""),
+            ("1.5.30", 0, 0o775, 0, false, ""),
+        ] {
+            // The shell writes the program, so no other test's fork holds it open for writing.
+            let script = r#"#!/bin/sh
+fd() { readlink /proc/$$/fd/$1; }
+case $1 in
+--version) echo "$* pipe" >> LOG; echo BUILD ;;
+*) echo "$* $(fd 1) $(fd 2)" >> LOG; exit STATUS ;;
+esac
+"#
+            .replace("LOG", log.to_str().unwrap())
+            .replace("BUILD", build)
+            .replace("STATUS", &status.to_string());
+            let mut write = Command::new("sh");
+            write.args(["-c", "rm -f \"$0\" \"$2\"; printf %s \"$1\" > \"$0\""]);
+            write.arg(&program).arg(script).arg(&log);
+            assert!(write.status().unwrap().success());
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+            if root {
+                std::os::unix::fs::chown(&program, Some(owner), None).unwrap();
+            }
+            let row = format!("{build} {status} {mode:o} {owner}");
+            let seen = signed_in_beneath(&[dir], program.to_str().unwrap());
+            assert_eq!(seen, signed_in && root, "{row}");
+            let told = fs::read_to_string(&log).unwrap_or_default();
+            assert_eq!(told, if root { calls } else { "" }, "{row}");
+            // Nor is one outside its folder.
+            assert!(!signed_in_beneath(
+                &[&dir.join("x")],
+                program.to_str().unwrap()
+            ));
+        }
+
+        // Only a policy that root alone can write counts, never one of any other account.
         let file = dir.join("mios.toml");
         for (value, file_mode, dir_mode, allowed) in [
             ("true", 0o644, 0o700, root),
+            ("false", 0o644, 0o700, false),
+            ("", 0o644, 0o700, false),
             ("1", 0o644, 0o700, false),
             ("\"true\"", 0o644, 0o700, false),
             ("broken [", 0o644, 0o700, false),
@@ -894,8 +976,11 @@ esac
             ("true", 0o644, 0o775, false),
             ("true", 0o644, 0o755, root),
         ] {
-            let text =
-                format!("[mcp.tmux.workspace.dispatch]\nremote_control_owner_opt_in = {value}\n");
+            let line = match value {
+                "" => String::new(),
+                _ => format!("remote_control_owner_opt_in = {value}\n"),
+            };
+            let text = format!("[mcp.tmux.workspace.dispatch]\n{line}");
             fs::write(&file, text).unwrap();
             for (path, mode) in [(file.as_path(), file_mode), (dir, dir_mode)] {
                 fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();

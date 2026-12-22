@@ -23,14 +23,6 @@ def test_update_verb_ssot():
     assert update_cfg is not None, "[verbs.update] missing in mios.toml"
     assert update_cfg.get("cmd") == "/usr/bin/mios-update", f"Unexpected cmd for [verbs.update]: {update_cfg.get('cmd')}"
 
-def test_known_verbs_update():
-    mios_bin = os.path.join(_ROOT, "usr/bin/mios")
-    with open(mios_bin, "r", encoding="utf-8") as f:
-        content = f.read()
-    assert '"update": ["/usr/bin/mios-update"]' in content or "'update': ['/usr/bin/mios-update']" in content, (
-        "update missing from KNOWN_VERBS in usr/bin/mios"
-    )
-
 def test_profile_verbs_update():
     # The profile.d consolidation (ADR-0030) folded mios-verbs.sh into 50-mios.sh.
     profile_script = os.path.join(_ROOT, "etc/profile.d/50-mios.sh")
@@ -41,7 +33,6 @@ def test_profile_verbs_update():
 def main() -> int:
     print("[test-mios-update-verb] Running mios update verb verification...")
     test_update_verb_ssot()
-    test_known_verbs_update()
     test_profile_verbs_update()
     print("[test-mios-update-verb] PASS: Verified mios update verb routing.")
     return 0

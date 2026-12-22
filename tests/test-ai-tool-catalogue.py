@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-# AI-hint: Cross-surface regression for the ONE MiOS tool catalogue: the Hermes souls (TUI, service, gateway worker) carry the shared grounding and pass Hermes's prompt-injection scan, the gateway worker loads the catalogue-scoped MiOS MCP server, the MCP scope admits exactly the catalogue, the Hermes launcher routes through the MiOS verb dispatcher, Open WebUI's prompt names the desktop tools, and the terminal `@` path reaches the orchestrator.
-# AI-related: usr/share/mios/mios.toml, usr/share/mios/ai/hermes-soul.md, usr/share/mios/ai/tool-grounding.md, usr/libexec/mios/mios-hermes-soul-sync, usr/libexec/mios/hermes-worker-firstboot, usr/libexec/mios/mios-mcp-server, usr/share/mios/hermes/config-worker.yaml, usr/bin/hermes, usr/bin/@, usr/share/mios/open-webui/system-prompts/mios-agent.md, usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py
+# AI-hint: Cross-surface regression for the ONE MiOS tool catalogue: the Hermes souls (TUI, service, gateway worker) carry the shared grounding and pass Hermes's prompt-injection scan, the gateway worker loads the catalogue-scoped MiOS MCP server, the offline tool list of that server keeps to its budget, the Hermes launcher routes through the MiOS verb dispatcher, Open WebUI's prompt names the desktop tools, and the terminal `@` path reaches the orchestrator.
+# AI-related: usr/share/mios/mios.toml, usr/share/mios/ai/hermes-soul.md, usr/share/mios/ai/tool-grounding.md, usr/libexec/mios/mios-hermes-soul-sync, usr/libexec/mios/hermes-worker-firstboot, tools/native/mios-agent-relay/src/front/catalog.rs, usr/share/mios/hermes/config-worker.yaml, usr/bin/hermes, usr/bin/@, usr/share/mios/open-webui/system-prompts/mios-agent.md, usr/lib/mios/agent-pipe/mios_pipe/routing/toolcatalogue.py
 """Every AI entry point outside agent-pipe gets the same catalogue and grounding."""
 
 import asyncio
-import contextlib
+import http.server
 import importlib.machinery
 import importlib.util
-import io
 import json
 import os
 import re
@@ -16,10 +15,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOML = ROOT / "usr/share/mios/mios.toml"
@@ -151,77 +150,60 @@ class TestHermesSurfaces(unittest.TestCase):
         self.assertRegex(text, r'\ntools:\n  tool_search:\n    enabled: "off"\n')
 
 
-def _load_mcp(name, scope):
-    os.environ.update(VENDOR_ONLY)
-    if scope is None:
-        os.environ.pop("MIOS_MCP_TOOL_SCOPE", None)
-    else:
-        os.environ["MIOS_MCP_TOOL_SCOPE"] = scope
-    loader = importlib.machinery.SourceFileLoader(
-        name, str(ROOT / "usr/libexec/mios/mios-mcp-server"))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
+# A tmux-mcp with one tool, which the listing leaves out again: the budget is for the tools MiOS itself declares.
+STUB_TOOL = "mios_tmux_list_slots"
+STUBS = {
+    "tmux": "echo /nonexistent/socket",
+    "mios-gen": 'for d; do :; done; : > "$d/tmux.conf"',
+    "tmux-mcp": """while IFS= read -r line; do
+  id=${line#*'"id":'}; id=${id%%[,\\}]*}
+  case $line in
+  *'"initialize"'*) result='{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"stub","version":"1"}}' ;;
+  *'"tools/list"'*) result='{"tools":[{"name":"list-slots","description":"d","inputSchema":{"type":"object"}}]}' ;;
+  *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\\n' "$id" "$result"
+done""",
+}
 
 
-class TestMcpScope(unittest.TestCase):
-
-    def tearDown(self):
-        os.environ.pop("MIOS_MCP_TOOL_SCOPE", None)
-
-    def test_native_worker_tools_follow_workspace_role_and_transport(self):
-        mod = _load_mcp("mios_mcp_server_workspace", "workspace_head")
-        tools = {row["name"] for row in mod.mios_worker_launch.tool_rows()}
-        head = {"mios_tmux_fleet_start", "mios_tmux_fleet_stop", "mios_tmux_worker_context", "mios_tmux_worker_launch", "mios_tmux_worker_status"}
-        for scope, expected in (("workspace_head", head), ("workspace_worker", {"mios_agent_worker_context"}),
-                                ("workspace_operator", set()), ("workspace_head,workspace_worker", set()),
-                                ("workspace_head,unknown", set())):
-            with self.subTest(scope=scope):
-                os.environ["MIOS_MCP_TOOL_SCOPE"] = scope
-                self.assertEqual({name for name in tools if mod._scope_allows(name)}, expected)
-                if expected:
-                    self.assertTrue(mod._local_worker_tools(True, False, None))
-                    self.assertFalse(mod._local_worker_tools(True, True, None))
-                    self.assertFalse(mod._local_worker_tools(False, False, object()))
-        os.environ["MIOS_MCP_TOOL_SCOPE"] = ""
-        self.assertFalse(mod._local_worker_tools(True, False, None))
-
-    def test_verified_stdio_task_tools_and_identity_boundaries(self):
-        from unittest.mock import patch
-        for role in ("workspace_head", "workspace_worker"):
-            mod = _load_mcp("mios_mcp_server_" + role, role)
-            with patch.object(mod, "_workspace_witness", return_value=role):
-                mod._bind_workspace_stdio(True)
-                self.assertFalse(mod._scope_allows("file_edit"))
-                mod._bind_workspace_stdio(False)
-                for name in ("file_edit", "run_in_shell", "web_search", "skill_lookup"):
-                    self.assertTrue(mod._scope_allows(name), (role, name))
-                for name in ("mios_tmux_fleet_start", "mios_tmux_fleet_stop", "mios_tmux_worker_launch",
-                             "mios_workspace_release_slot"):
-                    self.assertEqual(mod._scope_allows(name), role == "workspace_head")
-                self.assertFalse(mod._scope_allows("mios_tmux_send_keys"))
-                os.environ["MIOS_MCP_TOOL_SCOPE"] = role + ",unknown"
-                self.assertFalse(mod._scope_allows("file_edit"))
-
-    def test_catalogue_scope_admits_exactly_the_catalogue_and_terminal(self):
-        mod = _load_mcp("mios_mcp_server_scoped", "catalogue")
-        for name in ("launch_windows_app", "windows_desktop_type_text", "windows_desktop_press_key",
-                     "windows_desktop_screenshot", "create_file", "file_edit", "web_search",
-                     "fetch_page", "run_in_shell", "mios_tmux_execute_command"):
-            self.assertTrue(mod._scope_allows(name), name)
-        for name in ("agent_route", "delegate_subtask_to_peer_agent", "mios_agent_send",
-                     "transfer_session_to_agent", "service_restart", "mios_recipe__reboot",
-                     "mios_tmux_nested_workflow"):
-            self.assertFalse(mod._scope_allows(name), name)
-        unscoped = _load_mcp("mios_mcp_server_unscoped", None)
-        self.assertTrue(unscoped._scope_allows("agent_route"))
+def _offline_listing(top):
+    """The tools/list result of the MCP server over stdio, with no agent-pipe, cache or real terminal."""
+    for name, body in STUBS.items():
+        stub = Path(top) / name
+        stub.write_text("#!/bin/bash\n" + body + "\n")
+        stub.chmod(0o755)
+    (Path(top) / "run").mkdir()
+    env = _env(MIOS_AGENT_PIPE_URL="http://127.0.0.1:9", MIOS_MCP_TOOLS_CACHE=f"{top}/cache.json",
+               MIOS_TMUX_RUNTIME_DIR=f"{top}/run", MIOS_AGENT_RELAY_STATE=f"{top}/relay",
+               MIOS_TMUX_MCP_BINARY=f"{top}/tmux-mcp", MIOS_GEN=f"{top}/mios-gen", HOME=top,
+               XDG_STATE_HOME=f"{top}/state", PATH=f"{top}:{os.environ['PATH']}")
+    for name in ("MIOS_MCP_TOOL_SCOPE", "TMUX", "TMUX_PANE", "MIOS_AGENT_ROLE", "MIOS_WORKER_LAUNCH_ID"):
+        env.pop(name, None)
+    rows = ({"id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"})
+    with open(Path(top) / "errors", "w+") as errors, subprocess.Popen(
+            ["bash", str(ROOT / "tools/lib/native.sh"), "mios-agent-relay", "run", "mios-mcp-server"],
+            env=env, cwd=top, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True) as server:
+        server.stdin.writelines(json.dumps({"jsonrpc": "2.0", **row}) + "\n" for row in rows)
+        server.stdin.flush()
+        reply = next((row for row in map(json.loads, server.stdout) if row.get("id") == 2), {})
+        server.stdin.close()
+        server.wait(timeout=60)
+        errors.seek(0)
+        assert "result" in reply, (reply, errors.read())
+    listing = reply["result"]
+    names = [tool["name"] for tool in listing["tools"]]
+    assert STUB_TOOL in names, names
+    listing["tools"] = [tool for tool in listing["tools"] if tool["name"] != STUB_TOOL]
+    return listing
 
 
 class TestMcpCatalogBudget(unittest.TestCase):
     """tools/list is paid for in context on every turn. Render the offline SSOT
     floor (verbs + recipes + relay, terminal, workspace and worker rows) through
-    the real SDK handler and hold it to [mcp.catalog]: no empty descriptions,
+    the real server and hold it to [mcp.catalog]: no empty descriptions,
     MCP 2025-11-25 annotations on every tool, every description within
     desc_max_chars and the whole compact list within max_bytes (a shrink-only
     ratchet: lower it when the list shrinks, never raise it)."""
@@ -230,31 +212,9 @@ class TestMcpCatalogBudget(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from unittest.mock import patch
-        import types as pytypes
-        os.environ["MIOS_AGENT_PIPE_URL"] = "http://127.0.0.1:9"
-        mod = _load_mcp("mios_mcp_server_budget", None)
         cls.budget = VENDOR["mcp"]["catalog"]
-
-        class _NoTerminal:
-            tools = []
-
-            async def start(self):
-                return None
-
-        bridge = pytypes.SimpleNamespace(default=_NoTerminal(), config={"enabled": True}, federation=None)
-        ctx = pytypes.SimpleNamespace(lifespan_context=bridge, request=None)
-
-        def _down(*_a, **_k):
-            raise OSError("agent-pipe is down in this test")
-
-        with patch.object(mod, "_fetch_live_tools", _down), \
-                patch.object(mod, "_tools_cache_load", lambda: None), \
-                patch.object(mod, "_local_worker_tools", lambda *_a: True), \
-                patch.object(mod.mios_worker_launch, "project_relay_rows", lambda _api, rows: rows):
-            handler = mod._sdk_server()._request_handlers["tools/list"].handler
-            result = asyncio.run(handler(ctx, None))
-        cls.listing = result.model_dump(mode="json", exclude_none=True, by_alias=True)
+        with tempfile.TemporaryDirectory() as top:
+            cls.listing = _offline_listing(top)
         cls.tools = cls.listing["tools"]
         cls.by_name = {tool["name"]: tool for tool in cls.tools}
 
@@ -310,38 +270,6 @@ class TestMcpCatalogBudget(unittest.TestCase):
         for name in ("mios_agent_unregister", "mios_workspace_release_slot", "mios_tmux_worker_stop"):
             self.assertIs(self.by_name[name]["annotations"]["destructiveHint"], True, name)
 
-    def test_live_agent_pipe_rows_are_leaned_and_annotated(self):
-        # The live /v1/tools path: an older agent-pipe still sends empty and
-        # "value for <arg>" property descriptions; both are dropped on the wire.
-        mod = _load_mcp("mios_mcp_server_live_rows", None)
-        rows = mod._build_mcp_tools({"tools": [
-            {"type": "function", "x-mios-verb": "crawl", "x-mios-permission": "read", "x-mios-read-only": True,
-             "x-mios-section": "Discovery / resolution",
-             "function": {"name": "fetch_url_markdown", "description": "d", "parameters": {
-                 "type": "object", "properties": {"url": {"type": "string", "description": ""},
-                                                  "os": {"type": "string", "description": "value for os"},
-                                                  "keep": {"type": "string", "description": "value for other"}}}}},
-            {"type": "function", "x-mios-permission": "write", "x-mios-destructive": True,
-             "function": {"name": "wipe", "description": "", "parameters": {"type": "object", "properties": {}}}},
-            {"type": "function", "x-mios-skill": "s",
-             "function": {"name": "mios_skill__s", "description": "s", "parameters": None}}]})
-        fetch, wipe, skill = rows
-        self.assertEqual(fetch["inputSchema"]["properties"]["url"], {"type": "string"})
-        self.assertEqual(fetch["inputSchema"]["properties"]["os"], {"type": "string"})
-        self.assertEqual(fetch["inputSchema"]["properties"]["keep"]["description"], "value for other")
-        self.assertEqual(fetch["annotations"], {"readOnlyHint": True, "openWorldHint": True})
-        self.assertNotIn("description", wipe)
-        self.assertEqual(wipe["annotations"],
-                         {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
-        self.assertEqual(skill["annotations"], {"readOnlyHint": False})
-        # Negative control: a row whose tier defaults to read for RBAC but was
-        # never declared read (e.g. handoff) must not be advertised read-only.
-        undeclared, = mod._build_mcp_tools({"tools": [
-            {"type": "function", "x-mios-verb": "handoff", "x-mios-permission": "read",
-             "function": {"name": "transfer_session_to_agent", "description": "d",
-                          "parameters": {"type": "object", "properties": {}}}}]})
-        self.assertIs(undeclared["annotations"]["readOnlyHint"], False)
-
     def test_relay_arguments_stay_bare_strings(self):
         # _agent_relay_call validates against these properties and accepts strings only.
         for name, tool in self.by_name.items():
@@ -362,14 +290,6 @@ class TestMcpCatalogBudget(unittest.TestCase):
         self.assertLessEqual(size, budget, f"tools/list is {size} bytes; [mcp.catalog].max_bytes = {budget}")
 
 
-def _load_source(name, rel):
-    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / rel))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
 def _catalogue_reader():
     spec = importlib.util.spec_from_file_location("mios_tool_catalogue_test_reader", CATALOGUE_PY)
     mod = importlib.util.module_from_spec(spec)
@@ -380,86 +300,17 @@ def _catalogue_reader():
 
 
 class TestOwuiVerbsTool(unittest.TestCase):
-    """The Open WebUI mios_verbs spec list is derived from [ai.tool_catalogue]; these
-    fail the moment the installed list and the catalogue drift apart."""
-
-    @classmethod
-    def setUpClass(cls):
-        os.environ.update(VENDOR_ONLY)
-        cls.installer = _load_source("mios_owui_install_tools_drift", "usr/libexec/mios/mios-owui-install-tools")
-        cls.source = (ROOT / "usr/share/mios/owui/tools/mios_verbs.py").read_text()
-        cls.specs, cls.dispatch = cls.installer.derive_specs(config=VENDOR, source=cls.source)
-        cls.methods = cls.installer.method_args(cls.source)
-
-    def test_every_catalogue_and_extra_verb_is_offered_once(self):
-        names = [s["name"] for s in self.specs]
-        self.assertEqual(len(names), len(set(names)), "a spec name must appear once")
-        owui = VENDOR["owui"]["verbs_tool"]
-        owned = set(owui["owned_elsewhere"])
-        catalogue = _catalogue_reader()
-        for key in catalogue.catalogue_verbs(verb_catalog=VENDOR["verbs"]) + owui["extra_verbs"]:
-            cfg = VENDOR["verbs"][key]
-            facing = str(cfg.get("model_name") or "").strip() or key
-            if key in owned or facing in owned:
-                self.assertNotIn(facing, names, f"{key} is served by another Open WebUI tool")
-                continue
-            self.assertTrue(key in names or facing in names, f"{key} ({facing}) missing from mios_verbs")
-        for need in ("windows_desktop_type_text", "windows_desktop_press_key", "windows_desktop_click",
-                     "windows_desktop_screenshot", "open_app", "list_windows", "create_file",
-                     "file_edit", "web_search", "open_url", "run_in_shell"):
-            self.assertIn(need, names)
-
-    def test_every_spec_runs_a_method_or_the_agent_pipe_dispatcher(self):
-        for spec in self.specs:
-            name = spec["name"]
-            props = set(spec["parameters"]["properties"])
-            self.assertTrue(set(spec["parameters"]["required"]) <= props, name)
-            if name in self.methods:
-                self.assertNotIn(name, self.dispatch)
-                self.assertTrue(props <= set(self.methods[name][0]),
-                                f"{name}: spec parameters the method does not take: {props - set(self.methods[name][0])}")
-            else:
-                self.assertIn(name, self.dispatch, f"{name} has neither a method nor a dispatch verb")
-                self.assertIn(self.dispatch[name]["verb"], VENDOR["verbs"])
-                self.assertTrue(self.dispatch[name]["doc"], f"{name}: Open WebUI replaces an empty doc with the name")
-
-    def test_installer_writes_exactly_the_derived_list_and_map(self):
-        import sqlite3
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp) / "webui.db"
-            con = sqlite3.connect(db)
-            con.executescript(
-                "CREATE TABLE tool (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, content TEXT, specs TEXT,"
-                " meta TEXT, created_at INTEGER, updated_at INTEGER);"
-                "CREATE TABLE model (id TEXT PRIMARY KEY, meta TEXT, updated_at INTEGER);"
-                "CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);"
-                "INSERT INTO user VALUES ('admin-fixture', 'admin', 1);"
-                "INSERT INTO model VALUES ('mios-ai', '{}', 1);")
-            con.commit()
-            con.close()
-            inst = self.installer
-            saved = (inst.DB_PATH, inst.SRC_PATH, inst.model_targets, inst.derive_specs)
-            inst.DB_PATH, inst.model_targets = db, (lambda: ["mios-ai"])
-            inst.SRC_PATH = ROOT / "usr/share/mios/owui/tools/mios_verbs.py"
-            inst.derive_specs = lambda source=None: saved[3](config=VENDOR, source=source)
-            try:
-                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(inst.install_local_tools(), 0)
-            finally:
-                inst.DB_PATH, inst.SRC_PATH, inst.model_targets, inst.derive_specs = saved
-            con = sqlite3.connect(db)
-            content, specs = con.execute("SELECT content, specs FROM tool WHERE id='mios_verbs'").fetchone()
-            con.close()
-        self.assertEqual(json.loads(specs), self.specs, "installed specs drifted from [ai.tool_catalogue]")
-        self.assertIn("_CATALOGUE_DISPATCH = " + repr(self.dispatch), content)
-        self.assertTrue(content.startswith(self.source.rstrip("\n")))
+    """The installed Open WebUI mios_verbs tool: its source plus the map mios-owui-install-tools appends."""
 
     def test_derived_names_dispatch_through_agent_pipe_under_the_chat_key(self):
         try:
             import pydantic  # noqa: F401 -- the Open WebUI tool needs it
         except ImportError:
             self.skipTest("pydantic is not installed")
-        content = self.installer.with_dispatch_map(self.source, self.dispatch)
+        # The installer's own tests prove that the vendor files give this entry in this form.
+        entry = {"verb": "pc_type", "doc": VENDOR["verbs"]["pc_type"]["desc"].strip()}
+        content = ((ROOT / "usr/share/mios/owui/tools/mios_verbs.py").read_text()
+                   + "\n_CATALOGUE_DISPATCH = " + repr({"windows_desktop_type_text": entry}) + "\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "mios_verbs_installed.py"
             path.write_text(content)
@@ -499,59 +350,6 @@ class TestFrontEnds(unittest.TestCase):
                                     capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["hermes", "chat", "-q", "hello"])
-
-    def test_mios_hermes_verb_sets_ssot_defaults_and_preserves_overrides(self):
-        cli = _load_source("mios_cli_hermes_dispatch", "usr/bin/mios")
-        with patch.dict(os.environ, VENDOR_ONLY, clear=False):
-            cli._AI_CONFIG = None
-            self.assertEqual(cli._hermes_web_defaults(), {
-                "SEARXNG_URL": f"http://localhost:{VENDOR['ports']['searxng']}",
-                "FIRECRAWL_API_URL": f"http://127.0.0.1:{VENDOR['ports']['firecrawl']}",
-                "MIOS_CRAWL_SERVICE_URL": f"http://127.0.0.1:{VENDOR['ports']['crawl4ai']}",
-            })
-        exports = {
-            "MIOS_URLS_SEARXNG": "http://127.0.0.1:8811",
-            "MIOS_NETWORK_LOOPBACK": "127.0.0.1",
-            "MIOS_PORTS_FIRECRAWL": 3002,
-            "MIOS_PORTS_CRAWL4AI": 3003,
-        }
-        with patch.object(cli, "_ai_configuration", return_value=(None, {}, exports)):
-            with patch.dict(os.environ, {"SEARXNG_URL": "", "FIRECRAWL_API_URL": "http://custom:1",
-                                         "MIOS_CRAWL_SERVICE_URL": ""}, clear=False):
-                cli._configure_hermes_environment()
-                self.assertEqual(os.environ["SEARXNG_URL"], exports["MIOS_URLS_SEARXNG"])
-                self.assertEqual(os.environ["FIRECRAWL_API_URL"], "http://custom:1")
-                self.assertEqual(os.environ["MIOS_CRAWL_SERVICE_URL"], "http://127.0.0.1:3003")
-
-    def test_mios_hermes_dispatch_execs_payload_and_refuses_missing_payload(self):
-        cli = _load_source("mios_cli_hermes_verb", "usr/bin/mios")
-        self.assertEqual(cli.KNOWN_VERBS["hermes"],
-                         ["/usr/lib/mios/agents/.venv/bin/hermes"])
-
-        class ExecReached(Exception):
-            pass
-
-        with tempfile.TemporaryDirectory() as tmp:
-            payload = Path(tmp) / "hermes-payload"
-            payload.write_text("#!/bin/sh\nexit 0\n")
-            payload.chmod(0o755)
-            catalog = dict(cli.KNOWN_VERBS, hermes=[str(payload)])
-            with patch.object(cli, "KNOWN_VERBS", catalog), \
-                    patch.object(cli, "_hermes_web_defaults", return_value={"SEARXNG_URL": "http://search:1"}), \
-                    patch.object(cli.os, "execvp", side_effect=ExecReached) as execvp, \
-                    patch.dict(os.environ, {"SEARXNG_URL": ""}, clear=False):
-                with self.assertRaises(ExecReached):
-                    cli.main(["mios", "hermes", "chat", "-q", "hello"])
-                execvp.assert_called_once_with(str(payload),
-                                               [str(payload), "chat", "-q", "hello"])
-                self.assertEqual(os.environ["SEARXNG_URL"], "http://search:1")
-
-            missing = Path(tmp) / "missing-hermes"
-            with patch.object(cli, "KNOWN_VERBS", dict(cli.KNOWN_VERBS, hermes=[str(missing)])), \
-                    contextlib.redirect_stderr(io.StringIO()) as stderr:
-                result = cli.main(["mios", "hermes", "status"])
-            self.assertEqual(result, 127)
-            self.assertIn("direct install not found", stderr.getvalue())
 
     def test_owui_prompt_names_the_desktop_and_file_tools(self):
         text = (ROOT / "usr/share/mios/open-webui/system-prompts/mios-agent.md").read_text()
@@ -594,8 +392,40 @@ class TestFrontEnds(unittest.TestCase):
         endpoint = str(VENDOR["ai"]["endpoint"])
         port = str(VENDOR["ports"]["agent_pipe"])
         self.assertTrue("MIOS_PORTS_AGENT_PIPE" in endpoint or f":{port}/" in endpoint, endpoint)
-        cli = (ROOT / "usr/bin/mios").read_text()
-        self.assertIn("is_orchestrator", cli, "the CLI leaves the grounding to agent-pipe")
+
+    def test_the_cli_leaves_the_grounding_to_agent_pipe(self):
+        asked = []
+
+        class Gateway(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {"content": "hi"}, '
+                                 b'"finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Gateway)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        try:
+            # A gateway on another port gets the CLI's own system prompt.
+            for agent_pipe, roles in ((port, ["user"]), (port + 1 if port < 65535 else 1, ["system", "user"])):
+                with self.subTest(agent_pipe=agent_pipe), tempfile.TemporaryDirectory() as home:
+                    env = _env(HOME=home, XDG_STATE_HOME=home, XDG_CACHE_HOME=home, XDG_RUNTIME_DIR=home,
+                               MIOS_AI_ENDPOINT=f"http://127.0.0.1:{port}/v1", MIOS_AI_KEY="k",
+                               MIOS_PORTS_AGENT_PIPE=str(agent_pipe))
+                    done = subprocess.run(["bash", str(ROOT / "tools/lib/native.sh"), "mios-agent-relay", "run",
+                                           "mios", "--no-tools", "hello"], env=env, cwd=home, capture_output=True,
+                                          text=True, timeout=60)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual([row["role"] for row in asked.pop()["messages"]], roles)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

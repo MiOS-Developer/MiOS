@@ -36,8 +36,7 @@ class VfioPort(unittest.TestCase):
         self.assertIn("Vfio {", read(MIOSD / "main.rs"))
         self.assertIn("mod vfio;", read(MIOSD / "main.rs"))
 
-    def test_mios_verb_gated_and_scripts_are_shims(self):
-        self.assertIn("use_native_vfio", read(ROOT / "usr/bin/mios"))
+    def test_scripts_are_shims(self):
         for n in ("check", "toggle"):
             sh = read(ROOT / f"usr/libexec/mios/vfio-{n}.sh")
             self.assertIn(f"miosd vfio {n}", sh)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Real-binary test of the caller's Blender Lab MCP through the MiOS MCP front door: the installed Blender launches headless, the add-on bridge serves a private loopback port (background mode), and the actual mios-mcp-server federates the caller's [mcp.servers.blender] stdio server (blender_* tools, one scene round trip). Spawn budget: a list-only session exports the cached catalog without starting the server. Negative controls: no bridge -> tool error; federation off -> no blender_* tools. Opt-in (MIOS_TEST_LIVE=1); skips when the caller declares no Blender server.
-# AI-related: usr/lib/mios/mios_mcp_federation.py, usr/libexec/mios/mios-mcp-server, usr/share/doc/mios/blender-mcp.md, tests/test-mcp-federation.py, tests/test-blender-mcp-live.py
+# AI-related: usr/lib/mios/mios_mcp_federation.py, tools/native/mios-agent-relay/src/front/federation.rs, usr/share/doc/mios/blender-mcp.md, tests/test-mcp-federation.py, tests/test-blender-mcp-live.py
 
 import asyncio
 import importlib.util
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SSOT = ROOT / "usr/share/mios/mios.toml"
-SERVER = ROOT / "usr/libexec/mios/mios-mcp-server"
+SERVER = ["bash", str(ROOT / "tools/lib/native.sh"), "mios-agent-relay", "run", "mios-mcp-server"]
 SERVER_ID = "blender"  # the caller-tier id this receipt verifies
 
 if importlib.util.find_spec("mcp") is None:
@@ -88,7 +88,7 @@ async def door(env, calls):
     """List tools and run calls through the actual front door over stdio."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    params = StdioServerParameters(command=sys.executable, args=[str(SERVER)], env=env)
+    params = StdioServerParameters(command=SERVER[0], args=SERVER[1:], env=env)
     with open(Path(env["XDG_STATE_HOME"]) / "front-door.log", "w") as err:
         async with stdio_client(params, errlog=err) as (read, write):
             async with ClientSession(read, write) as client:
