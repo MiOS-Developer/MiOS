@@ -1,8 +1,8 @@
 // AI-hint: Exchanges explicitly addressed workspace notes and the member roster with one peer machine over an SSH pipe.
 // AI-related: usr/lib/systemd/user/mios-workspace-peer.service, usr/share/mios/mios.toml [mcp.agents], tools/native/mios-agent-relay/src/main.rs, usr/lib/mios/mios_mcp_federation.py
-use crate::support::{Finished, Outcome, at, config, run};
+use crate::support::{at, config, run, Finished, Outcome};
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -1227,11 +1227,9 @@ mod tests {
         let broken = wait_for(|| Err::<(), _>("broken".into()), "here", Duration::ZERO);
         assert_eq!(broken.unwrap_err().to_string(), "broken");
         fs::write(dir.path().join("state.json"), "{").unwrap();
-        assert!(
-            !resolve("head-a-11111111", dir.path())
-                .unwrap_err()
-                .is::<HeadMissing>()
-        );
+        assert!(!resolve("head-a-11111111", dir.path())
+            .unwrap_err()
+            .is::<HeadMissing>());
     }
 
     #[test]
@@ -1260,7 +1258,7 @@ mod tests {
 
     #[test]
     fn the_lease_is_private_and_kept() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("lease");
         let token = lease(&key).unwrap();

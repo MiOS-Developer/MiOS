@@ -1,7 +1,7 @@
 // AI-hint: Projects [k3s.cluster] into the k3s config drop-in, the agent-role marker and, on the first server, the shared cluster token.
 // AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/k3s.service, usr/lib/systemd/system/k3s-agent.service, usr/lib/systemd/system/mios-k3s-cluster-config.service, usr/libexec/mios/mios-k3s-agent-guard
 // AI-doc: usr/share/doc/mios/adr/0031-k3s-fleet-conversion-and-tailnet-service-names.md
-use crate::support::{Json, quiet_pipe, standard_flags};
+use crate::support::{quiet_pipe, standard_flags, Json};
 use mios_resolver::{layers, merge::deep_merge_table};
 use std::{
     fs,
@@ -738,11 +738,9 @@ mod tests {
         );
         let link = root.path().join("link");
         std::os::unix::fs::symlink("/nonexistent/layer", &link).unwrap();
-        assert!(
-            merge(&[low, link])
-                .unwrap_err()
-                .contains("not a regular file")
-        );
+        assert!(merge(&[low, link])
+            .unwrap_err()
+            .contains("not a regular file"));
         assert!(merge(&[]).is_err());
     }
 

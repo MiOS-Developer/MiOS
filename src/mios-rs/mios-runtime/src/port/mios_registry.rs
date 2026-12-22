@@ -1,6 +1,6 @@
 // AI-hint: The local package registry (list, verify, generate), agent-written durable memory, and the scheduled research runner.
 // AI-related: usr/libexec/mios/mios-registry, usr/libexec/mios/mios-remember, usr/libexec/mios/mios-scheduled-research
-use crate::support::{Json, Outcome, Reply, http, run, standard_flags};
+use crate::support::{http, run, standard_flags, Json, Outcome, Reply};
 use serde_json::json;
 use std::{
     collections::BTreeSet,

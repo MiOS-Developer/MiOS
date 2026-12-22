@@ -2133,7 +2133,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(unix)]
     let args = mios_runtime::arguments();
     #[cfg(not(unix))]
-    let args: Vec<String> = std::env::args().collect();
+    let args = mios_runtime::arguments();
     // Before the async runtime starts, so a small ported daemon carries no worker threads.
     #[cfg(unix)]
     if let Some(rc) = mios_runtime::dispatch(&args) {
