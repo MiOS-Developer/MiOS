@@ -2,7 +2,6 @@
 // AI-related: usr/bin/mios, usr/lib/mios/cli/formatter.py, usr/lib/mios/cli/plugin_loader.py
 use super::{chat, common::*};
 use crate::{arr, obj};
-use mios_resolver::{ports, tolerant};
 use mios_runtime::support::{self, Json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -127,11 +126,7 @@ fn say(text: &str) {
 }
 /// Become ARGV; returns only when it cannot start.
 fn exec(argv0: &str, program: &Path, args: &[&str], envs: &BTreeMap<&str, String>) -> i32 {
-    let error = Command::new(program)
-        .arg0(argv0)
-        .args(args)
-        .envs(envs)
-        .exec();
+    let error = replace(Command::new(program).arg0(argv0).args(args).envs(envs));
     eprintln!("mios: {}: {error}", program.display());
     1
 }
@@ -160,14 +155,7 @@ fn tree(program: &str) -> PathBuf {
 /// The merged mios.toml. A layer this account cannot read, or that does not parse, is left out:
 /// one broken line in a person's file must not cost every verb its settings.
 fn settings() -> toml::Value {
-    support::config()
-        .or_else(|_| {
-            let root = env("MIOS_TOML_ROOT").unwrap_or_default();
-            let mut merged = tolerant::resolve_tolerant(Path::new(&root))?;
-            ports::derive_ports(&mut merged);
-            Ok::<_, String>(merged)
-        })
-        .unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
+    merged().unwrap_or_else(|_| toml::Value::Table(toml::Table::new()))
 }
 /// Every MIOS_* name from the SSOT with this process's own inputs over it; none when it does not resolve.
 fn exports() -> BTreeMap<String, String> {

@@ -6,7 +6,10 @@ use std::{
     collections::BTreeMap,
     fmt,
     io::{Read, Write},
-    os::unix::{fs::MetadataExt, process::ExitStatusExt},
+    os::unix::{
+        fs::MetadataExt,
+        process::{CommandExt, ExitStatusExt},
+    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, OnceLock},
@@ -562,6 +565,14 @@ pub fn capture(mut cmd: Command, input: Option<&[u8]>, timeout: Duration) -> Res
         stderr,
         timed_out: false,
     })
+}
+/// Become CMD; returns only when that failed, with SIGPIPE ignored again. `exec` puts it back at its default first, and a
+/// server or a launch that goes on afterwards must not die of a client that left.
+pub fn replace(cmd: &mut Command) -> std::io::Error {
+    let error = cmd.exec();
+    // SAFETY: SIG_IGN is a valid disposition for this signal.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    error
 }
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()

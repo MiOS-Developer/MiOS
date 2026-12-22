@@ -249,7 +249,7 @@ fn agent_card(agent: &str) -> Res<Json> {
         .iter()
         .find(|row| row.s("agent_id") == agent)
         .ok_or_else(|| Fail::Other(format!("Unknown agent: {agent}")))?;
-    let merged = support::config()?;
+    let merged = merged()?;
     let setting = |name: &str| {
         support::at(&merged, name)
             .map(from_toml)

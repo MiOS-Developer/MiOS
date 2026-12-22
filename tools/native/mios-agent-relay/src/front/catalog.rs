@@ -2,7 +2,6 @@
 // AI-related: usr/libexec/mios/mios-mcp-server, usr/lib/mios/mios_mcp_wire.py
 use super::common::*;
 use crate::{arr, obj};
-use mios_resolver::layers;
 use mios_runtime::support::{self, Json};
 use std::{
     collections::BTreeSet,
@@ -67,38 +66,12 @@ fn say(text: String) {
     let _ = writeln!(std::io::stderr(), "[mios-mcp] {text}");
 }
 
-/// The merged mios.toml, without a layer that is broken or that this account may not read:
-/// a mistake in an overlay must not close the server or empty its scope.
-fn merged() -> toml::Value {
-    support::config().unwrap_or_else(|_| {
-        let mut data = toml::Value::Table(toml::Table::new());
-        for path in layers::resolve_layer_paths(None) {
-            if let Ok(layer) = layers::merge_layer_files(&[path]) {
-                mios_resolver::merge::deep_merge(&mut data, layer);
-            }
-        }
-        mios_resolver::ports::derive_ports(&mut data);
-        data
-    })
-}
-/// [ports] and [mcp], read once more only while a layer is broken.
-fn settings() -> Arc<Json> {
-    static KEPT: OnceLock<Arc<Json>> = OnceLock::new();
-    config().unwrap_or_else(|_| {
-        let kept = || {
-            let data = merged();
-            let table = |name: &str| data.get(name).map(from_toml);
-            Arc::new(obj! { "ports" => table("ports"), "mcp" => table("mcp") })
-        };
-        KEPT.get_or_init(kept).clone()
-    })
-}
 /// Fails when no valid address is configured; the server must not start then.
 pub fn agent_pipe_url() -> Res<String> {
     if let Some(named) = env("MIOS_AGENT_PIPE_URL") {
         return Ok(named.trim_end_matches('/').into());
     }
-    match settings().at("ports.agent_pipe") {
+    match config()?.at("ports.agent_pipe") {
         Some(Json::Int(port @ 1..=65535)) => Ok(format!("http://localhost:{port}")),
         _ => fail("[ports].agent_pipe is missing or invalid"),
     }
@@ -176,7 +149,11 @@ fn catalogue_names(data: &toml::Value) -> BTreeSet<String> {
 }
 fn scope_names() -> &'static BTreeSet<String> {
     static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| catalogue_names(&merged()))
+    NAMES.get_or_init(|| {
+        merged()
+            .map(|data| catalogue_names(&data))
+            .unwrap_or_default()
+    })
 }
 /// Scopes intersect, and an unknown one allows nothing. Reads common::verified_workspace().
 pub fn scope_allows(name: &str) -> bool {
@@ -516,8 +493,8 @@ fn lean_schema(schema: Option<&Json>) -> Json {
 /// agent-pipe's function tools as MCP tools; rows already in that shape pass through.
 /// readOnlyHint needs a declared read permission, because clients may approve on it alone.
 fn mcp_tools(rows: &[Json]) -> Vec<Json> {
-    let settings = settings();
-    let open = settings.at("mcp.catalog");
+    let settings = config().ok();
+    let open = settings.as_ref().and_then(|all| all.at("mcp.catalog"));
     let listed = |key: &str, value: Option<&Json>| {
         value.is_some_and(|value| open.is_some_and(|open| open.list(key).contains(value)))
     };

@@ -991,8 +991,9 @@ mod tests {
             "folder_trust_lease_unverified"
         );
         for (lease, bits) in [("é".repeat(40), 0o600), ("s".repeat(64), 0o640)] {
-            ledger.write_lease(&launch, &lease).unwrap();
-            mode(&root.join(format!("receipts/{launch}.lease")), bits);
+            let path = root.join(format!("receipts/{launch}.lease"));
+            fs::write(&path, &lease).unwrap(); // write_lease refuses the first of them itself
+            mode(&path, bits);
             assert_eq!(
                 code(check(&row, &cfg, &worker)),
                 "folder_trust_lease_unverified"

@@ -8,7 +8,7 @@ use crate::obj;
 use mios_runtime::support::Json;
 use std::{
     io::{Read, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -46,7 +46,7 @@ fn warn(text: &str) {
 }
 /// Become PROGRAM; returns only when it cannot start.
 fn become_program<T>(program: &str, args: &[&str]) -> Res<T> {
-    let error = Command::new(program).args(args).exec();
+    let error = replace(Command::new(program).args(args));
     fail(format!("{program}: {error}"))
 }
 

@@ -10,7 +10,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{
             fs::{MetadataExt, OpenOptionsExt},
-            process::{CommandExt, ExitStatusExt},
+            process::ExitStatusExt,
         },
     },
     path::Path,
@@ -78,7 +78,7 @@ fn exec_waiter(binary: &str, plan: &Json) -> Res<()> {
 pub fn replace_process(argv: &[String]) -> Res<i32> {
     let (program, args) = argv.split_first().ok_or("empty command")?;
     let _ = std::io::stdout().flush();
-    let error = Command::new(program).args(args).exec();
+    let error = replace(Command::new(program).args(args));
     fail(format!("{program}: {error}"))
 }
 
