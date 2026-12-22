@@ -214,7 +214,6 @@ pub mod mios_web_search;
 pub mod mios_win_scan;
 pub mod mios_window_region;
 pub mod mios_wol_proxy;
-pub mod mios_workspace_dispatch;
 pub mod mios_workspace_guard;
 pub mod mios_workspace_peer;
 pub mod model_matrix_alloc;
@@ -506,7 +505,6 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_win_scan::TOOLS,
     mios_window_region::TOOLS,
     mios_wol_proxy::TOOLS,
-    mios_workspace_dispatch::TOOLS,
     mios_workspace_guard::TOOLS,
     mios_workspace_peer::TOOLS,
     model_matrix_alloc::TOOLS,
