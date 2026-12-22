@@ -11,9 +11,11 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+const POLL: Duration = Duration::from_millis(250);
 
 pub struct EmbedGate {
     chat_active: AtomicUsize,
@@ -65,7 +67,7 @@ pub fn chat_turn(app: &Arc<App>) -> ChatTurn {
 #[must_use = "the slot is freed when this is dropped"]
 pub struct EmbedSlot {
     gate: Arc<EmbedGate>,
-    permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
     caller: String,
     inputs: usize,
     started: Instant,
@@ -74,7 +76,15 @@ pub struct EmbedSlot {
 
 impl Drop for EmbedSlot {
     fn drop(&mut self) {
-        todo!("port")
+        if self.started.elapsed().as_secs_f64() >= self.gate.slow_log_s {
+            crate::warning!(
+                "slow embed: caller={} inputs={} waited={:.1}s ran={:.1}s",
+                self.caller,
+                self.inputs,
+                (self.ran - self.started).as_secs_f64(),
+                self.ran.elapsed().as_secs_f64()
+            );
+        }
     }
 }
 
@@ -85,5 +95,85 @@ pub fn embed_slot<'a>(
     background: bool,
     inputs: usize,
 ) -> BoxFuture<'a, EmbedSlot> {
-    Box::pin(async move { todo!("port") })
+    Box::pin(async move {
+        let gate = app.part::<EmbedGate>();
+        let started = Instant::now();
+        while background
+            && gate.chat_active.load(Ordering::SeqCst) > 0
+            && started.elapsed().as_secs_f64() < gate.yield_max_s
+        {
+            tokio::time::sleep(POLL).await;
+        }
+        // The semaphore is never closed, so this always holds a permit.
+        let permit = gate.slots.clone().acquire_owned().await.ok();
+        EmbedSlot {
+            gate,
+            _permit: permit,
+            caller: caller.to_owned(),
+            inputs,
+            started,
+            ran: Instant::now(),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::future::join_all;
+    use tokio::time::{sleep, timeout};
+
+    async fn peak(slots: &str) -> usize {
+        let app = App::for_test(&format!("[agent_pipe]\nembed_concurrency = {slots}"), &[]);
+        let (live, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        join_all((0..6).map(|_| async {
+            let _slot = embed_slot(&app, "t", false, 1).await;
+            peak.fetch_max(live.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            sleep(Duration::from_millis(20)).await;
+            live.fetch_sub(1, Ordering::SeqCst);
+        }))
+        .await;
+        peak.into_inner()
+    }
+
+    #[tokio::test]
+    async fn no_more_requests_run_at_once_than_configured() {
+        assert_eq!(peak("1").await, 1);
+        assert_eq!(peak("2").await, 2);
+        assert_eq!(peak("\"2\"").await, 2);
+        // An unusable value leaves the default of one.
+        assert_eq!(peak("-3").await, 1);
+    }
+
+    #[tokio::test]
+    async fn only_background_work_yields_to_chat_and_never_for_ever() {
+        let app = App::for_test("[agent_pipe]\nembed_yield_max_s = 0.6", &[]);
+        let turn = chat_turn(&app);
+        let quick = Duration::from_millis(200);
+        assert!(timeout(quick, embed_slot(&app, "fg", false, 1))
+            .await
+            .is_ok());
+        assert!(timeout(quick, embed_slot(&app, "bg", true, 1))
+            .await
+            .is_err());
+        let slot = timeout(Duration::from_secs(5), embed_slot(&app, "bg", true, 1)).await;
+        assert!(slot.is_ok());
+        drop((slot, turn));
+        assert!(timeout(quick, embed_slot(&app, "bg", true, 1))
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn background_work_starts_when_the_turn_ends() {
+        let app = App::for_test("", &[]);
+        let turn = chat_turn(&app);
+        let ended = async {
+            sleep(Duration::from_millis(400)).await;
+            drop(turn);
+            Instant::now()
+        };
+        let (ended, slot) = tokio::join!(ended, embed_slot(&app, "bg", true, 1));
+        assert!(slot.ran >= ended && slot.ran - ended < Duration::from_secs(2));
+    }
 }

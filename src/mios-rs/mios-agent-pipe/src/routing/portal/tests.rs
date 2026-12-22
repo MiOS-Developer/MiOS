@@ -501,7 +501,6 @@ fn forms_and_colours_read_as_in_python() {
 }
 
 #[tokio::test]
-#[ignore = "needs the bodies of portal_proxy, portal_person, portal_assets, portal_glass, agentreg, authn and session_events"]
 async fn the_dashboard_shows_what_answers() {
     // Anything but /v1/models is a server error.
     let service = Router::new()

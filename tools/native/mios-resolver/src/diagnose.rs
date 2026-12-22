@@ -101,7 +101,7 @@ fn value_span(body: &str, section: &str, key: &str) -> Option<std::ops::Range<us
 /// Check `body` (the text of `name`): TOML syntax, then every scalar under
 /// `[colors]` and `[ports]`. Arrays and sub-tables under `[ports]` (category
 /// schemas, lists) and `stack_id` are structural and not port numbers.
-pub fn check_layer(name: &str, body: &str) -> Result<(), Box<ConfigDiagnostic>> {
+pub fn check_layer(name: &str, body: &str) -> Result<toml::Table, Box<ConfigDiagnostic>> {
     let source = || NamedSource::new(name, body.to_string());
     let table: toml::Table = body.parse().map_err(|error: toml::de::Error| {
         Box::new(ConfigDiagnostic::Parse {
@@ -138,7 +138,7 @@ pub fn check_layer(name: &str, body: &str) -> Result<(), Box<ConfigDiagnostic>> 
             }));
         }
     }
-    Ok(())
+    Ok(table)
 }
 
 #[cfg(test)]

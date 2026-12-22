@@ -4,6 +4,7 @@ use crate::{
     access::authn::{self, ip_address},
     app::{App, Part},
     context::tokenize,
+    dispatch::Without,
     kernel::config::{self, toml_section, Config},
     memory::pg,
     py,
@@ -129,12 +130,6 @@ pub struct Scope {
     /// The connection holds the receiver, so `closed()` resolves when the connection is gone.
     pub cut: Option<Arc<watch::Sender<bool>>>,
 }
-
-/// `mios_callers.without`: what the caller of this request may not do (the header `mios_callers::WITHOUT`), "" when it may
-/// do everything. `local_callers` sets it, and `dispatch` must refuse a tool that operates the desktop when it says
-/// "desktop".
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Without(pub String);
 
 /// The request's `Scope`. A request without one counts as another machine's, so it must sign in.
 pub fn scope(conn: &Parts) -> &Scope {
