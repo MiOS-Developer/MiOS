@@ -921,6 +921,17 @@ impl Service {
         self.idle(raw) && flat(&decode(raw, false).0).contains("goal stalled (/goal resume)")
     }
 
+    fn head_status(&self, screen: &str) -> &'static str {
+        let text = flat(screen);
+        if shows(&text, &HEAD_ASKING) {
+            "blocked"
+        } else if !self.idle(screen) && shows(&text, &HEAD_RUNNING) {
+            "running"
+        } else {
+            "waiting"
+        }
+    }
+
     /// The subject of a task title, never arbitrary pane text or the worker prompt.
     fn task_caption(&self, title: &str, number: Option<&Json>) -> String {
         let title = self.caption[0].replace(title, "Review ");
@@ -1006,14 +1017,7 @@ impl Service {
                     continue;
                 }
                 let screen = self.tm(&["capture-pane", "-pt", pane])?;
-                let text = flat(&screen);
-                let status = if shows(&text, &HEAD_ASKING) {
-                    "blocked"
-                } else if !self.idle(&screen) && shows(&text, &HEAD_RUNNING) {
-                    "running"
-                } else {
-                    "waiting"
-                };
+                let status = self.head_status(&screen);
                 if prior != status {
                     self.set(pane, "@mios-agent-state", status)?;
                 }
@@ -2831,11 +2835,39 @@ mod tests {
             );
         }
 
+        // The head's own state, by the vendor's prompts and busy marks.
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let vendor: toml::Value = toml::from_str(&fs::read_to_string(vendor).unwrap()).unwrap();
+        let shipped = Service::new(&from_toml(&vendor), dir.path()).unwrap();
+        for (screen, status) in [
+            ("Thinking...\n> ", "running"),
+            ("Running tool bash\n│ > │", "running"),
+            ("Press Esc", "running"),
+            ("Allow once\n> Type your message", "blocked"),
+            ("Allow always\n> Enter a prompt", "blocked"),
+            ("Waiting for permission\n❯ ", "blocked"),
+            ("│ > Type your message... │", "waiting"),
+        ] {
+            assert_eq!(shipped.head_status(screen), status, "{screen:?}");
+        }
+        for (goal, status) in [
+            ("complete", "done"),
+            ("blocked", "blocked"),
+            ("paused", "parked"),
+        ] {
+            let row = obj! { "mcp_verified" => true, "native_goal" => goal };
+            assert_eq!(activity(&row), status, "{goal}");
+        }
+
         #[rustfmt::skip]
         let captions = [
             ("Recovery review of #12  Fix the Portal login", Some(Json::Int(3)), "Review"),
             ("M12-3: task_9: Add tokenless mode", Some(Json::Int(4)), "Worker"),
             ("P1 Keep MiOS", Some(Json::Int(7)), "Task 7"),
+            ("Tune portal navigation", Some(Json::Int(9)), "Tune portal naviga"),
             ("Tune portal navigation bar", Some(Json::Int(0)), "Tune portal naviga"),
             ("supercalifragilisticexpialidocious x", Some(Json::Int(1)), "Worker"),
             ("", None, "Worker"),

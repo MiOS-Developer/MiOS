@@ -429,6 +429,10 @@ mod tests {
             "ambient" => ambient(),
             "head" => head_context(ask.is_true("strict")),
             "find" => find_worker().map(|found| found.map(|(_, row)| row).to_json()),
+            "adopt" => Ok(super::super::worker::call(
+                super::super::names::ADOPT,
+                &obj! {},
+            )),
             "witness" => startup_witness(&row, ask.s("launch")),
             "auth" => provider_preflight(&row).map(|text| text.to_json()),
             _ => native_executable(&row).map(|path| path.to_string_lossy().to_json()),
@@ -597,13 +601,14 @@ mod tests {
             "launch_id" => launch, "pane" => "%1", "head_pane" => "%0", "socket" => desk.path("mios-human"),
             "window" => "@0", "session" => "ops", "generation" => "g1", "state" => "cli_started",
         };
-        let find = |change: Json| {
-            desk.ask(Some("%1"), "repo", obj! { "do" => "find" }, |pid| {
+        let bound = |what: &str, change: Json| {
+            desk.ask(Some("%1"), "repo", obj! { "do" => what }, |pid| {
                 let start = ledger::process_identity(pid).unwrap().1;
                 let own = obj! { "bootstrap_pid" => pid, "bootstrap_start" => start };
                 store.write(&row.clone().with(&own).with(&change)).unwrap();
             })
         };
+        let find = |change| bound("find", change);
         let witness = |launch: &str, row: &Json| {
             let ask = obj! { "do" => "witness", "launch" => launch, "row" => row };
             desk.ask(Some("%1"), "repo", ask, |_| ())
@@ -618,6 +623,12 @@ mod tests {
         desk.tag("%1", "@mios-workspace-worker", "%0");
         let found = find(obj! {});
         assert_eq!(found.get("ok").unwrap().s("launch_id"), launch, "{found:?}");
+        // A worker adopts nothing.
+        let refused = bound("adopt", obj! {});
+        assert_eq!(
+            refused.get("ok").unwrap().s("blocker"),
+            "not_workspace_head"
+        );
         for (change, code) in [
             (obj! { "bootstrap_start" => 5 }, "worker_process_changed"),
             (obj! { "bootstrap_pid" => 5 }, "worker_binding_changed"),
