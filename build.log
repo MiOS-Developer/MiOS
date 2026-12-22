@@ -1,127 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:08:47Z ===
-Package "nodejs22-npm-2:10.9.9-1.22.23.4.5.fc45.noarch" is already installed.
-Package "nano-9.2-1.fc45.x86_64" is already installed.
-
-Nothing to do.
-[packages.sh] Installing 'utils' packages
-Updating and loading repositories:
-Last metadata expiration check: 0:00:20 ago on 2026-12-22 03:04:14.
-Repositories loaded.
-Package "git-2.56.1-1.fc45.x86_64" is already installed.
-Package "tmux-3.8-2.fc45.x86_64" is already installed.
-Package "vim-enhanced-2:9.2.1514-1.fc45.x86_64" is already installed.
-Package "wget2-wget-2.3.0-3.fc45.x86_64" is already installed.
-Package "curl-8.21.0-13.fc45.x86_64" is already installed.
-Package "btop-1.4.7-2.fc45.x86_64" is already installed.
-Package "nvtop-3.4.0-1.fc45.x86_64" is already installed.
-Package "fastfetch-2.68.1-1.fc45.x86_64" is already installed.
-Package "lm_sensors-3.6.0-25.fc45.x86_64" is already installed.
-Package "smartmontools-1:7.5-11.fc45.x86_64" is already installed.
-Package "rasdaemon-0.8.0-10.fc45.x86_64" is already installed.
-Package "tuned-2.29.0-1.fc45.noarch" is already installed.
-Package "tuned-ppd-2.29.0-1.fc45.noarch" is already installed.
-Package "fuse-2.9.9-26.fc45.x86_64" is already installed.
-Package "fuse3-3.18.3-1.fc45.x86_64" is already installed.
-Package "fuse-overlayfs-1.17-1.fc45.x86_64" is already installed.
-Package "7zip-standalone-26.06-1.fc45.x86_64" is already installed.
-Package "unzip-6.0-71.fc45.x86_64" is already installed.
-Package "zstd-1.6.0-1.fc45.x86_64" is already installed.
-Package "rsync-3.5.2-2.fc45.x86_64" is already installed.
-Package "tree-2.3.1-2.fc45.x86_64" is already installed.
-Package "plocate-1.1.25-4.fc45.x86_64" is already installed.
-Package "jq-1.8.2-5.fc45.x86_64" is already installed.
-Package "yq-4.53.3-2.fc45.x86_64" is already installed.
-Package "bc-1.08.2-5.fc45.x86_64" is already installed.
-Package "patch-2.8.1-1.fc45.x86_64" is already installed.
-Package "openssl-1:4.0.4-1.fc45.x86_64" is already installed.
-Package "distrobox-1.8.2.6-1.fc45.noarch" is already installed.
-Package "just-1.59.0-1.fc45.x86_64" is already installed.
-Package "driverctl-0.121-3.fc45.noarch" is already installed.
-Package "tmt-1.81.0-1.fc45.noarch" is already installed.
-Package "ansible-core-2.22.1-1.fc45.noarch" is already installed.
-Package "python3-pip-26.1.2-5.fc45.noarch" is already installed.
-Package "python3-requests-2.34.2-2.fc45.noarch" is already installed.
-Package "ruby-4.0.10-41.fc45.x86_64" is already installed.
-Package "ruby-devel-4.0.10-41.fc45.x86_64" is already installed.
-Package "cloud-init-26.2-2.fc45.noarch" is already installed.
-Package "libei-1.6.0-3.fc45.x86_64" is already installed.
-Package "strace-7.3-1.fc45.x86_64" is already installed.
-Package "lsof-4.99.6-2.fc45.x86_64" is already installed.
-Package "iotop-c-1.33-1.fc45.x86_64" is already installed.
-Package "socat-1.8.1.3-1.fc45.x86_64" is already installed.
-
-Nothing to do.
-[PASS] 2/21   9% [==......................] total 00:00:54 stage 00:00:39
-  05-repos.sh
-  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 2/21   9% [==......................] total 00:00:54 stage 00:00:00
-  10-locale-theme.sh
-  Stages: PASS 2 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 19
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[10-locale-theme] 'MiOS' 0.3.0 locale + dark theme
-[10-locale-theme] Flatpak global dark theme + cursor overrides
-[10-locale-theme] OK System Flatpak overrides, gschema overrides, dconf update applied
-[PASS] 3/21  14% [===.....................] total 00:00:58 stage 00:00:04
-  10-locale-theme.sh
-  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 3/21  14% [===.....................] total 00:00:58 stage 00:00:00
-  11-user.sh
-  Stages: PASS 3 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 18
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[11-user] 'MiOS' 0.3.0 user & authentication
-[11-user] Configuring PAM via authselect
-Backup stored at /var/lib/authselect/backups/2026-12-22-03-04-40.4U7tyC
-Profile "local" was selected.
-[11-user] Creating login user (UID 1000) via sysusers
-[11-user] OK Account user made with a locked password; it takes its password at runtime (mios-owner-password)
-[11-user] Fixing home directory ownership
-[11-user] OK User & authentication configured
-[PASS] 4/21  19% [====....................] total 00:01:05 stage 00:00:07
-  11-user.sh
-  Stages: PASS 4 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 17
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 4/21  19% [====....................] total 00:01:06 stage 00:00:00
-  12-hostname.sh
-  Stages: PASS 4 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 17
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[12-hostname] Set default hostname template
-[render-hostname] wrote /usr/lib/mios/hostname.default: user
-[12-hostname] OK hostname.default rendered via miosd
-[PASS] 5/21  23% [=====...................] total 00:01:13 stage 00:00:07
-  12-hostname.sh
-  Stages: PASS 5 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 16
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 5/21  23% [=====...................] total 00:01:14 stage 00:00:00
-  31-subuid-alloc.sh
-  Stages: PASS 5 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 16
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[31-subuid-alloc] Allocating deterministic subordinate UID/GID blocks (task_421)
-[mios-subuid-alloc] Synchronized 4 user range(s) deterministically.
-  - mios (UID 1000): 100000..165535
-  - user (UID 1000): 165536..231071
-  - core (UID 1001): 231072..296607
-  - cephadm (UID 1005): 427680..493215
-[mios-subuid-alloc] Collision Check: PASS
-[31-subuid-alloc] OK Deterministic subuid/subgid generated via mios-subuid-alloc
-[PASS] 6/21  28% [======..................] total 00:01:23 stage 00:00:09
-  31-subuid-alloc.sh
-  Stages: PASS 6 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 15
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[RUN] 6/21  28% [======..................] total 00:01:23 stage 00:00:00
-  33-generate-quadlets.sh
-  Stages: PASS 6 FAIL 0 WARN 0 SKIP 0 MISSING 0 PENDING 15
-  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
-[33-generate-quadlets] Generating Quadlets with native mios-gen from /tmp/build/usr/share/mios/mios.toml
-[33-generate-quadlets] Removing the base image's privileged Cockpit container
-[pod-gen]   wrote //usr/share/containers/systemd/mios-ai.pod
-[pod-gen]   wrote //usr/share/containers/systemd/mios-system.pod
-[pod-gen]   wrote //usr/share/containers/systemd/mios-webtools.pod
-[pod-gen]   wrote //usr/share/containers/systemd/mios-adguard.container
-[pod-gen]   wrote //usr/share/containers/systemd/mios-agent-bridge.container
-[pod-gen]   wrote //usr/share/containers/systemd/mios-cpu-node.container
-[pod-gen]   wrote //usr/share/containers/systemd/mios-enforcer.container
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 03:10:17Z ===
 [pod-gen]   wrote //usr/share/containers/systemd/mios-forge.container
 [pod-gen]   wrote //usr/share/containers/systemd/mios-forgejo-runner.container
 [pod-gen]   wrote //usr/share/containers/systemd/mios-guacamole.container
@@ -299,3 +176,126 @@ Trying to (re)start tuned...
   Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
 [59-tools] Configure MiOS CLI tools
 [59-tools] Install and bake code-server
+[59-tools] OK Open Terminal 0.17.21 already baked in /usr/lib/mios/open-terminal/.venv
+[59-tools] code-server 4.139.1: sha256 verified (e0153c46676e0fc8...)
+Updating and loading repositories:
+ Fedora 45 - x86_64 - Updates Archive   100% |  11.1 MiB/s |  15.3 MiB |  00m01s
+ Fedora 45 - x86_64 - Updates           100% |   4.6 MiB/s |   8.8 MiB |  00m02s
+ Fedora 45 Updates - x86_64             100% |   1.1 MiB/s |   2.7 MiB |  00m02s
+ Fedora 45 - x86_64                     100% |  10.2 MiB/s |  36.7 MiB |  00m04s
+ Fedora 45 - x86_64                     100% | 391.3 KiB/s |   1.4 MiB |  00m04s
+>>> repodata/fa58bda9e83f98087ba5eccefd429e771f9876da7c5bb61917a800de5c79fa53-primary.xml.zck's zchunk header doesn't match - https://solidrock.mm.fcix.net/fedora/linux/releases/45/Everything/x86_64/os/repodata/fa58bda9e83f98087ba5eccefd429e771f9876da7c5bb61917a800de5c79fa53-primary.xml.zck
+Repositories loaded.
+Package "code-server-4.139.1-1.x86_64" is already installed.
+
+Nothing to do.
+[59-tools] resolved code-server = 4.139.1 (https://github.com/coder/code-server/releases/tag/v4.139.1)
+[mios-vscode-custom-css] Baked /usr/lib/code-server/lib/vscode/out/vs/code/browser/workbench/workbench.html (scrollbar 0px, perimeter 0px)
+[59-tools] OK code-server 4.139.1 baked and verified
+[59-tools] Install satty (latest release)
+mios-bake-plan: https://github.com/Satty-org/Satty.git: no forge release; [build.float] shape -> v0.23.1
+[59-tools] ERR GitHub API https://api.github.com/repos/Satty-org/Satty/releases/tags/v0.23.1: HTTP 403 (GitHub access to this repository is not enabled for this session. If this is the new name of a repository that this session has, use the old name. For any other repository: If this session has an add_repo tool (it may be a deferred tool that has to be loaded first), use it to request access to t
+[59-tools] ERR satty 0.23.1: release v0.23.1 metadata unavailable from the GitHub API; not downloading satty-x86_64-unknown-linux-gnu.tar.gz
+[59-tools] WARN MIOS-PIN-FALLBACK: satty 0.23.1: GitHub published no reachable digest; baking pinned 0.23.0
+[59-tools] satty 0.23.0: sha256 verified (96bb0951186a8654...)
+[59-tools] resolved satty = 0.23.0 (https://github.com/Satty-org/Satty/releases/tag/v0.23.0)
+[59-tools] OK satty 0.23.0 installed (mios-shot annotation editor)
+[mios-vscode-custom-css]   Installed /etc/skel/.local/share/code-server/extensions/be5invis.vscode-custom-css
+[mios-vscode-custom-css]   Installed /etc/skel/.local/share/code-server/extensions/mios-theme-mobile
+[mios-vscode-custom-css]   Installed /etc/skel/.vscode/extensions/be5invis.vscode-custom-css
+[mios-vscode-custom-css]   Installed /etc/skel/.vscode/extensions/mios-theme-mobile
+[mios-vscode-custom-css]   Updated settings in /etc/skel/.config/Code/User/settings.json
+[mios-vscode-custom-css]   Updated settings in /etc/skel/.local/share/code-server/User/settings.json
+[59-tools] OK Configured VS Code and code-server custom CSS extension across environments
+[59-tools] Install mios-toggle-headless
+[59-tools] OK Installed userenv.sh resolver to /usr/lib/mios/userenv.sh
+[59-tools] Configure multi-user Nix subsystem
+[59-tools] Bake the MiOS desktop tmux ([keybindings.tmux.desktop.source])
+[packages.sh] Installing 'tmux-desktop-build' packages
+Updating and loading repositories:
+Last metadata expiration check: 0:05:35 ago on 2026-12-22 03:04:14.
+Repositories loaded.
+Package "gcc-16.2.1-3.fc45.x86_64" is already installed.
+Package "make-1:4.4.1-13.fc45.x86_64" is already installed.
+Package "libevent-devel-2.1.13-1.fc45.x86_64" is already installed.
+Package "ncurses-devel-6.6-3.fc45.x86_64" is already installed.
+Package "bison-3.8.2-16.fc45.x86_64" is already installed.
+Package "pkgconf-pkg-config-2.5.1-2.fc45.x86_64" is already installed.
+Package "patch-2.8.1-1.fc45.x86_64" is already installed.
+Package "binutils-2.47-1.fc45.x86_64" is already installed.
+Package "curl-8.21.0-13.fc45.x86_64" is already installed.
+Package "tar-2:1.35-10.fc45.x86_64" is already installed.
+Package "gzip-1.14-4.fc45.x86_64" is already installed.
+Package "jq-1.8.2-5.fc45.x86_64" is already installed.
+Package "git-2.56.1-1.fc45.x86_64" is already installed.
+
+Nothing to do.
+[upstream-latest] mios-tmux 3.8: sha256 verified (e79c699c7e949dcc...)
+patching file client.c
+patching file cmd-display-menu.c
+Hunk #1 succeeded at 487 (offset -12 lines).
+Hunk #2 succeeded at 549 (offset -12 lines).
+patching file cmd-queue.c
+Hunk #1 succeeded at 582 (offset -38 lines).
+patching file cmd-resize-pane.c
+patching file cmd-send-keys.c
+patching file cmd.c
+patching file compat/imsg-buffer.c
+patching file compat/imsg.c
+patching file format.c
+patching file input-keys.c
+patching file layout.c
+patching file menu.c
+Hunk #1 succeeded at 335 (offset -10 lines).
+Hunk #2 succeeded at 355 (offset -10 lines).
+Hunk #3 succeeded at 374 (offset -10 lines).
+Hunk #4 succeeded at 385 (offset -10 lines).
+Hunk #5 succeeded at 530 (offset -10 lines).
+Hunk #6 succeeded at 655 (offset -14 lines).
+patching file popup.c
+Hunk #4 succeeded at 673 (offset -7 lines).
+patching file screen-redraw.c
+patching file server-client.c
+Hunk #1 succeeded at 52 (offset -3 lines).
+Hunk #2 succeeded at 397 (offset -3 lines).
+Hunk #3 succeeded at 533 (offset -3 lines).
+Hunk #4 succeeded at 740 (offset -3 lines).
+Hunk #5 succeeded at 1435 (offset -3 lines).
+Hunk #6 succeeded at 1472 (offset -3 lines).
+Hunk #7 succeeded at 1718 (offset -3 lines).
+Hunk #8 succeeded at 2038 (offset -13 lines).
+Hunk #9 succeeded at 2514 (offset -42 lines).
+Hunk #10 succeeded at 2616 (offset -42 lines).
+patching file tmux.1
+patching file tmux.h
+Hunk #1 succeeded at 1586 (offset -1 lines).
+Hunk #2 FAILED at 1713.
+Hunk #3 FAILED at 1726.
+Hunk #4 succeeded at 2210 (offset -16 lines).
+Hunk #5 succeeded at 2232 (offset -16 lines).
+Hunk #6 FAILED at 3372.
+Hunk #7 succeeded at 3897 (offset -18 lines).
+Hunk #8 succeeded at 4038 (offset -18 lines).
+Hunk #9 succeeded at 4194 (offset -18 lines).
+3 out of 9 hunks FAILED -- saving rejects to file tmux.h.rej
+patching file tty-keys.c
+patching file window-copy.c
+Hunk #1 succeeded at 7298 (offset -3 lines).
+patching file window-visible.c
+Hunk #1 succeeded at 83 (offset -35 lines).
+[build-tmux-desktop] patch failed: exit status: 1
+[miosd] Build phase 59-tools.sh: shell handler failed: exit status: 1
+[FAIL] 12/21  57% [=============...........] total 00:06:14 stage 00:01:14
+  59-tools.sh
+  Stages: PASS 11 FAIL 1 WARN 0 SKIP 0 MISSING 0 PENDING 9
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+mios::build::phase_failed
+
+  x build phase 59-tools.sh failed with exit code 1
+  help: read the step log for the cause: /tmp/mios-build-progress.CODgiB/stage-12.log
+[FAIL] 12/21  57% [=============...........] total 00:06:14 stage 00:01:14
+  MiOS build final receipt
+  Stages: PASS 11 FAIL 1 WARN 0 SKIP 0 MISSING 0 PENDING 9
+  Findings: FAIL 0 WARN 0 SKIP 0 MISSING 0
+Error: while running runtime: exit status 1
+EXIT 1
