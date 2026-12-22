@@ -262,6 +262,10 @@ async fn lora_load(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
     if wanted.lora_name.is_empty() || wanted.lora_path.is_empty() {
         return refuse(400, "lora_name and lora_path are required");
     }
+    if wanted.is_altered(&body) {
+        crate::error!("Failed to load LoRA adapter on heavy backend: its name is no valid text");
+        return refuse(500, "Failed to load LoRA adapter");
+    }
     let request = http::post(
         format!(
             "{}/load_lora_adapter",
