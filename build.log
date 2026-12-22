@@ -1,15 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60, cloud container. 01:53:04Z ===
-15 + workspace = true
-   |
-help: to clarify your intent to not inherit, add:
-   |
-13 ~ [dependencies]
-14 + [lints]
-   |
-warning: `mios-mcp-runner` (manifest) generated 2 warnings
-warning: mios-size-ceiling/Cargo.toml: file `/build/tools/native/mios-size-ceiling/src/main.rs` found to be present in multiple build targets:
-  * `lib` target `mios_size_ceiling`
-  * `bin` target `mios-size-ceiling`
+=== MiOS core image test build, Rust port 9775bdc60, cloud container. 01:54:34Z ===
 warning: missing `[lints]` to inherit `[workspace.lints]`
   --> mios-size-ceiling/Cargo.toml
    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
@@ -299,3 +288,14 @@ warning: `mios-fanctl` (manifest) generated 1 warning
    Compiling mios-probe v0.3.0 (/build/src/mios-rs/mios-probe)
    Compiling mios-service-core v0.3.0 (/build/tools/native/mios-service-core)
    Compiling mios-runtime v0.3.0 (/build/src/mios-rs/mios-runtime)
+   Compiling mios-wallpaperd v0.3.0 (/build/tools/native/mios-wallpaperd)
+   Compiling mios-ssh-ca v0.3.0 (/build/tools/native/mios-ssh-ca)
+   Compiling mios-flatpaks v0.3.0 (/build/tools/native/mios-flatpaks)
+   Compiling mios-pip-gravity v0.3.0 (/build/tools/native/mios-pip-gravity)
+   Compiling mios-shot v0.3.0 (/build/tools/native/mios-shot)
+   Compiling mios-displays v0.3.0 (/build/tools/native/mios-displays)
+   Compiling mios-flatpak v0.3.0 (/build/tools/native/mios-flatpak)
+   Compiling mios-toml-get v0.3.0 (/build/tools/native/mios-toml-get)
+   Compiling mios-build v0.3.0 (/build/src/mios-rs/mios-build)
+   Compiling mios-browser v0.3.0 (/build/tools/native/mios-browser)
+   Compiling miosd v0.3.0 (/build/src/mios-rs/miosd)
