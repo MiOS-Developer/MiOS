@@ -16,6 +16,8 @@ libc.workspace = true
 # No TLS here: `support::http` sends https through curl, so the static musl binary carries no C crypto.
 postgres = { version = "0.19", features = ["with-serde_json-1", "with-chrono-0_4"] }
 regex.workspace = true
+# Built in, so the tools need no sqlite3 command or Python: the musl build compiles its C source with musl-gcc.
+rusqlite = { version = "0.44", default-features = false, features = ["backup", "bundled", "hooks"] }
 serde.workspace = true
 # Object keys keep their order, as in Python, whichever program links this crate.
 serde_json = { workspace = true, features = ["preserve_order"] }
