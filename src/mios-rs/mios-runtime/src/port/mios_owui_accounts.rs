@@ -256,10 +256,21 @@ fn people_pass(data: &toml::Value, check: bool) -> Outcome<Report> {
         Ok(cfg) => cfg,
         Err(why) => return only(&format!("{why}: nothing changes"), 6),
     };
-    let (declared, mut refused) = people::declared(data, &cfg);
-    let enabled = declared.iter().filter(|person| person.enabled);
-    let (here, unknown) = people::for_machine(enabled, &people::this_machine());
     let database = people::Database::portal(data)?;
+    people_follow(data, &cfg, check, &people::this_machine(), &database)
+}
+
+fn people_follow(
+    data: &toml::Value,
+    cfg: &people::Settings,
+    check: bool,
+    machine: &str,
+    database: &people::Database,
+) -> Outcome<Report> {
+    let only = |line: &str, status| Ok((vec![line.to_owned()], status));
+    let (declared, mut refused) = people::declared(data, cfg);
+    let enabled = declared.iter().filter(|person| person.enabled);
+    let (here, unknown) = people::for_machine(enabled, machine);
     if database.is_copy() {
         return only(
             "This machine holds a copy of the shared login database: the machine in charge writes the people",
@@ -273,12 +284,12 @@ fn people_pass(data: &toml::Value, check: bool) -> Outcome<Report> {
         );
     };
     refused.extend(unknown);
-    let (steps, not_placed) = people::plan(&here, &rows, &cfg, &refused);
+    let (steps, not_placed) = people::plan(&here, &rows, cfg, &refused);
     refused.extend(not_placed);
     let mut lines: Vec<_> = refusals(&refused).collect();
     let status = if refused.is_empty() { 0 } else { 5 };
     if check {
-        lines.extend(people::others(&rows, &cfg, &declared).iter().map(|name| {
+        lines.extend(people::others(&rows, cfg, &declared).iter().map(|name| {
             format!("left as it is: {name} (in the login database, not declared in mios.toml and not made from it)")
         }));
         lines.extend(
@@ -288,7 +299,7 @@ fn people_pass(data: &toml::Value, check: bool) -> Outcome<Report> {
         );
         return Ok((or_nothing(lines), status));
     }
-    if let Err(why) = database.write(people::statements(&steps, &cfg)) {
+    if let Err(why) = database.write(people::statements(&steps, cfg)) {
         lines.push(format!(
             "the login database refused the change ({why}): nothing was saved"
         ));
@@ -810,5 +821,235 @@ mod tests {
             "sqlite3.OperationalError: no such column: id"
         );
         assert_eq!(sqlite_reason(""), "no message");
+    }
+
+    fn shipped() -> toml::Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+        let mut data = toml::Value::Table(fs::read_to_string(path).unwrap().parse().unwrap());
+        mios_resolver::ports::derive_ports(&mut data);
+        data
+    }
+
+    /// Entries over the shipped file, and passes over a login database that a script stands in for.
+    #[test]
+    fn from_test_mios_people() {
+        let shipped = shipped();
+        let with = |users: &str| {
+            let mut data = shipped.clone();
+            let users = toml::Value::Table(users.parse().unwrap());
+            data.as_table_mut().unwrap().insert("users".into(), users);
+            data
+        };
+        let nobody = "mios.toml declares no person besides the owner";
+        assert_eq!(validate(&shipped), (vec![nobody.into()], 0));
+        let mut older = with("gaboo = { uid = 2000 }");
+        older["accounts"].as_table_mut().unwrap().remove("people");
+        assert_eq!(validate(&older).1, 6);
+        assert_eq!(people_pass(&older, false).unwrap().1, 6);
+        // Nothing of this is on, and nobody gets a login, before the owner says so.
+        let ships = |key| at(&shipped, key).unwrap().to_string();
+        assert_eq!(ships("accounts.apply"), "[]");
+        assert_eq!(ships("pgvector.signin.closed"), "false");
+        assert_eq!(
+            ships("accounts.people.logins_before_database_closed"),
+            "false"
+        );
+        assert_eq!(
+            ships("pgvector.signin.roles.mios_people.services"),
+            r#"["mios-people.service"]"#
+        );
+
+        for (name, entry, why) in [
+            ("gaboo", "uid = 2000, groups = ['wheel']", "administrator"),
+            (
+                "gaboo",
+                "uid = 2000, services = ['code-server']",
+                "administrator",
+            ),
+            ("gaboo", "uid = 1001", "outside"),
+            (
+                "gaboo",
+                "uid = 2000, groups = ['video']",
+                "[accounts].groups",
+            ),
+            ("gaboo", "uid = 2000, os = ['macos']", "targets"),
+            ("gaboo", "uid = 2000, password = 'x'", "unknown keys"),
+            ("user", "uid = 2000", "[identity]"),
+            ("mios", "uid = 2000", "the name"),
+            ("mios-ai", "uid = 2000", "the name"),
+            ("root", "uid = 2000", "the name"),
+            ("operator", "uid = 2000", "the name"),
+            ("mios-editor", "uid = 2000", "the name"),
+            ("mios-open-webui", "uid = 2000", "the name"),
+            ("mios-cli-1a2b3c", "uid = 2000", "the name"),
+        ] {
+            let (lines, status) = validate(&with(&format!("{name} = {{ {entry} }}")));
+            let refused = lines[0].starts_with(&format!("refused [users.{name}]: "));
+            assert!(
+                refused && lines[0].contains(why) && (lines.len(), status) == (1, 5),
+                "{lines:?}"
+            );
+        }
+        let admin =
+            "gaboo = { uid = 2000, admin = true, groups = ['wheel'], services = ['code-server'] }";
+        assert_eq!(validate(&with(admin)).1, 0);
+
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str| folder.path().join(name);
+        let script = r#"cd "${0%/*}"; case "$*" in --exec-json) cat > sent;; *recovery*) cat copy;; *) cat rows;; esac"#;
+        fs::write(file("query"), script).unwrap();
+        let query = file("query").to_str().unwrap().to_owned();
+        let database = people::Database(vec!["sh".into(), query]);
+        // (lines, status, whether anything was sent); `rows` come after the owner, a service and a chat's row.
+        let pass = |users: &str, rows: &str, check, machine: &str| {
+            let _ = fs::remove_file(file("sent"));
+            let all = format!(
+                r#"[{{"name":"user","kind":"user","uid":1000,"is_admin":true,"enabled":true}},
+                {{"name":"hermes","kind":"service","uid":null,"enabled":true}},
+                {{"name":"mios-cli-1a2b3c","kind":"user","uid":null,"enabled":true}}{rows}]"#
+            );
+            fs::write(file("rows"), all).unwrap();
+            let data = with(users);
+            let cfg = people::settings(&data).unwrap();
+            let (lines, status) = people_follow(&data, &cfg, check, machine, &database).unwrap();
+            (lines.join("\n"), status, file("sent").exists())
+        };
+        let gaboo = "gaboo = { uid = 2000, display = 'Gaboo', os = ['linux', 'windows'] }";
+        let there = "gaboo = { uid = 2000, display = 'Gaboo', os = ['linux', 'windows'], machines = ['b550'] }";
+        let two = format!("{gaboo}\nanna = {{ uid = 1000 }}");
+        let row = r#",{"name":"gaboo","kind":"user","uid":2000,"display":"Gaboo","groups":null,"is_admin":false,"os_targets":"both",
+            "enabled":true,"meta":{"source":"mios.toml","services":["portal","open-webui"]}}"#;
+        let raised = row.replace("\"is_admin\":false", "\"is_admin\":true");
+        let legacy = r#",{"name":"kabu","kind":"user","uid":null,"is_admin":true,"enabled":true,"meta":null},
+            {"name":"anna","kind":"user","uid":2001,"enabled":true,"meta":{"services":["portal"]}}"#;
+        let add =
+            "add gaboo (uid 2000, not an administrator, os both, services portal, open-webui)";
+        let off = "switch gaboo off (not a person of this machine in mios.toml; the row stays)";
+        let same = "Nothing to change";
+        let left = "left as it is: anna (in the login database, not declared in mios.toml and not made from it)\n\
+                    left as it is: kabu (in the login database, not declared in mios.toml and not made from it)";
+        for (users, rows, check, machine, want) in [
+            (gaboo, "", true, "x570", (format!("would {add}"), 0, false)),
+            (gaboo, "", false, "x570", (add.into(), 0, true)),
+            (gaboo, row, false, "x570", (same.into(), 0, false)),
+            (gaboo, row, false, "", (same.into(), 0, false)),
+            (
+                gaboo,
+                &raised,
+                false,
+                "x570",
+                ("update gaboo: is_admin".into(), 0, true),
+            ),
+            ("", row, false, "x570", (off.into(), 0, true)),
+            (there, row, false, "x570", (off.into(), 0, true)),
+            (there, row, false, "b550", (same.into(), 0, false)),
+            ("", legacy, false, "x570", (same.into(), 0, false)),
+            ("", legacy, true, "x570", (left.into(), 0, false)),
+            (
+                &two,
+                "",
+                false,
+                "x570",
+                (
+                    format!("refused [users.anna]: uid 1000 is the owner's\n{add}"),
+                    5,
+                    true,
+                ),
+            ),
+        ] {
+            assert_eq!(
+                pass(users, rows, check, machine),
+                want,
+                "{users} on {machine:?}"
+            );
+        }
+        let unknown = pass(there, row, false, "");
+        assert!(
+            unknown.0.contains("not known now") && !unknown.2 && unknown.1 == 5,
+            "{unknown:?}"
+        );
+        assert_eq!(pass(gaboo, "nonsense", false, "x570").1, 4);
+        fs::write(file("copy"), "t\n").unwrap();
+        let copy = pass(gaboo, "", false, "x570");
+        assert!(
+            copy.0.contains("holds a copy") && !copy.2 && copy.1 == 0,
+            "{copy:?}"
+        );
+    }
+
+    /// What a pass refuses or leaves alone, with the shipped settings.
+    #[test]
+    fn from_test_mios_owui_accounts() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        let database = file("webui.db");
+        for statement in [
+            "CREATE TABLE user (id TEXT PRIMARY KEY, email TEXT, role TEXT)",
+            "INSERT INTO user VALUES ('u1', 'user@localhost', 'admin')",
+        ] {
+            sqlite(&database, statement).unwrap();
+        }
+        fs::write(
+            file("signin.env"),
+            "WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Signin\n",
+        )
+        .unwrap();
+        for (signup, role, database, status, said, asked) in [
+            (true, "user", &database, 4, "lets anyone sign up", 0),
+            (false, "user", &file("none.db"), 4, "cannot be read", 0),
+            (false, "user", &database, 0, "Nothing to change", 1),
+            (
+                false,
+                "pending",
+                &database,
+                0,
+                "would give gaboo@localhost the role user",
+                1,
+            ),
+        ] {
+            let (url, log) = serve(move |asked, _| match asked {
+                "GET /api/config" => {
+                    format!(
+                        r#"{{"features": {{"auth_trusted_header": true, "enable_signup": {signup}}}}}"#
+                    )
+                }
+                "POST /api/v1/auths/signin" => {
+                    r#"{"token": "t", "role": "admin", "id": "u1"}"#.into()
+                }
+                "GET /api/v1/users/all" => format!(
+                    r#"[{{"id": "u1", "email": "user@localhost", "name": "user", "role": "admin"}},
+                        {{"id": "u2", "email": "gaboo@localhost", "name": "gaboo", "role": "{role}"}}]"#
+                ),
+                _ => r#"{"ENABLE_SIGNUP": false, "DEFAULT_USER_ROLE": "pending"}"#.into(),
+            });
+            let mut cfg = accounts::settings(&shipped()).unwrap();
+            assert_eq!(accounts::email_for(&cfg.owner, &cfg), "user@localhost");
+            assert_eq!(cfg.role, "user");
+            cfg.url = url;
+            cfg.enabled = true;
+            cfg.database = database.clone();
+            cfg.signin_secret = file("signin.env");
+            cfg.people_map = file("run/people.json");
+            cfg.backup_dir = file("copies");
+            let person = |name: &str, uid, is_admin| accounts::Person {
+                name: name.into(),
+                uid,
+                is_admin,
+            };
+            let people = vec![person("user", 1000, true), person("gaboo", 2000, false)];
+            let (lines, found) =
+                accounts_pass(&cfg, role == "pending", |_| (people, true)).unwrap();
+            assert!(
+                found == status && lines.len() == 1 && lines[0].contains(said),
+                "{lines:?}"
+            );
+            assert_eq!(log.lock().unwrap().len(), asked);
+            assert!(!Path::new(&cfg.backup_dir).exists());
+
+            // MiOS's own programs sign in through the header, also where MiOS does not keep the accounts.
+            cfg.enabled = false;
+            let session = accounts::admin_session_of(&cfg, || panic!("a password signs nobody in"));
+            assert_eq!(session.is_ok(), status == 0);
+        }
     }
 }

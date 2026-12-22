@@ -302,27 +302,43 @@ fn first_password(name: &str) -> Result<bool, String> {
     // Without a controlling terminal, the one stdin was just seen to be.
     let tty = open("/dev/tty").or_else(|_| open("/proc/self/fd/0"));
     let tty = tty.map_err(|e| format!("The terminal does not open: {e}"))?;
-    let typed = |prompt: &str| ask(&tty, prompt).map_err(|e| format!("No password was read: {e}"));
     let _ = writeln!(
         out,
         "Hand the keyboard to {name}. Nothing they type is shown."
     );
-    for _ in 0..3 {
-        let first = typed(&format!("{name}, your new password: "))?;
-        let second = typed("Once more: ")?;
-        if let Err(why) = acceptable(name, &first, &second, min_length, &published) {
-            let _ = writeln!(out, "Not taken: {why}.");
-            continue;
-        }
-        let hashed = mios_credentials::sha512_crypt(&first).map_err(|e| e.to_string())?;
-        check(
-            save(name, &hashed, query),
-            format!("The login database did not take it (did {name} get a password meanwhile?)"),
-        )?;
+    let chosen = choose(name, &tty, min_length, &published, |hashed| {
+        save(name, hashed, query)
+    })?;
+    if chosen {
         let _ = writeln!(
             out,
             "{name} has their own password now. Their Linux login follows within a minute (mios-account-sync)."
         );
+    }
+    Ok(chosen)
+}
+
+/// Asks at `tty` until a password is taken and `save` has its hash; Ok(false) after three tries.
+fn choose(
+    name: &str,
+    tty: &File,
+    min_length: i64,
+    published: &BTreeSet<String>,
+    save: impl Fn(&str) -> bool,
+) -> Result<bool, String> {
+    let typed = |prompt: &str| ask(tty, prompt).map_err(|e| format!("No password was read: {e}"));
+    for _ in 0..3 {
+        let first = typed(&format!("{name}, your new password: "))?;
+        let second = typed("Once more: ")?;
+        if let Err(why) = acceptable(name, &first, &second, min_length, published) {
+            let _ = writeln!(io::stdout(), "Not taken: {why}.");
+            continue;
+        }
+        let hashed = mios_credentials::sha512_crypt(&first).map_err(|e| e.to_string())?;
+        check(
+            save(&hashed),
+            format!("The login database did not take it (did {name} get a password meanwhile?)"),
+        )?;
         return Ok(true);
     }
     Ok(false)
@@ -565,5 +581,58 @@ mod tests {
         assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         assert!(echoes(&tty));
         assert_eq!(String::from_utf8(seen).unwrap(), "New: \r\nEnd: ");
+    }
+
+    #[test]
+    fn from_test_mios_people() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        // That test runs both statements in a real PostgreSQL.
+        let database = std::fs::read_to_string(root.join("tests/test-people-db.py")).unwrap();
+        assert!(database.contains(SQL_STATE) && database.contains(SQL_SAVE));
+
+        let good = "fake-a-long-one";
+        for (typed, taken, want) in [
+            (
+                vec![good, "fake-b-long-one", "fake", "fake", good, good],
+                true,
+                Ok(true),
+            ),
+            (vec!["fake"; 6], true, Ok(false)),
+            (vec![good; 2], false, Err("did not take it")),
+        ] {
+            let (mut person, tty) = terminal();
+            let asked = std::thread::spawn(move || {
+                let hashes = std::cell::RefCell::new(Vec::new());
+                let done = choose("gaboo", &tty, 12, &BTreeSet::new(), |hash| {
+                    hashes.borrow_mut().push(hash.to_owned());
+                    taken
+                });
+                (done, hashes.into_inner())
+            });
+            let (mut seen, mut chunk) = (Vec::new(), [0; 256]);
+            for line in typed {
+                loop {
+                    let size = person.read(&mut chunk).unwrap();
+                    seen.extend_from_slice(&chunk[..size]);
+                    if seen.ends_with(b"password: ") || seen.ends_with(b"Once more: ") {
+                        break;
+                    }
+                }
+                person.write_all(format!("{line}\n").as_bytes()).unwrap();
+            }
+            let (done, hashes) = asked.join().unwrap();
+            match want {
+                Ok(want) => assert_eq!(done, Ok(want)),
+                Err(why) => assert!(done.unwrap_err().contains(why)),
+            }
+            assert_eq!(hashes.len(), usize::from(want != Ok(false)));
+            for hash in hashes {
+                assert!(hash.starts_with("$6$") && hash.len() == 106, "{hash}");
+            }
+            assert!(
+                !String::from_utf8(seen).unwrap().contains("fake"),
+                "typing is not shown"
+            );
+        }
     }
 }

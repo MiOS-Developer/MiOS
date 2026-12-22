@@ -526,4 +526,22 @@ mod tests {
             0o640
         );
     }
+
+    #[test]
+    fn from_test_mios_owui_accounts() {
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join("webui.db");
+        let sql = |script: &str| query(&db, script);
+        sql(SCHEMA).unwrap();
+        sql("INSERT INTO user(id,name,email,role) VALUES('a','x','old@x.y','user'),('b','x','op@localhost','user');\n").unwrap();
+        let columns = user_columns(&db, &sql).unwrap();
+        let taken = reconcile(&sql, &columns, &owner(), "new").unwrap().unwrap();
+        assert!(!taken.created);
+        assert_eq!(
+            sql("SELECT id||email FROM user WHERE role='admin';\n").unwrap(),
+            ["bop@localhost"]
+        );
+        assert_eq!(sql("SELECT email FROM auth;\n").unwrap(), ["op@localhost"]);
+        assert_eq!(sql("SELECT count(*) FROM user;\n").unwrap(), ["2"]);
+    }
 }

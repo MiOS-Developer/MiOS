@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: The people of mios.toml in a real PostgreSQL login database: mios-people adds, updates and switches off rows through mios-pg-query with its own column rights, never deletes one, never reaches the owner, a service, a program's row or a password column; mios-first-password writes a first password hash once.
-# AI-related: usr/lib/mios/mios_people.py, usr/libexec/mios/mios-people, usr/libexec/mios/mios-first-password, usr/libexec/mios/mios-pg-query, usr/share/mios/postgres/schema-init.sql, usr/share/mios/mios.toml [pgvector.signin.roles], tests/fixtures/with-postgres.sh
+# AI-related: usr/libexec/mios/mios-people, usr/libexec/mios/mios-first-password, usr/libexec/mios/mios-pg-query, usr/share/mios/postgres/schema-init.sql, usr/share/mios/mios.toml [pgvector.signin.roles], tests/fixtures/with-postgres.sh
 """usage: tests/fixtures/with-postgres.sh '$PY tests/test-people-db.py'
 
 A throwaway server in a temporary folder, no network, made-up people and a made-up hash only."""
@@ -23,8 +23,9 @@ if os.geteuid() == 0:       # as in CI; PostgreSQL refuses to run as root
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="people-db-"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
-sys.path[:0] = [str(ROOT / "usr/lib/mios"), str(ROOT / "tests/fixtures")]
-from test_mios_people import FIRST_PASSWORD_SAVE, FIRST_PASSWORD_STATE  # noqa: E402  -- it shows that mios-first-password sends these
+# What mios-first-password sends, each on one line: its Rust test finds them here.
+FIRST_PASSWORD_STATE = "SELECT coalesce(jsonb_agg(jsonb_build_object('enabled', enabled, 'first', password_hash IS NULL)), '[]') FROM account WHERE name = $1::text AND kind = 'user' AND coalesce(uid, 0) <> 1000"
+FIRST_PASSWORD_SAVE = "UPDATE account SET password_hash = $1::text WHERE name = $2::text AND kind = 'user' AND enabled AND password_hash IS NULL AND coalesce(uid, 0) <> 1000 RETURNING name"
 
 QUERY = str(ROOT / "usr/libexec/mios/mios-pg-query")
 PEOPLE = [str(ROOT / "tools/lib/miosd.sh"), "mios-people"]

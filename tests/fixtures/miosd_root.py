@@ -2,7 +2,7 @@
 files at the absolute paths it uses on a real machine and reaches nothing else. Root needs no namespace; anyone else
 gets one of their own."""
 # AI-hint: Test helper: runs a tool compiled into miosd with a temporary folder as its root, with shell stand-ins for the programs it starts.
-# AI-related: tools/lib/miosd.sh, usr/lib/mios/test_mios_people.py, usr/lib/mios/test_mios_owui_accounts.py, tests/test-database-signin.py
+# AI-related: tools/lib/miosd.sh, tests/test-database-signin.py
 import json
 import os
 import shutil
@@ -13,7 +13,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 # miosd.sh ends with exec: naming its choice instead keeps the one place that knows which build to use.
-FIND = 'exec() { echo "$1"; builtin exit 0; }; launcher=$1; shift; . "$launcher"'
+FIND = 'exec() { [[ $1 != -a ]] || shift 2; echo "$1"; builtin exit 0; }; launcher=$1; shift; . "$launcher"'
 
 
 def miosd(tool):

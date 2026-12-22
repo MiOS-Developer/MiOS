@@ -462,4 +462,22 @@ mod tests {
             assert!(call(args).is_err());
         }
     }
+
+    #[test]
+    fn from_test_mios_owui_accounts() {
+        let home = tempfile::tempdir().unwrap();
+        let names = ["a", "b"].map(|machine| {
+            let folder = home.path().join(machine);
+            write_service_files(&init(&folder.join("s.env")).unwrap(), &folder).unwrap();
+            let file = folder.join("open-webui-signin.env");
+            crate::shared::mios_owui_accounts::read_header_name(file.to_str().unwrap())
+        });
+        assert_ne!(names[0], names[1]);
+        assert!(
+            names
+                .iter()
+                .all(|name| name.len() == "X-MiOS-Signin-".len() + 32),
+            "{names:?}"
+        );
+    }
 }
