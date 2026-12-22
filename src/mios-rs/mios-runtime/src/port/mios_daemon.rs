@@ -2790,6 +2790,7 @@ mod tests {
             ("b", "[^a]", false),
             ("a.b", "a?b", true),
             ("a\nb", "*", true),
+            ("a.py", "*.pyc", false),
         ] {
             let matched = Regex::new(&glob_pattern(glob)).unwrap().is_match(name);
             assert_eq!(matched, expected, "{name:?} {glob}");
@@ -2813,6 +2814,9 @@ mod tests {
             ),
             (r#"{"claim":1,"target":"电子表格"}"#, Ok(Some("电子表格"))),
             (r#"{"claim":true,"target":"X"}"#, Ok(None)),
+            (r#"{"claim":true,"target":""}"#, Ok(None)),
+            (r#"{"app":"firefox"}"#, Ok(None)),
+            ("", Err(())),
             (r#"{"claim":false}"#, Ok(None)),
             ("junk", Err(())),
             ("{bad}", Err(())),
@@ -2882,24 +2886,91 @@ mod tests {
         );
     }
 
+    /// The user text of each request a model got.
+    fn questions(asked: &[Json]) -> Vec<String> {
+        let texts = asked
+            .iter()
+            .map(|body| text(&list(body, "messages")[1], "content"));
+        texts.collect()
+    }
+
     #[test]
     fn a_refusal_is_recorded_once_and_a_dead_judge_accuses_nobody() {
         let dir = tempfile::tempdir().unwrap();
         let mut daemon = daemon(dir.path());
-        let event = obj! {"_SYSTEMD_UNIT": "hermes-agent.service", "MESSAGE": "I cannot do that"};
-        daemon.journal_event(&event);
-        daemon.refusals();
-        assert_eq!(hold(&daemon.state).get("refusal"), Some(&Json::Null));
-        let (url, model) = model(vec!["YES", "YES"]);
+        let judge = |daemon: &Daemon, message: &str| {
+            let event = obj! {"_SYSTEMD_UNIT": "hermes-agent.service", "MESSAGE": message};
+            put(&mut hold(&daemon.state), "refusal", Json::Null);
+            daemon.journal_event(&event);
+            daemon.refusals();
+            text(hold(&daemon.state).get("refusal").unwrap(), "phrase")
+        };
+        assert_eq!(judge(&daemon, "I cannot do that"), "");
+        let (url, model) = model(vec!["YES", "YES", "YES", "NO", "maybe?"]);
         daemon.set.endpoint = url;
-        daemon.journal_event(&event);
+        daemon.set.refusal_model = false;
+        assert_eq!(judge(&daemon, "I cannot do that"), "");
+        daemon.set.refusal_model = true;
+        assert_eq!(judge(&daemon, "   "), "");
+        let judged = [
+            ("Sure, here you go.", true),
+            ("Sure, here you go.", false),
+            ("抱歉，我无法为你打开它。", true),
+            ("I cannot stress this enough: it worked.", false),
+            ("The tool appears to be unavailable.", false),
+        ];
+        for (message, refused) in judged {
+            let expected = if refused { message } else { "" };
+            assert_eq!(judge(&daemon, message), expected, "{message}");
+        }
         assert!(hold(&daemon.timers)[REFUSALS].due.is_some());
-        daemon.refusals();
-        put(&mut hold(&daemon.state), "refusal", Json::Null);
-        daemon.journal_event(&event);
-        daemon.refusals();
-        model.join().unwrap();
-        assert_eq!(hold(&daemon.state).get("refusal"), Some(&Json::Null));
+        assert_eq!(
+            questions(&model.join().unwrap()),
+            judged.map(|(message, _)| message)
+        );
+    }
+
+    #[test]
+    fn only_the_model_finds_launch_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut daemon = daemon(dir.path());
+        daemon.set.owui_db = dir.path().join("webui.db");
+        let said = |role: &str, content: &str| obj! {"role": role, "content": content};
+        let answers = [
+            "Cyberpunk 2077 is up and running for you.",
+            "I can open Steam for you if you want.",
+            "Steam has been successfully launched.",
+        ];
+        let mut messages = vec![said("user", "play it"), said("assistant", "  ")];
+        messages.extend(answers.map(|answer| said("assistant", answer)));
+        let chat = obj! {"messages": messages}.dumps(false, true);
+        let make = [
+            "CREATE TABLE chat(id TEXT, chat TEXT, updated_at INTEGER);",
+            &format!(
+                "INSERT INTO chat VALUES ('c', '{chat}', {});",
+                epoch() as i64
+            ),
+        ];
+        fs::write(&daemon.set.owui_db, "").unwrap();
+        sqlite(&daemon.set.owui_db, &make).unwrap();
+        assert_eq!(daemon.launch_claims(), [], "a dead model claims nothing");
+        let claimed = r#"{"claim": true, "target": "Cyberpunk 2077"}"#;
+        let (url, model) = model(vec![claimed, r#"{"claim": false, "target": ""}"#, ""]);
+        daemon.set.endpoint = url;
+        daemon.set.claim_model = false;
+        assert_eq!(daemon.launch_claims(), []);
+        daemon.set.claim_model = true;
+        let claims = daemon.launch_claims();
+        assert_eq!(claims.len(), 1);
+        for (key, expected) in [
+            ("chat_id", "c"),
+            ("app", "Cyberpunk 2077"),
+            ("user_prompt", "play it"),
+            ("claim_match", answers[0]),
+        ] {
+            assert_eq!(text(&claims[0], key), expected);
+        }
+        assert_eq!(questions(&model.join().unwrap()), answers);
     }
 
     #[test]
@@ -2955,13 +3026,15 @@ mod tests {
         wait();
         assert!(daemon.escalate("a"));
         wait();
-        assert!(!daemon.escalate("a"));
+        assert!(!daemon.escalate("a") && hold(&daemon.escalations)["a"].parked);
         wait();
         assert!(!daemon.escalate("a"));
         for n in 0..MAX_SEEN + 200 {
             daemon.escalate(&n.to_string());
         }
         assert!(hold(&daemon.escalations).len() <= MAX_SEEN);
+        daemon.set.escalation_s = 0.0;
+        assert!((0..5).all(|_| daemon.escalate("a")), "no cooldown, no gate");
     }
 
     #[test]
