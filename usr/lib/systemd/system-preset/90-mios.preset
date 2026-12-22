@@ -337,7 +337,10 @@ enable mios-credential-apply.service
 enable miosd.service
 disable mios-daemon.service
 disable mios-finetune-serve.service
+enable mios-config-watch.service
 enable mios-firewall.service
+enable mios-security-report.timer
+disable mios-security-report.service
 enable mios-flatpak-install.service
 enable mios-gpu-amd.service
 enable mios-gpu-intel.service
@@ -391,6 +394,10 @@ enable mios-backup-pgvector.timer
 disable mios-backup-pgvector.service
 enable mios-backup-remote.timer
 disable mios-backup-remote.service
+enable mios-stateful-backup-pgvector.timer
+disable mios-stateful-backup-pgvector.service
+enable mios-stateful-backup-forge.timer
+disable mios-stateful-backup-forge.service
 enable mios-ceph-snap.timer
 disable mios-ceph-snap.service
 enable mios-cephfs-quota.timer
