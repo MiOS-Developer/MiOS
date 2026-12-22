@@ -591,6 +591,32 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
     started = time.monotonic()
     frames = [0, 0]
     last = [started, started]
+    payload_units = [0, 0]
+    slowest_write_seconds = [0.0, 0.0]
+    pending_since: list[float | None] = [None, None]
+
+    # Backpressure counters: only touched when trace_desktop is on, so the
+    # untraced hot path does no extra clock reads or bookkeeping per frame.
+    def start_write(direction: int) -> None:
+        if trace_desktop:
+            pending_since[direction] = time.monotonic()
+
+    def finish_write(direction: int, size: int) -> None:
+        if not trace_desktop:
+            return
+        now = time.monotonic()
+        began = pending_since[direction]
+        pending_since[direction] = None
+        frames[direction] += 1
+        payload_units[direction] += size
+        last[direction] = now
+        if began is not None:
+            slowest_write_seconds[direction] = max(slowest_write_seconds[direction], now - began)
+
+    def write_age_ms(direction: int, now: float) -> float:
+        began = pending_since[direction]
+        return 0.0 if began is None else 1000 * (now - began)
+
     first_close: tuple[str, int | str | None, float] | None = None
 
     def note_close(side: str, reason: int | str | None) -> None:
@@ -601,8 +627,13 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
         first_close = (side, reason, now)
         log.info(
             "Guacamole tunnel ended: first=%s status=%s elapsed=%.1fs "
-            "browser_frames=%d desktop_frames=%d browser_idle=%.1fs desktop_idle=%.1fs",
+            "browser_frames=%d desktop_frames=%d browser_idle=%.1fs desktop_idle=%.1fs "
+            "browser_payload_units=%d desktop_payload_units=%d "
+            "to_desktop_max_write_ms=%.1f to_browser_max_write_ms=%.1f "
+            "to_desktop_pending_ms=%.1f to_browser_pending_ms=%.1f",
             side, reason, now - started, *frames, now - last[0], now - last[1],
+            *payload_units, *(1000 * seconds for seconds in slowest_write_seconds),
+            write_age_ms(0, now), write_age_ms(1, now),
         )
 
     async def client_to_up():
@@ -617,14 +648,13 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                 if d is None and m.get("text") is not None:
                     d = m["text"].encode("utf-8") if encode_text else m["text"]
                 if d is not None:
+                    start_write(0)
                     try:
                         await upstream.send(d)
                     except Exception as exc:
                         note_close("desktop-write", type(exc).__name__)
                         break
-                    if trace_desktop:
-                        frames[0] += 1
-                        last[0] = time.monotonic()
+                    finish_write(0, len(d))
         except Exception as exc:
             note_close("browser-read", type(exc).__name__)
         finally:
@@ -636,6 +666,7 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
     async def up_to_client():
         try:
             async for msg in upstream:
+                start_write(1)
                 try:
                     if isinstance(msg, (bytes, bytearray)):
                         await ws.send_bytes(bytes(msg))
@@ -644,9 +675,7 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                 except Exception as exc:
                     note_close("browser-write", type(exc).__name__)
                     break
-                if trace_desktop:
-                    frames[1] += 1
-                    last[1] = time.monotonic()
+                finish_write(1, len(msg))
             code = getattr(upstream, "close_code", None)
             note_close("desktop", code if isinstance(code, int) else None)
         except Exception as exc:

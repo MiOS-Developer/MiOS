@@ -53,6 +53,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-compositor.service` | `usr/lib/systemd/system` | MiOS priority, processor cores and graphics memory for compositors |
 | `mios-compute.target` | `usr/lib/systemd/system` | MiOS' Compute Role |
 | `mios-computer-use-server.service` | `usr/lib/systemd/user` | MiOS' computer-use server (dual MCP + A2A + executor for this desktop) |
+| `mios-config-watch.service` | `usr/lib/systemd/system` | MiOS': record changes to the settings files |
 | `mios-console-theme.service` | `usr/lib/systemd/system` | MiOS SSOT Linux console palette |
 | `mios-container-gc.service` | `usr/lib/systemd/system` | MiOS OCI Container Image Storage LRU Garbage Collection |
 | `mios-controller.target` | `usr/lib/systemd/system` | MiOS' Controller Role |
@@ -80,7 +81,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-fhs-sync.service` | `usr/lib/systemd/system` | MiOS' FHS root overlay & host-guest topology runtime sync daemon |
 | `mios-finetune-serve.service` | `usr/lib/systemd/system` | MiOS' fine-tune serve (base+adapter refiner backend) |
 | `mios-firewall-ports.service` | `usr/lib/systemd/system` | MiOS': open the MiOS service ports in firewalld, tailnet only |
-| `mios-firewall.service` | `usr/lib/systemd/system` | MiOS': Declarative nftables container micro-segmentation firewall |
+| `mios-firewall.service` | `usr/lib/systemd/system` | MiOS': container isolation by service |
 | `mios-firstboot.target` | `usr/lib/systemd/system` | MiOS' first-boot provisioning |
 | `mios-flatpak-init.service` | `usr/lib/systemd/system` | MiOS' flatpak override policy (system-wide XDG grants) |
 | `mios-flatpak-install.service` | `usr/lib/systemd/system` | MiOS' Flatpak First-Boot Installer |
@@ -220,6 +221,8 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-role.service` | `usr/lib/systemd/system` | MiOS' System Init & Role Engine |
 | `mios-searxng.container` | `usr/share/containers/systemd` | MiOS' SearXNG metasearch (privacy-respecting search proxy) |
 | `mios-secret-init.service` | `usr/lib/systemd/system` | MiOS Quadlet Secrets Environment Initialization |
+| `mios-security-report.service` | `usr/lib/systemd/system` | MiOS': security report |
+| `mios-security-report.timer` | `usr/lib/systemd/system` | MiOS': daily security report |
 | `mios-self-heal.service` | `usr/lib/systemd/system` | MiOS Autonomous Self-Healing Code Remediation Agent |
 | `mios-selinux-init.service` | `usr/lib/systemd/system` | MiOS' SELinux Policy Loader |
 | `mios-session-resume.service` | `usr/lib/systemd/user` | MiOS desktop resume: what was open opens again where it was ([desktop.resume]) |
@@ -289,6 +292,7 @@ This document is derived directly from the systemd unit files in the repository.
 | `mios-wol-proxy.service` | `usr/lib/systemd/system` | MiOS Signed Proxy Wake-on-LAN Daemon with SecureON Payload |
 | `mios-workspace-dispatch.service` | `usr/lib/systemd/user` | MiOS AI Workspace relay delivery and head journal |
 | `mios-workspace-peer.service` | `usr/lib/systemd/user` | MiOS workspace peer mail over authenticated SSH |
+| `mios-workspace-peer@.service` | `usr/lib/systemd/user` | MiOS workspace peer mail with %i over authenticated SSH |
 | `mios-workspace-wake.service` | `usr/lib/systemd/user` | MiOS durable workspace wake subscriber (guarded oneshot tick) |
 | `mios-workspace-wake.timer` | `usr/lib/systemd/user` | MiOS durable workspace wake subscriber cadence |
 | `mios-wsl-desktop.service` | `usr/lib/systemd/user` | MiOS desktop (Hyprland + Quickshell) headless on the WSL guest's vkms device ([wsl2.kernel]) |
@@ -317,5 +321,5 @@ This document is derived directly from the systemd unit files in the repository.
 | `var-lib-nfs-rpc_pipefs.mount` | `usr/lib/systemd/system` | RPC Pipe File System |
 | `ventulusd.service` | `usr/lib/systemd/system` | Ventulus Fan Control Daemon |
 
-<!-- derived from tracked unit files (309 unit(s)) -->
+<!-- derived from tracked unit files (313 unit(s)) -->
 <!-- /MIOS-GEN:units -->

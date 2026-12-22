@@ -216,16 +216,17 @@ pub fn a2a_principal_metadata(
 }
 
 /// (verdict, reason, claims) for an incoming message; no verdict when it carries no principal.
-/// A revoked principal or agent is refused.
+/// A revoked principal, agent or signing key is refused. The key id is the one on file for the
+/// agent: the signature does not cover the one in the envelope.
 pub fn a2a_verify_principal(app: &Arc<App>, in_msg: &Value) -> (Option<bool>, String, Value) {
     let text = a2a_text_from_message(in_msg, app.part::<A2a>().payload_semantic_frame);
     let (verdict, reason, claims) = principal::verify(app, in_msg.get("metadata"), &text);
     if verdict == Some(true) {
         let revoked = load_crl(app);
-        let named = [&claims["principal"], &claims["agent"]];
-        let hit = named
+        let agent = py::str_or_empty(&claims["agent"]);
+        let kid = principal::agent_kid(app, &agent);
+        let hit = [py::str_or_empty(&claims["principal"]), agent, kid]
             .into_iter()
-            .map(py::str_or_empty)
             .find(|id| !id.is_empty() && revoked.is_revoked(id));
         if let Some(id) = hit {
             return (Some(false), format!("revoked principal: {id}"), claims);
@@ -1399,6 +1400,68 @@ mod tests {
             (Some(false), "revoked principal: ann")
         );
         assert_eq!(post(&app, "/a2a/peers/reload", "").await.0, 401);
+    }
+
+    #[test]
+    fn revocation_follows_the_key_that_signed() {
+        let (app, dir) = with_key(&[]);
+        let (own, peer) = (dir.path().join("agent-pipe"), dir.path().join("peer"));
+        std::fs::create_dir(&peer).unwrap();
+        for file in ["private.key", "public.key"] {
+            std::fs::copy(own.join(file), peer.join(file)).unwrap();
+        }
+        let key_dir = dir.path().to_str().unwrap();
+        let env = [
+            ("MIOS_PASSPORT_KEY_DIR", key_dir),
+            ("MIOS_PASSPORT_AGENT_NAME", "peer"),
+        ];
+        let sender = App::for_test("", &env);
+        let check = |signed: &Value| {
+            let message =
+                json!({"parts": [{"text": "hi"}], "metadata": {"mios_principal": signed}});
+            let (verdict, reason, _) = a2a_verify_principal(&app, &message);
+            (verdict, reason)
+        };
+        let ok = (Some(true), "ok".to_owned());
+        let refused = |why: &str| (Some(false), why.to_owned());
+        let revoke = |id: &str| crl_persist_revoke(&app, &[id.to_owned()]).unwrap();
+
+        let from_peer = principal::build_metadata(&sender, "ann", "p", None, "hi");
+        let from_us = principal::build_metadata(&app, "ann", "p", None, "hi");
+        let mut false_kid = from_peer.clone();
+        false_kid["passport"]["kid"] = json!("agent-pipe-v1");
+        for signed in [&from_peer, &from_us, &false_kid] {
+            assert_eq!(check(signed), ok);
+        }
+
+        // Properly signed by the peer, but naming another agent, or none.
+        let borrowed = |agent: Value| {
+            let mut claims = from_peer["claims"].clone();
+            claims["agent"] = agent;
+            let passport = principal::passport_sign(&sender, "a2a_delegation", &claims);
+            json!({"claims": claims, "passport": passport})
+        };
+        let (other, nobody) = (borrowed(json!("agent-pipe")), borrowed(json!(null)));
+        assert_eq!(check(&other), refused("agent_mismatch"));
+        assert_eq!(check(&nobody), refused("agent_mismatch"));
+
+        // The key id on file decides, whatever the envelope says.
+        revoke("peer-v1");
+        for signed in [&from_peer, &false_kid] {
+            assert_eq!(check(signed), refused("revoked principal: peer-v1"));
+        }
+        std::fs::write(peer.join("kid"), "peer-v2\n").unwrap();
+        assert_eq!(check(&from_peer), ok);
+        revoke("peer-v2");
+        assert_eq!(check(&from_peer), refused("revoked principal: peer-v2"));
+        revoke("peer");
+        assert_eq!(check(&from_peer), refused("revoked principal: peer"));
+        assert_eq!(check(&other), refused("agent_mismatch"));
+
+        // A revoked id in the envelope alone does not lock out another sender.
+        let mut framed = from_us.clone();
+        framed["passport"]["kid"] = json!("peer-v1");
+        assert_eq!(check(&framed), ok);
     }
 
     #[tokio::test]

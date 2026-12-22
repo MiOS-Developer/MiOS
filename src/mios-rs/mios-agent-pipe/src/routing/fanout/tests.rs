@@ -373,8 +373,21 @@ async fn a_repeated_failed_call_gets_one_attempt_without_tools() {
     );
     assert!(out.contains("repeated_tool_blocked") && out.ends_with("data: [DONE]\n\n"));
     assert_eq!(asked.len(), 2);
-    // Fitting the request to the context drops both once no tool may be called.
+    // The context budget drops an empty tool list with its choice; the order to answer without tools goes
+    // to the system messages, before the question.
     assert!(asked[1].get("tools").is_none() && asked[1].get("tool_choice").is_none());
+    let order = &asked[1]["messages"][1];
+    assert_eq!(order["role"], "system");
+    assert!(
+        py::str(&order["content"]).starts_with(
+            "A repeated failed or unavailable tool call was blocked before execution."
+        ),
+        "{order}"
+    );
+    assert_eq!(
+        asked[1]["messages"][2],
+        json!({"role": "user", "content": "Hello"})
+    );
     assert!(asked[0].get("num_ctx").is_none() && asked[0]["parallel_tool_calls"] == false);
 
     let (frames, asked) = answer(&[search("old"), search("old")], failed_body()).await;

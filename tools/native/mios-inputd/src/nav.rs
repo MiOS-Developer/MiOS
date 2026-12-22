@@ -85,6 +85,10 @@ const BUTTON_NAMES: [(&str, u16); 17] = [
     ("BTN_DPAD_LEFT", 0x222),
     ("BTN_DPAD_RIGHT", 0x223),
 ];
+/// The evdev code of a positional button name (BTN_SOUTH .. BTN_DPAD_RIGHT).
+pub fn button_code(name: &str) -> Option<u16> {
+    BUTTON_NAMES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
 pub const BTN_DPAD_UP: u16 = 0x220;
 pub const BTN_DPAD_DOWN: u16 = 0x221;
 pub const BTN_DPAD_LEFT: u16 = 0x222;
