@@ -562,6 +562,7 @@ mod tests {
         let native = want(false, &[7]);
         assert_eq!(pending(&[], &native).unwrap(), ["recovery", "tpm2"]);
         assert_eq!(pending(&[&recovery], &native).unwrap(), ["tpm2"]);
+        assert_eq!(pending(&[&tpm], &native).unwrap(), ["recovery"]);
         assert!(pending(&[&tpm, &recovery], &native).unwrap().is_empty());
         assert!(error(pending(&[&tpm], &want(false, &[7, 14]))).contains("PCR policy differs"));
 
@@ -641,7 +642,7 @@ mod tests {
             script(
                 dir.path(),
                 "systemd-cryptenroll",
-                "echo \"$*\" >> \"$LUKS_STUBS/argv\"; echo KEY-ON-TTY; echo $SYSTEMD_LOG_TARGET >&2\ncp \"$LUKS_STUBS/next\" \"$LUKS_STUBS/dump\"",
+                "[ -t 0 ] || exit 1\necho \"$*\" >> \"$LUKS_STUBS/argv\"; echo KEY-ON-TTY; echo $SYSTEMD_LOG_TARGET >&2\ncp \"$LUKS_STUBS/next\" \"$LUKS_STUBS/dump\"",
             );
             let path = format!("{}:/usr/bin:/bin", dir.path().display());
             let done = Command::new(std::env::current_exe().unwrap())
@@ -694,6 +695,9 @@ mod tests {
             fs::read_to_string(dir.join("argv")).unwrap(),
             "--recovery-key /dev/stub\n--tpm2-device=auto --tpm2-pcrs=7+14 /dev/stub\n"
         );
+        let both = r#"{"tokens": {"0": {"type": "systemd-recovery", "keyslots": ["0"]}, "1": {"type": "systemd-tpm2", "keyslots": ["1"], "tpm2-pcrs": [7, 14]}}, "keyslots": {"0": {}, "1": {}}}"#;
+        fs::write(dir.join("next"), both).unwrap();
+        enroll("tpm2", disk, &native, &slave).unwrap();
         // Ctrl-D instead of Enter is not an acknowledgment.
         master.write_all(b"\x04").unwrap();
         assert!(error(enroll("recovery", disk, &native, &slave)).contains("interrupted"));
@@ -709,16 +713,24 @@ mod tests {
                 "{\"pcr_ids\": \"7,14\"}"
             ]
         );
-        script(&dir, "systemd-cryptenroll", "echo SECRET; exit 1");
+        let argv = || fs::read_to_string(dir.join("argv")).unwrap();
+        script(
+            &dir,
+            "systemd-cryptenroll",
+            "echo ran >> \"$LUKS_STUBS/argv\"; echo SECRET; exit 1",
+        );
         assert_eq!(
             error(enroll("tpm2", disk, &native, &slave)),
             "enrollment failed; see the operator terminal"
         );
-        let file = File::open(dir.join("dump")).unwrap();
-        assert!(error(enroll("tpm2", disk, &native, &file)).contains("operator terminal"));
+        let (file, before) = (File::open(dir.join("dump")).unwrap(), argv());
+        assert_eq!(
+            error(enroll("tpm2", disk, &native, &file)),
+            "enrollment requires an operator terminal"
+        );
 
         // The whole read-only run, on any block device this machine has; the stub never opens it.
-        let vendor = "[security.luks]\nenabled = true\npcrs = \"7\"\n";
+        let vendor = "[security.luks]\nenabled = true\npcrs = \"7,14\"\n";
         fs::write(dir.join("vendor.toml"), vendor).unwrap();
         let table = dir.join("crypttab");
         assert_eq!(run(true, false, &table).unwrap(), 0);
@@ -728,9 +740,18 @@ mod tests {
             .find(|entry| entry.file_type().is_ok_and(|kind| kind.is_block_device()));
         if let Some(block) = block {
             fs::write(&table, format!("root {} none\n", block.path().display())).unwrap();
+            // Complete, so not even --interactive looks for a TPM or a terminal.
+            assert_eq!(run(false, true, &table).unwrap(), 0);
+            fs::write(dir.join("dump"), bare).unwrap();
             assert_eq!(run(true, false, &table).unwrap(), 2);
             assert_eq!(run(false, false, &table).unwrap(), 2);
         }
+        assert_eq!(argv(), before);
+        script(&dir, "cryptsetup", "echo SECRET; echo SECRET >&2; exit 1");
+        assert_eq!(
+            error(metadata(disk)),
+            "cannot inspect LUKS2 metadata: /dev/stub"
+        );
         fs::write(dir.join("user.toml"), "[security]\ntoken = \"SECRET\n").unwrap();
         let broken = error(run(true, false, &table));
         assert!(
