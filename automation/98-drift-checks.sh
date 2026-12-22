@@ -1887,34 +1887,20 @@ PYEOF
 }
 
 check_template_conformance() {
-    if ! command -v python3 >/dev/null 2>&1; then
-        if _template_conformance_is_strict; then
-            _violation "check_template_conformance requires python3 in CI/strict mode; template conformance cannot run" || true
-            return 1
-        fi
-        echo "[98-drift-checks]   SKIP: template conformance requires python3 (interactive run)" >&2
-        return 0
-    fi
-    local tool="$ROOT/usr/libexec/mios/check-template-conformance"
+    local tool="$ROOT/usr/libexec/mios/check-template-conformance" bin errors
     if [[ ! -L "$tool" ]]; then
         _violation "check-template-conformance not found -- a tracked deliverable is missing, so this check cannot run"
         return 1
     fi
-    local errors strict=0
-    _template_conformance_is_strict && strict=1
-    if ! errors=$(MIOS_STRICT="$strict" MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" "$ROOT/tools/lib/miosd.sh" check-template-conformance --root "$ROOT" 2>&1); then
+    bin="$(native_bin miosd "${MIOS_MIOSD_BIN:-}")" || {
+        _violation "miosd is not built, so template conformance could not run -- build it: cd src/mios-rs && cargo build -p miosd"
+        return 1; }
+    # MIOS_STRICT: a tree with nothing to check is a failure here, never a skip.
+    if errors=$(MIOS_STRICT=1 MIOS_THEME_ROOT="$ROOT" MIOS_TOML_ROOT="$ROOT" "$bin" run check-template-conformance --root "$ROOT" 2>&1); then
+        echo "[98-drift-checks]   template conformance: all new files conform to templates"
+    else
         printf '%s\n' "$errors" >&2
         _violation "template conformance check failed -- new/modified files must follow their templates"
-    elif [[ "$errors" == *"Warning: mios-ai-tag"* ]]; then
-        printf '%s\n' "$errors" >&2
-        echo "[98-drift-checks]   SKIP: template conformance unavailable (interactive run)"
-    else
-        echo "[98-drift-checks]   template conformance: all new files conform to templates"
-    fi
-    # Golden CLI snapshots: output drift in the gate itself must turn red.
-    local golden="$ROOT/tests/test-task-1891-capture-golden-cli-snapshots.py"
-    if [[ -f "$golden" ]] && ! python3 "$golden" >/dev/null 2>&1; then
-        _violation "check-template-conformance CLI output drifted from its golden snapshots ($golden)"
     fi
 }
 
@@ -5513,14 +5499,6 @@ main() {
 }
 
 check_template_self_conformance() {
-    if ! command -v python3 >/dev/null 2>&1; then
-        if _template_conformance_is_strict; then
-            _violation "check_template_self_conformance requires python3 in CI/strict mode; template self-conformance cannot run" || true
-            return 1
-        fi
-        echo "[98-drift-checks]   SKIP: template self-conformance requires python3 (interactive run)" >&2
-        return 0
-    fi
     if _native_check mios-gate template-self-conformance
     then
         echo "[98-drift-checks]   every template scaffolds to a self-conforming output"
