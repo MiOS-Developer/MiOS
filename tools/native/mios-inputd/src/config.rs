@@ -175,6 +175,9 @@ pub struct OskConfig {
     pub request_timeout_ms: u64,
     /// Button name -> keyboard control (crate::osk::Control names).
     pub controls: BTreeMap<String, String>,
+    /// `vvvv:pppp` USB ids whose keyboard interfaces never count as a typing keyboard on this seat (a KVM's emulated
+    /// keyboard: whoever types through it types on their own keyboard elsewhere).
+    pub ignore_keyboards: Vec<String>,
 }
 impl Default for OskConfig {
     fn default() -> Self {
@@ -183,6 +186,7 @@ impl Default for OskConfig {
             socket: "mios/osk.sock".into(),
             request_timeout_ms: 40,
             controls: BTreeMap::new(),
+            ignore_keyboards: Vec::new(),
         }
     }
 }
@@ -209,6 +213,11 @@ impl OskConfig {
         }
         if !(1..=500).contains(&self.request_timeout_ms) {
             return Err("controller.osk.request_timeout_ms must be 1..=500".into());
+        }
+        for id in &self.ignore_keyboards {
+            if crate::osk::usb_id(id).is_none() {
+                return Err(format!("controller.osk.ignore_keyboards: {id:?} is not a vvvv:pppp USB id"));
+            }
         }
         for (button, control) in &self.controls {
             if crate::nav::button_code(button).is_none() {
@@ -2291,6 +2300,7 @@ BTN_TR2 = [250, 90]
             assert_eq!(map.get(&code), Some(&c), "{code:#x}");
         }
         assert!(!map.contains_key(&0x13c), "Guide is never the keyboard's");
+        assert_eq!(osk.ignore_keyboards, ["3346:1009"], "the NanoKVM Pro's emulated keyboard");
         let set = |path: &'static [&'static str], value: toml::Value| {
             move |v: &mut toml::Value| {
                 let mut t = controller(v);
@@ -2306,6 +2316,7 @@ BTN_TR2 = [250, 90]
             (Box::new(set(&["osk", "socket"], "/run/x.sock".into())), "relative path"),
             (Box::new(set(&["osk", "socket"], "../x.sock".into())), "relative path"),
             (Box::new(set(&["osk", "request_timeout_ms"], 0.into())), "request_timeout_ms"),
+            (Box::new(set(&["osk", "ignore_keyboards"], vec!["3346-1009"].into())), "USB id"),
             (Box::new(set(&["osk", "grab"], true.into())), "unknown field"),
         ];
         for (i, (edit, why)) in cases.into_iter().enumerate() {

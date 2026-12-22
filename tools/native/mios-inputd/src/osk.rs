@@ -426,9 +426,37 @@ pub fn keyboard_candidate(real: &str, bus: &str, props: &BTreeMap<String, String
         && bus == "0005"
         && props.get("ID_BUS").map(String::as_str) == Some("bluetooth")
 }
+/// `vvvv:pppp` (hex) -> (vendor, product); anything else is not a USB id.
+pub fn usb_id(s: &str) -> Option<(u16, u16)> {
+    let (v, p) = s.split_once(':')?;
+    let hex = |x: &str| (x.len() == 4 && x.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u16::from_str_radix(x, 16).ok()).flatten();
+    Some((hex(v)?, hex(p)?))
+}
+/// A USB device whose first HID interface speaks the boot MOUSE protocol is a mouse, whatever keyboard interfaces it
+/// also exposes for its macro buttons (a gaming mouse: Razer Viper Mini = if0 mouse, if2 keyboard). A keyboard's first
+/// HID interface is the boot keyboard (Anne Pro 2: if0 keyboard, then consumer/mouse/joystick interfaces), and so is
+/// a combo receiver's that lists its keyboard first. `node` is the event node's real path under `sys`; anything
+/// unreadable is "not a mouse", so the device still counts.
+fn usb_mouse_first(node: &Path, sys: &Path) -> bool {
+    let read = |p: &Path, f: &str| std::fs::read_to_string(p.join(f)).ok().map(|s| s.trim().to_ascii_lowercase());
+    let Some(intf) = node.ancestors().take_while(|a| a.starts_with(sys)).find(|a| a.join("bInterfaceClass").is_file()) else {
+        return false;
+    };
+    let Some(Ok(entries)) = intf.parent().map(std::fs::read_dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|d| read(d, "bInterfaceClass").as_deref() == Some("03"))
+        .filter_map(|d| Some((u8::from_str_radix(&read(&d, "bInterfaceNumber")?, 16).ok()?, read(&d, "bInterfaceProtocol")?)))
+        .min_by_key(|(n, _)| *n)
+        .is_some_and(|(_, proto)| proto == "02")
+}
 /// Some(true): a typing keyboard is attached; Some(false): none; None: the inventory could not be read whole
-/// (unknown is never taken as "no keyboard"). `sys` is the sysfs mount (/sys; a fixture tree in tests).
-pub fn physical_keyboard(seat: &str, sys: &Path, udev: &Path) -> Option<bool> {
+/// (unknown is never taken as "no keyboard"). `sys` is the sysfs mount (/sys; a fixture tree in tests). USB devices in
+/// `ignore` ([keybindings.global.controller.osk].ignore_keyboards) and mice with keyboard interfaces never count.
+pub fn physical_keyboard(seat: &str, sys: &Path, udev: &Path, ignore: &[(u16, u16)]) -> Option<bool> {
     let inputs = sys.join("class/input");
     let sys = std::fs::canonicalize(sys).ok()?;
     if !inputs.is_dir() || !udev.is_dir() {
@@ -449,8 +477,8 @@ pub fn physical_keyboard(seat: &str, sys: &Path, udev: &Path) -> Option<bool> {
         events += 1;
         let p = entry.path();
         let one = || -> Result<bool, ()> {
-            let real = std::fs::canonicalize(&p).map_err(|_| ())?;
-            let real = format!("/sys/{}", real.strip_prefix(&sys).map_err(|_| ())?.to_string_lossy());
+            let node = std::fs::canonicalize(&p).map_err(|_| ())?;
+            let real = format!("/sys/{}", node.strip_prefix(&sys).map_err(|_| ())?.to_string_lossy());
             let bus = std::fs::read_to_string(p.join("device/id/bustype"))
                 .map_err(|_| ())?
                 .trim()
@@ -467,7 +495,17 @@ pub fn physical_keyboard(seat: &str, sys: &Path, udev: &Path) -> Option<bool> {
                 return Err(());
             }
             let props = udev_props(&std::fs::read_to_string(udev.join(format!("c{devnum}"))).map_err(|_| ())?);
-            Ok(keyboard_candidate(&real, &bus, &props, seat))
+            if !keyboard_candidate(&real, &bus, &props, seat) {
+                return Ok(false);
+            }
+            if bus == "0003" {
+                let id = |f: &str| std::fs::read_to_string(p.join("device/id").join(f)).ok();
+                let usb = id("vendor").zip(id("product")).and_then(|(v, d)| usb_id(&format!("{}:{}", v.trim(), d.trim())));
+                if usb.is_some_and(|u| ignore.contains(&u)) || usb_mouse_first(&node, &sys) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         };
         match one() {
             Ok(true) => return Some(true),
@@ -573,6 +611,8 @@ pub struct ServeOptions {
     pub recheck: Duration,
     /// How long after `unavailable` a new input method is requested.
     pub retry: Duration,
+    /// USB ids that never count as a typing keyboard ([keybindings.global.controller.osk].ignore_keyboards).
+    pub ignore_keyboards: Vec<(u16, u16)>,
 }
 
 fn bind_socket(path: &Path) -> Result<UnixListener, String> {
@@ -689,7 +729,7 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
         if recheck_at <= Instant::now() {
             routing.local = local_graphical();
             routing.physical_keyboard =
-                physical_keyboard(&seat, Path::new("/sys"), Path::new("/run/udev/data"));
+                physical_keyboard(&seat, Path::new("/sys"), Path::new("/run/udev/data"), &opt.ignore_keyboards);
             recheck_at = Instant::now() + opt.recheck;
         }
         routing.im = wl.im_state.clone();
@@ -808,12 +848,12 @@ pub fn serve(opt: ServeOptions) -> Result<(), String> {
 }
 
 /// `mios-inputd osk check`: what serve would decide about the seat and the keyboard inventory, without Wayland.
-pub fn check() -> serde_json::Value {
+pub fn check(ignore_keyboards: &[(u16, u16)]) -> serde_json::Value {
     let seat = std::env::var("XDG_SEAT").unwrap_or_else(|_| "seat0".into());
     serde_json::json!({
         "seat": seat,
         "local_graphical": local_graphical(),
-        "physical_keyboard": physical_keyboard(&seat, Path::new("/sys"), Path::new("/run/udev/data")),
+        "physical_keyboard": physical_keyboard(&seat, Path::new("/sys"), Path::new("/run/udev/data"), ignore_keyboards),
     })
 }
 
@@ -1027,6 +1067,57 @@ mod tests {
         assert!(!keyboard_candidate(uhid, "0005", &kb, "seat0"));
     }
 
+    /// b550's inventory (read 2026-12-22): the Razer Viper Mini's two keyboard interfaces (if1, if2; if0 is the boot
+    /// mouse) and the NanoKVM Pro's emulated keyboard (3346:1009, listed in ignore_keyboards) are not typing
+    /// keyboards; the Anne Pro 2 (if0 boot keyboard, plus consumer, mouse and joystick interfaces) is. Without the
+    /// ignore list the NanoKVM counts, as any real USB keyboard would.
+    #[test]
+    fn a_gaming_mouse_and_an_ignored_kvm_are_not_typing_keyboards() {
+        let t = tempfile::tempdir().unwrap();
+        let sys = t.path().join("sys");
+        let inputs = sys.join("class/input");
+        let udev = t.path().join("udev");
+        std::fs::create_dir_all(&inputs).unwrap();
+        std::fs::create_dir_all(&udev).unwrap();
+        let usb = sys.join("devices/pci0000:00/usb1");
+        let kb = "E:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\n";
+        let mut n = 0;
+        // (device, vid, pid, interfaces as (number, protocol), keyboard event nodes on interfaces)
+        let mut device = |dev: &str, vid: &str, pid: &str, intfs: &[(&str, &str)], kbd_on: &[&str]| {
+            for (num, proto) in intfs {
+                let i = usb.join(dev).join(format!("{dev}:1.{}", num.trim_start_matches('0').parse::<u8>().unwrap_or(0)));
+                std::fs::create_dir_all(&i).unwrap();
+                for (f, v) in [("bInterfaceClass", "03"), ("bInterfaceNumber", *num), ("bInterfaceProtocol", *proto)] {
+                    std::fs::write(i.join(f), format!("{v}\n")).unwrap();
+                }
+            }
+            for num in kbd_on {
+                n += 1;
+                let i = usb.join(dev).join(format!("{dev}:1.{}", num.trim_start_matches('0').parse::<u8>().unwrap_or(0)));
+                let node = i.join(format!("0003:{vid}:{pid}.000{n}/input/input{n}/event{n}"));
+                std::fs::create_dir_all(node.join("device/id")).unwrap();
+                for (f, v) in [("bustype", "0003"), ("vendor", vid), ("product", pid)] {
+                    std::fs::write(node.join("device/id").join(f), format!("{v}\n")).unwrap();
+                }
+                std::fs::write(node.join("dev"), format!("13:{}\n", 63 + n)).unwrap();
+                std::fs::write(udev.join(format!("c13:{}", 63 + n)), kb).unwrap();
+                std::os::unix::fs::symlink(&node, inputs.join(format!("event{n}"))).unwrap();
+            }
+        };
+        let kvm = [(0x3346, 0x1009)];
+        device("1-1", "1532", "009f", &[("00", "02"), ("01", "00"), ("02", "01")], &["01", "02"]);
+        assert_eq!(physical_keyboard("seat0", &sys, &udev, &kvm), Some(false), "a mouse's macro keyboards");
+        device("1-10.4", "3346", "1009", &[("02", "01"), ("03", "02"), ("04", "02")], &["02"]);
+        assert_eq!(physical_keyboard("seat0", &sys, &udev, &kvm), Some(false), "the listed KVM");
+        assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), Some(true), "an unlisted KVM is a keyboard");
+        device("1-6.3", "04d9", "a293", &[("00", "01"), ("01", "00"), ("02", "00"), ("03", "00")], &["00", "02"]);
+        assert_eq!(physical_keyboard("seat0", &sys, &udev, &kvm), Some(true), "the Anne Pro 2");
+        assert_eq!(usb_id("3346:1009"), Some((0x3346, 0x1009)));
+        for bad in ["3346-1009", "346:1009", "3346:10090", "zzzz:1009", ""] {
+            assert_eq!(usb_id(bad), None, "{bad}");
+        }
+    }
+
     /// The inventory: a uinput keyboard (mios-vctl-keyboard) and a CEC remote never count; a USB keyboard does; an
     /// unreadable udev record makes the answer unknown, never "no keyboard".
     #[test]
@@ -1053,12 +1144,12 @@ mod tests {
         add("platform/cec/input2", "001e", Some("E:ID_INPUT_KEYBOARD=1\n"));
         add("pci0000:00/usb1/1-2/input3", "0003", Some("E:ID_INPUT_JOYSTICK=1\n"));
         let sys = t.path().join("sys");
-        assert_eq!(physical_keyboard("seat0", &sys, &udev), Some(false));
+        assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), Some(false));
         add("pci0000:00/usb1/1-3/input4", "0003", None);
-        assert_eq!(physical_keyboard("seat0", &sys, &udev), None);
+        assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), None);
         add("pci0000:00/usb1/1-4/input5", "0003", Some("E:ID_INPUT_KEYBOARD=1\nE:ID_SEAT=seat0\n"));
-        assert_eq!(physical_keyboard("seat0", &sys, &udev), Some(true));
-        assert_eq!(physical_keyboard("seat0", &t.path().join("missing"), &udev), None);
+        assert_eq!(physical_keyboard("seat0", &sys, &udev, &[]), Some(true));
+        assert_eq!(physical_keyboard("seat0", &t.path().join("missing"), &udev, &[]), None);
     }
 
     /// The bridge's socket answers only "routed" for a routed press; the client reads anything else as no.

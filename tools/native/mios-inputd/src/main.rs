@@ -272,6 +272,7 @@ fn run() -> Result<(), String> {
     if let Operation::Osk { op, control, release } = &args.command {
         use mios_inputd::osk;
         let osk_cfg = &global.controller.osk;
+        let ignore_keyboards: Vec<(u16, u16)> = osk_cfg.ignore_keyboards.iter().filter_map(|i| osk::usb_id(i)).collect();
         let socket = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -279,7 +280,7 @@ fn run() -> Result<(), String> {
             .ok_or("XDG_RUNTIME_DIR missing")?;
         return match op.as_str() {
             "check" => {
-                println!("{}", osk::check());
+                println!("{}", osk::check(&ignore_keyboards));
                 Ok(())
             }
             "route" => {
@@ -300,6 +301,7 @@ fn run() -> Result<(), String> {
                     socket,
                     recheck: std::time::Duration::from_millis(global.controller.scan_ms.max(250)),
                     retry: std::time::Duration::from_secs(3),
+                    ignore_keyboards,
                 })
                 .map_err(Into::into)
             }
