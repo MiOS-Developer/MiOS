@@ -1,5 +1,5 @@
 // AI-hint: `miosd security`: the security features that act on a running host -- container isolation (nftables, per service cgroup), the settings watch (kernel audit), the GPU memory wipe (amdgpu) -- and one report of what is really in force. Every result is measured; nothing reports success for work it did not do.
-// AI-related: usr/share/mios/mios.toml [network.firewall.container_matrix] [security.config_watch] [security.gpu_wipe], usr/lib/systemd/system/mios-firewall.service, usr/lib/systemd/system/mios-config-watch.service, usr/lib/systemd/system/mios-security-report.service
+// AI-related: usr/share/mios/mios.toml, usr/lib/systemd/system/mios-firewall.service, usr/lib/systemd/system/mios-config-watch.service, usr/lib/systemd/system/mios-security-report.service
 
 mod config_watch;
 mod gpu_wipe;
