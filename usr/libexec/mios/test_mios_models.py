@@ -130,6 +130,11 @@ def t_cli_reads_the_ssot():
 
         rc, out = run_cli(["rm", absent], user)
         check("rm: an unknown name is a non-zero no-op", rc == 1, out)
+
+        # Refused before the live store is touched; the copy itself is tested against a temporary store in Rust.
+        rc, out = run_cli(["cache", str(tmp / "no-such-mirror")], user)
+        check("cache: a missing mirror is refused",
+              rc == 1 and "no-such-mirror is not a valid directory" in out, out)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
