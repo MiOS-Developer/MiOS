@@ -1,92 +1,4 @@
-=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:39:04Z ===
- dnsmasq                                   x86_64 0:2.93-4.fc45                           fedora-45-updates 831.4 KiB
-   replacing dnsmasq                       x86_64 0:2.93-2.fc45                           <unknown>         831.3 KiB
- docker-cli                                x86_64 0:29.10.2-1.fc45                        fedora-45-updates  29.6 MiB
-   replacing docker-cli                    x86_64 0:29.9.3-1.fc45                         <unknown>          29.5 MiB
- expat                                     x86_64 0:2.11.0-1.fc45                         fedora-45-updates 372.7 KiB
-   replacing expat                         x86_64 0:2.9.0-1.fc45                          <unknown>         349.6 KiB
- gettext-envsubst                          x86_64 0:1.0-6.fc45                            fedora-45-updates  70.6 KiB
-   replacing gettext-envsubst              x86_64 0:1.0-4.fc45                            <unknown>          70.6 KiB
- gettext-libs                              x86_64 0:1.0-6.fc45                            fedora-45-updates   2.3 MiB
-   replacing gettext-libs                  x86_64 0:1.0-4.fc45                            <unknown>           2.3 MiB
- gettext-runtime                           x86_64 0:1.0-6.fc45                            fedora-45-updates 716.1 KiB
-   replacing gettext-runtime               x86_64 0:1.0-4.fc45                            <unknown>         716.1 KiB
- gpgme                                     x86_64 0:2.3.1-1.fc45                          fedora-45-updates 629.2 KiB
-   replacing gpgme                         x86_64 0:2.0.1-6.fc45                          <unknown>         621.9 KiB
- grub2-common                              noarch 1:2.12-84.fc45                          fedora-45-updates   6.2 MiB
-   replacing grub2-common                  noarch 1:2.12-83.fc45                          <unknown>           6.2 MiB
- grub2-efi-x64                             x86_64 1:2.12-84.fc45                          fedora-45-updates   6.3 MiB
-   replacing grub2-efi-x64                 x86_64 1:2.12-83.fc45                          <unknown>           6.3 MiB
- grub2-pc                                  x86_64 1:2.12-84.fc45                          fedora-45-updates  31.0   B
-   replacing grub2-pc                      x86_64 1:2.12-83.fc45                          <unknown>          31.0   B
- grub2-pc-modules                          noarch 1:2.12-84.fc45                          fedora-45-updates   3.2 MiB
-   replacing grub2-pc-modules              noarch 1:2.12-83.fc45                          <unknown>           3.2 MiB
- grub2-tools                               x86_64 1:2.12-84.fc45                          fedora-45-updates   7.8 MiB
-   replacing grub2-tools                   x86_64 1:2.12-83.fc45                          <unknown>           7.8 MiB
- grub2-tools-minimal                       x86_64 1:2.12-84.fc45                          fedora-45-updates   4.1 MiB
-   replacing grub2-tools-minimal           x86_64 1:2.12-83.fc45                          <unknown>           4.1 MiB
- hwdata                                    noarch 0:0.414-1.fc45                          fedora-45-updates  10.2 MiB
-   replacing hwdata                        noarch 0:0.413-1.fc45                          <unknown>          10.2 MiB
- ipcalc                                    x86_64 0:1.2.1-1.fc45                          fedora-45-updates 110.4 KiB
-   replacing ipcalc                        x86_64 0:1.2.0-4.fc45                          <unknown>         109.8 KiB
- irqbalance                                x86_64 2:1.9.5-4.fc45                          fedora-45-updates 140.7 KiB
-   replacing irqbalance                    x86_64 2:1.9.5-3.fc45                          <unknown>         140.7 KiB
- kmscon                                    x86_64 0:10.1.3-3.fc45                         fedora-45-updates   1.5 MiB
-   replacing kmscon                        x86_64 0:10.1.2-1.fc45                         <unknown>           1.5 MiB
- libcap-ng                                 x86_64 0:1.0-1.fc45                            fedora-45-updates  72.8 KiB
-   replacing libcap-ng                     x86_64 0:0.9.6-1.fc45                          <unknown>          68.8 KiB
- libcap-ng-python3                         x86_64 0:1.0-1.fc45                            fedora-45-updates  95.3 KiB
-   replacing libcap-ng-python3             x86_64 0:0.9.6-1.fc45                          fedora             90.1 KiB
- libcurl                                   x86_64 0:8.21.0-13.fc45                        fedora-45-updates   1.1 MiB
-   replacing libcurl                       x86_64 0:8.21.0-9.fc45                         <unknown>           1.1 MiB
- libpathrs                                 x86_64 0:0.2.7-1.fc45                          fedora-45-updates 672.9 KiB
-   replacing libpathrs                     x86_64 0:0.2.6-1.fc45                          <unknown>         674.3 KiB
- libpcap                                   x86_64 14:1.11.1-1.fc45                        fedora-45-updates 456.9 KiB
-   replacing libpcap                       x86_64 14:1.10.7-1.fc45                        <unknown>         434.7 KiB
- libtextstyle                              x86_64 0:1.0-6.fc45                            fedora-45-updates 211.4 KiB
-   replacing libtextstyle                  x86_64 0:1.0-4.fc45                            <unknown>         211.4 KiB
- libtsm                                    x86_64 0:4.8.1-1.fc45                          fedora-45-updates 108.5 KiB
-   replacing libtsm                        x86_64 0:4.8.0-1.fc45                          <unknown>         108.5 KiB
- libudisks2                                x86_64 0:2.12.0-1.fc45                         fedora-45-updates   1.0 MiB
-   replacing libudisks2                    x86_64 0:2.11.2-1.fc45                         <unknown>           1.0 MiB
- makedumpfile                              x86_64 0:1.8.0-1.fc45                          fedora-45-updates 839.2 KiB
-   replacing makedumpfile                  x86_64 0:1.7.9-2.fc45                          <unknown>         834.9 KiB
- moby-engine                               x86_64 0:29.10.2-1.fc45                        fedora-45-updates 111.5 MiB
-   replacing moby-engine                   x86_64 0:29.9.3-1.fc45                         <unknown>         110.5 MiB
- moby-filesystem                           noarch 0:29.10.2-1.fc45                        fedora-45-updates   0.0   B
-   replacing moby-filesystem               noarch 0:29.9.3-1.fc45                         <unknown>           0.0   B
- nspr                                      x86_64 0:4.41.0-2.fc45                         fedora-45-updates 327.1 KiB
-   replacing nspr                          x86_64 0:4.41.0-1.fc45                         <unknown>         327.1 KiB
- nss                                       x86_64 0:3.135.0-1.fc45                        fedora-45-updates   2.0 MiB
-   replacing nss                           x86_64 0:3.134.0-1.fc45                        <unknown>           2.0 MiB
- nss-softokn                               x86_64 0:3.135.0-1.fc45                        fedora-45-updates   2.1 MiB
-   replacing nss-softokn                   x86_64 0:3.134.0-1.fc45                        <unknown>           2.1 MiB
- nss-softokn-freebl                        x86_64 0:3.135.0-1.fc45                        fedora-45-updates   1.1 MiB
-   replacing nss-softokn-freebl            x86_64 0:3.134.0-1.fc45                        <unknown>           1.1 MiB
- nss-sysinit                               x86_64 0:3.135.0-1.fc45                        fedora-45-updates  22.0 KiB
-   replacing nss-sysinit                   x86_64 0:3.134.0-1.fc45                        <unknown>          22.0 KiB
- nss-util                                  x86_64 0:3.135.0-1.fc45                        fedora-45-updates 208.8 KiB
-   replacing nss-util                      x86_64 0:3.134.0-1.fc45                        <unknown>         208.8 KiB
- passt                                     x86_64 0:0^20261204.ga39d958-1.fc45            fedora-45-updates   1.7 MiB
-   replacing passt                         x86_64 0:0^20261002.gcba3570-1.fc45            <unknown>           1.6 MiB
- passt-selinux                             noarch 0:0^20261204.ga39d958-1.fc45            fedora-45-updates 380.2 KiB
-   replacing passt-selinux                 noarch 0:0^20261002.gcba3570-1.fc45            <unknown>         377.5 KiB
- publicsuffix-list-dafsa                   noarch 0:20261213-1.fc45                       fedora-45-updates  73.5 KiB
-   replacing publicsuffix-list-dafsa       noarch 0:20260624-2.fc45                       <unknown>          71.3 KiB
- rpm-sequoia                               x86_64 0:1.10.3-2.fc45                         fedora-45-updates   2.5 MiB
-   replacing rpm-sequoia                   x86_64 0:1.10.3-1.fc45                         <unknown>           2.4 MiB
- runc                                      x86_64 2:1.6.1-1.fc45                          fedora-45-updates   8.4 MiB
-   replacing runc                          x86_64 2:1.5.3-1.fc45                          <unknown>           9.6 MiB
- shadow-utils                              x86_64 2:4.20.5-1.fc45                         fedora-45-updates   3.9 MiB
-   replacing shadow-utils                  x86_64 2:4.20.0-2.fc45                         <unknown>           3.9 MiB
- shadow-utils-subid                        x86_64 2:4.20.5-1.fc45                         fedora-45-updates  50.1 KiB
-   replacing shadow-utils-subid            x86_64 2:4.20.0-2.fc45                         <unknown>          50.1 KiB
- sudo                                      x86_64 0:1.9.17-19.p2.fc45                     fedora-45-updates   5.0 MiB
-   replacing sudo                          x86_64 0:1.9.17-18.p2.fc45                     <unknown>           5.0 MiB
- toolbox                                   x86_64 0:0.4-1.fc45                            fedora-45-updates  12.5 MiB
-   replacing toolbox                       x86_64 0:0.3-7.fc45                            <unknown>          12.4 MiB
- udisks2                                   x86_64 0:2.12.0-1.fc45                         fedora-45-updates   3.2 MiB
-   replacing udisks2                       x86_64 0:2.11.2-1.fc45                         <unknown>           3.0 MiB
+=== MiOS core image test build, Rust port 9775bdc60 + fixes, cloud container. 02:39:49Z ===
  udisks2-btrfs                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 603.3 KiB
    replacing udisks2-btrfs                 x86_64 0:2.11.2-1.fc45                         fedora            594.9 KiB
  udisks2-iscsi                             x86_64 0:2.12.0-1.fc45                         fedora-45-updates 615.6 KiB
@@ -299,3 +211,91 @@ Running transaction
 [ 28/128] Upgrading clevis-luks-0:25-1. 100% |   3.2 MiB/s |  81.9 KiB |  00m00s
 [ 29/128] Upgrading clevis-systemd-0:25 100% |   9.2 KiB/s |   3.6 KiB |  00m00s
 [ 30/128] Upgrading gettext-envsubst-0: 100% |   2.8 MiB/s |  72.0 KiB |  00m00s
+[ 31/128] Upgrading gettext-runtime-0:1 100% | 909.4 KiB/s | 726.6 KiB |  00m01s
+[ 32/128] Upgrading grub2-tools-1:2.12- 100% |  18.5 MiB/s |   7.8 MiB |  00m00s
+[ 33/128] Upgrading grub2-tools-minimal 100% | 108.0 MiB/s |   4.1 MiB |  00m00s
+[ 34/128] Upgrading dbus-1:1.16.6-1.fc4 100% |  60.5 KiB/s | 124.0   B |  00m00s
+[ 35/128] Upgrading udisks2-0:2.12.0-1. 100% |   7.0 MiB/s |   3.2 MiB |  00m00s
+[ 36/128] Upgrading bind-libs-32:9.18.5 100% | 194.9 MiB/s |   3.7 MiB |  00m00s
+[ 37/128] Upgrading bind-utils-32:9.18. 100% |  20.5 MiB/s | 672.3 KiB |  00m00s
+[ 38/128] Upgrading udisks2-btrfs-0:2.1 100% |  98.3 MiB/s | 604.2 KiB |  00m00s
+[ 39/128] Upgrading udisks2-iscsi-0:2.1 100% | 120.4 MiB/s | 616.5 KiB |  00m00s
+[ 40/128] Upgrading udisks2-lvm2-0:2.12 100% | 130.0 MiB/s | 665.4 KiB |  00m00s
+[ 41/128] Upgrading grub2-efi-x64-1:2.1 100% | 152.6 MiB/s |   6.3 MiB |  00m00s
+[ 42/128] Upgrading grub2-pc-1:2.12-84. 100% | 141.9 KiB/s | 436.0   B |  00m00s
+[ 43/128] Upgrading clevis-dracut-0:25- 100% |  55.6 KiB/s |  23.1 KiB |  00m00s
+>>> Running sysusers scriptlet: moby-engine-0:29.10.2-1.fc45.x86_64
+>>> Finished sysusers scriptlet: moby-engine-0:29.10.2-1.fc45.x86_64
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+[ 44/128] Upgrading moby-engine-0:29.10 100% | 155.9 MiB/s | 111.7 MiB |  00m01s
+[ 45/128] Upgrading kmscon-0:10.1.3-3.f 100% |   4.0 MiB/s |   1.5 MiB |  00m00s
+[ 46/128] Upgrading passt-0:0^20261204. 100% |  50.8 MiB/s |   1.7 MiB |  00m00s
+[ 47/128] Upgrading toolbox-0:0.4-1.fc4 100% | 204.2 MiB/s |  12.5 MiB |  00m00s
+[ 48/128] Upgrading vim-minimal-2:9.2.1 100% |   3.9 MiB/s |   1.8 MiB |  00m00s
+>>> Running sysusers scriptlet: dnsmasq-0:2.93-4.fc45.x86_64
+>>> Finished sysusers scriptlet: dnsmasq-0:2.93-4.fc45.x86_64
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/dbus.conf:2: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+[ 49/128] Upgrading dnsmasq-0:2.93-4.fc 100% |   2.1 MiB/s | 834.7 KiB |  00m00s
+[ 50/128] Upgrading irqbalance-2:1.9.5- 100% | 340.9 KiB/s | 142.8 KiB |  00m00s
+[ 51/128] Upgrading libcap-ng-python3-0 100% |  23.6 MiB/s |  96.8 KiB |  00m00s
+[ 52/128] Upgrading which-0:2.26-1.fc45 100% |   3.6 MiB/s |  85.6 KiB |  00m00s
+[ 53/128] Upgrading sudo-0:1.9.17-19.p2 100% |  84.3 MiB/s |   5.1 MiB |  00m00s
+[ 54/128] Upgrading shadow-utils-2:4.20 100% |  58.7 MiB/s |   3.9 MiB |  00m00s
+[ 55/128] Upgrading rpm-sequoia-0:1.10. 100% | 246.0 MiB/s |   2.5 MiB |  00m00s
+[ 56/128] Upgrading publicsuffix-list-d 100% |  36.3 MiB/s |  74.2 KiB |  00m00s
+[ 57/128] Upgrading makedumpfile-0:1.8. 100% |  33.0 MiB/s | 843.8 KiB |  00m00s
+[ 58/128] Upgrading libpcap-14:1.11.1-1 100% |  89.6 MiB/s | 459.0 KiB |  00m00s
+[ 59/128] Upgrading ipcalc-0:1.2.1-1.fc 100% |   5.5 MiB/s | 111.8 KiB |  00m00s
+[ 60/128] Upgrading hwdata-0:0.414-1.fc 100% | 408.1 MiB/s |  10.2 MiB |  00m00s
+[ 61/128] Upgrading gpgme-0:2.3.1-1.fc4 100% |  26.8 MiB/s | 632.2 KiB |  00m00s
+[ 62/128] Upgrading expat-0:2.11.0-1.fc 100% |  17.4 MiB/s | 374.8 KiB |  00m00s
+[ 63/128] Upgrading device-mapper-persi 100% |   6.5 MiB/s |   3.0 MiB |  00m00s
+>>> Running sysusers scriptlet: dbus-common-1:1.16.6-1.fc45.noarch
+>>> Finished sysusers scriptlet: dbus-common-1:1.16.6-1.fc45.noarch
+>>> Scriptlet output:
+>>> /usr/lib/sysusers.d/50-mios.conf:77: Conflict with earlier configuration for group 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:6, ignoring line.
+>>> /usr/lib/sysusers.d/50-mios.conf:78: Conflict with earlier configuration for user 'cockpit-ws' in /usr/lib/sysusers.d/00-coreos-static.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/chrony.conf:2: Conflict with earlier configuration for user 'chrony' in /usr/lib/sysusers.d/00-coreos-static.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/dbus-broker.conf:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> <stdin>:1: Conflict with earlier configuration for user 'dbus' in /usr/lib/sysusers.d/10-static-extra.conf:19, ignoring line.
+>>> /usr/lib/sysusers.d/nfs-utils.conf:1: Conflict with earlier configuration for user 'rpcuser' in /usr/lib/sysusers.d/10-static-extra.conf:22, ignoring line.
+>>> /usr/lib/sysusers.d/openssh-server.conf:2: Conflict with earlier configuration for user 'sshd' in /usr/lib/sysusers.d/10-static-extra.conf:23, ignoring line.
+>>> /usr/lib/sysusers.d/polkit.conf:2: Conflict with earlier configuration for user 'polkitd' in /usr/lib/sysusers.d/00-coreos-static.conf:27, ignoring line.
+>>> /usr/lib/sysusers.d/rpcbind.conf:1: Conflict with earlier configuration for user 'rpc' in /usr/lib/sysusers.d/10-static-extra.conf:21, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:13: Conflict with earlier configuration for user 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:9, ignoring line.
+>>> /usr/lib/sysusers.d/setup.conf:41: Conflict with earlier configuration for group 'nobody' in /usr/lib/sysusers.d/00-coreos-nobody.conf:8, ignoring line.
+>>> /usr/lib/sysusers.d/sssd.conf:1: Conflict with earlier configuration for user 'sssd' in /usr/lib/sysusers.d/00-coreos-static.conf:28, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-resolve.conf:8: Conflict with earlier configuration for user 'systemd-resolve' in /usr/lib/sysusers.d/00-coreos-static.conf:31, ignoring line.
+>>> /usr/lib/sysusers.d/systemd-timesync.conf:8: Conflict with earlier configuration for user 'systemd-timesync' in /usr/lib/sysusers.d/00-coreos-static.conf:32, ignoring line.
+>>> 
+[ 64/128] Upgrading dbus-common-1:1.16. 100% |  11.3 KiB/s |  13.6 KiB |  00m01s
