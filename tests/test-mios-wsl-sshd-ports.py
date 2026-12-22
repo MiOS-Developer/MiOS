@@ -52,7 +52,7 @@ class WslSshdPorts(unittest.TestCase):
         out = os.path.join(self.tmp.name, "run", "mios", "sshd-wsl.env")
         env = {"PATH": self.bin + ":/usr/bin:/bin", "MIOS_WSL_SSHD_ENV": out,
                "MIOS_TOML_GET": os.path.join(self.bin, "mios-toml-get"), "MIOS_SSHD": os.path.join(self.bin, "sshd")}
-        subprocess.run([sys.executable, "-I", _TOOL], env=env, check=True, capture_output=True, text=True)
+        subprocess.run([sys.executable, _TOOL], env=env, check=True, capture_output=True, text=True)
         with open(out, encoding="utf-8") as f:
             return f.read()
 

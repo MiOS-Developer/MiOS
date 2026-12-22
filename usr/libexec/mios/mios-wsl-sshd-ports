@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I
+#!/usr/bin/env python3
 # AI-hint: Writes the sshd port arguments of a WSL guest before sshd starts (sshd.service ExecStartPre). Off unless [remote.transports.ssh].wsl_mirrored_drop_admin is true. Then, under WSL mirrored networking the guest shares the Windows host's addresses and ports, and the Windows host's own admin sshd holds [ports].ssh, so the guest's sshd listens on every port of its configuration but [ports].ssh, and always on [ports].ssh_wsl ("-p" per port, which makes sshd ignore the Port lines; the list comes from `sshd -T`, so podman's machine port stays; without that list sshd keeps its configured ports). Everywhere else (NAT guests, Blades, bare metal) the file is empty and sshd keeps its configured ports.
 # AI-related: usr/share/mios/mios.toml [ports].ssh [ports].ssh_wsl [remote.transports.ssh].wsl_mirrored_drop_admin [units."sshd.service.d/10-mios-wsl2.conf"], automation/46-sshd-port.sh, tests/test-mios-wsl-sshd-ports.py
 # AI-doc: usr/share/doc/mios/manual/windows.md
