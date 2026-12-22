@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS bootstrap and provisioning, shared service data, active-active MDS, and RADOS Gateway).
-# AI-related: usr/libexec/mios/storage/, usr/libexec/mios/mios-cephfs-provision, usr/share/mios/mios.toml
+# AI-hint: Consolidated unit test suite for MiOS Storage & Ceph domain (Bcachefs tiering, CephFS bootstrap, shared service data, active-active MDS, and RADOS Gateway).
+# AI-related: usr/libexec/mios/storage/, usr/libexec/mios/ceph-bootstrap.sh, usr/share/mios/mios.toml
 """Consolidated Storage & Ceph Domain Test Suite."""
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ import fcntl
 import functools
 import json
 import os
-import pwd
 import shutil
 import subprocess
 import sys
@@ -28,8 +27,6 @@ sys.path.insert(0, os.path.join(_ROOT, "usr", "libexec", "mios", "storage"))
 
 from bcachefs_tier import BcachefsTierManager
 from ceph_mds import CephMDSOperator
-
-_MIOSD = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 
 
 # ============================================================================
@@ -145,85 +142,6 @@ class TestCephMDSActiveActive(unittest.TestCase):
         self.assertLess(duration, 2.0, f"Failover duration {duration:.3f}s >= 2.0s SLA")
         active_count = sum(1 for r in op.ranks.values() if r.state == "active")
         self.assertEqual(active_count, 2, "Active ranks must recover to 2")
-
-
-# ============================================================================
-# Domain 1.4: CephFS Multi-Tenant User & Keyring Provisioning
-# (Migrated from tests/test-cephfs-provision.py)
-# ============================================================================
-
-class TestCephFSProvision(unittest.TestCase):
-    """Validates CephFS configuration defaults, user info parsing, and keyring paths."""
-
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.tmp)
-        self.keyrings = os.path.join(self.tmp, "keyring.d")
-        self.calls = os.path.join(self.tmp, "calls")
-        stub = os.path.join(self.tmp, "bin", "ceph")
-        os.makedirs(os.path.dirname(stub))
-        # The key is refused, so a run ends before it owns a file or logs an event.
-        with open(stub, "w", encoding="utf-8") as f:
-            f.write('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n[ "$1" != auth ]\n')
-        os.chmod(stub, 0o755)
-        # The user's layer wins, so only the settings below differ from the built-in defaults.
-        layer = os.path.join(self.tmp, ".config", "mios", "mios.toml")
-        os.makedirs(os.path.dirname(layer))
-        with open(layer, "w", encoding="utf-8") as f:
-            f.write(f'[storage.cephfs]\nenable = true\nkeyring_dir = "{self.keyrings}"\n')
-
-    def provision(self, *args):
-        env = {**os.environ, "HOME": self.tmp, "CALLS": self.calls,
-               "MIOS_TOML": os.path.join(self.tmp, "no-vendor.toml"),
-               "PATH": os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"]}
-        result = subprocess.run(["bash", _MIOSD, "mios-cephfs-provision", *args],
-                                env=env, capture_output=True, text=True)
-        if result.returncode == 127:
-            self.skipTest(result.stderr.strip())
-        self.assertEqual(result.returncode, 0, result.stderr)
-        with open(self.calls, encoding="utf-8") as f:
-            return result.stdout, f.read().splitlines()
-
-    def assertValidates(self, who, name, uid, gid):
-        """An existing home is found under the user's ids, and nothing is created."""
-        os.makedirs(self.keyrings)
-        with open(os.path.join(self.keyrings, f"client.{uid}"), "w", encoding="utf-8"):
-            pass
-        out, calls = self.provision("validate", who)
-        self.assertIn(f"Validating storage for user {name} (UID={uid}, GID={gid})\n", out)
-        self.assertEqual(calls, [f"fs subvolume info cephfs {uid}-home --group_name mios-users"])
-
-    def test_cephfs_config_defaults(self):
-        _, calls = self.provision("create", "1000", "1000")
-        self.assertEqual(calls[:2], [
-            "fs subvolumegroup create cephfs mios-users",
-            "fs subvolume create cephfs 1000-home --group_name mios-users --uid 1000 --gid 1000 --mode 0700"])
-        self.assertIn("path=/tenants/mios/users/1000", calls[2])
-
-    def test_user_lookup_by_uid(self):
-        try:
-            user = pwd.getpwuid(1000)
-            name, gid = user.pw_name, user.pw_gid
-        except KeyError:
-            name, gid = "user_1000", 1000
-        self.assertValidates("1000", name, 1000, gid)
-
-    def test_user_lookup_by_name(self):
-        try:
-            user = pwd.getpwnam("mios")
-            uid, gid = user.pw_uid, user.pw_gid
-        except KeyError:
-            uid = gid = 1000
-        self.assertValidates("mios", "mios", uid, gid)
-
-    def test_pam_auth_file_exists(self):
-        pam_path = os.path.join(_ROOT, "usr", "lib", "pam.d", "mios-cephfs-auth")
-        self.assertTrue(os.path.exists(pam_path), f"PAM file missing at {pam_path}")
-        with open(pam_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        self.assertIn("pam_exec.so", content)
-        self.assertIn("mios-cephfs-provision", content)
-        self.assertIn("validate %u %g", content)
 
 
 # ============================================================================

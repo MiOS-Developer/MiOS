@@ -62,7 +62,10 @@ impl Policy {
 enum Kind {
     Other,
     /// INI `[section "sub"]` header, or an ssh `Host` line (section = host).
-    Header { section: String, sub: Option<String> },
+    Header {
+        section: String,
+        sub: Option<String>,
+    },
     Kv {
         section: String,
         sub: Option<String>,
@@ -93,7 +96,11 @@ fn split_lines(text: &str) -> Vec<&str> {
                 start = i + 1;
             }
             b'\r' => {
-                let end = if bytes.get(i + 1) == Some(&b'\n') { i + 1 } else { i };
+                let end = if bytes.get(i + 1) == Some(&b'\n') {
+                    i + 1
+                } else {
+                    i
+                };
                 out.push(&text[start..=end]);
                 i = end;
                 start = end + 1;
@@ -220,7 +227,11 @@ fn kv_value(rec: &Rec) -> String {
 
 fn replace_value(rec: &mut Rec, value: &str) {
     if let Kind::Kv {
-        lead, sep, key, eol, ..
+        lead,
+        sep,
+        key,
+        eol,
+        ..
     } = &rec.kind
     {
         rec.raw = format!("{lead}{key}{sep}{value}{eol}");
@@ -420,7 +431,10 @@ pub fn merge_ini_text(ctx: &Ctx, template: &str, base: &str, policy: Policy) -> 
     let (mut model, _) = parse_ini(base, &rx);
     let eol = default_eol(&model);
     for ((section, sub, _), entry) in &owned {
-        match find_kv(&model, &(section.clone(), sub.clone(), entry.key.to_lowercase())) {
+        match find_kv(
+            &model,
+            &(section.clone(), sub.clone(), entry.key.to_lowercase()),
+        ) {
             None => {
                 let rec = Rec {
                     raw: format!("\t{} = {}{eol}", entry.key, entry.value),
@@ -433,9 +447,10 @@ pub fn merge_ini_text(ctx: &Ctx, template: &str, base: &str, policy: Policy) -> 
                         eol: eol.clone(),
                     },
                 };
-                let bounds = block_bounds(&model, |k| {
-                    matches!(k, Kind::Header { section: s, sub: u } if s == section && u == sub)
-                });
+                let bounds = block_bounds(
+                    &model,
+                    |k| matches!(k, Kind::Header { section: s, sub: u } if s == section && u == sub),
+                );
                 match bounds {
                     Some((start, end)) => seed_into_block(&mut model, start, end, rec),
                     None => {
@@ -591,9 +606,10 @@ pub fn merge_ssh_text(ctx: &Ctx, template: &str, base: &str, policy: Policy) -> 
                         eol: eol.clone(),
                     },
                 };
-                let bounds = block_bounds(&model, |k| {
-                    matches!(k, Kind::Header { section: s, .. } if s == host)
-                });
+                let bounds = block_bounds(
+                    &model,
+                    |k| matches!(k, Kind::Header { section: s, .. } if s == host),
+                );
                 match bounds {
                     Some((start, end)) => seed_into_block(&mut model, start, end, rec),
                     None => {
@@ -740,8 +756,9 @@ mod tests {
         let (registry, config, vendor) = load();
         let surface = registry.get(name).expect("surface registered");
         let got = derive_merge(&root(), surface, &config, Some(&vendor)).expect("derive");
-        let expected = std::fs::read_to_string(root().join(&surface.fixture.as_ref().unwrap().expected))
-            .unwrap();
+        let expected =
+            std::fs::read_to_string(root().join(&surface.fixture.as_ref().unwrap().expected))
+                .unwrap();
         (got, expected)
     }
 
@@ -760,7 +777,10 @@ mod tests {
         assert!(err.message.contains("only HKCU paths allowed"));
         assert!(registry_text("x", "{not json").is_err());
         let ok = registry_text("x", r#"{"//c": 1, "HKCU\\B": {"z": 1, "a": 2}}"#).unwrap();
-        assert_eq!(ok, "{\n  \"HKCU\\\\B\": {\n    \"a\": 2,\n    \"z\": 1\n  }\n}\n");
+        assert_eq!(
+            ok,
+            "{\n  \"HKCU\\\\B\": {\n    \"a\": 2,\n    \"z\": 1\n  }\n}\n"
+        );
     }
 
     #[test]
@@ -773,7 +793,9 @@ mod tests {
             resolved: resolved_for(&config, Some("gitconfig")).unwrap(),
             section: Some("gitconfig".into()),
         };
-        let tmpl = std::fs::read_to_string(root().join("usr/share/mios/theme/templates/gitconfig.tmpl")).unwrap();
+        let tmpl =
+            std::fs::read_to_string(root().join("usr/share/mios/theme/templates/gitconfig.tmpl"))
+                .unwrap();
         let base = "[core]\r\n\teditor = emacs\r\n[credential]\r\n\thelper = store\r\n";
         let enforced = merge_ini_text(&ctx, &tmpl, base, Policy::Enforce).unwrap();
         assert!(!enforced.contains("emacs"));
@@ -794,5 +816,42 @@ kind = "ini-merge"
         .parse()
         .unwrap();
         assert!(Registry::from_section(&section).is_err());
+    }
+
+    #[test]
+    fn from_test_task_2016_port_ini_merge_ssh() {
+        let (registry, config, vendor) = load();
+        for name in ["gitconfig-live", "ssh-config"] {
+            let mut surface = registry.get(name).unwrap().clone();
+            surface.fixture = None;
+            let err = derive_merge(&root(), &surface, &config, Some(&vendor)).unwrap_err();
+            assert_eq!(err.exit_code, 3, "{name}: fixture guard");
+            assert!(
+                err.message.contains("MUST declare fixture.base"),
+                "{name}: fixture guard: {}",
+                err.message
+            );
+        }
+        // load() changes identity.fullname from the vendor value and leaves the editor alone.
+        let base = "[user]\n\tname = Bob\n[core]\n\teditor = emacs\n";
+        let template = "[user]\n\tname = @MIOS:identity_fullname@\n[core]\n\teditor = @MIOS:gitconfig_core_editor@\n";
+        let merged = merged_tree(&config);
+        let ctx = Ctx {
+            merged: &merged,
+            vendor: Some(&vendor),
+            resolved: resolved_for(&config, Some("gitconfig")).unwrap(),
+            section: Some("gitconfig".into()),
+        };
+        for (policy, name, editor) in [
+            (Policy::Enforce, "MiOS Operator", "nano"),
+            (Policy::SeedOnly, "Bob", "emacs"),
+            (Policy::SeedOrEnforce, "MiOS Operator", "emacs"),
+        ] {
+            assert_eq!(
+                merge_ini_text(&ctx, template, base, policy).unwrap(),
+                format!("[user]\n\tname = {name}\n[core]\n\teditor = {editor}\n"),
+                "{policy:?}"
+            );
+        }
     }
 }

@@ -266,6 +266,33 @@ fn surfaces(merged: &Value) -> Res<Vec<Surface>> {
     Ok(out)
 }
 
+/// Python's repr() of a text: a line of a drift report shows its quotes, backslashes and unprintable characters.
+fn repr(text: &str) -> Res<String> {
+    let mark = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let hidden = Regex::new(r"[\p{C}\p{Z}--\x20]")?;
+    let mut out = String::from(mark);
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if c == '\\' || c == mark => out.extend(['\\', c]),
+            _ if hidden.is_match(c.encode_utf8(&mut [0; 4])) => out.push_str(&match c as u32 {
+                code @ ..=0xff => format!("\\x{code:02x}"),
+                code @ ..=0xffff => format!("\\u{code:04x}"),
+                code => format!("\\U{code:08x}"),
+            }),
+            _ => out.push(c),
+        }
+    }
+    out.push(mark);
+    Ok(out)
+}
+
 fn is_merge(kind: &str) -> bool {
     !matches!(kind, "template" | "mode-select")
 }
@@ -816,7 +843,7 @@ impl Render {
                     .unwrap_or(0);
                 let [got, want] = [&got, &want].map(|l| l.get(line).map_or("<eof>", |l| l.trim()));
                 let line = line + 1;
-                drift.push(format!("{name}: {art} drifted from SSOT projection (line {line}: committed='{got}' projected='{want}')"));
+                drift.push(format!("{name}: {art} drifted from SSOT projection (line {line}: committed={} projected={})", repr(got)?, repr(want)?));
             }
         }
         for line in &drift {
@@ -1593,20 +1620,38 @@ fn home_target(raw: &str) -> Result<PathBuf, String> {
     if !dest.starts_with(abspath(&home)) {
         return Err(format!("{shown}: resolves outside HOME ({shown})"));
     }
-    // What does not exist yet cannot lead away: the nearest thing that does decides.
-    let there = dest
-        .ancestors()
-        .find(|path| path.is_symlink() || path.exists());
-    let real = there
-        .and_then(|path| path.canonicalize().ok())
-        .unwrap_or_default();
-    if !home.canonicalize().is_ok_and(|home| real.starts_with(home)) {
+    let real = realpath(&dest, &mut Vec::new());
+    if !real.starts_with(realpath(&abspath(&home), &mut Vec::new())) {
         let real = real.display();
         return Err(format!(
             "{shown}: resolves outside HOME via a symlink ({real})"
         ));
     }
     Ok(dest)
+}
+
+/// Where an absolute path leads through every link, also when what a link names does not exist yet.
+/// `open` holds the links being followed: one that leads back to itself stays as it is.
+fn realpath(path: &Path, open: &mut Vec<PathBuf>) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            out.pop();
+            continue;
+        }
+        let next = out.join(part);
+        out = match fs::read_link(&next) {
+            Ok(link) if !open.contains(&next) => {
+                let link = out.join(link);
+                open.push(next);
+                let real = realpath(&link, open);
+                open.pop();
+                real
+            }
+            _ => next,
+        };
+    }
+    out
 }
 
 /// An absolute path without `.` and `..`, by name alone.
@@ -1704,6 +1749,7 @@ fn start(args: &[String]) -> Res<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     /// Every expected text here is what the Python wrote for the same input.
     fn tool(root: &Path, registry: &str) -> Res<Render> {
@@ -1892,6 +1938,597 @@ chrome = { scope = 'term', props = 'left' }"#;
                 "edge-scope s: chrome: p",
                 "edge-literal s: chrome: left: 1px",
             ]
+        );
+    }
+
+    /// The program in a process of its own, started by `program`.
+    #[test]
+    #[ignore = "other tests start it"]
+    fn child() {
+        let line = env::var("MIOS_TEST_ARGS").unwrap();
+        let args: Vec<String> = line.lines().map(str::to_owned).collect();
+        std::process::exit(main(&args));
+    }
+
+    /// The exit status, stdout and stderr of the program on the tree at `root`, with vendor settings only.
+    fn program(root: &Path, more: &[(&str, &str)], args: &[&str]) -> (i32, String, String) {
+        let done = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "--test-threads=2"])
+            .arg("port::mios_dotfiles_render::tests::child")
+            .current_dir(root)
+            .env_clear()
+            .envs(["MIOS_THEME_ROOT", "MIOS_TOML_ROOT", "HOME"].map(|name| (name, root)))
+            .env("MIOS_VENDOR_TOML", root.join(SETTINGS))
+            .env("MIOS_VENDOR_TOML_D", root.join("usr/lib/mios/mios.d"))
+            .envs(
+                [
+                    "MIOS_HOST_TOML",
+                    "MIOS_HOST_TOML_D",
+                    "MIOS_USER_TOML",
+                    "MIOS_USER_TOML_D",
+                    "MIOS_BOOTSTRAP_ROOT",
+                    "MIOS_GEN",
+                ]
+                .map(|name| (name, "/nonexistent")),
+            )
+            .envs(more.iter().copied())
+            .env("MIOS_TEST_ARGS", args.join("\n"))
+            .output()
+            .unwrap();
+        let [out, said] = [done.stdout, done.stderr].map(|text| String::from_utf8(text).unwrap());
+        let (_, out) = out.split_once("running 1 test\n").unwrap();
+        (done.status.code().unwrap(), out.into(), said)
+    }
+
+    const SETTINGS: &str = "usr/share/mios/mios.toml";
+
+    fn repository() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
+    fn shipped() -> Value {
+        read(&repository().join(SETTINGS)).unwrap().parse().unwrap()
+    }
+
+    /// Whether any `args` list in these settings starts with `word`.
+    fn args_start_with(value: &Value, word: &str) -> bool {
+        match value {
+            Value::Table(table) => table.iter().any(|(key, value)| {
+                let first = value.as_array().and_then(|args| args.first());
+                (key == "args" && first.and_then(Value::as_str) == Some(word))
+                    || args_start_with(value, word)
+            }),
+            Value::Array(items) => items.iter().any(|item| args_start_with(item, word)),
+            _ => false,
+        }
+    }
+
+    /// The committed settings with what their surfaces read and write, in a tree a test may change.
+    fn scratch() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files: BTreeSet<String> =
+            [SETTINGS, "usr/share/mios/reference/alias-derivation.tsv"]
+                .map(str::to_owned)
+                .into();
+        for surface in surfaces(&shipped()).unwrap() {
+            let art = if is_merge(&surface.kind) {
+                [surface.base, surface.expected]
+            } else {
+                [surface.template.clone(), surface.target]
+            };
+            files.extend(art.into_iter().chain([surface.template]));
+        }
+        for file in files {
+            let to = dir.path().join(&file);
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(repository().join(&file), to).unwrap();
+        }
+        dir
+    }
+
+    /// Change the one place of a file that reads `from`.
+    fn edit(file: &Path, from: &str, to: &str) {
+        let text = read(file).unwrap();
+        assert!(text.contains(from), "{}: no {from:?}", file.display());
+        fs::write(file, text.replacen(from, to, 1)).unwrap();
+    }
+
+    /// A tree with the one surface `s`, for the whole program.
+    fn small_tree(more: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for made in ["out", "usr/share/mios"] {
+            fs::create_dir_all(dir.path().join(made)).unwrap();
+        }
+        let settings = format!("[theme]\nopacity = 50\nacrylic = true\n{}", surface(more));
+        fs::write(dir.path().join(SETTINGS), settings).unwrap();
+        fs::write(dir.path().join("t"), "x\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_home_may_be_absent_but_no_link_may_leave_it() {
+        let dir = small_tree("apply.target.linux = \"~/in/s\"\n");
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let diff = || program(&root, &[("HOME", home.to_str().unwrap())], &["diff", "s"]);
+        let shown = home.display();
+        let want = format!("[{NAME}] diff s: WOULD-write {shown}/in/s [create]\n");
+        assert_eq!(diff(), (0, want, String::new()), "no HOME yet");
+        fs::create_dir(&home).unwrap();
+        std::os::unix::fs::symlink(root.join("out"), home.join("in")).unwrap();
+        let (real, why) = (root.display(), "resolves outside HOME via a symlink");
+        let want = format!("[{NAME}] diff s: REFUSED -- {shown}/in/s: {why} ({real}/out/s)\n");
+        assert_eq!(diff(), (2, String::new(), want), "a link out of HOME");
+
+        // Nothing these links name exists yet, or ever will.
+        let link = |to: &Path, at: &Path| {
+            let _ = fs::remove_file(at);
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        let would = format!("[{NAME}] diff s: WOULD-write {shown}/in/s [create]\n");
+        for (label, to) in [
+            ("into HOME", "real/later"),
+            ("into HOME by ..", "../home/real"),
+            ("to itself", "in"),
+        ] {
+            link(Path::new(to), &home.join("in"));
+            assert_eq!(diff(), (0, would.clone(), String::new()), "a link {label}");
+        }
+        for (label, to) in [
+            ("out of HOME", root.join("gone")),
+            ("out of HOME by ..", "../gone".into()),
+        ] {
+            link(&to, &home.join("in"));
+            let want = format!("[{NAME}] diff s: REFUSED -- {shown}/in/s: {why} ({real}/gone/s)\n");
+            assert_eq!(
+                diff(),
+                (2, String::new(), want),
+                "a link to nothing {label}"
+            );
+        }
+        fs::remove_file(home.join("in")).unwrap();
+        fs::remove_dir(&home).unwrap();
+        link(&root.join("later"), &home);
+        assert_eq!(
+            diff(),
+            (0, would, String::new()),
+            "HOME is a link to nothing"
+        );
+    }
+
+    #[test]
+    fn a_drift_report_quotes_lines_as_python_does() {
+        for (text, want) in [
+            ("plain é \u{301}", "'plain é \u{301}'"),
+            ("it's", "\"it's\""),
+            ("it's \"x\"", "'it\\'s \"x\"'"),
+            ("\"x\"", "'\"x\"'"),
+            ("a\\b\t\0\x1b\x7f\u{a0}", r"'a\\b\t\x00\x1b\x7f\xa0'"),
+            ("\u{200b}\u{f0a0}\u{f0001}", r"'\u200b\uf0a0\U000f0001'"),
+        ] {
+            assert_eq!(repr(text).unwrap(), want);
+        }
+        let dir = small_tree("");
+        fs::write(dir.path().join("t"), "C:\\x\n").unwrap();
+        fs::write(dir.path().join("out/s"), "it's\n").unwrap();
+        let (code, _, said) = program(dir.path(), &[], &["check", "s"]);
+        assert_eq!(code, 1);
+        assert_eq!(
+            said.lines().next().unwrap(),
+            r#"    s: out/s drifted from SSOT projection (line 1: committed="it's" projected='C:\\x')"#
+        );
+    }
+
+    #[test]
+    fn from_dotfiles_render_characterization_goldens() {
+        let help = "usage: mios-dotfiles-render [--help] [--version] [args...]\n\nGlobal runtime theme + dotfiles projection: render/check/capture/apply theme+dotfile surfaces from the mios.toml SSOT.\n";
+        let usage = "usage: mios-dotfiles-render <render|check|capture|apply|diff> [surface...]\n  render [names]   write build-tree artifacts from templates (default: all registered)\n                   [--out PATH] one surface to PATH; [--mode M] force a mode-select mode\n  check  [names]   diff committed artifact vs SSOT projection (drift-gate; exit 1 on drift)\n  capture <names|all>  templatize existing artifact(s), self-verifying the round-trip\n  apply  [names] [--dry-run]  write rendered surface(s) to LIVE HOME (backs up existing)\n  diff   [names]   show what `apply` WOULD write to live HOME (writes nothing)\n";
+        let unknown = "[mios-dotfiles-render] unknown command 'bogus'\n";
+        let nothing =
+            "[mios-dotfiles-render] FATAL: 'zz-no-such-*' selects no registered surface\n";
+        for (label, args, code, out, said) in [
+            ("usage", &[][..], 2, "", usage),
+            ("help", &["--help"], 0, help, ""),
+            ("unknown-command", &["bogus"], 2, "", unknown),
+            ("glob", &["check", "zz-no-such-*"], 2, "", nothing),
+        ] {
+            let got = program(&repository(), &[], args);
+            assert_eq!(got, (code, out.into(), said.into()), "{label}");
+        }
+    }
+
+    #[test]
+    fn from_test_task_2008_capture_golden_master_trycmd() {
+        let dir = scratch();
+        let run = |args: &[&str]| program(dir.path(), &[], args);
+        assert_eq!(run(&["render"]).0, 0, "render");
+        assert_eq!(run(&["check"]).0, 0, "check after render is clean");
+        for args in [["capture", "no-such-surface"], ["render", "zz*"]] {
+            assert_eq!(run(&args).0, 2, "unknown surface: {args:?}");
+        }
+        let file = dir.path().join("etc/btop/themes/mios.theme");
+
+        // A colour that two names share is captured as the first of them: `cursor`, not `warning`.
+        let template = "usr/share/mios/theme/templates/btop-mios.theme.tmpl";
+        let committed = read(&repository().join(template)).unwrap();
+        let capture = || {
+            let (code, _, said) = run(&["capture", "btop"]);
+            assert_eq!((code, said.as_str()), (0, ""), "capture btop");
+            read(&dir.path().join(template)).unwrap()
+        };
+        let got = capture();
+        let want = committed.replace("@MIOS:warning@", "@MIOS:cursor@");
+        assert_eq!(got, want, "capture btop: template");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&got)),
+            "0530a11b630ce60464e087975ed7478f59117534be530b885ea028062f73fd6b",
+            "capture btop: recorded template"
+        );
+        let rendered = read(&file).unwrap();
+        let settings = shipped();
+        for (token, twins) in [
+            ("bg", &["ansi_0_black"][..]),
+            ("fg", &["ansi_7_white"]),
+            ("accent", &["info", "ansi_4_blue"]),
+            ("cursor", &["warning", "ansi_3_yellow"]),
+            ("success", &["ansi_2_green"]),
+            ("error", &["ansi_1_red"]),
+            ("muted", &["ansi_8_bright_black"]),
+            ("subtle", &["ansi_6_cyan"]),
+            ("earth", &["ansi_5_magenta"]),
+            ("silver", &["ansi_14_bright_cyan"]),
+        ] {
+            let colour = |name| text_of(&settings, &format!("colors.{name}")).unwrap();
+            for twin in twins {
+                assert_eq!(
+                    colour(token),
+                    colour(twin),
+                    "{token} and {twin} share a colour"
+                );
+            }
+            fs::write(&file, colour(token)).unwrap();
+            let want = format!("@MIOS:{token}@");
+            assert_eq!(capture(), want, "capture btop: {token} before {twins:?}");
+        }
+        fs::write(&file, rendered).unwrap();
+        fs::write(dir.path().join(template), committed).unwrap();
+
+        fs::write(&file, read(&file).unwrap() + "\n# hand edit\n").unwrap();
+        let (code, _, said) = run(&["check", "btop"]);
+        assert_eq!(code, 1, "hand edit is drift");
+        let want = "drifted from SSOT projection";
+        assert!(said.contains(want), "hand edit is drift: {said}");
+    }
+
+    #[test]
+    fn from_test_task_2021_fold_cockpit_conf_dotfiles() {
+        let shipped = shipped();
+        for (key, want) in [
+            (
+                "template",
+                "usr/share/mios/theme/templates/cockpit.conf.tmpl",
+            ),
+            ("target", "etc/cockpit/cockpit.conf"),
+            ("section", "cockpit"),
+        ] {
+            let got = text_of(&shipped, &format!("dotfiles.registry.cockpit.{key}"));
+            assert_eq!(got, Some(want), "registry entry: {key}");
+        }
+        let dir = scratch();
+        let check = || program(dir.path(), &[], &["check", "cockpit"]);
+        let (code, _, said) = check();
+        assert_eq!(code, 0, "committed file: {said}");
+        for (from, to) in [
+            ("\nlogin_to = false\n", "\nlogin_to = true\n"),
+            (
+                "[cockpit]\nallow_unencrypted = true\n",
+                "[cockpit]\nallow_unencrypted = false\n",
+            ),
+        ] {
+            let settings = dir.path().join(SETTINGS);
+            edit(&settings, from, to);
+            let (code, _, said) = check();
+            assert_eq!(code, 1, "settings change: {to}");
+            assert!(said.contains("drift"), "settings change: {to}: {said}");
+            edit(&settings, to, from);
+        }
+    }
+
+    #[test]
+    fn from_test_task_2022_fold_ipa_enroll_env() {
+        let shipped = shipped();
+        assert_eq!(
+            text_of(&shipped, "dotfiles.registry.ipa-enroll.target"),
+            Some("etc/mios/ipa-enroll.env"),
+            "registry block"
+        );
+        // The unit generator can write this file too: the sync plan must not ask it to.
+        let plan: Vec<_> = strings(&shipped, "generation.sync.unit_projections").collect();
+        assert!(!plan.is_empty(), "no second writer: unit_projections");
+        assert!(
+            !plan.contains(&"ipa-enroll"),
+            "no second writer: unit_projections: {plan:?}"
+        );
+        assert!(
+            !args_start_with(&shipped, "ipa-enroll"),
+            "no second writer: args"
+        );
+        let step: Value = "s = [{ calls = [{ args = [\"ipa-enroll\", \"x\"] }] }]"
+            .parse()
+            .unwrap();
+        assert!(
+            args_start_with(&step, "ipa-enroll"),
+            "no second writer: such a step is found"
+        );
+        let dir = scratch();
+        let run = |verb| program(dir.path(), &[], &[verb, "ipa-enroll"]).0;
+        let file = dir.path().join("etc/mios/ipa-enroll.env");
+        let settings = dir.path().join(SETTINGS);
+        let committed = read(&file).unwrap();
+        assert_eq!(run("check"), 0, "committed file");
+        fs::remove_file(&file).unwrap();
+        assert_eq!(run("check"), 1, "missing file");
+        assert_eq!(run("render"), 0, "render");
+        assert_eq!(read(&file).unwrap(), committed, "render is byte identical");
+        edit(&file, "\"admin\"", "\"root\"");
+        assert_eq!(run("check"), 1, "hand edit");
+        fs::write(&file, &committed).unwrap();
+        edit(
+            &settings,
+            "realm = \"MIOS.INTERNAL\"",
+            "realm = \"LAB.EXAMPLE\"",
+        );
+        assert_eq!(run("check"), 1, "settings edit makes the file stale");
+        edit(
+            &settings,
+            "[identity.ipa]\nenabled = false",
+            "[identity.ipa]\nenabled = true",
+        );
+        assert_eq!(run("render"), 0, "settings edit");
+        let text = read(&file).unwrap();
+        for line in [
+            "MIOS_IPA_REALM=\"LAB.EXAMPLE\"\n",
+            "MIOS_IPA_ENABLED=\"true\"\n",
+        ] {
+            assert!(text.contains(line), "settings edit: {line}");
+        }
+        assert_eq!(run("check"), 0, "settings edit, rendered");
+    }
+
+    #[test]
+    fn from_test_task_2025_mode_select_kind_prepare() {
+        let shipped = shipped();
+        let entry = at(&shipped, "dotfiles.registry.prepare-root").unwrap();
+        let target = "usr/lib/ostree/prepare-root.conf";
+        for (key, want) in [
+            ("kind", "mode-select"),
+            ("target", target),
+            ("mode_key", "security.composefs_mode"),
+        ] {
+            assert_eq!(text_of(entry, key), Some(want), "registry: {key}");
+        }
+        let committed = read(&repository().join(target)).unwrap();
+        let yes = committed.replace("enabled = verity", "enabled = yes");
+        let modes: Vec<_> = table(entry, "modes")
+            .map(|(mode, body)| (mode.as_str(), body.as_str().unwrap()))
+            .collect();
+        // off has no body: it projects nothing.
+        let want = [("verity", committed.as_str()), ("yes", yes.as_str())];
+        assert_eq!(modes, want, "mode bodies");
+
+        let dir = scratch();
+        let run = |args: &[&str]| program(dir.path(), &[], args);
+        assert_eq!(run(&["check", "prepare-root"]).0, 0, "committed file");
+        let settings = dir.path().join(SETTINGS);
+        edit(
+            &settings,
+            "\ncomposefs_mode = \"verity\"",
+            "\ncomposefs_mode = \"off\"",
+        );
+        let out = dir.path().join("o");
+        let (code, ..) = run(&["render", "prepare-root", "--out", "o"]);
+        assert_eq!(
+            (code, out.exists()),
+            (0, false),
+            "the mode off writes nothing"
+        );
+        for (mode, want) in want {
+            let (code, ..) = run(&["render", "prepare-root", "--mode", mode, "--out", "o"]);
+            assert_eq!(
+                (code, read(&out).unwrap().as_str()),
+                (0, want),
+                "--mode {mode}"
+            );
+        }
+        edit(&settings, "mode_key = \"security.composefs_mode\"\n", "");
+        let (code, _, said) = run(&["check"]);
+        assert_eq!(code, 3, "no mode_key");
+        assert!(said.contains("mode-select"), "no mode_key: {said}");
+    }
+
+    #[test]
+    fn from_test_task_2042_determinism_gate_render_twice() {
+        let shipped = shipped();
+        let rows = at(&shipped, "determinism.matrix").unwrap();
+        let rows = rows.as_array().unwrap();
+        assert!(rows.len() >= 3, "matrix is varied");
+        for key in ["tz", "lang"] {
+            let set: BTreeSet<_> = rows.iter().map(|row| text_of(row, key).unwrap()).collect();
+            assert!(set.len() > 1, "matrix is varied: {key}");
+        }
+        // What a session usually sets and a surface must not read.
+        #[rustfmt::skip]
+        let session = ["USER", "LOGNAME", "USERNAME", "HOSTNAME", "SHELL", "EDITOR", "VISUAL", "PAGER",
+            "BROWSER", "TERM", "COLORTERM", "NO_COLOR", "COLUMNS", "LINES", "LANGUAGE", "DISPLAY",
+            "WAYLAND_DISPLAY", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "SOURCE_DATE_EPOCH"];
+        for name in session {
+            let own = strings(&shipped, "determinism.env_allowed_prefixes")
+                .any(|prefix| name.starts_with(prefix));
+            let own = own || strings(&shipped, "determinism.env_allowed_names").any(|n| n == name);
+            assert!(!own, "{name} is an input of the renderer");
+        }
+
+        let surfaces = surfaces(&shipped).unwrap();
+        let (mut sources, mut files) = (vec![shipped.to_string()], BTreeSet::new());
+        for surface in &surfaces {
+            sources.push(read(&repository().join(&surface.template)).unwrap());
+            files.insert(if is_merge(&surface.kind) {
+                surface.expected.clone()
+            } else {
+                surface.target.clone()
+            });
+        }
+        // Every file rendered from nothing, by path. One surface is its own template and stays.
+        let render = |row: &Value, more: &[(&str, &str)]| {
+            let dir = scratch();
+            for file in &files {
+                if surfaces.iter().all(|surface| surface.template != *file) {
+                    fs::remove_file(dir.path().join(file)).unwrap();
+                }
+            }
+            let lang = text_of(row, "lang").unwrap();
+            let zone = [
+                ("TZ", text_of(row, "tz").unwrap()),
+                ("LANG", lang),
+                ("LC_ALL", lang),
+            ];
+            let (code, out, said) = program(dir.path(), &[&zone, more].concat(), &["render"]);
+            assert_eq!(code, 0, "{row}: {said}");
+            let rendered: BTreeSet<String> = out
+                .lines()
+                .filter_map(|line| Some(line.split_once("] rendered ")?.1.split_once(" -> ")?.1))
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(rendered, files, "{row}: the registered files are rendered");
+            let tree: BTreeMap<String, String> = files
+                .iter()
+                .map(|file| (file.clone(), read(&dir.path().join(file)).unwrap()))
+                .collect();
+            tree
+        };
+        let days = || {
+            [-12, 0, 14]
+                .map(|hours| (chrono::Utc::now() + chrono::TimeDelta::hours(hours)).date_naive())
+        };
+        let before = days();
+        let first = render(&rows[0], &[]);
+        let days: BTreeSet<_> = before.into_iter().chain(days()).collect();
+        assert!(first.values().any(|text| !text.is_empty()));
+
+        let same = |label: &str, tree: BTreeMap<String, String>| {
+            let differ: Vec<_> = files.iter().filter(|f| first[*f] != tree[*f]).collect();
+            assert_eq!(differ, [""; 0], "{label}");
+        };
+        same("twice in one environment", render(&rows[0], &[]));
+        for row in &rows[1..] {
+            same(&format!("other zone or language: {row}"), render(row, &[]));
+        }
+        let session = session.map(|name| (name, "/ambient"));
+        same("session environment", render(&rows[0], &session));
+
+        for day in days {
+            for form in ["%Y-%m-%d", "%Y%m%d", "%Y/%m/%d", "%d %b %Y", "%b %d %Y"] {
+                let form = day.format(form).to_string();
+                if sources.iter().any(|source| source.contains(&form)) {
+                    continue;
+                }
+                let dated: Vec<_> = files.iter().filter(|f| first[*f].contains(&form)).collect();
+                assert_eq!(dated, [""; 0], "carries the render date {form}");
+            }
+        }
+    }
+
+    #[test]
+    fn from_test_task_3566_wslconfig_dotfiles_projection_wsl2() {
+        let target = "usr/share/mios/wsl/wslconfig";
+        // (section, key, value) of each setting, and the sections in order.
+        let settings = |text: &str| {
+            let (mut sections, mut rows) = (Vec::new(), Vec::new());
+            for line in text.lines().filter(|line| !line.starts_with('#')) {
+                if let Some(name) = line.strip_prefix('[') {
+                    sections.push(name.trim_end_matches(']').to_owned());
+                } else if let Some((key, value)) = line.split_once('=') {
+                    let section = sections.last().unwrap();
+                    rows.push((format!("{section}.{key}"), value.to_owned()));
+                }
+            }
+            (sections, rows.into_iter().collect::<BTreeMap<_, _>>())
+        };
+        let (sections, rows) = settings(&read(&repository().join(target)).unwrap());
+        assert_eq!(sections, ["wsl2", "general", "experimental"], "sections");
+        for (key, want) in [
+            ("general.instanceIdleTimeout", "-1"),
+            ("wsl2.networkingMode", "NAT"),
+            ("wsl2.firewall", "true"),
+        ] {
+            assert_eq!(rows[key], want, "keys: {key}");
+        }
+        assert_ne!(rows["general.distributionInstallPath"], "", "keys");
+        assert!(rows.contains_key("experimental.hostAddressLoopback"));
+        assert!(!rows.contains_key("experimental.networkingMode"));
+        assert_eq!(
+            text_of(
+                &shipped(),
+                "dotfiles.registry.wslconfig.apply.target.windows"
+            ),
+            Some("%USERPROFILE%/.wslconfig"),
+            "apply target"
+        );
+
+        let dir = scratch();
+        let run = |args: &[&str]| program(dir.path(), &[], args);
+        for verb in ["check", "diff"] {
+            assert_eq!(
+                run(&[verb, "wslconfig"]).0,
+                0,
+                "{verb} of the committed file"
+            );
+        }
+        let file = dir.path().join(target);
+        let good = read(&file).unwrap();
+        edit(&file, "networkingMode=NAT\n", "");
+        edit(
+            &file,
+            "[experimental]\n",
+            "[experimental]\nnetworkingMode=NAT\n",
+        );
+        let (code, _, said) = run(&["check", "wslconfig"]);
+        assert_eq!(code, 1, "a misplaced key is drift");
+        assert!(
+            said.contains("wslconfig"),
+            "a misplaced key is drift: {said}"
+        );
+        fs::write(&file, good).unwrap();
+
+        let toml = dir.path().join(SETTINGS);
+        edit(
+            &toml,
+            "networking_mode      = \"NAT\"",
+            "networking_mode      = \"mirrored\"",
+        );
+        assert_eq!(
+            run(&["render", "wslconfig"]).0,
+            0,
+            "render follows mios.toml"
+        );
+        let (_, rows) = settings(&read(&file).unwrap());
+        assert_eq!(
+            rows["wsl2.networkingMode"], "mirrored",
+            "render follows mios.toml"
+        );
+
+        edit(
+            &toml,
+            "template = \"usr/share/mios/theme/templates/wslconfig.tmpl\"",
+            "template = \"usr/share/mios/theme/templates/btop-mios.theme.tmpl\"",
+        );
+        let (code, _, said) = run(&["check"]);
+        assert_eq!(code, 1, "a template without a surface");
+        let orphan = "ORPHAN TEMPLATE usr/share/mios/theme/templates/wslconfig.tmpl:";
+        assert!(
+            said.contains(orphan),
+            "a template without a surface: {said}"
         );
     }
 }

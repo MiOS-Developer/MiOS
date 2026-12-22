@@ -111,7 +111,13 @@ fn summary(surfaces: &[(String, Vec<String>)], apply: bool, out: &mut String) ->
             }
             _ => dest_of(rests),
         };
-        out.push_str(&format!("  {:<w$}  {:<12}  {}\n", name, label(apply, c), note, w = width));
+        out.push_str(&format!(
+            "  {:<w$}  {:<12}  {}\n",
+            name,
+            label(apply, c),
+            note,
+            w = width
+        ));
     }
     let verb = if apply { "changed" } else { "would change" };
     out.push_str(&format!(
@@ -133,7 +139,9 @@ pub fn rc_for(engine_rc: i32, refused: usize) -> i32 {
 }
 
 fn root() -> PathBuf {
-    std::env::var_os("MIOS_THEME_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("MIOS_THEME_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn engine_path() -> PathBuf {
@@ -145,12 +153,13 @@ fn engine_path() -> PathBuf {
 fn run_engine(verb: &str, names: &[String]) -> (i32, String) {
     let eng = engine_path();
     if !eng.is_file() {
-        eprintln!("[miosd dotfiles] projection engine not found: {}", eng.display());
+        eprintln!(
+            "[miosd dotfiles] projection engine not found: {}",
+            eng.display()
+        );
         return (127, String::new());
     }
-    let py = std::env::var("MIOS_PYTHON").unwrap_or_else(|_| "python3".into());
-    match Command::new(py)
-        .arg(&eng)
+    match Command::new(&eng)
         .arg(verb)
         .args(names)
         .env("MIOS_THEME_ROOT", root())
@@ -207,10 +216,14 @@ fn dry(status: bool, names: &[String]) -> i32 {
     let mut out = String::new();
     let refused;
     if status {
-        let (skipped, applies): (Vec<_>, Vec<_>) =
-            surfaces.into_iter().partition(|(_, r)| classify(r) == Class::Skip);
+        let (skipped, applies): (Vec<_>, Vec<_>) = surfaces
+            .into_iter()
+            .partition(|(_, r)| classify(r) == Class::Skip);
         out.push_str("MiOS dotfiles -- SSOT projection status (linux)\n\n");
-        out.push_str(&format!("Applicable on this platform ({}):\n", applies.len()));
+        out.push_str(&format!(
+            "Applicable on this platform ({}):\n",
+            applies.len()
+        ));
         refused = if applies.is_empty() {
             out.push_str("  (none)\n");
             0
@@ -218,11 +231,19 @@ fn dry(status: bool, names: &[String]) -> i32 {
             summary(&applies, false, &mut out).1
         };
         if !skipped.is_empty() {
-            out.push_str(&format!("\nNot applicable here ({} -- other-OS/system surfaces):\n", skipped.len()));
+            out.push_str(&format!(
+                "\nNot applicable here ({} -- other-OS/system surfaces):\n",
+                skipped.len()
+            ));
             let w = skipped.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
             for (n, r) in &skipped {
                 let j = r.join(" ");
-                out.push_str(&format!("  {:<w$}  {}\n", n, j.split(" -- ").next().unwrap_or(""), w = w));
+                out.push_str(&format!(
+                    "  {:<w$}  {}\n",
+                    n,
+                    j.split(" -- ").next().unwrap_or(""),
+                    w = w
+                ));
             }
         }
         out.push_str("\nRun `mios dotfiles diff` to preview, `mios dotfiles sync` to apply.\n");

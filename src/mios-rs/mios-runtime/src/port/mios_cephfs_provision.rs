@@ -445,4 +445,121 @@ mod tests {
             r#"{"sql": "INSERT INTO event (source, kind, severity, summary, payload) VALUES ($1, $2, $3, $4, $5::jsonb)", "params": ["cephfs", "storage_provision", "info", "CephFS subvolume and keyring provisioned for user ubuntu (UID=1000)", "{\"uid\": 1000, \"gid\": 1000, \"action\": \"create\", \"tenant_id\": \"t\\u00e9n\"}"]}"#
         );
     }
+
+    #[test]
+    fn from_test_storage_ceph() {
+        // The test program runs itself as the tool, because the tool reads its settings and commands from the environment.
+        if let Ok(args) = std::env::var("CEPHFS_TEST_ARGS") {
+            let args: Vec<_> = args.split(' ').map(String::from).collect();
+            std::process::exit(main(&args));
+        }
+        let create = [
+            "fs subvolumegroup create cephfs mios-users",
+            "fs subvolume create cephfs 1000-home --group_name mios-users --uid 1000 --gid 1000 --mode 0700",
+            "auth get-or-create client.1000 mds allow r, allow rw path=/tenants/mios/users/1000 osd allow rw pool=cephfs_data_hot tag cephfs data=cephfs, allow rw pool=cephfs_data_bulk tag cephfs data=cephfs mon allow r -o DIR/keyring.d/client.1000",
+        ];
+        let info = |uid| format!("fs subvolume info cephfs {uid}-home --group_name mios-users");
+        // (case, accounts, arguments, existing keyring, stdout has, every ceph call)
+        let known =
+            "ubuntu:x:1000:1000::/home/ubuntu:/bin/sh\nmios:x:1001:1002::/home/mios:/bin/sh";
+        let cases = [
+            (
+                "config defaults",
+                known,
+                "create 1000 1000",
+                None,
+                "",
+                create.join("\n"),
+            ),
+            (
+                "known uid",
+                known,
+                "validate 1000",
+                Some("client.1000"),
+                "Validating storage for user ubuntu (UID=1000, GID=1000)\n",
+                info(1000),
+            ),
+            (
+                "unknown uid",
+                "",
+                "validate 1000",
+                Some("client.1000"),
+                "Validating storage for user user_1000 (UID=1000, GID=1000)\n",
+                info(1000),
+            ),
+            (
+                "known name",
+                known,
+                "validate mios",
+                Some("client.1001"),
+                "Validating storage for user mios (UID=1001, GID=1002)\n",
+                info(1001),
+            ),
+            (
+                "unknown name",
+                "",
+                "validate mios",
+                Some("client.1000"),
+                "Validating storage for user mios (UID=1000, GID=1000)\n",
+                info(1000),
+            ),
+        ];
+        for (case, accounts, args, keyring, said, calls) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().to_str().unwrap();
+            let write = |name: &str, text: &str| {
+                let path = tmp.path().join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, text).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            // The key is refused, so a run ends before it owns a file or logs an event.
+            write(
+                "bin/ceph",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DIR/calls\"\n[ \"$1\" != auth ]\n",
+            );
+            write(
+                "bin/getent",
+                "#!/bin/sh\ngrep -E \"^$3:|^[^:]*:x:$3:\" \"$DIR/accounts\" || exit 2\n",
+            );
+            write("accounts", accounts);
+            // The user's layer wins, so only these settings differ from the built-in defaults.
+            write(
+                ".config/mios/mios.toml",
+                &format!("[storage.cephfs]\nenable = true\nkeyring_dir = \"{dir}/keyring.d\"\n"),
+            );
+            if let Some(name) = keyring {
+                write(&format!("keyring.d/{name}"), "");
+            }
+            let path = std::env::var("PATH").unwrap();
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "port::mios_cephfs_provision::tests::from_test_storage_ceph",
+                    "--nocapture",
+                ])
+                .env("CEPHFS_TEST_ARGS", args)
+                .env("DIR", dir)
+                .env("HOME", dir)
+                .env("MIOS_TOML", tmp.path().join("no-vendor.toml"))
+                .env("PATH", format!("{dir}/bin:{path}"))
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&done.stderr);
+            assert_eq!(done.status.code(), Some(0), "{case}: {stderr}");
+            let stdout = String::from_utf8_lossy(&done.stdout);
+            assert!(stdout.contains(said), "{case}: {stdout}");
+            let called = fs::read_to_string(tmp.path().join("calls")).unwrap();
+            assert_eq!(called.replace(dir, "DIR").trim_end(), calls, "{case}");
+        }
+
+        let pam = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/lib/pam.d/mios-cephfs-auth"
+        );
+        let pam = fs::read_to_string(pam).unwrap();
+        for part in ["pam_exec.so", NAME, "validate %u %g"] {
+            assert!(pam.contains(part), "PAM file has {part}: {pam}");
+        }
+    }
 }
