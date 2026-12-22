@@ -4,8 +4,8 @@ use crate::{
     app::App,
     federation::{
         a2a::{
-            a2a_dispatch_send, a2a_fire_push_notifications, a2a_principal_audit, a2a_task_record,
-            a2a_verify_principal, A2a, PrincipalMode,
+            a2a_admit_principal, a2a_dispatch_send, a2a_fire_push_notifications, a2a_task_record,
+            A2a,
         },
         a2a_msg::{
             a2a_make_task, a2a_now, a2a_reply_format, a2a_rpc_err, a2a_rpc_ok,
@@ -127,40 +127,7 @@ async fn send(app: &Arc<App>, params: &Value) -> Reply {
     if a2a_text_from_message(in_msg, state.payload_semantic_frame).is_empty() {
         return Err(Failure::argument("params.message has no text Parts"));
     }
-    let (verdict, reason, claims) = a2a_verify_principal(app, in_msg);
-    let (outcome, why) = match verdict {
-        Some(true) => {
-            let named = |key: &str, none: &str| match py::str_or_empty(&claims[key]) {
-                name if name.is_empty() => none.to_owned(),
-                name => name,
-            };
-            crate::info!(
-                "a2a inbound: principal verified (agent={} on behalf of {})",
-                named("agent", "?"),
-                named("principal", "-")
-            );
-            ("", "")
-        }
-        Some(false) => {
-            crate::warning!("a2a inbound: principal verify FAILED ({reason})");
-            ("verify_failed", reason.as_str())
-        }
-        None if reason.is_empty() => ("absent", "absent"),
-        None => ("absent", reason.as_str()),
-    };
-    if verdict != Some(true) {
-        match state.principal_mode {
-            PrincipalMode::Off => {}
-            PrincipalMode::Verify => a2a_principal_audit(outcome, why, &claims),
-            PrincipalMode::Enforce => {
-                let why = verdict.map_or("absent", |_| why);
-                return Err(Failure::bare(
-                    INVALID_REQUEST,
-                    format!("signed principal required: {why}"),
-                ));
-            }
-        }
-    }
+    a2a_admit_principal(app, in_msg).map_err(|why| Failure::bare(INVALID_REQUEST, why))?;
     let task = a2a_make_task(in_msg);
     a2a_task_record(app, &task).await;
     let format = a2a_reply_format(params, state.payload_semantic_frame);

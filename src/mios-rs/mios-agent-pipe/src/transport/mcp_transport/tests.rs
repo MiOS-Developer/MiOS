@@ -363,6 +363,9 @@ fn the_gatekeeper_runs_the_server_when_the_sandbox_is_on() {
 
 // ---- HTTP --------------------------------------------------------------------------------------
 
+/// The compressed replies a client takes; Python names the same two, with a space between them.
+const ENCODINGS: &str = "gzip,deflate";
+
 /// Method, path, headers (without those every client sends) and body.
 type Seen = (String, String, HashMap<String, String>, Value);
 
@@ -543,6 +546,7 @@ async fn the_modern_wire_is_that_of_the_python_client() {
         named(&[
             ("authorization", "Bearer sek"),
             ("accept", "application/json, text/event-stream"),
+            ("accept-encoding", ENCODINGS),
             ("mcp-protocol-version", MODERN),
             ("mcp-method", "tools/call"),
             ("mcp-name", "q"),
@@ -596,10 +600,14 @@ async fn an_older_server_gets_a_session() {
     // The handshake must not carry the version the probe offered.
     assert_eq!(
         requests[1].2,
-        named(&[("accept", "application/json, text/event-stream")])
+        named(&[
+            ("accept", "application/json, text/event-stream"),
+            ("accept-encoding", ENCODINGS),
+        ])
     );
     let session = named(&[
         ("accept", "application/json, text/event-stream"),
+        ("accept-encoding", ENCODINGS),
         ("mcp-session-id", "abc"),
         ("mcp-protocol-version", "2025-06-18"),
     ]);
