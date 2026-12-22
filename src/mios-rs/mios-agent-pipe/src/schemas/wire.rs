@@ -5,11 +5,13 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::py;
+
 /// `POST /v1/inference/lora/load`. The handler rejects empty strings (400).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LoraLoadRequest {
     pub lora_name: String,
     pub lora_path: String,
@@ -32,11 +34,14 @@ impl LoraLoadRequest {
         if !declared_json(headers) {
             return Err(no_object(json!(String::from_utf8_lossy(body))));
         }
-        let Ok(text) = std::str::from_utf8(body) else {
-            let why = json!("There was an error parsing the body");
-            return Err(refused(StatusCode::BAD_REQUEST, why));
-        };
-        let value: Value = serde_json::from_str(text).map_err(|why| one(json_error(text, &why)))?;
+        let value = py::loads_bytes(body).map_err(|why| match syntax_error(&why) {
+            Some((why, at)) => one(json!({"type": "json_invalid", "loc": ["body", at],
+                "msg": "JSON decode error", "input": {}, "ctx": {"error": why}})),
+            None => {
+                let why = json!("There was an error parsing the body");
+                refused(StatusCode::BAD_REQUEST, why)
+            }
+        })?;
         let field = |name: &str| match value.get(name) {
             Some(Value::String(text)) => Ok(text.clone()),
             Some(other) => Err(json!({"type": "string_type", "loc": ["body", name],
@@ -71,32 +76,16 @@ fn declared_json(headers: &HeaderMap) -> bool {
         .is_some_and(|kind| !kind.contains('/') && (kind == "json" || kind.ends_with("+json")))
 }
 
-fn refused(status: StatusCode, detail: Value) -> Response {
-    (status, Json(json!({ "detail": detail }))).into_response()
+/// The reason and character position in "reason: line 1 column 2 (char 1)"; None when the text was not JSON for
+/// another reason, such as its encoding.
+fn syntax_error(why: &str) -> Option<(&str, usize)> {
+    let (why, place) = why.rsplit_once(": line ")?;
+    let (_, at) = place.strip_suffix(')')?.rsplit_once("(char ")?;
+    Some((why, at.parse().ok()?))
 }
 
-/// Where the JSON is broken, counted in characters from its start.
-fn json_error(text: &str, why: &serde_json::Error) -> Value {
-    let before: usize = text
-        .split_inclusive('\n')
-        .take(why.line().saturating_sub(1))
-        .map(str::len)
-        .sum();
-    let read = before + why.column();
-    let at = text
-        .char_indices()
-        .take_while(|(at, _)| {
-            *at < if why.is_eof() {
-                read
-            } else {
-                read.saturating_sub(1)
-            }
-        })
-        .count();
-    let said = why.to_string();
-    let said = said.split(" at line ").next().unwrap_or_default();
-    json!({"type": "json_invalid", "loc": ["body", at], "msg": "JSON decode error", "input": {},
-        "ctx": {"error": said}})
+fn refused(status: StatusCode, detail: Value) -> Response {
+    (status, Json(json!({ "detail": detail }))).into_response()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

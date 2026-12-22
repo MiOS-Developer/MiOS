@@ -1942,7 +1942,13 @@ mod tests {
             says("{}"),
         ])
         .await;
-        let app = polishing(&url, &[("PATH", &path), ("MIOS_ASK_CLARIFY_JUDGE", "true")]);
+        let skills = tempfile::tempdir().unwrap();
+        let env = [
+            ("PATH", path.as_str()),
+            ("MIOS_ASK_CLARIFY_JUDGE", "true"),
+            ("MIOS_SKILLS_EPISODIC_DIR", skills.path().to_str().unwrap()),
+        ];
+        let app = polishing(&url, &env);
         let mut refined = json!({"intended_outcome": "a price", "hint_tools": ["Web_Search "]});
         let options = PolishOptions {
             original_user_text: " fare? ",

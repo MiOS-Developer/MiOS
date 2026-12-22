@@ -81,6 +81,13 @@ fn digits(text: &str) -> Option<String> {
         .then(|| text.replace('_', ""))
 }
 
+/// `c.isalpha()`
+pub fn is_alpha(c: char) -> bool {
+    static LETTER: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^\p{L}$").expect("a fixed pattern"));
+    c.is_ascii_alphabetic() || (!c.is_ascii() && LETTER.is_match(c.encode_utf8(&mut [0; 4])))
+}
+
 /// `repr(text)`
 pub fn repr_str(text: &str) -> String {
     let mark = if text.contains('\'') && !text.contains('"') {
@@ -155,6 +162,11 @@ pub fn tail(text: &str, n: usize) -> &str {
         .map_or(if len == 0 { "" } else { text }, |(at, _)| &text[at..])
 }
 
+/// `text.strip()`; Rust's `trim` keeps U+001C to U+001F.
+pub fn strip(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+}
+
 /// `len(text)`
 pub fn len(text: &str) -> usize {
     text.chars().count()
@@ -215,7 +227,7 @@ pub fn json(value: &Value) -> Json {
 }
 
 /// The text of `json.loads(bytes)`, decoded the way the first bytes tell: UTF-8, UTF-16 or UTF-32.
-fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
+pub fn json_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
     let wide = |rest: &[u8], code: fn([u8; 4]) -> u32| -> Option<String> {
         let words = rest.chunks(4).map(|four| four.try_into().ok());
         words.map(|four| char::from_u32(code(four?))).collect()
@@ -274,6 +286,34 @@ pub fn loads(text: &str) -> Result<Value, String> {
 /// `json.loads(bytes)`, as `loads`.
 pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
     loads(&json_text(bytes)?)
+}
+
+/// `loads` for a document whose numbers may be ids: a whole number beyond i64 becomes the text of its digits, where
+/// `loads` would round it and `str` then name another id. Like Python, refuses more than 4300 digits.
+pub fn loads_ids(text: &str) -> Result<Value, String> {
+    static TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#""(?:[^"\\]|\\.)*"|[-+.0-9eE]+"#).expect("a fixed pattern")
+    });
+    // First as written: a number in a place where only text may stand has to stay an error.
+    let plain = loads(text)?;
+    let (mut quoted, mut done) = (String::new(), 0);
+    for token in TOKEN.find_iter(text) {
+        let digits = token.as_str().strip_prefix('-').unwrap_or(token.as_str());
+        let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        if !whole || token.as_str().parse::<i64>().is_ok() {
+            continue;
+        }
+        if digits.len() > 4300 {
+            return Err("Exceeds the limit (4300 digits) for integer string conversion".into());
+        }
+        quoted.push_str(&text[done..token.start()]);
+        quoted.push_str(&format!("\"{}\"", token.as_str()));
+        done = token.end();
+    }
+    if done == 0 {
+        return Ok(plain);
+    }
+    loads(&(quoted + &text[done..]))
 }
 
 /// A TOML value as JSON; dates become their text.
@@ -366,6 +406,38 @@ mod tests {
         ] {
             assert_eq!(loads_bytes(body), Err(why.into()));
         }
+    }
+
+    #[test]
+    fn a_number_that_is_an_id_keeps_its_digits() {
+        let long = "9".repeat(4300);
+        for (text, value) in [
+            (
+                r#"{"id": 123456789012345678901234567890, "x": "\\\" 18446744073709551616", "y": 1e30}"#,
+                json!({"id": "123456789012345678901234567890", "x": "\\\" 18446744073709551616", "y": 1e30}),
+            ),
+            (
+                "[-9223372036854775809,-9223372036854775808, 9223372036854775807]",
+                json!(["-9223372036854775809", i64::MIN, i64::MAX]),
+            ),
+            // `loads` rounds this one because of its neighbour.
+            (
+                "[12345678901234567890, NaN, -Infinity, true]",
+                json!(["12345678901234567890", null, null, true]),
+            ),
+            (&long, json!(long)),
+        ] {
+            assert_eq!(loads_ids(text), Ok(value));
+        }
+        for text in [
+            "{123456789012345678901234567890: 1}",
+            "0123456789012345678901234567890",
+            &"9".repeat(4301),
+        ] {
+            assert!(loads_ids(text).is_err(), "{text}");
+        }
+        assert_eq!(strip("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}"), "a\u{1c}b");
+        assert_eq!(strip("\u{200b}"), "\u{200b}");
     }
 
     #[test]
