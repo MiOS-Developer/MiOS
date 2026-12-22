@@ -198,6 +198,53 @@ pub fn secrets_env_path(data: &Value) -> Res<PathBuf> {
     Ok(path_of(data, "etc_dir")?.join("secrets.env"))
 }
 
+/// Refuses when a settings file of any tier is there but cannot be used, naming the file and the line. An
+/// absent one is fine. With `public`, one this account may not read is left out: it can hold only secrets.
+/// The broken text itself is not told, since it can be a password.
+pub fn refuse_broken_layers(root: Option<&Path>, public: bool) -> Result<(), String> {
+    let (vendor, vendor_d, host, host_d, user, user_d) = layers::resolve_tier_dirs(root);
+    for (file, dropins) in [(vendor, vendor_d), (host, host_d), (user, user_d)] {
+        whole_layer(&file, public)?;
+        let found = match fs::symlink_metadata(&dropins) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            _ => fragments(&dropins),
+        };
+        match found {
+            Err(e) if public && e.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(format!("{}: unreadable ({e})", dropins.display())),
+            Ok(names) => {
+                for name in names {
+                    whole_layer(&dropins.join(name), public)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn whole_layer(path: &Path, public: bool) -> Result<(), String> {
+    let name = path.display();
+    let raw = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(_) if !path.is_file() => return Err(format!("{name}: not a regular file")),
+        _ => fs::read(path),
+    };
+    let raw = match raw {
+        Err(e) if public && e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+        raw => raw.map_err(|e| format!("{name}: unreadable ({e})"))?,
+    };
+    let text = std::str::from_utf8(&raw).map_err(|e| {
+        let line = raw[..e.valid_up_to()].split(|b| *b == b'\n').count();
+        format!("{name}:{line}: not UTF-8 text")
+    })?;
+    let text = text.trim_start_matches('\u{feff}');
+    text.parse::<toml::Table>().map(drop).map_err(|e| {
+        let at = e.span().map_or(0, |span| span.start.min(text.len()));
+        let line = text.as_bytes()[..at].split(|b| *b == b'\n').count();
+        format!("{name}:{line}: does not parse as TOML")
+    })
+}
+
 /// The merged SSOT, for callers that act on no operator-only value.
 pub fn load() -> Res<Value> {
     // The resolver's own error can quote the broken line, so it is not passed on.
@@ -3901,6 +3948,61 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_settings_file_is_named_with_its_line_and_never_quoted() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        let ask = |public| refuse_broken_layers(Some(root.path()), public);
+        assert_eq!(ask(false), Ok(()), "no file at all is fine");
+        fs::create_dir_all(at("etc/mios/mios.d")).unwrap();
+        fs::create_dir_all(at("usr/share/mios")).unwrap();
+        fs::write(at("usr/share/mios/mios.toml"), "\u{feff}[a]\r\nb = 1\r\n").unwrap();
+        fs::write(at("etc/mios/mios.d/.9.toml"), "[").unwrap();
+        fs::write(at("etc/mios/mios.d/9.txt"), "[").unwrap();
+        assert_eq!(ask(false), Ok(()));
+
+        let fifo = |path: &Path| {
+            assert!(
+                support::run(&["mkfifo", path.to_str().unwrap()], None, None)
+                    .unwrap()
+                    .code
+                    == 0
+            )
+        };
+        let dangling = |path: &Path| std::os::unix::fs::symlink("/nonexistent", path).unwrap();
+        let written = |bytes: &'static [u8]| move |path: &Path| fs::write(path, bytes).unwrap();
+        type Case<'a> = (&'a dyn Fn(&Path), &'a str);
+        let cases: [Case; 6] = [
+            (&dangling, ": not a regular file"),
+            (
+                &|path| fs::create_dir(path).unwrap(),
+                ": not a regular file",
+            ),
+            (&fifo, ": not a regular file"),
+            (
+                &written(b"[identity]\nfullname = 'x'\ndefault_password = \"hunter2\n"),
+                ":3: does not parse as TOML",
+            ),
+            (&written(b"[a]\nb = 1\n[a\n"), ":3: does not parse as TOML"),
+            (&written(b"[a]\nb = '\xff'\n"), ":2: not UTF-8 text"),
+        ];
+        for name in ["etc/mios/mios.toml", "etc/mios/mios.d/50-x.toml"] {
+            for (make, why) in &cases {
+                let path = at(name);
+                make(&path);
+                for public in [false, true] {
+                    assert_eq!(ask(public), Err(format!("{}{why}", path.display())));
+                }
+                fs::remove_file(&path)
+                    .or_else(|_| fs::remove_dir(&path))
+                    .unwrap();
+            }
+        }
+        fs::remove_dir_all(at("etc/mios/mios.d")).unwrap();
+        dangling(&at("etc/mios/mios.d"));
+        assert!(ask(true).unwrap_err().contains("mios.d: unreadable"));
+    }
 
     #[test]
     fn hashes_match_the_systems_own() {
