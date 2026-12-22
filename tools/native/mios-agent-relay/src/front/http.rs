@@ -22,7 +22,7 @@ use signal_hook::{
 use std::{
     collections::HashMap,
     io::{ErrorKind, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     ops::Range,
     os::fd::AsRawFd,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -56,6 +56,8 @@ const PARAM: &str = "Mcp-Param-";
 const LOCAL: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 const HEADER_MISMATCH: i64 = -32020;
 const CANCELLED: i64 = -32800;
+/// Some clients write this before UTF-8. The initialize era refuses it.
+const MARK: &[u8] = b"\xef\xbb\xbf";
 const UNREADABLE: &str = "Invalid HTTP request received.";
 
 struct Reply {
@@ -222,6 +224,43 @@ impl Head {
         };
         Some((head, left))
     }
+}
+/// PATH with each %XX as the character it stands for.
+fn unescaped(path: &str) -> String {
+    let mut parts = path.split('%');
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let hex = |digits: &&str| digits.bytes().all(|b| b.is_ascii_hexdigit());
+        let digits = part.get(..2).filter(hex);
+        match digits.and_then(|digits| u8::from_str_radix(digits, 16).ok()) {
+            Some(byte) => plain.extend([&*latin(&[byte]), &part[2..]]),
+            None => plain.extend(["%", part]),
+        }
+    }
+    plain
+}
+/// QUERY, which is printable ASCII, without what an address must not hold.
+fn escaped(query: &str) -> String {
+    let odd = |c: char| r#""<>\^`{|}"#.contains(c);
+    let one = |c: char| match odd(c) {
+        true => format!("%{:02X}", u32::from(c)),
+        false => c.into(),
+    };
+    query.chars().map(one).collect()
+}
+/// Whether a Host header is a name or an address, with a port or without, so that it cannot change the rest of an address.
+fn is_host(host: &str) -> bool {
+    const HOST: &str = r"([A-Za-z0-9._~%!$&'()*+,;=-]+|\[([A-Fa-f0-9]*:[A-Fa-f0-9.:]+|v[A-Fa-f0-9]+\.[A-Za-z0-9._~!$&'()*+,;=:-]+)\])(:[0-9]+)?";
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.ends_with(']') => (name, port),
+        _ => (host, "0"),
+    };
+    let six = name
+        .strip_prefix('[')
+        .and_then(|name| name.strip_suffix(']'));
+    matches(HOST, host)
+        && port.parse::<u16>().is_ok()
+        && six.is_none_or(|name| name.starts_with('v') || name.parse::<Ipv6Addr>().is_ok())
 }
 fn latin(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| char::from(*byte)).collect()
@@ -478,7 +517,10 @@ impl<'a> Conn<'a> {
     /// Send REPLY; whether the connection goes on.
     fn send(&self, reply: Reply, watch: &mut Watch) -> bool {
         let status = StatusCode::from_u16(reply.status).ok();
-        let reason = status.and_then(|status| status.canonical_reason());
+        let reason = match reply.status {
+            413 => Some("Content Too Large"), // its name since RFC 9110
+            _ => status.and_then(|status| status.canonical_reason()),
+        };
         let mut text = format!(
             "HTTP/1.1 {} {}\r\n",
             reply.status,
@@ -616,7 +658,7 @@ type Answer = Option<Json>;
 struct Live {
     wire: Arc<Session>,
     stream: Arc<Mutex<Option<Stream>>>,
-    waiting: Mutex<Vec<(String, Sender<Answer>)>>,
+    waiting: Mutex<Vec<(Json, Sender<Answer>)>>,
     idle_since: Mutex<Instant>,
 }
 impl Live {
@@ -964,6 +1006,7 @@ impl Front {
         };
         let url = &head.target;
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let path = &*unescaped(path);
         let allowed = || callers::may_use_tools(caller) == Some(true);
         let mut watch = Watch::new(&allowed);
         if path.trim_end_matches('/') == AGENTS {
@@ -1017,9 +1060,12 @@ impl Front {
         let Some(page) = PAGES.iter().position(|page| *page == path) else {
             let plain = path.trim_end_matches('/');
             if plain != path && (["/mcp", AGENTS].contains(&plain) || PAGES.contains(&plain)) {
-                let host = call.headers.get("host").unwrap_or(&self.name);
+                let here = self.reached(call.peer).to_string();
+                let here = here.strip_suffix(":80").unwrap_or(&here);
+                let named = call.headers.get("host").filter(|host| is_host(host));
                 let mark = if query.is_empty() { "" } else { "?" };
-                let target = format!("http://{host}{plain}{mark}{query}");
+                let query = escaped(query);
+                let target = format!("http://{}{plain}{mark}{query}", named.unwrap_or(here));
                 return Reply::new(307, "").with("location", target);
             }
             return Reply::text(404, "Not Found");
@@ -1191,13 +1237,17 @@ impl Front {
     fn sealed(&self, call: &Call, id: &str) -> String {
         self.seal.close(id, &[&call.caller.0.to_string()])
     }
-    /// The account that holds the client's end, or None once the client has closed it.
-    fn owner(&self, peer: SocketAddr) -> Option<Caller> {
+    /// The address at which PEER reached this server.
+    fn reached(&self, peer: SocketAddr) -> SocketAddr {
         let mut here = self.here;
         if here.ip().is_unspecified() {
             here.set_ip(peer.ip()); // a local client calls such a server at the address it calls from
         }
-        callers::owner(peer, here)
+        here
+    }
+    /// The account that holds the client's end, or None once the client has closed it.
+    fn owner(&self, peer: SocketAddr) -> Option<Caller> {
+        callers::owner(peer, self.reached(peer))
     }
 
     /// One message of the initialize era. LIVE is its session and whether the client named it.
@@ -1227,7 +1277,13 @@ impl Front {
                 return rpc_refusal(400, &bad.id, proto::INVALID_REQUEST, message);
             }
             bad => {
-                let id = bad.ok().and_then(Result::err).map(|bad| bad.id);
+                let id = match body.strip_prefix(MARK).map(std::str::from_utf8) {
+                    Some(Ok(text)) => match proto::decode(text) {
+                        Ok(Message::Request(request)) => Some(request.id),
+                        read => read.err().map(|bad| bad.id),
+                    },
+                    _ => bad.ok().and_then(Result::err).map(|bad| bad.id),
+                };
                 let id = id.unwrap_or(Json::Null);
                 return rpc_refusal(400, &id, proto::PARSE_ERROR, "Parse error");
             }
@@ -1245,7 +1301,9 @@ impl Front {
                     let id = params.get("requestId");
                     if let Some(id) = id.filter(|_| method == "notifications/cancelled") {
                         let key = id_key(id);
-                        for (_, caller) in lock(&live.waiting).iter().filter(|row| row.0 == key) {
+                        let waiting = lock(&live.waiting);
+                        // The client knows its request by the id that it gave, not by another spelling here.
+                        for (id, caller) in waiting.iter().filter(|row| id_key(&row.0) == key) {
                             let _ = caller.send(Some(cancelled(id)));
                         }
                     }
@@ -1255,14 +1313,14 @@ impl Front {
             }
         };
         let (send, receive) = channel();
-        let key = id_key(&request.id);
+        let id = request.id.clone();
         if let Some((live, _)) = live {
-            lock(&live.waiting).push((key.clone(), send.clone()));
+            lock(&live.waiting).push((id.clone(), send.clone()));
         }
         let answer = self.run(call, handler, wire, request, send, &receive);
         if let Some((live, _)) = live {
             let mut waiting = lock(&live.waiting);
-            if let Some(at) = waiting.iter().position(|row| row.0 == key) {
+            if let Some(at) = waiting.iter().position(|row| row.0 == id) {
                 waiting.swap_remove(at);
             }
         }
@@ -1375,7 +1433,7 @@ impl Front {
             let message = "Body must be a single JSON-RPC request or notification object";
             refuse(id, rpc_error(proto::INVALID_REQUEST, message))
         };
-        let text = std::str::from_utf8(body).unwrap_or_default();
+        let text = std::str::from_utf8(body.strip_prefix(MARK).unwrap_or(body)).unwrap_or_default();
         let version = call.headers.get(VERSION).unwrap_or_default();
         let request = match proto::decode(text) {
             Ok(Message::Request(request)) => request,
@@ -1861,6 +1919,13 @@ mod tests {
                 400,
                 error("null", -32700, "Parse error"),
             ),
+            (
+                Method::POST,
+                &[],
+                "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"initialize\"}",
+                400,
+                error("9", -32700, "Parse error"),
+            ),
             (Method::POST, &[], "[]", 400, error("null", -32600, body)),
             (
                 Method::POST,
@@ -1965,7 +2030,7 @@ mod tests {
         });
         assert_eq!(status, 200);
         assert!(
-            body.contains(r#""code":-32800,"message":"Request cancelled""#),
+            body.contains(r#""id":"5","error":{"code":-32800,"message":"Request cancelled""#),
             "{body}"
         );
         // A question nobody can see is not waited for, and the tool does not run.
@@ -1989,6 +2054,62 @@ mod tests {
                 )
             )
         );
+    }
+
+    #[test]
+    fn a_redirect_leads_to_this_server_only() {
+        let front = front();
+        let to = |host: &str, query: &str| {
+            let call = call(&Method::GET, &[("host", host)]);
+            let reply = front.page(&call, "/health/", query);
+            assert_eq!(reply.status, 307);
+            reply.headers[0].1.clone()
+        };
+        for host in [
+            "a",
+            "A_b.:0080",
+            "[::1]",
+            "[::1]:5",
+            "[v1.a]:1",
+            "a%zz",
+            "a:65535",
+        ] {
+            assert_eq!(to(host, ""), format!("http://{host}/health"));
+        }
+        for host in [
+            "",
+            "a:",
+            "a:x",
+            "a:+1",
+            "a:65536",
+            "a b",
+            "evil/x",
+            "u@evil",
+            "a?b",
+            "a#b",
+            "::1",
+            "[::1",
+            "[zz]:1",
+            "[1.2.3.4]:1",
+            "[fe80::1%25e]:1",
+            "\u{e9}",
+        ] {
+            assert_eq!(to(host, ""), "http://127.0.0.1:9/health", "{host}");
+        }
+        assert_eq!(to("a", "x='<\"%20#?"), "http://a/health?x='%3C%22%20#?");
+    }
+
+    #[test]
+    fn a_path_means_the_same_with_escapes() {
+        for (path, plain) in [
+            ("/%68ealth", "/health"),
+            ("/mcp%2Fagents%2f", "/mcp/agents/"),
+            ("/%+5/%zz%4", "/%+5/%zz%4"),
+            ("/%%2541%", "/%%41%"),
+            ("/%c3%A9", "/\u{c3}\u{a9}"),
+        ] {
+            assert_eq!(unescaped(path), plain);
+        }
     }
 
     #[test]
@@ -2038,6 +2159,8 @@ mod tests {
         };
         let discover = ("mcp-method", "server/discover");
         assert_eq!(run(&[version, discover], DISCOVER), (200, None));
+        let marked = format!("\u{feff}{DISCOVER}");
+        assert_eq!(run(&[version, discover], &marked), (200, None));
         assert_eq!(run(&[version], DISCOVER), (400, Some(-32020)));
         assert_eq!(
             run(&[version, discover, discover], DISCOVER),
