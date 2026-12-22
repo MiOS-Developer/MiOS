@@ -1764,6 +1764,7 @@ name = "mios-gate"
 version = "0.3.0"
 dependencies = [
  "flate2",
+ "glob",
  "mios-build",
  "mios-resolver",
  "regex",
