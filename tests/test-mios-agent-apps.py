@@ -149,6 +149,35 @@ class AgentAppsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 BUILD["validate_tar"](path, "Antigravity IDE")
 
+    def test_all_architecture_locks_are_well_formed(self):
+        import re
+        apps = CFG["agent_cli"]["desktop_apps"]
+        for arch, value in apps["base_digests"].items():
+            self.assertIn(arch, ("amd64", "arm64"))
+            self.assertRegex(value, r"^[a-f0-9]{64}$")
+        admitted = set(apps["default_apps"]) - {"vibe", "zcode"}
+        for appid, app in apps["apps"].items():
+            for arch, asset in app.get("assets", {}).items():
+                self.assertIn(arch, app["architectures"])
+                for field, length in (("sha256",64),("sha512",128),("index_sha256",64)):
+                    if field in asset:
+                        self.assertRegex(asset[field], rf"^[a-f0-9]{{{length}}}$")
+                if "signing_fingerprint" in asset:
+                    self.assertRegex(asset["signing_fingerprint"], r"^[A-F0-9]{40}$")
+                if "size" in asset:
+                    self.assertGreater(asset["size"], 0)
+            if appid in admitted:
+                for arch in app["architectures"]:
+                    q = PLAN(CFG, appid, arch)
+                    self.assertFalse(q["blocked"], (appid,arch,q["blocked"]))
+        for appid,length in (("vibe",128),("zcode",64)):
+            spec=apps["apps"][appid]
+            q=spec["quarantine"]["amd64"]
+            field="candidate_sha512" if length==128 else "candidate_sha256"
+            self.assertRegex(q[field],rf"^[a-f0-9]{{{length}}}$")
+            self.assertNotIn("assets",spec)
+            self.assertTrue(PLAN(CFG,appid,"amd64")["blocked"])
+
     def test_alias_conflict_rejected(self):
         c = copy.deepcopy(CFG)
         c["agent_cli"]["desktop_apps"]["apps"]["opencode"]["aliases"] = ["cursor"]

@@ -7772,7 +7772,18 @@ architectures = ["amd64"]
 package = "vibe"
 format = "deb"
 vendor = "https://docs.mistral.ai/vibe/code/desktop/linux"
-status = "artifact-verification-pending"
+status = "quarantined-publisher-updater-provenance-pending"
+# Verified candidate bytes, not payload admission: official embedded updater
+# URI returned HTTP403; public bucket manifest alone does not establish trust.
+[agent_cli.desktop_apps.apps.vibe.quarantine.amd64]
+version = "1.14.0"
+filename = "vibe-1.14.0-amd64-linux.deb"
+candidate_sha512 = "863c7ddd23d038e650fde5de85f4f8830314299fcdd4ecc0be0f2d57ff75f7d5788545094fcd2e1fdcff0236f1005630e8dc1c3e9ffc7a7175e4265d8a6e7c15"
+size = 280263996
+candidate_url = "https://storage.googleapis.com/mistralai-ci-desktop-app/vibe-1.14.0-amd64-linux.deb"
+candidate_manifest = "https://storage.googleapis.com/mistralai-ci-desktop-app/latest-linux.yml"
+official_updater = "https://chat.mistral.ai/api/desktop/updates"
+reason = "Official embedded updater manifest unavailable; separate no-network quarantine only"
 
 [agent_cli.desktop_apps.apps.copilot]
 label = "GitHub Copilot App"
@@ -7823,7 +7834,15 @@ aliases = []
 architectures = ["amd64", "arm64"]
 format = "deb"
 vendor = "https://zcode.z.ai/en/docs/install"
-status = "artifact-verification-pending"
+status = "quarantined-publisher-checksum-and-updater-pending"
+# Direct vendor CDN documented link only; local hash is not a publisher digest.
+[agent_cli.desktop_apps.apps.zcode.quarantine.amd64]
+version = "4.2.1-11467"
+filename = "ZCode-4.2.1-linux-x64.deb"
+candidate_sha256 = "0459ab8d321affa6df302b283997637c097a343a17ff8de9bdd8d0081e5fb087"
+size = 212050492
+candidate_url = "https://cdn-zcode.z.ai/zcode/electron/releases/4.2.1/linux-x64/ZCode-4.2.1-linux-x64.deb"
+reason = "Publisher digest unavailable; embedded updater localhost8081; separate no-network quarantine only"
 
 [agent_cli.desktop_apps.apps.hermes]
 label = "Hermes Desktop"
