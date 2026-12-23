@@ -1,0 +1,280 @@
+--- a/src/managers/input/InputManager.cpp
++++ b/src/managers/input/InputManager.cpp
+@@ -54,6 +54,8 @@
+ #include "../../layout/LayoutManager.hpp"
+ 
+ #include "../../event/EventBus.hpp"
++#include "../eventLoop/EventLoopManager.hpp"
++#include "../eventLoop/EventLoopTimer.hpp"
+ 
+ #include "../../render/Renderer.hpp"
+ #include "trackpad/TrackpadGestures.hpp"
+@@ -111,11 +113,20 @@
+         g_pHyprRenderer->setCursorFromName(shape);
+     });
+ 
++    m_listeners.pointerFocusChanged = g_pSeatManager->m_events.pointerFocusChange.listen([this] {
++        if (m_focusDwellPending && g_pSeatManager->m_state.pointerFocus != m_focusDwellSurface.lock())
++            cancelFocusDwell();
++    });
++    m_listeners.keyboardFocusChanged = Event::bus()->m_events.input.keyboard.focus.listen([this](const auto&) { cancelFocusDwell(); });
++    m_listeners.windowFocusChanged = Event::bus()->m_events.window.active.listen([this](const auto&, const auto&) { cancelFocusDwell(); });
+     m_cursorSurfaceInfo.wlSurface = Desktop::View::CWLSurface::create();
+     m_pointerConstraints.init();
+ }
+ 
+ CInputManager::~CInputManager() {
++    cancelFocusDwell();
++    if (m_focusDwellTimer)
++        m_focusDwellTimer->cancel();
+     m_constraints.clear();
+     m_keyboards.clear();
+     m_pointers.clear();
+@@ -128,6 +139,7 @@
+ }
+ 
+ void CInputManager::onMouseMoved(IPointer::SMotionEvent e) {
++    cancelFocusDwell();
+     static auto PNOACCEL = CConfigValue<Config::INTEGER>("input:force_no_accel");
+ 
+     Vector2D    delta   = e.delta;
+@@ -160,7 +172,7 @@
+     if (PROTO::inputCapture->isCaptured())
+         return;
+ 
+-    mouseMoveUnified(e.timeMs, false, e.mouse);
++    mouseMoveUnified(e.timeMs, false, e.mouse, std::nullopt, false, true);
+ 
+     m_lastCursorMovement.reset();
+ 
+@@ -174,12 +186,13 @@
+ }
+ 
+ void CInputManager::onMouseWarp(IPointer::SMotionAbsoluteEvent e) {
++    cancelFocusDwell();
+     if (e.mouse)
+         recheckMouseWarpOnMouseInput();
+ 
+     Pointer::mgr()->warpAbsolute(e.absolute, e.device, e.output);
+ 
+-    mouseMoveUnified(e.timeMs, false, e.mouse);
++    mouseMoveUnified(e.timeMs, false, e.mouse, std::nullopt, false, true);
+ 
+     m_lastCursorMovement.reset();
+ 
+@@ -246,7 +259,54 @@
+     g_pSeatManager->setPointerFocus(surface, local);
+ }
+ 
+-void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, std::optional<Vector2D> overridePos, bool pointerOnly) {
++void CInputManager::cancelFocusDwell() {
++    m_focusDwellPending = false;
++    m_focusDwellWindow.reset();
++    m_focusDwellSurface.reset();
++    if (m_focusDwellTimer && m_focusDwellTimer->armed())
++        m_focusDwellTimer->updateTimeout(std::nullopt);
++}
++
++bool CInputManager::focusDwellEligible() {
++    static auto FOLLOW = CConfigValue<Config::INTEGER>("input:follow_mouse");
++    static auto DWELL = CConfigValue<Config::INTEGER>("input:follow_mouse_dwell_ms");
++    return *FOLLOW == 1 && *DWELL > 0 && !g_pCompositor->m_isShuttingDown &&
++        !g_pSessionLockManager->isSessionLocked() && !PROTO::inputCapture->isCaptured() &&
++        !PROTO::data->dndActive() && !g_layoutManager->dragController()->target() &&
++        !g_pSeatManager->m_seatGrab && !isConstrained() && !m_hardInput &&
++        m_currentlyHeldButtons.empty() && m_forcedFocus.expired() &&
++        !Desktop::viewState()->query().forceFocus().runWindow();
++}
++
++void CInputManager::armFocusDwell(PHLWINDOW window, SP<CWLSurfaceResource> surface, int durationMs) {
++    if (!focusDwellEligible() || !window || !surface || window->shouldntFocus() ||
++        window->m_ruleApplicator->noFollowMouse().valueOrDefault())
++        return;
++    if (!m_focusDwellTimer) {
++        m_focusDwellTimer = makeShared<CEventLoopTimer>(std::nullopt, [this](SP<CEventLoopTimer>, void*) {
++            const auto window = m_focusDwellWindow.lock();
++            const auto surface = m_focusDwellSurface.lock();
++            if (m_focusDwellPending && window && surface && window->m_isMapped && !window->isHidden() &&
++                !window->shouldntFocus() && !window->m_ruleApplicator->noFollowMouse().valueOrDefault() &&
++                focusDwellEligible() && getMouseCoordsInternal() == m_focusDwellPosition &&
++                g_pSeatManager->m_state.pointerFocus == surface) {
++                // Native hit-test, pointer-only: no new pointer/keyboard event is emitted.
++                mouseMoveUnified(0, false, false, std::nullopt, true, false, true);
++            }
++            cancelFocusDwell();
++        }, nullptr);
++        g_pEventLoopManager->addTimer(m_focusDwellTimer);
++    }
++    m_focusDwellWindow = window;
++    m_focusDwellSurface = surface;
++    m_focusDwellPosition = getMouseCoordsInternal();
++    m_focusDwellPending = true;
++    m_focusDwellTimer->updateTimeout(std::chrono::milliseconds(durationMs));
++}
++
++void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, std::optional<Vector2D> overridePos, bool pointerOnly, bool pointerMotion, bool dwellCommit) {
++    if (!dwellCommit && !pointerOnly)
++        cancelFocusDwell();
+     if (!pointerOnly)
+         m_lastInputMouse = mouse;
+ 
+@@ -256,7 +316,8 @@
+     Vector2D const mouseCoords        = overridePos.value_or(getMouseCoordsInternal());
+     auto const     MOUSECOORDSFLOORED = mouseCoords.floor();
+ 
+-    if (MOUSECOORDSFLOORED == m_lastCursorPosFloored && !refocus && !pointerOnly)
++    static auto PFOCUSMOUSEDWELL = CConfigValue<Config::INTEGER>("input:follow_mouse_dwell_ms");
++    if (MOUSECOORDSFLOORED == m_lastCursorPosFloored && !refocus && !pointerOnly && !(pointerMotion && *PFOCUSMOUSEDWELL > 0))
+         return;
+ 
+     static auto PFOLLOWMOUSE          = CConfigValue<Config::INTEGER>("input:follow_mouse");
+@@ -269,6 +330,7 @@
+     static auto PRESIZECURSORICON     = CConfigValue<Config::INTEGER>("general:hover_icon_on_border");
+ 
+     const auto  FOLLOWMOUSE = *PFOLLOWONDND && PROTO::data->dndActive() ? 1 : *PFOLLOWMOUSE;
++    const bool dwellHover = FOLLOWMOUSE == 1 && *PFOCUSMOUSEDWELL > 0 && !refocus && !PROTO::data->dndActive();
+ 
+     if (!pointerOnly) {
+         if (FOLLOWMOUSE == 1 && m_lastCursorMovement.getSeconds() < 0.5)
+@@ -579,6 +641,9 @@
+     }
+ 
+     if (!foundSurface) {
++        if (dwellCommit)
++            return;
++        cancelFocusDwell();
+         if (!m_emptyFocusCursorSet) {
+             g_pHyprRenderer->setCursorFromName("left_ptr");
+             m_emptyFocusCursorSet = true;
+@@ -600,7 +665,22 @@
+         surfaceLocal = pFoundWindow->backend().surfaceLocalToBuffer(surfaceLocal);
+ 
+     if (pointerOnly) {
+-        g_pSeatManager->setPointerFocus(foundSurface, surfaceLocal);
++        if (dwellCommit) {
++            // The original surface must still be the precise native hit-test result.
++            if (m_focusDwellPending && pFoundWindow && !pFoundLayerSurface && pFoundWindow == m_focusDwellWindow.lock() &&
++                foundSurface == m_focusDwellSurface.lock() && focusDwellEligible()) {
++                const auto focusedSurface = Desktop::focusState()->surface();
++                const auto focusedLayer = focusedSurface ? Desktop::viewState()->query().type(Desktop::View::VIEW_TYPE_LAYER_SURFACE).surface(focusedSurface).runLayer() : nullptr;
++                if (!focusedLayer || focusedLayer->m_layerSurface->m_current.keyboardInteractivity != ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
++                    m_lastMouseFocus = pFoundWindow;
++                    Desktop::focusState()->rawWindowFocus(pFoundWindow, Desktop::FOCUS_REASON_FFM, foundSurface);
++                }
++            }
++        } else {
++            if (m_focusDwellPending && (pFoundWindow != m_focusDwellWindow.lock() || foundSurface != m_focusDwellSurface.lock()))
++                cancelFocusDwell();
++            g_pSeatManager->setPointerFocus(foundSurface, surfaceLocal);
++        }
+         return;
+     }
+ 
+@@ -674,16 +754,22 @@
+             if (allowKeyboardRefocus && ((FOLLOWMOUSE != 3 && (*PMOUSEREFOCUS || lastFocus != pFoundWindow)) || refocus)) {
+                 if (lastFocus != pFoundWindow || Desktop::focusState()->window() != pFoundWindow || Desktop::focusState()->surface() != foundSurface || refocus) {
+ 
+-                    m_lastMouseFocus = pFoundWindow;
++                    // Keep a not-yet-focused window eligible across subsequent motion even if mouse_refocus is false.
++                    if (!dwellHover || Desktop::focusState()->window() == pFoundWindow)
++                        m_lastMouseFocus = pFoundWindow;
+ 
+                     // TODO: this looks wrong. When over a popup, it constantly is switching.
+                     // Temp fix until that's figured out. Otherwise spams windowrule lookups and other shit.
+                     if (m_lastMouseFocus.lock() != pFoundWindow || Desktop::focusState()->window() != pFoundWindow) {
+-                        if (m_mousePosDelta > *PFOLLOWMOUSETHRESHOLD || refocus) {
++                        if (m_mousePosDelta > *PFOLLOWMOUSETHRESHOLD || refocus || (dwellHover && *PFOLLOWMOUSETHRESHOLD == 0)) {
+                             const bool hasNoFollowMouse = pFoundWindow && pFoundWindow->m_ruleApplicator->noFollowMouse().valueOrDefault();
+ 
+-                            if (refocus || !hasNoFollowMouse)
+-                                Desktop::focusState()->rawWindowFocus(pFoundWindow, FOCUS_REASON, foundSurface);
++                            if (refocus || !hasNoFollowMouse) {
++                                if (!dwellHover)
++                                    Desktop::focusState()->rawWindowFocus(pFoundWindow, FOCUS_REASON, foundSurface);
++                                else if (pointerMotion)
++                                    armFocusDwell(pFoundWindow, foundSurface, *PFOCUSMOUSEDWELL);
++                            }
+                         }
+                     } else
+                         Desktop::focusState()->rawSurfaceFocus(foundSurface, pFoundWindow);
+@@ -691,7 +777,7 @@
+             }
+         }
+ 
+-        if (g_pSeatManager->m_state.keyboardFocus == nullptr)
++        if (g_pSeatManager->m_state.keyboardFocus == nullptr && !dwellHover)
+             Desktop::focusState()->rawWindowFocus(pFoundWindow, FOCUS_REASON, foundSurface);
+ 
+         m_lastFocusOnLS = false;
+@@ -718,6 +804,7 @@
+ }
+ 
+ void CInputManager::onMouseButton(IPointer::SButtonEvent e, SP<IPointer> mouse) {
++    cancelFocusDwell();
+     Event::SCallbackInfo info;
+     Event::bus()->m_events.input.mouse.button.emit(e, info);
+     if (info.cancelled)
+@@ -966,6 +1053,7 @@
+ }
+ 
+ void CInputManager::onMouseWheel(IPointer::SAxisEvent e, SP<IPointer> pointer) {
++    cancelFocusDwell();
+     static auto POFFWINDOWAXIS        = CConfigValue<Config::INTEGER>("input:off_window_axis_events");
+     static auto PINPUTSCROLLFACTOR    = CConfigValue<Config::FLOAT>("input:scroll_factor");
+     static auto PTOUCHPADSCROLLFACTOR = CConfigValue<Config::FLOAT>("input:touchpad:scroll_factor");
+@@ -1699,6 +1787,7 @@
+ }
+ 
+ void CInputManager::onKeyboardKey(const IKeyboard::SKeyEvent& event, SP<IKeyboard> pKeyboard) {
++    cancelFocusDwell();
+     if (!pKeyboard->m_enabled || !pKeyboard->m_allowed)
+         return;
+ 
+--- a/src/managers/input/InputManager.hpp
++++ b/src/managers/input/InputManager.hpp
+@@ -16,6 +16,7 @@
+ #include "../SessionLockManager.hpp"
+ #include "../SeatManager.hpp"
+ 
++class CEventLoopTimer;
+ class CPointerConstraint;
+ class CIdleInhibitor;
+ class CVirtualKeyboardV1Resource;
+@@ -250,6 +251,9 @@
+         CHyprSignalListener newVirtualMouse;
+         CHyprSignalListener setCursor;
+         CHyprSignalListener overrideChanged;
++        CHyprSignalListener pointerFocusChanged;
++        CHyprSignalListener keyboardFocusChanged;
++        CHyprSignalListener windowFocusChanged;
+     } m_listeners;
+ 
+     bool                 m_cursorImageOverridden = false;
+@@ -271,8 +275,16 @@
+ 
+     uint32_t           m_capabilities = 0;
+ 
+-    void               mouseMoveUnified(uint32_t, bool refocus = false, bool mouse = false, std::optional<Vector2D> overridePos = std::nullopt, bool pointerOnly = false);
++    void               mouseMoveUnified(uint32_t, bool refocus = false, bool mouse = false, std::optional<Vector2D> overridePos = std::nullopt, bool pointerOnly = false, bool pointerMotion = false, bool dwellCommit = false);
+     void               recheckMouseWarpOnMouseInput();
++    void               cancelFocusDwell();
++    void               armFocusDwell(PHLWINDOW window, SP<CWLSurfaceResource> surface, int durationMs);
++    bool               focusDwellEligible();
++    SP<CEventLoopTimer> m_focusDwellTimer;
++    PHLWINDOWREF        m_focusDwellWindow;
++    WP<CWLSurfaceResource> m_focusDwellSurface;
++    Vector2D            m_focusDwellPosition;
++    bool                m_focusDwellPending = false;
+ 
+     SP<CTabletTool>    ensureTabletToolPresent(SP<Aquamarine::ITabletTool>);
+ 
+--- a/src/config/values/ConfigValues.cpp
++++ b/src/config/values/ConfigValues.cpp
+@@ -382,6 +382,7 @@
+         MS<Int>("input:follow_mouse", "Specify if and how cursor movement should affect window focus.", 1,
+                 {.min = 0, .max = 3, .map = OptionMap{{"disabled", 0}, {"follow", 1}, {"detached", 2}, {"separate", 3}}, .refresh = Supplementary::REFRESH_INPUT_DEVICES}),
+         MS<Float>("input:follow_mouse_threshold", "The smallest distance in logical pixels the mouse needs to travel for the window under it to get focused.", 0),
++        MS<Int>("input:follow_mouse_dwell_ms", "Stationary pointer time before following keyboard focus; zero keeps immediate hovering.", 0, {.min = 0, .max = 2000}),
+         MS<Bool>("input:swallow_focus_click", "If enabled, the click that changes window focus is not forwarded to the window.", false),
+         MS<Int>("input:focus_on_close", "Controls the window focus behavior when a window is closed.", 0,
+                 {.min = 0, .max = 2, .map = OptionMap{{"next", 0}, {"cursor", 1}, {"mru", 2}}, .refresh = Supplementary::REFRESH_INPUT_DEVICES}),
