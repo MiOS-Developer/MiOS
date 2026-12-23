@@ -1190,6 +1190,7 @@ Singleton {
                 custom_pinned: lamp.customPinned,
                 pins_sync: { revision: lamp.pinsRevision, unsent: lamp.pinsUnsent, status: lamp.pinsSyncStatus, before: lamp.pinsBeforeSync },
                 starred_apps: lamp.starredApps,
+                mesh_catalog: { ready: lamp.catalogReady, rows: lamp.serviceCatalog.map(row => ({ id: row.id, state: row.state })) },
                 reorder_mode: lamp.reorderMode,
                 outputs: lamp.outputs,
                 pending: lamp.pendingLaunches

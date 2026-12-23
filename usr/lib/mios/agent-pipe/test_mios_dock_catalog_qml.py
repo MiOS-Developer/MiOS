@@ -60,7 +60,7 @@ ShellRoot {
             const local = [{id:"mios-svc-code-server.desktop",name:"old local IDE"}, {id:"local.desktop",name:"local app"}]
             const entries = DockLamp.meshApplications(local, ["mios-svc-code-server"])
             return JSON.stringify({ready:DockLamp.catalogReady, catalog:DockLamp.serviceCatalog, rows:testView.serviceRows,
-                entries:entries, valid:DockLamp.serviceHrefValid("https://code-server.tail-test.ts.net/", "code-server"),
+                entries:entries, nativeIpc:JSON.parse(DockLamp.ipc.state()).mesh_catalog, valid:DockLamp.serviceHrefValid("https://code-server.tail-test.ts.net/", "code-server"),
                 spoof:DockLamp.serviceHrefValid("https://evil.tail-test.ts.net/", "code-server")})
         }
     }
@@ -96,16 +96,19 @@ ShellRoot {
                         self.assertEqual(data["entries"][1]["meshState"], "online")
                         self.assertEqual(data["rows"][0]["id"], "mios-svc-code-server")
                         self.assertEqual(data["rows"][0]["state"], "online")
+                        self.assertEqual(data["nativeIpc"], {"ready": True, "rows": [{"id":"mios-svc-code-server", "state":"online"}]})
                         server.rows = [{**server.rows[0], "state": "offline", "href": ""}]
                         data = wait_for(lambda d: d["catalog"] and d["catalog"][0]["state"] == "offline")
                         self.assertEqual(data["entries"][1]["meshState"], "offline")
                         self.assertEqual(data["rows"][0]["state"], "offline")
+                        self.assertEqual(data["nativeIpc"]["rows"][0]["state"], "offline")
                         server.status = 503
                         data = wait_for(lambda d: d["catalog"] and d["catalog"][0]["state"] == "unknown")
                         self.assertEqual(data["entries"][1]["meshState"], "unknown")
                         server.status = 403
                         data = wait_for(lambda d: not d["ready"] and not d["catalog"])
                         self.assertFalse(any(e.get("meshService") for e in data["entries"]))
+                        self.assertEqual(data["nativeIpc"], {"ready": False, "rows": []})
                     finally:
                         proc.terminate()
                         proc.wait(timeout=10)
