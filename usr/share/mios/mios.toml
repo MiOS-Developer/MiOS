@@ -29530,6 +29530,8 @@ unit = [
     "tests/test-named-palette.py",
     "tests/test-ps5-inventory.py",
     "tests/test-ps5-kernel-modules.py",
+    "tests/test-ps5-kernel-provenance.py",
+    "tests/test-ps5-verify-image.py",
     "tests/test-registry-config.sh",
     "tests/test-task-1018-keymap-projected-surface-vim.py",
     "tests/test-task-1019-hyprland-quickshell-second-session.py",
@@ -30195,6 +30197,14 @@ status    = "partial"
 image          = "localhost/mios-ps5:latest"             # the tag `just ps5` builds; make-stick/stage-image read it
 # bootc-ready kernel RPMs (/rpm/*.rpm: kernel-ps5{,-core,-modules}, ps5-platform), NVMe built in
 kernel_image   = "ghcr.io/psboot-dev/ps5-kernel:7.3.3"
+# Exact OCI digest of kernel_image inspected 2026-12-23. This 7.3.3 provider is
+# unsigned (kernel-ps5 RPMs Signature: none; cosign: no signatures) and lacks
+# CONFIG_NETFILTER_XT_MATCH_NFACCT. Pinning records provenance; it is not a
+# signed K3s-capable release kernel. just ps5 pulls kernel_image@kernel_digest.
+kernel_digest  = "sha256:74af8783afd26b0dc3eb5fc3548012d7f25276f15d7272ca91c3d5faa9ab482b"
+kernel_source_revision = "7c88fd94d052c3736b816c3573df01686bdbed15"
+# image-build refuses kernel RPMs whose RSA/PGP header signature is missing.
+kernel_require_signature = true
 stage1_builder = "docker.io/library/alpine:3.24"         # busybox-static + kexec-tools for stage-1
 target_imgref  = ""                                      # what bootc upgrade follows; "" = the install source
 hostname       = "mios-ps5"                              # /etc/hostname and the tailnet node name

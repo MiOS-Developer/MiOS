@@ -1,5 +1,5 @@
 <!-- AI-hint: Operator guide for MiOS-PS5: building the PS5 variant over the local MiOS image, writing the USB stick the stock ps5-linux-loader boots (stage-1 kexec into bootc's BLS entry), partitioning and installing the M.2 SSD, and joining a Windows Mobile Hotspot and the tailnet. -->
-<!-- AI-related: Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/mios/mios.toml, Justfile, usr/libexec/mios/mios-tailscale-sync -->
+<!-- AI-related: Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/mios/mios.toml, Justfile, usr/libexec/mios/mios-tailscale-sync, usr/share/doc/mios/ps5-kernel-signed-build.md -->
 
 # MiOS-PS5
 
@@ -42,6 +42,24 @@ Containerfile.ps5 builds stage-1 in an Alpine stage, swaps in the kernel RPMs
 from `[ps5].kernel_image`, decompresses the `cyan_skillfish2` GPU firmware,
 replaces the base's PC kernel arguments with `[ps5].kargs`, adds the
 `/boot/efi` mount, regenerates the initramfs and ends with `bootc container lint`.
+
+The kernel provider must set `CONFIG_NETFILTER_XT_MATCH_NFACCT` and
+`CONFIG_NETFILTER_NETLINK_ACCT` to `m` or `y` and package both implementations.
+K3s kube-proxy uses the nfacct xtables match; the 7.3.3 provider that omitted
+it could not restore KUBE-FORWARD rules. MiOS rejects an incompatible provider
+rather than dropping accounting rules or changing the firewall. Rebuild the
+provider's bootc kernel config with `CONFIG_NETFILTER_XT_MATCH_NFACCT=m`,
+verify its resulting config and packaged modules, and select the verified
+kernel image through `[ps5].kernel_image` before a PS5 release build.
+`[ps5].kernel_digest` pins the exact OCI digest of that provider, and
+`just ps5` pulls `kernel_image@kernel_digest`. `[ps5].kernel_require_signature`
+makes `image-build` refuse unsigned `kernel-ps5` RPMs. The inspected 7.3.3
+digest `sha256:74af8783afd26b0dc3eb5fc3548012d7f25276f15d7272ca91c3d5faa9ab482b`
+is unsigned and lacks the nfacct match, so it remains a provider gate.
+The signed replacement plan, official source pins, MiOS signer, and HOLD
+conditions are in `usr/share/doc/mios/ps5-kernel-signed-build.md`.
+The new kernel is activated only through a normal verified bootc deployment
+and reboot; do not copy an ABI-unverified module into an already running kernel.
 
 ## The USB stick
 

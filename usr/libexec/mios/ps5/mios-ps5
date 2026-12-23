@@ -396,6 +396,7 @@ image_build() {
 
     compgen -G "$rpms/*.rpm" >/dev/null || die "no kernel RPMs in ${rpms:-<rpm-dir>}"
     [ -s "$STAGE1_PATH" ] || die "no $STAGE1_PATH (the stage1 build stage)"
+    kernel_require_signed_rpms "$rpms"
 
     # Repo packages first, while the stock kernel's repos still resolve.
     rpm -q kexec-tools >/dev/null 2>&1 || dnf -y install kexec-tools
@@ -424,6 +425,7 @@ image_build() {
     [ -n "$kver" ] && [ -f "/usr/lib/modules/$kver/vmlinuz" ] || die "no vmlinuz from kernel-ps5-core"
     grep -qx 'CONFIG_BLK_DEV_NVME=y' "/usr/lib/modules/$kver/config" ||
         die "kernel $kver has NVMe as a module: stage-1 could not see the M.2 SSD"
+    kernel_require_cluster_netfilter "$kver"
     # ostree needs exactly one kernel; akmods leave unowned trees behind.
     for d in /usr/lib/modules/*; do
         [ "$(basename "$d")" = "$kver" ] || rm -rf "$d"
@@ -538,6 +540,48 @@ kernel_has_module() {
     local dir="${MIOS_PS5_MODULES:-/usr/lib/modules}/$1" m="${2//-/_}"
     find "$dir" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) 2>/dev/null | grep -q . ||
         grep -qE "/(${m}|${m//_/-})\.ko\$" "$dir/modules.builtin" 2>/dev/null
+}
+
+# Fedora signs RPMs in the RSA header; rpmkeys can still exit 0 for an
+# unsigned package whose payload digests match. Require a real RSA or
+# OpenPGP header signature before those RPMs replace the image kernel.
+kernel_rpm_signed() {
+    local rpm="$1" rsa pgp
+    rsa="$(rpm -qp --qf '%{RSAHEADER:pgpsig}' "$rpm" 2>/dev/null || true)"
+    pgp="$(rpm -qp --qf '%{SIGPGP:pgpsig}' "$rpm" 2>/dev/null || true)"
+    [ "$rsa" = "(none)" ] && rsa=""
+    [ "$pgp" = "(none)" ] && pgp=""
+    [ -n "$rsa$pgp" ]
+}
+
+kernel_require_signed_rpms() {
+    local dir="$1" rpm req
+    req="$(cfg kernel_require_signature true)"
+    case "$req" in
+        0|false|False|no|off) log "kernel RPM signature check disabled by [ps5].kernel_require_signature"; return 0 ;;
+    esac
+    for rpm in "$dir"/*.rpm; do
+        [ -f "$rpm" ] || continue
+        kernel_rpm_signed "$rpm" ||
+            die "kernel RPM $(basename "$rpm") is unsigned; refuse [ps5].kernel_image until a signed provider is published"
+    done
+}
+
+# MiOS-PS5 participates in the same K3s mesh. kube-proxy's iptables
+# KUBE-FORWARD accounting rule requires both the match and its backing
+# nfnetlink accounting implementation; a kernel that omits the match
+# can fail the entire iptables-restore transaction. Reject the provider
+# artifact instead of dropping rules or weakening the cluster firewall.
+kernel_require_cluster_netfilter() {
+    local kver="$1" dir="${MIOS_PS5_MODULES:-/usr/lib/modules}/$1" pair opt module
+    for pair in NETFILTER_XT_MATCH_NFACCT:xt_nfacct NETFILTER_NETLINK_ACCT:nfnetlink_acct; do
+        opt="${pair%%:*}"
+        module="${pair#*:}"
+        grep -Eq "^CONFIG_${opt}=[my]$" "$dir/config" ||
+            die "kernel $kver lacks CONFIG_${opt}; rebuild [ps5].kernel_image with K3s netfilter support"
+        kernel_has_module "$kver" "$module" ||
+            die "kernel $kver config enables $module but its module is not packaged"
+    done
 }
 
 # Units of the stock-loader boot. Adapted from psboot-dev/images PR #18

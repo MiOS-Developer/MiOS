@@ -40,7 +40,10 @@ def build(dest, stage1_img="ok", kernel=b"kernel", root_label="mios-ps5-m2"):
         put("usr/lib/ps5-boot/stage1.img", stage1(root_label))
     put(f"{k}/vmlinuz", kernel)
     put(f"{k}/initramfs.img", b"initrd")
-    put(f"{k}/config", "CONFIG_BLK_DEV_NVME=y\nCONFIG_DRM_AMDGPU=m\nCONFIG_HID_PLAYSTATION=m\nCONFIG_BT_HCIBTUSB=m\n")
+    put(f"{k}/config",
+        "CONFIG_BLK_DEV_NVME=y\nCONFIG_DRM_AMDGPU=m\nCONFIG_HID_PLAYSTATION=m\n"
+        "CONFIG_BT_HCIBTUSB=m\nCONFIG_NETFILTER_XT_MATCH_NFACCT=m\n"
+        "CONFIG_NETFILTER_NETLINK_ACCT=m\n")
     put("usr/lib/firmware/amdgpu/cyan_skillfish2_sdma.bin")
     for p in ("usr/bin/gamescope", "usr/bin/steam", "usr/bin/Hyprland"):
         put(p, b"#!/bin/sh\n", 0o755)
@@ -109,6 +112,13 @@ class VerifyImage(unittest.TestCase):
         build(self.root)
         (self.root / "usr/libexec/mios/ps5/ps5_control").unlink()
         self.assertFails("ps5-control", self.run_tool())
+
+    def test_missing_nfacct_fails(self):
+        build(self.root)
+        cfg = self.root / "usr/lib/modules/7.3.3-ps5/config"
+        cfg.write_text(cfg.read_text().replace("CONFIG_NETFILTER_XT_MATCH_NFACCT=m\n",
+                                               "# CONFIG_NETFILTER_XT_MATCH_NFACCT is not set\n"))
+        self.assertFails("kernel-nfacct", self.run_tool())
 
 
 if __name__ == "__main__":
