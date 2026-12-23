@@ -3637,6 +3637,66 @@ def _python_agent_packages(cfg):
     return packages
 
 
+def _prepare_grok_runtime(executable, content, stage):
+    """Extract the pinned Grok embedded runtime without importing account state."""
+    home = stage / "grok-isolated-home"
+    home.mkdir()
+    runtime = content / "runtime"
+    runtime.mkdir()
+    env = {"HOME": str(home), "GROK_HOME": str(home / ".grok"),
+           "PATH": os.defpath, "GROK_DISABLE_AUTOUPDATER": "1",
+           "GROK_AGENT_HOST_RUNTIME_DIR": str(runtime)}
+    # The vendor's normal startup extracts the embedded runtime before asking
+    # for login. Fresh private HOME and a minimal environment contain no sign-in
+    # credentials; no actual provider task is allowed to complete here.
+    result = subprocess.run([str(executable), "--no-auto-update", "-p",
+                             "MiOS offline runtime initialization: do not execute tools."],
+                            env=env, capture_output=True, text=True, timeout=90)
+    if result.returncode == 0 or "Not signed in" not in result.stderr:
+        raise RuntimeError("Grok embedded runtime did not reach the expected unauthenticated gate")
+    roots = [p for p in runtime.iterdir() if p.is_dir() and not p.is_symlink()
+             and re.fullmatch(r"[0-9a-f]{64}", p.name)]
+    if len(roots) != 1:
+        raise RuntimeError("Grok embedded runtime does not have one digest root")
+    root = roots[0]
+    node = root / "node/bin/node"
+    marker = root / ".unpacked"
+    if any(p.is_symlink() or not p.is_file() for p in (node, marker)) or not os.access(node, os.X_OK):
+        raise RuntimeError("Grok embedded runtime missing the vetted node or unpack marker")
+    # Per-start host markers belong only to the disposable initialization.
+    for p in runtime.iterdir():
+        if p == root or p.name == f".lock-{root.name}":
+            continue
+        if p.name.startswith(f".host-{root.name}@") and p.is_file() and not p.is_symlink():
+            p.unlink()
+        else:
+            raise RuntimeError("Grok embedded runtime has an unexpected root entry")
+    rows = []
+    for p in sorted(root.rglob("*")):
+        relative = str(p.relative_to(root))
+        st = p.lstat()
+        if p.is_symlink():
+            if not p.resolve().is_relative_to(root.resolve()):
+                raise RuntimeError("Grok embedded runtime symlink escapes digest root")
+            fields = ("link", os.readlink(p))
+        elif p.is_file():
+            with p.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            fields = ("file", str(st.st_size), digest, str(bool(st.st_mode & 0o111)))
+            p.chmod(0o555 if st.st_mode & 0o111 else 0o444)
+        elif p.is_dir():
+            fields = ("dir",)
+            p.chmod(0o755)
+        else:
+            raise RuntimeError("Grok embedded runtime contains an unsupported entry")
+        rows.append("\t".join((relative, *fields)))
+    if len(rows) < 100:
+        raise RuntimeError("Grok embedded runtime manifest unexpectedly small")
+    root.chmod(0o755)
+    runtime.chmod(0o755)
+    (content / "official-runtime-manifest.tsv").write_text("\n".join(rows) + "\n")
+
+
 def _install_release_cli(cfg, name, input_cache=None):
     """Install a pinned vendor payload without running a remote installer or importing user state."""
     release = cfg["native_assets"][name]
@@ -3687,8 +3747,26 @@ def _install_release_cli(cfg, name, input_cache=None):
                                          "GROK_HOME": str(home / ".grok")})
             if version not in result.stdout.split():
                 raise RuntimeError(f"{name}: vendor release version probe failed")
+            if name == "grok":
+                _prepare_grok_runtime(candidate, content, stage)
             (content / ".mios-release.json").write_text(json.dumps(receipt) + "\n")
             content.rename(destination)
+    if name == "grok" and not (destination / "runtime").is_dir():
+        # Upgrade an already-installed copy of this exact release (for example,
+        # an image carrying the version-only payload). Recheck the binary
+        # against the pinned SHA before extracting a protected runtime.
+        with executable.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != asset["sha256"]:
+                raise RuntimeError("Grok existing payload checksum mismatch")
+        with tempfile.TemporaryDirectory(prefix=".grok-runtime-", dir=native) as temporary:
+            stage = Path(temporary)
+            content = stage / "content"
+            content.mkdir()
+            _prepare_grok_runtime(executable, content, stage)
+            (content / "official-runtime-manifest.tsv").rename(destination / "official-runtime-manifest.tsv")
+            (content / "runtime").rename(destination / "runtime")
+    if name == "grok" and not (destination / "official-runtime-manifest.tsv").is_file():
+        raise RuntimeError("Grok protected embedded runtime is missing its manifest")
     if link.exists() and not link.is_symlink():
         raise RuntimeError(f"{name}: refusing to replace unmanaged native executable")
     temporary_link = native / f".{name}-{os.getpid()}.link"
