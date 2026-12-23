@@ -29530,6 +29530,7 @@ unit = [
     "tests/test-named-palette.py",
     "tests/test-ps5-inventory.py",
     "tests/test-ps5-kernel-modules.py",
+    "tests/test-release-readiness.py",
     "tests/test-registry-config.sh",
     "tests/test-task-1018-keymap-projected-surface-vim.py",
     "tests/test-task-1019-hyprland-quickshell-second-session.py",
