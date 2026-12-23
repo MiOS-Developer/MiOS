@@ -6,7 +6,7 @@ use std::env;
 use std::ffi::CString;
 use std::fs::{self, DirBuilder};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{symlink, DirBuilderExt, FileTypeExt, MetadataExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -414,12 +414,23 @@ pub(super) fn canary(
         return Err("refusing raw host display".into());
     }
     let temp = Temp::new(&runtime)?;
-    let home = temp.0.join("home");
-    let rt = temp.0.join("runtime");
     let icons = temp.0.join("icons");
-    private_dir(&home)?;
-    private_dir(&rt)?;
     stage_theme(&theme_source, &icons, &theme)?;
+    // The outer temporary directory remains owner-private.  Only the
+    // nonsecret, read-only cursor projection needs subordinate-UID access.
+    for dir in [
+        &icons,
+        &icons.join(&theme),
+        &icons.join(&theme).join("cursors"),
+    ] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(err)?;
+        for entry in fs::read_dir(dir).map_err(err)? {
+            let asset = entry.map_err(err)?.path();
+            if fs::symlink_metadata(&asset).map_err(err)?.is_file() {
+                fs::set_permissions(&asset, fs::Permissions::from_mode(0o644)).map_err(err)?;
+            }
+        }
+    }
     let name = format!("mios-agent-apps-native-canary-{id}-{}", std::process::id());
     let exists = podman_private(&runtime, &storage)
         .args(["container", "exists", &name])
@@ -444,7 +455,9 @@ pub(super) fn canary(
             "--rm",
             "--pull=never",
             "--init",
-            "--userns=keep-id",
+            // Rootless mode was verified before launch.  The default Podman
+            // namespace shares its existing image mapping, not host root.
+            "--userns=host",
             "--user=1000:1000",
             "--cap-drop=all",
             "--security-opt=no-new-privileges",
@@ -455,10 +468,12 @@ pub(super) fn canary(
             "--preserve-fds=1",
         ])
         .args(["--name", &name])
-        .arg("--volume")
-        .arg(format!("{}:/home/app:rw,Z", home.display()))
-        .arg("--volume")
-        .arg(format!("{}:/run/user/1000:rw,Z", rt.display()))
+        .args([
+            "--mount",
+            "type=tmpfs,destination=/home/app,tmpfs-mode=0700,tmpfs-size=128M,U=true,notmpcopyup",
+            "--mount",
+            "type=tmpfs,destination=/run/user/1000,tmpfs-mode=0700,tmpfs-size=128M,U=true,notmpcopyup",
+        ])
         .arg("--volume")
         .arg(format!("{}:/run/mios-cursors:ro,Z", icons.display()))
         .args([
