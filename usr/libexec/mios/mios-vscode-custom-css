@@ -3,7 +3,7 @@
 # AI-doc: usr/share/doc/mios/manual/ch72-ide-custom-css.md
 
 import argparse
-import base64
+import hashlib
 import json
 import os
 import re
@@ -411,16 +411,60 @@ def _edge_px(key):
         raise BakeError(2, f"[theme.edge].{key}: {e}")
 
 
-def build_block(css_text, perimeter_px):
-    # Browser xterm cannot see fonts installed in the remote filesystem.
-    font = "/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf"
-    if os.path.isfile(font):
-        with open(font, "rb") as stream:
-            encoded = base64.b64encode(stream.read()).decode("ascii")
-        css_text = ("@font-face{font-family:'GeistMono Nerd Font Mono';"
-                    "src:url(data:font/otf;base64," + encoded + ") format('opentype');"
-                    "font-weight:100 900;font-display:block;}\n" + css_text)
-    return (f"{BLOCK_START}\n<style id=\"mios-custom-terminal-css\">\n{css_text}\n</style>\n"
+# These are the regular and bold faces of the MiOS packaged terminal font.
+# A code-server web client cannot see the server's local fontconfig database.
+WEB_FONT_FACES = (
+    ("/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf", 400),
+    ("/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Bold.otf", 700),
+)
+WEB_FONT_URL = "{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/"
+
+
+def web_fonts():
+    """Return the canonical packaged font bytes and a cache-safe static name."""
+    fonts = []
+    for source, weight in WEB_FONT_FACES:
+        if os.path.isfile(source):
+            with open(source, "rb") as stream:
+                data = stream.read()
+            name = f"mios-geist-mono-nerd-{weight}-{hashlib.sha256(data).hexdigest()}.otf"
+            fonts.append((name, weight, data))
+    return fonts
+
+
+def install_web_fonts(html_path, fonts):
+    """Stage the exact licensed local faces beside workbench.css.
+
+    The versioned VS Code static route is already allowed by code-server's
+    font-src 'self' CSP. No CSP changes or external CDN are necessary.
+    """
+    directory = os.path.dirname(os.path.abspath(html_path))
+    for name, _, data in fonts:
+        target = os.path.join(directory, name)
+        if os.path.isfile(target) and not os.path.islink(target):
+            with open(target, "rb") as f:
+                if f.read() == data:
+                    continue
+        fd, tmp = tempfile.mkstemp(prefix=".mios-font-", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, target)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+def build_block(css_text, perimeter_px, fonts):
+    preload = ""
+    for name, weight, _ in fonts:
+        url = WEB_FONT_URL + name
+        preload += f'<link rel="preload" href="{url}" as="font" type="font/otf" crossorigin>\n'
+        css_text = (f"@font-face{{font-family:'GeistMono Nerd Font Mono';"
+                    f"src:url('{url}') format('opentype');font-weight:{weight};"
+                    "font-style:normal;font-display:block;}\n" + css_text)
+    return (f"{BLOCK_START}\n{preload}<style id=\"mios-custom-terminal-css\">\n{css_text}\n</style>\n"
             f"<style id=\"mios-edge-perimeter\">{CS_CSS_PERIMETER % perimeter_px}</style>\n{BLOCK_END}\n")
 
 
@@ -455,10 +499,12 @@ def bake_workbench(html_path, css_path, scrollbar_px, perimeter_px, dry_run=Fals
     m = perim[0]
     js_new = js[:m.start(4)] + str(perimeter_px) + js[m.end(4):]
     js_new = js_new.replace(CS_JS_SCROLLBAR, CS_JS_SCROLLBAR.rsplit("?", 1)[0] + f"?{scrollbar_px}:14}}")
-    html_new = html.replace("</head>", build_block(_read(css_path), perimeter_px) + "</head>")
+    fonts = web_fonts()
+    html_new = html.replace("</head>", build_block(_read(css_path), perimeter_px, fonts) + "</head>")
     if dry_run:
         log(f"Would bake {html_path} and {js_path}")
         return
+    install_web_fonts(html_path, fonts)
     if not js_has_orig:
         shutil.copy2(js_path, js_path + ORIG_SUFFIX)
     _write_atomic(js_path, js_new)
@@ -472,8 +518,18 @@ def verify_workbench(html_path, css_path, scrollbar_px, perimeter_px):
     html = _read(html_path) if os.path.isfile(html_path) else ""
     blocks = [b.group(0) for b in _BLOCK_RE.finditer(html)]
     css = _read(css_path) if os.path.isfile(css_path) else None
-    if css is None or blocks != [build_block(css, perimeter_px)]:
+    fonts = web_fonts()
+    if css is None or blocks != [build_block(css, perimeter_px, fonts)]:
         errs.append(f"code-server workbench.html: injected block differs from {css_path}")
+    for name, _, data in fonts:
+        target = os.path.join(os.path.dirname(os.path.abspath(html_path)), name)
+        try:
+            with open(target, "rb") as f:
+                matches = not os.path.islink(target) and f.read() == data
+        except OSError:
+            matches = False
+        if not matches:
+            errs.append(f"code-server static font missing or differs: {name}")
     js_path = _workbench_js(html_path)
     js = _read(js_path) if os.path.isfile(js_path) else ""
     for name, rx, want in (("scrollbarWidth ModernUI", _SCROLLBAR_ANY, scrollbar_px),
