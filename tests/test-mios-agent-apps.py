@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+import copy
+import pathlib
+import runpy
+import tempfile
+import tarfile
+import io
+import hashlib
+import tomllib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PLAN = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-agent-apps-plan"))["plan"]
+BUILD = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-agent-apps-build"))
+LAUNCH = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-agent-apps-launch"))
+CFG = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
+
+
+class AgentAppsTests(unittest.TestCase):
+    def test_default_is_absent(self):
+        self.assertFalse(PLAN(CFG, "none", "amd64")["selected"])
+        self.assertNotIn("build-agent-apps", (ROOT / "Justfile").read_text().split("build: preflight flight-status", 1)[1].split("build-core:", 1)[0])
+
+    def test_all_native_and_fail_closed(self):
+        p = PLAN(CFG, "all", "x86_64")
+        self.assertEqual(len(p["apps"]), 11)
+        self.assertFalse(p["auto_start"])
+        self.assertEqual(p["distribution"], "local-private-only")
+        self.assertTrue(p["blocked"])
+
+    def test_aliases_deduplicate(self):
+        p = PLAN(CFG, "cursor,grok,grok-build,copilot,gh-agent-task,codex,codex-cloud", "amd64")
+        self.assertEqual([a["id"] for a in p["apps"]], ["grok-build", "copilot", "chatgpt"])
+
+    def test_arm64_vibe_rejected(self):
+        p = PLAN(CFG, "all", "aarch64")
+        self.assertIn("vibe: unsupported architecture arm64", p["blocked"])
+
+    def test_non_native_rejected(self):
+        for app in ("aider", "gemini", "agy", "jules", "unknown", "opencode,"):
+            with self.subTest(app=app), self.assertRaises(ValueError):
+                PLAN(CFG, app, "amd64")
+
+    def test_opencode_pin(self):
+        p = PLAN(CFG, "opencode", "amd64")
+        self.assertFalse(p["blocked"])
+        self.assertRegex(p["base"], r"@sha256:[a-f0-9]{64}$")
+        self.assertEqual(p["apps"][0]["package"], "opencode")
+        self.assertEqual(p["apps"][0]["license"], "MIT")
+
+    def test_missing_or_malformed_receipt_blocks(self):
+        c = copy.deepcopy(CFG)
+        c["agent_cli"]["desktop_apps"]["apps"]["opencode"]["assets"]["amd64"]["sha256"] = "latest"
+        self.assertTrue(PLAN(c, "opencode", "amd64")["blocked"])
+        c = copy.deepcopy(CFG)
+        c["agent_cli"]["desktop_apps"]["base_digests"]["amd64"] = ""
+        self.assertTrue(PLAN(c, "opencode", "amd64")["blocked"])
+
+    def test_signed_subset_and_arch_specific_version(self):
+        p = PLAN(CFG, "claude,chatgpt,antigravity-app,cursor,grok-bot", "amd64")
+        self.assertFalse(p["blocked"])
+        self.assertEqual(len(p["apps"]), 5)
+        q = PLAN(CFG, "cursor", "arm64")
+        self.assertFalse(q["blocked"])
+        self.assertNotEqual(q["apps"][0]["version"], p["apps"][3]["version"])
+        c = copy.deepcopy(CFG)
+        del c["agent_cli"]["desktop_apps"]["apps"]["grok-build"]["assets"]["amd64"]["signing_fingerprint"]
+        self.assertTrue(PLAN(c, "cursor", "amd64")["blocked"])
+
+    def test_hermes_hash_and_size(self):
+        for arch in ("amd64", "arm64"):
+            p = PLAN(CFG, "hermes", arch)
+            self.assertFalse(p["blocked"])
+            self.assertEqual(len(p["apps"][0]["asset"]["sha512"]), 128)
+            self.assertTrue(p["apps"][0]["asset"]["size"] > 0)
+        c = copy.deepcopy(CFG)
+        c["agent_cli"]["desktop_apps"]["apps"]["hermes"]["assets"]["arm64"]["size"] = 0
+        self.assertTrue(PLAN(c, "hermes", "arm64")["blocked"])
+
+    def test_cursor_assets_are_exact_and_contained(self):
+        stage = LAUNCH["stage_cursor_theme"]
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            theme = root / "Theme"
+            cursor = theme / "cursors"
+            cursor.mkdir(parents=True)
+            payload = b"Xcur" + b"cursor-canary"
+            (cursor / "left_ptr").write_bytes(payload)
+            (cursor / "arrow").symlink_to("left_ptr")
+            result = stage(theme, root / "icons", "Theme")
+            self.assertEqual(result["left_ptr"], hashlib.sha256(payload).hexdigest())
+            self.assertEqual((root / "icons/Theme/cursors/arrow").read_bytes(), payload)
+            (cursor / "escape").symlink_to("/etc/passwd")
+            with self.assertRaises(ValueError):
+                stage(theme, root / "unsafe", "Theme")
+
+    def test_gui_scope_does_not_mount_raw_display(self):
+        args = LAUNCH["launch_args"]("sha256:"+"0"*64, "antigravity-app",
+            pathlib.Path("/tmp/app"), pathlib.Path("/run/user/1000/wayland-0"),
+            pathlib.Path("/tmp/runtime"), pathlib.Path("/tmp/icons"), "Bibata-Modern-Classic", "24", True)
+        self.assertIn("--preserve-fds=1", args)
+        self.assertIn("WAYLAND_SOCKET=3", args)
+        self.assertIn("XCURSOR_THEME=Bibata-Modern-Classic", args)
+        self.assertIn("XCURSOR_SIZE=24", args)
+        self.assertIn("--network=none", args)
+        self.assertIn("--read-only", args)
+        self.assertIn("--cap-drop=all", args)
+        self.assertIn("--security-opt=no-new-privileges", args)
+        self.assertNotIn("--no-sandbox", args)
+        self.assertFalse(any("/run/user/1000/wayland-" in x for x in args))
+
+    def test_nine_apps_admitted_two_quarantined(self):
+        p = PLAN(CFG, "all", "amd64")
+        self.assertEqual([x.split(":")[0] for x in p["blocked"]], ["vibe", "zcode"])
+        subset = PLAN(CFG, "chatgpt,claude,antigravity-app,antigravity-ide,grok-build,grok-bot,copilot,opencode,hermes", "amd64")
+        self.assertFalse(subset["blocked"])
+        self.assertEqual(BUILD["policy_packages"](CFG, subset), ["qt6-wayland"])
+
+    def test_legacy_parent_recipe_stable(self):
+        p = PLAN(CFG, "claude,chatgpt,antigravity-app,cursor", "amd64")
+        self.assertEqual(BUILD["recipe_hash"](CFG, p, legacy=True),
+                         "8f9745fe3590602269a61c3b9d0ddd9fb76c47e69af01b7e40b79dc07b2de859")
+        self.assertNotEqual(BUILD["recipe_hash"](CFG, p), BUILD["recipe_hash"](CFG, p, legacy=True))
+
+    def test_vendor_archive_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "good.tar.gz"
+            with tarfile.open(path, "w:gz") as a:
+                root = tarfile.TarInfo("Antigravity IDE")
+                root.type = tarfile.DIRTYPE
+                a.addfile(root)
+                f = tarfile.TarInfo("Antigravity IDE/program")
+                f.size = 3
+                a.addfile(f, io.BytesIO(b"abc"))
+                link = tarfile.TarInfo("Antigravity IDE/link")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "program"
+                a.addfile(link)
+            BUILD["validate_tar"](path, "Antigravity IDE")
+            path = pathlib.Path(d) / "escape.tar.gz"
+            with tarfile.open(path, "w:gz") as a:
+                root = tarfile.TarInfo("Antigravity IDE")
+                root.type = tarfile.DIRTYPE
+                a.addfile(root)
+                link = tarfile.TarInfo("Antigravity IDE/link")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "../../outside"
+                a.addfile(link)
+            with self.assertRaises(ValueError):
+                BUILD["validate_tar"](path, "Antigravity IDE")
+
+    def test_alias_conflict_rejected(self):
+        c = copy.deepcopy(CFG)
+        c["agent_cli"]["desktop_apps"]["apps"]["opencode"]["aliases"] = ["cursor"]
+        with self.assertRaises(ValueError):
+            PLAN(c, "opencode", "amd64")
+
+
+if __name__ == "__main__":
+    unittest.main()

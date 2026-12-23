@@ -1,0 +1,109 @@
+# Optional graphical agent apps image (local private build)
+
+Explicit extra: `just agent-apps-plan all`, or a comma-separated ID list such
+as `just agent-apps-plan cursor,opencode`. It is **not** a default Core,
+devcontainer or Full dependency, does not change the native CLI selector, and
+never autostarts. The local OCI image reuses one minimal Debian 13
+`trixie-slim` platform digest; it is not a desktop distribution. Install only
+selected app packages and signed Debian dependencies. The build recipe is
+`just build-agent-apps <selection> <local-verified-artifacts-directory>`.
+An unresolved/unsupported selected app, invalid hash, base without a verified
+digest or package identity mismatch fails closed: no partial or latest
+promotion. Rootless private build only, without host credentials, DE, init,
+compositor, privileged containers or host device access.
+
+Native app activation is a distinct gate: the host must provide a dedicated
+per-app mediated Wayland surface (nested compositor or broker), isolated
+persistent app state and explicit file/audio mediation. No direct host display,
+session D-Bus, PulseAudio, SSH agent, whole home, Docker socket or host-wide
+filesystem mount. XWayland fallback requires a separate isolated display.
+Only launch on explicit request, retain native app sandbox, never use
+`--no-sandbox`. Keep local vendor authentication isolated by app/account and
+never bake secrets. Do not advertise graphical or file/audio functionality
+until real canaries pass. The builder produces an immutable recipe-tagged
+candidate, not a running app. The host nested-compositor adapter remains canary-only until each real app and sandbox configuration is reviewed. Antigravity has passed the scoped no-network frame and renderer test below.
+
+## Vendor inventory and admission status (December 2026)
+
+| Native app | Linux architecture and packaging | Admission |
+|---|---|---|
+| [ChatGPT](https://learn.chatgpt.com/docs/linux/linux-app) | amd64/arm64 DEB; Linux Work/Codex | Signed apt receipt pinned; Linux Computer Use not supported. |
+| [Claude Desktop](https://code.claude.com/docs/en/desktop-linux) | amd64/arm64 Debian/Ubuntu DEB | Vendor detached Release + Release.gpg verified, exact package pins; vendor InRelease failed and is not accepted. Linux Computer Use unavailable. Cowork KVM separate explicit opt-in, never part of standard app extra. |
+| [Antigravity App](https://antigravity.google/docs/getting-started/) | amd64/arm64 DEB | Signed repository and exact package receipt pinned. |
+| [Antigravity IDE](https://antigravity.google/download/?os=linux) | amd64/arm64 standalone vendor archive | Official 2.10.0 archive SHA256 pinned; path/link validation before extraction, actual executable must be inspected. |
+| [Grok Build](https://grok.com/news/cursor-is-now-grok-build) | amd64/arm64 DEB/RPM/AppImage; [signed apt route](https://docs.grok.com/build/agents-window/get-started/quickstart) | Cursor and Grok Build are one canonical package; exact signed receipt pinned. |
+| [Grok Bot](https://docs.grok.com/grok-bot/deployment) | amd64/arm64 DEB/RPM/AppImage | Separate package; exact signed repository receipt pinned. |
+| [Mistral Vibe Desktop](https://docs.mistral.ai/vibe/code/desktop/linux) | amd64 DEB/AppImage only | Verified candidate publisher updater SHA512 but direct updater endpoint inaccessible; quarantined, arm64 explicitly unsupported. |
+| [GitHub Copilot](https://docs.github.com/en/copilot/concepts/copilot-surfaces/github-copilot-app) | amd64/arm64 DEB/RPM/AppImage; [v1.8.0](https://github.com/github/app/releases/expanded_assets/v1.8.0) | Vendor checksum pinned and amd64 actual package identity verified; [local-only license](https://github.com/github/app/blob/main/License.md) required. Limited Wayland integration. gh-agent-task maps to Copilot, not another app. |
+| [OpenCode Desktop](https://opencode.ai/desktop) | amd64/arm64 DEB; [release procedure](https://github.com/anomalyco/opencode/blob/dev/packages/desktop/docs/releasing.md) | MIT; v2.6.7 vendor SHA256 pinned; no independent release signature, verify actual DEB identity. Host CLI unaffected. |
+| [ZCode](https://zcode.z.ai/en/docs/install) | amd64/arm64 native | Official versioned URL staged, external checksum absent and updater metadata nonproduction; quarantined; Linux Computer Use excluded. |
+| [Hermes Desktop](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8) | amd64/arm64 AppImage; publisher SHA512/size in [amd64](https://hermes-assets.nousresearch.com/releases/linux/stable/stable-linux.yml) and [arm64](https://hermes-assets.nousresearch.com/releases/linux/stable/stable-linux-arm64.yml) metadata | Exact SHA512 and size pinned; extract only verified package without FUSE, Linux canary required. |
+
+Other harnesses: [Aider browser](https://aider.chat/docs/usage/browser.html) is
+first-party but not a native desktop. Debian 13 stock Python 3.13 is incompatible
+with Aider 0.86.2; its latest release is affected by
+[PYSEC-2026-2335](https://osv.dev/vulnerability/PYSEC-2026-2335) and
+[PYSEC-2026-2336](https://osv.dev/vulnerability/PYSEC-2026-2336), no fixed release;
+do not expose/install active browser service. [Gemini CLI transition](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
+does not create an independent Gemini Desktop. [Jules sunset](https://jules.google/docs/changelog/2026-10-29)
+is cloud-only/retiring, not a desktop package.
+
+Proprietary vendor packages are not licensed for general redistribution just
+because a download is public. Never publish proprietary images, mirror them
+across machines or bake credentials; the manifest and source can be reviewed,
+and each authorized local device materializes its private vendor artifacts.
+
+## Current B550 validation
+
+A private four-app OCI candidate was built and inspected locally. Its digest and
+package receipts stay with the operator's private release evidence.
+Read-only no-network container ran as UID/GID1000, cap-drop all,
+verified exact installed DEBs: ChatGPT26.1218.51550, Claude19.56994.1,
+Antigravity App2.43.0, Grok Build (Cursor)3.36.4-1797985397. The default command
+is /usr/bin/false. This is a built image, not a running native app.
+
+A dedicated host Cage nested Wayland compositor uses a separate socket from the
+desktop's raw display. No host home or session bus was mounted. Antigravity,
+ChatGPT and Claude no-network disposable GUI canaries failed in Chromium zygote
+startup before a real frame. Default confinement allows combined clone and
+clone3 of user/PID/network namespaces, but its seccomp chroot rule depends on a
+configured OCI capability that the app correctly does not have. Chromium
+[requires its filesystem sandbox chroot](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/sandbox/linux/services/credentials.cc)
+inside a newly created namespace. Local confined nested chroot reproduces
+EPERM while the nested user namespace has effective capabilities; ordinary app
+sandbox must not be disabled. Proposed per-app, narrowly reviewed seccomp
+derivative would allow only that syscall through the filter while maintaining
+kernel's namespace-specific capability check; it needs negative outer namespace
+and positive inner namespace tests plus real GUI proof before normal launch.
+No global policy or launcher activation has been changed.
+
+The disposable developer canary allowed only the one chroot syscall through a
+copy of the installed seccomp filter, leaving every other rule and kernel
+capability check unchanged. Outer process chroot without capability was still
+EPERM; nested userns chroot succeeded; root filesystem remained read-only,
+CapEff=0, NoNewPrivs=1, seccomp=2; host home, raw display socket and Podman
+socket absent. Nested compositor socket relabel initially solved only the
+file-label denial; SELinux still rejected direct peer connect. Instead, host
+launcher connects only to its verified direct-parent Cage compositor and hands
+the connected descriptor to the rootless app using standard libwayland
+`WAYLAND_SOCKET=3` and Podman preserve-fds. No display socket path is mounted.
+
+Actual Antigravity 2.43.0 GUI emitted xdg_toplevel title "Antigravity", committed
+real display buffers, and renderer had nested PID namespace, CapEff=0,
+NoNewPrivs=1, seccomp mode2 with two filters vs browser's one. No disabled-sandbox
+flags, no network, read-only image, only the private temporary runtime/home
+binds. ChatGPT advanced beyond its zygote and connected the Wayland registry,
+but its bundled Qt shim needs Debian's `qt6-wayland` platform plugin;
+this one signed dependency is selected for ChatGPT by canonical build policy.
+No vendor package executable has been modified or sandbox disabled.
+
+**Cursor parity:** use exact resolved MiOS `appearance.cursor_theme` and
+`appearance.cursor_size` (same Gen/Sync keys as Flatpak, default
+Bibata-Modern-Classic, logical 24). Cage receives the same logical size and
+theme; the client receives a private verified copy of only the theme's cursor
+assets/read-only, including contained relative aliases. No whole host icons
+mount or relabel. Let Wayland output scale drive buffer scaling, never multiply
+logical size independently. A local tested canonical theme contained 56 regular Xcursor assets, and real
+Antigravity wl_pointer.set_cursor messages were confirmed. Scoped screenshot capture failed; visual screenshot is unverified.
+If canonical theme is missing or invalid, fail closed rather than use Debian
+default cursor.

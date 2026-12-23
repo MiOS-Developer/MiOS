@@ -703,3 +703,12 @@ gate-rust-coverage mode="check":
     if mode == "ratchet" and not bad:
         open(path, "w").write(text)
     sys.exit(bad)
+
+# Optional native agent apps sidecar. No ordinary build depends on this recipe.
+# Default explicitly selects all native applications and fails closed until all
+# chosen payloads and the immutable Debian base have passed admission.
+agent-apps-plan selection="all":
+    python3 usr/libexec/mios/mios-agent-apps-plan --config usr/share/mios/mios.toml --select {{quote(selection)}}
+
+build-agent-apps selection="all" artifacts=".":
+    python3 usr/libexec/mios/mios-agent-apps-build --config usr/share/mios/mios.toml --select {{quote(selection)}} --artifacts {{quote(artifacts)}} --apply
