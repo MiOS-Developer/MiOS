@@ -12,14 +12,17 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tomllib
+from urllib.parse import urlparse
 
 
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 ARCH = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}
+DEFAULT_KUBECONFIG = "/etc/rancher/k3s/k3s.yaml"
 
 
 class Refused(Exception):
@@ -36,6 +39,10 @@ def rollout_cfg(ssot: dict) -> dict:
         if key not in cfg:
             raise Refused(f"[preflight.rollout].{key} is missing")
     return cfg
+
+
+def kubeconfig_path(ssot: dict) -> str:
+    return str(rollout_cfg(ssot).get("kubeconfig") or DEFAULT_KUBECONFIG)
 
 
 def manifest_for(install_type: str, ssot: dict) -> dict:
@@ -140,6 +147,50 @@ def _age_s(stamp: str, now: datetime) -> float:
     return (now - checked).total_seconds()
 
 
+def sha_or_empty(value: str) -> str:
+    text = (value or "").strip()
+    return text if SHA.fullmatch(text) else ""
+
+
+def parse_bootc_status(raw: str) -> dict:
+    text = (raw or "").strip()
+    if not text.startswith("{"):
+        return {}
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    status = payload.get("status")
+    return status if isinstance(status, dict) else {}
+
+
+def bootc_image_digest(bootc: dict) -> str:
+    booted = bootc.get("booted")
+    if not isinstance(booted, dict):
+        return ""
+    image = booted.get("image")
+    if isinstance(image, dict):
+        digest = str(image.get("imageDigest") or "")
+        return digest if DIGEST.fullmatch(digest) else ""
+    return ""
+
+
+def rollback_from_probe(bootc: dict, overlay_head: str, previous: str) -> dict:
+    """Bootc rollback is the deployment slot. A leftover /.git gitfile is not."""
+    booted = bootc.get("booted")
+    if booted:
+        rollback = bootc.get("rollback")
+        return {"available": bool(rollback), "bootc": rollback, "source": "bootc"}
+    overlay = sha_or_empty(overlay_head)
+    prev = sha_or_empty(previous)
+    if overlay or prev:
+        return {"available": True, "bootc": None, "source": "overlay-git",
+                "previous_revision": prev}
+    return {"available": False, "bootc": bootc.get("rollback"), "source": "none"}
+
+
 def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> dict:
     cfg = rollout_cfg(ssot)
     refusals: list[str] = []
@@ -156,6 +207,12 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
     if compatible and install_type not in compatible:
         refusals.append(f"stale or incompatible artifact for {install_type}")
     source = manifest.get("source_revision") or ""
+    running = facts.get("running_revision") or ""
+    # Collect-only overlay/WSL receipts have no signed image manifest. Bind the
+    # observed overlay revision so the receipt names the live source.
+    if (not source and install_type in {"mutable-overlay", "wsl-devcontainer"}
+            and SHA.fullmatch(running)):
+        source = running
     if not SHA.fullmatch(expect_revision):
         refusals.append("expected source revision is not a full git SHA")
     elif source != expect_revision:
@@ -164,6 +221,7 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
     if source in unverified or manifest.get("image_revision") in unverified:
         refusals.append("unverified Full candidate is not a signed release")
     digest = manifest.get("image_digest") or ""
+    live_digest = facts.get("live_image_digest") or bootc_image_digest(facts.get("bootc") or {})
     signed = manifest.get("signed") is True and bool(manifest.get("signature"))
     needs_image = install_type != "mutable-overlay" or bool(manifest.get("image_ref"))
     if needs_image:
@@ -171,6 +229,8 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
             refusals.append("missing signed digest")
         if not signed:
             refusals.append("missing signatures")
+    if digest and live_digest and digest != live_digest:
+        refusals.append("stale or incompatible artifact: live digest differs")
     components = manifest.get("components") or {}
     revisions = {row.get("source_revision") for row in components.values() if isinstance(row, dict)}
     revisions.discard(None)
@@ -185,7 +245,6 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
         got = observed.get(name)
         if got and got != digest_hex:
             refusals.append(f"mixed source hashes: {name}")
-    running = facts.get("running_revision") or ""
     if running and source and running != source and facts.get("require_running_match"):
         refusals.append("stale or incompatible artifact: running revision differs")
     rollback = facts.get("rollback") or {}
@@ -229,7 +288,9 @@ def evaluate(facts: dict, manifest: dict, ssot: dict, expect_revision: str) -> d
         "manifest_map": expected_manifest,
         "expected_revision": expect_revision,
         "source_revision": source,
+        "running_revision": running,
         "image_digest": digest,
+        "live_image_digest": live_digest,
         "architecture": host_arch,
         "eligible": not refusals,
         "refusals": refusals,
@@ -248,22 +309,100 @@ def _run(args: list[str], timeout: int = 8) -> str:
         return ""
 
 
+def probe_bootc() -> dict:
+    if not shutil.which("bootc"):
+        return {}
+    for cmd in (["bootc", "status", "--format", "json"],
+                ["sudo", "-n", "bootc", "status", "--format", "json"]):
+        status = parse_bootc_status(_run(cmd, timeout=15))
+        if status:
+            return status
+    return {}
+
+
+def kubectl_commands(args: list[str], kubeconfig: str = DEFAULT_KUBECONFIG,
+                     server: str = "") -> list[list[str]]:
+    kube = ["sudo", "-n", "kubectl", "--kubeconfig", kubeconfig]
+    if server:
+        kube.extend(["--server", server])
+    return [
+        [*kube, *args],
+        ["sudo", "-n", "k3s", "kubectl", *args],
+    ]
+
+
+def _server_from_grep(path: str) -> str:
+    raw = _run(["sudo", "-n", "grep", "-E", r"^[[:space:]]*server:", path], timeout=4)
+    for line in raw.splitlines():
+        if "server:" in line:
+            return line.split("server:", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def kubeconfig_server(kubeconfig: str) -> str:
+    return _server_from_grep(kubeconfig)
+
+
+def agent_api_server() -> str:
+    # Workload nodes can keep a stale localhost kubeconfig while the agent
+    # joins a voter API recorded in k3s config.yaml.
+    return _server_from_grep("/etc/rancher/k3s/config.yaml")
+
+
+def api_reachable(server: str, timeout: float = 1.5) -> bool:
+    if not server:
+        return False
+    parsed = urlparse(server)
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if not host:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def probe_kubectl(args: list[str], kubeconfig: str = DEFAULT_KUBECONFIG, timeout: int = 8) -> str:
+    server = kubeconfig_server(kubeconfig)
+    commands: list[list[str]] = []
+    if not server or api_reachable(server):
+        commands.extend(kubectl_commands(args, kubeconfig))
+    else:
+        agent = agent_api_server()
+        if agent and api_reachable(agent):
+            commands.extend(kubectl_commands(args, kubeconfig, agent)[:1])
+        commands.append(["sudo", "-n", "k3s", "kubectl", *args])
+    for cmd in commands:
+        raw = _run(cmd, timeout=timeout)
+        if raw.strip():
+            return raw
+    return ""
+
+
+def overlay_revision() -> tuple[str, str, bool]:
+    head = sha_or_empty(_run(["git", "-C", "/", "rev-parse", "HEAD"]))
+    previous = sha_or_empty(_run(["git", "-C", "/", "rev-parse", "HEAD~1"]))
+    return head, previous, bool(head)
+
+
 def collect_local(root: Path, ssot: dict) -> dict:
     kernel = Path("/proc/version").read_text(encoding="utf-8", errors="replace") if Path("/proc/version").exists() else ""
-    bootc_raw = _run(["bootc", "status", "--format", "json"]) if shutil.which("bootc") else ""
-    bootc = {}
-    if bootc_raw.strip().startswith("{"):
-        try:
-            bootc = json.loads(bootc_raw).get("status") or {}
-        except json.JSONDecodeError:
-            bootc = {}
-    overlay = _run(["git", "-C", "/", "rev-parse", "HEAD"]).strip()
+    bootc = probe_bootc()
+    overlay, previous, overlay_git = overlay_revision()
     marker = Path(ssot["gaming"]["offload"]["active_marker"])
     game = marker.exists()
     if not game:
         procs = _run(["ps", "-eo", "comm="])
         game = any(name in procs.split() for name in ("steam", "forza", "gamescope"))
-    nodes_raw = _run(["sudo", "-n", "k3s", "kubectl", "get", "nodes", "-o", "json"], timeout=12)
+    kubeconfig = kubeconfig_path(ssot)
+    api_server = kubeconfig_server(kubeconfig)
+    if api_server and not api_reachable(api_server):
+        agent = agent_api_server()
+        if agent:
+            api_server = agent
+    nodes_raw = probe_kubectl(["get", "nodes", "-o", "json"], kubeconfig, timeout=12)
     voters = {"ready": 0, "count": 0, "names": []}
     if nodes_raw.strip().startswith("{"):
         try:
@@ -271,28 +410,32 @@ def collect_local(root: Path, ssot: dict) -> dict:
         except json.JSONDecodeError:
             items = []
         voters = count_voters(items)
-    readyz = _run(["sudo", "-n", "k3s", "kubectl", "get", "--raw", "/readyz"], timeout=8).strip()
+    readyz = probe_kubectl(["get", "--raw", "/readyz"], kubeconfig, timeout=8).strip()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     hostname = platform.node()
+    booted = bootc.get("booted")
+    live_digest = bootc_image_digest(bootc)
     return {
         "hostname": hostname,
         "architecture": normalize_arch(platform.machine()),
         "kernel": kernel,
         "wsl": "microsoft" in kernel.lower(),
         "ps5": hostname == ssot["ps5"]["hostname"] or Path("/usr/lib/ps5-boot").exists(),
-        "bootc": {"booted": bool(bootc.get("booted")), "rollback": bootc.get("rollback"),
-                  "staged": bootc.get("staged")},
+        "bootc": {"booted": bool(booted), "rollback": bootc.get("rollback"),
+                  "staged": bootc.get("staged"), "image_digest": live_digest},
         "ostree": Path("/ostree/repo").exists(),
-        "overlay_git": Path("/.git").exists(),
-        "mutable": bootc.get("booted") in (None, {}, ""),
-        "running_revision": overlay if SHA.fullmatch(overlay) else "",
-        "previous_revision": _run(["git", "-C", "/", "rev-parse", "HEAD~1"]).strip(),
-        "rollback": {"available": bool(bootc.get("rollback") or Path("/.git").exists()),
-                     "bootc": bootc.get("rollback")},
+        "overlay_git": overlay_git,
+        "mutable": not bool(booted),
+        "running_revision": overlay,
+        "previous_revision": previous,
+        "live_image_digest": live_digest,
+        "rollback": rollback_from_probe(bootc, overlay, previous),
         "active_game": game,
         "voters": voters,
         "health": {"ready": readyz == "ok" or bool(voters["ready"]),
-                   "checked_at": now, "readyz": readyz or "unavailable"},
+                   "checked_at": now, "readyz": readyz or "unavailable",
+                   "kubeconfig": kubeconfig,
+                   "api_server": api_server or "unread"},
         "component_hashes": {},
     }
 

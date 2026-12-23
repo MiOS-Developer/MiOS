@@ -7,7 +7,6 @@ from pathlib import Path
 import tempfile
 import unittest
 
-
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "rollout_preflight", ROOT / "tools/check-rollout-preflight.py")
@@ -165,6 +164,78 @@ class RolloutPreflight(unittest.TestCase):
         self.assertEqual(rows[0]["component"], "kernel")
         with self.assertRaises(pre.Refused):
             pre.parse_version_manifest("name,version\n")
+
+    def test_collect_binds_mutable_overlay_running_revision(self):
+        host = facts(
+            hostname="mios-4ae60",
+            ps5=False,
+            install_type="mutable-overlay",
+            overlay_git=True,
+            mutable=True,
+            running_revision="b018d1dce15d187f67d182f0665f2cfdda927fcb",
+            previous_revision="c" * 40,
+        )
+        empty = {
+            "kind": "mios.build-manifest.v1",
+            "source_revision": "",
+            "architecture": "",
+            "image_digest": "",
+            "signed": False,
+            "signature": None,
+            "components": {},
+            "component_hashes": {},
+        }
+        receipt = pre.evaluate(host, empty, SSOT, REV)
+        self.assertEqual(receipt["source_revision"],
+                         "b018d1dce15d187f67d182f0665f2cfdda927fcb")
+        self.assertEqual(receipt["running_revision"],
+                         "b018d1dce15d187f67d182f0665f2cfdda927fcb")
+        self.assertFalse(receipt["eligible"])
+        self.assertTrue(any("source revision mismatch" in item
+                            for item in receipt["refusals"]), receipt["refusals"])
+        self.assertFalse(receipt["apply"])
+
+    def test_bootc_gitfile_is_not_deployment_rollback(self):
+        bootc = {"booted": {"imageDigest": DIGEST}, "rollback": None}
+        rolled = pre.rollback_from_probe(bootc, "", "")
+        self.assertFalse(rolled["available"], rolled)
+        self.assertEqual(rolled["source"], "bootc")
+        host = facts(rollback=rolled, install_type="bootc-ps5")
+        self.refuse("deployment rollback is unavailable", host=host)
+        overlay = pre.rollback_from_probe({}, "b" * 40, "c" * 40)
+        self.assertTrue(overlay["available"], overlay)
+        leftover = pre.rollback_from_probe({}, "", "")
+        self.assertFalse(leftover["available"], leftover)
+
+    def test_kubectl_probe_uses_k3s_kubeconfig(self):
+        kubeconfig = pre.kubeconfig_path(SSOT)
+        self.assertEqual(kubeconfig, "/etc/rancher/k3s/k3s.yaml")
+        commands = pre.kubectl_commands(["get", "nodes", "-o", "json"], kubeconfig)
+        self.assertTrue(commands)
+        self.assertEqual(commands[0][:4],
+                         ["sudo", "-n", "kubectl", "--kubeconfig"])
+        self.assertEqual(commands[0][4], kubeconfig)
+        self.assertIn(["sudo", "-n", "k3s", "kubectl", "get", "nodes", "-o", "json"],
+                      commands)
+        agent = pre.kubectl_commands(["get", "nodes", "-o", "json"], kubeconfig,
+                                     "https://100.118.113.43:8450")
+        self.assertEqual(agent[0][:6],
+                         ["sudo", "-n", "kubectl", "--kubeconfig", kubeconfig, "--server"])
+        self.assertEqual(agent[0][6], "https://100.118.113.43:8450")
+
+    def test_bootc_status_parser_requires_json_object(self):
+        self.assertEqual(pre.parse_bootc_status("error: must be root"), {})
+        self.assertEqual(pre.parse_bootc_status('["not", "an", "object"]'), {})
+        self.assertEqual(pre.parse_bootc_status('{"status":"booted"}'), {})
+        parsed = pre.parse_bootc_status(
+            '{"status":{"booted":{"image":{"imageDigest":"%s"}},"rollback":null}}' % DIGEST)
+        self.assertEqual(parsed["booted"]["image"]["imageDigest"], DIGEST)
+        self.assertIsNone(parsed["rollback"])
+        self.assertEqual(pre.bootc_image_digest(parsed), DIGEST)
+
+    def test_live_digest_must_match_proposed_artifact(self):
+        other = "sha256:" + ("f" * 64)
+        self.refuse("live digest differs", host=facts(live_image_digest=other))
 
 
 if __name__ == "__main__":
