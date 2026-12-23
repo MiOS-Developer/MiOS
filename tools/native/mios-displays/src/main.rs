@@ -250,10 +250,18 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
 /// Overlay the native live geometry and color mapping onto the full named SSOT rule.
 fn eval_rule(rule: &Rule) -> Result<(), String> {
     let live = model::lua_rule(rule);
+    let table = |line: &str| -> Result<String, String> {
+        line.strip_prefix("hl.monitor(")
+            .and_then(|l| l.strip_suffix(')'))
+            .map(str::to_string)
+            .ok_or_else(|| "invalid generated monitor rule".into())
+    };
+    let current = table(&live)?;
     // For HDR, never replace the full rule with a lossy subset: operator fields
     // such as VRR and manufacturer luminance metadata must remain intact.
     if rule.hdr.is_none() || rule.disabled {
-        return eval(&live);
+        let disabled = if rule.disabled { "true" } else { "false" };
+        return eval(&format!("local rule = {current}; rule.disabled = {disabled}; MIOS_APPLY_MONITOR_RULE(rule)"));
     }
     let output = serde_json::to_string(&rule.output).map_err(|e| e.to_string())?;
     let needle = format!("[\"output\"] = {output}");
@@ -261,15 +269,8 @@ fn eval_rule(rule: &Rule) -> Result<(), String> {
         .into_iter()
         .find(|line| line.contains(&needle))
         .ok_or("HDR output needs a named SSOT monitor rule")?;
-    let table = |line: &str| -> Result<String, String> {
-        line.strip_prefix("hl.monitor(")
-            .and_then(|l| l.strip_suffix(')'))
-            .map(str::to_string)
-            .ok_or_else(|| "invalid generated monitor rule".into())
-    };
     let base = table(&projected)?;
-    let current = table(&live)?;
-    eval(&format!("local rule = {base}; for k, v in pairs({current}) do rule[k] = v end; rule.disabled = false; hl.monitor(rule)"))
+    eval(&format!("local rule = {base}; for k, v in pairs({current}) do rule[k] = v end; rule.disabled = false; MIOS_APPLY_MONITOR_RULE(rule)"))
 }
 
 fn apply_rules(rules: &[Rule]) -> Result<(), String> {
