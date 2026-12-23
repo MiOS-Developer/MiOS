@@ -5,6 +5,8 @@
 #![warn(clippy::unwrap_used, clippy::panic, clippy::todo)]
 
 #[cfg(target_os = "linux")]
+mod agent_apps;
+#[cfg(target_os = "linux")]
 mod appmenu;
 mod build_log_copy;
 mod compliance_gate;
@@ -785,6 +787,12 @@ enum Commands {
         role_target: String,
         #[arg(long, default_value = "/")]
         root: String,
+    },
+    /// Optional graphical agent app catalog and isolated broker preflight (never starts an app)
+    #[cfg(target_os = "linux")]
+    AgentApps {
+        #[command(subcommand)]
+        action: agent_apps::AgentAppsCommand,
     },
     /// The tmux-os launcher: one organised popup for apps, TUIs, running instances and the tmux-os actions ([keybindings.tmux.launcher])
     #[cfg(target_os = "linux")]
@@ -2736,6 +2744,13 @@ async fn main() {
                 "{}",
                 headless::boot_target(std::path::Path::new(root), role_target)
             );
+        }
+        #[cfg(target_os = "linux")]
+        Commands::AgentApps { action } => {
+            if let Err(error) = agent_apps::run(action) {
+                eprintln!("[miosd] agent-apps: {error}");
+                std::process::exit(1);
+            }
         }
         #[cfg(target_os = "linux")]
         Commands::Launcher { action } => {

@@ -1,0 +1,324 @@
+// AI-hint: Native read-only optional graphical agent application selection and broker admission projection.
+// AI-doc: usr/share/doc/mios/guides/agent-apps.md
+use serde_json::{json, Value as Json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use toml::Value;
+
+#[derive(clap::Subcommand, Debug)]
+pub enum AgentAppsCommand {
+    /// Resolve all, none, or comma-separated desktop IDs/aliases from SSOT.
+    Catalog {
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long, default_value = "all")]
+        select: String,
+        #[arg(long, default_value_t = std::env::consts::ARCH.to_string())]
+        arch: String,
+    },
+    /// Describe the gated isolated GUI broker contract without opening a display.
+    BrokerPlan {
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        image_id: String,
+    },
+}
+
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value, String> {
+    v.get(key)
+        .ok_or_else(|| format!("agent-apps: missing {key}"))
+}
+fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    field(v, key)?
+        .as_str()
+        .ok_or_else(|| format!("agent-apps: invalid {key}"))
+}
+fn array<'a>(v: &'a Value, key: &str) -> Result<Vec<&'a str>, String> {
+    field(v, key)?
+        .as_array()
+        .ok_or_else(|| format!("agent-apps: invalid array {key}"))?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .ok_or_else(|| format!("agent-apps: invalid {key} entry"))
+        })
+        .collect()
+}
+fn id_ok(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+fn lower_hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn arch_name(arch: &str) -> Result<&'static str, String> {
+    match arch {
+        "x86_64" | "amd64" => Ok("amd64"),
+        "aarch64" | "arm64" => Ok("arm64"),
+        _ => Err(format!("unsupported architecture {arch}")),
+    }
+}
+fn config(root: &Value) -> Result<&Value, String> {
+    field(field(root, "agent_cli")?, "desktop_apps")
+}
+
+fn catalog(v: &Value, selection: &str, arch: &str) -> Result<Json, String> {
+    let cfg = config(v)?;
+    let apps = field(cfg, "apps")?.as_table().ok_or("invalid apps table")?;
+    let mut aliases = BTreeMap::new();
+    for (id, app) in apps {
+        for alias in std::iter::once(id.as_str()).chain(array(app, "aliases")?) {
+            if !id_ok(alias) || aliases.insert(alias, id.as_str()).is_some() {
+                return Err(format!("invalid or ambiguous app id {alias}"));
+            }
+        }
+    }
+    if selection.is_empty() || selection == "none" {
+        return Ok(json!({"selected":false,"apps":[],"blocked":[],"auto_start":false}));
+    }
+    let arch = arch_name(arch)?;
+    let requests = if selection == "all" {
+        array(cfg, "default_apps")?
+    } else {
+        selection.split(',').collect()
+    };
+    let repository = string(cfg, "base_repository")?;
+    let base = field(cfg, "base_digests")?
+        .get(arch)
+        .and_then(Value::as_str)
+        .filter(|d| lower_hex(d, 64));
+    let mut blocked = Vec::new();
+    if base.is_none() {
+        blocked.push("base: verified immutable digest missing".to_string());
+    }
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::new();
+    for request in requests {
+        let id = aliases.get(request).copied().ok_or_else(|| {
+            cfg.get("non_native")
+                .and_then(|x| x.get(request))
+                .and_then(Value::as_str)
+                .map_or_else(
+                    || format!("unknown native app {request}"),
+                    |why| format!("{request}: {why}"),
+                )
+        })?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let app = &apps[id];
+        let supported = array(app, "architectures")?.contains(&arch);
+        let status = string(app, "status")?;
+        let format = string(app, "format")?;
+        let asset = app.get("assets").and_then(|x| x.get(arch));
+        let admitted = supported
+            && matches!(
+                status,
+                "vendor-checksum-pinned" | "vendor-signed-repository-pinned"
+            )
+            && asset.is_some_and(|x| {
+                let hash_ok = if format == "appimage" {
+                    x.get("sha512")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| lower_hex(s, 128))
+                } else {
+                    x.get("sha256")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| lower_hex(s, 64))
+                };
+                let format_ok = match format {
+                    "deb" => app.get("package").and_then(Value::as_str).is_some(),
+                    "appimage" => {
+                        app.get("entrypoint").and_then(Value::as_str).is_some()
+                            && x.get("size")
+                                .and_then(Value::as_integer)
+                                .is_some_and(|n| n > 0)
+                    }
+                    "tar" => app.get("archive_root").and_then(Value::as_str).is_some(),
+                    _ => false,
+                };
+                hash_ok
+                    && format_ok
+                    && x.get("url")
+                        .and_then(Value::as_str)
+                        .is_some_and(|url| url.starts_with("https://"))
+                    && x.get("version")
+                        .or_else(|| app.get("version"))
+                        .and_then(Value::as_str)
+                        .is_some()
+                    && app.get("license").and_then(Value::as_str).is_some()
+                    && (status != "vendor-signed-repository-pinned"
+                        || (x
+                            .get("signing_fingerprint")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| {
+                                s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                            && x.get("index_sha256")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| lower_hex(s, 64))
+                            && matches!(
+                                x.get("signature").and_then(Value::as_str),
+                                Some("InRelease" | "detached")
+                            )
+                            && x.get("size")
+                                .and_then(Value::as_integer)
+                                .is_some_and(|n| n > 0)))
+            });
+        if !supported {
+            blocked.push(format!("{id}: unsupported architecture {arch}"));
+        } else if !admitted {
+            blocked.push(format!("{id}: {status}; package admission incomplete"));
+        }
+        entries.push(json!({"id":id,
+            "desktop_id":format!("mios-agent-apps.{id}.desktop"),
+            "label":string(app,"label")?, "format":format, "vendor":string(app,"vendor")?,
+            "payload_admitted":admitted,"status":status,"runtime":"canary-review-required",
+            "entrypoint":app.get("entrypoint").and_then(Value::as_str)}));
+    }
+    Ok(
+        json!({"selected":true,"architecture":arch,"base":base.map(|d|format!("{repository}@sha256:{d}")),
+        "image":string(cfg,"image")?,"apps":entries,"blocked":blocked,
+        "distribution":"local-private-only","auto_start":false}),
+    )
+}
+
+fn broker_plan(v: &Value, app: &str, image_id: &str, arch: &str) -> Result<Json, String> {
+    if !image_id
+        .strip_prefix("sha256:")
+        .is_some_and(|h| lower_hex(h, 64))
+    {
+        return Err("immutable local image ID required".into());
+    }
+    let plan = catalog(v, app, arch)?;
+    let entries = plan["apps"].as_array().ok_or("missing app selection")?;
+    let entry = entries
+        .first()
+        .filter(|_| entries.len() == 1)
+        .ok_or("one app required")?;
+    if !plan["blocked"].as_array().is_some_and(Vec::is_empty) {
+        return Err("selected app is not admitted for private build".into());
+    }
+    let id = entry["id"].as_str().ok_or("invalid app id")?;
+    let spec = field(field(config(v)?, "apps")?, id)?;
+    let entrypoint = string(spec, "entrypoint")?;
+    if !entrypoint.starts_with("/") || entrypoint.contains("..") {
+        return Err("entrypoint not absolute and canonical".into());
+    }
+    let appearance = field(v, "appearance")?;
+    let theme = string(appearance, "cursor_theme")?;
+    let size = field(appearance, "cursor_size")?
+        .as_integer()
+        .ok_or("invalid cursor size")?;
+    if theme.is_empty()
+        || !theme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        || !matches!(size, 8..=128)
+    {
+        return Err("invalid cursor projection".into());
+    }
+    Ok(json!({"app":id,"image_id":image_id,"entrypoint":entrypoint,
+        "launch_flags":spec.get("launch_flags").cloned().unwrap_or(Value::Array(Vec::new())),
+        "desktop_id":entry["desktop_id"],"activation":"blocked-pending-native-broker-review",
+        "canary_contract":{"rootless":true,"uid":1000,"network":"none","cap_drop":"all",
+          "no_new_privileges":true,"read_only_rootfs":true,"selinux":true,
+          "display":"verified-private-cage-connected-fd","preserve_fds":1,"wayland_socket":3,
+          "cursor":{"theme":theme,"logical_size":size},"mounts":["temporary-private-home","temporary-private-runtime","verified-cursor-assets-read-only"],
+          "no_raw_host_display":true,"no_host_home":true,"no_credentials":true}}))
+}
+
+pub fn run(action: AgentAppsCommand) -> Result<(), String> {
+    let result = match action {
+        AgentAppsCommand::Catalog { root, select, arch } => {
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+                .map_err(|e| e.to_string())?;
+            catalog(&cfg, &select, &arch)?
+        }
+        AgentAppsCommand::BrokerPlan {
+            root,
+            app,
+            image_id,
+        } => {
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+                .map_err(|e| e.to_string())?;
+            broker_plan(&cfg, &app, &image_id, std::env::consts::ARCH)?
+        }
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn test_config() -> Value {
+        toml::from_str(
+            r#"
+[appearance]
+cursor_theme = "Bibata-Modern-Classic"
+cursor_size = 24
+[agent_cli.desktop_apps]
+image = "localhost/mios-agent-apps"
+base_repository = "docker.io/library/debian"
+base_digests = { amd64 = "110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea" }
+default_apps = ["one", "two"]
+[agent_cli.desktop_apps.apps.one]
+label = "One"
+aliases = ["alias"]
+architectures = ["amd64"]
+format = "deb"
+package = "one"
+vendor = "https://example.com"
+status = "vendor-checksum-pinned"
+version = "1"
+license = "MIT"
+entrypoint = "/usr/bin/one"
+[agent_cli.desktop_apps.apps.one.assets.amd64]
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+url = "https://example.com/one.deb"
+[agent_cli.desktop_apps.apps.two]
+label = "Two"
+aliases = []
+architectures = ["amd64"]
+format = "deb"
+vendor = "https://example.com"
+status = "quarantined"
+"#,
+        )
+        .expect("fixture")
+    }
+    #[test]
+    fn deduplicate_and_block_quarantine() {
+        let v = test_config();
+        let a = catalog(&v, "one,alias,two", "x86_64").expect("catalog");
+        assert_eq!(a["apps"].as_array().map(Vec::len), Some(2));
+        assert_eq!(a["apps"][0]["payload_admitted"], true);
+        assert_eq!(a["apps"][1]["payload_admitted"], false);
+        assert_eq!(a["blocked"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            catalog(&v, "none", "amd64").expect("none")["selected"],
+            false
+        );
+    }
+    #[test]
+    fn broker_plan_does_not_activate() {
+        let v = test_config();
+        let id = format!("sha256:{}", "a".repeat(64));
+        let plan = broker_plan(&v, "alias", &id, "amd64").expect("broker");
+        assert_eq!(plan["activation"], "blocked-pending-native-broker-review");
+        assert_eq!(plan["canary_contract"]["cursor"]["logical_size"], 24);
+        assert_eq!(plan["canary_contract"]["no_raw_host_display"], true);
+        assert!(broker_plan(&v, "two", &id, "amd64").is_err());
+        assert!(broker_plan(&v, "one", "latest", "amd64").is_err());
+    }
+}

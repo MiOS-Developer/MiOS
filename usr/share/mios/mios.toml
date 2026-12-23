@@ -7590,6 +7590,8 @@ aliases = ["codex", "codex-cloud"]
 architectures = ["amd64", "arm64"]
 package = "chatgpt"
 format = "deb"
+entrypoint = "/usr/bin/chatgpt"
+launch_flags = ["--ozone-platform=wayland"]
 vendor = "https://learn.chatgpt.com/docs/linux/linux-app"
 status = "vendor-signed-repository-pinned"
 license = "Proprietary: authorized private local install only; redistribution not granted"
@@ -7620,6 +7622,8 @@ aliases = ["claude-cloud"]
 architectures = ["amd64", "arm64"]
 package = "claude-desktop"
 format = "deb"
+entrypoint = "/usr/bin/claude-desktop"
+launch_flags = ["--ozone-platform=wayland"]
 vendor = "https://code.claude.com/docs/en/desktop-linux"
 status = "vendor-signed-repository-pinned"
 license = "Proprietary: authorized private local install only; redistribution not granted"
@@ -7650,6 +7654,8 @@ aliases = []
 architectures = ["amd64", "arm64"]
 package = "antigravity-app"
 format = "deb"
+entrypoint = "/opt/Antigravity/antigravity-app"
+launch_flags = ["--ozone-platform=wayland"]
 vendor = "https://antigravity.google/docs/getting-started/"
 status = "vendor-signed-repository-pinned"
 license = "Proprietary: authorized private local install only; redistribution not granted"
@@ -7703,6 +7709,8 @@ aliases = ["cursor", "cursor-agent", "grok"]
 architectures = ["amd64", "arm64"]
 package = "cursor"
 format = "deb"
+entrypoint = "/usr/share/cursor/cursor"
+launch_flags = ["--ozone-platform=wayland"]
 vendor = "https://docs.grok.com/build/agents-window/get-started/quickstart"
 status = "vendor-signed-repository-pinned"
 license = "Proprietary: authorized private local install only; redistribution not granted"

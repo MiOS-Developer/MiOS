@@ -14,16 +14,20 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 # Actual vendor desktop entrypoints verified from installed packages. A valid
 # executable is not sufficient to admit normal graphical launch.
 GUI_VERIFIED = set()
-ENTRY = {
-    "claude": ["/usr/bin/claude-desktop", "--ozone-platform=wayland"],
-    "chatgpt": ["/usr/bin/chatgpt", "--ozone-platform=wayland"],
-    "antigravity-app": ["/opt/Antigravity/antigravity-app", "--ozone-platform=wayland"],
-    "grok-build": ["/usr/share/cursor/cursor", "--ozone-platform=wayland"],
-}
+# Source-tree tools consume the same canonical catalog as native projection.
+def catalog_entries(config=None):
+    config = config or Path(__file__).resolve().parents[1] / "usr/share/mios/mios.toml"
+    with config.open("rb") as source:
+        apps = tomllib.load(source)["agent_cli"]["desktop_apps"]["apps"]
+    return {name: [app["entrypoint"], *app.get("launch_flags", [])]
+            for name, app in apps.items() if app.get("entrypoint") and app.get("launch_flags")}
+
+ENTRY = catalog_entries()
 
 
 def private_dir(path):

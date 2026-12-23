@@ -107,3 +107,12 @@ logical size independently. A local tested canonical theme contained 56 regular 
 Antigravity wl_pointer.set_cursor messages were confirmed. Scoped screenshot capture failed; visual screenshot is unverified.
 If canonical theme is missing or invalid, fail closed rather than use Debian
 default cursor.
+
+
+Native source projection: `miosd agent-apps catalog --select all` resolves
+canonical aliases, stable desktop IDs, architecture and payload-admission
+status through the existing MiOS resolver. `miosd agent-apps broker-plan
+--app antigravity-app --image-id sha256:<exact-local-id>` emits the gated
+connected-FD, cursor and sandbox contract; it never opens a compositor
+or executes an app. Native integration tests must pass when the compiler
+resource window permits, and actual production launch remains blocked.
