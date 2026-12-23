@@ -93,6 +93,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
     private String pendingInitialUrl;
     private boolean webInitInProgress = false;
     private boolean destroyed = false;
+    private boolean firstFrameDrawn = false;
 
     private FrameLayout root;
     private FrameLayout backdropLayer;
@@ -245,7 +246,9 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
 
     private final Choreographer.FrameCallback firstFrameCallback = frameTimeNanos -> {
         if (destroyed || isFinishing()) return;
+        firstFrameDrawn = true;
         uiHandler.post(deferredWebInitRunnable);
+        if (resumed) scheduleBackdropCapture(50);
     };
 
     private final Runnable livingPulseRunnable = new Runnable() {
@@ -297,8 +300,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             }
         }
         refreshChrome();
-        scheduleBackdropCapture(50);
-        // Defer Vanadium/WebView instantiation until after the first frame draws so cold start
+        // Defer Vanadium/WebView instantiation and glass capture until after the first frame draws so cold start
         // stays well under Android's 10s start timeout even under heavy host CPU contention.
         Choreographer.getInstance().postFrameCallback(firstFrameCallback);
     }
@@ -787,7 +789,7 @@ public class MainActivity extends Activity implements MiOSGlassLayerDrawable.Bac
             };
 
     private void scheduleBackdropCapture(long delayMs) {
-        if (!resumed || tokens == null || tokens.reducedTransparency || captureScheduled) return;
+        if (!firstFrameDrawn || !resumed || tokens == null || tokens.reducedTransparency || captureScheduled) return;
         captureScheduled = true;
         long spacing = MIN_BACKDROP_INTERVAL_MS - (SystemClock.uptimeMillis() - lastBackdropAttemptMs);
         uiHandler.postDelayed(captureRunnable, Math.max(delayMs, spacing));

@@ -39,6 +39,9 @@ public class PortalLayoutInvariantsTest {
         assertTrue(cold.contains("if (resumed && !isDestroyed()) activateLauncher();"));
         assertFalse(cold.contains("reloadCatalogAndViews();"));
         assertFalse(cold.contains("scheduleBackdropCapture("));
+        assertFalse(cold.contains("rebuildDockPinnedApps();"));
+        assertFalse(cold.contains("new LauncherPortalPanel"));
+        assertTrue(src.contains("attachPortalPanel();"));
         int load = src.indexOf("private void reloadCatalogAndViews()");
         String scan = src.substring(load, src.indexOf("private void applyLauncherCatalog", load));
         assertTrue(scan.contains("!firstFrameDrawn"));
