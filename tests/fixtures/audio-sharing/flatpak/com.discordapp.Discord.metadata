@@ -1,0 +1,5 @@
+[Context]
+shared=ipc;network;
+sockets=pcsc;pulseaudio;wayland;x11;
+devices=all;
+filesystems=xdg-run/pipewire-0;
