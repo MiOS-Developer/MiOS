@@ -29024,6 +29024,7 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-task-3558-renovate-actually-runs-never.py",
     "tests/test-android-terminal-themes.py",
     "tests/test-application-glyphs.py",
     "tests/test-opencode-gateway-readiness.py",
