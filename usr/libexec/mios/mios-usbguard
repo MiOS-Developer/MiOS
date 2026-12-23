@@ -145,6 +145,16 @@ def evaluate_device_policy(
             "is_badusb": False,
         }
 
+    # Xbox One/Series GIP is vendor-specific (ff), not HID 03. ImplicitPolicyTarget=block
+    # unless the owner approved that exact id+serial+hash. Never a blanket 045e or ff allow.
+    if v == "045e" and "ff" in interfaces and "03" not in interfaces:
+        return {
+            "verdict": "block",
+            "rule": "xbox_gip",
+            "reason": "Xbox GIP controller requires an exact approved-device rule",
+            "is_badusb": False,
+        }
+
     # Default fallback: allow other standard devices, block unknown HID
     return {
         "verdict": "allow",
@@ -336,7 +346,51 @@ def sync_peers() -> int:
     payload = json.dumps({"time": now, "approved": approved, "removed": removed}, sort_keys=True)
     key = config["ssh"]["host_ca"]["host_key_file"].removesuffix(".pub")
     signature = _run("ssh-keygen", "-Y", "sign", "-f", key, "-n", NAMESPACE, text=payload)
-    mios_toml.write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o644)
+    mios_toml.write_atomic(APPROVALS, json.dumps({"payload": payload, "signature": signature}), mode=0o640)
+    return 0
+
+
+IPC_DIR = "/etc/usbguard/IPCAccessControl.d"
+_OWNER_ACL = (
+    "Devices=list,modify,listen\n"
+    "Policy=list,modify\n"
+    "Parameters=list,modify\n"
+    "Exceptions=listen\n"
+)
+_WHEEL_ACL = (
+    "Devices=list,listen\n"
+    "Policy=list\n"
+    "Exceptions=listen\n"
+)
+_USER_NAME = re.compile(r"[a-z_][a-z0-9_-]*\$?")
+
+
+def _owner_username() -> str:
+    """The account that may change USBGuard policy: [identity].username from vendor/host TOML."""
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    import mios_toml
+
+    name = str((mios_toml.base_view().get("identity") or {}).get("username") or "")
+    if not _USER_NAME.fullmatch(name):
+        sys.exit("[mios-usbguard] [identity].username is missing or not a local account name")
+    return name
+
+
+def install_owner_ipc() -> int:
+    """Write USBGuard IPC ACL files so only the owner account may modify policy.
+
+    Root keeps full access. wheel may list and listen. People accounts stay off the IPC
+    socket (IPCAllowedUsers=root, IPCAllowedGroups=wheel). Does not change device rules.
+    """
+    ipc_dir = os.environ.get("MIOS_USBGUARD_IPC_DIR", IPC_DIR)
+    owner = _owner_username()
+    os.makedirs(ipc_dir, mode=0o755, exist_ok=True)
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "usr/lib/mios"))
+    import mios_toml
+
+    mios_toml.write_atomic(os.path.join(ipc_dir, "root"), _OWNER_ACL, mode=0o640)
+    mios_toml.write_atomic(os.path.join(ipc_dir, owner), _OWNER_ACL, mode=0o640)
+    mios_toml.write_atomic(os.path.join(ipc_dir, ":wheel"), _WHEEL_ACL, mode=0o640)
     return 0
 
 
@@ -354,8 +408,12 @@ def main() -> int:
     parser.add_argument("--udisks-file", default=DEFAULT_UDISKS_MOUNT_OPTIONS, help="Path to udisks mount options")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     parser.add_argument("--sync-peers", action="store_true", help="Share USB approvals with the owner's other machines")
+    parser.add_argument("--install-owner-ipc", action="store_true",
+                        help="Write account-scoped USBGuard IPC ACL files for the owner")
 
     args = parser.parse_args()
+    if args.install_owner_ipc:
+        return install_owner_ipc()
     if args.sync_peers:
         return sync_peers()
 

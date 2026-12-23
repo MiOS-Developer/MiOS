@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5812,
-  "total_metadata_entries": 4420,
-  "total_hints": 4414,
+  "total_files_scanned": 5815,
+  "total_metadata_entries": 4423,
+  "total_hints": 4417,
   "total_functions_indexed": 3596,
-  "total_related_links": 9873,
+  "total_related_links": 9887,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -9695,6 +9695,21 @@
         "usr/lib/mios/agent-pipe/mios_pipe/context/ctxpack.py",
         "usr/libexec/mios/prompt/pruning.py",
         "usr/lib/mios/agent-pipe/mios_pipe/routing/turn.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-controller-accounts.py",
+      "hint": "Hardware-independent regressions for controller-account desktop work: global OSK auto-open and d-pad routing, USBGuard owner-scoped Xbox GIP approvals with xpad/xone fallback, and Bluetooth radio enable/disable that stays off when no rfkill device exists.",
+      "related": [
+        "usr/share/mios/quickshell/Config.qml",
+        "usr/libexec/mios/mios-usbguard",
+        "usr/lib/udev/rules.d/71-mios-xbox-gip.rules",
+        "usr/libexec/mios/mios-bluetooth",
+        "usr/lib/systemd/user/mios-gnome-rfkill.service"
       ],
       "functions": [],
       "doc": null,
@@ -36024,9 +36039,10 @@
     },
     {
       "path": "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
-      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.",
+      "hint": "Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.",
       "related": [
         "usr/lib/usbguard/usbguard-daemon.conf",
+        "usr/libexec/mios/mios-usbguard",
         "usr/lib/systemd/system-preset/90-mios.preset",
         "automation/51-hardening.sh"
       ],
@@ -36859,9 +36875,10 @@
     },
     {
       "path": "usr/lib/usbguard/usbguard-daemon.conf",
-      "hint": "Vendor usbguard-daemon policy (block unknown devices, apply the rule set to present and inserted devices, keep controllers); the daemon reads it unless an admin override exists at /etc/usbguard/usbguard-daemon.conf.",
+      "hint": "Vendor usbguard-daemon policy (block unknown devices, apply the rule set to present and inserted devices, keep controllers); the daemon reads it unless an admin override exists at /etc/usbguard/usbguard-daemon.conf. IPC stays root+wheel; ACL files then limit policy changes to the owner account.",
       "related": [
         "usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf",
+        "usr/libexec/mios/mios-usbguard",
         "etc/usbguard/rules.conf",
         "automation/51-hardening.sh"
       ],
@@ -39213,6 +39230,20 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch74-blade-pre-enrollment.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "usr/libexec/mios/mios-bluetooth",
+      "hint": "Bluetooth radio status and enable/disable for MiOS Hyprland. Uses the kernel rfkill device when it exists; a host without a radio is reported unsupported and is never treated as having Bluetooth. Settings opens the GNOME Bluetooth panel with XDG_CURRENT_DESKTOP=GNOME so the toggle is reachable outside GNOME Shell. Does not claim DualSense hidraw nodes.",
+      "related": [
+        "usr/lib/systemd/user/mios-gnome-rfkill.service",
+        "usr/share/applications/mios-bluetooth.desktop",
+        "usr/lib/udev/rules.d/72-mios-input-hidraw.rules",
+        "usr/share/mios/mios.toml [desktop.topbar.commands]"
+      ],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -46321,6 +46352,19 @@
         "usr/share/mios/mios.toml [desktop].flatpaks [mios-find.aliases]",
         "etc/xdg/mimeapps.list (web types)",
         "tests/test-default-apps.py"
+      ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/share/applications/mios-bluetooth.desktop",
+      "hint": "Hyprland-visible Bluetooth settings entry. The stock GNOME panel is OnlyShowIn=GNOME;Unity and stays hidden on a Hyprland session; this launcher opens the same panel with XDG_CURRENT_DESKTOP=GNOME.",
+      "related": [
+        "usr/libexec/mios/mios-bluetooth",
+        "usr/lib/systemd/user/mios-gnome-rfkill.service",
+        "usr/share/mios/mios.toml [desktop.topbar.commands]"
       ],
       "functions": [],
       "doc": null,

@@ -559,7 +559,8 @@ comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and 
 ConditionVirtualization = "!container"
 
 [units."usbguard.service.d/10-mios-vendor-config.conf".Service]
-comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+ExecStartPre = "/usr/libexec/mios/mios-usbguard --install-owner-ipc"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
 
 [units."valkey.service.d/10-mios-damaged-data.conf".Unit]
@@ -20174,7 +20175,7 @@ fps        = false
 # network: status   -- online / offline and each network device with its state
 #          settings -- opens [desktop.topbar.commands].network
 # power:   profile  -- the MiOS power profiles ([desktop.topbar] power_profiles); a click selects one
-#          settings -- Settings, Display, Sound, Network, Power, Account ([desktop.topbar.commands])
+#          settings -- Settings, Display, Sound, Network, Bluetooth, Power, Account ([desktop.topbar.commands])
 #          session  -- Lock, Log out
 #          power    -- Suspend, Restart, Shut down
 [desktop.topbar.popups.sound.modules.output]
@@ -20211,6 +20212,7 @@ settings       = "/usr/libexec/mios/mios-configurator-launch"
 sound          = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center sound"
 network        = "nm-connection-editor"
 display        = "/usr/bin/mios-displays gui"
+bluetooth      = "/usr/libexec/mios/mios-bluetooth settings"
 power_settings = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center power"
 account        = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users"
 lock           = "hyprlock"
@@ -29098,6 +29100,7 @@ unit = [
     "tests/test-thp-compaction.py",
     "tests/test-pstore-crash.py",
     "tests/test-usbguard-sec.py",
+    "tests/test-controller-accounts.py",
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
     "tests/test-workspace-supervision.py",

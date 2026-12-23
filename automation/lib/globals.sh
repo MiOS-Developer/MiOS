@@ -2921,6 +2921,7 @@ _mios_input MIOS_DESKTOP_FLATPAKS MIOS_FLATPAKS || { return 1 2>/dev/null || exi
 : "${MIOS_DESKTOP_TOPBAR_APP_MENU:=true}"
 : "${MIOS_DESKTOP_TOPBAR_CLOCK_24H:=true}"
 : "${MIOS_DESKTOP_TOPBAR_COMMANDS_ACCOUNT:=env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users}"
+: "${MIOS_DESKTOP_TOPBAR_COMMANDS_BLUETOOTH:=/usr/libexec/mios/mios-bluetooth settings}"
 : "${MIOS_DESKTOP_TOPBAR_COMMANDS_DISPLAY:=/usr/bin/mios-displays gui}"
 : "${MIOS_DESKTOP_TOPBAR_COMMANDS_LOCK:=hyprlock}"
 [ -n "${MIOS_DESKTOP_TOPBAR_COMMANDS_LOGOUT+x}" ] || MIOS_DESKTOP_TOPBAR_COMMANDS_LOGOUT='hyprctl dispatch '"'"'hl.dsp.exit()'"'"''
