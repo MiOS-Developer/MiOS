@@ -576,3 +576,100 @@ for layer in pre_web_only_layer list_claims_mailto; do
     case "$out" in *"picks 'mios-portal.desktop' for "*) ;; *) echo "FAIL planted $layer failed the live non-web check for another reason: $out" >&2; exit 1 ;; esac
     echo "PASS planted $layer fails the live non-web check ($out)"
 done
+# Regression: a fresh system lacks the Fedora OCI remote, and the provider
+# advertises multiple branches. Preseed must add/enable first, use the actual
+# selected application's runtime, and never turn optional failure into fake
+# required-application success.
+(
+    p="$(mktemp -d)"
+    trap 'rm -rf "$p"' EXIT
+    mkdir -p "$p/automation/lib" "$p/bin" "$p/share/vendored"
+    cp "$ROOT/automation/61-flatpak-bake.sh" "$p/automation/"
+    cat > "$p/automation/lib/common.sh" <<'EOF'
+mios_log() { echo "$*"; }
+mios_ok() { echo "OK $*"; }
+mios_warn() { echo "WARN $*"; }
+mios_err() { echo "ERROR $*"; }
+mios_skip() { echo "SKIP $*"; }
+EOF
+    cat > "$p/bin/findmnt" <<'EOF'
+#!/bin/bash
+echo rw
+EOF
+    cat > "$p/bin/gdbus" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+    cat > "$p/bin/oci-authenticator" <<'EOF'
+#!/bin/bash
+exec sleep 60
+EOF
+    cat > "$p/bin/flatpak" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+echo "$*" >> "$MIOS_TEST_CALLS"
+case "$1" in
+remote-list)
+    if [[ "$*" == *'name,url'* ]]; then
+        printf 'flathub\thttps://example.invalid/flathub\n'
+        [[ ! -f "$MIOS_TEST_REMOTE" ]] || printf 'fedora\toci+https://registry.fedoraproject.org\n'
+    else
+        echo flathub
+        [[ ! -f "$MIOS_TEST_REMOTE" ]] || echo fedora
+    fi ;;
+remote-add) [[ "$*" == *'fedora oci+https://registry.fedoraproject.org'* ]] || exit 6; touch "$MIOS_TEST_REMOTE" ;;
+remote-modify)
+    if [[ "$*" == *'-- fedora'* ]]; then
+        [[ -f "$MIOS_TEST_REMOTE" ]] || exit 7
+        [[ "${MIOS_TEST_ENABLE_FAIL:-0}" == 0 ]] || exit 8
+    fi ;;
+remote-info)
+    [[ -f "$MIOS_TEST_REMOTE" ]] || exit 7
+    [[ "${MIOS_TEST_METADATA_FAIL:-0}" == 0 ]] || exit 9
+    [[ "$*" == *'--show-runtime fedora org.gnome.'* ]] || exit 10
+    printf 'org.fedoraproject.Platform/x86_64/%s\n' "$MIOS_TEST_BRANCH" ;;
+install)
+    target="${*: -1}"
+    [[ "$target" != org.fedoraproject.Platform ]] || { echo 'ambiguous bare runtime'; exit 11; }
+    if [[ "$target" == runtime/* && "${MIOS_TEST_RUNTIME_FAIL:-0}" == 1 ]]; then exit 12; fi
+    if [[ "$target" == org.gnome.* && "${MIOS_TEST_APP_FAIL:-0}" == 1 ]]; then exit 13; fi ;;
+*) exit 14 ;;
+esac
+EOF
+    sed -i "s|/usr/libexec/flatpak-oci-authenticator|$p/bin/oci-authenticator|g" "$p/automation/61-flatpak-bake.sh"
+    chmod +x "$p/bin/"*
+    export PATH="$p/bin:$PATH" MIOS_TEST_CALLS="$p/calls" MIOS_TEST_REMOTE="$p/remote"
+    export MIOS_USR_DIR="$p/lib" MIOS_SHARE_DIR="$p/share" MIOS_DESKTOP_RUNTIME_PRESEED=fedora:org.fedoraproject.Platform
+    export MIOS_DESKTOP_FLATPAKS=fedora:org.gnome.Epiphany,fedora:org.gnome.Other
+    export MIOS_TEST_BRANCH=f45
+    bash "$p/automation/61-flatpak-bake.sh" --mios-flatpak-session >"$p/success" 2>&1
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/success"
+    test "$(grep -Fc 'install --system --noninteractive --assumeyes --or-update fedora runtime/org.fedoraproject.Platform/x86_64/f45' "$p/calls")" = 1
+    test "$(grep -n 'remote-add.*fedora' "$p/calls" | head -1 | cut -d: -f1)" -lt "$(grep -n 'remote-info.*fedora' "$p/calls" | head -1 | cut -d: -f1)"
+    echo 'PASS fresh remote setup, exact declared runtime and deduplicated preseed'
+    : > "$p/calls"
+    MIOS_TEST_BRANCH=f46 bash "$p/automation/61-flatpak-bake.sh" --mios-flatpak-session >"$p/rolling" 2>&1
+    grep -Fq 'fedora runtime/org.fedoraproject.Platform/x86_64/f46' "$p/calls"
+    ! grep -Fq '/f45' "$p/calls"
+    echo 'PASS rolling provider branch is discovered rather than hard-coded'
+    : > "$p/calls"
+    MIOS_TEST_METADATA_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" --mios-flatpak-session >"$p/metadata" 2>&1
+    grep -Fq 'runtime metadata unavailable; application install will decide' "$p/metadata"
+    ! grep -Fq 'install --system --noninteractive --assumeyes --or-update fedora runtime/' "$p/calls"
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/metadata"
+    echo 'PASS unavailable runtime metadata defers to required application install'
+    MIOS_TEST_RUNTIME_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" --mios-flatpak-session >"$p/runtime-fail" 2>&1
+    grep -Fq 'install returned non-zero' "$p/runtime-fail"
+    grep -Fq 'OK 2 refs installed, 0 failed' "$p/runtime-fail"
+    echo 'PASS optional runtime install failure remains warning only'
+    if MIOS_TEST_APP_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" --mios-flatpak-session >"$p/app-fail" 2>&1; then
+        echo 'FAIL required app returned success' >&2; exit 1
+    fi
+    grep -Fq 'ERROR 0 refs installed, 2 failed' "$p/app-fail"
+    echo 'PASS required application failure still fails stage'
+    if MIOS_TEST_ENABLE_FAIL=1 bash "$p/automation/61-flatpak-bake.sh" --mios-flatpak-session >"$p/enable-fail" 2>&1; then
+        echo 'FAIL required remote enable failure returned success' >&2; exit 1
+    fi
+    grep -Fq 'remote setup failed; application install will decide' "$p/enable-fail"
+    echo 'PASS remote enable failure never bypassed'
+)
