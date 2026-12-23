@@ -1,5 +1,8 @@
 """Ensure the image installs every Python CLI before projecting its wrapper."""
 import ast
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 import tomllib
 import unittest
@@ -7,9 +10,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 tree = ast.parse((ROOT / "usr/libexec/mios/mios-mcp-server").read_text())
 functions = {f.name:f for f in tree.body if isinstance(f, ast.FunctionDef)}
-namespace = {}
+namespace = {'subprocess': subprocess}
 exec(compile(ast.Module([functions["_python_agent_packages"]], []), "agent-clis", "exec"), namespace)
 packages = namespace["_python_agent_packages"]
+exec(compile(ast.Module([functions["_normalize_npm_payload_ownership"]], []), "agent-clis", "exec"), namespace)
+normalize = namespace["_normalize_npm_payload_ownership"]
 
 
 class PayloadTests(unittest.TestCase):
@@ -18,6 +23,33 @@ class PayloadTests(unittest.TestCase):
         self.assertTrue({cfg["aider_package"], cfg["vibe_package"]}.issubset(packages(cfg)))
         body = ast.unparse(functions["_install_agent_clis"])
         self.assertLess(body.index("_python_agent_packages(cfg)"), body.index("_project_agent_wrappers(cfg)"))
+
+    def test_ownership_normalized_before_wrappers(self):
+        body = ast.unparse(functions["_install_agent_clis"])
+        self.assertLess(body.index('npm'), body.index("_normalize_npm_payload_ownership(prefix)"))
+        self.assertLess(body.index("_normalize_npm_payload_ownership(prefix)"), body.index("_project_agent_wrappers(cfg)"))
+
+    @unittest.skipUnless(os.geteuid() == 0, "requires disposable root-owned fixture")
+    def test_npm_foreign_owners_removed_without_following_symlinks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp) / "prefix"
+            npm = prefix / "npm"
+            (npm / "bin").mkdir(parents=True)
+            outside = Path(temp) / "outside"
+            outside.write_text("outside")
+            os.chown(outside, 795995, 89939)
+            for name in ("jules", "run.cjs"):
+                f = npm / "bin" / name
+                f.write_text("payload")
+                os.chown(f, 795995, 89939)
+            link = npm / "link"
+            link.symlink_to(outside)
+            os.lchown(link, 795995, 89939)
+            normalize(prefix)
+            for f in (npm, npm / "bin", npm / "bin" / "jules", npm / "bin" / "run.cjs", link):
+                self.assertEqual((f.lstat().st_uid, f.lstat().st_gid), (0, 0))
+            self.assertEqual((outside.stat().st_uid, outside.stat().st_gid), (795995, 89939))
+            self.assertEqual((npm / "bin" / "jules").read_text(), "payload")
 
     def test_scope_and_duplicates(self):
         row = dict(name="example", kind="python", package="example")
