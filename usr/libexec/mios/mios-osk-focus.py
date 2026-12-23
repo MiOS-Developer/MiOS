@@ -100,6 +100,49 @@ class Focus:
                     return front[0],role==PASSWORD_TEXT
             return NO_TARGET
         except Exception: return NO_TARGET  # fail closed; do not log application metadata
+    def admit(self,sender,path,result):
+        target=(sender,path,result[0])
+        if self.current!=target:
+            self.current=target; self.generation+=1; self.target=result
+            self.emit(*result,self.generation)
+        else:self.publish(result)
+
+    def bootstrap(self, applications, matches):
+        """One bounded metadata-only query for focus which predates our subscription.
+        Never enumerate descendants: Collection returns at most two matching refs
+        from the authenticated foreground application; unsupported toolkits fail closed.
+        """
+        if self.current:
+            return False
+        deadline=time.monotonic()+0.5
+        try:
+            front=self.front()
+            if not front:return False
+            roots=applications()
+            if len(roots)>128:return False
+            chosen=[]
+            for sender,path in set(roots):
+                if time.monotonic()>deadline:return False
+                if not BUS.fullmatch(sender) or not OBJECT.fullmatch(path):continue
+                try:
+                    owner=self.owner(sender)
+                except Exception:continue
+                if not owner_matches(owner,front[1]):continue
+                if self.front()!=front:return False
+                refs=matches(sender,path)
+                if len(refs)>1:return False  # ambiguous or capped: never infer one
+                if not refs:continue
+                candidate_sender,candidate_path=refs[0]
+                if candidate_sender!=sender or not OBJECT.fullmatch(candidate_path):return False
+                result=self.check(sender,candidate_path)
+                if result[0]==front[0]:chosen.append((sender,candidate_path,result))
+                if len(chosen)>1:return False
+            if len(chosen)==1 and time.monotonic()<=deadline and self.front()==front and not self.current:
+                self.admit(*chosen[0])
+        except Exception:
+            pass  # optional Collection might be unavailable; await a normal focus event
+        return False
+
     def event(self,sender,path,focused):
         if not isinstance(sender,str) or not BUS.fullmatch(sender) or not isinstance(path,str) or not OBJECT.fullmatch(path):
             return
@@ -115,11 +158,7 @@ class Focus:
             except Exception: matches=False
             if matches: self.clear()
             return
-        target=(sender,path,result[0])
-        if self.current!=target:
-            self.current=target; self.generation+=1; self.target=result
-            self.emit(*result,self.generation)
-        else:self.publish(result)
+        self.admit(sender,path,result)
     def tick(self):
         if self.current:
             sender,path,address=self.current
@@ -150,6 +189,22 @@ def main():
     def parent(s,p):
         reply=call(bus,s,p,"org.freedesktop.DBus.Properties","Get",GLib.Variant("(ss)",(iface,"Parent")),"(v)")
         return reply.get_child_value(0).get_variant().unpack()
+    def refs(reply,cap):
+        values=reply.get_child_value(0)
+        if values.n_children()>cap:raise ValueError("bounded accessibility references exceeded")
+        return values.unpack()
+    def applications():
+        # Registry app references, not any app tree, label, cache or contents.
+        r=call(bus,"org.a11y.atspi.Registry","/org/a11y/atspi/accessible/root",iface,"GetChildren",typ="(a(so))")
+        return refs(r,128)
+    def matches(s,p):
+        # Collection match rule: ALL focused/editable/enabled/sensitive states;
+        # empty attribute/role/interface criteria match all, no content returned.
+        state_bits=sum(1<<b for b in (FOCUSED,EDITABLE,ENABLED,SENSITIVE))
+        rule=([state_bits,0],1,{},1,[0]*5,1,[],1,False)
+        args=GLib.Variant("((aiia{ss}iaiiasib)uib)",(rule,1,2,True))
+        r=call(bus,s,p,"org.a11y.atspi.Collection","GetMatches",args,"(a(so))")
+        return refs(r,2)
     def emit(target,sensitive,generation):print(json.dumps({"address":target,"sensitive":sensitive,"generation":generation}),flush=True)
     f=Focus(foreground,owner,state,role,parent,emit)
     loop=GLib.MainLoop()
@@ -166,6 +221,11 @@ def main():
     bus.connect("closed",lambda *_:loop.quit())
     GLib.timeout_add(300,f.tick)
     emit(*NO_TARGET,0)
+    # The bridge may start after hardware keyboard removal while a field is already
+    # focused. Query once, plus one bounded retry for late toolkit registration;
+    # ordinary focus events remain the persistent mechanism.
+    GLib.idle_add(lambda:f.bootstrap(applications,matches))
+    GLib.timeout_add(750,lambda:f.bootstrap(applications,matches))
     loop.run()
     return 0
 if __name__=="__main__":

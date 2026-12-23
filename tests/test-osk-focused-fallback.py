@@ -61,6 +61,29 @@ class FocusTests(unittest.TestCase):
     def test_cross_bus_parent(self):
         self.model.parent=lambda *a:(":1.3","/frame")
         self.event();self.assertFalse(self.events)
+    def test_bootstrap_existing_field_only_foreground_app(self):
+        self.model.owner=lambda sender:100 if sender==":1.2" else 999999
+        queried=[]
+        def matches(sender,path):
+            queried.append((sender,path));return [(sender,"/entry1")]
+        self.model.bootstrap(lambda:[(":1.3","/other"),(":1.2","/app")],matches)
+        self.assertEqual(queried,[(":1.2","/app")])
+        self.assertEqual(self.events,[("0xabc",False,1)])
+        self.model.bootstrap(lambda: self.fail("requery after focus"),matches)
+        self.event("/entry2");self.assertEqual(self.events[-1],("0xabc",False,2))
+    def test_bootstrap_ambiguous_refused(self):
+        self.model.bootstrap(lambda:[(":1.2","/app")],lambda s,p:[(s,"/entry1"),(s,"/entry2")])
+        self.assertFalse(self.events)
+    def test_bootstrap_cross_bus_refused(self):
+        self.model.bootstrap(lambda:[(":1.2","/app")],lambda s,p:[(":1.3","/entry1")])
+        self.assertFalse(self.events)
+    def test_bootstrap_unsupported_falls_back_to_event(self):
+        def missing(*a):raise OSError("unsupported Collection")
+        self.model.bootstrap(lambda:[(":1.2","/app")],missing)
+        self.assertFalse(self.events);self.event();self.assertEqual(self.events,[("0xabc",False,1)])
+    def test_bootstrap_registry_bound(self):
+        self.model.bootstrap(lambda:[(":1.2","/app")]*129,lambda *a:self.fail("unbounded registry"))
+        self.assertFalse(self.events)
     def test_same_window_race(self):
         calls=iter([("0xabc",100),("0xdef",100),("0xdef",100)])
         self.model.front=lambda:next(calls,None);self.event();self.assertFalse(self.events)
@@ -71,10 +94,12 @@ class ProtocolTests(unittest.TestCase):
     def test_private_bus_protocol(self):
         fixture=ROOT/"tests/fixtures/osk-focused-fallback/dbus_proof.py"
         helper=ROOT/"usr/libexec/mios/mios-osk-focus.py"
-        result=subprocess.run(["dbus-run-session","--",sys.executable,str(fixture),str(helper)],
-                              capture_output=True,text=True,timeout=15)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn("protocol proof PASS",result.stdout)
+        for mode in ("event","bootstrap"):
+            with self.subTest(mode=mode):
+                result=subprocess.run(["dbus-run-session","--",sys.executable,str(fixture),str(helper),mode],
+                                      capture_output=True,text=True,timeout=15)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertIn("protocol proof PASS",result.stdout)
 
 class SourceTests(unittest.TestCase):
     def test_scope_and_privacy(self):
@@ -85,6 +110,9 @@ class SourceTests(unittest.TestCase):
         self.assertIn("GetConnectionUnixUser",text)
         self.assertIn("GetConnectionUnixProcessID",text)
         self.assertIn("object:state-changed:focused",text)
+        self.assertIn("org.a11y.atspi.Collection",text)
+        self.assertIn("GetMatches",text)
+        self.assertIn("return refs(r,2)",text)
     def test_native_precedence_and_local_policy(self):
         q=ROOT/"usr/share/mios/quickshell"
         b=(q/"OskBridge.qml").read_text();c=(q/"Config.qml").read_text();v=(q/"VirtualKeyboard.qml").read_text()
