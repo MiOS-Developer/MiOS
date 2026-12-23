@@ -25,7 +25,9 @@ def catalog_entries(config=None):
     with config.open("rb") as source:
         apps = tomllib.load(source)["agent_cli"]["desktop_apps"]["apps"]
     return {name: [app["entrypoint"], *app.get("launch_flags", [])]
-            for name, app in apps.items() if app.get("entrypoint") and app.get("launch_flags")}
+            for name, app in apps.items() if app.get("entrypoint")
+            and isinstance(app.get("launch_flags"), list)
+            and all(flag == "--ozone-platform=wayland" for flag in app["launch_flags"])}
 
 ENTRY = catalog_entries()
 
@@ -158,11 +160,16 @@ def launch_args(image, app, state, nested, runtime_state, cursor_state, cursor_t
     argv += ["--volume", f"{cursor_state}:/run/mios-cursors:ro,Z",
              "--env", f"XCURSOR_THEME={cursor_theme}", "--env", f"XCURSOR_SIZE={cursor_size}",
              "--env", "XCURSOR_PATH=/run/mios-cursors"]
+    # Only known Chromium entrypoints receive Electron-specific flags.
+    electron = "--ozone-platform=wayland" in ENTRY[app][1:]
+    electron_flags = ["--disable-gpu", "--ui-toolkit=gtk", "--gtk-version=3"] if electron else []
+    if electron and canary:
+        electron_flags += ["--enable-logging=stderr", "--v=1"]
     return argv + ["--preserve-fds=1", "--env", "WAYLAND_SOCKET=3",
             "--env", "HOME=/home/app", "--env", "XDG_RUNTIME_DIR=/run/user/1000",
             "--env", "GDK_BACKEND=wayland",
             "--env", "XDG_SESSION_TYPE=wayland",
-            image, *ENTRY[app], "--disable-gpu", "--ui-toolkit=gtk", "--gtk-version=3"] + (["--enable-logging=stderr", "--v=1"] if canary else [])
+            image, *ENTRY[app], *electron_flags]
 
 
 def main():

@@ -515,15 +515,17 @@ pub(super) fn canary(
     for f in flags {
         command.arg(f.as_str().ok_or("invalid flag")?);
     }
-    command
-        .args([
+    if !flags.is_empty() {
+        // Only reviewed Chromium entrypoints use Electron-specific flags.
+        command.args([
             "--disable-gpu",
             "--ui-toolkit=gtk",
             "--gtk-version=3",
             "--enable-logging=stderr",
             "--v=1",
-        ])
-        .stdin(Stdio::null());
+        ]);
+    }
+    command.stdin(Stdio::null());
     // Clear close-on-exec only in the child, and only this connected FD.
     unsafe {
         command.pre_exec(|| {

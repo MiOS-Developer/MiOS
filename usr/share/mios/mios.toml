@@ -7691,6 +7691,8 @@ version = "2.10.0"
 license = "Proprietary: authorized private local install only; redistribution not granted"
 archive_root = "Antigravity IDE"
 debian_dependencies = ["ca-certificates", "libgtk-3-0t64", "libnss3", "libasound2t64", "libgbm1", "libsecret-1-0", "libxss1", "libxtst6", "xdg-utils"]
+entrypoint = "/opt/mios-agent-apps/antigravity-ide/Antigravity IDE/antigravity-ide"
+launch_flags = ["--ozone-platform=wayland"]
 
 [agent_cli.desktop_apps.apps.antigravity-ide.assets.amd64]
 filename = "Antigravity-IDE-2.10.0-linux-x64.tar.gz"
@@ -7744,6 +7746,8 @@ format = "deb"
 vendor = "https://docs.grok.com/grok-bot/deployment"
 status = "vendor-signed-repository-pinned"
 license = "Proprietary: authorized private local install only; redistribution not granted"
+entrypoint = "/usr/bin/grok-bot"
+launch_flags = ["--ozone-platform=wayland"]
 
 [agent_cli.desktop_apps.apps.grok-bot.assets.amd64]
 filename = "grok-bot_1.15.0_amd64.deb"
@@ -7796,6 +7800,8 @@ package = "github"
 license = "Proprietary: authorized private local install only; redistribution not granted"
 license_source = "https://github.com/github/app/blob/main/License.md"
 version = "1.8.0"
+entrypoint = "/usr/bin/github"
+launch_flags = []
 
 [agent_cli.desktop_apps.apps.copilot.assets.amd64]
 filename = "GitHub-Copilot-linux-x64.deb"
@@ -7819,6 +7825,9 @@ status = "vendor-checksum-pinned"
 version = "2.6.7"
 license = "MIT"
 license_source = "https://github.com/anomalyco/opencode"
+entrypoint = "/usr/bin/opencode"
+launch_flags = []
+
 [agent_cli.desktop_apps.apps.opencode.assets.amd64]
 filename = "opencode-desktop-linux-amd64.deb"
 url = "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-desktop-linux-amd64.deb"
@@ -7856,6 +7865,7 @@ version = "1.0.8"
 entrypoint = "/opt/mios-agent-apps/hermes/squashfs-root/AppRun"
 # Minimal package dependencies from publisher Linux instructions; no graphical DE.
 debian_dependencies = ["git", "ca-certificates", "libgtk-3-0t64", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0t64", "libdrm2", "libgbm1", "libasound2t64"]
+launch_flags = ["--ozone-platform=wayland"]
 
 [agent_cli.desktop_apps.apps.hermes.assets.amd64]
 filename = "HermesBundled-1.0.8-linux-x86_64.AppImage"

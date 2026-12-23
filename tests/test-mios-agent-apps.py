@@ -114,6 +114,18 @@ class AgentAppsTests(unittest.TestCase):
         self.assertNotIn("--no-sandbox", args)
         self.assertFalse(any("/run/user/1000/wayland-" in x for x in args))
 
+    def test_all_admitted_canary_entrypoints_and_native_flags(self):
+        entries = LAUNCH["catalog_entries"]()
+        self.assertEqual(set(entries), {"chatgpt", "claude", "antigravity-app", "antigravity-ide",
+            "grok-build", "grok-bot", "copilot", "opencode", "hermes"})
+        for app in ("copilot", "opencode"):
+            args = LAUNCH["launch_args"]("sha256:"+"0"*64, app,
+                pathlib.Path("/tmp/app"), pathlib.Path("/run/user/1000/wayland-0"),
+                pathlib.Path("/tmp/runtime"), pathlib.Path("/tmp/icons"), "Bibata-Modern-Classic", "24", True)
+            self.assertNotIn("--disable-gpu", args)
+            self.assertNotIn("--ozone-platform=wayland", args)
+            self.assertIn("--network=none", args)
+
     def test_nine_apps_admitted_two_quarantined(self):
         p = PLAN(CFG, "all", "amd64")
         self.assertEqual([x.split(":")[0] for x in p["blocked"]], ["vibe", "zcode"])
