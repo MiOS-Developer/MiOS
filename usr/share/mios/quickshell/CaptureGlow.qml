@@ -9,6 +9,7 @@ ShaderEffect {
     required property real rounding
     required property real glowWidth
     required property real bloomWidth
+    required property real shadowOpacity
     required property real phase
     required property var paletteStops
 
@@ -20,8 +21,9 @@ ShaderEffect {
     property real u_width: glowWidth
     property real u_radius: rounding
     property real u_phase: phase
+    property real u_shadowOpacity: shadowOpacity
     property vector4d u_color: paletteColor(paletteStops, phase)
-    fragmentShader: Qt.resolvedUrl("shaders/capture-glow.frag.qsb")
+    fragmentShader: Qt.resolvedUrl("shaders/capture-glow-soft.frag.qsb")
 
     // Same SSOT stop order as NanoKVM; close the loop without a colour discontinuity.
     function paletteColor(stops, turn) {

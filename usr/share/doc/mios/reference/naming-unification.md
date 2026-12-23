@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14639 keys.
+Registry total: 14640 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -184,7 +184,7 @@ Registry total: 14639 keys.
 | `remote` | 282 | `MIOS_REMOTE_` |
 | `windows` | 2206 | `MIOS_WINDOWS_` |
 | `containers` | 827 | `MIOS_CONTAINERS_` |
-| `nanokvm` | 54 | `MIOS_NANOKVM_` |
+| `nanokvm` | 55 | `MIOS_NANOKVM_` |
 | `guacamole` | 58 | `MIOS_GUACAMOLE_` |
 | `streaming` | 29 | `MIOS_STREAMING_` |
 | `flatpak` | 12 | `MIOS_FLATPAK_` |

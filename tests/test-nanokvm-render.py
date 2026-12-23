@@ -197,7 +197,7 @@ class RenderTests(unittest.TestCase):
         dock = self.merged["desktop"]["dock"]["capture"]["border_glow"]
         self.assertEqual(float(got["width_px"]), float(dock["width_px"]))
         self.assertEqual(got["period_ms"], int(dock["period_ms"]))
-        self.assertEqual(float(got["bloom_px"]), 3 * float(dock["width_px"]))
+        self.assertEqual(float(got["bloom_px"]), 6 * float(dock["width_px"]))
         self.assertTrue(got["enabled"])
 
     def test_negative_agent_glow_follows_the_theme(self):

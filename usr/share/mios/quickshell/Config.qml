@@ -569,7 +569,11 @@ QS.ShellRoot {
                 readonly property real bloomWidth: {
                     const requested = Number(MiOS.Glass.captureGlowSpec.bloom_px)
                     return isFinite(requested) && requested > 0
-                        ? Math.min(96, requested) : Math.min(96, 3 * glowWidth)
+                        ? Math.min(96, requested) : Math.min(96, 6 * glowWidth)
+                }
+                readonly property real shadowOpacity: {
+                    const requested = Number(MiOS.Glass.captureGlowSpec.shadow_alpha_pct)
+                    return isFinite(requested) ? Math.max(0, Math.min(35, requested)) / 100 : 0.28
                 }
                 // Output identity belongs to the variants model, independent of this window's visibility.
                 readonly property var monitor: Hyprland.monitorFor(outputScope.modelData)
@@ -623,6 +627,7 @@ QS.ShellRoot {
                         rounding: MiOS.Glass.rounding
                         glowWidth: captureGlow.glowWidth
                         bloomWidth: captureGlow.bloomWidth
+                        shadowOpacity: captureGlow.shadowOpacity
                         phase: captureGlow.phase / 360
                         paletteStops: captureGlow.glowPalette
                     }

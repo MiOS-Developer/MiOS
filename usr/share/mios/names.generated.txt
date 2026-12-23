@@ -4972,6 +4972,7 @@ nanokvm.ai_mode.layout.screenshot_quality  MIOS_NANOKVM_AI_MODE_LAYOUT_SCREENSHO
 nanokvm.ai_mode.agent_glow.enabled  MIOS_NANOKVM_AI_MODE_AGENT_GLOW_ENABLED
 nanokvm.ai_mode.agent_glow.palette  MIOS_NANOKVM_AI_MODE_AGENT_GLOW_PALETTE
 nanokvm.ai_mode.agent_glow.bloom_px  MIOS_NANOKVM_AI_MODE_AGENT_GLOW_BLOOM_PX
+nanokvm.ai_mode.agent_glow.shadow_alpha_pct  MIOS_NANOKVM_AI_MODE_AGENT_GLOW_SHADOW_ALPHA_PCT
 nanokvm.ai_mode.agent_glow.paused_alpha_pct  MIOS_NANOKVM_AI_MODE_AGENT_GLOW_PAUSED_ALPHA_PCT
 nanokvm.ai_mode.terminal.enabled  MIOS_NANOKVM_AI_MODE_TERMINAL_ENABLED
 nanokvm.ai_mode.terminal.nodes  MIOS_NANOKVM_AI_MODE_TERMINAL_NODES
