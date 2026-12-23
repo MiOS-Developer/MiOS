@@ -43,6 +43,17 @@ from `[ps5].kernel_image`, decompresses the `cyan_skillfish2` GPU firmware,
 replaces the base's PC kernel arguments with `[ps5].kargs`, adds the
 `/boot/efi` mount, regenerates the initramfs and ends with `bootc container lint`.
 
+The kernel provider must set `CONFIG_NETFILTER_XT_MATCH_NFACCT` and
+`CONFIG_NETFILTER_NETLINK_ACCT` to `m` or `y` and package both implementations.
+K3s kube-proxy uses the nfacct xtables match; the 7.3.3 provider that omitted
+it could not restore KUBE-FORWARD rules. MiOS rejects an incompatible provider
+rather than dropping accounting rules or changing the firewall. Rebuild the
+provider's bootc kernel config with `CONFIG_NETFILTER_XT_MATCH_NFACCT=m`,
+verify its resulting config and packaged modules, and select the verified
+kernel image through `[ps5].kernel_image` before a PS5 release build.
+The new kernel is activated only through a normal verified bootc deployment
+and reboot; do not copy an ABI-unverified module into an already running kernel.
+
 ## The USB stick
 
 On any Linux machine with podman (as root):

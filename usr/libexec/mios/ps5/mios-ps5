@@ -424,6 +424,7 @@ image_build() {
     [ -n "$kver" ] && [ -f "/usr/lib/modules/$kver/vmlinuz" ] || die "no vmlinuz from kernel-ps5-core"
     grep -qx 'CONFIG_BLK_DEV_NVME=y' "/usr/lib/modules/$kver/config" ||
         die "kernel $kver has NVMe as a module: stage-1 could not see the M.2 SSD"
+    kernel_require_cluster_netfilter "$kver"
     # ostree needs exactly one kernel; akmods leave unowned trees behind.
     for d in /usr/lib/modules/*; do
         [ "$(basename "$d")" = "$kver" ] || rm -rf "$d"
@@ -538,6 +539,23 @@ kernel_has_module() {
     local dir="${MIOS_PS5_MODULES:-/usr/lib/modules}/$1" m="${2//-/_}"
     find "$dir" \( -name "$m.ko*" -o -name "${m//_/-}.ko*" \) 2>/dev/null | grep -q . ||
         grep -qE "/(${m}|${m//_/-})\.ko\$" "$dir/modules.builtin" 2>/dev/null
+}
+
+# MiOS-PS5 participates in the same K3s mesh. kube-proxy's iptables
+# KUBE-FORWARD accounting rule requires both the match and its backing
+# nfnetlink accounting implementation; a kernel that omits the match
+# can fail the entire iptables-restore transaction. Reject the provider
+# artifact instead of dropping rules or weakening the cluster firewall.
+kernel_require_cluster_netfilter() {
+    local kver="$1" dir="${MIOS_PS5_MODULES:-/usr/lib/modules}/$1" pair opt module
+    for pair in NETFILTER_XT_MATCH_NFACCT:xt_nfacct NETFILTER_NETLINK_ACCT:nfnetlink_acct; do
+        opt="${pair%%:*}"
+        module="${pair#*:}"
+        grep -Eq "^CONFIG_${opt}=[my]$" "$dir/config" ||
+            die "kernel $kver lacks CONFIG_${opt}; rebuild [ps5].kernel_image with K3s netfilter support"
+        kernel_has_module "$kver" "$module" ||
+            die "kernel $kver config enables $module but its module is not packaged"
+    done
 }
 
 # Units of the stock-loader boot. Adapted from psboot-dev/images PR #18
