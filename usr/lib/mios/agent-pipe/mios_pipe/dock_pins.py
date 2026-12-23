@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from mios_pipe import shared_login
 
 PATH = "/portal/dock-pins"
+CATALOG_PATH = "/portal/dock-catalog"
 MAX_PINS = 64
 MAX_ID = 128
 MAX_BYTES = 8385        # as in the table
@@ -164,3 +165,10 @@ async def save_dock_pins(request: Request) -> JSONResponse:
             raise ValueError("invalid request")
         return await put(shared_login.ask, uid, name, asked["revision"], asked["pins"])
     return await _answer(request, save)
+
+
+@router.get(CATALOG_PATH)
+async def dock_catalog(request: Request) -> JSONResponse:
+    """Read-only catalog with the exact same kernel/account gate as pins."""
+    from mios_pipe import dock_catalog as catalog
+    return await _answer(request, lambda uid, name: catalog.get(shared_login.ask, uid, name))

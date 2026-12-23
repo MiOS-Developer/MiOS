@@ -441,6 +441,7 @@ FocusScope {
                     width: ex.theme.appIcon
                     height: width
                     source: QS.Quickshell.iconPath(tile.modelData.icon, true)
+                    opacity: tile.modelData.meshService && tile.modelData.meshState !== "online" ? 0.45 : 1
                     fillMode: Image.PreserveAspectFit
                 }
                 Text {

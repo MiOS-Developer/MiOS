@@ -42,7 +42,17 @@ GlassSurface {
                 ? servicesView.portal.stats.services : [])
         const wanted = String(servicesView.filterState || "").toLowerCase()
         const out = []
+        const mesh = DockLamp.serviceCatalog
+        for (const svc of mesh) {
+            const state = svc.state
+            if (!wanted || wanted === state) out.push({
+                id: svc.id, name: svc.name, unit: "Cluster", state: state,
+                health: state === "online" ? "reachable" : state === "offline" ? "unhealthy" : "unknown",
+                summary: state, meshService: true, entry: DockLamp.serviceEntry(svc)
+            })
+        }
         for (let i = 0; i < raw.length; i++) {
+            if (mesh.some(s => s.local_port > 0 && s.local_port === Number(raw[i].port))) continue
             const row = normalizeService(raw[i], i)
             if (!wanted || row.state === wanted || row.health === wanted) out.push(row)
         }
@@ -52,7 +62,7 @@ GlassSurface {
     function statusColor(state, health) {
         if (health === "unhealthy" || state === "failed" || state === "error") return servicesView.theme.error
         if (health === "degraded" || state === "activating" || state === "reloading") return servicesView.theme.warning
-        if (health === "healthy" || state === "active" || state === "running") return servicesView.theme.success
+        if (health === "healthy" || health === "reachable" || state === "active" || state === "running") return servicesView.theme.success
         return servicesView.theme.muted
     }
 
@@ -81,9 +91,8 @@ GlassSurface {
             }
 
             Text {
-                text: servicesView.portal && servicesView.portal.authed
-                    ? (servicesView.serviceRows.length + " native")
-                    : "Sign in"
+                text: DockLamp.catalogReady ? (DockLamp.serviceCatalog.filter(s => s.state === "online").length + " cluster reachable")
+                    : servicesView.portal && servicesView.portal.authed ? (servicesView.serviceRows.length + " native") : "Sign in"
                 textFormat: Text.PlainText
                 color: servicesView.portal && servicesView.portal.lastError
                     ? servicesView.theme.error
@@ -171,6 +180,7 @@ GlassSurface {
                     hoverEnabled: true
                     onClicked: {
                         if (!rowCard.modelData.id) return
+                        if (rowCard.modelData.meshService) { DockLamp.openService(rowCard.modelData.entry); return }
                         servicesView.restartRequested(rowCard.modelData.id)
                         if (servicesView.portal && servicesView.portal.restartService) {
                             servicesView.portal.restartService(rowCard.modelData.id)

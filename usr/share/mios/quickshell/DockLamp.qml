@@ -223,6 +223,96 @@ Singleton {
         xhr.send(sent ? JSON.stringify({ revision: lamp.pinsRevision, pins: sent }) : undefined)
     }
 
+    // The account-gated mesh service catalog shares the pins' native loopback
+    // identity gate. It is one singleton poll for all outputs, never a launch.
+    property var serviceCatalog: []
+    property bool catalogReady: false
+    property var catalogRequest: null
+    property Timer catalogTimer: Timer {
+        interval: Math.max(1000, DockConfig.pinsSyncMs)
+        running: DockConfig.loaded && DockConfig.pinsSyncMs > 0 && DockConfig.serviceUrl !== ""
+        triggeredOnStart: true
+        repeat: true
+        onTriggered: lamp.refreshCatalog()
+    }
+    function catalogUnknown() {
+        // On an interrupted poll, a remembered service is not still online.
+        const next = lamp.serviceCatalog.map(s => Object.assign({}, s, { state: "unknown", href: "" }))
+        if (JSON.stringify(next) !== JSON.stringify(lamp.serviceCatalog)) lamp.serviceCatalog = next
+    }
+    function refreshCatalog() {
+        if (lamp.catalogRequest) {
+            if (Date.now() - lamp.catalogRequest.began < 10000) return
+            const late = lamp.catalogRequest.xhr
+            lamp.catalogRequest = null
+            late.abort()
+            lamp.catalogUnknown()
+        }
+        if (!DockConfig.serviceUrl) return
+        const xhr = new XMLHttpRequest()
+        const mine = { xhr: xhr, began: Date.now() }
+        lamp.catalogRequest = mine
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== XMLHttpRequest.DONE || lamp.catalogRequest !== mine) return
+            lamp.catalogRequest = null
+            if (xhr.status === 403 || xhr.status === 401 || xhr.status === 404) {
+                lamp.serviceCatalog = []
+                lamp.catalogReady = false
+                return
+            }
+            if (xhr.status !== 200) { lamp.catalogUnknown(); return }
+            try {
+                const answer = JSON.parse(xhr.responseText)
+                if (!Array.isArray(answer.services)) { lamp.catalogUnknown(); return }
+                const rows = [], seen = new Set()
+                for (const s of answer.services) {
+                    if (!s || !/^mios-svc-[a-z0-9-]+$/.test(s.id || "") || seen.has(s.id)) continue
+                    const state = ["online", "offline", "unknown"].includes(s.state) ? s.state : "unknown"
+                    const href = state === "online" && lamp.serviceHrefValid(s.href, s.service) ? s.href : ""
+                    rows.push({ id: s.id, service: String(s.service || ""), name: String(s.name || s.id),
+                        icon: String(s.icon || "applications-internet"), state: href ? "online" : (state === "online" ? "unknown" : state),
+                        href: href, local_port: Number(s.local_port) || 0 })
+                    seen.add(s.id)
+                }
+                // No model churn on identical polls. A revoked service is absent
+                // from the fresh authorized response, even if once pinned.
+                if (JSON.stringify(rows) !== JSON.stringify(lamp.serviceCatalog)) lamp.serviceCatalog = rows
+                lamp.catalogReady = true
+            } catch (e) { lamp.catalogUnknown() }
+        }
+        xhr.open("GET", DockConfig.serviceUrl + "/portal/dock-catalog")
+        xhr.setRequestHeader("Accept", "application/json")
+        xhr.send()
+    }
+    function serviceHrefValid(value, service) {
+        // Never accept a URI from a process command, file, or arbitrary host.
+        return typeof value === "string" && typeof service === "string" && /^[a-z0-9-]+$/.test(service)
+            && value.startsWith("https://" + service + ".") && /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net\/[^\s?#\\]*$/i.test(value)
+    }
+    function serviceEntry(row) {
+        return { id: row.id + ".desktop", name: row.name, genericName: "Cluster service",
+            icon: row.icon, keywords: [row.service, "cluster", "service"], noDisplay: false,
+            meshService: true, meshState: row.state, startupClass: "", appId: "" }
+    }
+    function meshApplications(local, pinned) {
+        const available = []
+        const known = new Set(lamp.serviceCatalog.map(s => s.id.toLowerCase()))
+        for (const e of local) if (!known.has(lamp.canonAppId(e).toLowerCase())) available.push(e)
+        for (const row of lamp.serviceCatalog) {
+            if (row.state === "online" || lamp.isPinned(row.id, pinned))
+                available.push(lamp.serviceEntry(row))
+        }
+        return available
+    }
+    function openService(entry) {
+        if (!entry || !entry.meshService) return false
+        const current = lamp.serviceCatalog.find(row => row.id === lamp.canonAppId(entry))
+        // A stale entry held by a menu cannot launch when the account loses
+        // entitlement or the service no longer answers.
+        if (!current || current.state !== "online" || !lamp.serviceHrefValid(current.href, current.service)) return false
+        return Qt.openUrlExternally(current.href)
+    }
+
     function pinApp(entryOrId, defaultPinned) {
         const c = canonAppId(entryOrId)
         if (!c) return false
