@@ -22,6 +22,26 @@ exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install
 
 
 class GrokNativeTests(unittest.TestCase):
+    def test_reconcile_native_releases_on_reused_core(self):
+        namespace = dict(os=os)
+        exec(compile(ast.Module([FUNCTIONS["_ensure_native_agent_releases"]], []), "reconcile", "exec"), namespace)
+        config = {"tools": [{"name": "codex", "kind": "npm"},
+                            {"name": "zcode", "kind": "native"},
+                            {"name": "vibe", "kind": "python"},
+                            {"name": "grok", "kind": "native"},
+                            {"name": "cursor-agent", "kind": "native"}],
+                  "native_assets": {"grok": {}, "cursor-agent": {}}}
+        from unittest.mock import Mock
+        install, wrappers = Mock(), Mock()
+        namespace.update(_install_release_cli=install, _project_agent_wrappers=wrappers)
+        with patch.object(os, "geteuid", return_value=0):
+            namespace["_ensure_native_agent_releases"](config)
+        self.assertEqual([call.args[1] for call in install.call_args_list], ["grok", "cursor-agent"])
+        self.assertEqual([row["name"] for row in wrappers.call_args.args[0]["tools"]], ["grok", "cursor-agent"])
+        shell = (ROOT / "usr/libexec/mios/mios-dev-agents").read_text()
+        self.assertIn("--agent-cli --install\nelse", shell)
+        self.assertIn("--agent-cli --ensure-native-releases", shell)
+
     def test_catalog(self):
         cfg = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
         rows = {row["name"]: row for row in cfg["agent_cli"]["tools"]}
