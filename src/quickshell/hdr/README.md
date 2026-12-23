@@ -76,6 +76,12 @@ verify linear source-over and actual luminance separately.
 
 - `tests/test-qs-hdr-alpha-probe.py`: protocol admission and controlled
   rectangle/alpha-level negative controls.
+- `tests/fixtures/qs-hdr/stock-sdr-fallback.cpp`: native stock/unpatched
+  Qt offscreen candidate test. Generate the same official Wayland C
+  protocol client headers and code used by the optional bridge build,
+  link against exact Qt6 Quick/Gui/WaylandClient and wayland-client, and
+  run with QT_QPA_PLATFORM=offscreen. It confirms a real ineligible
+  QWindow remains unchanged and receives no HDR request.
 - `tests/fixtures/qs-hdr/surface-admission.cpp`: native state/generation
   and premultiplication regression; compile-only test until an admitted
   native trusted execution window.

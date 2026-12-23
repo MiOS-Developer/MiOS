@@ -24,6 +24,7 @@ public:
     ~QuickshellWindowCandidate() override {
         mPoll.stop();
         mDeadline.stop();
+        QObject::disconnect(mRenderConnection);
         if (mWindow) { mWindow->removeEventFilter(this); QObject::disconnect(mWindow,nullptr,this,nullptr); }
         mObserver.reset();
     }
@@ -62,13 +63,18 @@ public:
         const Token token=mBridge.token();
         // Capture one RHI observation while the actual render-thread swapchain
         // exists, then return the immutable result to the GUI thread.
-        connect(window,&QQuickWindow::afterRendering,this,[this,window,token] {
+        QPointer<QuickshellWindowCandidate> guiGuard(this);
+        // Render-thread callback belongs to the rendering window, not the
+        // potentially reloaded/destroyed candidate. Dereference its weak
+        // pointer only inside the queued GUI-thread callback.
+        mRenderConnection=connect(window,&QQuickWindow::afterRendering,window,[window,token,guiGuard] {
             auto rhi=QtNativeSurfaceBridge::inspectRhi(window,token);
-            QMetaObject::invokeMethod(this,[this,rhi] {
-                if (mFinished || !(rhi.token==mBridge.token())) return;
-                mRhi=rhi;
-                mSawRhi=true;
-                tryObserver();
+            QMetaObject::invokeMethod(window,[guiGuard,rhi] {
+                auto* self=guiGuard.data();
+                if (!self || self->mFinished || !(rhi.token==self->mBridge.token())) return;
+                self->mRhi=rhi;
+                self->mSawRhi=true;
+                self->tryObserver();
             },Qt::QueuedConnection);
         },Qt::DirectConnection);
         connect(window,&QWindow::screenChanged,this,[this]{notify(false);});
@@ -140,6 +146,7 @@ private:
     RhiObservation mRhi;
     Ready mNotify;
     QTimer mPoll,mDeadline;
+    QMetaObject::Connection mRenderConnection;
     std::unique_ptr<WaylandSurfaceObserver> mObserver;
     bool mFinished=false,mSawRhi=false,mActive=false;
 };
