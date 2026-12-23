@@ -348,7 +348,9 @@ pub fn run(action: AgentAppsCommand) -> Result<(), String> {
             let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
                 .map_err(|e| e.to_string())?;
             let metadata = broker::dock_metadata(&storage_config, &image_id)?;
-            dock_projection(&cfg, &image_id, std::env::consts::ARCH, &metadata)?
+            let mut catalog = dock_projection(&cfg, &image_id, std::env::consts::ARCH, &metadata)?;
+            broker::preserve_verified_icons(&mut catalog);
+            catalog
         }
         AgentAppsCommand::Canary {
             root,

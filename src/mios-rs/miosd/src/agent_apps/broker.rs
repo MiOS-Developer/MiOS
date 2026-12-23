@@ -2,11 +2,15 @@
 // AI-doc: usr/share/doc/mios/guides/agent-apps.md
 use super::{broker_plan, field, string};
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
 use std::env;
 use std::ffi::CString;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{symlink, DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{
+    symlink, DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -361,6 +365,145 @@ pub(super) fn dock_metadata(storage: &Path, image: &str) -> Result<Json, String>
     image_metadata(&runtime, &storage, image)
 }
 
+// The normal launcher remains blocked.  Preserve a previously generated
+// local icon receipt only after bounded structural and content verification.
+fn private_read(path: &Path, max: usize) -> Result<Vec<u8>, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(err)?;
+    let st = file.metadata().map_err(err)?;
+    if !st.is_file() || st.uid() != OWNER || st.mode() & 0o077 != 0 || st.len() > max as u64 {
+        return Err("invalid private icon receipt file".into());
+    }
+    let mut raw = Vec::new();
+    file.take((max + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(err)?;
+    if raw.len() > max {
+        return Err("oversized icon receipt".into());
+    }
+    Ok(raw)
+}
+fn png_crc(raw: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in raw {
+        crc ^= *byte as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb88320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+fn png_dimensions(raw: &[u8]) -> Option<(u32, u32)> {
+    if raw.len() < 45 || raw.len() > 256 * 1024 || &raw[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut offset = 8usize;
+    let mut dim = None;
+    let mut image_data = false;
+    while offset.checked_add(12)? <= raw.len() {
+        let n = u32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?) as usize;
+        let end = offset.checked_add(12)?.checked_add(n)?;
+        if end > raw.len() {
+            return None;
+        }
+        let expected_crc = u32::from_be_bytes(raw.get(end - 4..end)?.try_into().ok()?);
+        if png_crc(raw.get(offset + 4..end - 4)?) != expected_crc {
+            return None;
+        }
+        let kind = raw.get(offset + 4..offset + 8)?;
+        let bytes = raw.get(offset + 8..offset + 8 + n)?;
+        match kind {
+            b"IHDR" if offset == 8 && n == 13 => {
+                let w = u32::from_be_bytes(bytes[..4].try_into().ok()?);
+                let h = u32::from_be_bytes(bytes[4..8].try_into().ok()?);
+                if !(1..=256).contains(&w)
+                    || !(1..=256).contains(&h)
+                    || bytes[8..] != [8, 6, 0, 0, 0]
+                {
+                    return None;
+                }
+                dim = Some((w, h));
+            }
+            b"IDAT" if dim.is_some() && n > 0 => image_data = true,
+            b"IEND" if image_data && n == 0 && end == raw.len() => return dim,
+            _ => return None,
+        }
+        offset = end;
+    }
+    None
+}
+pub(super) fn preserve_verified_icons(catalog: &mut Json) {
+    // Missing or stale receipts never prevent the ordinary generic fallback.
+    let runtime = Path::new("/run/user/1000");
+    if owner() != OWNER || private_directory(runtime).ok().as_deref() != Some(runtime) {
+        return;
+    }
+    let icons = runtime.join("mios-agent-apps-icons");
+    if private_directory(&icons).ok().as_deref() != Some(icons.as_path()) {
+        return;
+    }
+    let Ok(raw) = private_read(&runtime.join("mios-agent-apps-catalog.json"), 128 * 1024) else {
+        return;
+    };
+    let Ok(old) = serde_json::from_slice::<Json>(&raw) else {
+        return;
+    };
+    if old["schema_version"] != 1
+        || old["image_id"] != catalog["image_id"]
+        || old["image_digest"] != catalog["image_digest"]
+    {
+        return;
+    }
+    let Some(rows) = old["apps"].as_array() else {
+        return;
+    };
+    let Some(new) = catalog["apps"].as_array_mut() else {
+        return;
+    };
+    for row in new {
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        let mut matches = rows
+            .iter()
+            .filter(|a| a["id"] == id && a["desktop_id"] == row["desktop_id"]);
+        let Some(previous) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            continue;
+        }
+        let asset = &previous["icon_asset"];
+        let Some(sha) = asset["sha256"].as_str().filter(|x| super::lower_hex(x, 64)) else {
+            continue;
+        };
+        let name = format!("{id}-{sha}.png");
+        if asset["file"].as_str() != Some(name.as_str()) {
+            continue;
+        }
+        let Ok(payload) = private_read(&icons.join(&name), 256 * 1024) else {
+            continue;
+        };
+        if format!("{:x}", Sha256::digest(&payload)) != sha {
+            continue;
+        }
+        let Some((w, h)) = png_dimensions(&payload) else {
+            continue;
+        };
+        if asset["width"].as_u64() != Some(w as u64) || asset["height"].as_u64() != Some(h as u64) {
+            continue;
+        }
+        row["icon_asset"] = serde_json::json!({"file":name,"sha256":sha,"width":w,"height":h});
+    }
+}
+
 pub(super) fn canary(
     cfg: &Value,
     root: &str,
@@ -604,6 +747,28 @@ pub(super) fn canary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn projected_png_requires_bounds_crc_and_only_raster_chunks() {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let crc = png_crc(&out[start..]);
+            out.extend_from_slice(&crc.to_be_bytes());
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut png, b"IHDR", &[0, 0, 1, 0, 0, 0, 1, 0, 8, 6, 0, 0, 0]);
+        chunk(&mut png, b"IDAT", &[1, 2, 3]);
+        chunk(&mut png, b"IEND", &[]);
+        assert_eq!(png_dimensions(&png), Some((256, 256)));
+        let mut broken = png.clone();
+        broken[16] = 255;
+        assert!(png_dimensions(&broken).is_none());
+        png.push(0);
+        assert!(png_dimensions(&png).is_none());
+    }
+
     #[test]
     fn one_syscall_only() {
         let base = serde_json::json!({"defaultAction":"SCMP_ACT_ERRNO","syscalls":[
