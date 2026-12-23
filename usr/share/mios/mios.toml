@@ -15685,8 +15685,9 @@ remote = "same"                             # every output, local or remote/mobi
 patches = ["usr/share/mios/hyprland/patches/hyprland-screenshare-no-monitor.patch",
            "usr/share/mios/hyprland/patches/hyprland-surface-decorations.patch",
            "usr/share/mios/hyprland/patches/hyprland-touch-routing.patch",
-           "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch"]
-release_tag = "mios6"
+           "usr/share/mios/hyprland/patches/hyprland-focus-dwell.patch",
+           "usr/share/mios/hyprland/patches/hyprland-sdr-white-level.patch"]
+release_tag = "mios7"
 
 # ABI held to the deployed Hyprland release; upgrade this pair together.
 [desktop.hyprland.hyprglass]
@@ -29028,6 +29029,7 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-hyprland-sdr-white-level.py",
     "tests/test-hyprland-focus-dwell.py",
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
