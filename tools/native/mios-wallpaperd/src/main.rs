@@ -877,10 +877,19 @@ mod shared_wallpaper_tests {
     #[test]
     fn hdr_exposure_is_linux_only_and_validated() {
         let mut doc = fixture();
-        doc["theme"]["wallpaper"]["hdr_exposure"] = toml::Value::Float(2.0);
+        // toml IndexMut panics when the key is absent. hdr_exposure is optional
+        // in the live SSOT, so the shared fixture omits it and this test inserts
+        // through the table instead of assigning with doc[...]["hdr_exposure"].
+        doc["theme"]["wallpaper"]
+            .as_table_mut()
+            .expect("[theme.wallpaper] table")
+            .insert("hdr_exposure".into(), toml::Value::Float(2.0));
         assert!(wallpaper_url(&doc, false).unwrap().contains("hdrExposure=2"));
         assert!(!wallpaper_url(&doc, true).unwrap().contains("hdrExposure"));
-        doc["theme"]["wallpaper"]["hdr_exposure"] = toml::Value::Float(4.01);
+        doc["theme"]["wallpaper"]
+            .as_table_mut()
+            .expect("[theme.wallpaper] table")
+            .insert("hdr_exposure".into(), toml::Value::Float(4.01));
         assert!(wallpaper_url(&doc, false).unwrap_err().contains("hdr_exposure"));
     }
     #[test]
