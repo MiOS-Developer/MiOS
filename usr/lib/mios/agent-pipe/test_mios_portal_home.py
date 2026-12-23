@@ -110,6 +110,11 @@ class TestPortalHome(unittest.TestCase):
         self.assertEqual(ssot["ports"]["tailnet_https"], 443)
         self.assertIn("members", ssot["port_categories"]["webui"])
         self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])
+        self.assertEqual(ssot["cluster"]["workloads"]["open-webui"]["tailscale_service"], "open-webui")
+        self.assertEqual(ssot["cluster"]["workloads"]["portal"]["port_key"], "portal_tailnet")
+        self.assertIn("cockpit", ssot["cluster"]["per_blade"])
+        self.assertEqual(ssot["services"]["items"]["open-webui"]["routes"], ["open_webui"])
+        self.assertTrue(ssot["serve"]["routes"]["open_webui"]["require_auth"])
 
     def test_browser_ssh_uses_the_native_port_not_the_mesh_session_policy(self):
         merged = _vendor()

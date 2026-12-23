@@ -110,6 +110,8 @@ export interface Ssot {
   port_categories: Record<string, { members: string[]; doc: string }>;
   serve: { enabled: boolean; routes: Record<string, Route> };
   services: { enabled: boolean; items: Record<string, { enabled: boolean; routes: string[] }> };
+  /** Canonical cluster catalog: [k3s.workloads] plus [k3s.per_blade] names that front [tailscale.services]. */
+  cluster?: { workloads: Record<string, { tailscale_service: string; port_key: string; class: string }>; per_blade: Record<string, string> };
   urls: Record<string, string>;
   units: Record<string, string>;
   peers: Peer[];

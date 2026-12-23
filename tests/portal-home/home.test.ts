@@ -266,6 +266,22 @@ test("apps: serve routes and [urls] merged on the port key, grouped by [ports.ca
 });
 
 
+test("a shared cluster service stays up from its catalog address when this machine's loopback is down", () => {
+  const f = facts();
+  f.ssot.cluster = { workloads: { "open-webui": { tailscale_service: "open-webui", port_key: "open_webui", class: "K" } }, per_blade: { cockpit: "the console of the Blade it runs on" } };
+  f.probes.apps.open_webui = { ok: false, ms: 1 };
+  f.probes.services = { "open-webui": { ok: true, ms: 4 } };
+  const owui = appGroups(f).flatMap((g) => g.tiles).find((t) => t.id === "open_webui")!;
+  assert.equal(owui.primary.via, "service");
+  assert.equal(owui.primary.href, "https://open-webui.tail1234.ts.net/");
+  assert.equal(owui.requireAuth, true);
+  assert.equal(owui.tone, "ok", "the shared name answered");
+  assert.equal(owui.ms, 4);
+  f.probes.services = { "open-webui": { ok: false, ms: 4 } };
+  const down = appGroups(f).flatMap((g) => g.tiles).find((t) => t.id === "open_webui")!;
+  assert.notEqual(down.primary.via, "service", "nobody serves the shared name: this machine's own route");
+});
+
 test("the chat pane opens Open WebUI at its own address, never through the Portal proxy it cannot start under", () => {
   const f = facts();
   assert.equal(buildView(f).chat, "https://open-webui.tail1234.ts.net/", "its shared address wins");

@@ -782,6 +782,19 @@ function pageOf(nav           , portKey        )         {
   return owner ? owner.id : "apps";
 }
 
+function sharedServiceLabel(ssot               , routeId        )         {
+  if (!routeId) return "";
+  const items = ssot.services.items || {};
+  const catalog = ssot.cluster;
+  const placed = new Set        ();
+  if (catalog) {
+    for (const w of Object.values(catalog.workloads || {})) if (w.tailscale_service) placed.add(w.tailscale_service);
+    for (const name of Object.keys(catalog.per_blade || {})) placed.add(name);
+  }
+  const names = Object.keys(items).filter((label) => (items[label].routes || []).includes(routeId));
+  return names.find((label) => placed.has(label)) || names[0] || "";
+}
+
 function appOff(f       , port        , ok                , unit                )         {
   if (ok !== false) return "";
   if (unit && unit.reason) return unit.reason;
@@ -825,6 +838,11 @@ function appGroups(f       )             {
     const probe = f.probes.apps[s.portKey];
     const unit = unitRow(f, s.portKey) || (s.routeId ? unitRow(f, s.routeId) : null) || (s.urlKey ? unitRow(f, s.urlKey) : null);
     const labels = ssot.home.labels;
+    const shared = links[0] && links[0].via === "service"
+      ? (sharedServiceLabel(ssot, s.routeId) || (/^https:\/\/([a-z0-9-]+)\./.exec(links[0].href) || [])[1] || "")
+      : "";
+    const sharedProbe = shared && f.probes.services ? f.probes.services[shared] : undefined;
+    const live = sharedProbe || probe;
     tiles.push({
       id: s.portKey,
       label: labels[s.portKey] || labels[s.routeId] || labels[s.urlKey] || titleCase(s.routeId || s.urlKey || s.portKey),
@@ -833,11 +851,11 @@ function appGroups(f       )             {
       primary: links[0],
       alternates: links.slice(1),
       requireAuth: Boolean(s.routeId && ssot.serve.routes[s.routeId] && ssot.serve.routes[s.routeId].require_auth),
-      tone: probe ? (probe.ok ? "ok" : "bad") : "muted",
-      ms: probe ? probe.ms : null,
+      tone: live ? (live.ok ? "ok" : "bad") : "muted",
+      ms: live ? live.ms : null,
       unit,
       page: pageOf(ssot.home.nav, s.portKey),
-      off: appOff(f, ssot.ports[s.portKey], probe ? probe.ok : null, unit),
+      off: appOff(f, ssot.ports[s.portKey], live ? live.ok : null, sharedProbe && sharedProbe.ok ? null : unit),
     });
   }
   const order = Object.keys(ssot.port_categories).concat(["other"]);
