@@ -104,6 +104,11 @@ class AgentAppsTests(unittest.TestCase):
         self.assertIn("XCURSOR_SIZE=24", args)
         self.assertIn("--network=none", args)
         self.assertIn("--read-only", args)
+        self.assertIn("--userns=host", args)
+        self.assertNotIn("--userns=keep-id", args)
+        for destination in ("/home/app", "/run/user/1000"):
+            self.assertIn(f"type=tmpfs,destination={destination},tmpfs-mode=0700,tmpfs-size=128M,U=true,notmpcopyup", args)
+        self.assertFalse(any(x.startswith("/tmp/app:") or x.startswith("/tmp/runtime:") for x in args))
         self.assertIn("--cap-drop=all", args)
         self.assertIn("--security-opt=no-new-privileges", args)
         self.assertNotIn("--no-sandbox", args)

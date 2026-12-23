@@ -127,10 +127,17 @@ def launch_args(image, app, state, nested, runtime_state, cursor_state, cursor_t
     if any("," in str(x) or ":" in str(x) for x in (state, runtime_state, cursor_state)):
         raise ValueError("invalid bind path")
     argv = ["podman", "--remote=false", "run", "--rm", "--pull=never", "--init",
-            "--userns=keep-id", "--user=1000:1000", "--cap-drop=all",
+            "--userns=host" if canary else "--userns=keep-id", "--user=1000:1000", "--cap-drop=all",
             "--security-opt=no-new-privileges",
             "--network=none" if canary else "--network=slirp4netns:allow_host_loopback=false",
-            "--memory=1g", "--cpus=1", "--volume", f"{runtime_state}:/run/user/1000:rw,Z"]
+            "--memory=1g", "--cpus=1"]
+    if canary:
+        # Podman rootless default UID map reuses existing image ownership.
+        # U=true sets ownership on fresh tmpfs, never recursively chowns image.
+        for dest in ("/home/app", "/run/user/1000"):
+            argv += ["--mount", f"type=tmpfs,destination={dest},tmpfs-mode=0700,tmpfs-size=128M,U=true,notmpcopyup"]
+    else:
+        argv += ["--volume", f"{runtime_state}:/run/user/1000:rw,Z", "--volume", f"{state}:/home/app:rw,Z"]
     if canary_seccomp:
         if not canary:
             raise ValueError("seccomp derivative is for disposable canary only")
@@ -148,7 +155,7 @@ def launch_args(image, app, state, nested, runtime_state, cursor_state, cursor_t
     if canary:
         argv += ["--name", f"mios-agent-apps-canary-{app}", "--read-only",
                  "--env", "WAYLAND_DEBUG=1", "--env", "ELECTRON_ENABLE_LOGGING=1"]
-    argv += ["--volume", f"{state}:/home/app:rw,Z", "--volume", f"{cursor_state}:/run/mios-cursors:ro,Z",
+    argv += ["--volume", f"{cursor_state}:/run/mios-cursors:ro,Z",
              "--env", f"XCURSOR_THEME={cursor_theme}", "--env", f"XCURSOR_SIZE={cursor_size}",
              "--env", "XCURSOR_PATH=/run/mios-cursors"]
     return argv + ["--preserve-fds=1", "--env", "WAYLAND_SOCKET=3",
@@ -217,6 +224,9 @@ def main():
         env = {k: v for k, v in os.environ.items() if k in
                {"HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "XDG_RUNTIME_DIR"}}
         env["CONTAINERS_STORAGE_CONF"] = str(storage)
+        rootless = subprocess.check_output(["podman", "--remote=false", "info", "--format", "{{.Host.Security.Rootless}}"], env=env, text=True).strip()
+        if rootless != "true":
+            raise ValueError("actual podman store is not rootless")
         # This is a newly created owner-private directory, not the host
         # operator's session runtime or home. Bind only these disposable paths.
         with tempfile.TemporaryDirectory(prefix="mios-agent-apps-", dir=runtime) as temp:
@@ -224,6 +234,15 @@ def main():
             runtime_state = private_dir(temp / "runtime")
             cursor_state = temp / "icons"
             cursor_hashes = stage_cursor_theme(cursor_source, cursor_state, theme)
+            if args.canary:
+                # Outer temp remains 0700; only nonsecret cursor dirs within
+                # this read-only bind are traversable by the subordinate UID.
+                for d in (cursor_state, cursor_state / theme, cursor_state / theme / "cursors"):
+                    d.chmod(0o755)
+                for d in (cursor_state / theme, cursor_state / theme / "cursors"):
+                    for asset in d.iterdir():
+                        if not asset.is_symlink() and asset.is_file():
+                            asset.chmod(0o644)
             print(f"MiOS cursor projection {theme} logical-size={size} left_ptr_sha256={cursor_hashes['left_ptr']}", flush=True)
             state = (private_dir(temp / "home") if args.canary else
                      private_dir(Path.home().resolve() / ".local/share/mios/agent-apps" / args.app))
