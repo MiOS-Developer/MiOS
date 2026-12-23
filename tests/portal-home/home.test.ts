@@ -835,6 +835,14 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
 });
 
 
+test("native launcher glass keeps html and body transparent, including reduced motion", () => {
+  const css = homeCss(760, undefined, STYLE);
+  assert.match(css, /:root\[data-mios-native-backdrop="true"\],:root\[data-mios-native-backdrop="true"\] body\{background:transparent;background-image:none\}/);
+  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\s*:root\[data-mios-native-backdrop="true"\],:root\[data-mios-native-backdrop="true"\] body\{background:transparent;background-image:none\}/);
+  assert.doesNotMatch(css, /prefers-reduced-motion:reduce\)\{\s*:root\[data-mios-native-backdrop="true"\] body\{background:var\(--mh-backdrop\)\}/);
+  assert.match(css, /prefers-reduced-transparency:reduce/);
+});
+
 test("the stylesheet uses only the [colors] tokens: no colour literals", () => {
   const css = homeCss(760);
   assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(css), "hex colour");

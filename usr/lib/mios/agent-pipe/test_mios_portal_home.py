@@ -489,7 +489,8 @@ class TestPortalHome(unittest.TestCase):
         self.assertNotIn("allow-same-origin", csp)
         css = self._css(portal_home.glass_tokens(_vendor()))
         self.assertIn("--mios-native-backdrop-contract:1", css)
-        self.assertIn(':root[data-mios-native-backdrop="true"] body{background:transparent}', css)
+        self.assertIn(':root[data-mios-native-backdrop="true"] body{background:transparent', css)
+        self.assertNotIn('data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}', css)
         self.assertIn("prefers-reduced-transparency:reduce", css)
         self.assertIn("prefers-reduced-motion:reduce", css)
 
