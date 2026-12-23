@@ -40,16 +40,30 @@ HDR surface. Use `ProxyWindowBase::deleteWindow()` ownership/disown
 path for a fresh ordinary SDR fallback. Do not touch existing windows
 while proving isolated candidates.
 
-A native Wayland observer in the Quickshell Wayland module should use
-existing `wl_proto` generation and the same Qt Wayland client connection
-for `wp_presentation` and `wp_color_management_surface_feedback_v1`. Do
-not use `get_surface` (Qt owns that object, duplicate creation is a
-protocol error). Observe the preferred output description and its
-reference/max/min values; correlate a presented next commit after Qt's
-assignment epoch and actual alpha-bearing FP16 RHI receipt. Discard
-stale/failed/discarded feedback and invalidate on output, mode, resize,
-surface reset, scenegraph/context errors and reload. A bare HDR flag,
-requested QSurfaceFormat, or advertised capability is not admission.
+The source-native observer is `wayland-surface-observer.hpp`, using Qt's
+registry extension with generated official client headers. It requests
+preferred-description information and the next presentation feedback on
+the same existing Qt wl_surface; it never duplicates Qt's color-managed
+surface object. It checks matching actual output, native epoch, ready
+reference/target metadata and completion; discarded/foreign/stale/
+changed feedback or timeout invalidate. `quickshell-window-candidate.hpp`
+combines this observer with the actual QRhi render-thread evidence,
+selected-output probe, bounded async fallback and invalidation on
+scenegraph/output/visibility/size/epoch changes.
+
+`quickshell-dacfa9d-native-hdr.patch` is the concrete upstream proxy,
+window-interface and optional CMake patch against the verified installed
+revision. Its `MIOS_NATIVE_HDR_BRIDGE` build option is deliberately OFF.
+The native feature must be built with the verified Qt receipt patch and
+adapter headers, and tested in isolated packages first. With the native
+feature off or no QML authoring opt-in, existing behavior is SDR.
+It exposes a read-only `hdrLinearActive` and requires both structured
+`surfaceFormat.nativeHdrPermitted` and `nativeHdrLinearAuthored` for a
+transparent candidate. The first dual-encoding authored scene patch,
+`mios-glow-linear-authoring-501b.patch`, targets the already reviewed
+soft glow source commit 501b4892. It leaves the existing shader binary
+unchanged, decodes palette RGB stops only when the native gate is ready,
+and keeps alpha and source-over behavior identical on SDR.
 
 The existing isolated B550 proof obtained native ready linear BT.709
 description, AB4H alpha-bearing float16 DMABUF actual QRhi premultiplied
@@ -67,9 +81,9 @@ verify linear source-over and actual luminance separately.
   native trusted execution window.
 - `qt-native-surface-bridge.hpp`: type/syntax check against exact installed
   Qt private QRhi headers; complete native Quickshell and Qt package
-  build/test required before adding any build application.
-- Keep production policy false until the native observer and upstream
-  bridge are packaged, validated and canaried on HDR and SDR/mixed
+  build/test required before adding any normal build application.
+- Keep production policy false until these native source integrations
+  are packaged, validated and canaried on HDR and SDR/mixed
   outputs. This source stage does not enable the HDR policy globally.
 
 The native adapter scales no theme color by monitor brightness: encoded

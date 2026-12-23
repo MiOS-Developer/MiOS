@@ -78,5 +78,32 @@ class AlphaRampAdmission(unittest.TestCase):
         self.assertFalse(ramp.verified(upper,[x+16 for x in lower]))
         self.assertFalse(ramp.verified(upper,list(reversed(lower))))
 
+class NativeSourceContract(unittest.TestCase):
+    def test_default_off_and_source_gate(self):
+        root=Path(__file__).parents[1]
+        policy=(root/"usr/share/mios/mios.toml").read_text()
+        self.assertIn("[desktop.hyprland.native_hdr]\nenabled = false",policy)
+        glass=(root/"usr/share/mios/quickshell/Glass.qml").read_text()
+        self.assertIn('nativeHdrOptIn: loaded && table("desktop.hyprland.native_hdr").enabled === true',glass)
+        base=root/"src/quickshell/hdr"
+        state=(base/"surface-admission.hpp").read_text()
+        self.assertIn("evidence.alphaBearingImagePresented && luminance",state)
+        self.assertIn("Paint::TransparentProbe",state)
+        self.assertIn("Paint::RecreateSdr",state)
+        self.assertIn("srgbToLinear(c[i])",state)
+        observer=(base/"wayland-surface-observer.hpp").read_text()
+        self.assertIn("get_surface_feedback(colors.manager,platform->wlSurface())",observer)
+        self.assertNotIn("wp_color_manager_v1_get_surface(",observer)
+        self.assertIn("output==self->mExpectedOutput",observer)
+        adapter=(base/"quickshell-window-candidate.hpp").read_text()
+        self.assertIn("mDeadline.start(5000)",adapter)
+        patch=(base/"quickshell-dacfa9d-native-hdr.patch").read_text()
+        self.assertIn("Build the MiOS per-surface FP16 admission adapter",patch)
+        self.assertIn('adapter" OFF',patch)
+        self.assertIn("emit hdrLinearActiveChanged(); // color-space dependent bindings first",patch)
+        glow=(base/"mios-glow-linear-authoring-501b.patch").read_text()
+        self.assertIn("nativeHdrLinearAuthored: true",glow)
+        self.assertIn("if (halo.hdrLinearActive)",glow)
+
 if __name__ == "__main__":
     unittest.main()

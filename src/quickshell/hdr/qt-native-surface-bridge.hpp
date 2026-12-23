@@ -58,12 +58,12 @@ public:
             f.setGreenBufferSize(16);
             f.setBlueBufferSize(16);
             f.setAlphaBufferSize(16);
+            window->setColor(Qt::transparent);
             window->setFormat(f);
             window->setProperty("_mios_wayland_hdr_receipt_requested",true);
             window->setProperty("_qt_sg_hdr_format",QStringLiteral("scrgb"));
             // Candidate must not paint an unnegotiated scene. The owning
             // ProxyWindowBase restores content only after admission succeeds.
-            window->setColor(Qt::transparent);
             window->contentItem()->setOpacity(0.0);
         }
         return paint;
