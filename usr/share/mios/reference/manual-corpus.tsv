@@ -1278,9 +1278,9 @@ automation/51-hardening.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
 automation/52-apply-boot-fixes.sh	1	4	4	40	36e65d1db3c4	STAY	ai-header		0	usr/share/doc/mios/manual/automation.md	mios-src:36e65d1db3c4	40	1
 automation/52-apply-boot-fixes.sh			4	21	93ce20ef07cd	STAY	ai-header		0				0
 automation/53-enable-log-copy-service.sh	1	4	4	31	b44595063196	STAY	ai-header		0	usr/share/doc/mios/manual/automation.md	mios-src:b44595063196	31	1
+automation/54-bake-coderun-sandbox.sh			2	25	0a641c6e93c3	STAY	local-scoped		0				0
 automation/54-bake-coderun-sandbox.sh			1	16	39214fe9c874	STAY	local-scoped		0				0
 automation/54-bake-coderun-sandbox.sh			4	28	9306b4d03a50	STAY	ai-header		0				0
-automation/54-bake-coderun-sandbox.sh			3	32	acffcdf9da61	STAY	midsize-why		0				0
 automation/55-native-build.sh			4	32	1b44812f6e37	STAY	ai-header		0				0
 automation/55-native-build.sh			1	17	372bb007f458	STAY	local-scoped		0				0
 automation/55-native-build.sh			1	9	5c26a58d74db	STAY	local-scoped		0				0
@@ -3505,6 +3505,7 @@ etc/mios/kb.conf.toml			1	1	f52e43d2dbc6	STAY	inline-scoped		0				0
 etc/mios/kb.conf.toml			1	1	f52e43d2dbc6	STAY	inline-scoped		0				0
 etc/mios/kb.conf.toml			1	1	f52e43d2dbc6	STAY	inline-scoped		0				0
 etc/mios/kb.conf.toml			1	10	ff3f6c9cafef	STAY	local-scoped		0				0
+etc/pipewire/pipewire.conf.d/20-aec-loopback.conf			2	20	01c2c9d4859e	STAY	local-scoped		0				0
 etc/pipewire/pipewire.conf.d/20-aec-loopback.conf			2	14	83c50bd4f338	STAY	ai-header		0				0
 etc/profile.d/50-mios.sh			3	2	0013907b825a	STAY	midsize-why		0				0
 etc/profile.d/50-mios.sh			4	17	02b5451be586	STAY	midsize-why		0				0
@@ -7710,6 +7711,7 @@ src/mios-rs/miosd/src/placement.rs			1	15	60bdceb42175	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/placement.rs			3	44	60f65cfc1ec3	STAY	midsize-why		0				0
 src/mios-rs/miosd/src/placement.rs			1	16	624210abd6c3	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/placement.rs			1	11	628365ae0970	STAY	local-scoped		0				0
+src/mios-rs/miosd/src/placement.rs			2	22	642862a65c34	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/placement.rs			1	10	65f1ddce4082	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/placement.rs			1	10	65fd5d988e74	STAY	local-scoped		0				0
 src/mios-rs/miosd/src/placement.rs			1	12	66464db981b6	STAY	local-scoped		0				0
@@ -11007,6 +11009,9 @@ tests/test-a2a.py			1	2	fb947d53e522	STAY	local-scoped		0				0
 tests/test-a2a.py			1	5	fdeb0ad72d1c	STAY	local-scoped		0				0
 tests/test-a2o-fallback.sh			4	20	3a4b420f1f43	STAY	ai-header		0				0
 tests/test-a2o-fallback.sh			1	10	80efbabd85d6	STAY	local-scoped		0				0
+tests/test-account-identity.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+tests/test-account-identity.py			2	21	9d541a456eff	STAY	ai-header		0				0
+tests/test-account-identity.py			1	7	d57c08fa80f3	STAY	local-scoped		0				0
 tests/test-acoustic-wakeword-pipeline.py			1	12	076c11a6f9dc	STAY	local-scoped		0				0
 tests/test-acoustic-wakeword-pipeline.py			13	101	2047485d57a2	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/tests.md	mios-src:2047485d57a2	101	0
 tests/test-acoustic-wakeword-pipeline.py			1	9	20985a7bf8a0	STAY	local-scoped		0				0
@@ -11318,6 +11323,9 @@ tests/test-adversarial-t401-t406.py			1	7	eb5c8ab49ffe	STAY	local-scoped		0				0
 tests/test-adversarial-t401-t406.py			1	8	f7e453a79fa2	STAY	local-scoped		0				0
 tests/test-adversarial-t401-t406.py			1	2	f922ca3debe8	STAY	local-scoped		0				0
 tests/test-adversarial-t401-t406.py			1	2	fa024313ec3a	DROP	commented-out-code		0				0
+tests/test-agent-apps-launcher.py			2	18	706ce2184499	STAY	ai-header		0				0
+tests/test-agent-apps-launcher.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+tests/test-agent-apps-launcher.py			1	8	cf7ac3d94ddd	STAY	local-scoped		0				0
 tests/test-agent-browser-capability.py			4	86	43aa80973303	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-agent-browser-capability.py			1	15	f08779c8220a	STAY	local-scoped		0				0
 tests/test-agent-image-packages.py			1	11	dbcd76d405d4	STAY	local-scoped		0				0
@@ -11656,6 +11664,7 @@ tests/test-appmenu-global.py			1	7	48f24b7870b4	STAY	inline-scoped		0				0
 tests/test-appmenu-global.py			1	7	66734d3b51fb	STAY	inline-scoped		0				0
 tests/test-appmenu-global.py			1	2	766478cd7bde	STAY	inline-scoped		0				0
 tests/test-appmenu-global.py			1	16	7e9c5aaefee4	STAY	local-scoped		0				0
+tests/test-appmenu-global.py			2	29	836b8dd413c4	STAY	midsize-why		0				0
 tests/test-appmenu-global.py			2	26	8b0274b2b0e3	MIGRATE	fat-inline-narrative	note	0				0
 tests/test-appmenu-global.py			1	19	93e2e00336fc	STAY	local-scoped		0				0
 tests/test-appmenu-global.py			1	8	979ef916c6c8	STAY	inline-scoped		0				0
@@ -12725,6 +12734,13 @@ tests/test-dnf5-pipeline.sh			1	6	62048effc6e0	STAY	local-scoped		0				0
 tests/test-dnf5-pipeline.sh			1	5	7f1e607db750	STAY	local-scoped		0				0
 tests/test-dnf5-pipeline.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
 tests/test-dnf5-pipeline.sh			1	3	ee573bae3b99	STAY	local-scoped		0				0
+tests/test-dock-app-inventory.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+tests/test-dock-app-inventory.py			2	19	b94ab7b788f8	STAY	ai-header		0				0
+tests/test-dock-app-inventory.py			1	6	cc949fdb4955	STAY	local-scoped		0				0
+tests/test-dock-catalog.py			2	16	72e3586d6816	STAY	ai-header		0				0
+tests/test-dock-catalog.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+tests/test-dock-catalog.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+tests/test-dock-catalog.py			1	11	f49db4e0817a	STAY	local-scoped		0				0
 tests/test-dock-hud.py			1	16	2c58c100bd8b	STAY	local-scoped		0				0
 tests/test-dock-hud.py			9	113	309ea8aff228	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-dock-hud.py			1	18	3e0a9f7f634c	STAY	local-scoped		0				0
@@ -14460,6 +14476,7 @@ tests/test-hyprland-touch-routing.py			3	20	f59a237b833f	STAY	ai-header		0				0
 tests/test-ide-agents.py			1	5	1d9c0a3f960a	STAY	local-scoped		0				0
 tests/test-ide-agents.py			1	7	a1cb41f46023	STAY	local-scoped		0				0
 tests/test-ide-agents.py			15	210	c011c6dd89a8	MIGRATE_HEADER	overlong-hint		0				0
+tests/test-ide-agents.py			1	11	c1027fe51d6e	STAY	local-scoped		0				0
 tests/test-ide-container.py			1	15	3c83c44f074c	STAY	local-scoped		0				0
 tests/test-ide-container.py			3	44	7ab8bfe884be	STAY	midsize-why		0				0
 tests/test-ide-container.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
@@ -14916,6 +14933,8 @@ tests/test-iso-generate.py			3	21	403c8d944ea0	STAY	ai-header		0				0
 tests/test-iso-generate.py			1	9	bd0e6527d452	STAY	local-scoped		0				0
 tests/test-journald-kmsg.py			4	51	7fb8f11271b8	STAY	ai-header		0				0
 tests/test-journald-kmsg.py			2	21	847fa94405c5	STAY	local-scoped		0				0
+tests/test-jules-retired.py			1	10	586ac6988066	STAY	local-scoped		0				0
+tests/test-jules-retired.py			2	18	65faa394dd33	STAY	ai-header		0				0
 tests/test-k3s-volume.py			1	10	0070c37d4e94	STAY	local-scoped		0				0
 tests/test-kdump-crash.py			1	9	8f14dd23ec4e	STAY	local-scoped		0				0
 tests/test-kdump-crash.py			3	19	960ed09eaa4f	STAY	ai-header		0				0
@@ -15466,6 +15485,7 @@ tests/test-mcp.py			1	14	8156e798f025	STAY	local-scoped		0				0
 tests/test-mcp.py			1	6	866f40e9d3fe	STAY	local-scoped		0				0
 tests/test-mcp.py			1	13	8671b7109dbc	STAY	local-scoped		0				0
 tests/test-mcp.py			1	6	86b4c31163e2	STAY	local-scoped		0				0
+tests/test-mcp.py			1	13	874f822a026f	STAY	local-scoped		0				0
 tests/test-mcp.py			1	11	874fc477bc75	STAY	local-scoped		0				0
 tests/test-mcp.py			1	12	89be9daf54ba	STAY	local-scoped		0				0
 tests/test-mcp.py			1	12	89dff5064f5e	STAY	local-scoped		0				0
@@ -18642,6 +18662,9 @@ tests/test-self-replicate-build.py			1	14	f9847ee35e69	STAY	local-scoped		0				0
 tests/test-selinux-rdp.py			1	11	12cfd9b4b43f	STAY	local-scoped		0				0
 tests/test-selinux-rdp.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
 tests/test-selinux-rdp.py			1	11	ebc994ff87cb	STAY	local-scoped		0				0
+tests/test-service-families.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+tests/test-service-families.py			1	4	bf61dcc2fa90	STAY	local-scoped		0				0
+tests/test-service-families.py			2	16	c9895cf8ef76	STAY	ai-header		0				0
 tests/test-service-mesh-proxy.py			3	15	c791ca36362f	STAY	ai-header		0				0
 tests/test-session-migrate.py			1	2	2f3a91efe992	DROP	banner		0				0
 tests/test-session-migrate.py			1	2	3750b3e9435a	DROP	banner		0				0
@@ -32880,6 +32903,13 @@ usr/lib/mios/agent-pipe/mios_pipe/access/secset.py			2	16	1c51afd937fa	STAY	loca
 usr/lib/mios/agent-pipe/mios_pipe/access/secset.py	3	13	10	99	3843966bb641	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/access.md	mios-src:3843966bb641	99	1
 usr/lib/mios/agent-pipe/mios_pipe/access/secset.py			2	18	6799b16e0601	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/access/secset.py			2	22	95f08ac1f95f	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/account_identity.py			3	30	56c7d2cda862	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/mios_pipe/account_identity.py			4	46	aee338a5b977	STAY	midsize-why		0				0
+usr/lib/mios/agent-pipe/mios_pipe/account_identity.py			1	11	e0981628cda2	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/agent_apps_launch.py			1	9	22afb55ca734	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/agent_apps_launch.py			3	25	6ebd6155f133	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/mios_pipe/agent_apps_launch.py			1	11	e8597c6dce52	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/agent_apps_launch.py			5	46	ebd4dd7113cc	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/approvals.py			1	19	040052702da7	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/approvals.py			1	9	132d027bbe49	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/approvals.py			1	21	137ad08bb1b8	STAY	local-scoped		0				0
@@ -33160,6 +33190,12 @@ usr/lib/mios/agent-pipe/mios_pipe/devices.py			1	16	db4eef6c0a6d	STAY	inline-sco
 usr/lib/mios/agent-pipe/mios_pipe/devices.py			1	20	dfa39edd27d1	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/devices.py			2	43	e4deb08d319e	STAY	midsize-why		0				0
 usr/lib/mios/agent-pipe/mios_pipe/devices.py			1	20	eb93f4b39357	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py			1	13	938b7265a776	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py			1	11	bb595b8d8ecc	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py			3	25	c804a5d603d4	STAY	ai-header		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py			5	48	d92e7f0e0092	STAY	midsize-why		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py			1	12	dbcff94fcb19	STAY	local-scoped		0				0
+usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py			1	11	e60196a5d015	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	10	0eb4ad87cda3	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			1	15	1b5226111331	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py			2	24	417178cfe624	STAY	local-scoped		0				0
@@ -36464,6 +36500,9 @@ usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
+usr/lib/mios/agent-pipe/server.py			1	2	8fd01c634ab8	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	11	8fd6f2df1c58	STAY	local-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	4	9105d79fe628	STAY	inline-scoped		0				0
 usr/lib/mios/agent-pipe/server.py			1	7	91f9c520aacb	STAY	inline-scoped		0				0
@@ -38472,6 +38511,10 @@ usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			1	8	52a286fcc0df	STAY	inline-sc
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			11	101	7d159965b05f	MIGRATE	narrative-history		0	usr/share/doc/mios/manual/crawl4ai.md	mios-src:7d159965b05f	101	0
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			1	6	865aac3e2dab	STAY	inline-scoped		0				0
 usr/lib/mios/crawl4ai/mios-crawl4ai-service.py			1	7	bd502256ab33	STAY	inline-scoped		0				0
+usr/lib/mios/desktop_inventory.py			1	12	2170e6c34855	STAY	local-scoped		0				0
+usr/lib/mios/desktop_inventory.py			3	30	b5ea7f71c7d6	STAY	ai-header		0				0
+usr/lib/mios/desktop_inventory.py			1	10	e447e936225f	STAY	local-scoped		0				0
+usr/lib/mios/desktop_inventory.py			1	13	f1cd0394a1c9	STAY	local-scoped		0				0
 usr/lib/mios/envelope.sh			4	31	5a75e7742a56	STAY	ai-header		0				0
 usr/lib/mios/gateway-agent/__init__.py			1	9	9b13d0f9845c	STAY	ai-header		0				0
 usr/lib/mios/gateway-agent/mcp_client.py			1	14	42dada3d4f58	STAY	local-scoped		0				0
@@ -39360,6 +39403,10 @@ usr/lib/mios/selinux-rdp.sh			2	23	5c3bfad29761	STAY	local-scoped		0				0
 usr/lib/mios/selinux-rdp.sh			4	27	6e71b26902be	STAY	ai-header		0				0
 usr/lib/mios/selinux-rdp.sh			1	11	b0cca38e3be0	STAY	local-scoped		0				0
 usr/lib/mios/selinux-rdp.sh			1	1	c0047ecaa2f5	DROP	banner		0				0
+usr/lib/mios/service_families.py			1	14	015d253fb6ea	STAY	local-scoped		0				0
+usr/lib/mios/service_families.py			1	15	07c764706b16	STAY	local-scoped		0				0
+usr/lib/mios/service_families.py			3	29	a6c6101f5845	STAY	ai-header		0				0
+usr/lib/mios/service_families.py			1	11	c5fe104243ad	STAY	local-scoped		0				0
 usr/lib/mios/test_mios_callers.py			2	35	0d5f247dbb2f	STAY	midsize-why		0				0
 usr/lib/mios/test_mios_callers.py			1	16	25505ed97772	STAY	local-scoped		0				0
 usr/lib/mios/test_mios_callers.py			1	22	581b4063e6a6	STAY	local-scoped		0				0
@@ -40457,7 +40504,9 @@ usr/lib/usbguard/usbguard-daemon.conf			5	42	dcf28e377c9c	STAY	midsize-why		0			
 usr/lib/wsl-distribution.conf			1	23	ba770b81fc5f	STAY	ai-header		0				0
 usr/lib/wsl.conf			2	28	f0bd543a33d7	STAY	ai-header		0				0
 usr/lib/xrdp/startwm.sh			2	26	a4f0625f52a0	STAY	ai-header		0				0
+usr/libexec/mios/57-mios-sys-build.sh			1	10	0222635faf7f	STAY	local-scoped		0				0
 usr/libexec/mios/57-mios-sys-build.sh			1	12	557eaddcab77	STAY	local-scoped		0				0
+usr/libexec/mios/57-mios-sys-build.sh			1	5	61e2be7ebeff	STAY	inline-scoped		0				0
 usr/libexec/mios/57-mios-sys-build.sh			3	21	74162a20e3a6	STAY	ai-header		0				0
 usr/libexec/mios/57-mios-sys-build.sh			3	34	76e26233fbb7	MIGRATE	midsize-narrative		0				0
 usr/libexec/mios/57-mios-sys-build.sh			1	1	782e1b2b2ac5	STAY	inline-scoped		0				0
@@ -42904,8 +42953,8 @@ usr/libexec/mios/mios-desktop-launch			2	19	004335a61478	STAY	local-scoped		0			
 usr/libexec/mios/mios-desktop-launch			1	13	14cc78f2193b	STAY	local-scoped		0				0
 usr/libexec/mios/mios-desktop-launch			4	31	8dafe4d712cc	STAY	ai-header		0				0
 usr/libexec/mios/mios-desktop-launch			1	3	ff4824a89213	STAY	inline-scoped		0				0
+usr/libexec/mios/mios-dev-agents			1	2	32c375196d1d	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-dev-agents			2	26	579c0b2e63f9	STAY	midsize-why		0				0
-usr/libexec/mios/mios-dev-agents			1	2	77ca131c9f7d	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-dev-agents			4	24	b2b3dcb52927	STAY	ai-header		0				0
 usr/libexec/mios/mios-diff-audit			4	48	efbf6c749da1	STAY	ai-header		0				0
 usr/libexec/mios/mios-diff-audit			4	36	f361ef197cc8	STAY	midsize-why		0				0
@@ -43230,6 +43279,7 @@ usr/libexec/mios/mios-freeipa-enroll.sh			1	9	aa4777c3f431	STAY	local-scoped		0	
 usr/libexec/mios/mios-freeipa-enroll.sh			3	24	bea96729b49a	STAY	ai-header		0				0
 usr/libexec/mios/mios-freeipa-enroll.sh			1	3	fd40a4e6f9c0	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-gamemode			3	22	773195968238	STAY	ai-header		0				0
+usr/libexec/mios/mios-gamemode-helper			2	23	6bfcd6c416ff	STAY	local-scoped		0				0
 usr/libexec/mios/mios-gamemode-helper			3	51	a987e3270269	STAY	ai-header		0				0
 usr/libexec/mios/mios-gamemode-helper			1	6	bbf8004d0240	STAY	local-scoped		0				0
 usr/libexec/mios/mios-gamemode-watch			3	34	4e104ee85320	STAY	ai-header		0				0
@@ -44007,6 +44057,7 @@ usr/libexec/mios/mios-mcp-server			1	9	101d3539b020	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			2	22	11c554321e1d	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			3	34	12fec94ccd84	STAY	midsize-why		0				0
 usr/libexec/mios/mios-mcp-server			13	127	13208a3accd5	MIGRATE	narrative-rationale		0				0
+usr/libexec/mios/mios-mcp-server			1	14	1467738c4b57	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	11	156a38a67e35	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	12	17aa6586abc0	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			2	22	19c6624017e1	STAY	local-scoped		0				0
@@ -44125,7 +44176,6 @@ usr/libexec/mios/mios-mcp-server			1	8	ba8615631b50	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			7	58	bf7309f7c58b	MIGRATE	narrative-rationale		0	usr/share/doc/mios/manual/mios.md	mios-src:bf7309f7c58b	58	0
 usr/libexec/mios/mios-mcp-server			2	17	bf890e3a4965	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	9	c04ed4fe03e7	STAY	local-scoped		0				0
-usr/libexec/mios/mios-mcp-server			1	16	c04f1cccc4e3	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			3	22	c0afcdef6935	STAY	midsize-why		0				0
 usr/libexec/mios/mios-mcp-server			1	13	c1a2f588f686	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			4	55	c3fc4f9da1ec	STAY	midsize-why		0				0
@@ -47086,6 +47136,7 @@ usr/libexec/mios/seed-db-config.py			2	29	1d19a1810005	STAY	midsize-why		0				0
 usr/libexec/mios/seed-db-config.py			1	6	26e15111022a	STAY	inline-scoped		0				0
 usr/libexec/mios/seed-db-config.py			1	10	2fea8c49ed82	STAY	local-scoped		0				0
 usr/libexec/mios/seed-db-config.py			1	8	4390c9115005	STAY	inline-scoped		0				0
+usr/libexec/mios/seed-db-config.py			1	14	4b52270e6f99	STAY	local-scoped		0				0
 usr/libexec/mios/seed-db-config.py			4	52	5004f5dc4a68	STAY	midsize-why		0				0
 usr/libexec/mios/seed-db-config.py			3	32	50e912c41e12	STAY	midsize-why		0				0
 usr/libexec/mios/seed-db-config.py			4	48	53ef1a315253	STAY	midsize-why		0				0
@@ -47510,6 +47561,7 @@ usr/libexec/mios/test_mios_firstboot_seeders.py			1	14	0332f51557f3	STAY	local-s
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	5	03b383dd42c4	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	12	03e0ccf9cc7a	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	10	0d037b6eac88	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py			1	12	11d03411aead	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			2	29	2bd1c742044d	STAY	midsize-why		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	11	3a159d4b47e6	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			2	28	3fb2fe77e6e3	STAY	midsize-why		0				0
@@ -47520,12 +47572,12 @@ usr/libexec/mios/test_mios_firstboot_seeders.py			1	9	530cba5540c9	STAY	local-sc
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	10	5f2c44e4b6b5	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	15	6f7046866cba	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	12	800cfb94f781	STAY	local-scoped		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py			1	13	859b6a79fc84	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	13	89ef9610130b	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			4	31	8f2cc6ac654f	STAY	ai-header		0				0
-usr/libexec/mios/test_mios_firstboot_seeders.py			1	11	9518757bf865	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py			1	11	93f463a2f02b	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	12	97f9208db576	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	12	a2ad0357ff1d	STAY	local-scoped		0				0
+usr/libexec/mios/test_mios_firstboot_seeders.py			1	12	a868aeb29991	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			1	6	b19d1e1ec712	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			2	22	b5493d132308	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_firstboot_seeders.py			2	19	b5f1afb44e7b	STAY	local-scoped		0				0
@@ -47621,6 +47673,7 @@ usr/libexec/mios/test_mios_keys.py			2	35	d0229b40ec5b	STAY	midsize-why		0				0
 usr/libexec/mios/test_mios_keys.py			1	5	d2d676779f80	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_keys.py			1	18	d88958008826	STAY	local-scoped		0				0
 usr/libexec/mios/test_mios_keys.py			1	2	db3a38d9bc2e	STAY	inline-scoped		0				0
+usr/libexec/mios/test_mios_keys.py			2	26	dbfffd917c2d	STAY	midsize-why		0				0
 usr/libexec/mios/test_mios_keys.py			1	6	df2a59bb74b5	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_keys.py			1	4	e47ebc1c9322	STAY	inline-scoped		0				0
 usr/libexec/mios/test_mios_keys.py			1	4	e54605e998a2	STAY	inline-scoped		0				0
@@ -51873,6 +51926,7 @@ usr/share/mios/mios.toml			1	11	699e8eb8dfe3	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			9	146	69a1dba14095	MIGRATE	narrative-history		0				0
 usr/share/mios/mios.toml			5	67	69a25abc15de	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			2	31	69f1ef0b2ced	STAY	midsize-why		0				0
+usr/share/mios/mios.toml			2	13	6a22509055e9	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			3	24	6a424cf52c5d	STAY	midsize-why		0				0
 usr/share/mios/mios.toml			1	13	6a555e550e3d	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			2	17	6a5f594c58db	STAY	local-scoped		0				0
@@ -51952,6 +52006,7 @@ usr/share/mios/mios.toml			1	50	6d75c47c84ce	MIGRATE	fat-inline-narrative	note	0
 usr/share/mios/mios.toml			1	8	6d7bb8beb540	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	6d86e0f6608d	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	11	6d87b2ef2a1c	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			2	21	6d8cc7570406	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			1	4	6da2f05902e2	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			3	47	6db616965488	MIGRATE	midsize-narrative		0				0
 usr/share/mios/mios.toml			1	27	6dd05ace0f50	STAY	inline-scoped		0				0
@@ -51992,6 +52047,8 @@ usr/share/mios/mios.toml			1	39	6f50c5d795b0	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	2	6f56a5b9e462	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	14	6f625417c912	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	13	6f74a228aa67	STAY	local-scoped		0				0
+usr/share/mios/mios.toml			1	10	6f75f8911ce8	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	10	6f75f8911ce8	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	5	6f7b24e320c5	DROP	banner		0				0
 usr/share/mios/mios.toml			1	5	6f7b24e320c5	DROP	banner		0				0
 usr/share/mios/mios.toml			1	12	6f8caf9c4df1	STAY	local-scoped		0				0
@@ -52726,6 +52783,7 @@ usr/share/mios/mios.toml			1	21	8c5a74d5c6b0	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			4	63	8c5f954ae9d3	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	3	8c77b922c46b	DROP	banner		0				0
 usr/share/mios/mios.toml			1	9	8c77cf7ee8ea	STAY	inline-scoped		0				0
+usr/share/mios/mios.toml			1	12	8c7cdf4b6afd	STAY	local-scoped		0				0
 usr/share/mios/mios.toml			17	189	8c9a579e1df3	MIGRATE	narrative-rationale		0				0
 usr/share/mios/mios.toml			1	12	8c9e61e79d2f	STAY	inline-scoped		0				0
 usr/share/mios/mios.toml			1	7	8cab722bc247	STAY	inline-scoped		0				0
@@ -55780,6 +55838,7 @@ usr/share/mios/tmux/mios-theme.tmux.conf			1	1	7c93d1874f37	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	55	7d18c9acb343	STAY	inline-scoped		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	8	7d9e0344175d	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	5	7e4fa3655d80	DROP	banner		0				0
+usr/share/mios/tmux/mios-theme.tmux.conf			1	26	81dd7f71d31a	STAY	inline-scoped		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	5	823d46271adc	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	7	83930c79e12e	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	1	85bb248d3c99	DROP	banner		0				0
@@ -55820,13 +55879,12 @@ usr/share/mios/tmux/mios-theme.tmux.conf			1	1	bb1f23f1cf9f	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	5	bc12f6fa923c	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	46	bc21814d54ac	STAY	inline-scoped		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	4	bdb72865dd40	DROP	banner		0				0
-usr/share/mios/tmux/mios-theme.tmux.conf			1	28	bf35ba981796	STAY	inline-scoped		0				0
+usr/share/mios/tmux/mios-theme.tmux.conf			1	40	be1c17077eed	STAY	inline-scoped		0				0
+usr/share/mios/tmux/mios-theme.tmux.conf			1	40	be1c17077eed	STAY	inline-scoped		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	3	c255be99fe9a	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	15	c8ab487314cf	STAY	inline-scoped		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	1	cb414c559e8b	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	4	cbb597dcef94	DROP	banner		0				0
-usr/share/mios/tmux/mios-theme.tmux.conf			1	43	cc55e7e5fe26	STAY	inline-scoped		0				0
-usr/share/mios/tmux/mios-theme.tmux.conf			1	43	cc55e7e5fe26	STAY	inline-scoped		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	5	d0876da6b635	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	5	d0f73e2aeee5	DROP	banner		0				0
 usr/share/mios/tmux/mios-theme.tmux.conf			1	5	d102808951a6	DROP	banner		0				0

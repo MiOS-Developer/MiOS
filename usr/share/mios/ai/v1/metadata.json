@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5812,
-  "total_metadata_entries": 4420,
-  "total_hints": 4414,
-  "total_functions_indexed": 3596,
-  "total_related_links": 9873,
+  "total_files_scanned": 5824,
+  "total_metadata_entries": 4432,
+  "total_hints": 4426,
+  "total_functions_indexed": 3609,
+  "total_related_links": 9884,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -3166,6 +3166,15 @@
         "tools/sync-generated.sh",
         "doc-unified-pipeline.md"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "xml",
+      "has_shebang": false
+    },
+    {
+      "path": "docs/design/doc-service-families.md",
+      "hint": "Design for minimal Fedora service families: isolated units, auth, and versioned OCI/RPM sources. Not a single privileged mega-container.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "xml",
@@ -8827,6 +8836,15 @@
       "has_shebang": true
     },
     {
+      "path": "tests/test-account-identity.py",
+      "hint": "Account identity is versioned by the shared login authority; a local header or cache cannot name the person.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
       "path": "tests/test-acoustic-wakeword-pipeline.py",
       "hint": "Automated benchmark and unit test suite for Three-Stage Acoustic Wake-Word Engine (task_523 / task_524).",
       "related": [
@@ -8915,6 +8933,15 @@
         "usr/libexec/mios/db/mios-db-migrate.py",
         "usr/libexec/mios/sec/mios-luks-rotate"
       ],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-agent-apps-launcher.py",
+      "hint": "Optional GUI sidecar launcher catalog is SSOT-driven, fail-closed, and never builds or starts an image.",
+      "related": [],
       "functions": [],
       "doc": null,
       "comment_style": "hash",
@@ -10072,6 +10099,24 @@
       "related": [],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/ch44-host-package-overrides-and-dnf5.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-app-inventory.py",
+      "hint": "System dock folders come from provenance and categories; user-installed apps stay loose; hardcoded app lists fail.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-dock-catalog.py",
+      "hint": "Cluster catalog discovery uses canonical SSOT service names, account entitlement, and fail-closed probes.",
+      "related": [],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -11374,6 +11419,15 @@
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/manual/tests.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-jules-retired.py",
+      "hint": "The retired Jules CLI is absent from the agent catalog, generated projections, and CLI selectors.",
+      "related": [],
+      "functions": [],
+      "doc": null,
       "comment_style": "hash",
       "has_shebang": true
     },
@@ -13968,6 +14022,15 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": false
+    },
+    {
+      "path": "tests/test-service-families.py",
+      "hint": "Minimal Fedora service families keep daemons isolated, authenticated, and sourced from versioned OCI/RPM.",
+      "related": [],
+      "functions": [],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": true
     },
     {
       "path": "tests/test-service-mesh-proxy.py",
@@ -26388,6 +26451,37 @@
       "has_shebang": false
     },
     {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/account_identity.py",
+      "hint": "Versioned account identity from the shared login database. The kernel names the caller; a local cache is never the authority.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+        "usr/share/mios/mios.toml [shared_login].additions"
+      ],
+      "functions": [
+        "get",
+        "snapshot",
+        "account_identity"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/agent_apps_launch.py",
+      "hint": "Optional GUI sidecar launcher catalog. Reads [agent_cli.desktop_apps] when present; never builds an image or opens a display.",
+      "related": [
+        "usr/share/mios/mios.toml [agent_cli]",
+        "usr/share/doc/mios/guides/agent-apps.md"
+      ],
+      "functions": [
+        "catalog",
+        "plan_launch"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/agent-pipe/mios_pipe/approvals.py",
       "hint": "ADR-0033 D2/D3 in the Portal: approval requests of sign-ins (opened by pam_mios_approve.so or the Portal's own second step, shown on the person's unlocked MiOS desktops by ApprovalPrompt.qml, answered with one of three numbers), connection notices, and the TOTP code check and enrolment page. Everything is a confirmed save in portal_code of the login database; no answer is a no. With [security.sign_in].mode = \"off\" (the vendor default) the PAM and desktop routes refuse and the Portal asks the password alone.",
       "related": [
@@ -26583,6 +26677,23 @@
         "ask",
         "wait",
         "devices"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
+      "path": "usr/lib/mios/agent-pipe/mios_pipe/dock_catalog.py",
+      "hint": "Account-gated discovery of remotely hosted cluster services and [remote.apps] from the canonical SSOT catalog.",
+      "related": [
+        "usr/lib/mios/agent-pipe/mios_pipe/dock_pins.py",
+        "usr/lib/mios/agent-pipe/mios_pipe/routing/portal_home.py",
+        "usr/share/mios/mios.toml [tailscale.services] [remote.apps]"
+      ],
+      "functions": [
+        "named_rows",
+        "remote_apps",
+        "get"
       ],
       "doc": null,
       "comment_style": "hash",
@@ -31103,6 +31214,21 @@
       "has_shebang": true
     },
     {
+      "path": "usr/lib/mios/desktop_inventory.py",
+      "hint": "Generative desktop inventory from XDG entries and source/RPM/Flatpak provenance. User-installed apps stay loose; system folders are categories, never a hardcoded app list.",
+      "related": [
+        "usr/share/mios/mios.toml [desktop.dock.app_inventory]"
+      ],
+      "functions": [
+        "load_groups",
+        "classify",
+        "inventory"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
+    },
+    {
       "path": "usr/lib/mios/ebpf/xdp_router.c",
       "hint": "Native eBPF XDP network fastpath and WireGuard packet router (task_746).",
       "related": [],
@@ -31858,6 +31984,22 @@
       "doc": null,
       "comment_style": "hash",
       "has_shebang": true
+    },
+    {
+      "path": "usr/lib/mios/service_families.py",
+      "hint": "Minimal Fedora service families: each daemon stays its own unit or Quadlet, with auth, fault isolation, and versioned OCI/RPM sources.",
+      "related": [
+        "usr/share/mios/mios.toml [services.families]",
+        "[security.privileged_quadlets]",
+        "[pods]"
+      ],
+      "functions": [
+        "load",
+        "problems"
+      ],
+      "doc": null,
+      "comment_style": "hash",
+      "has_shebang": false
     },
     {
       "path": "usr/lib/mios/test_mios_callers.py",
