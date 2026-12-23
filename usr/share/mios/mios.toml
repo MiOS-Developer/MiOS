@@ -29174,6 +29174,8 @@ unit = [
     "tests/test-looking-glass.py",
     "tests/test-windows-driver-pack.py",
     "tests/test-wallpaper-service.py",
+    "tests/test-hdr-gradient.py",
+    "tests/wallpaper/test-hdr-gradient.py",
     "tests/test-agent-pipe-scheduling.py",
     "tests/test-speculative-decoding-config.py",
     "tests/test-shm-kv.py",
