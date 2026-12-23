@@ -20,6 +20,21 @@ QS.ShellRoot {
         return isFinite(value) && value > 0 ? Math.max(1, Math.min(250, Math.floor(value))) : 0
     }
     readonly property var feedbackSettings: (MiOS.DockConfig.table.capture || {}).border_glow || ({})
+    readonly property var feedbackPalette: MiOS.Glass.captureGlowPalette
+    readonly property real feedbackBloom: {
+        const requested = Number(MiOS.Glass.captureGlowSpec.bloom_px)
+        const width = Number(feedbackSettings.width_px)
+        return isFinite(requested) && requested > 0
+            ? Math.min(96, requested) : Math.min(96, 6 * width)
+    }
+    readonly property real feedbackShadowAlpha: {
+        const requested = Number(MiOS.Glass.captureGlowSpec.shadow_alpha_pct)
+        return isFinite(requested) ? Math.max(0, Math.min(35, requested)) : 28
+    }
+    onFeedbackPaletteChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
+    onFeedbackBloomChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
+    onFeedbackShadowAlphaChanged: if (workspaceState && captureFeedback) shellRoot.publishInputState(false)
+
     readonly property int feedbackLeaseMs: {
         const value = Number(feedbackSettings.lease_ms)
         return isFinite(value) && Math.floor(value) === value && value >= 100 && value <= 10000 ? value : 0
@@ -46,8 +61,13 @@ QS.ShellRoot {
             && isFinite(width) && width > 0 && width <= 32
             && isFinite(period) && Math.floor(period) === period && period >= 100 && period <= 20000
             && feedbackLeaseMs > 0
+            && Array.isArray(feedbackPalette) && feedbackPalette.length >= 2 && feedbackPalette.length <= 32
+            && feedbackPalette.every(c => typeof c === "string" && /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(c))
+            && isFinite(feedbackBloom) && feedbackBloom > 0 && feedbackBloom <= 96
+            && isFinite(feedbackShadowAlpha) && feedbackShadowAlpha >= 0 && feedbackShadowAlpha <= 35
         return snapshot.open === true && cfg.enabled === true && valid
-            ? {active: true, output: output, color: color, width_px: width, period_ms: period, lease_ms: feedbackLeaseMs}
+            ? {active: true, output: output, color: color, width_px: width, period_ms: period, lease_ms: feedbackLeaseMs,
+               palette: feedbackPalette, bloom_px: feedbackBloom, shadow_alpha_pct: feedbackShadowAlpha}
             : {active: false}
     }
     function feedbackLua(spec, sequence) {
@@ -55,6 +75,8 @@ QS.ShellRoot {
         let fields = "{active=" + (cfg.active ? "true" : "false")
         if (cfg.active) fields += ",output=" + JSON.stringify(cfg.output) + ",color=" + JSON.stringify(cfg.color)
             + ",width_px=" + cfg.width_px + ",period_ms=" + cfg.period_ms + ",lease_ms=" + cfg.lease_ms
+            + ",palette={" + cfg.palette.map(c => JSON.stringify(c)).join(",") + "}"
+            + ",bloom_px=" + cfg.bloom_px + ",shadow_alpha_pct=" + cfg.shadow_alpha_pct
         fields += "}"
         // Only a reply produced by this request carries the complete marker. An echoed expression cannot match it.
         return "(function() local p=hl.plugin and hl.plugin.hypr3d;local room=false;"
@@ -565,16 +587,9 @@ QS.ShellRoot {
                 readonly property var settings: (MiOS.DockConfig.table.capture || {}).border_glow || ({})
                 readonly property real glowWidth: Number(settings.width_px)
                 readonly property int periodMs: isFinite(Number(settings.period_ms)) ? Math.max(0, Math.floor(Number(settings.period_ms))) : 0
-                readonly property var glowPalette: MiOS.Glass.captureGlowPalette
-                readonly property real bloomWidth: {
-                    const requested = Number(MiOS.Glass.captureGlowSpec.bloom_px)
-                    return isFinite(requested) && requested > 0
-                        ? Math.min(96, requested) : Math.min(96, 6 * glowWidth)
-                }
-                readonly property real shadowOpacity: {
-                    const requested = Number(MiOS.Glass.captureGlowSpec.shadow_alpha_pct)
-                    return isFinite(requested) ? Math.max(0, Math.min(35, requested)) / 100 : 0.28
-                }
+                readonly property var glowPalette: shellRoot.feedbackPalette
+                readonly property real bloomWidth: shellRoot.feedbackBloom
+                readonly property real shadowOpacity: shellRoot.feedbackShadowAlpha / 100
                 // Output identity belongs to the variants model, independent of this window's visibility.
                 readonly property var monitor: Hyprland.monitorFor(outputScope.modelData)
                 readonly property bool localOutput: outputScope.outputName !== ""
