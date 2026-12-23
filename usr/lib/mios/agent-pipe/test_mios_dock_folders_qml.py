@@ -15,14 +15,13 @@ QS = shutil.which("quickshell")
 POLICY = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())["desktop"]
 
 class FolderPolicy(unittest.TestCase):
-    def test_explicit_native_coverage_no_duplicate_ids(self):
+    def test_generative_category_policy(self):
         groups = POLICY["dock"]["app_folders"]["groups"]
-        ids = [i for g in groups for i in g["ids"]]
-        self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(len({g["id"] for g in groups}), len(groups))
-        self.assertEqual(sum(g.get("mesh_services", False) for g in groups), 1)
-        self.assertEqual(set(POLICY["launchers"]) - set(ids) - {k for k in POLICY["launchers"] if k.startswith("mios-svc-")}, set())
-        self.assertNotIn("org.gnome.Nautilus", ids)
+        self.assertEqual(len({g["id"] for g in groups}),len(groups))
+        self.assertEqual(sum(g.get("mesh_services",False) for g in groups),1)
+        self.assertEqual(sum(g.get("fallback",False) for g in groups),1)
+        self.assertTrue(all("ids" not in g for g in groups))
+        self.assertTrue(any("Development" in g["categories"] for g in groups))
 
 @unittest.skipUnless(QS, "Quickshell is not installed")
 class DockFoldersQml(unittest.TestCase):
@@ -63,21 +62,38 @@ ShellRoot {
        function snapshot(): string {
           DockConfig.table = FOLDER_POLICY
           DockConfig.loaded = true
+          DockLamp.desktopInventory = {
+            "mios-portal":{bundled:true,categories:["Network"],visible:true},
+            "mios-terminal":{bundled:true,categories:["TerminalEmulator"],visible:true},
+            "mios-configurator":{bundled:true,categories:["Settings"],visible:true},
+            "org.gnome.nautilus":{bundled:false,categories:["FileManager"],visible:true},
+            "mios-agent-apps-claude":{bundled:false,categories:["Development"],visible:true}
+          }
           const rows = grid.appRows
           return JSON.stringify({loaded:DockConfig.loaded, rows:rows.map(r=>({id:r.id,folder:!!r.folder,count:r.apps ? r.apps.length : 0})),
-            folder:grid.openFolder, launched:fake.launched,
+            folder:grid.openFolder, selected:grid.selectedAppId, launched:fake.launched,
             search:DockLamp.appGridRows(apps,stars,"console","").map(r=>r.id),
             all:DockLamp.appGridRows(apps,stars,"code","web-ai").map(r=>r.id)})
        }
-       function enter():void { grid.activateApp(grid.appRows.find(r=>r.folderId==="web-ai"),null) }
+       function enter():void { grid.activateApp(grid.appRows.find(r=>r.folderId==="network"),null) }
        function back():void { grid.closeOrBack() }
        function child():void { grid.activateApp(grid.appRows.find(r=>r.id==="mios-portal.desktop"), null) }
+       function remove():void { apps=apps.filter(a=>a.id!=="mios-portal.desktop") }
+       function installSidecar():void {
+          DockLamp.parseAgentApps(JSON.stringify({schema_version:1,image_id:"sha256:"+"a".repeat(64),image_digest:"sha256:"+"b".repeat(64),
+            apps:[{id:"claude",desktop_id:"mios-agent-apps.claude.desktop",title:"Claude Preview",icon:"applications-internet",
+              payload_present:true,launch_admitted:false,reason:"Preview only",native_aliases:["mios-agent-apps-claude.desktop"]},
+              {id:"bot",desktop_id:"mios-agent-apps.bot.desktop",title:"Bot Preview",icon:"applications-internet",
+              payload_present:true,launch_admitted:false,reason:"Preview only",native_aliases:[]},
+              {id:"quarantine",desktop_id:"mios-agent-apps.quarantine.desktop",title:"Not admitted",payload_present:false}] }))
+       }
+       function blocked():void { grid.activateApp(grid.appRows.find(r=>r.id==="mios-agent-apps.bot.desktop"), null) }
     }
 }
 """.replace("FOLDER_POLICY",json.dumps(POLICY["dock"])))
             env={k:v for k,v in os.environ.items() if k not in ("HYPRLAND_INSTANCE_SIGNATURE","WAYLAND_DISPLAY","DISPLAY")}
             env.update(XDG_RUNTIME_DIR=str(d/"run"), HOME=str(d), XDG_CONFIG_HOME=str(d/"config"),
-                QT_QPA_PLATFORM="offscreen", MIOS_DOCK_PREFS_JSON=str(d/"prefs.json"), MIOS_TOML_GET="/usr/bin/false",
+                QT_QPA_PLATFORM="offscreen", MIOS_DOCK_PREFS_JSON=str(d/"prefs.json"), MIOS_TOML_GET="/usr/bin/false", MIOS_DOCK_INVENTORY="/nonexistent", MIOS_AGENT_APPS_CATALOG=str(d/"sidecar.json"),
                 MIOS_DOCK_BACKEND="/usr/bin/false", MIOS_PORTS_AGENT_PIPE="9")
             log=d/"log"
             with log.open("w") as out:
@@ -98,18 +114,24 @@ ShellRoot {
                 try:
                     v=wait(lambda v:v["loaded"] and any(r["folder"] for r in v["rows"]))
                     ids=[r["id"] for r in v["rows"]]
-                    self.assertEqual(ids[0],"mios-terminal.desktop")
-                    self.assertIn("mios-folder-web-ai",ids); self.assertIn("mios-folder-system",ids)
+                    self.assertTrue(ids[0].startswith("mios-folder-"));self.assertIn("mios-terminal.desktop",ids)
+                    self.assertIn("mios-folder-network",ids); self.assertIn("mios-folder-system",ids)
                     self.assertIn("mios-folder-mesh-services",ids); self.assertIn("org.gnome.Nautilus.desktop",ids)
                     self.assertIn("mios-agent-apps-claude.desktop",ids)
                     self.assertNotIn("mios-portal.desktop",ids)
                     self.assertEqual(v["search"],["mios-terminal.desktop"])
                     self.assertEqual(v["all"],["mios-svc-code-server.desktop"])
-                    call("enter"); v=wait(lambda v:v["folder"]=="web-ai")
+                    call("enter"); v=wait(lambda v:v["folder"]=="network")
                     self.assertEqual([r["id"] for r in v["rows"]],["mios-folder-back","mios-portal.desktop"])
                     self.assertEqual(v["launched"],"")
                     call("child"); self.assertEqual(wait(lambda v:bool(v["launched"]))["launched"],"mios-portal.desktop")
-                    call("back"); v=wait(lambda v:v["folder"]==""); self.assertIn("mios-folder-web-ai",[r["id"] for r in v["rows"]])
+                    call("back"); v=wait(lambda v:v["folder"]==""); self.assertIn("mios-folder-network",[r["id"] for r in v["rows"]])
+                    call("enter");wait(lambda v:v["folder"]=="network")
+                    call("remove");v=wait(lambda v:v["folder"]=="");self.assertNotIn("mios-folder-network",[r["id"] for r in v["rows"]])
+                    call("installSidecar");v=wait(lambda v:any(r["id"]=="mios-agent-apps.bot.desktop" for r in v["rows"]))
+                    ids=[r["id"] for r in v["rows"]]
+                    self.assertIn("mios-agent-apps-claude.desktop",ids);self.assertNotIn("mios-agent-apps.claude.desktop",ids);self.assertNotIn("mios-agent-apps.quarantine.desktop",ids)
+                    call("blocked");self.assertEqual(wait(lambda v:True)["launched"],"mios-portal.desktop")
                 finally:
                     proc.terminate(); proc.wait(timeout=10)
 

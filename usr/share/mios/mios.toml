@@ -14660,6 +14660,7 @@ pkgs = [
     "python3-rich",
     "python3-textual",
     "python3-psutil",
+    "python3-rpm", # read-only desktop package provenance for the native dock
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
     "man-db",
@@ -31956,20 +31957,24 @@ hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
-# Expanded app grid only. Stable virtual folders classify explicitly owned native launchers;
-# third-party installed apps are loose, user-starred choices and pinned/running bar are unchanged.
-# The dynamic mesh catalog uses its reserved canonical service-id prefix; no physical directories.
+# Expanded grid only. Folders are generated from actual image/SSOT package provenance
+# and freedesktop categories, not a static app list. The order below is category priority
+# as well as UI folder order. Operator-installed apps and optional sidecar apps stay loose.
 [desktop.dock.app_folders]
 enabled = true
 folder_icon = "folder-symbolic"
 back_icon = "go-previous-symbolic"
+preview_columns = 2
+inventory_interval_ms = 60000
 groups = [
-  { id = "web-ai", name = "Web & AI", ids = ["mios-portal", "mios-ai"], icon = "folder-symbolic" },
-  { id = "development", name = "Developer Tools", ids = ["mios-terminal"], icon = "folder-symbolic" },
-  { id = "system", name = "System", ids = ["mios-configurator", "mios-displays", "mios-field"], icon = "folder-symbolic" },
-  { id = "capture", name = "Capture & Graphics", ids = ["mios-shot", "mios-shaderglass"], icon = "folder-symbolic" },
-  { id = "virtualization", name = "Virtualization & Games", ids = ["mios-xbox", "mios-nested-session", "mios-winapp"], icon = "folder-symbolic" },
-  { id = "mesh-services", name = "Mesh Services", ids = [], mesh_services = true, icon = "folder-symbolic" },
+  { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
+  { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
+  { id = "graphics", name = "Capture & Graphics", categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], package_roles = ["shaderglass"] },
+  { id = "media", name = "Media", categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], package_roles = [] },
+  { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
+  { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
+  { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+  { id = "mesh-services", name = "Mesh Services", categories = [], package_roles = [], mesh_services = true },
 ]
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.

@@ -1798,6 +1798,12 @@ _mios_input MIOS_IDENTITY_USERNAME MIOS_USER MIOS_DEFAULT_USER || { return 1 2>/
 : "${MIOS_DESKTOP_DISPLAYS_UI:=/usr/share/mios/displays/Displays.qml}"
 : "${MIOS_DESKTOP_DISPLAYS_WINDOW_HEIGHT_PX:=620}"
 : "${MIOS_DESKTOP_DISPLAYS_WINDOW_WIDTH_PX:=760}"
+: "${MIOS_DESKTOP_DOCK_APP_FOLDERS_BACK_ICON:=go-previous-symbolic}"
+: "${MIOS_DESKTOP_DOCK_APP_FOLDERS_ENABLED:=true}"
+: "${MIOS_DESKTOP_DOCK_APP_FOLDERS_FOLDER_ICON:=folder-symbolic}"
+[ -n "${MIOS_DESKTOP_DOCK_APP_FOLDERS_GROUPS+x}" ] || MIOS_DESKTOP_DOCK_APP_FOLDERS_GROUPS='{ categories = ["Game", "Emulator", "Simulation"], id = "games", name = "Games & Virtualization", package_roles = ["steam", "gaming", "virt", "xbox"] },{ categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], id = "development", name = "Developer Tools", package_roles = ["mcp", "agent_cli", "build-toolchain"] },{ categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], id = "graphics", name = "Capture & Graphics", package_roles = ["shaderglass"] },{ categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], id = "media", name = "Media", package_roles = [] },{ categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], id = "network", name = "Network & Web", package_roles = ["remote-desktop", "network-discovery"] },{ categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], id = "office", name = "Office & Documents", package_roles = ["docgen"] },{ categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], fallback = true, id = "system", name = "System & Administration", package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"] },{ categories = [], id = "mesh-services", mesh_services = true, name = "Mesh Services", package_roles = [] }'
+: "${MIOS_DESKTOP_DOCK_APP_FOLDERS_INVENTORY_INTERVAL_MS:=60000}"
+: "${MIOS_DESKTOP_DOCK_APP_FOLDERS_PREVIEW_COLUMNS:=2}"
 : "${MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_COLOR:=#F35C15}"
 : "${MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_ENABLED:=true}"
 : "${MIOS_DESKTOP_DOCK_CAPTURE_BORDER_GLOW_LEASE_MS:=1000}"

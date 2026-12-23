@@ -49,6 +49,8 @@ Singleton {
     readonly property var appFolderGroups: Array.isArray(appFolders.groups) ? appFolders.groups : []
     readonly property string folderIcon: str(appFolders, "folder_icon", "folder-symbolic")
     readonly property string folderBackIcon: str(appFolders, "back_icon", "go-previous-symbolic")
+    readonly property int folderPreviewColumns: Math.max(2, Math.min(3, num(appFolders, "preview_columns", 2)))
+    readonly property int inventoryIntervalMs: Math.max(10000, num(appFolders, "inventory_interval_ms", 60000))
 
     // ---- window previews ([desktop.dock.previews]) ------------------------------------------------------------------
     readonly property var previews: sub("previews")
