@@ -25,8 +25,8 @@
     "configuration": {
       "properties": {
         "mios.startInTerminal": {
-          "default": true,
-          "description": "Open the maximized MiOS terminal on workspace startup.",
+          "default": false,
+          "description": "Open the maximized MiOS terminal instead of the MiOS start page on workspace startup.",
           "type": "boolean"
         }
       },
@@ -60,5 +60,5 @@
   "main": "./extension.js",
   "name": "mios-workspace",
   "publisher": "mios",
-  "version": "1.0.0"
+  "version": "1.0.1"
 }
