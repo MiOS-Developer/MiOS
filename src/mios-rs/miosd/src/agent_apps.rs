@@ -348,6 +348,37 @@ status = "quarantined"
         );
     }
     #[test]
+    fn canonical_catalog_all_architectures() {
+        let v: Value = toml::from_str(include_str!("../../../../usr/share/mios/mios.toml"))
+            .expect("canonical SSOT");
+        let admitted = [
+            "chatgpt",
+            "claude",
+            "antigravity-app",
+            "antigravity-ide",
+            "grok-build",
+            "grok-bot",
+            "copilot",
+            "opencode",
+            "hermes",
+        ];
+        for arch in ["amd64", "arm64"] {
+            let selected = catalog(&v, &admitted.join(","), arch).expect("nine app selection");
+            assert!(selected["blocked"].as_array().is_some_and(Vec::is_empty));
+            assert_eq!(selected["apps"].as_array().map(Vec::len), Some(9));
+            let all = catalog(&v, "all", arch).expect("all native apps");
+            let blocked = all["blocked"].as_array().expect("blocked list");
+            assert_eq!(blocked.len(), 2);
+            assert!(blocked
+                .iter()
+                .any(|x| x.as_str().is_some_and(|s| s.starts_with("vibe:"))));
+            assert!(blocked
+                .iter()
+                .any(|x| x.as_str().is_some_and(|s| s.starts_with("zcode:"))));
+        }
+    }
+
+    #[test]
     fn broker_plan_does_not_activate() {
         let v = test_config();
         let id = format!("sha256:{}", "a".repeat(64));
