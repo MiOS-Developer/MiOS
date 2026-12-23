@@ -183,6 +183,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \
     /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
+    /usr/bin/miosd workspace --root /tmp/build code-workspace; \
     rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
     bash /.devcontainer/setup-devcontainer.sh --render-shims; \
     /usr/bin/miosd harden --refresh-trust; \

@@ -25579,7 +25579,7 @@ unit            = "mios-ide.service"
 image           = "localhost/mios-ide:latest"
 containerfile   = "/usr/share/mios/ide/Containerfile"
 workspaces_dir  = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
-open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
+open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_CODE_WORKSPACE}"
 # The host's deployed root, read-only beside the checkouts. [workspace].primary is the operator's
 # own checkout, so it can be edited; `mios sync` sends its changes upstream as a pull request.
 system_root     = "/workspaces/system"       # a folder of [workspace].root
