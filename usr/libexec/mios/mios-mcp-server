@@ -4889,6 +4889,21 @@ def _unpack_vendored_bundles(vdir):
             print(f"[mios-mcp] vendored bundle {bundle.name} unreadable: {error}", file=sys.stderr)
 
 
+def _verify_native_font_archive(source, font):
+    """Fail closed with bounded evidence for the exact packaged font asset."""
+    archive = (source / font["native_archive"]).resolve()
+    if not archive.is_relative_to(source):
+        raise ValueError(f"MiOS terminal font asset checksum mismatch: path={str(archive)!r}; outside source root")
+    expected = font["native_sha256"]
+    observed = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if observed != expected:
+        raise ValueError(
+            f"MiOS terminal font asset checksum mismatch: path={str(archive)!r}; "
+            f"expected_sha256={expected!r}; observed_sha256={observed}"
+        )
+    return archive
+
+
 def _install_native(source_root, target_root):
     """One offline payload installer for bootc, dev, service and agent images.
 
@@ -4910,9 +4925,7 @@ def _install_native(source_root, target_root):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != asset["sha256"]:
         raise ValueError("tmux-mcp asset checksum mismatch")
     font = tomllib.loads((source / "usr/share/mios/mios.toml").read_text())["theme"]["font"]
-    font_archive = (source / font["native_archive"]).resolve()
-    if not font_archive.is_relative_to(source) or hashlib.sha256(font_archive.read_bytes()).hexdigest() != font["native_sha256"]:
-        raise ValueError("MiOS terminal font asset checksum mismatch")
+    font_archive = _verify_native_font_archive(source, font)
     wheels = (source / config["wheelhouse"]).resolve()
     if not wheels.is_relative_to(source) or not wheels.is_dir():
         raise ValueError("MCP wheelhouse is missing or outside source root")
