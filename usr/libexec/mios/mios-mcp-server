@@ -2918,7 +2918,7 @@ def _sdk_server(terminal_only=False, http=False, agent_control=False):
                  "task": {"type": "string", "description": "Task or command instruction."},
                  "branch": {"type": "string", "description": "Target git branch; cloud agents must match branch_rule (e.g. cloud/<purpose>)."},
                  "env_id": {"type": "string", "description": "Cloud environment ID (e.g. codex-cloud)."},
-                 "repo": {"type": "string", "description": "owner/repo for cloud agents (jules, gh-agent-task)."},
+                 "repo": {"type": "string", "description": "owner/repo for cloud agents with repository-scoped launches (gh-agent-task)."},
                  "base": {"type": "string", "description": "Base branch for cloud execution (default: main)."},
                  "agent_session": {"type": "string", "description": "Target subagent session identifier."},
                  "task_id": {"type": "string", "description": "Target subagent task identifier."},
@@ -3655,8 +3655,9 @@ def _install_agent_clis():
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             failed.append(what); print(f"WARNING: agent CLI {what} not installed: {exc}", file=sys.stderr)
     packages = [row["package"] for row in cfg["tools"] if row["kind"] == "npm" and "package" in row]
-    # A cloud row's own npm package (jules) installs beside them, linked into /usr/bin (never /usr/local).
-    cloud = {r["launch_template"].split()[0]: r["package"] for r in cfg["tools"] if r["kind"] == "cloud" and r.get("package", packages[0]) not in packages}
+    # An independently packaged cloud row installs beside npm tools; shared/system CLIs are not reinstalled.
+    cloud = {r["launch_template"].split()[0]: r["package"] for r in cfg["tools"]
+             if r["kind"] == "cloud" and r.get("package") and r["package"] not in packages}
     for package in dict.fromkeys([*packages, *cloud.values()]):
         attempt(package, lambda: subprocess.run(["npm", "install", "--global", "--prefix", str(prefix / "npm"), package], check=True))
     for command in cloud:
