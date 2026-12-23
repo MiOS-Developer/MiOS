@@ -44,7 +44,11 @@ def main():
         p.error("unexpected actual rootless UID map")
     expected_uid=100000+999
     name=f"mios-agent-apps-transport-proof-{os.getpid()}"
-    with tempfile.TemporaryDirectory(prefix="transport-proof-",dir=args.storage_config.parent) as temp:
+    runtime=Path("/run/user/1000")
+    runtime_stat=runtime.lstat()
+    if runtime.resolve()!=runtime or not stat.S_ISDIR(runtime_stat.st_mode) or runtime_stat.st_uid!=1000 or runtime_stat.st_mode & 0o077:
+        p.error("invalid private operator runtime")
+    with tempfile.TemporaryDirectory(prefix="transport-proof-",dir=runtime) as temp:
         endpoint=Path(temp)/"synthetic-waypipe-transport"
         child,host=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         with child,host,socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:

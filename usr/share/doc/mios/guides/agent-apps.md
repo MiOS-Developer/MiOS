@@ -168,3 +168,24 @@ policy relaxation, cross-app socket or reusable token is acceptable.
 Require actual XDG toplevel/buffer frames, renderer sandbox proof, and no
 host desktop focus changes for offscreen canaries. The current single-FD
 broker remains fail-closed for normal launch.
+
+A synthetic connected transport proof subsequently crossed the actual B550
+rootless container boundary: the private control socket received credentials
+of the mapped subordinate UID100999 and the fixture received one connected
+stream descriptor over SCM_RIGHTS, then exchanged ping/pong with the exact
+private synthetic endpoint. The transfer restores blocking mode after the
+bounded connect, preventing EAGAIN in the peer. No Waypipe executable,
+compositor, network, credentials or SELinux policy modification was involved.
+The proof establishes the channel mechanism, not full Waypipe integration.
+
+Additional nine-image offscreen canaries: Grok Bot and Antigravity App
+committed repeated buffers for the bounded test and each had confirmed nested
+renderer PID namespaces, capability set zero, NoNewPrivs=1 and seccomp mode2
+with two filters. Antigravity IDE rendered repeated buffers but its renderer
+security capture remained incomplete and Electron reported a shutdown failure
+during the bounded timeout. Claude rendered before its secondary GTK display
+connection failed. ChatGPT's Qt plugin was found but could not initialize a
+secondary display connection. Grok Build rendered repeatedly; its renderer
+security capture remained incomplete. The cluster readiness guard halted
+further tests before Hermes, Copilot or OpenCode. No normal launch admission
+is implied by these individual offscreen results.

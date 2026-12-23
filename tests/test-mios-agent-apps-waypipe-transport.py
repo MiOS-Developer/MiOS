@@ -45,6 +45,7 @@ class TransportTest(unittest.TestCase):
         b = self.broker()
         for value in (b"first", b"second"):
             with self.one(b) as conn, self.server.accept()[0] as endpoint:
+                self.assertTrue(os.get_blocking(conn.fileno()))
                 conn.sendall(value)
                 self.assertEqual(endpoint.recv(32), value)
         with self.assertRaises(PermissionError):

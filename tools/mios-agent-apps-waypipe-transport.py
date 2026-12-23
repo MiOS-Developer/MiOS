@@ -90,6 +90,9 @@ class TransportBroker:
                 if (pid != self.listener_pid or uid != self.listener_uid
                         or self._identity() != self.identity):
                     raise ValueError("transport peer/identity changed")
+                # Timeout-based connect sets O_NONBLOCK on the shared FD;
+                # restore blocking before handing it to the peer transport.
+                conn.setblocking(True)
                 self.control.sendmsg([OK], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
                     array.array("i", [conn.fileno()]))])
             except (OSError, ValueError):
