@@ -3902,6 +3902,18 @@ def _install_release_cli(cfg, name, input_cache=None):
         temporary_link.unlink(missing_ok=True)
 
 
+def _normalize_npm_payload_ownership(prefix):
+    """The global npm payload is root-owned, including npm tarball owner metadata."""
+    npm = prefix / "npm"
+    if npm.is_symlink() or prefix.is_symlink():
+        raise RuntimeError("Global agent CLI npm prefix must not be a symlink")
+    if npm.exists():
+        # npm packages can ship arbitrary build-host UIDs/GIDs. Normalize before
+        # the image layer is committed, or rootless Podman cannot unpack it.
+        # Physical traversal and no dereference preserve symlink targets.
+        subprocess.run(["chown", "-hR", "-P", "--", "0:0", str(npm)], check=True)
+
+
 def _install_agent_clis():
     """Global immutable Linux payload; runtime refreshes caller configuration only."""
     if os.geteuid() != 0:
@@ -3924,6 +3936,7 @@ def _install_agent_clis():
     cloud = {r["launch_template"].split()[0]: r["package"] for r in cfg["tools"] if r["kind"] == "cloud" and r.get("package", packages[0]) not in packages}
     for package in dict.fromkeys([*packages, *cloud.values()]):
         attempt(package, lambda: subprocess.run(["npm", "install", "--global", "--prefix", str(prefix / "npm"), package], check=True))
+    _normalize_npm_payload_ownership(prefix)
     for command in cloud:
         if (prefix / "npm/bin" / command).is_file():
             (link := Path("/usr/bin") / command).unlink(missing_ok=True); link.symlink_to(prefix / "npm/bin" / command)
