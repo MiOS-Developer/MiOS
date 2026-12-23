@@ -2795,6 +2795,26 @@ CREATE TABLE IF NOT EXISTS second_factor (
     since  double precision NOT NULL
 );
 GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
+-- Account identity revision: the login database versions who a person is. Desktop caches never mint this.
+ALTER TABLE account ADD COLUMN IF NOT EXISTS identity_revision bigint NOT NULL DEFAULT 1;
+DO $mios$ BEGIN
+    ALTER TABLE account ADD CONSTRAINT account_identity_revision_range
+        CHECK (identity_revision BETWEEN 1 AND 9007199254740991);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $mios$;
+CREATE OR REPLACE FUNCTION mios_bump_account_identity() RETURNS trigger AS $mios$
+BEGIN
+    IF NEW.uid IS DISTINCT FROM OLD.uid OR NEW.name IS DISTINCT FROM OLD.name
+       OR NEW.display IS DISTINCT FROM OLD.display OR NEW.enabled IS DISTINCT FROM OLD.enabled
+       OR NEW.groups IS DISTINCT FROM OLD.groups OR NEW.gid IS DISTINCT FROM OLD.gid THEN
+        NEW.identity_revision := OLD.identity_revision + 1;
+    END IF;
+    RETURN NEW;
+END;
+$mios$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS mios_account_identity_bump ON account;
+CREATE TRIGGER mios_account_identity_bump BEFORE UPDATE ON account
+    FOR EACH ROW EXECUTE PROCEDURE mios_bump_account_identity();
 '''
 
 [shared_login.settings]   # postgresql.conf
@@ -17470,6 +17490,71 @@ members     = [
 ]
 doc = """Consolidated AI pod."""
 
+# Minimal Fedora service families. Members stay distinct units or Quadlets.
+# Gate: tests/test-service-families.py (usr/lib/mios/service_families.py).
+[services.families.identity]
+members = ["mios-login-db.container", "mios-account-sync.service", "mios-people.service"]
+isolation = "login-db-quadlet-and-host-account-units"
+auth = "shared-login"
+privilege = "login-db-host-network"
+source = "oci-and-rpm"
+
+[services.families.dns]
+members = ["mios-adguard.container"]
+isolation = "dedicated-quadlet"
+auth = "local-dns"
+privilege = "cap-net-bind-service"
+source = "oci"
+
+[services.families.mesh]
+members = ["mios-headscale.container"]
+isolation = "dedicated-quadlet"
+auth = "mesh-membership"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.storage]
+members = ["mios-radosgw.container"]
+isolation = "dedicated-quadlet"
+auth = "ceph-credentials"
+privilege = "rostered-root"
+source = "oci"
+
+[services.families.cluster]
+members = ["mios-k3s.container"]
+isolation = "dedicated-quadlet-or-host-k3s"
+auth = "cluster-token"
+privilege = "rostered-root"
+source = "oci-and-rpm"
+
+[services.families.remote-desktop]
+members = ["mios-guacamole.container", "mios-guacd.container"]
+isolation = "paired-quadlets"
+auth = "portal-guacamole"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.datastore]
+members = ["mios-pgvector.container"]
+isolation = "dedicated-quadlet"
+auth = "database-roles"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.inference]
+members = ["mios-llm-light.container"]
+isolation = "dedicated-quadlet"
+auth = "local-endpoint"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.forge]
+members = ["mios-forge.container", "mios-forgejo-runner.container"]
+isolation = "forge-and-runner-stay-separate"
+auth = "forgejo"
+privilege = "rostered-root"
+source = "oci"
+
 [services.adguard]
 user = "mios-adguard"
 uid  = 825
@@ -29382,6 +29467,12 @@ unit = [
     "tests/test-xbox-r3-regression.py",
     "tests/test-docklamp-adversarial.py",
     "tests/test-dock-pins-sync.py",
+    "tests/test-jules-retired.py",
+    "tests/test-account-identity.py",
+    "tests/test-dock-catalog.py",
+    "tests/test-agent-apps-launcher.py",
+    "tests/test-dock-app-inventory.py",
+    "tests/test-service-families.py",
     "tests/test-island-sysmon.py",
     "tests/test-mios-lamp.py",
     "tests/test-mios-xbox-build.py",
@@ -31952,6 +32043,19 @@ hover_scale = 1.15                # a hovered dock icon grows by this much; the 
 hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
+
+# Expanded grid inventory. Folders come from categories and package roles, never a hardcoded app list.
+# User-installed apps stay loose. Consumer: usr/lib/mios/desktop_inventory.py.
+[desktop.dock.app_inventory]
+groups = [
+  { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
+  { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
+  { id = "graphics", name = "Capture & Graphics", categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], package_roles = ["shaderglass"] },
+  { id = "media", name = "Media", categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], package_roles = [] },
+  { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
+  { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
+  { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+]
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
 [desktop.dock.model_provision]
