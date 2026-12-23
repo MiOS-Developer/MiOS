@@ -31193,6 +31193,10 @@ windows_html_path = "C:/Windows/Web/MiOS/living-wallpaper.html"
 # motion as the HTML); "web" = the HTML itself in QtWebEngine, one Chromium page per output (WebHost.qml).
 renderer = "native"
 linux_runner = "/usr/lib64/qt6/bin/qml"
+# Native HDR is selected only when the owned helper is present; it negotiates
+# each output independently and falls back to SDR on incomplete metadata.
+hdr_policy = "auto" # auto | off
+linux_hdr_runner = "/usr/libexec/mios/mios-wallpaper-hdr-host"
 linux_host = "/usr/share/mios/wallpaper/Host.qml"
 linux_web_host = "/usr/share/mios/wallpaper/WebHost.qml"
 # Simulation steps per second (URL query fps; the HTML's FPS): the look's REFERENCE rate. One step advects by

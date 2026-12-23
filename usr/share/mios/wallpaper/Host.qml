@@ -167,7 +167,54 @@ QtObject {
             screen: modelData
             x: modelData.virtualX
             y: modelData.virtualY
-            Component.onCompleted: { win.screen = win.modelData; win.visible = true }
+            readonly property bool bridgeAvailable: typeof hdrBridge !== "undefined"
+            property bool hdrPending: false
+            property bool hdrReady: false
+            property real hdrReference: 0
+            property real hdrPeak: 0
+            Component.onCompleted: {
+                win.screen = win.modelData
+                win.hdrPending = win.bridgeAvailable && hdrBridge.prepare(win)
+                win.visible = true
+            }
+            // Keep content black until actual swapchain format and output
+            // metadata are confirmed by the native bridge. Original legacy
+            // qml runner never supplies hdrBridge and is unaltered SDR.
+            Connections {
+                target: win.bridgeAvailable ? hdrBridge : null
+                function onSwapchainChecked(candidate, ok, reference, peak) {
+                    if (candidate !== win || !win.hdrPending) return
+                    if (ok) {
+                        win.hdrReference = reference
+                        win.hdrPeak = peak
+                        win.hdrReady = true
+                    } else {
+                        hdrBridge.fallback(win)
+                    }
+                    win.hdrPending = false
+                }
+                function onMetadataRechecked(candidate, valid) {
+                    if (candidate !== win || !win.hdrReady || valid) return
+                    win.hdrPending = true
+                    hdrBridge.fallback(win)
+                    win.hdrReady = false
+                    win.hdrPending = false
+                }
+            }
+            Timer {
+                interval: 5000
+                repeat: true
+                running: win.hdrReady
+                onTriggered: hdrBridge.revalidate(win, win.hdrReference, win.hdrPeak)
+            }
+            Timer {
+                interval: 3000
+                running: win.hdrPending
+                onTriggered: {
+                    hdrBridge.fallback(win)
+                    win.hdrPending = false
+                }
+            }
             width: modelData.width
             height: modelData.height
             color: "black"
@@ -185,6 +232,10 @@ QtObject {
             MeshGradient {
                 id: ocean
                 anchors.fill: parent
+                visible: !win.hdrPending
+                hdrEnabled: win.hdrReady
+                hdrReferenceNits: win.hdrReference
+                hdrPeakNits: win.hdrPeak
                 colors: host.colors
                 bg: host.bg
                 dark: host.dark
@@ -258,7 +309,8 @@ QtObject {
                         Qt.quit()
                 })
             }
-            onVisibleChanged: if (visible && host.fixedSteps > 0) fixedStartTimer.start()
+            onVisibleChanged: if (visible && !hdrPending && host.fixedSteps > 0) fixedStartTimer.start()
+            onHdrPendingChanged: if (!hdrPending && visible && host.fixedSteps > 0) fixedStartTimer.start()
             property Timer fixedStartTimer: Timer { interval: 200; onTriggered: win.fixedStep() }
         }
     }

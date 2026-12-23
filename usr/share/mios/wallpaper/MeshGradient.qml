@@ -22,6 +22,9 @@ Item {
     property real simScale: 0.25                   // native internal grid (fraction of the dpr-capped canvas)
     property real dpr: 1
     property real intro: 1                         // 0..1 login spill
+    property bool hdrEnabled: false
+    property real hdrReferenceNits: 0
+    property real hdrPeakNits: 0
 
     // The HTML's canvas (window * min(dpr, cap)) and its sim grid: the uv-space reference.
     readonly property real capDpr: Math.min(Math.max(dpr, 0.1), dprCap)
@@ -47,6 +50,7 @@ Item {
         sim.u_time = t
         sim.u_reset = resetPending ? 1 : 0
         present.u_time = t
+        hdrPresent.u_time = t
         field.scheduleUpdate()
     }
 
@@ -108,6 +112,7 @@ Item {
     ShaderEffect {
         id: present
         anchors.fill: parent
+        visible: !ocean.hdrEnabled
         blending: false
         property var u_field: field
         property real u_time: 0
@@ -116,5 +121,21 @@ Item {
         property real u_intro: ocean.intro
         property vector2d u_ref: ocean.refGrid
         fragmentShader: Qt.resolvedUrl("shaders/ocean-present.frag.qsb")
+    }
+    ShaderEffect {
+        id: hdrPresent
+        anchors.fill: parent
+        visible: ocean.hdrEnabled
+        blending: false
+        property var u_field: field
+        property real u_time: 0
+        property real u_asp: ocean.aspect
+        property real u_dark: ocean.dark
+        property real u_intro: ocean.intro
+        property vector2d u_ref: ocean.refGrid
+        property real u_hdr: 1
+        property real u_reference_nits: ocean.hdrReferenceNits
+        property real u_peak_nits: ocean.hdrPeakNits
+        fragmentShader: Qt.resolvedUrl("shaders/ocean-present-hdr.frag.qsb")
     }
 }
