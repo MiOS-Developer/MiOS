@@ -2955,8 +2955,8 @@ nav = [
   { id = "logs",      label = "Logs",                  group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
   { id = "accounts",  label = "Accounts",              group = "System", cockpit = "/users" },
   { id = "updates",   label = "Updates",               group = "System", cockpit = "/updates" },
-  { id = "terminals", label = "Terminal",              group = "Tools", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
-  { id = "files",     label = "Files & Forge",         group = "Tools", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
+  { id = "terminals", label = "Terminal",              group = "Tools", icon = "utilities-terminal", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
+  { id = "files",     label = "Files & Forge",         group = "Tools", icon = "folder-remote-symbolic", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
   { id = "desktops",  label = "Remote desktops",       group = "Tools", services = ["guacamole_web"] },
   { id = "apps",      label = "Apps",                  group = "Tools" },
   { id = "models",    label = "AI models",             group = "Tools", services = ["hermes_dashboard"] },
@@ -14661,6 +14661,7 @@ pkgs = [
     "python3-textual",
     "python3-psutil",
     "python3-rpm", # read-only desktop package provenance for the native dock
+    "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
     "man-db",

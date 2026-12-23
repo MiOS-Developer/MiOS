@@ -140,6 +140,15 @@ GlassSurface {
                         color: servicesView.statusColor(rowCard.modelData.state, rowCard.modelData.health)
                     }
 
+                    Image {
+                        visible: !!rowCard.modelData.meshService
+                        source: visible ? DockLamp.iconSource(rowCard.modelData.entry) : ""
+                        width: visible ? Math.min(Glass.bar / 2, servicesView.theme.appIcon) : 0
+                        height: width
+                        anchors.verticalCenter: parent.verticalCenter
+                        fillMode: Image.PreserveAspectFit
+                    }
+
                     Text {
                         text: rowCard.modelData.name
                         textFormat: Text.PlainText

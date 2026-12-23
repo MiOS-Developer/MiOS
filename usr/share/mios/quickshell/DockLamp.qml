@@ -118,6 +118,52 @@ Singleton {
             lamp.agentApps = rows
         } catch(e) { lamp.agentApps = [] }
     }
+    // Actual raster assets only from the bounded local verifier, never from a raw catalog URL.
+    property var iconAssets: ({agent:{},services:{}})
+    property Process iconReader: Process {
+        command: ["/usr/bin/python3", Quickshell.env("MIOS_DOCK_ICON_ASSETS") || "/usr/libexec/mios/mios-dock-icon-assets"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const v=JSON.parse(text)
+                    if (v.schema_version!==1 || !v.agent || !v.services) return
+                    if (JSON.stringify(v.agent)!==JSON.stringify(lamp.iconAssets.agent) || JSON.stringify(v.services)!==JSON.stringify(lamp.iconAssets.services))
+                        lamp.iconAssets={agent:v.agent,services:v.services}
+                } catch(e) {}
+            }
+        }
+    }
+    function refreshIcons() { if (!iconReader.running) iconReader.running=true }
+    property Timer iconTimer: Timer {
+        interval: 60000
+        running: DockConfig.loaded
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: lamp.refreshIcons()
+    }
+    onAgentAppsChanged: refreshIcons()
+    onServiceCatalogChanged: refreshIcons()
+    function verifiedIcon(asset, folder, id) {
+        if (!asset || typeof asset.url!=="string" || !/^[0-9a-f]{64}$/.test(asset.sha256 || "") || !/^[a-z][a-z0-9-]*$/.test(id)) return ""
+        const expected="file://" + lamp.runtimeDir + "/" + folder + "/" + id + "-" + asset.sha256 + ".png"
+        return asset.url===expected ? expected : ""
+    }
+    function iconSource(entry) {
+        if (!entry) return ""
+        if (entry.agentId) {
+            const agent=lamp.iconAssets.agent[entry.agentId]
+            const url=lamp.verifiedIcon(agent,"mios-agent-apps-icons",entry.agentId)
+            if (url) return url
+        }
+        if (entry.meshServiceId) {
+            const service=lamp.iconAssets.services[entry.meshServiceId]
+            const url=lamp.verifiedIcon(service,"mios-dock-service-icons",entry.meshServiceId)
+            if (url) return url
+            if (service && /^[a-zA-Z0-9_.+-]{1,100}$/.test(service.theme || "")) return Quickshell.iconPath(service.theme,true)
+        }
+        return Quickshell.iconPath(entry.icon || "application-x-executable-symbolic",true)
+    }
+
     function mergeAgentApps(apps) {
         const rows = apps.slice()
         for (const sidecar of lamp.agentApps) {
@@ -441,7 +487,7 @@ Singleton {
     function serviceEntry(row) {
         return { id: row.id + ".desktop", name: row.name, genericName: "Cluster service",
             icon: row.icon, keywords: [row.service, "cluster", "service"], noDisplay: false,
-            meshService: true, meshState: row.state, startupClass: "", appId: "" }
+            meshService: true, meshServiceId: row.service, meshState: row.state, startupClass: "", appId: "" }
     }
     function meshApplications(local, pinned) {
         const available = []
@@ -1342,6 +1388,9 @@ Singleton {
                 mesh_catalog: { ready: lamp.catalogReady, rows: lamp.serviceCatalog.map(row => ({ id: row.id, state: row.state })) },
                 app_folders: lamp.folderSnapshot(),
                 agent_apps: lamp.agentApps.map(app => ({ id: app.agentId, payload_present: true, launch_admitted: false })),
+                verified_icons: { agent: Object.keys(lamp.iconAssets.agent).filter(id => !!lamp.verifiedIcon(lamp.iconAssets.agent[id],"mios-agent-apps-icons",id)),
+                    mesh: Object.keys(lamp.iconAssets.services).filter(id => !!lamp.verifiedIcon(lamp.iconAssets.services[id],"mios-dock-service-icons",id)),
+                    sources: Object.keys(lamp.iconAssets.services).map(id => ({id:id,source:lamp.iconAssets.services[id].source})) },
                 reorder_mode: lamp.reorderMode,
                 outputs: lamp.outputs,
                 pending: lamp.pendingLaunches

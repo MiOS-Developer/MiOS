@@ -786,7 +786,7 @@ QS.Scope {
                                 anchors.centerIn: parent
                                 width: Math.min(dock.tileWidth, dock.theme.appIcon)
                                 height: width
-                                source: QS.Quickshell.iconPath(modelData.icon, true)
+                                source: DockLamp.iconSource(modelData)
                                 opacity: modelData.meshService && modelData.meshState !== "online" ? 0.45 : 1
                                 fillMode: Image.PreserveAspectFit
                                 scale: tileMouse.containsMouse ? dock.hoverMagScale : 1.0

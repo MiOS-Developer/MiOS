@@ -489,8 +489,8 @@ FocusScope {
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: ex.theme.appIcon
                     height: width
-                    source: tile.modelData.folder ? "" : QS.Quickshell.iconPath(tile.modelData.icon, true)
-                    opacity: (tile.modelData.meshService && tile.modelData.meshState !== "online") || (tile.modelData.agentApp && !tile.modelData.agentNative) ? 0.45 : 1
+                    source: tile.modelData.folder ? "" : DockLamp.iconSource(tile.modelData)
+                    opacity: (tile.modelData.meshService && tile.modelData.meshState !== "online") ? 0.45 : (tile.modelData.agentApp && !tile.modelData.agentNative ? 0.85 : 1)
                     fillMode: Image.PreserveAspectFit
                 }
                 GlassSurface {
@@ -512,7 +512,7 @@ FocusScope {
                                 required property var modelData
                                 width: parent.miniSize
                                 height: width
-                                source: QS.Quickshell.iconPath(modelData.icon, true)
+                                source: DockLamp.iconSource(modelData)
                                 fillMode: Image.PreserveAspectFit
                             }
                         }

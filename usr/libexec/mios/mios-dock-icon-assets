@@ -1,0 +1,325 @@
+#!/usr/bin/python3
+"""Bounded read-only icon projection for the local authenticated dock."""
+import argparse
+import concurrent.futures
+import hashlib
+from html.parser import HTMLParser
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import time
+import tomllib
+import urllib.request
+from urllib.error import URLError, HTTPError
+from urllib.parse import urljoin, urlsplit
+
+from PIL import Image
+
+MAX_BYTES=262144
+MAX_RASTER=256
+MAX_SOURCE=1024
+MAX_HTML=65536
+MAX_CATALOG=262144
+ASSET_ID=re.compile(r"[a-z][a-z0-9-]{0,63}$")
+SHA=re.compile(r"[0-9a-f]{64}$")
+THEME=re.compile(r"[A-Za-z0-9_.+-]{1,100}$")
+VENDOR=Path("/usr/share/mios/mios.toml")
+
+def secure_read(path, limit, uid=None):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        s=os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_size>limit or (uid is not None and s.st_uid!=uid):
+            raise ValueError("unsafe asset")
+        data=os.read(fd,limit+1)
+        if len(data)>limit:raise ValueError("asset too large")
+        return data
+    finally:os.close(fd)
+
+def private_dir(path):
+    path.mkdir(mode=0o700,exist_ok=True)
+    s=path.lstat()
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:
+        raise ValueError("unsafe icon directory")
+    return path
+
+def atomic_asset(directory,filename,data):
+    fd,name=tempfile.mkstemp(prefix=".asset-",dir=directory)
+    try:
+        with os.fdopen(fd,"wb") as out:out.write(data)
+        os.chmod(name,0o600);target=directory/filename
+        os.replace(name,target);return target
+    finally:
+        if os.path.exists(name):os.unlink(name)
+
+def raster(data, formats=("PNG","ICO")):
+    if len(data)>MAX_BYTES:raise ValueError("size")
+    with Image.open(BytesIO(data),formats=list(formats)) as im:
+        if im.format not in formats or not 1<=im.width<=MAX_SOURCE or not 1<=im.height<=MAX_SOURCE:
+            raise ValueError("dimensions")
+        im.load();im=im.convert("RGBA");im.thumbnail((MAX_RASTER,MAX_RASTER),Image.Resampling.LANCZOS)
+        out=BytesIO();im.save(out,format="PNG",optimize=True)
+        data=out.getvalue()
+        if len(data)>MAX_BYTES:raise ValueError("normalized size")
+        return data
+
+def verify_agent_assets(runtime):
+    result={}
+    try:
+        directory=private_dir(runtime/"mios-agent-apps-icons")
+        receipt=json.loads(secure_read(runtime/"mios-agent-apps-catalog.json",MAX_CATALOG,os.getuid()))
+        if receipt.get("schema_version")!=1 or not all(re.fullmatch(r"sha256:[0-9a-f]{64}",receipt.get(k,"")) for k in ("image_id","image_digest")):return result
+        for app in receipt.get("apps",[])[:32]:
+            id=app.get("id","");asset=app.get("icon_asset") or {};sha=asset.get("sha256","")
+            if not ASSET_ID.fullmatch(id) or app.get("desktop_id")!="mios-agent-apps."+id+".desktop" or app.get("payload_present") is not True:continue
+            if not SHA.fullmatch(sha) or asset.get("file")!=id+"-"+sha+".png":continue
+            try:
+                path=directory/asset["file"];data=secure_read(path,MAX_BYTES,os.getuid())
+                if hashlib.sha256(data).hexdigest()!=sha:continue
+                with Image.open(BytesIO(data),formats=["PNG"]) as im:
+                    if im.format!="PNG" or im.size!=(asset.get("width"),asset.get("height")) or not all(1<=v<=MAX_RASTER for v in im.size):continue
+                    im.verify()
+                result[id]={"url":path.as_uri(),"sha256":sha}
+            except (OSError,ValueError,TypeError):continue
+    except (OSError,ValueError,TypeError,AttributeError):pass
+    return result
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*a,**k):return None
+
+OPENER=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+def origin(url):
+    p=urlsplit(url)
+    if p.username or p.password or p.fragment:return None
+    return (p.scheme,p.hostname,p.port)
+
+def bounded_get(url,exact_origin,limit,accept):
+    # No cookies, credentials, proxy, or cross-origin redirect. At most two same-origin redirects.
+    for _ in range(3):
+        if origin(url)!=exact_origin:raise ValueError("cross origin")
+        req=urllib.request.Request(url,headers={"Accept":accept,"User-Agent":"MiOS dock icon resolver"})
+        try:
+            with OPENER.open(req,timeout=2) as response:
+                content_type=response.headers.get_content_type()
+                data=response.read(limit+1)
+                if len(data)>limit:raise ValueError("response too large")
+                return data,content_type,url
+        except HTTPError as err:
+            if err.code not in (301,302,303,307,308):raise
+            target=err.headers.get("Location","")
+            if not target:raise
+            url=urljoin(url,target)
+    raise ValueError("redirect limit")
+
+class IconLink(HTMLParser):
+    def __init__(self):super().__init__();self.urls=[]
+    def handle_starttag(self,tag,attrs):
+        attrs=dict(attrs)
+        if tag=="link" and "icon" in str(attrs.get("rel","")).lower().split() and attrs.get("href"):
+            self.urls.append(attrs["href"])
+
+def favicon(root,expected):
+    # Explicit HTML link on the actual app first, standard favicon fallback.
+    candidates=[]
+    try:
+        raw,kind,final=bounded_get(root,expected,MAX_HTML,"text/html")
+        if kind=="text/html":
+            parser=IconLink();parser.feed(raw.decode("utf-8","replace"))
+            candidates.extend(urljoin(final,x) for x in parser.urls[:3])
+    except (OSError,URLError,ValueError):pass
+    candidates.append(urljoin(root,"/favicon.ico"))
+    for candidate in dict.fromkeys(candidates):
+        try:
+            raw,kind,_=bounded_get(candidate,expected,MAX_BYTES,"image/png,image/x-icon,image/vnd.microsoft.icon")
+            if kind not in ("image/png","image/x-icon","image/vnd.microsoft.icon","application/octet-stream"):continue
+            return raster(raw)
+        except (OSError,URLError,ValueError):continue
+    return None
+
+def service_meta(cfg,service,row):
+    specs=cfg.get("tailscale",{}).get("services",{})
+    route_specs=cfg.get("tailscale",{}).get("serve",{}).get("routes",{})
+    spec=specs.get(service,{})
+    rid=next((r for r in spec.get("routes",[]) if route_specs.get(r,{}).get("proto","https")=="https"),None)
+    if not rid:return "",[],False,False
+    route=route_specs.get(rid,{})
+    upstream=route.get("upstream","")
+    port=cfg.get("ports",{}).get(upstream)
+    route_port=port
+    if type(port)!=int or not 1<=port<=65535 or row.get("local_port")!=port:port=None
+    ports=[port] if port else []
+    launchers=cfg.get("desktop",{}).get("launchers",{})
+    selectors=("mios-"+service,"mios-svc-"+service)
+    launcher=next((launchers[k] for k in selectors if isinstance(launchers.get(k),dict)),{})
+    if not launcher:
+        semantic=service.replace("-","_")
+        matches=[v for v in launchers.values() if isinstance(v,dict) and v.get("port_key") in (upstream,semantic)]
+        if len(matches)==1:launcher=matches[0]
+    icon=str(launcher.get("icon") or row.get("icon") or "")
+    # When no dedicated logo exists, derive the semantic glyph from the shared Portal navigation group.
+    if not launcher and (not icon or icon=="applications-internet"):
+        semantic=service.replace("-","_")
+        nav=cfg.get("portal",{}).get("home",{}).get("nav",[])
+        match=next((n for n in nav if isinstance(n,dict) and THEME.fullmatch(str(n.get("icon","")))
+            and any(key==upstream or key==semantic or key.startswith(semantic+"_") for key in n.get("services",[]))),None)
+        if match:icon=match["icon"]
+    app_port=cfg.get("ports",{}).get(launcher.get("port_key"))
+    app_direct=type(app_port)==int and 1<=app_port<=65535 and app_port!=route_port
+    if type(app_port)==int and 1<=app_port<=65535 and app_port not in ports:ports.insert(0,app_port)
+    # A shared portal front door cannot prove the icon of a distinct service: no favicon borrowing.
+    shared=sum(1 for value in specs.values() if isinstance(value,dict) and rid in value.get("routes",[]))>1
+    return icon,ports,not shared and not route.get("front_door",False),app_direct
+
+def local_png(icon):
+    if not icon.startswith("/usr/share/"):return None
+    p=Path(icon)
+    try:
+        if not p.is_relative_to("/usr/share/mios") and not p.is_relative_to("/usr/share/pixmaps") and not p.is_relative_to("/usr/share/icons"):return None
+        return raster(secure_read(p,MAX_BYTES,0),formats=("PNG",))
+    except (ValueError,OSError):return None
+
+def authorized_rows(cfg):
+    port=cfg.get("ports",{}).get("agent_pipe")
+    if type(port)!=int or not 1<=port<=65535:return []
+    try:
+        raw,_,_=bounded_get(f"http://127.0.0.1:{port}/portal/dock-catalog",("http","127.0.0.1",port),MAX_CATALOG,"application/json")
+        rows=json.loads(raw).get("services",[])
+        return [r for r in rows[:32] if isinstance(r,dict)]
+    except (ValueError,OSError,URLError):return []
+
+def publisher_receipt(runtime):
+    directory=private_dir(runtime/"mios-dock-publisher-icons")
+    try:
+        report=json.loads(secure_read(directory/"receipt.json",MAX_CATALOG,os.getuid()))
+        if report.get("schema_version")==1 and isinstance(report.get("services"),dict):return directory,report["services"]
+    except (OSError,ValueError,TypeError):pass
+    return directory,{}
+
+def verified_publisher(runtime,service):
+    try:
+        directory,rows=publisher_receipt(runtime);row=rows.get(service,{})
+        sha=row.get("sha256","");publisher=row.get("publisher_id","")
+        if not SHA.fullmatch(sha) or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}",publisher):return None
+        if row.get("file")!=service+"-"+sha+".png":return None
+        data=secure_read(directory/row["file"],MAX_BYTES,os.getuid())
+        if hashlib.sha256(data).hexdigest()!=sha:return None
+        return data
+    except (OSError,ValueError,TypeError):return None
+
+def publish_service(runtime,cfg,service,path,publisher_id):
+    if not ASSET_ID.fullmatch(service) or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}",publisher_id):
+        raise ValueError("invalid publisher identity")
+    if not any(r.get("service")==service and r.get("state")=="online" for r in authorized_rows(cfg)):
+        raise ValueError("no live authorized service")
+    data=raster(secure_read(path,MAX_BYTES),formats=("PNG","ICO"))
+    sha=hashlib.sha256(data).hexdigest();directory,rows=publisher_receipt(runtime)
+    file=service+"-"+sha+".png";atomic_asset(directory,file,data)
+    rows[service]={"file":file,"sha256":sha,"publisher_id":publisher_id}
+    atomic_asset(directory,"receipt.json",json.dumps({"schema_version":1,"services":rows},separators=(",",":")).encode())
+    return {"service":service,"sha256":sha,"publisher_id":publisher_id}
+
+def resolve_services(runtime,cfg):
+    directory=private_dir(runtime/"mios-dock-service-icons")
+    cache=directory/"cache.json"
+    try:old=json.loads(secure_read(cache,MAX_CATALOG,os.getuid()))
+    except (OSError,ValueError):old={}
+    rows=authorized_rows(cfg)
+    def resolve(row):
+        service=str(row.get("service") or "")
+        if not ASSET_ID.fullmatch(service):return None
+        if service not in cfg.get("tailscale",{}).get("services",{}):return None
+        icon,local_ports,allow,app_direct=service_meta(cfg,service,row)
+        theme=icon if THEME.fullmatch(icon) else ""
+        data=verified_publisher(runtime,service)
+        publisher=bool(data)
+        if data is None:data=local_png(icon)
+        href=str(row.get("href") or "")
+        meta={"theme":theme,"source":"ssot-theme" if theme else "none"}
+        if data is None and allow and row.get("state")=="online":
+            # A canonical app launcher may identify a real app port behind its authenticated gateway.
+            if local_ports and app_direct:
+                real_port=local_ports[0]
+                data=favicon(f"http://127.0.0.1:{real_port}"+(urlsplit(href).path or "/"),("http","127.0.0.1",real_port))
+                if data is not None:meta["source"]="local-publisher"
+            expected=origin(href)
+            if data is None and expected and expected[0]=="https" and expected[2] is None and re.fullmatch(service+r"\.[a-z0-9.-]+\.ts\.net",expected[1] or ""):
+                prior=old.get(service,{})
+                if prior.get("href")==href and prior.get("timestamp",0)>time.time()-300:
+                    try:
+                        sha=prior.get("sha256","")
+                        if not SHA.fullmatch(sha):raise ValueError("cache")
+                        data=secure_read(directory/(service+"-"+sha+".png"),MAX_BYTES,os.getuid())
+                        if hashlib.sha256(data).hexdigest()!=sha:raise ValueError("digest")
+                        meta["source"]=prior.get("source","same-origin-publisher")
+                        meta["fetched_at"]=prior.get("timestamp",0)
+                    except (OSError,ValueError):data=None
+                if data is None:
+                    data=favicon(href,expected)
+                    if data is not None:meta["source"]="same-origin-publisher"
+                    else:
+                        for local_port in local_ports:
+                            # Exact account-authorized service's canonical upstream only. No cookies or auth bypass.
+                            path=urlsplit(href).path or "/"
+                            local=f"http://127.0.0.1:{local_port}"+path
+                            data=favicon(local,("http","127.0.0.1",local_port))
+                            if data is not None:meta["source"]="local-publisher";break
+        elif data is not None:meta["source"]="verified-publisher-receipt" if publisher else "ssot-native-asset"
+        if data is not None:
+            sha=hashlib.sha256(data).hexdigest();path=directory/(service+"-"+sha+".png")
+            if not path.exists():atomic_asset(directory,path.name,data)
+            else:
+                try:
+                    if secure_read(path,MAX_BYTES,os.getuid())!=data:atomic_asset(directory,path.name,data)
+                except (OSError,ValueError):atomic_asset(directory,path.name,data)
+            meta.update(url=path.as_uri(),sha256=sha)
+        return service,meta,href,local_ports
+    result={};latest={};resolved=[]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        for item in ex.map(resolve,rows[:32]):
+            if not item:continue
+            resolved.append(item)
+    # Identical raster across separate services is likely a gateway sign-in image,
+    # not proof of each actual app identity. Reject duplicate-origin icons.
+    counts={}
+    for _,meta,_,_ in resolved:
+        sha=meta.get("sha256")
+        if sha:counts[sha]=counts.get(sha,0)+1
+    for service,meta,href,local_ports in resolved:
+        if meta.get("source") in ("same-origin-publisher","local-publisher") and counts.get(meta.get("sha256"),0)>1:
+            stale=meta.pop("sha256",None);meta.pop("url",None);meta["source"]="ssot-theme" if meta["theme"] else "none"
+            for local_port in local_ports:
+                data=favicon(f"http://127.0.0.1:{local_port}"+(urlsplit(href).path or "/"),("http","127.0.0.1",local_port))
+                if data is None:continue
+                sha=hashlib.sha256(data).hexdigest()
+                if sha==stale or counts.get(sha,0):continue
+                file=service+"-"+sha+".png";path=atomic_asset(directory,file,data)
+                meta.update(url=path.as_uri(),sha256=sha,source="local-publisher")
+                break
+        result[service]=meta
+        latest[service]={"href":href,"timestamp":meta.get("fetched_at",time.time()),"sha256":meta.get("sha256",""),"source":meta["source"]}
+    atomic_asset(directory,"cache.json",json.dumps(latest,separators=(",",":")).encode())
+    keep={service+"-"+v["sha256"]+".png" for service,v in latest.items() if SHA.fullmatch(v.get("sha256",""))}
+    for path in directory.glob("*.png"):
+        if re.fullmatch(r"[a-z][a-z0-9-]{0,63}-[0-9a-f]{64}\.png",path.name) and path.name not in keep:
+            try:
+                if path.lstat().st_uid==os.getuid() and not path.is_symlink():path.unlink()
+            except OSError:pass
+    return result
+
+def main():
+    runtime=Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    cfg=tomllib.loads(VENDOR.read_text())
+    args=argparse.ArgumentParser()
+    args.add_argument("--publish-service-icon",nargs=3,metavar=("SERVICE","ASSET","PUBLISHER_ID"))
+    parsed=args.parse_args()
+    if parsed.publish_service_icon:
+        service,asset,publisher=parsed.publish_service_icon
+        print(json.dumps(publish_service(runtime,cfg,service,Path(asset),publisher),separators=(",",":")))
+        return
+    print(json.dumps({"schema_version":1,"agent":verify_agent_assets(runtime),"services":resolve_services(runtime,cfg)},separators=(",",":")))
+
+if __name__=="__main__":main()

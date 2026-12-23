@@ -86,6 +86,8 @@ Singleton {
     function inner(outer, by) { return Math.max(0, outer - by) }
     // A panel (popup, menu, card) of rows: corner(min side) -- with panelPad padding its bar rows are concentric.
     function panelRadius(w, h) { return corner(Math.min(w, h)) }
+    // A true single-row capsule: unlike panel corners, its rounded ends are always half its resolved short axis.
+    function capsule(w, h) { return Math.max(0, Math.min(w, h)) / 2 }
 
     // ---- geometry -----------------------------------------------------------------------------------
     readonly property real rounding: {
