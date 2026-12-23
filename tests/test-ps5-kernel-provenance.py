@@ -13,6 +13,7 @@ TOML = os.path.join(ROOT, "usr/share/mios/mios.toml")
 CONTAINERFILE = os.path.join(ROOT, "Containerfile.ps5")
 JUSTFILE = os.path.join(ROOT, "Justfile")
 DOC = os.path.join(ROOT, "usr/share/doc/mios/ps5.md")
+PLAN = os.path.join(ROOT, "usr/share/doc/mios/ps5-kernel-signed-build.md")
 
 with open(PS5, encoding="utf-8") as fh:
     SRC = fh.read()
@@ -57,6 +58,21 @@ class Provenance(unittest.TestCase):
         self.assertIn("sha256:74af8783afd26b0dc3eb5fc3548012d7f25276f15d7272ca91c3d5faa9ab482b", doc)
         self.assertIn("kernel_require_signature", doc)
         self.assertIn("unsigned", doc)
+        self.assertIn("ps5-kernel-signed-build.md", doc)
+
+    def test_signed_build_plan_pins_official_source_and_mios_signer(self):
+        with open(PLAN, encoding="utf-8") as fh:
+            plan = fh.read()
+        self.assertIn("7c88fd94d052c3736b816c3573df01686bdbed15", plan)
+        self.assertIn("d50d994bffa3c7c6db2d8bc4c5f0c55e3f46b0cd", plan)
+        self.assertIn("768f934b42dad9319cfcd14a4a8c25599d9e7488", plan)
+        self.assertIn("1059b15f6b53ab4b91ee1a835a9d34160771b034", plan)
+        self.assertIn("CONFIG_NETFILTER_XT_MATCH_NFACCT=m", plan)
+        self.assertIn("844025365BF3724240DAC2D623B0B6F5892063CF", plan)
+        self.assertIn("mios_rpm_signing_key", plan)
+        self.assertIn("Never transplant the private signing key", plan)
+        self.assertIn("HOLD", plan)
+        self.assertIn("sha256:74af8783afd26b0dc3eb5fc3548012d7f25276f15d7272ca91c3d5faa9ab482b", plan)
 
     def test_image_build_checks_signatures_before_dnf_install(self):
         self.assertLess(SRC.index("kernel_require_signed_rpms \"$rpms\""),

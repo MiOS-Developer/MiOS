@@ -1,5 +1,5 @@
 <!-- AI-hint: Operator guide for MiOS-PS5: building the PS5 variant over the local MiOS image, writing the USB stick the stock ps5-linux-loader boots (stage-1 kexec into bootc's BLS entry), partitioning and installing the M.2 SSD, and joining a Windows Mobile Hotspot and the tailnet. -->
-<!-- AI-related: Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/mios/mios.toml, Justfile, usr/libexec/mios/mios-tailscale-sync -->
+<!-- AI-related: Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/mios/mios.toml, Justfile, usr/libexec/mios/mios-tailscale-sync, usr/share/doc/mios/ps5-kernel-signed-build.md -->
 
 # MiOS-PS5
 
@@ -56,6 +56,8 @@ kernel image through `[ps5].kernel_image` before a PS5 release build.
 makes `image-build` refuse unsigned `kernel-ps5` RPMs. The inspected 7.3.3
 digest `sha256:74af8783afd26b0dc3eb5fc3548012d7f25276f15d7272ca91c3d5faa9ab482b`
 is unsigned and lacks the nfacct match, so it remains a provider gate.
+The signed replacement plan, official source pins, MiOS signer, and HOLD
+conditions are in `usr/share/doc/mios/ps5-kernel-signed-build.md`.
 The new kernel is activated only through a normal verified bootc deployment
 and reboot; do not copy an ABI-unverified module into an already running kernel.
 
