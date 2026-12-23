@@ -11950,6 +11950,9 @@ status = "partial"
 [ps5]
 image = "localhost/mios-ps5:latest"
 kernel_image = "ghcr.io/psboot-dev/ps5-kernel:7.3.3"
+kernel_digest = "sha256:74af8783afd26b0dc3eb5fc3548012d7f25276f15d7272ca91c3d5faa9ab482b"
+kernel_source_revision = "7c88fd94d052c3736b816c3573df01686bdbed15"
+kernel_require_signature = true
 stage1_builder = "docker.io/library/alpine:3.24"
 target_imgref = ""
 hostname = "mios-ps5"

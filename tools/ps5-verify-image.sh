@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-hint: Read-only verifier for a built MiOS-PS5 image: boots assets (stage-1, kernel, initramfs) with sha256, GPU/controller kernel evidence, session packages, ps5_control and units, and the root/rescue labels baked into stage-1, all against SSOT [ps5].
+# AI-hint: Read-only verifier for a built MiOS-PS5 image: boots assets (stage-1, kernel, initramfs) with sha256, GPU/controller/nfacct kernel evidence, session packages, ps5_control and units, and the root/rescue labels baked into stage-1, all against SSOT [ps5].
 # AI-related: Containerfile.ps5, usr/libexec/mios/ps5/mios-ps5, usr/share/doc/mios/ps5.md, usr/share/mios/mios.toml, tests/test-ps5-verify-image.py
 # AI-doc: usr/share/doc/mios/ps5.md
 #
@@ -196,6 +196,7 @@ fw() {
 }
 check gpu-firmware fw
 check kernel-controller cfg_ym CONFIG_HID_PLAYSTATION CONFIG_BT_HCIBTUSB
+check kernel-nfacct cfg_ym CONFIG_NETFILTER_XT_MATCH_NFACCT CONFIG_NETFILTER_NETLINK_ACCT
 
 # --- graphical session ----------------------------------------------------
 session() {

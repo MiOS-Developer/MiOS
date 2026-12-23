@@ -355,10 +355,12 @@ build-core:
 # just made, so the core pipeline stays untouched. Every input comes from SSOT [ps5].
 ps5: build
     _get() { MIOS_VENDOR_TOML="{{justfile_directory()}}/usr/share/mios/mios.toml" usr/libexec/mios/mios-toml-get ps5 "$1"; }; \
+    _kimg="$(_get kernel_image)"; _kdig="$(_get kernel_digest)"; \
+    case "$_kimg" in *@sha256:*) ;; *) [ -n "$_kdig" ] && _kimg="${_kimg}@${_kdig}" ;; esac; \
     podman build --retry 5 --retry-delay 3s --network=host \
         --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
         --build-arg BASE_IMAGE={{LOCAL}} \
-        --build-arg KERNEL_IMAGE="$(_get kernel_image)" \
+        --build-arg KERNEL_IMAGE="$_kimg" \
         --build-arg STAGE1_BUILDER="$(_get stage1_builder)" \
         --build-arg PS5_ROOT_LABEL="$(_get root_label)" \
         --build-arg PS5_RESCUE_LABEL="$(_get rescue_label)" \

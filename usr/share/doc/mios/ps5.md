@@ -51,6 +51,11 @@ rather than dropping accounting rules or changing the firewall. Rebuild the
 provider's bootc kernel config with `CONFIG_NETFILTER_XT_MATCH_NFACCT=m`,
 verify its resulting config and packaged modules, and select the verified
 kernel image through `[ps5].kernel_image` before a PS5 release build.
+`[ps5].kernel_digest` pins the exact OCI digest of that provider, and
+`just ps5` pulls `kernel_image@kernel_digest`. `[ps5].kernel_require_signature`
+makes `image-build` refuse unsigned `kernel-ps5` RPMs. The inspected 7.3.3
+digest `sha256:74af8783afd26b0dc3eb5fc3548012d7f25276f15d7272ca91c3d5faa9ab482b`
+is unsigned and lacks the nfacct match, so it remains a provider gate.
 The new kernel is activated only through a normal verified bootc deployment
 and reboot; do not copy an ABI-unverified module into an already running kernel.
 
