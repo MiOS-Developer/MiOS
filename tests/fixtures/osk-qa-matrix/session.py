@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"""Private nested compositor + AT-SPI session for OSK QA.
+
+Never attaches to the live desktop bus, never reads field text, never
+creates host uinput devices, and never talks to the live inputd socket.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+HELPER = ROOT / "usr/libexec/mios/mios-osk-focus.py"
+LIVE_RUNTIME = pathlib.Path("/run/user") / str(os.getuid())
+
+
+def _which(*names):
+    for name in names:
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def nested_supported():
+    missing = []
+    for label, names in (
+        ("dbus-launch", ("dbus-launch",)),
+        ("Hyprland", ("Hyprland",)),
+        ("mutter", ("mutter",)),
+        ("at-spi-bus-launcher", ("/usr/libexec/at-spi-bus-launcher",)),
+        ("at-spi2-registryd", ("/usr/libexec/at-spi2-registryd",)),
+    ):
+        if names[0].startswith("/"):
+            if not pathlib.Path(names[0]).is_file():
+                missing.append(label)
+        elif not _which(*names):
+            missing.append(label)
+    try:
+        import gi  # noqa: F401
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi  # noqa: F401
+    except Exception:
+        missing.append("Atspi")
+    return missing
+
+
+class NestedSession:
+    def __init__(self):
+        self.runtime = pathlib.Path(tempfile.mkdtemp(prefix="oskqa", dir="/tmp"))
+        os.chmod(self.runtime, 0o700)
+        self.procs = []
+        self.env = None
+        self.x_display = None
+        self.signature = None
+        self._dbus_pid = None
+        self._im_hold = None
+
+    def start(self):
+        missing = nested_supported()
+        if missing:
+            raise RuntimeError("nested OSK QA dependencies missing: " + ", ".join(missing))
+        try:
+            return self._start()
+        except Exception:
+            self.close()
+            raise
+
+    def _start(self):
+        hypr = self.runtime / "hyprconf"
+        hypr.mkdir()
+        (hypr / "hyprland.conf").write_text(
+            "monitor = , 1024x768@60, 0x0, 1\n"
+            "misc { disable_hyprland_logo = true; disable_splash_rendering = true; force_default_wallpaper = 0 }\n"
+            "xwayland { enabled = true }\n"
+        )
+        dbus = subprocess.run(
+            ["dbus-launch", "--sh-syntax"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "XDG_RUNTIME_DIR": str(self.runtime)},
+        )
+        dbus_addr = None
+        for line in dbus.stdout.splitlines():
+            if line.startswith("DBUS_SESSION_BUS_PID="):
+                self._dbus_pid = int(line.split("=", 1)[1].rstrip(";"))
+            elif line.startswith("DBUS_SESSION_BUS_ADDRESS="):
+                dbus_addr = line.split("=", 1)[1].strip().rstrip(";")
+                if len(dbus_addr) >= 2 and dbus_addr[0] == dbus_addr[-1] == "'":
+                    dbus_addr = dbus_addr[1:-1]
+        if not dbus_addr:
+            raise RuntimeError("dbus-launch did not publish a session address")
+        self.env = dict(os.environ)
+        self.env.update(
+            {
+                "HOME": str(self.runtime / "home"),
+                "XDG_RUNTIME_DIR": str(self.runtime),
+                "DBUS_SESSION_BUS_ADDRESS": dbus_addr,
+                "NO_AT_BRIDGE": "0",
+                "GTK_A11Y": "atspi",
+                "QT_ACCESSIBILITY": "1",
+                "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
+                "QT_QPA_PLATFORM": "wayland",
+            }
+        )
+        for key in ("DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
+            self.env.pop(key, None)
+        pathlib.Path(self.env["HOME"]).mkdir()
+        before_x = self._x_sockets()
+        self._spawn(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately"])
+        self._wait(lambda: self._a11y_ready(), 4, "AT-SPI bus")
+        self._spawn(["/usr/libexec/at-spi2-registryd"])
+        self._enable_a11y()
+        self._spawn(
+            [
+                "mutter",
+                "--wayland",
+                "--headless",
+                "--no-x11",
+                "--virtual-monitor",
+                "1024x768",
+                "--wayland-display",
+                "wayland-oskqa",
+            ]
+        )
+        self._wait(lambda: (self.runtime / "wayland-oskqa").exists(), 5, "mutter wayland socket")
+        hypr_env = dict(self.env, WAYLAND_DISPLAY="wayland-oskqa")
+        self._spawn(["Hyprland", "-c", str(hypr / "hyprland.conf")], env=hypr_env)
+        self._wait(self._hypr_ready, 8, "nested Hyprland")
+        self.env["WAYLAND_DISPLAY"] = "wayland-1"
+        self.env["HYPRLAND_INSTANCE_SIGNATURE"] = self.signature
+        after_x = self._x_sockets()
+        new = sorted(s for s in after_x - before_x if not s.endswith("_"))
+        if new:
+            self.x_display = ":" + new[0][1:]
+        if self.runtime.resolve() == LIVE_RUNTIME.resolve():
+            raise RuntimeError("refusing to reuse the live user runtime")
+        return self
+
+    def close(self):
+        if self._im_hold:
+            try:
+                os.close(self._im_hold)
+            except OSError:
+                pass
+            self._im_hold = None
+        for proc in reversed(self.procs):
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+        deadline = time.time() + 3
+        for proc in reversed(self.procs):
+            remaining = max(0.1, deadline - time.time())
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if self._dbus_pid:
+            try:
+                os.kill(self._dbus_pid, signal.SIGTERM)
+            except OSError:
+                pass
+        self._kill_runtime_processes()
+        shutil.rmtree(self.runtime, ignore_errors=True)
+
+    def _kill_runtime_processes(self):
+        runtime = str(self.runtime)
+        pids = []
+        for entry in pathlib.Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid in (os.getpid(), os.getppid()):
+                continue
+            try:
+                cmd = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+                env = (entry / "environ").read_bytes().replace(b"\x00", b"\n").decode("utf-8", "replace")
+            except OSError:
+                continue
+            if runtime in cmd or f"XDG_RUNTIME_DIR={runtime}" in env:
+                pids.append(pid)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.time() + 2
+        while time.time() < deadline and pids:
+            alive = []
+            for pid in pids:
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    continue
+                alive.append(pid)
+            pids = alive
+            if pids:
+                time.sleep(0.1)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def launch(self, argv, extra_env=None, stdin=None):
+        env = dict(self.env)
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.procs.append(proc)
+        return proc
+
+    def hypr(self, *args):
+        result = subprocess.run(
+            ["hyprctl", *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        return result.stdout
+
+    def clients(self):
+        raw = self.hypr("clients", "-j")
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+
+    def wait_client(self, title, timeout=6):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for client in self.clients():
+                if client.get("title") == title:
+                    return client
+            time.sleep(0.15)
+        raise AssertionError(f"nested client {title!r} did not map")
+
+    def activewindow(self):
+        path = self.runtime / "hypr" / self.signature / ".socket.sock"
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(1.5)
+            sock.connect(str(path))
+            sock.sendall(b"j/activewindow")
+            buf = bytearray()
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+        return json.loads(buf.decode() or "{}")
+
+    def atspi_snapshot(self):
+        import gi
+
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+
+        Atspi.init()
+        desktop = Atspi.get_desktop(0)
+        apps = []
+        if desktop is None:
+            return apps
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app is None:
+                continue
+            rec = {
+                "name": app.get_name() or "",
+                "pid": _safe_pid(app),
+                "nodes": [],
+            }
+            _walk_meta(app, rec["nodes"])
+            apps.append(rec)
+        return apps
+
+    def find_app(self, pid=None, name_substr=None, timeout=5):
+        deadline = time.time() + timeout
+        last = []
+        while time.time() < deadline:
+            last = self.atspi_snapshot()
+            for app in last:
+                if pid is not None and app["pid"] == pid:
+                    return app
+                if name_substr and name_substr.lower() in app["name"].lower():
+                    return app
+            time.sleep(0.15)
+        raise AssertionError(f"AT-SPI app not found pid={pid} name={name_substr} seen={[a['name'] for a in last]}")
+
+    def grab_editable(self, app_name, password=False):
+        import gi
+
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+
+        Atspi.init()
+        desktop = Atspi.get_desktop(0)
+        target_role = 40 if password else None
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app is None or app_name.lower() not in (app.get_name() or "").lower():
+                continue
+            node = _find_editable(app, target_role)
+            if node is None:
+                raise AssertionError(f"no editable AT-SPI node in {app_name}")
+            if not node.grab_focus():
+                raise AssertionError(f"AT-SPI grab_focus failed for {app_name}")
+            time.sleep(0.35)
+            return _node_meta(node)
+        raise AssertionError(f"AT-SPI application {app_name} missing")
+
+    def start_helper(self):
+        proc = self.launch(["python3", str(HELPER)])
+        time.sleep(0.4)
+        return proc
+
+    def helper_rows(self, proc, wait_s=0.8):
+        rows = []
+        if proc.stdout is None:
+            return rows
+        os.set_blocking(proc.stdout.fileno(), False)
+        deadline = time.time() + wait_s
+        idle_until = time.time() + 0.2
+        while time.time() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                if time.time() >= idle_until and rows:
+                    break
+                time.sleep(0.05)
+                continue
+            line = line.strip()
+            if not line:
+                continue
+            rec = json.loads(line)
+            if set(rec) != {"address", "sensitive", "generation"}:
+                raise AssertionError(f"helper emitted unexpected keys: {sorted(rec)}")
+            rows.append(rec)
+            idle_until = time.time() + 0.2
+        return rows
+
+    def start_im(self, binary):
+        fifo = self.runtime / f"osk-im-{time.time_ns()}.stdin"
+        os.mkfifo(fifo, 0o600)
+        hold = os.open(fifo, os.O_RDWR)
+        self._im_hold = hold
+        proc = subprocess.Popen(
+            [str(binary), "osk", "serve"],
+            env=self.env,
+            stdin=hold,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.procs.append(proc)
+        time.sleep(0.4)
+        return proc
+
+    def im_states(self, proc, wait_s=0.4):
+        rows = []
+        if proc.stdout is None:
+            return rows
+        os.set_blocking(proc.stdout.fileno(), False)
+        deadline = time.time() + wait_s
+        while time.time() < deadline:
+            line = proc.stdout.readline()
+            if not line:
+                time.sleep(0.05)
+                continue
+            rec = json.loads(line)
+            if rec.get("type") == "state":
+                rows.append(rec)
+        return rows
+
+    def _spawn(self, argv, env=None):
+        proc = subprocess.Popen(
+            argv,
+            env=env or self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.procs.append(proc)
+        return proc
+
+    def _wait(self, pred, timeout, label):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if pred():
+                return
+            time.sleep(0.1)
+        raise RuntimeError(f"timed out waiting for {label}")
+
+    def _a11y_ready(self):
+        try:
+            import gi
+
+            gi.require_version("Gio", "2.0")
+            from gi.repository import Gio, GLib
+
+            bus = Gio.DBusConnection.new_for_address_sync(
+                self.env["DBUS_SESSION_BUS_ADDRESS"],
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+                None,
+                None,
+            )
+            bus.call_sync(
+                "org.a11y.Bus",
+                "/org/a11y/bus",
+                "org.a11y.Bus",
+                "GetAddress",
+                None,
+                GLib.VariantType.new("(s)"),
+                Gio.DBusCallFlags.NONE,
+                500,
+                None,
+            )
+            return True
+        except Exception:
+            return False
+
+    def _enable_a11y(self):
+        import gi
+
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+
+        bus = Gio.DBusConnection.new_for_address_sync(
+            self.env["DBUS_SESSION_BUS_ADDRESS"],
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+            | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None,
+            None,
+        )
+        bus.call_sync(
+            "org.a11y.Bus",
+            "/org/a11y/bus",
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))),
+            None,
+            Gio.DBusCallFlags.NONE,
+            1000,
+            None,
+        )
+
+    def _hypr_ready(self):
+        hypr = self.runtime / "hypr"
+        if not hypr.is_dir():
+            return False
+        sigs = [p.name for p in hypr.iterdir() if p.is_dir()]
+        if not sigs:
+            return False
+        self.signature = sigs[0]
+        sock = hypr / self.signature / ".socket.sock"
+        if not sock.exists():
+            return False
+        env = dict(self.env, HYPRLAND_INSTANCE_SIGNATURE=self.signature)
+        result = subprocess.run(
+            ["hyprctl", "version"], env=env, capture_output=True, text=True
+        )
+        return result.returncode == 0
+
+    @staticmethod
+    def _x_sockets():
+        root = pathlib.Path("/tmp/.X11-unix")
+        if not root.is_dir():
+            return set()
+        return {p.name for p in root.iterdir() if p.name.startswith("X")}
+
+
+def _safe_pid(acc):
+    try:
+        return int(acc.get_process_id())
+    except Exception:
+        return None
+
+
+def _node_meta(acc):
+    import gi
+
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+
+    try:
+        role = int(acc.get_role())
+        st = acc.get_state_set()
+    except GLib.GError:
+        return None
+    flags = []
+    for name in (
+        "FOCUSED",
+        "ACTIVE",
+        "EDITABLE",
+        "READ_ONLY",
+        "ENABLED",
+        "SENSITIVE",
+        "SHOWING",
+        "VISIBLE",
+        "DEFUNCT",
+    ):
+        if st.contains(getattr(Atspi.StateType, name)):
+            flags.append(name)
+    return {"role": role, "states": flags}
+
+
+def _walk_meta(acc, out, depth=0):
+    if acc is None or depth > 12:
+        return
+    meta = _node_meta(acc)
+    if meta is None:
+        return
+    if meta["role"] in (16, 23, 40, 60, 61, 69, 79, 95) or "FOCUSED" in meta["states"] or "EDITABLE" in meta["states"]:
+        out.append(meta)
+    try:
+        count = acc.get_child_count()
+    except Exception:
+        return
+    for i in range(min(count, 60)):
+        try:
+            child = acc.get_child_at_index(i)
+        except Exception:
+            continue
+        _walk_meta(child, out, depth + 1)
+
+
+def _find_editable(acc, role=None):
+    import gi
+
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+
+    if acc is None:
+        return None
+    st = acc.get_state_set()
+    if st.contains(Atspi.StateType.EDITABLE) and (role is None or int(acc.get_role()) == role):
+        if role is not None or int(acc.get_role()) != 40:
+            return acc
+    for i in range(acc.get_child_count()):
+        found = _find_editable(acc.get_child_at_index(i), role)
+        if found is not None:
+            return found
+    return None
