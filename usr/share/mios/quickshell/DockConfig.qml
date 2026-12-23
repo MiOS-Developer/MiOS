@@ -43,6 +43,13 @@ Singleton {
     readonly property int pinsSyncMs: num(table, "pins_sync_ms", 30000)
     readonly property int reorderIdleMs: num(table, "reorder_idle_ms", 8000)
 
+    // ---- Native virtual application folders (expanded grid only) ----------------------------------------------------
+    readonly property var appFolders: sub("app_folders")
+    readonly property bool appFoldersEnabled: bool(appFolders, "enabled", false)
+    readonly property var appFolderGroups: Array.isArray(appFolders.groups) ? appFolders.groups : []
+    readonly property string folderIcon: str(appFolders, "folder_icon", "folder-symbolic")
+    readonly property string folderBackIcon: str(appFolders, "back_icon", "go-previous-symbolic")
+
     // ---- window previews ([desktop.dock.previews]) ------------------------------------------------------------------
     readonly property var previews: sub("previews")
     readonly property bool previewsEnabled: bool(previews, "enabled", true)

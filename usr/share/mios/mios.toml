@@ -31956,6 +31956,22 @@ hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
+# Expanded app grid only. Stable virtual folders classify explicitly owned native launchers;
+# third-party installed apps are loose, user-starred choices and pinned/running bar are unchanged.
+# The dynamic mesh catalog uses its reserved canonical service-id prefix; no physical directories.
+[desktop.dock.app_folders]
+enabled = true
+folder_icon = "folder-symbolic"
+back_icon = "go-previous-symbolic"
+groups = [
+  { id = "web-ai", name = "Web & AI", ids = ["mios-portal", "mios-ai"], icon = "folder-symbolic" },
+  { id = "development", name = "Developer Tools", ids = ["mios-terminal"], icon = "folder-symbolic" },
+  { id = "system", name = "System", ids = ["mios-configurator", "mios-displays", "mios-field"], icon = "folder-symbolic" },
+  { id = "capture", name = "Capture & Graphics", ids = ["mios-shot", "mios-shaderglass"], icon = "folder-symbolic" },
+  { id = "virtualization", name = "Virtualization & Games", ids = ["mios-xbox", "mios-nested-session", "mios-winapp"], icon = "folder-symbolic" },
+  { id = "mesh-services", name = "Mesh Services", ids = [], mesh_services = true, icon = "folder-symbolic" },
+]
+
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
 [desktop.dock.model_provision]
 label_progress = "Models {pct}%"  # {pct} = completed share of the first-boot model set

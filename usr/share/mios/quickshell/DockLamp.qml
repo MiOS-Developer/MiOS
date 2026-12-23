@@ -52,6 +52,69 @@ Singleton {
         return stripDesktop(String(entryOrId.id || entryOrId.appId || entryOrId.startupClass || "").trim())
     }
 
+    function catalogApplications(entries, pinned) {
+        return lamp.meshApplications(AppLaunch.choices(entries, pinned), pinned).sort((a,b) => a.name.localeCompare(b.name))
+    }
+    function starredApplicationsFor(applications) {
+        const out = []
+        for (const id of lamp.starredApps || []) {
+            const canonical = String(id).toLowerCase()
+            const mesh = lamp.serviceCatalog.find(row => row.id.toLowerCase() === canonical)
+            const app = mesh ? lamp.serviceEntry(mesh) : applications.find(a => lamp.canonAppId(a).toLowerCase() === canonical) || DesktopEntries.heuristicLookup(id)
+            if (app && !app.noDisplay && !out.some(x => x.id === app.id)) out.push(app)
+        }
+        return out
+    }
+
+    // Virtual folders never replace desktop entries, pins, running windows, or user stars.
+    // Explicit canonical IDs come from SSOT; no generic third-party category heuristic.
+    function appGridRows(applications, starred, query, folderId) {
+        const seen = new Set(), ordered = []
+        for (const app of (starred || []).concat(applications || [])) {
+            const id = lamp.canonAppId(app).toLowerCase()
+            if (!id || seen.has(id)) continue
+            seen.add(id)
+            ordered.push(app)
+        }
+        const filter = String(query || "").trim().toLowerCase()
+        if (filter) return ordered.filter(e => [e.name, e.genericName, (e.keywords || []).join(" ")].join(" ").toLowerCase().includes(filter))
+        if (!DockConfig.appFoldersEnabled) return ordered
+        const starredIds = new Set((starred || []).map(app => lamp.canonAppId(app).toLowerCase()))
+        const groups = DockConfig.appFolderGroups.filter(g => g && /^[a-z0-9-]+$/.test(g.id || "") && g.name)
+        const groupIds = new Set(), groupRows = [], membership = new Map()
+        for (const group of groups) {
+            if (groupIds.has(group.id)) continue
+            groupIds.add(group.id)
+            const row = { id: "mios-folder-" + group.id, folderId: group.id, name: String(group.name),
+                icon: String(group.icon || DockConfig.folderIcon), folder: true, apps: [], mesh: group.mesh_services === true }
+            groupRows.push(row)
+            for (const id of Array.isArray(group.ids) ? group.ids : []) {
+                const canonical = lamp.canonAppId(id).toLowerCase()
+                if (canonical && !membership.has(canonical)) membership.set(canonical, row)
+            }
+        }
+        const mesh = groupRows.find(row => row.mesh)
+        const loose = []
+        for (const app of ordered) {
+            const id = lamp.canonAppId(app).toLowerCase()
+            const group = membership.get(id) || (mesh && /^mios-svc-[a-z0-9-]+$/.test(id) ? mesh : null)
+            if (!group || starredIds.has(id)) loose.push(app)
+            else group.apps.push(app)
+        }
+        const opened = groupRows.find(row => row.folderId === folderId)
+        if (opened && opened.apps.length) return [{ id: "mios-folder-back", folderBack: true,
+            name: "Back · " + opened.name, icon: DockConfig.folderBackIcon }].concat(opened.apps)
+        return loose.filter(app => starredIds.has(lamp.canonAppId(app).toLowerCase()))
+            .concat(groupRows.filter(row => row.apps.length), loose.filter(app => !starredIds.has(lamp.canonAppId(app).toLowerCase())))
+    }
+
+    function folderSnapshot() {
+        const apps = lamp.catalogApplications(DesktopEntries.applications.values, DockConfig.theme.dockPinned)
+        const rows = lamp.appGridRows(apps, lamp.starredApplicationsFor(apps), "", "")
+        return { enabled: DockConfig.appFoldersEnabled, rows: rows.map(row => ({ id: lamp.canonAppId(row), folder: !!row.folder,
+            children: row.folder ? row.apps.map(app => lamp.canonAppId(app)) : [] })) }
+    }
+
     function parsePrefs(raw) {
         if (prefsWriter.running || lamp.queuedPrefsJson !== "") return
         try {
@@ -1191,6 +1254,7 @@ Singleton {
                 pins_sync: { revision: lamp.pinsRevision, unsent: lamp.pinsUnsent, status: lamp.pinsSyncStatus, before: lamp.pinsBeforeSync },
                 starred_apps: lamp.starredApps,
                 mesh_catalog: { ready: lamp.catalogReady, rows: lamp.serviceCatalog.map(row => ({ id: row.id, state: row.state })) },
+                app_folders: lamp.folderSnapshot(),
                 reorder_mode: lamp.reorderMode,
                 outputs: lamp.outputs,
                 pending: lamp.pendingLaunches

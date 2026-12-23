@@ -45,6 +45,28 @@ FocusScope {
     readonly property int paneFocusIndex: paneRow.activeFocus ? paneRow.currentIndex : -1
     readonly property QtObject portalData: PortalSession.portal   // the shell's single Portal client, shared by every output
     readonly property var loginWindow: PortalLogin.promptWindow    // the Portal sign-in prompt while it shows, else null
+    property string openFolder: ""
+    property int folderReturnIndex: 0
+    readonly property var appRows: open ? DockLamp.appGridRows(dockRoot.applications, dockRoot.starredApplications, query, openFolder) : []
+    function leaveFolder() {
+        openFolder = ""
+        Qt.callLater(() => appGrid.currentIndex = Math.max(0, Math.min(folderReturnIndex, appGrid.count - 1)))
+    }
+    function activateApp(row, rect) {
+        if (!row) return
+        if (row.folderBack) { leaveFolder(); return }
+        if (row.folder) {
+            folderReturnIndex = Math.max(0, appRows.findIndex(entry => entry.id === row.id))
+            openFolder = row.folderId
+            Qt.callLater(() => appGrid.currentIndex = Math.min(1, appGrid.count - 1))
+            return
+        }
+        ex.dockRoot.launch(row, rect)
+    }
+    function closeOrBack() {
+        if (openFolder && !query) leaveFolder()
+        else closeRequested()
+    }
     property var selectedWindow: null
     property string status: ""
     property string pane: "apps"             // apps | services | swarm (Terminals launches the real emulator, no pane)
@@ -81,7 +103,7 @@ FocusScope {
         if (open && visible) (section === 4 ? paneRow : [search, targetRow, windowRow, appGrid][section]).forceActiveFocus()
     }
     onOpenChanged: if (open) {
-        Hyprland.refreshToplevels(); targetsProc.refresh(); search.text = ""; section = 0
+        Hyprland.refreshToplevels(); targetsProc.refresh(); search.text = ""; openFolder = ""; section = 0
         Qt.callLater(ex.focusSection)
     }
     onVisibleChanged: if (visible && open) Qt.callLater(ex.focusSection)
@@ -134,7 +156,7 @@ FocusScope {
         moveProc.running = true
     }
 
-    Keys.onEscapePressed: ex.closeRequested()
+    Keys.onEscapePressed: ex.closeOrBack()
     Keys.onTabPressed: ex.section = ex.stepSection(1)
     Keys.onBacktabPressed: ex.section = ex.stepSection(-1)
     onSectionChanged: Qt.callLater(ex.focusSection)
@@ -170,7 +192,7 @@ FocusScope {
                     font: search.font
                 }
                 Keys.onDownPressed: ex.section = 1
-                onAccepted: if (appGrid.count > 0) ex.dockRoot.launch(appGrid.model[0], null)
+                onAccepted: if (appGrid.count > 0) ex.activateApp(appGrid.model[0], null)
             }
             Item {
                 id: oskToggle
@@ -406,15 +428,11 @@ FocusScope {
             snapMode: GridView.SnapToRow
             clip: true
             keyNavigationEnabled: true
-            model: {
-                if (!ex.open) return []
-                const starred = ex.dockRoot.starredApplications || []
-                const rest = (ex.dockRoot.applications || []).filter(e => !starred.some(s => s.id === e.id))
-                return starred.concat(rest).filter(e => !ex.query
-                    || (e.name + " " + e.genericName + " " + (e.keywords || []).join(" ")).toLowerCase().indexOf(ex.query) >= 0)
-            }
-            Keys.onReturnPressed: ex.dockRoot.launch(model[currentIndex], null)
-            Keys.onEnterPressed: ex.dockRoot.launch(model[currentIndex], null)
+            model: ex.appRows
+            Keys.onReturnPressed: ex.activateApp(model[currentIndex], null)
+            Keys.onEnterPressed: ex.activateApp(model[currentIndex], null)
+            Keys.onSpacePressed: ex.activateApp(model[currentIndex], null)
+            Keys.onPressed: event => { if (event.key === Qt.Key_Backspace && ex.openFolder && !ex.query) { ex.closeOrBack(); event.accepted = true } }
             Keys.onUpPressed: event => { if (currentIndex < Math.floor(width / cellWidth)) ex.section = 4; else moveCurrentIndexUp() }
             delegate: Item {
                 id: tile
@@ -423,7 +441,7 @@ FocusScope {
                 width: appGrid.cellWidth
                 height: appGrid.cellHeight
                 readonly property bool focused: appGrid.activeFocus && appGrid.currentIndex === index
-                readonly property bool starred: DockLamp.isStarred(modelData)
+                readonly property bool starred: !modelData.folder && !modelData.folderBack && DockLamp.isStarred(modelData)
                 readonly property bool labelTruncated: label.truncated
                 readonly property real labelPixelSize: label.fontInfo.pixelSize
                 readonly property int labelLines: label.lineCount
@@ -462,7 +480,7 @@ FocusScope {
                     anchors.bottom: parent.bottom
                     anchors.leftMargin: Glass.hairline * 2
                     anchors.rightMargin: Glass.hairline * 2
-                    text: tile.modelData.name
+                    text: tile.modelData.folder ? tile.modelData.name + " (" + tile.modelData.apps.length + ")" : tile.modelData.name
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignTop
@@ -481,12 +499,12 @@ FocusScope {
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: mouse => {
-                        if (mouse.button === Qt.RightButton) { ex.dockRoot.openAppMenu(tile.modelData, tile); return }
+                        if (mouse.button === Qt.RightButton) { if (!tile.modelData.folder && !tile.modelData.folderBack) ex.dockRoot.openAppMenu(tile.modelData, tile); return }
                         const pt = tile.mapToItem(null, 0, 0)
                         const winLeft = Math.round(ex.screen ? (ex.screen.width - ex.width) / 2 : 0)
                         const winTop = Math.round(ex.screen ? (ex.screen.height - ex.height - Glass.gap) : 0)
                         const rect = [winLeft + pt.x, winTop + pt.y, Math.round(tile.width), Math.round(tile.height)]
-                        ex.dockRoot.launch(tile.modelData, rect)
+                        ex.activateApp(tile.modelData, rect)
                     }
                 }
                 Timer { id: tipDelay; interval: DockConfig.tooltipDelay; running: tileHit.containsMouse || tile.focused; onTriggered: tip.show(tile) }

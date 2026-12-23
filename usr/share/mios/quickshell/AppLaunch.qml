@@ -37,7 +37,7 @@ Singleton {
         return apps.filter(e => rank(e) === best.get(e.name))
     }
     function launch(entry, output, rect) {
-        if (!entry || !entry.id || jobs[entry.id]) return
+        if (!entry || !entry.id || entry.folder || entry.folderBack || jobs[entry.id]) return
         if (entry.meshService) { DockLamp.openService(entry); return }
         const job = checkFactory.createObject(launches, {entry: entry, outputName: output || "", iconRect: rect || []})
         const next = Object.assign({}, jobs)

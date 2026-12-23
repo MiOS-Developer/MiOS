@@ -61,7 +61,7 @@ QS.Scope {
     // Mobile output: auto-hide is off so the dock keeps its reserved row below the window.
     readonly property bool mobile: !!screen && Mobile.isMobile(screen.name)
     readonly property bool autohide: theme.dockAutohide && !mobile
-    property var applications: DockLamp.meshApplications(AppLaunch.choices(QS.DesktopEntries.applications.values, theme.dockPinned), theme.dockPinned).sort((a,b) => a.name.localeCompare(b.name))
+    property var applications: DockLamp.catalogApplications(QS.DesktopEntries.applications.values, theme.dockPinned)
     readonly property var hyprMonitor: screen ? Hyprland.monitorFor(screen) : null
     readonly property real monX: (hyprMonitor && typeof hyprMonitor.x === "number") ? hyprMonitor.x : (screen ? screen.x : 0)
     readonly property real monY: (hyprMonitor && typeof hyprMonitor.y === "number") ? hyprMonitor.y : (screen ? screen.y : 0)
@@ -194,16 +194,7 @@ QS.Scope {
             toplevel: root.waylandToplevelForAddress(m.address)
         }]
     }
-    property var starredApplications: {
-        const out = []
-        const ids = DockLamp.starredApps || []
-        for (let i = 0; i < ids.length; i++) {
-            const mesh = DockLamp.serviceCatalog.find(row => row.id.toLowerCase() === String(ids[i]).toLowerCase())
-            const e = mesh ? DockLamp.serviceEntry(mesh) : root.applications.find(a => DockLamp.canonAppId(a).toLowerCase() === String(ids[i]).toLowerCase()) || QS.DesktopEntries.heuristicLookup(ids[i])
-            if (e && !e.noDisplay && !out.some(x => x.id === e.id)) out.push(e)
-        }
-        return out
-    }
+    property var starredApplications: DockLamp.starredApplicationsFor(root.applications)
     function launch(entry, iconRect) {
         if (!entry || entry.runtimeOnly) return
         if (entry.meshService) {
