@@ -3,7 +3,7 @@
 //          mode grade, sub-LSB dither, login spill from the centre). Upscales the low-resolution field bilinearly;
 //          the height-gradient taps use the HTML's reference grid (u_ref) so shading strength matches the HTML.
 // AI-related: usr/share/mios/wallpaper/MeshGradient.qml, usr/share/mios/wallpaper/shaders/ocean-sim.frag
-// Build: qsb --glsl "300es,330" -O -o ocean-present.frag.qsb ocean-present.frag
+// Build: qsb --glsl "300es,330" -O -o ocean-present-hdr.frag.qsb ocean-present-hdr.frag
 #version 440
 
 layout(location = 0) in vec2 qt_TexCoord0;
@@ -29,6 +29,7 @@ float hash21(vec2 p){ p=fract(p*vec2(123.34,345.45)); p+=dot(p,p+34.345); return
 
 // IEC sRGB EOTF (the legacy palette and present grade are sRGB).
 vec3 srgbToLinear(vec3 c) {
+    c=max(c,vec3(0.0));
     return mix(c/12.92, pow((c+0.055)/1.055,vec3(2.4)), greaterThan(c,vec3(0.04045)));
 }
 // Linear BT.709/sRGB -> linear BT.2020, D65, column-major GLSL matrix.
@@ -68,29 +69,30 @@ void main(){
   col = col / (1.0 + max(vec3(0.0), col - _knee) * mix(0.9, 2.2, u_dark));
   col = mix(col, col * mix(0.95, 0.70, u_dark), smoothstep(0.55, 0.95, _L));
   col *= 0.99;
-  col+=(hash21(gl_FragCoord.xy+fract(u_time))-0.5)/300.0;
   float _d=length((uv-0.5)*vec2(u_asp,1.0));
   float _front=u_intro*1.25;
   // smoothstep(_front, _front-0.18, _d) of the HTML, written out (GLSL leaves edge0 >= edge1 undefined)
   float s=clamp((_d-_front)/(-0.18), 0.0, 1.0); s=s*s*(3.0-2.0*s);
-  col=mix(vec3(0.0), col, s);
-  // Exactly preserve the existing SDR grade on unsupported outputs.
-  vec3 sdr=clamp(col,0.0,1.0);
   if (u_hdr > 0.5 && u_reference_nits > 0.0 && u_peak_nits > u_reference_nits
       && u_peak_nits <= 10000.0) {
-    // Preserve SDR palette reference luminance; use actual headroom only for
-    // specular light reflected by the simulated wave normal, not global gain.
-    vec3 linear=toBt2020*srgbToLinear(sdr);
-    vec3 H=normalize(Ld+vec3(0.0,0.0,1.0));
-    float highlight=pow(max(dot(Nrm,H),0.0),48.0) * s;
-    // A bounded achromatic specular lobe preserves palette hue and never
-    // exceeds the measured peak, including at reference white.
-    vec3 nits=linear*u_reference_nits;
-    float headroom=min(u_peak_nits-u_reference_nits,
-                       max(0.0,u_peak_nits-max(max(nits.r,nits.g),nits.b)));
-    nits+=vec3(headroom*highlight);
-    fragColor=vec4(pq(min(nits,vec3(u_peak_nits))),1.0);
+    // Keep the original advected palette, grades and wave illumination. Do
+    // not synthesize a specular highlight or alter the scene spatially.
+    // Decode the authored grade without an 8-bit intermediate; preserve
+    // any authored over-reference values until the real output peak.
+    vec3 nits=toBt2020*srgbToLinear(col*s)*u_reference_nits;
+    float maximum=max(max(nits.r,nits.g),nits.b);
+    nits*=min(1.0,u_peak_nits/max(maximum,1e-8));
+    vec3 encoded=pq(nits);
+    // Triangular dither in final 10-bit PQ code values, not the nonlinear
+    // source sRGB values. Stable screen-space noise avoids temporal shimmer.
+    float dither=(hash21(gl_FragCoord.xy)-hash21(gl_FragCoord.yx+vec2(127.1,311.7)))/1023.0;
+    // Don't light up a genuinely black login backdrop; respect peak gamut.
+    if (maximum>0.0 && s>0.0)
+        encoded=clamp(encoded+vec3(dither),vec3(0.0),pq(vec3(u_peak_nits)));
+    fragColor=vec4(encoded,1.0);
   } else {
-    fragColor=vec4(sdr,1.0);
+    // Preserve the original SDR dither and grade exactly.
+    col+=(hash21(gl_FragCoord.xy+fract(u_time))-0.5)/300.0;
+    fragColor=vec4(clamp(col*s,0.0,1.0),1.0);
   }
 }
