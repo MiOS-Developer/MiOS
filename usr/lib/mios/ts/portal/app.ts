@@ -5,7 +5,7 @@
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles } from "./desktops.ts";
-import { deviceFrameHref, frameHref, openTarget, parseRoute, routeHref, startPlace } from "./links.ts";
+import { DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, openTarget, parseRoute, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss, withVendorStyle } from "./styles.ts";
 import { dockContext, dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
@@ -435,6 +435,10 @@ function showPeer(s: HomeState): void {
     box.appendChild(f);
   }
   f.title = label + " on " + (host ? host.label : "");
+  if (host && host.kind === "device") {
+    f.setAttribute("allow", DEVICE_FRAME_ALLOW);
+    f.setAttribute("allowfullscreen", "");
+  }
   if (f.getAttribute("src") !== src) f.src = src;
 }
 

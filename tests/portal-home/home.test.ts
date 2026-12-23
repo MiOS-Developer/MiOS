@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
-import { appLinks, deviceFrameHref, frameHref, joinPath, openTarget, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
+import { appLinks, DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, joinPath, nanokvmCaptureMode, nanokvmStreamPath, nanokvmVideoMode, openTarget, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
@@ -264,6 +264,7 @@ test("apps: serve routes and [urls] merged on the port key, grouped by [ports.ca
   assert.ok(owui && owui.label === "Open WebUI" && owui.requireAuth && owui.tone === "ok");
   assert.ok(!ids.includes("chrome_cdp") && !ids.includes("agent_pipe") && !ids.includes("llm_light"), "hide_apps and the portal route itself are not tiles");
 });
+
 
 test("the chat pane opens Open WebUI at its own address, never through the Portal proxy it cannot start under", () => {
   const f = facts();
@@ -755,6 +756,30 @@ test("a served [nanokvm] device opens full-bleed in the Portal frame; unserved o
   // no viewer port: no page to frame
   f.ssot.nanokvm = { title: "MiOS AI Mode", port: 5000, devices: ["mios-nanokvm-pro"] };
   assert.equal(hostRows(f).find((r) => r.name === "mios-nanokvm-pro")!.portal, "");
+  assert.equal(deviceFrameHref("https://100.64.0.77/", here, "tail1234.ts.net"), "", "a bare tailnet IP is refused: the KVM CSP allows only *.<tailnet>");
+});
+
+test("NanoKVM video modes: native H.264/direct, MJPEG and WebRTC, and capture-safe HDMI", () => {
+  assert.equal(nanokvmVideoMode("H264"), "h264");
+  assert.equal(nanokvmVideoMode("direct"), "direct");
+  assert.equal(nanokvmVideoMode("mjpeg"), "mjpeg");
+  assert.equal(nanokvmVideoMode("webrtc"), "webrtc");
+  assert.equal(nanokvmVideoMode("vp9"), "direct", "an unknown mode falls back to native H.264");
+  assert.equal(nanokvmStreamPath("direct"), "/api/stream/h264/direct");
+  assert.equal(nanokvmStreamPath("h264"), "/api/stream/h264/direct");
+  assert.equal(nanokvmStreamPath("mjpeg"), "/api/stream/mjpeg");
+  assert.equal(nanokvmStreamPath("webrtc"), "/api/stream/h264/webrtc");
+  const capture = ["1920x1080@60", "2560x1440@60"];
+  assert.equal(nanokvmCaptureMode("1920x1080@60.00Hz", capture), true);
+  assert.equal(nanokvmCaptureMode("2560x1440@59.95", capture), true);
+  assert.equal(nanokvmCaptureMode("2560x1440@143.99", capture), false, "1440p144 is not a capture lock");
+  assert.equal(nanokvmCaptureMode("3840x2160@60", capture), false);
+  assert.match(DEVICE_FRAME_ALLOW, /autoplay/);
+  const hdmi = (VENDOR.nanokvm as Record<string, any>).hdmi;
+  assert.deepEqual(hdmi.capture_modes, capture);
+  assert.deepEqual(hdmi.video_modes, ["direct", "h264", "mjpeg", "webrtc"]);
+  assert.equal(Number(hdmi.passthrough_vrr.raw ?? hdmi.passthrough_vrr), 0);
+  assert.equal(hdmi.preferred, "1920x1080@60");
 });
 
 test("each host's IDE tile: the ssh tunnel while the route is off, the tailnet URL once it is on, unsafe values dropped", () => {
@@ -808,6 +833,7 @@ test("phone width: at or below [portal.home].phone_max_px the sidebar is an off-
   assert.match(homeCss(760, { radius: 1e9, inset: -1, fill: Number.NaN, outline: 200 }), /--mh-rad:20px;--mh-inset:6px/, "a bad token cannot break a rule");
   assert.match(css, /:root\[data-theme=light\]\{color-scheme:light;--c-page:var\(--fg\);--c-text:var\(--bg\)/, "light mode swaps the same two tokens");
 });
+
 
 test("the stylesheet uses only the [colors] tokens: no colour literals", () => {
   const css = homeCss(760);

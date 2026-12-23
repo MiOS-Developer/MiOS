@@ -930,8 +930,12 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         merged = _vendor()
         ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
         kvm, ai = merged["nanokvm"], merged["nanokvm"]["ai_mode"]
+        hdmi = kvm["hdmi"]
         self.assertEqual(ssot["nanokvm"], {"title": ai["title"], "port": ai["port"], "embedded": ai["embedded"],
-                                           "viewer_port": kvm["viewer"]["port"], "devices": kvm["devices"]})
+                                           "viewer_port": kvm["viewer"]["port"], "devices": kvm["devices"],
+                                           "hdmi": {"capture_modes": hdmi["capture_modes"], "preferred": hdmi["preferred"],
+                                                    "video_modes": hdmi["video_modes"],
+                                                    "passthrough_vrr": hdmi["passthrough_vrr"]}})
         blob = json.dumps(ssot["nanokvm"])
         for needle in (kvm["ssh_user"], kvm["config_path"], "ssh_user", "config_path", "auth"):
             self.assertNotIn(needle, blob, needle)

@@ -118,7 +118,8 @@ export interface Ssot {
   remote_sessions: boolean;
   /** [nanokvm]: KVM devices on the tailnet (host names) and their AI Mode page's title and https port. */
   /** viewer_port: the KVM page as `tailscale serve` fronts it (tailnet certificate); embedded: AI Mode is a tab inside it. */
-  nanokvm?: { title: string; port: number | null; embedded?: boolean; viewer_port?: number | null; devices: string[] };
+  nanokvm?: { title: string; port: number | null; embedded?: boolean; viewer_port?: number | null; devices: string[];
+    hdmi?: { capture_modes: string[]; preferred: string; video_modes: string[]; passthrough_vrr: number } };
 }
 
 export interface HostStats {

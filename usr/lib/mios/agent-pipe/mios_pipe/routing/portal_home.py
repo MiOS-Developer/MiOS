@@ -165,6 +165,7 @@ def ssot_facts(merged: Json, home: Json) -> Json:
     ai_mode = _table(kvm, "ai_mode")
     port = ai_mode.get("port")
     vport = _table(kvm, "viewer").get("port")
+    hdmi = _table(kvm, "hdmi")
     return {"home": {k: home[k] for k in ("title", "refresh_s", "phone_max_px", "nav", "lanes", "hide_apps", "labels",
                                           "category_labels", "app_paths", "hosts_show_offline", "pins",
                                           "probe_timeout_s", "mesh_stats", "live_desktops", "history_samples")},
@@ -179,7 +180,11 @@ def ssot_facts(merged: Json, home: Json) -> Json:
             "nanokvm": {"title": _text(ai_mode.get("title")), "port": port if type(port) is int and 0 < port < 65536 else None,
                         "embedded": ai_mode.get("embedded") is True,
                         "viewer_port": vport if type(vport) is int and 0 < vport < 65536 else None,
-                        "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else []}}
+                        "devices": [d for d in map(_name, _strs(kvm.get("devices"))) if d] if kvm.get("enabled") is True else [],
+                        "hdmi": {"capture_modes": _strs(hdmi.get("capture_modes")),
+                                 "preferred": _text(hdmi.get("preferred"), 32),
+                                 "video_modes": _strs(hdmi.get("video_modes")),
+                                 "passthrough_vrr": hdmi.get("passthrough_vrr") if type(hdmi.get("passthrough_vrr")) is int else 0}}}
 
 
 # Hyprglass' own fallbacks (hyprglass src/BuiltInPresets.hpp), the subset the page draws, copied from mios-gen's

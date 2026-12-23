@@ -371,6 +371,33 @@ function deviceFrameHref(viewer        , here                                   
   return viewer;
 }
 
+const DEVICE_FRAME_ALLOW = "autoplay; fullscreen; encrypted-media; picture-in-picture";
+
+const NANOKVM_VIDEO_MODES = ["direct", "h264", "mjpeg", "webrtc"]         ;
+
+function nanokvmVideoMode(mode        )         {
+  const want = String(mode || "").toLowerCase();
+  return (NANOKVM_VIDEO_MODES                     ).includes(want) ? want : "direct";
+}
+
+function nanokvmStreamPath(mode        )         {
+  const m = nanokvmVideoMode(mode);
+  if (m === "mjpeg") return "/api/stream/mjpeg";
+  if (m === "webrtc") return "/api/stream/h264/webrtc";
+  return "/api/stream/h264/direct";
+}
+
+function nanokvmCaptureMode(mode        , allowed                      )          {
+  const want = String(mode || "").replace(/Hz$/i, "").replace(/@(\d+(?:\.\d+)?)$/, (_, n) => "@" + String(Math.round(Number(n))));
+  const list = allowed && allowed.length ? allowed : ["1920x1080@60", "2560x1440@60"];
+  return list.some((m) => {
+    if (want === m) return true;
+    const [res, hz] = m.split("@");
+    const [wantRes, wantHz] = want.split("@");
+    return wantRes === res && Number.isFinite(Number(wantHz)) && Math.abs(Number(wantHz) - Number(hz)) < 1;
+  });
+}
+
 function frameHref(portal        , page        , here                                        , suffix        )         {
   const tail = "." + bareDns(suffix).toLowerCase();
   const m = /^https:\/\/([A-Za-z0-9.-]+)(?::[0-9]+)?\/$/.exec(portal);
@@ -3878,6 +3905,10 @@ function showPeer(s           )       {
     box.appendChild(f);
   }
   f.title = label + " on " + (host ? host.label : "");
+  if (host && host.kind === "device") {
+    f.setAttribute("allow", DEVICE_FRAME_ALLOW);
+    f.setAttribute("allowfullscreen", "");
+  }
   if (f.getAttribute("src") !== src) f.src = src;
 }
 
