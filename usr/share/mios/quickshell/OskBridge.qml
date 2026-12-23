@@ -8,6 +8,7 @@
 import QtQuick
 import Quickshell as QS
 import Quickshell.Io
+import Quickshell.Hyprland
 
 QS.Scope {
     id: bridge
@@ -18,6 +19,7 @@ QS.Scope {
     property bool running: proc.running
     property bool available: false
     property bool active: false
+    property int activationGeneration: 0
     property string purpose: "none"
     property bool sensitive: false
     property var physicalKeyboard: null   // true / false / null (unknown: never taken as "no keyboard")
@@ -25,6 +27,43 @@ QS.Scope {
     property bool routed: false
     // To the bridge: whether the keyboard that takes the controller is shown.
     property bool keyboardVisible: false
+    // Native compositor address only; accessibility metadata cannot select a window.
+    readonly property string targetAddress: DockLamp.addressOf(Hyprland.activeToplevel)
+    property string fallbackAddress: ""
+    property bool fallbackSensitive: false
+    property int fallbackGeneration: 0
+    readonly property bool fallbackActive: local && !!targetAddress && fallbackAddress === targetAddress
+    readonly property bool fieldActive: active || fallbackActive
+    property bool navigationRequested: false
+    property string fallbackProgram: QS.Quickshell.env("MIOS_OSK_FOCUS") || "/usr/libexec/mios/mios-osk-focus.py"
+    function handleFallback(line) {
+        let msg
+        try { msg = JSON.parse(line) } catch (e) { return }
+        if (!msg || typeof msg.address !== "string") return
+        fallbackAddress = /^0x[0-9a-f]+$/.test(msg.address) ? msg.address : ""
+        fallbackSensitive = msg.sensitive === true
+        if (typeof msg.generation === "number") fallbackGeneration = msg.generation
+        if (fallbackAddress) fallbackLease.restart()
+        else fallbackLease.stop()
+    }
+    function resetFallback() { fallbackAddress = ""; fallbackSensitive = false }
+    Timer { id: fallbackLease; interval: 900; onTriggered: bridge.resetFallback() }
+    Process {
+        id: fallbackProc
+        command: [bridge.fallbackProgram]
+        // Physical keyboard policy applies before any accessibility subscription.
+        running: bridge.serving && bridge.local && bridge.physicalKeyboard === false
+        stdout: SplitParser { onRead: data => bridge.handleFallback(data) }
+        onExited: (code, status) => { bridge.resetFallback(); if (code !== 0) fallbackRetry.restart() }
+    }
+    Timer {
+        id: fallbackRetry
+        interval: 3000
+        onTriggered: if (bridge.serving && bridge.local && bridge.physicalKeyboard === false && !fallbackProc.running)
+                         fallbackProc.running = true
+    }
+    onTargetAddressChanged: if (fallbackAddress !== targetAddress) resetFallback()
+    onLocalChanged: if (!local) resetFallback()
     signal control(string name, bool pressed)
 
     function send(obj) {
@@ -40,6 +79,7 @@ QS.Scope {
         if (msg.type === "state") {
             available = msg.available === true
             active = msg.active === true
+            if (typeof msg.activation_generation === "number") activationGeneration = msg.activation_generation
             purpose = typeof msg.purpose === "string" ? msg.purpose : "none"
             sensitive = msg.sensitive === true
             physicalKeyboard = typeof msg.physical_keyboard === "boolean" ? msg.physical_keyboard : null
@@ -53,7 +93,14 @@ QS.Scope {
         available = false; active = false; purpose = "none"; sensitive = false
         physicalKeyboard = null; local = false; routed = false
     }
-    onKeyboardVisibleChanged: send({ visible: keyboardVisible })
+    // Keep old bridge visibility messages compatible during a staged rollout:
+    // an old binary rejects the new navigation-only message but still sees visibility.
+    function syncNavigation() {
+        send({ visible: keyboardVisible })
+        send({ navigation: navigationRequested })
+    }
+    onKeyboardVisibleChanged: syncNavigation()
+    onNavigationRequestedChanged: syncNavigation()
 
     Process {
         id: proc
@@ -63,7 +110,7 @@ QS.Scope {
         stdout: SplitParser { onRead: data => bridge.handle(data) }
         // The bridge's own lines (state transitions and errors: flags and purpose, never field text) reach the journal.
         stderr: SplitParser { onRead: data => console.info(data) }   // console.log is debug: Quickshell hides it
-        onStarted: bridge.send({ visible: bridge.keyboardVisible })
+        onStarted: bridge.syncNavigation()
         onExited: (code, status) => {
             if (code !== 0) console.warn("mios-inputd osk serve exited " + code)
             bridge.reset()

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""No actual input or private app data; focused metadata contract and stale guards."""
+import importlib.util
+import pathlib
+import shutil
+import subprocess
+import sys
+import unittest
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location("focus",ROOT/"usr/libexec/mios/mios-osk-focus.py")
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+
+def flags(*bits):
+    words=[0,0]
+    for b in bits:words[b//32] |= 1<<(b%32)
+    return words
+
+class FocusTests(unittest.TestCase):
+    def setUp(self):
+        self.front=("0xabc",100)
+        self.owner=100
+        self.focused=flags(m.FOCUSED,m.EDITABLE,m.ENABLED,m.SENSITIVE)
+        self.active=flags(m.ACTIVE)
+        self.role=79
+        self.events=[]
+        self.model=m.Focus(lambda:self.front,lambda _:self.owner,
+            lambda s,p:self.focused if p.startswith("/entry") else self.active,
+            lambda s,p:self.role if p.startswith("/entry") else 23,
+            lambda s,p:(s,"/frame"),lambda *args:self.events.append(args))
+    def event(self,p="/entry1",focused=True):self.model.event(":1.2",p,focused)
+    def test_focus(self):
+        self.event();self.assertEqual(self.events,[("0xabc",False,1)])
+        self.model.tick(); self.assertEqual(self.events[-1],("0xabc",False,1))
+    def test_noneditable(self):
+        self.focused=flags(m.FOCUSED,m.ENABLED,m.SENSITIVE)
+        self.event();self.assertFalse(self.events)
+    def test_readonly(self):
+        self.focused=flags(m.FOCUSED,m.EDITABLE,m.ENABLED,m.SENSITIVE,m.READ_ONLY)
+        self.event();self.assertFalse(self.events)
+    def test_password_metadata_only(self):
+        self.role=m.PASSWORD_TEXT;self.event()
+        self.assertEqual(self.events,[("0xabc",True,1)])
+    def test_foreign_pid(self):
+        self.owner=999999;self.event();self.assertFalse(self.events)
+    def test_inactive_frame(self):
+        self.active=flags();self.event();self.assertFalse(self.events)
+    def test_target_changes(self):
+        self.event();self.front=("0xdef",100);self.model.tick()
+        self.assertEqual(self.events[-1],("",False,2))
+    def test_switch_field_generation(self):
+        self.event();self.event("/entry2");self.assertEqual(self.events[-1],("0xabc",False,2))
+    def test_blur_stale(self):
+        self.event();self.event("/entry2")
+        self.event("/entry1",False);self.assertEqual(self.events[-1],("0xabc",False,2))
+        self.event("/entry2",False);self.assertEqual(self.events[-1],("",False,3))
+    def test_defunct(self):
+        self.event();self.focused=flags(m.DEFUNCT);self.model.tick();self.assertEqual(self.events[-1],("",False,2))
+    def test_bus_error_clears(self):
+        self.event();self.model.state=lambda *a: (_ for _ in ()).throw(OSError())
+        self.model.tick();self.assertEqual(self.events[-1],("",False,2))
+    def test_cross_bus_parent(self):
+        self.model.parent=lambda *a:(":1.3","/frame")
+        self.event();self.assertFalse(self.events)
+    def test_same_window_race(self):
+        calls=iter([("0xabc",100),("0xdef",100),("0xdef",100)])
+        self.model.front=lambda:next(calls,None);self.event();self.assertFalse(self.events)
+
+class ProtocolTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("dbus-run-session") and importlib.util.find_spec("gi"),
+                         "private Gio/DBus fixture dependencies missing")
+    def test_private_bus_protocol(self):
+        fixture=ROOT/"tests/fixtures/osk-focused-fallback/dbus_proof.py"
+        helper=ROOT/"usr/libexec/mios/mios-osk-focus.py"
+        result=subprocess.run(["dbus-run-session","--",sys.executable,str(fixture),str(helper)],
+                              capture_output=True,text=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn("protocol proof PASS",result.stdout)
+
+class SourceTests(unittest.TestCase):
+    def test_scope_and_privacy(self):
+        text=(ROOT/"usr/libexec/mios/mios-osk-focus.py").read_text()
+        self.assertNotIn("GetText",text)
+        self.assertNotIn("GetItems",text)
+        self.assertNotIn("GetName",text)
+        self.assertIn("GetConnectionUnixUser",text)
+        self.assertIn("GetConnectionUnixProcessID",text)
+        self.assertIn("object:state-changed:focused",text)
+    def test_native_precedence_and_local_policy(self):
+        q=ROOT/"usr/share/mios/quickshell"
+        b=(q/"OskBridge.qml").read_text();c=(q/"Config.qml").read_text();v=(q/"VirtualKeyboard.qml").read_text()
+        self.assertIn("active || fallbackActive",b)
+        self.assertIn("bridge.physicalKeyboard === false",b)
+        self.assertIn("oskBridge.physicalKeyboard === false",c)
+        self.assertIn("imBridge.active && !ctrlActive",v)
+        self.assertIn("DockLamp.addressOf(Hyprland.activeToplevel) !== address",v)
+        self.assertNotIn('window = \\"activewindow\\"',v)
+        self.assertIn("fallbackLease",b)
+        self.assertIn("oskManualTarget !== targetAddress",c)
+    def test_manual_routing_gate(self):
+        r=(ROOT/"tools/native/mios-inputd/src/osk.rs").read_text()
+        self.assertIn("self.visible && self.local && ((self.im.available && self.im.active) || self.navigation)",r)
+        self.assertIn("if !v { routing.navigation = false; }",r)
+        self.assertIn("routing.navigation = v && routing.visible",r)
+        self.assertIn("wl.im_state.available && wl.im_state.active && committable",r)
+if __name__=="__main__":unittest.main()

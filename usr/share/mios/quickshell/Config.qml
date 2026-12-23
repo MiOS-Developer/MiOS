@@ -395,17 +395,28 @@ QS.ShellRoot {
         id: oskBridge
         serving: MiOS.DockConfig.loaded && MiOS.DockConfig.oskEnabled
         keyboardVisible: Object.keys(shellRoot.oskDocks).length > 0
-        onActiveChanged: shellRoot.oskDismissed = false   // a close holds only while the same field has focus
+        onFieldActiveChanged: shellRoot.oskDismissed = false
+        onActivationGenerationChanged: if (active) shellRoot.oskDismissed = false
+        onFallbackGenerationChanged: if (!active && fallbackActive) shellRoot.oskDismissed = false
+        onTargetAddressChanged: {
+            shellRoot.oskDismissed = false
+            if (shellRoot.oskManual && shellRoot.oskManualTarget !== targetAddress) shellRoot.oskManual = false
+        }
+        // The per-output mobile toggle is an explicit visible keyboard too.
+        navigationRequested: keyboardVisible && !!targetAddress
+            && (!shellRoot.oskShown || fallbackActive || (shellRoot.oskManual && shellRoot.oskManualTarget === targetAddress))
     }
     // The docks reach the bridge through this alias: inside MiOS.Sidebar `oskBridge: oskBridge` names the dock's own
     // property, not this id (PS5 canary 2026-12-21: the dock got null and the d-pad and typing did nothing).
     readonly property alias fieldBridge: oskBridge
     property bool oskManual: false
+    property string oskManualTarget: ""
     property bool oskDismissed: false
-    readonly property bool oskAuto: MiOS.DockConfig.oskAuto && oskBridge.active && oskBridge.local
+    readonly property bool oskAuto: MiOS.DockConfig.oskAuto && oskBridge.fieldActive && oskBridge.local
         && oskBridge.physicalKeyboard === false
     readonly property bool oskShown: MiOS.DockConfig.oskEnabled && (oskManual || (oskAuto && !oskDismissed))
     function setOsk(on) {
+        oskManualTarget = on ? oskBridge.targetAddress : ""
         oskManual = on
         oskDismissed = !on
     }
@@ -419,8 +430,8 @@ QS.ShellRoot {
                                     dismissed: shellRoot.oskDismissed, auto_enabled: MiOS.DockConfig.oskAuto,
                                     docks: Object.keys(shellRoot.oskDocks),
                                     bridge: { running: oskBridge.running, available: oskBridge.available,
-                                              active: oskBridge.active, purpose: oskBridge.purpose,
-                                              sensitive: oskBridge.sensitive,
+                                              active: oskBridge.active, fallback: oskBridge.fallbackActive, purpose: oskBridge.purpose,
+                                              sensitive: oskBridge.sensitive || (oskBridge.fallbackActive && oskBridge.fallbackSensitive),
                                               physical_keyboard: oskBridge.physicalKeyboard, local: oskBridge.local,
                                               routed: oskBridge.routed } })
         }
