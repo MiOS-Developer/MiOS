@@ -126,6 +126,20 @@ class AgentAppsTests(unittest.TestCase):
             self.assertNotIn("--ozone-platform=wayland", args)
             self.assertIn("--network=none", args)
 
+    def test_readonly_dock_projection_never_admits_launch(self):
+        project = runpy.run_path(str(ROOT / "tools/mios-agent-apps-dock-catalog.py"))["projection"]
+        image = "sha256:" + "a"*64
+        meta = {"Id":"a"*64,"Digest":"sha256:"+"b"*64,"Architecture":"amd64",
+            "Labels":{"io.mios.agent-apps.distribution":"local-private-only",
+            "io.mios.agent-apps.recipe":"c"*64,"io.mios.agent-apps.members":"chatgpt,grok-build"}}
+        doc = project(CFG,image,meta,"amd64")
+        self.assertEqual(doc["apps"][1]["native_aliases"],["cursor.desktop"])
+        self.assertTrue(all(a["payload_present"] and not a["launch_admitted"] for a in doc["apps"]))
+        self.assertTrue(all("entrypoint" not in a and "url" not in a for a in doc["apps"]))
+        for members in ("chatgpt,vibe","chatgpt,chatgpt","cursor","../bad"):
+            meta["Labels"]["io.mios.agent-apps.members"] = members
+            with self.assertRaises(ValueError): project(CFG,image,meta,"amd64")
+
     def test_nine_apps_admitted_two_quarantined(self):
         p = PLAN(CFG, "all", "amd64")
         self.assertEqual([x.split(":")[0] for x in p["blocked"]], ["vibe", "zcode"])

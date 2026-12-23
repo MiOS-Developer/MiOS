@@ -7585,6 +7585,8 @@ distribution = "local-private-only"
 compatibility_packages = { chatgpt = ["qt6-wayland"] }
 
 [agent_cli.desktop_apps.apps.chatgpt]
+dock_icon = "chatgpt"
+native_aliases = ["chatgpt.desktop"]
 label = "ChatGPT (Work and Codex)"
 aliases = ["codex", "codex-cloud"]
 architectures = ["amd64", "arm64"]
@@ -7617,6 +7619,8 @@ index_sha256 = "3639ce86da9ae6b851b4cca3a06928fd32db1c15f5c8b5fbb2b27fc5732a1383
 signature = "InRelease"
 
 [agent_cli.desktop_apps.apps.claude]
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
 label = "Claude Desktop"
 aliases = ["claude-cloud"]
 architectures = ["amd64", "arm64"]
@@ -7649,6 +7653,8 @@ index_sha256 = "925b572c85c35379e968dd4d79109e07ac3aab90656a2ad7a0668d26df2a1dd5
 signature = "detached"
 
 [agent_cli.desktop_apps.apps.antigravity-app]
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
 label = "Antigravity App"
 aliases = []
 architectures = ["amd64", "arm64"]
@@ -7681,6 +7687,8 @@ index_sha256 = "87938f04ccefc8e3258e4d0d8fa244f39efb236df8e30644513de79d0d479970
 signature = "InRelease"
 
 [agent_cli.desktop_apps.apps.antigravity-ide]
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
 label = "Antigravity IDE"
 aliases = []
 architectures = ["amd64", "arm64"]
@@ -7706,6 +7714,8 @@ url = "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.
 sha256 = "78502e6ee178a341126d0836f0b7a1db8c1dbd61428ab80fdee56f48a06066a3"
 
 [agent_cli.desktop_apps.apps.grok-build]
+dock_icon = "co.anysphere.cursor"
+native_aliases = ["cursor.desktop"]
 label = "Grok Build (Cursor)"
 aliases = ["cursor", "cursor-agent", "grok"]
 architectures = ["amd64", "arm64"]
@@ -7738,6 +7748,8 @@ index_sha256 = "0dcaf347b28919ba2cbb696ad79b15ad489952784722af88bf868931ce393a10
 signature = "InRelease"
 
 [agent_cli.desktop_apps.apps.grok-bot]
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
 label = "Grok Bot"
 aliases = []
 architectures = ["amd64", "arm64"]
@@ -7790,6 +7802,8 @@ official_updater = "https://chat.mistral.ai/api/desktop/updates"
 reason = "Official embedded updater manifest unavailable; separate no-network quarantine only"
 
 [agent_cli.desktop_apps.apps.copilot]
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
 label = "GitHub Copilot App"
 aliases = ["gh-agent-task"]
 architectures = ["amd64", "arm64"]
@@ -7815,6 +7829,8 @@ url = "https://github.com/github/app/releases/download/v1.8.0/GitHub-Copilot-lin
 sha256 = "348618d0e508247b65bf2c5b99ee0e30645585ae04ceb15386daa92728ef09a4"
 
 [agent_cli.desktop_apps.apps.opencode]
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
 label = "OpenCode Desktop"
 aliases = []
 architectures = ["amd64", "arm64"]
@@ -7854,6 +7870,8 @@ candidate_url = "https://cdn-zcode.z.ai/zcode/electron/releases/4.2.1/linux-x64/
 reason = "Publisher digest unavailable; embedded updater localhost8081; separate no-network quarantine only"
 
 [agent_cli.desktop_apps.apps.hermes]
+dock_icon = "application-x-executable-symbolic"
+native_aliases = []
 label = "Hermes Desktop"
 aliases = []
 architectures = ["amd64", "arm64"]

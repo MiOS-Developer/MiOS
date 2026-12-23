@@ -17,6 +17,15 @@ pub enum AgentAppsCommand {
         #[arg(long, default_value_t = std::env::consts::ARCH.to_string())]
         arch: String,
     },
+    /// Read-only dock projection for an exact locally built private image.
+    DockCatalog {
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long)]
+        image_id: String,
+        #[arg(long)]
+        storage_config: PathBuf,
+    },
     /// Describe the gated isolated GUI broker contract without opening a display.
     BrokerPlan {
         #[arg(long, default_value = "/")]
@@ -205,6 +214,80 @@ fn catalog(v: &Value, selection: &str, arch: &str) -> Result<Json, String> {
     )
 }
 
+fn dock_projection(v: &Value, image_id: &str, arch: &str, metadata: &Json) -> Result<Json, String> {
+    let hex = image_id
+        .strip_prefix("sha256:")
+        .filter(|s| lower_hex(s, 64))
+        .ok_or("immutable private image ID required")?;
+    let observed = metadata["Id"].as_str().ok_or("missing image ID")?;
+    if observed.strip_prefix("sha256:").unwrap_or(observed) != hex
+        || metadata["Architecture"].as_str() != Some(arch_name(arch)?)
+        || metadata["Labels"]["io.mios.agent-apps.distribution"] != "local-private-only"
+        || !metadata["Labels"]["io.mios.agent-apps.recipe"]
+            .as_str()
+            .is_some_and(|x| lower_hex(x, 64))
+    {
+        return Err("invalid private image identity, architecture or recipe".into());
+    }
+    let digest = metadata["Digest"]
+        .as_str()
+        .filter(|s| s.strip_prefix("sha256:").is_some_and(|x| lower_hex(x, 64)))
+        .ok_or("invalid image digest")?;
+    let members = metadata["Labels"]["io.mios.agent-apps.members"]
+        .as_str()
+        .ok_or("missing image members")?;
+    let mut ids = BTreeSet::new();
+    if !members.split(',').all(|x| id_ok(x) && ids.insert(x)) || ids.is_empty() {
+        return Err("invalid or duplicate image members".into());
+    }
+    let plan = catalog(v, members, arch)?;
+    if !plan["blocked"].as_array().is_some_and(Vec::is_empty) {
+        return Err("private image contains unadmitted payload".into());
+    }
+    let apps = field(config(v)?, "apps")?;
+    let mut out = Vec::new();
+    for entry in plan["apps"].as_array().ok_or("invalid admitted entries")? {
+        let id = entry["id"].as_str().ok_or("invalid member ID")?;
+        if !ids.contains(id) || entry["payload_admitted"] != true {
+            return Err("image member must be canonical admitted ID".into());
+        }
+        let spec = field(apps, id)?;
+        let icon = spec
+            .get("dock_icon")
+            .and_then(Value::as_str)
+            .unwrap_or("application-x-executable-symbolic");
+        if icon.is_empty()
+            || !icon
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        {
+            return Err("invalid dock icon name".into());
+        }
+        let aliases = if spec.get("native_aliases").is_some() {
+            array(spec, "native_aliases")?
+        } else {
+            Vec::new()
+        };
+        if aliases.iter().any(|a| {
+            !a.ends_with(".desktop")
+                || !a
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        }) {
+            return Err("invalid native desktop ID alias".into());
+        }
+        out.push(
+            json!({"id":id,"desktop_id":entry["desktop_id"],"title":entry["label"],
+            "icon":icon,"native_aliases":aliases,"payload_present":true,"launch_admitted":false,
+            "reason":"Built private image; graphical broker admission pending"}),
+        );
+    }
+    if out.len() != ids.len() {
+        return Err("missing image member".into());
+    }
+    Ok(json!({"schema_version":1,"image_id":image_id,"image_digest":digest,"apps":out}))
+}
+
 fn broker_plan(v: &Value, app: &str, image_id: &str, arch: &str) -> Result<Json, String> {
     if !image_id
         .strip_prefix("sha256:")
@@ -256,6 +339,16 @@ pub fn run(action: AgentAppsCommand) -> Result<(), String> {
             let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
                 .map_err(|e| e.to_string())?;
             catalog(&cfg, &select, &arch)?
+        }
+        AgentAppsCommand::DockCatalog {
+            root,
+            image_id,
+            storage_config,
+        } => {
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+                .map_err(|e| e.to_string())?;
+            let metadata = broker::dock_metadata(&storage_config, &image_id)?;
+            dock_projection(&cfg, &image_id, std::env::consts::ARCH, &metadata)?
         }
         AgentAppsCommand::Canary {
             root,
@@ -375,6 +468,27 @@ status = "quarantined"
             assert!(blocked
                 .iter()
                 .any(|x| x.as_str().is_some_and(|s| s.starts_with("zcode:"))));
+        }
+    }
+
+    #[test]
+    fn dock_projection_has_no_launch_authority() {
+        let v = test_config();
+        let id = format!("sha256:{}", "a".repeat(64));
+        let mut meta = json!({"Id":"a".repeat(64),"Digest":format!("sha256:{}","b".repeat(64)),
+            "Architecture":"amd64","Labels":{"io.mios.agent-apps.distribution":"local-private-only",
+            "io.mios.agent-apps.recipe":"c".repeat(64),"io.mios.agent-apps.members":"one"}});
+        let result = dock_projection(&v, &id, "amd64", &meta).expect("dock projection");
+        assert_eq!(
+            result["apps"][0]["desktop_id"],
+            "mios-agent-apps.one.desktop"
+        );
+        assert_eq!(result["apps"][0]["launch_admitted"], false);
+        assert_eq!(result["apps"][0]["payload_present"], true);
+        assert!(result["apps"][0].get("entrypoint").is_none());
+        for invalid in ["one,two", "one,one", "alias", "../bad"] {
+            meta["Labels"]["io.mios.agent-apps.members"] = json!(invalid);
+            assert!(dock_projection(&v, &id, "amd64", &meta).is_err());
         }
     }
 

@@ -294,7 +294,7 @@ fn podman_private(runtime: &Path, storage: &Path) -> Command {
     c
 }
 
-fn verify_image(runtime: &Path, storage: &Path, image: &str, app: &str) -> Result<(), String> {
+fn image_metadata(runtime: &Path, storage: &Path, image: &str) -> Result<Json, String> {
     let rootless = podman_private(runtime, storage)
         .args(["info", "--format", "{{.Host.Security.Rootless}}"])
         .output()
@@ -326,13 +326,39 @@ fn verify_image(runtime: &Path, storage: &Path, image: &str, app: &str) -> Resul
         || !data["Labels"]["io.mios.agent-apps.recipe"]
             .as_str()
             .is_some_and(|s| super::lower_hex(s, 64))
-        || !data["Labels"]["io.mios.agent-apps.members"]
-            .as_str()
-            .is_some_and(|s| s.split(',').any(|x| x == app))
     {
         return Err("image lacks exact private app membership and recipe labels".into());
     }
+    Ok(data.clone())
+}
+
+fn verify_image(runtime: &Path, storage: &Path, image: &str, app: &str) -> Result<(), String> {
+    let data = image_metadata(runtime, storage, image)?;
+    if !data["Labels"]["io.mios.agent-apps.members"]
+        .as_str()
+        .is_some_and(|s| s.split(',').any(|x| x == app))
+    {
+        return Err("private image lacks exact app membership".into());
+    }
     Ok(())
+}
+
+pub(super) fn dock_metadata(storage: &Path, image: &str) -> Result<Json, String> {
+    if !image
+        .strip_prefix("sha256:")
+        .is_some_and(|x| super::lower_hex(x, 64))
+    {
+        return Err("immutable private image ID required".into());
+    }
+    if owner() != OWNER {
+        return Err("dock catalog requires operator UID1000".into());
+    }
+    let runtime = PathBuf::from(env::var("XDG_RUNTIME_DIR").map_err(err)?);
+    if runtime != Path::new("/run/user/1000") || private_directory(&runtime)? != runtime {
+        return Err("invalid operator runtime".into());
+    }
+    let storage = storage_path(storage)?;
+    image_metadata(&runtime, &storage, image)
 }
 
 pub(super) fn canary(
