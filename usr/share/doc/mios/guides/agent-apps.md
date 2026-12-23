@@ -117,3 +117,54 @@ connected-FD, cursor and sandbox contract; it never opens a compositor
 or executes an app. Native integration tests must pass when the compiler
 resource window permits, and actual production launch remains blocked.
 The native source also includes a disposable `miosd agent-apps canary` broker: it validates private rootless image membership/recipe labels, requires a direct Cage parent, passes a single connected FD, creates private temporary home/runtime/cursor assets, supports only exact reviewed chroot filter derivative, and bounds execution to 45 seconds. It is not built, installed or verified yet; developer-tool Antigravity frame proof is distinct.
+
+### Nine-app private candidate and no-copy canary
+
+A later B550 private candidate successfully registered all nine admitted members:
+Claude, ChatGPT, Antigravity App, Grok Build, Grok Bot, Copilot, OpenCode,
+Hermes Desktop and Antigravity IDE. Read-only package inspection confirmed the
+seven exact Debian package versions and signed Qt 6 Wayland dependency;
+the Antigravity IDE 2.10.0 product metadata/executable and Hermes AppRun were
+present. This is not nine successful launches. Vibe and ZCode remain
+quarantined and are not in this candidate.
+
+The previous keep-id launch remapped the image storage and caused a large
+recursive ownership walk. The disposable proof now reuses the existing
+*rootless* Podman namespace (rootless mode verified first), runs application
+UID/GID1000 with no capabilities, and creates bounded tmpfs home and runtime
+with mode0700 and nonrecursive tmpfs ownership. The operator's original home,
+runtime and raw display socket are never mounted. Only staged nonsecret
+cursor data in the owner-private outer directory is read-only mounted.
+The exact Debian base canary verified UID map, capabilities, seccomp, writable
+private tmpfs, and absent host home and raw display path. An offscreen nine-app
+ChatGPT launch using this mapping started without another storage ownership
+walk and reached Chromium's Wayland registry with Qt Wayland plugins present,
+but Qt still could not initialize its platform and the app exited. Native
+broker changes have not yet been compiled. This is a failed GUI proof, not
+normal graphical admission.
+
+### Multi-client broker admission
+
+A single preconnected libwayland descriptor does not support multiple
+independent or successive connections: the upstream
+[Waypipe man page](https://manpages.debian.org/trixie/waypipe/waypipe.1.en.html)
+explicitly describes that limitation of its oneshot mode. The desired future
+multi-client broker must own a new private socket inside the disposable app
+runtime, and expose only the matching dedicated Cage, not the host compositor.
+Prefer a reviewed Waypipe transport; its normal server creates a fake Wayland
+compositor socket and forwards multiple clients. Waypipe itself is not a
+screen-capture or protocol-security boundary; the dedicated compositor and
+app trust boundary remain essential.
+
+Do not bypass SELinux to make a socket path connectable. A candidate transport
+may use a preconnected scoped control channel and request additional verified
+Cage connections; any FD passing must remain subject to kernel and SELinux
+checks. Before admission, verify successive and concurrent connections,
+SCM_RIGHTS buffer forwarding, exact peer identity and bounded resource use.
+Negative cases must reject wrong app/peer, display identity and host socket
+paths; attempts to access another app's private state, host home, host
+compositor, raw devices or unrelated descriptors must fail. No blanket bind,
+policy relaxation, cross-app socket or reusable token is acceptable.
+Require actual XDG toplevel/buffer frames, renderer sandbox proof, and no
+host desktop focus changes for offscreen canaries. The current single-FD
+broker remains fail-closed for normal launch.
