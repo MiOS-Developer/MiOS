@@ -96,15 +96,8 @@ def build(config, selection, artifacts, apply, storage_config=None, parent_image
     env = {key: value for key, value in os.environ.items()
            if key in {"HOME", "PATH", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "LANG", "LC_ALL"}}
     if storage_config:
-        storage_config = storage_config.resolve(strict=True)
-        if storage_config.stat().st_uid != os.geteuid():
-            raise ValueError("private storage configuration must be owned by caller")
-        with storage_config.open("rb") as f:
-            store = tomllib.load(f)["storage"]
-        for key in ("graphroot", "runroot"):
-            path = Path(store[key]).resolve(strict=True)
-            if not path.is_relative_to(storage_config.parent) or path.stat().st_uid != os.geteuid():
-                raise ValueError("isolated graph/run storage must belong to caller")
+        validate_storage=runpy.run_path(str(Path(__file__).resolve().parent/"mios-agent-apps-storage-plan.py"))["validate_storage_config"]
+        storage_config=validate_storage(storage_config)
         env["CONTAINERS_STORAGE_CONF"] = str(storage_config)
     def pod(*args, **kwargs):
         return run("podman", "--remote=false", *args, env=env, **kwargs)

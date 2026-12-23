@@ -84,13 +84,115 @@ fn storage_path(p: &Path) -> Result<PathBuf, String> {
     let dir = private_directory(canonical.parent().ok_or("storage parent absent")?)?;
     let cfg: Value = toml::from_str(&fs::read_to_string(&canonical).map_err(err)?).map_err(err)?;
     let storage = field(&cfg, "storage")?;
-    for key in ["graphroot", "runroot"] {
-        let root = private_directory(Path::new(string(storage, key)?))?;
-        if !root.starts_with(&dir) {
-            return Err(format!("storage {key} is outside own private store"));
+    let graph = private_directory(Path::new(string(storage, "graphroot")?))?;
+    let runroot = private_directory(Path::new(string(storage, "runroot")?))?;
+    if !graph.starts_with(&dir) {
+        return Err("graphroot is outside own private store".into());
+    }
+    if !runroot.starts_with(&dir) {
+        if string(storage, "driver")? != "overlay" {
+            return Err("split store requires overlay".into());
         }
+        verify_split_storage(&dir, &graph, &runroot)?;
     }
     Ok(canonical)
+}
+
+fn checked_output(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("/usr/bin/timeout")
+        .arg("5")
+        .arg(program)
+        .args(args)
+        .output()
+        .map_err(err)?;
+    if !out.status.success() {
+        return Err(format!("storage check failed: {program}"));
+    }
+    String::from_utf8(out.stdout).map_err(err)
+}
+fn mounted(path: &Path) -> Result<Json, String> {
+    let p = path.to_str().ok_or("invalid storage path")?;
+    let raw = checked_output(
+        "/usr/bin/findmnt",
+        &[
+            "--json",
+            "-o",
+            "SOURCE,TARGET,FSTYPE,OPTIONS",
+            "--target",
+            p,
+        ],
+    )?;
+    let data: Json = serde_json::from_str(&raw).map_err(err)?;
+    data["filesystems"]
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+        .ok_or("missing storage mount".into())
+}
+fn split_layout(
+    parent: &Path,
+    graph: &Path,
+    runroot: &Path,
+    graph_mount: &Json,
+    runtime_mount: &Json,
+    xfs: &str,
+) -> Result<(), String> {
+    let base = parent.parent().ok_or("missing mounted base")?;
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(parent.to_str().ok_or("invalid store parent")?.as_bytes())
+    );
+    let expected =
+        Path::new("/run/user/1000").join(format!("mios-agent-apps-store-1000-{}", &digest[..16]));
+    if parent.file_name().and_then(|n| n.to_str()) != Some(".mios-agent-apps-store-1000")
+        || graph != parent.join("graph")
+        || runroot != expected
+        || graph_mount["target"].as_str() != base.to_str()
+        || graph_mount["fstype"] != "xfs"
+        || !graph_mount["source"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("/dev/"))
+        || !graph_mount["options"]
+            .as_str()
+            .is_some_and(|s| s.split(',').any(|x| x == "rw"))
+        || !xfs.contains("ftype=1")
+        || runtime_mount["fstype"] != "tmpfs"
+    {
+        return Err("split store is not exact local XFS + private tmpfs runroot".into());
+    }
+    Ok(())
+}
+fn verify_split_storage(parent: &Path, graph: &Path, runroot: &Path) -> Result<(), String> {
+    let base = parent
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or("missing mounted XFS base")?;
+    split_layout(
+        parent,
+        graph,
+        runroot,
+        &mounted(graph)?,
+        &mounted(runroot)?,
+        &checked_output("/usr/bin/xfs_info", &[base])?,
+    )?;
+    // Require the normal graphroot SELinux equivalence rather than changing
+    // the policy, broadening access or disabling labels.
+    let home =
+        PathBuf::from(env::var("HOME").map_err(err)?).join(".local/share/containers/storage");
+    let home = home.to_str().ok_or("invalid default storage")?;
+    let graph = graph.to_str().ok_or("invalid graph path")?;
+    let expected = checked_output("/usr/bin/matchpathcon", &["-n", home])?;
+    let actual = checked_output("/usr/bin/matchpathcon", &["-n", graph])?;
+    let typ = expected
+        .trim()
+        .split(':')
+        .nth(2)
+        .ok_or("missing default graph SELinux type")?;
+    if actual.trim().split(':').nth(2) != Some(typ) {
+        return Err("missing normal rootless graph SELinux equivalence".into());
+    }
+    checked_output("/usr/bin/matchpathcon", &["-V", graph])?;
+    Ok(())
 }
 fn non_chroot_rules(v: &Json) -> Result<(Json, Vec<Json>), String> {
     let mut header = v.as_object().ok_or("invalid seccomp profile")?.clone();
@@ -747,6 +849,31 @@ pub(super) fn canary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_storage_is_exact_local_xfs_and_tmpfs() {
+        let parent = Path::new("/srv/VAULT-0/.mios-agent-apps-store-1000");
+        let graph = parent.join("graph");
+        let digest = format!("{:x}", Sha256::digest(parent.to_str().unwrap().as_bytes()));
+        let run = Path::new("/run/user/1000")
+            .join(format!("mios-agent-apps-store-1000-{}", &digest[..16]));
+        let mount = serde_json::json!({"source":"/dev/md127","target":"/srv/VAULT-0","fstype":"xfs","options":"rw,nosuid,nodev"});
+        let runtime = serde_json::json!({"fstype":"tmpfs"});
+        assert!(split_layout(parent, &graph, &run, &mount, &runtime, "ftype=1").is_ok());
+        assert!(split_layout(
+            parent,
+            &graph,
+            Path::new("/run/user/1000/other"),
+            &mount,
+            &runtime,
+            "ftype=1"
+        )
+        .is_err());
+        assert!(split_layout(parent, &graph, &run, &mount, &runtime, "ftype=0").is_err());
+        let mut wrong = mount.clone();
+        wrong["fstype"] = serde_json::json!("cifs");
+        assert!(split_layout(parent, &graph, &run, &wrong, &runtime, "ftype=1").is_err());
+    }
+
     #[test]
     fn projected_png_requires_bounds_crc_and_only_raster_chunks() {
         fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {

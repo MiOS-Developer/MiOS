@@ -61,14 +61,8 @@ def private_dir(p):
     return p
 
 def inspect(storage,image):
-    st=storage.lstat()
-    if storage.resolve(strict=True)!=storage or not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode & 0o022:
-        raise ValueError("invalid private storage configuration")
-    parent=private_dir(storage.parent)
-    with storage.open("rb") as stream: spec=tomllib.load(stream)["storage"]
-    for key in ("graphroot","runroot"):
-        if not private_dir(Path(spec[key])).is_relative_to(parent):
-            raise ValueError("storage outside private store")
+    validate_storage=runpy.run_path(str(ROOT/"tools/mios-agent-apps-storage-plan.py"))["validate_storage_config"]
+    storage=validate_storage(storage)
     env={k:v for k,v in os.environ.items() if k in {"HOME","USER","LOGNAME","PATH","LANG","LC_ALL","XDG_RUNTIME_DIR"}}
     env["CONTAINERS_STORAGE_CONF"]=str(storage)
     def pod(*args): return subprocess.check_output(["podman","--remote=false",*args],env=env,text=True,timeout=10)

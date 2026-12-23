@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import socket as socketlib
 import stat
@@ -223,9 +224,8 @@ def main():
         if (parent_identity == identity or
                 args.parent_socket != f"{parent_identity[0]}:{parent_identity[1]}"):
             raise ValueError("refusing direct host display socket")
-        storage = args.storage_config.resolve(strict=True)
-        if storage.stat().st_uid != os.getuid():
-            raise ValueError("private rootless storage owner mismatch")
+        validate_storage=runpy.run_path(str(Path(__file__).resolve().parent/"mios-agent-apps-storage-plan.py"))["validate_storage_config"]
+        storage=validate_storage(args.storage_config)
         # Child does not inherit host cloud credentials, DBus, Pulse, SSH or
         # display environment; the only GUI socket is this nested compositor.
         env = {k: v for k, v in os.environ.items() if k in
