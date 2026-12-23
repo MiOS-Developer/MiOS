@@ -1,14 +1,26 @@
-diff -ru a/src/window/CMakeLists.txt b/src/window/CMakeLists.txt
---- a/src/window/CMakeLists.txt	2026-12-23 16:18:56.841023689 -0500
-+++ b/src/window/CMakeLists.txt	2026-12-23 16:23:41.176311638 -0500
-@@ -33,3 +33,38 @@
+diff -ru '--exclude=only-cmake.patch' a/src/window/CMakeLists.txt b/src/window/CMakeLists.txt
+--- a/src/window/CMakeLists.txt	2026-12-23 16:47:53.713849459 -0500
++++ b/src/window/CMakeLists.txt	2026-12-23 16:47:53.819905600 -0500
+@@ -26,10 +26,56 @@
+ 
+ target_link_libraries(quickshell-window-init PRIVATE Qt::Qml)
+ 
+-qs_module_pch(quickshell-window SET large)
++# The HDR bridge changes private includes/definitions; keep the shared C++ PCH
++# exactly as upstream for the default build, not for the experimental target.
++option(MIOS_NATIVE_HDR_BRIDGE "Build the MiOS per-surface FP16 admission adapter" OFF)
++if (NOT MIOS_NATIVE_HDR_BRIDGE)
++    qs_module_pch(quickshell-window SET large)
++endif()
+ 
+ target_link_libraries(quickshell PRIVATE quickshell-windowplugin quickshell-window-init)
+ 
  if (BUILD_TESTING)
  	add_subdirectory(test)
  endif()
 +
 +# MiOS experimental source integration; disabled in normal packages until Qt ABI,
 +# native wire/scene and SDR fallback canaries are complete.
-+option(MIOS_NATIVE_HDR_BRIDGE "Build the MiOS per-surface FP16 admission adapter" OFF)
 +set(MIOS_NATIVE_HDR_DIR "" CACHE PATH "MiOS native HDR source adapter directory")
 +if (MIOS_NATIVE_HDR_BRIDGE)
 +    if (NOT IS_DIRECTORY "${MIOS_NATIVE_HDR_DIR}")
@@ -22,6 +34,7 @@ diff -ru a/src/window/CMakeLists.txt b/src/window/CMakeLists.txt
 +        message(FATAL_ERROR "Wayland protocol development files are required")
 +    endif()
 +    find_package(Qt6 REQUIRED COMPONENTS WaylandClient)
++    set(MIOS_HDR_PROTOCOL_OUTPUTS)
 +    foreach(proto color-management-v1 presentation-time)
 +        if (proto STREQUAL "color-management-v1")
 +            set(xml "${MIOS_WAYLAND_PROTOCOLS}/staging/color-management/color-management-v1.xml")
@@ -34,11 +47,17 @@ diff -ru a/src/window/CMakeLists.txt b/src/window/CMakeLists.txt
 +            COMMAND "${MIOS_WAYLAND_SCANNER}" client-header "${xml}" "${header}"
 +            COMMAND "${MIOS_WAYLAND_SCANNER}" private-code "${xml}" "${code}"
 +            DEPENDS "${xml}" VERBATIM)
-+        target_sources(quickshell-window PRIVATE "${header}" "${code}")
++        list(APPEND MIOS_HDR_PROTOCOL_OUTPUTS "${header}" "${code}")
 +    endforeach()
++    # Generated Wayland stubs are C. Keep them out of quickshell-window's
++    # C++ target and shared PCH language/compile-definition contract.
++    add_library(mios-hdr-wayland-protocols STATIC ${MIOS_HDR_PROTOCOL_OUTPUTS})
++    set_target_properties(mios-hdr-wayland-protocols PROPERTIES POSITION_INDEPENDENT_CODE ON)
++    target_link_libraries(mios-hdr-wayland-protocols PRIVATE wayland-client)
++    add_dependencies(quickshell-window mios-hdr-wayland-protocols)
 +    target_include_directories(quickshell-window PRIVATE "${MIOS_NATIVE_HDR_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 +    target_compile_definitions(quickshell-window PRIVATE MIOS_NATIVE_HDR_BRIDGE=1)
-+    target_link_libraries(quickshell-window PRIVATE Qt::WaylandClient Qt::WaylandClientPrivate wayland-client)
++    target_link_libraries(quickshell-window PRIVATE Qt::WaylandClient Qt::WaylandClientPrivate wayland-client mios-hdr-wayland-protocols)
 +endif()
 diff -ru a/src/window/proxywindow.cpp b/src/window/proxywindow.cpp
 --- a/src/window/proxywindow.cpp	2026-12-23 16:18:56.384016121 -0500

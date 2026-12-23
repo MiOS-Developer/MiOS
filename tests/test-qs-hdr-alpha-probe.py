@@ -100,6 +100,13 @@ class NativeSourceContract(unittest.TestCase):
         patch=(base/"quickshell-dacfa9d-native-hdr.patch").read_text()
         self.assertIn("Build the MiOS per-surface FP16 admission adapter",patch)
         self.assertIn('adapter" OFF',patch)
+        # Actual Fedora CMake generation failed when generated C protocol
+        # sources inherited the shared C++ PCH. Separate PIC C library and
+        # preserve upstream PCH reuse only in the default-off build.
+        self.assertIn("add_library(mios-hdr-wayland-protocols STATIC",patch)
+        self.assertIn("POSITION_INDEPENDENT_CODE ON",patch)
+        self.assertIn("if (NOT MIOS_NATIVE_HDR_BRIDGE)",patch)
+        self.assertNotIn('target_sources(quickshell-window PRIVATE "${header}" "${code}")',patch)
         self.assertIn("emit hdrLinearActiveChanged(); // color-space dependent bindings first",patch)
         glow=(base/"mios-glow-linear-authoring-501b.patch").read_text()
         self.assertIn("nativeHdrLinearAuthored: true",glow)
