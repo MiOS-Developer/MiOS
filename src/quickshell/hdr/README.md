@@ -57,6 +57,16 @@ revision. Its `MIOS_NATIVE_HDR_BRIDGE` build option is deliberately OFF.
 The native feature must be built with the verified Qt receipt patch and
 adapter headers, and tested in isolated packages first. With the native
 feature off or no QML authoring opt-in, existing behavior is SDR.
+The separate `quickshell-4f508be-native-hdr.patch` targets upstream release
+v0.3.2, exact commit 4f508be500dea6e5732cc3d50382a0048b17e7b1. This is the
+revision verified on the PS5 native shell; do not replace it with dacfa9d
+or apply the older patch to it. The v0.3.2 port preserves the upstream
+Vulkan DMA-BUF device-extension configuration and existing updatesEnabled
+contract, declining an HDR probe when render updates are disabled. It is
+source-tested with exact fresh upstream archive/fuzz-zero application, not
+yet a native-built or installed PS5 package. Both patches retain default-off
+admission and use the common exact Qt 6.12.1 adapter headers.
+
 It exposes a read-only `hdrLinearActive` and requires both structured
 `surfaceFormat.nativeHdrPermitted` and `nativeHdrLinearAuthored` for a
 transparent candidate. The first dual-encoding authored scene patch,
