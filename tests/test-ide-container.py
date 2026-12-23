@@ -129,7 +129,7 @@ class IdeQuadlet(unittest.TestCase):
         self.assertEqual(exec_[exec_.index("--config") + 1], f"{home}/.config/code-server/config.yaml")
         ws = self.d["workspace"]
         primary = f"{ws['root']}/{ws['primary']}"
-        self.assertEqual(exec_[-1], f"{primary}/mios.code-workspace")
+        self.assertEqual(exec_[-1], f"{ws['root']}/{ws['code_workspace']}")
         vols = self.q["Container"]["Volume"]
         system = self.d["ide"]["system_root"].replace("${MIOS_WORKSPACE_ROOT}", ws["root"])
         self.assertIn(f"/:{system}:ro,rslave", vols, "the deployed root is there to read")

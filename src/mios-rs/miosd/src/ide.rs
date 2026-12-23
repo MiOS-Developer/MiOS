@@ -5,7 +5,7 @@
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -53,6 +53,7 @@ pub enum Action {
 pub struct Repo {
     pub name: String,
     pub url: String,
+    pub label: String,
 }
 
 /// [ide] resolved against the layered SSOT, every ${MIOS_*} reference expanded.
@@ -63,6 +64,7 @@ pub struct Ide {
     pub image: String,
     pub home: PathBuf,
     pub workspaces: PathBuf,
+    pub workspace_file: String,
     /// The host directory [ide].system_root is mounted over, inside `workspaces`.
     pub system_mount: PathBuf,
     pub repos: Vec<Repo>,
@@ -152,6 +154,15 @@ impl Ide {
             ));
         }
         let root = text(doc, &exports, "workspace.root")?;
+        let workspace_file = text(doc, &exports, "workspace.code_workspace")?;
+        if !repo_name_ok(&workspace_file)
+            || workspace_file.starts_with('.')
+            || !workspace_file.ends_with(".code-workspace")
+        {
+            return Err(
+                "[workspace].code_workspace must be a plain .code-workspace filename".into(),
+            );
+        }
         let system_root = text(doc, &exports, "ide.system_root")?;
         let system_name = Path::new(&system_root)
             .strip_prefix(&root)
@@ -176,9 +187,18 @@ impl Ide {
                         "[workspace].repos entry {name:?} needs a plain name and an https:// url"
                     ));
                 }
+                if repos.iter().any(|r: &Repo| r.name == name) {
+                    return Err(format!("[workspace].repos names {name:?} twice"));
+                }
+                let label = entry
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(name);
                 repos.push(Repo {
                     name: name.to_owned(),
                     url,
+                    label: label.to_owned(),
                 });
             }
         }
@@ -213,6 +233,7 @@ impl Ide {
             home,
             system_mount: workspaces.join(system_name),
             workspaces,
+            workspace_file,
             repos,
             migrate_from,
             settings: strings(doc, "ide.settings")?,
@@ -446,6 +467,61 @@ fn first_present(root: &Path, rels: &[String]) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Publish the workspace beside the checkouts, not inside a checkout or at
+/// the deployed root. An existing operator file is never replaced. A symlink
+/// or non-file is not a workspace and is refused rather than followed.
+fn seed_workspace(ide: &Ide) -> Result<bool, String> {
+    let target = ide.workspaces.join(&ide.workspace_file);
+    let existing = || match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(format!(
+            "{}: expected a regular workspace file",
+            target.display()
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", target.display())),
+    };
+    if existing()? {
+        return Ok(false);
+    }
+    let want = crate::workspace::render_code_workspace_rows(
+        ide.repos
+            .iter()
+            .map(|repo| (repo.label.as_str(), repo.name.as_str())),
+    );
+    // Atomic publication without replacing a concurrently created workspace.
+    let tmp = ide
+        .workspaces
+        .join(format!(
+            ".{}.{}.{}",
+            ide.workspace_file,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos()
+        ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let result = (|| {
+        file.write_all(want.as_bytes()).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        match fs::hard_link(&tmp, &target) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if existing()? { Ok(false) } else { Err("workspace disappeared concurrently".into()) }
+            },
+            Err(e) => Err(format!("{}: {e}", target.display())),
+        }
+    })();
+    drop(file);
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
 /// The ExecStartPre, run as the operator under its user manager. Err fails the start (the unit
 /// retries): the home or the directory of its socket missing or not the caller's.
 pub fn prepare(
@@ -522,6 +598,12 @@ pub fn prepare(
     }
     if clone {
         sync_checkouts(ide, log);
+    }
+    if seed_workspace(ide)? {
+        log(format!(
+            "seeded multi-root workspace {}",
+            ide.workspaces.join(&ide.workspace_file).display()
+        ));
     }
     Ok(())
 }
@@ -623,6 +705,7 @@ username = "op"
 [workspace]
 root = "/workspaces"
 primary = "MiOS"
+code_workspace = "mios.code-workspace"
 repos = [
   { name = "MiOS", url = "https://example.invalid/MiOS.git" },
   { name = "mios-bootstrap", url = "https://example.invalid/mios-bootstrap.git" },
@@ -834,11 +917,35 @@ clone_timeout_s = 5
     }
 
     #[test]
+    fn workspace_seed_uses_repo_folders_beside_checkouts_and_preserves_operator_file() {
+        let d = tempfile::tempdir().unwrap();
+        let ide = rooted(d.path());
+        fs::create_dir_all(&ide.workspaces).unwrap();
+        let target = ide.workspaces.join(&ide.workspace_file);
+        assert!(seed_workspace(&ide).unwrap());
+        let document: Json = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(
+            document["folders"],
+            json!([
+                {"path":"MiOS","name":"MiOS"},
+                {"path":"mios-bootstrap","name":"mios-bootstrap"}
+            ])
+        );
+        fs::write(&target, "operator workspace").unwrap();
+        assert!(!seed_workspace(&ide).unwrap());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "operator workspace");
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &target).unwrap();
+        assert!(seed_workspace(&ide).is_err());
+    }
+
+    #[test]
     fn a_failed_clone_only_warns() {
         let d = tempfile::tempdir().unwrap();
         let mut ide = rooted(d.path());
         ide.repos = vec![Repo {
             name: "nowhere".into(),
+            label: "Nowhere".into(),
             url: format!("https://127.0.0.1:1/{}.git", "nowhere"),
         }];
         fs::create_dir_all(&ide.workspaces).unwrap();

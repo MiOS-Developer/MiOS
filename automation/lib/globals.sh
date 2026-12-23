@@ -4053,8 +4053,8 @@ _mios_input MIOS_SERVICES_HERMES_USER MIOS_HERMES_USER || { return 1 2>/dev/null
 _mios_input MIOS_PATHS_VAR_AGENTS_DIR MIOS_VAR_AGENTS_DIR || { return 1 2>/dev/null || exit 1; }
 [ -n "${MIOS_PATHS_VAR_AGENTS_DIR+x}" ] || MIOS_PATHS_VAR_AGENTS_DIR="${MIOS_VAR_DIR:-}"'/agents'
 [ -n "${MIOS_IDE_MIGRATE_FROM+x}" ] || MIOS_IDE_MIGRATE_FROM="${MIOS_PATHS_VAR_AGENTS_DIR:-}"
-: "${MIOS_WORKSPACE_PRIMARY:=MiOS}"
-[ -n "${MIOS_IDE_OPEN+x}" ] || MIOS_IDE_OPEN="${MIOS_WORKSPACE_ROOT:-}"'/'"${MIOS_WORKSPACE_PRIMARY:-}"'/mios.code-workspace'
+: "${MIOS_WORKSPACE_CODE_WORKSPACE:=mios.code-workspace}"
+[ -n "${MIOS_IDE_OPEN+x}" ] || MIOS_IDE_OPEN="${MIOS_WORKSPACE_ROOT:-}"'/'"${MIOS_WORKSPACE_CODE_WORKSPACE:-}"
 : "${MIOS_IDE_PODMAN_DIR:=/run/mios-ide/podman}"
 : "${MIOS_IDE_SETTINGS:=.dotfiles/code-server/settings.json,etc/skel/.local/share/code-server/User/settings.json}"
 : "${MIOS_IDE_SSH_ENABLED:=false}"
@@ -11725,7 +11725,6 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WORKER_TOOLS_BM25_K1:=1.2}"
 : "${MIOS_WORKER_TOOLS_PRIORITY_FALLBACK_SCORES:=0.55,0.45,0.3,0.25,0.15}"
 : "${MIOS_WORKER_TOOLS_TOOL_PRIORITY_CORE_FIRST:=true}"
-: "${MIOS_WORKSPACE_CODE_WORKSPACE:=mios.code-workspace}"
 : "${MIOS_WORKSPACE_DEVCONTAINER:=.devcontainer/devcontainer.json}"
 : "${MIOS_WORKSPACE_GIT_SIGNING_FORMAT:=ssh}"
 : "${MIOS_WORKSPACE_GIT_SIGN_COMMITS:=false}"
@@ -11736,6 +11735,7 @@ _mios_input MIOS_VERSIONS_FORGEJO MIOS_VERSION_FORGEJO || { return 1 2>/dev/null
 : "${MIOS_WORKSPACE_OVERLAY_STATE:=/run/mios/workspace-overlay}"
 : "${MIOS_WORKSPACE_OVERLAY_TREES:=usr,etc}"
 : "${MIOS_WORKSPACE_OVERLAY_WATCH_DEBOUNCE_MS:=500}"
+: "${MIOS_WORKSPACE_PRIMARY:=MiOS}"
 : "${MIOS_WORKSPACE_PUSH_BRANCH_PREFIX:=mios-}"
 : "${MIOS_WORKSPACE_PUSH_EXCLUDE:=.secrets,.env,etc/mios/secrets.env,etc/mios/install.env,etc/shadow,etc/gshadow}"
 : "${MIOS_WORKSPACE_PUSH_SYSTEM_EXCLUDE:=usr/lib/systemd,usr/share/containers/systemd}"
