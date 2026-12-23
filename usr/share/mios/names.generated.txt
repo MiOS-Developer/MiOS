@@ -1742,6 +1742,18 @@ agent_cli.antigravity_windows_installer  MIOS_AGENT_CLI_ANTIGRAVITY_WINDOWS_INST
 agent_cli.antigravity_windows_installer_sha256  MIOS_AGENT_CLI_ANTIGRAVITY_WINDOWS_INSTALLER_SHA256
 agent_cli.branch_rule  MIOS_AGENT_CLI_BRANCH_RULE
 agent_cli.tools  MIOS_AGENT_CLI_TOOLS
+agent_cli.native_assets.grok.version  MIOS_AGENT_CLI_NATIVE_ASSETS_GROK_VERSION
+agent_cli.native_assets.grok.format  MIOS_AGENT_CLI_NATIVE_ASSETS_GROK_FORMAT
+agent_cli.native_assets.grok.x86_64.url  MIOS_AGENT_CLI_NATIVE_ASSETS_GROK_X86_64_URL
+agent_cli.native_assets.grok.x86_64.sha256  MIOS_AGENT_CLI_NATIVE_ASSETS_GROK_X86_64_SHA256
+agent_cli.native_assets.grok.aarch64.url  MIOS_AGENT_CLI_NATIVE_ASSETS_GROK_AARCH64_URL
+agent_cli.native_assets.grok.aarch64.sha256  MIOS_AGENT_CLI_NATIVE_ASSETS_GROK_AARCH64_SHA256
+agent_cli.native_assets.cursor-agent.version  MIOS_AGENT_CLI_NATIVE_ASSETS_CURSOR_AGENT_VERSION
+agent_cli.native_assets.cursor-agent.format  MIOS_AGENT_CLI_NATIVE_ASSETS_CURSOR_AGENT_FORMAT
+agent_cli.native_assets.cursor-agent.x86_64.url  MIOS_AGENT_CLI_NATIVE_ASSETS_CURSOR_AGENT_X86_64_URL
+agent_cli.native_assets.cursor-agent.x86_64.sha256  MIOS_AGENT_CLI_NATIVE_ASSETS_CURSOR_AGENT_X86_64_SHA256
+agent_cli.native_assets.cursor-agent.aarch64.url  MIOS_AGENT_CLI_NATIVE_ASSETS_CURSOR_AGENT_AARCH64_URL
+agent_cli.native_assets.cursor-agent.aarch64.sha256  MIOS_AGENT_CLI_NATIVE_ASSETS_CURSOR_AGENT_AARCH64_SHA256
 agent_cli.skills.enabled  MIOS_AGENT_CLI_SKILLS_ENABLED
 agent_cli.skills.roots  MIOS_AGENT_CLI_SKILLS_ROOTS
 agent_cli.skills.repo_trees  MIOS_AGENT_CLI_SKILLS_REPO_TREES
@@ -1796,6 +1808,8 @@ ide.agents.recipes.aider.package_key  MIOS_IDE_AGENTS_RECIPES_AIDER_PACKAGE_KEY
 ide.agents.recipes.agy.method  MIOS_IDE_AGENTS_RECIPES_AGY_METHOD
 ide.agents.recipes.agy.url_key  MIOS_IDE_AGENTS_RECIPES_AGY_URL_KEY
 ide.agents.recipes.hermes.method  MIOS_IDE_AGENTS_RECIPES_HERMES_METHOD
+ide.agents.recipes.grok.method  MIOS_IDE_AGENTS_RECIPES_GROK_METHOD
+ide.agents.recipes.cursor-agent.method  MIOS_IDE_AGENTS_RECIPES_CURSOR_AGENT_METHOD
 ide.agents.recipes.vibe.method  MIOS_IDE_AGENTS_RECIPES_VIBE_METHOD
 ide.agents.recipes.vibe.package_key  MIOS_IDE_AGENTS_RECIPES_VIBE_PACKAGE_KEY
 ide.agents.recipes.zcode.method  MIOS_IDE_AGENTS_RECIPES_ZCODE_METHOD
@@ -1808,6 +1822,8 @@ ide.agents.state.copilot  MIOS_IDE_AGENTS_STATE_COPILOT
 ide.agents.state.opencode  MIOS_IDE_AGENTS_STATE_OPENCODE
 ide.agents.state.zcode  MIOS_IDE_AGENTS_STATE_ZCODE
 ide.agents.state.agy  MIOS_IDE_AGENTS_STATE_AGY
+ide.agents.state.grok  MIOS_IDE_AGENTS_STATE_GROK
+ide.agents.state.cursor-agent  MIOS_IDE_AGENTS_STATE_CURSOR_AGENT
 ide.agents.state.jules  MIOS_IDE_AGENTS_STATE_JULES
 ide.agents.state.gh-agent-task  MIOS_IDE_AGENTS_STATE_GH_AGENT_TASK
 ide.extensions.enabled  MIOS_IDE_EXTENSIONS_ENABLED
@@ -1927,6 +1943,8 @@ mcp.tmux.workspace.head.prompt_file  MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_FILE
 mcp.tmux.workspace.head.skill_file  MIOS_MCP_TMUX_WORKSPACE_HEAD_SKILL_FILE
 mcp.tmux.workspace.head.relay_id_prefix  MIOS_MCP_TMUX_WORKSPACE_HEAD_RELAY_ID_PREFIX
 mcp.tmux.workspace.head.launch_args.claude  MIOS_MCP_TMUX_WORKSPACE_HEAD_LAUNCH_ARGS_CLAUDE
+mcp.tmux.workspace.head.prompt_args.grok  MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_GROK
+mcp.tmux.workspace.head.prompt_args.cursor-agent  MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CURSOR_AGENT
 mcp.tmux.workspace.head.prompt_args.agy  MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_AGY
 mcp.tmux.workspace.head.prompt_args.codex  MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CODEX
 mcp.tmux.workspace.head.prompt_args.claude  MIOS_MCP_TMUX_WORKSPACE_HEAD_PROMPT_ARGS_CLAUDE

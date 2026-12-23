@@ -7555,6 +7555,8 @@ tools = [
   { name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
   { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "@opencode/cli", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
   { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
+  { name = "grok", header_glyph = "", header_ascii = "[gr]", kind = "native", mcp = true, experimental = false, launch_template = "grok --no-auto-update -p {task} --output-format json", required_credentials = [] },
+  { name = "cursor-agent", header_glyph = "", header_ascii = "[cu]", kind = "native", mcp = true, experimental = false, launch_template = "cursor-agent -p {task} --output-format json", required_credentials = [] },
   { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
   { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
   { name = "jules", header_glyph = "󰊤", header_ascii = "[jl]", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
@@ -7569,6 +7571,28 @@ tools = [
 # upstream -dev-loop skills (/dev-loop, /goal, /verify ...) come before the MiOS repo's own and the image's.
 # `roots` are searched in order for the repo checkouts ("~" = the agent's home); an image tree needs no root.
 # A link is only ever written over a link this projection made; a user's own folder is never replaced.
+# Vendor release payloads, not the user-specific signed-in worker home. Both
+# commands retain their independent login flow; only Linux payloads are baked.
+[agent_cli.native_assets.grok]
+version = "2.0.25"
+format = "binary"
+[agent_cli.native_assets.grok.x86_64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64"
+sha256 = "beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f"
+[agent_cli.native_assets.grok.aarch64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-aarch64"
+sha256 = "c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e"
+
+[agent_cli.native_assets.cursor-agent]
+version = "2026.12.15-99da7c2"
+format = "tar.gz"
+[agent_cli.native_assets.cursor-agent.x86_64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/x64/agent-cli-package.tar.gz"
+sha256 = "af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343"
+[agent_cli.native_assets.cursor-agent.aarch64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/arm64/agent-cli-package.tar.gz"
+sha256 = "9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c"
+
 [agent_cli.skills]
 enabled = true
 roots = ["${MIOS_WORKSPACE_ROOT}", "~", "~/wt/mios-workspaces"]
@@ -7678,6 +7702,8 @@ local = { opencode = "--opencode-stdin" }
 aider = { method = "uv-tool", package_key = "aider_package" }
 agy = { method = "script", url_key = "antigravity_linux_installer" }
 hermes = { method = "image" }
+grok = { method = "image" }
+cursor-agent = { method = "image" }
 vibe = { method = "uv-tool", package_key = "vibe_package" }
 zcode = { method = "image" }
 
@@ -7693,6 +7719,8 @@ copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
 zcode = [".zcode/"]
 agy = [".gemini/antigravity-cli/"]
+grok = [".grok/"]
+cursor-agent = [".cursor/"]
 jules = [".config/jules/"]
 gh-agent-task = [".config/gh/"]
 
@@ -7716,6 +7744,8 @@ terminal_only = [
   { agent = "codex-cloud", reason = "the codex row's extension and CLI serve it" },
   { agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor's own editors only" },
   { agent = "zcode", reason = "no Open VSX extension" },
+  { agent = "grok", reason = "vendor native Terminal UI; available in the IDE terminal" },
+  { agent = "cursor-agent", reason = "vendor native legacy CLI; available in the IDE terminal" },
   { agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },
   { agent = "aider", reason = "no Open VSX extension" },
   { agent = "jules", reason = "no Open VSX extension" },
@@ -7924,7 +7954,7 @@ relay_id_prefix = "head-"            # registers as head-<short hostname>
 # Claude head = Fable (most capable tier, 1M context by default), effort high, with
 # Remote Control on (interactive only; headless -p lanes cannot carry it) (operator, Dec 17).
 launch_args = { claude = ["--model", "fable", "--effort", "high", "--remote-control"] }
-prompt_args = { agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
+prompt_args = { grok = ["{prompt}"], cursor-agent = ["{prompt}"], agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"

@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14639 keys.
+Registry total: 14657 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -100,7 +100,7 @@ Registry total: 14639 keys.
 | `selfimprove` | 15 | `MIOS_SELFIMPROVE_` |
 | `shared_login` | 26 | `MIOS_SHARED_LOGIN_` |
 | `portal` | 85 | `MIOS_PORTAL_` |
-| `mcp` | 199 | `MIOS_MCP_` |
+| `mcp` | 201 | `MIOS_MCP_` |
 | `settings_page` | 12 | `MIOS_SETTINGS_PAGE_` |
 | `auth` | 6 | `MIOS_AUTH_` |
 | `autounattend` | 14 | `MIOS_AUTOUNATTEND_` |
@@ -166,8 +166,8 @@ Registry total: 14639 keys.
 | `gossip` | 3 | `MIOS_GOSSIP_` |
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
-| `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 58 | `MIOS_IDE_` |
+| `agent_cli` | 70 | `MIOS_AGENT_CLI_` |
+| `ide` | 62 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 589 | `MIOS_KEYBINDINGS_` |
