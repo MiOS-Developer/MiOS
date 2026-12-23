@@ -3637,6 +3637,68 @@ def _python_agent_packages(cfg):
     return packages
 
 
+def _install_release_cli(cfg, name, input_cache=None):
+    """Install a pinned vendor payload without running a remote installer or importing user state."""
+    release = cfg["native_assets"][name]
+    version = release["version"]
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", version):
+        raise ValueError("Invalid native CLI release version")
+    asset = release.get(platform.machine())
+    if not isinstance(asset, dict):
+        raise RuntimeError(f"{name}: no pinned asset for this architecture")
+    native = Path(cfg["linux_prefix"]) / "native"
+    native.mkdir(parents=True, exist_ok=True)
+    destination = native / f"{name}-{version}"
+    executable = destination / name
+    link = native / name
+    receipt = {"version": version, "sha256": asset["sha256"]}
+    if destination.exists():
+        if (not executable.is_file() or not os.access(executable, os.X_OK)
+                or json.loads((destination / ".mios-release.json").read_text()) != receipt):
+            raise RuntimeError(f"{name}: existing payload has missing or different provenance")
+    else:
+        with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=native) as temporary:
+            stage = Path(temporary)
+            payload, content = stage / "asset", stage / "content"
+            content.mkdir()
+            _download_agent_asset(asset["url"], asset["sha256"], payload, input_cache)
+            if release["format"] == "binary":
+                shutil.move(payload, content / name)
+            elif release["format"] == "tar.gz":
+                with tarfile.open(payload) as archive:
+                    archive.extractall(content, filter="data")
+                # The official legacy CLI archive has one dist-package root
+                # (the vendor installer uses --strip-components=1).
+                roots = list(content.iterdir())
+                if len(roots) != 1 or roots[0].name != "dist-package" or roots[0].is_symlink() or not roots[0].is_dir():
+                    raise RuntimeError(f"{name}: unexpected vendor archive root")
+                content = roots[0]
+            else:
+                raise ValueError(f"{name}: unknown native asset format")
+            candidate = content / name
+            if candidate.is_symlink() or not candidate.is_file():
+                raise RuntimeError(f"{name}: unexpected vendor asset layout")
+            candidate.chmod(0o755)
+            home = stage / "home"
+            home.mkdir()
+            result = subprocess.run([str(candidate), "--version"], check=True,
+                                    capture_output=True, text=True, timeout=30,
+                                    env={"HOME": str(home), "PATH": os.defpath,
+                                         "GROK_HOME": str(home / ".grok")})
+            if version not in result.stdout.split():
+                raise RuntimeError(f"{name}: vendor release version probe failed")
+            (content / ".mios-release.json").write_text(json.dumps(receipt) + "\n")
+            content.rename(destination)
+    if link.exists() and not link.is_symlink():
+        raise RuntimeError(f"{name}: refusing to replace unmanaged native executable")
+    temporary_link = native / f".{name}-{os.getpid()}.link"
+    try:
+        temporary_link.symlink_to(executable)
+        os.replace(temporary_link, link)
+    finally:
+        temporary_link.unlink(missing_ok=True)
+
+
 def _install_agent_clis():
     """Global immutable Linux payload; runtime refreshes caller configuration only."""
     if os.geteuid() != 0:
@@ -3683,6 +3745,9 @@ def _install_agent_clis():
         attempt("agy", agy)
     if any(row["name"] == "zcode" for row in cfg["tools"]):
         attempt("zcode", lambda: _install_zcode(cfg))
+    for row in cfg["tools"]:
+        if row["name"] in cfg.get("native_assets", {}):
+            attempt(row["name"], lambda row=row: _install_release_cli(cfg, row["name"]))
     if required & set(failed):
         raise RuntimeError("Required agent CLIs failed to install: " + ", ".join(sorted(required & set(failed))))
     _project_agent_wrappers(cfg)
