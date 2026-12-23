@@ -21,7 +21,7 @@ Only launch on explicit request, retain native app sandbox, never use
 `--no-sandbox`. Keep local vendor authentication isolated by app/account and
 never bake secrets. Do not advertise graphical or file/audio functionality
 until real canaries pass. The builder produces an immutable recipe-tagged
-candidate, not a running app. The host nested-compositor adapter remains canary-only until each real app and sandbox configuration is reviewed. Antigravity has passed the scoped no-network frame and renderer test below.
+candidate, not a running app. These developer-only build and canary helpers live under tools/, are not installed product scripts, and do not enlarge the MiOS shrink-only script register. A production launch verb requires native Rust integration. The host nested-compositor adapter remains canary-only until each real app and sandbox configuration is reviewed. Antigravity has passed the scoped no-network frame and renderer test below.
 
 ## Vendor inventory and admission status (December 2026)
 

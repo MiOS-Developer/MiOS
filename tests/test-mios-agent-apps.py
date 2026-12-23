@@ -10,9 +10,9 @@ import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PLAN = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-agent-apps-plan"))["plan"]
-BUILD = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-agent-apps-build"))
-LAUNCH = runpy.run_path(str(ROOT / "usr/libexec/mios/mios-agent-apps-launch"))
+PLAN = runpy.run_path(str(ROOT / "tools/mios-agent-apps-plan.py"))["plan"]
+BUILD = runpy.run_path(str(ROOT / "tools/mios-agent-apps-build.py"))
+LAUNCH = runpy.run_path(str(ROOT / "tools/mios-agent-apps-launch.py"))
 CFG = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
 
 

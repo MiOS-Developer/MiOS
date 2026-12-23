@@ -16,7 +16,7 @@ import posixpath
 import tomllib
 from pathlib import Path
 
-PLAN = runpy.run_path(str(Path(__file__).with_name("mios-agent-apps-plan")))["plan"]
+PLAN = runpy.run_path(str(Path(__file__).with_name("mios-agent-apps-plan.py")))["plan"]
 
 
 def digest(path, algorithm="sha256"):
