@@ -18,13 +18,15 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 TREE = ast.parse((ROOT / "usr/libexec/mios/mios-mcp-server").read_text())
 FUNCTIONS = {f.name: f for f in TREE.body if isinstance(f, ast.FunctionDef)}
-exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"]], []), "native-release", "exec"), globals())
+exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"], FUNCTIONS["_prepare_grok_runtime"]], []), "native-release", "exec"), globals())
 
 
 class GrokNativeTests(unittest.TestCase):
     def test_catalog(self):
         cfg = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text())
         rows = {row["name"]: row for row in cfg["agent_cli"]["tools"]}
+        self.assertEqual(rows["grok"]["env"]["GROK_DISABLE_AUTOUPDATER"], "1")
+        self.assertEqual(rows["grok"]["env"]["GROK_AGENT_HOST_RUNTIME_DIR"], cfg["agent_cli"]["linux_prefix"] + "/native/grok-" + cfg["agent_cli"]["native_assets"]["grok"]["version"] + "/runtime")
         for name in ("grok", "cursor-agent"):
             row = rows[name]
             self.assertEqual(row["kind"], "native")
@@ -67,6 +69,48 @@ class GrokNativeTests(unittest.TestCase):
                 native = Path(cfg["linux_prefix"]) / "native"
                 self.assertEqual((native / "cli").resolve(), native / "cli-2.0.25" / "cli")
                 self.assertEqual((native / "cli").read_bytes(), b"vendor payload")
+
+    def test_grok_runtime_extracts_only_protected_vendor_tree(self):
+        for escapes in (False, True):
+            with self.subTest(escapes=escapes), tempfile.TemporaryDirectory() as temporary:
+                stage = Path(temporary)
+                content = stage / "payload"
+                content.mkdir()
+                def vendor_start(args, *, env, **kwargs):
+                    self.assertEqual(set(env), {"HOME", "GROK_HOME", "PATH", "GROK_DISABLE_AUTOUPDATER", "GROK_AGENT_HOST_RUNTIME_DIR"})
+                    self.assertEqual(env["GROK_DISABLE_AUTOUPDATER"], "1")
+                    root = Path(env["GROK_AGENT_HOST_RUNTIME_DIR"]) / ("a" * 64)
+                    (root / "node/bin").mkdir(parents=True)
+                    node = root / "node/bin/node"
+                    node.write_bytes(b"vendor node")
+                    node.chmod(0o755)
+                    (root / ".unpacked").touch()
+                    for index in range(100):
+                        (root / f"entry-{index}").write_text("vendor content")
+                    (root.parent / (".lock-" + root.name)).touch()
+                    (root.parent / (".host-" + root.name + "@disposable")).touch()
+                    if escapes:
+                        (root / "escape").symlink_to("/etc/passwd")
+                    return subprocess.CompletedProcess(args, 1, stdout="", stderr="Error: Not signed in.")
+                with patch("subprocess.run", side_effect=vendor_start):
+                    if escapes:
+                        with self.assertRaisesRegex(RuntimeError, "escapes"):
+                            _prepare_grok_runtime(content / "grok", content, stage)
+                    else:
+                        _prepare_grok_runtime(content / "grok", content, stage)
+                        self.assertTrue((content / "official-runtime-manifest.tsv").is_file())
+                        self.assertEqual(len(list((content / "runtime").iterdir())), 2)
+                        node = content / "runtime" / ("a" * 64) / "node/bin/node"
+                        self.assertEqual(node.stat().st_mode & 0o777, 0o555)
+
+    def test_grok_runtime_requires_unauthenticated_gate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+            content = stage / "payload"
+            content.mkdir()
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")):
+                with self.assertRaisesRegex(RuntimeError, "unauthenticated gate"):
+                    _prepare_grok_runtime(content / "grok", content, stage)
 
     def test_wrong_archive_layout_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
