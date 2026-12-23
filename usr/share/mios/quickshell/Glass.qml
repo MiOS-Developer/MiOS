@@ -34,7 +34,7 @@ Singleton {
     property var ssot: ({})
     property bool loaded: false
     readonly property var sections: ["desktop.hyprland.hyprbars", "desktop.hyprland.hyprglass",
-        "desktop.hyprland.config.decoration", "colors", "theme", "desktop.mobile"]
+        "desktop.hyprland.config.decoration", "colors", "theme", "desktop.mobile", "nanokvm.ai_mode.agent_glow"]
 
     function table(name) { return glass.ssot[name] || ({}) }
     readonly property var bars: table("desktop.hyprland.hyprbars")
@@ -43,6 +43,20 @@ Singleton {
     readonly property var barsMobile: bars.mobile || ({})
     readonly property var hyprglass: table("desktop.hyprland.hyprglass")
     readonly property var palette: table("colors")
+    // One palette for both AI input ownership and dock-selected windows, from the layered SSOT.
+    readonly property var captureGlowSpec: table("nanokvm.ai_mode.agent_glow")
+    readonly property var captureGlowPalette: capturePalette(captureGlowSpec.palette, palette)
+    function capturePalette(keys, colours) {
+        if (!Array.isArray(keys) || keys.length < 2 || keys.length > 32) return []
+        const stops = []
+        for (const key of keys) {
+            const v = colours[key] || key
+            if (typeof v !== "string" || !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v)) return []
+            stops.push(v)
+        }
+        return stops
+    }
+
     readonly property string presetName: barsCfg.glass_preset || ((hyprglass.config || {}).default_preset || "")
     readonly property var preset: (hyprglass.presets || {})[presetName] || ({})
     readonly property var toned: preset[(hyprglass.config || {}).default_theme || "dark"] || ({})

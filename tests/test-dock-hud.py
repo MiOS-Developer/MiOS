@@ -252,8 +252,9 @@ def dock_capture_feedback_and_keyboard(ref=None):
     sidebar = read(f"{QS}/Sidebar.qml", ref)
     required = ["id: captureGlow", "mask: QS.Region { width: 0; height: 0 }",
                 "WlrLayershell.keyboardFocus: WlrKeyboardFocus.None", "exclusionMode: QS.ExclusionMode.Ignore",
-                "function visibleWindowRects(monitor, viewportWidth, viewportHeight)", "ConicalGradient {",
-                "angle: captureGlow.phase", "ShapePath.OddEvenFill", "Shape.CurveRenderer",
+                "function visibleWindowRects(monitor, viewportWidth, viewportHeight)", "MiOS.CaptureGlow {",
+                "WlrLayershell.layer: WlrLayer.Top", "phase: captureGlow.phase / 360",
+                "paletteStops: captureGlow.glowPalette", "x: modelData.x - bloomWidth", "y: modelData.y - bloomWidth",
                 "running: captureGlow.visible", "border_glow", "settings.width_px", "settings.period_ms",
                 "id: outputScope", "screen: outputScope.modelData", "Hyprland.monitorFor(outputScope.modelData)",
                 "workspaceState.isRemoteOutput(outputScope.outputName)", "/^HEADLESS[-_]/i"]
@@ -283,6 +284,7 @@ const windows=[valid,
  {...valid,address:'hidden',hidden:true},{...valid,address:'unmapped',mapped:false},
  {...valid,address:'special',workspace:{name:'special:minimized'}},
  {...valid,address:'keyboard',class:'phosh-osk-stevia'},{...valid,address:'shell',class:'quickshell'},
+ {...valid,address:'native-shell',class:'org.quickshell'},
  {...valid,address:'outside',at:[10000,20000]},{...valid,address:'zero',size:[0,10]},
  {...valid,address:'bad',size:['invalid',10]}].map(lastIpcObject=>({lastIpcObject}));
 const monitor={x:100,y:200,activeWorkspace:{toplevels:{values:windows}}};
