@@ -1,0 +1,579 @@
+// AI-hint: Disposable native graphical proof through dedicated Cage and one connected FD.
+// AI-doc: usr/share/doc/mios/guides/agent-apps.md
+use super::{broker_plan, field, string};
+use serde_json::Value as Json;
+use std::env;
+use std::ffi::CString;
+use std::fs::{self, DirBuilder};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{symlink, DirBuilderExt, FileTypeExt, MetadataExt};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use toml::Value;
+
+const CAGE: &str = "/usr/bin/cage";
+const PODMAN: &str = "/usr/bin/podman";
+const OWNER: u32 = 1000;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn owner() -> u32 {
+    unsafe { libc::geteuid() }
+}
+fn private_dir(p: &Path) -> Result<(), String> {
+    let mut d = DirBuilder::new();
+    d.mode(0o700).create(p).map_err(err)?;
+    Ok(())
+}
+struct Temp(PathBuf);
+impl Temp {
+    fn new(runtime: &Path) -> Result<Self, String> {
+        let path = runtime.join("mios-agent-apps-XXXXXX");
+        let mut raw = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(err)?
+            .into_bytes_with_nul();
+        let rc = unsafe { libc::mkdtemp(raw.as_mut_ptr().cast()) };
+        if rc.is_null() {
+            return Err(err(std::io::Error::last_os_error()));
+        }
+        raw.pop();
+        let path = PathBuf::from(String::from_utf8(raw).map_err(err)?);
+        Ok(Self(path))
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn actual_socket(runtime: &Path, name: &str) -> Result<(PathBuf, String), String> {
+    let suffix = name
+        .strip_prefix("wayland-")
+        .ok_or("invalid display socket name")?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid display socket name".into());
+    }
+    let p = runtime.join(name);
+    let st = fs::symlink_metadata(&p).map_err(err)?;
+    if !st.file_type().is_socket() || st.uid() != OWNER {
+        return Err("display socket is not owned by graphical operator".into());
+    }
+    Ok((p, format!("{}:{}", st.dev(), st.ino())))
+}
+fn private_directory(path: &Path) -> Result<PathBuf, String> {
+    let p = path.canonicalize().map_err(err)?;
+    let st = fs::metadata(&p).map_err(err)?;
+    if !st.is_dir() || st.uid() != OWNER || (st.mode() & 0o077) != 0 {
+        return Err("not an operator-owned private directory".into());
+    }
+    Ok(p)
+}
+fn storage_path(p: &Path) -> Result<PathBuf, String> {
+    let canonical = p.canonicalize().map_err(err)?;
+    let st = fs::symlink_metadata(p).map_err(err)?;
+    if !st.is_file() || st.uid() != OWNER || st.mode() & 0o022 != 0 || canonical != p {
+        return Err("invalid private storage config".into());
+    }
+    let dir = private_directory(canonical.parent().ok_or("storage parent absent")?)?;
+    let cfg: Value = toml::from_str(&fs::read_to_string(&canonical).map_err(err)?).map_err(err)?;
+    let storage = field(&cfg, "storage")?;
+    for key in ["graphroot", "runroot"] {
+        let root = private_directory(Path::new(string(storage, key)?))?;
+        if !root.starts_with(&dir) {
+            return Err(format!("storage {key} is outside own private store"));
+        }
+    }
+    Ok(canonical)
+}
+fn non_chroot_rules(v: &Json) -> Result<(Json, Vec<Json>), String> {
+    let mut header = v.as_object().ok_or("invalid seccomp profile")?.clone();
+    let rules = header
+        .remove("syscalls")
+        .ok_or("missing seccomp syscalls")?;
+    let rules = rules
+        .as_array()
+        .ok_or("invalid seccomp rules")?
+        .iter()
+        .filter(|r| {
+            !r["names"]
+                .as_array()
+                .is_some_and(|n| n.iter().any(|s| s == "chroot"))
+        })
+        .cloned()
+        .collect();
+    Ok((Json::Object(header), rules))
+}
+fn scoped_profile(original: &Json, modified: &Json) -> Result<(), String> {
+    if non_chroot_rules(original)? != non_chroot_rules(modified)?
+        || original["defaultAction"] != "SCMP_ACT_ERRNO"
+    {
+        return Err("not the existing confinement plus one chroot syscall change".into());
+    }
+    let orig: Vec<&Json> = original["syscalls"]
+        .as_array()
+        .ok_or("invalid default profile")?
+        .iter()
+        .filter(|r| {
+            r["names"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|s| s == "chroot"))
+        })
+        .collect();
+    if orig.len() != 2
+        || orig
+            .iter()
+            .any(|r| r["names"] != serde_json::json!(["chroot"]))
+        || !orig.iter().any(|r| {
+            r["action"] == "SCMP_ACT_ALLOW"
+                && r["includes"]["caps"] == serde_json::json!(["CAP_SYS_CHROOT"])
+        })
+        || !orig.iter().any(|r| {
+            r["action"] == "SCMP_ACT_ERRNO"
+                && r["excludes"]["caps"] == serde_json::json!(["CAP_SYS_CHROOT"])
+        })
+    {
+        return Err("unexpected default chroot admission; manual review required".into());
+    }
+    let rows: Vec<&Json> = modified["syscalls"]
+        .as_array()
+        .ok_or("invalid scoped profile")?
+        .iter()
+        .filter(|r| {
+            r["names"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|s| s == "chroot"))
+        })
+        .collect();
+    if rows.len() != 1 {
+        return Err("invalid single chroot rule".into());
+    }
+    let r = rows[0];
+    if r["names"] != serde_json::json!(["chroot"])
+        || r["action"] != "SCMP_ACT_ALLOW"
+        || ["args", "includes", "excludes"].iter().any(|k| {
+            r.get(k).is_some_and(|x| match x {
+                Json::Array(a) => !a.is_empty(),
+                Json::Object(o) => !o.is_empty(),
+                _ => true,
+            })
+        })
+    {
+        return Err("invalid single chroot rule".into());
+    }
+    Ok(())
+}
+fn seccomp_file(p: &Path) -> Result<PathBuf, String> {
+    let st = fs::symlink_metadata(p).map_err(err)?;
+    if !st.is_file()
+        || st.uid() != OWNER
+        || st.mode() & 0o077 != 0
+        || p.canonicalize().map_err(err)? != p
+    {
+        return Err("canary seccomp derivative must be private owner-owned regular file".into());
+    }
+    let def = Path::new("/usr/share/containers/seccomp.json");
+    let ds = fs::metadata(def).map_err(err)?;
+    if !ds.is_file() || ds.uid() != 0 || ds.mode() & 0o022 != 0 {
+        return Err("untrusted system seccomp profile".into());
+    }
+    let original = serde_json::from_str(&fs::read_to_string(def).map_err(err)?).map_err(err)?;
+    let modified = serde_json::from_str(&fs::read_to_string(p).map_err(err)?).map_err(err)?;
+    scoped_profile(&original, &modified)?;
+    Ok(p.to_path_buf())
+}
+fn cursor_theme(cfg: &Value) -> Result<(String, String, PathBuf), String> {
+    let a = field(cfg, "appearance")?;
+    let theme = string(a, "cursor_theme")?;
+    let size = field(a, "cursor_size")?
+        .as_integer()
+        .ok_or("invalid cursor size")?;
+    if theme.is_empty()
+        || theme == "."
+        || theme == ".."
+        || !theme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        || !(8..=128).contains(&size)
+    {
+        return Err("invalid MiOS cursor projection".into());
+    }
+    let p = Path::new("/usr/share/icons").join(theme);
+    if !p.is_dir() || p.canonicalize().map_err(err)? != p {
+        return Err("canonical system cursor not installed".into());
+    }
+    Ok((theme.into(), size.to_string(), p))
+}
+fn trust_asset(p: &Path) -> Result<fs::Metadata, String> {
+    let s = fs::symlink_metadata(p).map_err(err)?;
+    if s.uid() != 0 || (!s.file_type().is_symlink() && s.mode() & 0o022 != 0) {
+        return Err("untrusted canonical cursor asset".into());
+    }
+    Ok(s)
+}
+fn stage_theme(source: &Path, target: &Path, theme: &str) -> Result<(), String> {
+    trust_asset(source)?;
+    let cursors = source.join("cursors");
+    if !trust_asset(&cursors)?.is_dir() {
+        return Err("cursor source missing".into());
+    }
+    private_dir(target)?;
+    let dest = target.join(theme);
+    private_dir(&dest)?;
+    let out = dest.join("cursors");
+    private_dir(&out)?;
+    let mut pointer = false;
+    for entry in fs::read_dir(&cursors).map_err(err)? {
+        let p = entry.map_err(err)?.path();
+        let st = trust_asset(&p)?;
+        let name = p.file_name().ok_or("invalid cursor file")?;
+        let target = out.join(name);
+        if st.file_type().is_symlink() {
+            let link = fs::read_link(&p).map_err(err)?;
+            if link.is_absolute() || !p.canonicalize().map_err(err)?.starts_with(&cursors) {
+                return Err("escaping cursor alias".into());
+            }
+            symlink(&link, &target).map_err(err)?;
+        } else if st.is_file() && st.len() <= 32 * 1024 * 1024 {
+            let raw = fs::read(&p).map_err(err)?;
+            if !raw.starts_with(b"Xcur") {
+                return Err("invalid cursor asset".into());
+            }
+            fs::write(&target, &raw).map_err(err)?;
+            if name == "left_ptr" {
+                pointer = true;
+            }
+        } else {
+            return Err("invalid cursor asset type/size".into());
+        }
+    }
+    if !pointer {
+        return Err("canonical cursor pointer missing".into());
+    }
+    for entry in fs::read_dir(&out).map_err(err)? {
+        let p = entry.map_err(err)?.path();
+        if fs::symlink_metadata(&p)
+            .map_err(err)?
+            .file_type()
+            .is_symlink()
+            && !p.canonicalize().map_err(err)?.starts_with(&out)
+        {
+            return Err("staged cursor alias escape".into());
+        }
+    }
+    for name in ["index.theme", "cursor.theme"] {
+        let p = source.join(name);
+        if p.exists() {
+            let st = trust_asset(&p)?;
+            if !st.is_file() || st.len() > 65536 {
+                return Err("invalid cursor metadata".into());
+            }
+            fs::copy(&p, dest.join(name)).map_err(err)?;
+        }
+    }
+    Ok(())
+}
+fn safe_env(cmd: &mut Command, runtime: &Path) {
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/usr/sbin")
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env("LANG", "C.UTF-8");
+    for k in ["HOME", "USER", "LOGNAME"] {
+        if let Some(v) = env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+}
+fn podman_private(runtime: &Path, storage: &Path) -> Command {
+    let mut c = Command::new(PODMAN);
+    safe_env(&mut c, runtime);
+    c.env("CONTAINERS_STORAGE_CONF", storage)
+        .arg("--remote=false");
+    c
+}
+
+fn verify_image(runtime: &Path, storage: &Path, image: &str, app: &str) -> Result<(), String> {
+    let rootless = podman_private(runtime, storage)
+        .args(["info", "--format", "{{.Host.Security.Rootless}}"])
+        .output()
+        .map_err(err)?;
+    if !rootless.status.success() || String::from_utf8_lossy(&rootless.stdout).trim() != "true" {
+        return Err("actual podman store is not rootless".into());
+    }
+    let inspection = podman_private(runtime, storage)
+        .args(["image", "inspect", image])
+        .output()
+        .map_err(err)?;
+    if !inspection.status.success() {
+        return Err("private local image unavailable".into());
+    }
+    let v: Json = serde_json::from_slice(&inspection.stdout).map_err(err)?;
+    let data = v
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or("invalid image inspection")?;
+    let id = data["Id"].as_str().ok_or("image ID missing")?;
+    if id.strip_prefix("sha256:").unwrap_or(id)
+        != image
+            .strip_prefix("sha256:")
+            .ok_or("image ID missing digest")?
+    {
+        return Err("private image identity mismatch".into());
+    }
+    if data["Labels"]["io.mios.agent-apps.distribution"] != "local-private-only"
+        || !data["Labels"]["io.mios.agent-apps.recipe"]
+            .as_str()
+            .is_some_and(|s| super::lower_hex(s, 64))
+        || !data["Labels"]["io.mios.agent-apps.members"]
+            .as_str()
+            .is_some_and(|s| s.split(',').any(|x| x == app))
+    {
+        return Err("image lacks exact private app membership and recipe labels".into());
+    }
+    Ok(())
+}
+
+pub(super) fn canary(
+    cfg: &Value,
+    root: &str,
+    app: &str,
+    image: &str,
+    storage: &Path,
+    profile: Option<&Path>,
+    nested: Option<&str>,
+) -> Result<(), String> {
+    if owner() != OWNER {
+        return Err("canary requires MiOS operator UID1000".into());
+    }
+    let plan = broker_plan(cfg, app, image, env::consts::ARCH)?;
+    let id = plan["app"].as_str().ok_or("app ID missing")?;
+    let runtime = PathBuf::from(env::var("XDG_RUNTIME_DIR").map_err(err)?);
+    if runtime != Path::new("/run/user/1000") || private_directory(&runtime)? != runtime {
+        return Err("invalid user runtime".into());
+    }
+    let display = env::var("WAYLAND_DISPLAY").map_err(err)?;
+    let (socket, identity) = actual_socket(&runtime, &display)?;
+    let storage = storage_path(storage)?;
+    let (theme, size, theme_source) = cursor_theme(cfg)?;
+    let profile = profile.map(seccomp_file).transpose()?;
+    if nested.is_none() {
+        let mut c = Command::new(CAGE);
+        safe_env(&mut c, &runtime);
+        c.env("WAYLAND_DISPLAY", display)
+            .env("WLR_BACKENDS", "wayland")
+            .env("XCURSOR_THEME", &theme)
+            .env("XCURSOR_SIZE", &size)
+            .env(
+                "XCURSOR_PATH",
+                theme_source.parent().ok_or("invalid theme root")?,
+            )
+            .arg("--")
+            .arg(env::current_exe().map_err(err)?)
+            .args([
+                "agent-apps",
+                "canary",
+                "--root",
+                root,
+                "--app",
+                id,
+                "--image-id",
+                image,
+                "--nested-parent",
+                &identity,
+            ])
+            .arg("--storage-config")
+            .arg(&storage);
+        if let Some(p) = profile.as_ref() {
+            c.arg("--seccomp-profile").arg(p);
+        }
+        if !c.status().map_err(err)?.success() {
+            return Err("nested compositor canary failed".into());
+        }
+        return Ok(());
+    }
+    verify_image(&runtime, &storage, image, id)?;
+    let parent = PathBuf::from(format!("/proc/{}", unsafe { libc::getppid() }));
+    if fs::read_link(parent.join("exe"))
+        .map_err(err)?
+        .canonicalize()
+        .map_err(err)?
+        != Path::new(CAGE).canonicalize().map_err(err)?
+    {
+        return Err("native canary must be direct child of Cage".into());
+    }
+    let original = fs::read(parent.join("environ")).map_err(err)?;
+    let parent_display = original
+        .split(|b| *b == 0)
+        .find_map(|x| x.strip_prefix(b"WAYLAND_DISPLAY="))
+        .ok_or("parent display missing")?;
+    let (_, parent_identity) =
+        actual_socket(&runtime, std::str::from_utf8(parent_display).map_err(err)?)?;
+    if nested != Some(parent_identity.as_str()) || identity == parent_identity {
+        return Err("refusing raw host display".into());
+    }
+    let temp = Temp::new(&runtime)?;
+    let home = temp.0.join("home");
+    let rt = temp.0.join("runtime");
+    let icons = temp.0.join("icons");
+    private_dir(&home)?;
+    private_dir(&rt)?;
+    stage_theme(&theme_source, &icons, &theme)?;
+    let name = format!("mios-agent-apps-native-canary-{id}-{}", std::process::id());
+    let exists = podman_private(&runtime, &storage)
+        .args(["container", "exists", &name])
+        .status()
+        .map_err(err)?;
+    if exists.code() != Some(1) {
+        return Err("exact disposable canary name is not free".into());
+    }
+    // No bind of either compositor socket. Connected FD to dedicated Cage only.
+    let fd = UnixStream::connect(&socket).map_err(err)?;
+    if fd.as_raw_fd() != 3 {
+        return Err("unexpected broker FD; refusing overwrite".into());
+    }
+    let mut command = Command::new("/usr/bin/timeout");
+    safe_env(&mut command, &runtime);
+    command.env("CONTAINERS_STORAGE_CONF", &storage);
+    command.args(["-k", "3s", "45s", PODMAN]);
+    command
+        .args([
+            "--remote=false",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--init",
+            "--userns=keep-id",
+            "--user=1000:1000",
+            "--cap-drop=all",
+            "--security-opt=no-new-privileges",
+            "--network=none",
+            "--read-only",
+            "--memory=1g",
+            "--cpus=1",
+            "--preserve-fds=1",
+        ])
+        .args(["--name", &name])
+        .arg("--volume")
+        .arg(format!("{}:/home/app:rw,Z", home.display()))
+        .arg("--volume")
+        .arg(format!("{}:/run/user/1000:rw,Z", rt.display()))
+        .arg("--volume")
+        .arg(format!("{}:/run/mios-cursors:ro,Z", icons.display()))
+        .args([
+            "--env",
+            "HOME=/home/app",
+            "--env",
+            "XDG_RUNTIME_DIR=/run/user/1000",
+            "--env",
+            "WAYLAND_SOCKET=3",
+            "--env",
+            "GDK_BACKEND=wayland",
+            "--env",
+            "XDG_SESSION_TYPE=wayland",
+            "--env",
+            "XCURSOR_PATH=/run/mios-cursors",
+            "--env",
+            "WAYLAND_DEBUG=1",
+            "--env",
+            "ELECTRON_ENABLE_LOGGING=1",
+        ])
+        .arg("--env")
+        .arg(format!("XCURSOR_THEME={theme}"))
+        .arg("--env")
+        .arg(format!("XCURSOR_SIZE={size}"));
+    if let Some(p) = profile.as_ref() {
+        command
+            .arg("--security-opt")
+            .arg(format!("seccomp={}", p.display()));
+    }
+    let entry = plan["entrypoint"].as_str().ok_or("entrypoint absent")?;
+    let flags = plan["launch_flags"].as_array().ok_or("invalid app flags")?;
+    if flags
+        .iter()
+        .any(|v| v.as_str() != Some("--ozone-platform=wayland"))
+    {
+        return Err("unreviewed launch flag".into());
+    }
+    command.arg(image).arg(entry);
+    for f in flags {
+        command.arg(f.as_str().ok_or("invalid flag")?);
+    }
+    command
+        .args([
+            "--disable-gpu",
+            "--ui-toolkit=gtk",
+            "--gtk-version=3",
+            "--enable-logging=stderr",
+            "--v=1",
+        ])
+        .stdin(Stdio::null());
+    // Clear close-on-exec only in the child, and only this connected FD.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let status = command.status().map_err(err)?;
+    // Remove only the unique disposable container we started. No app or
+    // image elsewhere is touched, even if the child timed out.
+    let exists = podman_private(&runtime, &storage)
+        .args(["container", "exists", &name])
+        .status()
+        .map_err(err)?;
+    if exists.success() {
+        let inspection = podman_private(&runtime, &storage)
+            .args(["inspect", &name, "--format", "{{.Image}}"])
+            .output()
+            .map_err(err)?;
+        let found = String::from_utf8_lossy(&inspection.stdout);
+        if !inspection.status.success()
+            || found.trim().strip_prefix("sha256:").unwrap_or(found.trim())
+                != image.strip_prefix("sha256:").unwrap_or("")
+        {
+            return Err("canary identity changed; refusing cleanup".into());
+        }
+        if !podman_private(&runtime, &storage)
+            .args(["rm", "-f", &name])
+            .status()
+            .map_err(err)?
+            .success()
+        {
+            return Err("disposable canary cleanup failed".into());
+        }
+    } else if exists.code() != Some(1) {
+        return Err("unable to verify disposable canary cleanup".into());
+    }
+    if !status.success() {
+        return Err(
+            "native confined GUI proof ended or failed; inspect actual renderer/frame evidence"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_syscall_only() {
+        let base = serde_json::json!({"defaultAction":"SCMP_ACT_ERRNO","syscalls":[
+            {"names":["read"],"action":"SCMP_ACT_ALLOW"},
+            {"names":["chroot"],"action":"SCMP_ACT_ALLOW","includes":{"caps":["CAP_SYS_CHROOT"]}},
+            {"names":["chroot"],"action":"SCMP_ACT_ERRNO","excludes":{"caps":["CAP_SYS_CHROOT"]}}
+        ]});
+        let mut changed = serde_json::json!({"defaultAction":"SCMP_ACT_ERRNO","syscalls":[
+            {"names":["read"],"action":"SCMP_ACT_ALLOW"},
+            {"names":["chroot"],"action":"SCMP_ACT_ALLOW"}
+        ]});
+        assert!(scoped_profile(&base, &changed).is_ok());
+        changed["syscalls"][0]["names"] = serde_json::json!(["read", "mount"]);
+        assert!(scoped_profile(&base, &changed).is_err());
+    }
+}

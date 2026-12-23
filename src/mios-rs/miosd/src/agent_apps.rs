@@ -2,7 +2,8 @@
 // AI-doc: usr/share/doc/mios/guides/agent-apps.md
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+mod broker;
 use toml::Value;
 
 #[derive(clap::Subcommand, Debug)]
@@ -24,6 +25,21 @@ pub enum AgentAppsCommand {
         app: String,
         #[arg(long)]
         image_id: String,
+    },
+    /// Disposable, no-network, no-credentials graphical proof; not normal application activation.
+    Canary {
+        #[arg(long, default_value = "/")]
+        root: String,
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        image_id: String,
+        #[arg(long)]
+        storage_config: PathBuf,
+        #[arg(long)]
+        seccomp_profile: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        nested_parent: Option<String>,
     },
 }
 
@@ -240,6 +256,27 @@ pub fn run(action: AgentAppsCommand) -> Result<(), String> {
             let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
                 .map_err(|e| e.to_string())?;
             catalog(&cfg, &select, &arch)?
+        }
+        AgentAppsCommand::Canary {
+            root,
+            app,
+            image_id,
+            storage_config,
+            seccomp_profile,
+            nested_parent,
+        } => {
+            let cfg = mios_resolver::resolve_merged(Some(Path::new(&root)), false)
+                .map_err(|e| e.to_string())?;
+            broker::canary(
+                &cfg,
+                &root,
+                &app,
+                &image_id,
+                &storage_config,
+                seccomp_profile.as_deref(),
+                nested_parent.as_deref(),
+            )?;
+            return Ok(());
         }
         AgentAppsCommand::BrokerPlan {
             root,

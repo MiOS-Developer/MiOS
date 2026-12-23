@@ -788,7 +788,7 @@ enum Commands {
         #[arg(long, default_value = "/")]
         root: String,
     },
-    /// Optional graphical agent app catalog and isolated broker preflight (never starts an app)
+    /// Optional graphical agent app catalog, broker preflight and disposable canary
     #[cfg(target_os = "linux")]
     AgentApps {
         #[command(subcommand)]

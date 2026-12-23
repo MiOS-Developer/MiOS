@@ -116,3 +116,4 @@ status through the existing MiOS resolver. `miosd agent-apps broker-plan
 connected-FD, cursor and sandbox contract; it never opens a compositor
 or executes an app. Native integration tests must pass when the compiler
 resource window permits, and actual production launch remains blocked.
+The native source also includes a disposable `miosd agent-apps canary` broker: it validates private rootless image membership/recipe labels, requires a direct Cage parent, passes a single connected FD, creates private temporary home/runtime/cursor assets, supports only exact reviewed chroot filter derivative, and bounds execution to 45 seconds. It is not built, installed or verified yet; developer-tool Antigravity frame proof is distinct.
