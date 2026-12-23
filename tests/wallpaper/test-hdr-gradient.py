@@ -52,7 +52,26 @@ class HdrGradient(unittest.TestCase):
         self.assertLess(pq(0),1/1023)
         self.assertAlmostEqual(pq(203),.5807,delta=.001)
         self.assertAlmostEqual(pq(603),.6962,delta=.001)
-        self.assertIn('u_peak_nits/max(maximum,1e-8)',SHADER.read_text())
+        self.assertIn('float knee=u_peak_nits*0.75',SHADER.read_text())
+
+    def test_exposure_preserves_hue_and_bounds(self):
+        peak=603.0
+        knee=peak*.75
+        room=peak-knee
+        roll=lambda n: n if n<=knee else knee+room*(1-math.exp(-(n-knee)/room))
+        self.assertAlmostEqual(roll(knee),knee)
+        self.assertAlmostEqual((roll(knee+.001)-roll(knee))/.001,1,places=5)
+        self.assertEqual(roll(203*2),406)
+        values=[roll(n) for n in range(10001)]
+        self.assertTrue(all(a<=b<=peak for a,b in zip(values,values[1:])))
+        for rgb in ((10,30,100),(300,400,700),(1,0,2)):
+            maximum=max(rgb)*2
+            out=[v*2*roll(maximum)/maximum for v in rgb]
+            self.assertLessEqual(max(out),peak)
+            for a,b in zip(rgb,out):
+                self.assertAlmostEqual(a/max(rgb),b/max(out))
+        self.assertIn('u_reference_nits*clamp(u_exposure,0.5,4.0)',SHADER.read_text())
+        self.assertIn('hdrExposure: host.hdrExposure', (SHADER.parents[1]/'Host.qml').read_text())
 
 if __name__ == '__main__':
     unittest.main()

@@ -25,6 +25,7 @@ Item {
     property bool hdrEnabled: false
     property real hdrReferenceNits: 0
     property real hdrPeakNits: 0
+    property real hdrExposure: 1.0
 
     // The HTML's canvas (window * min(dpr, cap)) and its sim grid: the uv-space reference.
     readonly property real capDpr: Math.min(Math.max(dpr, 0.1), dprCap)
@@ -136,6 +137,7 @@ Item {
         property real u_hdr: 1
         property real u_reference_nits: ocean.hdrReferenceNits
         property real u_peak_nits: ocean.hdrPeakNits
+        property real u_exposure: ocean.hdrExposure
         fragmentShader: Qt.resolvedUrl("shaders/ocean-present-hdr.frag.qsb")
     }
 }

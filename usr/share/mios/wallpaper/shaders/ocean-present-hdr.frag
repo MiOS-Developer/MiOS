@@ -20,6 +20,7 @@ layout(std140, binding = 0) uniform buf {
     float u_hdr;       // 1 only when actual HDR10 swapchain + surface description are proven
     float u_reference_nits; // from verified output description
     float u_peak_nits;      // from verified output description
+    float u_exposure;       // SSOT diffuse exposure, not monitor SDR brightness
 };
 layout(binding = 1) uniform sampler2D u_field;
 
@@ -79,9 +80,16 @@ void main(){
     // not synthesize a specular highlight or alter the scene spatially.
     // Decode the authored grade without an 8-bit intermediate; preserve
     // any authored over-reference values until the real output peak.
-    vec3 nits=toBt2020*srgbToLinear(col*s)*u_reference_nits;
+    vec3 nits=toBt2020*srgbToLinear(col*s)*u_reference_nits*clamp(u_exposure,0.5,4.0);
     float maximum=max(max(nits.r,nits.g),nits.b);
-    nits*=min(1.0,u_peak_nits/max(maximum,1e-8));
+    // One hue-preserving, monotone shoulder across the whole authored field.
+    // Identity below 75% of real output peak; continuous unit slope at knee.
+    float knee=u_peak_nits*0.75;
+    float room=u_peak_nits-knee;
+    if (maximum>knee) {
+        float rolled=knee+room*(1.0-exp(-(maximum-knee)/room));
+        nits*=rolled/maximum;
+    }
     vec3 encoded=pq(nits);
     // Triangular dither in final 10-bit PQ code values, not the nonlinear
     // source sRGB values. Stable screen-space noise avoids temporal shimmer.

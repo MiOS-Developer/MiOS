@@ -468,6 +468,14 @@ fn wallpaper_url(data: &toml::Value, windows: bool) -> Result<String, String> {
         .filter(|m| matches!(*m, "dark" | "light"))
         .ok_or("Wallpaper mode must be dark or light")?;
     query.push(format!("mode={mode}"));
+    if !windows {
+        if let Some(raw) = config.get("hdr_exposure") {
+            let exposure = raw.as_float().or_else(|| raw.as_integer().map(|n| n as f64))
+                .filter(|n| n.is_finite() && (0.5..=4.0).contains(n))
+                .ok_or("Wallpaper hdr_exposure must be a finite number in 0.5..=4.0")?;
+            query.push(format!("hdrExposure={exposure}"));
+        }
+    }
     let mut motion = motion_query(config)?;
     if let Some(cap) = mios_resolver::framerate::visual_rate_cap(data)? {
         if let Some(rate) = motion.iter_mut().find(|v| v.starts_with("fps=")) {
@@ -865,6 +873,15 @@ mod shared_wallpaper_tests {
         for slot in 0..16 {
             assert!(linux.contains(&format!("a{slot}={slot:06X}")));
         }
+    }
+    #[test]
+    fn hdr_exposure_is_linux_only_and_validated() {
+        let mut doc = fixture();
+        doc["theme"]["wallpaper"]["hdr_exposure"] = toml::Value::Float(2.0);
+        assert!(wallpaper_url(&doc, false).unwrap().contains("hdrExposure=2"));
+        assert!(!wallpaper_url(&doc, true).unwrap().contains("hdrExposure"));
+        doc["theme"]["wallpaper"]["hdr_exposure"] = toml::Value::Float(4.01);
+        assert!(wallpaper_url(&doc, false).unwrap_err().contains("hdr_exposure"));
     }
     #[test]
     fn motion_contract_is_shared_and_validated() {
