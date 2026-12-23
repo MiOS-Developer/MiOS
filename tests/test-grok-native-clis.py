@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 TREE = ast.parse((ROOT / "usr/libexec/mios/mios-mcp-server").read_text())
 FUNCTIONS = {f.name: f for f in TREE.body if isinstance(f, ast.FunctionDef)}
-exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"], FUNCTIONS["_prepare_grok_runtime"]], []), "native-release", "exec"), globals())
+exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"], FUNCTIONS["_prepare_grok_runtime"], FUNCTIONS["_normalize_grok_unpack_receipt"]], []), "native-release", "exec"), globals())
 
 
 class GrokNativeTests(unittest.TestCase):
@@ -104,9 +104,17 @@ class GrokNativeTests(unittest.TestCase):
                     node = root / "node/bin/node"
                     node.write_bytes(b"vendor node")
                     node.chmod(0o755)
-                    (root / ".unpacked").touch()
                     for index in range(100):
                         (root / f"entry-{index}").write_text("vendor content")
+                    receipt = []
+                    checksums = []
+                    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+                        name = str(path.relative_to(root))
+                        os.utime(path, ns=(1_700_000_000_123_456_789, 1_700_000_000_123_456_789))
+                        receipt.append(f"{path.stat().st_size} {path.stat().st_mtime_ns} {name}")
+                        checksums.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{name}")
+                    (root / ".unpacked").write_text("\n".join(receipt) + "\n")
+                    (root / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
                     (root.parent / (".lock-" + root.name)).touch()
                     (root.parent / (".host-" + root.name + "@disposable")).touch()
                     if escapes:
@@ -122,6 +130,53 @@ class GrokNativeTests(unittest.TestCase):
                         self.assertEqual(len(list((content / "runtime").iterdir())), 2)
                         node = content / "runtime" / ("a" * 64) / "node/bin/node"
                         self.assertEqual(node.stat().st_mode & 0o777, 0o555)
+
+    def test_grok_receipt_survives_second_precision_tar_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runtime"
+            root.mkdir()
+            payload = root / "node"
+            payload.write_bytes(b"vendor bytes")
+            ns = 1_700_000_000_123_456_789
+            os.utime(payload, ns=(ns, ns))
+            digest = hashlib.sha256(payload.read_bytes()).hexdigest()
+            (root / "SHA256SUMS").write_text(f"{digest}  ./node\n")
+            (root / ".unpacked").write_text(f"{payload.stat().st_size} {ns} node\n")
+            # Reject tampering before adjusting any timestamps.
+            (root / "SHA256SUMS").write_text(f"{'0' * 64}  ./node\n")
+            with self.assertRaisesRegex(RuntimeError, "checksum"):
+                _normalize_grok_unpack_receipt(root)
+            self.assertEqual(payload.stat().st_mtime_ns, ns)
+            (root / "SHA256SUMS").write_text(f"{digest}  ./node\n")
+            _normalize_grok_unpack_receipt(root)
+            normalized = 1_700_000_000_000_000_000
+            self.assertEqual(payload.stat().st_mtime_ns, normalized)
+            self.assertIn(f" {normalized} node", (root / ".unpacked").read_text())
+            archive = Path(tmp) / "root.tar"
+            with tarfile.open(archive, "w", format=tarfile.GNU_FORMAT) as tar:
+                tar.add(root, arcname="runtime")
+            reimport = Path(tmp) / "reimport"
+            reimport.mkdir()
+            with tarfile.open(archive) as tar:
+                tar.extractall(reimport, filter="data")
+            self.assertEqual((reimport / "runtime/node").stat().st_mtime_ns, normalized)
+            self.assertEqual((reimport / "runtime/node").read_bytes(), b"vendor bytes")
+
+    def test_grok_receipt_rejects_traversal_and_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "runtime"
+            root.mkdir()
+            outside = Path(tmp) / "outside"
+            outside.write_text("untouched")
+            (root / "link").symlink_to(outside)
+            ns = outside.stat().st_mtime_ns
+            digest = hashlib.sha256(outside.read_bytes()).hexdigest()
+            for name in ("../outside", "link"):
+                (root / "SHA256SUMS").write_text(f"{digest}  ./{name}\n")
+                (root / ".unpacked").write_text(f"{outside.stat().st_size} {ns} {name}\n")
+                with self.assertRaisesRegex(RuntimeError, "path"):
+                    _normalize_grok_unpack_receipt(root)
+                self.assertEqual(outside.stat().st_mtime_ns, ns)
 
     def test_grok_runtime_requires_unauthenticated_gate(self):
         with tempfile.TemporaryDirectory() as temporary:

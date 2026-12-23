@@ -3762,6 +3762,69 @@ def _python_agent_packages(cfg):
     return packages
 
 
+def _normalize_grok_unpack_receipt(root):
+    """Canonicalize the vendor's nanosecond receipt for OCI/tar transports.
+
+    The pinned embedded archive's SHA256SUMS and receipt must describe the
+    same regular files, with exact bytes, sizes and original timestamps.
+    Only after validating the whole set may we normalize the matching mtimes
+    and receipt to whole seconds; OCI/GNU tar can truncate nanoseconds.
+    """
+    marker = root / ".unpacked"
+    sums = root / "SHA256SUMS"
+    if any(p.is_symlink() or not p.is_file() for p in (marker, sums)):
+        raise RuntimeError("Grok runtime has no regular vendor receipt or checksums")
+
+    def verified_path(name):
+        path = Path(name)
+        if (path.is_absolute() or path.as_posix() != name
+                or any(part in ("", ".", "..") for part in path.parts)):
+            raise RuntimeError("Grok runtime receipt has an invalid path")
+        candidate = root / path
+        # A symlink anywhere in the receipt path is disallowed, even if it
+        # resolves inside this runtime: receipt mtimes must name actual files.
+        if any(p.is_symlink() for p in (candidate, *candidate.parents)
+               if p == root or root in p.parents):
+            raise RuntimeError("Grok runtime receipt path traverses a symlink")
+        if not candidate.is_file() or not candidate.resolve().is_relative_to(root.resolve()):
+            raise RuntimeError("Grok runtime receipt path is not a contained regular file")
+        return candidate
+
+    checksums = {}
+    for line in sums.read_text().splitlines():
+        digest, sep, name = line.partition("  ./")
+        if not sep or not re.fullmatch(r"[0-9a-f]{64}", digest) or name in checksums:
+            raise RuntimeError("Grok runtime has a malformed or duplicate checksum")
+        checksums[name] = digest
+
+    records = []
+    seen = set()
+    for line in marker.read_text().splitlines():
+        fields = line.split(" ", 2)
+        if len(fields) != 3 or not fields[0].isdigit() or not fields[1].isdigit():
+            raise RuntimeError("Grok runtime has a malformed unpack receipt")
+        size, mtime_ns, name = int(fields[0]), int(fields[1]), fields[2]
+        if name in seen or name not in checksums:
+            raise RuntimeError("Grok runtime receipt does not match vendor checksums")
+        seen.add(name)
+        path = verified_path(name)
+        info = path.stat()
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if info.st_size != size or info.st_mtime_ns != mtime_ns or digest != checksums[name]:
+            raise RuntimeError("Grok runtime receipt or checksum does not match extracted bytes")
+        records.append((path, info.st_atime_ns, size, mtime_ns // 1_000_000_000 * 1_000_000_000, name))
+    if not records or seen != set(checksums):
+        raise RuntimeError("Grok runtime receipt and checksum sets differ")
+    # Validation completed for every path before touching the first timestamp.
+    for path, atime_ns, _, mtime_ns, _ in records:
+        os.utime(path, ns=(atime_ns, mtime_ns), follow_symlinks=False)
+    if any(path.stat().st_mtime_ns != mtime_ns for path, _, _, mtime_ns, _ in records):
+        raise RuntimeError("Grok runtime cannot preserve normalized vendor timestamps")
+    marker.write_text("".join(f"{size} {mtime_ns} {name}\n"
+                              for _, _, size, mtime_ns, name in records))
+
+
 def _prepare_grok_runtime(executable, content, stage):
     """Extract the pinned Grok embedded runtime without importing account state."""
     home = stage / "grok-isolated-home"
@@ -3788,6 +3851,7 @@ def _prepare_grok_runtime(executable, content, stage):
     marker = root / ".unpacked"
     if any(p.is_symlink() or not p.is_file() for p in (node, marker)) or not os.access(node, os.X_OK):
         raise RuntimeError("Grok embedded runtime missing the vetted node or unpack marker")
+    _normalize_grok_unpack_receipt(root)
     # Per-start host markers belong only to the disposable initialization.
     for p in runtime.iterdir():
         if p == root or p.name == f".lock-{root.name}":
