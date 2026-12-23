@@ -1808,7 +1808,6 @@ ide.agents.state.copilot  MIOS_IDE_AGENTS_STATE_COPILOT
 ide.agents.state.opencode  MIOS_IDE_AGENTS_STATE_OPENCODE
 ide.agents.state.zcode  MIOS_IDE_AGENTS_STATE_ZCODE
 ide.agents.state.agy  MIOS_IDE_AGENTS_STATE_AGY
-ide.agents.state.jules  MIOS_IDE_AGENTS_STATE_JULES
 ide.agents.state.gh-agent-task  MIOS_IDE_AGENTS_STATE_GH_AGENT_TASK
 ide.extensions.enabled  MIOS_IDE_EXTENSIONS_ENABLED
 ide.extensions.cli  MIOS_IDE_EXTENSIONS_CLI
