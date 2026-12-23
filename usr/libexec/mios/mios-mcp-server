@@ -3914,6 +3914,19 @@ def _normalize_npm_payload_ownership(prefix):
         subprocess.run(["chown", "-hR", "-P", "--", "0:0", str(npm)], check=True)
 
 
+def _ensure_native_agent_releases(cfg):
+    """Reconcile pinned native releases on an already-baked Core without reinstalling npm."""
+    if os.geteuid() != 0:
+        raise PermissionError("Native CLI reconciliation needs root")
+    releases = cfg.get("native_assets", {})
+    rows = [row for row in cfg["tools"] if row["name"] in releases]
+    if set(releases) != {row["name"] for row in rows} or any(row["kind"] != "native" for row in rows):
+        raise ValueError("Native release assets must match native agent catalog entries")
+    for row in rows:
+        _install_release_cli(cfg, row["name"])
+    _project_agent_wrappers({**cfg, "tools": rows})
+
+
 def _install_agent_clis():
     """Global immutable Linux payload; runtime refreshes caller configuration only."""
     if os.geteuid() != 0:
@@ -5103,6 +5116,9 @@ def _agent_cli_main(args):
                                 "--root", "/", "--runtime", *args[1:]])
     if args == ["--install"]:
         _install_agent_clis()
+        return 0
+    if args == ["--ensure-native-releases"]:
+        _ensure_native_agent_releases(cfg)
         return 0
     if args == ["--project-wrappers"]:
         _project_agent_wrappers(cfg)
