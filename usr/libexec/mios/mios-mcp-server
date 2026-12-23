@@ -175,6 +175,7 @@ def _scope_names() -> frozenset:
 
 
 _VERIFIED_WORKSPACE = None
+_ANCESTRY_STDIO_ENABLED = False
 
 
 def _workspace_witness():
@@ -195,8 +196,12 @@ def _workspace_witness():
 
 
 def _bind_workspace_stdio(http):
-    global _VERIFIED_WORKSPACE
+    global _VERIFIED_WORKSPACE, _ANCESTRY_STDIO_ENABLED
     _VERIFIED_WORKSPACE = None
+    # Only the ordinary canonical local MCP command can recover stripped
+    # head ancestry. Explicit terminal-only/worker/catalogue or other scoped
+    # entrances retain their narrower existing contract.
+    _ANCESTRY_STDIO_ENABLED = not http and not sys.argv[1:]
     if http:
         return
     role = os.environ.get("MIOS_AGENT_ROLE")
@@ -205,7 +210,8 @@ def _bind_workspace_stdio(http):
         if implied not in _CLI_SCOPES:
             _CLI_SCOPES.append(implied)
     if not set(_active_scopes()) & {"workspace_head", "workspace_worker"} and not os.environ.get("TMUX_PANE"):
-        return
+        if _native_ancestry_head_context() is None:
+            return
     _VERIFIED_WORKSPACE = _workspace_witness()
     if _VERIFIED_WORKSPACE and _VERIFIED_WORKSPACE not in _CLI_SCOPES:
         _CLI_SCOPES.append(_VERIFIED_WORKSPACE)
@@ -727,12 +733,131 @@ def _ensure_warm() -> None:
             )
 
 
+def _native_ancestry_head_actor(kind, chain, pane_pid):
+    """Find the actual configured native head executable in the caller's worktree."""
+    cfg = _agent_cli_config()
+    row = next((r for r in cfg["tools"] if r["name"] == kind), None)
+    if not row or row["kind"] != "native" or row.get("runtime_backend") == "cloud":
+        return None
+    candidate = Path(cfg["linux_prefix"]) / "native" / kind
+    executable = candidate.resolve(strict=True)
+    cwd = Path.cwd()
+    # The caller and its head actor must be in the exact same owned Git
+    # worktree, not merely any directory descended from the Tmux pane.
+    revision, _ = mios_worker_launch.worktree_identity(str(cwd))
+    matches = []
+    for pid in list(chain)[1:list(chain).index(pane_pid)]:
+        try:
+            proc = Path("/proc") / str(pid)
+            if os.readlink(proc / "exe") == str(executable) and os.readlink(proc / "cwd") == str(cwd):
+                matches.append((pid, chain[pid], str(cwd), revision))
+        except OSError:
+            continue
+    return matches[0] if len(matches) == 1 else None
+
+
+def _native_ancestry_head_context():
+    """Recover a stripped local stdio head witness from the same-UID kernel ancestry.
+
+    Only native managed head panes are eligible. An HTTP process, explicitly
+    supplied pane, private helper, detached daemon, worker or ambiguous match
+    cannot gain authority from this fallback.
+    """
+    if not _ANCESTRY_STDIO_ENABLED or any(name in os.environ for name in (
+            "TMUX", "TMUX_PANE", "MIOS_TMUX_UI_SOCKET", "MIOS_TMUX_UI_PANE",
+            "TMUXOS_HELPER", "MIOS_WORKER_LAUNCH_ID")):
+        return None
+    if os.environ.get("MIOS_AGENT_ROLE") not in (None, "", "head"):
+        return None
+    uid = os.getuid()
+    identity = mios_worker_launch.process_identity
+    try:
+        chain = {}
+        current = os.getpid()
+        while current > 1 and current not in chain and len(chain) < 128:
+            try:
+                parent, start = identity(current)
+            except (OSError, RuntimeError, ValueError, IndexError):
+                break
+            chain[current] = (parent, start)
+            current = parent
+        if len(chain) < 3:
+            return None
+        socket_name = mios_toml.load_merged()["keybindings"]["socket_name"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", socket_name):
+            return None
+        sockets = (Path(f"/run/user/{uid}/tmux-{uid}/{socket_name}"),
+                   Path(f"/run/mios-tmux/{socket_name}"),
+                   Path(f"/tmp/tmux-{uid}/{socket_name}"))
+        fmt = "#{pane_id}|#{pane_pid}|#{@mios-workspace-head}|#{@mios-agent-role}|#{pid}|#{pane_dead}|#{@mios-agent-kind}"
+        candidates = []
+        for path in sockets:
+            try:
+                node, parent = path.lstat(), path.parent.lstat()
+                if (path.resolve() != path or not stat.S_ISSOCK(node.st_mode)
+                        or node.st_uid != uid or parent.st_uid != uid
+                        or parent.st_mode & 0o077):
+                    continue
+                rows = subprocess.check_output(["tmux", "-u", "-S", str(path),
+                                                "list-panes", "-a", "-F", fmt],
+                                               text=True, timeout=3)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            for line in rows.splitlines():
+                fields = line.split("|")
+                if len(fields) != 7:
+                    continue
+                pane, process, head, role, server, dead, kind = fields
+                if (not re.fullmatch(r"%\d+", pane) or head != pane or role != "head"
+                        or dead != "0" or not process.isdigit() or not server.isdigit()
+                        or not re.fullmatch(r"[a-z][a-z0-9-]*", kind)):
+                    continue
+                pane_pid, server_pid = int(process), int(server)
+                ordered = list(chain)
+                if (pane_pid in chain and server_pid in chain
+                        and 0 < ordered.index(pane_pid) < ordered.index(server_pid)):
+                    candidates.append((path, pane, process, server, kind, line))
+        if len(candidates) != 1:
+            return None
+        path, pane, process, server, kind, line = candidates[0]
+        actor = _native_ancestry_head_actor(kind, chain, int(process))
+        if actor is None:
+            return None
+        ui = _human_tmux_context(str(path), pane)
+        if not ui or ui["pane"] != pane or ui["tmux"].rsplit(",", 2)[1] != server:
+            return None
+        launch = _workspace_call("launch-context", ui)
+        if (not launch.get("managed") or launch.get("head") != pane
+                or launch.get("window") != ui["window"]
+                or not launch.get("visible") or not launch.get("generation")):
+            return None
+        # PID reuse, parent changes, pane replacement or lease/generation changes
+        # must not preserve a previously observed witness.
+        if any(identity(pid) != value for pid, value in chain.items()):
+            return None
+        current_line = subprocess.check_output(["tmux", "-u", "-S", str(path),
+                                                "display-message", "-p", "-t", pane, fmt],
+                                               text=True, timeout=3).strip()
+        if current_line != line:
+            return None
+        fresh = _workspace_call("launch-context", ui)
+        if any(fresh.get(k) != launch.get(k) for k in ("managed", "head", "window", "visible", "generation")):
+            return None
+        if any(identity(pid) != value for pid, value in chain.items()):
+            return None
+        if _native_ancestry_head_actor(kind, chain, int(process)) != actor:
+            return None
+        return ui
+    except (OSError, ValueError, RuntimeError, KeyError, IndexError, subprocess.SubprocessError):
+        return None
+
+
 def _human_tmux_context(socket_path=None, pane=None):
     """Bind a private MiOS terminal or the caller's witnessed tmux pane."""
     socket_path = socket_path or os.environ.get("MIOS_TMUX_UI_SOCKET")
     pane = pane or os.environ.get("MIOS_TMUX_UI_PANE")
     if not socket_path and not pane:
-        return None
+        return _native_ancestry_head_context()
     keys = mios_toml.load_merged()["keybindings"]
     path = Path(socket_path or "")
     ambient = os.environ.get("TMUX", "").rsplit(",", 2)
