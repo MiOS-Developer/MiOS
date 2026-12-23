@@ -11320,6 +11320,7 @@ tests/test-adversarial-t401-t406.py			1	2	f922ca3debe8	STAY	local-scoped		0				0
 tests/test-adversarial-t401-t406.py			1	2	fa024313ec3a	DROP	commented-out-code		0				0
 tests/test-agent-browser-capability.py			4	86	43aa80973303	MIGRATE_HEADER	overlong-hint		0				0
 tests/test-agent-browser-capability.py			1	15	f08779c8220a	STAY	local-scoped		0				0
+tests/test-agent-image-packages.py			1	10	920ff821b475	STAY	local-scoped		0				0
 tests/test-agent-image-packages.py			1	11	dbcd76d405d4	STAY	local-scoped		0				0
 tests/test-agent-input-safety.py			1	8	2f4bed5e9a12	STAY	local-scoped		0				0
 tests/test-agent-input-safety.py			1	10	4fcf446c0fd1	STAY	local-scoped		0				0
@@ -44143,6 +44144,7 @@ usr/libexec/mios/mios-mcp-server			1	11	d12abefa9c51	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	13	d1e0a91b3125	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	13	d25c3ab92ffe	STAY	inline-scoped		0				0
 usr/libexec/mios/mios-mcp-server			2	20	d4f553def561	STAY	local-scoped		0				0
+usr/libexec/mios/mios-mcp-server			1	11	d7541daff021	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	12	d8317c88d6ef	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			1	15	dab7736bf83b	STAY	local-scoped		0				0
 usr/libexec/mios/mios-mcp-server			2	20	dbf8b5dcbe30	STAY	local-scoped		0				0
