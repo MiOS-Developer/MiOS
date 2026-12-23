@@ -29081,6 +29081,7 @@ unit = [
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
+    "tests/test-ide-live-parity.py",
     "tests/test-grok-native-clis.py",
     "tests/test-grok-native-ancestry.py",
     "tests/test-cpu-node-memory.py",

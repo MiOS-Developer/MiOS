@@ -376,6 +376,8 @@ class NativeHeads(unittest.TestCase):
         self.assertIn('for row in data["agent_cli"]["tools"]', mcp)
         self.assertIn("_stage_writable_grok_runtime", mcp)
         self.assertIn('if name == "grok":', mcp)
+        self.assertIn('"cursor-agent": {', mcp)
+        self.assertIn('"grok": {', mcp)
         self.assertNotIn("for name in (\"hermes\", \"vibe\"", mcp)
         heads = data["mcp"]["tmux"]["workspace"]["head"]["prompt_args"]
         self.assertEqual(heads["grok"], ["{prompt}"])

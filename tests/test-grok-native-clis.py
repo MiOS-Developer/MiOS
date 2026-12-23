@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 TREE = ast.parse((ROOT / "usr/libexec/mios/mios-mcp-server").read_text())
 FUNCTIONS = {f.name: f for f in TREE.body if isinstance(f, ast.FunctionDef)}
-exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"], FUNCTIONS["_prepare_grok_runtime"], FUNCTIONS["_normalize_grok_unpack_receipt"], FUNCTIONS["_grok_baked_runtime"], FUNCTIONS["_writable_grok_runtime_dir"], FUNCTIONS["_stage_writable_grok_runtime"]], []), "native-release", "exec"), globals())
+exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"], FUNCTIONS["_prepare_grok_runtime"], FUNCTIONS["_normalize_grok_unpack_receipt"], FUNCTIONS["_grok_baked_runtime"], FUNCTIONS["_runtime_dir_is_executable"], FUNCTIONS["_writable_grok_runtime_dir"], FUNCTIONS["_make_staged_runtime_usable"], FUNCTIONS["_stage_writable_grok_runtime"]], []), "native-release", "exec"), globals())
 
 
 class GrokNativeTests(unittest.TestCase):
@@ -194,12 +194,17 @@ class GrokNativeTests(unittest.TestCase):
             baked = base / "prefix/native/grok-2.0.25/runtime"
             digest = baked / ("a" * 64)
             digest.mkdir(parents=True)
-            (digest / "node").write_bytes(b"vendor")
+            node = digest / "node"
+            node.write_bytes(b"vendor")
+            node.chmod(0o555)
             baked.chmod(0o555)
             cache = base / "cache"
             cache.mkdir()
+            share = base / "home/.local/share/mios"
+            share.mkdir(parents=True)
             cfg = {"linux_prefix": str(base / "prefix"),
-                   "native_assets": {"grok": {"version": "2.0.25"}}}
+                   "native_assets": {"grok": {"version": "2.0.25"}},
+                   "ide_agents_prefix": str(share)}
             row = {"env": {"GROK_AGENT_HOST_RUNTIME_DIR": str(baked)}}
             env = {"XDG_CACHE_HOME": str(cache), "HOME": str(base / "home")}
             with patch.dict(os.environ, env, clear=False):
@@ -208,9 +213,15 @@ class GrokNativeTests(unittest.TestCase):
                 dest = _stage_writable_grok_runtime(cfg, row)
                 self.assertTrue(dest.is_dir())
                 self.assertTrue(os.access(dest, os.W_OK))
-                self.assertEqual((dest / ("a" * 64) / "node").read_bytes(), b"vendor")
+                staged = dest / ("a" * 64) / "node"
+                self.assertEqual(staged.read_bytes(), b"vendor")
+                self.assertTrue(os.access(staged, os.X_OK))
+                self.assertTrue(os.access(staged, os.W_OK))
                 self.assertEqual(os.environ["GROK_AGENT_HOST_RUNTIME_DIR"], str(dest))
                 self.assertNotEqual(dest.resolve(), baked.resolve())
+                self.assertFalse(str(dest.resolve()).startswith(str((base / "prefix").resolve())))
+                self.assertTrue(str(dest.resolve()).startswith(str(share.resolve()))
+                                or str(dest.resolve()).startswith(str(cache.resolve())))
             baked.chmod(0o755)
 
     def test_wrong_archive_layout_fails_closed(self):

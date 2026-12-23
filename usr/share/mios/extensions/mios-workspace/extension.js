@@ -6,14 +6,29 @@ const run = command => commands.executeCommand(command)
 
 function catalogHeads() {
   const names = []
-  for (const file of ['/usr/share/mios/mios.toml', '/etc/mios/mios.toml']) {
+  const files = [
+    '/usr/share/mios/mios.toml',
+    '/etc/mios/mios.toml',
+    path.join(process.env.HOME || '', '.config/mios/mios.toml'),
+  ]
+  for (const file of files) {
     try {
       const text = fs.readFileSync(file, 'utf8')
-      const block = text.split('[agent_cli]')[1]
-      if (!block) continue
-      const tools = block.split('tools = [')[1]
-      if (!tools) continue
-      for (const match of tools.split(']')[0].matchAll(/name = "([a-z][a-z0-9-]*)"/g))
+      const start = text.indexOf('[agent_cli]')
+      if (start < 0) continue
+      const rest = text.slice(start)
+      const toolsAt = rest.indexOf('tools = [')
+      if (toolsAt < 0) continue
+      let i = toolsAt + 'tools = ['.length
+      let depth = 1
+      let body = ''
+      for (; i < rest.length && depth; i++) {
+        const ch = rest[i]
+        if (ch === '[') depth++
+        else if (ch === ']') depth--
+        if (depth) body += ch
+      }
+      for (const match of body.matchAll(/\{\s*name = "([a-z][a-z0-9-]*)"/g))
         names.push(match[1])
     } catch (_) {}
   }
@@ -88,3 +103,5 @@ exports.activate = context => {
   const startInTerminal = workspace.getConfiguration('mios').get('startInTerminal')
   return startInTerminal === true ? terminal() : start()
 }
+
+exports.catalogHeads = catalogHeads

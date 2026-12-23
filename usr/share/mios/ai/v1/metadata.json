@@ -1,10 +1,10 @@
 {
   "format": "openai_strict_schema_v1",
-  "total_files_scanned": 5813,
-  "total_metadata_entries": 4420,
-  "total_hints": 4414,
+  "total_files_scanned": 5815,
+  "total_metadata_entries": 4421,
+  "total_hints": 4415,
   "total_functions_indexed": 3596,
-  "total_related_links": 9873,
+  "total_related_links": 9878,
   "entries": [
     {
       "path": ".agents/COORDINATION.md",
@@ -11048,6 +11048,21 @@
         "usr/lib/mios/mios_credentials.py",
         "usr/libexec/mios/mios-credential",
         "src/mios-rs/miosd/src/ide.rs"
+      ],
+      "functions": [],
+      "doc": "usr/share/doc/mios/guides/ide.md",
+      "comment_style": "hash",
+      "has_shebang": true
+    },
+    {
+      "path": "tests/test-ide-live-parity.py",
+      "hint": "Integrated IDE live-parity checks for the candidate tree: SSOT four-repo workspace hydration, MiOS start-page catalog heads, Grok writable executable runtime staging, Cursor/Grok head wrappers, packaged webfont URLs, and -- when code-server is present -- an isolated authenticated code-server start that does not touch the host IDE unit.",
+      "related": [
+        "usr/share/mios/mios.toml",
+        "usr/share/mios/extensions/mios-workspace/extension.js",
+        "usr/libexec/mios/mios-mcp-server",
+        "usr/libexec/mios/mios-vscode-custom-css",
+        "tests/test-ide-container.py"
       ],
       "functions": [],
       "doc": "usr/share/doc/mios/guides/ide.md",

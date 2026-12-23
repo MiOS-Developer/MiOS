@@ -3384,6 +3384,11 @@ def _agent_cli_config():
                 not isinstance(k, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", k)
                 or not isinstance(v, str) for k, v in env.items()):
             raise ValueError(f"[agent_cli].tools {row['name']}: env must map UPPER_CASE names to strings")
+    merged = mios_toml.load_merged()
+    prefix = ((merged.get("ide") or {}).get("agents") or {}).get("prefix")
+    if prefix:
+        config = dict(config)
+        config["ide_agents_prefix"] = mios_toml.expand_refs(merged, prefix)
     return config
 
 
@@ -3892,13 +3897,75 @@ def _grok_baked_runtime(cfg):
     return Path(cfg["linux_prefix"]) / "native" / f"grok-{version}" / "runtime"
 
 
-def _writable_grok_runtime_dir():
-    """Per-user writable staging directory for GROK_AGENT_HOST_RUNTIME_DIR."""
+def _runtime_dir_is_executable(path):
+    """True when a per-user directory can run a staged native helper."""
+    path = Path(path)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    if not os.access(path, os.W_OK | os.X_OK):
+        return False
+    probe = path / ".mios-exec-probe"
+    try:
+        probe.write_text("#!/bin/sh\nexit 0\n")
+        probe.chmod(0o755)
+        ran = subprocess.run([str(probe)], check=False, timeout=2,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return ran.returncode == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            probe.unlink()
+        except OSError:
+            pass
+
+
+def _writable_grok_runtime_dir(cfg=None):
+    """Per-user writable, executable staging directory for GROK_AGENT_HOST_RUNTIME_DIR.
+
+    fapolicyd on this image allows uid 1000 to execute programs under
+    [ide.agents].prefix (/var/lib/mios/agent-cli) and ~/.local/share/mios.
+    ~/.cache and XDG_RUNTIME_DIR stay blocked, so those are last resorts
+    after an executable probe.
+    """
+    home = Path(os.environ.get("HOME") or Path.home())
+    candidates = []
+    prefix = (cfg or {}).get("ide_agents_prefix")
+    if prefix:
+        candidates.append(Path(prefix) / "grok-host-runtime")
+    candidates.append(home / ".local/share/mios/grok-host-runtime")
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime and os.path.isdir(runtime) and os.access(runtime, os.W_OK):
-        return Path(runtime) / "mios-grok-runtime"
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
-    return cache / "mios" / "grok-host-runtime"
+        candidates.append(Path(runtime) / "mios-grok-runtime")
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or (home / ".cache"))
+    candidates.append(cache / "mios" / "grok-host-runtime")
+    for candidate in candidates:
+        try:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        if os.access(candidate.parent, os.W_OK) and _runtime_dir_is_executable(candidate):
+            return candidate
+    dest = candidates[-1]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    return dest
+
+
+def _make_staged_runtime_usable(dest):
+    """Keep the staged copy writable and restore execute bits on vendor helpers."""
+    for dirpath, _, filenames in os.walk(dest):
+        os.chmod(dirpath, 0o755)
+        for name in filenames:
+            path = Path(dirpath) / name
+            if path.is_symlink():
+                continue
+            try:
+                mode = path.stat().st_mode
+            except OSError:
+                continue
+            path.chmod(0o755 if mode & 0o111 else 0o644)
 
 
 def _stage_writable_grok_runtime(cfg, row=None):
@@ -3914,15 +3981,23 @@ def _stage_writable_grok_runtime(cfg, row=None):
         declared_path = Path(declared)
         if declared_path.is_dir():
             baked = declared_path
+    prefix = Path(cfg["linux_prefix"]).resolve()
     current = os.environ.get("GROK_AGENT_HOST_RUNTIME_DIR")
     if current:
         current_path = Path(current)
         if (current_path.is_dir() and os.access(current_path, os.W_OK)
-                and current_path.resolve() != baked.resolve()):
+                and current_path.resolve() != baked.resolve()
+                and prefix not in current_path.resolve().parents
+                and current_path.resolve() != prefix
+                and _runtime_dir_is_executable(current_path)):
+            _make_staged_runtime_usable(current_path)
             return current_path
     if not baked.is_dir():
         return None
-    dest = _writable_grok_runtime_dir()
+    dest = _writable_grok_runtime_dir(cfg)
+    dest_resolved = dest.resolve()
+    if dest_resolved == prefix or prefix in dest_resolved.parents:
+        raise RuntimeError("Grok runtime staging refused a path under [agent_cli].linux_prefix")
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         for dirpath, _, filenames in os.walk(dest):
@@ -3934,8 +4009,7 @@ def _stage_writable_grok_runtime(cfg, row=None):
                     pass
         shutil.rmtree(dest)
     shutil.copytree(baked, dest, symlinks=True)
-    for dirpath, _, _ in os.walk(dest):
-        os.chmod(dirpath, 0o755)
+    _make_staged_runtime_usable(dest)
     os.environ["GROK_AGENT_HOST_RUNTIME_DIR"] = str(dest)
     return dest
 
@@ -4429,6 +4503,44 @@ _CLI_LAUNCH_SPECS = {
         "variadic_opts": frozenset({"--disallowed-tools", "--disallowedTools"}),
         "optional_value_opts": frozenset(),
         "headless_flags": frozenset({"-p", "--prompt", "--target"}),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": True,
+    },
+    "grok": {
+        "subcommands": frozenset({
+            "about", "agent", "agent-host", "ah", "automations", "bedrock",
+            "clone", "cloud", "completions", "dashboard", "doctor", "du",
+            "disk-usage", "env", "export", "generate-rule", "rule", "help",
+            "inspect", "leader", "login", "logout", "mcp", "memory", "models",
+            "persist", "plugin", "sessions", "setup", "team", "trace", "update",
+            "usage", "version", "v", "whoami", "worker", "worktree", "wrap",
+        }),
+        "value_opts": frozenset({
+            "--add-dir", "--agent", "--agents", "--allow", "--allowedTools",
+            "--allowed-tools", "--cwd", "--debug-file", "--deny",
+            "--disallowedTools", "--disallowed-tools", "--fork", "--model",
+            "-p", "--print", "--output-format", "--resume", "--worktree",
+            "--worktree-ref", "--ref",
+        }),
+        "variadic_opts": frozenset(),
+        "optional_value_opts": frozenset({"--fork"}),
+        "headless_flags": frozenset({"-p", "--print"}),
+        "prompt_flag": None,
+        "interactive_prompt_flags": frozenset(),
+        "version_short_v": True,
+    },
+    "cursor-agent": {
+        "subcommands": frozenset({
+            "login", "logout", "mcp", "status", "models", "help", "update",
+        }),
+        "value_opts": frozenset({
+            "--api-key", "--api-key-file", "-H", "--header", "-e", "--endpoint",
+            "-p", "--print", "--output-format", "--mode", "--resume", "--model",
+        }),
+        "variadic_opts": frozenset({"-H", "--header"}),
+        "optional_value_opts": frozenset({"--resume"}),
+        "headless_flags": frozenset({"-p", "--print"}),
         "prompt_flag": None,
         "interactive_prompt_flags": frozenset(),
         "version_short_v": True,

@@ -274,6 +274,8 @@ class IdeWorkspaceHydration(unittest.TestCase):
         self.assertNotIn("workspace.isTrusted", ext)
         self.assertIn("HEADS", home)
         self.assertIn("catalogHeads", ext)
+        self.assertNotIn("tools.split(']')", ext)
+        self.assertIn("tools = [", ext)
         self.assertIn("mios agent", ext)
         self.assertTrue(pkg["capabilities"]["untrustedWorkspaces"]["supported"])
         self.assertFalse(pkg["contributes"]["configuration"]["properties"]["mios.startInTerminal"]["default"])
@@ -287,6 +289,7 @@ class IdeWorkspaceHydration(unittest.TestCase):
         bake = (ROOT / "usr/libexec/mios/mios-vscode-custom-css").read_text()
         self.assertIn("GeistMonoNerdFontMono-Regular.otf", bake)
         self.assertIn("terminal webfont missing", bake)
+        self.assertIn("mios-webfonts", bake)
         loader = importlib.machinery.SourceFileLoader(
             "mios_vscode_custom_css", str(ROOT / "usr/libexec/mios/mios-vscode-custom-css"))
         spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -297,7 +300,13 @@ class IdeWorkspaceHydration(unittest.TestCase):
             block = mod.build_block("/* css */", 4)
             self.assertIn("@font-face", block)
             self.assertIn("GeistMono Nerd Font Mono", block)
-            self.assertIn("data:font/otf;base64,", block)
+            self.assertIn("mios-webfonts/GeistMonoNerdFontMono-Regular.otf", block)
+            self.assertIn("monospace", block)
+            self.assertNotIn("data:font/otf;base64,", block)
+            self.assertEqual(mod.packaged_webfont_urls(), [
+                "mios-webfonts/GeistMonoNerdFontMono-Regular.otf",
+                "mios-webfonts/GeistMonoNerdFontMono-Bold.otf",
+            ])
         original = mod.os.path.isfile
         mod.os.path.isfile = lambda path: False if str(path).endswith(".otf") else original(path)
         try:

@@ -3,7 +3,6 @@
 # AI-doc: usr/share/doc/mios/manual/ch72-ide-custom-css.md
 
 import argparse
-import base64
 import json
 import os
 import re
@@ -411,17 +410,56 @@ def _edge_px(key):
         raise BakeError(2, f"[theme.edge].{key}: {e}")
 
 
+WEBFONT_DIRNAME = "mios-webfonts"
+WEBFONT_FACES = (
+    ("GeistMonoNerdFontMono-Regular.otf", "400"),
+    ("GeistMonoNerdFontMono-Bold.otf", "700"),
+)
+WEBFONT_SOURCE_DIR = "/usr/share/fonts/geist-nerd"
+
+
+def packaged_webfont_urls():
+    """Relative URLs the baked workbench requests for every packaged webfont."""
+    return [f"{WEBFONT_DIRNAME}/{name}" for name, _weight in WEBFONT_FACES]
+
+
+def _webfont_source(name):
+    return os.path.join(WEBFONT_SOURCE_DIR, name)
+
+
+def package_webfonts(html_path, dry_run=False):
+    """Copy vendor webfonts beside workbench.html so remote browsers can request them."""
+    dest_dir = os.path.join(os.path.dirname(os.path.abspath(html_path)), WEBFONT_DIRNAME)
+    packaged = []
+    for name, _weight in WEBFONT_FACES:
+        src = _webfont_source(name)
+        if not os.path.isfile(src):
+            raise BakeError(2, f"terminal webfont missing: {src}")
+        dest = os.path.join(dest_dir, name)
+        packaged.append(dest)
+        if dry_run:
+            continue
+        os.makedirs(dest_dir, exist_ok=True)
+        shutil.copy2(src, dest)
+        os.chmod(dest, 0o644)
+    return packaged
+
+
 def build_block(css_text, perimeter_px):
     # Browser xterm cannot see fonts installed in the remote filesystem.
-    # Powerline and Nerd glyphs need the mono webfont in the workbench itself.
-    font = "/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf"
-    if not os.path.isfile(font):
-        raise BakeError(2, f"terminal webfont missing: {font}")
-    with open(font, "rb") as stream:
-        encoded = base64.b64encode(stream.read()).decode("ascii")
-    css_text = ("@font-face{font-family:'GeistMono Nerd Font Mono';"
-                "src:url(data:font/otf;base64," + encoded + ") format('opentype');"
-                "font-weight:100 900;font-display:block;}\n"
+    # Powerline and Nerd glyphs need a requestable webfont URL; Blink and other
+    # remote clients fall back through the terminal font stack when a face fails.
+    faces = []
+    for name, weight in WEBFONT_FACES:
+        src = _webfont_source(name)
+        if not os.path.isfile(src):
+            raise BakeError(2, f"terminal webfont missing: {src}")
+        faces.append(
+            "@font-face{font-family:'GeistMono Nerd Font Mono';"
+            f"src:url('{WEBFONT_DIRNAME}/{name}') format('opentype');"
+            f"font-weight:{weight};font-display:swap;}}"
+        )
+    css_text = ("\n".join(faces) + "\n"
                 ".monaco-workbench .xterm,.monaco-workbench .xterm-rows,"
                 ".monaco-workbench .terminal-wrapper{"
                 "font-family:'GeistMono Nerd Font Mono',monospace !important;}\n"
@@ -463,8 +501,10 @@ def bake_workbench(html_path, css_path, scrollbar_px, perimeter_px, dry_run=Fals
     js_new = js_new.replace(CS_JS_SCROLLBAR, CS_JS_SCROLLBAR.rsplit("?", 1)[0] + f"?{scrollbar_px}:14}}")
     html_new = html.replace("</head>", build_block(_read(css_path), perimeter_px) + "</head>")
     if dry_run:
+        package_webfonts(html_path, dry_run=True)
         log(f"Would bake {html_path} and {js_path}")
         return
+    package_webfonts(html_path)
     if not js_has_orig:
         shutil.copy2(js_path, js_path + ORIG_SUFFIX)
     _write_atomic(js_path, js_new)
@@ -480,6 +520,16 @@ def verify_workbench(html_path, css_path, scrollbar_px, perimeter_px):
     css = _read(css_path) if os.path.isfile(css_path) else None
     if css is None or blocks != [build_block(css, perimeter_px)]:
         errs.append(f"code-server workbench.html: injected block differs from {css_path}")
+    html_dir = os.path.dirname(os.path.abspath(html_path))
+    for name, _weight in WEBFONT_FACES:
+        packaged = os.path.join(html_dir, WEBFONT_DIRNAME, name)
+        source = _webfont_source(name)
+        if not os.path.isfile(packaged):
+            errs.append(f"code-server webfont missing: {packaged}")
+        elif os.path.isfile(source):
+            with open(packaged, "rb") as baked, open(source, "rb") as vendor:
+                if baked.read() != vendor.read():
+                    errs.append(f"code-server webfont differs from {source}")
     js_path = _workbench_js(html_path)
     js = _read(js_path) if os.path.isfile(js_path) else ""
     for name, rx, want in (("scrollbarWidth ModernUI", _SCROLLBAR_ANY, scrollbar_px),
