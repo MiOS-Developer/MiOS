@@ -50,5 +50,33 @@ class ProbeAdmission(unittest.TestCase):
         self.assertFalse(module.verified(TRACE.replace(" -> wl_surface#35.commit()", " -> wp_color_management_surface_v1#40.unset_image_description()\n -> wl_surface#35.commit()")))
         self.assertFalse(module.verified(TRACE.replace(" -> wl_surface#35.attach", " -> wl_buffer#78.destroy()\n -> wl_surface#35.attach")))
 
+def load_fixture(filename):
+    fixture = Path(__file__).parent / "fixtures/qs-hdr" / filename
+    spec = importlib.util.spec_from_file_location(filename, fixture)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+capture = load_fixture("capture-alpha-ramp.py")
+ramp = load_fixture("verify-alpha-ramp.py")
+
+class AlphaRampAdmission(unittest.TestCase):
+    def test_capture_only_exact_test_layers(self):
+        base = {"namespace":"mios-fp16-ramp-backdrop","x":2528,"y":1424,"w":32,"h":16}
+        front = dict(base, namespace="mios-fp16-ramp-overlay")
+        tree = {"HDMI-A-1":{"levels":{"2":[base],"3":[front]}}}
+        self.assertEqual(capture.geometry(tree), ("HDMI-A-1",(2528,1424,32,16)))
+        tree["HDMI-A-1"]["levels"]["3"].append(dict(front, namespace="unrelated"))
+        self.assertIsNone(capture.geometry(tree))
+        tree["HDMI-A-1"]["levels"]["3"] = []
+        self.assertIsNone(capture.geometry(tree))
+    def test_alpha_precision_and_background_controls(self):
+        upper = [0,10,20,30,40,50,60,70]
+        lower = [220,199,178,157,136,115,94,70]
+        self.assertTrue(ramp.verified(upper,lower))
+        self.assertFalse(ramp.verified([0,0,23,23,47,47,70,70],[220,220,170,170,120,120,70,70]))
+        self.assertFalse(ramp.verified(upper,[x+16 for x in lower]))
+        self.assertFalse(ramp.verified(upper,list(reversed(lower))))
+
 if __name__ == "__main__":
     unittest.main()
