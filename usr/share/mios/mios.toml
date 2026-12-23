@@ -29024,6 +29024,15 @@ lint = [
 ]
 # Behavioural suites. Each asserts something about the tree it ships from.
 unit = [
+    "tests/test-hyprglass-surface-decorations.py",
+    "tests/test-hyprland-touch-routing.py",
+    "tests/test-mios-agy-handoff.py",
+    "tests/test-mios-worker-review.py",
+    "tests/test-mios-wsl-sshd-ports.py",
+    "tests/test-ps5-verify-image.py",
+    "tests/test-release-readiness.py",
+    "tests/test-theme-render-import.py",
+    "tests/test-wait-live-program-trust.sh",
     "tests/test_mios_worker_remote_control.py",
     "tests/test_wsl_mirrored_net.py",
     "tools/mios-owui-migration/test_plan.py",
