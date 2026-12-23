@@ -413,13 +413,19 @@ def _edge_px(key):
 
 def build_block(css_text, perimeter_px):
     # Browser xterm cannot see fonts installed in the remote filesystem.
+    # Powerline and Nerd glyphs need the mono webfont in the workbench itself.
     font = "/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf"
-    if os.path.isfile(font):
-        with open(font, "rb") as stream:
-            encoded = base64.b64encode(stream.read()).decode("ascii")
-        css_text = ("@font-face{font-family:'GeistMono Nerd Font Mono';"
-                    "src:url(data:font/otf;base64," + encoded + ") format('opentype');"
-                    "font-weight:100 900;font-display:block;}\n" + css_text)
+    if not os.path.isfile(font):
+        raise BakeError(2, f"terminal webfont missing: {font}")
+    with open(font, "rb") as stream:
+        encoded = base64.b64encode(stream.read()).decode("ascii")
+    css_text = ("@font-face{font-family:'GeistMono Nerd Font Mono';"
+                "src:url(data:font/otf;base64," + encoded + ") format('opentype');"
+                "font-weight:100 900;font-display:block;}\n"
+                ".monaco-workbench .xterm,.monaco-workbench .xterm-rows,"
+                ".monaco-workbench .terminal-wrapper{"
+                "font-family:'GeistMono Nerd Font Mono',monospace !important;}\n"
+                + css_text)
     return (f"{BLOCK_START}\n<style id=\"mios-custom-terminal-css\">\n{css_text}\n</style>\n"
             f"<style id=\"mios-edge-perimeter\">{CS_CSS_PERIMETER % perimeter_px}</style>\n{BLOCK_END}\n")
 

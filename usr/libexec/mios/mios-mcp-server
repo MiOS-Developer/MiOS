@@ -3886,6 +3886,60 @@ def _prepare_grok_runtime(executable, content, stage):
     (content / "official-runtime-manifest.tsv").write_text("\n".join(rows) + "\n")
 
 
+def _grok_baked_runtime(cfg):
+    """Read-only Grok runtime baked under [agent_cli].linux_prefix."""
+    version = cfg["native_assets"]["grok"]["version"]
+    return Path(cfg["linux_prefix"]) / "native" / f"grok-{version}" / "runtime"
+
+
+def _writable_grok_runtime_dir():
+    """Per-user writable staging directory for GROK_AGENT_HOST_RUNTIME_DIR."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isdir(runtime) and os.access(runtime, os.W_OK):
+        return Path(runtime) / "mios-grok-runtime"
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return cache / "mios" / "grok-host-runtime"
+
+
+def _stage_writable_grok_runtime(cfg, row=None):
+    """Copy the baked Grok runtime into a writable directory and point launch at it.
+
+    The image payload under [agent_cli].linux_prefix is read-only. Grok writes
+    per-start host markers beside the digest root, so launch cannot use the
+    baked path as GROK_AGENT_HOST_RUNTIME_DIR.
+    """
+    baked = _grok_baked_runtime(cfg)
+    declared = (row or {}).get("env", {}).get("GROK_AGENT_HOST_RUNTIME_DIR")
+    if declared:
+        declared_path = Path(declared)
+        if declared_path.is_dir():
+            baked = declared_path
+    current = os.environ.get("GROK_AGENT_HOST_RUNTIME_DIR")
+    if current:
+        current_path = Path(current)
+        if (current_path.is_dir() and os.access(current_path, os.W_OK)
+                and current_path.resolve() != baked.resolve()):
+            return current_path
+    if not baked.is_dir():
+        return None
+    dest = _writable_grok_runtime_dir()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        for dirpath, _, filenames in os.walk(dest):
+            os.chmod(dirpath, 0o755)
+            for name in filenames:
+                try:
+                    os.chmod(os.path.join(dirpath, name), 0o644)
+                except OSError:
+                    pass
+        shutil.rmtree(dest)
+    shutil.copytree(baked, dest, symlinks=True)
+    for dirpath, _, _ in os.walk(dest):
+        os.chmod(dirpath, 0o755)
+    os.environ["GROK_AGENT_HOST_RUNTIME_DIR"] = str(dest)
+    return dest
+
+
 def _install_release_cli(cfg, name, input_cache=None):
     """Install a pinned vendor payload without running a remote installer or importing user state."""
     release = cfg["native_assets"][name]
@@ -5578,6 +5632,8 @@ def main() -> int:
         # own environment still wins.
         for key, value in row.get("env", {}).items():
             os.environ.setdefault(key, value)
+        if name == "grok":
+            _stage_writable_grok_runtime(cfg_cli, row)
         launch_args = sys.argv[3:]
         options = launch_args[:launch_args.index("--")] if "--" in launch_args else launch_args
         inspection = _is_inspection_args(name, options)

@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 TREE = ast.parse((ROOT / "usr/libexec/mios/mios-mcp-server").read_text())
 FUNCTIONS = {f.name: f for f in TREE.body if isinstance(f, ast.FunctionDef)}
-exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"], FUNCTIONS["_prepare_grok_runtime"], FUNCTIONS["_normalize_grok_unpack_receipt"]], []), "native-release", "exec"), globals())
+exec(compile(ast.Module([FUNCTIONS["_download_agent_asset"], FUNCTIONS["_install_release_cli"], FUNCTIONS["_prepare_grok_runtime"], FUNCTIONS["_normalize_grok_unpack_receipt"], FUNCTIONS["_grok_baked_runtime"], FUNCTIONS["_writable_grok_runtime_dir"], FUNCTIONS["_stage_writable_grok_runtime"]], []), "native-release", "exec"), globals())
 
 
 class GrokNativeTests(unittest.TestCase):
@@ -47,6 +47,7 @@ class GrokNativeTests(unittest.TestCase):
         rows = {row["name"]: row for row in cfg["agent_cli"]["tools"]}
         self.assertEqual(rows["grok"]["env"]["GROK_DISABLE_AUTOUPDATER"], "1")
         self.assertEqual(rows["grok"]["env"]["GROK_AGENT_HOST_RUNTIME_DIR"], cfg["agent_cli"]["linux_prefix"] + "/native/grok-" + cfg["agent_cli"]["native_assets"]["grok"]["version"] + "/runtime")
+        self.assertIn("_stage_writable_grok_runtime", (ROOT / "usr/libexec/mios/mios-mcp-server").read_text())
         for name in ("grok", "cursor-agent"):
             row = rows[name]
             self.assertEqual(row["kind"], "native")
@@ -186,6 +187,31 @@ class GrokNativeTests(unittest.TestCase):
             with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")):
                 with self.assertRaisesRegex(RuntimeError, "unauthenticated gate"):
                     _prepare_grok_runtime(content / "grok", content, stage)
+
+    def test_launch_stages_a_writable_runtime_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            baked = base / "prefix/native/grok-2.0.25/runtime"
+            digest = baked / ("a" * 64)
+            digest.mkdir(parents=True)
+            (digest / "node").write_bytes(b"vendor")
+            baked.chmod(0o555)
+            cache = base / "cache"
+            cache.mkdir()
+            cfg = {"linux_prefix": str(base / "prefix"),
+                   "native_assets": {"grok": {"version": "2.0.25"}}}
+            row = {"env": {"GROK_AGENT_HOST_RUNTIME_DIR": str(baked)}}
+            env = {"XDG_CACHE_HOME": str(cache), "HOME": str(base / "home")}
+            with patch.dict(os.environ, env, clear=False):
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+                os.environ.pop("GROK_AGENT_HOST_RUNTIME_DIR", None)
+                dest = _stage_writable_grok_runtime(cfg, row)
+                self.assertTrue(dest.is_dir())
+                self.assertTrue(os.access(dest, os.W_OK))
+                self.assertEqual((dest / ("a" * 64) / "node").read_bytes(), b"vendor")
+                self.assertEqual(os.environ["GROK_AGENT_HOST_RUNTIME_DIR"], str(dest))
+                self.assertNotEqual(dest.resolve(), baked.resolve())
+            baked.chmod(0o755)
 
     def test_wrong_archive_layout_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:

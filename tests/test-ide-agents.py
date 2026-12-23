@@ -363,5 +363,29 @@ print(json.dumps(config))
         self.assertEqual(ide["MIOS_AI_ENDPOINT"], base["MIOS_AI_ENDPOINT"])
 
 
+class NativeHeads(unittest.TestCase):
+    def test_selectors_and_launchers_follow_the_ssot_catalog(self):
+        data = ssot()
+        catalog = [row["name"] for row in data["agent_cli"]["tools"]]
+        self.assertGreaterEqual(len(catalog), 2)
+        self.assertEqual(len(catalog), len(set(catalog)))
+        self.assertIn("grok", catalog)
+        self.assertIn("cursor-agent", catalog)
+        with open(MCP, encoding="utf-8") as fh:
+            mcp = fh.read()
+        self.assertIn('for row in data["agent_cli"]["tools"]', mcp)
+        self.assertIn("_stage_writable_grok_runtime", mcp)
+        self.assertIn('if name == "grok":', mcp)
+        self.assertNotIn("for name in (\"hermes\", \"vibe\"", mcp)
+        heads = data["mcp"]["tmux"]["workspace"]["head"]["prompt_args"]
+        self.assertEqual(heads["grok"], ["{prompt}"])
+        self.assertEqual(heads["cursor-agent"], ["{prompt}"])
+        grok = next(row for row in data["agent_cli"]["tools"] if row["name"] == "grok")
+        baked = (data["agent_cli"]["linux_prefix"] + "/native/grok-"
+                 + data["agent_cli"]["native_assets"]["grok"]["version"] + "/runtime")
+        self.assertEqual(grok["env"]["GROK_AGENT_HOST_RUNTIME_DIR"], baked)
+        self.assertTrue(baked.startswith(data["agent_cli"]["linux_prefix"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7544,6 +7544,8 @@ branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 # and handed to the IDE terminal by [ide.agents] (non-credential settings only).
 # The payload under linux_prefix is read-only and image-baked, so a CLI's own
 # self-updater is turned off; updates arrive with the image or `mios agents --update`.
+# grok's GROK_AGENT_HOST_RUNTIME_DIR names that baked runtime as the copy source;
+# launch stages a writable per-user directory and points the process at it.
 tools = [
   { name = "hermes", header_glyph = "\u269A", header_ascii = "[he]", kind = "native", executable = "/usr/bin/hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", system_owned = true, mcp = false, experimental = false, launch_template = "hermes chat -q {task}", required_credentials = [] },
   { name = "vibe", header_glyph = "󱠾", header_ascii = "[vb]", package = "mistral-vibe", kind = "python", mcp = false, experimental = false, launch_template = "vibe --prompt {task} --output json", required_credentials = ["MISTRAL_API_KEY"] },
@@ -29079,6 +29081,8 @@ unit = [
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
+    "tests/test-grok-native-clis.py",
+    "tests/test-grok-native-ancestry.py",
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",

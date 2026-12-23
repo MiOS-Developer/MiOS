@@ -340,6 +340,63 @@ pub fn merge_settings(source: &Json, target: Option<&str>) -> Result<Option<Stri
         .map_err(|e| e.to_string())
 }
 
+/// Add every SSOT keybinding whose key is absent; the operator's own rows stay.
+pub fn merge_keybindings(source: &str, target: Option<&str>) -> Result<Option<String>, String> {
+    let src: Json = serde_json::from_str(source).map_err(|e| format!("SSOT keybindings: {e}"))?;
+    let src = src
+        .as_array()
+        .ok_or("the SSOT code-server keybindings are not a JSON array")?;
+    let Some(text) = target else {
+        return serde_json::to_string_pretty(&Json::Array(src.clone()))
+            .map(|t| Some(t + "\n"))
+            .map_err(|e| e.to_string());
+    };
+    let mut have: Json = serde_json::from_str(text)
+        .map_err(|e| format!("the IDE keybindings.json does not parse ({e}); left as it is"))?;
+    let rows = have
+        .as_array_mut()
+        .ok_or("the IDE keybindings.json is not a JSON array; left as it is")?;
+    let mut seen: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| row.get("key").and_then(Json::as_str).map(str::to_owned))
+        .collect();
+    let mut added = false;
+    for row in src {
+        let Some(key) = row.get("key").and_then(Json::as_str) else {
+            continue;
+        };
+        if seen.insert(key.to_owned()) {
+            rows.push(row.clone());
+            added = true;
+        }
+    }
+    if !added {
+        return Ok(None);
+    }
+    serde_json::to_string_pretty(&have)
+        .map(|t| Some(t + "\n"))
+        .map_err(|e| e.to_string())
+}
+
+/// Install the first-party MiOS workspace extension into the IDE data dir.
+fn seed_workspace_extension(root: &Path, data: &Path) -> io::Result<usize> {
+    let src = root.join("usr/share/mios/extensions/mios-workspace");
+    if !src.join("package.json").is_file() {
+        return Ok(0);
+    }
+    let dst = data.join("extensions/mios.mios-workspace-1.0.0");
+    fs::create_dir_all(&dst)?;
+    let mut copied = 0;
+    for name in ["package.json", "extension.js", "home.html"] {
+        let from = src.join(name);
+        if from.is_file() {
+            fs::copy(&from, dst.join(name))?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
 /// Copy every file under `src` that `dst` lacks (directories made as needed); links are skipped.
 fn copy_missing(src: &Path, dst: &Path) -> io::Result<usize> {
     let meta = match fs::symlink_metadata(src) {
@@ -588,10 +645,24 @@ pub fn prepare(
     }
     if let Some(src) = first_present(root, &ide.keybindings) {
         let target = data.join("User/keybindings.json");
-        if fs::symlink_metadata(&target).is_err() {
-            fs::copy(&src, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-            log(format!("seeded keybindings from {}", src.display()));
+        let source = fs::read_to_string(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+        let have = fs::read_to_string(&target).ok();
+        match merge_keybindings(&source, have.as_deref()) {
+            Ok(Some(text)) => {
+                fs::write(&target, text).map_err(|e| format!("{}: {e}", target.display()))?;
+                log(format!(
+                    "merged the SSOT keybindings ({}) into the IDE",
+                    src.display()
+                ));
+            }
+            Ok(None) => {}
+            Err(e) => log(format!("WARN: {e}")),
         }
+    }
+    match seed_workspace_extension(root, &data) {
+        Ok(n) if n > 0 => log(format!("seeded the MiOS workspace extension ({n} file(s))")),
+        Ok(_) => {}
+        Err(e) => log(format!("WARN: workspace extension seed skipped ({e})")),
     }
     if let Some(why) = web_dir_problem(&ide.web_dir, me) {
         return Err(why);
@@ -825,6 +896,14 @@ clone_timeout_s = 5
         );
         assert!(merge_settings(&src, Some("// jsonc\n{}")).is_err());
         assert!(merge_settings(&src, Some("[1]")).is_err());
+        let keys = r#"[{"key":"ctrl+alt+h","command":"mios.home"}]"#;
+        let merged = merge_keybindings(keys, Some(r#"[{"key":"ctrl+b t","command":"x"}]"#))
+            .unwrap()
+            .unwrap();
+        assert!(merged.contains("ctrl+alt+h"));
+        assert!(merged.contains("ctrl+b t"));
+        assert!(merge_keybindings(keys, Some(&merged)).unwrap().is_none());
+        assert!(merge_keybindings(keys, Some("{}")).is_err());
     }
 
     #[test]
@@ -880,7 +959,7 @@ clone_timeout_s = 5
         fs::create_dir_all(root.join("etc/skel/.local/share/code-server/User")).unwrap();
         fs::write(
             root.join("etc/skel/.local/share/code-server/User/keybindings.json"),
-            "[]",
+            r#"[{"key":"ctrl+b t","command":"workbench.action.terminal.toggleTerminal"}]"#,
         )
         .unwrap();
         let mut ide = rooted(d.path());
@@ -898,10 +977,9 @@ clone_timeout_s = 5
                 .unwrap(),
             json!({"editor.fontSize": 15})
         );
-        assert_eq!(
-            fs::read_to_string(user.join("keybindings.json")).unwrap(),
-            "[]"
-        );
+        assert!(fs::read_to_string(user.join("keybindings.json"))
+            .unwrap()
+            .contains("ctrl+b t"));
         assert!(ide.system_mount.is_dir(), "the deployed root's mountpoint");
         fs::create_dir_all(&ide.web_dir).unwrap();
         let mode = |m| fs::set_permissions(&ide.web_dir, fs::Permissions::from_mode(m)).unwrap();

@@ -2,6 +2,7 @@
 # AI-hint: Two-sided contract tests for the ONE IDE (mios-ide): the [ide] SSOT and its role gate, the generated user Quadlet (rootless keep-id as the operator, loopback bind, the SSOT cgroup bounds, the deployed root as the primary workspace), the tmpfiles home, the tailnet route, the availability row, and the code_server login (the IDE home, a generated login while the operator credential is the published default, the root-only report that never echoes an operator login, user-scope restarts).
 # AI-related: usr/share/mios/mios.toml, usr/lib/tmpfiles.d/50-mios.conf, usr/lib/mios/mios_credentials.py, usr/libexec/mios/mios-credential, src/mios-rs/miosd/src/ide.rs
 # AI-doc: usr/share/doc/mios/guides/ide.md
+import json
 import os
 import re
 import stat
@@ -230,6 +231,94 @@ class IdeLogin(unittest.TestCase):
         rw = ssot()["units"]["mios-credential-apply.service"]["Service"]["ReadWritePaths"].split()
         self.assertIn("-/var/lib/mios/ide", rw)
         self.assertNotIn("-/var/lib/mios/agents", rw, "the war-room home holds no login any more")
+
+
+class IdeWorkspaceHydration(unittest.TestCase):
+    def test_core_workspace_repos_are_the_four_ssot_checkouts(self):
+        d = ssot()
+        repos = d["workspace"]["repos"]
+        names = [row["name"] for row in repos]
+        self.assertEqual(names, ["MiOS", "mios-bootstrap", "-dev-loop", "mios-micro"])
+        by_name = {row["name"]: row for row in repos}
+        self.assertEqual(by_name["-dev-loop"]["label"], "-dev-loop (engineering loop)")
+        self.assertEqual(by_name["-dev-loop"]["url"], "${MIOS_URLS_DEV_LOOP_REPO}")
+        self.assertEqual(d["urls"]["dev_loop_repo"], "https://github.com/mios-developer/-dev-loop.git")
+        self.assertNotIn("NanoKVM", names)
+        self.assertNotIn("nanokvm", [n.lower() for n in names])
+        self.assertEqual(d["ide"]["open"], "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_CODE_WORKSPACE}")
+        self.assertEqual(d["workspace"]["code_workspace"], "mios.code-workspace")
+        folders = json_workspace_folders(ROOT / "mios.code-workspace")
+        self.assertEqual([f["path"] for f in folders], [".", "../mios-bootstrap", "../-dev-loop", "../mios-micro"])
+        self.assertEqual(folders[2]["name"], "-dev-loop (engineering loop)")
+
+    def test_overlay_checkout_and_live_root_stay_distinct(self):
+        d = ssot()
+        vols = d["containers"]["mios-ide"]["Container"]["Volume"]
+        self.assertIn("/:${MIOS_IDE_SYSTEM_ROOT}:ro,rslave", vols)
+        self.assertIn("${MIOS_IDE_WORKSPACES_DIR}:${MIOS_WORKSPACE_ROOT}", vols)
+        self.assertFalse(any(v.split(":")[0] in {"/", "/usr", "/etc"} and not v.endswith(":ro,rslave")
+                             and ":ro" not in v.split(":")[-1] for v in vols))
+        self.assertEqual(d["workspace"]["overlay"]["repo"], "MiOS")
+        self.assertEqual(d["workspace"]["overlay"]["trees"], ["usr", "etc"])
+        self.assertEqual(d["ide"]["system_root"], "/workspaces/system")
+        self.assertNotEqual(d["workspace"]["root"], "/")
+        self.assertNotIn("/:/workspaces:rw", "\n".join(vols))
+        self.assertNotIn("/:/:rw", "\n".join(vols))
+
+    def test_startup_page_activates_on_the_hydrated_workspace(self):
+        ext = (ROOT / "usr/share/mios/extensions/mios-workspace/extension.js").read_text()
+        home = (ROOT / "usr/share/mios/extensions/mios-workspace/home.html").read_text()
+        pkg = json.loads((ROOT / "usr/share/mios/extensions/mios-workspace/package.json").read_text())
+        self.assertIn("mios.code-workspace", ext)
+        self.assertIn("workspace.workspaceFile", ext)
+        self.assertNotIn("workspace.isTrusted", ext)
+        self.assertIn("HEADS", home)
+        self.assertIn("catalogHeads", ext)
+        self.assertIn("mios agent", ext)
+        self.assertTrue(pkg["capabilities"]["untrustedWorkspaces"]["supported"])
+        self.assertFalse(pkg["contributes"]["configuration"]["properties"]["mios.startInTerminal"]["default"])
+        prepare = (ROOT / "src/mios-rs/miosd/src/ide.rs").read_text()
+        self.assertIn("seed_workspace_extension", prepare)
+        self.assertIn("merge_keybindings", prepare)
+
+    def test_browser_terminal_bake_requires_the_nerd_webfont(self):
+        import importlib.machinery
+        import importlib.util
+        bake = (ROOT / "usr/libexec/mios/mios-vscode-custom-css").read_text()
+        self.assertIn("GeistMonoNerdFontMono-Regular.otf", bake)
+        self.assertIn("terminal webfont missing", bake)
+        loader = importlib.machinery.SourceFileLoader(
+            "mios_vscode_custom_css", str(ROOT / "usr/libexec/mios/mios-vscode-custom-css"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        font = Path("/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf")
+        if font.is_file():
+            block = mod.build_block("/* css */", 4)
+            self.assertIn("@font-face", block)
+            self.assertIn("GeistMono Nerd Font Mono", block)
+            self.assertIn("data:font/otf;base64,", block)
+        original = mod.os.path.isfile
+        mod.os.path.isfile = lambda path: False if str(path).endswith(".otf") else original(path)
+        try:
+            with self.assertRaises(mod.BakeError):
+                mod.build_block("/* css */", 4)
+        finally:
+            mod.os.path.isfile = original
+
+    def test_global_workspace_keys_are_projected_without_terminal_focus(self):
+        keys = json.loads((ROOT / "etc/skel/.local/share/code-server/User/keybindings.json").read_text())
+        by_key = {row["key"]: row for row in keys}
+        for chord, command in (("ctrl+alt+h", "mios.home"), ("ctrl+alt+t", "mios.terminal"),
+                               ("ctrl+alt+n", "mios.newTerminal")):
+            self.assertEqual(by_key[chord]["command"], command)
+            self.assertNotIn("when", by_key[chord])
+        self.assertEqual(ssot()["keybindings"]["vscode_workspace"][0]["key"], "ctrl+alt+h")
+
+
+def json_workspace_folders(path):
+    import json
+    return json.loads(path.read_text())["folders"]
 
 
 if __name__ == "__main__":
