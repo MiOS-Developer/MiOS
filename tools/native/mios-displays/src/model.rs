@@ -4,6 +4,40 @@
 
 use serde_json::Value;
 
+/// Current compositor HDR mapping; these are read back, not EDID overrides.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HdrMapping {
+    pub bitdepth: u8,
+    pub cm: String,
+    pub sdr_brightness: f64,
+    pub sdr_saturation: f64,
+    pub sdr_min_luminance: f64,
+    pub sdr_max_luminance: f64,
+}
+
+impl HdrMapping {
+    fn from_monitor(v: &Value) -> Option<Self> {
+        let cm = v.get("colorManagementPreset")?.as_str()?;
+        if !matches!(cm, "hdr" | "hdredid") {
+            return None;
+        }
+        let format = v.get("currentFormat")?.as_str()?;
+        let bitdepth = match format {
+            "XRGB2101010" | "ARGB2101010" | "XBGR2101010" | "ABGR2101010" => 10,
+            _ => return None,
+        };
+        let n = |k| v.get(k)?.as_f64().filter(|f| f.is_finite());
+        Some(Self {
+            bitdepth,
+            cm: cm.into(),
+            sdr_brightness: n("sdrBrightness")?,
+            sdr_saturation: n("sdrSaturation")?,
+            sdr_min_luminance: n("sdrMinLuminance")?,
+            sdr_max_luminance: n("sdrMaxLuminance")?,
+        })
+    }
+}
+
 /// One output as Hyprland reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Monitor {
@@ -22,6 +56,7 @@ pub struct Monitor {
     /// EDID physical size; 0 for virtual/headless outputs and projectors without one.
     pub physical_w_mm: u32,
     pub physical_h_mm: u32,
+    pub hdr: Option<HdrMapping>,
 }
 
 /// A parsed `WxH@Hz` mode.
@@ -84,6 +119,7 @@ impl Monitor {
             transform: n("transform").unwrap_or(0.0) as i64,
             disabled: v.get("disabled").and_then(Value::as_bool).unwrap_or(false),
             focused: v.get("focused").and_then(Value::as_bool).unwrap_or(false),
+            hdr: HdrMapping::from_monitor(v),
             physical_w_mm: n("physicalWidth").unwrap_or(0.0).max(0.0) as u32,
             physical_h_mm: n("physicalHeight").unwrap_or(0.0).max(0.0) as u32,
             available: v
@@ -148,6 +184,7 @@ impl Monitor {
             "focused": self.focused,
             "modes": self.modes().iter().map(Mode::render).collect::<Vec<_>>(),
             "physical_mm": [self.physical_w_mm, self.physical_h_mm],
+            "hdr": self.hdr,
         })
     }
 }
@@ -204,6 +241,7 @@ pub struct Change {
     pub scale: Option<f64>,
     pub transform: Option<i64>,
     pub disabled: Option<bool>,
+    pub sdr_brightness: Option<f64>,
 }
 
 /// A fully resolved monitor rule, ready to project.
@@ -215,6 +253,7 @@ pub struct Rule {
     pub scale: f64,
     pub transform: i64,
     pub disabled: bool,
+    pub hdr: Option<HdrMapping>,
 }
 
 impl Rule {
@@ -226,6 +265,7 @@ impl Rule {
             scale: m.scale,
             transform: m.transform,
             disabled: m.disabled,
+            hdr: m.hdr.clone(),
         }
     }
 }
@@ -330,6 +370,19 @@ impl Change {
             }
             rule.disabled = d;
         }
+        if let Some(b) = self.sdr_brightness {
+            if !b.is_finite() || !(0.5..=2.0).contains(&b) {
+                return Err("HDR SDR brightness must be between 0.5 and 2.0".into());
+            }
+            if rule.disabled {
+                return Err("cannot adjust a disabled output".into());
+            }
+            let hdr = rule
+                .hdr
+                .as_mut()
+                .ok_or("HDR SDR brightness not supported on this output")?;
+            hdr.sdr_brightness = b;
+        }
         Ok(rule)
     }
 }
@@ -359,14 +412,21 @@ pub fn lua_rule(r: &Rule) -> String {
             lua_str(&r.output)
         );
     }
-    format!(
+    let mut result = format!(
         "hl.monitor({{output = {}, mode = {}, position = {}, scale = {}, transform = {}}})",
         lua_str(&r.output),
         lua_str(&r.mode),
         lua_str(&r.position),
         num(r.scale),
         r.transform
-    )
+    );
+    if let Some(h) = &r.hdr {
+        result.truncate(result.len() - 2);
+        result.push_str(&format!(", bitdepth = {}, cm = {}, sdrbrightness = {}, sdrsaturation = {}, sdr_min_luminance = {}, sdr_max_luminance = {}}})",
+            h.bitdepth, lua_str(&h.cm), num(h.sdr_brightness), num(h.sdr_saturation),
+            num(h.sdr_min_luminance), num(h.sdr_max_luminance)));
+    }
+    result
 }
 
 /// The [desktop.hyprland.monitors.<output>] drop-in mios-displays owns.
@@ -388,6 +448,18 @@ pub fn fragment_toml(rules: &[Rule], primary: Option<&str>) -> Result<String, St
                 },
             );
             t.insert("transform".into(), toml::Value::Integer(r.transform));
+            if let Some(h) = &r.hdr {
+                t.insert("bitdepth".into(), toml::Value::Integer(h.bitdepth.into()));
+                t.insert("cm".into(), toml::Value::String(h.cm.clone()));
+                for (key, val) in [
+                    ("sdrbrightness", h.sdr_brightness),
+                    ("sdrsaturation", h.sdr_saturation),
+                    ("sdr_min_luminance", h.sdr_min_luminance),
+                    ("sdr_max_luminance", h.sdr_max_luminance),
+                ] {
+                    t.insert(key.into(), toml::Value::Float(val));
+                }
+            }
         }
         if primary == Some(r.output.as_str()) {
             t.insert("primary".into(), toml::Value::Boolean(true));
@@ -504,6 +576,39 @@ mod tests {
         // No modes (disconnected) -> nothing to recommend.
         m.available.clear();
         assert!(recommend(&m, &[1.0], 110.0).is_none());
+    }
+
+    #[test]
+    fn hdr_brightness_preserves_mapping_and_rejects_unsupported_output() {
+        let mut mons = hdmi();
+        assert!(change(|c| c.sdr_brightness = Some(1.5))
+            .validate(&mons)
+            .is_err());
+        mons[0].hdr = Some(HdrMapping {
+            bitdepth: 10,
+            cm: "hdr".into(),
+            sdr_brightness: 1.0,
+            sdr_saturation: 1.0,
+            sdr_min_luminance: 0.2,
+            sdr_max_luminance: 200.0,
+        });
+        let r = change(|c| c.sdr_brightness = Some(1.5))
+            .validate(&mons)
+            .unwrap();
+        let lua = lua_rule(&r);
+        assert!(lua.contains("bitdepth = 10, cm = \"hdr\", sdrbrightness = 1.5"));
+        assert!(lua.contains("sdrsaturation = 1, sdr_min_luminance = 0.2, sdr_max_luminance = 200"));
+        assert_eq!(r.mode, mons[0].current_mode().render());
+        let v: toml::Value = fragment_toml(&[r], None).unwrap().parse().unwrap();
+        let cfg = &v["desktop"]["hyprland"]["monitors"]["HDMI-A-1"];
+        assert_eq!(cfg["sdrbrightness"].as_float(), Some(1.5));
+        assert_eq!(cfg["bitdepth"].as_integer(), Some(10));
+        assert_eq!(cfg["cm"].as_str(), Some("hdr"));
+        for invalid in [0.0, 2.1, f64::NAN, f64::INFINITY] {
+            assert!(change(|c| c.sdr_brightness = Some(invalid))
+                .validate(&mons)
+                .is_err());
+        }
     }
 
     #[test]

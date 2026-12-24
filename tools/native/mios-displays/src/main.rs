@@ -20,7 +20,7 @@ const USAGE: &str = "mios-displays -- MiOS monitor settings backend (Hyprland, S
 USAGE:
     mios-displays list                       Outputs, modes, saved SSOT layout, settings (JSON)
     mios-displays apply OUTPUT [--mode WxH@Hz|preferred|highres|highrr] [--position XxY|auto]
-                     [--scale S] [--transform 0-7] [--enable|--disable] [--confirm SECS]
+                     [--scale S] [--transform 0-7] [--sdr-brightness 0.5-2] [--enable|--disable] [--confirm SECS]
                                              Validate and apply live; reverts after SECS
                                              (default [desktop.displays].confirm_seconds; 0 = no timer)
                                              unless `confirm` runs first
@@ -232,14 +232,51 @@ fn shows(m: &Monitor, r: &Rule) -> bool {
             return false;
         }
     }
+    if let Some(wanted) = &r.hdr {
+        if !m.hdr.as_ref().is_some_and(|actual| {
+            actual.bitdepth == wanted.bitdepth
+                && actual.cm == wanted.cm
+                && (actual.sdr_brightness - wanted.sdr_brightness).abs() < 0.001
+                && (actual.sdr_saturation - wanted.sdr_saturation).abs() < 0.001
+                && (actual.sdr_min_luminance - wanted.sdr_min_luminance).abs() < 0.001
+                && (actual.sdr_max_luminance - wanted.sdr_max_luminance).abs() < 0.001
+        }) {
+            return false;
+        }
+    }
     !r.position.contains('x') || r.position.starts_with("auto") || r.position == m.position()
+}
+
+/// Overlay the native live geometry and color mapping onto the full named SSOT rule.
+fn eval_rule(rule: &Rule) -> Result<(), String> {
+    let live = model::lua_rule(rule);
+    // For HDR, never replace the full rule with a lossy subset: operator fields
+    // such as VRR and manufacturer luminance metadata must remain intact.
+    if rule.hdr.is_none() || rule.disabled {
+        return eval(&live);
+    }
+    let output = serde_json::to_string(&rule.output).map_err(|e| e.to_string())?;
+    let needle = format!("[\"output\"] = {output}");
+    let projected = projection_lines(None)?
+        .into_iter()
+        .find(|line| line.contains(&needle))
+        .ok_or("HDR output needs a named SSOT monitor rule")?;
+    let table = |line: &str| -> Result<String, String> {
+        line.strip_prefix("hl.monitor(")
+            .and_then(|l| l.strip_suffix(')'))
+            .map(str::to_string)
+            .ok_or_else(|| "invalid generated monitor rule".into())
+    };
+    let base = table(&projected)?;
+    let current = table(&live)?;
+    eval(&format!("local rule = {base}; for k, v in pairs({current}) do rule[k] = v end; rule.disabled = false; hl.monitor(rule)"))
 }
 
 fn apply_rules(rules: &[Rule]) -> Result<(), String> {
     // Enable before disabling so an output is always lit.
     let (off, on): (Vec<&Rule>, Vec<&Rule>) = rules.iter().partition(|r| r.disabled);
     for r in on.into_iter().chain(off) {
-        eval(&model::lua_rule(r))?;
+        eval_rule(r)?;
     }
     Ok(())
 }
@@ -283,7 +320,7 @@ fn now() -> u64 {
 
 fn rule_json(r: &Rule) -> Value {
     json!({"output": r.output, "mode": r.mode, "position": r.position, "scale": r.scale,
-           "transform": r.transform, "disabled": r.disabled})
+           "transform": r.transform, "disabled": r.disabled, "hdr": r.hdr})
 }
 
 fn rule_from_json(v: &Value) -> Option<Rule> {
@@ -294,6 +331,9 @@ fn rule_from_json(v: &Value) -> Option<Rule> {
         scale: v.get("scale")?.as_f64()?,
         transform: v.get("transform")?.as_i64()?,
         disabled: v.get("disabled")?.as_bool()?,
+        hdr: v
+            .get("hdr")
+            .and_then(|h| serde_json::from_value(h.clone()).ok()),
     })
 }
 
@@ -364,6 +404,12 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     if let Some(v) = take(&mut args, "--transform")? {
         change.transform = Some(v.parse().map_err(|_| format!("invalid transform {v:?}"))?);
     }
+    if let Some(v) = take(&mut args, "--sdr-brightness")? {
+        change.sdr_brightness = Some(
+            v.parse()
+                .map_err(|_| format!("invalid SDR brightness {v:?}"))?,
+        );
+    }
     let confirm = match take(&mut args, "--confirm")? {
         Some(v) => v
             .parse::<u64>()
@@ -410,7 +456,7 @@ fn cmd_apply(mut args: Vec<String>) -> Result<Value, String> {
     let path = state_dir()?.join("pending.json");
     fs::write(&path, pend.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
 
-    let applied = eval(&model::lua_rule(&rule)).and_then(|_| wait_for(std::slice::from_ref(&rule)));
+    let applied = eval_rule(&rule).and_then(|_| wait_for(std::slice::from_ref(&rule)));
     let after = match applied {
         Ok(after) => after,
         Err(e) => {
@@ -673,10 +719,24 @@ fn merged_fragment(
         .and_then(toml::Value::as_table_mut)
         .ok_or("fragment without [desktop.hyprland.monitors]")?;
     for (name, entry) in saved {
-        if monitors.contains_key(name)
-            || skip
-                .iter()
-                .any(|p| !p.is_empty() && name.starts_with(p.as_str()))
+        if let Some(live) = monitors.get_mut(name) {
+            let old = entry
+                .as_table()
+                .ok_or_else(|| format!("saved output {name} is not a table"))?;
+            let current = live.as_table_mut().ok_or("live output is not a table")?;
+            for (key, value) in old {
+                if !matches!(
+                    key.as_str(),
+                    "mode" | "position" | "scale" | "transform" | "disabled" | "primary"
+                ) {
+                    current.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
+            continue;
+        }
+        if skip
+            .iter()
+            .any(|p| !p.is_empty() && name.starts_with(p.as_str()))
         {
             continue;
         }
@@ -1073,6 +1133,7 @@ mod save_tests {
             scale: 1.0,
             transform: 0,
             disabled: false,
+            hdr: None,
         }
     }
 
