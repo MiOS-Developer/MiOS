@@ -643,7 +643,8 @@ mod tests {
         for (chrome, bleeds, margins) in [(0, true, bleed), (3, true, bleed), (3, false, "")] {
             assert_eq!(
                 term_css(&edge(chrome.into(), bleeds.into())).unwrap(),
-                format!("{HINT}\n.card.term.exp .embed-box{{border-width:{chrome}px;border-radius:{chrome}px}}\n{margins}")
+                format!("{HINT}\n.card.term.exp .embed-box{{border-width:{chrome}px;border-radius:{chrome}px}}\n{margins}"),
+                "chrome {chrome}, bleed {bleeds}"
             );
         }
         for (data, why) in [
@@ -720,7 +721,7 @@ mod tests {
                      <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
                      <style id=\"mios-terminal-pointer\">.xterm-helper-textarea{{pointer-events:none}}</style></head>{body}</html>"
                 ),
-                "{old}"
+                "padding {pad}, {old:?} {body:?}"
             );
         }
         let twice = "<meta name=viewport><meta name=\"viewport\"></head>";
