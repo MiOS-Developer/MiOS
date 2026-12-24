@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_mios_portal as portal_tests  # noqa: E402
 import mios_callers  # noqa: E402
 import mios_credentials  # noqa: E402
-from mios_pipe import auth, devices  # noqa: E402
+from mios_pipe import approvals, auth, devices  # noqa: E402
 from mios_pipe.routing import portal  # noqa: E402
 
 check = portal_tests.check
@@ -501,7 +501,75 @@ def same_tab_links():
         check("malformed deployment config fails closed", not devices._same_tab_url(request("open-webui.outside.invalid")))
 
 
+def second_step(shared):
+    """The Portal's second step over https, as a browser goes through it, and the page that sets up the code app."""
+    label, secret, phone, other = f"(shared login: {shared})", approvals._new_secret(), "100.64.7.1", "100.64.7.2"
+    settings = {**portal_tests._VENDOR["security"]["sign_in"], "mode": "on", "services": ["portal"], "methods": ["totp", "approval"]}
+
+    async def device(address):
+        return f"device {address}", [address]
+
+    def code(key, periods=0):
+        return approvals.code_at(key, int(time.time() // settings["totp"]["period_s"]) + periods)
+
+    def shown(page):        # the secret and the page's own value, when it shows them
+        found = re.search(rb"([A-Z2-7]{4}(?: [A-Z2-7]{4}){7,})</code>", page), re.search(rb'name="setup" value="([^"]+)"', page)
+        return tuple(f[1].decode().replace(" ", "") if f else "" for f in found)
+    with tempfile.TemporaryDirectory() as store, mock.patch.object(approvals, "sign_in_settings", lambda: settings), \
+            mock.patch.object(approvals, "_store_dir", lambda: store), mock.patch.object(auth, "device", device), \
+            portal_tests._LiveAgentPipe(shared) as pipe:
+        if shared:
+            pipe.store.run("CREATE TABLE IF NOT EXISTS second_factor (name text PRIMARY KEY, secret text, since real)")
+            pipe.store.run("UPDATE account SET password_hash = :h", {"h": mios_credentials._sha512_crypt("planted login")})
+        approvals._write_store("owner", {"secret": secret, "since": 0, "last": -1})
+
+        def ask(path, body=None, cookie="", address=phone):
+            return pipe.ask(pipe.tailnet, path, "GET" if body is None else "POST", None if body is None else urlencode(body),
+                            Cookie=cookie, X_Forwarded_For=address, Origin=pipe.PORTAL, Accept="text/html", **HERE)
+
+        def password():
+            got = ask("/portal/login", {"username": "owner", "password": "planted login"})
+            return got[0], got[1].get("location"), got[1].get("set-cookie", "")
+        status, place, cookie = password()
+        check(f"a browser keeps the cookie of the second step {label}", (status, place) == (303, "/portal/second-step")
+              and cookie.startswith("__Host-") and "; Path=/;" in f"{cookie};" and "; Secure" in cookie, (status, place, cookie))
+        step = cookie.partition(";")[0]
+        got = ask("/portal/second-step", {"code": code(secret, -1)}, step)
+        session = got[1].get("set-cookie", "").partition(";")[0]
+        check(f"the right code signs in {label}", got[0] == 303 and "mios_portal=" in session, got)
+        got = [ask("/v1", cookie=session, address=a)[0] for a in (phone, other)]
+        check(f"that login opens on its own device and no other {label}", got == [200, 303], got)
+
+        rid = "one yes"
+        pipe.store.run("INSERT INTO portal_code (code_hash, client_id, redirect_uri, resource, challenge, login, expires) VALUES"
+                       " (:i, '', '{}', 'approval', '42', 'allow:here', :e)", {"i": auth._hash(rid), "e": time.time() + 60})
+        read, both = approvals._db, threading.Barrier(2)
+
+        async def slow(sql, params=None):       # both have read the yes before either takes it
+            rows = await read(sql, params)
+            if sql.startswith("SELECT login, expires"):
+                await asyncio.to_thread(both.wait, 10)
+            return rows
+
+        async def two():
+            return sorted(await asyncio.gather(approvals.answer_of(rid), approvals.answer_of(rid)))
+        with mock.patch.object(approvals, "_db", slow):
+            got = asyncio.run(two())
+        check(f"one yes lets one sign-in in {label}", got == ["allow", "deny"], got)
+
+        page = ask("/portal/second-factor", {"do": "new", "current": code(secret)}, session)[2]
+        new, setup = shown(page)
+        check(f"a new code app is shown to the page that asked for it {label}", len(new) >= 32 and bool(setup), page)
+        got = ask("/portal/second-factor", cookie=session)[2], ask("/portal/second-factor", {"code": code(new)}, session)[2]
+        check(f"the person's other pages neither see its secret nor finish it {label}",
+              not any(new.encode() in page.replace(b" ", b"") for page in got) and approvals._read_store("owner")["secret"] == secret, got)
+        ask("/portal/second-factor", {"code": code(new), "setup": setup}, session)
+        check(f"the page that has it sets it up {label}", approvals._read_store("owner")["secret"] == new)
+
+
 if __name__ == "__main__":
+    second_step(False)
+    second_step(True)
     same_tab_links()
     device_names()
     published_key()

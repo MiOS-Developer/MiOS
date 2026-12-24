@@ -634,8 +634,9 @@ async def tailnet_login(request):
         if step is None:
             return _page(NO_ANSWER, 503)
         response = RedirectResponse("/portal/second-step", status_code=303)
+        # A browser takes a __Host- cookie only with Path=/, and drops any other.
         response.set_cookie(own_cookie(request, approvals.STEP_COOKIE), step, max_age=approvals.STEP_S, httponly=True,
-                            samesite="strict", path="/portal/second-step", secure=request.scope["scheme"] == "https")
+                            samesite="strict", path="/", secure=request.scope["scheme"] == "https")
         return response
     if need and not await asyncio.to_thread(approvals.totp_ok, user, form.get("code", "")):
         if need["mode"] == "on":

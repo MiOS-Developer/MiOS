@@ -46,7 +46,9 @@ _SAID_HERE: dict = {}               # when this Portal last told the database th
 STEP_S = 300                        # how long the Portal's second step waits for the person
 POLL_S = 1.0
 _SETTINGS: dict = {"at": 0.0, "value": None}
-_PENDING_SECRETS: dict[str, tuple[str, float]] = {}      # enrolment: shown once, stored only after a right code
+# Enrolment, by a random value only the page that began it carries: (user, secret, until). Shown on that page alone, not to
+# the person's other sessions, and stored only after a right code.
+_PENDING_SECRETS: dict[str, tuple[str, str, float]] = {}
 
 
 def sign_in_settings():
@@ -167,8 +169,13 @@ async def answer_of(rid):
         return "deny"
     said = rows[0]["login"].partition(":")[0]
     if said in ("allow", "deny") or rows[0]["expires"] <= now:
-        if await _db("DELETE FROM portal_code WHERE code_hash = %(id)s AND resource = 'approval'", {"id": _hash(rid)}) is None:
+        # One yes is for one sign-in: of several that wait for it, only the one that takes the row out has it.
+        taken = await _db("DELETE FROM portal_code WHERE code_hash = %(id)s AND resource = 'approval' RETURNING code_hash",
+                          {"id": _hash(rid)})
+        if taken is None:
             return None
+        if not taken:
+            return "deny"
         if said == "allow":
             await _one_field_notice(rows[0]["redirect_uri"])
         return said if said in ("allow", "deny") else "timeout"
@@ -379,7 +386,7 @@ async def answer(user, uid, request_hash, said, number):
     if not rows or json.loads(rows[0]["redirect_uri"]).get("user") != user:
         return "gone"
     right = rows[0]["challenge"]
-    ok = said == "allow" and (hmac.compare_digest(number, right) if right else
+    ok = said == "allow" and (hmac.compare_digest(number.encode(), right.encode()) if right else
                               number == "none" and s["approval_without_number"])
     saved = await _db("UPDATE portal_code SET login = %(said)s WHERE code_hash = %(id)s AND resource = 'approval'"
                       " AND login = '' RETURNING code_hash",
@@ -622,17 +629,22 @@ async def second_factor_page(request: Request) -> Response:
     if request.method == "POST" and not auth._own_page(request):
         return auth._page("<p>Another page may not change this.</p>", 403)
     told, now = "", time.time()
-    for name, (_, until) in list(_PENDING_SECRETS.items()):
+    for name, (_, _, until) in list(_PENDING_SECRETS.items()):
         if until < now:
             del _PENDING_SECRETS[name]
+    setup = form.get("setup", "")
+    if _PENDING_SECRETS.get(setup, ("",))[0] != user:
+        setup = ""
     # From the tailnet a Portal sign-in may be one made with the password alone (dry run, or before "on"). So there a new
     # code app needs the code of the one set up already, and the first one is set up in front of a MiOS machine. Else
     # whoever knows the password could put their own app in place of the owner's.
     remote = "mios_tailnet" in request.scope
     await sync_codes()          # the one code app of all machines: the one set up on another counts here too
     stored = _read_store(user)
-    if "code" in form and user in _PENDING_SECRETS:
-        secret = _PENDING_SECRETS[user][0]
+    if "code" in form and not setup:
+        told = "This set-up ended. Start it again."
+    elif "code" in form:
+        secret = _PENDING_SECRETS[setup][1]
         counter = _counter_of(secret, form["code"], s)
         if counter is None:
             told = "That code is not right. Type the code the app shows now."
@@ -643,7 +655,8 @@ async def second_factor_page(request: Request) -> Response:
                         "one, and none may have another. Try again in a minute.")
             else:
                 _write_store(user, {"secret": secret, "since": now, "last": counter})
-                del _PENDING_SECRETS[user]
+                del _PENDING_SECRETS[setup]
+                setup = ""
                 told = ("Your code app is set up, for all your MiOS machines. Their sign-ins take its codes once they "
                         "copied it (`mios-credential apply second_factor`, every few minutes) and `mios-credential sign-in "
                         "render` ran there.")
@@ -656,20 +669,24 @@ async def second_factor_page(request: Request) -> Response:
         elif remote and not await asyncio.to_thread(totp_ok, user, form.get("current", "")):
             told = "To set up another app from here, type the code your current app shows now."
         else:
-            _PENDING_SECRETS[user] = (_new_secret(), now + 600)
+            for name in [n for n, (who, _, _) in _PENDING_SECRETS.items() if who == user]:
+                del _PENDING_SECRETS[name]
+            setup = secrets.token_urlsafe(24)
+            _PENDING_SECRETS[setup] = (user, _new_secret(), now + 600)
     stored = _read_store(user)
     parts = [f"<h1>Second factor of {html.escape(user)}</h1>"]
     if told:
         parts.append(f"<p><b>{html.escape(told)}</b></p>")
-    if user in _PENDING_SECRETS:
-        secret = _PENDING_SECRETS[user][0]
+    if setup:
+        secret = _PENDING_SECRETS[setup][1]
         t = s["totp"]
         uri = (f"otpauth://totp/MiOS:{user}?secret={secret}&issuer=MiOS&digits={t['digits']}&period={t['period_s']}"
                "&algorithm=SHA1")
         parts.append("<p>Scan this with your code app (any app for TOTP codes), or type the text below it. It is shown "
                      "this once: MiOS keeps it only where your password hashes are kept.</p>" + _qr_svg(uri)
                      + f"<p><code style=\"font-size:1.2em;letter-spacing:.1em\">{' '.join(secret[i:i + 4] for i in range(0, len(secret), 4))}</code></p>"
-                     '<form method="post"><label>The code the app shows now: <input name="code" inputmode="numeric"'
+                     f'<form method="post"><input type="hidden" name="setup" value="{setup}">'
+                     '<label>The code the app shows now: <input name="code" inputmode="numeric"'
                      ' autocomplete="one-time-code" required></label> <button>Set up</button></form>')
     elif stored:
         since = time.strftime("%d %B %Y", time.localtime(stored.get("since", 0)))
@@ -767,13 +784,14 @@ async def second_step(request):
             log.warning("sign-in (dry run): this Portal sign-in of %s would have been refused (%s)", user, why)
         rows = await auth._db("SELECT password_hash FROM account WHERE name = %(user)s AND kind = 'user' AND enabled"
                               " AND password_hash IS NOT NULL", {"user": user})
-        token_ = await auth._log_in(user, rows[0]["password_hash"], step["where"], [], portal.PORTAL_SESSION_TTL) if rows else None
+        _, addresses = await auth.device(address)      # the login holds on this device alone, as one without a second step
+        token_ = await auth._log_in(user, rows[0]["password_hash"], step["where"], addresses, portal.PORTAL_SESSION_TTL) if rows else None
         if token_ is None:
             return auth._page(auth.NO_ANSWER, 503)
         await end_step(token)
         await connected(user, "portal", device=step["where"])
         response = auth._welcome(request, token_, portal.PORTAL_SESSION_TTL)
-        response.delete_cookie(cookie, path="/portal/second-step", secure=request.scope["scheme"] == "https")
+        response.delete_cookie(cookie, path="/", secure=request.scope["scheme"] == "https")
         return response
     if not need:
         return await finish()
