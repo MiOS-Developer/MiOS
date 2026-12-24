@@ -902,13 +902,15 @@ function openPeerDesktop(src: string, link: string): void {
   // The on-screen keyboard shrinks only the top page's visible part; the frame follows it.
   const fit = (): void => {
     const vv = window.visualViewport;
-    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < window.innerHeight) {
+    const pad = getComputedStyle(layer);
+    // An installed iPhone app may leave the notch and Home bar areas out of the visible part: that is no keyboard.
+    const areas = parseFloat(pad.paddingTop) + parseFloat(pad.paddingBottom);
+    layer.removeAttribute("style");
+    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < layer.offsetHeight - areas - 1) {
       layer.style.top = vv.offsetTop + "px";
       layer.style.height = vv.height + "px";
-      layer.style.bottom = "auto";
-    } else layer.removeAttribute("style");
+    }
     if (!layer.hasAttribute("data-ready")) return;
-    const pad = getComputedStyle(layer);
     frame.contentWindow?.postMessage({ mios: "insets", top: parseFloat(pad.paddingTop), right: parseFloat(pad.paddingRight),
       bottom: layer.style.height ? 0 : parseFloat(pad.paddingBottom), left: parseFloat(pad.paddingLeft) }, origin);
   };
