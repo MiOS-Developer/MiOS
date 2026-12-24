@@ -4,12 +4,9 @@
 # renders the scene at [desktop.hyprland.hypr3d.config.render].scale x the output (box-filtered down in the composite)
 # and wraps the live wallpaper ONCE around the horizon (world.live_wrap = "mirror": centre ahead, mirrored back half,
 # no seam; "repeat": one copy over 360 degrees) instead of blending three axis projections that each show the whole image.
-#   1. static (always): the SSOT lists the patch after the render-quality patch, declares render.scale (1..4) and
-#      world.live_wrap ("mirror" | "repeat"), and the patch carries the scale/box/viewport/wrap pieces. A Python model of
-#      the shader mapping shows the new wrap once per turn, continuous at every step, with no 90-degree period; the model
-#      of the OLD three-projection blend (negative control) repeats every ~90 degrees.
-#   2. upstream (MIOS_H3D_UPSTREAM = a checkout of the CURRENT upstream HEAD): every SSOT patch applies in order.
-#   3. nested (MIOS_H3D_NEST_SIG + MIOS_H3D_NEST_XDG + MIOS_H3D_NEST_WL + MIOS_H3D_NEW_SO + MIOS_H3D_OLD_SO: a NESTED
+# The patches, settings and shader terms are checked in src/mios-rs/mios-tests/src/hyprland_and_3d/room_effects.rs.
+# This file needs a compositor:
+#   nested (MIOS_H3D_NEST_SIG + MIOS_H3D_NEST_XDG + MIOS_H3D_NEST_WL + MIOS_H3D_NEW_SO + MIOS_H3D_OLD_SO: a NESTED
 #      Hyprland with a private runtime dir and bus and a HEADLESS-DESK 1920x1080 output, never the live session):
 #      (a) a white window with slanted edges at render.scale 1 vs 2: the edge's stair-step residual against a fitted
 #          straight line and the error against an analytically supersampled coverage reference must drop clearly at 2;
@@ -31,49 +28,27 @@ import math
 import os
 import subprocess
 import time
-import tomllib
 import unittest
 
-ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-SSOT = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
-PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-ssaa.patch"
-UPSTREAM = os.environ.get("MIOS_H3D_UPSTREAM", "")
 NEST_SIG = os.environ.get("MIOS_H3D_NEST_SIG", "")
 NEST_XDG = os.environ.get("MIOS_H3D_NEST_XDG", "")
 NEST_WL = os.environ.get("MIOS_H3D_NEST_WL", "")
 NEW_SO = os.environ.get("MIOS_H3D_NEW_SO", "")
 OLD_SO = os.environ.get("MIOS_H3D_OLD_SO", "")
 EVIDENCE = os.environ.get("MIOS_H3D_EVIDENCE", "")
-HERE = os.path.dirname(os.path.abspath(__file__))
 GPU = os.environ.get("MIOS_H3D_GPU_SYSFS", "/sys/class/drm/card1/device")
 HZ = int(os.environ.get("MIOS_H3D_HZ", "240"))  # nested output refresh for the cost test (240: GPU-bound fps)
 
 
-def ssot() -> dict:
-    with open(SSOT, "rb") as f:
-        return tomllib.load(f)
-
-
-# ---- shader models (mirror the GLSL in hypr3d-mios-ssaa.patch / the old blend) --------------------------------------
+# ---- the expected wrap (as in hypr3d-mios-ssaa.patch) -----------------------------------------------------------------
 def tri(t: float) -> float:
     return 1.0 - abs(1.0 - (t % 2.0))
 
 
-def new_u(yaw_deg: float, mirror: bool = True) -> float:
+def new_u(yaw_deg: float) -> float:
     az = math.radians(yaw_deg)
     az = math.atan2(math.sin(az), math.cos(az))
-    return tri(0.5 + az / math.pi) if mirror else (0.5 + az / (2 * math.pi)) % 1.0
-
-
-def old_u(yaw_deg: float) -> float:
-    """The removed blend: x/z rectilinear projections weighted by |ray|^4 (y weight 0 at the horizon)."""
-    a = math.radians(yaw_deg)
-    x, z = math.sin(a), -math.cos(a)
-    ax, az = abs(x), abs(z)
-    wx, wz = ax ** 4, az ** 4
-    ux = min(1.0, max(0.0, (z if x > 0 else -z) / max(ax, 1e-6) * 0.5 + 0.5))
-    uz = min(1.0, max(0.0, (x if z < 0 else -x) / max(az, 1e-6) * 0.5 + 0.5))
-    return (ux * wx + uz * wz) / (wx + wz)
+    return tri(0.5 + az / math.pi)
 
 
 def autocorr(seq: list[float], lag: int) -> float:
@@ -312,70 +287,6 @@ def horizon_strip(nest: Nest, prefix: str, step: int = 15) -> tuple[list[float],
 
 
 # ---- tests -----------------------------------------------------------------------------------------------------------
-class Static(unittest.TestCase):
-    def test_ssot_declares_patch_and_keys(self):
-        h = ssot()["desktop"]["hyprland"]["hypr3d"]
-        patches = h["patches"]
-        self.assertIn(PATCH, patches)
-        self.assertLess(patches.index("usr/share/mios/hyprland/patches/hypr3d-mios-render-quality.patch"),
-                        patches.index(PATCH), "the SSAA patch applies after the render-quality patch")
-        for p in patches:
-            self.assertTrue(os.path.isfile(os.path.join(ROOT, p)), p)
-        scale = h["config"]["render"]["scale"]
-        self.assertIsInstance(scale, (int, float))
-        self.assertTrue(1.0 <= scale <= 4.0, scale)
-        self.assertIn(h["config"]["world"].get("live_wrap"), ("mirror", "repeat"))
-        self.assertNotIn("commit", h, "SSOT pulls latest upstream: no pinned commit")
-
-    def test_patch_carries_ssaa_and_wrap(self):
-        with open(os.path.join(ROOT, PATCH), encoding="utf-8") as f:
-            text = f.read()
-        added = "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
-        for needle in ("float scale              = 2.0f", "kSceneBudgetBytes", "GL_MAX_RENDERBUFFER_SIZE",
-                       "glViewport(0, 0, m_sceneWidth, m_sceneHeight)", "vec4 box(vec2 uv)", "uBoxTaps",
-                       "uSceneScale", "miosLiveWallpaperUV", "\"live_wrap\"", "\"scale\"", "m_outputWidth",
-                       "m_sceneWidth / 2"):
-            self.assertIn(needle, added, needle)
-        removed = "\n".join(ln[1:] for ln in text.splitlines() if ln.startswith("-") and not ln.startswith("---"))
-        self.assertIn("weights = a * a * a * a", removed, "the three-projection live blend is removed")
-
-    def test_model_new_wrap_once_seamless(self):
-        us = [new_u(y) for y in range(0, 360, 15)]
-        self.assertEqual(extrema(us), 2, us)  # one rise (front half) and one mirrored fall: the image appears once
-        jumps = [abs(us[(i + 1) % len(us)] - us[i]) for i in range(len(us))]
-        self.assertLessEqual(max(jumps), 15 / 180 + 1e-9, "no seam between 15-degree steps")
-        strip = [new_u(d) for d in range(360)]
-        self.assertLess(autocorr(strip, 90), 0.3)
-        self.assertAlmostEqual(new_u(0), 0.5)
-        self.assertAlmostEqual(new_u(90), 1.0)
-        self.assertAlmostEqual(new_u(-90), 0.0)
-        self.assertAlmostEqual(new_u(180), 0.5)
-        rep = [new_u(d, mirror=False) for d in range(360)]
-        self.assertGreater(max(abs(rep[(i + 1) % 360] - rep[i]) for i in range(360)), 0.9, "repeat joins behind")
-
-    def test_model_old_blend_repeats_every_90_degrees(self):
-        strip = [old_u(d) for d in range(360)]
-        self.assertGreater(autocorr(strip, 90), 0.6, "negative control: the old blend has a ~90-degree period")
-        self.assertGreaterEqual(extrema([old_u(y) for y in range(0, 360, 15)]), 6)
-
-
-@unittest.skipUnless(UPSTREAM, "MIOS_H3D_UPSTREAM (checkout of the current upstream HEAD) not set")
-class Upstream(unittest.TestCase):
-    def test_patches_apply_in_order(self):
-        import shutil
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmp:
-            work = os.path.join(tmp, "src")
-            subprocess.run(["git", "-c", "safe.directory=*", "clone", "-q", UPSTREAM, work], check=True)
-            for p in ssot()["desktop"]["hyprland"]["hypr3d"]["patches"]:
-                r = subprocess.run(["git", "apply", "--check", os.path.join(ROOT, p)], cwd=work, capture_output=True,
-                                   text=True)
-                self.assertEqual(r.returncode, 0, f"{p}: {r.stderr}")
-                subprocess.run(["git", "apply", os.path.join(ROOT, p)], cwd=work, check=True)
-            shutil.rmtree(work, ignore_errors=True)
-
-
 @unittest.skipUnless(NEST_SIG and NEST_XDG and NEST_WL and NEW_SO and OLD_SO, "nested Hypr3D session not provided")
 class Nested(unittest.TestCase):
     RESULTS: dict = {}
@@ -546,86 +457,6 @@ class Nested(unittest.TestCase):
             self._stop("wall")
         self.RESULTS[f"gpu_{HZ}hz"] = out
         self.assertIn("scale=2", out["scale2_msaa4"]["status"])
-
-
-GLASS_PATCH = "usr/share/mios/hyprland/patches/hypr3d-mios-glass.patch"
-
-
-def patch_defects(text: str) -> list[str]:
-    """Structural defects of a git patch: a diff --git header whose paths disagree with each other or with the
-    ---/+++ file it introduces, blank in-hunk context lines (git emits a single space), and hunks whose @@ counts do
-    not match their body. Hunks are walked by their counts so only real context lines are judged."""
-    import re
-
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    found: list[str] = []
-    header = None
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line.startswith("diff --git "):
-            m = re.fullmatch(r"diff --git a/(\S+) b/(\S+)", line)
-            header = m.groups() if m else None
-            if not m or m.group(1) != m.group(2):
-                found.append(f"{i + 1}: inconsistent header {line!r}")
-        elif line.startswith(("--- a/", "+++ b/")) and header and line[6:] != header[1]:
-            found.append(f"{i + 1}: {line!r} disagrees with its diff --git header")
-        m = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
-        if m:
-            old = int(m.group(1) if m.group(1) is not None else 1)
-            new = int(m.group(2) if m.group(2) is not None else 1)
-            i += 1
-            while (old > 0 or new > 0) and i < len(lines):
-                body = lines[i]
-                if body == "":
-                    found.append(f"{i + 1}: blank in-hunk context line (missing leading space)")
-                    old -= 1
-                    new -= 1
-                elif body[0] == " ":
-                    old -= 1
-                    new -= 1
-                elif body[0] == "-":
-                    old -= 1
-                elif body[0] == "+":
-                    new -= 1
-                elif body[0] != "\\":
-                    found.append(f"{i + 1}: unexpected hunk line {body!r}")
-                    break
-                i += 1
-            if old or new:
-                found.append(f"{i}: hunk body does not match its @@ counts")
-            continue
-        i += 1
-    return found
-
-
-class SeriesHygiene(unittest.TestCase):
-    """The glass patch is the base of the SSOT Hypr3D series: git-format headers on every patch, and the glass patch
-    byte-normalized as git would regenerate it (no blank in-hunk context lines, no foreign build-host paths)."""
-
-    def test_checker_rejects_malformed_samples(self):
-        good = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n \n-b\n+c\n"
-        self.assertEqual(patch_defects(good), [])
-        self.assertTrue(any("blank in-hunk" in d for d in patch_defects(good.replace("\n \n", "\n\n"))))
-        foreign = good.replace("diff --git a/f b/f", "diff --git a/var/lib/mios-build/x/f b/f")
-        self.assertTrue(any("inconsistent header" in d for d in patch_defects(foreign)))
-        self.assertTrue(any("@@ counts" in d for d in patch_defects(good.replace("-1,3 +1,3", "-1,4 +1,4"))))
-
-    def test_series_headers_are_consistent(self):
-        for p in ssot()["desktop"]["hyprland"]["hypr3d"]["patches"]:
-            with open(os.path.join(ROOT, p), encoding="utf-8") as f:
-                text = f.read()
-            bad = [d for d in patch_defects(text) if "blank in-hunk" not in d]
-            self.assertEqual(bad, [], p)
-
-    def test_glass_patch_is_normalized(self):
-        self.assertIn(GLASS_PATCH, ssot()["desktop"]["hyprland"]["hypr3d"]["patches"][:1])
-        with open(os.path.join(ROOT, GLASS_PATCH), encoding="utf-8") as f:
-            text = f.read()
-        self.assertEqual(patch_defects(text), [])
-        self.assertNotIn("/var/lib/mios-build", text)
 
 
 if __name__ == "__main__":
