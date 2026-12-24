@@ -913,17 +913,13 @@ async fn answer_at_once(app: &Arc<App>, pending: &mut Pending) -> Option<Respons
     Some(prompt_response(app, reply, turn.streaming, chat_id, model))
 }
 
-/// Open the turn's row in the older store; "" when that keeps none.
+/// Record the turn as a session row. Only the older store names its row; "" with PostgreSQL.
 async fn open_session(app: &Arc<App>, model: &str) -> String {
-    // PostgreSQL's table takes only rows that bring an id, so it would refuse this one.
-    if app.part::<Config>().pg_primary {
-        return String::new();
-    }
     let options = Create {
-        mirror: false,
         now_fields: &["started_at"],
         extra: "RETURN id",
         passport_sign: false,
+        ..Create::default()
     };
     let row = json!({"platform": "mios-agent-pipe", "model": model});
     let answer = db::post(app, &db_create(app, "session", &row, options)).await;
