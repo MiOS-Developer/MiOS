@@ -32011,23 +32011,34 @@ RestartSec = 2
 [user_units."mios-appmenu.service".Install]
 WantedBy = "mios-desktop.target"
 
-# Input methods. GNOME starts an IBus daemon of its own; this session starts this one. Without a daemon the IBus portal
-# that sandboxed apps activate exits at once ("Not connected to the ibus bus"). No panel: IBus's own needs GNOME or X11.
+# Fedora IBus supplies mutually exclusive generic/GNOME units with the same DBus name.
+# Keep the MiOS unit as a migration-safe caller (not a third BusName allocation): the actual daemon is
+# owned by the upstream generic unit and its graphical-session lifecycle. Check GNOME before enqueueing
+# the generic unit, whose upstream Conflicts=gnome-session-initialized.target must not stop another session.
 [user_units."mios-ibus.service".Unit]
-Description = "MiOS input methods (IBus daemon)"
+Description = "MiOS input methods (upstream generic IBus session)"
 Documentation = "man:ibus-daemon(1)"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target dbus.socket"
 Requisite = "graphical-session.target"
+ConditionEnvironment = "XDG_CURRENT_DESKTOP=Hyprland"
 ConditionFileIsExecutable = "/usr/bin/ibus-daemon"
+ConditionPathExists = "/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service"
 [user_units."mios-ibus.service".Service]
-Type = "dbus"
-BusName = "org.freedesktop.IBus"
-ExecStart = "/usr/bin/ibus-daemon --panel disable"
-Restart = "on-failure"
-RestartSec = 2
+Type = "oneshot"
+# An unknown/activating/active GNOME session is not eligible. Do not use Wants= on the shim because
+# dependency jobs would be queued before ExecCondition, defeating the check.
+ExecCondition = "/usr/bin/bash -c 'state=$$(/usr/bin/systemctl --user show -p ActiveState --value gnome-session-initialized.target) || exit 1; [[ $$state == inactive || $$state == failed ]]'"
+ExecStart = "/usr/bin/systemctl --user --job-mode=fail start org.freedesktop.IBus.session.generic.service"
+RemainAfterExit = "yes"
+TimeoutStartSec = "20"
 [user_units."mios-ibus.service".Install]
 WantedBy = "mios-desktop.target"
+
+# The generic upstream service consumes IBUS_DAEMON_ARGS. Enable XIM for XWayland clients without
+# starting IBus's Wayland IM panel (MiOS already owns the seat IM). No global app input-module override.
+[user_units."org.freedesktop.IBus.session.generic.service.d/10-mios-xim.conf".Service]
+Environment = "\"IBUS_DAEMON_ARGS=--panel disable --xim\""
 
 [user_units."mios-gnome-rfkill.service".Unit]
 comment = "# AI-hint: GNOME Settings needs the packaged session RFKill provider on MiOS Hyprland. Native GNOME owns its own provider; its unit and session activation are unchanged. The stock daemon reads the real device and claims the name itself; do not register a duplicate systemd BusName."
