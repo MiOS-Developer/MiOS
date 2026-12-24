@@ -315,6 +315,9 @@ class TestOwnerOnly(unittest.TestCase):
                          {"dns_name": "a;b.tail1.ts.net", "tags": ["tag:mios-blade"]}]}
         self.assertEqual(portal_home.portal_origins(ssot, net),
                          ["https://mios-b550.tail1.ts.net", "https://mios-ps5.tail1.ts.net", "https://portal.tail1.ts.net"])
+        # The shared name counts also on a machine that does not serve it itself: another one does (b550, Dec 2026).
+        ssot["services"]["items"]["portal"]["enabled"] = False
+        self.assertIn("https://portal.tail1.ts.net", portal_home.portal_origins(ssot, net))
         for suffix in ("", "ts.net", "tail1.example.com", "*.ts.net"):
             self.assertEqual(portal_home.portal_origins(ssot, {**net, "suffix": suffix}), [], suffix)
 

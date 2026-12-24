@@ -559,8 +559,8 @@ comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and 
 ConditionVirtualization = "!container"
 
 [units."usbguard.service.d/10-mios-vendor-config.conf".Service]
-comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
-ExecStartPre = "/usr/libexec/mios/mios-usbguard --install-owner-ipc"
+comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account; if that fails the daemon still starts, because without it every USB device is allowed.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+ExecStartPre = "-/usr/libexec/mios/mios-usbguard --install-owner-ipc"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
 
 [units."ttyd_uds.service.d/10-mios-hidden-tab.conf".Service]
