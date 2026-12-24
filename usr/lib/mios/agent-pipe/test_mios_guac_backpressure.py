@@ -48,6 +48,47 @@ class BackpressureTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(args[13], 10)
         self.assertNotIn(payload, str(args))
 
+    async def test_a_frozen_picture_shows_as_desktop_syncs_without_browser_syncs(self):
+        """The browser answers a frame's sync once it has drawn it."""
+        done = asyncio.Event()
+
+        class Desktop:
+            close_code = 1000
+
+            async def send(self, _message):
+                pass
+
+            async def __aiter__(self):
+                for n in range(5):
+                    yield f"4.sync,1.{n},1.1;"
+                done.set()
+                await asyncio.sleep(1)
+
+            async def close(self):
+                pass
+
+        class Browser:
+            sent = 0
+
+            async def receive(self):
+                self.sent += 1
+                if self.sent == 1:
+                    return {"type": "websocket.receive", "text": "4.sync,1.0;"}
+                await done.wait()
+                return {"type": "websocket.disconnect", "code": 1005}
+
+            async def send_text(self, _message):
+                pass
+
+            async def close(self):
+                pass
+
+        with patch.object(portal_proxy.log, "info") as log:
+            await asyncio.wait_for(portal_proxy.bridge_ws(Browser(), Desktop(), trace_desktop=True), timeout=3)
+        args = log.call_args.args
+        self.assertEqual(args[0].count("%"), len(args) - 1)
+        self.assertEqual(args[14:16], (1, 5))
+
 
 class SizeHoldTests(unittest.IsolatedAsyncioTestCase):
     """guacd 1.6.0 dies (SIGSEGV) on a size that arrives before its VNC connection exists."""

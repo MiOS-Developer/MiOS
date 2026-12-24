@@ -463,6 +463,13 @@ def _rewrite_set_cookie(raw_cookie: str, port: int, req_scheme: str) -> str:
     return "; ".join(out)
 
 
+# Guacamole 1.6.0 decodes pictures with the browser's ImageDecoder where there is one (Safari since 27.3), never closes
+# the decoded frames and has no handler for a failed decode. Its display draws in order, so one picture that never
+# arrives freezes the desktop while taps still reach it. Without ImageDecoder it decodes with plain images, as it does in
+# every older Safari, and a failed one is skipped. Upstream closes the frames after 1.6.0 (Display.js drawStream).
+_GUAC_PLAIN_IMAGES = "<script>try{window.ImageDecoder=undefined;}catch(e){}</script>"
+
+
 def _rewrite_html(text: str, port: int, path: str = "/") -> str:
     """Root-relative links into the proxy, and the page's <base> kept on its own folder: an app under a path (Guacamole
     at /guacamole/) loads its CSS and scripts by relative name, so a base at the proxy root asks for /1.guacamole.css,
@@ -489,6 +496,8 @@ def _rewrite_html(text: str, port: int, path: str = "/") -> str:
         text,
         flags=re.IGNORECASE,
     )
+    if folder.startswith("/guacamole/"):
+        text = re.sub(r"(<head\b[^>]*>)", lambda m: m.group(1) + _GUAC_PLAIN_IMAGES, text, count=1, flags=re.IGNORECASE)
     return text
 
 
@@ -625,6 +634,10 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
     payload_units = [0, 0]
     slowest_write_seconds = [0.0, 0.0]
     pending_since: list[float | None] = [None, None]
+    # A frame ends with a sync instruction; the browser answers it once the frame is drawn. Desktop syncs without
+    # browser syncs mean a frozen picture, whatever the other counters say.
+    syncs = [0, 0]
+    last_sync = [started, started]
 
     # Backpressure counters: only touched when trace_desktop is on, so the
     # untraced hot path does no extra clock reads or bookkeeping per frame.
@@ -632,10 +645,14 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
         if trace_desktop:
             pending_since[direction] = time.monotonic()
 
-    def finish_write(direction: int, size: int) -> None:
+    def finish_write(direction: int, message: Any) -> None:
         if not trace_desktop:
             return
+        size = len(message)
         now = time.monotonic()
+        if isinstance(message, str) and (found := message.count("4.sync,")):
+            syncs[direction] += found
+            last_sync[direction] = now
         began = pending_since[direction]
         pending_since[direction] = None
         frames[direction] += 1
@@ -661,10 +678,12 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
             "browser_frames=%d desktop_frames=%d browser_idle=%.1fs desktop_idle=%.1fs "
             "browser_payload_units=%d desktop_payload_units=%d "
             "to_desktop_max_write_ms=%.1f to_browser_max_write_ms=%.1f "
-            "to_desktop_pending_ms=%.1f to_browser_pending_ms=%.1f",
+            "to_desktop_pending_ms=%.1f to_browser_pending_ms=%.1f "
+            "browser_syncs=%d desktop_syncs=%d browser_sync_idle=%.1fs desktop_sync_idle=%.1fs",
             side, reason, now - started, *frames, now - last[0], now - last[1],
             *payload_units, *(1000 * seconds for seconds in slowest_write_seconds),
             write_age_ms(0, now), write_age_ms(1, now),
+            *syncs, now - last_sync[0], now - last_sync[1],
         )
 
     async def client_to_up():
@@ -687,7 +706,7 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                     except Exception as exc:
                         note_close("desktop-write", type(exc).__name__)
                         break
-                    finish_write(0, len(d))
+                    finish_write(0, d)
         except Exception as exc:
             note_close("browser-read", type(exc).__name__)
         finally:
@@ -708,7 +727,7 @@ async def bridge_ws(ws: WebSocket, upstream: Any, *, encode_text: bool = False,
                 except Exception as exc:
                     note_close("browser-write", type(exc).__name__)
                     break
-                finish_write(1, len(msg))
+                finish_write(1, msg)
                 if size_hold is not None and (size := size_hold.from_desktop(msg)):
                     await upstream.send(size)
             code = getattr(upstream, "close_code", None)

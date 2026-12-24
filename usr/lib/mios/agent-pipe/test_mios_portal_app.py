@@ -140,6 +140,13 @@ class TestProxyBase(unittest.TestCase):
         self.assertIn('<base href="/portal/proxy/8220/">', rewrite("<head></head>", 8220))
         self.assertIn('<base href="/portal/proxy/8220/x/">', rewrite('<head><base href="/portal/proxy/8220/x/"></head>', 8220, "/"))
 
+    def test_guacamole_decodes_with_plain_images_and_other_apps_are_untouched(self):
+        """Guacamole 1.6.0 freezes for good when one ImageDecoder picture never arrives; the switch must run first."""
+        page = portal_proxy._rewrite_html(self.INDEX, 8220, "/guacamole/")
+        self.assertIn("window.ImageDecoder=undefined", page)
+        self.assertEqual(page.index("<script"), page.index(portal_proxy._GUAC_PLAIN_IMAGES))
+        self.assertNotIn("ImageDecoder", portal_proxy._rewrite_html(self.INDEX, 8080, "/app/"))
+
     def test_a_path_cannot_break_out_of_the_base_attribute(self):
         out = portal_proxy._rewrite_html("<head></head>", 8220, '/"><script>alert(1)</script>/x')
         self.assertNotIn("<script>", out)
