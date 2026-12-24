@@ -58,18 +58,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_and_direction_controls_are_removed() {
-        let text = "\x1b[31;1mred\x1b[0m\ta\u{202e}b\u{feff}\x07\n\x1b\u{feff}[2Jé\x7f\u{200d}";
-        assert_eq!(sanitize_tool_text(text), "red\tab\n[2Jé\x7f\u{200d}");
-    }
-
-    #[test]
-    fn the_session_is_the_last_field() {
-        let sql = || "CREATE event SET ts = time::now(); \n".to_owned();
-        assert_eq!(
-            linked(sql(), Some("session:7")),
-            "CREATE event SET ts = time::now(), session = session:7;"
-        );
-        assert_eq!(linked(sql(), Some("")), sql());
+    fn controls_are_removed_and_the_session_is_the_last_field() {
+        for (text, clean) in [
+            (
+                "\x1b[31;1mred\x1b[0m\ta\u{202e}b\u{feff}\x07\n\x1b\u{feff}[2Jé\x7f\u{200d}",
+                "red\tab\n[2Jé\x7f\u{200d}",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(sanitize_tool_text(text), clean, "{text:?}");
+        }
+        let sql = "CREATE event SET ts = time::now(); \n";
+        let with = "CREATE event SET ts = time::now(), session = session:7;";
+        for (session, expected) in [(Some("session:7"), with), (Some(""), sql), (None, sql)] {
+            assert_eq!(linked(sql.to_owned(), session), expected, "{session:?}");
+        }
     }
 }
