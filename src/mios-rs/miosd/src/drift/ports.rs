@@ -634,5 +634,10 @@ mod tests {
             (&ContainerPortsCheck, quadlets, quadlet_rows()),
             (&BarePortLiteralsCheck, corpus(), retired_rows()),
         ]);
+        // The shipped policy bans the port of the internal GPU's lane too.
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let shipped: toml::Value = toml::from_str(&audit::read(&checkout, TOML).unwrap()).unwrap();
+        let lanes = audit::strings(&shipped, "docs.bare_port_lane_keys").unwrap();
+        assert!(lanes.iter().any(|lane| lane == "igpu"), "{lanes:?}");
     }
 }

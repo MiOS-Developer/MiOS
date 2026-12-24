@@ -106,7 +106,7 @@ class ValueDup(unittest.TestCase):
         with open(os.path.join(ROOT, "automation/98-drift-checks.sh")) as fh:
             gate = fh.read()
         self.assertIn("value-dup --env", gate)
-        self.assertIn("python3 tools/drift-checks.py no-duplicate-value-key", gate)
+        self.assertIn("_native_check mios-gate no-duplicate-value-key", gate)
 
 
 if __name__ == "__main__":

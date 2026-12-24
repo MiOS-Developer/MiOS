@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided control for the usr/libexec/mios fold (task_1008): the verbs listed in MOVED live in a subdirectory, nothing still names their old path, the grandfathered-conformance list follows them, and the max_libexec_verbs ceiling matches what is on disk.
-# AI-related: usr/share/mios/mios.toml, usr/share/mios/templates/conformance-grandfathered.list, tools/drift-checks.py
+# AI-related: usr/share/mios/mios.toml, usr/share/mios/templates/conformance-grandfathered.list, src/mios-rs/mios-gate/src/port/legibility.rs
 """Run as: python3 tests/test-task-1008-fold-usr-libexec-mios.py"""
 import os
 import re
@@ -33,7 +33,7 @@ def is_verb(path):
 
 
 def top_level_verbs(root):
-    """Same rule as tools/drift-checks.py max_libexec_verbs, read from the working tree."""
+    """Same rule as max_libexec_verbs in mios-gate legibility-ratchet, read from the working tree."""
     d = os.path.join(root, LIBEXEC)
     return sorted(n for n in os.listdir(d)
                   if is_verb(os.path.join(d, n)) and not TEST_BASENAME.match(n)
