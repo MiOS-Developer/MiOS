@@ -32,35 +32,77 @@ QS.Scope {
     property string fallbackAddress: ""
     property bool fallbackSensitive: false
     property int fallbackGeneration: 0
-    readonly property bool fallbackActive: local && !!targetAddress && fallbackAddress === targetAddress
+    readonly property bool fallbackActive: fallbackEligible && !!targetAddress && fallbackAddress === targetAddress
     readonly property bool fieldActive: active || fallbackActive
     property bool navigationRequested: false
     property string fallbackProgram: QS.Quickshell.env("MIOS_OSK_FOCUS") || "/usr/libexec/mios/mios-osk-focus.py"
+    readonly property bool fallbackEligible: bridge.serving && bridge.local && bridge.physicalKeyboard === false
+    property int fallbackRetryDelay: 3000
+    property string fallbackLastError: ""
     function handleFallback(line) {
+        if (!fallbackEligible) return
         let msg
         try { msg = JSON.parse(line) } catch (e) { return }
         if (!msg || typeof msg.address !== "string") return
+        // Even the initial empty state means subscription succeeded.
+        fallbackRetryDelay = 3000
+        fallbackLastError = ""
         fallbackAddress = /^0x[0-9a-f]+$/.test(msg.address) ? msg.address : ""
         fallbackSensitive = msg.sensitive === true
         if (typeof msg.generation === "number") fallbackGeneration = msg.generation
         if (fallbackAddress) fallbackLease.restart()
         else fallbackLease.stop()
     }
-    function resetFallback() { fallbackAddress = ""; fallbackSensitive = false }
+    function resetFallback() {
+        fallbackLease.stop()
+        fallbackAddress = ""
+        fallbackSensitive = false
+    }
+    function syncFallback() {
+        // Keep all running writes imperative. Setting a bound Process.running
+        // during a retry would otherwise break the hardware-keyboard binding.
+        if (!fallbackEligible) {
+            fallbackRetry.stop()
+            fallbackRetryDelay = 3000
+            fallbackLastError = ""
+            resetFallback()
+            fallbackProc.running = false
+        } else if (!fallbackProc.running && !fallbackRetry.running) {
+            fallbackProc.running = true
+        }
+    }
+    function fallbackExited() {
+        resetFallback()
+        if (!fallbackEligible) return
+        fallbackRetry.interval = fallbackRetryDelay
+        fallbackRetryDelay = Math.min(30000, fallbackRetryDelay * 2)
+        fallbackRetry.restart()
+    }
+    onFallbackEligibleChanged: syncFallback()
+    Component.onCompleted: syncFallback()
     Timer { id: fallbackLease; interval: 900; onTriggered: bridge.resetFallback() }
     Process {
         id: fallbackProc
         command: [bridge.fallbackProgram]
-        // Physical keyboard policy applies before any accessibility subscription.
-        running: bridge.serving && bridge.local && bridge.physicalKeyboard === false
+        running: false
         stdout: SplitParser { onRead: data => bridge.handleFallback(data) }
-        onExited: (code, status) => { bridge.resetFallback(); if (code !== 0) fallbackRetry.restart() }
+        stderr: SplitParser {
+            onRead: data => {
+                // Only fixed reason codes are public diagnostics; never forward
+                // arbitrary exception data or an application-provided payload.
+                if (/^mios-osk-focus: (invalid-user|session-bus-unavailable|accessibility-bus-unavailable|registration-failed|bus-closed|internal-error)$/.test(data)
+                        && data !== bridge.fallbackLastError) {
+                    bridge.fallbackLastError = data
+                    console.warn(data)
+                }
+            }
+        }
+        onExited: (code, status) => bridge.fallbackExited()
     }
     Timer {
         id: fallbackRetry
         interval: 3000
-        onTriggered: if (bridge.serving && bridge.local && bridge.physicalKeyboard === false && !fallbackProc.running)
-                         fallbackProc.running = true
+        onTriggered: bridge.syncFallback()
     }
     onTargetAddressChanged: if (fallbackAddress !== targetAddress) resetFallback()
     onLocalChanged: if (!local) resetFallback()

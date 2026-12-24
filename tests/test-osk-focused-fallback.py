@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """No actual input or private app data; focused metadata contract and stale guards."""
 import importlib.util
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location("focus",ROOT/"usr/libexec/mios/mios-osk-focus.py")
@@ -89,17 +91,31 @@ class FocusTests(unittest.TestCase):
         self.model.front=lambda:next(calls,None);self.event();self.assertFalse(self.events)
 
 class ProtocolTests(unittest.TestCase):
+    def private_proof(self,fixture,*args):
+        helper=ROOT/"usr/libexec/mios/mios-osk-focus.py"
+        with tempfile.TemporaryDirectory(prefix="osk-private-bus-") as runtime:
+            env=dict(os.environ,XDG_RUNTIME_DIR=runtime,GSETTINGS_BACKEND="memory",
+                     ATSPI_DBUS_IMPLEMENTATION="dbus-daemon")
+            for key in ("DISPLAY","WAYLAND_DISPLAY","HYPRLAND_INSTANCE_SIGNATURE",
+                        "DBUS_SESSION_BUS_ADDRESS","DBUS_STARTER_ADDRESS","DBUS_STARTER_BUS_TYPE",
+                        "AT_SPI_BUS_ADDRESS"):
+                env.pop(key,None)
+            result=subprocess.run(["dbus-run-session","--",sys.executable,str(fixture),str(helper),*args],
+                                  env=env,capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn("protocol proof PASS",result.stdout)
+
     @unittest.skipUnless(shutil.which("dbus-run-session") and importlib.util.find_spec("gi"),
                          "private Gio/DBus fixture dependencies missing")
     def test_private_bus_protocol(self):
         fixture=ROOT/"tests/fixtures/osk-focused-fallback/dbus_proof.py"
-        helper=ROOT/"usr/libexec/mios/mios-osk-focus.py"
         for mode in ("event","bootstrap"):
-            with self.subTest(mode=mode):
-                result=subprocess.run(["dbus-run-session","--",sys.executable,str(fixture),str(helper),mode],
-                                      capture_output=True,text=True,timeout=15)
-                self.assertEqual(result.returncode,0,result.stderr)
-                self.assertIn("protocol proof PASS",result.stdout)
+            with self.subTest(mode=mode):self.private_proof(fixture,mode)
+
+    @unittest.skipUnless(shutil.which("dbus-run-session") and shutil.which("dbus-daemon") and importlib.util.find_spec("gi"),
+                         "private Gio/DBus fixture dependencies missing")
+    def test_private_bus_disconnect_and_recovery(self):
+        self.private_proof(ROOT/"tests/fixtures/osk-focused-fallback/dbus_disconnect_proof.py")
 
 class SourceTests(unittest.TestCase):
     def test_scope_and_privacy(self):
@@ -124,6 +140,16 @@ class SourceTests(unittest.TestCase):
         self.assertNotIn('window = \\"activewindow\\"',v)
         self.assertIn("fallbackLease",b)
         self.assertIn("oskManualTarget !== targetAddress",c)
+    def test_fallback_retry_keeps_hardware_policy_and_bounded_delay(self):
+        b=(ROOT/"usr/share/mios/quickshell/OskBridge.qml").read_text()
+        self.assertIn("fallbackEligible: bridge.serving && bridge.local && bridge.physicalKeyboard === false",b)
+        self.assertIn("onFallbackEligibleChanged: syncFallback()",b)
+        self.assertIn("if (!fallbackEligible) return",b)
+        self.assertIn("fallbackProc.running = false",b)
+        self.assertIn("fallbackRetry.stop()",b)
+        self.assertIn("Math.min(30000, fallbackRetryDelay * 2)",b)
+        self.assertIn("onTriggered: bridge.syncFallback()",b)
+        self.assertNotIn("if (code !== 0) fallbackRetry.restart()",b)
     def test_manual_routing_gate(self):
         r=(ROOT/"tools/native/mios-inputd/src/osk.rs").read_text()
         self.assertIn("self.visible && self.local && ((self.im.available && self.im.active) || self.navigation)",r)

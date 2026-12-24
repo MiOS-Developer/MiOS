@@ -8,6 +8,8 @@ import os
 import pathlib
 import re
 import socket
+import signal
+import sys
 import time
 
 ADDRESS = re.compile(r"0x[0-9a-fA-F]+\Z")
@@ -167,18 +169,32 @@ class Focus:
             else: self.emit(*result,self.generation)  # heartbeat: shell expires stale fallback evidence
         return True
 
+def failure(reason):
+    # Fixed diagnostics only; never include bus paths, application metadata or exception text.
+    print("mios-osk-focus: "+reason,file=sys.stderr,flush=True)
+    return 1
+
 def main():
-    if os.geteuid()==0: return 1
+    if os.geteuid()==0: return failure("invalid-user")
     import gi
     from gi.repository import Gio,GLib
     flags=Gio.DBusCallFlags.NONE
     def call(conn,dest,path,iface,method,params=None,typ=None):
         return conn.call_sync(dest,path,iface,method,params,GLib.VariantType.new(typ) if typ else None,
                               flags,180,None)
-    session=Gio.bus_get_sync(Gio.BusType.SESSION,None)
-    address=call(session,"org.a11y.Bus","/org/a11y/bus","org.a11y.Bus","GetAddress",typ="(s)").get_child_value(0).get_string()
-    bus=Gio.DBusConnection.new_for_address_sync(address,
-        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT|Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,None,None)
+    try:
+        session=Gio.bus_get_sync(Gio.BusType.SESSION,None)
+        address=call(session,"org.a11y.Bus","/org/a11y/bus","org.a11y.Bus","GetAddress",typ="(s)").get_child_value(0).get_string()
+    except Exception:
+        return failure("session-bus-unavailable")
+    try:
+        bus=Gio.DBusConnection.new_for_address_sync(address,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT|Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,None,None)
+        # A disconnected accessibility bus is recoverable; do not let GLib exit
+        # without clearing admitted focus and producing a retryable reason.
+        bus.set_exit_on_close(False)
+    except Exception:
+        return failure("accessibility-bus-unavailable")
     def owner(sender):
         uid=call(bus,"org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus","GetConnectionUnixUser",GLib.Variant("(s)",(sender,)), "(u)").get_child_value(0).get_uint32()
         if uid!=os.getuid():raise ValueError("wrong uid")
@@ -216,9 +232,25 @@ def main():
         except (TypeError,ValueError): pass
     bus.signal_subscribe(None,"org.a11y.atspi.Event.Object","StateChanged",None,None,
                          Gio.DBusSignalFlags.NONE,on_event)
-    call(bus,"org.a11y.atspi.Registry","/org/a11y/atspi/registry","org.a11y.atspi.Registry","RegisterEvent",
-         GLib.Variant("(sass)",("object:state-changed:focused",[],"")))
-    bus.connect("closed",lambda *_:loop.quit())
+    try:
+        call(bus,"org.a11y.atspi.Registry","/org/a11y/atspi/registry","org.a11y.atspi.Registry","RegisterEvent",
+             GLib.Variant("(sass)",("object:state-changed:focused",[],"")))
+    except Exception:
+        return failure("registration-failed")
+    stopped=[None]
+    def stop(reason):
+        if stopped[0] is None:
+            stopped[0]=reason
+            f.clear()
+            loop.quit()
+        return False
+    bus.connect("closed",lambda *_:stop("bus-closed"))
+    # Quickshell deliberately stops the helper on keyboard attachment or loss
+    # of the local session. An intentional teardown is not a bus failure.
+    for sig in (signal.SIGTERM,signal.SIGINT):
+        signal.signal(sig,lambda *_:GLib.idle_add(stop,"requested"))
+    if bus.is_closed():
+        return failure("bus-closed")
     GLib.timeout_add(300,f.tick)
     emit(*NO_TARGET,0)
     # The bridge may start after hardware keyboard removal while a field is already
@@ -227,7 +259,7 @@ def main():
     GLib.idle_add(lambda:f.bootstrap(applications,matches))
     GLib.timeout_add(750,lambda:f.bootstrap(applications,matches))
     loop.run()
-    return 0
+    return 0 if stopped[0]=="requested" else failure("bus-closed")
 if __name__=="__main__":
     try: raise SystemExit(main())
-    except Exception: raise SystemExit(1)
+    except Exception: raise SystemExit(failure("internal-error"))
