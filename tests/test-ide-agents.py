@@ -31,7 +31,6 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 SSOT = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
 BASELINE = os.path.join(ROOT, "usr", "share", "mios", "reference", "env-baseline.txt")
 HOOK = os.path.join(ROOT, "usr", "libexec", "mios", "mios-ide-agents")
-MCP = os.path.join(ROOT, "usr", "libexec", "mios", "mios-mcp-server")
 GEN = os.environ.get("MIOS_GEN", "/usr/bin/mios-gen")
 CREDENTIAL = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL")
 
@@ -148,8 +147,6 @@ class Contract(Harness):
         self.assertTrue(os.access(HOOK, os.X_OK))
         with open(HOOK, encoding="utf-8") as f:
             self.assertIn('ide-agents "$verb" --root / --runtime "$@"', f.read())
-        with open(MCP, encoding="utf-8") as f:
-            self.assertRegex(f.read(), r'"/usr/libexec/mios/mios-gen",\s*"ide-agents",\s*"update"')
 
 
 @unittest.skipUnless(os.access(GEN, os.X_OK), f"{GEN} not available")
@@ -388,14 +385,6 @@ class NativeHeads(unittest.TestCase):
         self.assertEqual(len(catalog), len(set(catalog)))
         self.assertIn("grok", catalog)
         self.assertIn("cursor-agent", catalog)
-        with open(MCP, encoding="utf-8") as fh:
-            mcp = fh.read()
-        self.assertIn('for row in data["agent_cli"]["tools"]', mcp)
-        self.assertIn("_stage_writable_grok_runtime", mcp)
-        self.assertIn('if name == "grok":', mcp)
-        self.assertIn('"cursor-agent": {', mcp)
-        self.assertIn('"grok": {', mcp)
-        self.assertNotIn("for name in (\"hermes\", \"vibe\"", mcp)
         heads = data["mcp"]["tmux"]["workspace"]["head"]["prompt_args"]
         self.assertEqual(heads["grok"], ["{prompt}"])
         self.assertEqual(heads["cursor-agent"], ["{prompt}"])

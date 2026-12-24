@@ -77,10 +77,8 @@ class TestTier4Scenarios(E2ETestCase):
 
     def test_t4_scen_03_xbox_vm_spec_servicing_conformance(self):
         """T4-SCEN-03: Xbox spec rendering and offline conformance check."""
-        render_spec_script = "/usr/libexec/mios/win/xbox/render_spec.py"
-        self.assert_true(os.path.exists(render_spec_script), f"Missing {render_spec_script}")
-
-        code, stdout, stderr = self.run_cmd(["python3", render_spec_script, "--check"])
+        tool = ["env", f"MIOS_ROOT={REPO_ROOT}", os.path.join(REPO_ROOT, "tools/lib/native.sh"), "mios-install", "run"]
+        code, stdout, stderr = self.run_cmd(tool + ["render_spec.py", "--check"])
         self.assert_equal(code, 0, f"render_spec.py --check failed: {stderr}")
 
     def test_t4_scen_04_remote_mobile_connect_resize_disconnect(self):
@@ -104,9 +102,6 @@ class TestTier4Scenarios(E2ETestCase):
 
     def test_t4_scen_05_vm_domain_deployment_probe(self):
         """T4-SCEN-05: VM domain XML inspection for RTX 4090 passthrough and Looking Glass."""
-        setup_script = "/usr/libexec/mios/vfio/setup-looking-glass.py"
-        self.assert_true(os.path.exists(setup_script), f"Missing {setup_script}")
-
         # Must configure looking glass IVSHMEM
         tool = [os.path.join(REPO_ROOT, "tools/lib/miosd.sh"), "setup-looking-glass.py"]
         code, xml, stderr = self.run_cmd(tool + ["--generate"])

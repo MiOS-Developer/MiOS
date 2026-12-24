@@ -1360,6 +1360,7 @@ mod tests {
                 "err" => Err(with_data(-32050, "custom", obj! { "k" => 1 })),
                 "sleep" => {
                     let seconds = args.get("s").and_then(Json::number).unwrap_or(1.0);
+                    eprintln!("sleep began");
                     std::thread::sleep(Duration::from_secs_f64(seconds));
                     Ok(said("slept", false))
                 }
@@ -1459,6 +1460,12 @@ mod tests {
                 format!(r#"{{"jsonrpc":"2.0","id":5,"method":"{method}","params":{params}}}"#);
             self.ask(&line, &format!(r#"{{"jsonrpc":"2.0","id":5,{expected}}}"#));
         }
+        #[track_caller]
+        fn calls(&mut self, rows: &[(&str, &str, &str)]) {
+            for (method, params, expected) in rows {
+                self.call(method, params, expected);
+            }
+        }
     }
     const HELLO: &str = r#"{"protocolVersion":"2025-06-18","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}"#;
     const WELCOME: &str = r#""result":{"capabilities":{"resources":{"listChanged":false,"subscribe":false},"tools":{"listChanged":false}},"protocolVersion":"2025-06-18","serverInfo":{"name":"mios-mcp-server","version":"0.1.0"}}"#;
@@ -1469,96 +1476,70 @@ mod tests {
     }
 
     #[test]
-    fn the_handshake_era_answers_like_the_python_server() {
+    fn requests_are_answered_like_the_python_server() {
         let mut c = client(TOOLS);
-        c.call("tools/list", "{}", r#""error":{"code":-32602,"data":"","message":"Received request before initialization was complete"}"#);
-        c.call("ping", "null", r#""result":{}"#);
-        c.call("initialize", r#"{"protocolVersion":"x"}"#, BAD_PARAMS);
-        c.call("initialize", HELLO, WELCOME);
-        c.call("tools/list", r#"{"cursor":"z"}"#, r#""result":{"tools":[{"annotations":{"readOnlyHint":true},"description":"é","execution":{"taskSupport":"optional"},"inputSchema":{"properties":{"x":{"type":"string"}},"required":["x"],"type":"object"},"name":"echo"},{"icons":[{"src":"s"}],"inputSchema":{"type":"object"},"name":"gate","outputSchema":{"properties":{"a":{"default":null}},"type":"object"}}]}"#);
-        c.call("tools/list", r#"{"cursor":3}"#, BAD_PARAMS);
-        c.call(
-            "tools/call",
-            r#"{"name":"echo","arguments":[1]}"#,
-            BAD_PARAMS,
-        );
-        c.call("tools/call", r#"{"name":"echo","arguments":null}"#, r#""result":{"content":[{"text":"{}","type":"text"}],"isError":false,"structuredContent":{}}"#);
-        c.call(
-            "tools/call",
-            r#"{"name":"err"}"#,
-            r#""error":{"code":-32050,"data":{"k":1},"message":"custom"}"#,
-        );
-        c.call(
-            "tools/call",
-            r#"{"name":"boom"}"#,
-            r#""error":{"code":-32603,"message":"Internal server error"}"#,
-        );
-        c.call("tools/call", r#"{"name":"blocks","arguments":{"c":[{"type":"text","text":"a","z":1},{"data":"d","mimeType":"m"},{"type":"resource","resource":{"uri":"u","blob":"t"}}],"sc":{"a":null}}}"#, r#""result":{"_meta":{"m":1},"content":[{"text":"a","type":"text"},{"data":"d","mimeType":"m","type":"image"},{"resource":{"blob":"t","uri":"u"},"type":"resource"}],"isError":false,"structuredContent":{"a":null}}"#);
-        c.call(
-            "tools/call",
-            r#"{"name":"blocks","arguments":{"c":[{"type":"zz"}]}}"#,
-            BAD_PARAMS,
-        );
-        c.call(
-            "tools/call",
-            r#"{"name":"blocks","arguments":{"c":[],"sc":[1]}}"#,
-            r#""error":{"code":-32603,"message":"Handler returned an invalid result"}"#,
-        );
-        c.call(
-            "resources/list",
-            "{}",
-            r#""result":{"resources":[{"name":"a","size":3,"uri":"mios://a"}]}"#,
-        );
-        c.call(
-            "resources/read",
-            r#"{"uri":"none"}"#,
-            r#""error":{"code":-32602,"message":"unknown resource"}"#,
-        );
-        c.call("prompts/get", "{}", BAD_PARAMS);
-        for (method, params) in [
-            ("prompts/get", r#"{"name":"x"}"#),
-            ("server/discover", "{}"),
-            ("foo/bar", "{}"),
-        ] {
-            c.call(method, params, &missing(method));
-        }
-        c.call("tools/list", r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}"#, r#""error":{"code":-32600,"message":"this connection serves the handshake protocol era; requests carrying the 2026-07-28 envelope are not accepted on it"}"#);
-        // An unknown version gets the newest of its era.
-        c.call(
-            "initialize",
-            &HELLO.replace("2025-06-18", "2099-01-01"),
-            &WELCOME.replace("2025-06-18", "2025-11-25"),
-        );
-    }
+        c.calls(&[
+            ("tools/list", "{}", r#""error":{"code":-32602,"data":"","message":"Received request before initialization was complete"}"#),
+            ("ping", "null", r#""result":{}"#),
+            ("initialize", r#"{"protocolVersion":"x"}"#, BAD_PARAMS),
+            ("initialize", HELLO, WELCOME),
+            ("tools/list", r#"{"cursor":"z"}"#, r#""result":{"tools":[{"annotations":{"readOnlyHint":true},"description":"é","execution":{"taskSupport":"optional"},"inputSchema":{"properties":{"x":{"type":"string"}},"required":["x"],"type":"object"},"name":"echo"},{"icons":[{"src":"s"}],"inputSchema":{"type":"object"},"name":"gate","outputSchema":{"properties":{"a":{"default":null}},"type":"object"}}]}"#),
+            ("tools/list", r#"{"cursor":3}"#, BAD_PARAMS),
+            ("tools/call", r#"{"name":"echo","arguments":[1]}"#, BAD_PARAMS),
+            ("tools/call", r#"{"name":"echo","arguments":null}"#, r#""result":{"content":[{"text":"{}","type":"text"}],"isError":false,"structuredContent":{}}"#),
+            ("tools/call", r#"{"name":"err"}"#, r#""error":{"code":-32050,"data":{"k":1},"message":"custom"}"#),
+            ("tools/call", r#"{"name":"boom"}"#, r#""error":{"code":-32603,"message":"Internal server error"}"#),
+            ("tools/call", r#"{"name":"blocks","arguments":{"c":[{"type":"text","text":"a","z":1},{"data":"d","mimeType":"m"},{"type":"resource","resource":{"uri":"u","blob":"t"}}],"sc":{"a":null}}}"#, r#""result":{"_meta":{"m":1},"content":[{"text":"a","type":"text"},{"data":"d","mimeType":"m","type":"image"},{"resource":{"blob":"t","uri":"u"},"type":"resource"}],"isError":false,"structuredContent":{"a":null}}"#),
+            ("tools/call", r#"{"name":"blocks","arguments":{"c":[{"type":"zz"}]}}"#, BAD_PARAMS),
+            ("tools/call", r#"{"name":"blocks","arguments":{"c":[],"sc":[1]}}"#, r#""error":{"code":-32603,"message":"Handler returned an invalid result"}"#),
+            ("resources/list", "{}", r#""result":{"resources":[{"name":"a","size":3,"uri":"mios://a"}]}"#),
+            ("resources/read", r#"{"uri":"none"}"#, r#""error":{"code":-32602,"message":"unknown resource"}"#),
+            ("prompts/get", "{}", BAD_PARAMS),
+            ("prompts/get", r#"{"name":"x"}"#, &missing("prompts/get")),
+            ("server/discover", "{}", &missing("server/discover")),
+            ("foo/bar", "{}", &missing("foo/bar")),
+            ("tools/list", r#"{"_meta":{"progressToken":null}}"#, BAD_PARAMS),
+            ("tools/call", r#"{"name":"echo","task":{"ttl":1.5}}"#, BAD_PARAMS),
+            ("tools/call", r#"{"name":"echo","inputResponses":{"a":1}}"#, BAD_PARAMS),
+            ("prompts/get", r#"{"name":"x","arguments":{"a":1}}"#, BAD_PARAMS),
+            ("completion/complete", r#"{"ref":{},"argument":{}}"#, BAD_PARAMS),
+            ("tools/call", r#"{"name":"blocks","arguments":{"c":[{"type":"text","text":"a","annotations":{"audience":["x"]}}]}}"#, BAD_PARAMS),
+            ("ping", r#"{"_meta":{"progressToken":1.0}}"#, r#""result":{}"#),
+            ("tools/call", r#"{"name":"blocks","task":{"ttl":"1"},"arguments":{"c":[{"type":"text","text":"a","annotations":{"priority":1,"audience":["user"]}}],"sc":{"a":NaN,"b":[-1e999],"c":"NaN"}}}"#, r#""result":{"_meta":{"m":1},"content":[{"annotations":{"audience":["user"],"priority":1.0},"text":"a","type":"text"}],"isError":false,"structuredContent":{"a":null,"b":[null],"c":"NaN"}}"#),
+            ("tools/list", r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}"#, r#""error":{"code":-32600,"message":"this connection serves the handshake protocol era; requests carrying the 2026-07-28 envelope are not accepted on it"}"#),
+            // An unknown version gets the newest of its era.
+            ("initialize", &HELLO.replace("2025-06-18", "2099-01-01"), &WELCOME.replace("2025-06-18", "2025-11-25")),
+        ]);
+        // Text that only looks like a number stays text, and a carriage return ends a line.
+        c.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        assert_eq!(c.hear(), r#"{"id": 2, "jsonrpc": "2.0", "result": {}}"#);
 
-    #[test]
-    fn a_first_request_with_an_envelope_opens_the_modern_era() {
-        let mut c = client(TOOLS);
+        // A first request with an envelope opens the modern era.
         let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{}}}"#;
         let alone = format!("{{{meta}}}");
         let server = r#""_meta":{"io.modelcontextprotocol/serverInfo":{"name":"mios-mcp-server","version":"0.1.0"}},"resultType":"complete""#;
         let cached = format!(r#"{server},"cacheScope":"private","ttlMs":0"#);
-        c.call("server/discover", &alone, &format!(r#""result":{{{cached},"capabilities":{{"resources":{{"listChanged":false,"subscribe":false}},"tools":{{"listChanged":false}}}},"supportedVersions":["2026-07-28"]}}"#));
-        c.call("tools/list", &alone, &format!(r#""result":{{{cached},"tools":[{{"annotations":{{"readOnlyHint":true}},"description":"é","inputSchema":{{"properties":{{"x":{{"type":"string"}}}},"required":["x"],"type":"object"}},"name":"echo"}},{{"icons":[{{"src":"s"}}],"inputSchema":{{"type":"object"}},"name":"gate","outputSchema":{{"properties":{{"a":{{"default":null}}}},"type":"object"}}}}]}}"#));
-        c.call("resources/read", &format!(r#"{{"uri":"u",{meta}}}"#), &format!(r#""result":{{{cached},"contents":[{{"mimeType":"text/plain","text":"t","uri":"u"}}]}}"#));
-        // The capability is declared, but this era lets no server ask.
-        c.call("tools/call", &format!(r#"{{"name":"gate",{meta}}}"#), &format!(r#""result":{{{server},"content":[{{"text":"ran","type":"text"}}],"isError":false}}"#));
-        c.call("ping", &alone, &missing("ping"));
-        c.call("prompts/list", &alone, &missing("prompts/list"));
-        c.call("tools/list", "{}", r#""error":{"code":-32602,"message":"params._meta must be an object carrying the required 'io.modelcontextprotocol/protocolVersion' and 'io.modelcontextprotocol/clientCapabilities' envelope keys"}"#);
-        c.call("tools/list", r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}"#, r#""error":{"code":-32602,"message":"params._meta is missing the required envelope key(s): io.modelcontextprotocol/clientCapabilities"}"#);
-        c.call("tools/list", &alone.replace("2026-07-28", "2027-01-01"), r#""error":{"code":-32022,"data":{"requested":"2027-01-01","supported":["2026-07-28"]},"message":"Unsupported protocol version"}"#);
-        c.call("tools/list", &alone.replace("{}", "3"), BAD_PARAMS);
-        // This version's roots are free, and it has no tasks.
         let declare = |given: &str| alone.replace(r#"{"elicitation":{}}"#, given);
         let free = declare(r#"{"roots":{"listChanged":"q"},"tasks":3}"#);
-        c.call("prompts/list", &free, &missing("prompts/list"));
-        c.call("prompts/list", &declare(r#"{"sampling":3}"#), BAD_PARAMS);
-        c.call("initialize", HELLO, r#""error":{"code":-32022,"data":{"requested":"2025-06-18","supported":["2026-07-28"]},"message":"connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted"}"#);
-    }
+        client(TOOLS).calls(&[
+            ("server/discover", &alone, &format!(r#""result":{{{cached},"capabilities":{{"resources":{{"listChanged":false,"subscribe":false}},"tools":{{"listChanged":false}}}},"supportedVersions":["2026-07-28"]}}"#)),
+            ("tools/list", &alone, &format!(r#""result":{{{cached},"tools":[{{"annotations":{{"readOnlyHint":true}},"description":"é","inputSchema":{{"properties":{{"x":{{"type":"string"}}}},"required":["x"],"type":"object"}},"name":"echo"}},{{"icons":[{{"src":"s"}}],"inputSchema":{{"type":"object"}},"name":"gate","outputSchema":{{"properties":{{"a":{{"default":null}}}},"type":"object"}}}}]}}"#)),
+            ("resources/read", &format!(r#"{{"uri":"u",{meta}}}"#), &format!(r#""result":{{{cached},"contents":[{{"mimeType":"text/plain","text":"t","uri":"u"}}]}}"#)),
+            // The capability is declared, but this era lets no server ask.
+            ("tools/call", &format!(r#"{{"name":"gate",{meta}}}"#), &format!(r#""result":{{{server},"content":[{{"text":"ran","type":"text"}}],"isError":false}}"#)),
+            ("ping", &alone, &missing("ping")),
+            ("prompts/list", &alone, &missing("prompts/list")),
+            ("tools/list", "{}", r#""error":{"code":-32602,"message":"params._meta must be an object carrying the required 'io.modelcontextprotocol/protocolVersion' and 'io.modelcontextprotocol/clientCapabilities' envelope keys"}"#),
+            ("tools/list", r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}"#, r#""error":{"code":-32602,"message":"params._meta is missing the required envelope key(s): io.modelcontextprotocol/clientCapabilities"}"#),
+            ("tools/list", &alone.replace("2026-07-28", "2027-01-01"), r#""error":{"code":-32022,"data":{"requested":"2027-01-01","supported":["2026-07-28"]},"message":"Unsupported protocol version"}"#),
+            ("tools/list", &alone.replace("{}", "3"), BAD_PARAMS),
+            // This version's roots are free, and it has no tasks.
+            ("prompts/list", &free, &missing("prompts/list")),
+            ("prompts/list", &declare(r#"{"sampling":3}"#), BAD_PARAMS),
+            ("initialize", HELLO, r#""error":{"code":-32022,"data":{"requested":"2025-06-18","supported":["2026-07-28"]},"message":"connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted"}"#),
+        ]);
 
-    #[test]
-    fn only_a_malformed_request_is_answered() {
+        // Only a malformed request is answered.
         let mut c = client(TOOLS);
         let deep = format!(
             r#"{{"jsonrpc":"2.0","id":13,"method":"ping","params":{{"a":{}{}}}}}"#,
@@ -1576,43 +1557,80 @@ mod tests {
         ] {
             c.say(silent);
         }
+        let invalid = r#"{"code":-32600,"message":"Invalid request"}"#;
+        let parse = r#"{"code":-32700,"message":"Parse error"}"#;
         for (line, id, error) in [
-            (
-                r#"{"id":1,"method":"ping"}"#,
-                "1",
-                r#"{"code":-32600,"message":"Invalid request"}"#,
-            ),
+            (r#"{"id":1,"method":"ping"}"#, "1", invalid),
             (
                 r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
                 "null",
-                r#"{"code":-32600,"message":"Invalid request"}"#,
+                invalid,
             ),
             (
                 r#"{"jsonrpc":"2.0","id":4,"method":"ping","params":[1]}"#,
                 "4",
-                r#"{"code":-32600,"message":"Invalid request"}"#,
+                invalid,
             ),
             (
                 r#"{"jsonrpc":"2.0","id":9,"method":"ping","params":{"a":"\ud83d\ude00\ud800"}}"#,
                 "9",
-                r#"{"code":-32700,"message":"Parse error"}"#,
+                parse,
             ),
             (
                 r#"{"jsonrpc":"2.0","id":"\ud800","method":"ping"}"#,
                 "null",
-                r#"{"code":-32700,"message":"Parse error"}"#,
+                parse,
             ),
-            (&deep, "13", r#"{"code":-32700,"message":"Parse error"}"#),
+            (&deep, "13", parse),
         ] {
-            c.ask(
-                line,
-                &format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{error}}}"#),
-            );
+            let expected = format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{error}}}"#);
+            c.ask(line, &expected);
+        }
+
+        let mut c = client(r#"[{"name":1}]"#);
+        c.say(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        c.call("tools/list", "{}", BAD_PARAMS);
+
+        // An HTTP exchange uses the same answers.
+        let sample = Sample(TOOLS);
+        let request = |params: &str| {
+            let line =
+                format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{params}}}"#);
+            match decode(&line) {
+                Ok(Message::Request(request)) => request,
+                _ => unreachable!(),
+            }
+        };
+        let session = Session::new(Era::Stateless, Box::new(|_| {}));
+        let answer = session.answer(&sample, &request("{}"), Some(HttpInfo::default()));
+        assert!(answer.unwrap().at("result.tools").is_some());
+        assert!(session.close().is_empty());
+        assert!(session.answer(&sample, &request("{}"), None).is_none());
+        // The headers are compared before the version is judged.
+        let bad = request(r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"9","io.modelcontextprotocol/clientCapabilities":3}}"#).params;
+        let differs = envelope(&bad, |_| Err(rpc_error(-32020, "header")));
+        assert_eq!(differs.unwrap_err().code, -32020);
+        assert_eq!(
+            envelope(&bad, |_| Ok(())).unwrap_err().code,
+            UNSUPPORTED_VERSION
+        );
+        assert!(!valid_envelope(&bad));
+    }
+
+    /// The server as a program of its own: `MIOS_PROTO_CHILD=1 TESTS serve_child --ignored --nocapture`.
+    #[test]
+    #[ignore = "a child process of a_live_connection_asks_cancels_and_ends"]
+    fn serve_child() {
+        if std::env::var_os("MIOS_PROTO_CHILD").is_some() {
+            serve_stdio(Arc::new(Sample(TOOLS))).unwrap();
+            println!("stray");
+            let inherited = support::run(&["cat"], None, None).unwrap();
+            std::process::exit(if inherited.stdout.is_empty() { 0 } else { 9 });
         }
     }
 
     #[test]
-    fn the_client_is_asked_and_may_cancel() {
+    fn a_live_connection_asks_cancels_and_ends() {
         let mut c = client(TOOLS);
         c.call("initialize", HELLO, WELCOME);
         let gate = |id: i64| {
@@ -1665,10 +1683,8 @@ mod tests {
             r#"{"error": {"code": -32000, "message": "Connection closed"}, "id": 9, "jsonrpc": "2.0"}"#
         );
         assert!(lock(&c.server.session.state).running.is_empty());
-    }
 
-    #[test]
-    fn a_slow_call_holds_up_nobody_and_a_bad_catalog_is_refused() {
+        // A slow call holds up nobody, and a bad catalog is refused.
         let mut c = client(r#"[{"name":"a","inputSchema":{}}]"#);
         c.call("initialize", HELLO, WELCOME);
         c.say(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sleep","arguments":{"s":0.5}}}"#);
@@ -1678,40 +1694,8 @@ mod tests {
             r#""error":{"code":-32603,"message":"Handler returned an invalid result"}"#,
         );
         assert!(c.hear().contains("slept"));
-        let mut c = client(r#"[{"name":1}]"#);
-        c.say(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        c.call("tools/list", "{}", BAD_PARAMS);
-    }
 
-    #[test]
-    fn an_http_exchange_uses_the_same_answers() {
-        let sample = Sample(TOOLS);
-        let request = |params: &str| {
-            let line =
-                format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{params}}}"#);
-            match decode(&line) {
-                Ok(Message::Request(request)) => request,
-                _ => unreachable!(),
-            }
-        };
-        let session = Session::new(Era::Stateless, Box::new(|_| {}));
-        let answer = session.answer(&sample, &request("{}"), Some(HttpInfo::default()));
-        assert!(answer.unwrap().at("result.tools").is_some());
-        assert!(session.close().is_empty());
-        assert!(session.answer(&sample, &request("{}"), None).is_none());
-        // The headers are compared before the version is judged.
-        let bad = request(r#"{"_meta":{"io.modelcontextprotocol/protocolVersion":"9","io.modelcontextprotocol/clientCapabilities":3}}"#).params;
-        let differs = envelope(&bad, |_| Err(rpc_error(-32020, "header")));
-        assert_eq!(differs.unwrap_err().code, -32020);
-        assert_eq!(
-            envelope(&bad, |_| Ok(())).unwrap_err().code,
-            UNSUPPORTED_VERSION
-        );
-        assert!(!valid_envelope(&bad));
-    }
-
-    #[test]
-    fn a_client_may_write_much_before_it_reads() {
+        // A client may write much before it reads.
         let mut c = client(TOOLS);
         for _ in 0..20_000 {
             c.say(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#);
@@ -1719,38 +1703,8 @@ mod tests {
         for _ in 0..20_000 {
             assert_eq!(c.hear(), r#"{"id": 5, "jsonrpc": "2.0", "result": {}}"#);
         }
-    }
 
-    #[test]
-    fn numbers_and_flags_are_read_as_the_python_server_reads_them() {
-        let mut c = client(TOOLS);
-        c.call("initialize", HELLO, WELCOME);
-        for (method, params) in [
-            ("tools/list", r#"{"_meta":{"progressToken":null}}"#),
-            ("tools/call", r#"{"name":"echo","task":{"ttl":1.5}}"#),
-            ("tools/call", r#"{"name":"echo","inputResponses":{"a":1}}"#),
-            ("prompts/get", r#"{"name":"x","arguments":{"a":1}}"#),
-            ("completion/complete", r#"{"ref":{},"argument":{}}"#),
-            (
-                "tools/call",
-                r#"{"name":"blocks","arguments":{"c":[{"type":"text","text":"a","annotations":{"audience":["x"]}}]}}"#,
-            ),
-        ] {
-            c.call(method, params, BAD_PARAMS);
-        }
-        c.call(
-            "ping",
-            r#"{"_meta":{"progressToken":1.0}}"#,
-            r#""result":{}"#,
-        );
-        c.call("tools/call", r#"{"name":"blocks","task":{"ttl":"1"},"arguments":{"c":[{"type":"text","text":"a","annotations":{"priority":1,"audience":["user"]}}],"sc":{"a":NaN,"b":[-1e999],"c":"NaN"}}}"#, r#""result":{"_meta":{"m":1},"content":[{"annotations":{"audience":["user"],"priority":1.0},"text":"a","type":"text"}],"isError":false,"structuredContent":{"a":null,"b":[null],"c":"NaN"}}"#);
-        // Text that only looks like a number stays text, and a carriage return ends a line.
-        c.ask("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
-        assert_eq!(c.hear(), r#"{"id": 2, "jsonrpc": "2.0", "result": {}}"#);
-    }
-
-    #[test]
-    fn a_cancelled_call_asks_nobody() {
+        // A cancelled call asks nobody.
         let asked = Arc::new(Mutex::new(0));
         let count = asked.clone();
         let session = Session::new(Era::Handshake, Box::new(move |_| *lock(&count) += 1));
@@ -1762,38 +1716,33 @@ mod tests {
             .elicit(&AtomicBool::new(false), "m", &obj! {})
             .is_err());
         assert_eq!(*lock(&asked), 0);
-    }
 
-    /// The server as a program of its own: `MIOS_PROTO_CHILD=1 TESTS serve_child --nocapture`.
-    #[test]
-    fn serve_child() {
-        if std::env::var_os("MIOS_PROTO_CHILD").is_some() {
-            serve_stdio(Arc::new(Sample(TOOLS))).unwrap();
-            println!("stray");
-            let inherited = support::run(&["cat"], None, None).unwrap();
-            std::process::exit(if inherited.stdout.is_empty() { 0 } else { 9 });
-        }
-    }
-    #[test]
-    fn sigterm_ends_a_server_whose_client_holds_stdin_open() {
+        // SIGTERM ends a server whose client holds stdin open.
         use std::process::{Command, Stdio as Pipe};
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["front::proto::tests::serve_child", "--exact", "--nocapture"])
+            .args([
+                "front::proto::tests::serve_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
             .env("MIOS_PROTO_CHILD", "1")
             .stdin(Pipe::piped())
             .stdout(Pipe::piped())
-            .stderr(Pipe::null())
+            .stderr(Pipe::piped())
             .spawn()
             .unwrap();
         let mut to = child.stdin.take().unwrap();
         let mut from = BufReader::new(child.stdout.take().unwrap());
-        to.write_all(format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{HELLO}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"sleep\",\"arguments\":{{\"s\":2}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}}\n").as_bytes()).unwrap();
         let start = std::time::Instant::now();
+        to.write_all(format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{HELLO}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"sleep\",\"arguments\":{{\"s\":2}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}}\n").as_bytes()).unwrap();
         let mut line = String::new();
         while !line.contains("\"id\":3") {
             line.clear();
             assert!(from.read_line(&mut line).unwrap() > 0);
         }
+        let mut begun = BufReader::new(child.stderr.take().unwrap()).lines();
+        assert!(begun.any(|line| line.unwrap().contains("sleep began")));
         let killed = support::run(&["kill", &child.id().to_string()], None, None).unwrap();
         assert_eq!(killed.code, 0);
         let mut rest = String::new();

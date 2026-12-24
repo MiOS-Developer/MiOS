@@ -536,6 +536,7 @@ pub fn portal_home_record(merged: &Value, tree_root: &Path) -> Outcome<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xbox::{items::items_from_spec, testing};
 
     const SSOT: &str = r##"
 [colors]
@@ -611,6 +612,10 @@ portal_shell = true
             "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
         assert_eq!(publisher_id(microsoft), "8wekyb3d8bbwe");
         assert_eq!(package_family("A", "CN=MiOS"), "A_7z5ea2byeaa8p");
+        assert_ne!(publisher_id("CN=mios"), "7z5ea2byeaa8p");
+        assert_ne!(publisher_id(&format!("{microsoft} ")), "8wekyb3d8bbwe");
+        let many: String = (0..99).map(|n| publisher_id(&n.to_string())).collect();
+        assert!(!many.contains(['i', 'l', 'o', 'u']));
     }
 
     #[test]
@@ -627,12 +632,32 @@ portal_shell = true
         let other = [("xbox.home_app", "Contoso.App_8wekyb3d8bbwe!App".into())];
         let rec = portal_home_record(&ssot(&other), dir.path()).unwrap();
         let config = portal_home_config(&rec, &manifest, None, "").unwrap();
-        for key in ["set_home", "portal_shell", "xbox_autostart_off", "palette"] {
+        for key in [
+            "set_home",
+            "portal_shell",
+            "xbox_autostart_off",
+            "palette",
+            "start_on_startup",
+        ] {
             assert!(!config[key].truthy(), "{key}");
         }
+        // Without the Portal shell the home may start with Windows, and without the kiosk it keeps its frame.
+        let framed = [
+            ("portal_home.portal_shell", false.into()),
+            ("xbox.start_on_startup", true.into()),
+            ("portal_home.kiosk", false.into()),
+            ("portal_home.pack_dir", r"C:\Users\u\pack".into()),
+        ];
+        let framed = portal_home_record(&ssot(&framed), dir.path()).unwrap();
+        let framed = portal_home_config(&framed, &manifest, None, "").unwrap();
+        assert!(framed["start_on_startup"].truthy() && !framed["portal_shell"].truthy());
+        assert!(!framed["portal_args"].repr().contains("--kiosk"));
         let odd = Value::parse_json(&MANIFEST.replace("-profile", "-url")).unwrap();
         let error = portal_home_config(&rec, &odd, None, "").unwrap_err();
         assert!(error.why.contains("windows.arguments"));
+        let bare = dict! {"executable" => "firefox.exe"};
+        let error = portal_home_config(&rec, &bare, None, "").unwrap_err();
+        assert_eq!(error.key, full("portal_home.pack_dir"));
         assert!(portal_home_config(&dict! {"enable" => true}, &manifest, None, "").is_err());
     }
 
@@ -706,6 +731,17 @@ portal_shell = true
             ),
             ("xbox.home_app", "B_8wekyb3d8bbwe!A".into(), "xbox.home_app"),
             (
+                "xbox.home_app",
+                "MiOS.PortalHome_0000000000000!App".into(),
+                "xbox.home_app",
+            ),
+            (
+                "portal_home.publisher",
+                "CN=Someone Else".into(),
+                "xbox.home_app",
+            ),
+            ("portal_home.enable", false.into(), "xbox.home_app"),
+            (
                 "source.apps",
                 vec!["A_8wekyb3d8bbwe"].into(),
                 "store_hydrate.packages",
@@ -735,4 +771,90 @@ portal_shell = true
     }
 
     const GOLDEN: &str = r##"{"app_id": "App", "aumid": "MiOS.PortalHome_7z5ea2byeaa8p!App", "companions": [{"args": "-p", "aumid": "Pal.Dev_8wekyb3d8bbwe!App"}], "csc": "C:\\Windows\\csc.exe", "description": "home", "developer_mode": true, "display_name": "MiOS Portal", "family": "MiOS.PortalHome_7z5ea2byeaa8p", "home_dir": "C:\\Program Files\\MiOS\\PortalHome", "language": "en-US", "launcher_source": "C:\\Program Files\\MiOS\\PortalHome\\home.cs", "name": "MiOS.PortalHome", "palette": {"family": "Pal.Dev_8wekyb3d8bbwe", "hotkey": {"alt": false, "code": 32, "ctrl": false, "shift": false, "win": true}, "powertoys_module": "CmdPal", "stock_packages": ["Pal"]}, "portal_args": ["-app", "C:\\Program Files\\MiOS\\Portal\\browser\\application.ini", "-profile", "%APPDATA%\\MiOS Portal\\Profile", "--kiosk"], "portal_dir": "C:\\Program Files\\MiOS\\Portal", "portal_exe": "C:\\Program Files\\MiOS\\Portal\\firefox.exe", "portal_icon": "C:\\Program Files\\MiOS\\Portal\\browser\\main.ico", "portal_shell": true, "profile_dir": "%APPDATA%\\MiOS Portal\\Profile", "publisher": "CN=MiOS", "publisher_display_name": "MiOS", "publisher_id": "7z5ea2byeaa8p", "schema": "mios-portal-home/1", "set_home": true, "start_on_startup": false, "tile_color": "#42578A", "xbox_autostart_off": true}"##;
+
+    #[test]
+    fn the_settings_make_the_portal_the_home() {
+        let (merged, doc) = testing::live();
+        let (ph, x) = (&doc["portal_home"], &doc["spec"]);
+        for key in ["enable", "is_home", "portal_shell"] {
+            assert!(ph[key].truthy(), "{key}");
+        }
+        let (family, app) = (ph["family"].text(), ph["app_id"].text());
+        assert_eq!(ph["aumid"].text(), format!("{family}!{app}"));
+        assert_eq!(
+            family,
+            package_family(ph["name"].text(), ph["publisher"].text())
+        );
+        assert_eq!(x["xbox"]["home_app"], ph["aumid"]);
+        assert!(!x["xbox"]["start_on_startup"].truthy());
+        let profile = merged.at("desktop.portal.gecko.windows.profile_dir");
+        assert_eq!(Some(&ph["profile_dir"]), profile);
+        let rows = doc["registry"].rows().iter();
+        let rows = rows.filter(|row| row["owner"].text() == "xbox.home_app");
+        let rows: Vec<_> = rows.map(|row| &row["data"]).collect();
+        assert_eq!(rows, [&ph["aumid"]]);
+        let apps = x["source"]["apps"].rows();
+        for app in [
+            &HYDRATE_REQUIRES[..],
+            &["Microsoft.GamingApp_8wekyb3d8bbwe"],
+        ]
+        .concat()
+        {
+            assert!(apps.contains(&app.into()), "{app}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let pack = read_portal_pack(&testing::portal_pack(dir.path()), true).unwrap();
+        let config = portal_home_config(ph, &pack, None, "").unwrap();
+        assert_eq!(
+            config["portal_args"].rows().last().unwrap().text(),
+            "--kiosk"
+        );
+        assert_eq!(
+            config["companions"].repr(),
+            "[{'aumid': 'Microsoft.CommandPalette.Dev_8wekyb3d8bbwe!App', 'args': '--mios-primary'}]"
+        );
+        assert!(config["xbox_autostart_off"].truthy());
+        let key = "{'win': True, 'ctrl': False, 'alt': False, 'shift': False, 'code': 32}";
+        assert_eq!(config["palette"]["hotkey"].repr(), key);
+    }
+
+    #[test]
+    fn the_settings_render_with_another_home_and_never_without_what_they_rely_on() {
+        const XBOX: &str = "Microsoft.GamingApp_8wekyb3d8bbwe";
+        let home = || ("xbox.home_app", format!("{XBOX}!Microsoft.Xbox.App").into());
+        let none = || Value::List(vec![]);
+        let outcome = |merged: &Value| {
+            testing::render(merged, None).map_err(|e| e.downcast::<SpecError>().unwrap().key)
+        };
+        let render = |changes: &[(&str, Value)]| {
+            let mut merged = testing::live().0;
+            for (path, value) in changes {
+                testing::set(&mut merged, &full(path), value);
+            }
+            outcome(&merged)
+        };
+        assert!(!render(&[home()]).unwrap()["portal_home"]["is_home"].truthy());
+        let off = render(&[home(), ("portal_home.enable", false.into())]).unwrap();
+        assert_eq!(off["portal_home"].repr(), "{'enable': False}");
+        let items = items_from_spec(&off, Some(&testing::repo())).unwrap();
+        let mut ids = items.iter().map(|item| item["id"].text());
+        assert!(!ids.any(|id| id.starts_with("portal_home.")));
+        let bare = [
+            ("source.apps", none()),
+            ("xbox.home_app", "".into()),
+            ("store_hydrate.packages", none()),
+        ];
+        assert_eq!(render(&bare).unwrap()["spec"]["source"]["apps"], none());
+
+        let without = ("source.apps", HYDRATE_REQUIRES.to_vec().into());
+        let refused = render(&[home(), without]).unwrap_err();
+        assert_eq!(refused, full("xbox.home_app"));
+        let refused = render(&[("source.apps", vec![XBOX].into())]).unwrap_err();
+        assert_eq!(refused, full("store_hydrate.packages"));
+        let mut merged = testing::live().0;
+        let source = testing::at_mut(&mut merged, "windows.xbox.source");
+        source.as_dict_mut().unwrap().remove("apps");
+        assert_eq!(outcome(&merged).unwrap_err(), full("source.apps"));
+    }
 }

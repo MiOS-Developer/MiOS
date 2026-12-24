@@ -288,6 +288,170 @@ mod tests {
         }
     }
 
+    /// As shipped: off, on the loopback only, and one program for each connection.
+    #[test]
+    fn the_shipped_settings_and_units_keep_it_off_and_local() {
+        let repo = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."));
+        let read = |path: &str| fs::read_to_string(repo.join(path)).unwrap();
+        let mut vendor: toml::Value = toml::from_str(&read("usr/share/mios/mios.toml")).unwrap();
+        let is = |path: &str| {
+            at(&vendor, path)
+                .unwrap_or_else(|| panic!("no {path}"))
+                .clone()
+        };
+        for off in ["ide.ssh.enabled", "tailscale.serve.routes.ide_ssh.enabled"] {
+            assert_eq!(is(off).as_bool(), Some(false), "{off}");
+        }
+        let units = vendor["units"].as_table().unwrap();
+        assert_eq!(
+            units["mios-ide-ssh.socket"]["enable"].as_bool(),
+            Some(false)
+        );
+        let holds = |path: &str, name: &str| {
+            let list = is(path);
+            list.as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row.as_str() == Some(name))
+        };
+        assert!(
+            holds("packages.critical.pkgs", "openssh-server"),
+            "the IDE image carries sshd"
+        );
+        assert!(holds("ports.categories.devtools.members", "ide_ssh"));
+        let port = is("ports.ide_ssh").as_integer().unwrap();
+        let same = is("ports")
+            .as_table()
+            .unwrap()
+            .values()
+            .filter(|v| v.as_integer() == Some(port))
+            .count();
+        assert_eq!(same, 1, "a port of its own");
+        let loopback = is("network.loopback").as_str().unwrap().to_owned();
+        for (unit, lines) in [
+            (
+                "usr/lib/systemd/user/mios-ide-ssh.socket",
+                vec![
+                    // The tailnet reaches it through [tailscale.serve.routes.ide_ssh].
+                    format!("ListenStream=${{MIOS_NETWORK_LOOPBACK:-{loopback}}}:${{MIOS_PORTS_IDE_SSH:-{port}}}"),
+                    "Accept=yes".into(),
+                    "ConditionUser=1000".into(),
+                ],
+            ),
+            (
+                "usr/lib/systemd/user/mios-ide-ssh@.service",
+                vec![
+                    "ExecStart=/usr/libexec/mios/mios-ide-ssh serve".into(),
+                    "StandardInput=socket".into(),
+                    "StandardOutput=socket".into(),
+                ],
+            ),
+            (
+                "usr/lib/systemd/user-preset/90-mios.preset",
+                vec!["disable mios-ide-ssh.socket".into()],
+            ),
+        ] {
+            let text = read(unit);
+            for line in lines {
+                assert!(text.lines().any(|have| have == line), "{unit}: {line}");
+            }
+        }
+        assert!(settings(&vendor).is_err());
+        let ssh = |vendor: &mut toml::Value, key: &str, value: toml::Value| {
+            let ide = vendor["ide"]["ssh"].as_table_mut().unwrap();
+            ide.insert(key.into(), value);
+        };
+        ssh(&mut vendor, "enabled", true.into());
+        let cfg = settings(&vendor).unwrap();
+        assert_eq!(cfg.state, "/var/lib/mios/ide/ssh");
+        assert_eq!(
+            (cfg.sshd.as_str(), cfg.container.as_str()),
+            ("/usr/sbin/sshd", "mios-ide")
+        );
+        ssh(&mut vendor, "state_dir", "/var/lib/mios/elsewhere".into());
+        assert!(settings(&vendor).is_err());
+    }
+
+    /// A real sign-in through that command line over a pipe, the way the socket hands a connection on. It starts no
+    /// listener.
+    #[test]
+    fn only_a_key_the_operator_has_now_signs_in() {
+        const SSHD: &str = "/usr/sbin/sshd";
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0
+            || !Path::new(SSHD).is_file()
+            || !Path::new("/usr/bin/ssh").is_file()
+        {
+            eprintln!("skipped: needs OpenSSH and an ordinary login");
+            return;
+        }
+        // sshd refuses keys below a folder that others can write, such as /tmp.
+        let home = std::env::home_dir().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("mios-ide-ssh-")
+            .tempdir_in(home)
+            .unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for name in ["mine", "other"] {
+            let made = Command::new(SSH_KEYGEN)
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+                .arg(path(name))
+                .status();
+            assert!(made.unwrap().success());
+        }
+        fs::create_dir_all(path("home/.ssh")).unwrap();
+        let keys = path("home/.ssh/authorized_keys");
+        fs::copy(path("mine.pub"), &keys).unwrap();
+        let cfg = Settings {
+            state: path("state").to_str().unwrap().into(),
+            sshd: SSHD.into(),
+            container: String::new(),
+        };
+        let proxy: Vec<String> = sshd_argv(&cfg)
+            .iter()
+            .map(|arg| format!("'{arg}'"))
+            .collect();
+        let signs_in = |options: &[&str]| {
+            prepare(Path::new(&cfg.state), &path("home")).unwrap();
+            let done = Command::new("/usr/bin/ssh")
+                .args([
+                    "-F",
+                    "/dev/null",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    "-o",
+                ])
+                .arg(format!("UserKnownHostsFile={}", path("known").display()))
+                .args(["-o", &format!("ProxyCommand={}", proxy.join(" "))])
+                .args(options)
+                .args(["ide", "echo signed-in"])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            (
+                done.stdout == b"signed-in\n",
+                String::from_utf8_lossy(&done.stderr).into_owned(),
+            )
+        };
+        let (mine, other) = (path("mine"), path("other"));
+        let with =
+            |key: &Path| signs_in(&["-o", "IdentitiesOnly=yes", "-i", key.to_str().unwrap()]);
+        let first = with(&mine);
+        assert!(first.0, "{}", first.1);
+        assert!(!with(&other).0, "a key the host does not take");
+        assert!(
+            !signs_in(&[
+                "-o",
+                "PreferredAuthentications=password,keyboard-interactive"
+            ])
+            .0
+        );
+        fs::remove_file(&keys).unwrap();
+        assert!(!with(&mine).0, "a key removed on the host counts at once");
+    }
+
     #[test]
     fn a_connection_copies_the_keys_and_runs_sshd_only_in_a_running_container() {
         let dir = tempfile::tempdir().unwrap();

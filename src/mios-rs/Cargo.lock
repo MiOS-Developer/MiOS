@@ -3187,6 +3187,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mios-tests"
+version = "0.3.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "mios-toml-get"
 version = "0.3.0"
 dependencies = [

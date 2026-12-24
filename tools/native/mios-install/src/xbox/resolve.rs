@@ -652,6 +652,7 @@ pub fn load_config(data: &Value, profile: &str) -> Result<Value, ResolveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::xbox::testing::{live, repo};
     use std::{cell::RefCell, net::TcpListener};
 
     /// Plays its answers in turn, repeats the last one, and notes the waits.
@@ -716,6 +717,19 @@ mod tests {
         let (got, calls, _) = play(vec![refused()], GET);
         assert!(got.unwrap_err().ends_with("HTTP 400 (WU_REQUEST_FAILED b)") && calls == 1);
         assert_eq!(play(vec![refused(), ok()], UUP).0, Ok(200));
+        // Every budget is bounded; only the update API may retry a 400.
+        for (status, call, want) in [
+            (503, GET, vec![2.0, 4.0]),
+            (404, GET, vec![]),
+            (400, GET, vec![]),
+            (400, Call { tries: 5, ..UUP }, vec![2.0, 4.0, 8.0, 16.0]),
+        ] {
+            let body = r#"{"response":{"error":"WU_REQUEST_FAILED"}}"#;
+            let (got, calls, waits) = play(vec![answer(status, &[], body)], call);
+            let why = format!("HTTP {status} (WU_REQUEST_FAILED)");
+            assert!(got.unwrap_err().ends_with(&why));
+            assert_eq!((calls, waits), (want.len() + 1, want), "{status}");
+        }
     }
 
     #[test]
@@ -735,11 +749,13 @@ mod tests {
                     "/go" => "302 Found\r\nLocation: /end?a={1}\r\nLocation: /second\r\nContent-Length: 0",
                     "/end?a={1}" => "200 OK\r\nX-Seen: yes\r\nContent-Length: 14",
                     "/none" => "404 Not Found\r\nContent-Length: 14",
+                    "/denied" => "400 Bad Request\r\nContent-Length: 14",
+                    "/flood" => "400 Bad Request",
                     "/short" => "200 OK\r\nContent-Length: 99",
                     "/trailer" => "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-T: v\r\n",
                     _ => "200 OK",
                 };
-                let endless = head == "200 OK";
+                let endless = !head.contains("\r\n");
                 let close = if head.contains("chunked") {
                     ""
                 } else {
@@ -779,6 +795,11 @@ mod tests {
         let why = |path: &str| ask(path, &once).unwrap_err().0;
         assert!(why("/endless").ends_with("response larger than 8388608 bytes (not metadata)"));
         assert!(why("/none").ends_with("failed: HTTP 404"));
+        // An error body is kept, up to a limit.
+        for (path, size) in [("/denied", 14), ("/flood", ERROR_BODY_MAX)] {
+            let got = Curl.request(&format!("{base}{path}"), &once).ok().unwrap();
+            assert_eq!((got.status, got.body.len()), (400, size));
+        }
         assert!(why("/short").contains("curl: (18)"));
         assert!(why("/a\nhead").contains("printable ASCII"));
         assert_eq!(ask("/trailer", &once).unwrap().body, b"ok");
@@ -843,6 +864,9 @@ mod tests {
             assert_eq!(cfg[key].text(), value, "{key}");
         }
         assert_eq!(cfg["fod_packages"].repr(), "{'Ssh': 'P'}");
+        assert_eq!(cfg["app_frameworks"].text(), "^F");
+        let none = load("apps = [\"A.b_8wekyb3d8bbwe\"], ", "").unwrap();
+        assert_eq!(none["app_packages"].repr(), "[]");
     }
 
     #[test]
@@ -851,18 +875,174 @@ mod tests {
             ("edition = \"professional\", ", "", "missing resolver inputs: uup_edition ("),
             ("capability_fod.Ssh.package = \"P\"", "capability_fod = {}", "capability_fod.<capability>.package"),
             ("[\"A.b_8wekyb3d8bbwe\"]", "[\"A.b\"]", "distinct package family names"),
+            ("[\"A.b_8wekyb3d8bbwe\"]", "[\"A.b_8wekyb3d8bbwe\", \"A.b_8wekyb3d8bbwe\"]", "distinct package family names"),
+            ("[\"A.b_8wekyb3d8bbwe\"]", "\"A.b_8wekyb3d8bbwe\"", "distinct package family names"),
             ("\"^F\"", "\"(\"", "is not a regular expression"),
             ("en_US.UTF-8", "english", "locale 'english' does not map"),
             ("Release Preview", "nightly", "unknown source channel 'nightly'; expected one of ['beta', 'canary',"),
             ("\"amd64\"", "\"x86\"", "unsupported source arch 'x86'"),
             ("\"*.msi\"}\n        shell.oh", "\"P-7.4.msi\"}\n        shell.oh", "shell.pwsh.asset='P-7.4.msi' (a glob"),
+            ("https://github.com/p/p\"", "https://p.test/p\"", "missing resolver inputs: pwsh_repo ("),
+            ("\"https://github.com/p/p\",", "\"https://github.com/p/p\", channel = \"7.4\",", "windows.xbox.shell.pwsh.channel='7.4' (expected 'latest')"),
             ("latest-virtio", "stable-virtio", "virtio_iso=https://v.test/stable-virtio/v.iso; windows.xbox.drivers.virtio_win.upstream="),
             ("channel = \"latest\"", "channel = \"v2\"", "build.converter.channel='v2' (expected 'latest')"),
             ("lg_signer =", "lg_sha256 = \"a\", lg_signer =", "pins are forbidden; resolve latest at build time): windows.xbox.resolve.lg_sha256"),
             ("source = {", "source = {build = \"26100.1\", ", "windows.xbox.source.build='26100.1'"),
+            ("latest-qemu-ga/", "archive-qemu-ga/qemu-ga-win-110.2.3-2.el10/", "windows.xbox.guest_tools.qemu_ga.upstream="),
+            ("lg_signer =", "winfsp_version = \"2.1\", lg_signer =", "windows.xbox.resolve.winfsp_version"),
+            ("uupdump_api = \"u\", ", "", "missing resolver inputs: uupdump_api ("),
+            ("repo = \"o/c\"", "repo = \"o/c\", channel = \"v2.0.7\"", "cursor.channel='v2.0.7' (expected 'latest')"),
+            ("C-Windows.zip", "C-2.0.7-Windows.zip", "cursor.asset='C-2.0.7-Windows.zip' (an asset name"),
+            (", repo = \"o/c\"", "", "missing resolver inputs: cursor_repo ("),
         ] {
             let got = load(change, to).unwrap_err();
             assert!(got.contains(why), "{got}");
         }
+    }
+
+    /// The version pins in a [windows.xbox] table and in pipeline files, as (rule, place). A line with the marker
+    /// `pin-gate:allow` is skipped: the gates' own deny lists.
+    fn pins(xbox: &Value, files: &[(String, String)]) -> Vec<(String, String)> {
+        const CHANNELS: &str =
+            "latest stable evergreen dev beta releasepreview retail canary current detect";
+        let rules = [
+            ("stable-virtio", r"(?i)stable-virtio"),
+            (
+                "virtio-version",
+                r"(?i)archive-virtio/|virtio-win-0\.1\.\d+|qemu-ga-win-\d+\.\d+",
+            ),
+            ("uup-build", r"(?<![\d.])2\d{4}\.\d{1,5}(?![\d.])"),
+            (
+                "uup-build",
+                r#"(?i)(?:\b(?:uup_?build|UupBuild|BuildNumber)\b|-Build\b)\s*[:=]?\s*['"]?\d{5}\b"#,
+            ),
+            (
+                "looking-glass",
+                r"(?i)looking-glass\.io/artifact/(?!stable\b|bleeding\b)[\w.\-]+|looking-glass-(host|idd)-?(setup)?-?B\d+",
+            ),
+            (
+                "commit",
+                r"(?i)\b(commit|checkout|rev|revision|ref)\b\W{0,6}[0-9a-f]{40}\b",
+            ),
+            ("release-url", r"/releases/download/v?\d[\w.\-]*/"),
+            (
+                "version-literal",
+                r#"(?i)\b[\w\-]*version\b['"]?\s*[:=]\s*['"]v?\d+(\.\d+){1,3}['"]"#,
+            ),
+        ];
+        let rules = rules.map(|(id, form)| (id, fancy_regex::Regex::new(form).unwrap()));
+        let build_key = Regex::new("(?i)(?:^|_)(?:uup_?)?build$").unwrap();
+        let pin_key = Regex::new(
+            "(?i)(?:^|_)(version|build|commit|rev|revision|tag|sha256|sha|checksum|digest)$",
+        )
+        .unwrap();
+        let mut found = Vec::new();
+        // List rows go by the key of their list.
+        let mut todo = vec![("windows.xbox".to_owned(), "", xbox)];
+        while let Some((path, key, node)) = todo.pop() {
+            let rows = node.as_dict().into_iter().flat_map(|rows| rows.items());
+            todo.extend(rows.map(|(key, row)| (format!("{path}.{key}"), key.as_str(), row)));
+            todo.extend(
+                node.rows()
+                    .iter()
+                    .map(|row| (format!("{path}[]"), key, row)),
+            );
+            if node.as_dict().is_some() || node.as_list().is_some() {
+                continue;
+            }
+            let value = node.to_string().trim().to_lowercase();
+            let floats = value.is_empty() || CHANNELS.split(' ').any(|channel| channel == value);
+            if pin_key.is_match(key) && !matches!(node, Value::Bool(_)) && !floats {
+                found.push(("ssot".to_owned(), path.clone()));
+            }
+            for (id, rule) in &rules {
+                // A build number is a pin only where it selects the build, not in an "available from" note.
+                let applies =
+                    *id != "version-literal" && (*id != "uup-build" || build_key.is_match(key));
+                if applies && rule.is_match(node.text()).unwrap() {
+                    found.push((format!("ssot-{id}"), path.clone()));
+                }
+            }
+        }
+        for (name, text) in files {
+            for (n, line) in text
+                .lines()
+                .enumerate()
+                .filter(|row| !row.1.contains("pin-gate:allow"))
+            {
+                let hits = rules.iter().filter(|rule| rule.1.is_match(line).unwrap());
+                found.extend(hits.map(|rule| (rule.0.to_owned(), format!("{name}:{}", n + 1))));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn settings_and_pipeline_files_pin_no_version() {
+        let ids = |toml: &str, line: &str| {
+            let tree = toml.parse::<toml::Table>().unwrap();
+            let found = pins(
+                &toml::Value::Table(tree).into(),
+                &[("f".into(), line.into())],
+            );
+            found.into_iter().map(|pin| pin.0).collect::<Vec<_>>()
+        };
+        const DRIVERS: &str = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads";
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        for (toml, line) in [
+            ("source = {channel = 'dev', build = 'latest'}", "$build = $Spec.source.build   # resolved at build time"),
+            (&format!("drivers.virtio_win = {{upstream = '{DRIVERS}/latest-virtio/virtio-win.iso', channel = 'latest'}}"), &format!("Resolve -Channel 'latest' -Feed '{DRIVERS}/latest-virtio/'")),
+            ("guest_tools.looking_glass_host.channel = 'stable'", "Write-Host \"host 10.0.2.15 build $($Manifest.windows.build)\""),
+            ("x_1 = {id = 1, builds = '26300.8553+'}", "$u = 'stable-virtio'   # pin-gate:allow (a deny-list pattern)"),
+        ] {
+            assert_eq!(ids(toml, line), [""; 0], "{toml} {line}");
+        }
+        for (toml, want) in [
+            (
+                format!("drivers.virtio_win.upstream = '{DRIVERS}/stable-virtio/virtio-win.iso'"),
+                &["ssot-stable-virtio"][..],
+            ),
+            (
+                "source.build = '29683.1000'".into(),
+                &["ssot", "ssot-uup-build"],
+            ),
+            ("guest_tools.qemu_ga.version = '105.0.2'".into(), &["ssot"]),
+            (
+                format!("drivers.looking_glass_idd.commit = '{commit}'"),
+                &["ssot"],
+            ),
+        ] {
+            assert_eq!(ids(&toml, ""), want, "{toml}");
+        }
+        for (want, line) in [
+            ("stable-virtio", &*format!("$u = '{DRIVERS}/stable-virtio/virtio-win.iso'")),
+            ("virtio-version", &format!("$u = '{DRIVERS}/archive-virtio/virtio-win-0.1.285-1/virtio-win.iso'")),
+            ("uup-build", "$UupBuild = '29683.1000'"),
+            ("uup-build", r"& .\mios-uup-fetch.ps1 -Build 29683"),
+            ("looking-glass", "$lg = 'https://looking-glass.io/artifact/B7/host'"),
+            ("commit", &format!("git checkout {commit}")),
+            ("release-url", "$w = 'https://github.com/winfsp/winfsp/releases/download/v2.1/winfsp-2.1.25156.msi'"),
+            ("version-literal", "$qemuGaVersion = \"105.0.2\""),
+        ] {
+            assert!(ids("", line).iter().any(|id| id == want), "{line}");
+        }
+
+        let mut files = vec![repo().join("automation/21-virt.sh")];
+        for dir in ["build", "xbox"] {
+            let rows = std::fs::read_dir(repo().join("usr/share/mios/windows").join(dir)).unwrap();
+            files.extend(
+                rows.map(|row| row.unwrap().path())
+                    .filter(|path| path.is_file()),
+            );
+        }
+        let files: Vec<_> = files
+            .iter()
+            .map(|path| {
+                let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+                (path.display().to_string(), text)
+            })
+            .collect();
+        assert!(files.len() > 2);
+        assert_eq!(pins(&live().0["windows"]["xbox"], &files), []);
     }
 }

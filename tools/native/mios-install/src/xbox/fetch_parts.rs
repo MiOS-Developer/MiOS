@@ -651,7 +651,7 @@ fn inf_dirs(dir: &Path, found: &mut BTreeMap<String, PathBuf>) -> io::Result<()>
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::resolve::{Failure, Response};
     use super::*;
     use crate::dict;
@@ -659,11 +659,11 @@ mod tests {
     use std::{cell::RefCell, net::TcpListener};
 
     /// A package, gzipped: v.iso (one network driver), t.exe (the bundle below) and g.msi ("msi").
-    const RPM: &str = "H4sIAAAAAAAC/52SeVATVxzHN4DhUFRAGWt0KI7WGiXZ3ew5YiqOEQ9AvKgWRffEgJAQQlSOiqKIxTIYbAcPPAC1jQKloHiMAipSEQzIaGUYFBAUJB5oq4xV6CLb1nH8q+/Nb37v897v9/3tvt97cvJpsz0gDIlJazBqdT4btdHA/x0SYNjHWxkFXZJ/TwHAT3Bugpf+s0dBOAUxJMTgCExgFIZgFIPCMEnDFMiCBIgQHEpiFEqRiIrkEJBkYZZnGRJncRCBee4TdVwFWQIA7Ls+rCNwt8jDRX4ssscQOzgIftDGCSZciYN0yAOTRR7McxJMLrKnGP9czF8t8h/i+Zqh+PefNchhIruL8exQfck0kTmRFUPskTWkJ0E+6g6ogBQqEAYg8d8EbanQM7tlW/MHJ85DLELCiIrjMAzGcZCmWZ7HWQpmOAZFOFpFwAxLsjjG8hROgwhJYTDIMQiKszSK0wBFgxxFqyAWBBEVg/M0SkEghPMEx2AwTSIoQmAqhgBxHiUJFOdgjMURjCcgRsWjOI4AQstUNAWTKMbCGA9xBENAHMlxKhYlEILhCYqkQVrQQiiCZFAWomlBgIYRnFGhICr21KXrw3cUroiK1QJGBbeJA0wKbawOUMbFGpSx6ykDp/zvcpQAo9fqgPB4rf59mpNXutP7hd3AkxV10Y2zR99Djml8HOXE5zEVxa3SV4UDKfsnNS+Yu3zpnNCxzrtSZDrzCubC3ZujHPMNkhXtl48pgfDoNNmoypzhG+9tDaTxmKyQ6G7XawbTw5e22ke9AZ6W4B1OGezZiN/MrRv8nBdlarIXZk6MnHDfOVG9fpX64YWro3a9PuK/+tKNPRX2R84cyil3lr6IaOuakp2pide16pNO1Bx+WupreuxtTH2w8FaDYYNm/HnlxAsDfcbTh4++ab0060ZLVVvY721pzfrInn3n/Jsa0+5/X9rjWB4HZpQ6ZHsflJRVvE4p8l+r7q9N9jCEtHbObU1Y8N0WWeIUt0Tmzl8nFsd8s+TBmNrKR2W6m4qY8+zXntIe34v3Gk7cnwcetOnaVr8r+LLP/GZmh97LPjhJ0n/jqxm3fUp8V27h/F+9c7Ly8DrFrcOal71q2bOahkIKmBC/u97t1tYr1TubrtgsDb0tlk6zdOSc489KW45UnLmsH/C2Ov7paTqVHDu/5bVdkZshztqWkG9t1Nb3VQaZok7zF6MTfqxbbrNrfuIW7fVrwL7SmDqXUKajeGzwIp9J7LjUsDF7zcnssOuw/ED8Z3IzZcmVO2/WbN+8g4sISbJGuJetWldckh4la55R0hn3Nn7M3Vy/QKurTztdXqGemjRrhE/NXfW8Vd9KZyJVI6tsbMEpmaZhL+s3XTsenrzdmF8DrsWO5RZGHrd0L1wScGXkmt05YFVQWpNzrkuneb41aErRdLNZeX1bWG1jxL56ZEQgzpX8VJk43jRHbuLTLZEnbyfvntR+FS8867f+dLNxZ2BX+Q+h6zb+4hXMMaF7Vn4Bu8zoGN3REZO3of0aO2H/Tq/w7BzXupozvcYD52bP2yvP0y94NjWAe5BneZGVUnanu9qjXxKweJNvPbH/uSbzoH74tshqvcNRbyPj7p56bWJ8k7p7af/tApc8vFgG54J3xnZfbZp6qMeW/lbZZos0BM0Gxr2d3Df/UUdWiInhEpYV+U6Lemg451fZD/y8JqO6ywUA/ga8/tbr5gUAAA==";
+    pub(in crate::xbox) const RPM: &str = "H4sIAAAAAAAC/52SeVATVxzHN4DhUFRAGWt0KI7WGiXZ3ew5YiqOEQ9AvKgWRffEgJAQQlSOiqKIxTIYbAcPPAC1jQKloHiMAipSEQzIaGUYFBAUJB5oq4xV6CLb1nH8q+/Nb37v897v9/3tvt97cvJpsz0gDIlJazBqdT4btdHA/x0SYNjHWxkFXZJ/TwHAT3Bugpf+s0dBOAUxJMTgCExgFIZgFIPCMEnDFMiCBIgQHEpiFEqRiIrkEJBkYZZnGRJncRCBee4TdVwFWQIA7Ls+rCNwt8jDRX4ssscQOzgIftDGCSZciYN0yAOTRR7McxJMLrKnGP9czF8t8h/i+Zqh+PefNchhIruL8exQfck0kTmRFUPskTWkJ0E+6g6ogBQqEAYg8d8EbanQM7tlW/MHJ85DLELCiIrjMAzGcZCmWZ7HWQpmOAZFOFpFwAxLsjjG8hROgwhJYTDIMQiKszSK0wBFgxxFqyAWBBEVg/M0SkEghPMEx2AwTSIoQmAqhgBxHiUJFOdgjMURjCcgRsWjOI4AQstUNAWTKMbCGA9xBENAHMlxKhYlEILhCYqkQVrQQiiCZFAWomlBgIYRnFGhICr21KXrw3cUroiK1QJGBbeJA0wKbawOUMbFGpSx6ykDp/zvcpQAo9fqgPB4rf59mpNXutP7hd3AkxV10Y2zR99Djml8HOXE5zEVxa3SV4UDKfsnNS+Yu3zpnNCxzrtSZDrzCubC3ZujHPMNkhXtl48pgfDoNNmoypzhG+9tDaTxmKyQ6G7XawbTw5e22ke9AZ6W4B1OGezZiN/MrRv8nBdlarIXZk6MnHDfOVG9fpX64YWro3a9PuK/+tKNPRX2R84cyil3lr6IaOuakp2pide16pNO1Bx+WupreuxtTH2w8FaDYYNm/HnlxAsDfcbTh4++ab0060ZLVVvY721pzfrInn3n/Jsa0+5/X9rjWB4HZpQ6ZHsflJRVvE4p8l+r7q9N9jCEtHbObU1Y8N0WWeIUt0Tmzl8nFsd8s+TBmNrKR2W6m4qY8+zXntIe34v3Gk7cnwcetOnaVr8r+LLP/GZmh97LPjhJ0n/jqxm3fUp8V27h/F+9c7Ly8DrFrcOal71q2bOahkIKmBC/u97t1tYr1TubrtgsDb0tlk6zdOSc489KW45UnLmsH/C2Ov7paTqVHDu/5bVdkZshztqWkG9t1Nb3VQaZok7zF6MTfqxbbrNrfuIW7fVrwL7SmDqXUKajeGzwIp9J7LjUsDF7zcnssOuw/ED8Z3IzZcmVO2/WbN+8g4sISbJGuJetWldckh4la55R0hn3Nn7M3Vy/QKurTztdXqGemjRrhE/NXfW8Vd9KZyJVI6tsbMEpmaZhL+s3XTsenrzdmF8DrsWO5RZGHrd0L1wScGXkmt05YFVQWpNzrkuneb41aErRdLNZeX1bWG1jxL56ZEQgzpX8VJk43jRHbuLTLZEnbyfvntR+FS8867f+dLNxZ2BX+Q+h6zb+4hXMMaF7Vn4Bu8zoGN3REZO3of0aO2H/Tq/w7BzXupozvcYD52bP2yvP0y94NjWAe5BneZGVUnanu9qjXxKweJNvPbH/uSbzoH74tshqvcNRbyPj7p56bWJ8k7p7af/tApc8vFgG54J3xnZfbZp6qMeW/lbZZos0BM0Gxr2d3Df/UUdWiInhEpYV+U6Lemg451fZD/y8JqO6ywUA/ga8/tbr5gUAAA==";
     /// A bundle with a driver MSI, a 32-bit agent MSI and the 64-bit agent MSI, gzipped.
     const BUNDLE: &str = "H4sIAAAAAAAC/+1T0W6bMBQly8Ne9rYPGPPzFGyDDUwhkjFBywNdtlSbtDcPnMRaAhU4bfoFU6V9Zb+kbkKaVMlDVO1tM7J878H3noPxyX5Y/8c/PLIJTx/X++42/9Di3U7HetXGX8zsmPm7u6t6b26NbcHNji26RVZw8/que9ftx6u6zESpprLR9nq5KJsIzLW++ug4TT6XS9H0liqvq6aa6l5eLZ0btXYwhIHzWAkG/bG4XVSisEdFBK5vVO8KAjtVCzkWer5HPonGZH6CUBzHLMF0iBGhiBCUcpZC6sXcd30Ph9SFIQX2WOS/xEyVswjI5U9ZFLIA9qRa1XnbWJimvCq1UKWsI/BdrZnWwigunlDgnFCHjtShnToSpCxOXO4RHAyDAMUeQgz5BIYp9xLGAu4HjCbuOerQy9ThI3V4pw67PiRDF2JCQ0Y9Gg4JZkloTotDHscB44QnAQzPUYfPUsfnJhz0s0ZtO8pn/3hUNlosFqaiUFpVZQS+yboxwcUl9YDdJhGAPQR7ZH9RvsrpYR/D4+wZTrOhU2wXny/tFzCisxjxX/o+fMTmtKfqHBpvsFrvHP7HOnb4ztCydfhr67nDBbTePMEthDbQ20MIb5J35ilqdW30Z5ORzWay1LaL9zH1HgC4Vj2gbgYAAA==";
 
-    fn unpacked(text: &str) -> Vec<u8> {
+    pub(in crate::xbox) fn unpacked(text: &str) -> Vec<u8> {
         let mut data = Vec::new();
         let packed = STANDARD.decode(text).unwrap();
         flate2::read::GzDecoder::new(&packed[..])
@@ -806,7 +806,7 @@ mod tests {
     }
 
     /// The manifest entry of the package, with its sha256 pins.
-    fn package(header: &str, pins: &Value) -> Value {
+    pub(in crate::xbox) fn package(header: &str, pins: &Value) -> Value {
         let at = |name: &str| format!("usr/share/virtio-win/{name}");
         let members =
             dict! {"iso" => at("v.iso"), "guest_tools" => at("t.exe"), "gt_msi" => at("g.msi")};
@@ -816,7 +816,7 @@ mod tests {
             "members" => members, "rpm_header_sha256" => header, "member_digests" => pins,
         }}}
     }
-    fn header_and_pins() -> (String, Value) {
+    pub(in crate::xbox) fn header_and_pins() -> (String, Value) {
         let info = rpm_header(&unpacked(RPM)).unwrap();
         let pins = info.files.iter().map(|(path, file)| {
             let size = i64::try_from(file.size).unwrap();
@@ -836,8 +836,16 @@ mod tests {
             fs::write(&rpm, data).unwrap();
             extract_rpm_members(manifest, &rpm, &ex)
         };
-        let [_, _, msi] = extract(&good, &data).unwrap();
-        assert_eq!(fs::read(msi).unwrap(), b"msi");
+        let members = extract(&good, &data).unwrap();
+        for ((_, path), member) in good["artifacts"]["virtio_win"]["members"]
+            .as_dict()
+            .unwrap()
+            .items()
+            .zip(members)
+        {
+            let pin = &pins[path.text()];
+            assert_eq!(pin["sha256"].text(), sha256_file(&member).unwrap());
+        }
         let payload = data.windows(2).position(|w| w == [0x1f, 0x8b]).unwrap();
         // The same headers over a changed payload.
         let mut archive = Vec::new();

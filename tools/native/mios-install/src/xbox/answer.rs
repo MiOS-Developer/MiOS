@@ -521,7 +521,7 @@ pub fn render_registry(doc: &Value) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::base::sha256_bytes;
+    use crate::xbox::{base::sha256_bytes, testing::set};
 
     const DOC: &str = r##"{
       "spec": {"source": {"arch": "amd64"}, "provision": {"first_logon_commands": false},
@@ -550,15 +550,6 @@ mod tests {
 
     fn doc() -> Value {
         Value::parse_json(DOC).unwrap()
-    }
-
-    fn set(doc: &mut Value, dotted: &str, value: impl Into<Value>) {
-        let (path, last) = dotted.rsplit_once('.').unwrap();
-        let mut node = doc;
-        for key in path.split('.') {
-            node = node.as_dict_mut().unwrap().get_mut(key).unwrap();
-        }
-        node.as_dict_mut().unwrap().insert(last, value);
     }
 
     #[test]
@@ -607,6 +598,31 @@ mod tests {
             ("identity.theme", Value::Null, "xbox-spec.json has no identity.theme (render it with render_spec.py)"),
         ] {
             assert_eq!(refused(dotted, value), why);
+        }
+        // Windows takes a NetBIOS name: 1-15 letters, digits and hyphens.
+        for (name, ok) in [
+            ("MIOS-WORKSTATIO", true),
+            ("MiOS-Workstation", false),
+            ("TOO_LONG_COMPUTER_NAME_OVER_15", false),
+            ("Name With Space", false),
+            ("Bad:Char*", false),
+            ("", false),
+        ] {
+            let mut doc = doc();
+            set(&mut doc, "users.computer_name", name);
+            match render_answer_file(&doc) {
+                Ok(xml) => {
+                    let row = format!("<ComputerName>{name}</ComputerName>");
+                    assert!(
+                        ok && String::from_utf8(xml).unwrap().contains(&row),
+                        "{name:?}"
+                    );
+                }
+                Err(error) => assert!(
+                    !ok && error.0.contains("computer_name"),
+                    "{name:?}: {error:?}"
+                ),
+            }
         }
     }
 

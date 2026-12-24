@@ -1,5 +1,5 @@
 # AI-hint: The ONE fail-closed credential resolution over the layered mios.toml SSOT (vendor < host < user + mios.d) -- account names, passwords, service account and persistent AutoLogon for every MiOS image pipeline (Windows answer files/DISM/UUP/ISO via the JSON projection, Linux image/installer/firstboot via the CLI).
-# AI-related: usr/lib/mios/mios_toml.py, usr/libexec/mios/mios-credential, usr/libexec/mios/win/unattend_gen.py
+# AI-related: usr/lib/mios/mios_toml.py, usr/libexec/mios/mios-credential, tools/native/mios-install/src/xbox/accounts.rs
 # AI-functions: CredentialError, resolve, windows_projection, identity_field, sysrescue, password_hash, bake_password_hash, operator_load, secrets_env_path, surface_password, surface_user, portal_login, Ledger, enabled_surfaces, scrub_leftovers, inbox_submit, ingest_inbox, apply_lock, publish_operator_toggles, apply
 """Layered SSOT credential resolver. There is NO built-in credential default:
 a missing or empty key raises CredentialError naming the key.
@@ -140,7 +140,7 @@ def resolve(data: dict) -> dict:
     # The console AutoLogon never signs in the service account: svc_user is the renamed
     # built-in Administrator (RID 500), which mios-setup-finalize disables once setup is done
     # (operator decision: a separate desktop admin account carries the persistent AutoLogon).
-    # The PowerShell twin (Resolve-MiOSCredentials) and unattend_gen refuse it identically.
+    # The PowerShell twin (Resolve-MiOSCredentials) and mios-install refuse it identically.
     if al_enable and svc_user and al_user.lower() == svc_user.lower():
         raise CredentialError(
             f"MiOS SSOT: autounattend.autologon_user '{al_user}' is the service account "

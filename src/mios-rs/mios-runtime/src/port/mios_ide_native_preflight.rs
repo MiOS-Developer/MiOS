@@ -164,7 +164,15 @@ mod tests {
                 MISSING,
             ),
             (
+                |r| fs::remove_file(r.join("usr/bin/cursor-agent")).unwrap(),
+                MISSING,
+            ),
+            (
                 |r| put(&r.join("usr/bin/cursor-agent"), "test", 0o644),
+                MISSING,
+            ),
+            (
+                |r| fs::remove_file(r.join("usr/lib/mios/agent-cli/native/cursor-agent")).unwrap(),
                 MISSING,
             ),
             (
@@ -244,5 +252,20 @@ mod tests {
                 .to_string(),
             "'riscv64'"
         );
+        // The IDE layer checks its base with the program itself (a copied link would name nothing), before it
+        // spends anything on the editor.
+        let recipe = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/ide/Containerfile"
+        );
+        let recipe = fs::read_to_string(recipe).unwrap();
+        let steps = [
+            "\nCOPY --from=mios /usr/bin/miosd /usr/bin/miosd\n",
+            "ln -sfn ../../bin/miosd /usr/libexec/mios/mios-ide-native-preflight;",
+            "    /usr/libexec/mios/mios-ide-native-preflight /tmp/mios-ide-native-ssot.toml;",
+            "\nRUN --mount=type=bind,from=editor",
+        ]
+        .map(|step| recipe.find(step).unwrap_or_else(|| panic!("no {step:?}")));
+        assert!(steps.is_sorted(), "{steps:?}");
     }
 }

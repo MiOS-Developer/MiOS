@@ -9,3 +9,18 @@ pub mod front {
         None
     }
 }
+
+// The waiter a launch hands over to, so a test can give it the plan the launcher made.
+#[cfg(all(test, target_os = "linux"))]
+#[allow(dead_code)]
+mod hold;
+/// Stands in for the relay: keeps the last request.
+#[cfg(all(test, target_os = "linux"))]
+fn run(
+    state: &std::path::Path,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(state)?;
+    std::fs::write(state.join("asked"), request.to_string())?;
+    Ok(serde_json::Value::Null)
+}

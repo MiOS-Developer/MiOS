@@ -3,7 +3,7 @@
 import json, os, pathlib, socket, subprocess, sys, tempfile, threading, time
 from gi.repository import Gio, GLib
 
-helper=pathlib.Path(sys.argv[1]).resolve()
+helper=["bash",str(pathlib.Path(sys.argv[1]).resolve()),"mios-osk-focus.py"]  # tools/lib/miosd.sh
 FLAGS=Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT|Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
 with tempfile.TemporaryDirectory(prefix="osk-reconnect-") as d:
     root=pathlib.Path(d)
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix="osk-reconnect-") as d:
             for obj in ("/entry","/frame"):
                 conn.register_object(obj,interfaces[2],call,prop,None)
 
-            child=subprocess.Popen([sys.executable,str(helper)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            child=subprocess.Popen(helper,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             rows=[]
             def read():
                 for line in child.stdout:rows.append(json.loads(line))
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix="osk-reconnect-") as d:
             daemon.wait(timeout=2)
     # The exact original fault: session service returns a stale address.
     address[0]="unix:path="+str(root/"missing")
-    unavailable=subprocess.Popen([sys.executable,str(helper)],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    unavailable=subprocess.Popen(helper,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     try:
         loop=GLib.MainLoop(); start=time.monotonic()
         def wait_exit():

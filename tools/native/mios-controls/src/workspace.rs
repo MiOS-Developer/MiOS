@@ -1009,8 +1009,28 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::backend::TestBackend;
+    use serde_json::json;
+
+    fn screen(w: u16, h: u16) -> Terminal<TestBackend> {
+        Terminal::new(TestBackend::new(w, h)).unwrap()
+    }
+    fn draw(term: &mut Terminal<TestBackend>, ui: &mut Ui) -> Vec<String> {
+        term.draw(|f| ui.draw(f)).unwrap();
+        let buffer = term.backend().buffer();
+        let rows = buffer.content().chunks(buffer.area.width.into());
+        rows.map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect()
+    }
+    fn showing(data: Value) -> Ui {
+        Ui {
+            data,
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn journal_backfill_wrap_follow_and_rotate() {
+    fn journal_focus_filter_and_navigation() {
         use std::io::Write;
         let mut file = tempfile::NamedTempFile::new().unwrap();
         for i in 0..240 {
@@ -1035,85 +1055,29 @@ mod tests {
         std::fs::write(file.path(), "reset\n").unwrap();
         log.refresh(39).unwrap();
         assert_eq!(log.rows, ["reset"]);
-    }
-    #[test]
-    fn focus_requires_fresh_inventory_and_complete_launch_identity() {
-        let valid = serde_json::json!({"pane":"%52","launch":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"});
-        assert_eq!(verified_pane(&valid, false), Some("%52"));
-        assert_eq!(verified_pane(&valid, true), None);
-        for invalid in [
-            serde_json::json!({"pane":"%52","launch":"short"}),
-            serde_json::json!({"pane":"52","launch":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
-            serde_json::json!({"pane":"%x","launch":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}),
+
+        // Focus requires a fresh inventory and a complete launch identity.
+        let launch = "0123456789abcdef".repeat(4);
+        for (pane, launch, stale, found) in [
+            ("%52", &*launch, false, Some("%52")),
+            ("%52", &launch, true, None),
+            ("%52", "short", false, None),
+            ("52", &launch, false, None),
+            ("%x", &launch, false, None),
         ] {
-            assert_eq!(verified_pane(&invalid, false), None);
+            let row = json!({"pane": pane, "launch": launch});
+            assert_eq!(verified_pane(&row, stale), found, "{row} stale: {stale}");
         }
-    }
-    #[test]
-    fn shortcut_guide_exposes_named_actions_and_read_only_limit() {
-        let mut ui = Ui {
-            data: serde_json::json!({"colors":{"bg":"Black","fg":"White","accent":"Cyan"},"rows":[]}),
-            help: true,
-            ..Default::default()
-        };
-        let mut term = Terminal::new(ratatui::backend::TestBackend::new(72, 16)).unwrap();
-        term.draw(|f| ui.draw(f)).unwrap();
-        let text: String = term
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
-        for label in [
-            "Inspect selected agent",
-            "Filter rows",
-            "Focus selected",
-            "pause, resume or reassign",
-            "Operator holds remain",
-            "head IPC",
-        ] {
-            assert!(
-                text.contains(label),
-                "missing accessible help label: {label}"
-            );
-        }
-    }
-    #[test]
-    fn list_footer_names_mouse_discoverable_shortcuts() {
-        let mut ui = Ui {
-            data: serde_json::json!({"rows":[{"id":"w1","name":"Worker","state":"running","kind":"Worker"}]}),
-            ..Default::default()
-        };
-        ui.page(2);
-        let mut term = Terminal::new(ratatui::backend::TestBackend::new(72, 8)).unwrap();
-        term.draw(|f| ui.draw(f)).unwrap();
-        let text: String = term
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
-        assert!(text.contains("? Help"));
-        assert!(text.contains("Enter Inspect"));
-        assert!(ui.help_hit.height == 1);
-    }
-    #[test]
-    fn filter_and_inspect_actions_keep_the_selected_agent_identity() {
-        let mut ui = Ui {
-            data: serde_json::json!({"rows":[
-                {"id":"worker-a","name":"Build worker","state":"running","kind":"Worker"},
-                {"id":"worker-b","name":"Review worker","state":"waiting","kind":"Worker"}
-            ]}),
-            ..Default::default()
-        };
+
+        // Filter and inspect keep the selected agent's identity.
+        let mut ui = showing(json!({"rows":[
+            {"id":"worker-a","name":"Build worker","state":"running","kind":"Worker"},
+            {"id":"worker-b","name":"Review worker","state":"waiting","kind":"Worker"}
+        ]}));
         ui.page(2);
         ui.selected = "worker-a".into();
         ui.action('/');
-        for c in "review".chars() {
-            ui.filter.push(c);
-        }
+        ui.filter.push_str("review");
         ui.editing = false;
         assert_eq!(
             ui.rows().iter().map(|r| s(r, "id")).collect::<Vec<_>>(),
@@ -1123,63 +1087,81 @@ mod tests {
         ui.action('i');
         assert!(ui.detail);
         assert_eq!(ui.selected, "worker-b");
+
+        let mut ui = Ui::default();
+        for (code, ctrl, page) in [
+            (K::F(1), false, 1),
+            (K::F(2), false, 2),
+            (K::F(3), false, 3),
+            (K::F(4), false, 4),
+            (K::F(5), false, 5),
+            (K::Right, true, 1),
+            (K::Left, true, 5),
+            (K::F(6), false, 2),
+        ] {
+            let held = [KeyModifiers::NONE, KeyModifiers::CONTROL][usize::from(ctrl)];
+            assert!(ui.navigate(code, held), "{code}");
+            assert_eq!(ui.page, page, "{code}");
+        }
+        assert_eq!(ui.scope, 1);
     }
+
     #[test]
-    fn build_view_renders_the_journal_and_returns_from_system() {
+    fn views_draw_their_content_at_every_size() {
+        let mut help =
+            showing(json!({"colors":{"bg":"Black","fg":"White","accent":"Cyan"},"rows":[]}));
+        help.help = true;
+        let mut list = showing(
+            json!({"rows":[{"id":"w1","name":"Worker","state":"running","kind":"Worker"}]}),
+        );
+        list.page(2);
+        for (ui, h, labels) in [
+            (
+                &mut help,
+                16,
+                &[
+                    "Inspect selected agent",
+                    "Filter rows",
+                    "Focus selected",
+                    "pause, resume or reassign",
+                    "Operator holds remain",
+                    "head IPC",
+                ][..],
+            ),
+            (&mut list, 8, &["? Help", "Enter Inspect"]),
+        ] {
+            let text = draw(&mut screen(72, h), ui).concat();
+            for label in labels {
+                assert!(text.contains(label), "missing accessible label: {label}");
+            }
+        }
+        assert_eq!(list.help_hit.height, 1);
+
+        // The build view renders the journal and returns from the system view.
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), "real compiler output").unwrap();
         let mut ui = Ui::default();
         ui.journal.path = Some(file.path().into());
-        let mut term = Terminal::new(ratatui::backend::TestBackend::new(39, 12)).unwrap();
+        let mut term = screen(39, 12);
         for key in [4, 3, 4] {
             ui.navigate(K::F(key), KeyModifiers::NONE);
-            term.draw(|f| ui.draw(f)).unwrap();
-            let text: String = term
-                .backend()
-                .buffer()
-                .content()
-                .iter()
-                .map(|c| c.symbol())
-                .collect();
-            assert_eq!(text.contains("real compiler output"), key == 4);
-            assert_eq!(text.contains("Build Logs"), key == 4);
+            let text = draw(&mut term, &mut ui).concat();
+            for label in ["real compiler output", "Build Logs"] {
+                assert_eq!(text.contains(label), key == 4, "F{key}: {label}");
+            }
         }
-        ui.action('b');
-        assert!(!ui.showing_log());
-        ui.action('b');
-        assert!(ui.showing_log());
-    }
-    #[test]
-    fn navigation_stays_native() {
-        let mut ui = Ui::default();
-        for i in 1..=5 {
-            assert!(ui.navigate(K::F(i), KeyModifiers::NONE));
-            assert_eq!(ui.page, i);
+        for shown in [false, true] {
+            ui.action('b');
+            assert_eq!(ui.showing_log(), shown);
         }
-        assert!(ui.navigate(K::Right, KeyModifiers::CONTROL));
-        assert_eq!(ui.page, 1);
-        assert!(ui.navigate(K::Left, KeyModifiers::CONTROL));
-        assert_eq!(ui.page, 5);
-        assert!(ui.navigate(K::F(6), KeyModifiers::NONE));
-        assert_eq!((ui.page, ui.scope), (2, 1));
-    }
-    #[test]
-    fn phone_panels_have_content_and_distinct_rows() {
+
+        // Phone panels have content and distinct rows.
         for (w, h) in [(59, 56), (38, 36), (40, 28)] {
-            let mut ui = Ui {
-                data: serde_json::json!({"listeners":["listener-a","listener-b","listener-c","listener-d","listener-e","listener-f"],"identity":"user@node","git":"Branch: live","stream":["sample-log"],"history":[70]}),
-                ..Default::default()
-            };
+            let mut ui = showing(
+                json!({"listeners":["listener-a","listener-b","listener-c","listener-d","listener-e","listener-f"],"identity":"user@node","git":"Branch: live","stream":["sample-log"],"history":[70]}),
+            );
             ui.page(3);
-            let mut t = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
-            t.draw(|f| ui.draw(f)).unwrap();
-            let rows: Vec<String> = t
-                .backend()
-                .buffer()
-                .content()
-                .chunks(w as usize)
-                .map(|row| row.iter().map(|c| c.symbol()).collect())
-                .collect();
+            let rows = draw(&mut screen(w, h), &mut ui);
             let mut after = 0;
             for marker in [
                 "TCP listeners / engines",
@@ -1196,7 +1178,7 @@ mod tests {
                     .iter()
                     .position(|row| row.contains(marker))
                     .unwrap_or_else(|| panic!("{w}x{h}: {marker} missing"));
-                assert!(idx > after);
+                assert!(idx > after, "{w}x{h}: {marker}");
                 after = idx;
             }
             ui.step(isize::MAX);
@@ -1205,20 +1187,16 @@ mod tests {
                 6usize.saturating_sub(ui.rect.height as usize)
             );
         }
-    }
 
-    #[test]
-    fn responsive() {
-        let mut ui = Ui {
-            data: serde_json::json!({"rows":[{"id":"one","name":"Build","state":"running","kind":"Worker"},{"id":"two","name":"Check","state":"waiting"}]}),
-            ..Default::default()
-        };
+        let mut ui = showing(
+            json!({"rows":[{"id":"one","name":"Build","state":"running","kind":"Worker"},{"id":"two","name":"Check","state":"waiting"}]}),
+        );
         for (w, h) in [(169, 13), (118, 11), (38, 5), (2, 1), (200, 40)] {
-            let mut t = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            let mut term = screen(w, h);
             for mode in 0..3 {
                 ui.detail = mode == 1;
                 ui.system = mode == 2;
-                t.draw(|f| ui.draw(f)).unwrap();
+                draw(&mut term, &mut ui);
             }
         }
         ui.page(2);

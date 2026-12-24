@@ -130,7 +130,6 @@ case "${1:-}" in
         fi ;;
     *) printf 'mios-terminal: unsupported option: %s\n' "$1" >&2; exit 64 ;;
 esac
-_mios_python="$(/usr/bin/mios-toml-get mcp python)" || { printf 'mios-terminal: [mcp].python unresolved\n' >&2; exit 1; }
 _mios_relay="$(/usr/bin/mios-toml-get mcp.agents binary)" || { printf 'mios-terminal: [mcp.agents].binary unresolved\n' >&2; exit 1; }
 # The same compiled policy validates both Linux and Windows terminal entry.
 _policy_args=(terminal-config --root / --action "$_mios_action")
@@ -197,7 +196,7 @@ _mios_observer_window() (
     printf '%s\n' "$_window"
 )
 if [[ -n "${TMUX:-}" ]]; then
-    if [[ "$_mios_action" == ai ]]; then exec "$_mios_python" /usr/libexec/mios/mios-mcp-server --workspace "${_mios_workspace[@]}"; fi
+    if [[ "$_mios_action" == ai ]]; then exec /usr/libexec/mios/mios-mcp-server --workspace "${_mios_workspace[@]}"; fi
     if [[ "$_mios_action" == agents ]]; then
         _session=$("$_mios_tmux" display-message -p '#{session_id}')
         _head=$("$_mios_tmux" display-message -p -t "${TMUX_PANE:-}" '#{@mios-workspace-head}')
@@ -269,7 +268,7 @@ if [[ "$_mios_action" == agents ]]; then
     "$_mios_tmux" -L "${_mios_terminal_config[0]}" select-window -t "$_mios_view"
 elif [[ "$_mios_action" == ai ]]; then
     MIOS_TMUX_UI_SOCKET=$("$_mios_tmux" -L "${_mios_terminal_config[0]}" display-message -p '#{socket_path}') \
-        "$_mios_python" /usr/libexec/mios/mios-mcp-server --workspace "${_mios_workspace[@]}"
+        /usr/libexec/mios/mios-mcp-server --workspace "${_mios_workspace[@]}"
     if [[ -n "$_mios_bootstrap" ]]; then
         _mios_witness=$("$_mios_tmux" -L "${_mios_terminal_config[0]}" display-message -p -t "${_mios_bootstrap%%:*}" '#{pane_id}:#{pane_pid}:#{pane_current_command}')
         if [[ "$_mios_witness" == "$_mios_bootstrap:sleep" ]]; then

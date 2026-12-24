@@ -6064,12 +6064,9 @@ exempt_files = [
     "usr/libexec/mios/ux/gnome_extension\\.py$",
     "usr/libexec/mios/ux/status_bar\\.py$",
     "usr/libexec/mios/ux/wm_config_gen\\.py$",
-    "usr/libexec/mios/win/ps_policy_config\\.py$",
     "usr/libexec/mios/node/capabilities\\.py$",
     "usr/libexec/mios/sec/greenboot_gate\\.py$",
     "usr/libexec/mios/sec/uki_enroll\\.py$",
-    "usr/libexec/mios/win/driver_slipstream\\.py$",
-    "usr/libexec/mios/win/unattend_gen\\.py$",
     "usr/libexec/mios/win/xbox/answer\\.py$",
     "usr/libexec/mios/a2a/attestation\\.py$",
     "usr/libexec/mios/capability\\-audit\\.sh$",
@@ -6759,17 +6756,13 @@ oversize = [
 "usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_mcp_federation.py" = 994
 "usr/lib/mios/mios_toml.py" = 1814
-"usr/lib/mios/mios_translate.py" = 1027
-"usr/lib/mios/mios_worker_launch.py" = 3035
 "usr/libexec/mios/audio/wakeword.py" = 862
 "usr/libexec/mios/mios-blade-enroll" = 821
-"usr/libexec/mios/mios-computer-use" = 1864
 "usr/libexec/mios/mios-daemon" = 2991
 "usr/libexec/mios/mios-dotfiles-render" = 1412
 "usr/libexec/mios/mios-gamepad-hypr3d" = 1743
 "usr/libexec/mios/mios-ipkvm-manager" = 923
 "usr/libexec/mios/mios-manual" = 1807
-"usr/libexec/mios/mios-mcp-server" = 4614
 "usr/libexec/mios/mios-mon.py" = 3050
 "usr/libexec/mios/mios-portal-probe" = 922
 "usr/libexec/mios/mios-portal-winpack" = 1203
@@ -6782,11 +6775,6 @@ oversize = [
 "usr/libexec/mios/mios-workspace-dispatch" = 1050
 "usr/libexec/mios/test_mios_tailscale_sync.py" = 2305
 "usr/libexec/mios/vfio/setup-looking-glass.py" = 1140
-"usr/libexec/mios/win/unattend_validate.py" = 935
-"usr/libexec/mios/win/xbox/answer.py" = 1589
-"usr/libexec/mios/win/xbox/conform.py" = 1424
-"usr/libexec/mios/win/xbox/render_spec.py" = 1843
-"usr/libexec/mios/win/xbox/resolve_latest.py" = 1159
 
 
 # ----------------------------------------------------------------------------
@@ -7536,9 +7524,9 @@ session_id_charset = "[\\x21-\\x7e]+"
 unknown_session_status = 404
 schema_boundary = "usr/lib/mios/agent-pipe/mios_mcp_schema.py"
 endpoints = [
-  { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
-  { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
-  { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "gateway", transport = "streamable-http", file = "src/mios-rs/mios-runtime/src/port/mios_mcp_gateway.rs", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "computer", transport = "streamable-http", file = "src/mios-rs/mios-runtime/src/port/mios_computer_use_server.rs", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
+  { name = "mcp", transport = "streamable-http", file = "tools/native/mios-agent-relay/src/front/http.rs", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
 ]
 
@@ -8337,6 +8325,8 @@ gemini = "type"
 copilot = "type"
 opencode = "type"
 agy = "type"
+grok = "type"
+cursor-agent = "type"
 
 # miosd head-feed (user unit mios-head-feed.service): keeps the workspace head fed.
 # When the head pane has been quiet for dispatch.head_interval_s with an EMPTY
@@ -8394,8 +8384,8 @@ sha256 = "10ca7af43fa0c83ae0e4e892171bad260a7055caee43507aa5b56f1a1a7e997f"
 [mcp.servers.mios_terminal]
 enabled = true
 transport = "stdio"
-command = "/usr/lib/mios/mcp/.venv/bin/python3"
-args = ["/usr/libexec/mios/mios-mcp-server", "--tmux-only"]
+command = "/usr/libexec/mios/mios-mcp-server"
+args = ["--tmux-only"]
 tier = "common"
 namespace = "terminal_"
 note = "Native MiOS terminal component; installed in every MiOS image."
@@ -15338,7 +15328,6 @@ pkgs = [
     "python3-rich",
     "python3-textual",
     "python3-psutil",
-    "python3-rpm", # read-only desktop package provenance for the native dock
     "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
@@ -22195,7 +22184,7 @@ fastfetch_config_ref = "branding.fastfetch_config"     # the MiOS fastfetch conf
 fastfetch_theme_ref  = "theme.fastfetch"               # its logo colour/padding and key/title/output colours
 verbs_ref            = "verbs"                         # the `mios <verb>` catalogue
 # Machine policy that lets the all-users profiles load (a Windows client defaults to Restricted). MiOS's policy is
-# RemoteSigned, never a machine-wide Bypass (usr/libexec/mios/win/ps_policy_config.py); PowerShell 7's MSI ships the
+# RemoteSigned, never a machine-wide Bypass (tools/native/mios-install/src/xbox/shell.rs); PowerShell 7's MSI ships the
 # same default, so render_spec accepts only this value until it also renders PowerShell 7's powershell.config.json.
 execution_policy     = "RemoteSigned"
 
@@ -29818,7 +29807,6 @@ unit = [
     "tests/test-task-927-ship-real-evaluation-suites.py",
     "tests/test-directory-dispatch.sh",
     "tests/test-local-producer-sbom.py",
-    "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
     "tests/test-osk-focused-fallback.py",
@@ -29843,22 +29831,18 @@ unit = [
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
     "tests/test-ide-live-parity.py",
-    "tests/test-ide-native-preflight.py",
     # Verified fixture suites: no real service, device, provider or image mutation.
     "tests/test-android-terminal-themes.py",
     "tests/test-application-glyphs.py",
     "tests/test-dock-popup-hover.py",
     "tests/test-mios-agy-handoff.py",
-    "tests/test-mios-worker-review.py",
     "tests/test-release-readiness.py",
-    "tests/test_mios_worker_remote_control.py",
     "tests/test_wsl_mirrored_net.py",
     "tools/mios-owui-migration/test_plan.py",
     "tools/patches/portal/test_phone_mode.py",
     "tools/patches/portal/test_private_output_apply.py",
     "tests/test-wait-live-program-trust.sh",
     "tests/test-grok-native-clis.py",
-    "tests/test-grok-native-ancestry.py",
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
@@ -29913,18 +29897,13 @@ unit = [
     "tests/test-pipewire-aec.py",
     "tests/test-audio-sharing.py",
     "tests/test-workspace-supervision.py",
-    "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
-    "tests/test_mios_handoff_dispatch.py",
-    "tests/test_mios_worker_stop.py",
     "tests/test-agent-pipe-lane-hint-render.py",
     "tests/test-k3s-volume.py",
     "tests/test-durable-wake.py",
-    "tests/test-head-worktree.py",
     "tests/test-visible12-view.py",
     "tests/test-mios-tmux-native-float-chrome.py",
     "tests/test-overflow-broker.py",
-    "tests/test-mios-xbox-owner-password.py",
     "tests/test-portal-login-session.py",
     "tests/test-livepatch-mok.py",
     "tests/test-xdp-fastpath.py",
@@ -30020,14 +29999,10 @@ unit = [
     "tests/test-sec.py",
     "tests/test-usb-format.py",
     "tests/test-oci-extractor.py",
-    "tests/test-unattend.py",
-    "tests/test-driver-slipstream.py",
     "tests/test-partition-dualboot.py",
     "tests/test-baremetal-install.py",
     "tests/test-nm-preseed.py",
     "tests/test-storage-verify.py",
-    "tests/test-wt-profile-inject.py",
-    "tests/test-ps-policy-config.py",
     "tests/test-iso-generate.py",
     "tests/test-ux.py",
     "tests/test-diff-snapshot.py",
@@ -30126,7 +30101,6 @@ unit = [
     "tests/test-fhs-sync-e2e.py",
     "tests/test-rde-engine.py",
     "tests/test-workspace-overlay-dryrun.sh",
-    "tests/test-cua-wayland.py",
     "tests/test-tetragon-quarantine.py",
     "tests/test-dgm-loop.py",
     "tests/test-pgvector-rls.py",
@@ -30177,12 +30151,6 @@ unit = [
     "tests/test-mios-rdp-windows.py",
     "tests/test-mios-services-firewall.py",
     "tests/test-mios-serve-defaults.py",
-    "tests/test-mios-xbox-conform.py",
-    "tests/test-mios-xbox-features-fragment.py",
-    "tests/test-mios-xbox-no-pin.sh",
-    "tests/test-mios-xbox-probe.py",
-    "tests/test-mios-xbox-resolve-latest.py",
-    "tests/test-mios-xbox-spec.py",
     "tests/test-mobile-controls-tab.py",
     "tests/test-mobile-glass-parity.py",
     "tests/test-mobile-layout.py",
@@ -30203,8 +30171,7 @@ unit = [
     "tests/test-service-families.py",
     "tests/test-island-sysmon.py",
     "tests/test-mios-lamp.py",
-    "tests/test-mios-xbox-build.py",
-    "tests/test-mios-xbox-capture.py",
+    "tests/test-mios-xbox-build.sh",
     "tests/test-mios-xbox-legacy-retired.py",
     "tests/test-power-profiles.py",
     "tests/test-power-sampler.py",
@@ -30255,16 +30222,9 @@ unit = [
     "tests/test-hypr3d-spatial.py",
     "tests/test-shaderglass-overlay.py",
     "tests/test-framerate.py",
-    "tests/test-mios-xbox-reconcile.py",
-    "tests/test-mios-xbox-boot-r1.py",
-    "tests/test-mios-xbox-inbox-apps.py",
-    "tests/test-mios-xbox-policy-gates.py",
-    "tests/test-mios-xbox-provisioning.py",
-    "tests/test-mios-xbox-aio-devices.py",
-    "tests/test-mios-xbox-identity.py",
-    "tests/test-mios-xbox-fetch-pinned.py",
-    "tests/test-mios-xbox-shell.py",
-    "tests/test-mios-spec-coverage.py",
+    "tests/test-mios-portal-home-register.sh",
+    "tests/test-mios-xbox-oem-logo.sh",
+    "tests/test-mios-spec-coverage.sh",
     "tests/test-adversarial-r7-desktop-resilience.py",
     "tests/test-adversarial-r8-dock-drawer.py",
     "tests/test-tasks-integrity.py",
@@ -30331,12 +30291,10 @@ unit = [
     "tests/test-build-pipeline.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
-    "tests/test-agent-image-packages.py",
     "tests/test-build-journal.py",
     "tests/test-device-role-tmux-os.py",
     "tests/test-greenboot-diff-rollback.py",
     "tests/test-lane-view.py",
-    "tests/test-mcp-tmux-orphan-sweep.py",
     "tests/test-mios-generate-icons.py",
     "tests/test-mios-winapp.py",
     "tests/test-monitor-build-activity.py",
@@ -30581,14 +30539,11 @@ unit = [
     "tests/test-task-3800-mirror-ssot-serve-routes.py",
     "tests/test-task-3805-carry-host-tier-loopback.py",
     "tests/test-task-3811-package-host-venv-services.py",
-    "tests/test-task-3812-k3s-cluster-membership-ssot.py",
     "tests/test-task-415-unified-host-gpu-driver.py",
     "tests/test-task-926-policy-arbiter-default.py",
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
     "tests/test-task-941-schema-consumers-collision.py",
     "tests/test-task-943-anchor-stopwords-multilingual.py",
-    "tests/test-workspace-plan.py",
-    "usr/lib/mios/test_mios_mcp_wire.py",
     "usr/libexec/mios/build/test_mios_rechunk.py",
     "usr/libexec/mios/test_config_history.py",
 ]
@@ -31487,7 +31442,6 @@ scope = [
   "tools/lib/generate-sbom.py",
   "usr/libexec/mios/config/nix_project.py", "usr/libexec/mios/mios-ai-metadata.py",
   "usr/libexec/mios/win/xbox/answer.py", "usr/libexec/mios/win/xbox/render_spec.py",
-  "usr/libexec/mios/win/xbox/capture.py",
 ]
 crates = [
   "generate-names-registry", "mios-render-quadlets", "mios-unit-gen",
@@ -31702,7 +31656,7 @@ scope = [
   "usr/lib/mios/agent-pipe/**", "usr/lib/mios/agents/**",
   "usr/lib/mios/gateway-agent/**", "usr/share/mios/owui/**",
   "usr/share/mios/hermes/**", "automation/support/**",
-  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**", "usr/lib/mios/mios_translate.py",
+  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**",
   "usr/libexec/mios/mios-codemode-api.py", "usr/libexec/mios/prompt/pruning.py",
   "usr/libexec/mios/rag/memory-compact.py", "usr/libexec/mios/graph/traversal.py",
   "automation/cicd/02-distill-agent-weights.py",
@@ -32159,7 +32113,7 @@ Description = "MiOS agent relay observation for the Portal status view"
 ConditionGroup = "mios-ai"
 [user_units."mios-status-agents.service".Service]
 Type = "exec"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish"
+ExecStart = "/usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish"
 Restart = "on-failure"
 RestartSec = 10
 Nice = 10
@@ -32207,7 +32161,7 @@ Description = "MiOS IDE container over ssh: one connection"
 CollectMode = "inactive-or-failed"
 [user_units."mios-ide-ssh@.service".Service]
 Type = "exec"
-ExecStart = "/usr/bin/python3 /usr/libexec/mios/mios-ide-ssh serve"
+ExecStart = "/usr/libexec/mios/mios-ide-ssh serve"
 StandardInput = "socket"
 StandardOutput = "socket"
 StandardError = "journal"
@@ -33275,7 +33229,8 @@ min_width = 64           # minimum packed-raster width for detailed mode
 min_height = 48          # minimum packed-raster height for detailed mode
 hysteresis_percent = 15  # retain detailed mode through minor size fluctuations
 
-[mons.verify]
+# Its own table: mios-mons refuses a key it does not know under [mons].
+[mons_verify]
 # Terminal-rendering verification matrix (tests/test-task-3705-verify-mios-mons-terminal.py).
 quit_key = "q"
 enter_sequence = "\u001b[?1049h"                        # alternate screen entered before the first frame
@@ -36139,7 +36094,7 @@ comment1 = "# The caller's token passes through this process, so no other servic
 DynamicUser = "yes"
 comment2 = "# install.env carries MIOS_PORTS_MCP_GATEWAY; mios-tailscale-sync writes the rest for this machine."
 EnvironmentFile = "/etc/mios/install.env"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json"
+ExecStart = "/usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json"
 Restart = "on-failure"
 RestartSec = "10s"
 MemoryMax = "256M"
@@ -40795,8 +40750,6 @@ files = [
   "usr/lib/mios/mios_oscontrol_client.py",
   "usr/lib/mios/mios_people.py",
   "usr/lib/mios/mios_toml.py",
-  "usr/lib/mios/mios_translate.py",
-  "usr/lib/mios/mios_worker_launch.py",
   "usr/lib/mios/paths.sh",
   "usr/lib/mios/selinux-rdp.sh",
   "usr/lib/mios/test_mios_callers.py",
@@ -41367,14 +41320,9 @@ files = [
   "usr/libexec/mios/virt/vfio_bind.py",
   "usr/libexec/mios/virt/virtiofs_mount.py",
   "usr/libexec/mios/virt/vtpm_provision.py",
-  "usr/libexec/mios/win/driver_slipstream.py",
-  "usr/libexec/mios/win/ps_policy_config.py",
-  "usr/libexec/mios/win/unattend_gen.py",
-  "usr/libexec/mios/win/unattend_validate.py",
   "usr/libexec/mios/win/wt_profile_inject.py",
   "usr/libexec/mios/win/xbox/answer.py",
   "usr/libexec/mios/win/xbox/build.py",
-  "usr/libexec/mios/win/xbox/capture.py",
   "usr/libexec/mios/win/xbox/conform.py",
   "usr/libexec/mios/win/xbox/fetch.py",
   "usr/libexec/mios/win/xbox/owner_password.py",

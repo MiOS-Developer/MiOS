@@ -191,10 +191,13 @@ fn say(line: String) -> Outcome<()> {
 }
 
 /// Name the path an I/O error is about.
-/// `root`'s mios-dotfiles-render. In a source checkout that is a link to a miosd which is not there: then this one.
+/// `root`'s mios-dotfiles-render. In a source checkout that is a link to a miosd which is not there, or a text file
+/// that holds the link's target where git makes no links (Windows): then this one.
 pub(super) fn renderer(root: &Path) -> Result<Command, String> {
     let own = root.join("usr/libexec/mios/mios-dotfiles-render");
-    if own.is_file() {
+    let mut start = [0; 2];
+    let read = File::open(&own).and_then(|mut file| file.read_exact(&mut start));
+    if read.is_ok() && [b"#!", b"\x7fE"].contains(&&start) {
         return Ok(Command::new(own));
     }
     let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
@@ -1272,6 +1275,24 @@ mod tests {
         ] {
             assert_eq!(parsed(bad).unwrap_err().0, 2, "{bad}");
         }
+
+        let root = tempfile::tempdir().unwrap();
+        let own = root.path().join("usr/libexec/mios/mios-dotfiles-render");
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        for (held, ours) in [
+            ("", false),
+            ("../../bin/miosd", false),
+            ("#!/bin/sh\n", true),
+            ("\x7fELF", true),
+        ] {
+            fs::write(&own, held).unwrap();
+            let used = renderer(root.path()).unwrap();
+            assert_eq!(used.get_program() == own.as_os_str(), ours, "{held:?}");
+        }
+        fs::remove_file(&own).unwrap();
+        symlink("../../bin/miosd", &own).unwrap();
+        let used = renderer(root.path()).unwrap();
+        assert_ne!(used.get_program(), own.as_os_str(), "a link to nothing");
 
         for (script, plan, wanted) in [
             ("6-b.sh", "5-a.sh:true\n6-b.sh:false\n", Ok(true)),

@@ -1,5 +1,5 @@
 // AI-hint: Turns harness, chat, Responses, A2A and MCP task frames into loop.v1 events and their projections; refuses credentials and unproven success.
-// AI-related: usr/lib/mios/mios_translate.py, usr/libexec/mios/mios-mcp-server
+// AI-related: usr/libexec/mios/mios-mcp-server
 use crate::support::{self, Json};
 use std::io::{Read, Write};
 
@@ -1231,133 +1231,210 @@ pub fn translate(request: &Json) -> Result<Json, String> {
 mod tests {
     use super::*;
 
-    fn ask(request: &str) -> Res<Json> {
-        translate(&Json::parse(request).unwrap())
-    }
+    /// Evidence that proves a delivery; PROOF stands for it in the requests and answers below.
+    const PROOF: &str = r#"{"diff_bytes": 7, "positive": true, "negative": true, "tree_restored": true, "exit_code": 0}"#;
 
-    /// The status, or the state inside it, of every row under `key` that has one.
-    fn states(done: &Json, key: &str) -> Vec<String> {
-        let Some(Json::List(rows)) = done.get(key) else {
-            panic!("no {key}")
-        };
-        let state = |row: &Json| {
-            let status = row.get("status")?;
-            Some(text_of(status.get("state").unwrap_or(status)))
-        };
-        rows.iter().filter_map(state).collect()
+    fn ask(request: &str) -> Res<Json> {
+        translate(&Json::parse(&request.replace("PROOF", PROOF)).unwrap())
+    }
+    /// The first event that ends work.
+    fn status(request: &str) -> String {
+        let done = ask(request).unwrap();
+        let events = rows(&done, "events").unwrap();
+        let end = events.iter().find(|e| is(e.get("kind"), "terminal"));
+        text_of(end.unwrap().get("status").unwrap())
     }
 
     #[test]
-    fn agent_frames_translate_to_events_and_only_proof_delivers() {
-        let streamed = ask(r#"{"source":"auto","frames":[
-            {"object":"chat.completion.chunk","choices":[{"delta":{"content":["it's",null,1.0]}}]},
-            {"object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"transfer_to_bob","arguments":"{\"b\""}}]}}]},
-            {"object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"é\",\"a\":[1,2.50]}"}}]},"finish_reason":"tool_calls"}]}]}"#)
-        .unwrap();
-        for (key, expected) in [
+    fn states_proof_and_refusals() {
+        // What each wire calls a state: event, A2A task, MCP task. "-" has no name, "!" is refused.
+        for (wire, given, expected) in [
             (
-                "events",
-                r#"[{"kind": "text", "role": "assistant", "text": "[\"it's\", None, 1.0]"}, {"kind": "tool_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": {"b": "é", "a": [1, 2.5]}, "handoff_agent": "bob"}, {"kind": "terminal", "status": "unverified", "text": "", "error": null}]"#,
+                "loop.v1",
+                "submitted queued received",
+                "queued TASK_STATE_SUBMITTED -",
             ),
             (
-                "responses_items",
-                r#"[{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "[\"it's\", None, 1.0]"}]}, {"type": "function_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": "{\"b\": \"é\", \"a\": [1, 2.5]}"}]"#,
+                "loop.v1",
+                "working in_progress",
+                "working TASK_STATE_WORKING working",
             ),
+            (
+                "loop.v1",
+                "blocked input_required incomplete unverified",
+                "blocked TASK_STATE_INPUT_REQUIRED input_required",
+            ),
+            (
+                "loop.v1",
+                "delivered completed",
+                "delivered TASK_STATE_COMPLETED completed",
+            ),
+            (
+                "loop.v1",
+                "errored failed gate_failed vacuous timed_out control_invalid",
+                "errored TASK_STATE_FAILED failed",
+            ),
+            (
+                "loop.v1",
+                "refused rejected",
+                "refused TASK_STATE_REJECTED failed",
+            ),
+            (
+                "loop.v1",
+                "cancelled canceled",
+                "cancelled TASK_STATE_CANCELED cancelled",
+            ),
+            (
+                "a2a",
+                "TASK_STATE_SUBMITTED received",
+                "queued TASK_STATE_SUBMITTED -",
+            ),
+            (
+                "a2a",
+                "TASK_STATE_WORKING",
+                "working TASK_STATE_WORKING working",
+            ),
+            (
+                "a2a",
+                "TASK_STATE_INPUT_REQUIRED",
+                "blocked TASK_STATE_INPUT_REQUIRED input_required",
+            ),
+            (
+                "a2a",
+                "TASK_STATE_COMPLETED",
+                "delivered TASK_STATE_COMPLETED completed",
+            ),
+            (
+                "a2a",
+                "TASK_STATE_FAILED",
+                "errored TASK_STATE_FAILED failed",
+            ),
+            (
+                "a2a",
+                "TASK_STATE_REJECTED",
+                "refused TASK_STATE_REJECTED failed",
+            ),
+            (
+                "a2a",
+                "TASK_STATE_CANCELED",
+                "cancelled TASK_STATE_CANCELED cancelled",
+            ),
+            ("mcp_tasks", "received", "queued TASK_STATE_SUBMITTED -"),
+            ("mcp_tasks", "working", "working TASK_STATE_WORKING working"),
+            (
+                "mcp_tasks",
+                "input_required",
+                "blocked TASK_STATE_INPUT_REQUIRED input_required",
+            ),
+            (
+                "mcp_tasks",
+                "completed",
+                "delivered TASK_STATE_COMPLETED completed",
+            ),
+            ("mcp_tasks", "failed", "errored TASK_STATE_FAILED failed"),
+            (
+                "mcp_tasks",
+                "cancelled",
+                "cancelled TASK_STATE_CANCELED cancelled",
+            ),
+            ("a2a", "TASK_STATE_UNVERIFIED working", "!"),
+            ("mcp_tasks", "gate_failed submitted", "!"),
+            ("loop.v1", "invented", "!"),
         ] {
-            assert_eq!(
-                streamed.get(key).unwrap().dumps(false, false),
-                expected,
-                "{key}"
-            );
-        }
-
-        // Each edit of a fully proven request, and the status it ends with.
-        let agy = r#"{"source":"agy","frames":[{"event":"result","result":{"status":"SUCCESS","response":"ok"}}],"evidence":PROOF}"#;
-        let mcp = r#"{"source":"mcp_tasks","frames":[{"taskId":"t","status":"completed","metadata":{"gate_evidence":PROOF}}]}"#;
-        let proof = r#"{"diff_bytes":9,"positive":true,"negative":true,"tree_restored":true,"exit_code":0}"#;
-        for (request, text, end, edits) in [
-            (
-                agy,
-                "ok",
-                1,
-                &[
-                    ("", "", "delivered"),
-                    (r#""ok""#, r#""ok","denied_actions":["rm"]"#, "refused"),
-                    (r#","evidence":PROOF"#, "", "unverified"),
-                    (":9", ":0", "vacuous"),
-                    (":9", ":true", "gate_failed"),
-                    (r#""negative":true"#, r#""negative":false"#, "gate_failed"),
-                    (
-                        r#""tree_restored":true"#,
-                        r#""tree_restored":false"#,
-                        "control_invalid",
-                    ),
-                    (r#""exit_code":0"#, r#""exit_code":1"#, "errored"),
-                    (r#""exit_code":0"#, r#""timed_out":true"#, "timed_out"),
-                ][..],
-            ),
-            (
-                mcp,
-                "",
-                0,
-                &[
-                    ("", "", "delivered"),
-                    (r#""diff_bytes":9,"#, "", "unverified"),
-                    (r#""positive":true,"#, "", "unverified"),
-                    (r#""negative":true,"#, "", "unverified"),
-                    (r#""tree_restored":true,"#, "", "unverified"),
-                    (r#","exit_code":0"#, "", "unverified"),
-                    (":0", r#":0,"timed_out":true"#, "unverified"),
-                ],
-            ),
-        ] {
-            for (from, to, status) in edits {
-                let request = request
-                    .replace(from, to)
-                    .replace("PROOF", &proof.replace(from, to));
-                let done = ask(&request).unwrap();
-                assert_eq!(states(&done, "events"), [*status], "{request}");
-                let Some(Json::List(events)) = done.get("events") else {
-                    panic!("no events")
-                };
-                assert!(
-                    is(events[0].get("text"), text),
-                    "the answer comes first: {request}"
-                );
-                assert!(is(events[end].get("status"), status), "{request}");
+            for name in given.split(' ') {
+                let named = state_from(wire, &s(name)).map_or("!".into(), |state| {
+                    format!("{} {} {}", state.event, state.a2a, state.mcp.unwrap_or("-"))
+                });
+                assert_eq!(named, expected, "{wire} {name}");
             }
         }
 
-        let tasks = ask(r#"{"source":"a2a","context_id":"ctx","frames":[
-            {"id":"t1","contextId":"c","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"artifactId":"a","parts":[
-                {"data":{"gate_evidence":{"diff_bytes":9,"positive":true,"negative":true,"tree_restored":true,"exit_code":0}}},{"text":"done"}]}]},
-            {"id":"t2","status":{"state":"TASK_STATE_COMPLETED"}},
-            {"id":"t3","receipt":{"status":"received"}}]}"#)
-        .unwrap();
-        for (key, expected) in [
-            ("events", &["delivered", "unverified", "queued"][..]),
+        // Only evidence that holds in every part makes a success a delivery.
+        let result = |more: &str, evidence: &str| {
+            let done = ask(&format!(
+                r#"{{"source":"agy","frames":[{{"event":"result","result":{{"status":"SUCCESS","response":"ok"{more}}}}}]{evidence}}}"#
+            ));
+            let events = rows(&done.unwrap(), "events").unwrap().to_vec();
+            assert!(
+                is(events[0].get("text"), "ok"),
+                "the answer comes before the end"
+            );
+            text_of(events[1].get("status").unwrap())
+        };
+        assert_eq!(result("", ""), "unverified");
+        for (from, to, verdict) in [
+            ("7", "7", "delivered"),
+            ("7", "0", "vacuous"),
+            ("7", "true", "gate_failed"),
+            (r#""negative": true"#, r#""negative": false"#, "gate_failed"),
             (
-                "a2a_items",
-                &[
-                    "TASK_STATE_COMPLETED",
-                    "TASK_STATE_INPUT_REQUIRED",
-                    "TASK_STATE_SUBMITTED",
-                ],
+                r#"restored": true"#,
+                r#"restored": false"#,
+                "control_invalid",
             ),
-            ("mcp_tasks", &["completed", "input_required"]),
+            (r#""exit_code": 0"#, r#""exit_code": 1"#, "errored"),
+            (r#""exit_code": 0"#, r#""timed_out": true"#, "timed_out"),
         ] {
-            assert_eq!(states(&tasks, key), expected, "{key}");
+            let evidence = format!(r#","evidence":{}"#, PROOF.replace(from, to));
+            assert_eq!(result("", &evidence), verdict, "{evidence}");
+            let denied = result(r#","denied_actions":["rm"]"#, &evidence);
+            assert_eq!(denied, "refused", "{evidence}");
         }
-        let attributes = tasks.get("otel_attributes").unwrap().dumps(false, true);
-        assert_eq!(attributes, r#"{"gen_ai.conversation.id": "c"}"#);
+        for (part, late) in [
+            (r#""diff_bytes": 7, "#, ""),
+            (r#""positive": true, "#, ""),
+            (r#""negative": true, "#, ""),
+            (r#""tree_restored": true, "#, ""),
+            (r#", "exit_code": 0"#, ""),
+            ("}", r#", "timed_out": true}"#),
+        ] {
+            let proof = PROOF.replace(part, late);
+            for request in [
+                r#"{"source":"mcp_tasks","frames":[{"taskId":"t","status":"completed","metadata":{"gate_evidence":PROOF}}]}"#,
+                r#"{"source":"a2a","frames":[{"id":"t","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"parts":[{"data":{"gate_evidence":PROOF}}]}]}]}"#,
+            ] {
+                assert_eq!(status(request), "delivered");
+                assert_eq!(status(&request.replace("PROOF", &proof)), "unverified");
+            }
+            let event = r#"{"kind":"terminal","status":"delivered","evidence":PROOF}"#;
+            let event = Json::parse(&event.replace("PROOF", &proof)).unwrap();
+            let task = a2a_items(&[event], "").unwrap().remove(0);
+            let state = task.get("status").and_then(|v| v.get("state"));
+            assert!(is(state, "TASK_STATE_INPUT_REQUIRED"), "{proof}");
+        }
 
+        // A credential is refused by its name wherever it is; the value is never repeated.
+        for key in
+            "api_key access_token refresh_token authorization client_secret password private_key \
+                    api-key access-token refresh-token client-secret private-key \
+                    apiKey accessToken clientSecret privateKey refreshToken x-api-key API.KEY"
+                .split_whitespace()
+        {
+            for frame in [
+                r#"{"role":"ROLE_USER","parts":[{"text":"hi"}],"KEY":"hush"}"#,
+                r#"{"role":"ROLE_USER","parts":[{"data":{"meta":{"credentials":{"KEY":"hush"}}}}]}"#,
+                r#"{"role":"ROLE_USER","parts":[{"text":"query"}],"headers":[{"key":"auth","KEY":"hush"}]}"#,
+                r#"{"parts":[{"data":{"KEY":"hush"}}]}"#,
+            ] {
+                let request = r#"{"source":"auto","frames":[FRAME]}"#.replace("FRAME", frame);
+                let refusal = ask(&request.replace("KEY", key)).unwrap_err();
+                assert_eq!(
+                    refusal,
+                    format!("CREDENTIAL FIELD REFUSED: {key}"),
+                    "{frame}"
+                );
+            }
+        }
         for (request, reason) in [
-            ("[]", "INVALID TRANSLATE REQUEST"),
+            (r#"[]"#, "INVALID TRANSLATE REQUEST"),
             (
                 r#"{"source":"agy"}"#,
                 "INVALID TRANSLATE REQUEST: frames must be a list",
             ),
-            (r#"{"source":"x","frames":[]}"#, "UNKNOWN SOURCE: x"),
+            (
+                r#"{"source":"unsupported_protocol","frames":[]}"#,
+                "UNKNOWN SOURCE: unsupported_protocol",
+            ),
             (
                 r#"{"source":"auto","frames":[{}]}"#,
                 "AUTO DETECTION FAILED: no known frame shape",
@@ -1375,28 +1452,160 @@ mod tests {
                 "RECEIPT INVARIANT VIOLATION: MCP tasks has no submitted/queued state",
             ),
         ] {
-            assert_eq!(ask(request).unwrap_err(), reason, "{request}");
+            assert_eq!(ask(request).unwrap_err(), reason);
         }
     }
 
+    /// The expected texts are what the Python gave, with NOW and UUID for what changes each time.
     #[test]
-    fn text_keeps_every_digit_and_loses_escape_sequences() {
-        for (text, expected) in [
+    fn frames_become_what_python_made_of_them() {
+        let id = regex::Regex::new("[0-9a-f]{8}-[0-9a-f-]{27}").unwrap();
+        let time = regex::Regex::new(r"\d{4}-\d\d-\d\dT[0-9:.]+\+00:00").unwrap();
+        // `shown` names parts of the answer; `>wire` reads the last part again as frames of that wire.
+        for (name, request, shown, expected) in [
             (
-                r#"{"a": [1806369481.8904634, -1.8673664456680439, 0.0072180000000000005, 7], "b": "x\"1.50\\", "c": 1e-7}"#,
-                r#"{"a": [1806369481.8904634, -1.8673664456680439, 0.0072180000000000005, 7], "b": "x\"1.50\\", "c": 1e-07}"#,
+                "a2a messages",
+                r#"{"source":"loop.v1","context_id":"ctx_roundtrip","frames":[{"kind":"text","role":"user","text":"Start analysis","message_id":"msg_001"},{"kind":"tool_call","name":"read_metrics","call_id":"call_99","arguments":{"interval":60}},{"kind":"tool_output","call_id":"call_99","output":{"cpu":12.5,"mem":45.0}},{"kind":"terminal","status":"delivered","evidence":PROOF,"text":"","task_id":"fixture-task-42"}]}"#,
+                "a2a_items >a2a",
+                r#"[{"role": "ROLE_USER", "messageId": "msg_001", "contextId": "ctx_roundtrip", "parts": [{"text": "Start analysis"}]}, {"role": "ROLE_AGENT", "messageId": "call_call_99", "contextId": "ctx_roundtrip", "parts": [{"data": {"tool_call": {"name": "read_metrics", "call_id": "call_99", "arguments": {"interval": 60}}}}]}, {"role": "ROLE_AGENT", "messageId": "out_call_99", "contextId": "ctx_roundtrip", "parts": [{"data": {"tool_output": {"call_id": "call_99", "output": {"cpu": 12.5, "mem": 45.0}}}}]}, {"id": "fixture-task-42", "contextId": "ctx_roundtrip", "status": {"state": "TASK_STATE_COMPLETED", "timestamp": "NOW"}, "artifacts": [{"artifactId": "UUID", "parts": [{"data": {"gate_evidence": PROOF}}]}]}]
+[{"kind": "text", "role": "user", "text": "Start analysis", "message_id": "msg_001"}, {"kind": "tool_call", "call_id": "call_99", "name": "read_metrics", "arguments": {"interval": 60}}, {"kind": "tool_output", "call_id": "call_99", "output": {"cpu": 12.5, "mem": 45.0}}, {"kind": "terminal", "status": "delivered", "text": "", "task_id": "fixture-task-42", "context_id": "ctx_roundtrip", "evidence": PROOF, "error": null}]"#,
             ),
             (
-                r#"{"k":1.5,"k":2.5,"z":[-0,-0.0,3.5]}"#,
-                r#"{"k": 2.5, "z": [0, -0.0, 3.5]}"#,
+                "Responses items",
+                r#"{"source":"loop.v1","frames":[{"kind":"text","role":"assistant","text":"Executing task"},{"kind":"tool_call","name":"run_command","call_id":"call_1","arguments":{"cmd":"uptime"}},{"kind":"tool_output","call_id":"call_1","output":"load average 0.05"}]}"#,
+                "responses_items >openai",
+                r#"[{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Executing task"}]}, {"type": "function_call", "call_id": "call_1", "name": "run_command", "arguments": "{\"cmd\": \"uptime\"}"}, {"type": "function_call_output", "call_id": "call_1", "output": "load average 0.05"}]
+[{"kind": "text", "role": "assistant", "text": "Executing task"}, {"kind": "tool_call", "call_id": "call_1", "name": "run_command", "arguments": {"cmd": "uptime"}}, {"kind": "tool_output", "call_id": "call_1", "output": "load average 0.05"}, {"kind": "terminal", "status": "errored", "text": "", "error": "MISSING TERMINAL ENVELOPE"}]"#,
+            ),
+            (
+                "MCP tasks",
+                r#"{"source":"loop.v1","frames":[{"kind":"terminal","status":"working","task_id":"fixture-mcp-1"},{"kind":"terminal","status":"blocked","task_id":"fixture-mcp-2"},{"kind":"terminal","status":"delivered","task_id":"fixture-mcp-3","evidence":PROOF},{"kind":"terminal","status":"errored","task_id":"fixture-mcp-4"},{"kind":"terminal","status":"cancelled","task_id":"fixture-mcp-5"}]}"#,
+                "mcp_tasks >mcp_tasks",
+                r#"[{"taskId": "fixture-mcp-1", "status": "working", "metadata": {}, "lastUpdatedAt": "NOW"}, {"taskId": "fixture-mcp-2", "status": "input_required", "metadata": {}, "lastUpdatedAt": "NOW"}, {"taskId": "fixture-mcp-3", "status": "completed", "metadata": {"gate_evidence": PROOF}, "lastUpdatedAt": "NOW"}, {"taskId": "fixture-mcp-4", "status": "failed", "metadata": {}, "lastUpdatedAt": "NOW"}, {"taskId": "fixture-mcp-5", "status": "cancelled", "metadata": {}, "lastUpdatedAt": "NOW"}]
+[{"kind": "terminal", "status": "working", "text": "", "task_id": "fixture-mcp-1", "evidence": null, "error": "MCP task: working"}, {"kind": "terminal", "status": "blocked", "text": "", "task_id": "fixture-mcp-2", "evidence": null, "error": "MCP task: input_required"}, {"kind": "terminal", "status": "delivered", "text": "", "task_id": "fixture-mcp-3", "evidence": PROOF, "error": null}, {"kind": "terminal", "status": "errored", "text": "", "task_id": "fixture-mcp-4", "evidence": null, "error": "MCP task: failed"}, {"kind": "terminal", "status": "cancelled", "text": "", "task_id": "fixture-mcp-5", "evidence": null, "error": "MCP task: cancelled"}]"#,
+            ),
+            (
+                "a handoff is a call to the agent",
+                r#"{"source":"auto","frames":[{"type":"function_call","call_id":"call_handoff_42","name":"transfer_to_worker_lane3","arguments":"{\"reason\": \"cloud catalogue inspection\"}"}]}"#,
+                "events",
+                r#"[{"kind": "tool_call", "call_id": "call_handoff_42", "name": "transfer_to_worker_lane3", "arguments": {"reason": "cloud catalogue inspection"}, "handoff_agent": "worker_lane3"}, {"kind": "terminal", "status": "errored", "text": "", "error": "MISSING TERMINAL ENVELOPE"}]"#,
+            ),
+            (
+                "a handoff names the agent",
+                r#"{"source":"loop.v1","frames":[{"kind":"handoff","target_agent":"worker_lane3","arguments":{"reason":"cloud catalogue"}}]}"#,
+                "a2a_items",
+                r#"[{"role": "ROLE_AGENT", "messageId": "handoff_0", "contextId": "", "parts": [{"data": {"tool_call": {"name": "transfer_to_worker_lane3", "arguments": {"reason": "cloud catalogue"}}}}], "metadata": {"agent": "worker_lane3"}}, {"id": "UUID", "contextId": "", "status": {"state": "TASK_STATE_FAILED", "timestamp": "NOW"}, "artifacts": []}]"#,
+            ),
+            (
+                "a message",
+                r#"{"source":"auto","frames":[{"role":"ROLE_USER","messageId":"msg_safe_01","parts":[{"text":"List the files in /tmp"}],"contextId":"ctx_safe","meta":{"topic":"administration","safe_id":100}}]}"#,
+                "events otel_attributes",
+                r#"[{"kind": "text", "role": "user", "text": "List the files in /tmp", "message_id": "msg_safe_01"}, {"kind": "terminal", "status": "errored", "text": "", "error": "MISSING TERMINAL ENVELOPE"}]
+{"gen_ai.conversation.id": "ctx_safe"}"#,
+            ),
+            (
+                "a task",
+                r#"{"source":"auto","frames":[{"taskId":"t1","status":"working"}]}"#,
+                "events",
+                r#"[{"kind": "terminal", "status": "working", "text": "", "task_id": "t1", "evidence": null, "error": "MCP task: working"}]"#,
+            ),
+            (
+                "a response",
+                r#"{"source":"auto","frames":[{"object":"response","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}]}"#,
+                "events",
+                r#"[{"kind": "text", "role": "assistant", "text": "done"}, {"kind": "terminal", "status": "errored", "text": "", "error": null}]"#,
+            ),
+            (
+                "a bare receipt",
+                r#"{"source":"a2a","frames":[{"receipt":{"status":"received"}}]}"#,
+                "events",
+                r#"[{"kind": "terminal", "status": "queued", "text": "", "error": null}]"#,
+            ),
+            (
+                "no gate artifact",
+                r#"{"source":"a2a","frames":[{"id":"fixture-completion","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[]}]}"#,
+                "events a2a_items",
+                r#"[{"kind": "terminal", "status": "unverified", "text": "", "task_id": "fixture-completion", "context_id": "", "evidence": null, "error": "Task state: TASK_STATE_COMPLETED"}]
+[{"id": "fixture-completion", "contextId": "", "status": {"state": "TASK_STATE_INPUT_REQUIRED", "timestamp": "NOW"}, "artifacts": []}]"#,
+            ),
+            (
+                "evidence of the request",
+                r#"{"source":"loop.v1","evidence":PROOF,"frames":[{"kind":"terminal","status":"delivered","task_id":"fixture-completion"}]}"#,
+                "a2a_items >a2a",
+                r#"[{"id": "fixture-completion", "contextId": "", "status": {"state": "TASK_STATE_COMPLETED", "timestamp": "NOW"}, "artifacts": [{"artifactId": "UUID", "parts": [{"data": {"gate_evidence": PROOF}}]}]}]
+[{"kind": "terminal", "status": "delivered", "text": "", "task_id": "fixture-completion", "context_id": "", "evidence": PROOF, "error": null}]"#,
+            ),
+            (
+                "no task id is made up",
+                r#"{"source":"loop.v1","context_id":"fixture-context","frames":[{"kind":"terminal","status":"working"}]}"#,
+                "a2a_items mcp_tasks otel_attributes",
+                r#"[{"id": "UUID", "contextId": "fixture-context", "status": {"state": "TASK_STATE_WORKING", "timestamp": "NOW"}, "artifacts": []}]
+[{"taskId": "UUID", "status": "working", "metadata": {}, "lastUpdatedAt": "NOW"}]
+{"gen_ai.conversation.id": "fixture-context", "gen_ai.operation.name": "invoke_agent"}"#,
+            ),
+            (
+                "attributes of the metadata",
+                r#"{"source":"a2a","frames":[{"metadata":{"agent_id":"agt_55","agent":"explorer_survey"},"contextId":"ctx_lane2"}]}"#,
+                "otel_attributes",
+                r#"{"gen_ai.agent.id": "agt_55", "gen_ai.agent.name": "explorer_survey", "gen_ai.conversation.id": "ctx_lane2"}"#,
+            ),
+            (
+                "attributes by their own names",
+                r#"{"source":"a2a","frames":[{"gen_ai.agent.id":"agent_101","gen_ai.agent.name":"relay_coordinator","gen_ai.conversation.id":"conv_session_7","gen_ai.operation.name":"invoke_agent"}]}"#,
+                "otel_attributes",
+                r#"{"gen_ai.agent.id": "agent_101", "gen_ai.agent.name": "relay_coordinator", "gen_ai.conversation.id": "conv_session_7", "gen_ai.operation.name": "invoke_agent"}"#,
+            ),
+            (
+                "a streamed call",
+                r#"{"source":"auto","frames":[{"object":"chat.completion.chunk","choices":[{"delta":{"content":["it's",null,1.0]}}]},{"object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"transfer_to_bob","arguments":"{\"b\""}}]}}]},{"object":"chat.completion.chunk","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"é\",\"a\":[1,2.50]}"}}]},"finish_reason":"tool_calls"}]}]}"#,
+                "events responses_items",
+                r#"[{"kind": "text", "role": "assistant", "text": "[\"it's\", None, 1.0]"}, {"kind": "tool_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": {"b": "é", "a": [1, 2.5]}, "handoff_agent": "bob"}, {"kind": "terminal", "status": "unverified", "text": "", "error": null}]
+[{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "[\"it's\", None, 1.0]"}]}, {"type": "function_call", "call_id": "c1", "name": "transfer_to_bob", "arguments": "{\"b\": \"é\", \"a\": [1, 2.5]}"}]"#,
+            ),
+            (
+                "remote tasks",
+                r#"{"source":"a2a","context_id":"ctx","frames":[{"id":"t1","contextId":"c","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"artifactId":"a","parts":[{"data":{"gate_evidence":PROOF}},{"text":"done"}]}]},{"id":"t2","status":{"state":"TASK_STATE_COMPLETED"}},{"id":"t3","receipt":{"status":"received"}}]}"#,
+                "events a2a_items mcp_tasks otel_attributes",
+                r#"[{"kind": "terminal", "status": "delivered", "text": "", "task_id": "t1", "context_id": "c", "evidence": PROOF, "error": null}, {"kind": "text", "role": "assistant", "text": "done"}, {"kind": "terminal", "status": "unverified", "text": "", "task_id": "t2", "context_id": "", "evidence": null, "error": "Task state: TASK_STATE_COMPLETED"}, {"kind": "terminal", "status": "queued", "text": "", "error": null}]
+[{"id": "t1", "contextId": "ctx", "status": {"state": "TASK_STATE_COMPLETED", "timestamp": "NOW"}, "artifacts": [{"artifactId": "UUID", "parts": [{"data": {"gate_evidence": PROOF}}]}]}, {"role": "ROLE_AGENT", "messageId": "msg_0", "contextId": "ctx", "parts": [{"text": "done"}]}, {"id": "t2", "contextId": "ctx", "status": {"state": "TASK_STATE_INPUT_REQUIRED", "timestamp": "NOW"}, "artifacts": []}, {"id": "UUID", "contextId": "ctx", "status": {"state": "TASK_STATE_SUBMITTED", "timestamp": "NOW"}, "artifacts": []}]
+[{"taskId": "t1", "status": "completed", "metadata": {"gate_evidence": PROOF}, "lastUpdatedAt": "NOW"}, {"taskId": "t2", "status": "input_required", "metadata": {}, "lastUpdatedAt": "NOW"}]
+{"gen_ai.conversation.id": "c"}"#,
             ),
         ] {
-            assert_eq!(parse(text).unwrap().dumps(false, false), expected);
+            let (mut done, mut told) = (ask(request).unwrap(), Vec::<Json>::new());
+            for part in shown.split(' ') {
+                let part = if let Some(wire) = part.strip_prefix('>') {
+                    let frames = told.last().unwrap().clone();
+                    done = translate(&row! { "source": s(wire), "frames": frames }).unwrap();
+                    "events"
+                } else {
+                    part
+                };
+                told.push(done.get(part).unwrap().clone());
+            }
+            let sorted = |part: &Json| part.dumps(matches!(part, Json::Dict(_)), false);
+            let told = told.iter().map(sorted).collect::<Vec<_>>().join("\n");
+            let told = time.replace_all(&told, "NOW").replace(PROOF, "PROOF");
+            assert_eq!(id.replace_all(&told, "UUID"), expected, "{name}");
         }
-        for text in ["[01.5]", "[1.]"] {
-            assert!(parse(text).is_err(), "{text}");
+
+        let text = r#"{"a": [1806369481.8904634, -1.8673664456680439, 0.0072180000000000005, 7], "b": "x\"1.50\\", "c": 1e-7}"#;
+        for (given, kept) in [
+            (text, text.replace("1e-7", "1e-07")),
+            (
+                r#"{"k":1.5,"k":2.5,"z":[-0,-0.0,3.5]}"#,
+                r#"{"k": 2.5, "z": [0, -0.0, 3.5]}"#.into(),
+            ),
+        ] {
+            assert_eq!(parse(given).unwrap().dumps(false, false), kept);
         }
+        assert!(parse("[01.5]").is_err() && parse("[1.]").is_err());
+
         let raw = "\x1b[1;32mok\x1b[0m\r\n\x1b]0;title\x07end\x1b(B";
         assert_eq!(strip_ansi(raw).unwrap(), "ok\r\n0;title\x07end\x1b(B");
+        let receipt = "{\"exitCode\": 0, \"output\": \"OK\"}\n";
+        let raw = format!("\x1b[32m[PASS]\x1b[0m \x1b[1mCommand completed\x1b[0m\r\n{receipt}");
+        let plain = format!("[PASS] Command completed\r\n{receipt}");
+        assert_eq!(strip_ansi(&raw).unwrap(), plain);
     }
 }

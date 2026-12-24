@@ -4088,6 +4088,7 @@ service.svc_user = "svc"
                 r#"count = """#,
                 "*'autounattend.autologon_count' is missing*",
             ),
+            (r#""fixop""#, r#""""#, "*'identity.username' is missing*"),
             (
                 r#""pä\"ss""#,
                 r#""""#,

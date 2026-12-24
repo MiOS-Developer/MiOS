@@ -311,7 +311,7 @@ print(json.dumps(receipt))
         self.env["MIOS_APP_TEST_RUNTIME"]=str(self.runtime)
         self.env["MIOS_APP_TEST_TARGET"]=json.dumps(self.destination)
         helper=self.bin/"mios-computer-use"
-        helper.write_text(chr(10).join(["import runpy","globals().update(runpy.run_path("+repr(str(ROOT/"usr/libexec/mios/mios-computer-use"))+"))",""]))
+        helper.write_text('#!/bin/sh\nexec "'+str(ROOT/"tools/lib/miosd.sh")+'" mios-computer-use "$@"\n');helper.chmod(0o755)
         self.program("hyprctl","import json; print(json.dumps([{'instance':'current-fixture','wl_socket':'wayland-test'}]))")
         self.record={"ok":True,"desktop_id":"org.example.Recorder","desktop_file":str(self.base/"record.desktop"),"operator_user":self.user,"overall_timeout_ms":3000}
 

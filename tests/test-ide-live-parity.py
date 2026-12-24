@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# AI-hint: Integrated IDE live-parity checks for the candidate tree: SSOT four-repo workspace hydration, MiOS start-page catalog heads, Grok writable executable runtime staging, Cursor/Grok head wrappers, packaged webfont URLs, and -- when code-server is present -- an isolated authenticated code-server start that does not touch the host IDE unit.
+# AI-hint: Integrated IDE live-parity checks for the candidate tree: SSOT four-repo workspace hydration, MiOS start-page catalog heads, Cursor/Grok head wrappers, packaged webfont URLs, and -- when code-server is present -- an isolated authenticated code-server start that does not touch the host IDE unit.
 # AI-related: usr/share/mios/mios.toml, usr/share/mios/extensions/mios-workspace/extension.js, usr/libexec/mios/mios-mcp-server, usr/libexec/mios/mios-vscode-custom-css, tests/test-ide-container.py
 # AI-doc: usr/share/doc/mios/guides/ide.md
 """Candidate IDE parity: workspace roots, start page, native heads, webfonts, code-server."""
@@ -16,7 +16,6 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 import tomllib
@@ -29,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SSOT = ROOT / "usr/share/mios/mios.toml"
-MCP = ROOT / "usr/libexec/mios/mios-mcp-server"
+MCP = [str(ROOT / "tools/lib/native.sh"), "mios-agent-relay", "run", "mios-mcp-server"]
 BAKE = ROOT / "usr/libexec/mios/mios-vscode-custom-css"
 EXT = ROOT / "usr/share/mios/extensions/mios-workspace/extension.js"
 HOME_HTML = ROOT / "usr/share/mios/extensions/mios-workspace/home.html"
@@ -126,65 +125,11 @@ process.stdout.write(JSON.stringify(catalogHeads()));
         self.assertGreater(len(parsed), 1)
         self.assertIn("HEADS", HOME_HTML.read_text())
 
-    def test_head_wrappers_and_launch_specs_follow_ssot(self):
+    def test_head_launch_specs_follow_ssot(self):
         data = ssot()
-        mcp = MCP.read_text()
-        wrappers = (ROOT / "usr/libexec/mios/mios-mcp-server").read_text()
-        self.assertIn("--launch-agent", wrappers)
         for name in ("grok", "cursor-agent"):
             self.assertIn(name, catalog_from_ssot(data))
             self.assertEqual(data["mcp"]["tmux"]["workspace"]["head"]["prompt_args"][name], ["{prompt}"])
-            self.assertIn(f'"{name}": {{', mcp)
-        self.assertIn("_stage_writable_grok_runtime", mcp)
-        self.assertIn("GROK_AGENT_HOST_RUNTIME_DIR", mcp)
-
-    def test_grok_launch_stages_a_writable_executable_runtime(self):
-        tree = __import__("ast").parse(MCP.read_text())
-        functions = {node.name: node for node in tree.body if isinstance(node, __import__("ast").FunctionDef)}
-        ns: dict = {"os": os, "Path": Path, "shutil": shutil, "subprocess": subprocess}
-        exec(compile(__import__("ast").Module([
-            functions["_grok_baked_runtime"],
-            functions["_runtime_dir_is_executable"],
-            functions["_writable_grok_runtime_dir"],
-            functions["_make_staged_runtime_usable"],
-            functions["_stage_writable_grok_runtime"],
-        ], []), "grok-stage", "exec"), ns)
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            baked = base / "prefix/native/grok-2.0.25/runtime"
-            digest = baked / ("b" * 64)
-            digest.mkdir(parents=True)
-            helper = digest / "node"
-            helper.write_bytes(b"#!/bin/sh\necho staged\n")
-            helper.chmod(0o555)
-            baked.chmod(0o555)
-            allowed = Path("/var/lib/mios/agent-cli")
-            if not (allowed.is_dir() and os.access(allowed, os.W_OK)):
-                allowed = Path.home() / ".local/share/mios"
-            prefix = allowed / f"grok-parity-{os.getpid()}"
-            prefix.mkdir(parents=True, exist_ok=True)
-            cache = base / "cache"
-            cache.mkdir()
-            cfg = {"linux_prefix": str(base / "prefix"),
-                   "native_assets": {"grok": {"version": "2.0.25"}},
-                   "ide_agents_prefix": str(prefix)}
-            row = {"env": {"GROK_AGENT_HOST_RUNTIME_DIR": str(baked)}}
-            env = {"XDG_CACHE_HOME": str(cache), "HOME": str(base / "home")}
-            try:
-                with unittest.mock.patch.dict(os.environ, env, clear=False):
-                    os.environ.pop("XDG_RUNTIME_DIR", None)
-                    os.environ.pop("GROK_AGENT_HOST_RUNTIME_DIR", None)
-                    dest = ns["_stage_writable_grok_runtime"](cfg, row)
-                staged = dest / ("b" * 64) / "node"
-                self.assertTrue(str(dest.resolve()).startswith(str(prefix.resolve())))
-                self.assertTrue(os.access(dest, os.W_OK))
-                self.assertTrue(os.access(staged, os.X_OK))
-                ran = subprocess.check_output([str(staged)], text=True).strip()
-                self.assertEqual(ran, "staged")
-                self.assertFalse(str(dest.resolve()).startswith(str((base / "prefix").resolve())))
-            finally:
-                baked.chmod(0o755)
-                shutil.rmtree(prefix, ignore_errors=True)
 
 
 class IdeLiveParityRuntime(unittest.TestCase):
@@ -214,9 +159,6 @@ class IdeLiveParityRuntime(unittest.TestCase):
 
     def test_candidate_cli_entry_points_report_versions(self):
         data = ssot()
-        python = data.get("mcp", {}).get("python") or sys.executable
-        if not Path(python).exists():
-            python = sys.executable
         endpoint = os.environ.get("MIOS_AI_ENDPOINT") or "http://127.0.0.1:8700/v1"
         env = os.environ.copy()
         env["MIOS_AI_ENDPOINT"] = endpoint
@@ -224,7 +166,7 @@ class IdeLiveParityRuntime(unittest.TestCase):
         for name in ("grok", "cursor-agent"):
             self.assertIn(name, catalog_from_ssot(data))
             proc = subprocess.run(
-                [python, str(MCP), "--launch-agent", name, "--version"],
+                [*MCP, "--launch-agent", name, "--version"],
                 capture_output=True, text=True, timeout=90, env=env)
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
             self.assertTrue((proc.stdout or proc.stderr).strip())

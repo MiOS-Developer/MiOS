@@ -315,8 +315,12 @@ fn resolve_apps(cfg: &Value, full: &Files, uuid: &str) -> Result<Vec<Value>, Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xbox::resolve::{Failure, Response};
+    use crate::xbox::{
+        resolve::{load_config, Failure, Response},
+        testing,
+    };
     use sha1::{Digest, Sha1};
+    use std::cell::Cell;
 
     const ID: &str = "11111111-2222-3333-4444-555555555555";
     const SCAN: &str = "fetchupd.php?arch=amd64&ring=Dev";
@@ -330,10 +334,12 @@ mod tests {
         "IPA_Paint_Ms.Paint_8wekyb3d8bbwe.msixbundle",
     ];
 
-    /// The `response` of each path; an unknown path is a 404.
-    struct Fake(BTreeMap<String, Value>);
+    /// The `response` of each path, and how often the full list was asked for; an unknown path is a 404.
+    struct Fake(BTreeMap<String, Value>, Cell<usize>);
     impl Http for Fake {
         fn request(&self, url: &str, _: &Call) -> Result<Response, Failure> {
+            self.1
+                .set(self.1.get() + usize::from(url.ends_with("noLinks=1")));
             let answer = self.0.get(url.trim_start_matches("https://u.test/"));
             let body = answer.map(|rows| dict! {"response" => rows}.json().compact(false, true));
             let status = if body.is_some() { 200 } else { 404 };
@@ -402,7 +408,10 @@ mod tests {
             "app_packages" => vec!["Ms.Store_8wekyb3d8bbwe"],
             "app_frameworks" => r"^Microsoft\.(VCLibs|UI\.Xaml)\.",
         };
-        resolve_uup(&cfg, &Fake(routes)).map_err(|e| e.0)
+        let http = Fake(routes, Cell::default());
+        let got = resolve_uup(&cfg, &http).map_err(|e| e.0);
+        assert!(http.1.get() <= 1, "capabilities and apps share one list");
+        got
     }
 
     #[test]
@@ -460,5 +469,59 @@ mod tests {
         for (path, answer, why) in cases {
             assert_eq!(resolve(path, answer).unwrap_err(), why);
         }
+    }
+
+    #[test]
+    fn the_settings_apps_come_with_every_framework() {
+        let (merged, doc) = testing::live();
+        let cfg = load_config(&merged, "mios-xbox").unwrap();
+        let apps = &doc["spec"]["source"]["apps"];
+        assert_eq!(cfg["app_packages"], *apps);
+        let mut want = Vec::new();
+        for app in apps.rows().iter().map(Value::text) {
+            let group = format!("G{}", app.split('_').next().unwrap().replace('.', ""));
+            for file in [
+                &format!("{app}.msixbundle"),
+                "AppxMetadata_Stub_x64_stub.msix",
+                "App_1.0.0.0_language-de.msix",
+            ] {
+                let name = format!("IPA_{group}_{file}");
+                want.push((name, "app", app, group.clone()));
+            }
+        }
+        // In a selected group, in the group of an app that is not selected, and in none.
+        let first = want[0].3.clone();
+        for (group, file) in [
+            (&*first, "Microsoft.VCLibs.x64.14.00.appx"),
+            ("Paint", "Microsoft.WindowsAppRuntime.x64.1.8.appx"),
+            ("frameworks", "Microsoft.UI.Xaml.x64.2.7.appx"),
+        ] {
+            let name = format!("IPA_{group}_{file}");
+            want.push((name, "framework", "", group.into()));
+        }
+        let unwanted = [
+            "IPA_Paint_Microsoft.Paint_8wekyb3d8bbwe.msixbundle",
+            "MetadataESD_professional_en-us.esd",
+        ];
+        let full = listing(want.iter().map(|row| &*row.0).chain(unwanted));
+        let full = files_of(&full, "").unwrap();
+        let rows = resolve_apps(&cfg, &full, ID).unwrap();
+        let mut got: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let name = row["name"].text();
+                assert_eq!(row["sha256"], full[name]["sha256"]);
+                let group = row["group"].to_string();
+                (
+                    name.to_owned(),
+                    row["role"].text(),
+                    row["pfn"].text(),
+                    group,
+                )
+            })
+            .collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
     }
 }

@@ -14,6 +14,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -388,21 +389,31 @@ def negotiate_capabilities(
 def resolve_trusted_key(agent_id: str) -> Ed25519PublicKey:
     """The provisioned passport public key of a REGISTERED identity.
 
-    Delegates to the one AgentCard trust-key resolver, ``_load_card_trusted_key``
-    in mios-mcp-server (the key its card signing is bound to):
-    ``[passport].key_dir/<agent_id>/public.key`` from the mios.toml SSOT. The
-    identity is the operator's choice, never the card's claim. Raises when the
-    identity is malformed or nothing usable is provisioned.
+    ``[passport].key_dir/<agent_id>/public.key`` from the mios.toml SSOT, the key
+    the MCP server's card signing is bound to and never a key the card carries.
+    The identity is the operator's choice, never the card's claim. Raises when
+    the identity is malformed or nothing usable is provisioned.
     """
-    from importlib.machinery import SourceFileLoader
-    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "../../../lib/mios"), "/usr/lib/mios"):
+        if os.path.isfile(os.path.join(path, "mios_toml.py")):
+            sys.path.insert(0, path)
+            break
+    import mios_toml
 
-    server = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mios-mcp-server")
-    loader = SourceFileLoader("mios_mcp_server", server)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module._load_card_trusted_key(agent_id)
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]*", agent_id) or ".." in agent_id:
+        raise ValueError("Invalid relay agent identifier")
+    passport = mios_toml.load_merged()["passport"]
+    if not passport["enable"]:
+        raise RuntimeError("AgentCard trust requires an enabled passport")
+    public = os.path.join(passport["key_dir"], agent_id, "public.key")
+    if os.path.islink(public) or not os.path.isfile(public):
+        raise RuntimeError("AgentCard trust requires the provisioned passport public key")
+    with open(public, "rb") as handle:
+        trusted = serialization.load_pem_public_key(handle.read())
+    if not isinstance(trusted, Ed25519PublicKey):
+        raise RuntimeError("AgentCard provisioned passport public key must be Ed25519")
+    return trusted
 
 
 def _cli_trusted_key(args: argparse.Namespace) -> Tuple[Any, str]:
