@@ -32,7 +32,7 @@ class PortalRouting(unittest.TestCase):
 
     def test_screen_capture_and_secret_routes_preserved(self):
         default = self.preferred['default'].split(';')
-        self.assertEqual(default[0], 'hyprland')
+        self.assertEqual(default, ['hyprland', 'gnome', 'gtk'])
         for interface in ('ScreenCast', 'Screenshot', 'GlobalShortcuts'):
             with self.subTest(interface=interface):
                 self.assertEqual(self.preferred.get(PREFIX + interface, default[0]).split(';')[0], 'hyprland')
@@ -42,7 +42,8 @@ class PortalRouting(unittest.TestCase):
 @unittest.skipUnless(os.environ.get('MIOS_LIVE_FILECHOOSER') == '1',
                      'opt in on a running MiOS Hyprland desktop')
 class LiveChooser(unittest.TestCase):
-    def test_file_and_folder_windows(self):
+    def test_file_and_folder_popup_windows(self):
+        """Popup-only canary; no accepted selection, application chooser or drag/drop."""
         # Use the existing operator portal, not a second portal in its runtime
         # dir. Open only uniquely named disposable requests and close our handles.
         from gi.repository import Gio, GLib
