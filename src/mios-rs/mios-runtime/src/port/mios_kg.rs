@@ -563,155 +563,100 @@ mod tests {
     }
 
     #[test]
-    fn answers_print_as_the_python_printed_them() {
-        let list = r#"echo '[{"phrase":"it\u0027s","targets":["code","edit"]},{"phrase":"b","targets":[]}]'"#;
-        assert_eq!(
-            on(list, &["alias", "list"]).1,
-            "  \"it's\" -> code, edit\n  'b' -> (unresolved)\n"
-        );
-        let apps = r#"echo '[{"short_name":"code","source":"flatpak","label":"Code"},{"short_name":"é","source":"a-very-long-source","label":null}]'"#;
-        assert_eq!(
-            on(apps, &["apps"]).1,
-            "  code                            [flatpak       ]  Code\n  é                               [a-very-long-source]  \n"
-        );
-        let who = r#"echo '[{"id":7,"username":"ada","hostname":"box","created_at":"2026-01-02 03:04:05.678+00"}]'"#;
-        assert_eq!(
-            on(who, &["who"]).1,
-            "  7  ada@box  (since 2026-01-02 03:04:05)\n"
-        );
-    }
-
-    #[test]
-    fn lookup_falls_back_from_alias_to_app() {
+    fn commands_print_what_the_database_answers() {
         let app = r#"{"short_name":"code","app_id":"com.x.Code","source":"flatpak","label":null}"#;
         let alias = format!(r#"echo '[{{"phrase":"ed","app":[{app}]}}]'"#);
-        let (code, out, log) = on(&alias, &["lookup", " ED "]);
-        assert_eq!(
-            (code, out.as_str(), log.lines().count()),
+        let direct = format!("case $in in *al.phrase*) echo '[]';; *) echo '[{app}]';; esac");
+        let down = "echo 'not json'; exit 3";
+        let no_app = "alias add: no app_install with short_name = 'nope'. \
+                      Try `mios-kg apps` to see the list.\n";
+        // The last column counts the envelopes sent.
+        let answers = [
             (
+                r#"echo '[{"phrase":"it\u0027s","targets":["code","edit"]},{"phrase":"b","targets":[]}]'"#,
+                &["alias", "list"][..],
+                Ok(0),
+                "  \"it's\" -> code, edit\n  'b' -> (unresolved)\n",
+                1,
+            ),
+            (
+                r#"echo '[{"short_name":"code","source":"flatpak","label":"Code"},{"short_name":"é","source":"a-very-long-source","label":null}]'"#,
+                &["apps"],
+                Ok(0),
+                "  code                            [flatpak       ]  Code\n  é                               [a-very-long-source]  \n",
+                1,
+            ),
+            (
+                r#"echo '[{"id":7,"username":"ada","hostname":"box","created_at":"2026-01-02 03:04:05.678+00"}]'"#,
+                &["who"],
+                Ok(0),
+                "  7  ada@box  (since 2026-01-02 03:04:05)\n",
+                1,
+            ),
+            (
+                &alias,
+                &["lookup", " ED "],
                 Ok(0),
                 "── alias match for ' ED '\n  'ed' -> code  [flatpak] com.x.Code -- \n",
-                1
-            )
-        );
-        let direct = format!("case $in in *al.phrase*) echo '[]';; *) echo '[{app}]';; esac");
-        let (code, out, log) = on(&direct, &["lookup", "CO"]);
-        assert_eq!(
-            (code, out.as_str(), log.lines().count()),
+                1,
+            ),
             (
+                &direct,
+                &["lookup", "CO"],
                 Ok(0),
                 "── direct app_install match for 'CO'\n  code  [flatpak] com.x.Code -- \n",
-                3
-            )
-        );
-    }
-
-    #[test]
-    fn hostile_text_travels_only_as_a_bound_value() {
-        let evil = "x'); drop table alias; --";
-        let (_, out, log) = on("", &["alias", "rm", evil]);
-        assert_eq!(out, format!("alias: removed \"{evil}\"\n"));
-        let sent: Value = serde_json::from_str(&log).unwrap();
-        for statement in sent["statements"].as_array().unwrap() {
-            assert_eq!(statement["params"], json!([evil]));
-            assert!(!statement["sql"].as_str().unwrap().contains("drop"));
-        }
-    }
-
-    #[test]
-    fn bootstrap_ingests_the_usable_lines() {
-        let mut source = tempfile::NamedTempFile::new().unwrap();
-        source
-            .write_all(
-                br#"{"category":"flatpak","name":" code ","description":"Code (com.x.Code) ","launch":"run x"}
-not json
-{"short_name":"bare","id":"b.id"}
-
-{"category":"flatpak","name":"","description":"nameless"}
-{"category":"flatpak","name":"late","app_id":"l.id"}
-"#,
-            )
-            .unwrap();
-        let path = source.path().display().to_string();
-        let (code, out, log) = on("echo '[{\"id\":7}]'", &["bootstrap", "--source", &path]);
-        assert_eq!(code, Ok(0));
-        assert!(out.starts_with("person: 7 (username="));
-        assert!(out.ends_with("bootstrap: ingested 3 app_install rows\n"));
-        let rows: Vec<Value> = log
-            .lines()
-            .skip(2)
-            .map(|line| serde_json::from_str::<Value>(line).unwrap()["statements"][1].take())
-            .collect();
-        let bound: Vec<_> = rows.iter().map(|row| &row["params"]).collect();
-        assert_eq!(
-            bound,
-            [
-                &json!([
-                    "code",
-                    "com.x.Code",
-                    "flatpak",
-                    "Code (com.x.Code) ",
-                    "run x"
-                ]),
-                &json!(["late", "l.id", "flatpak", "late", ""]),
-                &json!(["bare", "b.id", "unknown", "bare", ""])
-            ]
-        );
-    }
-
-    #[test]
-    fn a_database_that_is_down_reads_as_empty() {
-        let down = "echo 'not json'; exit 3";
-        let (code, out, _) = on(down, &["who"]);
-        assert_eq!(
-            (code, out.as_str()),
-            (Ok(1), "(no person row -- run `mios-kg bootstrap`)\n")
-        );
-        let (code, _, log) = on(down, &["alias", "add", "x", "nope"]);
-        assert_eq!(
-            code,
-            Err((
+                3,
+            ),
+            (
+                "",
+                &["lookup", "--", "-x"],
+                Ok(1),
+                "(no match for '-x')\n",
+                3,
+            ),
+            (
+                down,
+                &["who"],
+                Ok(1),
+                "(no person row -- run `mios-kg bootstrap`)\n",
                 1,
-                "alias add: no app_install with short_name = 'nope'. \
-                 Try `mios-kg apps` to see the list.\n"
-                    .into()
-            ))
-        );
-        assert_eq!(
-            log.lines().count(),
-            1,
-            "nothing is written without a target"
-        );
-    }
+            ),
+            // Nothing is written without a target.
+            (
+                down,
+                &["alias", "add", "x", "nope"],
+                Err((1, no_app.into())),
+                "",
+                1,
+            ),
+        ];
+        for (script, args, result, text, sent) in answers {
+            let (got, out, log) = on(script, args);
+            assert_eq!(
+                (got, out.as_str(), log.lines().count()),
+                (result, text, sent),
+                "{args:?} on {script}"
+            );
+        }
 
-    #[test]
-    fn the_agents_login_may_do_what_the_commands_do() {
-        let source = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(source.path(), r#"{"short_name":"a","id":"b"}"#).unwrap();
-        let path = source.path().display().to_string();
-        let found = r#"echo '[{"id":7,"app_id":"b"}]'"#;
-        let sent: String = [
-            &["bootstrap", "--source", &path][..],
-            &["alias", "add", "x", "a"],
-            &["alias", "rm", "x"],
-            &["alias", "list"],
-            &["lookup", "x"],
-            &["apps"],
-            &["who"],
-        ]
-        .map(|args| on(found, args).2)
-        .concat();
-        let used = ["DELETE", "INSERT", "SELECT"].map(|verb| {
-            ["alias", "app_install", "person", "resolves_to"].map(|table| format!("{verb} {table}"))
-        });
-        assert_eq!(
-            crate::port::mios_backup_pgvector::allowed("mios_agents", &sent),
-            used.concat()
-        );
-    }
+        let refused: [(i32, &[&str]); 9] = [
+            (2, &[]),
+            (2, &["alias"]),
+            (2, &["bogus"]),
+            (2, &["alias", "add", "x"]),
+            (2, &["lookup", "-x"]),
+            (2, &["lookup", "-."]),
+            (2, &["lookup", "a", "b"]),
+            (2, &["apps", "--filter"]),
+            (64, &["alias", "add", " ", "x"]),
+        ];
+        for (code, args) in refused {
+            let (result, out, log) = on("", args);
+            assert_eq!(result.unwrap_err().0, code, "{args:?}");
+            assert_eq!((out, log), (String::new(), String::new()), "{args:?}");
+        }
 
-    #[test]
-    fn a_limit_holds_while_a_grandchild_keeps_the_pipe() {
+        // The time limit holds while a grandchild keeps the pipe open.
         let begun = std::time::Instant::now();
         let argv = ["sh", "-c", "sleep 4 & sleep 4"];
         assert!(timed(&argv, None, Duration::from_millis(50)).is_err());
@@ -719,56 +664,117 @@ not json
     }
 
     #[test]
-    fn an_alias_is_replaced_in_one_batch() {
-        let found = r#"echo '[{"app_id":"com.x.Code"}]'"#;
-        let (code, out, log) = on(found, &["alias", "add", " My ED ", " app:code "]);
-        assert_eq!(code, Ok(0));
+    fn writes_bind_their_values_and_stay_within_the_login_rights() {
+        let source = tempfile::NamedTempFile::new().unwrap();
+        let entries = r#"{"category":"flatpak","name":" code ","description":"Code (com.x.Code) ","launch":"run x"}
+not json
+{"short_name":"bare","id":"b.id"}
+
+{"category":"flatpak","name":"","description":"nameless"}
+{"category":"flatpak","name":"late","app_id":"l.id"}
+"#;
+        std::fs::write(source.path(), entries).unwrap();
+        let path = source.path().display().to_string();
+        let mut all = String::new();
+        let mut ask = |args: &[&str]| {
+            let (result, out, log) = on(r#"echo '[{"id":7,"app_id":"com.x.Code"}]'"#, args);
+            assert_eq!(result, Ok(0), "{args:?}");
+            all += &log;
+            let sent = log.lines().map(serde_json::from_str::<Value>);
+            (out, sent.map(Result::unwrap).collect::<Vec<_>>())
+        };
+
+        let (out, sent) = ask(&["bootstrap", "--source", &path]);
+        assert!(out.starts_with("person: 7 (username="));
+        assert!(out.ends_with("bootstrap: ingested 3 app_install rows\n"));
+        let bound = sent[2..].iter().map(|one| &one["statements"][1]["params"]);
+        assert_eq!(
+            json!(bound.collect::<Vec<_>>()),
+            json!([
+                [
+                    "code",
+                    "com.x.Code",
+                    "flatpak",
+                    "Code (com.x.Code) ",
+                    "run x"
+                ],
+                ["late", "l.id", "flatpak", "late", ""],
+                ["bare", "b.id", "unknown", "bare", ""]
+            ])
+        );
+
+        // An alias is replaced in one batch.
+        let (out, sent) = ask(&["alias", "add", " My ED ", " app:code "]);
         assert_eq!(out, "alias: 'my ed' -> app:code (com.x.Code)\n");
-        let sent: Vec<Value> = log
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0]["params"], json!(["code"]));
-        let written: Vec<_> = sent[1]["statements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| {
-                let sql = row["sql"].as_str().unwrap();
-                (sql.split(['(', '=']).next().unwrap().trim(), &row["params"])
-            })
-            .collect();
-        let (one, both) = (json!(["my ed"]), json!(["my ed", "com.x.Code"]));
+        let written = sent[1]["statements"].as_array().unwrap().iter().map(|row| {
+            let sql = row["sql"].as_str().unwrap();
+            let start = sql.split(['(', '=']).next().unwrap().trim();
+            json!([start, row["params"]])
+        });
         assert_eq!(
-            written,
-            [
-                ("DELETE FROM alias WHERE phrase", &one),
-                ("INSERT INTO alias", &one),
-                ("DELETE FROM resolves_to WHERE phrase", &one),
-                ("INSERT INTO resolves_to", &both),
-            ]
+            json!(written.collect::<Vec<_>>()),
+            json!([
+                ["DELETE FROM alias WHERE phrase", ["my ed"]],
+                ["INSERT INTO alias", ["my ed"]],
+                ["DELETE FROM resolves_to WHERE phrase", ["my ed"]],
+                ["INSERT INTO resolves_to", ["my ed", "com.x.Code"]]
+            ])
+        );
+
+        let evil = "x'); drop table alias; --";
+        let (out, sent) = ask(&["alias", "rm", evil]);
+        assert_eq!(out, format!("alias: removed \"{evil}\"\n"));
+        assert_eq!(sent.len(), 1);
+        for statement in sent[0]["statements"].as_array().unwrap() {
+            assert_eq!(statement["params"], json!([evil]));
+            assert!(!statement["sql"].as_str().unwrap().contains("drop"));
+        }
+        // No row matches, so a lookup goes through all of its queries.
+        for (args, queries) in [(&["lookup", evil][..], 3), (&["apps", "--filter", evil], 1)] {
+            let log = on("", args).2;
+            assert_eq!(log.lines().count(), queries, "{args:?}");
+            for line in log.lines() {
+                let sent: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(sent["params"], json!([evil]), "{args:?}");
+                let sql = sent["sql"].as_str().unwrap();
+                assert!(sql.contains("$1") && !sql.contains("drop"), "{sql}");
+            }
+        }
+
+        for args in [
+            &["alias", "list"][..],
+            &["lookup", "x"],
+            &["apps"],
+            &["who"],
+        ] {
+            ask(args);
+        }
+        let used = ["DELETE", "INSERT", "SELECT"].map(|verb| {
+            ["alias", "app_install", "person", "resolves_to"].map(|table| format!("{verb} {table}"))
+        });
+        assert_eq!(
+            crate::port::mios_backup_pgvector::allowed("mios_agents", &all),
+            used.concat()
         );
     }
 
     #[test]
-    fn a_wrong_command_line_never_reaches_the_database() {
-        let wrong: [&[&str]; 8] = [
-            &[],
-            &["alias"],
-            &["bogus"],
-            &["alias", "add", "x"],
-            &["lookup", "-x"],
-            &["lookup", "-."],
-            &["lookup", "a", "b"],
-            &["apps", "--filter"],
-        ];
-        for args in wrong {
-            let (result, out, log) = on("", args);
-            assert_eq!(result.unwrap_err().0, 2, "{args:?}");
-            assert_eq!((out, log), (String::new(), String::new()));
+    fn from_test_mios_cli_sqlsafety() {
+        let evil = "x'); drop table alias; --";
+        for (args, sent) in [
+            (["lookup", evil].as_slice(), 3),
+            (&["apps", "--filter", evil], 1),
+        ] {
+            let (_, _, log) = on("echo '[]'", args);
+            assert_eq!(log.lines().count(), sent);
+            for line in log.lines() {
+                let statement: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(statement["params"], json!([evil]));
+                let sql = statement["sql"].as_str().unwrap();
+                assert!(sql.contains("$1") && !sql.contains("drop"), "{sql}");
+            }
         }
-        assert_eq!(on("", &["alias", "add", " ", "x"]).0.unwrap_err().0, 64);
-        assert_eq!(on("", &["lookup", "--", "-x"]).1, "(no match for '-x')\n");
     }
 }

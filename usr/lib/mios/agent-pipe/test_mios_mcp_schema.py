@@ -2,10 +2,14 @@
 # AI-hint: Stdlib unit test for the strict OpenAI function-schema conversion of MCP tools (mios_mcp_schema).
 # AI-doc: usr/share/doc/mios/manual/agent-pipe.md
 """Unit tests for mios_mcp_schema: the strict OpenAI function-schema contract."""
-import os
 import json
+import os
+import resource
+import subprocess
 import sys
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -437,6 +441,51 @@ class CustomProjectionTests(unittest.TestCase):
         for value in invalid:
             with self.subTest(format=value), self.assertRaises(S.ClientToolSchemaError):
                 S.ClientToolProjection(self.body(value))
+
+    def test_oversized_or_costly_grammars_are_refused(self):
+        def refused(*definitions):
+            tools = [{"type": "custom", "name": f"t{i}", "format": {
+                "type": "grammar", "syntax": "regex", "definition": d}} for i, d in enumerate(definitions)]
+            try:
+                S.ClientToolProjection({"tools": tools, "messages": []})
+            except S.ClientToolSchemaError as exc:
+                return str(exc)
+            return ""
+        self.assertIn("size limit", refused("a?" * 150000))
+        self.assertIn("size limit", refused("a" * 9000, "b" * 9000))
+        self.assertEqual("", refused("a" * 8000, "b" * 8000))
+        self.assertIn("parser limits", refused(r"\w*" * 5000))
+        words = "|".join(f"{i * 2654435761 & 0xffffffff:08x}" for i in range(1800))
+        self.assertEqual("", refused(words))
+
+    def test_grammars_the_engine_cannot_bound_are_stopped(self):
+        # The engine's fuel does not stop these: unlimited, this one runs for minutes.
+        costly = "start: T\nT: " + " & ".join(f"/(.*[a-z]){{{i + 3}}}.*/" for i in range(100))
+        self.assertLess(len(costly), 3000)
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        start = time.monotonic()
+        with self.assertRaisesRegex(S.ClientToolSchemaError, "parser limits"):
+            S.ClientToolProjection(self.body({"type": "grammar", "syntax": "lark", "definition": costly}))
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        limits = S._grammar_limits()
+        self.assertLess(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
+                        limits["client_grammar_cpu_seconds"] + 1)
+        self.assertLess(time.monotonic() - start, limits["client_grammar_cpu_seconds"] * 5 + 6)
+        self.assertLess(after.ru_maxrss, limits["client_grammar_memory_mb"] * 1024)
+
+    def test_one_request_starts_one_engine_process(self):
+        calls = [{"type": "custom", "custom": {"name": f"t{i % 3}", "input": f"x{i}"}} for i in range(30)]
+        tools = [{"type": "custom", "name": f"t{i}", "format": {
+            "type": "grammar", "syntax": "regex", "definition": "x[0-9]+"}} for i in range(3)]
+        body = {"tools": tools, "messages": [{"role": "assistant", "tool_calls": calls}]}
+        with mock.patch("subprocess.run", wraps=subprocess.run) as run:
+            S.ClientToolProjection(body)
+            self.assertEqual(run.call_count, 1)
+            S.ClientToolProjection(self.body({"type": "text"}))
+            self.assertEqual(run.call_count, 1)
+        calls[17]["custom"]["input"] = "y"
+        with self.assertRaisesRegex(S.ClientToolSchemaError, "history custom input"):
+            S.ClientToolProjection(body)
 
     def test_invalid_custom_wrapper_never_becomes_a_call(self):
         p = S.ClientToolProjection(self.body())

@@ -160,6 +160,18 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     ${DNF_BIN:-dnf5} clean metadata 2>/dev/null || ${DNF_BIN:-dnf} clean metadata 2>/dev/null || true; \
     install_packages_strict base; \
     install_packages_strict self-build; \
+    _portal_plan="$(mktemp)"; \
+    if [ -n "${MIOS_PROFILES_DEFAULT:-}" ]; then \
+        MIOS_ROOT=/ctx /usr/bin/miosd build --list --profile "$MIOS_PROFILES_DEFAULT" >"$_portal_plan"; \
+    else \
+        MIOS_ROOT=/ctx /usr/bin/miosd build --list >"$_portal_plan"; \
+    fi; \
+    MIOS_THEME_ROOT=/ctx MIOS_TOML_ROOT=/ctx MIOS_TOML=/ctx/usr/share/mios/mios.toml \
+        MIOS_VENDOR_TOML=/ctx/usr/share/mios/mios.toml \
+        MIOS_HOST_TOML=/nonexistent MIOS_USER_TOML=/nonexistent \
+        python3 -I /ctx/usr/libexec/mios/mios-portal-tree verify-image-context \
+            --phase-list "$_portal_plan" --run /ctx/artifacts/portal; \
+    rm -f "$_portal_plan"; \
     bash /tmp/build/automation/55-native-build.sh --toolchain; \
     git -C /tmp/build ls-files --deleted -z | git -C /tmp/build checkout-index -z --stdin; \
     if [[ -n "${MIOS_DESKTOP_FLATPAKS}" ]]; then \
@@ -183,6 +195,7 @@ RUN --mount=type=bind,from=ctx,source=/ctx,target=/ctx,ro \
     chmod +x /usr/libexec/mios/copy-build-log.sh 2>/dev/null || true; \
     CTX=/tmp/build MIOS_QUADLET_DEPLOY_ROOT=/ /tmp/build/automation/build.sh; \
     /usr/bin/mios-gen source-stage --source /ctx --root / --projection /tmp/build; \
+    /usr/bin/miosd workspace --root /tmp/build code-workspace; \
     rm -f /usr/lib/bootc/bound-images.d/.gitkeep; \
     bash /.devcontainer/setup-devcontainer.sh --render-shims; \
     /usr/bin/miosd harden --refresh-trust; \

@@ -492,7 +492,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_names_stay_safe_and_distinct() {
+    fn requests_names_and_results_are_read_and_framed() {
+        let (long, cut) = ("z".repeat(70), format!("mios-{}-de12288a", "z".repeat(39)));
         for (id, key) in [
             ("default", "mios-default"),
             ("a/../b", "mios-a-b"),
@@ -500,35 +501,25 @@ mod tests {
             ("a-/b", "mios-a--b"),
             ("", "mios-e3b0c44298fc1c14"),
             ("日本", "mios-cf2abf0c5be326cb"),
+            (&long, &cut),
         ] {
             assert_eq!(session_key(id), key, "{id}");
         }
-        assert_eq!(
-            session_key(&"z".repeat(70)),
-            format!("mios-{}-de12288a", "z".repeat(39))
-        );
-    }
 
-    #[test]
-    fn only_this_nonce_ends_a_command() {
         let (n, old) = ("ab".repeat(8), "cd".repeat(8));
-        let pane = format!("{MARKER}{old} 0 /old\n{MARKER}{n}-BEGIN\n\nhi\n{MARKER}{old} 0 /x\n");
-        assert_eq!(parse_result(&pane, &n), None);
-        let pane = format!("{pane}{MARKER}{n} 7 /a b\n\n");
+        let running =
+            format!("{MARKER}{old} 0 /old\n{MARKER}{n}-BEGIN\n\nhi\n{MARKER}{old} 0 /x\n");
+        let ended = format!("{running}{MARKER}{n} 7 /a b\n\n");
         let output = format!("hi\n{MARKER}{old} 0 /x");
-        assert_eq!(
-            parse_result(&pane, &n),
-            Some((output.as_str(), Some(7), "/a b"))
-        );
-        // An echoed frame still holds `$?`; it has no exit code.
-        assert_eq!(
-            parse_result(&format!("{MARKER}{n} $? $PWD"), &n),
-            Some(("", None, "$PWD"))
-        );
-    }
+        let echoed = format!("{MARKER}{n} $? $PWD");
+        for (label, pane, result) in [
+            ("only another nonce ended", &running, None),
+            ("ended", &ended, Some((output.as_str(), Some(7), "/a b"))),
+            ("echoed, so no exit code", &echoed, Some(("", None, "$PWD"))),
+        ] {
+            assert_eq!(parse_result(pane, &n), result, "{label}");
+        }
 
-    #[test]
-    fn long_output_keeps_its_head_and_tail() {
         let lines: Vec<_> = (1..=5000).map(|n| n.to_string()).collect();
         let text = elide(&lines.join("\n"), 0, 10);
         assert!(
@@ -539,40 +530,31 @@ mod tests {
         assert!(text.starts_with(&("é".repeat(180) + "\n…⟪shell: 600 characters")));
         assert!(text.ends_with(&("⟫\n".to_owned() + &"é".repeat(120))));
         assert_eq!(elide("a\nb", 3, 2), "a\nb");
-    }
 
-    #[test]
-    fn a_bad_timestamp_is_never_idle() {
-        assert!(is_idle("100", 200.0, 99.0));
-        for active in ["150", "", "x", "0", "-5"] {
-            assert!(!is_idle(active, 200.0, 99.0), "{active}");
+        // A bad timestamp is never idle.
+        for active in ["100", "150", "", "x", "0", "-5"] {
+            assert_eq!(is_idle(active, 200.0, 99.0), active == "100", "{active}");
         }
-    }
 
-    #[test]
-    fn arguments_read_as_argparse_reads_them() {
-        let parse = |args: &[&str]| {
-            let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
-            parse(&args).map(|r| (r.command, r.session, r.timeout))
-        };
-        let ok =
-            |command: &str, session: &str, timeout| Ok((command.into(), session.into(), timeout));
-        assert_eq!(
-            parse(&["exec", "--sess=a b", "--timeout", "-1", "-x foo"]),
-            ok("-x foo", "a b", -1.0)
-        );
-        assert_eq!(parse(&["exec", "--", "-x"]), ok("-x", "default", 0.0));
-        for bad in [
-            &["exec"][..],
-            &["exec", "-x"],
-            &["exec", "a", "b"],
-            &["exec", "--timeout", "x", "a"],
-            &["kill", "--session", "-q"],
-            &["list", "--"],
-            &["bogus"],
-            &[],
+        for (args, request) in [
+            (
+                &["exec", "--sess=a b", "--timeout", "-1", "-x foo"][..],
+                Ok(("-x foo", "a b", -1.0)),
+            ),
+            (&["exec", "--", "-x"][..], Ok(("-x", "default", 0.0))),
+            (&["exec"][..], Err(2)),
+            (&["exec", "-x"][..], Err(2)),
+            (&["exec", "a", "b"][..], Err(2)),
+            (&["exec", "--timeout", "x", "a"][..], Err(2)),
+            (&["kill", "--session", "-q"][..], Err(2)),
+            (&["list", "--"][..], Err(2)),
+            (&["bogus"][..], Err(2)),
+            (&[][..], Err(2)),
         ] {
-            assert_eq!(parse(bad), Err(2), "{bad:?}");
+            let words: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            let read = parse(&words);
+            let read = read.as_ref().map(|r| (&*r.command, &*r.session, r.timeout));
+            assert_eq!(read.map_err(|code| *code), request, "{args:?}");
         }
     }
 }

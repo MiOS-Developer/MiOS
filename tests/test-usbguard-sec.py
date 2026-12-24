@@ -15,6 +15,7 @@ _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
 _RULES_FILE = os.path.join(_ROOT, "etc", "usbguard", "rules.conf")
 _UDISKS_FILE = os.path.join(_ROOT, "etc", "udisks2", "mount_options.conf")
 _USBGUARD_BIN = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-usbguard")
+_MIOSD = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 
 # usbguard-rules.conf(5) attributes. The daemon's rule parser raises
 # "<attribute> attribute already defined" on a repeat, and one bad rule stops
@@ -68,47 +69,31 @@ class TestUSBGuardSec(unittest.TestCase):
             content = f.read()
         self.assertIn("defaults=ro,nosuid,nodev,noexec", content)
 
-    def test_usbguard_cli_badusb_detection(self):
-        self.assertTrue(os.path.isfile(_USBGUARD_BIN), f"Missing {_USBGUARD_BIN}")
-        self.assertTrue(os.access(_USBGUARD_BIN, os.X_OK), f"Not executable {_USBGUARD_BIN}")
-
-        # Test compound BadUSB (HID + Mass Storage)
+    def evaluate(self, vendor: str, product: str, interfaces: str) -> tuple[int, dict]:
         res = subprocess.run(
-            [
-                sys.executable,
-                _USBGUARD_BIN,
-                "--evaluate",
-                "--vendor", "046d",
-                "--product", "c52b",
-                "--interfaces", "03,08",
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
+            [_MIOSD, "mios-usbguard", "--evaluate", "--vendor", vendor, "--product", product,
+             "--interfaces", interfaces, "--json"],
+            capture_output=True, text=True,
         )
-        self.assertEqual(res.returncode, 1)
-        data = json.loads(res.stdout)
+        if res.returncode == 127:
+            self.skipTest(res.stderr.strip())
+        return res.returncode, json.loads(res.stdout)
+
+    def test_usbguard_is_a_miosd_tool(self):
+        self.assertEqual(os.readlink(_USBGUARD_BIN), "../../bin/miosd")
+
+    def test_usbguard_cli_badusb_detection(self):
+        # Compound BadUSB (HID + Mass Storage)
+        code, data = self.evaluate("046d", "c52b", "03,08")
+        self.assertEqual(code, 1)
         self.assertEqual(data.get("verdict"), "block")
         self.assertTrue(data.get("is_badusb"))
 
-        # Test authorized token
-        res_token = subprocess.run(
-            [
-                sys.executable,
-                _USBGUARD_BIN,
-                "--evaluate",
-                "--vendor", "1050",
-                "--product", "0407",
-                "--interfaces", "03,0b",
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(res_token.returncode, 0)
-        data_token = json.loads(res_token.stdout)
-        self.assertEqual(data_token.get("verdict"), "allow")
-        self.assertFalse(data_token.get("is_badusb"))
+        # Authorized token
+        code, data = self.evaluate("1050", "0407", "03,0b")
+        self.assertEqual(code, 0)
+        self.assertEqual(data.get("verdict"), "allow")
+        self.assertIs(data.get("is_badusb"), False)
 
 
 def main() -> int:

@@ -2,12 +2,15 @@ plugins {
     id 'com.android.application'
 }
 
+def tvBrowser = providers.gradleProperty('miosTvBrowser').map { it == 'true' }.getOrElse(false)
+
 android {
     namespace 'io.mios.portal'
     compileSdk 34
 
     defaultConfig {
-        applicationId "io.mios.portal"
+        applicationId(tvBrowser ? "io.mios.portal.tv" : "io.mios.portal")
+        buildConfigField "boolean", "MIOS_TV_BROWSER", tvBrowser.toString()
         minSdk 24
         targetSdk 34
         versionCode 29
@@ -15,6 +18,13 @@ android {
         // Optional operator build profile; never ship a private tailnet in source defaults.
         resValue "string", "mesh_portal_url", providers.gradleProperty("miosMeshPortalUrl").getOrElse("")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildFeatures { buildConfig true }
+
+    if (tvBrowser) {
+        sourceSets.debug.manifest.srcFile "src/tv/AndroidManifest.xml"
+        sourceSets.release.manifest.srcFile "src/tv/AndroidManifest.xml"
     }
 
     buildTypes {

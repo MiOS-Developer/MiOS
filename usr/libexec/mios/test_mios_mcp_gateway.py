@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# AI-hint: Tests mios-mcp-gateway through the routes mios-tailscale-sync renders: the real gateway program between an MCP SDK client and stand-in MCP servers on two machines, with a stand-in Portal and, when this tree has it, the real one.
-# AI-related: /usr/libexec/mios/mios-mcp-gateway, /usr/libexec/mios/mios-tailscale-sync, usr/share/mios/mios.toml, /usr/lib/mios/agent-pipe/test_mios_portal.py
-# AI-functions: Tailnet, Machine, GatewayCase, TestGateway, TestOneSignIn
+# AI-hint: Tests mios-mcp-gateway through the routes and settings mios-tailscale-sync applies to a stand-in tailscale: the real gateway program between an MCP SDK client and stand-in MCP servers on two machines, with a stand-in Portal and, when this tree has it, the real one.
+# AI-related: /usr/libexec/mios/mios-mcp-gateway, /usr/libexec/mios/mios-tailscale-sync, tools/lib/miosd.sh, usr/share/mios/mios.toml, /usr/lib/mios/agent-pipe/test_mios_portal.py
+# AI-functions: sync, serve, Tailnet, Machine, GatewayCase, TestGateway, Device, TestOneSignIn, TestRemoteAgentControl
 """WHEN a request reaches https://ai.<tailnet>/mcp THE SYSTEM SHALL serve it only for a person the Portal names."""
 import asyncio
 import contextlib
@@ -44,9 +44,6 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.responses import JSONResponse, StreamingResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 
-sys.path.insert(0, str(ROOT / "usr/lib/mios"))
-import mios_toml  # noqa: E402
-
 logging.getLogger("asyncio").setLevel(logging.ERROR)
 SUFFIX = "tail0000.ts.net"
 HOST = f"ai.{SUFFIX}"
@@ -54,36 +51,52 @@ FORGED = {"Tailscale-User-Login": "owner@example.com", "X-Forwarded-User": "owne
           "X-Forwarded-For": "127.0.0.1", "Forwarded": "for=127.0.0.1", "X-MiOS-User": "owner"}
 
 
-def ssot(**ports):
-    """The vendor SSOT with this test's ports."""
-    data = tomllib.loads(SSOT.read_text())
-    data["ports"].update(ports)
-    data["computer_use"]["server_port"] = ports.get("computer", 1)
-    return data
+TAILSCALE = """#!/bin/sh
+case "$*" in
+  "status --json") cat status.json ;;
+  "serve status --json"|"debug prefs") echo "{}" ;;
+  *) echo "$*" >>applied ;;
+esac
+"""
+PORTAL_HOME = Path("/etc/mios/mios.d/66-portal-home.toml")
 
 
-def routes(**ports):
-    """{host name: {path: target}}: the HTTPS routes the sync gives `tailscale serve` for the bare name of a
-    web service (mios_tailscale_sync.rs)."""
-    data = ssot(**ports)
-    named, out = data["tailscale"]["serve"]["routes"], {}
-    for key, service in data["tailscale"]["services"].items():
-        for route in (named[name] for name in service["routes"]) if isinstance(service, dict) else ():
-            if route.get("proto", "https") == "https":      # the first one under a path has the bare name
-                target = f"http://127.0.0.1:{data['ports'][route['upstream']]}{route.get('target_path', '')}"
-                out.setdefault(f"{key}.{SUFFIX}", {}).setdefault(route.get("path", "/"), target)
-    return out
-
-
-def write_settings(data):
-    """The gateway's settings file, as the sync writes it on a machine that offers the name (mios_tailscale_sync.rs)."""
-    gateway = data["mcp"]["gateway"]
-    Path(gateway["settings"]).write_text(json.dumps({
-        "host": f"{gateway['service']}.{SUFFIX}", "sign_in": f"https://{gateway['sign_in']}.{SUFFIX}",
-        "portal": mios_toml.expand_refs(data, gateway["portal"]),
-        "backends": {"/mcp" if name == "mcp" else f"/mcp/{name}": mios_toml.expand_refs(data, url)
-                     for name, url in gateway["backends"].items()},
-        "remote": data["mcp"]["agents"]["remote"], "hosted": True}))
+def sync(folder, service, ports, **settings):
+    """{path: target} of the HTTPS routes mios-tailscale-sync gives `tailscale serve` for the bare name of `service`,
+    the one service this machine then offers. It writes the gateway's settings to folder/settings.json."""
+    # The sync removes this file, whose place no setting moves, when it was generated for a service that is now off.
+    if PORTAL_HOME.exists():
+        raise AssertionError(f"{PORTAL_HOME} belongs to this machine: run this test where there is none")
+    folder, tailscale = Path(folder), tomllib.loads(SSOT.read_text())["tailscale"]
+    host = {f"tailscale.services.{name}.enabled": name == service
+            for name, value in tailscale["services"].items() if isinstance(value, dict)}
+    host.update({f"tailscale.serve.routes.{name}.enabled": False for name in tailscale["serve"]["routes"]})
+    host.update({"tailscale.enabled": False, "tailscale.status.wsl_source": "guest", "units.forge": "/",
+                 "desktop.portal.gecko.windows.home_service": "none", "paths.var_tailscale_sync_dir": str(folder),
+                 "mcp.gateway.settings": f"{folder}/settings.json"})
+    # The last category of [ports.categories] wins over every number of [ports].
+    host.update({f"ports.categories.zz.pinned.{name}": port for name, port in {"portal_tailnet": 1, **ports}.items()})
+    host.update(settings)
+    (folder / "host.toml").write_text("".join(f"{key} = {json.dumps(value)}\n" for key, value in host.items()))
+    (folder / "status.json").write_text(json.dumps({"BackendState": "Running", "MagicDNSSuffix": SUFFIX, "Self": {
+        "DNSName": f"one.{SUFFIX}.", "HostName": "one", "Tags": tailscale["services"]["host_tags"][:1]}}))
+    (folder / "bin").mkdir()
+    for name, text in (("tailscale", TAILSCALE), ("systemctl", "#!/bin/sh\n")):
+        (folder / "bin" / name).write_text(text)
+        (folder / "bin" / name).chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
+    env.update(PATH=f"{folder}/bin:/usr/bin:/bin", MIOS_VENDOR_TOML=str(SSOT), MIOS_VENDOR_TOML_D=f"{folder}/none",
+               MIOS_HOST_TOML=f"{folder}/host.toml", MIOS_HOST_TOML_D=f"{folder}/none",
+               MIOS_USER_TOML=f"{folder}/none.toml", MIOS_USER_TOML_D=f"{folder}/none")
+    done = subprocess.run(["bash", str(ROOT / "tools/lib/miosd.sh"), "mios-tailscale-sync"], cwd=folder, env=env,
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode == 127:      # no miosd is built; the message names the build command
+        raise unittest.SkipTest(done.stderr.strip())
+    applied = (folder / "applied").read_text() if (folder / "applied").exists() else ""
+    routes = dict(re.findall(rf"^serve --bg --service=svc:{service} --https=443 --set-path=(\S+) (\S+)$", applied, re.M))
+    if done.returncode or not routes:
+        raise AssertionError(f"mios-tailscale-sync published no route of {service}: {done.stdout}{done.stderr}{applied}")
+    return routes
 
 
 class Tailnet(httpx2.AsyncBaseTransport):
@@ -144,7 +157,7 @@ class Machine:
     """One MiOS machine: MiOS-MCP (an SDK server set up as mios-mcp-server does it), a desktop control stand-in that
     answers with the headers it got, and the gateway program."""
 
-    def __init__(self, name, portal, service="ai"):
+    def __init__(self, name, portal, service="ai", **settings):
         self.name, self.seen, self.bodies, self.stops = name, [], [], {}
         self.mcp, self.stops["mcp"] = serve(self.record(self.control()))
         self.computer, self.stops["computer"] = serve(self.record(Starlette(routes=[
@@ -152,13 +165,16 @@ class Machine:
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
         self.dir = tempfile.TemporaryDirectory(prefix="mios-mcp-gateway-")
-        self.ports = {"mcp_gateway": self.port, "mcp": self.mcp, "computer": self.computer, "agent_pipe": portal}
-        data = ssot(**self.ports)
-        data["mcp"]["gateway"].update(settings=f"{self.dir.name}/settings.json", service=service)
-        write_settings(data)
         self.log = open(f"{self.dir.name}/log", "w+", encoding="utf-8")
         self.process = start([ROOT / "tools/lib/miosd.sh", "mios-mcp-gateway", f"{self.dir.name}/settings.json"],
                              self.port, self.log, MIOS_PORTS_MCP_GATEWAY=str(self.port))
+        try:
+            # The sync publishes the gateway only when it asks for a sign-in, which it does without its settings too.
+            self.routes = sync(self.dir.name, service, {"mcp_gateway": self.port, "mcp": self.mcp, "agent_pipe": portal},
+                               **{"computer_use.server_port": self.computer, "mcp.gateway.service": service, **settings})
+        except BaseException:
+            self.stop()
+            raise
 
     def control(self):
         async def tools(_ctx, _params):
@@ -208,7 +224,7 @@ class GatewayCase(unittest.IsolatedAsyncioTestCase):
 
     def publish(self, machine, name=HOST):
         """This machine now answers for the shared name."""
-        self.tailnet.names[name] = routes(**machine.ports)[name]
+        self.tailnet.names[name] = machine.routes
 
     async def ask(self, method="POST", path="/mcp", token="", host=HOST, **headers):
         sent = {"Authorization": f"Bearer {token}"} if token else {}
@@ -318,8 +334,9 @@ class TestGateway(GatewayCase):
         for token in ("wrong", "forge-token", "portal-session"):
             got = await self.ask(token=token)
             self.assertEqual((got.status_code, 'error="invalid_token"' in got.headers["www-authenticate"]), (401, True), token)
-        other = self.machine("other", service="forge")      # the same token at a gateway that answers for another name
-        self.tailnet.names[f"forge.{SUFFIX}"] = routes(**other.ports)[HOST]
+        # The same token at a gateway that answers for another name.
+        other = self.machine("other", service="forge", **{"tailscale.services.forge.routes": ["mcp_gateway"]})
+        self.publish(other, f"forge.{SUFFIX}")
         self.assertEqual((await self.ask(token="owner-token", host=f"forge.{SUFFIX}")).status_code, 401)
         self.assertEqual((await self.ask(path="/mcp/computer", token="friend-token")).status_code, 403,
                          "signed in, but no administrator")
@@ -561,7 +578,8 @@ class TestOneSignIn(GatewayCase):
             machines = [Machine(name, pipe.local) for name in ("one", "two")]
             self.addCleanup(lambda: [m.stop() for m in machines])
             self.publish(machines[0])
-            self.tailnet.names[f"portal.{SUFFIX}"] = routes(portal_tailnet=pipe.tailnet)[f"portal.{SUFFIX}"]
+            with tempfile.TemporaryDirectory() as folder:
+                self.tailnet.names[f"portal.{SUFFIX}"] = sync(folder, "portal", {"portal_tailnet": pipe.tailnet})
             device, tokens = Device(self.tailnet), {}
             for path, machine in (("/mcp", machines[0]), ("/mcp/computer", machines[0]), ("/mcp", machines[1])):
                 self.publish(machine)
@@ -612,7 +630,7 @@ class TestRemoteAgentControl(unittest.IsolatedAsyncioTestCase):
         relay = Path(self.tmp.name) / "mios-agent-relay"
         relay.write_text(f'#!/bin/sh\nexec "{ROOT}/tools/lib/native.sh" mios-agent-relay "$@"\n')
         relay.chmod(0o755)
-        self.config = ssot()["mcp"]["agents"]
+        self.config = tomllib.loads(SSOT.read_text())["mcp"]["agents"]
         self.config["binary"] = str(relay)
         self.config["remote"].update(enabled=True, users=["owner"], head_agent_id="test-head",
             lanes=[{"name": "one", "agent_id": "test-one", "supervisor": "test-head"},

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # AI-hint: Two-sided verification test suite for MiOS Multimodal Wayland Computer-Use Agent (CUA) Loop.
 # AI-doc: usr/share/doc/mios/manual/ch15-computer-use-and-desktop-control.md
-# AI-related: usr/libexec/mios/mios-computer-use, usr/libexec/mios/ui/libei_input.py
+# AI-related: usr/libexec/mios/mios-computer-use, usr/libexec/mios/ui/libei_input.py, tools/lib/miosd.sh
 """Two-sided test suite for Milestone 3 (Multimodal Wayland Computer-Use Agent CUA Loop).
 
 Validates:
@@ -17,11 +17,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -46,6 +48,33 @@ LIBEI = load_module("usr/libexec/mios/ui/libei_input.py", "libei_input_cua")
 CU = load_module("usr/libexec/mios/mios-computer-use", "mios_computer_use_cua")
 
 
+def start_desktop_server(test, *command):
+    """mios-computer-use-server on a free loopback port, once it answers."""
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    env = {name: value for name, value in os.environ.items() if not name.startswith("MIOS_CU_")}
+    env.update(MIOS_CU_SERVER_PORT=str(port), MIOS_VENDOR_TOML=str(ROOT / "usr/share/mios/mios.toml"))
+    env.update({f"MIOS_{tier}": "/dev/null/none" for tier in
+                ("HOST_TOML", "USER_TOML", "VENDOR_TOML_D", "HOST_TOML_D", "USER_TOML_D")})
+    log = tempfile.TemporaryFile("w+")
+    test.addCleanup(log.close)
+    process = subprocess.Popen(command, env=env, stdout=log, stderr=log)
+    test.addCleanup(process.wait)
+    test.addCleanup(process.kill)
+    local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    end = time.monotonic() + 30
+    while time.monotonic() < end and process.poll() is None:
+        try:
+            with local.open(f"http://127.0.0.1:{port}/health", timeout=30) as reply:
+                test.assertEqual(json.load(reply)["prog"], "mios-computer-use-server")
+                return process
+        except OSError:
+            time.sleep(0.05)
+    log.seek(0)
+    said = log.read().strip()
+    if process.poll() == 127:
+        test.skipTest(said)
+    test.fail(f"the desktop server did not start: {said}")
 
 
 class TestHyprUinputReadback(unittest.TestCase):
@@ -648,33 +677,30 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No unique operator desktop session is ready"):
                 CU._invocation_window_list(True, local_only=True)
 
-    def test_symlinked_libexec_tools_start(self):
-        """All 4 CUA/PC-control tools start through symlinks outside their tree."""
+    def test_symlinked_libexec_tools_start_through_their_links(self):
+        """The four desktop tools start through a link to usr/libexec/mios; three of those are links to miosd again."""
+        server = start_desktop_server(self, str(ROOT / "tools/lib/miosd.sh"), "mios-computer-use-server")
+        program = os.readlink(f"/proc/{server.pid}/exe")
+        libexec = ROOT / "usr" / "libexec" / "mios"
         with tempfile.TemporaryDirectory(prefix="mios-symlink-cua-") as tmp:
-            for made, target in (
-                *((f"usr/bin/{name}", f"usr/libexec/mios/{name}") for name in (
-                    "mios-computer-use", "mios-pc-control", "mios-pc-vision", "mios-computer-use-server")),
-                ("tools/lib/miosd.sh", "tools/lib/miosd.sh"),
-                ("src/mios-rs/target", "src/mios-rs/target"),
-            ):
-                link = Path(tmp) / made
-                link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to(ROOT / target)
-            # The runner starts a compiled tool under the link it finds in its own tree, here the temporary one.
-            native = ["bash", f"{tmp}/tools/lib/miosd.sh"]
+            bindir, tree = Path(tmp) / "local" / "bin", Path(tmp) / "usr"
+            for folder in (bindir, tree / "bin", tree / "libexec/mios"):
+                folder.mkdir(parents=True)
+            (tree / "bin/miosd").symlink_to(program)
+            for name in ("mios-pc-control", "mios-pc-vision", "mios-computer-use-server"):
+                (tree / "libexec/mios" / name).symlink_to(os.readlink(libexec / name))
+                (bindir / name).symlink_to(tree / "libexec/mios" / name)
+            (bindir / "mios-computer-use").symlink_to(libexec / "mios-computer-use")
             env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-            for argv in (
-                [sys.executable, f"{tmp}/usr/bin/mios-computer-use", "--openai-tools"],
-                [*native, "mios-pc-control", "--help"],
-                [*native, "mios-pc-vision", "--help"],
+            for command, usage in (
+                ([sys.executable, str(bindir / "mios-computer-use"), "--openai-tools"], "screen_observe"),
+                ([str(bindir / "mios-pc-control"), "--help"], "usage: mios-pc-control"),
+                ([str(bindir / "mios-pc-vision"), "--help"], "usage: mios-pc-vision"),
             ):
-                res = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=tmp)
-                self.assertEqual(res.returncode, 0, f"{argv} failed: {res.stderr}")
-            # The server reads its settings and refuses this port, so it never listens.
-            res = subprocess.run([*native, "mios-computer-use-server"], capture_output=True, text=True,
-                                 env=dict(env, MIOS_CU_SERVER_PORT="70000"), cwd=tmp, timeout=60)
-            self.assertEqual(res.returncode, 1, res.stderr)
-            self.assertRegex(res.stderr, r"^\[mios-computer-use-server\] .*server_port")
+                res = subprocess.run(command, capture_output=True, text=True, env=env, cwd=tmp)
+                self.assertEqual(res.returncode, 0, f"{command} failed: {res.stderr}")
+                self.assertIn(usage, res.stdout)
+            start_desktop_server(self, str(bindir / "mios-computer-use-server"))
 
 
 if __name__ == "__main__":

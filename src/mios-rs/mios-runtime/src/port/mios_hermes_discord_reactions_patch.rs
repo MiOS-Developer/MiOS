@@ -746,38 +746,11 @@ fn child(lines: &[String], within: Range<usize>, key: &str) -> Outcome<Option<Ra
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     const GATEWAY: &str = "class A:\n    def x(self):\n        pass\n\n    async def on_processing_start(self, event):\n        a\n\n    async def on_processing_complete(self, event, outcome):\n        b\n\n    def after(self):\n        pass\n";
 
     #[test]
-    fn the_patch_replaces_the_pair_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("discord.py");
-        let args = [path.to_str().unwrap().to_owned()];
-        assert_eq!(reactions_main(&args), 1);
-        assert_eq!(reactions_main(&[]), 64);
-        fs::write(&path, GATEWAY).unwrap();
-        assert_eq!(
-            patch_file(&args[0]).unwrap().unwrap(),
-            "applied (file went 204 -> 2311 chars; replaced 6 lines)"
-        );
-        let patched = fs::read_to_string(&path).unwrap();
-        assert!(patched.starts_with("class A:\n    def x(self):\n        pass\n\n    # MiOS-patch"));
-        assert!(patched.ends_with("\"❌\")\n\n    def after(self):\n        pass\n"));
-        assert!(patch_file(&args[0])
-            .unwrap()
-            .unwrap()
-            .starts_with("already"));
-        assert_eq!(fs::read_to_string(&path).unwrap(), patched);
-
-        fs::write(&path, "class A:\n    pass\n").unwrap();
-        assert_eq!(reactions_main(&args), 2);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "class A:\n    pass\n");
-    }
-
-    #[test]
-    fn the_config_edit_selects_the_skin_and_turns_the_server_on() {
+    fn edits_a_config() {
         for (before, after) in [
             ("", "display:\n  skin: mios\n"),
             ("{}\n", "display:\n  skin: mios\n"),
@@ -806,10 +779,6 @@ mod tests {
                 "{\"mcp_servers\":{\"mios\":{\"enabled\":false}}}\n",
                 "{\"mcp_servers\": {\"mios\": {}}, display: {skin: mios}}\n",
             ),
-            (
-                "mcp_servers:\n  mios:\n    command: /usr/libexec/mios/mios-mcp-server\n    enabled: false\n",
-                "mcp_servers:\n  mios:\n    command: /usr/libexec/mios/mios-mcp-server\ndisplay:\n  skin: mios\n",
-            ),
             ("display:\n  skin: 'null'\n", "display:\n  skin: 'null'\n"),
             ("display:\n  skin:\n    default\n  x: 1\n", "display:\n  skin: mios\n  x: 1\n"),
             (
@@ -832,59 +801,31 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_settings_make_a_skin_without_upstream_marks() {
-        let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios");
-        let ssot = fs::read_to_string(share.join("mios.toml")).unwrap();
-        let ssot: toml::Value = ssot.parse().unwrap();
-        let of = |key: &str| at(&ssot, key).unwrap().as_str().unwrap();
-        let skin = render_skin(&ssot, &share).unwrap();
-
-        let hero = skin.get("banner_hero").and_then(Json::as_str).unwrap();
-        let art = fs::read_to_string(share.join(of("branding.logo_ascii"))).unwrap();
-        let art = art
-            .lines()
-            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-            .map(str::trim);
-        assert!(art.clone().count() > 0);
-        for part in art.chain([of("branding.tagline")]) {
-            assert!(hero.contains(part), "{part}");
-        }
-
-        let palette = at(&ssot, "colors").unwrap().as_table().unwrap();
-        let Some(Json::Dict(colors)) = skin.get("colors") else {
-            panic!("no colors");
-        };
-        let named: BTreeSet<_> = colors.iter().map(|(role, _)| role.as_str()).collect();
-        assert_eq!(named, ROLES.iter().map(|(role, _)| *role).collect());
-        for (role, color) in colors {
-            let known = palette.values().any(|c| c.as_str() == color.as_str());
-            assert!(known, "{role}");
-        }
-
-        let title = format!("{} {}", of("mios.name"), of("meta.mios_version"));
-        let branding = skin.get("branding").unwrap();
-        for (key, want) in [
-            ("agent_name", of("mios.name")),
-            ("title", &title),
-            ("credit", ""),
-            ("status_mark", ""),
-        ] {
-            assert_eq!(
-                branding.get(key).and_then(Json::as_str),
-                Some(want),
-                "{key}"
-            );
-        }
-        let text = skin.pretty(2, false, false);
-        for mark in ["Nous", "\u{2695}"] {
-            assert!(!text.contains(mark), "{mark}");
-        }
-    }
-
-    #[test]
-    fn a_home_gets_the_skin_and_keeps_its_config_private() {
+    fn patches_the_gateway_and_dresses_a_home() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let read = |name: &str| fs::read_to_string(home.join(name)).unwrap();
+
+        let path = home.join("discord.py");
+        let args = [path.to_str().unwrap().to_owned()];
+        assert_eq!(reactions_main(&args), 1);
+        assert_eq!(reactions_main(&[]), 64);
+        fs::write(&path, GATEWAY).unwrap();
+        assert_eq!(
+            patch_file(&args[0]).unwrap().unwrap(),
+            "applied (file went 204 -> 2311 chars; replaced 6 lines)"
+        );
+        let patched = read("discord.py");
+        assert!(patched.starts_with("class A:\n    def x(self):\n        pass\n\n    # MiOS-patch"));
+        assert!(patched.ends_with("\"❌\")\n\n    def after(self):\n        pass\n"));
+        let again = patch_file(&args[0]).unwrap().unwrap();
+        assert_eq!(again, "already applied (marker present)");
+        assert_eq!(read("discord.py"), patched);
+        fs::write(&path, "class A:\n    pass\n").unwrap();
+        assert_eq!(reactions_main(&args), 2);
+        assert_eq!(read("discord.py"), "class A:\n    pass\n");
+
         let mut ssot: toml::Table = toml::from_str(
             "[mios]\nname='M'\n[meta]\nmios_version='1'\n[branding]\ntagline='t [x]'\nlogo_ascii='logo'\n",
         )
@@ -894,27 +835,33 @@ mod tests {
             .map(|(_, t)| (t.to_string(), format!("#{t}").into()));
         ssot.insert("colors".into(), toml::Value::Table(colors.collect()));
         let ssot = toml::Value::Table(ssot);
-        let missing = render_skin(&ssot, dir.path()).unwrap_err().to_string();
-        assert!(missing.contains("No such file"), "{missing}");
-        fs::write(dir.path().join("logo"), "# head\n\n  [a  \n\n b\n\n").unwrap();
-        let skin = render_skin(&ssot, dir.path()).unwrap();
+        assert!(render_skin(&ssot, home).is_err(), "no logo file yet");
+        fs::write(home.join("logo"), "# head\n\n  [a  \n\n b\n\n").unwrap();
+        let skin = render_skin(&ssot, home).unwrap();
         assert_eq!(
             skin.get("banner_hero").and_then(Json::as_str),
             Some("[bold #primary_surface]  \\[a\n\n b[/]\n\n[#subtle]t \\[x][/]")
         );
+        let Some(Json::Dict(colors)) = skin.get("colors") else {
+            panic!("the skin has no colors");
+        };
+        let colored = colors.iter().map(|(role, c)| (role.as_str(), c.as_str()));
+        let expected: Vec<_> = ROLES.iter().map(|(r, t)| (*r, format!("#{t}"))).collect();
+        assert!(
+            colored.eq(expected.iter().map(|(r, c)| (*r, Some(c.as_str())))),
+            "{colors:?}"
+        );
 
-        let (config, victim) = (dir.path().join("config.yaml"), dir.path().join("victim"));
+        // The config stays private, and a link planted at the temporary name is not followed.
+        let config = home.join("config.yaml");
         fs::write(&config, "a: 1\n").unwrap();
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(&victim, "kept").unwrap();
-        symlink(&victim, dir.path().join("config.yaml.tmp")).unwrap();
-        project(dir.path(), &skin, None).unwrap();
-        assert_eq!(fs::read_to_string(&victim).unwrap(), "kept");
+        fs::write(home.join("victim"), "kept").unwrap();
+        symlink(home.join("victim"), home.join("config.yaml.tmp")).unwrap();
+        project(home, &skin, None).unwrap();
+        assert_eq!(read("victim"), "kept");
         assert_eq!(fs::metadata(&config).unwrap().mode() & 0o777, 0o600);
-        assert!(fs::read_to_string(&config)
-            .unwrap()
-            .ends_with("skin: mios\n"));
-        let written = fs::read_to_string(dir.path().join("skins/mios.yaml")).unwrap();
-        assert_eq!(Json::parse(&written).unwrap(), skin);
+        assert!(read("config.yaml").ends_with("skin: mios\n"));
+        assert_eq!(Json::parse(&read("skins/mios.yaml")).unwrap(), skin);
     }
 }

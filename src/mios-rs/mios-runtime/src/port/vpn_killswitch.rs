@@ -698,7 +698,7 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, os::unix::fs::symlink};
 
     const VENDOR: &str = r#"
 [identity]
@@ -710,110 +710,125 @@ toggles = ["tailscale.services.*.enabled", "network.vpn.killswitch"]
 [network]
 allow_ssh = true
 "#;
-    const VPN: &str = "[network.vpn]\nkillswitch = false\ninterface = \"wgtest0\"\n";
-
-    /// The decision root makes over vendor, host and operator text.
-    fn decide(vpn: &str, host: &str, operator: &str) -> Result<i32, String> {
-        let home = tempfile::tempdir().unwrap();
-        let cfg = home.path().join(".config/mios");
-        fs::create_dir_all(&cfg).unwrap();
-        fs::write(cfg.join("mios.toml"), operator).unwrap();
-        let (vendor, hosted) = (home.path().join("v.toml"), home.path().join("h.toml"));
-        fs::write(&vendor, format!("{VENDOR}{vpn}")).unwrap();
-        fs::write(&hosted, host).unwrap();
-        let none = home.path().join("none");
-        let uid = fs::metadata(home.path()).unwrap().uid();
-        condition(load_strict(&[(&vendor, &none), (&hosted, &none)]), |base| {
-            operator_view(base, load_operator_strict(home.path(), uid)?, true)
-        })
-    }
 
     #[test]
-    fn the_guard_only_tightens() {
-        let (on, off) = (
-            "[network.vpn]\nkillswitch = true\n",
-            "[network.vpn]\nkillswitch = false\n",
-        );
+    fn the_guard_only_tightens_over_a_strictly_read_operator_tier() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let uid = fs::metadata(home).unwrap().uid();
+        let load = || load_operator_strict(home, uid);
+        assert_eq!(load(), Ok(Value::Table(toml::Table::new())));
+
+        let drop_ins = home.join(".config/mios/mios.d");
+        fs::create_dir_all(&drop_ins).unwrap();
+        let file = home.join(".config/mios/mios.toml");
+        let (vendor, hosted, none) = (home.join("v.toml"), home.join("h.toml"), home.join("none"));
+        // The decision root makes over vendor, host and operator text.
+        let decide = |vpn: &str, host: &str, operator: &str| {
+            fs::write(&vendor, format!("{VENDOR}{vpn}")).unwrap();
+            fs::write(&hosted, host).unwrap();
+            fs::write(&file, operator).unwrap();
+            condition(load_strict(&[(&vendor, &none), (&hosted, &none)]), |base| {
+                operator_view(base, load()?, true)
+            })
+        };
+        let vpn = "[network.vpn]\nkillswitch = false\ninterface = \"wgtest0\"\n";
+        let vpn_text = "[network.vpn]\nkillswitch = \"true\"\ninterface = \"wgtest0\"\n";
+        let vpn_rule = "[network.vpn]\nkillswitch = true\ninterface = \"wg0; drop\"\n";
+        let on = "[network.vpn]\nkillswitch = true\n";
+        let off = "[network.vpn]\nkillswitch = false\n";
         let text = "[network.vpn]\nkillswitch = \"true\"\n";
         let broken = "[network.vpn\nkillswitch = false\n";
         for (vpn, host, operator, expected) in [
-            (VPN, "", "", Ok(SKIP)),
-            (VPN, "", on, Ok(ARM)),
-            (VPN, on, "", Ok(ARM)),
-            (VPN, on, off, Ok(ARM)),
-            (VPN, on, broken, Ok(ARM)),
-            (VPN, on, text, Ok(ARM)),
-            (VPN, off, off, Ok(SKIP)),
-            (VPN, off, on, Ok(ARM)),
+            (vpn, "", "", Ok(SKIP)),
+            (vpn, "", on, Ok(ARM)),
+            (vpn, on, "", Ok(ARM)),
+            (vpn, on, off, Ok(ARM)),
+            (vpn, on, broken, Ok(ARM)),
+            (vpn, on, text, Ok(ARM)),
+            (vpn, off, off, Ok(SKIP)),
+            (vpn, off, on, Ok(ARM)),
             ("", "", "", Ok(SKIP)),
             // The operator cannot create a table the vendor/host tiers do not declare.
             ("", "", on, Ok(SKIP)),
-            (
-                "[network.vpn]\nkillswitch = \"true\"\ninterface = \"wgtest0\"\n",
-                "",
-                "",
-                Err(()),
-            ),
-            (VPN, "", text, Err(())),
-            (VPN, text, "", Err(())),
-            (VPN, broken, "", Err(())),
-            (VPN, "", broken, Err(())),
-            (VPN, "", "[identity]\ndefault_password = 5\n", Err(())),
-            (
-                "[network.vpn]\nkillswitch = true\ninterface = \"wg0; drop\"\n",
-                "",
-                "",
-                Err(()),
-            ),
+            (vpn_text, "", "", Err(())),
+            (vpn, "", text, Err(())),
+            (vpn, text, "", Err(())),
+            (vpn, broken, "", Err(())),
+            (vpn, "", broken, Err(())),
+            (vpn, "", "[identity]\ndefault_password = 5\n", Err(())),
+            (vpn_rule, "", "", Err(())),
         ] {
             let got = decide(vpn, host, operator);
             assert_eq!(got.map_err(|_| ()), expected, "{vpn}|{host}|{operator}");
         }
-    }
-
-    #[test]
-    fn a_broken_layer_is_named_without_its_content() {
-        let error = decide(VPN, "password = hunter2\n", "").unwrap_err();
+        // A broken layer is named without its content.
+        let error = decide(vpn, "password = hunter2\n", "").unwrap_err();
         assert!(
             error.starts_with("SSOT unresolved: ")
                 && error.ends_with("h.toml: does not parse as TOML")
+                && !error.contains("hunter2"),
+            "{error}"
         );
-        assert!(!error.contains("hunter2"));
-    }
 
-    #[test]
-    fn root_refuses_links_and_oversized_files_in_the_operator_tier() {
-        let home = tempfile::tempdir().unwrap();
-        let uid = fs::metadata(home.path()).unwrap().uid();
-        let load = || load_operator_strict(home.path(), uid);
-        assert_eq!(load(), Ok(Value::Table(toml::Table::new())));
-        let drop_ins = home.path().join(".config/mios/mios.d");
-        fs::create_dir_all(&drop_ins).unwrap();
-        fs::write(drop_ins.join("10-a.toml"), "a = 1").unwrap();
+        // Drop-ins count in name order, also without the file itself.
+        fs::remove_file(&file).unwrap();
+        let first = drop_ins.join("10-a.toml");
+        fs::write(&first, "a = 1").unwrap();
         fs::write(drop_ins.join("20-b.toml"), "a = 2").unwrap();
         fs::write(drop_ins.join(".30-c.toml"), "a = 3").unwrap();
         assert_eq!(load().unwrap()["a"].as_integer(), Some(2));
-        let file = home.path().join(".config/mios/mios.toml");
-        std::os::unix::fs::symlink(drop_ins.join("10-a.toml"), &file).unwrap();
-        assert!(load().unwrap_err().contains("a symlink or unreadable"));
-        fs::remove_file(&file).unwrap();
-        fs::hard_link(drop_ins.join("10-a.toml"), &file).unwrap();
-        assert!(load().unwrap_err().contains("singly linked"));
-        fs::remove_file(&file).unwrap();
-        fs::write(&file, " ".repeat(OPERATOR_MAX_BYTES as usize + 1)).unwrap();
-        assert!(load().unwrap_err().contains("larger than"));
-    }
-
-    #[test]
-    fn interface_names_cannot_carry_rules() {
-        assert!(valid_interface("wg-0.a_b"));
-        for bad in ["", "wg0; drop", "wg0\n", "a\"b", "sixteen-chars-xx"] {
-            assert!(!valid_interface(bad), "{bad:?}");
+        let oversized = " ".repeat(OPERATOR_MAX_BYTES as usize + 1);
+        for refusal in ["a symlink or unreadable", "singly linked", "larger than"] {
+            match refusal {
+                "singly linked" => fs::hard_link(&first, &file),
+                "larger than" => fs::write(&file, &oversized),
+                _ => symlink(&first, &file),
+            }
+            .unwrap();
+            let error = load().unwrap_err();
+            assert!(error.contains(refusal), "{refusal}: {error}");
+            fs::remove_file(&file).unwrap();
         }
     }
 
     #[test]
-    fn the_ruleset_drops_all_but_the_tunnel_the_lan_dns_and_named_peers() {
+    fn arguments_and_interface_names_shape_a_ruleset_that_drops_by_default() {
+        for (name, valid) in [
+            ("wg-0.a_b", true),
+            ("", false),
+            ("wg0; drop", false),
+            ("wg0\n", false),
+            ("a\"b", false),
+            ("sixteen-chars-xx", false),
+        ] {
+            assert_eq!(valid_interface(name), valid, "{name:?}");
+        }
+
+        // Help wins over unknown arguments, but not over a bad value before it.
+        for (line, expected) in [
+            ("--bogus -h --dns-port x", Ok("--help")),
+            (
+                "--bogus --flush pos",
+                Err("unrecognized arguments: --bogus pos"),
+            ),
+            (
+                "--dns-port x --help",
+                Err("argument --dns-port: invalid int value: 'x'"),
+            ),
+            (
+                "--interface --flush",
+                Err("argument --interface: expected one argument"),
+            ),
+        ] {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            let flags = parse_args(&args).map(|options| options.flags);
+            let expected = expected
+                .map(|flag| vec![flag.to_owned()])
+                .map_err(str::to_owned);
+            assert_eq!(flags, expected, "{line}");
+        }
+
         let peers = ["198.51.100.1:51820".to_owned(), "no-port".to_owned()];
         let rules = render("wgtest0", "127.0.0.9", 5353, "0x7", &peers);
         let output = rules.split_once("chain output_filter {").unwrap().1;
@@ -837,20 +852,5 @@ allow_ssh = true
                 "ip daddr 198.51.100.1 udp dport 51820 accept",
             ]
         );
-    }
-
-    #[test]
-    fn help_wins_over_unknown_arguments_and_bad_values_are_refused() {
-        let parse = |line: &str| {
-            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            parse_args(&args).map(|options| options.flags)
-        };
-        assert_eq!(parse("--bogus -h --dns-port x"), Ok(vec!["--help".into()]));
-        assert_eq!(
-            parse("--bogus --flush pos"),
-            Err("unrecognized arguments: --bogus pos".into())
-        );
-        assert!(parse("--dns-port x --help").is_err());
-        assert!(parse("--interface --flush").is_err());
     }
 }

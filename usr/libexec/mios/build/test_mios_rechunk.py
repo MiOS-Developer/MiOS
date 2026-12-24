@@ -1,79 +1,78 @@
 #!/usr/bin/env python3
-# AI-hint: Unit and regression test suite for mios_rechunk functionality.
-# AI-related: mios-rechunk, mios-oci-delta-apply
-# AI-functions: setUp, tearDown, test_rechunk_roundtrip, test_signed_rechunk, TestRechunkDelta
-
-import os
-import sys
-import unittest
+# AI-hint: A signed delta written by mios-rechunk is rebuilt by mios-oci-delta-apply, and a wrong key or changed bundle is refused.
+# AI-related: usr/libexec/mios/build/mios-rechunk, usr/libexec/mios/mios-oci-delta-apply, tools/lib/miosd.sh
+import shutil
+import subprocess
 import tempfile
-import tarfile
-import subprocess
-import shutil
+import unittest
+from pathlib import Path
 
-import subprocess
-import shutil
+RUN = str(Path(__file__).resolve().parents[4] / "tools/lib/miosd.sh")
+
+
+def tool(name, *args):
+    return subprocess.run([RUN, name, *map(str, args)], capture_output=True, text=True, check=False)
+
 
 class TestRechunkDelta(unittest.TestCase):
     def setUp(self):
-        self.tmpdir = tempfile.TemporaryDirectory()
-        self.old_dir = os.path.join(self.tmpdir.name, "old")
-        self.new_dir = os.path.join(self.tmpdir.name, "new")
-        self.out_dir = os.path.join(self.tmpdir.name, "out")
-        self.delta_tar = os.path.join(self.tmpdir.name, "delta.tar")
+        if tool("mios-rechunk", "--help").returncode == 127:
+            self.skipTest("needs miosd: cd src/mios-rs && cargo build -p miosd")
+        if not shutil.which("zstd") or not shutil.which("openssl"):
+            self.skipTest("needs zstd and openssl")
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.dir = Path(held.name)
+        self.old, self.new, self.out, self.tar = (self.dir / n for n in ("old", "new", "out", "delta.tar"))
+        self.old.mkdir()
+        (self.new / "subdir").mkdir(parents=True)
+        for name in ("signer", "other"):
+            self.openssl("genpkey", "-algorithm", "ed25519", "-out", self.dir / name)
+            self.openssl("pkey", "-in", self.dir / name, "-pubout", "-out", self.dir / f"{name}.pub")
 
-        self.rechunk_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mios-rechunk")
-        self.apply_bin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mios-oci-delta-apply")
+    def openssl(self, *args):
+        subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
 
-        os.makedirs(self.old_dir)
-        os.makedirs(self.new_dir)
+    def build(self):
+        done = tool("mios-rechunk", self.old, self.new, self.tar, "--key", self.dir / "signer")
+        self.assertEqual(done.returncode, 0, done.stderr)
 
-    def tearDown(self):
-        self.tmpdir.cleanup()
+    def apply(self, key="signer.pub"):
+        return tool("mios-oci-delta-apply", self.old, self.out, self.tar, "--key", self.dir / key)
 
     def test_rechunk_roundtrip(self):
-        with open(os.path.join(self.old_dir, "file1.txt"), "w") as f:
-            f.write("A" * 2_000_000)  # > 1MB
-        with open(os.path.join(self.old_dir, "file2.txt"), "w") as f:
-            f.write("B" * 100_000)
-
-        os.makedirs(os.path.join(self.new_dir, "subdir"))
-        with open(os.path.join(self.new_dir, "file1.txt"), "w") as f:
-            f.write("A" * 2_000_000) # Unchanged
-        with open(os.path.join(self.new_dir, "file2.txt"), "w") as f:
-            f.write("B" * 50_000)    # Changed (truncated)
-        with open(os.path.join(self.new_dir, "subdir", "file3.txt"), "w") as f:
-            f.write("C" * 50_000)    # New file
-
-        subprocess.run(["python3", self.rechunk_bin, self.old_dir, self.new_dir, self.delta_tar], check=True)
-
-        self.assertTrue(os.path.exists(self.delta_tar))
-
-        subprocess.run(["python3", self.apply_bin, self.old_dir, self.out_dir, self.delta_tar], check=True)
-
-        with open(os.path.join(self.new_dir, "file1.txt"), "r") as f1, open(os.path.join(self.out_dir, "file1.txt"), "r") as f2:
-            self.assertEqual(f1.read(), f2.read())
-
-        with open(os.path.join(self.new_dir, "file2.txt"), "r") as f1, open(os.path.join(self.out_dir, "file2.txt"), "r") as f2:
-            self.assertEqual(f1.read(), f2.read())
-
-        with open(os.path.join(self.new_dir, "subdir", "file3.txt"), "r") as f1, open(os.path.join(self.out_dir, "subdir", "file3.txt"), "r") as f2:
-            self.assertEqual(f1.read(), f2.read())
+        (self.old / "file1.txt").write_bytes(b"A" * 2_000_000)  # more than one block
+        (self.old / "file2.txt").write_bytes(b"B" * 100_000)
+        files = {
+            "file1.txt": b"A" * 2_000_000,  # unchanged
+            "file2.txt": b"B" * 50_000,  # truncated
+            "subdir/file3.txt": b"C" * 50_000,  # new
+            "empty": b"",
+        }
+        for name, data in files.items():
+            (self.new / name).write_bytes(data)
+        self.build()
+        self.assertLess(self.tar.stat().st_size, 20_000)
+        done = self.apply()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        built = {str(p.relative_to(self.out)): p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+        self.assertEqual(built, files)
 
     def test_signed_rechunk(self):
-        priv_key = "dummy_private_key_content_123"
-        with open(os.path.join(self.old_dir, "file1.txt"), "w") as f:
-            f.write("Test content")
-        with open(os.path.join(self.new_dir, "file1.txt"), "w") as f:
-            f.write("Test content modified")
+        (self.old / "file1.txt").write_text("Test content")
+        (self.new / "file1.txt").write_text("Test content modified")
+        self.assertNotEqual(tool("mios-rechunk", self.old, self.new, self.tar).returncode, 0)
+        self.assertFalse(self.tar.exists(), "a bundle was written without a key")
+        self.build()
+        self.assertNotEqual(self.apply("other.pub").returncode, 0)
+        good = self.tar.read_bytes()
+        self.tar.write_bytes(good.replace(b"file1.txt", b"file9.txt"))
+        self.assertNotEqual(self.apply().returncode, 0)
+        self.assertFalse(list(self.out.rglob("file*")))
+        self.tar.write_bytes(good)
+        done = self.apply()
+        self.assertEqual(done.returncode, 0, done.stderr)
 
-        subprocess.run(["python3", self.rechunk_bin, self.old_dir, self.new_dir, self.delta_tar, "--key", priv_key], check=True)
-
-        subprocess.run(["python3", self.apply_bin, self.old_dir, self.out_dir, self.delta_tar, "--key", priv_key], check=True)
-
-        res = subprocess.run(["python3", self.apply_bin, self.old_dir, self.out_dir, self.delta_tar, "--key", "wrong_key"])
-        self.assertNotEqual(res.returncode, 0)
 
 if __name__ == "__main__":
     unittest.main()
-

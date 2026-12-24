@@ -890,98 +890,91 @@ min_keys = 1
         export(rows_of(text)?, None)
     }
 
-    /// The refusal for ROWS with one row more.
-    fn refusal(row: &str) -> Refused {
-        exported(&ROWS.replacen('[', &format!("[{row},"), 1)).unwrap_err()
-    }
-
-    fn words(line: &str) -> Vec<String> {
-        line.split('|').map(String::from).collect()
-    }
-
     #[test]
-    fn the_export_is_the_python_one() {
-        assert_eq!(exported(ROWS).unwrap().1, FILE);
-    }
-
-    #[test]
-    fn what_toml_cannot_hold_and_credentials_are_refused_by_path() {
-        for (row, code, path) in [
-            (r#"["x","y",[1,null],0]"#, ERROR, "x.y[1]"),
-            (r#"["x","y",9223372036854775808,0]"#, ERROR, "x.y"),
-            (r#"["ai","t",1,null]"#, ERROR, "'ai'.'t'"),
-            (r#"["ai","key",{"v":"hunter2"},0]"#, SECRET, "ai.key"),
-            (r#"["x","u",["HTTP://bob:hunter2@h"],0]"#, SECRET, "x.u"),
-            (r#"["x","u","s://b:$hunter2@h",0]"#, SECRET, "x.u"),
-            (r#"["","","s://b:hunter2@h",0]"#, SECRET, "refused"),
-        ] {
-            let (got, message) = refusal(row);
-            assert_eq!(got, code, "{row}");
-            assert!(message.contains(path), "{message}");
-            assert!(!message.contains("hunter2"), "{message}");
-        }
-        assert_eq!(exported(r#"[["a","b",1,0]]"#).unwrap_err().0, SECRET);
+    fn rows_export_to_the_python_file_or_are_refused_and_drift_is_named() {
+        let more = |row: &str| ROWS.replacen('[', &format!("[{row},"), 1);
         let short_list = ROWS.replace("\"min_keys\":1", "\"min_keys\":2");
-        assert_eq!(exported(&short_list).unwrap_err().0, SECRET);
-        for bad in ["{}", "[", r#"[["a","b",01,0]]"#, r#"[["a","b",1,true]]"#] {
-            assert_eq!(rows_of(bad).unwrap_err().0, ERROR, "{bad}");
+        for (rows, code, named) in [
+            ("{}", ERROR, "not a list"),
+            ("[", ERROR, "not valid JSON"),
+            (r#"[["a","b",01,0]]"#, ERROR, "not valid JSON"),
+            (r#"[["a","b",1,true]]"#, ERROR, "not a list"),
+            (r#"[["a","b",1,0]]"#, SECRET, "policy has 0 key(s)"),
+            (&short_list, SECRET, "policy has 1 key(s)"),
+            (&more(r#"["x","y",[1,null],0]"#), ERROR, "x.y[1]"),
+            (&more(r#"["x","y",9223372036854775808,0]"#), ERROR, "x.y"),
+            (&more(r#"["ai","t",1,null]"#), ERROR, "'ai'.'t'"),
+            (&more(r#"["ai","key",{"v":"hunter2"},0]"#), SECRET, "ai.key"),
+            (
+                &more(r#"["x","u",["HTTP://bob:hunter2@h"],0]"#),
+                SECRET,
+                "x.u",
+            ),
+            (&more(r#"["x","u","s://b:$hunter2@h",0]"#), SECRET, "x.u"),
+            (&more(r#"["","","s://b:hunter2@h",0]"#), SECRET, "refused"),
+        ] {
+            let (got, message) = exported(rows).unwrap_err();
+            assert_eq!(got, code, "{rows}");
+            assert!(message.contains(named), "{message}");
+            assert!(!message.contains("hunter2"), "{message}");
         }
         let reference = ROWS.replace("keep", "s://b:${PASS}@h");
         assert!(exported(&reference).is_ok());
-    }
 
-    #[test]
-    fn drift_is_classified_and_named() {
-        let (tree, text) = exported(ROWS).unwrap();
-        let drift = |file: &str| check(&tree, &text, file).unwrap();
-        assert_eq!(drift(FILE), None);
-        let edited = drift(&FILE.replace("keep", "edited")).unwrap();
-        assert!(edited[0].starts_with("DRIFT divergent"));
-        assert_eq!(edited[1..], ["  changed: ai.m"]);
-        let foreign = drift("[ai]\nm = \"keep\"\nz = 2020-01-01\n").unwrap();
-        assert!(foreign[0].starts_with("DRIFT unmanaged"));
-        assert_eq!(foreign[1], "  added: ai.z");
-        assert!(drift("[a").unwrap()[0].starts_with("DRIFT invalid"));
+        assert_eq!(exported(ROWS).unwrap().1, FILE);
+        let edited = FILE.replace("keep", "edited");
+        let newer = ROWS.replace("keep", "newer");
+        for (rows, file, drift) in [
+            (ROWS, FILE, None),
+            (ROWS, &edited, Some("DRIFT divergent: content does not match its own stamp (edited after generation)\n  changed: ai.m")),
+            (ROWS, "[ai]\nm = \"keep\"\nz = 2020-01-01\n", Some("DRIFT unmanaged: no export stamp; not a generated file\n  added: ai.z\n  removed: ai.n.a\n  removed: ai.n.b\n  removed: ai.n.c.q r\n  removed: ai.n.e\n  removed: ai.t\n  removed: security.secret_keys.keys\n  removed: security.secret_keys.min_keys")),
+            (ROWS, "[a", Some("DRIFT invalid: not valid TOML")),
+            (&newer, FILE, Some("DRIFT stale: export predates the current database rows\n  changed: ai.m")),
+        ] {
+            let (tree, text) = exported(rows).unwrap();
+            let found = check(&tree, &text, file).unwrap();
+            assert_eq!(found.map(|lines| lines.join("\n")).as_deref(), drift);
+        }
 
-        let (tree, text) = exported(&ROWS.replace("keep", "newer")).unwrap();
-        let stale = check(&tree, &text, FILE).unwrap().unwrap();
-        assert!(stale[0].starts_with("DRIFT stale"));
-        assert_eq!(stale[1..], ["  changed: ai.m"]);
-    }
-
-    #[test]
-    fn saving_replaces_the_file_and_leaves_nothing_else() {
+        // Saving replaces the file and leaves nothing else.
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("out").display().to_string();
-        save(&path, "a longer old text").unwrap();
-        save(&path, FILE).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), FILE);
+        for text in ["a text longer than the next", "short"] {
+            save(&path, text).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
         assert_eq!(save(&format!("{path}/below"), FILE).unwrap_err().0, ERROR);
     }
 
     #[test]
-    fn arguments_follow_argparse() {
-        let spec = [
-            "query",
-            "--help",
-            "--limit=",
-            "--file=",
-            "--fixture=",
-            "--json",
-        ];
-        let found = parse(&words("--js|--lim=3|--file|-|-5"), &spec).unwrap();
-        assert_eq!(found["query"], "-5");
-        assert_eq!((&*found["--limit"], &*found["--file"]), ("3", "-"));
-        assert!(found.contains_key("--json"));
-        assert_eq!(parse(&words("--|-x"), &spec).unwrap()["query"], "-x");
-        for bad in ["--fi|x", "--limit|--json", "--json=1", "--other", "a|b"] {
-            assert!(parse(&words(bad), &spec).is_err(), "{bad}");
+    fn arguments_follow_argparse_and_lookup_hits_are_ranked_and_capped() {
+        let words = |line: &str| -> Vec<String> { line.split('|').map(String::from).collect() };
+        let spec = ["query", "--limit=", "--file=", "--fixture=", "--json"];
+        let one = "argument --limit: expected one argument";
+        let flag = "argument --json: ignored explicit argument '1'";
+        for (line, want) in [
+            (
+                "--js|--lim=3|--file|-|-5",
+                Ok("--file=- --json= --limit=3 query=-5"),
+            ),
+            ("--|-x", Ok("query=-x")),
+            ("--fi|x", Err("ambiguous option: --fi")),
+            ("--limit|--json", Err(one)),
+            ("--json=1", Err(flag)),
+            ("--other", Err("unrecognized arguments: --other")),
+            ("a|b", Err("unrecognized arguments: b")),
+        ] {
+            let got = parse(&words(line), &spec).map(|found| {
+                let mut found: Vec<_> = found.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                found.sort_unstable();
+                found.join(" ")
+            });
+            let got = got.as_deref().map_err(String::as_str);
+            assert_eq!(got, want, "{line}");
         }
-    }
+        assert_eq!(diff_audit(&words("approve")), 2);
 
-    #[test]
-    fn hits_are_ranked_and_the_answer_fits_its_cap() {
         let Json::List(found) = Json::parse(
             r#"[{"path":"/m/k","basename":"k"},{"path":"/a/xm","basename":"xm"},
             {"path":"/a/b/m","basename":"M"},{"path":"/m.d","basename":"m.d"},
@@ -998,10 +991,5 @@ min_keys = 1
             r#"{"ok": true, "query": "M", "filters": {"root": "", "ext": "", "kind": ""}, "hits": [{"path": "/m", "basename": "m", "kind": null, "size": 7, "ext": null, "root_label": null, "summary": "\u00e923"}], "truncated": true}"#
         );
         assert_eq!((cut(5, 2), cut(5, -2), cut(1, 9), cut(1, -9)), (2, 3, 1, 0));
-    }
-
-    #[test]
-    fn only_audit_is_a_diff_subcommand() {
-        assert_eq!(diff_audit(&words("approve")), 2);
     }
 }

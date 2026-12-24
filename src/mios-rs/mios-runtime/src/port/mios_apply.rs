@@ -1037,103 +1037,126 @@ roots = ["/usr/bin"]
             let phase = phases.iter().find(|p| p.script == script).unwrap().clone();
             Run::new(host, ssot, phases).unwrap().state(&phase).unwrap()
         }
+        fn sh(&self, line: &str) {
+            let mut shell = Command::new("sh");
+            let ended = shell
+                .args(["-ec", line])
+                .current_dir(self.path(""))
+                .status();
+            assert!(ended.unwrap().success(), "{line}");
+        }
         fn commit(&self, name: &str, text: &str) {
             self.write(name, text);
-            for args in [
-                &["init", "-q"][..],
-                &["add", "usr", "src"],
-                &["commit", "-qm", "x"],
-            ] {
-                let mut git = Command::new("git");
-                git.args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]);
-                assert!(git
-                    .arg(self.0.path())
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success());
-            }
+            self.sh(
+                "git init -q; git add usr src; git -c user.name=t -c user.email=t@t commit -qm x",
+            );
         }
     }
 
     #[test]
-    fn a_failed_stage_does_not_withhold_the_rest() {
+    fn stages_run_in_order_and_the_receipt_decides_the_next_run() {
         let tree = Tree::new();
+        let receipt = tree.path("var/install-stages.json");
+
+        // A refused run starts no stage.
+        let refused = |kind, args, reason: &str| {
+            assert_eq!(tree.run_as(kind, args), Err(reason.into()));
+            assert_eq!(tree.ran(), "", "{reason}");
+        };
+        for (kind, args, reason) in [
+            (
+                "fhs-host",
+                "--apply --stage 94-cleanup",
+                "not a stage of this machine (fhs-host): 94-cleanup.sh",
+            ),
+            (
+                "bootc-live",
+                "--apply",
+                "a bootc-live machine takes its stages from its image",
+            ),
+            ("toaster", "--status", "unknown MIOS_SUBSTRATE 'toaster'"),
+            (
+                "fhs-host",
+                "--status --resume",
+                "--resume belongs to --apply, --stage to --apply or --mark-applied",
+            ),
+        ] {
+            refused(kind, args, reason);
+        }
+        tree.write("back ups", "");
+        assert!(tree.run("--apply").is_err());
+        assert_eq!(tree.ran(), "", "nowhere to save the access files");
+        fs::remove_file(tree.path("back ups")).unwrap();
+        for damaged in ["{}", r#"{"stages": {"25-sshd.sh": "applied"}}"#] {
+            fs::write(&receipt, damaged).unwrap();
+            let reason = format!(
+                "{} is damaged; move it away and record the stages with --mark-applied",
+                receipt.display()
+            );
+            refused("fhs-host", "--apply", &reason);
+        }
+        fs::remove_file(&receipt).unwrap();
+        let held = File::open(tree.path("var/.install-stages.lock")).unwrap();
+        held.lock().unwrap();
+        refused("fhs-host", "--apply", "another run is in progress");
+        drop(held);
+
+        // A failed stage does not withhold the rest.
         tree.stage("10-a", "echo 'WARN kept the installed build'");
-        tree.stage("20-b", "printf '10%%\\rno network'; exit 7");
+        tree.stage(
+            "20-b",
+            "echo changed > etc/ssh/sshd_config; printf '10%%\\rno network'; exit 7",
+        );
         tree.stage("30-c", "kill -9 $$");
         assert_eq!(tree.run("--apply"), Ok(3));
         assert_eq!(tree.ran(), EVERY);
-        let receipt = fs::read_to_string(tree.path("var/install-stages.json")).unwrap();
-        let stages = Json::parse(&receipt)
-            .unwrap()
-            .get("stages")
-            .unwrap()
-            .clone();
-        let shape = |script| {
+        let written = Json::parse(&fs::read_to_string(&receipt).unwrap()).unwrap();
+        let stages = written.get("stages").unwrap();
+        for (script, entry) in [
+            (
+                "10-a.sh",
+                r#"{"status": "applied", "commit": "unknown", "warnings": ["WARN kept the installed build"]}"#,
+            ),
+            (
+                "20-b.sh",
+                r#"{"status": "failed", "commit": "unknown", "exit": 7, "reason": "no network"}"#,
+            ),
+            (
+                "30-c.sh",
+                r#"{"status": "failed", "commit": "unknown", "exit": -9, "reason": ""}"#,
+            ),
+            (
+                "94-cleanup.sh",
+                r#"{"status": "skipped", "reason": "image build only"}"#,
+            ),
+        ] {
             let Some(Json::Dict(mut rows)) = stages.get(script).cloned() else {
                 panic!("{script} has no entry")
             };
             rows.retain(|row| !["at", "log", "seconds"].contains(&row.0.as_str()));
-            Json::Dict(rows).dumps(false, true)
-        };
-        assert_eq!(
-            shape("10-a.sh"),
-            r#"{"status": "applied", "commit": "unknown", "warnings": ["WARN kept the installed build"]}"#
-        );
-        assert_eq!(
-            shape("20-b.sh"),
-            r#"{"status": "failed", "commit": "unknown", "exit": 7, "reason": "no network"}"#
-        );
-        assert_eq!(
-            shape("30-c.sh"),
-            r#"{"status": "failed", "commit": "unknown", "exit": -9, "reason": ""}"#
-        );
-        assert_eq!(
-            shape("94-cleanup.sh"),
-            r#"{"status": "skipped", "reason": "image build only"}"#
-        );
+            assert_eq!(Json::Dict(rows).dumps(false, true), entry, "{script}");
+        }
         assert_eq!(tree.run("--status"), Ok(3));
 
-        tree.stage("20-b", "");
-        assert_eq!(
-            tree.run("--apply --resume"),
-            Ok(0),
-            "30-c is not a required stage"
-        );
-        assert_eq!(tree.ran(), "20-b 30-c");
-    }
-
-    #[test]
-    fn access_files_are_saved_for_root_only_and_come_back() {
-        let tree = Tree::new();
-        tree.stage("20-b", "echo changed > etc/ssh/sshd_config");
-        assert_eq!(tree.run("--apply"), Ok(0));
-        let saved = fs::read_dir(tree.path("back ups"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap();
+        // The access files were saved before the stages, for root only, and come back.
+        let mut saved = fs::read_dir(tree.path("back ups")).unwrap();
+        let saved = saved.next().unwrap().unwrap();
         assert_eq!(saved.metadata().unwrap().mode() & 0o777, 0o600);
-        let tar = format!(
+        tree.sh(&format!(
             "tar -C {} -xzpf {}",
             shell_word(tree.path("").to_str().unwrap()),
             shell_word(saved.path().to_str().unwrap())
-        );
-        assert!(Command::new("sh")
-            .args(["-c", &tar])
-            .status()
-            .unwrap()
-            .success());
-        assert_eq!(
-            fs::read_to_string(tree.path("etc/ssh/sshd_config")).unwrap(),
-            "Port 22\n"
-        );
-    }
+        ));
+        let sshd = fs::read_to_string(tree.path("etc/ssh/sshd_config")).unwrap();
+        assert_eq!(sshd, "Port 22\n");
 
-    #[test]
-    fn a_moved_head_repeats_no_access_stage_and_old_programs_write_nothing() {
-        let tree = Tree::new();
+        tree.stage("20-b", "");
+        let resumed = tree.run("--apply --resume");
+        assert_eq!(resumed, Ok(0), "30-c is not a required stage");
+        assert_eq!(tree.ran(), "20-b 30-c");
+
+        // A moved head repeats no access stage, and old programs write nothing.
+        tree.stage("30-c", "");
         tree.commit("src/main.rs", "old");
         assert_eq!(tree.run("--apply"), Ok(0));
         tree.commit("src/tests/case.rs", "");
@@ -1153,11 +1176,10 @@ roots = ["/usr/bin"]
         );
         assert_eq!(tree.run("--apply --stage 25-sshd"), Ok(0));
         assert_eq!(tree.ran(), "25-sshd");
-    }
 
-    #[test]
-    fn a_machine_older_than_its_receipt_keeps_its_access() {
-        let tree = Tree::new();
+        // A machine older than its receipt keeps its access.
+        tree.stage("55-native-build", "");
+        fs::remove_file(&receipt).unwrap();
         tree.write("usr/libexec/mios/miosd", "");
         tree.write("usr/bin/feature-1", "");
         assert_eq!(tree.run("--apply"), Ok(0));
@@ -1175,14 +1197,12 @@ roots = ["/usr/bin"]
                 "only an image build runs this stage, and /usr/bin/feature* is not here".into()
             )
         );
-    }
 
-    #[test]
-    fn a_new_program_is_trusted_before_the_next_stage() {
-        let tree = Tree::new();
+        // A new program is trusted before the next stage; one from before the run is not new.
         tree.stub("systemctl", "exit 0");
-        tree.stub("miosd", "echo \"$1\" >> \"$MIOS_ROOT/trace\"");
-        tree.stub("fapolicyd-cli", "echo \"$1\" >> \"$MIOS_ROOT/trace\"");
+        for program in ["miosd", "fapolicyd-cli"] {
+            tree.stub(program, "echo \"$1\" >> \"$MIOS_ROOT/trace\"");
+        }
         tree.write("usr/bin/old", "");
         std::thread::sleep(Duration::from_millis(1100));
         tree.stage("20-b", "touch usr/bin/program");
@@ -1191,77 +1211,43 @@ roots = ["/usr/bin"]
     }
 
     #[test]
-    fn a_refused_run_starts_no_stage() {
-        let tree = Tree::new();
-        let refused = |kind, args, reason: &str| {
-            assert_eq!(tree.run_as(kind, args), Err(reason.into()));
-            assert_eq!(tree.ran(), "");
-        };
-        refused(
-            "fhs-host",
-            "--apply --stage 94-cleanup",
-            "not a stage of this machine (fhs-host): 94-cleanup.sh",
-        );
-        refused(
-            "bootc-live",
-            "--apply",
-            "a bootc-live machine takes its stages from its image",
-        );
-        refused("toaster", "--status", "unknown MIOS_SUBSTRATE 'toaster'");
-        refused(
-            "fhs-host",
-            "--status --resume",
-            "--resume belongs to --apply, --stage to --apply or --mark-applied",
-        );
-        tree.write("back ups", "");
-        assert!(tree.run("--apply").is_err());
-        assert_eq!(tree.ran(), "");
-        let receipt = tree.path("var/install-stages.json");
-        for damaged in ["{}", r#"{"stages": {"25-sshd.sh": "applied"}}"#] {
-            fs::write(&receipt, damaged).unwrap();
-            refused(
-                "fhs-host",
-                "--apply",
-                &format!(
-                    "{} is damaged; move it away and record the stages with --mark-applied",
-                    receipt.display()
-                ),
-            );
-        }
-        let _held = File::open(tree.path("var/.install-stages.lock")).unwrap();
-        _held.lock().unwrap();
-        refused("fhs-host", "--apply", "another run is in progress");
-    }
-
-    #[test]
     fn only_the_installed_program_on_a_live_system_may_change_it() {
         let tree = Tree::new();
-        let args = parse(&["--apply".into()]).ok().unwrap();
-        let refusal = run(args, tree.host("fhs-host"), mutation_target).unwrap_err();
+        let refusal = |host: Host, admit: fn(&Host) -> Outcome<PathBuf>| {
+            let args = parse(&["--apply".into()]).ok().unwrap();
+            run(args, host, admit).unwrap_err().to_string()
+        };
         assert_eq!(
-            refusal.to_string(),
+            refusal(tree.host("fhs-host"), mutation_target),
             "apply and mark-applied require the installed /automation/mios-apply with MIOS_ROOT=/"
         );
-        let args = parse(&["--apply".into()]).ok().unwrap();
         let mut host = tree.host("fhs-host");
         host.state = std::env::temp_dir().join("elsewhere");
-        let refusal = run(args, host, |_| panic!("asked for a target")).unwrap_err();
-        assert!(refusal.to_string().contains("is not the running system"));
+        let elsewhere = refusal(host, |_| panic!("asked for a target"));
+        assert!(elsewhere.contains("is not the running system"));
 
-        assert!(source_refusal(Path::new("/"), true, 0).is_ok());
-        for (root, installed, uid) in [("/checkout", true, 0), ("/", false, 0), ("/", true, 1000)] {
-            assert!(source_refusal(Path::new(root), installed, uid).is_err());
+        for (root, installed, uid, admitted) in [
+            ("/", true, 0, true),
+            ("/checkout", true, 0, false),
+            ("/", false, 0, false),
+            ("/", true, 1000, false),
+        ] {
+            let answer = source_refusal(Path::new(root), installed, uid);
+            assert_eq!(answer.is_ok(), admitted, "{root} {installed} {uid}");
         }
         let head = "a".repeat(40);
-        assert!(target_refusal(true, "systemd", "/", true, &head).is_ok());
-        for (manager, pid1, top, tracked, head) in [
-            (false, "systemd", "/", true, &*head),
-            (true, "bash", "/", true, &head),
-            (true, "systemd", "/parent", true, &head),
-            (true, "systemd", "/", false, &head),
-            (true, "systemd", "/", true, "unknown"),
+        let head = head.as_str();
+        for (manager, pid1, top, tracked, head, admitted) in [
+            (true, "systemd", "/", true, head, true),
+            (false, "systemd", "/", true, head, false),
+            (true, "bash", "/", true, head, false),
+            (true, "systemd", "/parent", true, head, false),
+            (true, "systemd", "/", false, head, false),
+            (true, "systemd", "/", true, "unknown", false),
         ] {
-            assert!(target_refusal(manager, pid1, top, tracked, head).is_err());
+            let answer = target_refusal(manager, pid1, top, tracked, head);
+            let label = format!("{manager} {pid1} {top} {tracked} {head}");
+            assert_eq!(answer.is_ok(), admitted, "{label}");
         }
     }
 }

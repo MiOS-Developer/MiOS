@@ -339,13 +339,12 @@ fn run(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn read(args: &[&str]) -> Result<Request, String> {
-        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-        parse(&args, 120.0)
-    }
-
     #[test]
-    fn options_read_like_the_python_parser() {
+    fn options_and_the_port_read_as_in_python() {
+        let read = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            parse(&args, 120.0)
+        };
         let full = Request {
             peer: "p".into(),
             text: "--foo bar".into(),
@@ -360,124 +359,93 @@ mod tests {
         }
         assert_eq!(read(&["--text=--peer"]).unwrap().text, "--peer");
         assert!(read(&["--text", "x", "-h", "--bogus"]).unwrap().help);
-        for (args, error) in [
-            (
-                &["--list"][..],
-                "ambiguous option: --list could match --list-peers, --list-skills",
-            ),
-            (
-                &["--text", "--peer", "p"],
-                "argument --text: expected one argument",
-            ),
-            (
-                &["--text", "--", "--peer"],
-                "argument --text: expected one argument",
-            ),
-            (
-                &["--timeout", "abc"],
-                "argument --timeout: invalid float value: 'abc'",
-            ),
-            (
-                &["--list-peers=3"],
-                "argument --list-peers: ignored explicit argument '3'",
-            ),
-            (
-                &["--text", "x", "extra", "--z"],
-                "unrecognized arguments: extra --z",
-            ),
-        ] {
-            assert_eq!(read(args), Err(error.into()));
+        #[rustfmt::skip]
+        let refusals = [
+            ("--list", "ambiguous option: --list could match --list-peers, --list-skills"),
+            ("--text --peer p", "argument --text: expected one argument"),
+            ("--text -- --peer", "argument --text: expected one argument"),
+            ("--timeout abc", "argument --timeout: invalid float value: 'abc'"),
+            ("--list-peers=3", "argument --list-peers: ignored explicit argument '3'"),
+            ("--text x extra --z", "unrecognized arguments: extra --z"),
+        ];
+        for (args, error) in refusals {
+            let split: Vec<_> = args.split(' ').collect();
+            assert_eq!(read(&split), Err(error.into()), "{args}");
         }
-    }
-
-    /// Sends one dispatch to a peer that gives `reply`; returns what is printed and the exit status.
-    fn delegate(status: u16, reply: &str) -> (String, i32) {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/v1/a2a/dispatch", server.server_addr());
-        let reply = tiny_http::Response::from_string(reply).with_status_code(status);
-        let peer = std::thread::spawn(move || {
-            let mut request = server.recv().unwrap();
-            let mut sent = String::new();
-            request.as_reader().read_to_string(&mut sent).unwrap();
-            request.respond(reply).unwrap();
-            sent
-        });
-        let task = call(&url, Some(&dict([("text", text("hi é"))])), 5.0);
-        assert_eq!(peer.join().unwrap(), r#"{"text": "hi \u00e9"}"#);
-        let (answer, status) = outcome(&task, "p");
-        (answer.dumps(false, true), status)
-    }
-
-    #[test]
-    fn replies_print_what_python_prints() {
-        let done = r#"{"id":"t1","contextId":"c","status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":"hé"}]}]}"#;
-        assert_eq!(
-            delegate(200, done),
-            (
-                r#"{"ok": true, "peer_id": "p", "status": "completed", "task_id": "t1", "context_id": "c", "response": "h\u00e9"}"#.into(),
-                0
-            )
-        );
-        assert_eq!(
-            delegate(200, r#"{"status":{"state":"working"},"id":5}"#),
-            (
-                r#"{"ok": false, "peer_id": "p", "status": "working", "task_id": 5, "context_id": null, "response": ""}"#.into(),
-                0
-            )
-        );
-        let failed = |error: &str, detail: &str| {
-            let line = format!(r#"{{"ok": false, "error": {error}, "detail": "{detail}"}}"#);
-            (line, 1)
-        };
-        let long = format!("{}{}", "x".repeat(390), "é".repeat(30));
-        let cut = format!("{}{}", "x".repeat(390), r"\u00e9".repeat(10));
-        assert_eq!(delegate(503, &long), failed(r#""http 503""#, &cut));
-        assert_eq!(delegate(200, "null"), failed(r#""no response""#, ""));
-        let refused = r#"{"error":{"code":-3},"body":"why"}"#;
-        assert_eq!(delegate(200, refused), failed(r#"{"code": -3}"#, "why"));
-    }
-
-    #[test]
-    fn the_port_comes_from_the_highest_layer_that_parses() {
-        let dir = tempfile::tempdir().unwrap();
-        let port_of = |layers: &[&str]| {
-            let write = |(index, text): (usize, &&str)| {
-                let path = dir.path().join(index.to_string());
-                std::fs::write(&path, text).unwrap();
-                path
-            };
-            let mut paths: Vec<_> = layers.iter().enumerate().map(write).collect();
-            paths.push(dir.path().join("absent"));
-            port(&config(&paths)).map_err(|error| error.to_string())
-        };
-        let vendor = "[ports]\nagent_pipe = 8700\n";
-        assert_eq!(port_of(&[vendor]), Ok(8700));
-        assert_eq!(port_of(&[vendor, "[ports]\nagent_pipe = 9\n"]), Ok(9));
-        assert_eq!(port_of(&[vendor, "not toml [[["]), Ok(8700));
-        let missing = "[ports].agent_pipe is missing or invalid".to_owned();
-        assert_eq!(port_of(&["[ports]\n"]), Err(missing));
-        for bad in ["0", "65536", "-1", "\"8700\"", "true", "1.5"] {
-            let host = format!("[ports]\nagent_pipe = {bad}\n");
-            let refused = "[ports].agent_pipe is missing or invalid".to_owned();
-            assert_eq!(port_of(&[vendor, &host]), Err(refused));
-        }
-        assert!(port_of(&["ports = 3"]).is_err() && port_of(&[]).is_err());
-    }
-
-    #[test]
-    fn a_blank_prompt_is_what_python_strips_to_nothing() {
         assert!(blank("") && blank(" \n\u{a0}\x1c"));
         assert!(!blank(" x ") && !blank("\u{200b}"));
+
+        // The highest layer that parses gives the port.
+        let dir = tempfile::tempdir().unwrap();
+        let port_of = |layers: &[&str]| {
+            let mut paths = vec![dir.path().join("absent")];
+            for (index, text) in layers.iter().enumerate() {
+                let path = dir.path().join(index.to_string());
+                std::fs::write(&path, text).unwrap();
+                paths.insert(index, path);
+            }
+            port(&config(&paths)).map_err(|error| error.to_string())
+        };
+        let refused = "[ports].agent_pipe is missing or invalid";
+        let vendor = "[ports]\nagent_pipe = 8700\n";
+        for (layers, wanted) in [
+            (&[vendor][..], Ok(8700)),
+            (&[vendor, "[ports]\nagent_pipe = 9\n"], Ok(9)),
+            (&[vendor, "not toml [[["], Ok(8700)),
+            (&["[ports]\n"], Err(refused.to_owned())),
+            (&["ports = 3"], Err(refused.to_owned())),
+            (&[], Err(refused.to_owned())),
+        ] {
+            assert_eq!(port_of(layers), wanted, "{layers:?}");
+        }
+        for bad in ["0", "65536", "-1", "\"8700\"", "true", "1.5"] {
+            let host = format!("[ports]\nagent_pipe = {bad}\n");
+            assert_eq!(port_of(&[vendor, &host]), Err(refused.into()), "{bad}");
+        }
     }
 
     #[test]
-    fn a_peer_that_cannot_be_asked_is_an_error() {
+    fn a_peers_reply_or_failure_prints_as_in_python() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let silent = format!("http://{}/", server.server_addr());
+        let url = format!("http://{}/v1/a2a/dispatch", server.server_addr());
+        let long = format!("{}{}", "x".repeat(390), "é".repeat(30));
+        let cut = format!("{}{}", "x".repeat(390), r"\u00e9".repeat(10));
+        let cut = format!(r#"{{"ok": false, "error": "http 503", "detail": "{cut}"}}"#);
+        #[rustfmt::skip]
+        let rows = [
+            (200u16, r#"{"id":"t1","contextId":"c","status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":"hé"}]}]}"#,
+             r#"{"ok": true, "peer_id": "p", "status": "completed", "task_id": "t1", "context_id": "c", "response": "h\u00e9"}"#, 0),
+            (200, r#"{"status":{"state":"working"},"id":5}"#,
+             r#"{"ok": false, "peer_id": "p", "status": "working", "task_id": 5, "context_id": null, "response": ""}"#, 0),
+            (503, long.as_str(), cut.as_str(), 1),
+            (200, "null", r#"{"ok": false, "error": "no response", "detail": ""}"#, 1),
+            (200, r#"{"error":{"code":-3},"body":"why"}"#, r#"{"ok": false, "error": {"code": -3}, "detail": "why"}"#, 1),
+        ];
+        for (status, reply, line, exit) in rows {
+            let (task, sent) = std::thread::scope(|scope| {
+                let peer = scope.spawn(|| {
+                    let mut request = server.recv().unwrap();
+                    let mut sent = String::new();
+                    request.as_reader().read_to_string(&mut sent).unwrap();
+                    let reply = tiny_http::Response::from_string(reply).with_status_code(status);
+                    request.respond(reply).unwrap();
+                    sent
+                });
+                let task = call(&url, Some(&dict([("text", text("hi é"))])), 5.0);
+                (task, peer.join().unwrap())
+            });
+            assert_eq!(sent, r#"{"text": "hi \u00e9"}"#, "{reply}");
+            let (answer, code) = outcome(&task, "p");
+            let answer = answer.dumps(false, true);
+            assert_eq!((answer.as_str(), code), (line, exit), "{reply}");
+        }
+
+        // Nobody answers from here on.
         for timeout in [0.2, 0.0, -1.0, f64::NAN, f64::INFINITY, 1e19] {
-            assert_eq!(outcome(&call(&silent, None, timeout), "p").1, 1);
+            let task = call(&url, None, timeout);
+            assert_eq!(outcome(&task, "p").1, 1, "{timeout}");
         }
         drop(server);
-        assert!(call(&silent, None, 5.0).get("error").is_some());
+        assert!(call(&url, None, 5.0).get("error").is_some());
     }
 }

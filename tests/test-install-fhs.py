@@ -172,6 +172,31 @@ def test_prepare_fedora_host():
     assert "mios-mcp-server --install-native" in pathlib.Path(_ROOT, "Containerfile").read_text()
     trigger = _function(source, "trigger_mios_install")
     assert trigger.index("prepare_fedora_host || return 1") < trigger.index("if ! systemd-sysusers")
+    # Nothing is built when the installer names the login, so a bare copy of the shipped program must do it alone.
+    tool = pathlib.Path("usr/libexec/mios/user/uid_enforce.py")
+    shipped = pathlib.Path(_ROOT, tool)
+    assert shipped.is_file() and not shipped.is_symlink() and os.access(shipped, os.X_OK), shipped
+    with tempfile.TemporaryDirectory(prefix="mios-first-login-") as tmp:
+        etc = pathlib.Path(tmp, "machine/etc")
+        etc.mkdir(parents=True)
+        (etc / "passwd").write_text("root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n")
+        (etc / "group").write_text("wheel:x:10:anna\nanna:x:1000:\n")
+        alone = pathlib.Path(tmp, "checkout", tool)
+        alone.parent.mkdir(parents=True)
+        alone.write_bytes(shipped.read_bytes())
+        alone.chmod(shipped.stat().st_mode)
+        python = pathlib.Path(tmp, "bin/python3")
+        python.parent.mkdir()
+        python.symlink_to(sys.executable)
+        # The installer's own call, with the test machine in place of this one.
+        call = _function(source, "claim_login").replace('"${LINUX_USER}" &&', '"${LINUX_USER}" --root "$MACHINE" &&')
+        assert '--root "$MACHINE"' in call, call
+        result = subprocess.run(["/bin/bash", "-c", "set -euo pipefail\nlog_err() { echo \"$*\" >&2; }\n" + call + "\nclaim_login"],
+                                capture_output=True, text=True,
+                                env={"PATH": str(python.parent), "ROOT": f"{tmp}/checkout", "LINUX_USER": "person", "MACHINE": f"{tmp}/machine"})
+        assert result.returncode == 0, result
+        assert "person:x:1000:1000::/home/anna:/bin/bash" in (etc / "passwd").read_text().splitlines()
+        assert (etc / "group").read_text() == "wheel:x:10:person\nperson:x:1000:\n"
     login, server, build = "usr/libexec/mios/user/uid_enforce.py", "usr/libexec/mios/mios-mcp-server", "automation/55-native-build.sh"
     assert os.access(os.path.join(_ROOT, login), os.X_OK) and os.path.isfile(os.path.join(_ROOT, build))
     stub = '#!/bin/bash\necho "%s"; [[ "$FAIL" != "${0##*/}" ]]\n'
@@ -208,25 +233,36 @@ def test_prepare_fedora_host():
     print("PASS a Fedora host gets its login and the MCP runtime before the stages")
 
 
+def _shipped_host_name() -> str:
+    with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
+        return tomllib.load(fh)["identity"]["hostname"]
+
+
 def test_conversion_defaults_come_from_the_checkout():
     """The prompts offer the login, host name and password of the repository's mios.toml."""
     source = pathlib.Path(_ROOT, "installation/mios-install.sh").read_text()
     functions = "\n".join(_function(source, name) for name in (
         "toml_get", "toml_get_array_csv", "resolve_profile_layers", "toml_get_layered", "pick_ai_model_by_ram", "load_profile_defaults"))
     functions = functions.replace("/usr/share/mios/mios.toml", "/nonexistent/vendor.toml")
+    host = _shipped_host_name()
     with tempfile.TemporaryDirectory(prefix="mios-defaults-") as tmp:
         ssot = pathlib.Path(tmp, "mios.toml")
-        ssot.write_text('[identity]\nusername = "person"\nhostname = "mios"\ndefault_password = "first-login"\n')
+        ssot.write_text(f'[identity]\nusername = "person"\nhostname = "{host}"\ndefault_password = "first-login"\n')
         harness = ('set -euo pipefail\nlog_info() { :; }\nMIOS_REPO=; BOOTSTRAP_REPO=\n'
                    f'ROOT={tmp}; PROFILE_CARD={tmp}/absent\n' + functions
                    + '\nDEFAULT_PASSWORD=\nload_profile_defaults\necho "$DEFAULT_USER|$DEFAULT_HOST|$DEFAULT_PASSWORD"\n')
         result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
-        assert result.returncode == 0 and result.stdout.strip() == "person|mios|first-login", result
-    # role-apply gives a machine named "mios" its own name; any other default would name every machine the same.
-    with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as fh:
-        assert tomllib.load(fh)["identity"]["hostname"] == "mios"
-    assert '"$CURRENT" == "mios"' in pathlib.Path(_ROOT, "usr/libexec/mios/role-apply").read_text()
+        assert result.returncode == 0 and result.stdout.strip() == f"person|{host}|first-login", result
     print("PASS conversion defaults: the checkout's mios.toml")
+
+
+def test_the_shipped_host_name_is_made_unique():
+    """role-apply gives a machine its own name only when it still has a default one; a shipped
+    [identity].hostname it does not know would leave every converted machine with the same name."""
+    host = _shipped_host_name()
+    known = re.findall(r'"\$CURRENT" == "([^"]+)"', pathlib.Path(_ROOT, "usr/libexec/mios/role-apply").read_text())
+    assert known and host in known, f"[identity].hostname is {host!r}, but role-apply renames only {known}"
+    print("PASS the shipped host name is replaced by the machine's own")
 
 
 def test_password_prompt_default():
@@ -818,7 +854,8 @@ def test_unit_presets_enable_the_roster():
         for sub in ("system", "user", "system-preset", "user-preset"):
             subprocess.run(["cp", "-a", os.path.join(_ROOT, "usr/lib/systemd", sub),
                             str(root / "usr/lib/systemd" / sub)], check=True)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k in ("MIOS_NATIVE_BIN_DIR", "MIOS_MIOSD_BIN")}
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("MIOS_") or k in ("MIOS_MIOSD_BIN", "MIOS_NATIVE_BIN_DIR")}
         env.update(MIOS_VENDOR_TOML=ssot, MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"),
                    MIOS_HOST_TOML_D=os.path.join(tmp, "absent.d"))
 
@@ -834,6 +871,12 @@ def test_unit_presets_enable_the_roster():
 
         def systemctl(*args):
             subprocess.run(["systemctl", f"--root={root}", *args], check=True, capture_output=True)
+
+        probe = subprocess.run([*tool, "--help"], capture_output=True, text=True, env=env)
+        if probe.returncode == 127:
+            print(f"SKIP unit presets: {probe.stderr.strip()}")
+            return
+        assert probe.returncode == 0, probe
 
         checked = {}
         for scope in ("system", "user"):
@@ -1765,6 +1808,7 @@ def main() -> int:
     test_legacy_bootstrap_failures()
     test_operator_credential_writer()
     test_operator_credential_failure_propagates()
+    test_the_shipped_host_name_is_made_unique()
     print("[test-install-fhs] PASS: overlay refusal, Linux core dispatch, failure propagation and host rejection.")
     return 0
 

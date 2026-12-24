@@ -1,6 +1,6 @@
 // AI-hint: Builds the MiOS Portal home view model from the /portal/home.json facts: mesh hosts (tailnet peers, [[terminal.sessions.peers]] and the global selector's nodes), web apps grouped by [ports.categories] with their resolved links, [units] states, the AI lanes [portal.home].lanes names, tmux sessions across the mesh and the desktop hosts. The usage thresholds are [theme.portal_style].warn_at_pct and bad_at_pct (limitsOf). Pure: no DOM, no fetch.
 // AI-related: /usr/lib/mios/ts/portal/facts.ts, /usr/lib/mios/ts/portal/links.ts, /usr/lib/mios/ts/portal/render.ts, /usr/share/mios/mios.toml [portal.home] [ports.categories] [tailscale.serve] [urls] [units] [terminal.sessions]
-// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, staleStyleNotice, limitsOf, stubView, buildView
+// AI-functions: titleCase, unitTone, offReason, unitRow, hostRows, pageOf, sharedServiceLabel, appGroups, laneRows, unitRows, terminalView, chatHref, noticesFor, staleStyleNotice, limitsOf, stubView, buildView
 
 import type { AppGroup, AppTile, Facts, Glass, HostRow, LaneRow, LocalTerminal, NavItem, Notice, SpecNode, Style, TerminalNode, Tone, UnitRow, UnitState, View } from "./facts.ts";
 import { appLinks, bareDns, parseUrlTemplate, portalJoinHref, portalRoot, serveHref, serviceHref, sshHref, webTerminal } from "./links.ts";
@@ -115,6 +115,7 @@ export function hostRows(f: Facts): HostRow[] {
       r.online = p.online;
       // its "Portal" is the tailnet-served KVM page: shown full-bleed in the frame, like a MiOS machine's Portal
       const vp = ssot.nanokvm && ssot.nanokvm.viewer_port;
+      // MagicDNS is required: the KVM CSP allows framing from *.<tailnet> and refuses a bare tailnet IP.
       if (vp && r.dns) r.portal = "https://" + r.dns + ":" + vp + "/";
       add(r);
       continue;
@@ -178,6 +179,20 @@ export function pageOf(nav: NavItem[], portKey: string): string {
   return owner ? owner.id : "apps";
 }
 
+/** [tailscale.services] name that carries this route, preferring a [k3s] catalog placement when one exists. */
+export function sharedServiceLabel(ssot: Facts["ssot"], routeId: string): string {
+  if (!routeId) return "";
+  const items = ssot.services.items || {};
+  const catalog = ssot.cluster;
+  const placed = new Set<string>();
+  if (catalog) {
+    for (const w of Object.values(catalog.workloads || {})) if (w.tailscale_service) placed.add(w.tailscale_service);
+    for (const name of Object.keys(catalog.per_blade || {})) placed.add(name);
+  }
+  const names = Object.keys(items).filter((label) => (items[label].routes || []).includes(routeId));
+  return names.find((label) => placed.has(label)) || names[0] || "";
+}
+
 /** Why a web app is off: its unit's reason, its container's state, or that nothing answers. */
 function appOff(f: Facts, port: number, ok: boolean | null, unit: UnitRow | null): string {
   if (ok !== false) return "";
@@ -228,6 +243,11 @@ export function appGroups(f: Facts): AppGroup[] {
     const probe = f.probes.apps[s.portKey];
     const unit = unitRow(f, s.portKey) || (s.routeId ? unitRow(f, s.routeId) : null) || (s.urlKey ? unitRow(f, s.urlKey) : null);
     const labels = ssot.home.labels;
+    const shared = links[0] && links[0].via === "service"
+      ? (sharedServiceLabel(ssot, s.routeId) || (/^https:\/\/([a-z0-9-]+)\./.exec(links[0].href) || [])[1] || "")
+      : "";
+    const sharedProbe = shared && f.probes.services ? f.probes.services[shared] : undefined;
+    const live = sharedProbe || probe;
     tiles.push({
       id: s.portKey,
       label: labels[s.portKey] || labels[s.routeId] || labels[s.urlKey] || titleCase(s.routeId || s.urlKey || s.portKey),
@@ -236,11 +256,11 @@ export function appGroups(f: Facts): AppGroup[] {
       primary: links[0],
       alternates: links.slice(1),
       requireAuth: Boolean(s.routeId && ssot.serve.routes[s.routeId] && ssot.serve.routes[s.routeId].require_auth),
-      tone: probe ? (probe.ok ? "ok" : "bad") : "muted",
-      ms: probe ? probe.ms : null,
+      tone: live ? (live.ok ? "ok" : "bad") : "muted",
+      ms: live ? live.ms : null,
       unit,
       page: pageOf(ssot.home.nav, s.portKey),
-      off: appOff(f, ssot.ports[s.portKey], probe ? probe.ok : null, unit),
+      off: appOff(f, ssot.ports[s.portKey], live ? live.ok : null, sharedProbe && sharedProbe.ok ? null : unit),
     });
   }
   const order = Object.keys(ssot.port_categories).concat(["other"]);

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -28,6 +29,15 @@ class TestPipeWireAEC(unittest.TestCase):
         self.assertIn("echo-cancel-sink", content)
         self.assertIn("virtual-sink", content)
         self.assertIn("webrtc.noise_suppression = true", content)
+
+    def test_aec_source_does_not_intercept_physical_capture(self):
+        with open(_AEC_CONF, encoding="utf-8") as f:
+            content = "\n".join(line.partition("#")[0] for line in f)
+        source = re.search(r"source\.props\s*=\s*\{([^{}]*)\}", content)
+        self.assertIsNotNone(source)
+        self.assertRegex(source[1], r'(?m)^\s*node\.name\s*=\s*"echo-cancel-source"\s*$')
+        self.assertNotRegex(content, r"(?m)^\s*filter\.smart\s*=\s*true\s*$")
+        self.assertRegex(source[1], r"(?m)^\s*priority\.session\s*=\s*0\s*$")
 
     def test_aec_manager_cli(self):
         self.assertTrue(os.path.isfile(_AEC_BIN), f"Missing {_AEC_BIN}")

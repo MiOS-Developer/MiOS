@@ -574,23 +574,15 @@ fn viking(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const PIN: &str = "fetch=https://example.invalid/p/releases/download/v9.8.7/payload\n";
-
     fn write(root: &Path, rel: &str, body: &[u8]) {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
     }
 
-    fn scanned(root: &Path, whole: bool) -> Vec<String> {
-        let exempt: Vec<_> = EXEMPT.split(' ').map(String::from).collect();
-        let mut found = scan(root, whole, &["allowed.invalid".into()], &exempt).unwrap();
-        found.sort();
-        found
-    }
-
     #[test]
-    fn pins_are_reported_as_the_python_reported_them() {
+    fn hand_pinned_versions_are_found_in_a_tree() {
+        let pinned = ["allowed.invalid".to_owned()];
         let digest = "0123456789abcdef".repeat(4);
         let text = format!(
             "# https://x.y/releases/download/v1.2.3/f\n  curl https://x.y/releases/download/v1.2.3/f\r\n\
@@ -599,162 +591,157 @@ mod tests {
         );
         let shown = &format!("pip install foo==1.2 @sha256:{digest}")[..80];
         assert_eq!(
-            violations("a.sh", &text, &["allowed.invalid".into()]),
+            violations("a.sh", &text, &pinned),
             [
-                "a.sh:2: URL version literal: curl https://x.y/releases/download/v1.2.3/f"
-                    .to_owned(),
-                format!("a.sh:3: pip/npm/bun pinned version: {shown}"),
-                format!("a.sh:3: Hardcoded @sha256 image digest: {shown}"),
-                "a.sh:4: pip/npm/bun pinned version: npm install a@b1.2 -g c@4.5".into(),
+                "a.sh:2: URL version literal: curl https://x.y/releases/download/v1.2.3/f",
+                &format!("a.sh:3: pip/npm/bun pinned version: {shown}"),
+                &format!("a.sh:3: Hardcoded @sha256 image digest: {shown}"),
+                "a.sh:4: pip/npm/bun pinned version: npm install a@b1.2 -g c@4.5",
             ]
         );
-    }
 
-    #[test]
-    fn the_allowlist_is_the_vendor_tier_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let table = |keys: &str| format!("[build.float]\n{keys}\n").into_bytes();
-        let vendor = table("pinned_refs = ['a.invalid']\nexempt_globs = ['v/*']");
-        write(root, "usr/share/mios/mios.toml", &vendor);
-        write(root, "etc/mios/mios.toml", &table("exempt_globs = ['*']"));
-        write(root, "etc/mios/mios.d/1.toml", &table("pinned_refs = ['']"));
-        let read = || {
-            let (pinned, exempt) = allowlist(Some(root));
-            (pinned.join(" "), exempt.join(" "))
+        let home = fs::canonicalize(dir.path()).unwrap();
+
+        // The allowlist is the vendor tier alone, and a broken fragment does not empty it.
+        let root = home.join("tiers");
+        let table = |rel: &str, keys: &str| {
+            write(&root, rel, format!("[build.float]\n{keys}\n").as_bytes());
         };
-        assert_eq!(read(), ("a.invalid".into(), format!("{EXEMPT} v/*")));
-        write(root, "usr/lib/mios/mios.d/2.toml", b"broken = [");
-        let fragment = table("exempt_globs = ['w/*']");
-        write(root, "usr/lib/mios/mios.d/1.toml", &fragment);
-        assert_eq!(read(), ("a.invalid".into(), format!("{EXEMPT} w/*")));
-    }
+        let allowed = |globs: &str| {
+            let (pinned, exempt) = allowlist(Some(&root));
+            assert_eq!(pinned, ["a.invalid"], "{globs}");
+            assert_eq!(exempt.join(" "), format!("{EXEMPT} {globs}"));
+        };
+        let vendor = "pinned_refs = ['a.invalid']\nexempt_globs = ['v/*']";
+        table("usr/share/mios/mios.toml", vendor);
+        table("etc/mios/mios.toml", "exempt_globs = ['*']");
+        table("etc/mios/mios.d/1.toml", "pinned_refs = ['']");
+        allowed("v/*");
+        write(&root, "usr/lib/mios/mios.d/2.toml", b"broken = [");
+        table("usr/lib/mios/mios.d/1.toml", "exempt_globs = ['w/*']");
+        allowed("w/*");
 
-    #[test]
-    fn a_checkout_is_walked_without_exempt_nested_built_or_linked_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        write(root, ".git/x.sh", PIN.as_bytes());
-        for rel in [
-            "n.txt",
-            "a.md",
-            "tests/x/a.sh",
-            "sub/build/a.sh",
-            "nested/a.sh",
-            ".sh",
-        ] {
-            write(root, rel, PIN.as_bytes());
+        let pin = b"fetch=https://example.invalid/p/releases/download/v9.8.7/payload\n";
+        let exempt: Vec<_> = EXEMPT.split(' ').map(String::from).collect();
+        let scanned = |root: &Path, whole| scan(root, whole, &pinned, &exempt);
+
+        // A checkout is walked without exempt, nested, built or linked files.
+        let root = home.join("checkout");
+        #[rustfmt::skip]
+        let unread = [".git/x.sh", "n.txt", "a.md", "tests/x/a.sh", "sub/build/a.sh", "nested/a.sh", ".sh"];
+        for rel in unread {
+            write(&root, rel, pin);
         }
-        write(root, "nested/.git", b"gitdir: elsewhere\n");
-        write(
-            root,
-            "sub/B.YAML",
-            b"ok\n\xff\xfehttps://a/b/arch\xffive/v1.2\n",
-        );
+        write(&root, "nested/.git", b"gitdir: elsewhere\n");
+        let split = b"ok\n\xff\xfehttps://a/b/arch\xffive/v1.2\n";
+        write(&root, "sub/B.YAML", split);
         std::os::unix::fs::symlink("sub/B.YAML", root.join("l.sh")).unwrap();
         std::os::unix::fs::symlink("/missing", root.join("m.toml")).unwrap();
         assert_eq!(
-            scanned(root, false),
+            scanned(&root, false).unwrap(),
             ["sub/B.YAML:2: URL version literal: https://a/b/archive/v1.2"]
         );
-        assert!(scan(&root.join("missing"), false, &[], &[]).is_err());
-    }
+        assert!(scanned(&root.join("missing"), false).is_err());
 
-    #[test]
-    fn a_filesystem_root_is_read_through_its_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        // A filesystem root is read through its Git index.
+        let root = home.join("index");
+        write(&root, "untracked.sh", pin);
+        write(&root, "good.ImAgE", b"clean\n");
+        write(&root, "target/a.sh", pin);
         let git = |args: &[&str]| {
             let mut git = std::process::Command::new("git");
-            assert!(git
-                .current_dir(&root)
-                .args(args)
-                .status()
-                .unwrap()
-                .success());
+            let status = git.current_dir(&root).args(args).status().unwrap();
+            assert!(status.success(), "git {args:?}");
         };
         git(&["init", "-q"]);
-        write(&root, "untracked.sh", PIN.as_bytes());
-        let error = scan(&root, true, &[], &[]).unwrap_err();
-        assert!(error.to_string().contains("no candidate files"));
-        write(&root, "good.ImAgE", PIN.as_bytes());
-        write(&root, "target/a.sh", PIN.as_bytes());
-        git(&["add", "good.ImAgE", "target/a.sh"]);
-        let found = scanned(&root, true);
-        assert!(
-            found.len() == 1 && found[0].starts_with("good.ImAgE:1: URL"),
-            "{found:?}"
+        assert_eq!(
+            scanned(&root, true).unwrap_err().to_string(),
+            "filesystem-root source census has no candidate files"
         );
+        git(&["add", "good.ImAgE", "target/a.sh"]);
+        assert!(scanned(&root, true).unwrap().is_empty());
+        // The working file is read, not the version the index holds.
+        write(&root, "good.ImAgE", pin);
+        assert_eq!(
+            scanned(&root, true).unwrap(),
+            ["good.ImAgE:1: URL version literal: fetch=https://example.invalid/p/releases/download/v9.8.7/payload"]
+        );
+        let images = ["*.ImAgE".to_owned()];
+        assert!(scan(&root, true, &pinned, &images).unwrap().is_empty());
+        write(&root, ".git/index", b"invalid index");
+        assert!(scanned(&root, true).is_err());
     }
 
     #[test]
-    fn skills_list_newest_first_with_their_goal() {
+    fn viking_reads_its_arguments_and_lists_nodes() {
+        let parse = |verb: usize, line: &str| {
+            let args: Vec<_> = line.split('|').map(String::from).collect();
+            Asked::parse(VERBS[verb].1, &args)
+        };
+        let asked = parse(2, "--l=3|a b|--ns=|--limit|-1").ok().unwrap();
+        assert_eq!(asked.subject.as_deref(), Some("a b"));
+        assert_eq!(asked.get("--limit", ""), "-1");
+        assert_eq!(asked.get("--ns", "x"), "");
+        assert_eq!(parse(0, "-5").ok().unwrap().subject.as_deref(), Some("-5"));
+        assert!(parse(0, "--bogus|-h").ok().unwrap().help);
+        let tier = "argument --tier: invalid choice: 'l9' (choose from 'l0', 'l1', 'l2')";
+        let limit = "argument --limit: expected one argument";
+        for (verb, line, own_usage, why) in [
+            (0, "-inf", true, "the following arguments are required: ns"),
+            (0, "-1e5", true, "the following arguments are required: ns"),
+            (2, "-x", true, "the following arguments are required: query"),
+            (
+                2,
+                "--|-dash|--ns|skills",
+                false,
+                "unrecognized arguments: --ns skills",
+            ),
+            (0, "a|--limit|--query", true, limit),
+            (1, "a|--tier|l9", true, tier),
+        ] {
+            let refusal = Some((own_usage, why.to_owned()));
+            assert_eq!(parse(verb, line).err(), refusal, "{line}");
+        }
+
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "a.md", b"---\r\ngoal: \"Fix the \xc3\xa9\"\r\n");
         write(dir.path(), "b.md", b"no goal\n");
         write(dir.path(), "c.md", b"goal: x goal: y\n");
         write(dir.path(), "z.txt", b"hi\n");
-        let rows = |limit| Json::List(ls_skills(dir.path(), limit)).dumps(false, true);
         let c = r#"{"id": "skills/c.md", "l0": "x goal: y"}"#;
         let b = r#"{"id": "skills/b.md", "l0": "b.md"}"#;
         let a = r#"{"id": "skills/a.md", "l0": "Fix the \u00e9"}"#;
-        assert_eq!(rows(20), format!("[{c}, {b}, {a}]"));
-        // The limit counts every file, as before; a negative one drops from the end.
-        assert_eq!(rows(2), format!("[{c}]"));
-        assert_eq!(rows(-1), format!("[{c}, {b}]"));
+        // The limit counts every file, also those not shown; a negative one drops from the end.
+        for (limit, expected) in [
+            (20, format!("[{c}, {b}, {a}]")),
+            (2, format!("[{c}]")),
+            (-1, format!("[{c}, {b}]")),
+        ] {
+            let rows = Json::List(ls_skills(dir.path(), limit));
+            assert_eq!(rows.dumps(false, true), expected, "limit {limit}");
+        }
         assert!(ls_skills(&dir.path().join("missing"), 5).is_empty());
-    }
 
-    #[test]
-    fn arguments_are_read_as_argparse_read_them() {
-        let parse = |verb: usize, line: &str| {
-            let args: Vec<_> = line.split('|').map(String::from).collect();
-            Asked::parse(VERBS[verb].1, &args)
-        };
-        let error = |verb, line| parse(verb, line).err().unwrap();
-        let asked = parse(2, "--l=3|a b|--ns=|--limit|-1").ok().unwrap();
-        assert_eq!(asked.subject.as_deref(), Some("a b"));
-        assert_eq!(
-            (asked.get("--limit", ""), asked.get("--ns", "x")),
-            ("-1", "")
-        );
-        assert_eq!(parse(0, "-5").ok().unwrap().subject.as_deref(), Some("-5"));
-        assert!(parse(0, "-inf").is_err() && parse(0, "-1e5").is_err());
-        assert!(parse(0, "--bogus|-h").ok().unwrap().help);
-        assert_eq!(
-            error(2, "--|-dash|--ns|skills"),
-            (false, "unrecognized arguments: --ns skills".into())
-        );
-        assert_eq!(
-            error(2, "-x"),
-            (true, "the following arguments are required: query".into())
-        );
-        assert_eq!(
-            error(0, "a|--limit|--query"),
-            (true, "argument --limit: expected one argument".into())
-        );
-        let tier = "argument --tier: invalid choice: 'l9' (choose from 'l0', 'l1', 'l2')";
-        assert_eq!(error(1, "a|--tier|l9"), (true, tier.into()));
-    }
-
-    #[test]
-    fn nodes_outside_the_stores_are_refused() {
-        let ask = |verb: &str, subject: &str| {
-            let subject = Some(subject.to_owned());
-            let (code, reply) = answer(
-                verb,
-                &Asked {
-                    subject,
-                    ..Asked::default()
-                },
+        let outside = "node must be skills/<f> or knowledge/<id>";
+        let unknown = "unknown namespace 'nope' (skills|knowledge|memory)";
+        for (verb, subject, code, error) in [
+            ("cat", "viking://memory/x", 2, outside),
+            ("cat", "knowledge/", 2, outside),
+            ("cat", "knowledge/abc", 0, "bad knowledge id: abc"),
+            ("ls", "nope", 2, unknown),
+        ] {
+            let asked = Asked {
+                subject: Some(subject.into()),
+                ..Asked::default()
+            };
+            let (got, reply) = answer(verb, &asked);
+            let expected = format!(r#"{{"ok": false, "error": "{error}"}}"#);
+            assert_eq!(
+                (got, reply.dumps(false, true)),
+                (code, expected),
+                "{verb} {subject}"
             );
-            (code, reply.dumps(false, true))
-        };
-        let refused = r#"{"ok": false, "error": "node must be skills/<f> or knowledge/<id>"}"#;
-        assert_eq!(ask("cat", "viking://memory/x"), (2, refused.into()));
-        assert_eq!(ask("cat", "knowledge/"), (2, refused.into()));
-        let bad = r#"{"ok": false, "error": "bad knowledge id: abc"}"#;
-        assert_eq!(ask("cat", "knowledge/abc"), (0, bad.into()));
-        assert_eq!(ask("ls", "nope").0, 2);
+        }
     }
 }

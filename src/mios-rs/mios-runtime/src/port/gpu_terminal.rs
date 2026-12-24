@@ -38,7 +38,13 @@ fn main(args: &[String]) -> i32 {
         (Some(flag @ ("--check-fixture" | "--write-fixture")), Some(root), None)
             if !root.is_empty() && !root.starts_with('-') =>
         {
-            fixture(&Path::new(root).join(GOLDEN), flag == "--write-fixture")
+            vendor().and_then(|data| {
+                fixture(
+                    &data,
+                    &Path::new(root).join(GOLDEN),
+                    flag == "--write-fixture",
+                )
+            })
         }
         _ => {
             eprintln!("{USAGE}\ngpu_terminal.py: error: expected one option with its ROOT");
@@ -51,8 +57,8 @@ fn main(args: &[String]) -> i32 {
     })
 }
 
-fn fixture(path: &Path, write: bool) -> Outcome<i32> {
-    let text = render(&vendor()?)?;
+fn fixture(data: &Value, path: &Path, write: bool) -> Outcome<i32> {
+    let text = render(data)?;
     if write {
         write_atomic(path, &text).map_err(|error| format!("{}: {error}", path.display()))?;
     } else if let Some(drift) = diff(path, &text)? {
@@ -299,7 +305,7 @@ white = "#FFFFFF"
 "##;
 
     #[test]
-    fn renders_what_the_python_rendered() {
+    fn renders_and_checks_the_alacritty_config() {
         assert_eq!(
             render(&data("padding = \"4, 2\"\nopacity = 85")).unwrap(),
             RENDERED
@@ -307,51 +313,107 @@ white = "#FFFFFF"
         let opaque = render(&data("padding = 0\nacrylic = false\nopacity = 85")).unwrap();
         assert!(opaque.contains("\nopacity = 1.00\npadding = { x = 0, y = 0 }\n"));
         assert!(opaque.contains("\ntransparent_background_colors = false\n"));
-        for bad in ["inf", "nan", "\"\""] {
-            assert!(render(&data(&format!("padding = 0\nopacity = {bad}"))).is_err());
-        }
-    }
 
-    #[test]
-    fn refuses_padding_alacritty_cannot_show() {
-        let error = |theme: &str| render(&data(theme)).unwrap_err().to_string();
-        for raw in ["1, 2, 3, 2", "1, 2, 1, 4"] {
-            assert_eq!(
-                error(&format!("padding = \"{raw}\"")),
-                format!("alacritty: asymmetric [theme].padding '{raw}'; Alacritty adds padding.x/.y at both opposing sides")
-            );
+        let not_whole = ["-1", "", "1, 2, 3", "3 ", "1.5", "3\\n"];
+        let translucent = "padding = 0\nopacity = RAW";
+        let quoted = "padding = \"RAW\"";
+        let uneven = "alacritty: asymmetric [theme].padding 'RAW'; Alacritty adds padding.x/.y at both opposing sides";
+        let malformed = "[theme].padding: 'RAW' is not a non-negative integer WT padding";
+        let opacity = "theme.opacity is missing or not a number";
+        for (theme, values, want) in [
+            (quoted, &["1, 2, 3, 2", "1, 2, 1, 4"][..], uneven),
+            (quoted, &not_whole, malformed),
+            ("", &[""], malformed),
+            (translucent, &["inf", "nan", "\"\""], opacity),
+        ] {
+            for raw in values {
+                let theme = theme.replace("RAW", raw);
+                let error = render(&data(&theme)).unwrap_err().to_string();
+                let want = want.replace("RAW", &raw.replace("\\n", "\n"));
+                assert_eq!(error, want, "{theme}");
+            }
         }
-        for raw in ["-1", "", "1, 2, 3", "3 ", "1.5", "3\\n"] {
-            assert!(error(&format!("padding = \"{raw}\"")).contains("not a non-negative integer"));
-        }
-        assert!(error("").contains("[theme].padding: ''"));
-    }
 
-    #[test]
-    fn a_written_copy_checks_clean_until_it_is_edited() {
+        // A written copy checks clean until it is edited.
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(GOLDEN);
-        let missing = diff(&path, RENDERED).unwrap().unwrap();
-        assert!(missing.contains("cannot read the committed golden (No such file or directory"));
-
-        write_atomic(&path, RENDERED).unwrap();
+        let drift = || diff(&path, RENDERED).unwrap();
         let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!((mode(), diff(&path, RENDERED).unwrap()), (0o644, None));
-
+        let missing = "cannot read the committed golden (No such file or directory";
+        assert!(drift().unwrap().contains(missing));
+        write_atomic(&path, RENDERED).unwrap();
+        assert_eq!((mode(), drift()), (0o644, None));
         let edited = RENDERED.replace("dynamic_padding = false", "dynamic_padding = true");
-        fs::write(&path, edited).unwrap();
-        assert!(diff(&path, RENDERED).unwrap().unwrap().ends_with(
-            "alacritty.toml:6: committed 'dynamic_padding = true', generator renders 'dynamic_padding = false'"
-        ));
-        fs::write(&path, RENDERED.trim_end()).unwrap();
-        assert!(diff(&path, RENDERED)
-            .unwrap()
-            .unwrap()
-            .ends_with("only in line endings"));
+        let sixth = "alacritty.toml:6: committed 'dynamic_padding = true', generator renders 'dynamic_padding = false'";
+        for (text, want) in [
+            (edited.as_str(), sixth),
+            (RENDERED.trim_end(), "only in line endings"),
+        ] {
+            fs::write(&path, text).unwrap();
+            let found = drift().unwrap();
+            assert!(found.ends_with(want), "{found}");
+        }
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         write_atomic(&path, RENDERED).unwrap();
         assert_eq!(mode(), 0o600);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn from_test_gpu_terminal_py() {
+        let root = tempfile::tempdir().unwrap();
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let merged = |user: &str| {
+            let own = root.path().join("user.toml");
+            fs::write(&own, user).unwrap();
+            layers::merge_layer_files(&[Path::new(vendor), &own]).unwrap()
+        };
+        let shipped = merged("");
+        let size = number(&shipped, "theme.font.size", None).unwrap();
+        let opacity = number(&shipped, "theme.opacity", Some(50.0)).unwrap() / 100.0;
+        let family = at(&shipped, "theme.font.family");
+        for (user, padding) in [
+            ("", None),
+            (
+                "[theme]\npadding = '3'\n[theme.edge]\nwm_gaps_outer_px = 7",
+                Some((3, 3)),
+            ),
+            ("[theme]\npadding = '4, 2'", Some((4, 2))),
+        ] {
+            let text = render(&merged(user)).unwrap();
+            let config: Value = toml::from_str(&text).unwrap();
+            let is = |key: &str, value: Value| assert_eq!(at(&config, key), Some(&value), "{key}");
+            assert!(text.contains(&format!("\nopacity = {opacity:.2}\n")));
+            assert_eq!(at(&config, "font.normal.family"), family);
+            is("font.size", Value::Float(size));
+            is("window.dynamic_padding", Value::Boolean(false));
+            if let Some((x, y)) = padding {
+                is("window.padding.x", Value::Integer(x));
+                is("window.padding.y", Value::Integer(y));
+            }
+        }
+
+        let path = root.path().join(GOLDEN);
+        assert_eq!(fixture(&shipped, &path, false).unwrap(), 1, "missing");
+        assert_eq!(fixture(&shipped, &path, true).unwrap(), 0);
+        assert_eq!(fixture(&shipped, &path, false).unwrap(), 0);
+        let text = fs::read_to_string(&path).unwrap();
+        let edited = text.replace("dynamic_padding = false", "dynamic_padding = true");
+        fs::write(&path, &edited).unwrap();
+        assert_eq!(fixture(&shipped, &path, false).unwrap(), 1, "edited");
+        let uneven = merged("[theme]\npadding = '1, 2, 3, 4'\nscrollbar_state = 'hidden'");
+        for write in [false, true] {
+            let error = fixture(&uneven, &path, write).unwrap_err().to_string();
+            assert!(error.starts_with("alacritty: asymmetric [theme].padding '1, 2, 3, 4'"));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+        // Fails whatever the vendor tier holds.
+        let refused = ["--write-fixture".to_owned(), "/dev/null".to_owned()];
+        assert_eq!(main(&refused), 1);
     }
 }

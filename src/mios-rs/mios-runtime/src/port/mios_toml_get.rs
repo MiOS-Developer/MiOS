@@ -244,57 +244,54 @@ fn tool_search(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    fn parsed(args: &[&str]) -> Result<Option<Request>, String> {
-        parse(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
-    }
-
     #[test]
-    fn arguments_parse_as_before() {
-        let request = |query: &str, limit, json| {
-            Ok(Some(Request {
+    fn arguments_and_hits_read_and_print_as_in_python() {
+        #[rustfmt::skip]
+        let cases = [
+            (&["--json", "--limit", "3", "a b", "c"][..], Ok(Some(("a b c", 3, true)))),
+            (&["a", "--lim", "-5", "--j"], Ok(Some(("a", -5, true)))),
+            (&["-5", "-x y"], Ok(Some(("-5 -x y", 5, false)))),
+            (&["a", "--", "b", "--json"], Ok(Some(("a b --json", 5, false)))),
+            (&["-h", "--bogus"], Ok(None)),
+            (&["--bogus"], Err("the following arguments are required: query")),
+            (&["-x", "a"], Err("unrecognized arguments: -x")),
+            (&["a", "--limit", "3", "b"], Err("unrecognized arguments: b")),
+            (&["a", "--json", "--", "b"], Err("unrecognized arguments: -- b")),
+            (&["--limit", "x", "a"], Err("argument --limit: invalid int value: 'x'")),
+            (&["a", "--limit", "--json"], Err("argument --limit: expected one argument")),
+            (&["--json=1", "a"], Err("argument --json: ignored explicit argument '1'")),
+        ];
+        for (args, expected) in cases {
+            let owned: Vec<_> = args.iter().map(|a| a.to_string()).collect();
+            let request = |(query, limit, json): (&str, _, _)| Request {
                 query: query.into(),
                 limit,
                 json,
-            }))
-        };
-        assert_eq!(
-            parsed(&["--json", "--limit", "3", "a b", "c"]),
-            request("a b c", 3, true)
-        );
-        assert_eq!(parsed(&["a", "--lim", "-5", "--j"]), request("a", -5, true));
-        assert_eq!(parsed(&["-5", "-x y"]), request("-5 -x y", 5, false));
-        assert_eq!(
-            parsed(&["a", "--", "b", "--json"]),
-            request("a b --json", 5, false)
-        );
-        assert_eq!(parsed(&["-h", "--bogus"]), Ok(None));
-        for (args, why) in [
-            (
-                &["--bogus"][..],
-                "the following arguments are required: query",
-            ),
-            (&["-x", "a"], "unrecognized arguments: -x"),
-            (&["a", "--limit", "3", "b"], "unrecognized arguments: b"),
-            (&["a", "--json", "--", "b"], "unrecognized arguments: -- b"),
-            (
-                &["--limit", "x", "a"],
-                "argument --limit: invalid int value: 'x'",
-            ),
-            (
-                &["a", "--limit", "--json"],
-                "argument --limit: expected one argument",
-            ),
-            (
-                &["--json=1", "a"],
-                "argument --json: ignored explicit argument '1'",
-            ),
-        ] {
-            assert_eq!(parsed(args), Err(why.to_owned()), "{args:?}");
+            };
+            let expected = expected.map(|r| r.map(request)).map_err(String::from);
+            assert_eq!(parse(&owned), expected, "{args:?}");
         }
-    }
 
-    #[test]
-    fn hits_print_as_before() {
+        for (query, shown) in [
+            ("a é", "'a é'"),
+            ("it's", "\"it's\""),
+            ("'\"\n\\", "'\\'\"\\n\\\\'"),
+        ] {
+            assert_eq!(quoted(query), shown);
+        }
+
+        for (text, empty) in [
+            ("null", true),
+            ("0", true),
+            ("\"\"", true),
+            ("{}", true),
+            ("[]", true),
+            ("[0]", false),
+            ("1", false),
+        ] {
+            assert_eq!(is_empty(&Json::parse(text).unwrap()), empty, "{text}");
+        }
+
         let hits = Json::parse(&format!(
             r#"[{{"name":"open_url","sig":"url: str","desc":"{}","tier":"core","score":0.81234}},
                 {{"name":"b","score":0.0625}},{{"name":"c","score":1,"desc":"café"}}]"#,
@@ -314,37 +311,14 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_reply_and_the_query_read_as_in_python() {
-        for (text, empty) in [
-            ("null", true),
-            ("0", true),
-            ("\"\"", true),
-            ("{}", true),
-            ("[]", true),
-            ("[0]", false),
-            ("1", false),
-        ] {
-            assert_eq!(is_empty(&Json::parse(text).unwrap()), empty, "{text}");
-        }
-        for (query, shown) in [
-            ("a é", "'a é'"),
-            ("it's", "\"it's\""),
-            ("'\"\n\\", "'\\'\"\\n\\\\'"),
-        ] {
-            assert_eq!(quoted(query), shown);
-        }
-    }
-
-    #[test]
     fn the_endpoint_gets_the_encoded_query_and_an_http_error_is_reported() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
             let first = server.recv().unwrap();
             let url = first.url().to_owned();
-            first
-                .respond(tiny_http::Response::from_string(r#"{"hits":[]}"#))
-                .unwrap();
+            let hits = tiny_http::Response::from_string(r#"{"hits":[]}"#);
+            first.respond(hits).unwrap();
             let second = server.recv().unwrap();
             second.respond(tiny_http::Response::empty(500)).unwrap();
             url
@@ -354,10 +328,8 @@ mod tests {
             limit: 3,
             json: false,
         };
-        assert_eq!(
-            search(&base, &request).unwrap().dumps(false, true),
-            r#"{"hits": []}"#
-        );
+        let reply = search(&base, &request).unwrap();
+        assert_eq!(reply.dumps(false, true), r#"{"hits": []}"#);
         assert_eq!(
             search(&base, &request).unwrap_err().to_string(),
             "HTTP Error 500: Internal Server Error"

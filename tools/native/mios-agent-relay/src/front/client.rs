@@ -843,8 +843,15 @@ done"#
     fn call(client: &Client, name: &str) -> Res<Json> {
         client.call_tool(name, &obj! {}, Some(LIMIT))
     }
+    /// Whether the process ends within the time a loaded machine may take to act on a kill.
     fn gone(pid: u32) -> bool {
-        !matches!(proc_stat(pid.into()), Ok((state, _, _)) if state != 'Z')
+        (0..100).any(|_| {
+            let alive = matches!(proc_stat(pid.into()), Ok((state, _, _)) if state != 'Z');
+            if alive {
+                thread::sleep(SECOND / 50);
+            }
+            !alive
+        })
     }
 
     #[test]

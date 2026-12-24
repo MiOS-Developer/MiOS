@@ -37,6 +37,7 @@ QS.Scope {
     property bool fieldKeyboard: false
     signal fieldKeyboardClosed()
     readonly property bool keyboardShown: dock.keyboardOpen
+    readonly property bool independentKeyboardShown: dock.keyboardOpen && root.mobile && root.oskWanted
     readonly property var dockWindow: dock
     // The phone preview opens from the dock's next free slot (no phone tile is drawn).
     readonly property var phoneRect: dock.lampGeometry.phone_rect || dock.lampGeometry.minimized_slot || [root.monX, root.monY, 48, 48]
@@ -266,7 +267,7 @@ QS.Scope {
     Timer { id: oskLiftLater; interval: 200; onTriggered: if (dock.keyboardOpen && root.fieldKeyboard) root.oskQuery("lift") }
     Connections {
         target: root.oskBridge
-        function onActiveChanged() { if (root.oskBridge.active && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
+        function onFieldActiveChanged() { if (root.oskBridge.fieldActive && dock.keyboardOpen && root.fieldKeyboard) oskLiftLater.restart() }
     }
     Process {
         id: oskWindows
@@ -479,9 +480,15 @@ QS.Scope {
         // bar to DockConfig.expandedHeight (an SSOT fraction of the output, clamped, never past the top bar).
         readonly property real barWidth: keyboardReveal > 0 ? screenW - 2 * Glass.gap : Math.min(screenW - 2 * Glass.gap, tiles.implicitWidth + 2 * Glass.gap)
         readonly property real expandedWidth: Math.min(screenW - 2 * Glass.gap, Math.max(barWidth, DockConfig.expandMinWidth))
-        readonly property real expandedHeight: DockConfig.expandedHeight(screenH, theme.topHeight + 4 * Glass.gap)
+        readonly property real expandedReserved: theme.topHeight + 4 * Glass.gap
+        readonly property real expandedHeight: DockConfig.expandedHeight(screenH, expandedReserved)
+        // An open keyboard adds its height to the expanded dock, still never past the top bar, so the panel's rows (search,
+        // targets, windows, the Apps / Services / Swarm / Terminals tabs) stay above the keyboard instead of under it.
+        readonly property bool toggleKeyboardShown: root.oskWanted && !keyboardHeight
+        readonly property real expandedTarget: Math.min(expandedHeight + keyboardReveal + (toggleKeyboardShown ? DockConfig.oskHeight : 0),
+                                                        Math.max(expandedHeight, screenH - expandedReserved))
         implicitWidth: Math.round(ui * (barWidth + (expandedWidth - barWidth) * drawerProgress))
-        implicitHeight: Math.round(ui * (compactVisualHeight + Math.max(0, expandedHeight - compactVisualHeight) * drawerProgress))
+        implicitHeight: Math.round(ui * (compactVisualHeight + Math.max(0, expandedTarget - compactVisualHeight) * drawerProgress))
         // Windows sit above the dock; the drawer morph overlays them (the drawer never grows the zone). The keyboard
         // does: while it is open the zone covers it, auto-hide included, so tiled windows shrink above it.
         // Auto-hide otherwise reserves nothing here: DockHotZone holds one edge margin so windows stop where the top gap does.
@@ -671,7 +678,10 @@ QS.Scope {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.bottom: mobileKeys.top
+                    // Above the text-field keyboard while it shows. Not anchored to the keyboard item: that keeps its last
+                    // height after it closes, which left a keyboard-sized gap under the panel.
+                    anchors.bottom: tiles.top
+                    anchors.bottomMargin: dock.keyboardReveal
                     anchors.leftMargin: Glass.gap
                     anchors.rightMargin: Glass.gap
                     anchors.topMargin: Glass.gap
@@ -681,7 +691,7 @@ QS.Scope {
                     dockRoot: root
                     open: dock.expanded && dock.drawerProgress >= 1
                     focus: dock.expanded
-                    oskShown: root.oskWanted && !dock.keyboardHeight
+                    oskShown: dock.toggleKeyboardShown
                     dockKeyboardVisible: dock.keyboardHeight > 0
                     onOskToggled: root.setOskWanted(!root.oskWanted)
                     onCloseRequested: root.shellState.drawerOpen = false

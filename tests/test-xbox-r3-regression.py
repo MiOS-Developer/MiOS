@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # AI-hint: Comprehensive unit and regression test suite for all MiOS-Xbox R3 requirements (desk-044, desk-045, desk-046, desk-055, desk-056).
-# AI-related: usr/libexec/mios/win/xbox/conform.py, usr/libexec/mios/win/xbox/spec_items.py, usr/libexec/mios/win/xbox/answer.py, usr/libexec/mios/vfio/setup-looking-glass.py, usr/libexec/mios/win/unattend_validate.py, tests/_mios_xbox_fixtures.py, tests/test-mios-xbox-conform.py
+# AI-related: usr/libexec/mios/win/xbox/conform.py, usr/libexec/mios/win/xbox/spec_items.py, usr/libexec/mios/win/xbox/answer.py, usr/libexec/mios/win/unattend_validate.py, tests/_mios_xbox_fixtures.py, tests/test-mios-xbox-conform.py
 """Comprehensive unit and regression test suite for MiOS-Xbox R3 requirements:
 1. Default Password Failure (negative controls fail on 'mios'/'user'/'password', positive control passes on non-default).
 2. Script-Referenced NVIDIA .inf Gate (negative control fails on nv*.inf, positive control passes on virtio).
@@ -35,10 +35,6 @@ BRANCH = "rs_prerelease"
 # Load unattend_validate if available
 UV_PATH = os.path.join(FX.ROOT, "usr", "libexec", "mios", "win", "unattend_validate.py")
 UV = FX.load_module("unattend_validate", UV_PATH) if os.path.isfile(UV_PATH) else None
-
-# Load setup-looking-glass if available
-SLG_PATH = os.path.join(FX.ROOT, "usr", "libexec", "mios", "vfio", "setup-looking-glass.py")
-SLG = FX.load_module("setup_looking_glass", SLG_PATH) if os.path.isfile(SLG_PATH) else None
 
 # Authoritative regex for script-referenced NVIDIA INF detection (XB-3 / R3.2 / desk-045 F1)
 PNPUTIL_NVIDIA_PATTERN = re.compile(

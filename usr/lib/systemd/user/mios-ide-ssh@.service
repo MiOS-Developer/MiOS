@@ -1,0 +1,13 @@
+# AI-hint: One ssh connection to the IDE container ([ide.ssh]): mios-ide-ssh serve runs sshd in inetd mode inside the running mios-ide container on this connection, as the operator, keys only.
+# AI-related: /usr/libexec/mios/mios-ide-ssh, /usr/lib/systemd/user/mios-ide-ssh.socket, /usr/share/mios/mios.toml
+[Unit]
+Description=MiOS IDE container over ssh: one connection
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /usr/libexec/mios/mios-ide-ssh serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes

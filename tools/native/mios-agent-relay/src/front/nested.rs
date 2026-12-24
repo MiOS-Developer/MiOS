@@ -914,12 +914,8 @@ mod tests {
                 "codex-cloud cloud exec --env ${CODEX_ENV_ID:-default} 'do task' )",
             ),
             (
-                r#"{"agent":"jules","task":"refactor module","branch":"cloud/refactor","repo":"org/repo"}"#,
-                "jules remote new --repo org/repo --session 'refactor module' )",
-            ),
-            (
-                r#"{"agent":"jules","task":"refactor","branch":"cloud/safe","repo":"evil/repo; rm -rf /"}"#,
-                "jules remote new --repo 'evil/repo; rm -rf /' --session refactor )",
+                r#"{"agent":"gh-agent-task","task":"refactor","branch":"cloud/safe","base":"main","repo":"evil/repo; rm -rf /"}"#,
+                "gh-agent-task agent-task create refactor -b main -R 'evil/repo; rm -rf /' )",
             ),
             (
                 r#"{"agent":"gh-agent-task","task":"deploy check","branch":"cloud/deploy","base":"main","repo":"org/repo"}"#,

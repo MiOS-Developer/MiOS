@@ -20,6 +20,15 @@ try:
 except ModuleNotFoundError:  # pragma: no cover -- py<3.11
     import tomli as tomllib  # type: ignore
 
+def _tool_source(root: str, rel: str) -> str:
+    """The source of a tool in usr/libexec/mios. A tool compiled into miosd is a link there; its module is the source."""
+    path = os.path.join(root, rel)
+    if os.path.islink(path):
+        module = os.path.splitext(os.path.basename(rel))[0].replace("-", "_") + ".rs"
+        path = os.path.join(root, "src/mios-rs/mios-runtime/src/port", module)
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
 cn_TOML = "usr/share/mios/mios.toml"
 cn_QUADLET_GLOB = "usr/share/containers/systemd/*.container"
 
@@ -354,56 +363,46 @@ def su_main() -> int:
           "non-addressable" % (len(keys), len(covered & keys), len(reg)))
     return 0
 
-"""Fail if the daemon governor has a hole: an ungated loop, a dead knob, or a drifted fallback."""
+"""Fail if the daemon governor has a dead knob or a drifted fallback.
+
+That every autonomous task obeys host pressure is tested in the daemon itself.
+"""
 import os
 import re
-import subprocess
 import sys
 import tomllib
 
 dg_ROOT = os.environ.get("MIOS_ROOT", ".")
-dg_DAEMON = os.path.join(dg_ROOT, "usr/libexec/mios/mios-daemon")
 dg_SSOT = os.path.join(dg_ROOT, "usr/share/mios/mios.toml")
 dg_CHAT = os.path.join(dg_ROOT, "usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py")
 
-# Loops that serve interactive requests rather than initiating autonomous work;
-# gating these would throttle a human, which is the opposite of the intent.
-dg_EXEMPT_LOOPS = {"daemon_agent_server_loop"}
 # Knobs consumed outside the daemon (agent-pipe owns the budget plane).
 dg_ELSEWHERE = {"conversation_token_ceil", "autonomous_token_ceil",
              "autonomous_max_inflight", "window_s"}
 
-def dg_loops_missing_pressure_gate(src: str) -> list:
-    lines = src.split("\n")
-    starts = [(i, m.group(1)) for i, l in enumerate(lines)
-              if (m := re.match(r"^def (\w+_loop)\(", l))]
-    missing = []
-    for idx, (i, name) in enumerate(starts):
-        end = starts[idx + 1][0] if idx + 1 < len(starts) else len(lines)
-        if name in dg_EXEMPT_LOOPS:
-            continue
-        if "_pressure_should_skip" not in "\n".join(lines[i:end]):
-            missing.append(name)
-    return missing
-
 def dg__consumer_sources(root: str) -> list:
-    """Code that may consume a knob: no test_* files, no comment lines -- a knob
+    """Code that may consume a knob: no tests, no comment lines -- a knob
     merely NAMED in a docstring or an AI-hint is not a consumer."""
     out = []
-    for base in ("usr/libexec/mios", "usr/lib/mios"):
+    for base in ("usr/libexec/mios", "usr/lib/mios", "src/mios-rs/mios-runtime/src"):
         for dirpath, _, names in os.walk(os.path.join(root, base)):
             if "__pycache__" in dirpath:
                 continue
             for n in names:
-                if n.startswith("test_") or not (n.endswith(".py") or n.startswith("mios-")):
+                path = os.path.join(dirpath, n)
+                # A link starts a compiled tool, whose source is scanned instead.
+                if n.startswith("test_") or os.path.islink(path) \
+                        or not (n.endswith((".py", ".rs")) or n.startswith("mios-")):
                     continue
                 try:
-                    text = open(os.path.join(dirpath, n), encoding="utf-8",
-                                errors="replace").read()
+                    text = open(path, encoding="utf-8", errors="replace").read()
                 except OSError:
                     continue
+                comment = "#"
+                if n.endswith(".rs"):
+                    text, comment = text.split("\n#[cfg(test)]\nmod ")[0], "//"
                 code = "\n".join(l for l in text.split("\n")
-                                 if not l.lstrip().startswith("#"))
+                                 if not l.lstrip().startswith(comment))
                 out.append(code)
     return out
 
@@ -429,13 +428,10 @@ def dg_drifted_fallbacks(ssot: dict) -> list:
     return out
 
 def dg_main() -> int:
-    src = open(dg_DAEMON, encoding="utf-8").read()
     data = tomllib.load(open(dg_SSOT, "rb"))
     daemon_keys = [k for k, v in data.get("daemon", {}).items() if not isinstance(v, dict)]
     budget_keys = [k for k, v in data.get("budget", {}).items() if not isinstance(v, dict)]
     bad = []
-    bad += [f"autonomous loop without the host-pressure gate: {n}"
-            for n in dg_loops_missing_pressure_gate(src)]
     bad += [f"SSOT knob declared but never consumed: [daemon].{k}"
             for k in dg_dead_knobs(dg_ROOT, daemon_keys)]
     bad += [f"agent-pipe budget fallback drifted from the SSOT -- {d}"
@@ -443,9 +439,8 @@ def dg_main() -> int:
     if bad:
         print("\n".join(bad), file=sys.stderr)
         return 1
-    total = len(re.findall(r"^def \w+_loop\(", src, re.M))
-    print(f"daemon governor complete ({total - len(dg_EXEMPT_LOOPS)} autonomous loops gated, "
-          f"{len(daemon_keys)} [daemon] + {len(budget_keys)} [budget] knobs consumed)")
+    print(f"daemon governor complete ({len(daemon_keys)} [daemon] + "
+          f"{len(budget_keys)} [budget] knobs consumed)")
     return 0
 
 """Gate: no firstboot script aborts on an egress failure (Law 12).
@@ -596,9 +591,10 @@ def fp_unit_field(text: str, key: str):
 def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
     bad = []
     unit_path = os.path.join(root, fp_UNIT_DIR, unit_name)
-    fetcher_path = os.path.join(root, fetcher_rel)
 
-    if not os.path.isfile(fetcher_path):
+    try:
+        fetcher = _tool_source(root, fetcher_rel)
+    except OSError:
         bad.append(f"{unit_name}: fetcher {fetcher_rel} does not exist")
         return bad
     if not os.path.isfile(unit_path):
@@ -606,7 +602,6 @@ def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
         return bad
 
     unit = open(unit_path, encoding="utf-8", errors="replace").read()
-    fetcher = open(fetcher_path, encoding="utf-8", errors="replace").read()
 
     execstart = fp_unit_field(unit, "ExecStart") or ""
     if "/" + fetcher_rel.split("usr/", 1)[-1] not in execstart.replace("/usr/", "/"):
@@ -620,7 +615,8 @@ def fp_check_one(root, unit_name, fetcher_rel, var_dirs, declared):
                    f"(got {cond!r}) -- the oneshot would re-run every boot")
     else:
         sentinel = cond[1:].strip()
-        if sentinel not in fetcher:
+        # The module joins the state directory and the marker's name.
+        if sentinel not in fetcher and not all(f'"{part}"' in fetcher for part in os.path.split(sentinel)):
             bad.append(f"{unit_name}: gates on {sentinel} but the fetcher never "
                        f"names that path -- the sentinel is never written, so the "
                        f"unit runs forever")
@@ -751,9 +747,9 @@ def vi_structural(root, ssot, viol):
     recipe = re.search(r"^verify-images:\n((?:[ \t]+[^\n]*\n|\n)*)", just, re.M)
     if not recipe:
         viol.append("the Justfile defines no verify-images recipe")
-    elif "tools/verify-images.py" not in recipe.group(1):
+    elif "verify-images.py" not in recipe.group(1):
         viol.append("the verify-images recipe no longer runs"
-                    " tools/verify-images.py -- an inline glob loop is how this"
+                    " verify-images.py -- an inline glob loop is how this"
                     " gate came to pass over an empty tree")
 
     pub = re.search(r"^publish:([^\n]*)", just, re.M)
@@ -1113,7 +1109,9 @@ def es_check(root: str, built: set) -> tuple:
                 target = m.group(3)
                 sub = target[len("/usr/libexec/mios/"):]
                 full = os.path.join(root, target.lstrip("/"))
-                if sub in built:
+                # A tool compiled into miosd is a tracked link to usr/bin/miosd, which only the image build fills.
+                linked = os.path.relpath(os.path.realpath(full), os.path.join(os.path.realpath(root), "usr/bin"))
+                if sub in built or (os.path.islink(full) and linked in built):
                     continue
                 if not os.path.exists(full):
                     bad.append("%s:%d %s=%s dangling (no %s and not in [unit_projection].built_libexec)" % (rel, num, m.group(1), target, target.lstrip("/")))

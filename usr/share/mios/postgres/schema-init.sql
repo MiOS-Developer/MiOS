@@ -199,7 +199,7 @@ CREATE INDEX IF NOT EXISTS tool_call_ts      ON tool_call (ts DESC);
 
 -- ── session: agent-side sessions (link to OWUI chat ids) ─────────────────────
 CREATE TABLE IF NOT EXISTS session (
-    id            text PRIMARY KEY,                 -- caller-provided id
+    id            text PRIMARY KEY DEFAULT gen_random_uuid()::text, -- caller-provided id; a row without one gets its own
     kind          text,                             -- hermes | cron | cli | delegate | mcp
     owui_chat_id  text,
     meta          jsonb,
@@ -208,6 +208,8 @@ CREATE TABLE IF NOT EXISTS session (
     logical_ts    bigint NOT NULL DEFAULT 0,
     logical_clock bigint NOT NULL DEFAULT 0
 );
+-- A refused insert stops every agent-pipe write for 30 s, so an existing table gets the default too.
+ALTER TABLE session ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
 CREATE INDEX IF NOT EXISTS session_chat ON session (owui_chat_id);
 
 -- WS-BLADE provenance for divergence reconciliation (ADR-0017 D5 / task_2239)
@@ -651,9 +653,10 @@ BEGIN
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format('DROP POLICY IF EXISTS %I_owner_rls ON %I', t, t);
-    -- USING clause: unset session var -> permissive (single-user / pre-wiring);
+    -- USING clause: unset session var -> permissive (single-user / pre-wiring). On a reused
+    -- connection a SET LOCAL leaves the var as '' rather than unset, so '' counts as unset;
     -- shared (NULL-owner) rows always visible; else only the caller's own rows.
-    EXECUTE format('CREATE POLICY %I_owner_rls ON %I USING (current_setting(''mios.owner_user'', true) IS NULL OR owner_user IS NULL OR owner_user = current_setting(''mios.owner_user'', true))', t, t);
+    EXECUTE format('CREATE POLICY %I_owner_rls ON %I USING (NULLIF(current_setting(''mios.owner_user'', true), '''') IS NULL OR owner_user IS NULL OR owner_user = current_setting(''mios.owner_user'', true))', t, t);
   END LOOP;
 END
 $mios_rls$;

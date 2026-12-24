@@ -2,15 +2,15 @@
 # AI-hint: Asserts the agent browser stays off a Blade unless it has the agent-browser capability: [blade].type and the desktop archetype grant it, and [blade].type grants every capability there is, the worker browser requires it in [blade.requires] (its generated drop-in conditions on the marker), the primary stays seat_side with `mios-hermes-browser allowed` as its ExecCondition in the SSOT and the rendered unit, and mios-cdp-fetch reports a disabled host at once instead of polling a port nothing will open.
 # AI-related: usr/share/mios/mios.toml, usr/libexec/mios/mios-hermes-browser, usr/libexec/mios/mios-cdp-fetch
 # AI-doc: usr/share/doc/mios/manual/tests.md
-import importlib.machinery
-import importlib.util
-import io
+import os
+import subprocess
 import sys
+import tempfile
+import threading
 import tomllib
-import types
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 CAP = "agent-browser"
@@ -51,22 +51,46 @@ class AgentBrowserCapability(unittest.TestCase):
         self.assertIn(f"ConditionPathExists=/etc/mios/blade.d/{CAP}\n", text)
 
     def test_cdp_fetch_stops_at_once_on_a_disabled_host(self):
-        sys.modules.setdefault("websockets", types.ModuleType("websockets"))
-        path = str(ROOT / "usr/libexec/mios/mios-cdp-fetch")
-        loader = importlib.machinery.SourceFileLoader("mios_cdp_fetch", path)
-        spec = importlib.util.spec_from_loader("mios_cdp_fetch", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        refused = mock.Mock(returncode=3, stderr="agent browser disabled on this host\n")
-        with (
-            mock.patch.object(mod, "_http", side_effect=OSError("no CDP")),
-            mock.patch.object(mod.subprocess, "run", return_value=refused),
-            mock.patch.object(mod.time, "sleep") as sleep,
-            mock.patch.object(mod.sys, "stderr", new_callable=io.StringIO) as err,
-        ):
-            self.assertFalse(mod._ensure())
-        sleep.assert_not_called()
-        self.assertIn("agent browser disabled", err.getvalue())
+        asked = []
+
+        class NoBrowser(BaseHTTPRequestHandler):
+            def answer(self):
+                asked.append(f"{self.command} {self.path}")
+                self.send_error(503)
+
+            do_GET = do_PUT = answer
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), NoBrowser)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher = Path(tmp, "mios-hermes-browser")
+            launcher.write_text(
+                f'#!/bin/sh\necho "$@" >>{tmp}/started\necho "agent browser disabled on this host" >&2\nexit 3\n'
+            )
+            launcher.chmod(0o755)
+            done = subprocess.run(
+                [ROOT / "tools/lib/miosd.sh", "mios-cdp-fetch", "http://example.invalid/"],
+                env={
+                    **os.environ,
+                    "PATH": f"{tmp}:{os.environ['PATH']}",
+                    "MIOS_SERVICES_WEBTOOLS_CDP_URL": f"http://127.0.0.1:{server.server_port}",
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if done.returncode == 127:
+                self.skipTest(done.stderr.strip())
+            self.assertEqual(Path(tmp, "started").read_text(), "ensure\n")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertIn("agent browser disabled", done.stderr)
+        self.assertEqual(asked, ["GET /json/version"], "a disabled host is asked once, never polled")
 
 
 if __name__ == "__main__":

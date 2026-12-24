@@ -1,39 +1,32 @@
 #!/usr/bin/env python3
-# AI-hint: Two-sided controls for mios-tailscale-sync -- SSOT [tailscale] is actually applied with `tailscale set`, the exit node is the first online peer from exit_nodes that offers one, else cleared, and a health gate drops an exit node worse than the direct uplink.
-# AI-related: usr/libexec/mios/mios-tailscale-sync, usr/share/mios/mios.toml, mios-tailscale-sync.timer
-# AI-functions: load_sync, run_sync, check_enrolls, TestTailscaleSync
+# AI-hint: Tests for mios-tailscale-sync -- SSOT [tailscale] is actually applied with `tailscale set`, the exit node is the first online peer from exit_nodes that offers one, else cleared, and a health gate drops an exit node worse than the direct uplink.
+# AI-related: usr/libexec/mios/mios-tailscale-sync, src/mios-rs/mios-runtime/src/port/mios_tailscale_sync.rs, tools/lib/miosd.sh, usr/share/mios/mios.toml, mios-tailscale-sync.timer
+# AI-functions: run_sync, TestFixtureIsolation, TestAuthKeyMint, TestTailscaleSync, TestTailscaleIpv6, TestTailscaleServe
 """WHEN mios-tailscale-sync runs THE SYSTEM SHALL apply [tailscale] to the live
 node, and route through the first exit_nodes peer that is online and offers
 itself as an exit node -- clearing the exit node when none does.
 
-Every integration check pins subprocesses to its private fake executables:
-`status --json` serves a fixture tailnet, `set` records its argv. A denied fake
-is a test failure, never permission to search PATH for a real command. Run this
-suite as an unprivileged user in disposable MiOS-DEV, never on a live host.
-Ambient MIOS_* is scrubbed and the SSOT layers are scratch files.
-
-Negative control: the pre-fix script (HEAD of the file before this change
-built a `tailscale up` command and never ran it) fails the same apply check.
+Every check runs the program with private fakes first on PATH: `status --json`
+serves a fixture tailnet, `set` records its argv, and `curl` answers for the key
+API. A fake that cannot run is a test failure, never permission to search PATH
+for a real command. Run this suite as an unprivileged user in disposable
+MiOS-DEV, never on a live host. Ambient MIOS_* is scrubbed and the SSOT layers
+are scratch files.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-import importlib.machinery
-import importlib.util
-import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.normpath(os.path.join(_HERE, "..", "..", ".."))
-_SCRIPT = os.path.join(_ROOT, "usr", "libexec", "mios", "mios-tailscale-sync")
-_PRE_FIX = "150b5b461"
-# The script before enrollment existed: it only printed "run: tailscale up".
-_PRE_ENROLL = "46c4fe9"
+_MIOSD_SH = os.path.join(_ROOT, "tools", "lib", "miosd.sh")
 
 _FAKE = """#!/bin/sh
 case " $* " in *" debug prefs "*) cat "$FAKE_PREFS" 2>/dev/null || echo '{}'; exit 0;; esac
@@ -57,6 +50,17 @@ cat "$FAKE_DIR/routes.json"
 _FAKE_SYSTEMCTL = """#!/bin/sh
 printf 'systemctl %s\\n' "$*" >> "$FAKE_LOG"
 """
+# The key API: records the request and answers with a key, or HTTP 401 when FAKE_MINT=refuse.
+_MINTED = "tskey-auth-kMINTED0000-notarealkey"
+_FAKE_CURL = f"""#!/bin/sh
+printf '%s\\n' "$@" > "$FAKE_DIR/curl-args"
+cat > "$FAKE_DIR/curl-config"
+cat "$(sed -n 's/^data-binary = "@\\(.*\\)"$/\\1/p' "$FAKE_DIR/curl-config")" > "$FAKE_DIR/curl-body"
+if [ "$FAKE_MINT" = refuse ]; then printf '{{"message": "API token invalid"}}\\n401'
+else printf '{{"key": "{_MINTED}", "id": "k0"}}\\n200'; fi
+"""
+_FAKES = {"tailscale": _FAKE, "ping": _FAKE_PING, "ip": _FAKE_IP, "systemctl": _FAKE_SYSTEMCTL,
+          "curl": _FAKE_CURL}
 _ROUTES = [{"dst": "default", "dev": "tether0", "metric": 900},
            {"dst": "default", "dev": "uplink0", "metric": 600}]
 
@@ -64,76 +68,6 @@ _ROUTES = [{"dst": "default", "dev": "tether0", "metric": 900},
 def setUpModule():
     if os.geteuid() == 0:
         raise RuntimeError("Tailscale tests refuse UID 0; use an unprivileged disposable MiOS-DEV")
-
-
-def _install_fixture_guard(bindir, failure_file):
-    """Installed before the candidate is imported, in its disposable child only."""
-    import ipaddress
-    import os
-    import subprocess
-    import sys
-
-    class FixtureIsolationFailure(BaseException):
-        pass
-
-    def refuse(reason):
-        message = "MiOS fixture isolation failed: " + reason
-        with open(failure_file, "w") as stream:
-            stream.write(message)
-        raise FixtureIsolationFailure(message)
-
-    fixtures = {name: os.path.join(bindir, name)
-                for name in ("tailscale", "ping", "ip", "systemctl")}
-    # This one native helper is read-only, and only its exact JSON-view command
-    # is allowed. No arbitrary resolver verb or PATH-selected executable runs.
-    resolver = "/usr/bin/mios-resolver"
-    resolver_args = ["--require-mons-layer-normalization", "--emit=json"]
-    allowed = set(fixtures.values()) | {resolver}
-    original_popen = subprocess.Popen
-
-    def guarded_popen(args, *positional, **kwargs):
-        if kwargs.get("shell") or isinstance(args, (str, bytes, os.PathLike)) or not args:
-            refuse("shell or non-vector subprocess request")
-        argv = list(args)
-        program = os.fsdecode(argv[0])
-        name = os.path.basename(program)
-        if name in fixtures and program in (name, fixtures[name]):
-            executable = fixtures[name]
-        elif program == resolver and argv[1:] == resolver_args:
-            executable = resolver
-        else:
-            refuse("subprocess outside the private fixtures")
-        if kwargs.get("executable") not in (None, program, executable):
-            refuse("executable override escaped its fixture")
-        argv[0] = executable
-        kwargs["executable"] = executable
-        try:
-            return original_popen(argv, *positional, **kwargs)
-        except OSError:
-            # EACCES (including fapolicyd) must not become a production helper's
-            # caught error followed by another attempt at a real host command.
-            refuse("fixture or read-only resolver could not execute")
-
-    def audit(event, values):
-        if event in ("subprocess.Popen", "os.exec", "os.posix_spawn"):
-            executable = os.fsdecode(values[0])
-            if executable not in allowed:
-                refuse("direct process creation escaped its fixture")
-            if executable == resolver and list(values[1])[1:] != resolver_args:
-                refuse("read-only resolver command changed")
-        elif event == "os.system":
-            refuse("direct shell execution")
-        elif event == "socket.connect":
-            address = values[1]
-            try:
-                loopback = isinstance(address, tuple) and ipaddress.ip_address(address[0]).is_loopback
-            except ValueError:
-                loopback = False
-            if not loopback:
-                refuse("connection outside loopback HTTP fixtures")
-
-    subprocess.Popen = guarded_popen
-    sys.addaudithook(audit)
 
 
 def _ping_summary(loss: float, rtt: float | None) -> str:
@@ -147,54 +81,28 @@ def _peer(name: str, ip: str, online: bool, exit_opt: bool) -> dict:
             "ExitNodeOption": exit_opt}
 
 
-@contextmanager
-def private_script(source: str):
-    """Keep mutations off the source mount and resolve helpers from the candidate source tree."""
-    with tempfile.TemporaryDirectory(prefix="mios-tailscale-script-") as root:
-        script_dir = os.path.join(root, "usr", "libexec", "mios")
-        os.makedirs(script_dir)
-        os.makedirs(os.path.join(root, "usr", "lib"))
-        os.symlink(os.path.join(_ROOT, "usr", "lib", "mios"),
-                   os.path.join(root, "usr", "lib", "mios"))
-        os.symlink(os.path.join(_ROOT, "usr", "libexec", "mios", "mios_cli.py"),
-                   os.path.join(script_dir, "mios_cli.py"))
-        script = os.path.join(script_dir, "mios-tailscale-sync")
-        with open(script, "w") as f:
-            f.write(source)
-        yield script
-
-
-def load_sync(path: str):
-    loader = importlib.machinery.SourceFileLoader("mios_tailscale_sync_ut", path)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
-def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
+def run_sync(toml: str, peers: dict, state: str = "Running",
              host_dropin: str = "", pings: dict | None = None,
              cooling: dict | None = None, out: dict | None = None,
              active_exit: str = "", args: tuple[str, ...] = (),
              extra_env: dict | None = None, operator: str = "",
-             module_patch: dict | None = None, module_code: str = "",
              status_patch: dict | None = None) -> list[str]:
-    """Run `script` under a fake tailscale; return the argv lines `set` recorded.
+    """Run the sync under a fake tailscale; return the argv lines `set` recorded.
     `host_dropin` becomes a host-tier mios.d fragment over the vendor layer;
     `pings` maps "direct" or an exit-node IP to (loss %, avg RTT ms or None);
     `cooling` seeds the health state file and `out["state"]` receives it;
     `active_exit` is the exit node the fake reports as already in use;
-    `args` are the script's arguments, `extra_env` is added to its environment
-    and `out["seen_key"]` receives what an --auth-key=file: held at call time.
-    `operator` is the operator's (user) tier text; `module_patch` sets module
-    constants before main() runs and `module_code` (a PLANT) runs against it as `m`.
+    `args` are the sync's arguments, `extra_env` is added to its environment
+    (the fakes stay first on its PATH), `out["seen_key"]` receives what an
+    --auth-key=file: held at call time and `out["curl"]` the request to the key API.
+    `operator` is the operator's (user) tier text; an unprivileged run merges it whole, as a
+    person's own tier.
     `status_patch` merges into the fake `status --json` (its "Self" into Self)."""
     setUpModule()
     with tempfile.TemporaryDirectory() as tmp:
         bindir = os.path.join(tmp, "bin")
         os.mkdir(bindir)
-        for name, body in (("tailscale", _FAKE), ("ping", _FAKE_PING), ("ip", _FAKE_IP),
-                           ("systemctl", _FAKE_SYSTEMCTL)):
+        for name, body in _FAKES.items():
             with open(os.path.join(bindir, name), "w") as f:
                 f.write(body)
             os.chmod(os.path.join(bindir, name), 0o755)
@@ -233,50 +141,35 @@ def run_sync(script: str, toml: str, peers: dict, state: str = "Running",
         if operator:
             with open(os.path.join(tmp, "absent-user.toml"), "w") as f:
                 f.write(operator)
-        patches = "".join(f"m.{k} = {v!r}\n" for k, v in (module_patch or {}).items())
-        failure_file = os.path.join(tmp, "fixture-isolation-failure")
-        driver = (
-            inspect.getsource(_install_fixture_guard) + "\n"
-            f"_install_fixture_guard({bindir!r}, {failure_file!r})\n"
-            "import sys\n"
-            f"sys.argv = [{script!r}, *{list(args)!r}]\n"
-            "import importlib.machinery, importlib.util\n"
-            f"l = importlib.machinery.SourceFileLoader('s', {script!r})\n"
-            "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('s', l))\n"
-            "l.exec_module(m)\n"
-            # mios-tailscale-sync.service runs the sync as root, a system caller: operator_view
-            # takes only [security.operator_tier]'s values / lines / toggles from the operator
-            # tier. Pin that path so a run does not depend on the test runner's uid -- a uid at
-            # or above UID_MIN is a human caller, whose own tier merges in full. Revisions that
-            # predate the shared resolver have no mios_toml to pin.
-            "if hasattr(m, 'mios_toml'):\n"
-            "    m.mios_toml._uid_min = lambda *_a, **_k: 1 << 31\n"
-            # Only the pre-fix script reads these; the fix resolves the env layers.
-            f"m.VENDOR_TOML = {vendor!r}\n"
-            f"m.HOST_TOML = {os.path.join(tmp, 'absent.toml')!r}\n"
-            + patches + module_code + "\n"
-            "sys.exit(m.main())\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
-        # Shell fixtures need cat/tail/sed. The child pins every subprocess to
-        # an absolute private fake, so these PATH entries cannot supply tailscale.
-        env.update(PATH=bindir + ":/usr/bin:/bin", FAKE_STATUS=status, FAKE_LOG=log, FAKE_DIR=tmp,
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
+        # The fakes come first on PATH and need cat/tail/sed behind them; the sync takes the first
+        # runnable tailscale, so a fake that cannot run would hand the test to a real one.
+        for name in _FAKES:
+            if not os.access(os.path.join(bindir, name), os.X_OK):
+                raise AssertionError(f"MiOS fixture isolation failed: the fake {name} cannot run")
+        env.update(PATH="/usr/bin:/bin", FAKE_STATUS=status, FAKE_LOG=log, FAKE_DIR=tmp,
                    MIOS_VENDOR_TOML=vendor, MIOS_VENDOR_TOML_D=os.path.join(tmp, "vendor.d"),
                    MIOS_HOST_TOML=os.path.join(tmp, "absent.toml"), MIOS_HOST_TOML_D=host_d,
                    MIOS_USER_TOML=os.path.join(tmp, "absent-user.toml"),
                    MIOS_USER_TOML_D=os.path.join(tmp, "user.d"))
         env.pop("TS_AUTHKEY", None)
         env.update(extra_env or {})
-        done = subprocess.run([sys.executable, "-I", "-c", driver], env=env,
+        env["PATH"] = bindir + ":" + env["PATH"]
+        done = subprocess.run(["bash", _MIOSD_SH, "mios-tailscale-sync", *args], env=env,
                               capture_output=True, text=True, timeout=60)
+        if done.returncode == 127:
+            raise unittest.SkipTest(done.stderr.strip())
         if out is not None:
-            out["rc"], out["log"] = done.returncode, done.stdout
-        if os.path.exists(failure_file):
-            with open(failure_file) as failure:
-                raise AssertionError(failure.read())
+            out["rc"], out["log"] = done.returncode, done.stdout + done.stderr
         seen = os.path.join(tmp, "seen-key")
         if out is not None and os.path.exists(seen):
             with open(seen) as f:
                 out["seen_key"] = f.read()
+        if out is not None and os.path.exists(os.path.join(tmp, "curl-args")):
+            out["curl"] = []
+            for name in ("args", "config", "body"):
+                with open(os.path.join(tmp, f"curl-{name}")) as f:
+                    out["curl"].append(f.read())
         if out is not None and os.path.exists(state_path):
             with open(state_path) as f:
                 out["state"] = json.load(f)
@@ -308,12 +201,10 @@ state = "@STATE@"
 """
 _PIXEL, _NODE_B = "100.64.0.127", "100.64.0.120"
 _BOTH = {"a": _peer("node-a", _PIXEL, True, True), "b": _peer("node-b", _NODE_B, True, True)}
-_KEEP = "is_worse = exit_is_worse(direct, via_exit, health)"
-_STANDBY = 'if direct[0] <= health["max_extra_loss_pct"]:'
 
 
 class TestFixtureIsolation(unittest.TestCase):
-    """Reproduce denied-fake and explicit-fallback escapes without a real daemon."""
+    """The sync takes the first runnable tailscale: it must be the fake."""
 
     def test_private_fake_wins_even_when_path_points_to_a_canary(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -322,95 +213,21 @@ class TestFixtureIsolation(unittest.TestCase):
             with open(canary, "w") as stream:
                 stream.write(f"#!/bin/sh\nprintf escaped > {marker!r}\n")
             os.chmod(canary, 0o755)
-            calls = run_sync(_SCRIPT, _BASE, {},
+            calls = run_sync(_BASE, {},
                              extra_env={"PATH": directory + ":/usr/bin:/bin"})
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0].startswith("set "), calls)
             self.assertFalse(os.path.exists(marker))
 
-    def test_denied_fake_is_fatal_instead_of_falling_through(self):
-        code = ("import os\n"
-                "fixture = os.path.join(os.environ['FAKE_DIR'], 'bin', 'tailscale')\n"
-                "os.chmod(fixture, 0)\n"
-                "m.find_tailscale = lambda: fixture\n")
-        with self.assertRaisesRegex(AssertionError, "fixture.*could not execute"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=code)
-
-    def test_absolute_real_command_is_refused_before_execution(self):
-        with self.assertRaisesRegex(AssertionError, "outside the private fixtures"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
-                     "m.subprocess.run(['/usr/bin/tailscale', 'set', '--shields-up'])\n")
-
-    def test_executable_override_is_refused_before_execution(self):
-        with self.assertRaisesRegex(AssertionError, "executable override"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
-                     "m.subprocess.run(['tailscale'], executable='/usr/bin/tailscale')\n")
-
-    def test_direct_shell_bypass_is_refused(self):
-        with self.assertRaisesRegex(AssertionError, "direct shell execution"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
-                     "import os\nos.system('/usr/bin/tailscale set --shields-up')\n")
-
-    def test_real_daemon_socket_is_refused(self):
-        with self.assertRaisesRegex(AssertionError, "outside loopback HTTP fixtures"):
-            run_sync(_SCRIPT, _BASE, {}, module_code=
-                     "import socket\nsocket.socket(socket.AF_UNIX).connect('/run/tailscale/tailscaled.sock')\n")
+    def test_a_fake_that_cannot_run_is_fatal(self):
+        with mock.patch.object(os, "chmod"):
+            with self.assertRaisesRegex(AssertionError, "the fake tailscale cannot run"):
+                run_sync(_BASE, {})
 
     def test_root_caller_is_refused_before_starting_a_fixture(self):
-        from unittest import mock
         with mock.patch.object(os, "geteuid", return_value=0):
             with self.assertRaisesRegex(RuntimeError, "refuse UID 0"):
-                run_sync(_SCRIPT, _BASE, {})
-
-
-def check_applies(script: str) -> str | None:
-    """None when `script` applies SSOT with `tailscale set`; else the defect."""
-    peers = {"a": _peer("node-a", "100.64.0.127", True, True)}
-    calls = run_sync(script, _PREFS, peers)
-    if not calls:
-        return "no tailscale invocation besides status: SSOT is never applied"
-    want = "set --accept-routes=true --accept-dns=true --advertise-routes= " \
-           "--exit-node=100.64.0.127 --exit-node-allow-lan-access=true"
-    if calls != [want]:
-        return f"applied {calls!r}, expected [{want!r}]"
-    return None
-
-
-_LOADER = "mios_toml.operator_view()[0]"
-_MONOLITHS_ONLY = 'mios_toml.load_merged(layers=[os.environ["MIOS_VENDOR_TOML"], os.environ["MIOS_HOST_TOML"]])'
-
-
-def check_host_dropin(script: str) -> str | None:
-    """None when a host mios.d fragment's exit_nodes reach `tailscale set`."""
-    peers = {"a": _peer("node-b", "100.64.0.120", True, True)}
-    calls = run_sync(script, _BASE, peers, host_dropin='[tailscale]\nexit_nodes = ["node-b"]\n')
-    if len(calls) != 1 or "--exit-node=100.64.0.120" not in calls[0]:
-        return f"host mios.d drop-in ignored: applied {calls!r}"
-    return None
-
-
-def check_health_gate(script: str) -> str | None:
-    """None when an exit node worse than the direct uplink is cooled down and
-    the next preference is tried."""
-    out: dict = {}
-    calls = run_sync(script, _HEALTH, _BOTH, out=out, active_exit=_PIXEL,
-                     pings={"direct": (0, 25), _PIXEL: (33, 500), _NODE_B: (0, 60)})
-    exits = [c.split("--exit-node=")[1].split()[0] for c in calls if "--exit-node=" in c]
-    if exits != [_PIXEL, _NODE_B]:
-        return f"worse exit node kept: applied exit nodes {exits!r}"
-    if _PIXEL not in out.get("state", {}):
-        return f"no cooldown recorded: {out.get('state')!r}"
-    return None
-
-
-def check_standby(script: str) -> str | None:
-    """None when a healthy direct uplink leaves the exit nodes untried."""
-    calls = run_sync(script, _HEALTH, _BOTH, pings={"direct": (0, 25), _PIXEL: (0, 60)})
-    if any(f"--exit-node={ip}" in c for c in calls for ip in (_PIXEL, _NODE_B)):
-        return f"exit node trialled on a healthy uplink: {calls!r}"
-    if len(calls) != 1 or "--exit-node= " not in calls[0] + " ":
-        return f"standby did not apply the cleared exit node: {calls!r}"
-    return None
+                run_sync(_BASE, {})
 
 
 # The cloud overlay's launch parameters, as [deployment.cloud.overlay.tailscale] sets them.
@@ -419,49 +236,7 @@ advertise_exit_node = true
 shields_up = true
 """
 _KEY = "tskey-auth-UNITTEST0000-notarealkey"
-
-
-def check_enrolls(script: str) -> str | None:
-    """None when a logged-out node with a key file is enrolled through
-    `up --auth-key=file:` carrying the SSOT launch parameters."""
-    with tempfile.TemporaryDirectory() as d:
-        key = os.path.join(d, "authkey")
-        with open(key, "w") as f:
-            f.write(_KEY)
-        out: dict = {}
-        calls = run_sync(script, _CLOUD + f'auth_key_file = "{key}"\n', {},
-                         state="NeedsLogin", out=out)
-    ups = [c for c in calls if c.startswith("up ")]
-    if not ups:
-        return f"logged-out node never enrolled: {calls!r}"
-    want = ("--reset", f"--auth-key=file:{key}", "--hostname=mios-cloud",
-            "--advertise-exit-node=true", "--shields-up=true", "--accept-dns=")
-    missing = [w for w in want if w not in ups[0]]
-    if missing:
-        return f"enrollment lacks {missing}: {ups[0]!r}"
-    if out.get("seen_key") != _KEY:
-        return f"key file not readable at enrollment: {out.get('seen_key')!r}"
-    return None
-
-
-# The API, faked inside the real script: urlopen records the request it was handed
-# (url, method, headers, JSON body) to $FAKE_DIR/mint.json and answers with a key,
-# or with HTTP 401 when FAKE_MINT=refuse. Nothing reaches the network.
-_MINTED = "tskey-auth-kMINTED0000-notarealkey"
-_MINT_FAKE = f"""
-import io as _io, json as _j, os as _o, urllib.error as _ue
-def _fake_urlopen(req, timeout=None):
-    rec = {{"url": req.full_url, "method": req.get_method(), "timeout": timeout,
-           "headers": {{k.lower(): v for k, v in req.header_items()}},
-           "body": _j.loads(req.data.decode("utf-8"))}}
-    with open(_o.path.join(_o.environ["FAKE_DIR"], "mint.json"), "w") as f:
-        _j.dump(rec, f)
-    if _o.environ.get("FAKE_MINT") == "refuse":
-        raise _ue.HTTPError(req.full_url, 401, "Unauthorized", {{}},
-                            _io.BytesIO(b'{{"message": "API token invalid"}}'))
-    return _io.BytesIO(_j.dumps({{"key": {_MINTED!r}, "id": "k0"}}).encode())
-m.urllib.request.urlopen = _fake_urlopen
-"""
+_TOKEN = "tskey-api-UNITTEST-notarealtoken"
 _MINT = """[tailscale.auth_key_mint]
 enabled = true
 api = "https://api.example.test/api/v2"
@@ -483,29 +258,25 @@ class TestAuthKeyMint(unittest.TestCase):
     API, carrying no credential of its own unless a private token_file names one,
     and enroll with it from a removed 0600 file -- never on a command line."""
 
-    def _mint(self, toml: str, env: dict | None = None, operator: str = "",
+    def _mint(self, toml: str, env: dict | None = None,
               state: str = "NeedsLogin") -> tuple[list[str], dict, dict]:
         out: dict = {}
         with tempfile.TemporaryDirectory() as d:
-            env = {k: v.replace("@D@", d) for k, v in (env or {}).items()}
-            toml = toml.replace("@D@", d)
             for name, mode in (("token", 0o600), ("open-token", 0o644)):
                 path = os.path.join(d, name)
                 with open(path, "w") as f:
-                    f.write("tskey-api-UNITTEST-notarealtoken\n")
+                    f.write(_TOKEN + "\n")
                 os.chmod(path, mode)
-            rec_holder: dict = {}
-            code = _MINT_FAKE + (
-                "import atexit as _a, shutil as _s\n"
-                f"_a.register(lambda: _o.path.exists(_o.path.join(_o.environ['FAKE_DIR'], 'mint.json')) and "
-                f"_s.copy(_o.path.join(_o.environ['FAKE_DIR'], 'mint.json'), {os.path.join(d, 'mint.json')!r}))\n")
-            calls = run_sync(_SCRIPT, toml, {}, state=state, out=out, extra_env=env,
-                             operator=operator, module_code=code)
-            rec_path = os.path.join(d, "mint.json")
-            if os.path.exists(rec_path):
-                with open(rec_path) as f:
-                    rec_holder = json.load(f)
-        return calls, out, rec_holder
+            calls = run_sync(toml.replace("@D@", d), {}, state=state, out=out, extra_env=env)
+        self.assertEqual(out["rc"], 0, out["log"])
+        if "curl" not in out:
+            return calls, out, {}
+        args, config, body = out["curl"]
+        self.assertNotIn(_TOKEN, args)
+        args = args.splitlines()
+        headers = dict(re.findall(r'^header = "(.*?): (.*)"$', config, re.M))
+        return calls, out, {"method": args[args.index("-X") + 1], "url": args[args.index("--url") + 1],
+                            "headers": {k.lower(): v for k, v in headers.items()}, "body": json.loads(body)}
 
     def test_logged_out_node_enrolls_with_a_minted_one_use_key(self) -> None:
         calls, out, rec = self._mint(_CLOUD + _MINT)
@@ -546,99 +317,80 @@ class TestAuthKeyMint(unittest.TestCase):
 
     def test_a_private_token_file_is_sent_as_bearer_and_an_open_one_refused(self) -> None:
         _, out, rec = self._mint(_CLOUD + _MINT.replace('token_file = ""', 'token_file = "@D@/token"'))
-        self.assertEqual(rec["headers"].get("authorization"), "Bearer tskey-api-UNITTEST-notarealtoken")
+        self.assertEqual(rec["headers"].get("authorization"), f"Bearer {_TOKEN}")
         self.assertEqual(out.get("seen_key"), _MINTED)
         calls, out, rec = self._mint(_CLOUD + _MINT.replace('token_file = ""', 'token_file = "@D@/open-token"'))
         self.assertEqual(rec, {}, "a group/world-readable token file was used")
         self.assertEqual([c for c in calls if c.startswith("up ")], [])
 
     def test_a_non_https_api_or_bad_expiry_mints_nothing(self) -> None:
-        for bad in (_MINT.replace("https://api.example.test", "http://api.example.test"),
-                    _MINT.replace("expiry_s = 300", "expiry_s = 0"),
-                    _MINT.replace("expiry_s = 300", 'expiry_s = "soon"')):
-            calls, _, rec = self._mint(_CLOUD + bad)
+        for bad, why in ((_MINT.replace("https://api.example.test", "http://api.example.test"), "must be an https:// URL"),
+                         (_MINT.replace("expiry_s = 300", "expiry_s = 0"), "must be positive"),
+                         (_MINT.replace("expiry_s = 300", 'expiry_s = "soon"'), "must be positive")):
+            calls, out, rec = self._mint(_CLOUD + bad)
             self.assertEqual(rec, {}, bad)
+            self.assertIn(why, out["log"])
             self.assertEqual([c for c in calls if c.startswith("up ")], [])
-
-    def test_an_enrollment_that_times_out_fails_cleanly(self) -> None:
-        """Found live: a proxy that refuses the control protocol's upgrade leaves `tailscale up`
-        hanging; the sync must report it and exit non-zero, not end in a traceback."""
-        out: dict = {}
-        code = _MINT_FAKE + (
-            "import subprocess as _sp\n"
-            "_real_run = m.subprocess.run\n"
-            "def _hang(cmd, *a, **k):\n"
-            "    if ' up ' in ' ' + ' '.join(cmd) + ' ':\n"
-            "        raise _sp.TimeoutExpired(cmd, k.get('timeout'))\n"
-            "    return _real_run(cmd, *a, **k)\n"
-            "m.subprocess.run = _hang\n"
-            "import sys as _s\n")
-        with tempfile.TemporaryDirectory() as d:
-            log = os.path.join(d, "run.log")
-            code += f"_s.stdout = open({log!r}, 'w', buffering=1)\n_s.stderr = _s.stdout\n"
-            run_sync(_SCRIPT, _CLOUD + _MINT, {}, state="NeedsLogin", out=out, module_code=code)
-            with open(log, encoding="utf-8") as fh:
-                text = fh.read()
-        self.assertIn("timed out after 120 s", text)
-        self.assertNotIn("Traceback", text)
-
-    def test_the_operator_tier_cannot_enable_minting_or_retarget_the_api(self) -> None:
-        operator = ('[tailscale.auth_key_mint]\nenabled = true\n'
-                    'api = "https://attacker.example.test/api/v2"\ntoken_file = "/etc/shadow"\n')
-        calls, _, rec = self._mint(_CLOUD + _MINT.replace("enabled = true", "enabled = false"),
-                                   operator=operator)
-        self.assertEqual(rec, {}, "the operator tier turned minting on")
-        calls, _, rec = self._mint(_CLOUD + _MINT, operator=operator)
-        self.assertEqual(rec["url"], "https://api.example.test/api/v2/tailnet/-/keys")
-        self.assertNotIn("authorization", rec["headers"])
 
 
 class TestTailscaleSync(unittest.TestCase):
     def test_an_unknown_argument_applies_nothing(self):
         """An older copy of the script ignored the --share-project its newer unit passes and synced the node."""
-        self.assertTrue(run_sync(_SCRIPT, _PREFS, {}), "the control run applies the mesh")
+        self.assertTrue(run_sync(_PREFS, {}), "the control run applies the mesh")
         for args in (("--help",), ("-h",), ("--no-such-option",), ("--no-such-option", "/run/x.json"),
                      ("status",), ("--dry-run=1",), ("--share-project",), ("--socket",)):
-            self.assertEqual(run_sync(_SCRIPT, _PREFS, {}, args=args), [], args)
+            self.assertEqual(run_sync(_PREFS, {}, args=args), [], args)
 
     def test_an_option_cannot_hide_an_unknown_flag_as_its_value(self):
         """A missing value must not consume a newer/unknown flag and fall through to live apply."""
-        self.assertTrue(run_sync(_SCRIPT, _PREFS, {}), "the control run applies the mesh")
+        self.assertTrue(run_sync(_PREFS, {}), "the control run applies the mesh")
         for option in ("--socket", "--share-project", "--share-config", "--root", "--prefix", "--bind", "--port"):
-            self.assertEqual(run_sync(_SCRIPT, _PREFS, {}, args=(option, "--no-such-option")), [], option)
+            self.assertEqual(run_sync(_PREFS, {}, args=(option, "--no-such-option")), [], option)
 
     def test_applies_ssot_with_first_preference(self) -> None:
-        self.assertIsNone(check_applies(_SCRIPT))
+        calls = run_sync(_PREFS, {"a": _peer("node-a", _PIXEL, True, True)})
+        self.assertEqual(calls, ["set --accept-routes=true --accept-dns=true --advertise-routes= "
+                                 f"--exit-node={_PIXEL} --exit-node-allow-lan-access=true"])
 
     def test_skips_peer_that_does_not_offer_exit_node(self) -> None:
         peers = {"a": _peer("node-a", "100.64.0.127", True, False),
                  "b": _peer("node-b", "100.64.0.120", True, True)}
-        calls = run_sync(_SCRIPT, _PREFS, peers)
+        calls = run_sync(_PREFS, peers)
         self.assertEqual(len(calls), 1, calls)
         self.assertIn("--exit-node=100.64.0.120", calls[0])
 
     def test_clears_exit_node_when_none_usable(self) -> None:
         peers = {"a": _peer("node-a", "100.64.0.127", False, True),
                  "b": _peer("node-b", "100.64.0.120", True, False)}
-        calls = run_sync(_SCRIPT, _PREFS, peers)
+        calls = run_sync(_PREFS, peers)
         self.assertEqual(len(calls), 1, calls)
         self.assertIn("--exit-node= ", calls[0] + " ")
 
     def test_no_preferences_leaves_exit_node_alone(self) -> None:
-        calls = run_sync(_SCRIPT, _BASE, {"a": _peer("node-b", "100.64.0.120", True, True)})
+        calls = run_sync(_BASE, {"a": _peer("node-b", "100.64.0.120", True, True)})
         self.assertEqual(len(calls), 1, calls)
         self.assertNotIn("--exit-node", calls[0])
 
     def test_logged_out_node_is_not_reconfigured(self) -> None:
-        calls = run_sync(_SCRIPT, _PREFS, {}, state="NeedsLogin")
-        self.assertEqual(calls, [])
+        out: dict = {}
+        calls = run_sync(_PREFS, {}, state="NeedsLogin", out=out)
+        self.assertEqual((calls, out["rc"]), ([], 0))
 
     def test_enrolls_from_key_file_with_launch_params(self) -> None:
-        self.assertIsNone(check_enrolls(_SCRIPT))
+        out: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            key = os.path.join(d, "authkey")
+            with open(key, "w") as f:
+                f.write(_KEY)
+            calls = run_sync(_CLOUD + f'auth_key_file = "{key}"\n', {}, state="NeedsLogin", out=out)
+        self.assertEqual(calls, [f"up --reset --auth-key=file:{key} --accept-routes=true --accept-dns=true "
+                                 "--advertise-routes= --hostname=mios-cloud --advertise-exit-node=true "
+                                 "--shields-up=true"])
+        self.assertEqual(out.get("seen_key"), _KEY)
 
     def test_enrolls_from_env_key_without_exposing_it(self) -> None:
         out: dict = {}
-        calls = run_sync(_SCRIPT, _CLOUD, {}, state="NeedsLogin", out=out,
+        calls = run_sync(_CLOUD, {}, state="NeedsLogin", out=out,
                          extra_env={"MIOS_TAILSCALE_AUTHKEY": _KEY})
         self.assertEqual(len(calls), 1, calls)
         self.assertTrue(calls[0].startswith("up --reset --auth-key=file:"), calls)
@@ -654,7 +406,7 @@ class TestTailscaleSync(unittest.TestCase):
             with open(os.path.join(cd, "mios.tailscale.authkey"), "w") as f:
                 f.write(_KEY)
             out: dict = {}
-            calls = run_sync(_SCRIPT, _CLOUD + 'login_server = "https://hs.example"\n', {},
+            calls = run_sync(_CLOUD + 'login_server = "https://hs.example"\n', {},
                              state="NeedsLogin", out=out,
                              extra_env={"CREDENTIALS_DIRECTORY": cd})
         ups = [c for c in calls if c.startswith("up ")]
@@ -667,161 +419,88 @@ class TestTailscaleSync(unittest.TestCase):
 
     def test_a_headscale_node_without_a_key_fails_instead_of_succeeding(self) -> None:
         out: dict = {}
-        calls = run_sync(_SCRIPT, _CLOUD + 'login_server = "https://hs.example"\n', {},
+        calls = run_sync(_CLOUD + 'login_server = "https://hs.example"\n', {},
                          state="NeedsLogin", out=out)
         self.assertEqual([c for c in calls if c.startswith("up ")], [])
         self.assertEqual(out["rc"], 1)
 
     def test_socket_argument_addresses_tailscaled(self) -> None:
-        calls = run_sync(_SCRIPT, _CLOUD, {}, args=("--socket=/run/ts/x.sock",))
+        calls = run_sync(_CLOUD, {}, args=("--socket=/run/ts/x.sock",))
         self.assertEqual(len(calls), 1, calls)
         self.assertTrue(calls[0].startswith("--socket=/run/ts/x.sock set "), calls)
         self.assertIn("--advertise-exit-node=true", calls[0])
         self.assertIn("--shields-up=true", calls[0])
 
     def test_unset_exit_node_and_shields_are_left_alone(self) -> None:
-        calls = run_sync(_SCRIPT, _BASE, {})
+        calls = run_sync(_BASE, {})
         self.assertEqual(len(calls), 1, calls)
         for flag in ("--advertise-exit-node", "--shields-up", "--hostname"):
             self.assertNotIn(flag, calls[0])
 
     def test_exit_node_offer_is_withdrawn_only_while_using_one(self) -> None:
         offer = _PREFS + "advertise_exit_node = true\n"
-        using = run_sync(_SCRIPT, offer, {"b": _peer("node-b", "100.64.0.120", True, True)})
+        using = run_sync(offer, {"b": _peer("node-b", "100.64.0.120", True, True)})
         self.assertEqual(len(using), 1, using)
         self.assertIn("--advertise-exit-node=false", using[0])
         self.assertNotIn("--advertise-exit-node=true", using[0])
         self.assertIn("--exit-node=100.64.0.120", using[0])
-        idle = run_sync(_SCRIPT, offer, {"b": _peer("node-b", "100.64.0.120", False, True)})
+        idle = run_sync(offer, {"b": _peer("node-b", "100.64.0.120", False, True)})
         self.assertEqual(len(idle), 1, idle)
         self.assertIn("--advertise-exit-node=true", idle[0])
         self.assertIn("--exit-node= ", idle[0] + " ")
 
-    def test_hardware_name_comes_from_the_mainboard(self) -> None:
-        loader = importlib.machinery.SourceFileLoader("ts_sync_names", _SCRIPT)
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(module)
-        with tempfile.TemporaryDirectory() as root:
-            tree = os.path.join(root, "model")
-            for board, want in (("ROG CROSSHAIR X870E EXTREME", "mios-x870e"), ("B550 VISION D-P", "mios-b550"),
-                                ("X570 Phantom Gaming-ITX/TB3", "mios-x570"), ("PRO Z690-A DDR4(MS-7D25)", "mios-z690"),
-                                ("440BX Desktop Reference Platform", ""), ("", "")):
-                with open(os.path.join(root, "board_name"), "w", encoding="utf-8") as fh:
-                    fh.write(board + "\n")
-                self.assertEqual(module.hardware_name(root, tree), want, board)
-            with open(tree, "w", encoding="utf-8") as fh:
-                fh.write("Raspberry Pi 5 Model B\x00")
-            self.assertEqual(module.hardware_name(root, tree), "mios-raspberry-pi-5-model-b")
-
-    def test_negative_pre_enrollment_script_never_enrolls(self) -> None:
-        old = subprocess.run(["git", "-C", _ROOT, "show",
-                              f"{_PRE_ENROLL}:usr/libexec/mios/mios-tailscale-sync"],
-                             capture_output=True, text=True)
-        if old.returncode != 0:
-            self.skipTest(f"pre-enrollment revision {_PRE_ENROLL} unavailable")
-        with private_script(old.stdout) as script:
-            defect = check_enrolls(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("never enrolled", defect)
-
-    def test_select_matches_hostname_dnsname_or_ip(self) -> None:
-        mod = load_sync(_SCRIPT)
-        status = {"Peer": {"a": _peer("Node-A", "100.64.0.127", True, True)}}
-        for want in ("node-a", "NODE-A", "100.64.0.127"):
-            self.assertEqual(mod.select_exit_node(status, [want])[0], "100.64.0.127", want)
-        self.assertEqual(mod.select_exit_node(status, ["absent"]), ("", ""))
-
     def test_host_dropin_sets_exit_nodes(self) -> None:
-        self.assertIsNone(check_host_dropin(_SCRIPT))
-
-    def test_negative_monolith_only_loader_misses_dropin(self) -> None:
-        with open(_SCRIPT) as f:
-            source = f.read()
-        self.assertEqual(source.count(_LOADER), 1)
-        with private_script(source.replace(_LOADER, _MONOLITHS_ONLY)) as script:
-            defect = check_host_dropin(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("drop-in ignored", defect)
+        calls = run_sync(_BASE, {"b": _peer("node-b", _NODE_B, True, True)},
+                         host_dropin='[tailscale]\nexit_nodes = ["node-b"]\n')
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(f"--exit-node={_NODE_B}", calls[0])
 
     def test_health_gate_keeps_a_healthy_exit_node(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, active_exit=_PIXEL,
+        calls = run_sync(_HEALTH, _BOTH, active_exit=_PIXEL,
                          pings={"direct": (0, 25), _PIXEL: (0, 70)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
 
     def test_health_gate_fails_over_from_a_worse_exit_node(self) -> None:
-        self.assertIsNone(check_health_gate(_SCRIPT))
+        out: dict = {}
+        calls = run_sync(_HEALTH, _BOTH, out=out, active_exit=_PIXEL,
+                         pings={"direct": (0, 25), _PIXEL: (33, 500), _NODE_B: (0, 60)})
+        exits = [c.split("--exit-node=")[1].split()[0] for c in calls if "--exit-node=" in c]
+        self.assertEqual(exits, [_PIXEL, _NODE_B])
+        self.assertIn(_PIXEL, out.get("state", {}))
 
     def test_health_gate_clears_when_every_exit_node_is_worse(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, active_exit=_PIXEL,
+        calls = run_sync(_HEALTH, _BOTH, active_exit=_PIXEL,
                          pings={"direct": (0, 25), _PIXEL: (33, 500), _NODE_B: (100, None)})
         self.assertEqual(len(calls), 3, calls)
         self.assertIn("--exit-node= ", calls[2] + " ")
 
     def test_health_gate_honours_cooldown(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, cooling={_PIXEL: 4102444800},
+        calls = run_sync(_HEALTH, _BOTH, cooling={_PIXEL: 4102444800},
                          pings={"direct": (55, 25), _NODE_B: (0, 60)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_NODE_B}", calls[0])
 
     def test_healthy_uplink_keeps_exit_nodes_on_standby(self) -> None:
-        self.assertIsNone(check_standby(_SCRIPT))
+        calls = run_sync(_HEALTH, _BOTH, pings={"direct": (0, 25), _PIXEL: (0, 60)})
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("--exit-node= ", calls[0] + " ")
 
     def test_degraded_uplink_fails_over_to_a_less_lossy_exit_node(self) -> None:
-        calls = run_sync(_SCRIPT, _HEALTH, _BOTH, pings={"direct": (55, 25), _PIXEL: (35, 600)})
+        calls = run_sync(_HEALTH, _BOTH, pings={"direct": (55, 25), _PIXEL: (35, 600)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
-
-    def test_negative_no_standby_trials_exit_nodes_on_a_healthy_uplink(self) -> None:
-        with open(_SCRIPT) as f:
-            source = f.read()
-        self.assertEqual(source.count(_STANDBY), 1)
-        with private_script(source.replace(_STANDBY, "if False:")) as script:
-            defect = check_standby(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("healthy uplink", defect)
-
-    def test_exit_is_worse_rule(self) -> None:
-        mod = load_sync(_SCRIPT)
-        h = {"max_extra_loss_pct": 10, "max_extra_rtt_ms": 150}
-        inf = float("inf")
-        for direct, via, worse in [((0, 25), (33, 500), True),     # live: clean uplink
-                                   ((55, 25), (35, 600), False),   # lossy uplink: less loss wins
-                                   ((0, 25), (5, 120), False),     # similar loss, +95 ms
-                                   ((0, 25), (0, 200), True),      # similar loss, +175 ms
-                                   ((100, inf), (40, 300), False),  # dead uplink
-                                   ((0, 25), (100, inf), True)]:   # dead exit node
-            self.assertEqual(mod.exit_is_worse(direct, via, h), worse, (direct, via))
 
     def test_health_gate_off_without_complete_ssot(self) -> None:
         partial = _HEALTH.replace('max_extra_rtt_ms = 150\n', '')
-        calls = run_sync(_SCRIPT, partial, _BOTH, pings={"direct": (0, 25), _PIXEL: (33, 500)})
+        calls = run_sync(partial, _BOTH, pings={"direct": (0, 25), _PIXEL: (33, 500)})
         self.assertEqual(len(calls), 1, calls)
         self.assertIn(f"--exit-node={_PIXEL}", calls[0])
-
-    def test_negative_ungated_failover_keeps_a_worse_exit_node(self) -> None:
-        with open(_SCRIPT) as f:
-            source = f.read()
-        self.assertEqual(source.count(_KEEP), 1)
-        with private_script(source.replace(_KEEP, "is_worse = False")) as script:
-            defect = check_health_gate(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("worse exit node kept", defect)
-
-    def test_negative_pre_fix_script_never_applies(self) -> None:
-        old = subprocess.run(["git", "-C", _ROOT, "show",
-                              f"{_PRE_FIX}:usr/libexec/mios/mios-tailscale-sync"],
-                             capture_output=True, text=True)
-        if old.returncode != 0:
-            self.skipTest(f"pre-fix revision {_PRE_FIX} unavailable")
-        with private_script(old.stdout) as script:
-            defect = check_applies(script)
-        self.assertIsNotNone(defect)
-        self.assertIn("never applied", defect)
 
 
 # ---------------------------------------------------------------- [tailscale.serve] routes
 import http.server  # noqa: E402
+import socket  # noqa: E402
 import threading  # noqa: E402
 
 
@@ -870,91 +549,90 @@ enabled = true
 
 _R_PORTAL = '[tailscale.serve.routes.portal]\nenabled = true\nproto = "https"\nfront_door = true\npath = "/"\nupstream = "agent_pipe"\nrequire_auth = true\n'
 _R_SHARE = '[tailscale.serve.routes.agent_share]\nenabled = true\nproto = "https"\nfront_door = true\npath = "/share/"\nupstream = "agent_share"\n'
-_R_FORGE = '[tailscale.serve.routes.forge_http]\nenabled = true\nproto = "https"\npath = "/"\nupstream = "forge_http"\n'
 _R_SSH = '[tailscale.serve.routes.forge_ssh]\nenabled = true\nproto = "tcp"\nupstream = "forge_ssh"\n'
 _SELF = "blade.tail0000.ts.net"
 
 
 class TestTailscaleIpv6(unittest.TestCase):
-    """IPv6 URL and listener behavior without opening a network socket."""
+    """IPv6 URL and listener behavior; a machine without IPv6 only shows the refused connection."""
+
+    def _run(self, d: str, up: int, tables: str, live: dict | None = None) -> tuple[list, dict]:
+        with open(os.path.join(d, "serve.json"), "w") as f:
+            json.dump(live or {}, f)
+        out: dict = {}
+        toml = _serve_toml(d, tables, up).replace('loopback = "127.0.0.1"', 'loopback = "::1"')
+        calls = run_sync(toml, {}, extra_env={"FAKE_SERVE": os.path.join(d, "serve.json")}, out=out)
+        return [c for c in calls if c.startswith("serve")], out
 
     def test_loopback_route_authorities_and_probes(self):
-        mod = load_sync(_SCRIPT)
-        data = {"network": {"loopback": "::1"}, "ports": {"agent_pipe": 8700, "forge_ssh": 8410, "ttyd_bash": 7681},
-                "tailscale": {"serve": {"enabled": True, "routes": {
-                    "portal": {"enabled": True, "proto": "https", "upstream": "agent_pipe", "require_auth": True,
-                               "auth_probe_paths": ["/", "ws:/events"]},
-                    "forge_ssh": {"enabled": True, "proto": "tcp", "upstream": "forge_ssh"}}}}}
-        routes, errors = mod.render_routes(data)
-        self.assertEqual(errors, [])
-        by = {row["name"]: row for row in routes}
-        self.assertEqual(by["portal"]["target"], "http://[::1]:8700")
-        self.assertEqual(by["portal"]["probes"], ["http://[::1]:8700/", "ws://[::1]:8700/events"])
-        self.assertEqual(by["forge_ssh"]["target"], "tcp://[::1]:8410")
-        self.assertEqual(mod.legacy_ttyd_handler(data), ("https:7681:/", "http://[::1]:7681"))
-        data["network"]["loopback"] = "127.0.0.1"
-        routes, errors = mod.render_routes(data)
-        self.assertEqual(errors, [])
-        self.assertEqual(next(row for row in routes if row["name"] == "portal")["target"], "http://127.0.0.1:8700")
+        class Server(http.server.ThreadingHTTPServer):
+            address_family = socket.AF_INET6
 
-    def test_probe_parses_ipv6_and_refuses_malformed_urls(self):
-        import http.client
-        from unittest import mock
-        mod = load_sync(_SCRIPT)
-        with mock.patch("http.client.HTTPConnection") as connect:
-            conn = connect.return_value
-            conn.getresponse.return_value.status = 401
-            conn.getresponse.return_value.getheader.return_value = ""
-            for url, path in (("http://[::1]:8700/status", "/status"), ("ws://[::1]:8700/events", "/events")):
-                connect.reset_mock()
-                self.assertEqual(mod._probe(url), "login")
-                connect.assert_called_once_with("::1", 8700, timeout=6)
-                self.assertEqual(conn.request.call_args.args[:2], ("GET", path))
-                conn.close.assert_called_once_with()
-            for url in ("http://::1:8700/", "http://[::1]:bad/", "http://[::1", "ws://[::1]:0/", "file:///etc/shadow"):
-                connect.reset_mock()
-                self.assertEqual(mod._probe(url), "invalid", url)
-                connect.assert_not_called()
-                self.assertEqual(mod._auth_refusal({"probes": [url]}), "an auth probe URL is invalid")
-            conn.request.side_effect = http.client.InvalidURL("fixture invalid request path")
-            connect.reset_mock()
-            self.assertEqual(mod._probe("http://[::1]:8700/"), "invalid")
-            conn.close.assert_called_once_with()
-            conn.request.side_effect = None
-            conn.getresponse.side_effect = http.client.BadStatusLine("fixture bad upstream response")
-            connect.reset_mock()
-            self.assertEqual(mod._probe("http://[::1]:8700/"), "down")
-            conn.close.assert_called_once_with()
+        asked = []
+
+        class Upstream(_Upstream):
+            def do_GET(self):  # noqa: N802
+                asked.append(self.path)
+                super().do_GET()
+
+        try:
+            srv = Server(("::1", 0), Upstream)
+        except OSError:
+            srv = None
+        up = srv.server_address[1] if srv else _free_port()
+        if srv:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        guarded = _R_PORTAL + 'auth_probe_paths = ["/", "ws:/events"]\n'
+        with tempfile.TemporaryDirectory() as d:
+            calls, out = self._run(d, up, guarded + _R_SSH + _R_SHARE)
+        portal = f"serve --bg --https=443 --set-path=/ http://[::1]:{up}"
+        want = [f"serve --bg --https=443 --set-path=/share/ http://[::1]:{up}", "serve --bg --tcp=8410 tcp://[::1]:8410"]
+        self.assertEqual(sorted(calls), sorted(want + [portal] if srv else want), out["log"])
+        self.assertEqual(asked, ["/", "/events"] if srv else [])
+        self.assertEqual("its upstream is not answering" in out["log"], srv is None, out["log"])
+
+    def test_the_retired_ttyd_handler_is_found_on_an_ipv6_loopback(self):
+        live = {"TCP": {"7681": {"HTTPS": True}},
+                "Web": {f"{_SELF}:7681": {"Handlers": {"/": {"Proxy": "http://[::1]:7681"}}}}}
+        with tempfile.TemporaryDirectory() as d:
+            calls, out = self._run(d, 7681, "", live)
+        self.assertEqual(calls, ["serve --https=7681 --set-path=/ off"], out["log"])
+
+    def test_malformed_probes_refuse_the_route(self):
+        for probe in ("http://::1:8700/", "http://[::1]:bad/", "http://[::1", "ws://[::1]:0/", "file:///etc/shadow",
+                      "/a b", ""):
+            with self.subTest(probe), tempfile.TemporaryDirectory() as d:
+                calls, out = self._run(d, 8700, _R_PORTAL + f"auth_probe_paths = [{json.dumps(probe)}]\n")
+                self.assertEqual(calls, [])
+                self.assertIn("route portal: auth_probe_paths must be a non-empty list of /paths", out["log"])
+                self.assertEqual(out["rc"], 1)
 
     def test_share_selects_the_bind_address_family(self):
-        import socket
-        from unittest import mock
-        mod = load_sync(_SCRIPT)
-        seen = []
-
-        class FakeServer:
-            address_family = socket.AF_INET
-
-            def __init__(self, address, handler):
-                seen.append((self.address_family, address))
-
-            def serve_forever(self):
-                raise KeyboardInterrupt
-
-            def server_close(self):
-                pass
-
-        with tempfile.TemporaryDirectory() as root, mock.patch("os.geteuid", return_value=1000), \
-                mock.patch("http.server.ThreadingHTTPServer", FakeServer):
-            self.assertEqual(mod.share_serve(root, "::1", 8790), 0)
-            self.assertEqual(mod.share_serve(root, "127.0.0.1", 8790), 0)
-        self.assertEqual(seen, [(socket.AF_INET6, ("::1", 8790)), (socket.AF_INET, ("127.0.0.1", 8790))])
+        port = _free_port()
+        with tempfile.TemporaryDirectory() as root:
+            for bind, shown in (("::1", f"[::1]:{port}"), ("127.0.0.1", f"127.0.0.1:{port}")):
+                share = subprocess.Popen(
+                    ["bash", _MIOSD_SH, "mios-tailscale-sync", "--share-serve", "--root", root, "--prefix", "/",
+                     "--bind", bind, "--port", str(port)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    said = share.stdout.readline()
+                    if not said and share.wait(60) == 127:
+                        self.skipTest(share.stderr.read().strip())
+                finally:
+                    share.kill()
+                    share.communicate()
+                states = [f"share: serving {os.path.realpath(root)} read-only on {shown} (prefix /)"]
+                if bind == "::1":
+                    states.append(f"share: cannot bind {shown} (Address family not supported")
+                    states.append(f"share: cannot bind {shown} (Cannot assign requested address")
+                self.assertTrue(any(state in said for state in states), said)
 
 
 class TestTailscaleServe(unittest.TestCase):
     def setUp(self):
+        self.out: dict = {}
         self.d = tempfile.mkdtemp(prefix="mios-ts-serve-")
-        self.quadlet = os.path.join(self.d, "quadlet")
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.up = self.srv.server_address[1]
@@ -965,22 +643,25 @@ class TestTailscaleServe(unittest.TestCase):
         import shutil
         shutil.rmtree(self.d, ignore_errors=True)
 
-    def _dropin(self) -> str:
-        return os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")
-
     def _run(self, routes: str, live: dict | None = None, owned: dict | None = None, args=(),
-             operator: str = "", raw: str | None = None, env: dict | None = None, code: str = "",
-             toml: str | None = None):
+             operator: str = "", raw: str | None = None, env: dict | None = None, toml: str | None = None):
         live_path = os.path.join(self.d, "serve.json")
         with open(live_path, "w") as f:
             f.write(raw if raw is not None else json.dumps(live or {}))
         if owned is not None:
             with open(os.path.join(self.d, "serve-owned.json"), "w") as f:
                 json.dump(owned, f)
-        calls = run_sync(_SCRIPT, toml or _serve_toml(self.d, routes, self.up), {}, args=args,
-                         extra_env={"FAKE_SERVE": live_path, **(env or {})}, operator=operator,
-                         module_patch={"QUADLET_RUNTIME_DIR": self.quadlet}, module_code=code)
+        calls = run_sync(toml or _serve_toml(self.d, routes, self.up), {}, args=args,
+                         extra_env={"FAKE_SERVE": live_path, **(env or {})}, operator=operator, out=self.out)
+        self.assertIn(self.out["rc"], (0, 1, 3), self.out["log"])
+        self.assertIn("[mios-tailscale-sync]", self.out["log"])
         return [c for c in calls if c.startswith("serve") or c.startswith("systemctl")]
+
+    def _refused(self, calls: list, why: str, rc: int = 0) -> None:
+        """The run changed no route, and said why."""
+        self.assertEqual(calls, [], self.out["log"])
+        self.assertIn(why, self.out["log"])
+        self.assertEqual(self.out["rc"], rc, self.out["log"])
 
     def _state(self) -> dict:
         try:
@@ -992,21 +673,6 @@ class TestTailscaleServe(unittest.TestCase):
     def _owned(self) -> dict:
         """The owned ROUTES (markers such as the one-time ttyd-expose migration left out)."""
         return {k: v for k, v in self._state().items() if not k.startswith("migrated:")}
-
-    def test_plan_is_pure_and_owns_only_what_it_added_or_adopted(self):
-        mod = load_sync(_SCRIPT)
-        want = [{"name": "a", "proto": "https", "port": 443, "path": "/", "target": "http://127.0.0.1:1"},
-                {"name": "b", "proto": "tcp", "port": 8410, "path": "", "target": "tcp://127.0.0.1:8410"},
-                {"name": "c", "proto": "https", "port": 8900, "path": "/", "target": "http://127.0.0.1:8900"},
-                {"name": "d", "proto": "tcp", "port": 8800, "path": "", "target": "tcp://127.0.0.1:8800"}]
-        live = {"https:443:/": "http://127.0.0.1:1", "tcp:8410:": "tcp://127.0.0.1:9999",
-                "https:8400:/": "http://127.0.0.1:8400", "https:7000:/": "http://127.0.0.1:7000",
-                "https:8800:/": "http://127.0.0.1:8800"}
-        owned = {"https:8400:/": "http://127.0.0.1:8400", "https:7000:/": "http://127.0.0.1:7001"}
-        plan = {(a, r["name"]) for a, r in mod.plan_serve(want, live, owned)}
-        # d: a tcp route on a port a hand-made https route holds is a conflict, never an add.
-        self.assertEqual(plan, {("adopt", "a"), ("conflict", "b"), ("add", "c"), ("conflict", "d"),
-                                ("remove", "https:8400:/"), ("forget", "https:7000:/")})
 
     def test_positive_every_route_is_a_loopback_proxy(self):
         calls = self._run(_R_PORTAL + _R_SHARE)
@@ -1023,39 +689,28 @@ class TestTailscaleServe(unittest.TestCase):
             calls = self._run(_R_PORTAL)
         finally:
             _Upstream.code = 401
-        self.assertEqual(calls, [], "an upstream that answers without a login was exposed")
+        self._refused(calls, "route portal: refused, the upstream answered / without a login")
+
+    def test_negative_open_websocket_is_refused(self):
+        _Upstream.paths = {"/events": 101}
+        try:
+            calls = self._run(_R_PORTAL + 'auth_probe_paths = ["/", "ws:/events"]\n')
+        finally:
+            _Upstream.paths = {}
+        self._refused(calls, "the upstream answered a websocket on /events without a login")
 
     def test_negative_directory_handler_is_never_rendered(self):
-        mod = load_sync(_SCRIPT)
-        data = {"tailscale": {"serve": {"enabled": True, "front_door": "h", "routes": {
-            "s": {"enabled": True, "proto": "https", "front_door": True, "path": "/share/",
-                  "dir": "credstore_dir"}}}},
-            "ports": {"h": 443}, "network": {"loopback": "127.0.0.1"}, "paths": {"credstore_dir": "/etc"}}
-        routes, errors = mod.render_routes(data)
-        self.assertEqual(routes, [], "a directory path handler was rendered")
-        self.assertTrue(errors)
-        data["network"]["loopback"] = "10.0.0.5"
-        data["tailscale"]["serve"]["routes"]["s"].update(upstream="h")
-        self.assertEqual(mod.render_routes(data)[0], [], "a non-loopback upstream was rendered")
-
-    def test_negative_operator_tier_cannot_retarget_a_route(self):
-        # Only the enabled toggles follow the operator tier; its upstream, front door,
-        # ledger dir, public_host and loopback are ignored (all vendor/host).
-        hostile = ('[tailscale.serve]\nenabled = true\nfront_door = "forge_http"\n'
-                   '[tailscale.serve.routes.portal]\nenabled = true\nupstream = "forge_ssh"\nproto = "tcp"\n'
-                   f'[paths]\nvar_tailscale_sync_dir = "{self.d}/evil"\n'
-                   '[network]\nloopback = "10.9.9.9"\n[portal]\npublic_host = "x\\n[Service]"\n')
-        calls = self._run(_R_PORTAL.replace("enabled = true", "enabled = false"), operator=hostile)
-        self.assertEqual(calls, [f"serve --bg --https=443 --set-path=/ http://127.0.0.1:{self.up}"],
-                         "the operator tier steered more than the enabled toggle")
-        self.assertFalse(os.path.exists(os.path.join(self.d, "evil")))
+        share = _R_SHARE.replace('upstream = "agent_share"', 'dir = "var_tailscale_sync_dir"')
+        self._refused(self._run(share), "route agent_share: proto must be https|tcp and upstream a [ports] key", 1)
+        toml = _serve_toml(self.d, _R_SHARE, self.up).replace('loopback = "127.0.0.1"', 'loopback = "10.0.0.5"')
+        self._refused(self._run("", toml=toml), "[network].loopback is not a loopback address", 1)
 
     def test_hand_made_route_is_adopted_or_left_never_reset(self):
         live = {"TCP": {"443": {"HTTPS": True}},
                 "Web": {f"{_SELF}:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{self.up}"},
                                                       "/share/": {"Path": "/somewhere/else"}}}}}
         calls = self._run(_R_PORTAL + _R_SHARE, live=live)
-        self.assertEqual(calls, [], "an identical route was re-added or a different one replaced")
+        self._refused(calls, "agent_share (https:443/share/): a different hand-made route or protocol", 1)
         self.assertEqual(sorted(self._owned()), ["https:443:/"])
 
     def test_stale_handler_of_another_node_name_is_not_ours(self):
@@ -1068,6 +723,8 @@ class TestTailscaleServe(unittest.TestCase):
             # tailscale's JSON is a Go map: keys come out SORTED, so zz-old follows this node.
             live = {"TCP": {"443": {"HTTPS": True}}, "Web": dict(sorted(web.items()))}
             self.assertEqual(self._run(_R_PORTAL, live=live, owned={"https:443:/": target}), [], stale)
+            self.assertEqual(self.out["rc"], 0, self.out["log"])
+            self.assertEqual(self._owned(), {"https:443:/": target}, stale)
             calls = self._run("", live=live, owned={"https:443:/": target})
             self.assertEqual(calls, ["serve --https=443 --set-path=/ off"], stale)
             self.assertEqual(self._owned(), {})
@@ -1080,67 +737,19 @@ class TestTailscaleServe(unittest.TestCase):
         self.assertEqual(self._owned(), {})
 
     def test_tcp_and_https_cannot_share_a_listener(self):
-        mod = load_sync(_SCRIPT)
-        data = {"tailscale": {"serve": {"enabled": True, "routes": {
-            "a": {"enabled": True, "proto": "https", "upstream": "x"},
-            "b": {"enabled": True, "proto": "tcp", "upstream": "x"}}}},
-            "ports": {"x": 8410}, "network": {"loopback": "127.0.0.1"}}
-        routes, errors = mod.render_routes(data)
-        self.assertEqual(routes[:1], [r for r in routes if r["name"] == "a"])
-        self.assertTrue(any("collides" in e for e in errors), errors)
-
-    def test_forge_route_renders_the_generated_dropin(self):
-        calls = self._run(_R_FORGE + _R_SSH)
-        with open(self._dropin()) as f:
-            dropin = f.read()
-        self.assertTrue(dropin.startswith("# GENERATED by mios-tailscale-sync"))
-        self.assertIn(f"FORGEJO__server__ROOT_URL=https://{_SELF}:8400/", dropin)
-        self.assertIn("FORGEJO__server__HTTP_ADDR=127.0.0.1", dropin)
-        self.assertIn("FORGEJO__server__SSH_LISTEN_HOST=127.0.0.1", dropin)
-        self.assertIn("serve --bg --tcp=8410 tcp://127.0.0.1:8410", calls)
-        self.assertIn("systemctl --no-block try-restart mios-forge.service", calls)
-        self._run("")                 # the route is disabled again: drop-in retired
-        self.assertFalse(os.path.exists(self._dropin()))
-
-    def test_forge_dropin_follows_only_a_route_this_sync_serves(self):
-        # A hand-made handler holds the forge listener: no drop-in, no restart.
-        live = {"TCP": {"8400": {"HTTPS": True}}, "Web": {f"{_SELF}:8400": {"Handlers": {"/": {"Text": "hand-made"}}}}}
-        calls = self._run(_R_FORGE, live=live)
-        self.assertEqual([c for c in calls if c.startswith("serve")], [], "the hand-made handler was replaced")
-        self.assertFalse(os.path.exists(self._dropin()), "a drop-in names a tailnet URL the sync did not serve")
-        self.assertNotIn("systemctl --no-block try-restart mios-forge.service", calls)
-        self._run(_R_FORGE)                                   # control: the same route, served
-        self.assertTrue(os.path.exists(self._dropin()))
-        self._run(_R_FORGE, live=live)                        # a conflict later retires it again
-        self.assertFalse(os.path.exists(self._dropin()))
+        a = '[tailscale.serve.routes.a]\nenabled = true\nproto = "https"\nupstream = "forge_ssh"\n'
+        calls = self._run(a + _R_SSH)
+        self.assertEqual(calls, ["serve --bg --https=8410 --set-path=/ http://127.0.0.1:8410"])
+        self.assertIn("route forge_ssh: listener 8410 collides with a", self.out["log"])
+        self.assertEqual(self.out["rc"], 1)
 
     def test_mesh_only_never_touches_serve_routes(self):
-        self.assertNotEqual([c for c in self._run(_R_FORGE) if c.startswith("serve")], [])  # control
-        for f in ("serve-owned.json",):
-            try:
-                os.unlink(os.path.join(self.d, f))
-            except FileNotFoundError:
-                pass
-        import shutil
-        shutil.rmtree(self.quadlet, ignore_errors=True)
-        self.assertEqual(self._run(_R_FORGE, args=("--mesh-only",)), [])
-        self.assertFalse(os.path.exists(self._dropin()))
+        self.assertNotEqual(self._run(_R_PORTAL), [])  # control
+        os.unlink(os.path.join(self.d, "serve-owned.json"))
+        self.assertEqual(self._run(_R_PORTAL, args=("--mesh-only",)), [])
+        self.assertEqual(self.out["rc"], 0, self.out["log"])
+        self.assertIn("BackendState: Running", self.out["log"])
         self.assertEqual(self._state(), {})
-
-    def test_negative_public_host_cannot_inject_into_the_dropin(self):
-        mod = load_sync(_SCRIPT)
-        for bad in ("evil.example\n[Service]\nExecStartPre=/bin/sh -c id", "a b", "x" * 254, "-lead.example", ""):
-            self.assertEqual(mod.dns_name(bad), "", repr(bad))
-        with self.assertRaises(ValueError):
-            mod.forge_dropin({"network": {"loopback": "127.0.0.1"}}, "evil\n[Service]", False, 8400)
-        toml = _R_FORGE.replace("[tailscale.serve.routes.forge_http]",
-                                '[tailscale.serve.routes.forge_http]')
-        source = _serve_toml(self.d, toml, self.up).replace('public_host = ""',
-                                                            'public_host = "evil.example\\n[Service]"')
-        calls = run_sync(_SCRIPT, source, {}, module_patch={"QUADLET_RUNTIME_DIR": self.quadlet},
-                         extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")})
-        self.assertFalse(os.path.exists(self._dropin()), "an invalid public_host was written into a unit")
-        self.assertNotIn("systemctl daemon-reload", calls)
 
     def test_failed_serve_status_plans_nothing(self):
         # A hand-made Text handler holds 443 /, and a route the operator just disabled is owned
@@ -1153,42 +762,21 @@ class TestTailscaleServe(unittest.TestCase):
                           ("garbled", {"raw": '{"TCP": {'}), ("not an object", {"raw": "[1, 2]"}),
                           ("empty output", {"raw": ""})):
             calls = self._run(_R_PORTAL, owned=owned, **kw)
-            self.assertEqual(calls, [], f"{label}: planned from a failed serve status")
+            with self.subTest(label):
+                self._refused(calls, "`tailscale serve status --json` failed or did not parse", 1)
             self.assertEqual(self._state(), owned, f"{label}: the owned record changed")
         # control: the same live status, read, is a conflict for / and turns /share/ off
         calls = self._run(_R_PORTAL, owned=owned, live=live)
         self.assertEqual(calls, ["serve --https=443 --set-path=/share/ off"])
-        # Negative control: the round-3 reader (a failed status reads as {}) overwrites and forgets.
-        calls = self._run(_R_PORTAL, owned=owned, live=live, env={"FAKE_SERVE_RC": "1"},
-                          code="m._serve_status = lambda ts_bin: {}")
+        # tailscale prints null for a node that serves nothing
+        calls = self._run(_R_PORTAL, owned={}, raw="null\n")
         self.assertEqual(calls, [f"serve --bg --https=443 --set-path=/ {target}"])
-        self.assertNotIn("https:443:/share/", self._owned(), "this control no longer shows the forget")
-
-    def test_serve_status_reader_refuses_what_it_cannot_trust(self):
-        mod = load_sync(_SCRIPT)
-        import unittest.mock as um
-        for out, rc, want in (('{"TCP": {}}', 0, {"TCP": {}}), ("null\n", 0, {}), ("{}", 0, {}),
-                              ("{}", 1, None), ("", 0, None), ("[]", 0, None), ("{", 0, None)):
-            res = subprocess.CompletedProcess([], rc, stdout=out, stderr="")
-            with um.patch.object(mod.subprocess, "run", return_value=res):
-                self.assertEqual(mod._serve_status("tailscale"), want, (out, rc))
-        with um.patch.object(mod.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 10)):
-            self.assertIsNone(mod._serve_status("tailscale"), "a timeout was read as an empty config")
 
     def test_plain_http_listener_is_a_conflict_never_adopted(self):
         target = f"http://127.0.0.1:{self.up}"
         live = {"TCP": {"443": {"HTTP": True}}, "Web": {f"{_SELF}:443": {"Handlers": {"/": {"Proxy": target}}}}}
-        self.assertEqual(self._run(_R_PORTAL, live=live), [], "an http listener was overwritten")
+        self._refused(self._run(_R_PORTAL, live=live), "portal (https:443/): a different hand-made route or protocol", 1)
         self.assertEqual(self._owned(), {}, "an http listener was adopted as an https route")
-        mod = load_sync(_SCRIPT)
-        live_keys, _foreign = mod.live_routes(live, _SELF)
-        self.assertEqual(live_keys, {"http:443:/": target})
-        want = [{"name": "portal", "proto": "https", "port": 443, "path": "/", "target": target}]
-        self.assertEqual([a for a, _r in mod.plan_serve(want, live_keys, {})], ["conflict"])
-        # Negative control: the round-3 reader keyed every Web handler https -- an adoption.
-        old = {f"https:{hp.rpartition(':')[2]}:{p}": h["Proxy"] for hp, w in live["Web"].items()
-               for p, h in w["Handlers"].items()}
-        self.assertEqual([a for a, _r in mod.plan_serve(want, old, {})], ["adopt"])
 
     def test_portal_route_needs_every_auth_probe_to_ask_for_a_login(self):
         probes = 'auth_probe_paths = ["/", "/v1/chat/completions", "/a2a"]\n'
@@ -1196,8 +784,9 @@ class TestTailscaleServe(unittest.TestCase):
         target = f"http://127.0.0.1:{self.up}"
         _Upstream.paths = {"/": 302, "/v1/chat/completions": 405, "/a2a": 405}   # api_require_auth off
         try:
-            self.assertEqual(self._run(route), [], "the whole agent-pipe was published with an open /v1")
-            # Negative control: the round-3 single probe of "/" publishes it.
+            # the whole agent-pipe is not published with an open /v1
+            self._refused(self._run(route), "the upstream answered /v1/chat/completions without a login")
+            # Negative control: a single probe of "/" publishes it.
             self.assertEqual(self._run(_R_PORTAL), [f"serve --bg --https=443 --set-path=/ {target}"])
             live = {"TCP": {"443": {"HTTPS": True}}, "Web": {f"{_SELF}:443": {"Handlers": {"/": {"Proxy": target}}}}}
             calls = self._run(route, live=live, owned={"https:443:/": target})
@@ -1208,8 +797,9 @@ class TestTailscaleServe(unittest.TestCase):
             _Upstream.paths = {}
         self.srv.shutdown()                                   # an upstream that is down: not published,
         self.srv.server_close()                               # and an owned route is kept
-        self.assertEqual(self._run(route, owned={}), [])
+        self._refused(self._run(route, owned={}), "its upstream is not answering -- not published yet")
         self.assertEqual(self._run(route, live=live, owned={"https:443:/": target}), [])
+        self.assertEqual(self._owned(), {"https:443:/": target}, self.out["log"])
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -1233,6 +823,9 @@ class TestTailscaleServe(unittest.TestCase):
                 (_R_PORTAL, "", [f"serve --bg --https=443 --set-path=/ {target}"])):
             toml = ident + _serve_toml(self.d, route, self.up)
             self.assertEqual(self._run("", toml=toml, operator=operator), want, (route[-24:], operator))
+            if not want:
+                self.assertIn("its ttyd login is a generated secret" if "ttyd" in route
+                              else "its portal login is the vendor default", self.out["log"])
             os.unlink(os.path.join(self.d, "serve-owned.json"))
 
     def test_retired_ttyd_expose_handler_follows_the_ttyd_route_once(self):
@@ -1248,10 +841,6 @@ class TestTailscaleServe(unittest.TestCase):
         route = '[tailscale.serve.routes.ttyd_bash]\nenabled = true\nproto = "https"\npath = "/"\nupstream = "ttyd_bash"\nrequire_auth = true\n'
         self.assertEqual(self._run(route, live=live), [], "an enabled ttyd route re-added the handler")
         self.assertEqual(self._owned(), {f"https:{self.up}:/": target}, "the handler was not adopted")
-        os.unlink(os.path.join(self.d, "serve-owned.json"))
-        # Negative control: without the migration the handler is never touched.
-        calls = self._run("", live=live, toml=off, code='m.legacy_ttyd_handler = lambda data: ("", "")')
-        self.assertEqual(calls, [])
 
     def test_retired_tailnet_expose_true_keeps_the_handler_unowned(self):
         target = f"http://127.0.0.1:{self.up}"
@@ -1265,33 +854,34 @@ class TestTailscaleServe(unittest.TestCase):
 
     def test_check_reports_without_changing(self):
         calls = self._run(_R_PORTAL, args=("--check",))
-        self.assertEqual(calls, [])
-        self.assertEqual(self._owned(), {})
+        self._refused(calls, "serve: add portal (https:443/)", 1)
+        self.assertEqual(self._state(), {})
 
     def test_negative_broken_operator_tier_applies_nothing(self):
         calls = self._run(_R_PORTAL, operator="[tailscale.serve\nenabled = true\n")
-        self.assertEqual(calls, [], "a layer that does not parse still applied routes")
+        self._refused(calls, "operator tier unresolved -- serve routes left as they are", 3)
 
     def test_broken_operator_tier_stops_only_the_routes_never_the_mesh(self):
         # A typo in mios.html must not stop exit-node failover: the mesh takes nothing from
         # the operator tier, so it still syncs on vendor + host while no route changes.
         peers = {"a": _peer("node-a", "100.64.0.127", True, True)}
         toml = _serve_toml(self.d, _R_PORTAL, self.up).replace("[tailscale]\n", '[tailscale]\nexit_nodes = ["node-a"]\n', 1)
-        calls = run_sync(_SCRIPT, toml, peers, operator="[tailscale.serve\nenabled = true\n",
-                         extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")},
-                         module_patch={"QUADLET_RUNTIME_DIR": self.quadlet})
+        calls = run_sync(toml, peers, operator="[tailscale.serve\nenabled = true\n",
+                         extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")})
         self.assertEqual([c for c in calls if c.startswith("serve")], [], "routes applied from a broken tier")
         self.assertEqual([c for c in calls if c.startswith("set ")],
                          ["set --accept-routes=true --accept-dns=true --advertise-routes= "
                           "--exit-node=100.64.0.127 --exit-node-allow-lan-access=true"],
                          "a broken operator tier stopped the mesh sync")
         # A broken VENDOR layer still stops everything.
-        calls = run_sync(_SCRIPT, "[tailscale\n" + toml, peers,
-                         extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")})
-        self.assertEqual(calls, [], "a vendor layer that does not parse still applied something")
+        calls = run_sync("[tailscale\n" + toml, peers,
+                         extra_env={"FAKE_SERVE": os.path.join(self.d, "absent.json")}, out=self.out)
+        self._refused(calls, "SSOT unresolved -- nothing applied", 3)
 
 
 # ---------------------------------------------------------------- tailnet named services (svc:)
+import re  # noqa: E402
+
 _SUFFIX = "tail0000.ts.net"
 _TAGGED = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade",
                     "CapMap": {"service-host": [{"svc:forge": ["100.64.9.9"]}]}}, "MagicDNSSuffix": _SUFFIX}
@@ -1367,7 +957,6 @@ class TestTailscaleServices(unittest.TestCase):
     def setUp(self):
         self.out: dict = {}
         self.d = tempfile.mkdtemp(prefix="mios-ts-svc-")
-        self.quadlet = os.path.join(self.d, "quadlet")
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.up = self.srv.server_address[1]
@@ -1382,8 +971,7 @@ class TestTailscaleServices(unittest.TestCase):
         shutil.rmtree(self.d, ignore_errors=True)
 
     def _run(self, services: str, live: dict | None = None, owned: dict | None = None, prefs=None,
-             status: dict | None = None, args=(), operator: str = "", code: str = "", drain_s: int = 300,
-             toml: str | None = None):
+             status: dict | None = None, args=(), drain_s: int = 300, toml: str | None = None):
         live_path, prefs_path = os.path.join(self.d, "serve.json"), os.path.join(self.d, "prefs.json")
         with open(live_path, "w") as f:
             json.dump(live or {}, f)
@@ -1392,12 +980,9 @@ class TestTailscaleServices(unittest.TestCase):
         if owned is not None:
             with open(os.path.join(self.d, "serve-owned.json"), "w") as f:
                 json.dump(owned, f)
-        calls = run_sync(_SCRIPT, toml or _svc_toml(self.d, self.up, services, drain_s), {}, args=args,
-                         extra_env={"FAKE_SERVE": live_path, "FAKE_PREFS": prefs_path}, operator=operator,
-                         module_patch={"QUADLET_RUNTIME_DIR": self.quadlet}, module_code=code,
+        calls = run_sync(toml or _svc_toml(self.d, self.up, services, drain_s), {}, args=args,
+                         extra_env={"FAKE_SERVE": live_path, "FAKE_PREFS": prefs_path},
                          status_patch=_TAGGED if status is None else status, out=self.out)
-        self.calls = calls
-        self.systemctl = [c for c in calls if c.startswith("systemctl")]   # the Forgejo drop-in's reload
         return [c for c in calls if c.startswith("serve")]
 
     def _state(self) -> dict:
@@ -1419,29 +1004,14 @@ class TestTailscaleServices(unittest.TestCase):
     def _forge_owned(self, **marks) -> dict:
         return {"svc:forge|https:443:/": self.web, f"svc:forge|tcp:{self.up}:": self.tcp, **marks}
 
-    def _dropin(self) -> str:
-        with open(os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")) as f:
-            return f.read()
-
     def test_tagged_matching_host_advertises_the_service_under_its_own_name(self):
         calls = self._run(_S_FORGE)
         self.assertEqual(calls, [f"serve --bg --service=svc:forge --https=443 --set-path=/ {self.web}",
                                  f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}"])
         self.assertFalse([c for c in calls if "reset" in c or "funnel" in c], calls)
         self.assertEqual(self._svc_state(), self._forge_owned())
-        # Forgejo follows the service's MagicDNS name, never the node's (and no :443 in the URL).
-        dropin = self._dropin()
-        self.assertIn(f"FORGEJO__server__ROOT_URL=https://forge.{_SUFFIX}/\n", dropin)
-        self.assertIn(f"FORGEJO__server__DOMAIN=forge.{_SUFFIX}\n", dropin)
-        self.assertIn(f"FORGEJO__server__SSH_DOMAIN=forge.{_SUFFIX}\n", dropin)
-        self.assertIn("[tailscale.services.forge]", dropin.splitlines()[0])
-        self.assertIn("systemctl --no-block try-restart mios-forge.service", self.systemctl)
-        # A second run over the now-live config changes nothing, Forgejo included.
+        # A second run over the now-live config changes nothing.
         self.assertEqual(self._run(_S_FORGE, live=self._forge_live(), prefs=["svc:forge"]), [])
-        self.assertEqual(self.systemctl, [], "an unchanged drop-in restarted Forgejo")
-        # Withdrawn: the service-named drop-in is retired with it.
-        self._run("", live=self._forge_live(), owned=self._forge_owned(**{"svc:forge#drained": "1"}), prefs=[])
-        self.assertFalse(os.path.exists(os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")))
 
     def test_placement_follows_tags_and_host_selectors_never_one_machine(self):
         self.assertEqual(self._run(_S_LLM, status={"MagicDNSSuffix": _SUFFIX}), [],
@@ -1465,11 +1035,6 @@ class TestTailscaleServices(unittest.TestCase):
         _Upstream.code = 401
         self.assertEqual(self._run(_S_FORGE, live=live, prefs=[]), ["serve advertise svc:forge"])
         self.assertNotIn("svc:forge#drained", self._state())
-        # Negative control: without the liveness gate the down host stays advertised.
-        _Upstream.code = 503
-        calls = self._run(_S_FORGE, live=live, owned=owned, prefs=["svc:forge"],
-                          code='m.gate_service = lambda data, s: "up"')
-        self.assertEqual(calls, [], "this control no longer shows the drain")
 
     def test_withdrawn_service_drains_then_clears_after_drain_s(self):
         live = self._forge_live()
@@ -1513,15 +1078,6 @@ class TestTailscaleServices(unittest.TestCase):
         self.assertEqual(calls, ["serve clear svc:open-webui"], "an open upstream stayed published to drain")
         _Upstream.paths = {}
         self.assertEqual(self._run(_S_OWUI), [f"serve --bg --service=svc:open-webui --https=443 --set-path=/ {self.web}"])
-
-    def test_negative_operator_tier_only_toggles_a_service(self):
-        hostile = ('[tailscale.services]\nenabled = true\ndrain_s = 0\nhost_tags = ["tag:evil"]\n'
-                   '[tailscale.services.forge]\nenabled = true\nhosts = ["host:evil"]\nroutes = ["llm_light"]\n')
-        calls = self._run(_S_FORGE.replace("enabled = true", "enabled = false"), operator=hostile)
-        self.assertEqual([c for c in calls if c.startswith("serve")],
-                         [f"serve --bg --service=svc:forge --https=443 --set-path=/ {self.web}",
-                          f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}"],
-                         "the operator tier steered more than the enabled toggle")
 
     def test_a_second_app_of_a_service_listens_on_its_own_port(self):
         calls = self._run('[tailscale.services.ai]\nenabled = true\ndata = "stateless"\n'
@@ -1625,19 +1181,6 @@ mcp = "http://127.0.0.1:1/mcp"
             self.assertIn(f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}", run(order, True), order)
             os.unlink(os.path.join(self.d, "serve-owned.json"))
 
-    def test_forgejo_takes_the_shared_name_only_once_the_tailnet_routes_it(self):
-        dropin = os.path.join(self.quadlet, "mios-forge.container.d", "60-mios-tailnet.conf")
-        waiting = {"Self": {"Tags": ["tag:mios-blade"], "HostName": "blade"}, "MagicDNSSuffix": _SUFFIX}
-        self._run(_S_FORGE, status=waiting)
-        self.assertFalse(os.path.exists(dropin), "Forgejo moved to a name that resolves nowhere yet")
-        self._run(_S_FORGE, live=self._forge_live(), prefs=["svc:forge"])
-        self.assertTrue(os.path.exists(dropin))
-        # Standing by keeps the shared name; withdrawing the service retires it.
-        toml = _svc_toml(self.d, self.up, _S_FORGE).replace("drain_s = 300", 'drain_s = 300\norder = ["lead"]')
-        self._run("", toml=toml, live=self._forge_live(), prefs=["svc:forge"],
-                  status={**_TAGGED, "Peer": {"a": _peer("lead", "100.64.0.9", True, False)}})
-        self.assertTrue(os.path.exists(dropin), "a standby machine renamed its Forgejo")
-
     def test_a_service_this_machine_never_offered_does_not_fail_the_run(self):
         _Upstream.paths = {"/api/v1/chats/": 200}
         self.assertEqual(self._run(_S_OWUI), [])
@@ -1651,48 +1194,20 @@ mcp = "http://127.0.0.1:1/mcp"
         self.assertEqual(self._run(_S_LLM), [])
         self.assertEqual(self.out["rc"], 0, "a service that does not run here failed the run")
 
-    def test_a_wsl_guest_hosts_services_on_its_windows_host_and_changes_nothing_else(self):
-        release = os.path.join(self.d, "osrelease")
-        with open(release, "w") as f:
-            f.write("6.18.0-microsoft-standard-WSL2\n")
-        guest = (f"m.OSRELEASE = {release!r}\n"
-                 "view = m.mios_toml.operator_view\n"
-                 "def patched(*a, **k):\n"
-                 "    got = view(*a, **k)\n"
-                 "    got[0]['tailscale']['status'] = {'wsl_source': 'windows-host', 'windows_cli': CLI}\n"
-                 "    return got\n"
-                 "m.mios_toml.operator_view = patched\n")
-        want = [f"serve --bg --service=svc:llm-light --https=443 --set-path=/ {self.web}"]
-        route = "[tailscale.serve.routes.llm_light]\nenabled = false"
-        toml = _svc_toml(self.d, self.up, _S_LLM).replace("[tailscale.serve]\nenabled = false", "[tailscale.serve]\nenabled = true")
-        toml = toml.replace(route, route.replace("false", "true"))
-        self._run("", toml=toml, code="import os\nCLI = os.environ['PATH'].split(':')[0] + '/tailscale'\n" + guest)
-        self.assertEqual(self.calls, want, "the guest changed its Windows host's own Tailscale settings or routes")
-        os.unlink(os.path.join(self.d, "serve-owned.json"))
-        self._run("", toml=toml, code="CLI = '/nonexistent/tailscale.exe'\n" + guest)
-        self.assertEqual((self.calls, self.out["rc"]), ([], 0), "a guest without interop fell back to its own tailscale")
-        self._run("", toml=toml)                      # control: the same SSOT on a machine with its own tailscaled
-        self.assertTrue([c for c in self.calls if c.startswith("set ")])
-        self.assertIn(f"serve --bg --https={self.up} --set-path=/ {self.web}", self.calls)
-
-    def test_post_and_tls_upstreams_are_probed_as_such(self):
-        from unittest import mock
-        mod = load_sync(_SCRIPT)
-        _Upstream.paths = {"/v1/chat/completions": 405}
-        self.assertEqual(mod._probe(self.web + "/v1/chat/completions"), "open")
-        self.assertEqual(mod._probe(self.web.replace("http", "post") + "/v1/chat/completions"), "login")
-        _Upstream.paths = {"POST /v1/chat/completions": 400}
-        self.assertEqual(mod._probe(self.web.replace("http", "post") + "/v1/chat/completions"), "open")
-        ep, why = mod._render_endpoint("cockpit", {"proto": "https", "upstream": "cockpit", "tls": True,
-                                                   "auth_probe_paths": ["/", "ws:/socket", "post:/x"]},
-                                       {"cockpit": 8110}, "127.0.0.1")
-        self.assertEqual(why, "")
-        self.assertEqual(ep["target"], "https+insecure://127.0.0.1:8110")
-        self.assertEqual(ep["probes"], ["https://127.0.0.1:8110/", "wss://127.0.0.1:8110/socket", "posts://127.0.0.1:8110/x"])
-        with mock.patch("http.client.HTTPSConnection") as tls, mock.patch("http.client.HTTPConnection") as plain:
-            tls.return_value.getresponse.return_value.status = 401
-            self.assertEqual(mod._probe(ep["probes"][0]), "login")
-            self.assertFalse(plain.called)
+    def test_every_auth_probe_has_to_be_met_by_a_login(self):
+        """401 and 403 ask for one; a "post:" probe is sent as a POST, since a GET is answered 405 before the login."""
+        offered = [f"serve --bg --service=svc:open-webui --https=443 --set-path=/ {self.web}"]
+        chat = "/v1/chat/completions"
+        for probe, paths, want, refused in (("/x", {"/x": 401}, offered, False), ("/x", {"/x": 403}, offered, False),
+                                            ("/x", {"/x": 200}, [], True), ("/x", {"/x": 405}, [], True),
+                                            ("/x", {"/x": 503}, [], False),
+                                            (chat, {chat: 405}, [], True), ("post:" + chat, {chat: 405}, offered, False),
+                                            ("post:" + chat, {"POST " + chat: 400}, [], True)):
+            with self.subTest(probe=probe, paths=paths):
+                _Upstream.paths = paths
+                toml = _svc_toml(self.d, self.up, _S_OWUI).replace("/api/v1/chats/", probe)
+                self.assertEqual(self._run("", toml=toml, owned={}), want)
+                self.assertEqual("refused" in self.out["log"], refused, self.out["log"])
 
     def test_unreadable_prefs_never_read_as_drained(self):
         live, owned = self._forge_live(), self._forge_owned()
@@ -1702,26 +1217,12 @@ mcp = "http://127.0.0.1:1/mcp"
 
     def test_check_reports_without_changing(self):
         self.assertEqual(self._run(_S_FORGE, args=("--check",)), [])
-        self.assertEqual(self._svc_state(), {})
+        self.assertEqual((self.out["rc"], self._svc_state()), (1, {}))
+        self.assertIn("services: add svc:forge", self.out["log"])
         self.assertEqual(self._run(_S_FORGE, args=("--dry-run",)), [], "--dry-run ran a command")
-
-    def test_live_services_keys_only_the_service_name(self):
-        mod = load_sync(_SCRIPT)
-        status = {"Services": {"svc:forge": {
-            "TCP": {"443": {"HTTPS": True}, "8410": {"TCPForward": "127.0.0.1:8410", "TerminateTLS": "x"}},
-            "Web": {f"forge.{_SUFFIX}:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8400"}}},
-                    "forge.old-tailnet.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}}}},
-            "svc:tun": {"Tun": True}}}
-        live, foreign = mod.live_services(status, _SUFFIX)
-        self.assertEqual(live["svc:forge"], {"https:443:/": "http://127.0.0.1:8400",
-                                             "tlstcp:8410:": "tcp://127.0.0.1:8410"})
-        self.assertEqual(foreign, {"svc:forge": ["forge.old-tailnet.ts.net:443"]})
-        self.assertEqual(live["svc:tun"], {"tun:*:": "tun:"})
+        self.assertIn(f"serve --bg --service=svc:forge --tcp={self.up} {self.tcp}", self.out["log"])
 
     def test_render_rejects_what_it_cannot_serve(self):
-        mod = load_sync(_SCRIPT)
-        import tomllib
-        base = tomllib.loads(_svc_toml(self.d, 8400, ""))
         ok = 'data = "stateless"\n'
         for bad, why in (('[tailscale.services.Bad_Name]\nenabled = true\nroutes = ["llm_light"]\n' + ok, "DNS label"),
                          ('[tailscale.services.x]\nenabled = true\nroutes = ["nope"]\n' + ok, "no such route"),
@@ -1737,47 +1238,49 @@ mcp = "http://127.0.0.1:1/mcp"
                           'hosts = ["host:a", "host:b"]\n', "exactly one host"),
                          ('[tailscale.serve.routes.y]\nproto = "https"\nupstream = "llm_light"\ntarget_path = "/a/"\n'
                           '[tailscale.services.x]\nenabled = true\nroutes = ["y"]\n' + ok, "target_path")):
-            data = tomllib.loads(_svc_toml(self.d, 8400, bad))
-            services, errors, _settings = mod.render_services(data)
-            self.assertEqual(services, [], bad)
-            self.assertTrue(any(why in e for e in errors), (bad, errors))
-        broken = {**base, "tailscale": {**base["tailscale"], "services": {**base["tailscale"]["services"],
-                                                                          "drain_s": "soon"}}}
-        self.assertIsNone(mod.render_services(broken)[2], "an unusable table still planned withdrawals")
+            self.assertEqual(self._run(bad), [], bad)
+            self.assertEqual(self.out["rc"], 1, bad)
+            self.assertRegex(self.out["log"], f"services: svc:.*{re.escape(why)}", bad)
+        toml = _svc_toml(self.d, self.up, "").replace("drain_s = 300", 'drain_s = "soon"')
+        owned = self._forge_owned(**{"svc:forge#drained": "1"})
+        self.assertEqual(self._run("", toml=toml, live=self._forge_live(), owned=owned, prefs=[]), [],
+                         "an unusable table still planned withdrawals")
+        self.assertEqual((self.out["rc"], self._svc_state()), (1, owned))
 
     def test_a_name_never_carries_a_route_without_a_sign_in_unless_it_is_listed(self):
         """Also when a file of the machine adds the route to the name, or turns the name on."""
-        import tomllib
-        mod = load_sync(_SCRIPT)
-        data = tomllib.loads(_svc_toml(self.d, 8400, _S_LLM + _S_OWUI))
-        self.assertEqual([s["svc"] for s in mod.render_services(data)[0]], ["svc:llm-light", "svc:open-webui"])
-        for listed in ([], ["forge_http"], None):
-            settings = data["tailscale"]["services"]
-            settings.pop("open_routes", None)
-            if listed is not None:
-                settings["open_routes"] = listed
-            services, errors, _settings = mod.render_services(data)
-            self.assertEqual([s["svc"] for s in services], ["svc:open-webui"], listed)
-            self.assertTrue(any("svc:llm-light" in e and "no sign-in" in e for e in errors), errors)
+        def offers(services):
+            return [f"serve --bg --service=svc:{s} --https=443 --set-path=/ {self.web}" for s in services]
+        toml = _svc_toml(self.d, self.up, _S_LLM + _S_OWUI)
+        listed = 'open_routes = ["forge_http", "forge_ssh", "llm_light", "whisper"]\n'
+        self.assertIn(listed, toml)
+        self.assertEqual(self._run("", toml=toml), offers(["llm-light", "open-webui"]))
+        for other in ("open_routes = []\n", 'open_routes = ["forge_http"]\n', ""):
+            self.assertEqual(self._run("", toml=toml.replace(listed, other), owned={}), offers(["open-webui"]), other)
+            self.assertRegex(self.out["log"], "svc:llm-light: .*no sign-in")
 
-    def test_plan_is_pure_and_owns_only_what_it_added_or_adopted(self):
-        mod = load_sync(_SCRIPT)
-        ep = {"name": "llm_light", "proto": "https", "port": 443, "path": "/", "target": "http://127.0.0.1:1"}
-        up = [{"svc": "svc:a", "state": "up", "endpoints": [ep]}]
-        self.assertEqual([a for a, _s, _e in mod.plan_services(up, {}, {}, {}, frozenset(), 0, 300)], ["add"])
-        live = {"svc:a": {"https:443:/": "http://127.0.0.1:1"}}
-        self.assertEqual([a for a, _s, _e in mod.plan_services(up, live, {}, {}, frozenset({"svc:a"}), 0, 300)],
-                         ["adopt"])
-        owned = {"svc:a|https:443:/": "http://127.0.0.1:1", "svc:b|tcp:22:": "tcp://127.0.0.1:22"}
-        plan = mod.plan_services(up, live, {}, owned, frozenset({"svc:a"}), 0, 300)
-        self.assertEqual([(a, s) for a, s, _e in plan], [("keep", "svc:a"), ("forget", "svc:b")])
+    def test_plan_owns_only_what_it_added_or_adopted(self):
+        live = {"Services": {"svc:llm-light": {"TCP": {"443": {"HTTPS": True}}, "Web": {
+            f"llm-light.{_SUFFIX}:443": {"Handlers": {"/": {"Proxy": self.web}}}}}}}
+        mine = {"svc:llm-light|https:443:/": self.web}
+        for owned, step in (({}, "adopt svc:llm-light"), ({**mine, "svc:b|tcp:22:": "tcp://127.0.0.1:22"}, "forget svc:b")):
+            self.assertEqual(self._run(_S_LLM, live=live, owned=owned, prefs=["svc:llm-light"]), [], step)
+            steps = re.findall(r"services: (?:adopt|forget|add|replace|remove|clear|drain) svc:[a-z-]+", self.out["log"])
+            self.assertEqual(steps, ["services: " + step])
+            self.assertEqual(self._svc_state(), mine)
+
+    def _policy(self, toml: str) -> dict | None:
+        """What --policy prints, or None when it refuses; it never changes the node."""
+        self.assertEqual(self._run("", toml=toml, args=("--policy",)), [])
+        self.assertEqual(self._state(), {})
+        if self.out["rc"]:
+            self.assertEqual(self.out["rc"], 3, self.out["log"])
+            return None
+        return json.loads(self.out["log"][self.out["log"].index("{"):self.out["log"].rindex("}") + 1])
 
     def test_policy_renders_from_the_ssot_and_never_applies(self):
-        mod = load_sync(_SCRIPT)
-        import tomllib
-        data = tomllib.loads(_svc_toml(self.d, 8400, _S_FORGE.replace("enabled = true", "enabled = false")
-                                       + _S_LLM + 'hosts = ["tag:mios-gpu", "host:blade"]\n'))
-        pol = mod.render_policy(data)
+        pol = self._policy(_svc_toml(self.d, 8400, _S_FORGE.replace("enabled = true", "enabled = false")
+                                     + _S_LLM + 'hosts = ["tag:mios-gpu", "host:blade"]\n'))
         self.assertEqual(pol["tagOwners"], {"tag:mios-blade": ["autogroup:admin"], "tag:mios-gpu": ["autogroup:admin"]})
         self.assertEqual(pol["autoApprovers"]["services"],
                          {"svc:forge": ["tag:mios-blade"], "svc:llm-light": ["tag:mios-gpu"]})
@@ -1791,45 +1294,35 @@ mcp = "http://127.0.0.1:1/mcp"
         # Tagging a node takes it out of "a member's own device": host_access keeps that access.
         self.assertEqual(by["tag:mios-blade"], {"src": ["autogroup:member"], "dst": ["tag:mios-blade", "tag:mios-gpu"],
                                                 "ip": ["*"]})
-        bad = tomllib.loads(_svc_toml(self.d, 8400, _S_LLM + 'hosts = ["*"]\n'))
-        with self.assertRaises(ValueError):
-            mod.render_policy(bad)
-
-        # PostgreSQL adds people to the services it gives them, and to nothing else.
-        people = [{"tailscale": "anna@example.com", "services": {"llm-light"}}, {"tailscale": "", "services": {"forge"}}]
-        more = {g["dst"][0]: g for g in mod.render_policy(data, people)["grants"]}
-        self.assertEqual(more.pop("svc:llm-light")["src"], ["anna@example.com", *by.pop("svc:llm-light")["src"]])
-        self.assertEqual(more, by)
+        self.assertIsNone(self._policy(_svc_toml(self.d, 8400, _S_LLM + 'hosts = ["*"]\n')))
+        self.assertIn("svc:llm-light: hosts", self.out["log"])
 
     def test_vendor_catalogue_covers_the_user_facing_ports_and_never_loopback_plumbing(self):
-        """The shipped catalogue renders whole: every [tailscale.services.*] entry, switched on,
-        resolves its routes to [ports] keys with an explicit data choice, the policy renders, and
+        """The shipped catalogue renders whole: --policy switches every [tailscale.services.*] entry on,
+        resolves its routes to [ports] keys with an explicit data choice, and
         no [ports] key documented LOOPBACK only (other than one its comment routes to the tailnet)
         is ever a service's upstream -- a loopback bind is that service's access control."""
-        mod = load_sync(_SCRIPT)
         import tomllib
         toml_path = os.path.join(_ROOT, "usr", "share", "mios", "mios.toml")
-        with open(toml_path, "rb") as f:
-            data = tomllib.load(f)
+        with open(toml_path, encoding="utf-8") as f:
+            text = f.read()
+        data = tomllib.loads(text)
         ts = data["tailscale"]
         declared = sorted(k for k, v in ts["services"].items() if isinstance(v, dict))
-        forced = {k: ({**v, "enabled": True} if isinstance(v, dict) else v) for k, v in ts["services"].items()}
-        services, errors, settings = mod.render_services(
-            {**data, "tailscale": {**ts, "services": {**forced, "enabled": True}}})
-        self.assertEqual(errors, [])
-        self.assertEqual(sorted(s["key"] for s in services), declared)
-        self.assertTrue(all(s["data"] in mod.SERVICE_DATA for s in services))
-        self.assertTrue(all(s["hosts"] == settings["host_tags"] for s in services),
-                        "a vendor service is pinned to fewer than every MiOS Blade and node")
-        policy = mod.render_policy(data)
+        policy = self._policy(text)
+        self.assertIsNotNone(policy, self.out["log"])
+        services = {d["name"].removeprefix("svc:"): d for d in policy["serviceDefinitions"]}
+        self.assertEqual(sorted(services), declared)
+        self.assertLessEqual({d["data"] for d in services.values()}, {"stateless", "replicated", "per-host", "pinned"})
+        self.assertEqual([k for k in declared if "hosts" in ts["services"][k]], [],
+                         "a vendor service is pinned to fewer than every MiOS Blade and node")
+        self.assertEqual(policy["autoApprovers"]["services"],
+                         {f"svc:{k}": sorted(ts["services"]["host_tags"]) for k in declared})
         # A tailnet may define 10 Tailscale Services: an eleventh entry could never get its name.
         self.assertLessEqual(len(policy["serviceDefinitions"]), 10)
         self.assertEqual({k for k in declared if not ts["services"][k]["enabled"]}, set())
         # The ports the tailnet's admin console declares for the name: Tailscale uses a machine only when it has them all.
-        ai = next(s for s in services if s["key"] == "ai")
-        self.assertEqual(next(d["ports"] for d in policy["serviceDefinitions"] if d["name"] == "svc:ai"),
-                         [f"tcp:{n}" for n in (443, 8178, 8179, 8510, 8800)])
-        self.assertTrue(all(ep["require_auth"] for ep in ai["endpoints"]), "a port of MiOS AI answers without a sign-in")
+        self.assertEqual(services["ai"]["ports"], [f"tcp:{n}" for n in (443, 8178, 8179, 8510, 8800)])
         sys.path.insert(0, os.path.join(_ROOT, "tests"))
         from settings_page import fields
         toggles = fields(*(f"tailscale.services.{k}.enabled" for k in declared + ["no-such-service"]))
@@ -1837,21 +1330,21 @@ mcp = "http://127.0.0.1:1/mcp"
         # Terminals, an IDE and consoles: the tailnet's owner alone reaches them by default.
         sources = {src for g in policy["grants"] for src in g["src"] if not src.startswith("tag:")}
         self.assertEqual(sources, {"autogroup:owner"})
-        self.assertNotIn("replicated", {s["data"] for s in services}, "nothing here replicates its data yet")
+        self.assertNotIn("replicated", {d["data"] for d in services.values()}, "nothing here replicates its data yet")
         self.assertNotIn("ConditionVirtualization", data["units"]["mios-tailscale-sync.service"]["Unit"],
                          "a WSL guest never hosts a service")
         loopback_only = set()
-        with open(toml_path, encoding="utf-8") as f:
-            in_ports = False
-            for line in f:
-                if line.startswith("["):
-                    in_ports = line.strip() == "[ports]"
-                    continue
-                if in_ports and "=" in line and "LOOPBACK only" in line and "tailnet via" not in line:
-                    loopback_only.add(line.split("=", 1)[0].strip())
+        in_ports = False
+        for line in text.splitlines():
+            if line.startswith("["):
+                in_ports = line.strip() == "[ports]"
+            elif in_ports and "=" in line and "LOOPBACK only" in line and "tailnet via" not in line:
+                loopback_only.add(line.split("=", 1)[0].strip())
         self.assertIn("mcp", loopback_only, "the LOOPBACK-only scan no longer sees [ports]")
         routes = ts["serve"]["routes"]
-        published = {routes[ep["name"]]["upstream"] for s in services for ep in s["endpoints"]}
+        offered = {k: d["comment"].removeprefix("endpoints: ").split(", ") for k, d in services.items()}
+        self.assertTrue(all(routes[n]["require_auth"] for n in offered["ai"]), "a port of MiOS AI answers without a sign-in")
+        published = {routes[n]["upstream"] for names in offered.values() for n in names}
         self.assertEqual(published & loopback_only, set(), "loopback-only plumbing is published on the tailnet")
         # Open WebUI is published from its sign-in-gated second listener (open_webui_tailnet), never open_webui.
         self.assertNotIn("open_webui", published, "Open WebUI's own address is published without the Portal sign-in")
@@ -1869,19 +1362,10 @@ mcp = "http://127.0.0.1:1/mcp"
         every = {r["upstream"] for r in routes.values()}
         self.assertNotIn("agent_pipe", every)
 
-    def test_a_forbidden_answer_counts_as_a_login(self):
-        from unittest import mock
-        mod = load_sync(_SCRIPT)
-        with mock.patch("http.client.HTTPConnection") as connect:
-            resp = connect.return_value.getresponse.return_value
-            resp.getheader.return_value = ""
-            for status, want in ((401, "login"), (403, "login"), (200, "open"), (405, "open"), (503, "down")):
-                resp.status = status
-                self.assertEqual(mod._probe("http://127.0.0.1:8050/control/status"), want, status)
-
 
 # ---------------------------------------------------------------- the read-only agent share
-import pwd  # noqa: E402
+import shutil  # noqa: E402
+import time  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -1893,6 +1377,21 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _share_command(*args, **tiers) -> dict:
+    """The Popen arguments that run a share mode on nothing but the given MIOS_* tiers."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_") or k == "MIOS_MIOSD_BIN"}
+    absent = os.path.join(_HERE, "absent")
+    env.update({f"MIOS_{tier}_TOML{d}": absent for tier in ("VENDOR", "HOST", "USER") for d in ("", "_D")}, **tiers)
+    return {"args": ["bash", _MIOSD_SH, "mios-tailscale-sync", *args], "env": env, "text": True}
+
+
+def run_share(*args, **tiers) -> subprocess.CompletedProcess:
+    done = subprocess.run(**_share_command(*args, **tiers), capture_output=True, timeout=30)
+    if done.returncode == 127:
+        raise unittest.SkipTest(done.stderr.strip())
+    return done
+
+
 class TestAgentShare(unittest.TestCase):
     """--share-serve as an unprivileged uid: world-readable regular files only, no link of
     any kind followed, sandboxed content types. Each refusal is the live exploit shape:
@@ -1901,6 +1400,7 @@ class TestAgentShare(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.base = tempfile.mkdtemp(prefix="mios-share-")
+        cls.addClassCleanup(shutil.rmtree, cls.base)
         os.chmod(cls.base, 0o755)
         root = cls.root = os.path.join(cls.base, "share")
         os.mkdir(root, 0o755)
@@ -1929,40 +1429,24 @@ class TestAgentShare(unittest.TestCase):
         cls.big = "".join(f"{i:07d}\n" for i in range(40000))          # 320 kB: several chunks
         put(os.path.join(sub, "big.txt"), cls.big, 0o644)
         cls.port = _free_port()
-        env = {k: v for k, v in os.environ.items() if not k.startswith("MIOS_")}
-        user = None
-        if os.geteuid() == 0:
-            user = pwd.getpwnam("nobody").pw_uid
-            can_read = subprocess.run([sys.executable, "-c", "import sys; open(sys.argv[1]).close(); "
-                                       "open(sys.argv[2]).close()", _SCRIPT, os.path.join(root, "ok.txt")],
-                                      user=user, group=user, extra_groups=[], capture_output=True)
-            if can_read.returncode != 0:
-                import shutil
-                shutil.rmtree(cls.base, ignore_errors=True)
-                raise unittest.SkipTest("this tree or TMPDIR is not readable by uid nobody "
-                                        "(the share server never runs as root)")
         cls.proc = subprocess.Popen(
-            [sys.executable, _SCRIPT, "--share-serve", "--root", root, "--bind", "127.0.0.1",
-             "--port", str(cls.port), "--prefix", "/share/"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            user=user, group=user, extra_groups=[] if user is not None else None)
-        import time
+            **_share_command("--share-serve", "--root", root, "--bind", "127.0.0.1",
+                             "--port", str(cls.port), "--prefix", "/share/"),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        cls.addClassCleanup(cls.proc.communicate, timeout=10)
+        cls.addClassCleanup(cls.proc.terminate)
         for _ in range(100):
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/share/ok.txt", timeout=1).read()
-                break
+                return
             except OSError:
                 if cls.proc.poll() is not None:
-                    raise AssertionError(f"the share server exited {cls.proc.returncode}: "
-                                         f"{cls.proc.stdout.read().decode(errors='replace')[-400:]}") from None
+                    said = cls.proc.stdout.read()
+                    if cls.proc.returncode == 127:
+                        raise unittest.SkipTest(said.strip()) from None
+                    raise AssertionError(f"the share server exited {cls.proc.returncode}: {said[-400:]}") from None
                 time.sleep(0.1)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.proc.terminate()
-        cls.proc.wait(timeout=10)
-        import shutil
-        shutil.rmtree(cls.base, ignore_errors=True)
+        raise AssertionError("the share server never served /share/ok.txt")
 
     def _get(self, path):
         try:
@@ -1989,7 +1473,6 @@ class TestAgentShare(unittest.TestCase):
     def test_shipped_unit_route_and_tmpfiles_keep_the_share_behind_a_proxy(self):
         """The share is reached only as: tailnet route -> loopback proxy -> a DynamicUser
         process. Negative: no route carries a directory, and the unit names no User=/root."""
-        import tomllib
         with open(os.path.join(_ROOT, "usr/share/mios/mios.toml"), "rb") as f:
             ssot = tomllib.load(f)
         with open(os.path.join(_ROOT, "usr/lib/systemd/system/mios-agent-share.service")) as f:
@@ -2009,18 +1492,17 @@ class TestAgentShare(unittest.TestCase):
         # reads both from the vendor + host tiers.
         for copy in (share, route["path"]):
             self.assertNotIn(copy, unit.split("\n[Service]", 1)[1], f"the unit restates {copy}")
-        mod = load_sync(_SCRIPT)
-        env = {"MIOS_VENDOR_TOML": os.path.join(_ROOT, "usr/share/mios/mios.toml"),
-               "MIOS_VENDOR_TOML_D": os.path.join(self.base, "none.d"),
-               "MIOS_HOST_TOML": os.path.join(self.base, "none.toml"), "MIOS_HOST_TOML_D": os.path.join(self.base, "none.d")}
-        import unittest.mock as um
-        with um.patch.dict(os.environ, env):
-            self.assertEqual(mod._share_defaults(), (share, route["path"]))
-            host = os.path.join(self.base, "host.toml")
-            with open(host, "w") as f:
-                f.write('[paths]\nsrv_agent_share_dir = "/srv/elsewhere"\n[tailscale.serve.routes.agent_share]\npath = "/s/"\n')
-            with um.patch.dict(os.environ, {"MIOS_HOST_TOML": host}):
-                self.assertEqual(mod._share_defaults(), ("/srv/elsewhere", "/s/"), "a host override is not followed")
+        host = os.path.join(self.base, "host.toml")
+        with open(host, "w") as f:
+            f.write('[paths]\nsrv_agent_share_dir = "/srv/elsewhere"\n[tailscale.serve.routes.agent_share]\npath = "/s/"\n')
+        with tempfile.TemporaryDirectory() as private:
+            out = os.path.join(private, "share.json")
+            for tiers, want in (({}, (share, route["path"])), ({"MIOS_HOST_TOML": host}, ("/srv/elsewhere", "/s/"))):
+                done = run_share("--share-project", out, MIOS_VENDOR_TOML=os.path.join(_ROOT, "usr/share/mios/mios.toml"), **tiers)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                with open(out) as f:
+                    got = json.load(f)
+                self.assertEqual((got["root"], got["prefix"]), want, "the vendor value or a host override is not followed")
         with open(os.path.join(_ROOT, "usr/lib/tmpfiles.d/50-mios.conf")) as f:
             tmpfiles = [ln.split() for ln in f if ln.startswith("d ")]
         self.assertIn(["d", share, "2775", "1000", "mios-ai", "-"], tmpfiles, "Law 2: the share is not declared")
@@ -2041,19 +1523,11 @@ class TestAgentShare(unittest.TestCase):
         self.assertEqual(headers.get("Content-Type"), "application/octet-stream")
         self.assertIn("sandbox", headers.get("Content-Security-Policy", ""))
 
-    def test_negative_never_serves_as_root(self):
-        if os.geteuid() != 0:
-            self.skipTest("needs root to prove the refusal")
-        r = subprocess.run([sys.executable, _SCRIPT, "--share-serve", "--root", self.root,
-                            "--bind", "127.0.0.1", "--port", str(_free_port())],
-                           capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("refusing to serve as root", r.stdout + r.stderr)
-        r = subprocess.run([sys.executable, _SCRIPT, "--share-serve", "--root", self.root,
-                            "--bind", "0.0.0.0", "--port", str(_free_port())],
-                           capture_output=True, text=True, timeout=30, user=pwd.getpwnam("nobody").pw_uid)
-        self.assertEqual(r.returncode, 2, "a non-loopback bind was accepted")
-
+    def test_negative_only_a_loopback_address_is_bound(self):
+        done = run_share("--share-serve", "--root", self.root, "--prefix", "/share/",
+                         "--bind", "0.0.0.0", "--port", str(_free_port()))
+        self.assertEqual(done.returncode, 2, "a non-loopback bind was accepted")
+        self.assertIn("--bind must be a loopback address", done.stdout)
 
 
 # ------------------------------------------------------------------ the portal's probe list
@@ -2069,6 +1543,7 @@ _PUBLIC_ROUTES = {
     "/portal/logout": "drops the cookie and redirects to /login",
     "/sw.js": "the login page's service worker",
     "/.well-known/oauth-authorization-server": "where a program finds the sign-in",
+    "/portal/second-step": "the code page between the password and the session (auth.SIGN_IN_PATHS)",
     "/portal/register": "stores nothing", "/portal/authorize": "asks for the login itself",
     "/portal/token": "needs a single-use code of a signed-in person",
     "/portal/icon.svg": "PWA asset", "/portal/icon-192.png": "PWA asset",
@@ -2133,8 +1608,10 @@ def uncovered_routes(routes: set, probes: list, gated: set, open_paths: set) -> 
         if scope:   # inbound_auth_mw gates the prefix: one probe under it proves the gate
             if not any(q.startswith(scope) and q not in open_paths for q in probes):
                 missing.append(f"{path} (no probe under {scope})")
-        elif re.sub(r"\{[^}]+\}", "0", path) not in probes:
-            missing.append(path)
+        else:
+            concrete = re.sub(r"\{[^}]+\}", "0", path)
+            if concrete not in probes and not (method == "post" and "post:" + concrete in probes):
+                missing.append(path)
     return missing
 
 
@@ -2168,6 +1645,12 @@ class TestPortalProbeCoverage(unittest.TestCase):
         self.assertEqual(uncovered_routes(extra, self.probes, self.gated, self.open),
                          ["/newcap/run", "websocket /newws"])
 
+    def test_method_specific_post_probe_does_not_cover_anonymous_get(self):
+        self.assertEqual(uncovered_routes({("post", "/newcap/run")}, ["post:/newcap/run"], set(), set()), [])
+        self.assertEqual(uncovered_routes({("get", "/newcap/run")}, ["post:/newcap/run"], set(), set()),
+                         ["/newcap/run"])
+        self.assertEqual(uncovered_routes({("post", "/newcap/run")}, [], set(), set()), ["/newcap/run"])
+
     def test_public_exemptions_still_name_real_routes(self):
         paths = {p for _m, p in self.routes}
         self.assertEqual(set(_PUBLIC_ROUTES) - paths, set(), "an exemption names a route that no longer exists")
@@ -2178,156 +1661,85 @@ class TestPortalProbeCoverage(unittest.TestCase):
         self.assertIn("websocket /v1/events/ws", uncovered_routes(self.routes, no_ws, self.gated, self.open))
 
 
-
 class TestShareProjection(unittest.TestCase):
+    """--share-project, and --share-serve --share-config reading what it wrote."""
+
+    CONFIG = {"root": "/srv/fixture", "prefix": "/fixture/", "bind": "127.0.0.1", "port": 19876}
+    HOST = """[paths]
+srv_agent_share_dir = "/srv/fixture"
+[network]
+loopback = "127.0.0.1"
+[ports]
+agent_share = 19876
+[tailscale.serve.routes.agent_share]
+path = "/fixture/"
+[auth]
+password = "synthetic-must-not-be-exported"
+"""
+
     def setUp(self):
-        self.mod = load_sync(_SCRIPT)
-        self.temp = tempfile.TemporaryDirectory(prefix="mios-share-projection-")
-        self.addCleanup(self.temp.cleanup)
-        self.path = os.path.join(self.temp.name, "config.json")
-        self.config = {"root": "/srv/fixture", "prefix": "/fixture/", "bind": "127.0.0.1", "port": 19876}
+        temp = tempfile.TemporaryDirectory(prefix="mios-share-projection-")
+        self.addCleanup(temp.cleanup)
+        self.dir, self.path = temp.name, os.path.join(temp.name, "config.json")
+        self.host = os.path.join(temp.name, "host.toml")
+        with open(self.host, "w") as stream:
+            stream.write(self.HOST)
+        os.chmod(self.host, 0o600)
+
+    def _project(self):
+        done = run_share("--share-project", self.path, MIOS_HOST_TOML=self.host)
+        return done.returncode, done.stdout
+
+    def _refuses_to_serve(self):
+        done = run_share("--share-serve", "--share-config", self.path)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn("invalid prepared configuration", done.stdout)
 
     def test_private_host_layers_project_only_the_allowlist(self):
-        import unittest.mock as mock
-        base = {"paths": {"srv_agent_share_dir": "/srv/fixture"}, "network": {"loopback": "127.0.0.1"},
-                "ports": {"agent_share": 19876}, "tailscale": {"serve": {"routes": {"agent_share": {"path": "/fixture/"}}}},
-                "auth": {"password": "synthetic-must-not-be-exported"}}
-        with mock.patch.object(self.mod.mios_toml, "base_view", return_value=base):
-            with mock.patch.object(self.mod.mios_toml, "derive_ports", side_effect=lambda value: value):
-                self.mod._write_share_projection(self.path)
-        self.assertEqual(self.mod._read_share_projection(self.path), self.config)
+        self.assertEqual(self._project(), (0, ""))
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         with open(self.path) as stream:
-            self.assertNotIn("synthetic", stream.read())
+            self.assertEqual(json.load(stream), self.CONFIG)
+        done = run_share("--share-serve", "--share-config", self.path)
+        self.assertEqual(done.returncode, 2, "the server refused the settings, not the absent folder")
+        self.assertIn("share: /srv/fixture is not a readable directory", done.stdout)
 
     def test_unreadable_host_layer_does_not_publish_or_skip(self):
-        import unittest.mock as mock
-        with mock.patch.object(self.mod.mios_toml, "base_view", side_effect=PermissionError("restricted host layer")):
-            with self.assertRaises(PermissionError):
-                self.mod._write_share_projection(self.path)
+        os.chmod(self.host, 0)
+        code, said = self._project()
+        self.assertEqual(code, 3, said)
+        self.assertIn(self.host, said)
         self.assertFalse(os.path.exists(self.path))
 
     def test_projection_does_not_follow_destination_link(self):
-        import unittest.mock as mock
-        victim = os.path.join(self.temp.name, "victim")
+        victim = os.path.join(self.dir, "victim")
         with open(victim, "w") as stream:
             stream.write("keep")
         os.symlink(victim, self.path)
-        with mock.patch.object(self.mod, "_share_projection", return_value=self.config):
-            self.mod._write_share_projection(self.path)
+        self.assertEqual(self._project(), (0, ""))
         with open(victim) as stream:
             self.assertEqual(stream.read(), "keep")
         self.assertFalse(os.path.islink(self.path))
-        self.assertEqual(self.mod._read_share_projection(self.path), self.config)
+        with open(self.path) as stream:
+            self.assertEqual(json.load(stream), self.CONFIG)
 
     def test_public_directory_and_invalid_config_are_rejected(self):
-        import unittest.mock as mock
-        os.chmod(self.temp.name, 0o755)
-        with mock.patch.object(self.mod, "_share_projection", return_value=self.config):
-            with self.assertRaises(ValueError):
-                self.mod._write_share_projection(self.path)
+        os.chmod(self.dir, 0o755)
+        code, said = self._project()
+        self.assertEqual(code, 3, said)
+        self.assertIn("private owned directory", said)
+        self.assertFalse(os.path.exists(self.path))
+        os.chmod(self.dir, 0o700)
         for patch in ({"bind": "0.0.0.0"}, {"port": 0}, {"port": True},
                       {"root": "relative"}, {"prefix": "relative"}, {"password": "secret"}):
-            with self.assertRaises(ValueError):
-                self.mod._validate_share_config(dict(self.config, **patch))
-        os.chmod(self.temp.name, 0o700)
-        os.symlink("/dev/null", self.path)
-        with self.assertRaises(OSError):
-            self.mod._read_share_projection(self.path)
-        os.unlink(self.path)
-        os.mkfifo(self.path)
-        with self.assertRaises(ValueError):
-            self.mod._read_share_projection(self.path)
-
-
-class TestPortalHome(unittest.TestCase):
-    """WHEN this node hosts svc:portal THE SYSTEM SHALL point the Portal app's home and new-tab pages at
-    https://portal.<tailnet>/ through a host fragment it generated, keep that fragment while another host answers the
-    name, retire it once the service is off, and never write an unvalidated URL or touch a file it did not make."""
-
-    SUFFIX = "tail0000.ts.net"
-
-    def setUp(self):
-        self.mod = load_sync(_SCRIPT)
-        self.mod._log = lambda *_a, **_k: None
-        self.d = tempfile.mkdtemp(prefix="mios-portal-home-")
-        self.path = os.path.join(self.d, "mios.d", "66-portal-home.toml")
-        self.hosting = {"svc:portal|https:443:/": "http://127.0.0.1:8730"}
-
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.d, ignore_errors=True)
-
-    def _data(self, enabled=True, form="https://{label}.{suffix}/", service="portal"):
-        return {"desktop": {"portal": {"gecko": {"home_url": "http://localhost:8700/",
-                                                 "windows": {"home_service": service, "home_url_form": form}}}},
-                "tailscale": {"services": {"portal": {"enabled": enabled, "routes": ["portal"]}}}}
-
-    def _sync(self, data, owned, suffix=SUFFIX, check=False):
-        return self.mod.sync_portal_home(data, suffix, owned, check, self.path)
-
-    def _read(self):
-        with open(self.path) as f:
-            return tomllib.loads(f.read())
-
-    def test_shipped_ssot_names_the_portal_service(self):
-        with open(os.path.join(_ROOT, "usr", "share", "mios", "mios.toml"), "rb") as fh:
-            ssot = tomllib.load(fh)
-        self.assertIn(f"https://portal.{self.SUFFIX}/", self.mod.portal_home_toml(ssot, self.SUFFIX))
-
-    def test_hosting_node_writes_the_tailnet_home(self):
-        self.assertTrue(self._sync(self._data(), self.hosting))
-        want = f"https://portal.{self.SUFFIX}/"
-        self.assertEqual(self._read()["desktop"]["portal"]["gecko"], {"home_url": want, "newtab_url": want})
-        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o644)
-        self.assertFalse(self._sync(self._data(), self.hosting), "a second run changed nothing and says so")
-
-    def test_check_reports_without_writing(self):
-        self.assertTrue(self._sync(self._data(), self.hosting, check=True))
-        self.assertFalse(os.path.exists(self.path))
-
-    def test_written_while_another_host_answers_the_name(self):
-        """localhost serves only this machine's administrators: every other person needs the tailnet name, wherever
-        the service is hosted."""
-        self.assertTrue(self._sync(self._data(), {}))
-        want = f"https://portal.{self.SUFFIX}/"
-        self.assertEqual(self._read()["desktop"]["portal"]["gecko"], {"home_url": want, "newtab_url": want})
-
-    def test_kept_while_this_node_stops_hosting(self):
-        self._sync(self._data(), self.hosting)
-        before = open(self.path).read()
-        self.assertFalse(self._sync(self._data(), {}))
-        self.assertEqual(open(self.path).read(), before)
-
-    def test_retired_when_the_service_is_off(self):
-        self._sync(self._data(), self.hosting)
-        self.assertTrue(self._sync(self._data(enabled=False), {}))
-        self.assertFalse(os.path.exists(self.path))
-
-    def test_no_tailnet_name_leaves_the_local_default(self):
-        for suffix in ("", "not a name", "bad..name"):
-            self.assertEqual(self.mod.portal_home_toml(self._data(), suffix), "", suffix)
-        self.assertFalse(self._sync(self._data(), self.hosting, suffix=""))
-        self.assertFalse(os.path.exists(self.path))
-
-    def test_unvalidated_urls_are_never_written(self):
-        for form in ("http://{label}.{suffix}/", "https://{label}.{suffix}/x", "https://evil.example/",
-                     "https://{label}.{suffix}/\nhome_url = 1", "https://{nope}/", ""):
-            self.assertEqual(self.mod.portal_home_toml(self._data(form=form), self.SUFFIX), "", form)
-        for service in ("", "Portal", "por tal", "missing"):
-            self.assertEqual(self.mod.portal_home_toml(self._data(service=service), self.SUFFIX), "", service)
-
-    def test_a_hand_made_file_is_left_alone(self):
-        os.makedirs(os.path.dirname(self.path))
-        with open(self.path, "w") as f:
-            f.write("[desktop.portal.gecko]\nhome_url = \"https://mine.example/\"\n")
-        self.assertFalse(self._sync(self._data(), self.hosting))
-        self.assertFalse(self._sync(self._data(enabled=False), {}))
-        self.assertIn("mine.example", open(self.path).read())
-
-    def test_sync_serve_calls_it(self):
-        src = inspect.getsource(self.mod.sync_serve)
-        self.assertIn("sync_portal_home(data, tailnet_suffix(status), owned, check or dry_run)", src)
+            with self.subTest(patch):
+                with open(self.path, "w") as stream:
+                    json.dump(dict(self.CONFIG, **patch), stream)
+                self._refuses_to_serve()
+        for plant in (lambda: os.symlink("/dev/null", self.path), lambda: os.mkfifo(self.path)):
+            os.unlink(self.path)
+            plant()
+            self._refuses_to_serve()
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 # and validates static standing gates (design language, shell lifecycle, template drift).
 # AI-related: usr/share/mios/quickshell/PanelWindow.qml, usr/share/mios/quickshell/Sidebar.qml,
 # usr/share/mios/quickshell/Theme.qml, usr/share/mios/theme/templates/quickshell-Theme.qml.tmpl,
-# tools/native/mios-gen/src/render.rs, tests/test-shell-reserve.py, tests/test-design-language.py
+# usr/libexec/mios/mios-dotfiles-render, tools/native/mios-gen/src/render.rs, tests/test-shell-reserve.py, tests/test-design-language.py
 """MiOS P0 TopBar/Dock/Window Margin & Glass Unification Automated Verification Suite.
 
 Validates:
@@ -12,7 +12,7 @@ Validates:
   2. Static Standing Gates:
      - python3 tests/test-design-language.py (100% design-token adherence)
      - python3 -m unittest tests/test-shell-reserve.py -k TestShellLifecycle (KillMode=process preserved)
-     - /usr/libexec/mios/mios-dotfiles-render check quickshell (0 template drift)
+     - tools/lib/miosd.sh mios-dotfiles-render check quickshell (drift is reported, a tool that fails to run fails)
   3. Negative Control:
      - Identifies pre-fix defect where zoneFor(..., 0, ui) creates 0px TopBar-to-window gap
      - Asserts that pre-fix gap_top == 0 and fails symmetry requirements
@@ -45,7 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UID = 1000
 LIVE_RUNTIME = Path(f"/run/user/{UID}")
 GEN_BIN = Path("/usr/sbin/mios-gen") if Path("/usr/sbin/mios-gen").is_file() else Path("/usr/bin/mios-gen")
-DOTFILES_RENDER = Path("/usr/libexec/mios/mios-dotfiles-render")
+MIOSD = ROOT / "tools/lib/miosd.sh"
 
 
 def log(msg: str) -> None:
@@ -103,14 +103,19 @@ def check_static_gates(worktree_root: Path | None = None) -> bool:
         all_ok = False
 
     # Gate 3: Theme Template Drift Gate
-    log("Checking Gate 3: /usr/libexec/mios/mios-dotfiles-render check quickshell ...")
+    log("Checking Gate 3: mios-dotfiles-render check quickshell ...")
     env = dict(os.environ)
     env["MIOS_THEME_ROOT"] = str(check_root)
-    res3 = run_cmd([sys.executable, str(DOTFILES_RENDER), "check", "quickshell"], env=env, cwd=str(check_root))
-    if res3.returncode == 0:
+    res3 = run_cmd([str(MIOSD), "mios-dotfiles-render", "check", "quickshell"], env=env, cwd=str(check_root))
+    if res3.returncode == 0 and "PASS:" in res3.stdout:
         log(f"  -> Gate 3 (Template Drift at {check_root.name}): PASS (0 drift from SSOT)")
+    elif res3.returncode == 127:
+        log(f"  -> Gate 3 (Template Drift at {check_root.name}): SKIPPED: {res3.stderr.strip()}")
+    elif res3.returncode != 1 or "drifted from SSOT projection" not in res3.stderr:
+        log(f"  -> Gate 3 (Template Drift at {check_root.name}): FAIL: exit {res3.returncode}: {res3.stderr.strip()}")
+        all_ok = False
     else:
-        log(f"  -> Gate 3 (Template Drift at {check_root.name}): Status: {res3.stdout.strip()}")
+        log(f"  -> Gate 3 (Template Drift at {check_root.name}): Status: {res3.stderr.strip()}")
         # If running against root prior to Milestone 2 sync, note context
         if check_root == ROOT:
             log("     (Note: Root template sync is planned for Milestone 2 deployment)")

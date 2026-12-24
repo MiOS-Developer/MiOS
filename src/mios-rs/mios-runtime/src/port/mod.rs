@@ -35,6 +35,12 @@ pub mod crash_dedupe;
 pub mod crash_triage;
 pub mod crdt;
 pub mod crypto;
+pub mod cu_base;
+pub mod cu_ground;
+pub mod cu_input;
+pub mod cu_portal;
+pub mod cu_screen;
+pub mod cu_windows;
 pub mod cve_scan;
 pub mod diff_accrual;
 pub mod diff_auditor;
@@ -64,7 +70,6 @@ pub mod iommu_parser;
 pub mod iso_generate;
 pub mod lfs_pull;
 pub mod libei_input;
-pub mod liveiso;
 pub mod livepatch_mgr;
 pub mod lockdown_probe;
 pub mod log_archiver;
@@ -90,6 +95,8 @@ pub mod mios_backup_remote;
 pub mod mios_bench;
 pub mod mios_bench_storage;
 pub mod mios_blade_enroll;
+pub mod mios_bluetooth;
+pub mod mios_boot_chain_verify;
 pub mod mios_cdi_gen;
 pub mod mios_cdp_fetch;
 pub mod mios_ceph_snap;
@@ -100,6 +107,7 @@ pub mod mios_codemode_api;
 pub mod mios_coderun_codemode;
 pub mod mios_compact;
 pub mod mios_composefs_validator;
+pub mod mios_computer_use;
 pub mod mios_computer_use_server;
 pub mod mios_core_sched;
 pub mod mios_cpu_gemm;
@@ -113,9 +121,11 @@ pub mod mios_db_export;
 pub mod mios_db_migrate;
 pub mod mios_db_ssot_export;
 pub mod mios_discord_send;
+pub mod mios_disk_encrypt;
 pub mod mios_docgen;
 pub mod mios_dotfiles;
 pub mod mios_dotfiles_render;
+pub mod mios_finetune_dataset;
 pub mod mios_firecrawl;
 pub mod mios_firewall_isolate;
 pub mod mios_flatpak_lockdown;
@@ -127,12 +137,15 @@ pub mod mios_handoff;
 pub mod mios_hardware_fallback;
 pub mod mios_hardware_profile;
 pub mod mios_hermes_discord_reactions_patch;
+pub mod mios_ide_native_preflight;
+pub mod mios_ide_ssh;
 pub mod mios_ingest;
 pub mod mios_install_provenance;
 pub mod mios_ipkvm_manager;
 pub mod mios_k3s_agent_guard;
 pub mod mios_k3s_cluster_config;
 pub mod mios_k3s_tailscale_frontdoors;
+pub mod mios_keys;
 pub mod mios_kg;
 pub mod mios_knowledge_add;
 pub mod mios_knowledge_search;
@@ -159,6 +172,7 @@ pub mod mios_node_wire;
 pub mod mios_numa_alloc;
 pub mod mios_os_control;
 pub mod mios_os_recipe;
+pub mod mios_osk_focus;
 pub mod mios_owui_accounts;
 pub mod mios_owui_apply_knowledge;
 pub mod mios_owui_apply_system_prompt;
@@ -180,11 +194,13 @@ pub mod mios_portal_tree;
 pub mod mios_portal_winpack;
 pub mod mios_pstore;
 pub mod mios_rdp_rfb_bridge;
+pub mod mios_rechunk;
 pub mod mios_registry;
 pub mod mios_registry_config;
 pub mod mios_screen_stream;
 pub mod mios_shadow_test;
 pub mod mios_shell_session;
+pub mod mios_sign_in_helper;
 pub mod mios_skills;
 pub mod mios_snapshot_restore;
 pub mod mios_socket_swap;
@@ -216,6 +232,7 @@ pub mod mios_window_region;
 pub mod mios_wol_proxy;
 pub mod mios_workspace_guard;
 pub mod mios_workspace_peer;
+pub mod mios_wsl_sshd_ports;
 pub mod model_matrix_alloc;
 pub mod multimonitor_sync;
 pub mod native_storage;
@@ -326,6 +343,12 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     crash_triage::TOOLS,
     crdt::TOOLS,
     crypto::TOOLS,
+    cu_base::TOOLS,
+    cu_ground::TOOLS,
+    cu_input::TOOLS,
+    cu_portal::TOOLS,
+    cu_screen::TOOLS,
+    cu_windows::TOOLS,
     cve_scan::TOOLS,
     diff_accrual::TOOLS,
     diff_auditor::TOOLS,
@@ -355,7 +378,6 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     iso_generate::TOOLS,
     lfs_pull::TOOLS,
     libei_input::TOOLS,
-    liveiso::TOOLS,
     livepatch_mgr::TOOLS,
     lockdown_probe::TOOLS,
     log_archiver::TOOLS,
@@ -381,6 +403,8 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_bench::TOOLS,
     mios_bench_storage::TOOLS,
     mios_blade_enroll::TOOLS,
+    mios_bluetooth::TOOLS,
+    mios_boot_chain_verify::TOOLS,
     mios_cdi_gen::TOOLS,
     mios_cdp_fetch::TOOLS,
     mios_ceph_snap::TOOLS,
@@ -391,6 +415,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_coderun_codemode::TOOLS,
     mios_compact::TOOLS,
     mios_composefs_validator::TOOLS,
+    mios_computer_use::TOOLS,
     mios_computer_use_server::TOOLS,
     mios_core_sched::TOOLS,
     mios_cpu_gemm::TOOLS,
@@ -404,9 +429,11 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_db_migrate::TOOLS,
     mios_db_ssot_export::TOOLS,
     mios_discord_send::TOOLS,
+    mios_disk_encrypt::TOOLS,
     mios_docgen::TOOLS,
     mios_dotfiles::TOOLS,
     mios_dotfiles_render::TOOLS,
+    mios_finetune_dataset::TOOLS,
     mios_firecrawl::TOOLS,
     mios_firewall_isolate::TOOLS,
     mios_flatpak_lockdown::TOOLS,
@@ -418,12 +445,15 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_hardware_fallback::TOOLS,
     mios_hardware_profile::TOOLS,
     mios_hermes_discord_reactions_patch::TOOLS,
+    mios_ide_native_preflight::TOOLS,
+    mios_ide_ssh::TOOLS,
     mios_ingest::TOOLS,
     mios_install_provenance::TOOLS,
     mios_ipkvm_manager::TOOLS,
     mios_k3s_agent_guard::TOOLS,
     mios_k3s_cluster_config::TOOLS,
     mios_k3s_tailscale_frontdoors::TOOLS,
+    mios_keys::TOOLS,
     mios_kg::TOOLS,
     mios_knowledge_add::TOOLS,
     mios_knowledge_search::TOOLS,
@@ -450,6 +480,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_numa_alloc::TOOLS,
     mios_os_control::TOOLS,
     mios_os_recipe::TOOLS,
+    mios_osk_focus::TOOLS,
     mios_owui_accounts::TOOLS,
     mios_owui_apply_knowledge::TOOLS,
     mios_owui_apply_system_prompt::TOOLS,
@@ -471,11 +502,13 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_portal_winpack::TOOLS,
     mios_pstore::TOOLS,
     mios_rdp_rfb_bridge::TOOLS,
+    mios_rechunk::TOOLS,
     mios_registry::TOOLS,
     mios_registry_config::TOOLS,
     mios_screen_stream::TOOLS,
     mios_shadow_test::TOOLS,
     mios_shell_session::TOOLS,
+    mios_sign_in_helper::TOOLS,
     mios_skills::TOOLS,
     mios_snapshot_restore::TOOLS,
     mios_socket_swap::TOOLS,
@@ -507,6 +540,7 @@ pub(crate) const ALL: &[&[crate::Tool]] = &[
     mios_wol_proxy::TOOLS,
     mios_workspace_guard::TOOLS,
     mios_workspace_peer::TOOLS,
+    mios_wsl_sshd_ports::TOOLS,
     model_matrix_alloc::TOOLS,
     multimonitor_sync::TOOLS,
     native_storage::TOOLS,

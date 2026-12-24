@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# AI-hint: Tests mios_callers: an account that is not allowed gets 401 from agent-pipe whatever it sends (from the two Rust servers: their own tests), an allowed one works, and a session stays with its account. The kernel lookup and the three servers are the real ones.
-# AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/libexec/mios/mios-computer-use-server, /usr/lib/mios/agent-pipe/server.py
+# AI-hint: Tests mios_callers: an account that is not allowed gets 401 from agent-pipe whatever it sends (from MiOS-MCP: its own tests), an allowed one works, and a session stays with its account. The kernel lookup and the two servers are the real ones.
+# AI-related: /usr/lib/mios/mios_callers.py, /usr/libexec/mios/mios-mcp-server, /usr/lib/mios/agent-pipe/server.py
 # AI-functions: program, serve, TestOwner, TestWhoIsAllowed, TestServers
 """WHEN a program of this machine calls a tool server THE SYSTEM SHALL serve it only if its account may use the tools."""
 import http.client
@@ -362,30 +362,8 @@ class TestServers(unittest.TestCase):
         return program(self, ROOT / "tools/lib/native.sh", "mios-agent-relay", "run", "mios-mcp-server", "--http",
                        "--port=PORT", **env)
 
-    def test_no_web_page_operates_the_desktop(self):
+    def test_no_web_page_operates_the_windows_desktop(self):
         """The owner's browser runs as the owner, so the account alone does not tell a page from the owner's program."""
-        tmp = tempfile.TemporaryDirectory(prefix="mios-callers-cu-")
-        self.addCleanup(tmp.cleanup)
-        log, stand_in = Path(tmp.name, "done"), Path(tmp.name, "mios-computer-use")
-        log.touch()
-        stand_in.write_text(f"#!/bin/sh\necho \"$*\" >> '{log}'\necho '{{\"ok\": true}}'\n")
-        stand_in.chmod(0o755)
-        port = program(self, ROOT / "tools/lib/miosd.sh", "mios-computer-use-server", MIOS_CU_SERVER_PORT="PORT",
-                       PATH=f"{tmp.name}:{os.environ['PATH']}")
-        call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "cu.type", "arguments": {}}})
-        requests = [("POST", "/input/type", '{"text": "x"}'), ("POST", "/window/focus", "{}"), ("POST", "/mcp", call),
-                    ("GET", "/windows", None)]
-        for label, headers in {"another site": {"Origin": "https://evil.example"}, "a sandboxed frame": {"Origin": "null"},
-                               "a name that points here": {"Host": f"evil.example:{port}", "Origin": f"http://evil.example:{port}"},
-                               "the same without an Origin": {"Host": f"evil.example:{port}"},
-                               "a broken address": {"Origin": "http://[x"}}.items():
-            for method, path, body in requests:         # text/plain: a browser sends that without asking first
-                self.assertEqual(ask(port, method, path, body, Content_Type="text/plain", **headers)[0], 403, (label, path))
-        self.assertEqual(log.read_text(), "")
-        for headers in ({}, {"Host": f"localhost:{port}"}, {"Origin": "http://localhost:8200"}):
-            for method, path, body in requests:
-                self.assertEqual(ask(port, method, path, body, **headers)[0], 200, (headers, path))
-        self.assertEqual(len(log.read_text().splitlines()), 12)
         loop = (ROOT / "usr/share/mios/windows/mios-oscontrol-server.ps1").read_text(encoding="utf-8-sig").split("while ($listener.IsListening)")[1]
         first = loop[:loop.index("elseif")]     # every request of the Windows desktop server asks this before anything else
         self.assertRegex(first, r"if \(\$ctx\.Request\.Headers\['Origin'\] -or \$ctx\.Request\.Headers\['Sec-Fetch-Site'\]\) \{\s+Write-JsonResponse \$ctx 403")

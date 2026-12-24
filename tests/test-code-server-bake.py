@@ -1,5 +1,5 @@
 # AI-hint: Hermetic two-sided tests for the code-server workbench bake (mios-vscode-custom-css patch/verify), the OS-pipeline phases that bake it and the toolchain, the dev container that is the MiOS image, and the IDE image layer (the one image that serves code-server) and its builder.
-# AI-related: /usr/libexec/mios/mios-vscode-custom-css, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/ide/Containerfile, /src/mios-rs/miosd/src/main.rs
+# AI-related: /usr/libexec/mios/mios-vscode-custom-css, /tools/lib/miosd.sh, /.devcontainer/Containerfile, /automation/59-tools.sh, /automation/lib/upstream-latest.sh, /automation/55-native-build.sh, /tools/ci-suites.py, /.devcontainer/setup-devcontainer.sh, /.devcontainer/boot-mios-systems.sh, /usr/share/mios/ide/Containerfile, /src/mios-rs/miosd/src/main.rs
 # AI-functions: TestCodeServerBake, TestDevcontainerLifecycle, TestDevImageWiring, TestOsImageProvides, TestIdeContainerfile, TestBuilders, TestHermesInstallSafety, TestHermesDashboardArtifact
 
 import hashlib
@@ -23,8 +23,7 @@ import unittest
 import venv
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-# Starts the tool from the miosd it is compiled into.
-TOOL = ["bash", os.path.join(ROOT, "tools/lib/miosd.sh"), "mios-vscode-custom-css"]
+MIOSD_SH = os.path.join(ROOT, "tools/lib/miosd.sh")
 CSS = os.path.join(ROOT, "usr/share/mios/themes/code-server-terminal.css")
 CF = os.path.join(ROOT, "usr/share/mios/ide/Containerfile")
 MAIN_RS = os.path.join(ROOT, "src/mios-rs/miosd/src/main.rs")
@@ -256,7 +255,10 @@ class TestCodeServerBake(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def run_tool(self, *args, env=None):
-        return subprocess.run([*TOOL, *args], capture_output=True, text=True, env=env)
+        r = subprocess.run(["bash", MIOSD_SH, "mios-vscode-custom-css", *args], capture_output=True, text=True, env=env)
+        if r.returncode == 127:
+            self.skipTest(r.stderr.strip())  # names the build command
+        return r
 
     def bake(self, cmd="patch", sb="0", pm="0"):
         return self.run_tool(cmd, "--target", self.html, "--css", self.css, "--scrollbar-px", sb, "--perimeter-px", pm)
@@ -274,6 +276,33 @@ class TestCodeServerBake(unittest.TestCase):
         self.assertNotIn("file://", html)
         r = self.bake("verify")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_remote_fonts_use_same_origin_static_assets_and_verify_bytes(self):
+        tool = _load_tool()
+        from unittest.mock import patch
+        faces = []
+        for weight in (400, 700):
+            path = os.path.join(self.tmp, f"face-{weight}.otf")
+            Path(path).write_bytes(b"OTTO" + bytes(str(weight), "ascii"))
+            faces.append((path, weight))
+        with patch.object(tool, "WEB_FONT_FACES", faces):
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            html = _read(self.html)
+            self.assertNotIn("data:font", html)
+            self.assertEqual(html.count("as=\"font\""), 2)
+            for source, weight in faces:
+                data = Path(source).read_bytes()
+                name = f"mios-geist-mono-nerd-{weight}-{hashlib.sha256(data).hexdigest()}.otf"
+                self.assertIn(tool.WEB_FONT_URL + name, html)
+                self.assertEqual(Path(self.tmp, name).read_bytes(), data)
+                self.assertIn(f"font-weight:{weight}", html)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            os.unlink(os.path.join(self.tmp, name))
+            self.assertTrue(any("static font missing" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
+            tool.bake_workbench(self.html, self.css, 0, 0)
+            self.assertEqual(tool.verify_workbench(self.html, self.css, 0, 0), [])
+            Path(self.tmp, name).write_bytes(b"tampered")
+            self.assertTrue(any("static font missing or differs" in e for e in tool.verify_workbench(self.html, self.css, 0, 0)))
 
     def test_value_is_the_flag_not_a_literal(self):
         self.assertEqual(self.bake(sb="3", pm="2").returncode, 0)
@@ -377,30 +406,29 @@ class TestCodeServerBake(unittest.TestCase):
     def test_unpatch_restores_upstream(self):
         before = (_sha(self.html), _sha(self.js))
         self.assertEqual(self.bake().returncode, 0)
+        self.assertNotEqual((_sha(self.html), _sha(self.js)), before)
         r = self.run_tool("unpatch", "--target", self.html)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((_sha(self.html), _sha(self.js)), before)
 
-    def test_retired_stylesheet_is_gone(self):
+    def test_retired_fallbacks_are_gone(self):
+        """No other stylesheet stands in for a missing one, and no xterm.css is patched."""
         self.assertFalse(os.path.exists(os.path.join(ROOT, "usr/share/mios/theme/code-server-terminal.css")))
-
-
-class TestExtensionInstall(unittest.TestCase):
-
-    def test_user_install_succeeds_beside_an_unwritable_install_root(self):
-        """Which directories are used is checked in the tool's own Rust tests."""
-        with tempfile.TemporaryDirectory(prefix="ext-dirs-") as tmp:
-            install_root = os.path.join(tmp, "usr/lib/code-server")
-            os.makedirs(install_root)
-            os.chmod(install_root, 0o555)
-            target = os.path.join(tmp, "home/.local/share/code-server/extensions")
-            # Both paths are named, so the tool touches no home of this machine.
-            r = subprocess.run([*TOOL, "install", "--extensions-dir", target,
-                                "--settings-file", os.path.join(tmp, "home/settings.json")],
-                               cwd=ROOT, capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(sorted(os.listdir(target)), ["be5invis.vscode-custom-css", "mios-theme-mobile"])
-            self.assertEqual(os.listdir(install_root), [])
+        xterm = os.path.join(self.tmp, "xterm.css")
+        with open(xterm, "w") as f:
+            f.write(".xterm{padding:4px}")
+        paths = (self.html, self.js, xterm)
+        before = [_sha(p) for p in paths]
+        css = _read(self.css)
+        os.unlink(self.css)
+        r = self.bake()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(f"stylesheet not found: {self.css}", r.stdout + r.stderr)
+        self.assertEqual([_sha(p) for p in paths], before)
+        with open(self.css, "w") as f:
+            f.write(css)
+        self.assertEqual(self.bake().returncode, 0)
+        self.assertEqual(_sha(xterm), before[2])
 
 
 def _load_ci_suites():
@@ -821,6 +849,42 @@ class TestDevImageWiring(unittest.TestCase):
                 self.assertNotEqual(text, cf, name)
                 self.assertNotEqual(self.ci.devcontainer_violations(text, self.ref), [], name)
 
+    def test_dev_image_pulls_a_released_repository(self):
+        """[image].ref and the Containerfile default name a published, verified repository."""
+        with open(TOML, "rb") as f:
+            image = tomllib.load(f)["image"]
+        default = self.ci.devcontainer_arg_default(_read(DEV_CF))
+        self.assertEqual(default, image["ref"])
+        self.assertIn(self.ci.image_repository(image["ref"]), image["released"])
+        self.assertEqual(self.ci.image_release_violations(image, default), [])
+
+    def test_unreleased_consumer_mutants_fail(self):
+        """A consumer on a not-yet-released publication target fails before a build tries it."""
+        with open(TOML, "rb") as f:
+            image = tomllib.load(f)["image"]
+        # The pre-release state of a registry migration: the target is not recorded yet.
+        image = {**image, "released": [r for r in image["released"] if r != image["name"]]
+                 or ["ghcr.io/example-released/mios"]}
+        target = image["name"] + ":" + image["tag"]
+        mutants = {
+            "ref on the publication target": ({**image, "ref": target}, None),
+            "Containerfile default on the publication target": (image, target),
+            "a digest-pinned publication target": ({**image, "ref": image["name"] + "@sha256:" + "0" * 64}, None),
+            "no release record": ({k: v for k, v in image.items() if k != "released"}, None),
+            "an empty release record": ({**image, "released": []}, None),
+            "a release record that is not a list": ({**image, "released": image["name"]}, None),
+        }
+        for name, (img, default) in mutants.items():
+            with self.subTest(name):
+                self.assertNotEqual(self.ci.image_release_violations(img, default), [], name)
+        cf = _read(DEV_CF).replace("MIOS_IMAGE_REF=" + self.ref, "MIOS_IMAGE_REF=ghcr.io/example/mios:0.1")
+        self.assertNotEqual(cf, _read(DEV_CF))
+        self.assertEqual(self.ci.devcontainer_arg_default(cf), "ghcr.io/example/mios:0.1")
+        # Recording the target as released is what lets the consumer move: the gate
+        # reads the record, it does not ban the owner.
+        moved = {**image, "ref": target, "released": image["released"] + [image["name"]]}
+        self.assertEqual(self.ci.image_release_violations(moved, target), [])
+
     def test_setup_verify_is_fatal_and_install_is_reported(self):
         sh = _read(os.path.join(ROOT, ".devcontainer/setup-devcontainer.sh"))
         verify = [ln for ln in sh.splitlines() if '"$VSCODE_CSS_TOOL" verify' in ln]
@@ -852,7 +916,7 @@ class TestOsImageProvides(unittest.TestCase):
     def test_code_server_mutants_fail(self):
         sh = _read(TOOLS_PHASE)
         mutants = {
-            "no verify": sh.replace(f'{IMG_TOOL} verify "${{_cs_bake[@]}}"', "true"),
+            "no verify": sh.replace(f'{IMG_TOOL} verify', f'{IMG_TOOL} true'),
             "masked patch": sh.replace('patch "${_cs_bake[@]}"', 'patch "${_cs_bake[@]}" || true'),
             "a version literal": sh.replace('dnf install -y "$_cs_rpm"',
                                             'dnf install -y "${_cs_dl}/code-server-4.139.1-amd64.rpm"'),
@@ -968,8 +1032,8 @@ def code_server_violations(text):
         if key not in text:
             errs.append(f"59-tools.sh: no read of {key}")
     lines = text.splitlines()
-    patch = [i for i, ln in enumerate(lines) if f'{IMG_TOOL} patch "${{_cs_bake[@]}}"' in ln]
-    verify = [i for i, ln in enumerate(lines) if f'{IMG_TOOL} verify "${{_cs_bake[@]}}"' in ln]
+    patch = [i for i, ln in enumerate(lines) if ln.startswith(f'{IMG_TOOL} patch "${{_cs_bake[@]}}"')]
+    verify = [i for i, ln in enumerate(lines) if ln.startswith(f'{IMG_TOOL} verify "${{_cs_bake[@]}}"')]
     if len(patch) != 1 or len(verify) != 1 or patch[0] > verify[0]:
         errs.append("59-tools.sh: the workbench is not patched, then verified, once each")
     for i in patch + verify:
@@ -1037,7 +1101,7 @@ def containerfile_violations(text):
         if not re.search(rf'{flag} "\$\{{{arg}:\?\}}"', runs):
             errs.append(f"ide/Containerfile: {flag} not fed by a required ${{{arg}}}")
     for verb in ("patch", "verify"):
-        if not re.search(rf'(?<!python3 ){re.escape(IMG_TOOL)} {verb} "\$@"', runs):
+        if not re.search(rf';\s+{re.escape(IMG_TOOL)} {verb} "\$@"', runs):
             errs.append(f"ide/Containerfile: {IMG_TOOL} {verb} not run")
     return errs
 

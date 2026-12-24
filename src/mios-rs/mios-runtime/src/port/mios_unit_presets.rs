@@ -629,204 +629,8 @@ fn ask_daemon(app: &str, timeout: f64) -> Outcome<Json> {
 mod tests {
     use super::*;
 
-    /// Not a test of its own: the program a test below starts, so each has its own environment.
-    #[test]
-    fn child() {
-        let Ok(args) = std::env::var("PRESETS_TEST_ARGS") else {
-            return;
-        };
-        let args: Vec<String> = args.split('|').map(String::from).collect();
-        let tool = TOOLS.iter().find(|tool| tool.0 == args[0]).unwrap();
-        println!("<<<");
-        let code = tool.1(&args[1..]);
-        println!(">>>");
-        std::process::exit(code);
-    }
-
-    /// A machine in a temporary directory: stub commands first on PATH, its own mios.toml.
-    struct Host(tempfile::TempDir);
-
-    impl Host {
-        fn new(toml: &str, stubs: &[(&str, &str)]) -> Self {
-            let host = Host(tempfile::tempdir().unwrap());
-            host.write("mios.toml", toml);
-            for (name, body) in stubs {
-                host.write(&format!("bin/{name}"), &format!("#!/bin/sh\n{body}\n"));
-                let mode = fs::Permissions::from_mode(0o755);
-                fs::set_permissions(host.path(&format!("bin/{name}")), mode).unwrap();
-            }
-            host
-        }
-        fn path(&self, name: &str) -> PathBuf {
-            self.0.path().join(name)
-        }
-        fn write(&self, name: &str, text: &str) {
-            fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
-            fs::write(self.path(name), text).unwrap();
-        }
-        fn read(&self, name: &str) -> String {
-            fs::read_to_string(self.path(name)).unwrap()
-        }
-        /// (exit status, stdout, stderr), with the machine's directory written as HOST.
-        fn run(&self, args: &[&str]) -> (i32, String, String) {
-            let path = std::env::var("PATH").unwrap();
-            let done = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "port::mios_unit_presets::tests::child",
-                    "--nocapture",
-                ])
-                .env("PRESETS_TEST_ARGS", args.join("|"))
-                .env("PATH", format!("{}:{path}", self.path("bin").display()))
-                .env("HOST", self.0.path())
-                .env("MIOS_VENDOR_TOML", self.path("mios.toml"))
-                .env("MIOS_VENDOR_TOML_D", self.path("none"))
-                .env("MIOS_HOST_TOML", self.path("etc/mios.toml"))
-                .env("MIOS_HOST_TOML_D", self.path("etc/mios.d"))
-                .env("MIOS_PG_QUERY_BIN", self.path("bin/query"))
-                .env("MIOS_USERDB_DIR", self.path("userdb"))
-                .env("MIOS_USERDB_STATE", self.path("state/userdb.json"))
-                .env("MIOS_DAEMON_AGENT_URL", self.read("url"))
-                .env("no_proxy", "*")
-                .output()
-                .unwrap();
-            let text = |bytes| {
-                String::from_utf8(bytes)
-                    .unwrap()
-                    .replace(self.0.path().to_str().unwrap(), "HOST")
-            };
-            let stdout = text(done.stdout);
-            let stdout = stdout
-                .split_once("<<<\n")
-                .unwrap()
-                .1
-                .split(">>>")
-                .next()
-                .unwrap();
-            (
-                done.status.code().unwrap(),
-                stdout.into(),
-                text(done.stderr),
-            )
-        }
-    }
-
-    /// Keeps enablement in $HOST/on; preset enables a unit unless $HOST/owner names it.
-    const SYSTEMCTL: &str = r#"
-[ -e "$HOST/broken" ] && { echo no bus >&2; exit 1; }
-echo "$*" >> "$HOST/calls"
-case "$*" in *--global*) exit 0;; esac
-for unit; do :; done
-case "$*" in
-*list-unit-files*)
-  for f in "$HOST"/root/usr/lib/systemd/system/*; do u=${f##*/}
-    if grep -qx "$u" "$HOST/on"; then echo "$u enabled enabled"; else echo "$u disabled enabled"; fi
-  done;;
-*"$(cat "$HOST/refuse")") echo "refused $unit" >&2; exit 1;;
-*preset*) grep -qx "$unit" "$HOST/owner" || echo "$unit" >> "$HOST/on";;
-esac"#;
-
-    fn preset_host() -> Host {
-        let host = Host::new(
-            "[security.preset_hold]\nunits = [\"held.service\"]\n",
-            &[("systemctl", SYSTEMCTL)],
-        );
-        for (name, text) in [
-            ("on", ""),
-            ("owner", "off.service\n"),
-            ("refuse", "nothing"),
-            ("url", ""),
-        ] {
-            host.write(name, text);
-        }
-        let system = "root/usr/lib/systemd/system";
-        for unit in ["a", "held", "off", "t@", "stranger"] {
-            let text = "[Service]\n[Install]\n# x=y\nWantedBy=one.target\n\n[X]\na=b\n";
-            host.write(&format!("{system}/{unit}.service"), text);
-        }
-        host.write(
-            &format!("{system}-preset/90-mios.preset"),
-            "# roster\ndisable dropped.service\nenable a.service\nenable held.service\nenable off.service\n\
-             enable t@.service\nenable absent.service\nenable dropped.service\n",
-        );
-        host.write(
-            &format!("{system}-preset/10-other.preset"),
-            "enable stranger.service\n",
-        );
-        host.write(&format!("{system}/dropped.service"), "");
-        host
-    }
-
-    #[test]
-    fn a_unit_is_preset_once_and_follows_its_target() {
-        let host = preset_host();
-        let root = host.path("root");
-        let args = ["mios-unit-presets", "--root", root.to_str().unwrap()];
-        let left = "[mios-unit-presets] left off ([security.preset_hold]); turn one on with systemctl enable --now: \
-                    held.service\n[mios-unit-presets] kept off by another preset on this host: off.service\n";
-        let enabled = "[mios-unit-presets] enabled, starting at the next boot: a.service\n";
-        assert_eq!(
-            host.run(&args),
-            (0, format!("{enabled}{left}"), String::new())
-        );
-        let record = "root/var/lib/mios/presets/a.service";
-        assert_eq!(host.read(record), "WantedBy=one.target\n");
-        assert!(!host.path("root/var/lib/mios/presets/off.service").exists());
-
-        // Moved to another target while enabled: preset again. Switched off by the owner: left alone.
-        let unit = "root/usr/lib/systemd/system/a.service";
-        host.write(unit, &host.read(unit).replace("one", "two"));
-        assert_eq!(host.run(&args), (0, left.into(), String::new()));
-        assert_eq!(host.read(record), "WantedBy=two.target\n");
-        host.write("on", "");
-        host.write("calls", "");
-        assert_eq!(host.run(&args), (0, left.into(), String::new()));
-        assert!(!host.read("calls").contains("-- a.service"));
-    }
-
-    #[test]
-    fn preset_failures_are_reported_and_not_recorded() {
-        let host = preset_host();
-        host.write("refuse", "a.service");
-        let root = host.path("root");
-        let args = ["mios-unit-presets", "--root", root.to_str().unwrap()];
-        let (code, _, stderr) = host.run(&args);
-        assert_eq!(code, 1);
-        assert_eq!(
-            stderr,
-            "[mios-unit-presets] not enabled: a.service: refused a.service\n"
-        );
-        assert!(!host.path("root/var/lib/mios/presets/a.service").exists());
-
-        host.write("broken", "");
-        let (code, stdout, stderr) = host.run(&args);
-        assert_eq!((code, stdout.as_str()), (1, ""));
-        assert_eq!(
-            stderr,
-            "[mios-unit-presets] not enabled: list-unit-files failed for system: no bus\n\
-             [mios-unit-presets] not enabled: list-unit-files failed for user: no bus\n\
-             [mios-unit-presets] no MiOS preset roster unit is installed under HOST/root\n"
-        );
-    }
-
-    #[test]
-    fn an_unreadable_hold_list_enables_nothing_and_quotes_nothing() {
-        let host = preset_host();
-        let root = host.path("root");
-        let args = ["mios-unit-presets", "--root", root.to_str().unwrap()];
-        host.write("etc/mios.toml", "password = \"hunter2\n");
-        let (code, stdout, stderr) = host.run(&args);
-        assert_eq!((code, stdout.as_str()), (3, ""));
-        assert!(
-            stderr.contains("HOST/etc/mios.toml: does not parse") && !stderr.contains("hunter2")
-        );
-        fs::remove_file(host.path("etc/mios.toml")).unwrap();
-        std::os::unix::fs::symlink("gone", host.path("etc/mios.toml")).unwrap();
-        assert_eq!(host.run(&args).0, 3);
-        assert!(!host.path("calls").exists());
-    }
-
-    const PEOPLE: &str = r#"
+    /// The configuration of every tool here; the owner is kabu.
+    const TOML: &str = r#"
 [identity]
 username = "kabu"
 [accounts]
@@ -838,6 +642,8 @@ targets = ["linux", "windows"]
 admin_groups = []
 admin_services = []
 reserved_prefixes = ["mios-cli-"]
+[security.preset_hold]
+units = ["held.service"]
 "#;
     /// Only anna and eve become logins; the rest each fail one rule.
     const ROWS: &str = r#"[
@@ -853,94 +659,268 @@ reserved_prefixes = ["mios-cli-"]
 {"name":"mios-sudo","kind":"user","uid":2008,"os_targets":"linux","enabled":true},
 {"name":"eve","kind":"user","uid":2009,"display":"","groups":"video","os_targets":"{\"Linux\",windows}","enabled":true}
 ]"#;
+    /// Keeps enablement in $HOST/on; preset enables a unit unless $HOST/owner names it.
+    const SYSTEMCTL: &str = r#"#!/bin/sh
+[ -s "$HOST/broken" ] && { echo no bus >&2; exit 1; }
+echo "$*" >> "$HOST/calls"
+case "$*" in *--global*) exit 0;; esac
+for unit; do :; done
+case "$*" in
+*list-unit-files*)
+  for f in "$HOST"/root/usr/lib/systemd/system/*; do u=${f##*/}
+    if grep -qx "$u" "$HOST/on"; then echo "$u enabled enabled"; else echo "$u disabled enabled"; fi
+  done;;
+*"$(cat "$HOST/refuse")") echo "refused $unit" >&2; exit 1;;
+*preset*) grep -qx "$unit" "$HOST/owner" || echo "$unit" >> "$HOST/on";;
+esac
+"#;
+    /// The name service lists the records of a former pass as well.
+    const GETENT: &str = r#"#!/bin/sh
+[ -s "$HOST/broken" ] && exit 1
+echo root:x:0:0::/:; echo etcuser:x:2006:2006::/:
+cd "$HOST/userdb" 2>/dev/null && for f in *; do echo "${f%.user}:x:1:1::/:"; done
+exit 0
+"#;
+    const ROSTER: &str =
+        "# roster\ndisable dropped.service\nenable a.service\nenable held.service\n\
+        enable off.service\nenable t@.service\nenable absent.service\nenable dropped.service\n";
 
-    fn people_host() -> Host {
-        let host = Host::new(
-            PEOPLE,
-            &[
-                ("query", "cat \"$HOST/rows\""),
-                // The name service lists the records of a former pass as well.
-                ("getent", "echo root:x:0:0::/:; echo etcuser:x:2006:2006::/:; cd \"$HOST/userdb\" 2>/dev/null \
-                            && for f in *; do echo \"${f%.user}:x:1:1::/:\"; done; exit 0"),
-            ],
-        );
-        host.write("rows", ROWS);
-        host.write("url", "");
-        host
+    /// A machine in a temporary directory: stub commands first on PATH, its own mios.toml.
+    struct Host(tempfile::TempDir);
+
+    impl Host {
+        fn new() -> Self {
+            let host = Host(tempfile::tempdir().unwrap());
+            let system = "root/usr/lib/systemd/system";
+            for (name, text) in [
+                ("mios.toml", TOML),
+                ("rows", ROWS),
+                ("url", ""),
+                ("on", ""),
+                ("owner", "off.service\n"),
+                ("refuse", "nothing"),
+                ("bin/systemctl", SYSTEMCTL),
+                ("bin/getent", GETENT),
+                ("bin/query", "#!/bin/sh\ncat \"$HOST/rows\"\n"),
+                (&format!("{system}-preset/90-mios.preset"), ROSTER),
+                (
+                    &format!("{system}-preset/10-other.preset"),
+                    "enable stranger.service\n",
+                ),
+                (&format!("{system}/dropped.service"), ""),
+            ] {
+                host.write(name, text);
+            }
+            for unit in ["a", "held", "off", "t@", "stranger"] {
+                let text = "[Service]\n[Install]\n# x=y\nWantedBy=one.target\n\n[X]\na=b\n";
+                host.write(&format!("{system}/{unit}.service"), text);
+            }
+            host
+        }
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.path().join(name)
+        }
+        fn write(&self, name: &str, text: &str) {
+            let path = self.path(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let _ = fs::remove_file(&path); // a link is replaced, not followed
+            fs::write(&path, text).unwrap();
+            // The stub commands are written here too.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.path(name)).unwrap()
+        }
+        /// (exit status, stdout, stderr) of a `|`-separated command line; HOST is the machine's directory.
+        fn run(&self, line: &str) -> (i32, String, String) {
+            let home = self.0.path().to_str().unwrap();
+            let path = std::env::var("PATH").unwrap();
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "port::mios_unit_presets::tests::presets_people_and_launches",
+                    "--nocapture",
+                ])
+                .env("PRESETS_TEST_ARGS", line.replace("HOST", home))
+                .env("PATH", format!("{home}/bin:{path}"))
+                .env("HOST", home)
+                .env("MIOS_VENDOR_TOML", self.path("mios.toml"))
+                .env("MIOS_VENDOR_TOML_D", self.path("none"))
+                .env("MIOS_HOST_TOML", self.path("etc/mios.toml"))
+                .env("MIOS_HOST_TOML_D", self.path("etc/mios.d"))
+                .env("MIOS_PG_QUERY_BIN", self.path("bin/query"))
+                .env("MIOS_USERDB_DIR", self.path("userdb"))
+                .env("MIOS_USERDB_STATE", self.path("state/userdb.json"))
+                .env("MIOS_DAEMON_AGENT_URL", self.read("url"))
+                .env("no_proxy", "*")
+                .output()
+                .unwrap();
+            let text = |bytes| String::from_utf8(bytes).unwrap().replace(home, "HOST");
+            let stdout = text(done.stdout);
+            let stdout = stdout.split_once("<<<\n").unwrap().1;
+            let stdout = stdout.split(">>>").next().unwrap().to_owned();
+            (done.status.code().unwrap(), stdout, text(done.stderr))
+        }
+        #[track_caller]
+        fn step(&self, line: &str, expected: (i32, &str, &str)) {
+            let (code, stdout, stderr) = self.run(line);
+            assert_eq!((code, &*stdout, &*stderr), expected, "{line}");
+        }
     }
 
     #[test]
-    fn people_become_records_and_only_those_are_removed() {
-        let host = people_host();
-        let run = |args: &[&str]| host.run(&[&["mios-userdb-render"], args].concat());
+    fn presets_people_and_launches() {
+        // Host::run starts this test again as the program, so each run has its own environment.
+        if let Ok(line) = std::env::var("PRESETS_TEST_ARGS") {
+            let args: Vec<String> = line.split('|').map(String::from).collect();
+            let tool = TOOLS.iter().find(|tool| tool.0 == args[0]).unwrap();
+            println!("<<<");
+            let code = tool.1(&args[1..]);
+            println!(">>>");
+            std::process::exit(code);
+        }
+        let host = Host::new();
+
+        // Units: what stops a pass first, then a unit is preset once and follows its target.
+        let presets = "mios-unit-presets|--root|HOST/root";
+        let unread = "[mios-unit-presets] [security.preset_hold] cannot be read -- nothing enabled: HOST/etc/mios.toml:";
+        let broken = format!("{unread} does not parse as TOML\n"); // the line itself is never quoted
+        host.write("etc/mios.toml", "password = \"hunter2\n");
+        host.step(presets, (3, "", &broken));
+        fs::remove_file(host.path("etc/mios.toml")).unwrap();
+        std::os::unix::fs::symlink("gone", host.path("etc/mios.toml")).unwrap();
+        let dangling = format!("{unread} not a regular file\n");
+        host.step(presets, (3, "", &dangling));
+        assert!(!host.path("calls").exists());
+        host.write("etc/mios.toml", "");
+
+        let left = "[mios-unit-presets] left off ([security.preset_hold]); turn one on with systemctl enable --now: \
+                    held.service\n[mios-unit-presets] kept off by another preset on this host: off.service\n";
+        let refused = "[mios-unit-presets] not enabled: a.service: refused a.service\n";
+        let record = "root/var/lib/mios/presets/a.service";
+        host.write("refuse", "a.service");
+        host.step(presets, (1, left, refused));
+        assert!(!host.path(record).exists());
+        let no_bus = "[mios-unit-presets] not enabled: list-unit-files failed for system: no bus\n\
+             [mios-unit-presets] not enabled: list-unit-files failed for user: no bus\n\
+             [mios-unit-presets] no MiOS preset roster unit is installed under HOST/root\n";
+        host.write("broken", "yes");
+        host.step(presets, (1, "", no_bus));
+        host.write("broken", "");
+        host.write("refuse", "nothing");
+
+        let enabled =
+            format!("[mios-unit-presets] enabled, starting at the next boot: a.service\n{left}");
+        host.step(presets, (0, &enabled, ""));
+        assert_eq!(host.read(record), "WantedBy=one.target\n");
+        assert!(!host.path("root/var/lib/mios/presets/off.service").exists());
+        // Moved to another target while enabled: preset again. Switched off by the owner: left alone.
+        let unit = "root/usr/lib/systemd/system/a.service";
+        host.write(unit, &host.read(unit).replace("one", "two"));
+        host.step(presets, (0, left, ""));
+        assert_eq!(host.read(record), "WantedBy=two.target\n");
+        host.write("on", "");
+        host.write("calls", "");
+        host.step(presets, (0, left, ""));
+        assert!(!host.read("calls").contains("-- a.service"));
+
+        // Recorded only when systemctl lists the unit as enabled after its preset.
+        for (after, why) in [
+            (
+                "echo a.service masked enabled",
+                "a.service: enablement was not confirmed after preset (masked)",
+            ),
+            (
+                ":",
+                "a.service: enablement was not confirmed after preset (missing)",
+            ),
+            (
+                "echo no bus >&2; exit 1",
+                "list-unit-files failed for system: no bus",
+            ),
+        ] {
+            let host = Host::new();
+            let systemctl = format!(
+                "#!/bin/sh\ncase \"$*\" in\n*--global*) ;;\n*preset-mode*) : > \"$HOST/preset\";;\n\
+                 *) if [ -e \"$HOST/preset\" ]; then {after}; else echo a.service disabled enabled; fi;;\nesac\n"
+            );
+            host.write("bin/systemctl", &systemctl);
+            let failed = format!("[mios-unit-presets] not enabled: {why}\n");
+            assert_eq!(host.run(presets), (1, String::new(), failed), "{after}");
+            assert!(host.path("preset").exists(), "{after}");
+            assert!(!host.path(record).exists(), "{after}");
+        }
+
+        // People: reported, written once, and only the records of a former pass are removed.
+        let render = "mios-userdb-render";
         let writes = "write HOST/userdb/anna.user\nwrite HOST/userdb/eve.user\n";
         let would = writes.replace("write", "would write");
-        assert_eq!(run(&["--check"]), (0, would.clone(), String::new()));
-        host.write("mios.toml", &PEOPLE.replace("[\"userdb\"]", "[]"));
-        let only = "[accounts].apply does not name \"userdb\": only reporting\n";
-        assert_eq!(run(&[]), (0, format!("{would}{only}"), String::new()));
+        host.step("mios-userdb-render|--check", (0, &would, ""));
+        host.write("mios.toml", &TOML.replace("[\"userdb\"]", "[]"));
+        let only = format!("{would}[accounts].apply does not name \"userdb\": only reporting\n");
+        host.step(render, (0, &only, ""));
         assert!(!host.path("userdb").exists() && !host.path("state").exists());
 
-        host.write("mios.toml", PEOPLE);
-        assert_eq!(run(&[]), (0, writes.into(), String::new()));
+        host.write("mios.toml", TOML);
+        host.step(render, (0, writes, ""));
         let anna = "{\n  \"disposition\": \"regular\",\n  \"gid\": 2001,\n  \"homeDirectory\": \"/var/home/anna\",\n  \
                     \"locked\": true,\n  \"memberOf\": [\n    \"video\"\n  ],\n  \"realName\": \"Ann\\u00e4\",\n  \
                     \"shell\": \"/bin/bash\",\n  \"uid\": 2001,\n  \"userName\": \"anna\"\n}\n";
         assert_eq!(host.read("userdb/anna.user"), anna);
-        assert!(host
-            .read("userdb/eve.user")
-            .contains("\"realName\": \"eve\""));
-        let mode = fs::metadata(host.path("userdb/anna.user"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o644);
-        let mode = fs::metadata(host.path("userdb"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o022, 0);
-        assert_eq!(
-            host.read("state/userdb.json"),
-            "{\"managed\": [\"anna\", \"eve\"]}"
-        );
-        assert_eq!(run(&[]), (0, "Nothing to change\n".into(), String::new()));
+        let eve = host.read("userdb/eve.user");
+        assert!(eve.contains("\"realName\": \"eve\""), "{eve}");
+        let mode = |name: &str| fs::metadata(host.path(name)).unwrap().permissions().mode();
+        assert_eq!(mode("userdb/anna.user") & 0o777, 0o644);
+        assert_eq!(mode("userdb") & 0o022, 0);
+        let state = "state/userdb.json";
+        assert_eq!(host.read(state), "{\"managed\": [\"anna\", \"eve\"]}");
+        host.step(render, (0, "Nothing to change\n", ""));
 
         host.write("userdb/hand.user", "{}");
         host.write("rows", &ROWS.replace("anna", "hand"));
-        assert_eq!(
-            run(&[]),
-            (0, "remove HOST/userdb/anna.user\n".into(), String::new())
-        );
+        host.step(render, (0, "remove HOST/userdb/anna.user\n", ""));
         assert!(!host.path("userdb/anna.user").exists());
         assert_eq!(host.read("userdb/hand.user"), "{}");
-        assert_eq!(host.read("state/userdb.json"), "{\"managed\": [\"eve\"]}");
-    }
+        assert_eq!(host.read(state), "{\"managed\": [\"eve\"]}");
 
-    #[test]
-    fn no_answer_leaves_the_records_alone() {
-        let host = people_host();
-        host.write("state/userdb.json", "{\"managed\": [\"anna\"]}");
+        // No answer leaves the records alone.
+        host.write(state, "{\"managed\": [\"anna\"]}");
         host.write("userdb/anna.user", "{}");
         host.write("rows", "[]"); // the owner is not there yet
-        let run = |args: &[&str]| host.run(&[&["mios-userdb-render"], args].concat());
-        assert_eq!(run(&[]).0, 4);
+        assert_eq!(host.run(render).0, 4);
         host.write("rows", ROWS);
-        host.write("bin/getent", "#!/bin/sh\nexit 1\n");
-        let (code, stdout, stderr) = run(&[]);
-        assert_eq!((code, stdout.as_str()), (1, ""));
-        assert!(stderr.contains("cannot be listed: nothing changes"));
-        host.write("mios.toml", "[accounts]\napply = [\"userdb\"]\n");
-        assert_eq!(run(&[]).0, 6);
-        host.write("mios.toml", "x");
-        assert_eq!(run(&[]).0, 6);
-        assert_eq!(run(&["--what"]).0, 2);
+        host.write("broken", "yes");
+        let unlisted =
+            "mios-userdb-render: the logins of this machine cannot be listed: nothing changes\n";
+        host.step(render, (1, "", unlisted));
+        for toml in ["[accounts]\napply = [\"userdb\"]\n", "x"] {
+            host.write("mios.toml", toml);
+            assert_eq!(host.run(render).0, 6, "{toml}");
+        }
+        assert_eq!(host.run("mios-userdb-render|--what").0, 2);
         assert_eq!(host.read("userdb/anna.user"), "{}");
-    }
 
-    #[test]
-    fn a_launch_is_only_what_the_daemon_says() {
-        let host = Host::new("", &[]);
+        // The shipped settings only report, and give no group once the records are switched on.
+        let vendor =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios/mios.toml");
+        let shipped = Host::new();
+        shipped.write("mios.toml", &fs::read_to_string(vendor).unwrap());
+        let (code, stdout, _) = shipped.run(render);
+        assert_eq!(code, 0, "{stdout}");
+        let line = "would write HOST/userdb/anna.user\n";
+        assert!(stdout.contains(line), "{stdout}");
+        assert!(!shipped.path("userdb").exists() && !shipped.path("state").exists());
+        // The owner of ROWS is not the shipped one.
+        let own = "[identity]\nusername = \"kabu\"\n[accounts]\napply = [\"userdb\"]\n";
+        shipped.write("etc/mios.toml", own);
+        assert_eq!(shipped.run(render).0, 0);
+        let anna = Json::parse(&shipped.read("userdb/anna.user")).unwrap();
+        assert_eq!(anna.get("uid"), Some(&Json::Int(2001)));
+        assert!(anna.get("memberOf").is_none() && anna.get("privileged").is_none());
+        let written: Vec<_> = files(&shipped.path("userdb")).into_keys().collect();
+        assert_eq!(written, ["anna.user", "eve.user"]);
+
+        // Launches: only what the daemon says.
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         host.write("url", &format!("http://{}/", server.server_addr()));
         let worker = std::thread::spawn(move || {
@@ -961,43 +941,35 @@ reserved_prefixes = ["mios-cli-"]
                 url
             })
         });
-        let run = |app: &str| {
-            let (code, stdout, _) = host.run(&["mios-verify-launch", app]);
-            (code, stdout)
-        };
+        // One row per answer above, then a name that never reaches the daemon.
+        let failed =
+            "{\"success\": false, \"app\": \"x\", \"launched\": false, \"error\": \"daemon";
+        let source = "\"checked_by\": \"mios-verify-launch\"}\n";
         let seen = "{\"launched\": true, \"success\": true, \"verdict\": \"\u{e9}\", \"app\": \"a b/\u{e9}\"}\n";
-        assert_eq!(run(" a b/\u{e9} "), (0, seen.into()));
-        assert_eq!(
-            run("x"),
-            (
-                1,
-                "{\"launched\": false, \"app\": \"b\", \"success\": true}\n".into()
-            )
-        );
-        let odd = "{\"success\": false, \"app\": \"x\", \"launched\": false, \"error\": \"daemon returned non-object\"}\n";
-        assert_eq!(run("x"), (1, odd.into()));
-        let (code, missing) = run("x");
-        assert_eq!(code, 1);
-        assert!(missing.contains(
-            "\"launched\": false, \"error\": \"daemon-agent verify unavailable: HTTP Error 404"
-        ));
-        assert_eq!(
-            worker.join().unwrap()[0],
-            "/verify_launch?app=a%20b%2F%C3%A9"
-        );
-        let (code, down) = run("x"); // nobody listens any more
-        assert!(code == 1 && down.ends_with("\"checked_by\": \"mios-verify-launch\"}\n"));
+        let other = "{\"launched\": false, \"app\": \"b\", \"success\": true}\n";
+        let odd = format!("{failed} returned non-object\"}}\n");
+        let missing = format!("{failed}-agent verify unavailable: HTTP Error 404\", {source}");
         let nothing =
             "{\"success\": false, \"launched\": false, \"error\": \"pass an app/window name\"}\n";
-        assert_eq!(run(" "), (64, nothing.into()));
-        assert_eq!(host.run(&["mios-verify-launch"]).0, 2);
-        assert_eq!(host.run(&["mios-verify-launch", "-x"]).0, 2);
-        assert_eq!(host.run(&["mios-verify-launch", "-x y"]).0, 1);
-        assert_eq!(
-            host.run(&["mios-verify-launch", "x", "--timeout", "soon"])
-                .0,
-            2
-        );
-        assert_eq!(host.run(&["mios-verify-launch", "x", "--timeout=-1"]).0, 1);
+        host.step("mios-verify-launch| a b/\u{e9} ", (0, seen, ""));
+        host.step("mios-verify-launch|x", (1, other, ""));
+        host.step("mios-verify-launch|x", (1, &odd, ""));
+        host.step("mios-verify-launch|x", (1, &missing, ""));
+        host.step("mios-verify-launch| ", (64, nothing, ""));
+        let urls = worker.join().unwrap();
+        assert_eq!(urls[0], "/verify_launch?app=a%20b%2F%C3%A9");
+        // Nobody listens any more.
+        for (args, code, end) in [
+            ("|x", 1, source),
+            ("|-x y", 1, source),
+            ("|x|--timeout=-1", 1, source),
+            ("", 2, ""),
+            ("|-x", 2, ""),
+            ("|x|--timeout|soon", 2, ""),
+        ] {
+            let (status, stdout, _) = host.run(&format!("mios-verify-launch{args}"));
+            assert_eq!(status, code, "{args}");
+            assert!(stdout.ends_with(end), "{args}: {stdout}");
+        }
     }
 }

@@ -4,8 +4,7 @@
 #          pop-ups become MiOS notifications, the desktop target starts every service that belongs to it, the on-screen
 #          keyboard types and the lock screen comes up. Each case runs the real install stage or program in private and reads the result the way an application does.
 # AI-related: automation/10-locale-theme.sh, automation/57-gnome.sh, etc/dconf/db/local.d/00-mios-theme, usr/share/mios/mios.toml, usr/libexec/mios/mios-steam-notify-bridge, usr/share/mios/quickshell/VirtualKeyboard.qml, usr/share/mios/theme/templates/hyprlock.conf.tmpl
-# AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, LockScreen, LockingOnRequest, Launchers, AdministratorPrompt, Packages, ShellParts
-import importlib.machinery
+# AI-functions: Sandbox, SystemThemeDefaults, SessionEnvironment, SteamNotifications, SessionServices, OnScreenKeyboard, KeyboardKeys, LockScreen, LockingOnRequest, Launchers, AdministratorPrompt, Packages, ShellParts
 import importlib.util
 import json
 import os
@@ -13,11 +12,11 @@ import pathlib
 import re
 import resource
 import shutil
+import shlex
 import subprocess
 import tempfile
 import tomllib
 import unittest
-import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SSOT = tomllib.loads((ROOT / "usr/share/mios/mios.toml").read_text(encoding="utf-8"))
@@ -127,19 +126,25 @@ class SteamNotifications(unittest.TestCase):
     """The Steam bridge replaces Steam's own pop-up window with a MiOS notification, then closes that window."""
 
     def test_the_steam_popup_is_closed_with_a_dispatch_the_compositor_accepts(self):
-        path = str(ROOT / "usr/libexec/mios/mios-steam-notify-bridge")
-        spec = importlib.util.spec_from_loader("steam_bridge", importlib.machinery.SourceFileLoader("steam_bridge", path))
-        bridge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bridge)
-        sent = []
-
-        def record(argv, **_):
-            sent.append(argv)
-            return subprocess.CompletedProcess(argv, 0, "[]", "")
-
-        with unittest.mock.patch.object(bridge.subprocess, "run", record):
-            bridge.handle_event("openwindow>>55a8e1b20,1,steam,notificationtoasts_48_desktop")
-            bridge.handle_event('openwindow>>1"})os.exit(),1,steam,notificationtoasts_48_desktop')
+        with tempfile.TemporaryDirectory(prefix="mios-steam-") as temporary:
+            log = pathlib.Path(temporary, "log")
+            for name in ("hyprctl", "notify-send"):
+                program = pathlib.Path(temporary, name)
+                program.write_text(f"""#!/bin/sh
+{{ printf '%s\\0' {name} "$@"; printf '\\n'; }} >>"$STEAM_TEST_LOG"
+echo '[]'
+""")
+                program.chmod(0o755)
+            env = {**os.environ, "PATH": f"{temporary}:{os.environ['PATH']}", "STEAM_TEST_LOG": str(log)}
+            for address, refused in (("55a8e1b20", False), ('1"})os.exit()', True)):
+                event = f"openwindow>>{address},1,steam,notificationtoasts_48_desktop"
+                done = subprocess.run([ROOT / "tools/lib/miosd.sh", "mios-steam-notify-bridge", "--test-event", event],
+                                      env=env, capture_output=True, text=True, timeout=30)
+                if done.returncode == 127:
+                    self.skipTest(done.stderr.strip())
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual("not a window address" in done.stderr, refused, done.stderr)
+            sent = [line.split("\0")[:-1] for line in log.read_text().splitlines()]
         self.assertEqual([argv[2:] for argv in sent if argv[:2] == ["hyprctl", "dispatch"]],
                          [['hl.dsp.window.close({window = "address:0x55a8e1b20"})']])
         self.assertIn(["notify-send", "-a", "Steam"], [argv[:3] for argv in sent])
@@ -168,27 +173,143 @@ class SessionServices(unittest.TestCase):
             for env in (ended, {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": runtime}):
                 self.assertIn(subprocess.run(condition, env=env, capture_output=True, timeout=20).returncode, range(1, 255))
 
-    @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session"),
-                         "IBus or dbus-run-session is not installed")
+    def test_ibus_adopts_fedora_generic_service_without_duplicate_bus_name(self):
+        units=SSOT["user_units"]
+        unit=units["mios-ibus.service"]
+        service=unit["Service"]
+        upstream="org.freedesktop.IBus.session.generic.service"
+        self.assertIn("mios-ibus.service",units["mios-desktop.target"]["Unit"]["Wants"].split())
+        self.assertEqual(service["Type"],"exec")
+        self.assertNotIn("BusName",service)
+        self.assertFalse(any(u.get("Service",{}).get("BusName")=="org.freedesktop.IBus"
+                             for name,u in units.items() if name.startswith("mios-")))
+        self.assertEqual(unit["Unit"]["ConditionEnvironment"],"XDG_CURRENT_DESKTOP=Hyprland")
+        self.assertEqual(unit["Unit"]["Requisite"],"graphical-session.target")
+        self.assertNotIn("Wants",unit["Unit"])
+        self.assertNotIn("Requires",unit["Unit"])
+        self.assertEqual(service["ExecStart"],"/usr/bin/ibus-daemon --panel disable --xim")
+        self.assertIn("gnome-session-initialized.target",service["ExecCondition"][0])
+        self.assertIn("NameHasOwner",service["ExecCondition"][1])
+        self.assertIn("GetConnectionUnixProcessID",service["ExecStartPost"][1])
+        self.assertNotIn(upstream+".d/10-mios-xim.conf",units)
+        rel="mios-ibus.service"
+        data=(ROOT/"usr/lib/systemd/user"/rel).read_text()
+        for forbidden in ("BusName=", "--replace", "--enable-wayland-im", "XMODIFIERS"):
+            self.assertNotIn(forbidden,data)
+        generator=shutil.which("mios-unit-gen")
+        if generator:
+            r=subprocess.run([generator,"--toml",str(ROOT/"usr/share/mios/mios.toml"),"--render",rel,"--user"],
+                             capture_output=True,timeout=10,check=True)
+            self.assertEqual(r.stdout,(ROOT/"usr/lib/systemd/user"/rel).read_bytes())
+
+    def test_ibus_guard_only_starts_when_gnome_not_active(self):
+        # Evaluate the actual parsed unit condition with a private fake systemctl.
+        # systemd $$ escapes a literal $ for the shell; no live user manager called.
+        condition=shlex.split(SSOT["user_units"]["mios-ibus.service"]["Service"]["ExecCondition"][0])
+        self.assertEqual(condition[:2],["/usr/bin/bash","-c"])
+        # A shell function is a pure fixture; no executable in an untrusted
+        # temporary directory and no actual systemctl call.
+        mock = 'mios_test_systemctl() { [[ "$MOCK_FAIL" == 0 ]] || return 1; printf "%s\\n" "$MOCK_STATE"; }\n'
+        script=mock+condition[2].replace("$$","$").replace("/usr/bin/systemctl","mios_test_systemctl")
+        for state in ("inactive","failed","active","activating","deactivating","unknown",""):
+            with self.subTest(state=state):
+                r=subprocess.run(["/usr/bin/bash","-c",script],env={"MOCK_STATE":state,"MOCK_FAIL":"0"},
+                                 capture_output=True,timeout=2)
+                self.assertEqual(r.returncode,0 if state in ("inactive","failed") else 1,r.stderr)
+        r=subprocess.run(["/usr/bin/bash","-c",script],env={"MOCK_STATE":"inactive","MOCK_FAIL":"1"},
+                         capture_output=True,timeout=2)
+        self.assertNotEqual(r.returncode,0)
+
+    @unittest.skipUnless(shutil.which("systemd-analyze") and
+                         pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service").is_file() and
+                         pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.GNOME.service").is_file(),
+                         "Fedora upstream generic IBus unit or systemd-analyze missing")
+    def test_ibus_duplicate_bus_name_reproduction_and_new_unit_verification(self):
+        upstream=pathlib.Path("/usr/lib/systemd/user/org.freedesktop.IBus.session.generic.service")
+        source=ROOT/"usr/lib/systemd/user"
+        with tempfile.TemporaryDirectory(prefix="mios-ibus-unit-verify-") as home:
+            root=pathlib.Path(home)
+            def fixture(name,old,vendors):
+                path=root/name;path.mkdir()
+                shutil.copyfile(upstream,path/upstream.name)
+                gnome=upstream.with_name("org.freedesktop.IBus.session.GNOME.service")
+                shutil.copyfile(gnome,path/gnome.name)
+                for t in ("basic.target","shutdown.target","graphical-session.target",
+                          "gnome-session-initialized.target","gnome-session.target","mios-desktop.target"):
+                    (path/t).write_text("[Unit]\nDescription=Private verification fixture\nDefaultDependencies=no\n")
+                (path/"session.slice").write_text("[Unit]\nDescription=Private verification slice\nDefaultDependencies=no\n")
+                (path/"dbus.socket").write_text("[Unit]\nDescription=Private verification socket\nDefaultDependencies=no\n[Socket]\nListenStream=%t/mios-private-verify-bus\nService=dbus.service\n")
+                (path/"dbus.service").write_text("[Unit]\nDescription=Private D-Bus fixture\nDefaultDependencies=no\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n")
+                unit=path/"mios-ibus.service"
+                if old:
+                    # Old defect: a second unit claims the exact upstream BusName.
+                    unit.write_text("[Service]\nType=dbus\nBusName=org.freedesktop.IBus\nExecStart=/usr/bin/true\n")
+                else:
+                    shutil.copyfile(source/unit.name,unit)
+                env={"PATH":"/usr/bin","HOME":home,"XDG_RUNTIME_DIR":home,"SYSTEMD_UNIT_PATH":str(path)}
+                return subprocess.run(["systemd-analyze","--user","verify","--man=no","--generators=no",
+                                       *[str(path/v) for v in vendors],str(unit)],env=env,
+                                      capture_output=True,text=True,timeout=10)
+            # Loaded GNOME blocks the generic vendor unit independently of MiOS.
+            gnome="org.freedesktop.IBus.session.GNOME.service"
+            old=fixture("old",True,[gnome]); vendor=fixture("vendor",False,[gnome,upstream.name])
+            self.assertNotEqual(old.returncode,0)
+            self.assertIn("same bus name org.freedesktop.IBus",old.stderr+old.stdout)
+            self.assertNotEqual(vendor.returncode,0)
+            self.assertIn("same bus name org.freedesktop.IBus",vendor.stderr+vendor.stdout)
+            self.assertNotIn("mios-ibus.service: Two services",vendor.stderr+vendor.stdout)
+            for name,loaded in (("gnome",[gnome]),("generic",[upstream.name])):
+                valid=fixture(name,False,loaded)
+                self.assertEqual(valid.returncode,0,valid.stderr+valid.stdout)
+
+    @unittest.skipUnless(os.access("/usr/libexec/ibus-portal", os.X_OK) and shutil.which("dbus-run-session")
+                         and shutil.which("gdbus") and shutil.which("ibus-daemon"),
+                         "IBus or private D-Bus utilities missing")
     def test_the_ibus_portal_finds_a_daemon_in_the_session(self):
-        started = [unit["Service"] for name, unit in SSOT["user_units"].items()
-                   if name in SSOT["user_units"]["mios-desktop.target"]["Unit"]["Wants"].split()
-                   and unit.get("Service", {}).get("BusName") == "org.freedesktop.IBus"]
-        daemon = started[0]["ExecStart"] if started else ":"
-        script = f"""{daemon} &
-trap 'kill $! 2>/dev/null' EXIT
-for _ in $(seq 50); do
-    busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 && break
+        # Run only the actual upstream generic daemon args under a disposable
+        # session bus/home/runtime, never start or stop the host systemd unit.
+        unit=SSOT["user_units"]["mios-ibus.service"]["Service"]
+        daemon=shlex.join(shlex.split(unit["ExecStart"]))
+        precheck=shlex.join([*shlex.split(unit["ExecCondition"][1])[:2],
+                             shlex.split(unit["ExecCondition"][1])[2].replace("$$","$")])
+        wait_ready=unit["ExecStartPost"][0]
+        exact_pid=shlex.join([*shlex.split(unit["ExecStartPost"][1])[:2],
+                              shlex.split(unit["ExecStartPost"][1])[2].replace("$$","$")])
+        script=f"""set -eu
+{precheck}
+{daemon} &
+daemon_pid=$!
+trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true' EXIT
+{wait_ready}
+MAINPID="$daemon_pid" {exact_pid}
+if MAINPID=1 {exact_pid}; then exit 1; fi
+if {precheck}; then exit 1; fi
+kill -0 "$daemon_pid"
+# Wait for the actual private daemon before activating the separate portal;
+# a racing activation can cache a failed startup while IBus is unavailable.
+ready=0
+for _ in $(seq 25); do
+    if timeout --kill-after=1 1 ibus list-engine >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
     sleep 0.1
 done
-busctl --user status org.freedesktop.portal.IBus >/dev/null 2>&1 || /usr/libexec/ibus-portal
+test "$ready" = 1
+gdbus call --session --timeout 3 --dest org.freedesktop.portal.IBus --object-path /org/freedesktop/IBus --method org.freedesktop.IBus.Portal.CreateInputContext mios-ibus-test > "$HOME/context"
+grep -q '/org/freedesktop/IBus/InputContext_' "$HOME/context"
 """
         with tempfile.TemporaryDirectory(prefix="mios-ibus-") as home:
-            env = {"PATH": "/usr/bin", "HOME": home, "XDG_RUNTIME_DIR": home, "WAYLAND_DISPLAY": "wayland-none",
-                   "XDG_SESSION_TYPE": "wayland"}
-            result = subprocess.run(["timeout", "20", "dbus-run-session", "--", "bash", "-c", script],
-                                    env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            env={"PATH":"/usr/bin","HOME":home,"XDG_RUNTIME_DIR":home,"XDG_CONFIG_HOME":home+"/config",
+                 "XDG_CACHE_HOME":home+"/cache","XDG_DATA_HOME":home+"/data",
+                 "XDG_SESSION_TYPE":"wayland","GSETTINGS_BACKEND":"memory","NO_AT_BRIDGE":"1"}
+            # A daemon/portal descendant must not hold the parent's capture
+            # pipe after the bounded private session exits.
+            with tempfile.TemporaryFile() as log:
+                result=subprocess.run(["timeout","--kill-after=2","20","dbus-run-session","--","bash","-c",script],
+                                      env=env,stdout=log,stderr=subprocess.STDOUT,timeout=25)
+                log.seek(0);diagnostic=log.read().decode(errors="replace")
+        self.assertEqual(result.returncode,0,diagnostic)
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -281,7 +402,18 @@ beginContacts([enter]);endContacts([enter],false);assert.equal(sent,1)
         # The dock's keyboard is the glass VirtualKeyboard; the Stevia keyboard is no longer started next to it.
         self.assertNotIn('"dock", "osk"', dock)
         self.assertNotIn("sm.puri.OSK0", dock)
-        self.assertIn("oskShown: root.oskWanted && !dock.keyboardHeight", dock)
+        self.assertIn("oskShown: dock.toggleKeyboardShown", dock)
+        self.assertIn("toggleKeyboardShown: root.oskWanted && !keyboardHeight", dock)
+        # An open keyboard (text-field or toggle) adds its height to the expanded dock, capped below the top bar, and the
+        # panel ends above the keyboard's visible part, never at the keyboard item (it keeps its height after closing).
+        self.assertIn("expandedTarget: Math.min(expandedHeight + keyboardReveal + (toggleKeyboardShown ? DockConfig.oskHeight : 0)", dock)
+        self.assertIn("Math.max(0, expandedTarget - compactVisualHeight) * drawerProgress", dock)
+        self.assertNotIn("anchors.bottom: mobileKeys.top", dock)
+        self.assertIn("anchors.bottomMargin: dock.keyboardReveal", dock)
+        # On a short output the window previews give way first, so the tabs stay above the keyboard.
+        ex = (base / "DockExpanded.qml").read_text()
+        self.assertIn("visible: ex.windows.length > 0 && ex.previewRoom >= DockConfig.previewHeight / 2", ex)
+        self.assertIn("height: visible ? Math.min(DockConfig.previewHeight, ex.previewRoom) : 0", ex)
 
     def test_keys_name_the_active_window(self):
         """The dock around the keyboard takes the keyboard focus, and a key sent to no window goes to the focused surface."""
@@ -367,6 +499,123 @@ class AppList(unittest.TestCase):
             text = (shell / view).read_text(encoding="utf-8")
             self.assertIn("AppLaunch.choices(QS.DesktopEntries.applications.values", text)
             self.assertNotIn("applications.values.filter", text)
+
+
+KEYBOARD_PROBE = r"""
+import json, os, sys, tempfile, shutil
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6.QtCore import QMetaObject, QUrl, Q_ARG, Q_RETURN_ARG
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+except ImportError as e:
+    print(json.dumps({"skip": str(e)})); sys.exit(0)
+d = tempfile.mkdtemp(prefix="mios-osk-keys-")
+shutil.copy(sys.argv[1], os.path.join(d, "KeyboardLayout.qml"))
+files = {
+    "qmldir": "singleton Glass 1.0 Glass.qml\n",
+    "Glass.qml": "pragma Singleton\nimport QtQuick\nQtObject { readonly property real inset: 8; function cornerFor(h) { return h / 2 } }\n",
+    "Theme.qml": "import QtQuick\nQtObject { property real appIcon: 48; property color accent; property color bg; property color cursor;"
+                 " property color fg; property string fontFamily; property real hoverOpacity; property color outlineColor;"
+                 " property real outlineOpacity; property real panelOpacity; property real selectionOpacity; property color warning;"
+                 " function withAlpha(c, a) { return c } }\n",
+    "GlassSurface.qml": "import QtQuick\nRectangle { property bool specular; property bool hairline; property color borderColor }\n",
+    "Host.qml": "import QtQuick\nItem { id: host; width: 1600; height: 360\n KeyboardLayout { id: k; anchors.fill: parent }\n"
+                " function setState(w, sym, shift) { host.width = w; k.symbolsActive = sym; k.shiftActive = shift }\n"
+                " function dump() { return JSON.stringify(k.visibleRows().map(r => r.map(b => [b.text, b.key]))) }\n"
+                " function park(r, c) { k.navActive = true; k.cursorRow = r; k.cursorCol = c; return k.focusedButton ? k.focusedButton.key : '' }\n"
+                " function nav(on) { k.navActive = on; return k.focusedButton ? k.focusedButton.text : '' }\n"
+                " function show(on) { k.visible = on; k.navActive = true; return k.focusedButton ? k.focusedButton.text : '' } }\n",
+}
+for name, text in files.items():
+    open(os.path.join(d, name), "w").write(text)
+app = QGuiApplication([])
+engine = QQmlEngine()
+component = QQmlComponent(engine, QUrl.fromLocalFile(os.path.join(d, "Host.qml")))
+host = component.create()
+if host is None:
+    print(json.dumps({"error": component.errorString()})); sys.exit(1)
+call = lambda name, *a: QMetaObject.invokeMethod(host, name, Q_RETURN_ARG("QVariant"), *[Q_ARG("QVariant", x) for x in a])
+out = {"states": {}}
+for width, layout in ((1600, "wide"), (400, "compact")):
+    for sym in (False, True):
+        for shift in (False, True):
+            call("setState", width, sym, shift)
+            app.processEvents()
+            out["states"][f"{layout} {'symbols' if sym else 'letters'} {'shift' if shift else 'plain'}"] = json.loads(call("dump"))
+call("setState", 1600, False, False)
+app.processEvents()
+out["parked"] = call("park", 3, 12)
+call("nav", False)
+out["opened"] = call("nav", True)
+call("park", 4, 3)
+call("show", False)
+out["shown"] = call("show", True)
+print(json.dumps(out))
+"""
+
+
+class KeyboardKeys(unittest.TestCase):
+    """Kabu, Dec 22: the MiOS keyboard showed Alt three times and repeated Super, Ctrl, Tab, Shift, Backspace, - and /,
+    taking space a phone or a dock cannot spare; and the controller's first Cross typed Enter because the highlight sat
+    where the last use left it. The real KeyboardLayout.qml runs offscreen against stub Theme/Glass parts."""
+
+    MODIFIERS = ("Alt_", "Super_", "Control_", "Shift_")
+
+    def test_each_modifier_is_declared_once(self):
+        layout = (ROOT / "usr/share/mios/quickshell/KeyboardLayout.qml").read_text(encoding="utf-8")
+        for name in self.MODIFIERS:
+            self.assertEqual(len(re.findall(rf'key: "{name}[LR]"', layout)), 1, name)
+        self.assertEqual(len(re.findall(r'key: "Tab"', layout)), 1, "Tab")
+
+    @classmethod
+    def probe(cls) -> dict:
+        if not hasattr(cls, "_probe"):
+            if importlib.util.find_spec("PySide6") is None:
+                raise unittest.SkipTest("PySide6 is not installed")
+            r = subprocess.run(["python3", "-c", KEYBOARD_PROBE, str(ROOT / "usr/share/mios/quickshell/KeyboardLayout.qml")],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode != 0 or not r.stdout.strip():
+                raise AssertionError(r.stdout + r.stderr)
+            cls._probe = json.loads(r.stdout.strip().splitlines()[-1])
+        if "skip" in cls._probe:
+            raise unittest.SkipTest(cls._probe["skip"])
+        return cls._probe
+
+    def test_no_key_repeats_in_any_layout_state(self):
+        for state, rows in self.probe()["states"].items():
+            with self.subTest(state=state):
+                labels = [t for row in rows for t, _ in row]
+                self.assertEqual(sorted(l for l in set(labels) if labels.count(l) > 1), [], rows)
+                keys = [k for row in rows for _, k in row]
+                for name in self.MODIFIERS:
+                    self.assertLessEqual(sum(k.startswith(name) for k in keys), 1, (name, rows))
+
+    def test_every_printable_character_stays_reachable(self):
+        states = self.probe()["states"]
+        printable = {chr(c) for c in range(33, 127)}
+        for layout in ("wide", "compact"):
+            with self.subTest(layout=layout):
+                shown = {t for name, rows in states.items() if name.startswith(layout) for row in rows for t, _ in row}
+                self.assertEqual(sorted(printable - shown), [])
+                self.assertIn("Space", shown)
+
+    def test_the_android_portal_keyboard_has_the_same_symbol_layer(self):
+        """The Portal app's keyboard is the compact layout of this one (MiOSKeyboardView.java): same symbol rows."""
+        java = (ROOT / "tools/mios-portal-app/app/src/main/java/io/mios/portal/MiOSKeyboardView.java").read_text(encoding="utf-8")
+        def array(name):
+            body = re.search(rf"String\[\] {name} = \{{(.*?)\}};", java).group(1)
+            return [json.loads(x) for x in re.findall(r'"(?:\\.|[^"\\])*"', body)]
+        rows = self.probe()["states"]["compact symbols plain"]
+        qml = [[t for t, k in row if t not in ("⇧", "⌫")] for row in rows[2:5]]
+        self.assertEqual([array("SYMBOLS_1"), array("SYMBOLS_2"), array("SYMBOLS_3")], qml)
+        self.assertNotIn("SYMBOL_NUMBER_ROW", java)
+
+    def test_the_highlight_starts_on_a_letter_each_time_the_keyboard_opens(self):
+        p = self.probe()
+        self.assertEqual(p["parked"], "Return", "the probe parks the highlight on Enter first")
+        self.assertEqual(p["opened"], "q")
+        self.assertEqual(p["shown"], "q")
 
 
 @unittest.skipUnless(shutil.which("hyprlock"), "hyprlock is not installed")

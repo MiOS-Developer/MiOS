@@ -7,6 +7,7 @@ import asyncio
 import http.server
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import threading
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOML = ROOT / "usr/share/mios/mios.toml"
@@ -290,6 +292,14 @@ class TestMcpCatalogBudget(unittest.TestCase):
         self.assertLessEqual(size, budget, f"tools/list is {size} bytes; [mcp.catalog].max_bytes = {budget}")
 
 
+def _load_source(name, rel):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / rel))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
 def _catalogue_reader():
     spec = importlib.util.spec_from_file_location("mios_tool_catalogue_test_reader", CATALOGUE_PY)
     mod = importlib.util.module_from_spec(spec)
@@ -300,34 +310,36 @@ def _catalogue_reader():
 
 
 class TestOwuiVerbsTool(unittest.TestCase):
-    """The installed Open WebUI mios_verbs tool: its source plus the map mios-owui-install-tools appends."""
+    """The mios_verbs tool with the name -> verb map mios-owui-install-tools appends to it. The map and the specs
+    derived from [ai.tool_catalogue] are tested with the installer, in its Rust module."""
 
     def test_derived_names_dispatch_through_agent_pipe_under_the_chat_key(self):
         try:
             import pydantic  # noqa: F401 -- the Open WebUI tool needs it
         except ImportError:
             self.skipTest("pydantic is not installed")
-        # The installer's own tests prove that the vendor files give this entry in this form.
-        entry = {"verb": "pc_type", "doc": VENDOR["verbs"]["pc_type"]["desc"].strip()}
-        content = ((ROOT / "usr/share/mios/owui/tools/mios_verbs.py").read_text()
-                   + "\n_CATALOGUE_DISPATCH = " + repr({"windows_desktop_type_text": entry}) + "\n")
+        doc = VENDOR["verbs"]["pc_type"]["desc"]
+        dispatch = {"windows_desktop_type_text": {"verb": "pc_type", "doc": doc}}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "mios_verbs_installed.py"
-            path.write_text(content)
-            loader = importlib.machinery.SourceFileLoader("mios_verbs_installed", str(path))
-            spec = importlib.util.spec_from_loader(loader.name, loader)
-            mod = importlib.util.module_from_spec(spec)
-            loader.exec_module(mod)
-        seen = []
-        mod._dispatch_verb = lambda verb, args, conversation, timeout: seen.append(
-            (verb, args, conversation)) or {"success": True, "output": "fixture"}
+            path.write_text((ROOT / "usr/share/mios/owui/tools/mios_verbs.py").read_text()
+                            + f"\n_CATALOGUE_DISPATCH = {dispatch!r}\n")
+            mod = _load_source("mios_verbs_installed", path)
         tool = mod.Tools()
         fn = tool.windows_desktop_type_text
-        self.assertEqual(fn.__doc__, VENDOR["verbs"]["pc_type"]["desc"])
-        out = asyncio.run(fn(__metadata__={"chat_id": "chat-1"}, text="hello", hwnd=None))
+        self.assertEqual(fn.__doc__, doc)
+        sent = []
+
+        def urlopen(request, timeout=None):
+            sent.append(json.loads(request.data))
+            return io.BytesIO(b'{"success": true, "output": "fixture"}')
+        with patch.object(mod.urllib.request, "urlopen", urlopen), \
+                patch.dict(os.environ, MIOS_AGENT_PIPE_URL="http://127.0.0.1:9"):
+            out = asyncio.run(fn(__user__={"id": "u-1", "email": "a@b.test", "name": "A", "role": "user"},
+                                 __metadata__={"chat_id": "chat-1"}, text="hello", hwnd=None))
         self.assertEqual(json.loads(out)["output"], "fixture")
         key = _catalogue_reader().conversation_key({}, {"x-openwebui-chat-id": "chat-1"})
-        self.assertEqual(seen, [("pc_type", {"text": "hello"}, key)])
+        self.assertEqual(sent, [{"tool": "pc_type", "args": {"text": "hello"}, "conversation": key}])
         self.assertFalse(hasattr(tool, "not_a_catalogue_tool"))
         self.assertFalse(hasattr(tool, "file_handler"))
         self.assertTrue(callable(tool.open_app), "an implemented verb keeps its own method")

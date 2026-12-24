@@ -1,5 +1,6 @@
 // AI-hint: Asks the small local model for starter chips drawn from the verb catalog and recent MiOS activity, and hands them to Open WebUI.
 // AI-related: usr/libexec/mios/mios-suggestion-refresh, usr/lib/systemd/system/mios-suggestion-refresh.service, usr/libexec/mios/mios-owui-apply-system-prompt, usr/share/mios/mios.toml
+use super::mios_compact::select;
 use crate::support::{at, config, http, run, Json, Outcome};
 use mios_resolver::{
     layers::{merge_layer_files, resolve_layer_paths},
@@ -9,12 +10,12 @@ use std::{
     env,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
-    path::Path,
     time::Duration,
 };
 
 pub const TOOLS: &[crate::Tool] = &[("mios-suggestion-refresh", main)];
 
+const REPAIR: &str = "/usr/libexec/mios/mios-owui-apply-system-prompt";
 const PG_QUERY: &str = "/usr/libexec/mios/mios-pg-query";
 const CATALOG: [&str; 2] = ["/usr/share/mios/mios.toml", "/etc/mios/mios.toml"];
 const BASELINE: [&str; 8] = [
@@ -27,14 +28,6 @@ const BASELINE: [&str; 8] = [
     "Summarize what happened today",
     "Search my files for project notes",
 ];
-/// Runs inside the Open WebUI container, for hosts without the sqlite3 command.
-const CONTAINER_QUERY: &str = r#"
-import json, sqlite3, sys
-db = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True)
-rows = db.execute(sys.stdin.read())
-names = [c[0] for c in rows.description]
-print(json.dumps([dict(zip(names, r)) for r in rows]))
-"#;
 
 fn var(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.into())
@@ -85,69 +78,21 @@ fn activity(program: &str) -> [Vec<String>; 2] {
     .map(|sql| pg(program, sql))
 }
 
-/// Read-only rows from Open WebUI's database, one object per row.
-fn webui(db: &str, sql: &str) -> Outcome<Vec<Json>> {
-    if !Path::new(db).is_file() {
-        return Err("no Open WebUI database".into());
-    }
-    let limit = Some(Duration::from_secs(30));
-    let command = [
-        "sqlite3",
-        "-readonly",
-        "-batch",
-        "-cmd",
-        ".timeout 5000",
-        "-json",
-        db,
-        sql,
-    ];
-    let done = match run(&command, None, limit) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => run(
-            &[
-                "podman",
-                "exec",
-                "-i",
-                "mios-open-webui",
-                "python3",
-                "-c",
-                CONTAINER_QUERY,
-            ],
-            Some(sql.as_bytes()),
-            limit,
-        ),
-        done => done,
-    }
-    .map_err(|e| format!("neither sqlite3 nor podman could read the Open WebUI database: {e}"))?;
-    if done.code != 0 {
-        return Err("the Open WebUI database could not be read".into());
-    }
-    match String::from_utf8(done.stdout)?.trim() {
-        "" => Ok(Vec::new()),
-        text => match Json::parse(text)? {
-            Json::List(rows) => Ok(rows),
-            _ => Err("unexpected Open WebUI database output".into()),
-        },
-    }
-}
-
-fn row_is_current(rows: &[Json]) -> bool {
-    rows.first().and_then(|row| row.get("base_model_id")) == Some(&Json::Null)
-}
-
 /// Open WebUI refuses every message while its stored row for the MiOS model is missing or names a
 /// provider id an update has changed, and first boot repairs that row only once.
-fn repair_model_row(db: &str, model_id: &str) -> Outcome<()> {
+fn repair_model_row(program: &str, db: &str, doc: &toml::Value) -> Outcome<()> {
+    let model_id = text_at(doc, "owui.model_id");
     let id = model_id.replace('\'', "''");
-    let sql = format!("SELECT base_model_id FROM model WHERE id = '{id}'");
-    let rows = webui(db, &sql)?;
-    if model_id.is_empty() || row_is_current(&rows) {
+    let rows = select(
+        db,
+        "base_model_id",
+        &format!("FROM model WHERE id = '{id}'"),
+    )?;
+    if model_id.is_empty() || matches!(rows.first().map(Vec::as_slice), Some([Json::Null])) {
         return Ok(());
     }
     let done = run(
-        &[
-            "/usr/libexec/mios/mios-owui-apply-system-prompt",
-            "--identity-only",
-        ],
+        &[program, "--identity-only"],
         None,
         Some(Duration::from_secs(300)),
     )?;
@@ -368,10 +313,10 @@ fn write_chips(url: &str, token: &str, chips: &[String]) -> Outcome<()> {
 }
 
 fn admin_token(db: &str) -> Option<String> {
-    let sql = "SELECT a.key FROM api_key a JOIN user u ON u.id = a.user_id \
-               WHERE u.role = 'admin' ORDER BY a.created_at DESC LIMIT 1;";
-    let rows = webui(db, sql).ok()?;
-    let key = rows.first()?.get("key")?.as_str()?;
+    let tail = "FROM api_key a JOIN user u ON u.id = a.user_id \
+                WHERE u.role = 'admin' ORDER BY a.created_at DESC LIMIT 1";
+    let rows = select(db, "a.key", tail).ok()?;
+    let key = rows.first()?.first()?.as_str()?;
     (!key.is_empty()).then(|| key.into())
 }
 
@@ -379,7 +324,7 @@ fn refresh(num: i64, dry_run: bool, limit: Duration) -> i32 {
     let doc = readable_config();
     let db = var("MIOS_OWUI_DB", "/var/lib/mios/open-webui/webui.db");
     if !dry_run {
-        if let Err(e) = repair_model_row(&db, &text_at(&doc, "owui.model_id")) {
+        if let Err(e) = repair_model_row(REPAIR, &db, &doc) {
             eprintln!("  model row not repaired: {e}");
         }
     }
@@ -506,155 +451,123 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chips_survive_thinking_prose_and_repeats() {
-        let answer = "<think>{no}</think>\nSure: {\"chips\": [\" Open Files \", \"open files\", 3, \"\", \"Écoute\"]} done";
-        assert_eq!(parse_chips(answer).unwrap(), ["Open Files", "Écoute"]);
-        assert!(parse_chips("{\"chips\": 1}").unwrap().is_empty());
-        for broken in ["<THINK>never closed {\"chips\":[\"a\"]}", "no json", "}{"] {
-            assert!(parse_chips(broken).is_err(), "{broken}");
-        }
-    }
-
-    #[test]
-    fn capabilities_come_from_the_catalog_in_order() {
+    fn suggestion_refresh_reads_its_sources_and_the_answer() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let (vendor, host) = (dir.path().join("v.toml"), dir.path().join("h.toml"));
-        let layers = [vendor.to_str().unwrap(), host.to_str().unwrap()];
-        assert_eq!(capabilities(&layers), BASELINE);
+        let paths = ["v.toml", "h.toml", "nudges.md", "query"].map(|name| dir.path().join(name));
+        let [vendor, host, nudges, query] = paths.each_ref().map(|path| path.to_str().unwrap());
+
+        for (answer, chips) in [
+            (
+                "<think>{no}</think>\nSure: {\"chips\": [\" Open Files \", \"open files\", 3, \"\", \"Écoute\"]} done",
+                Some(vec!["Open Files", "Écoute"]),
+            ),
+            ("{\"chips\": 1}", Some(vec![])),
+            ("<THINK>never closed {\"chips\":[\"a\"]}", None),
+            ("no json", None),
+            ("}{", None),
+        ] {
+            let chips: Option<Vec<String>> =
+                chips.map(|chips| chips.into_iter().map(String::from).collect());
+            assert_eq!(parse_chips(answer).ok(), chips, "{answer}");
+        }
+
+        assert_eq!(capabilities(&[vendor, host]), BASELINE);
         std::fs::write(
-            &vendor,
+            vendor,
             "[verbs]\nflat = 1\n[verbs.zoom]\ndesc = \"\"\ndescription = \" Zoom in \"\n[verbs.bare]\n[recipes.tidy]\ndesc = \"Tidy\"\n",
         )
         .unwrap();
-        std::fs::write(&host, "[verbs.bare]\ndesc = \"Host words\"\n").unwrap();
-        assert_eq!(
-            capabilities(&layers),
-            ["zoom: Zoom in", "bare: Host words", "tidy: Tidy"]
-        );
-        std::fs::write(&host, "[verbs").unwrap();
-        assert_eq!(
-            capabilities(&layers),
-            ["zoom: Zoom in", "bare", "tidy: Tidy"]
-        );
-    }
-
-    #[test]
-    fn only_a_missing_or_renamed_model_row_needs_the_repair() {
-        for (rows, current) in [
-            (r#"[{"base_model_id": null}]"#, true),
-            (r#"[{"base_model_id": "MiOS AI"}]"#, false),
-            ("[]", false),
+        for (layer, bare) in [
+            ("[verbs.bare]\ndesc = \"Host words\"\n", "bare: Host words"),
+            ("[verbs", "bare"),
         ] {
-            let Ok(Json::List(rows)) = Json::parse(rows) else {
-                panic!()
-            };
-            assert_eq!(row_is_current(&rows), current);
+            std::fs::write(host, layer).unwrap();
+            let expected = ["zoom: Zoom in", bare, "tidy: Tidy"];
+            assert_eq!(capabilities(&[vendor, host]), expected, "{layer}");
         }
-        assert!(webui("/nonexistent/webui.db", "SELECT 1").is_err());
-    }
 
-    #[test]
-    fn a_state_file_is_cut_by_characters_with_plain_line_ends() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("nudges.md");
-        std::fs::write(&file, b"\xc3\xa9\r\nb\rc\xffd").unwrap();
-        assert_eq!(read_capped(file.to_str().unwrap(), 6), "é\nb\nc\u{fffd}");
+        // Cut by characters, not bytes.
+        std::fs::write(nudges, b"\xc3\xa9\r\nb\rc\xffd").unwrap();
+        assert_eq!(read_capped(nudges, 6), "é\nb\nc\u{fffd}");
         assert_eq!(read_capped("/nonexistent/nudges.md", 6), "");
-    }
 
-    #[test]
-    fn a_failed_database_query_gives_no_rows() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("query");
-        let answers = "#!/bin/sh\nprintf 'one\\tx\\n\\n\\ty\\ntwo\\n'\nexit $1\n";
-        std::fs::write(&tool, answers).unwrap();
-        std::fs::set_permissions(&tool, PermissionsExt::from_mode(0o700)).unwrap();
-        let tool = tool.to_str().unwrap();
-        assert_eq!(pg(tool, "0"), ["one", "two"]);
-        assert!(pg(tool, "1").is_empty());
+        // 0 and 1 answer rows with that exit code; anything else is repeated back.
+        std::fs::write(
+            query,
+            "#!/bin/sh\ncase $1 in\n0|1) printf 'one\\tx\\n\\n\\ty\\ntwo\\n'; exit $1 ;;\n*) echo \"$1\" ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(query, PermissionsExt::from_mode(0o700)).unwrap();
+        assert_eq!(pg(query, "0"), ["one", "two"]);
+        assert!(pg(query, "1").is_empty());
         assert!(pg("/nonexistent/query", "0").is_empty());
-    }
-
-    #[test]
-    fn its_login_may_read_what_it_asks_for() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("query");
-        std::fs::write(&tool, "#!/bin/sh\necho \"$1\"\n").unwrap();
-        std::fs::set_permissions(&tool, PermissionsExt::from_mode(0o700)).unwrap();
-        let asked = activity(tool.to_str().unwrap()).concat().join("\n");
+        // The login the timer uses must be allowed to read what it asks for.
         assert_eq!(
-            crate::port::mios_backup_pgvector::allowed("mios_suggestions", &asked),
+            crate::port::mios_backup_pgvector::allowed(
+                "mios_suggestions",
+                &activity(query).concat().join("\n")
+            ),
             ["SELECT event", "SELECT kanban"]
         );
+
+        // The hashes are of the Python program's prompts for the same input.
+        let failures = Json::parse(r#"[{"app": "é", "rc": 1}]"#).unwrap();
+        let rows = |text: &str| text.split(',').map(Into::into).collect::<Vec<String>>();
+        for (label, prompt, digest) in [
+            (
+                "full",
+                build_prompt(
+                    7,
+                    &failures,
+                    &"n".repeat(900),
+                    &rows("a,b"),
+                    &rows("k"),
+                    &rows("v: one,w"),
+                ),
+                "71143869833513ea1de28f4b387f08c6768a08e39e59bcd22146facc43467c4d",
+            ),
+            (
+                "empty",
+                build_prompt(12, &Json::List(vec![]), " \n", &[], &[], &rows("v")),
+                "b8ca22c488d7b396dd7cf2c1a767c9ef4363bc219d12b91254f43f19e2582e72",
+            ),
+        ] {
+            assert_eq!(format!("{:x}", Sha256::digest(prompt)), digest, "{label}");
+        }
     }
 
     #[test]
-    fn the_prompt_is_the_one_the_python_wrote() {
-        use sha2::{Digest, Sha256};
-        let failures = Json::parse(r#"[{"app": "é", "rc": 1}]"#).unwrap();
-        let rows = |text: &str| text.split(',').map(Into::into).collect::<Vec<String>>();
-        let full = build_prompt(
-            7,
-            &failures,
-            &"n".repeat(900),
-            &rows("a,b"),
-            &rows("k"),
-            &rows("v: one,w"),
-        );
-        let empty = build_prompt(12, &Json::List(vec![]), " \n", &[], &[], &rows("v"));
-        let digest = |text: &str| format!("{:x}", Sha256::digest(text));
-        assert_eq!(
-            digest(&full),
-            "71143869833513ea1de28f4b387f08c6768a08e39e59bcd22146facc43467c4d"
-        );
-        assert_eq!(
-            digest(&empty),
-            "b8ca22c488d7b396dd7cf2c1a767c9ef4363bc219d12b91254f43f19e2582e72"
-        );
-    }
-
-    /// One reply per entry; gives back each request's path, Authorization and body.
-    fn serve(replies: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    fn suggestion_refresh_sends_the_requests_its_servers_expect() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
+        // Gives back each request's path, Authorization and body.
         let worker = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for (status, text) in replies {
+            [
+                (
+                    200,
+                    r#"{"choices":[{"message":{"content":"","reasoning":"{\"chips\":[\"Open maps\"]}"}}]}"#,
+                ),
+                (500, "loading"),
+                (200, "[]"),
+                (401, "denied"),
+                (200, r#"[{"is_processing":false},{"is_processing":true}]"#),
+            ]
+            .map(|(status, text)| {
                 let mut request = server.recv().unwrap();
                 let mut body = String::new();
                 request.as_reader().read_to_string(&mut body).unwrap();
-                let auth = request
-                    .headers()
-                    .iter()
+                let mut headers = request.headers().iter();
+                let auth = headers
                     .find(|h| h.field.equiv("Authorization"))
                     .map(|h| h.value.to_string());
-                seen.push(format!(
-                    "{} {} {body}",
-                    request.url(),
-                    auth.unwrap_or_default()
-                ));
+                let seen = format!("{} {} {body}", request.url(), auth.unwrap_or_default());
                 let reply = tiny_http::Response::from_string(text).with_status_code(status);
                 request.respond(reply).unwrap();
-            }
-            seen
+                seen
+            })
         });
-        (url, worker)
-    }
-
-    #[test]
-    fn the_model_and_open_webui_get_the_requests_they_expect() {
-        let (url, worker) = serve(vec![
-            (
-                200,
-                r#"{"choices":[{"message":{"content":"","reasoning":"{\"chips\":[\"Open maps\"]}"}}]}"#,
-            ),
-            (500, "loading"),
-            (200, "[]"),
-            (401, "denied"),
-            (200, r#"[{"is_processing":false},{"is_processing":true}]"#),
-        ]);
         let limit = Duration::from_secs(5);
         let chips = ask_model(&format!("{url}/v1/"), "small", limit, "ask").unwrap();
         assert_eq!(chips, ["Open maps"]);
@@ -668,11 +581,59 @@ mod tests {
         );
         assert!(cpu_node_busy(url.rsplit(':').next().unwrap()));
         let seen = worker.join().unwrap();
-        assert!(seen[0].starts_with("/v1/chat/completions  {"));
-        assert!(seen[1].starts_with("/v1/chat/completions  {"));
+        for asked in &seen[..2] {
+            assert!(asked.starts_with("/v1/chat/completions  {"), "{asked}");
+        }
         assert_eq!(
             seen[2],
             r#"/api/v1/configs/suggestions Bearer k {"suggestions":[{"title":["Open maps",""],"content":"Open maps"}]}"#
         );
+    }
+
+    /// A database holding what `script` creates.
+    fn database(dir: &std::path::Path, script: &str) -> String {
+        let db = dir.join("web ui #1.db").to_str().unwrap().to_owned();
+        let create = "import sqlite3, sys; sqlite3.connect(sys.argv[1]).executescript(sys.argv[2])";
+        let made = run(&["python3", "-I", "-c", create, &db, script], None, None).unwrap();
+        assert_eq!(made.code, 0);
+        db
+    }
+
+    #[test]
+    fn only_a_missing_or_renamed_model_row_is_repaired() {
+        use std::os::unix::fs::PermissionsExt;
+        let doc = toml::from_str("[owui]\nmodel_id = \"mios\"").unwrap();
+        for (rows, repairs) in [
+            ("('mios', 'MiOS AI')", "--identity-only\n"),
+            ("('MiOS AI', NULL)", "--identity-only\n"),
+            ("('mios', NULL), ('other', 'MiOS AI')", ""),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let program = dir.path().join("repair");
+            let calls = dir.path().join("calls");
+            std::fs::write(&calls, "").unwrap();
+            let script = format!("#!/bin/sh\necho \"$@\" >>'{}'\n", calls.display());
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let table = "CREATE TABLE model(id TEXT, base_model_id TEXT); INSERT INTO model VALUES";
+            let db = database(dir.path(), &format!("{table} {rows};"));
+            repair_model_row(program.to_str().unwrap(), &db, &doc).unwrap();
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), repairs, "{rows}");
+        }
+        let missing = "/nonexistent/webui.db";
+        assert!(repair_model_row("/nonexistent/repair", missing, &doc).is_err());
+    }
+
+    #[test]
+    fn the_newest_key_of_an_admin_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(
+            dir.path(),
+            "CREATE TABLE user(id TEXT, role TEXT); CREATE TABLE api_key(user_id TEXT, key TEXT, created_at INT);
+             INSERT INTO user VALUES ('a', 'admin'), ('u', 'user');
+             INSERT INTO api_key VALUES ('a', 'old', 1), ('a', 'new', 2), ('u', 'other', 3);",
+        );
+        assert_eq!(admin_token(&db).as_deref(), Some("new"));
+        assert_eq!(admin_token("/nonexistent/webui.db"), None);
     }
 }

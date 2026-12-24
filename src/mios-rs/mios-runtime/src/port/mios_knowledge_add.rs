@@ -502,7 +502,7 @@ fn main(args: &[String], sqlite: &str) -> i32 {
 mod tests {
     use super::*;
 
-    /// Not installed anywhere, so these tests use the python3 stand-in.
+    /// Not installed anywhere, so this test uses the python3 stand-in.
     const ENGINE: &str = "/nonexistent/sqlite3";
     const TABLES: &str = "CREATE TABLE user(id, role, created_at);
         CREATE TABLE knowledge(id, user_id, name, description, meta, created_at, updated_at, data);
@@ -512,114 +512,97 @@ mod tests {
         INSERT INTO user VALUES ('late', 'admin', 9), ('adm', 'admin', 1), ('u', 'user', 0);
         INSERT INTO model VALUES ('mios-agent', '{\"t\": 1.5e30, \"knowledge\": [\"other\"]}', 1), ('bad', '{x', 1);\n";
 
-    struct Site {
-        folder: tempfile::TempDir,
-        db: String,
-    }
-
-    impl Site {
-        fn new() -> Site {
-            let folder = tempfile::tempdir().unwrap();
-            let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
-            let db = path("web.db");
-            sql(ENGINE, &db, TABLES).unwrap();
-            fs::create_dir_all(folder.path().join("in/sub")).unwrap();
-            fs::write(
-                folder.path().join("in/it's.md"),
-                b"a\r\nb\rc '\xff\0 \xc3\xa9",
-            )
-            .unwrap();
-            fs::write(folder.path().join("in/sub/b.md"), "B\n").unwrap();
-            fs::write(folder.path().join("in/.hidden.md"), "no").unwrap();
-            Site { folder, db }
-        }
-        fn add(&self, source: &str, more: &[&str]) -> i32 {
-            let source = self.folder.path().join(source);
-            let args = [&[source.to_str().unwrap(), "--db", &self.db], more].concat();
-            main(
-                &args.into_iter().map(String::from).collect::<Vec<_>>(),
-                ENGINE,
-            )
-        }
-        fn ask(&self, query: &str) -> Vec<String> {
-            sql(ENGINE, &self.db, &format!("{query};\n")).unwrap()
-        }
-    }
-
     #[test]
-    fn files_are_stored_linked_and_bound_once() {
-        let site = Site::new();
-        assert_eq!(site.add("in", &["--dry-run"]), 0);
-        assert_eq!(site.ask("SELECT count(*) FROM file"), ["0"]);
-        assert_eq!(site.add("in", &["--tag", "x", "--tag=y"]), 0);
+    fn files_are_registered_and_bound_once_or_not_at_all() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).to_str().unwrap().to_owned();
+        let db = path("web.db");
+        sql(ENGINE, &db, TABLES).unwrap();
+        fs::create_dir_all(path("in/sub")).unwrap();
+        fs::write(path("in/it's.md"), b"a\r\nb\rc '\xff\0 \xc3\xa9").unwrap();
+        fs::write(path("in/sub/b.md"), "B\n").unwrap();
+        fs::write(path("in/.hidden.md"), "no").unwrap();
+        // One statement a line.
+        let ask = |script: &str| sql(ENGINE, &db, &format!("{script};\n")).unwrap();
+        // Runs the program on `args`, a source and options, then compares its exit status and what `query` selects.
+        let step = |args: &[&str], exit: i32, query: &str, rows: &[&str]| {
+            let source = path(args[0]);
+            let line = [&[source.as_str(), "--db", &db], &args[1..]].concat();
+            let line: Vec<_> = line.into_iter().map(String::from).collect();
+            assert_eq!(main(&line, ENGINE), exit, "{args:?}");
+            assert_eq!(ask(query), rows, "{args:?}");
+        };
+        let clear = "DELETE FROM file;\nDELETE FROM knowledge;\nDELETE FROM knowledge_file";
+        let count = "SELECT count(*) FROM file";
+
+        step(&["in", "--dry-run"], 0, count, &["0"]);
         // The hash and the stored text are what the Python wrote for the same bytes.
-        assert_eq!(
-            site.ask(
-                "SELECT user_id, filename, hash, data, meta->>'$.tags' FROM file ORDER BY rowid"
-            ),
-            [
+        step(
+            &["in", "--tag", "x", "--tag=y"],
+            0,
+            "SELECT user_id, filename, hash, data, meta->>'$.tags' FROM file ORDER BY rowid",
+            &[
                 r#"adm|it's.md|d67838b7dc41f3ba846612a5aa331a7e955bf224935b4344ee7715e4991dfb32|{"content": "a\nb\nc '\ufffd\u0000 \u00e9"}|["x","y"]"#,
-                r#"adm|b.md|c0cde77fa8fef97d476c10aad3d2d54fcc2f336140d073651c2dcccf1e379fd6|{"content": "B\n"}|["x","y"]"#
-            ]
+                r#"adm|b.md|c0cde77fa8fef97d476c10aad3d2d54fcc2f336140d073651c2dcccf1e379fd6|{"content": "B\n"}|["x","y"]"#,
+            ],
         );
-        assert_eq!(site.add("in", &["--replace"]), 0);
-        assert_eq!(site.ask("SELECT count(*) FROM file"), ["2"]);
-        assert_eq!(
-            site.ask("SELECT json_array_length(data, '$.file_ids') FROM knowledge"),
-            ["2"]
+        step(
+            &["in", "--replace"],
+            0,
+            "SELECT count(*) FROM file;\n\
+             SELECT json_array_length(data, '$.file_ids') FROM knowledge;\n\
+             SELECT meta->>'$.t', json_array_length(meta, '$.knowledge'), \
+             meta->>'$.knowledge[1].id'=(SELECT id FROM knowledge) FROM model WHERE id='mios-agent'",
+            &["2", "2", "1.5e+30|2|1"],
         );
-        assert_eq!(
-            site.ask("SELECT meta->>'$.t', json_array_length(meta, '$.knowledge'), \
-                      meta->>'$.knowledge[1].id'=(SELECT id FROM knowledge) FROM model WHERE id='mios-agent'"),
-            ["1.5e+30|2|1"]
+        // Changed content keeps the file's id.
+        ask("CREATE TABLE kept AS SELECT id FROM file WHERE filename='b.md'");
+        fs::write(path("in/sub/b.md"), "new").unwrap();
+        step(
+            &["in/sub/b.md", "--repl"],
+            0,
+            "SELECT file.id=kept.id FROM file, kept WHERE file.data->>'$.content'='new'",
+            &["1"],
         );
-        let old = site.ask("SELECT id FROM file WHERE filename='b.md'");
-        fs::write(site.folder.path().join("in/sub/b.md"), "new").unwrap();
-        assert_eq!(site.add("in/sub/b.md", &["--repl"]), 0);
-        assert_eq!(
-            site.ask("SELECT id FROM file WHERE data->>'$.content'='new'"),
-            old
-        );
-        assert_eq!(site.add("in/sub/b.md", &["--attach-to", ""]), 0);
-        assert_eq!(site.ask("SELECT count(*) FROM file"), ["3"]);
-    }
+        step(&["in/sub/b.md", "--attach-to", ""], 0, count, &["3"]);
 
-    #[test]
-    fn texts_survive_the_script_and_the_report() {
-        let site = Site::new();
+        ask(clear);
         let name = "a\r\n;\n.quit\n'é'";
-        assert_eq!(site.add("in", &["--collection", name]), 0);
-        assert_eq!(
-            site.ask("SELECT hex(name) FROM knowledge"),
-            [name.bytes().map(|b| format!("{b:02X}")).collect::<String>()]
-        );
+        let hex: String = name.bytes().map(|b| format!("{b:02X}")).collect();
+        let query = "SELECT hex(name) FROM knowledge";
+        step(&["in", "--collection", name], 0, query, &[&hex]);
         assert_eq!(
             listed(&["a", "it's", "'\"\\\n"]),
             r#"['a', "it's", '\'"\\\n']"#
         );
-    }
 
-    #[test]
-    fn a_failure_is_reported_and_leaves_no_half_registration() {
-        let site = Site::new();
-        assert_eq!(site.add("nothing", &[]), 2);
-        assert_eq!(site.add("in", &["--d"]), 2);
-        assert_eq!(site.add("in", &["--tag", "-x"]), 2);
-        assert_eq!(site.add("in", &["--db", "/nonexistent"]), 1);
-        assert_eq!(site.add("in", &["--attach-to", "bad"]), 1);
-        assert_eq!(site.ask("SELECT count(*) FROM file"), ["2"]);
-        for wrong in ["[]", "{\"knowledge\": {\"a\": 1}}"] {
-            site.ask(&format!("UPDATE model SET meta='{wrong}' WHERE id='bad'"));
-            assert_eq!(site.add("in", &["--attach-to", "bad"]), 1);
-            assert_eq!(site.ask("SELECT meta FROM model WHERE id='bad'"), [wrong]);
+        ask(clear);
+        for (args, exit, files) in [
+            (&["nothing"][..], 2, "0"),
+            (&["in", "--d"], 2, "0"),
+            (&["in", "--tag", "-x"], 2, "0"),
+            (&["in", "--db", "/nonexistent"], 1, "0"),
+            (&["in", "--attach-to", "bad"], 1, "2"),
+        ] {
+            step(args, exit, count, &[files]);
         }
-        site.ask("DELETE FROM file WHERE rowid>2");
-        site.ask("DELETE FROM knowledge_file");
-        site.ask("CREATE UNIQUE INDEX one ON knowledge_file(user_id)");
-        assert_eq!(site.add("in", &["--collection", "N'2"]), 1);
-        assert_eq!(site.ask("SELECT count(*) FROM file"), ["2"]);
-        assert_eq!(site.ask("SELECT count(*) FROM knowledge"), ["1"]);
-        site.ask("DELETE FROM user");
-        assert_eq!(site.add("in", &[]), 1);
+        for wrong in ["[]", "{\"knowledge\": {\"a\": 1}}"] {
+            ask(&format!("UPDATE model SET meta='{wrong}' WHERE id='bad'"));
+            let query = "SELECT meta FROM model WHERE id='bad'";
+            step(&["in", "--attach-to", "bad"], 1, query, &[wrong]);
+        }
+        // The second link of a new collection fails, and undoes all of it.
+        ask(
+            "DELETE FROM file WHERE rowid>2;\nDELETE FROM knowledge_file;\n\
+             CREATE UNIQUE INDEX one ON knowledge_file(user_id)",
+        );
+        step(
+            &["in", "--collection", "N'2"],
+            1,
+            "SELECT count(*) FROM file;\nSELECT count(*) FROM knowledge",
+            &["2", "1"],
+        );
+        ask("DELETE FROM user");
+        step(&["in"], 1, count, &["2"]);
     }
 }
