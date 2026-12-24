@@ -385,16 +385,21 @@ QS.ShellRoot {
     // toggle) holds it hidden until that field lets go of the input method. The bridge counts the keyboard as visible
     // only while a dock actually shows it (oskDocks), so a dock hidden by fullscreen never takes the d-pad.
     property var oskDocks: ({})
-    function setDockKeyboard(output, open) {
+    property var oskIndependentDocks: ({})
+    function setDockKeyboard(output, open, independent) {
         const next = Object.assign({}, oskDocks)
+        const nextIndependent = Object.assign({}, oskIndependentDocks)
         if (open) next[output] = true
         else delete next[output]
+        if (open && independent === true) nextIndependent[output] = true
+        else delete nextIndependent[output]
         oskDocks = next
+        oskIndependentDocks = nextIndependent
     }
     MiOS.OskBridge {
         id: oskBridge
         serving: MiOS.DockConfig.loaded && MiOS.DockConfig.oskEnabled
-        keyboardVisible: Object.keys(shellRoot.oskDocks).length > 0
+        keyboardVisible: oskPresentation.routeVisible
         onFieldActiveChanged: shellRoot.oskDismissed = false
         onActivationGenerationChanged: if (active) shellRoot.oskDismissed = false
         onFallbackGenerationChanged: if (!active && fallbackActive) shellRoot.oskDismissed = false
@@ -412,9 +417,20 @@ QS.ShellRoot {
     property bool oskManual: false
     property string oskManualTarget: ""
     property bool oskDismissed: false
-    readonly property bool oskAuto: MiOS.DockConfig.oskAuto && oskBridge.fieldActive && oskBridge.local
-        && oskBridge.physicalKeyboard === false
-    readonly property bool oskShown: MiOS.DockConfig.oskEnabled && (oskManual || (oskAuto && !oskDismissed))
+    MiOS.OskPresentation {
+        id: oskPresentation
+        enabled: MiOS.DockConfig.oskEnabled
+        autoEnabled: MiOS.DockConfig.oskAuto
+        local: oskBridge.local
+        physicalKeyboard: oskBridge.physicalKeyboard
+        fieldActive: oskBridge.fieldActive
+        manual: shellRoot.oskManual
+        dismissed: shellRoot.oskDismissed
+        dockVisible: Object.keys(shellRoot.oskDocks).length > 0
+        independentDockVisible: Object.keys(shellRoot.oskIndependentDocks).length > 0
+    }
+    readonly property bool oskAuto: oskPresentation.autoActive
+    readonly property bool oskShown: oskPresentation.shown
     function setOsk(on) {
         oskManualTarget = on ? oskBridge.targetAddress : ""
         oskManual = on
@@ -427,7 +443,7 @@ QS.ShellRoot {
         function hide(): void { shellRoot.setOsk(false) }
         function state(): string {
             return JSON.stringify({ shown: shellRoot.oskShown, manual: shellRoot.oskManual, auto: shellRoot.oskAuto,
-                                    dismissed: shellRoot.oskDismissed, auto_enabled: MiOS.DockConfig.oskAuto,
+                                    dismissed: shellRoot.oskDismissed, grace: oskPresentation.graceOnly, auto_enabled: MiOS.DockConfig.oskAuto,
                                     docks: Object.keys(shellRoot.oskDocks),
                                     bridge: { running: oskBridge.running, available: oskBridge.available,
                                               active: oskBridge.active, fallback: oskBridge.fallbackActive, purpose: oskBridge.purpose,
@@ -547,8 +563,9 @@ QS.ShellRoot {
                 oskBridge: shellRoot.fieldBridge
                 fieldKeyboard: shellRoot.oskShown
                 onFieldKeyboardClosed: shellRoot.setOsk(false)
-                onKeyboardShownChanged: shellRoot.setDockKeyboard(outputScope.outputName, keyboardShown)
-                Component.onDestruction: shellRoot.setDockKeyboard(outputScope.outputName, false)
+                onKeyboardShownChanged: shellRoot.setDockKeyboard(outputScope.outputName, keyboardShown, independentKeyboardShown)
+                onIndependentKeyboardShownChanged: shellRoot.setDockKeyboard(outputScope.outputName, keyboardShown, independentKeyboardShown)
+                Component.onDestruction: shellRoot.setDockKeyboard(outputScope.outputName, false, false)
             }
             MiOS.PortalLoginPopup {
                 screen: modelData
