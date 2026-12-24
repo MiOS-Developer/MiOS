@@ -382,12 +382,13 @@ class TestPageScript(unittest.TestCase):
             "console.log(JSON.stringify([fit(393,852,3,1920,1080),fit(852,393,3,1920,1080),fit(393,852,3,0,0)]))"
         )
         for (w, h), r in zip(((393, 852), (852, 393), (393, 852)), got):
-            self.assertLessEqual(r["width"] * r["scale"], w + 1e-6)
-            self.assertLessEqual(r["height"] * r["scale"], h + 1e-6)
+            # It covers the whole canvas: rounding may cut a sliver off one side, never leave a bar.
+            self.assertGreaterEqual(r["width"] * r["scale"], w - 1e-6)
+            self.assertGreaterEqual(r["height"] * r["scale"], h - 1e-6)
             self.assertAlmostEqual(r["left"], (w - r["width"] * r["scale"]) / 2)
             self.assertAlmostEqual(r["top"], (h - r["height"] * r["scale"]) / 2)
             self.assertTrue(
-                abs(r["width"] * r["scale"] - w) < 1.5 or abs(r["height"] * r["scale"] - h) < 1.5
+                r["width"] * r["scale"] - w < 2.5 and r["height"] * r["scale"] - h < 2.5
             )
         self.assertLessEqual(got[0]["pixels"][1], 1080)
         self.assertEqual(
@@ -648,7 +649,7 @@ class TestPhoneBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
-    def test_fixed_frame_fill_is_explicit_and_does_not_claim_resize(self):
+    def test_a_phone_fills_a_fixed_frame_by_default_and_does_not_claim_resize(self):
         ctx = self.browser.new_context(**self.pw.devices["iPhone 13"])
         try:
             page = ctx.new_page()
@@ -658,13 +659,13 @@ class TestPhoneBrowser(unittest.TestCase):
             self.assertEqual(page.locator("body").get_attribute("data-display-aspect"),"letterboxed")
             self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
             frame=page.frame_locator("#stream").locator("body")
-            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
-            page.tap("#handle");page.tap("#morebtn");page.tap("#layout")
             self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
             self.assertGreater(frame.evaluate("()=>window.guacProps.scale"),0.5)
+            page.tap("#handle");page.tap("#morebtn");page.tap("#layout")
+            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
             self.assertEqual(page.locator("body").get_attribute("data-display-adaptive"),"unverified")
             page.tap("#morebtn");page.tap("#layout")
-            self.assertTrue(frame.evaluate("()=>window.guacProps.autoFit"))
+            self.assertFalse(frame.evaluate("()=>window.guacProps.autoFit"))
         finally:
             ctx.close()
 

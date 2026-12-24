@@ -169,7 +169,7 @@ _FIT_JS = """function fit(w,h,dpr,maxW,maxH){
   var s=1;
   if(maxW>0&&w*dpr>maxW)s=Math.min(s,maxW/(w*dpr));
   if(maxH>0&&h*dpr>maxH)s=Math.min(s,maxH/(h*dpr));
-  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.min(w/width,h/height);
+  var width=Math.max(1,Math.floor(w*s)),height=Math.max(1,Math.floor(h*s)),scale=Math.max(w/width,h/height);
   return {width:width,height:height,scale:scale,left:(w-width*scale)/2,top:(h-height*scale)/2,pixels:[Math.round(width*dpr),Math.round(height*dpr)]};
 }
 function canvasSize(cw,ch,iw,ih,vv,lastW,lastH){
@@ -425,7 +425,8 @@ function apply(g){try{g.scope.$applyAsync();}catch(e){}}
 // Guacamole sends the iframe's current viewport size itself. Observe the actual remote
 // display aspect; the fixed software-capture profile may decline any resize. Do not claim
 // adaptive resolution unless the reported frame really matches the viewport.
-var fillDisplay=false,layoutChoice=false;
+// On a phone the desktop has no bars even while the machine keeps another shape: it fills, and the pointer scrolls it.
+var fillByDefault=installed&&phone,fillDisplay=fillByDefault,layoutChoice=fillByDefault;
 function updateDisplayLayout(){
   var g=guac(),client=g&&g.managed&&g.managed.client;if(!client)return;
   try{
@@ -438,7 +439,7 @@ function updateDisplayLayout(){
     document.body.setAttribute("data-display-adaptive",cfg.adaptiveDisplay&&resolution?"confirmed":cfg.adaptiveDisplay?"pending":"unverified");
     if(layoutChoice){
       if(setGuacLayout(props,geometry,fillDisplay)){apply(g);if(!fillDisplay)layoutChoice=false;}
-      else {props.autoFit=true;apply(g);fillDisplay=false;layoutChoice=false;}
+      else {props.autoFit=true;apply(g);if(!fillByDefault){fillDisplay=false;layoutChoice=false;}}
     }
     $("layout").textContent=fillDisplay?"Fit entire desktop":"Fill screen (crop)";
     $("layout").setAttribute("aria-pressed",String(fillDisplay));
@@ -447,7 +448,7 @@ function updateDisplayLayout(){
   }catch(e){}
 }
 onRemote=updateDisplayLayout;
-var priorFit=onFit;onFit=function(){priorFit();updateDisplayLayout();};
+var priorFit=onFit;onFit=function(){priorFit();updateDisplayLayout();if(fillDisplay)setTimeout(updateDisplayLayout,300);};
 $("layout").addEventListener("click",function(){fillDisplay=!fillDisplay;layoutChoice=true;menus("");updateDisplayLayout();});
 // Touchpad: the finger moves the pointer, tap clicks, two fingers scroll, pinch zooms. Direct: the finger is the pointer,
 // press and hold is the right click. Both are Guacamole's own touch handling; the choice is kept on this device.
