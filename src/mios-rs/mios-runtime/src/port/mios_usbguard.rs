@@ -1,17 +1,17 @@
-// AI-hint: Lists USB devices with their policy verdict, and shares the owner's USBGuard approvals between their machines as lists signed with each SSH host key.
-// AI-related: usr/lib/systemd/system/mios-usb-approvals.service, src/mios-rs/mios-runtime/src/shared/mios_fleet_peers.rs, usr/share/mios/mios.toml
+// AI-hint: Lists USB devices with their policy verdict, writes the USBGuard IPC access files of the owner account, and shares the owner's USBGuard approvals between their machines as lists signed with each SSH host key.
+// AI-related: usr/lib/systemd/system/mios-usb-approvals.service, usr/lib/systemd/system/usbguard.service.d/10-mios-vendor-config.conf, src/mios-rs/mios-runtime/src/shared/mios_fleet_peers.rs, usr/share/mios/mios.toml
 use crate::{
     shared::mios_fleet_peers::{eligible_peer, load_policy},
     support::{at, Json, Outcome},
 };
-use mios_resolver::layers::resolve_tier_dirs;
+use mios_resolver::{layers::resolve_tier_dirs, merge::deep_merge_table, ports::derive_ports};
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -25,6 +25,16 @@ const SECURITY_LOG: &str = "/var/log/mios/security_events.jsonl";
 /// This machine's signed list, read by the others.
 const APPROVALS: &str = "/var/lib/mios/usb-approvals/list.json";
 const NAMESPACE: &str = "mios-usb-approvals";
+const IPC_DIR: &str = "/etc/usbguard/IPCAccessControl.d";
+const OWNER_ACL: &str = "Devices=list,modify,listen
+Policy=list,modify
+Parameters=list,modify
+Exceptions=listen
+";
+const WHEEL_ACL: &str = "Devices=list,listen
+Policy=list
+Exceptions=listen
+";
 const COMMAND_LIMIT: Duration = Duration::from_secs(40);
 const MAX_OUTPUT: u64 = 16 << 20;
 /// Room for a thousand devices. Reading a hostile list of many megabytes would hold up the others.
@@ -33,7 +43,8 @@ const MAX_LIST: usize = 256 << 10;
 const USAGE: &str = "usage: mios-usbguard [-h] [--status] [--evaluate] [--vendor VENDOR]
                      [--product PRODUCT] [--interfaces INTERFACES]
                      [--name NAME] [--rules-file RULES_FILE]
-                     [--udisks-file UDISKS_FILE] [--json] [--sync-peers]";
+                     [--udisks-file UDISKS_FILE] [--json] [--sync-peers]
+                     [--install-owner-ipc]";
 const OPTIONS: &str = "
 MiOS USB device policy and approvals
 
@@ -48,7 +59,8 @@ options:
   --rules-file RULES_FILE    Path to USBGuard rules.conf
   --udisks-file UDISKS_FILE  Path to udisks mount options
   --json                     Output results in JSON format
-  --sync-peers               Share USB approvals with the owner's other machines";
+  --sync-peers               Share USB approvals with the owner's other machines
+  --install-owner-ipc        Write account-scoped USBGuard IPC ACL files for the owner";
 
 /// Rule to (when it was approved, the machine it was approved on; empty for this one).
 type Approved = BTreeMap<String, (i64, String)>;
@@ -88,6 +100,8 @@ fn policy(vendor: &str, interfaces: &[String], name: &str) -> [&'static str; 3] 
         (has("03"), ["allow", "hid_input", "Authorized human interface device (keyboard/mouse)"]),
         (has("08"), ["allow", "mass_storage_readonly", "Allowed mass storage; subject to udisks2 read-only policy"]),
         (has("0b"), ["allow", "smartcard", "Authorized Smart Card security interface"]),
+        // An Xbox controller is vendor-specific (ff), not HID. Never a blanket 045e or ff allow.
+        (vendor == "045e" && has("ff"), ["block", "xbox_gip", "Xbox GIP controller requires an exact approved-device rule"]),
     ];
     let mut found = rows
         .into_iter()
@@ -96,12 +110,16 @@ fn policy(vendor: &str, interfaces: &[String], name: &str) -> [&'static str; 3] 
     found.next().unwrap_or(other)
 }
 
+fn is_badusb(rule: &str) -> bool {
+    rule == "badusb_compound"
+}
+
 fn policy_json([verdict, rule, reason]: [&str; 3]) -> Json {
     dict([
         ("verdict", text(verdict)),
         ("rule", text(rule)),
         ("reason", text(reason)),
-        ("is_badusb", Json::Bool(verdict == "block")),
+        ("is_badusb", Json::Bool(is_badusb(rule))),
     ])
 }
 
@@ -223,20 +241,45 @@ fn run_within(limit: Duration, argv: &[&str], input: &str) -> io::Result<String>
     String::from_utf8(output).or_else(|_| failed(ErrorKind::InvalidData, "did not print UTF-8"))
 }
 
-/// The settings root wrote; the user's own are never read. A layer that is there but no file is an error.
+/// The settings root wrote; the user's own are never read. A layer that is there but broken is an error.
+///
+/// Not `resolve_below_user`: it also refuses a malformed colour or port, and USBGuard does not start
+/// when --install-owner-ipc fails.
 fn root_config() -> Outcome<toml::Value> {
     let (vendor, vendor_d, host, host_d, ..) = resolve_tier_dirs(None);
-    let mut layers = vec![vendor, host];
-    for dir in [vendor_d, host_d] {
+    let mut layers = Vec::new();
+    for (file, dir) in [(vendor, vendor_d), (host, host_d)] {
         let mut fragments = names(&dir);
         fragments.retain(|name| name.ends_with(".toml") && !name.starts_with('.'));
+        layers.push(file);
         layers.extend(fragments.iter().map(|name| dir.join(name)));
     }
-    let broken = |path: &&std::path::PathBuf| path.symlink_metadata().is_ok() && !path.is_file();
-    if let Some(path) = layers.iter().find(broken) {
-        return Err(format!("{}: not a regular file", path.display()).into());
+    merge_strict(&layers)
+}
+
+fn merge_strict(layers: &[PathBuf]) -> Outcome<toml::Value> {
+    let mut merged = toml::Table::new();
+    for path in layers.iter().filter(|p| p.symlink_metadata().is_ok()) {
+        let broken = |why: &str| format!("{}: {why}", path.display());
+        if !path.is_file() {
+            return Err(broken("not a regular file").into());
+        }
+        let body = fs::read(path).map_err(|e| broken(&e.to_string()))?;
+        // Without the parser's words: a layer can hold secrets.
+        let layer = std::str::from_utf8(&body)
+            .ok()
+            .and_then(|body| body.parse().ok());
+        deep_merge_table(
+            &mut merged,
+            layer.ok_or_else(|| broken("does not parse as TOML"))?,
+        );
     }
-    Ok(mios_resolver::resolve_below_user(None)?)
+    if merged.is_empty() {
+        return Err("no vendor/host mios.toml layer could be read".into());
+    }
+    let mut merged = toml::Value::Table(merged);
+    derive_ports(&mut merged);
+    Ok(merged)
 }
 
 fn setting<'a>(config: &'a toml::Value, name: &str) -> Outcome<&'a str> {
@@ -563,20 +606,48 @@ impl Machine<'_> {
             ("payload", Json::Str(payload)),
             ("signature", Json::Str(signature)),
         ]);
-
-        let folder = self.approvals.parent().ok_or("the list has no folder")?;
-        fs::create_dir_all(folder)?;
-        let mut file = tempfile::Builder::new()
-            .prefix(".mios-write.")
-            .suffix(".tmp")
-            .tempfile_in(folder)?;
-        file.write_all(envelope.dumps(false, true).as_bytes())?;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o644))?;
-        file.as_file().sync_all()?;
-        file.persist(self.approvals)?;
-        Ok(fs::File::open(folder)?.sync_all()?)
+        write_atomic(self.approvals, &envelope.dumps(false, true), 0o640)
     }
+}
+
+fn write_atomic(path: &Path, body: &str, mode: u32) -> Outcome<()> {
+    let folder = path.parent().ok_or("the file has no folder")?;
+    fs::create_dir_all(folder)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".mios-write.")
+        .suffix(".tmp")
+        .tempfile_in(folder)?;
+    file.write_all(body.as_bytes())?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(fs::File::open(folder)?.sync_all()?)
+}
+
+/// Let only root and the owner account change USBGuard policy; wheel may list and listen.
+fn install_owner_ipc(config: &toml::Value, folder: &Path) -> Outcome<()> {
+    let owner = setting(config, "identity.username").unwrap_or_default();
+    // The name becomes a file name.
+    if !Regex::new(r"\A[a-z_][a-z0-9_-]*\$?\z")?.is_match(owner) {
+        return Err("[identity].username is missing or not a local account name".into());
+    }
+    if folder.as_os_str().is_empty() {
+        return Err("MIOS_USBGUARD_IPC_DIR is empty".into());
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o755)
+        .create(folder)?;
+    for (name, acl) in [
+        ("root", OWNER_ACL),
+        (owner, OWNER_ACL),
+        (":wheel", WHEEL_ACL),
+    ] {
+        // USBGuard does not start when others can read these.
+        write_atomic(&folder.join(name), acl, 0o600)?;
+    }
+    Ok(())
 }
 
 fn sync_peers() -> Outcome<()> {
@@ -607,7 +678,9 @@ fn main(args: &[String]) -> i32 {
                 out!("{USAGE}\n{OPTIONS}");
                 return 0;
             }
-            "--status" | "--evaluate" | "--json" | "--sync-peers" if value.is_none() => {
+            "--status" | "--evaluate" | "--json" | "--sync-peers" | "--install-owner-ipc"
+                if value.is_none() =>
+            {
                 given.insert(name, "");
             }
             "--vendor" | "--product" | "--interfaces" | "--name" | "--rules-file"
@@ -622,8 +695,14 @@ fn main(args: &[String]) -> i32 {
     }
     let is_set = |name: &str| given.contains_key(name);
     let value = |name: &str, default| given.get(name).copied().unwrap_or(default);
-    if is_set("--sync-peers") {
-        if let Err(e) = sync_peers() {
+    let ipc = is_set("--install-owner-ipc");
+    if ipc || is_set("--sync-peers") {
+        let folder = || std::env::var_os("MIOS_USBGUARD_IPC_DIR").unwrap_or(IPC_DIR.into());
+        let done = match ipc {
+            true => root_config().and_then(|c| install_owner_ipc(&c, Path::new(&folder()))),
+            false => sync_peers(),
+        };
+        if let Err(e) = done {
             err!("[mios-usbguard] {e}");
             return 1;
         }
@@ -641,9 +720,9 @@ fn main(args: &[String]) -> i32 {
 fn evaluate(vendor: &str, product: &str, interfaces: &str, name: &str, json: bool) -> i32 {
     let interfaces = interfaces.split(',').map(|i| i.trim().to_owned());
     let interfaces: Vec<String> = interfaces.filter(|i| !i.is_empty()).collect();
-    let found @ [verdict, _, reason] = policy(vendor, &interfaces, name);
-    let blocked = verdict == "block";
-    if blocked {
+    let found @ [verdict, rule, reason] = policy(vendor, &interfaces, name);
+    let badusb = is_badusb(rule);
+    if badusb {
         let details = dict([
             ("vendor_id", text(vendor)),
             ("product_id", text(product)),
@@ -657,9 +736,9 @@ fn evaluate(vendor: &str, product: &str, interfaces: &str, name: &str, json: boo
     } else {
         let shown = verdict.to_uppercase();
         out!("Device [{vendor}:{product}] Verdict: {shown}");
-        out!("Reason: {reason} (BadUSB={})", yes(blocked));
+        out!("Reason: {reason} (BadUSB={})", yes(badusb));
     }
-    i32::from(blocked)
+    i32::from(verdict == "block")
 }
 
 fn yes(on: bool) -> &'static str {
@@ -717,11 +796,19 @@ mod tests {
             ("046d", "08,0b", "", "allow mass_storage_readonly"),
             ("046d", "0b", "", "allow smartcard"),
             ("046d", "", "", "allow generic"),
+            ("045E", "ff", "Controller", "block xbox_gip"),
+            ("045e", "ff,03", "", "allow hid_input"),
+            ("045e", "ff,03,08", "", "block badusb_compound"),
+            ("045e", "FF", "", "allow generic"),
+            ("046d", "ff", "", "allow generic"),
         ] {
             let split: Vec<String> = classes.split(',').map(String::from).collect();
             let [verdict, rule, _] = policy(vendor, &split, name);
             let got = format!("{verdict} {rule}");
             assert_eq!(got, want, "{vendor} {classes} {name}");
+            let badusb = policy_json(policy(vendor, &split, name)).get("is_badusb")
+                == Some(&Json::Bool(true));
+            assert_eq!(badusb, want.ends_with("badusb_compound"), "{want}");
         }
 
         let root = tempfile::tempdir().unwrap();
@@ -756,6 +843,11 @@ mod tests {
             (DEVICE.into(), Some(DEVICE)),
             (NATIVE.into(), Some(DEVICE)),
             (NATIVE.replace("hotplug", "unknown"), Some(DEVICE)),
+            (
+                NATIVE.replace("01:01:20 03:00:00", "ff:47:d0 ff:47:d0"),
+                Some(DEVICE),
+            ),
+            ("allow with-interface match-all { ff:47:d0 }".into(), None),
             (GENERAL.into(), None),
             ("allow id 1111:0002".into(), None),
             (
@@ -774,6 +866,66 @@ mod tests {
             assert_eq!(exact(&one_device, &rule).as_deref(), want, "{rule}");
         }
         assert_eq!(id_and_serial(DEVICE), r#"id 1111:0001 serial "S1""#);
+
+        let layers = ["low.toml", "high.toml"].map(|name| root.path().join(name));
+        assert!(merge_strict(&layers).is_err(), "no layer");
+        let low = "[identity]\nusername = 'low'\n[ports.categories.a]\nbase = 8\nmembers = ['ssh']";
+        fs::write(&layers[0], low).unwrap();
+        for (high, want) in [
+            ("[identity]\nusername = 'high'", Ok("high")),
+            ("[identity]\nusername = ''", Ok("low")),
+            (
+                "[colors]\nbg = 'red'\n[ports]\nssh = 'x'\nother = 0",
+                Ok("low"),
+            ),
+            ("password = 'hunter2", Err("does not parse as TOML")),
+        ] {
+            fs::write(&layers[1], high).unwrap();
+            let got = merge_strict(&layers).map_err(|e| e.to_string());
+            if let Ok(config) = &got {
+                assert_eq!(at(config, "ports.ssh"), Some(&toml::Value::Integer(8)));
+            }
+            let got = got.map(|c| setting(&c, "identity.username").unwrap().to_owned());
+            let named = |why| format!("{}: {why}", layers[1].display());
+            assert_eq!(got, want.map(String::from).map_err(named), "{high}");
+        }
+        fs::remove_file(&layers[1]).unwrap();
+        std::os::unix::fs::symlink("/no/such", &layers[1]).unwrap();
+        assert!(merge_strict(&layers).is_err(), "a dangling link");
+
+        let ipc = root.path().join("new/ipc");
+        for (config, folder) in [
+            ("identity.other = 1", ipc.as_path()),
+            ("identity.username = 5", &ipc),
+            ("identity.username = ''", &ipc),
+            ("identity.username = '../owner'", &ipc),
+            ("identity.username = 'Owner'", &ipc),
+            ("identity.username = \"owner\\n\"", &ipc),
+            ("identity.username = 'owner'", Path::new("")),
+            ("identity.username = 'owner'", &dir.join("idVendor")),
+        ] {
+            let config = toml::Value::Table(config.parse().unwrap());
+            assert!(install_owner_ipc(&config, folder).is_err(), "{config}");
+            assert!(!ipc.exists(), "{config}");
+        }
+        fs::create_dir_all(&ipc).unwrap();
+        fs::write(ipc.join("root"), "old").unwrap();
+        fs::set_permissions(ipc.join("root"), fs::Permissions::from_mode(0o644)).unwrap();
+        let config = toml::Value::Table("identity.username = 'own-er$'".parse().unwrap());
+        install_owner_ipc(&config, &ipc).unwrap();
+        assert_eq!(
+            names(&ipc),
+            [":wheel", "own-er$", "root"].map(String::from).into()
+        );
+        for (name, want) in [
+            ("root", "Devices=list,modify,listen\nPolicy=list,modify\nParameters=list,modify\nExceptions=listen\n"),
+            ("own-er$", "Devices=list,modify,listen\nPolicy=list,modify\nParameters=list,modify\nExceptions=listen\n"),
+            (":wheel", "Devices=list,listen\nPolicy=list\nExceptions=listen\n"),
+        ] {
+            let mode = fs::metadata(ipc.join(name)).unwrap().permissions().mode() & 0o7777;
+            let got = fs::read_to_string(ipc.join(name)).unwrap();
+            assert_eq!((&*got, mode), (want, 0o600), "{name}");
+        }
 
         let start = Instant::now();
         for (argv, want) in [
@@ -996,7 +1148,7 @@ mod tests {
         fleet.sync("abcab");
         assert_eq!(fleet.has(), [vec![NATIVE.to_owned()], device(), device()]);
         let written = fs::metadata(fleet.list("mios-a")).unwrap();
-        assert_eq!(written.permissions().mode() & 0o7777, 0o644);
+        assert_eq!(written.permissions().mode() & 0o7777, 0o640);
         fleet.remove("mios-b", 2);
         fleet.sync("bc");
         fleet.off = vec!["mios-b"]; // the third one passes the removal on
