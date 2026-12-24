@@ -55,10 +55,8 @@ class RustPort(unittest.TestCase):
         self.assertIn("mios_resolver::resolve_env", s)
         self.assertNotIn("Command::new(\"bash\")", s)
 
-    def test_summary_shim_and_verb_map(self):
+    def test_summary_shim(self):
         self.assertIn('exec "$_miosd" summary', rd("usr/libexec/mios/system-summary.sh"))
-        self.assertIn('"summary":["/usr/libexec/mios/miosd","summary"]', rd("usr/bin/mios"))
-        self.assertIn('"env":    ["/usr/libexec/mios/miosd","env"]', rd("usr/bin/mios"))
 
 
 class Golden(unittest.TestCase):

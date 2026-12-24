@@ -2927,9 +2927,9 @@ async def run_workspace_monitor(request, binary, system=False, tab=None):
 
 def _monitor_request():
     """Read the server's executable checks without starting a CLI or observation stream."""
-    cmd = [monitor_config().get("mcp", {}).get("python", "python3"), "/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
+    cmd = ["/usr/libexec/mios/mios-mcp-server", "--monitor-request"]
     if IS_WINDOWS:
-        cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", "python3", *cmd[1:]]
+        cmd = ["wsl.exe", "-d", "podman-MiOS-DEV", "-u", "mios", "--", *cmd]
     return json.loads(subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True).stdout)
 
 

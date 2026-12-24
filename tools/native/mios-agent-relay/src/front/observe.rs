@@ -518,6 +518,9 @@ mod tests {
     fn json(text: &str) -> Json {
         strict_json(text).unwrap()
     }
+    fn chmod(path: &Path, bits: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+    }
     fn write_receipt(directory: &Path, sampled: i64, peer: &str, rest: &str) -> std::path::PathBuf {
         let digest = Sha256::digest(peer);
         let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
@@ -527,45 +530,32 @@ mod tests {
         };
         let path = directory.join(format!("peer-{hex}-members.json"));
         fs::write(&path, row.with(&json(rest)).dumps(false, true)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        chmod(&path, 0o600);
         path
     }
 
     // Expected text is Python's output; receipts are read by node name here, by directory order there.
     #[test]
-    fn rosters_merge_as_in_python() {
+    fn peer_rosters_merge_and_untrusted_receipts_prove_nothing() {
         let held = tempfile::tempdir().unwrap();
         let dir = held.path();
-        write_receipt(
-            dir,
-            90,
-            "head-two-00000000",
-            r#"{"members": {"head-two-00000000": "head", "old": "x"}}"#,
-        );
         let long = "y".repeat(181);
-        write_receipt(
-            dir,
-            100,
-            "head-two-22222222",
-            &format!(
-                r#"{{"node": "two", "token": "secret", "turns": {{"second": "running"}},
+        let two = format!(
+            r#"{{"node": "two", "token": "secret", "turns": {{"second": "running"}},
                 "local_members": {{"head-one-11111111": "head", "first": "a", "gone": "z"}},
                 "local_turns": {{"first": "odd"}},
                 "members": {{"head-two-22222222": "head", "second": "b", "first": "dup", "bad id": "x", "long": "{long}", "off": "né"}}}}"#
-            ),
         );
-        write_receipt(
-            dir,
-            70,
-            "head-three",
-            r#"{"members": {"head-three": "head"}}"#,
-        );
-        write_receipt(
-            dir,
-            101,
-            "head-four",
-            r#"{"node": 7, "members": {"head-four": "head"}}"#,
-        );
+        let old = r#"{"members": {"head-two-00000000": "head", "old": "x"}}"#;
+        let four = r#"{"node": 7, "members": {"head-four": "head"}}"#;
+        for (sampled, peer, rest) in [
+            (90, "head-two-00000000", old),
+            (100, "head-two-22222222", &two),
+            (70, "head-three", r#"{"members": {"head-three": "head"}}"#),
+            (101, "head-four", four),
+        ] {
+            write_receipt(dir, sampled, peer, rest);
+        }
         let frame = json(
             r#"{"scope": "local", "agents": [{"agent_id": "head-one-11111111", "online": true}, {"agent_id": "first", "online": true, "label": "F"}, {"agent_id": "off", "online": true, "stale": true}, {"agent_id": "ghost", "source": "workspace/x", "online": true}, {"label": "anonymous"}], "errors": [{"source": "workspace/old", "error": "e"}, {"error": "kept"}], "subagents": [{"agent_id": "first"}, {"agent_id": "other", "pane": "%1"}]}"#,
         );
@@ -583,11 +573,7 @@ mod tests {
             .list("agents")
             .iter()
             .any(|row| row.s("agent_id") == "second"));
-    }
-    const WORKSPACE: &str = r#"{"scope": "local", "agents": [{"agent_id": "head-one-11111111", "online": true, "node": "HOST", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": true}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "head-two-22222222", "online": true, "label": "head-two-22222222", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": false}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "errors": [{"error": "kept"}, {"source": "workspace/head-three", "error": "workspace peer stale or disconnected"}], "subagents": [{"agent_id": "other", "pane": "%1"}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "sources": [{"source": "workspace/head-four", "kind": "mcp", "state": "ready"}, {"source": "workspace/head-three", "kind": "mcp", "state": "unavailable"}, {"source": "workspace/head-two-22222222", "kind": "mcp", "state": "ready"}], "agent_total": 5, "online_total": 5, "workspace_total": 5, "workspace_partial": true, "workspace_peer_status": "partial", "workspace_workers": 3}"#;
 
-    #[test]
-    fn untrusted_receipts_prove_nothing() {
         let held = tempfile::tempdir().unwrap();
         let dir = held.path();
         let roster = r#"{"members": {"head-two": "head"}}"#;
@@ -596,15 +582,22 @@ mod tests {
             let merged = workspace_inventory(frame.clone(), dir, Some(101.0));
             merged.s("workspace_peer_status").to_owned()
         };
+        for (row, sampled, rest, bits, expected) in [
+            ("a sound receipt", 100, roster, 0o600, "ready"),
+            ("a group-readable one", 100, roster, 0o640, "unverified"),
+            ("one from the future", 104, roster, 0o600, "unverified"),
+            (
+                "another gateway",
+                100,
+                r#"{"gateway": "peer-0"}"#,
+                0o600,
+                "unverified",
+            ),
+        ] {
+            chmod(&write_receipt(dir, sampled, "head-two", rest), bits);
+            assert_eq!(status(), expected, "{row}");
+        }
         let path = write_receipt(dir, 100, "head-two", roster);
-        assert_eq!(status(), "ready");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(status(), "unverified");
-        write_receipt(dir, 104, "head-two", roster);
-        assert_eq!(status(), "unverified", "a receipt from the future");
-        write_receipt(dir, 100, "head-two", r#"{"gateway": "peer-0"}"#);
-        assert_eq!(status(), "unverified", "a gateway that is not this peer's");
-        write_receipt(dir, 100, "head-two", roster);
         let real = dir.join("real");
         fs::rename(&path, &real).unwrap();
         std::os::unix::fs::symlink(&real, &path).unwrap();
@@ -612,6 +605,7 @@ mod tests {
         let missing = workspace_inventory(frame, dir, Some(101.0));
         assert_eq!(workspace_inventory(missing.clone(), dir, None), missing);
     }
+    const WORKSPACE: &str = r#"{"scope": "local", "agents": [{"agent_id": "head-one-11111111", "online": true, "node": "HOST", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": true}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "head-two-22222222", "online": true, "label": "head-two-22222222", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "head", "task_id": "head", "turn": "unknown", "parent_agent_id": "", "workspace_local": false}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "errors": [{"error": "kept"}, {"source": "workspace/head-three", "error": "workspace peer stale or disconnected"}], "subagents": [{"agent_id": "other", "pane": "%1"}, {"agent_id": "first", "online": true, "label": "F", "node": "HOST", "workspace_role": "worker", "task_id": "a", "turn": "unknown", "parent_agent_id": "head-one-11111111", "workspace_local": true}, {"agent_id": "second", "online": true, "label": "b", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "b", "turn": "running", "parent_agent_id": "head-two-22222222", "workspace_local": false}, {"agent_id": "off", "online": true, "label": "n\u00e9", "source": "workspace/head-two-22222222", "kind": "agent", "pending": 0, "node": "two", "workspace_role": "worker", "task_id": "n\u00e9", "turn": "unknown", "parent_agent_id": "head-two-22222222", "workspace_local": false}], "sources": [{"source": "workspace/head-four", "kind": "mcp", "state": "ready"}, {"source": "workspace/head-three", "kind": "mcp", "state": "unavailable"}, {"source": "workspace/head-two-22222222", "kind": "mcp", "state": "ready"}], "agent_total": 5, "online_total": 5, "workspace_total": 5, "workspace_partial": true, "workspace_peer_status": "partial", "workspace_workers": 3}"#;
 
     fn cache(sources: &[(&str, &'static str, Json)]) -> Arc<ObservationCache> {
         let cache = ObservationCache::new(None, 2, 4096);
@@ -625,7 +619,7 @@ mod tests {
     const REMOTE: &str = r#"{"agent_total": 1, "agents": [{"agent_id": "a", "online": true, "token": "P", "label": "R", "expires": 1.5, "kind": ["x"], "source": "root-relay"}], "messages": [{"message_id": "m", "status": "queued", "message": "BODY"}], "panes": [{"pane": "%1", "dead": false}], "sessions": [], "subagents": [{"agent_id": "", "pane": "%2", "online": false}], "errors": []}"#;
 
     #[test]
-    fn remote_rows_are_sanitized_and_qualified_as_in_python() {
+    fn remote_rows_are_sanitized_and_bad_replies_refused() {
         let reply = obj! { "isError" => false, "structuredContent" => json(REMOTE) };
         let (rows, complete) = public_rows(&reply, 4096).unwrap();
         assert!(complete);
@@ -646,52 +640,43 @@ mod tests {
             (after.list("agents").len(), after.int("online_total")),
             (3, Some(1))
         );
+
+        let long = "x".repeat(4096);
+        for (from, to, expected) in [
+            ("", "", Ok(true)),
+            (r#""agent_total": 1"#, r#""agent_total": 2"#, Ok(false)),
+            (r#""sessions": [], "#, "", Ok(false)),
+            (
+                r#"[{"pane""#,
+                r#"[{"tile""#,
+                Err("missing observation identity"),
+            ),
+            (
+                r#""online": true"#,
+                r#""online": 1"#,
+                Err("invalid presence"),
+            ),
+            (
+                r#""sessions": []"#,
+                r#""sessions": {}"#,
+                Err("invalid observation rows"),
+            ),
+            (
+                r#""errors": []"#,
+                r#""errors": 1"#,
+                Err("invalid observation"),
+            ),
+            ("BODY", &long, Err("invalid or oversized observation")),
+        ] {
+            let text = REMOTE.replace(from, to);
+            let content = crate::arr![obj! { "type" => "text", "text" => text }];
+            let shown = public_rows(&obj! { "content" => content }, 4096);
+            let shown = shown.map(|(_, complete)| complete);
+            let expected = expected.map_err(str::to_owned);
+            assert_eq!(shown.map_err(|error| error.to_string()), expected, "{from}");
+        }
+        let refused = reply.with(&obj! { "isError" => true });
+        assert!(public_rows(&refused, 4096).is_err());
     }
     const MERGED: &str = r#"{"agents": [{"agent_id": "a", "online": true}, {"agent_id": "a", "online": true, "label": "R", "expires": 1.5, "source": "one/root-relay", "stale": false}, {"agent_id": "a", "online": true, "label": "R", "expires": 1.5, "source": "two/root-relay", "stale": true}], "extra": 1, "sources": [{"source": "l"}, {"source": "one", "kind": "mcp", "state": "ready"}, {"source": "two", "kind": "mcp", "state": "partial"}, {"source": "bad", "kind": "mcp", "state": "unavailable"}, {"source": "no", "kind": "mcp", "state": "unsupported"}], "messages": [{"message_id": "m", "status": "queued", "source": "one", "stale": false}, {"message_id": "m", "status": "queued", "source": "two", "stale": true}], "panes": [{"pane": "%1", "dead": false, "source": "one", "stale": false}, {"pane": "%1", "dead": false, "source": "two", "stale": true}], "sessions": [], "subagents": [{"agent_id": "", "pane": "%2", "online": false, "source": "one", "stale": false}, {"agent_id": "", "pane": "%2", "online": false, "source": "two", "stale": true}], "errors": [{"source": "two", "error": "remote observation incomplete"}, {"source": "bad", "error": "remote observation incomplete"}], "agent_total": 3, "online_total": 2}"#;
-
-    #[test]
-    fn a_bad_reply_is_refused_and_a_cut_one_is_partial() {
-        let answer = |text: &str| {
-            public_rows(
-                &obj! { "content" => crate::arr![obj! { "type" => "text", "text" => text }] },
-                4096,
-            )
-        };
-        assert!(answer(REMOTE).unwrap().1);
-        assert!(
-            !answer(&REMOTE.replace("\"agent_total\": 1", "\"agent_total\": 2"))
-                .unwrap()
-                .1
-        );
-        assert!(!answer(&REMOTE.replace("\"sessions\": [], ", "")).unwrap().1);
-        for (from, to, why) in [
-            (
-                "\"panes\": [{\"pane\"",
-                "\"panes\": [{\"tile\"",
-                "missing observation identity",
-            ),
-            ("\"online\": true", "\"online\": 1", "invalid presence"),
-            (
-                "\"sessions\": []",
-                "\"sessions\": {}",
-                "invalid observation rows",
-            ),
-            ("\"errors\": []", "\"errors\": 1", "invalid observation"),
-            (
-                "BODY",
-                &"x".repeat(4096),
-                "invalid or oversized observation",
-            ),
-        ] {
-            assert_eq!(
-                answer(&REMOTE.replace(from, to)).unwrap_err().to_string(),
-                why
-            );
-        }
-        let refused = public_rows(
-            &obj! { "isError" => true, "structuredContent" => json(REMOTE) },
-            4096,
-        );
-        assert!(refused.is_err());
-    }
 }

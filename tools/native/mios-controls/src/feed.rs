@@ -1823,8 +1823,9 @@ mod tests {
         .to_string()
     }
 
-    /// Does nothing by itself: `frame_matches_the_python_monitor` runs it with the fixture's environment.
+    /// Does nothing by itself: `monitor_frame` runs it with the fixture's environment.
     #[test]
+    #[ignore = "child process of live_probes_and_the_monitor_frame"]
     fn probe() {
         let Some(path) = std::env::var_os("MIOS_FEED_PROBE") else {
             return;
@@ -1839,81 +1840,63 @@ mod tests {
         println!("frame {}", take());
     }
 
-    #[test]
-    fn frame_matches_the_python_monitor() {
+    /// The frame must equal the one the Python monitor built from the same fixture.
+    fn monitor_frame() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().to_str().unwrap();
         let at = |name: &str| dir.path().join(name);
-        let stub = |name: &str, body: &str| {
-            put(at("bin").join(name), &format!("#!/bin/sh\n{body}\n"), 0o755)
-        };
         let launch = "a".repeat(64);
-        put(
-            at("panes"),
-            &format!(
-                "%1\t{launch}\t{}:cap one\ttitle\n%3\t\t\tplain\n",
-                &sha256_hex(format!("{launch}:task_1").as_bytes())[..20]
-            ),
-            0o600,
-        );
-        put(at(&format!("relay/worker-launches/{launch}.json")), &json!({"launch_id": launch, "pane": "%1",
+        let cap = &sha256_hex(format!("{launch}:task_1").as_bytes())[..20];
+        let launched = format!("relay/worker-launches/{launch}.json");
+        for (name, body) in [
+            ("panes", format!("%1\t{launch}\t{cap}:cap one\ttitle\n%3\t\t\tplain\n")),
+            (&launched, json!({"launch_id": launch, "pane": "%1",
             "task_id": "task_0", "current_task_id": "task_1", "worker_id": "w-one", "headless_status": "running",
-            "state": "cli_started", "peer_wake_status": "submitted"}).to_string(), 0o600);
-        put(
-            at("relay/peer-545fd5aaf5cc17b6-members.json"),
-            &receipt(epoch() as i64),
-            0o600,
-        );
-        put(
-            at("cwd/tasks.jsonl"),
-            "{\"id\":\"task_1\",\"number\":1,\"title\":\"First\\u0007 task\"}\n",
-            0o600,
-        );
-        put(at("receipt"), &json!({"ok": true, "result": {"agents": [
+            "state": "cli_started", "peer_wake_status": "submitted"}).to_string()),
+            ("relay/peer-545fd5aaf5cc17b6-members.json", receipt(epoch() as i64)),
+            ("cwd/tasks.jsonl", "{\"id\":\"task_1\",\"number\":1,\"title\":\"First\\u0007 task\"}\n".into()),
+            ("receipt", json!({"ok": true, "result": {"agents": [
                 {"agent_id": "head-one-11111111", "online": true}, {"agent_id": "w-one", "online": true},
                 {"agent_id": "off", "label": "Off"}, {"agent_id": "ghost", "online": true, "source": "workspace/x"}],
             "panes": [{"pane": "%9", "title": "T", "dead": true}], "messages": [{"status": "queued"}],
-            "errors": [], "sources": [{"source": "local"}]}}).to_string(), 0o600);
-        put(at("global"), "{\"agents\":[{\"agent_id\":\"sys\",\"source\":\"system/root\",\"online\":true}],\"messages\":[],\"panes\":[],\"sessions\":[],\"subagents\":[],\"sources\":[{\"source\":\"system\"}],\"errors\":[]}\n", 0o600);
-        stub("relay", &format!("cat > {d}/relay.in; cat {d}/receipt"));
-        stub(
-            "observer",
-            &format!("echo $$ > {d}/pid; cat {d}/global; exec sleep 60"),
-        );
-        stub("tmux", &format!("cat {d}/panes"));
-        stub("podman", "exit 125");
-        stub(
-            "git",
-            "printf '## main...origin/main [ahead 1]\\nM  a\\n M b\\n?? c\\nMM d\\n'",
-        );
-        stub("systemctl", "case \"$*\" in *--user*) exit 1;; *\"show mios-ps5\"*) echo active;;
-            *mios-ps5-*) echo 'mios-ps5-abcdef1234-1797456833.service loaded'; echo 'mios-ps5-bad.service x';;
-            *list-units*) echo 'mios-flash.service l'; echo 'mios-web.service l';;
-            *) printf 'Id=miosd.service\\nActiveState=inactive\\nUnitFileState=disabled\\nUnitFilePreset=disabled\\n\\nId=mios-daemon.service\\nActiveState=active\\n';; esac");
-        stub("journalctl", "case \"$*\" in *short-iso*) echo '2026-12-21T10:11:12+0000 host a[1]: hello';;
-            *'-n 1 '*) echo '100.5 host bash[1]: [RUN]   44/84  52%';;
-            *'-n 6 '*) echo '300.1 host b[1]: RuntimeError: Agent installer did not produce executable /a/b/tool.x';;
-            *) exit 1;; esac");
-        put(
-            at("logs/mios-a-build/build-1.log"),
-            &"x".repeat(3000),
-            0o600,
-        );
+            "errors": [], "sources": [{"source": "local"}]}}).to_string()),
+            ("global", "{\"agents\":[{\"agent_id\":\"sys\",\"source\":\"system/root\",\"online\":true}],\"messages\":[],\"panes\":[],\"sessions\":[],\"subagents\":[],\"sources\":[{\"source\":\"system\"}],\"errors\":[]}\n".into()),
+            ("logs/mios-a-build/build-1.log", "x".repeat(3000)),
+            ("mios.toml", format!("[monitor.build]\nlog_dirs = ['{d}/logs/mios-*-build']\npatterns = ['build*.log']\n[ports]\nstack_id = 1\ndns = 53\nweb_internal = 99\n")),
+            ("request", json!({"observation_command": [at("bin/observer")], "state": at("relay"),
+            "colors": {"success": "#00ff00"}, "agents": [{"name": "cli", "installed": true, "mcp": true}],
+            "observation_request": {"action": "observe", "observation": {"refresh_s": 1},
+                "config": {"binary": at("bin/relay"), "max_state_bytes": 65536}}}).to_string()),
+        ] {
+            put(at(name), &body, 0o600);
+        }
         File::options()
             .write(true)
             .open(at("logs/mios-a-build/build-1.log"))
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_secs(1_797_000_000))
             .unwrap();
-        put(at("mios.toml"), &format!("[monitor.build]\nlog_dirs = ['{d}/logs/mios-*-build']\npatterns = ['build*.log']\n[ports]\nstack_id = 1\ndns = 53\nweb_internal = 99\n"), 0o600);
-        put(at("request"), &json!({"observation_command": [at("bin/observer")], "state": at("relay"),
-            "colors": {"success": "#00ff00"}, "agents": [{"name": "cli", "installed": true, "mcp": true}],
-            "observation_request": {"action": "observe", "observation": {"refresh_s": 1},
-                "config": {"binary": at("bin/relay"), "max_state_bytes": 65536}}}).to_string(), 0o600);
+        for (name, body) in [
+            ("relay", &*format!("cat > {d}/relay.in; cat {d}/receipt")),
+            ("observer", &format!("echo $$ > {d}/pid; cat {d}/global; exec sleep 60")),
+            ("tmux", &format!("cat {d}/panes")),
+            ("podman", "exit 125"),
+            ("git", "printf '## main...origin/main [ahead 1]\\nM  a\\n M b\\n?? c\\nMM d\\n'"),
+            ("systemctl", "case \"$*\" in *--user*) exit 1;; *\"show mios-ps5\"*) echo active;;
+            *mios-ps5-*) echo 'mios-ps5-abcdef1234-1797456833.service loaded'; echo 'mios-ps5-bad.service x';;
+            *list-units*) echo 'mios-flash.service l'; echo 'mios-web.service l';;
+            *) printf 'Id=miosd.service\\nActiveState=inactive\\nUnitFileState=disabled\\nUnitFilePreset=disabled\\n\\nId=mios-daemon.service\\nActiveState=active\\n';; esac"),
+            ("journalctl", "case \"$*\" in *short-iso*) echo '2026-12-21T10:11:12+0000 host a[1]: hello';;
+            *'-n 1 '*) echo '100.5 host bash[1]: [RUN]   44/84  52%';;
+            *'-n 6 '*) echo '300.1 host b[1]: RuntimeError: Agent installer did not produce executable /a/b/tool.x';;
+            *) exit 1;; esac"),
+        ] {
+            put(at("bin").join(name), &format!("#!/bin/sh\n{body}\n"), 0o755);
+        }
         fs::create_dir(at("cwd/.git")).unwrap();
         fs::create_dir(at("run")).unwrap();
         let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "feed::tests::probe", "--nocapture"])
+            .args(["--exact", "feed::tests::probe", "--ignored", "--nocapture"])
             .current_dir(at("cwd"))
             .env_clear()
             .envs([
@@ -2003,18 +1986,132 @@ mod tests {
     }
 
     #[test]
-    fn a_request_without_an_observer_is_refused() {
+    fn requests_receipts_and_lines_are_read_strictly() {
         for request in [
             json!({}),
             json!({"observation_command": []}),
             json!({"observation_command": ["true"]}),
         ] {
-            assert!(start(&request, false).is_err());
+            assert!(start(&request, false).is_err(), "{request}");
         }
+        for (given, seconds) in [
+            (json!(2.5), 2.5),
+            (json!(5), 5.0),
+            (json!(0), 1.0),
+            (Value::Null, 2.0),
+        ] {
+            let relay = json!({"observation": {"refresh_s": given}});
+            assert_eq!(refresh(&relay).as_secs_f64(), seconds, "{relay}");
+        }
+        for (message, now, kept) in [
+            ("FAILED  image attempt 1/3", 110.0, true),
+            ("FAILED  image attempt 1/3", 125.0, false),
+            ("echo $SECRET", 110.0, false),
+        ] {
+            let peer = json!({"build": {"unit": "mios-ps5-1234567-999999999.service", "node": "b2", "status": "failed",
+                "events": [[500, message]]}, "sampled": 100, "node": "b2", "peer": "p", "members": {"p": "head"}});
+            assert_eq!(peer_build(&peer, now).is_some(), kept, "{message} at {now}");
+        }
+        for (line, shown) in [
+            (
+                "[57-mios-sys-build] Attempt 3/3: Building localhost/mios-base:latest",
+                Some("Attempt 3/3  mios-base"),
+            ),
+            (
+                "[2/3] STEP 8/21: ARG PRIVATE=hidden",
+                Some("Image 2/3  step 8/21  ARG"),
+            ),
+            ("STEP 1/8: RUN echo password", Some("Container 1/8  RUN")),
+            (
+                "[57-mios-sys-build] WARNING: Build x failed on attempt 1/3 failed on attempt z",
+                Some("FAILED  image attempt 1/3"),
+            ),
+            ("[RUN] 12345/2 x", None),
+            ("VERIFIED-LOCAL-IMAGE x", None),
+        ] {
+            assert_eq!(event(line).as_deref(), shown, "{line}");
+        }
+        for (pattern, name, hit) in [
+            ("dep[k-m]oy*.log", "deploy-1.log", true),
+            ("[!a]?", "ab", false),
+            ("[", "[", true),
+        ] {
+            let [p, n] = [pattern, name].map(|s| s.chars().collect::<Vec<_>>());
+            assert_eq!(wild(&p, &n), hit, "{pattern}");
+        }
+        assert_eq!(
+            clean("a\u{202e}b\u{7}e\u{301}\u{200d}c\u{e000} d", 6),
+            "abe\u{301}c "
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+
+        let merged = |dir: &Path, head: &str, now: f64| {
+            let mut frame = json!({"agents": [{"agent_id": head, "online": true}]});
+            merge_workspace(&mut frame, dir, "here", now);
+            assert!(!frame.to_string().contains("never-export"));
+            frame
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer-545fd5aaf5cc17b6-members.json");
+        let good = receipt(100);
+        for (case, body, mode, now, agents, partial) in [
+            ("fresh", &good, 0o600, 101.0, 4, false),
+            ("old", &good, 0o600, 121.0, 1, true),
+            ("from the future", &good, 0o600, 97.0, 1, true),
+            ("not private", &good, 0o644, 101.0, 1, true),
+            (
+                "other gateway",
+                &good.replace("peer-54", "peer-55"),
+                0o600,
+                101.0,
+                1,
+                true,
+            ),
+        ] {
+            put(path.clone(), body, mode);
+            let frame = merged(dir.path(), "head-one-11111111", now);
+            assert_eq!(rows(&frame["agents"]).count(), agents, "{case}");
+            assert_eq!(frame["workspace_partial"] == true, partial, "{case}");
+        }
+        fs::rename(&path, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink("moved", &path).unwrap();
+        assert!(private_json(&path).is_none());
+
+        // An agent that several peers name stays with one of them.
+        let dir = tempfile::tempdir().unwrap();
+        let write = |peer: &str, change: &dyn Fn(&mut Value)| {
+            let gateway = format!("peer-{}", &sha256_hex(peer.as_bytes())[..16]);
+            let mut row = json!({"head": "head-one", "peer": peer, "gateway": gateway, "sampled": 100, "node": peer,
+                "members": {peer: "head", "shared": "task"}});
+            change(&mut row);
+            let path = dir.path().join(format!("{gateway}-members.json"));
+            put(path, &row.to_string(), 0o600);
+        };
+        for n in 0..6 {
+            write(&format!("head-peer{n}"), &|_| ());
+        }
+        let first = merged(dir.path(), "head-one", 101.0);
+        assert_eq!(first["workspace_partial"], false);
+        assert_eq!(rows(&first["agents"]).count(), 8);
+        for _ in 0..20 {
+            assert_eq!(merged(dir.path(), "head-one", 101.0), first);
+        }
+        // An absent roster is an empty one; a null roster is a broken receipt.
+        write("head-peer0", &|row| row["local_members"] = Value::Null);
+        assert_eq!(
+            merged(dir.path(), "head-one", 101.0)["workspace_partial"],
+            true
+        );
     }
 
     #[test]
-    fn commands_end_at_their_limit_or_with_the_feed() {
+    fn live_probes_and_the_monitor_frame() {
+        monitor_frame();
+
+        // Commands end at their limit or with the feed.
         let (stop, halt) = halt();
         let start = Instant::now();
         assert!(halt
@@ -2035,11 +2132,9 @@ mod tests {
             .output(Command::new("sleep").arg("30"), "", Duration::from_secs(30))
             .is_none());
         assert!(start.elapsed() < Duration::from_secs(20));
-    }
 
-    #[test]
-    fn a_lost_or_invalid_observation_keeps_its_rows_as_stale() {
-        let (_stop, halt) = halt();
+        // A lost or invalid observation keeps its rows as stale.
+        let (_stop, halt) = self::halt();
         let shared = Mutex::new(Observed::default());
         let watch = |script: &str| {
             observe_stream(
@@ -2064,112 +2159,9 @@ mod tests {
             json!([{"agent_id": "local", "source": "local"},
             {"agent_id": "system", "source": "system/root", "online": true, "stale": true}])
         );
-    }
 
-    #[test]
-    fn only_fresh_private_peer_receipts_join_the_workspace() {
+        // Dashboards share one probe per interval.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("peer-545fd5aaf5cc17b6-members.json");
-        let merged = |body: &str, mode: u32, now: f64| {
-            put(path.clone(), body, mode);
-            let mut frame = json!({"agents": [{"agent_id": "head-one-11111111", "online": true}]});
-            merge_workspace(&mut frame, dir.path(), "here", now);
-            assert!(!frame.to_string().contains("never-export"));
-            (
-                rows(&frame["agents"]).count(),
-                frame["workspace_partial"] == true,
-            )
-        };
-        assert_eq!(merged(&receipt(100), 0o600, 101.0), (4, false));
-        assert_eq!(merged(&receipt(100), 0o600, 121.0), (1, true));
-        assert_eq!(merged(&receipt(100), 0o600, 97.0), (1, true));
-        assert_eq!(merged(&receipt(100), 0o644, 101.0), (1, true));
-        assert_eq!(
-            merged(&receipt(100).replace("peer-54", "peer-55"), 0o600, 101.0),
-            (1, true)
-        );
-        fs::rename(&path, dir.path().join("moved")).unwrap();
-        std::os::unix::fs::symlink("moved", &path).unwrap();
-        assert!(private_json(&path).is_none());
-    }
-
-    #[test]
-    fn an_agent_two_peers_name_stays_with_one_of_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |peer: &str, change: &dyn Fn(&mut Value)| {
-            let gateway = format!("peer-{}", &sha256_hex(peer.as_bytes())[..16]);
-            let mut row = json!({"head": "head-one", "peer": peer, "gateway": gateway, "sampled": 100, "node": peer,
-                "members": {peer: "head", "shared": "task"}});
-            change(&mut row);
-            let path = dir.path().join(format!("{gateway}-members.json"));
-            put(path, &row.to_string(), 0o600);
-        };
-        let merged = || {
-            let mut frame = json!({"agents": [{"agent_id": "head-one", "online": true}]});
-            merge_workspace(&mut frame, dir.path(), "here", 101.0);
-            frame
-        };
-        for n in 0..6 {
-            write(&format!("head-peer{n}"), &|_| ());
-        }
-        let first = merged();
-        assert_eq!(first["workspace_partial"], false);
-        assert_eq!(rows(&first["agents"]).count(), 8);
-        for _ in 0..20 {
-            assert_eq!(merged(), first);
-        }
-        // An absent roster is an empty one; a null roster is a broken receipt.
-        write("head-peer0", &|row| row["local_members"] = Value::Null);
-        assert_eq!(merged()["workspace_partial"], true);
-    }
-
-    #[test]
-    fn a_fractional_refresh_is_kept() {
-        for (given, seconds) in [
-            (json!(2.5), 2.5),
-            (json!(5), 5.0),
-            (json!(0), 1.0),
-            (Value::Null, 2.0),
-        ] {
-            let relay = json!({"observation": {"refresh_s": given}});
-            assert_eq!(refresh(&relay).as_secs_f64(), seconds);
-        }
-    }
-
-    #[test]
-    fn peer_builds_carry_milestones_only() {
-        let peer = |message: &str, sampled: i64| {
-            json!({"build": {"unit": "mios-ps5-1234567-999999999.service", "node": "b2", "status": "failed",
-                "events": [[500, message]]}, "sampled": sampled, "node": "b2", "peer": "p", "members": {"p": "head"}})
-        };
-        assert!(peer_build(&peer("FAILED  image attempt 1/3", 100), 110.0).is_some());
-        assert!(peer_build(&peer("FAILED  image attempt 1/3", 100), 125.0).is_none());
-        assert!(peer_build(&peer("echo $SECRET", 100), 110.0).is_none());
-        for (line, shown) in [
-            (
-                "[57-mios-sys-build] Attempt 3/3: Building localhost/mios-base:latest",
-                Some("Attempt 3/3  mios-base"),
-            ),
-            (
-                "[2/3] STEP 8/21: ARG PRIVATE=hidden",
-                Some("Image 2/3  step 8/21  ARG"),
-            ),
-            ("STEP 1/8: RUN echo password", Some("Container 1/8  RUN")),
-            (
-                "[57-mios-sys-build] WARNING: Build x failed on attempt 1/3 failed on attempt z",
-                Some("FAILED  image attempt 1/3"),
-            ),
-            ("[RUN] 12345/2 x", None),
-            ("VERIFIED-LOCAL-IMAGE x", None),
-        ] {
-            assert_eq!(event(line).as_deref(), shown, "{line}");
-        }
-    }
-
-    #[test]
-    fn dashboards_share_one_probe_per_interval() {
-        let dir = tempfile::tempdir().unwrap();
-        let (_stop, halt) = halt();
         let runs = std::cell::Cell::new(0);
         let probe = |seconds| {
             shared_probe(
@@ -2199,10 +2191,8 @@ mod tests {
         fs::rename(dir.path().join("p.json"), dir.path().join("q")).unwrap();
         std::os::unix::fs::symlink("q", dir.path().join("p.json")).unwrap();
         assert_eq!(probe(60).as_deref(), Some("value-3"));
-    }
 
-    #[test]
-    fn listeners_tell_sockets_containers_and_a_forwarded_registry_apart() {
+        // Listeners tell sockets, containers and a forwarded registry apart.
         let table = tempfile::NamedTempFile::new().unwrap();
         fs::write(&table, "header\n1: 00000000:21CA 00000000:0000 07\n").unwrap();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2240,25 +2230,5 @@ mod tests {
         assert!(!registry_responding(port));
         answers.join().unwrap();
         assert!(!registry_responding(port));
-    }
-
-    #[test]
-    fn names_and_patterns_read_as_in_python() {
-        assert_eq!(
-            clean("a\u{202e}b\u{7}e\u{301}\u{200d}c\u{e000} d", 6),
-            "abe\u{301}c "
-        );
-        assert_eq!(
-            sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        for (pattern, name, hit) in [
-            ("dep[k-m]oy*.log", "deploy-1.log", true),
-            ("[!a]?", "ab", false),
-            ("[", "[", true),
-        ] {
-            let [pattern, name] = [pattern, name].map(|s| s.chars().collect::<Vec<_>>());
-            assert_eq!(wild(&pattern, &name), hit, "{pattern:?}");
-        }
     }
 }

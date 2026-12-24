@@ -243,7 +243,7 @@ fn is_version(task: &str) -> bool {
 }
 
 /// A checked nested run: its shell command is `before`, the worker environment, `after`, then the agent.
-struct Plan {
+pub(super) struct Plan {
     agent: String,
     native: bool,
     task_key: String,
@@ -256,7 +256,7 @@ struct Plan {
     words: String,
 }
 
-fn plan(args: &Json, cli: &Json) -> Res<Plan> {
+pub(super) fn plan(args: &Json, cli: &Json) -> Res<Plan> {
     let given = |key: &str| args.get(key).filter(|value| value.truthy());
     let (Some(agent), Some(task)) = (given("agent"), given("task")) else {
         return fail("nested_workflow requires agent and task");
@@ -474,7 +474,7 @@ fn native_override(agent: &str) -> Res<Option<String>> {
     Ok(Some(format!("{key}={}", sh_quote(&path))))
 }
 impl Plan {
-    fn command(&self, slot: i64, launcher: &str, native: Option<&str>) -> String {
+    pub(super) fn command(&self, slot: i64, launcher: &str, native: Option<&str>) -> String {
         let mark = desk::AGENT_LAUNCH_PANE_ENV;
         let mut words = format!(
             r#"MIOS_AGENT_ROLE=worker MIOS_WORKSPACE_SLOT={slot} MIOS_WORKSPACE_PANE="$TMUX_PANE" {mark}="$TMUX_PANE""#
@@ -701,7 +701,7 @@ fn workspace_slots(bridge: &Bridge) -> Res<Json> {
     }
     Ok(obj! {
         "visible" => true, "headPane" => ui.get("pane"), "windowId" => ui.get("window"),
-        "owner" => bridge.desktop().map(|own| &own.owner_id), "slots" => slots, "reservedEmptySlots" => reserved,
+        "owner" => &bridge.owner_id, "slots" => slots, "reservedEmptySlots" => reserved,
     })
 }
 /// The panes that belong to this head's workspace by pane ID, and its waiting empty cells.
@@ -807,6 +807,7 @@ fn release_workspace_slot(bridge: &Bridge, slot: &Json) -> Res<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     const START: &str = r##"( case "$TMUX_PANE" in %*) ;; *) exit 69;; esac; [ "$(tmux display-message -p -t "$TMUX_PANE" '#{pane_id}')" = "$TMUX_PANE" ] || exit 69; trap "##;
     const CLEAR: &str = r#"'for _mios_opt in @mios-agent-kind @mios-agent-role @mios-agent-state @mios-workspace-task-id @mios-workspace-task-tag @mios-workspace-task-title; do tmux set-option -pqu -t "$TMUX_PANE" "$_mios_opt" || :; done' EXIT; "#;
@@ -824,107 +825,316 @@ mod tests {
     fn args(text: &str) -> Json {
         strict_json(text).unwrap()
     }
-    fn command(text: &str) -> String {
-        let plan = plan(&args(text), &cli()).unwrap();
-        plan.command(3, "/opt/mios agent", None)
-    }
-    fn refusal(text: &str) -> String {
-        plan(&args(text), &cli()).err().unwrap().to_string()
-    }
 
-    /// The commands Python's nested_workflow gave the terminal for these calls.
+    /// Commands and refusals are the texts Python's nested_workflow gave for these calls.
     #[test]
-    fn commands_match_python() {
+    fn plans_reports_and_pane_rows() {
+        let cli = cli();
         let set = r#"tmux set-option -p -t "$TMUX_PANE" "#;
-        let tags = |agent: &str| {
-            format!("{set}@mios-agent-kind {agent} && {set}@mios-agent-role worker && {set}@mios-agent-state running && ")
-        };
         let env = r#"export MIOS_AGENT_ROLE=worker MIOS_WORKSPACE_SLOT=3 MIOS_WORKSPACE_PANE="$TMUX_PANE" MIOS_AGENT_LAUNCH_PANE="$TMUX_PANE""#;
-        assert_eq!(
-            command(
-                r#"{"agent":"local","task":"say 'hi' {repo}","task_id":"task_4021-long-name","display_title":"Fix it","parent_agent_id":"h:1","worker_agent_id":"w1"}"#
-            ),
-            format!(
-                "{START}{WAIT}{}{set}@mios-workspace-task-id task_4021-long-name && {set}@mios-workspace-task-tag task-4021 && {set}@mios-workspace-task-title 'Fix it' && {env} MIOS_PARENT_AGENT_ID=h:1 MIOS_WORKER_AGENT_ID=w1 && {}",
-                tags("local"),
-                r#"/opt/mios agent local -p 'say '"'"'hi'"'"' ${MIOS_REPO:-.}' -o json )"#
-            )
-        );
-        assert_eq!(
-            command(r#"{"agent":"far","task":"go","branch":"cloud/a1","repo":"o/r; x","env_id":"e"}"#),
-            format!(
-                "{START}{CLEAR}{}{env} && if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git checkout cloud/a1 2>/dev/null || git checkout -b cloud/a1; fi && export GIT_BRANCH=cloud/a1 MIOS_BRANCH=cloud/a1 && {}",
-                tags("far"),
-                "/opt/mios agent far go --env e go -b ${MIOS_BASE_BRANCH:-main} -R 'o/r; x' ${SESSION_ID:-default} ${TASK_ID:-default} ${TASK_ID:-default} )"
-            )
-        );
-        assert_eq!(
-            command(r#"{"agent":"tail","task":"do","worker_agent_id":"mios-w3-tail-fix-it","task_id":"t-1"}"#),
-            format!(
-                "{START}{WAIT}{}{set}@mios-workspace-task-id t-1 && {set}@mios-workspace-task-tag t-1 && {set}@mios-workspace-task-title 'fix it' && {env} MIOS_WORKER_AGENT_ID=mios-w3-tail-fix-it && /opt/mios agent tail run do )",
-                tags("tail")
-            )
-        );
-        assert_eq!(
-            command(r#"{"agent":"plain","task":"--version","worktree":"/usr"}"#),
-            format!(
-                "{START}{CLEAR}{}cd /usr && {env} && /opt/mios agent plain --version )",
-                tags("plain")
-            )
-        );
-        assert_eq!(task_tag("abcdefghijklm.1234567"), "abcdef-34567");
-        assert_eq!(task_tag("abcdefghijklmnop"), "abcdefghijkl");
-    }
-
-    #[test]
-    fn refusals_match_python() {
-        for (call, text) in [
-            (r#"{"agent":"plain"}"#, "nested_workflow requires agent and task"),
-            (r#"{"agent":"none","task":"x"}"#, "Agent 'none' is not in the SSOT CLI catalog: ['far', 'local', 'plain', 'tail']"),
-            (r#"{"agent":"far","task":"x"}"#, "Cloud agent 'far' requires an isolated branch matching '^cloud/[a-z0-9]+$'; got 'none'"),
-            (r#"{"agent":"far","task":"x","branch":"cloud/a\n"}"#, "Cloud agent 'far' requires an isolated branch matching '^cloud/[a-z0-9]+$'; got 'cloud/a\n'"),
-            (r#"{"agent":"plain","task":"x","worktree":"/nope"}"#, "folder_trust_unverified: folder_trust_not_canonical"),
-            (r#"{"agent":"plain","task":"-v","worktree":"/nope"}"#, "worktree directory does not exist: /nope"),
-            (r#"{"agent":"plain","task":"-v","worktree":"rel"}"#, "worktree must be an absolute path"),
-            (r#"{"agent":"plain","task":"x","parent_agent_id":""}"#, "parent_agent_id must be a valid agent identifier"),
-            (r#"{"agent":"plain","task":"x","worker_agent_id":7}"#, "worker_agent_id must be a valid agent identifier"),
-            (r#"{"agent":"plain","task":"x","display_title":"T\n"}"#, "display_title must be a short printable task title"),
-            (r#"{"agent":"plain","task":"x","display_title":"T"}"#, "display_title requires a stable task_id or a task-associated worker ID"),
+        for (agent, trap, call, rest) in [
+            ("local", WAIT, r#"{"agent":"local","task":"say 'hi' {repo}","task_id":"task_4021-long-name","display_title":"Fix it","parent_agent_id":"h:1","worker_agent_id":"w1"}"#,
+                format!(r#"{set}@mios-workspace-task-id task_4021-long-name && {set}@mios-workspace-task-tag task-4021 && {set}@mios-workspace-task-title 'Fix it' && {env} MIOS_PARENT_AGENT_ID=h:1 MIOS_WORKER_AGENT_ID=w1 && /opt/mios agent local -p 'say '"'"'hi'"'"' ${{MIOS_REPO:-.}}' -o json )"#)),
+            ("far", CLEAR, r#"{"agent":"far","task":"go","branch":"cloud/a1","repo":"o/r; x","env_id":"e"}"#,
+                format!("{env} && if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git checkout cloud/a1 2>/dev/null || git checkout -b cloud/a1; fi && export GIT_BRANCH=cloud/a1 MIOS_BRANCH=cloud/a1 && /opt/mios agent far go --env e go -b ${{MIOS_BASE_BRANCH:-main}} -R 'o/r; x' ${{SESSION_ID:-default}} ${{TASK_ID:-default}} ${{TASK_ID:-default}} )")),
+            ("tail", WAIT, r#"{"agent":"tail","task":"do","worker_agent_id":"mios-w3-tail-fix-it","task_id":"t-1"}"#,
+                format!("{set}@mios-workspace-task-id t-1 && {set}@mios-workspace-task-tag t-1 && {set}@mios-workspace-task-title 'fix it' && {env} MIOS_WORKER_AGENT_ID=mios-w3-tail-fix-it && /opt/mios agent tail run do )")),
+            ("plain", CLEAR, r#"{"agent":"plain","task":"--version","worktree":"/usr"}"#,
+                format!("cd /usr && {env} && /opt/mios agent plain --version )")),
         ] {
-            assert_eq!(refusal(call), text);
+            let command = plan(&args(call), &cli).unwrap().command(3, "/opt/mios agent", None);
+            let tags = format!("{set}@mios-agent-kind {agent} && {set}@mios-agent-role worker && {set}@mios-agent-state running && ");
+            assert_eq!(command, format!("{START}{trap}{tags}{rest}"), "{call}");
         }
-    }
+        for (task, tag) in [
+            ("abcdefghijklm.1234567", "abcdef-34567"),
+            ("abcdefghijklmnop", "abcdefghijkl"),
+        ] {
+            assert_eq!(task_tag(task), tag, "{task}");
+        }
 
-    #[test]
-    fn a_bad_catalog_is_named_only_when_it_matters() {
-        let refusal = |cli: Json, call: &str| plan(&args(call), &cli).err().unwrap().to_string();
-        assert_eq!(
-            refusal(obj! { "tools" => arr![] }, r#"{"agent":"a","task":"x"}"#),
-            "Agent 'a' is not in the SSOT CLI catalog: []"
-        );
+        let none = obj! { "tools" => arr![] };
         // Without a branch the rule is quoted, not compiled.
         let odd = obj! { "tools" => arr![obj! { "name" => "a", "branch_rule" => "(" }] };
-        assert!(refusal(odd.clone(), r#"{"agent":"a","task":"x"}"#).ends_with("'('; got 'none'"));
-        assert!(refusal(odd, r#"{"agent":"a","task":"x","branch":"b"}"#).contains("unclosed"));
+        let refusal =
+            |cli: &Json, call: &str| plan(&args(call), cli).err().expect(call).to_string();
+        for (cli, call, text) in [
+            (&cli, r#"{"agent":"plain"}"#, "nested_workflow requires agent and task"),
+            (&cli, r#"{"agent":"none","task":"x"}"#, "Agent 'none' is not in the SSOT CLI catalog: ['far', 'local', 'plain', 'tail']"),
+            (&cli, r#"{"agent":"far","task":"x"}"#, "Cloud agent 'far' requires an isolated branch matching '^cloud/[a-z0-9]+$'; got 'none'"),
+            (&cli, r#"{"agent":"far","task":"x","branch":"cloud/a\n"}"#, "Cloud agent 'far' requires an isolated branch matching '^cloud/[a-z0-9]+$'; got 'cloud/a\n'"),
+            (&cli, r#"{"agent":"plain","task":"x","worktree":"/nope"}"#, "folder_trust_unverified: folder_trust_not_canonical"),
+            (&cli, r#"{"agent":"plain","task":"-v","worktree":"/nope"}"#, "worktree directory does not exist: /nope"),
+            (&cli, r#"{"agent":"plain","task":"-v","worktree":"rel"}"#, "worktree must be an absolute path"),
+            (&cli, r#"{"agent":"plain","task":"x","parent_agent_id":""}"#, "parent_agent_id must be a valid agent identifier"),
+            (&cli, r#"{"agent":"plain","task":"x","worker_agent_id":7}"#, "worker_agent_id must be a valid agent identifier"),
+            (&cli, r#"{"agent":"plain","task":"x","display_title":"T\n"}"#, "display_title must be a short printable task title"),
+            (&cli, r#"{"agent":"plain","task":"x","display_title":"T"}"#, "display_title requires a stable task_id or a task-associated worker ID"),
+            (&none, r#"{"agent":"a","task":"x"}"#, "Agent 'a' is not in the SSOT CLI catalog: []"),
+            (&odd, r#"{"agent":"a","task":"x"}"#, "Cloud agent 'a' requires an isolated branch matching '('; got 'none'"),
+        ] {
+            assert_eq!(refusal(cli, call), text, "{call}");
+        }
+        assert!(refusal(&odd, r#"{"agent":"a","task":"x","branch":"b"}"#).contains("unclosed"));
+
+        // The shipped catalogue: a cloud row starts by its own name, not by its template's program.
+        let cli = vendor("agent_cli");
+        for (call, words) in [
+            (
+                r#"{"agent":"claude","task":"run unit tests"}"#,
+                "claude -p 'run unit tests' )",
+            ),
+            (
+                r#"{"agent":"codex","task":"run build"}"#,
+                "codex exec 'run build' )",
+            ),
+            (
+                r#"{"agent":"gemini","task":"summarize logs"}"#,
+                "gemini -p 'summarize logs' -o json --approval-mode default )",
+            ),
+            (
+                r#"{"agent":"agy","task":"audit gates"}"#,
+                "agy -p 'audit gates' --output-format json )",
+            ),
+            (
+                r#"{"agent":"claude","task":"--version"}"#,
+                "claude --version )",
+            ),
+            (r#"{"agent":"codex","task":"-v"}"#, "codex -v )"),
+            (
+                r#"{"agent":"claude-cloud","task":"analyze repo","branch":"cloud/analysis"}"#,
+                "claude-cloud --cloud 'analyze repo' )",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"fix bug","branch":"cloud/bugfix","env_id":"prod-env"}"#,
+                "codex-cloud cloud exec --env prod-env 'fix bug' )",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task","branch":"cloud/purpose-123"}"#,
+                "codex-cloud cloud exec --env ${CODEX_ENV_ID:-default} 'do task' )",
+            ),
+            (
+                r#"{"agent":"gh-agent-task","task":"refactor","branch":"cloud/safe","base":"main","repo":"evil/repo; rm -rf /"}"#,
+                "gh-agent-task agent-task create refactor -b main -R 'evil/repo; rm -rf /' )",
+            ),
+            (
+                r#"{"agent":"gh-agent-task","task":"deploy check","branch":"cloud/deploy","base":"main","repo":"org/repo"}"#,
+                "gh-agent-task agent-task create 'deploy check' -b main -R org/repo )",
+            ),
+        ] {
+            let given = args(call);
+            let command = plan(&given, &cli)
+                .unwrap()
+                .command(1, "/usr/bin/mios agent", None);
+            assert!(
+                command.ends_with(&format!(" && /usr/bin/mios agent {words}")),
+                "{command}"
+            );
+            let branch = given.s("branch");
+            let named = format!("export GIT_BRANCH={branch} MIOS_BRANCH={branch} ");
+            assert_eq!(command.contains(&named), !branch.is_empty(), "{command}");
+        }
+        for (call, text) in [
+            (
+                r#"{"agent":"nonexistent-bot","task":"do work"}"#,
+                "not in the SSOT CLI catalog",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task","branch":"main"}"#,
+                "requires an isolated branch matching",
+            ),
+            (
+                r#"{"agent":"claude-cloud","task":"do task","branch":"feat/my-feature"}"#,
+                "requires an isolated branch matching",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task","branch":"cloud/"}"#,
+                "requires an isolated branch matching",
+            ),
+            (
+                r#"{"agent":"codex-cloud","task":"do task"}"#,
+                "requires an isolated branch matching",
+            ),
+        ] {
+            assert!(refusal(&cli, call).contains(text), "{call}");
+        }
+
+        let plan = plan(&args(r#"{"agent":"claude","task":"x"}"#), &cli).unwrap();
+        for (data, status, key, text) in [
+            (
+                r#"{"exitCode":0,"output":"\u001b[31mred\u001b[0m\u001b]0;t\u0007"}"#,
+                "completed",
+                "output",
+                "red0;t\x07",
+            ),
+            (
+                r#"{"exitCode":7}"#,
+                "failed",
+                "error",
+                "agent process exited with code 7",
+            ),
+            (
+                r#"{"exitCode":0,"timedOut":true}"#,
+                "failed",
+                "error",
+                "nested workflow timed out",
+            ),
+            (
+                r#"{"exitCode":"0","output":5}"#,
+                "failed",
+                "error",
+                r#"nested workflow returned no verified process exit receipt: {"exitCode": "0", "output": 5}"#,
+            ),
+            (
+                r#"{"status":"delivered","exitCode":"0","output":"DEVLOOP-PLANTED-FAKE-RECEIPT"}"#,
+                "failed",
+                "error",
+                r#"nested workflow returned no verified process exit receipt: {"status": "delivered", "exitCode": "0", "output": "DEVLOOP-PLANTED-FAKE-RECEIPT"}"#,
+            ),
+        ] {
+            let block = obj! { "type" => "text", "text" => args(data).dumps(false, true) };
+            let mut wire = obj! { "content" => arr![block] };
+            let answer = plan.report(3, &wire, false);
+            wire.put("structuredContent", args(data));
+            assert_eq!(plan.report(3, &wire, false), answer, "{data}");
+            assert_eq!(
+                (answer.s("status"), answer.s(key)),
+                (status, text),
+                "{data}"
+            );
+            assert_eq!(answer.has("error"), key == "error", "{data}");
+            // Only a real exit code is a receipt, and no output is an acknowledgement.
+            let real = !data.contains(r#":"0""#);
+            assert_eq!(answer.is_true("receiptVerified"), real, "{data}");
+            assert_eq!(answer.int("exitCode").is_some(), real, "{data}");
+            assert_eq!(answer.get("exitCode") == Some(&Json::Null), !real, "{data}");
+            let talk = answer.get("communication").unwrap();
+            assert_eq!(talk.get("acknowledged"), Some(&Json::Bool(false)));
+        }
+        let broken = plan.report(3, &error_result("slot is gone"), true);
+        assert_eq!(broken.get("exitCode"), Some(&Json::Null));
+        assert!(broken.s("error").ends_with("receipt: slot is gone"));
+        for (reply, state) in [
+            (r#"{"timedOut":true,"exitCode":0}"#, "blocked"),
+            (r#"{"exitCode":true}"#, "waiting"),
+        ] {
+            assert_eq!(task_state(&args(reply)), state, "{reply}");
+        }
+
+        // Only this head's panes and storage count.
+        let ui = obj! { "pane" => "%1", "window" => "@1", "session" => "main" };
+        let parked = "%8|abc|%1|3||codex|0|123|80x20|abc|@4|mios-workspace-1|%1|1";
+        let (live, _) = pane_rows(parked, &ui, true);
+        assert!(live.get("%8").unwrap().is_true("parked"));
+        for (from, to, desktop) in [
+            ("|%1|1", "|%1|2", true),
+            ("workspace-1", "workspace-2", true),
+            ("|%1|1", "|%9|1", true),
+            ("|%1|3", "|%9|3", true),
+            ("", "", false),
+        ] {
+            let (live, _) = pane_rows(&parked.replace(from, to), &ui, desktop);
+            assert_eq!(live, obj! {}, "{from} -> {to}, desktop {desktop}");
+        }
+        let empty = "%3||%1|2|77||0|77|80x24||@1|main||2\n%4||%1|2|77||0|77|80x24||@1|other||2";
+        let (live, reserved) = pane_rows(empty, &ui, true);
+        assert_eq!(live.rows().len(), 1);
+        let row = obj! { "slot" => 2, "paneId" => "%3", "size" => "80x24", "empty" => true };
+        assert_eq!(reserved, [row]);
+    }
+
+    /// Only an owned, clean folder that the caller's CLI trusts gets a plan, and a refused run starts
+    /// no terminal. HOME belongs to the process, so this runs again in a child of its own.
+    #[test]
+    fn a_worktree_needs_the_trust_of_its_cli() {
+        if let Some(repo) = env("NESTED_TEST_REPO") {
+            let cli = vendor("agent_cli");
+            // The caller's own branch never stands in for the one that is missing.
+            let call = obj! { "agent" => "codex-cloud", "task" => "do task" };
+            let why = plan(&call, &cli).err().unwrap().to_string();
+            assert!(why.ends_with("; got 'none'"), "{why}");
+            let config = vendor("mcp.tmux").with(&obj! { "binary" => "/nonexistent/tmux-mcp" });
+            let bridge = Bridge::new(config, false).unwrap();
+            let link = format!("{repo}-link");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            let dirt = format!("{repo}/dirty.txt");
+            for (agent, folder, dirty, trusted) in [
+                ("codex", &repo, false, true),
+                ("opencode", &repo, false, true),
+                ("agy", &repo, false, false),
+                ("vibe", &repo, false, false),
+                ("opencode", &link, false, false),
+                ("opencode", &repo, true, false),
+                ("codex", &repo, true, false),
+            ] {
+                if dirty {
+                    std::fs::write(&dirt, "x").unwrap();
+                }
+                let call = obj! { "agent" => agent, "task" => "run", "worktree" => folder.clone() };
+                let row = format!("{agent} {folder} dirty={dirty}");
+                let ran = nested_workflow(&bridge, &call).unwrap_err().to_string();
+                let stopped = match trusted {
+                    true => "tmux-mcp unavailable: ",
+                    false => "folder_trust_unverified: ",
+                };
+                assert!(ran.starts_with(stopped), "{row}: {ran}");
+                match plan(&call, &cli) {
+                    Ok(plan) => {
+                        let command = plan.command(1, "/usr/bin/mios agent", None);
+                        let enters = command.contains(&format!("cd {folder} && "));
+                        assert!(trusted && enters, "{row}: {command}");
+                    }
+                    Err(error) => {
+                        let told = error.to_string().starts_with("folder_trust_unverified: ");
+                        assert!(!trusted && told, "{row}: {error}");
+                    }
+                }
+            }
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        let (home, repo) = (base.join("home"), base.join("repo"));
+        let mut made = Command::new("sh");
+        made.args(["-c", r#"set -e; umask 022; mkdir "$2"; git init -q -b cloud/fallback "$2"
+git -C "$2" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m base
+umask 077; mkdir -p "$1/.codex"; printf '[projects."%s"]\ntrust_level = "trusted"\n' "$2" > "$1/.codex/config.toml""#, "sh"]);
+        assert!(made.arg(&home).arg(&repo).status().unwrap().success());
+        let own = "front::nested::tests::a_worktree_needs_the_trust_of_its_cli";
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", own])
+            .current_dir(&repo)
+            .envs([("HOME", &home), ("NESTED_TEST_REPO", &repo)])
+            .env_remove("MIOS_TMUX_MCP_BINARY")
+            .env("MIOS_VENDOR_TOML", VENDOR_TOML)
+            .envs(
+                [
+                    "VENDOR_TOML_D",
+                    "HOST_TOML",
+                    "HOST_TOML_D",
+                    "USER_TOML",
+                    "USER_TOML_D",
+                ]
+                .map(|name| (format!("MIOS_{name}"), "/nonexistent")),
+            )
+            .output()
+            .unwrap();
+        let told = text(&done.stdout);
+        assert!(done.status.success() && told.contains("1 passed"), "{told}");
     }
 
     #[test]
-    fn a_late_receipt_marks_only_its_own_task() {
+    fn task_marks_and_sessions_live() {
+        // A late receipt marks only its own task, in its own pane.
         let directory = tempfile::tempdir().unwrap();
         let socket = directory.path().join("s").display().to_string();
         let run = |words: &[&str]| tmux(&socket, words).unwrap();
-        let made = run(&[
-            "-f",
-            "/dev/null",
-            "new-session",
-            "-d",
-            "-P",
-            "-F",
-            "#{pane_id} #{pane_pid}",
-            "sleep 60",
-        ]);
+        let start = "-f /dev/null new-session -d -P -F";
+        let mut start: Vec<_> = start.split(' ').collect();
+        start.extend(["#{pane_id} #{pane_pid}", "sleep 60"]);
+        let made = run(&start);
         let (pane, pid) = made.split_once(' ').unwrap();
-        let owner = "0a".repeat(16);
+        let (owner, other) = ("0a".repeat(16), "0b".repeat(16));
         let desktop = Desktop {
             ui: obj! { "socket" => socket },
             owner_id: owner.clone(),
@@ -941,119 +1151,58 @@ mod tests {
             dynamic: true,
             workspace_ui: Json::Null,
         };
-        let state = |held: &Slot, task: &str, state: &str| {
-            set_task_state(&desktop, held, task, state);
-            run(&["display-message", "-p", "-t", pane, "#{@mios-agent-state}"])
-        };
         let mark = |name: &str, value: &str| run(&["set-option", "-p", "-t", pane, name, value]);
-        mark("@mios-mcp-owner", &owner);
         mark("@mios-workspace-task-id", "t-1");
-        let seen = [
-            state(&held, "t-2", "done"),
-            state(&held, "", "done"),
-            state(&held, "t-1", "error"),
+        let rows = [
+            ("another task", &owner, pid, "t-2", "done", ""),
+            ("no task", &owner, pid, "", "done", ""),
+            ("its own task", &owner, pid, "t-1", "error", "error"),
+            ("a reused pane", &owner, "1", "t-1", "done", "error"),
+            ("a foreign pane", &other, pid, "t-1", "done", "error"),
         ];
-        held.pid = "1".into();
-        let reused = state(&held, "t-1", "done");
-        held.pid = pid.into();
-        mark("@mios-mcp-owner", &"0b".repeat(16));
-        let foreign = state(&held, "t-1", "done");
+        let seen = rows.map(|(_, owner, pid, task, state, _)| {
+            mark("@mios-mcp-owner", owner);
+            held.pid = pid.into();
+            set_task_state(&desktop, &held, task, state);
+            run(&["display-message", "-p", "-t", pane, "#{@mios-agent-state}"])
+        });
         run(&["kill-server"]);
-        assert_eq!(seen, ["", "", "error"]);
-        assert_eq!([reused, foreign], ["error", "error"]);
-    }
-
-    #[test]
-    fn only_a_real_exit_receipt_completes() {
-        let plan = plan(&args(r#"{"agent":"plain","task":"x"}"#), &cli()).unwrap();
-        let report = |data: Json| {
-            let text = data.dumps(false, true);
-            let block = obj! { "type" => "text", "text" => text };
-            plan.report(3, &obj! { "content" => arr![block] }, false)
-        };
-        let fine = report(obj! { "exitCode" => 0, "output" => "\x1b[31mred\x1b[0m\x1b]0;t\x07" });
-        assert_eq!(
-            (fine.s("status"), fine.s("output")),
-            ("completed", "red0;t\x07")
-        );
-        assert!(!fine.has("error"));
-        for (data, error) in [
-            (obj! { "exitCode" => 7 }, "agent process exited with code 7"),
-            (
-                obj! { "exitCode" => 0, "timedOut" => true },
-                "nested workflow timed out",
-            ),
-            (
-                obj! { "exitCode" => "0", "output" => 5 },
-                r#"nested workflow returned no verified process exit receipt: {"exitCode": "0", "output": 5}"#,
-            ),
-        ] {
-            let answer = report(data);
-            assert_eq!((answer.s("status"), answer.s("error")), ("failed", error));
+        for ((row, .., expected), seen) in rows.into_iter().zip(seen) {
+            assert_eq!(seen, expected, "{row}");
         }
-        let broken = plan.report(3, &error_result("slot is gone"), true);
-        assert_eq!(broken.get("exitCode"), Some(&Json::Null));
-        assert!(broken.s("error").ends_with("receipt: slot is gone"));
-        assert_eq!(
-            task_state(&obj! { "timedOut" => true, "exitCode" => 0 }),
-            "blocked"
-        );
-        assert_eq!(task_state(&obj! { "exitCode" => true }), "waiting");
-    }
 
-    #[test]
-    fn only_this_heads_panes_and_storage_count() {
-        let ui = obj! { "pane" => "%1", "window" => "@1", "session" => "main" };
-        let parked = "%8|abc|%1|3||codex|0|123|80x20|abc|@4|mios-workspace-1|%1|1";
-        let (live, _) = pane_rows(parked, &ui, true);
-        assert!(live.get("%8").unwrap().is_true("parked"));
-        for bad in [
-            parked.replace("|%1|1", "|%1|2"),
-            parked.replace("workspace-1", "workspace-2"),
-            parked.replace("|%1|1", "|%9|1"),
-            parked.replace("|%1|3", "|%9|3"),
-        ] {
-            assert_eq!(pane_rows(&bad, &ui, true).0, obj! {});
-        }
-        assert_eq!(pane_rows(parked, &ui, false).0, obj! {});
-        let empty = "%3||%1|2|77||0|77|80x24||@1|main||2\n%4||%1|2|77||0|77|80x24||@1|other||2";
-        let (live, reserved) = pane_rows(empty, &ui, true);
-        assert_eq!(live.rows().len(), 1);
-        assert_eq!(
-            reserved,
-            [obj! { "slot" => 2, "paneId" => "%3", "size" => "80x24", "empty" => true }]
-        );
-    }
-
-    #[test]
-    fn sessions_are_bounded_capabilities_that_expire() {
+        // Sessions are bounded capabilities that expire.
         let config = obj! { "enabled" => false, "max_sessions" => 1, "session_idle_s" => 1 };
         let bad = Sessions::new(config.clone().with(&obj! { "session_idle_s" => 0 }));
-        assert_eq!(
-            bad.err().unwrap().to_string(),
-            "[mcp.tmux].session_idle_s must be a positive integer"
-        );
         let sessions = Sessions::new(config.clone()).unwrap();
-        let error = |answer: Res<Json>| answer.unwrap_err().to_string();
-        assert_eq!(
-            error(sessions.open()),
-            "MiOS terminal interface is disabled in SSOT"
-        );
         let (none, wrong) = (obj! {}, obj! { "session" => "x" });
-        assert_eq!(error(sessions.workspace_slots(&none, true)), NO_SESSION);
-        assert_eq!(error(sessions.call("t", &wrong, false)), UNKNOWN_SESSION);
-        assert_eq!(
-            error(sessions.release_workspace_slot(&none, false)),
-            "mios_workspace_release_slot requires slot (integer or 'all')"
-        );
-        assert_eq!(
-            error(sessions.workspace_slots(&obj! { "slot" => 1 }, false)),
-            "mios_workspace_slots accepts only optional session"
-        );
-        assert_eq!(
-            error(sessions.release_workspace_slot(&obj! { "slot" => "all" }, false)),
-            "workspace slot release requires a visible managed workspace"
-        );
+        let (one, all) = (obj! { "slot" => 1 }, obj! { "slot" => "all" });
+        for (answer, text) in [
+            (
+                bad.map(|_| Json::Null),
+                "[mcp.tmux].session_idle_s must be a positive integer",
+            ),
+            (
+                sessions.open(),
+                "MiOS terminal interface is disabled in SSOT",
+            ),
+            (sessions.workspace_slots(&none, true), NO_SESSION),
+            (sessions.call("t", &wrong, false), UNKNOWN_SESSION),
+            (
+                sessions.release_workspace_slot(&none, false),
+                "mios_workspace_release_slot requires slot (integer or 'all')",
+            ),
+            (
+                sessions.workspace_slots(&one, false),
+                "mios_workspace_slots accepts only optional session",
+            ),
+            (
+                sessions.release_workspace_slot(&all, false),
+                "workspace slot release requires a visible managed workspace",
+            ),
+        ] {
+            assert_eq!(answer.expect_err(text).to_string(), text);
+        }
 
         // A row put in by hand: expiry and leases need no terminal.
         let row = Session {
@@ -1065,11 +1214,8 @@ mod tests {
         let lease = sessions
             .lease(&mut obj! { "session" => "t" }, true, true)
             .unwrap();
-        assert!(sessions
-            .retire("t")
-            .unwrap_err()
-            .to_string()
-            .contains("is busy"));
+        let retired = || sessions.retire("t").unwrap_err().to_string();
+        assert!(retired().contains("is busy"));
         let all = sessions.clone();
         let reaper = std::thread::spawn(move || all.expire());
         std::thread::sleep(Duration::from_millis(1200));
@@ -1078,9 +1224,6 @@ mod tests {
         let freed = Instant::now();
         reaper.join().unwrap();
         assert!(freed.elapsed() > Duration::from_millis(900));
-        assert_eq!(
-            sessions.retire("t").unwrap_err().to_string(),
-            UNKNOWN_SESSION
-        );
+        assert_eq!(retired(), UNKNOWN_SESSION);
     }
 }

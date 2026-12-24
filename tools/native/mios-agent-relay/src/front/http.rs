@@ -1792,15 +1792,13 @@ mod tests {
         }
     }
 
-    const HOME: [(&str, &str); 3] = [
-        ("host", "127.0.0.1:9"),
-        ("content-type", "application/json"),
-        ("accept", "application/json"),
-    ];
+    const HOME: &str = "host=127.0.0.1:9|content-type=application/json|accept=application/json";
     const DISCOVER: &str = r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+    const PINGED: &str = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+    const GET: &str = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
 
-    fn front() -> Arc<Front> {
-        Arc::new(Front {
+    fn front() -> Front {
+        Front {
             handler: Arc::new(Echo("echo")),
             control: Arc::new(Echo("agent")),
             name: "127.0.0.1:9".into(),
@@ -1813,31 +1811,29 @@ mod tests {
             lines: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
-        })
+        }
+    }
+    /// The headers of "name=value|name=value".
+    fn rows(text: &str) -> Vec<(String, String)> {
+        let rows = text.split('|').filter_map(|row| row.split_once('='));
+        rows.map(|row| (row.0.into(), row.1.into())).collect()
     }
     /// HOME with MORE; a value of MORE replaces the one there.
-    fn call<'a>(method: &'a Method, more: &[(&str, &str)]) -> Call<'a> {
-        let mut rows: Vec<_> = HOME.to_vec();
-        rows.retain(|row| more.iter().all(|new| new.0 != row.0));
-        rows.extend(more);
-        let rows = rows.iter().map(|row| (row.0.into(), row.1.into()));
+    fn call<'a>(method: &'a Method, more: &str) -> Call<'a> {
+        let (mut headers, more) = (rows(HOME), rows(more));
+        headers.retain(|row| more.iter().all(|new| new.0 != row.0));
+        headers.extend(more);
         Call {
             method,
-            headers: Headers(rows.collect()),
+            headers: Headers(headers),
             http: HttpInfo::default(),
             peer: "127.0.0.1:8".parse().unwrap(),
             caller: (7, 0),
         }
     }
-    fn ask(
-        front: &Front,
-        method: Method,
-        id: Option<&str>,
-        more: &[(&str, &str)],
-        body: &str,
-    ) -> (u16, String) {
-        let id = id.map(str::to_owned);
-        match front.session(&call(&method, more), id, body.as_bytes()) {
+    fn ask(front: &Front, method: &Method, id: &str, more: &str, body: &str) -> (u16, String) {
+        let id = Some(id.to_owned()).filter(|id| !id.is_empty());
+        match front.session(&call(method, more), id, body.as_bytes()) {
             Ok(reply) => (reply.status, reply.body),
             Err(_) => (0, "stream".into()),
         }
@@ -1846,261 +1842,45 @@ mod tests {
         let body = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{capabilities},"clientInfo":{{"name":"t","version":"1"}}}}}}"#
         );
-        let reply = front.session(&call(&Method::POST, &[]), None, body.as_bytes());
+        let reply = front.session(&call(&Method::POST, ""), None, body.as_bytes());
         let reply = reply.ok().unwrap();
         assert_eq!(reply.status, 200, "{}", reply.body);
         let sealed = &reply.headers.iter().find(|row| row.0 == SESSION).unwrap().1;
-        assert_eq!(
-            front.seal.open(sealed, &["8"]),
-            None,
-            "it is another account's"
-        );
+        let other = front.seal.open(sealed, &["8"]);
+        assert_eq!(other, None, "it is another account's");
         front.seal.open(sealed, &["7"]).unwrap()
     }
     fn error(id: &str, code: i64, message: &str) -> String {
         format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{code},"message":"{message}"}}}}"#)
     }
-
-    #[test]
-    fn a_session_opens_only_by_initialize_and_ends_by_delete() {
-        let front = front();
-        let ping = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
-        let missing = error("null", -32600, "Bad Request: Missing session ID");
-        let body = "Body must be a single JSON-RPC message";
-        let stream = [("accept", "text/*")];
-        for (method, more, text, status, answer) in [
-            (Method::POST, &[][..], ping, 400, missing.clone()),
-            (Method::GET, &stream, "", 400, missing.clone()),
-            (Method::DELETE, &[], "", 400, missing),
-            (
-                Method::PUT,
-                &[],
-                "",
-                405,
-                error("null", -32600, "Method Not Allowed"),
-            ),
-            (
-                Method::GET,
-                &[],
-                "",
-                406,
-                error(
-                    "null",
-                    -32600,
-                    "Not Acceptable: Client must accept text/event-stream",
-                ),
-            ),
-            (
-                Method::POST,
-                &[("accept", "text/html")],
-                "{",
-                406,
-                error(
-                    "null",
-                    -32600,
-                    "Not Acceptable: Client must accept application/json",
-                ),
-            ),
-            (
-                Method::POST,
-                &[("content-type", "Application/JSON")],
-                "{",
-                415,
-                error(
-                    "null",
-                    -32600,
-                    "Unsupported Media Type: Content-Type must be application/json",
-                ),
-            ),
-            (
-                Method::POST,
-                &[],
-                "{",
-                400,
-                error("null", -32700, "Parse error"),
-            ),
-            (
-                Method::POST,
-                &[],
-                "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"initialize\"}",
-                400,
-                error("9", -32700, "Parse error"),
-            ),
-            (Method::POST, &[], "[]", 400, error("null", -32600, body)),
-            (
-                Method::POST,
-                &[],
-                r#"{"jsonrpc":"1.0","id":9,"method":"initialize"}"#,
-                400,
-                error("9", -32600, body),
-            ),
-        ] {
-            assert_eq!(
-                ask(&front, method.clone(), None, more, text),
-                (status, answer),
-                "{method} {text}"
-            );
-        }
-        assert!(
-            lock(&front.sessions).is_empty(),
-            "a refused request leaves no session"
-        );
-        let id = open(&front, "{}");
-        let id = Some(id.as_str());
-        assert_eq!(
-            ask(&front, Method::POST, id, &[], ping),
-            (200, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#.into())
-        );
-        let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
-        assert_eq!(
-            ask(&front, Method::POST, id, &[], note),
-            (202, String::new())
-        );
-        assert_eq!(ask(&front, Method::GET, id, &stream, "").0, 0);
-        assert_eq!(
-            ask(&front, Method::DELETE, id, &[], ""),
-            (200, String::new())
-        );
-        assert_eq!(
-            ask(&front, Method::POST, id, &[], ping),
-            (404, error("null", -32600, "Session not found"))
-        );
+    fn input(bytes: &[u8]) -> Input {
+        let mut input = Input::new();
+        input.data = bytes.to_vec();
+        input
     }
 
     #[test]
-    fn an_idle_session_ends_and_one_in_use_does_not() {
-        let front = front();
-        let (idle, used) = (open(&front, "{}"), open(&front, "{}"));
-        let held = lock(&front.sessions)[&used].clone();
-        let Some(long_ago) = Instant::now().checked_sub(IDLE) else {
-            return; // this machine has not been up that long
-        };
-        for live in lock(&front.sessions).values() {
-            *lock(&live.idle_since) = long_ago;
-        }
-        let ping = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
-        assert_eq!(ask(&front, Method::POST, Some(&idle), &[], ping).0, 404);
-        assert_eq!(ask(&front, Method::POST, Some(&used), &[], ping).0, 200);
-        drop(held);
-    }
-
-    #[test]
-    fn streams_leave_places_for_requests() {
-        let front = front();
-        let id = open(&front, "{}");
-        for at in 0..=front.limit / 2 {
-            let asked = ask(&front, Method::GET, Some(&id), &[("accept", "*/*")], "").0;
-            assert_eq!(asked, [0, 503][usize::from(at == front.limit / 2)]);
-            let other = open(&front, "{}");
-            *lock(&lock(&front.sessions)[&other].stream) = Some(Stream {
-                peer: front.here,
-                caller: (7, 0),
-                send: channel().0,
-            });
-        }
-    }
-
-    #[test]
-    fn a_cancelled_or_ended_call_is_answered_at_once() {
-        let front = front();
-        let id = open(&front, r#"{"elicitation":{}}"#);
-        let slow = r#"{"jsonrpc":"2.0","id":"5","method":"tools/call","params":{"name":"echo","arguments":{"sleep":3}}}"#;
-        let run = |end: &dyn Fn()| {
-            std::thread::scope(|scope| {
-                let start = Instant::now();
-                let asked = scope.spawn(|| ask(&front, Method::POST, Some(&id), &[], slow));
-                while lock(&front.sessions)[&id]
-                    .waiting
-                    .lock()
-                    .unwrap()
-                    .is_empty()
-                {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                end();
-                let answer = asked.join().unwrap();
-                assert!(start.elapsed() < Duration::from_secs(2));
-                answer
-            })
-        };
-        let cancel =
-            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#;
-        let (status, body) = run(&|| {
-            ask(&front, Method::POST, Some(&id), &[], cancel);
-        });
-        assert_eq!(status, 200);
-        assert!(
-            body.contains(r#""id":"5","error":{"code":-32800,"message":"Request cancelled""#),
-            "{body}"
-        );
-        // A question nobody can see is not waited for, and the tool does not run.
-        let gate = slow.replace("echo", "gate");
-        let refused = ask(&front, Method::POST, Some(&id), &[], &gate).1;
-        assert!(
-            refused.contains("elicitation failed: no event stream is open"),
-            "{refused}"
-        );
-        let ended = run(&|| {
-            ask(&front, Method::DELETE, Some(&id), &[], "");
-        });
-        assert_eq!(
-            ended,
-            (
-                500,
-                error(
-                    "null",
-                    -32603,
-                    "Session terminated before the request completed"
-                )
-            )
-        );
-    }
-
-    #[test]
-    fn a_redirect_leads_to_this_server_only() {
+    fn requests_are_read_and_judged_by_the_rules() {
         let front = front();
         let to = |host: &str, query: &str| {
-            let call = call(&Method::GET, &[("host", host)]);
-            let reply = front.page(&call, "/health/", query);
-            assert_eq!(reply.status, 307);
+            let reply = front.page(
+                &call(&Method::GET, &format!("host={host}")),
+                "/health/",
+                query,
+            );
+            assert_eq!(reply.status, 307, "{host}");
             reply.headers[0].1.clone()
         };
-        for host in [
-            "a",
-            "A_b.:0080",
-            "[::1]",
-            "[::1]:5",
-            "[v1.a]:1",
-            "a%zz",
-            "a:65535",
-        ] {
+        for host in "a|A_b.:0080|[::1]|[::1]:5|[v1.a]:1|a%zz|a:65535".split('|') {
             assert_eq!(to(host, ""), format!("http://{host}/health"));
         }
-        for host in [
-            "",
-            "a:",
-            "a:x",
-            "a:+1",
-            "a:65536",
-            "a b",
-            "evil/x",
-            "u@evil",
-            "a?b",
-            "a#b",
-            "::1",
-            "[::1",
-            "[zz]:1",
-            "[1.2.3.4]:1",
-            "[fe80::1%25e]:1",
-            "\u{e9}",
-        ] {
+        // A redirect leads to this server only.
+        let foreign = "|a:|a:x|a:+1|a:65536|a b|evil/x|u@evil|a?b|a#b|::1|[::1|[zz]:1|[1.2.3.4]:1|[fe80::1%25e]:1|\u{e9}";
+        for host in foreign.split('|') {
             assert_eq!(to(host, ""), "http://127.0.0.1:9/health", "{host}");
         }
         assert_eq!(to("a", "x='<\"%20#?"), "http://a/health?x='%3C%22%20#?");
-    }
 
-    #[test]
-    fn a_path_means_the_same_with_escapes() {
         for (path, plain) in [
             ("/%68ealth", "/health"),
             ("/mcp%2Fagents%2f", "/mcp/agents/"),
@@ -2108,170 +1888,120 @@ mod tests {
             ("/%%2541%", "/%%41%"),
             ("/%c3%A9", "/\u{c3}\u{a9}"),
         ] {
-            assert_eq!(unescaped(path), plain);
+            assert_eq!(unescaped(path), plain, "{path}");
         }
-    }
+        for (seconds, text) in [
+            (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (784_111_777, "Sun, 06 Nov 1994 08:49:37 GMT"),
+            (951_782_400, "Tue, 29 Feb 2000 00:00:00 GMT"),
+            (1_798_761_599, "Thu, 31 Dec 2026 23:59:59 GMT"),
+        ] {
+            assert_eq!(http_date(seconds), text, "{seconds}");
+        }
 
-    #[test]
-    fn a_page_of_another_site_is_refused() {
-        let front = front();
+        // A page of another site is refused.
         for (more, refusal) in [
-            (&[("host", "LOCALHOST:99")][..], None),
+            ("host=LOCALHOST:99", None),
+            ("host=[::1]:1|origin=HTTP://127.0.0.1:5", None),
+            ("origin=", None),
+            ("host=localhost", Some(421)),
+            ("host=evil.test:80", Some(421)),
+            ("host=evil.test:80|content-type=text/plain", Some(400)),
+            ("origin=null", Some(403)),
+            ("origin=http://localhost", Some(403)),
+            ("origin=https://localhost:3", Some(403)),
+            ("origin=http://localhost:x", Some(403)),
             (
-                &[("host", "[::1]:1"), ("origin", "HTTP://127.0.0.1:5")],
-                None,
-            ),
-            (&[("origin", "")], None),
-            (&[("host", "localhost")], Some(421)),
-            (&[("host", "evil.test:80")], Some(421)),
-            (
-                &[("host", "evil.test:80"), ("content-type", "text/plain")],
-                Some(400),
-            ),
-            (&[("origin", "null")], Some(403)),
-            (&[("origin", "http://localhost")], Some(403)),
-            (&[("origin", "https://localhost:3")], Some(403)),
-            (&[("origin", "http://localhost:x")], Some(403)),
-            (
-                &[
-                    ("origin", "http://localhost:3"),
-                    ("origin", "http://localhost:3"),
-                ],
+                "origin=http://localhost:3|origin=http://localhost:3",
                 Some(403),
             ),
         ] {
-            let refused = front
-                .guard(&call(&Method::POST, more))
-                .map(|reply| reply.status);
-            assert_eq!(refused, refusal, "{more:?}");
+            let refused = front.guard(&call(&Method::POST, more));
+            assert_eq!(refused.map(|reply| reply.status), refusal, "{more}");
         }
-    }
 
-    #[test]
-    fn a_modern_request_repeats_itself_in_its_headers() {
-        let front = front();
-        let version = (VERSION, "2026-07-28");
-        let run = |more: &[(&str, &str)], body: &str| {
-            let reply = front.modern(&call(&Method::POST, more), &front.handler, body.as_bytes());
-            let answer = strict_json(&reply.body).unwrap_or(Json::Null);
-            let code = answer.at("error.code").and_then(Json::number);
-            (reply.status, code.map(|code| code as i64))
-        };
-        let discover = ("mcp-method", "server/discover");
-        assert_eq!(run(&[version, discover], DISCOVER), (200, None));
+        // A modern request repeats itself in its headers.
+        let now = "2026-07-28";
+        let (discover, calls) = ("mcp-method=server/discover", "mcp-method=tools/call");
+        let twice = format!("{discover}|{discover}");
         let marked = format!("\u{feff}{DISCOVER}");
-        assert_eq!(run(&[version, discover], &marked), (200, None));
-        assert_eq!(run(&[version], DISCOVER), (400, Some(-32020)));
-        assert_eq!(
-            run(&[version, discover, discover], DISCOVER),
-            (400, Some(-32020))
-        );
-        assert_eq!(
-            run(&[version, ("accept", "text/html")], DISCOVER),
-            (406, None)
-        );
-        let nope = DISCOVER.replace("server/discover", "nope");
-        assert_eq!(
-            run(&[version, ("mcp-method", "nope")], &nope),
-            (404, Some(-32601))
-        );
-        // This era has no such method. That is no quarrel about versions, which a client answers by another attempt.
-        let first = DISCOVER.replace("server/discover", "initialize");
-        assert_eq!(
-            run(&[version, ("mcp-method", "initialize")], &first),
-            (404, Some(-32601))
-        );
-        let old = DISCOVER.replace("2026-07-28", "2030-01-01");
-        assert_eq!(
-            run(&[(VERSION, "2030-01-01"), discover], &old),
-            (400, Some(-32022))
-        );
-        assert_eq!(run(&[version], "{"), (400, Some(-32700)));
-        assert_eq!(
-            run(
-                &[version],
-                r#"{"jsonrpc":"2.0","method":"notifications/x"}"#
-            ),
-            (202, None)
-        );
-        assert_eq!(
-            run(
-                &[version],
-                r#"{"jsonrpc":"2.0","method":"notifications/x","id":null}"#
-            ),
-            (400, Some(-32600))
-        );
-        // The envelope is good, so the complaint about the call is an answer.
-        let tool = DISCOVER.replace("server/discover", "tools/call");
-        let calls = ("mcp-method", "tools/call");
-        assert_eq!(run(&[version, calls], &tool), (200, Some(-32602)));
-        let tool = tool.replace(
-            r#""params":{"#,
-            r#""params":{"name":"echo","arguments":{"x":"a"},"#,
-        );
-        assert_eq!(run(&[version, calls], &tool), (400, Some(-32020)));
-        let named = [
-            version,
-            calls,
-            ("mcp-name", "=?base64?ZWNobw==?="),
-            ("mcp-param-x", "a"),
-        ];
-        assert_eq!(run(&named, &tool), (200, None));
-        assert_eq!(run(&named[..3], &tool), (400, Some(-32020)));
-    }
-
-    #[test]
-    fn mirrored_arguments_are_compared_like_the_sdk_does() {
-        let schema = r#"{"properties":{"x":{"type":"string","x-mcp-header":"X"},"n":{"type":"integer","x-mcp-header":"N"},"b":{"type":"boolean","x-mcp-header":"B"},"o":{"properties":{"y":{"type":"string","x-mcp-header":"Y"}}}}}"#;
-        let differs = "does not match the request body's 'n' argument";
-        let malformed = "carries a malformed base64 sentinel value";
-        for (arguments, given, refusal) in [
-            (r#"{"n":42}"#, &[("n", "42.0")][..], ""),
-            (r#"{"n":42}"#, &[("n", "42.5")], differs),
-            (r#"{"n":42.0}"#, &[("n", "042")], ""),
-            (r#"{"n":true}"#, &[("n", "1")], differs),
-            (r#"{"n":"7"}"#, &[("n", "7.0")], differs),
-            (r#"{"n":1.5}"#, &[("n", "1.5")], ""),
-            (r#"{"b":true}"#, &[("b", "true")], ""),
-            (r#"{"o":{"y":"é"}}"#, &[("y", "=?base64?w6k=?=")], ""),
-            (r#"{"o":{"y":"é"}}"#, &[("y", "=?base64?w6l=?=")], malformed),
-            (r#"{"o":{"y":"é"}}"#, &[("y", "=?base64?w6k?=")], malformed),
-            (
-                r#"{"o":3}"#,
-                &[("y", "3")],
-                "is present but the request body's 'o.y' argument is absent",
-            ),
-            (r#"{"x":[1]}"#, &[], ""),
-            (
-                r#"{"x":[1]}"#,
-                &[("x", "1")],
-                "does not match the request body's 'x' argument",
-            ),
-            (
-                r#"{"x":"a"}"#,
-                &[],
-                "is missing but the request body's 'x' argument is present",
-            ),
-            (
-                r#"{"x":"a"}"#,
-                &[("x", "a"), ("x", "a")],
-                "appears more than once",
-            ),
+        let method = |name: &str| DISCOVER.replace("server/discover", name);
+        let (nope, first, tool) = (method("nope"), method("initialize"), method("tools/call"));
+        let old = DISCOVER.replace(now, "2030-01-01");
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/x"}"#;
+        let null = note.replace('}', r#","id":null}"#);
+        let full = r#""params":{"name":"echo","arguments":{"x":"a"},"#;
+        let full = tool.replace(r#""params":{"#, full);
+        let named = format!("{calls}|mcp-name==?base64?ZWNobw==?=");
+        let mirroring = format!("{named}|mcp-param-x=a");
+        let plain = format!("{calls}|mcp-name=echo|mcp-param-x=a");
+        let [listing, renamed] = [("tools/call", "tools/list"), ("=echo", "=y")]
+            .map(|(from, to)| plain.replace(from, to));
+        for (version, more, body, status, code) in [
+            (now, discover, DISCOVER, 200, None),
+            (now, discover, &marked, 200, None),
+            (now, "", DISCOVER, 400, Some(-32020)),
+            (now, &twice, DISCOVER, 400, Some(-32020)),
+            (now, "accept=text/html", DISCOVER, 406, None),
+            (now, "mcp-method=nope", &nope, 404, Some(-32601)),
+            // This era has no such method. That is no quarrel about versions, which a client answers by another attempt.
+            (now, "mcp-method=initialize", &first, 404, Some(-32601)),
+            ("2030-01-01", discover, &old, 400, Some(-32022)),
+            (now, "", "{", 400, Some(-32700)),
+            (now, "", note, 202, None),
+            (now, "", &null, 400, Some(-32600)),
+            // The envelope is good, so the complaint about the call is an answer.
+            (now, calls, &tool, 200, Some(-32602)),
+            (now, calls, &full, 400, Some(-32020)),
+            (now, &mirroring, &full, 200, None),
+            (now, &named, &full, 400, Some(-32020)),
+            (now, &plain, &full, 200, None),
+            (now, &listing, &full, 400, Some(-32020)),
+            (now, &renamed, &full, 400, Some(-32020)),
         ] {
-            let rows = given
-                .iter()
-                .map(|row| (format!("mcp-param-{}", row.0), row.1.into()));
-            let headers = Headers(rows.collect());
-            let (schema, arguments) = (
-                strict_json(schema).unwrap(),
-                strict_json(arguments).unwrap(),
+            let call = call(&Method::POST, &format!("{VERSION}={version}|{more}"));
+            let reply = front.modern(&call, &front.handler, body.as_bytes());
+            let answer = strict_json(&reply.body).unwrap_or(Json::Null);
+            let given = answer.at("error.code").and_then(Json::number);
+            let given = (reply.status, given.map(|code| code as i64));
+            assert_eq!(given, (status, code), "{version} {more} {body}");
+        }
+
+        // Mirrored arguments are compared like the SDK does.
+        let schema = r#"{"properties":{"x":{"type":"string","x-mcp-header":"X"},"n":{"type":"integer","x-mcp-header":"N"},"b":{"type":"boolean","x-mcp-header":"B"},"o":{"properties":{"y":{"type":"string","x-mcp-header":"Y"}}}}}"#;
+        let schema = strict_json(schema).unwrap();
+        let differs = "does not match the request body's 'n' argument";
+        let list = "does not match the request body's 'x' argument";
+        let malformed = "carries a malformed base64 sentinel value";
+        let absent = "is present but the request body's 'o.y' argument is absent";
+        let missing = "is missing but the request body's 'x' argument is present";
+        for (arguments, given, refusal) in [
+            (r#"{"n":42}"#, "n=42.0", ""),
+            (r#"{"n":42}"#, "n=42.5", differs),
+            (r#"{"n":42.0}"#, "n=042", ""),
+            (r#"{"n":true}"#, "n=1", differs),
+            (r#"{"n":"7"}"#, "n=7.0", differs),
+            (r#"{"n":1.5}"#, "n=1.5", ""),
+            (r#"{"b":true}"#, "b=true", ""),
+            (r#"{"o":{"y":"é"}}"#, "y==?base64?w6k=?=", ""),
+            (r#"{"o":{"y":"é"}}"#, "y==?base64?w6l=?=", malformed),
+            (r#"{"o":{"y":"é"}}"#, "y==?base64?w6k?=", malformed),
+            (r#"{"o":3}"#, "y=3", absent),
+            (r#"{"x":[1]}"#, "", ""),
+            (r#"{"x":[1]}"#, "x=1", list),
+            (r#"{"x":"a"}"#, "", missing),
+            (r#"{"x":"a"}"#, "x=a|x=a", "appears more than once"),
+        ] {
+            let headers = rows(given).into_iter();
+            let headers = Headers(
+                headers
+                    .map(|r| (format!("mcp-param-{}", r.0), r.1))
+                    .collect(),
             );
-            let refused = mirrored(&schema, &arguments, &headers)
-                .err()
-                .map(|error| error.message);
-            let refused = refused.unwrap_or_default();
+            let refused = mirrored(&schema, &strict_json(arguments).unwrap(), &headers).err();
+            let refused = refused.map(|error| error.message).unwrap_or_default();
             let what = refused.split_once(" header ").map_or("", |parts| parts.1);
-            assert_eq!(what, refusal, "{arguments:?} {given:?}");
+            assert_eq!(what, refusal, "{arguments} {given}");
         }
         // A schema that mirrors wrongly mirrors nothing.
         for schema in [
@@ -2282,62 +2012,42 @@ mod tests {
         ] {
             assert!(mirrors(&strict_json(schema).unwrap()).is_none(), "{schema}");
         }
-    }
 
-    fn input(bytes: &[u8]) -> Input {
-        let mut input = Input::new();
-        input.data = bytes.to_vec();
-        input
-    }
-
-    #[test]
-    fn the_same_requests_are_good_as_for_the_python_server() {
-        const LENGTHS: &str = "Content-Length: 7\r\nContent-Length: 7";
-        for (first, headers, good) in [
-            ("GET / HTTP/1.1", "Host: x", true),
-            ("GET / HTTP/1.1", "", false),
-            ("GET / HTTP/1.0", "X: y", true),
-            ("GET / HTTP/1.1", "Host: x\r\nHost: x", false),
-            ("GET  / HTTP/1.1", "Host: x", false),
-            ("GET / HTTP/1.1 ", "Host: x", false),
-            ("GET / http/1.1", "Host: x", false),
-            ("GET / HTTP/1.10", "Host: x", false),
-            ("GET /\u{e9} HTTP/1.1", "Host: x", false),
-            ("G(T / HTTP/1.1", "Host: x", false),
-            ("GET / HTTP/1.1", "Host : x", false),
-            ("GET / HTTP/1.1", "Host: x\r\nnothing", false),
-            ("GET / HTTP/1.1", "Host: x\r\nX: a\0b", false),
-            ("GET / HTTP/1.1", " Host: x", false),
-            ("GET / HTTP/1.1", "Host: x\r\nExpect: foo", true),
+        // The same requests are good as for the Python server.
+        for (text, good) in [
+            ("GET / HTTP/1.1\nHost: x", true),
+            ("GET / HTTP/1.1", false),
+            ("GET / HTTP/1.0\nX: y", true),
+            ("GET / HTTP/1.1\nHost: x\nHost: x", false),
+            ("GET  / HTTP/1.1\nHost: x", false),
+            ("GET / HTTP/1.1 \nHost: x", false),
+            ("GET / http/1.1\nHost: x", false),
+            ("GET / HTTP/1.10\nHost: x", false),
+            ("GET /\u{e9} HTTP/1.1\nHost: x", false),
+            ("G(T / HTTP/1.1\nHost: x", false),
+            ("GET / HTTP/1.1\nHost : x", false),
+            ("GET / HTTP/1.1\nHost: x\nnothing", false),
+            ("GET / HTTP/1.1\nHost: x\nX: a\0b", false),
+            ("GET / HTTP/1.1\n Host: x", false),
+            ("GET / HTTP/1.1\nHost: x\nExpect: foo", true),
+            ("GET / HTTP/1.1\nHost: x\nTransfer-Encoding: gzip", false),
             (
-                "GET / HTTP/1.1",
-                "Host: x\r\nTransfer-Encoding: gzip",
+                "GET / HTTP/1.1\nHost: x\nTransfer-Encoding: chunked\nTransfer-Encoding: chunked",
                 false,
             ),
+            ("GET / HTTP/1.0\nContent-Length: 7\nContent-Length: 7", true),
+            ("GET / HTTP/1.0\nContent-Length: 7, 7", true),
+            ("GET / HTTP/1.0\nContent-Length: 7, 8", false),
+            ("GET / HTTP/1.0\nContent-Length: +7", false),
+            ("GET / HTTP/1.0\nContent-Length:", false),
+            ("GET / HTTP/1.0\nContent-Length: 99999999999999999999", true),
             (
-                "GET / HTTP/1.1",
-                "Host: x\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
-                false,
-            ),
-            ("GET / HTTP/1.0", LENGTHS, true),
-            ("GET / HTTP/1.0", "Content-Length: 7, 7", true),
-            ("GET / HTTP/1.0", "Content-Length: 7, 8", false),
-            ("GET / HTTP/1.0", "Content-Length: +7", false),
-            ("GET / HTTP/1.0", "Content-Length:", false),
-            (
-                "GET / HTTP/1.0",
-                "Content-Length: 99999999999999999999",
-                true,
-            ),
-            (
-                "GET / HTTP/1.0",
-                "Content-Length: 999999999999999999999",
+                "GET / HTTP/1.0\nContent-Length: 999999999999999999999",
                 false,
             ),
         ] {
-            let end = if headers.is_empty() { "" } else { "\r\n" };
-            let text = format!("{first}\r\n{headers}{end}\r\n");
-            for text in [text.clone(), text.replace("\r\n", "\n")] {
+            let text = format!("{text}\n\n");
+            for text in [text.replace('\n', "\r\n"), text] {
                 let head = input(text.as_bytes()).head();
                 assert_eq!(head.is_ok_and(|head| head.is_some()), good, "{text:?}");
             }
@@ -2347,31 +2057,29 @@ mod tests {
         assert_eq!(head.headers.get("x"), Some("a b"));
         assert_eq!(head.headers.get("y"), Some("\u{e9}"));
         assert!(head.close && head.waits && !head.old);
-        assert!(input(b"\x16\x03\x01").head().is_err(), "not worth waiting");
-        assert!(input(b"\r\nGET / HTTP/1.1\r\n").head().is_err());
-        assert!(input(&[b'a'; HEAD_LIMIT])
-            .head()
-            .is_ok_and(|head| head.is_none()));
-        assert!(input(&[b'a'; HEAD_LIMIT + 1]).head().is_err());
-    }
+        for (bytes, waits) in [
+            (&b"\x16\x03\x01"[..], false),
+            (b"\r\nGET / HTTP/1.1\r\n", false),
+            (&[b'a'; HEAD_LIMIT], true),
+            (&[b'a'; HEAD_LIMIT + 1], false),
+        ] {
+            let start = &bytes[..bytes.len().min(20)];
+            match input(bytes).head() {
+                Ok(head) => assert!(waits && head.is_none(), "{start:?}"),
+                Err(_) => assert!(!waits, "{start:?}"),
+            }
+        }
 
-    #[test]
-    fn a_body_ends_where_it_says() {
+        // A body ends where it says.
         let chunked = "Transfer-Encoding: chunked";
+        let trailed = "5;a=b\r\nhello\r\n03 \r\nyou\r\n0\r\nT: x\r\n\r\n";
+        // An offer to upgrade changes nothing.
+        let upgrade = "Connection: Upgrade\r\nContent-Length: 5";
         for (headers, sent, body) in [
             ("X: y", "", Some("")),
             ("Content-Length: 5", "hello", Some("hello")),
-            // An offer to upgrade changes nothing.
-            (
-                "Connection: Upgrade\r\nContent-Length: 5",
-                "hello",
-                Some("hello"),
-            ),
-            (
-                chunked,
-                "5;a=b\r\nhello\r\n03 \r\nyou\r\n0\r\nT: x\r\n\r\n",
-                Some("helloyou"),
-            ),
+            (upgrade, "hello", Some("hello")),
+            (chunked, trailed, Some("helloyou")),
             (chunked, "0\r\n\r\n", Some("")),
             (chunked, "5\r\nhelloX\r\n", None),
             (chunked, "\r\n", None),
@@ -2399,82 +2107,146 @@ mod tests {
                         Err(Bad) => break None,
                     }
                 };
-                assert_eq!(whole.as_deref(), body, "{sent:?}");
+                assert_eq!(whole.as_deref(), body, "{headers} {sent:?}");
                 if whole.is_some() {
                     let rest = [input.rest(), left].concat();
-                    assert_eq!(rest, b"NEXT", "{sent:?}");
+                    assert_eq!(rest, b"NEXT", "{headers} {sent:?}");
                 }
             }
         }
     }
 
     #[test]
-    fn a_date_is_written_as_http_wants_it() {
-        for (seconds, text) in [
-            (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
-            (784_111_777, "Sun, 06 Nov 1994 08:49:37 GMT"),
-            (951_782_400, "Tue, 29 Feb 2000 00:00:00 GMT"),
-            (1_798_761_599, "Thu, 31 Dec 2026 23:59:59 GMT"),
-        ] {
-            assert_eq!(http_date(seconds), text);
+    fn sessions_connections_and_sign_in_work_live() {
+        sessions();
+        least_worth();
+        connections();
+        strangers();
+        sign_in();
+    }
+
+    fn sessions() {
+        let front = front();
+        let (get, post, put, delete) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
+        let bad = |message: &str| error("null", -32600, message);
+        let missing = bad("Bad Request: Missing session ID");
+        let single = "Body must be a single JSON-RPC message";
+        let no_events = bad("Not Acceptable: Client must accept text/event-stream");
+        let no_json = bad("Not Acceptable: Client must accept application/json");
+        let no_type = bad("Unsupported Media Type: Content-Type must be application/json");
+        let capital = "content-type=Application/JSON";
+        let marked = "\u{feff}{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"initialize\"}";
+        let ancient = r#"{"jsonrpc":"1.0","id":9,"method":"initialize"}"#;
+        let unread = |id| error(id, -32700, "Parse error");
+        let check = |id: &str, table: &[(&Method, &str, &str, u16, String)]| {
+            for (method, more, text, status, answer) in table {
+                let given = ask(&front, method, id, more, text);
+                assert_eq!(given, (*status, answer.clone()), "{method} {more} {text}");
+            }
+        };
+        check(
+            "",
+            &[
+                (&post, "", PINGED, 400, missing.clone()),
+                (&get, "accept=text/*", "", 400, missing.clone()),
+                (&delete, "", "", 400, missing),
+                (&put, "", "", 405, bad("Method Not Allowed")),
+                (&get, "", "", 406, no_events),
+                (&post, "accept=text/html", "{", 406, no_json),
+                (&post, capital, "{", 415, no_type),
+                (&post, "", "{", 400, unread("null")),
+                (&post, "", marked, 400, unread("9")),
+                (&post, "", "[]", 400, bad(single)),
+                (&post, "", ancient, 400, error("9", -32600, single)),
+            ],
+        );
+        let none = lock(&front.sessions).is_empty();
+        assert!(none, "a refused request leaves no session");
+        let pong = r#"{"jsonrpc":"2.0","id":2,"result":{}}"#;
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        check(
+            &open(&front, "{}"),
+            &[
+                (&post, "", PINGED, 200, pong.into()),
+                (&post, "", note, 202, String::new()),
+                (&get, "accept=text/*", "", 0, "stream".into()),
+                (&delete, "", "", 200, String::new()),
+                (&post, "", PINGED, 404, bad("Session not found")),
+            ],
+        );
+
+        // A cancelled or ended call is answered at once.
+        let id = open(&front, r#"{"elicitation":{}}"#);
+        let slow = r#"{"jsonrpc":"2.0","id":"5","method":"tools/call","params":{"name":"echo","arguments":{"sleep":3}}}"#;
+        let run = |method: &Method, body: &str| {
+            std::thread::scope(|scope| {
+                let start = Instant::now();
+                let asked = scope.spawn(|| ask(&front, &post, &id, "", slow));
+                let waits = || !lock(&lock(&front.sessions)[&id].waiting).is_empty();
+                while !waits() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                ask(&front, method, &id, "", body);
+                let answer = asked.join().unwrap();
+                assert!(start.elapsed() < Duration::from_secs(2), "{method}");
+                answer
+            })
+        };
+        let cancel =
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#;
+        let (status, body) = run(&post, cancel);
+        let cancelled = r#""id":"5","error":{"code":-32800,"message":"Request cancelled""#;
+        assert!(status == 200 && body.contains(cancelled), "{status} {body}");
+        // A question nobody can see is not waited for, and the tool does not run.
+        let refused = ask(&front, &post, &id, "", &slow.replace("echo", "gate")).1;
+        let unseen = "elicitation failed: no event stream is open";
+        assert!(refused.contains(unseen), "{refused}");
+        let ended = "Session terminated before the request completed";
+        assert_eq!(run(&delete, ""), (500, error("null", -32603, ended)));
+
+        // An idle session ends and one in use does not.
+        let (idle, used) = (open(&front, "{}"), open(&front, "{}"));
+        let held = lock(&front.sessions)[&used].clone();
+        // None: this machine has not been up that long.
+        if let Some(long_ago) = Instant::now().checked_sub(IDLE) {
+            for live in lock(&front.sessions).values() {
+                *lock(&live.idle_since) = long_ago;
+            }
+            for (id, status) in [(&idle, 404), (&used, 200)] {
+                assert_eq!(ask(&front, &post, id, "", PINGED).0, status);
+            }
+        }
+        drop(held);
+
+        // Streams leave places for requests.
+        let id = open(&front, "{}");
+        for at in 0..=front.limit / 2 {
+            let asked = ask(&front, &get, &id, "accept=*/*", "").0;
+            assert_eq!(asked, [0, 503][usize::from(at == front.limit / 2)], "{at}");
+            let other = open(&front, "{}");
+            *lock(&lock(&front.sessions)[&other].stream) = Some(Stream {
+                peer: front.here,
+                caller: (7, 0),
+                send: channel().0,
+            });
         }
     }
 
-    /// A server at work with room for 16 connections. Whom it admits depends on this machine, but it answers.
-    fn serving() -> (Arc<Front>, Arc<TcpListener>) {
-        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
-        let mut front = front();
-        Arc::get_mut(&mut front).unwrap().here = listener.local_addr().unwrap();
-        let (server, taken) = (front.clone(), listener.clone());
-        std::thread::spawn(move || server.accept(&taken));
-        (front, listener)
-    }
-    fn client(front: &Front, text: &str) -> TcpStream {
-        let mut client = TcpStream::connect(front.here).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        client.write_all(text.as_bytes()).unwrap();
-        client
-    }
-    fn answered(mut client: &TcpStream) -> bool {
-        let mut start = [0; 9];
-        client.read_exact(&mut start).is_ok() && &start == b"HTTP/1.1 "
-    }
-    const GET: &str = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
-
-    #[test]
-    fn clients_that_only_wait_cannot_keep_others_out() {
-        let (front, _listener) = serving();
-        let idle: Vec<_> = (0..40)
-            .map(|at| client(&front, ["", "GET /"][at % 2]))
-            .collect();
-        for _ in 0..40 {
-            assert!(answered(&client(&front, GET)));
-        }
-        assert!(lock(&front.lines).open.len() <= 16);
-        let ended = |mut idle: &TcpStream| idle.read(&mut [0; 9]).is_ok_and(|size| size == 0);
-        assert!(ended(&idle[0]), "the first one made room");
-    }
-
-    #[test]
-    fn the_least_worth_connection_makes_room() {
+    /// The connection of least worth makes room.
+    fn least_worth() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut lines = Lines::default();
-        let old = Instant::now()
-            .checked_sub(Duration::from_millis(500))
-            .unwrap();
-        for (id, (state, since, new, admitted)) in [
+        let now = Instant::now();
+        let old = now.checked_sub(Duration::from_millis(500)).unwrap();
+        let table = [
             (State::Busy, old, false, true),
-            (State::Waiting, Instant::now(), true, false),
+            (State::Waiting, now, true, false),
             (State::Waiting, old, true, false),
-            (State::Waiting, Instant::now(), false, true),
+            (State::Waiting, now, false, true),
             (State::Waiting, old, false, true),
-            (State::Waiting, Instant::now(), false, false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            (State::Waiting, now, false, false),
+        ];
+        for (id, (state, since, new, admitted)) in (0..).zip(table) {
             let line = Line {
                 stream: Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap()),
                 state,
@@ -2482,7 +2254,7 @@ mod tests {
                 new,
                 admitted,
             };
-            lines.open.insert(id as u64, line);
+            lines.open.insert(id, line);
         }
         for gone in [5, 4, 3, 2, 1] {
             lines.make_room();
@@ -2495,13 +2267,31 @@ mod tests {
         assert!(lines.open[&0].state == State::Busy, "work is not ended");
     }
 
-    #[test]
-    fn a_claimed_body_that_never_comes_keeps_nothing() {
-        let (front, _listener) = serving();
+    /// A server at work with room for 16 connections. Whom it admits depends on this machine, but it answers.
+    fn connections() {
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        let mut front = front();
+        front.here = listener.local_addr().unwrap();
+        let front = Arc::new(front);
+        let (server, taken) = (front.clone(), listener.clone());
+        std::thread::spawn(move || server.accept(&taken));
+        let client = |text: &str| {
+            let mut client = TcpStream::connect(front.here).unwrap();
+            let limit = Some(Duration::from_secs(10));
+            client.set_read_timeout(limit).unwrap();
+            client.write_all(text.as_bytes()).unwrap();
+            client
+        };
+        let answered = |text: &str| {
+            let mut start = [0; 9];
+            client(text).read_exact(&mut start).is_ok() && &start == b"HTTP/1.1 "
+        };
+
+        // A claimed body that never comes keeps nothing.
         for size in ["5000000000", "99999999999999999999"] {
             let text = GET.replace("\r\n\r\n", &format!("\r\nContent-Length: {size}\r\n\r\nab"));
-            for _ in 0..20 {
-                assert!(answered(&client(&front, &text)));
+            for at in 0..20 {
+                assert!(answered(&text), "{size} {at}");
             }
         }
         let start = Instant::now();
@@ -2509,53 +2299,80 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
-    }
 
-    #[test]
-    fn a_client_that_reads_no_answer_is_not_read_either() {
-        let (front, _listener) = serving();
-        let client = client(&front, "");
-        client
-            .set_write_timeout(Some(Duration::from_millis(500)))
-            .unwrap();
+        // A client that reads no answer is not read either.
+        let mut deaf = client("");
+        let limit = Some(Duration::from_millis(500));
+        deaf.set_write_timeout(limit).unwrap();
         let (many, mut sent) = (GET.repeat(1000), 0);
-        let mut to = &client;
-        while let Ok(size) = to.write(many.as_bytes()) {
+        while let Ok(size) = deaf.write(many.as_bytes()) {
             sent += size;
             assert!(sent < 64 << 20, "all of it was taken");
         }
+        drop(deaf);
+
+        // Clients that only wait cannot keep others out.
+        let mut idle: Vec<_> = (0..40).map(|at| client(["", "GET /"][at % 2])).collect();
+        for at in 0..40 {
+            assert!(answered(GET), "{at}");
+        }
+        assert!(lock(&front.lines).open.len() <= 16);
+        let ended = idle[0].read(&mut [0; 9]).is_ok_and(|size| size == 0);
+        assert!(ended, "the first one made room");
     }
 
-    #[test]
-    fn only_the_portal_says_who_controls_the_agents() {
+    /// Nothing that a caller without an account here sends gets it further than the refusal.
+    fn strangers() {
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        let front = Arc::new(front()); // it looks for its callers at another address, where nobody holds one
+        let (server, taken) = (front.clone(), listener.clone());
+        std::thread::spawn(move || server.accept(&taken));
+        let forged =
+            "X-Forwarded-For: 127.0.0.1\r\nForwarded: for=127.0.0.1\r\nX-Forwarded-User: root\r\n\
+            X-MiOS-User: user\r\nAuthorization: Bearer x\r\nCookie: mios_portal=x\r\n\
+            Tailscale-User-Login: owner@example.com\r\n";
+        let session = "Mcp-Session-Id: s1\r\nAccept: text/event-stream\r\n";
+        for path in ["/mcp", "/health", "/a2a", "/input/click", AGENTS] {
+            for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] {
+                for headers in ["", forged, session] {
+                    let mut caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}");
+                    let text = format!("{head}Content-Length: 2\r\n\r\n{{}}");
+                    caller.write_all(text.as_bytes()).unwrap();
+                    let mut start = [0; 13];
+                    caller.read_exact(&mut start).unwrap();
+                    assert_eq!(&start, b"HTTP/1.1 401 ", "{head}");
+                }
+            }
+        }
+    }
+
+    /// Only the portal says who controls the agents.
+    fn sign_in() {
         let portal = Server::http("127.0.0.1:0").unwrap();
         let settings = tempfile::NamedTempFile::new().unwrap();
         let mut front = front();
-        Arc::get_mut(&mut front).unwrap().settings = settings.path().display().to_string();
-        let refusal = |given: &[(&str, &str)]| {
-            let reply = front
-                .signed_in(&call(&Method::POST, given).headers)
-                .unwrap_err();
-            let bearer = reply
-                .headers
-                .contains(&("www-authenticate", "Bearer".into()));
-            assert_eq!(bearer, reply.status == 401);
+        front.settings = settings.path().display().to_string();
+        let refusal = |given: &str| {
+            let reply = front.signed_in(&call(&Method::POST, given).headers);
+            let reply = reply.unwrap_err();
+            let bearer = ("www-authenticate", "Bearer".into());
+            assert_eq!(reply.headers.contains(&bearer), reply.status == 401);
             reply.status
         };
-        let token = ("authorization", "bearer t");
-        for given in [&[][..], &[("authorization", "Basic t")], &[token, token]] {
-            assert_eq!(refusal(given), 401);
+        let token = "authorization=bearer t";
+        let twice = format!("{token}|{token}");
+        for given in ["", "authorization=Basic t", &twice] {
+            assert_eq!(refusal(given), 401, "{given}");
         }
-        assert_eq!(refusal(&[token]), 503, "no settings");
+        assert_eq!(refusal(token), 503, "no settings");
         let write = |hosted: bool| {
-            let text = format!(
-                r#"{{"hosted":{hosted},"host":"ai.test","portal":"http://{}"}}"#,
-                portal.server_addr()
-            );
+            let at = portal.server_addr();
+            let text = format!(r#"{{"hosted":{hosted},"host":"ai.test","portal":"http://{at}"}}"#);
             std::fs::write(settings.path(), text).unwrap();
         };
         write(false);
-        assert_eq!(refusal(&[token]), 503, "not hosted here");
+        assert_eq!(refusal(token), 503, "not hosted here");
         write(true);
         let answers = [
             (401, "{}", 401),
@@ -2571,18 +2388,15 @@ mod tests {
                 for (status, body, _) in answers {
                     let asked = portal.recv().unwrap();
                     assert_eq!(asked.url(), "/portal/session?host=ai.test/mcp/agents");
-                    let token = asked
-                        .headers()
-                        .iter()
-                        .find(|h| h.field.equiv("authorization"));
+                    let mut headers = asked.headers().iter();
+                    let token = headers.find(|h| h.field.equiv("authorization"));
                     assert_eq!(token.unwrap().value.as_str(), "bearer t");
-                    asked
-                        .respond(Response::from_string(body).with_status_code(status))
-                        .unwrap();
+                    let answer = Response::from_string(body).with_status_code(status);
+                    asked.respond(answer).unwrap();
                 }
             });
             for (_, body, status) in answers {
-                assert_eq!(refusal(&[token]), status, "{body}");
+                assert_eq!(refusal(token), status, "{body}");
             }
         });
     }

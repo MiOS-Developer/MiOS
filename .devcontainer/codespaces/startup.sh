@@ -22,7 +22,7 @@ sudo -n bash "$root/.devcontainer/install-root-overlay.sh"
 # make the mounted checkout authoritative for the source overlay on rebuilds.
 if [[ -x /usr/libexec/mios/tmux-mcp ]]; then
     for src in "$root"/usr/share/mios/mios.toml "$root"/usr/lib/mios/mios_toml.py \
-        "$root"/usr/libexec/mios/{mios-mcp-server,mios-terminal,mios-mon.py} "$root"/etc/tmux.conf "$root"/usr/share/mios/tmux/*; do
+        "$root"/usr/libexec/mios/{mios-terminal,mios-mon.py} "$root"/etc/tmux.conf "$root"/usr/share/mios/tmux/*; do
         [[ -f "$src" ]] || continue
         sudo -n ln -sfnT -- "$src" "${src#"$root"}"
     done

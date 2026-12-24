@@ -156,10 +156,9 @@ pub fn tool_rows() -> Vec<Json> {
         ),
         row(
             ADOPT,
-            "Head only. Adopt one running external lane as a read-only viewer tile in the Agents area. \
-             The PID owner and kernel cwd, the worktree root and the log owner are verified, never trusted. \
-             The lane is never signalled and never counts toward worker capacity. Repeating a lane_id returns \
-             its receipt. Status reports lane_state finished once the PID exits; then release the tile with mios_tmux_worker_stop.",
+            "Head only. Show one running external lane as a read-only viewer tile. It is verified, never signalled, and \
+             takes no worker capacity. A repeated lane_id returns its receipt. Once lane_state is finished, release it \
+             with mios_tmux_worker_stop.",
             &[
                 ("lane_id", "Lane identifier: letters, digits, '_', '.', '-'."),
                 ("worktree", "Absolute owned Git worktree root that is the lane process's current directory."),
@@ -414,7 +413,7 @@ fn claim_and_split(
         if !authorized(&tasks)?.2 {
             return blocked("fleet_revision_changed");
         }
-        fleet::fleet_task(&root, &["claim", task, worker, "--exact"])
+        fleet::fleet_task(&root, &fleet::claim_args(task, worker))
     })?;
     let listed = fleet::fleet_task(&root, &["next", "--json", "--limit", "5000"])?;
     if !claimed(&strict_json(&listed)?, task, worker) {
@@ -431,27 +430,61 @@ fn claim_and_split(
 
 #[cfg(test)]
 mod tests {
+    use super::super::dispatch;
     use super::*;
 
     #[test]
-    fn the_rows_are_the_python_rows() {
+    fn rows_match_python_and_broken_tables_are_refused() {
         let rows = tool_rows();
         let names: Vec<_> = rows.iter().map(|row| row.s("name")).collect();
         assert!(names.len() == TOOL_NAMES.len() && names.iter().all(|n| TOOL_NAMES.contains(n)));
-        // sha256 of json.dumps(tool_rows(), separators=(",", ":")) from the Python launcher.
-        let text = Json::List(rows).compact(false, true);
-        assert_eq!(text.len(), 11807, "{text}");
+        // sha256 of json.dumps(tool_rows(), separators=(",", ":")) from the Python launcher
+        // with the adopt description as it is here: Python's was over the limit checked below.
+        let text = Json::List(rows.clone()).compact(false, true);
+        assert_eq!(text.len(), 11648, "{text}");
         assert_eq!(
             <sha2::Sha256 as sha2::Digest>::digest(&text)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>(),
-            "f96a9e720b6ae5a19cfc2e1375d5170f841d03e1db51722b83a1e25b48a01719"
+            "a68318dd0ce6906f5b3398ca8565c8fe883e7338bda3f39d56cf5f12823a0f92"
         );
-    }
+        // A session that is no head never lists the adopt row, so tests/test-ai-tool-catalogue.py misses it.
+        let vendor = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let vendor: toml::Table = std::fs::read_to_string(vendor).unwrap().parse().unwrap();
+        let limit = vendor["mcp"]["catalog"]["desc_max_chars"]
+            .as_integer()
+            .unwrap();
+        let mut hinted = rows;
+        super::super::relay::annotate_static(&mut hinted);
+        for row in &hinted {
+            let (name, said) = (row.s("name"), row.s("description"));
+            let size = said.chars().count() as i64;
+            assert!(!said.trim().is_empty() && size <= limit, "{name}: {size}");
+            let hints = row.get("annotations").unwrap_or_else(|| panic!("{name}"));
+            assert!(hints.has("readOnlyHint"), "{name}");
+            let spec = [
+                "title",
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ];
+            assert!(
+                hints.rows().iter().all(|(key, _)| spec.contains(&&**key)),
+                "{name}"
+            );
+            for (field, schema) in row.at("inputSchema.properties").unwrap().rows() {
+                if let Some(said) = schema.get("description").and_then(Json::as_str) {
+                    let empty = said.trim().is_empty() || said == format!("value for {field}");
+                    assert!(!empty, "{name}.{field}");
+                }
+            }
+        }
 
-    #[test]
-    fn broken_tables_and_listings_are_refused() {
         assert_eq!(tools(&obj! { "tools" => [1, 2] }).map(<[_]>::len), Ok(2));
         for table in [obj! {}, obj! { "tools" => "codex" }] {
             assert!(matches!(tools(&table), Err(Fail::Other(_))));
@@ -566,6 +599,44 @@ mod tests {
             std::fs::write(dir.join("mode"), relay).unwrap();
             answers.push(call(name, &args));
         }
+        // A prepared run waits for its own confirmation, which works once and tries every job in order.
+        std::fs::write(dir.join("mode"), "").unwrap();
+        let job = |n: &str| {
+            obj! { "worker" => format!("w{n}"), "task" => format!("t{n}"), "id" => format!("m{n}"),
+            "objective" => "Go", "action" => "answer" }
+        };
+        let plan = obj! { "prepare" => crate::arr![job("0"), job("1")] };
+        let plan = dispatch::dispatch_run(&plan).unwrap();
+        assert!(!plan.has("receipts"));
+        assert_eq!(plan.list("jobs"), [job("0"), job("1")]);
+        assert_eq!(plan.s("revision"), revision);
+        for (confirm, want) in [
+            ("wrong", None),
+            (plan.s("confirm"), Some(["m0", "m1"])),
+            (plan.s("confirm"), None),
+        ] {
+            let done = dispatch::dispatch_run(&obj! { "confirm" => confirm });
+            let Some(ids) = want else {
+                assert_eq!(done, blocked("stale_confirmation"), "{confirm}");
+                continue;
+            };
+            // No checkout is configured here, so each job is refused by itself.
+            let refused = ids.map(|id| crate::arr![id, "fleet_registry_mismatch"]);
+            assert_eq!(done, Ok(obj! { "receipts" => refused.to_vec() }));
+        }
+        set_verified_workspace(None);
+        let ctx = headctx::head_context(false).unwrap();
+        let blocker = "worktree_root_required";
+        let loose = obj! { "head_worktree" => Json::Null, "worktree_blocker" => blocker };
+        answers.push(context(&ctx.with(&loose), &obj! {}).unwrap());
+        let untag = "set-option -p -t %0 @mios-agent-role other";
+        let mux = dir.join("mux");
+        tmux(
+            &mux.to_string_lossy(),
+            &untag.split(' ').collect::<Vec<_>>(),
+        )
+        .unwrap();
+        answers.push(call(CONTEXT, &obj! {}));
         std::fs::write(
             dir.join("answers.part"),
             Json::List(answers).dumps(false, true),
@@ -691,6 +762,8 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "invalid_worker_stop_arguments",
                 "receipt_not_in_workspace",
                 "receipt_not_in_workspace",
+                "  false",
+                "not_workspace_head",
             ]
         );
         assert_eq!(
@@ -706,6 +779,25 @@ tmux -S "$PWD/mux" set-option -p -t %0 @mios-workspace-head %0 \; set-option -p 
                 "true".into(),
             ]
         );
-        assert!(!answers[3].is_true("witnessed") && answers[3].list("missing_tools").len() == 2);
+        // Outside a head's pane there is a refusal and no advice.
+        assert_eq!(
+            answers[answers.len() - 1],
+            obj! { "state" => "blocked", "blocker" => "not_workspace_head" }
+        );
+        let loose = &answers[answers.len() - 2];
+        let shown = "generation head_id visible eligible_harnesses head_worktree head_revision auto_worktree witnessed";
+        let shown: Vec<_> = shown.split(' ').collect();
+        let fields = answers[6].rows().iter();
+        assert_eq!(fields.map(|row| &*row.0).collect::<Vec<_>>(), shown);
+        assert_eq!(loose.s("worktree_blocker"), "worktree_root_required");
+        for bare in [&answers[3], loose] {
+            for key in &shown {
+                assert!(bare.has(key), "{key}");
+            }
+            assert_eq!(bare.get("witnessed"), Some(&Json::Bool(false)));
+            assert_eq!(bare.get("missing_tools"), Some(&HEAD_ONLY_TOOLS.to_json()));
+            let hint = bare.s("hint");
+            assert!(!hint.contains('\n') && HEAD_ONLY_TOOLS.iter().all(|tool| hint.contains(tool)));
+        }
     }
 }

@@ -275,7 +275,7 @@ if [[ "$(_toml_get agent_cli enabled)" == true ]] && _in_build_profile "agent_cl
         _ac_home="$(mktemp -d -t mios-agent-cli-home.XXXXXX)"
         _ac_rc=0
         HOME="$_ac_home" npm_config_cache="$_ac_home/.npm" \
-            "$(_toml_get mcp python)" /usr/libexec/mios/mios-mcp-server --agent-cli --install || _ac_rc=$?
+            /usr/libexec/mios/mios-mcp-server --agent-cli --install || _ac_rc=$?
         rm -rf -- "$_ac_home"
         ((_ac_rc == 0)) || exit "$_ac_rc"
     fi

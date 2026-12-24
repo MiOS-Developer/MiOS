@@ -71,13 +71,6 @@ class Sessions(unittest.TestCase):
             self.assertIsNone(self.rx.fullmatch(bad), repr(bad))
         self.assertEqual(self.c["unknown_session_status"], 404)
 
-    def test_gateway_ends_a_cancelled_call_upstream(self):
-        src = read("usr/libexec/mios/mios-mcp-gateway")
-        self.assertRegex(src, r"notifications/cancelled")
-        self.assertIn("404", src)
-        self.assertIn("test_an_open_request_ends_soon_after_the_person_loses_access",
-                      read("usr/libexec/mios/test_mios_mcp_gateway.py"))
-
 
 class SchemaBoundary(unittest.TestCase):
     def test_v1_schema_is_strict_and_the_mcp_schema_is_untouched(self):

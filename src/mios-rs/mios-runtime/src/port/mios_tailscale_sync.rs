@@ -3963,6 +3963,84 @@ printf '{"key": "tskey-minted"}\n200'
     }
 
     #[test]
+    fn the_shipped_gateway_gets_its_routes_and_its_settings() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        let vendor = fs::read_to_string(format!("{root}/usr/share/mios/mios.toml")).unwrap();
+        let mut data: Value = vendor.parse().unwrap();
+        mios_resolver::ports::derive_ports(&mut data);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.json");
+        data["mcp"]["gateway"]["settings"] = Value::String(file.display().to_string());
+        let node = Node::new(data, "", Places::default());
+        let (services, errors, _) = node.services();
+        assert_eq!(errors, Vec::<String>::new());
+        let port = |key: &str| node.at(key).unwrap().as_integer().unwrap();
+        let (portal, gateway) = (port("ports.portal_tailnet"), port("ports.mcp_gateway"));
+        let portal = ("/".to_owned(), format!("http://127.0.0.1:{portal}"));
+        let gateway = (
+            "/mcp/".to_owned(),
+            format!("http://127.0.0.1:{gateway}/mcp"),
+        );
+        for (key, routes) in [
+            ("ai", vec![portal.clone(), gateway]),
+            ("portal", vec![portal]),
+        ] {
+            let service = services.iter().find(|one| one.key == key).unwrap();
+            let bare = service.endpoints.iter();
+            let bare = bare.filter(|one| i64::from(one.port) == port("ports.tailnet_https"));
+            let bare: Vec<_> = bare
+                .map(|one| (one.path.clone(), one.target.clone()))
+                .collect();
+            assert_eq!(bare, routes, "{key}");
+        }
+        let route = ("svc:ai|https:443:/mcp/", "http://127.0.0.1:1/mcp");
+        let other = ("svc:forge|https:443:/", "http://127.0.0.1:1");
+        let drained = format!("svc:ai{DRAINED}");
+        let [mcp, desk, bridge, pipe] = [
+            "ports.mcp",
+            "computer_use.server_port",
+            "ports.agent_bridge",
+            "ports.agent_pipe",
+        ]
+        .map(port);
+        for (owned, hosted) in [
+            (vec![], false),
+            (vec![other], false),
+            (vec![route], true),
+            (vec![route, (&drained, "1")], false),
+        ] {
+            let rows = owned
+                .iter()
+                .map(|(key, to)| (key.to_string(), to.to_string()));
+            node.write_gateway("tail0000.ts.net", &rows.collect())
+                .unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            let mut written: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let remote = written.as_object_mut().unwrap().remove("remote").unwrap();
+            assert_eq!(
+                (&remote["enabled"], &remote["users"]),
+                (&false.into(), &serde_json::json!([]))
+            );
+            assert_eq!(
+                written,
+                serde_json::json!({
+                    "host": "ai.tail0000.ts.net",
+                    "sign_in": "https://portal.tail0000.ts.net",
+                    "portal": format!("http://127.0.0.1:{pipe}"),
+                    "backends": {
+                        "/mcp": format!("http://127.0.0.1:{mcp}/mcp"),
+                        "/mcp/computer": format!("http://127.0.0.1:{desk}/mcp"),
+                        "/mcp/agents": format!("http://127.0.0.1:{mcp}/mcp/agents"),
+                        "/mcp/bridge": format!("http://127.0.0.1:{bridge}/mcp"),
+                    },
+                    "hosted": hosted,
+                }),
+                "{owned:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_portal_home_is_exactly_the_services_https_root() {
         let home = |data: &str, suffix: &str| {
             Node::new(data.parse().unwrap(), "", Places::default()).portal_home(suffix)

@@ -1294,6 +1294,116 @@ INSERT INTO model VALUES ('mios-ai','{"b": "é", "tool_ids": ["x", "x"]}',1), ('
 
     const MODEL: &str = r#"{"id": "mios-ai", "name": "M", "meta": {"tool_ids": ["a", "a"]}, "params": {}, "updated_at": 3}"#;
 
+    /// What the repository's own mios.toml and tool source give, and that the install stores exactly that.
+    #[test]
+    fn the_vendor_catalogue_is_offered_and_installed() {
+        let share = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../usr/share/mios");
+        let vendor: Value = fs::read_to_string(share.join("mios.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let source = fs::read_to_string(share.join("owui/tools/mios_verbs.py")).unwrap();
+        let (specs, dispatch) = derive_specs(&vendor, &source);
+        let names: Vec<&str> = specs.iter().map(|spec| text_in(spec, "name")).collect();
+        assert_eq!(unique(names.clone()), names, "a spec name must appear once");
+        let verbs = &vendor["verbs"];
+        let owned: Vec<_> = texts(&vendor, "owui.verbs_tool.owned_elsewhere").collect();
+        let categories = texts(&vendor, "ai.tool_catalogue.categories");
+        let lists = categories.map(|name| format!("ai.tool_catalogue.{name}.verbs"));
+        let lists: Vec<_> = lists
+            .chain(["owui.verbs_tool.extra_verbs".into()])
+            .collect();
+        let keys: Vec<&str> = lists.iter().flat_map(|list| texts(&vendor, list)).collect();
+        assert!(!keys.is_empty());
+        for key in keys {
+            let facing = match text(&verbs[key], "model_name") {
+                "" => key,
+                name => name,
+            };
+            if owned.contains(&key) || owned.contains(&facing) {
+                assert!(!names.contains(&facing), "{key} is served by another tool");
+            } else {
+                assert!(
+                    names.contains(&key) || names.contains(&facing),
+                    "{key} ({facing})"
+                );
+            }
+        }
+        for need in [
+            "windows_desktop_type_text",
+            "windows_desktop_press_key",
+            "windows_desktop_click",
+            "windows_desktop_screenshot",
+            "open_app",
+            "list_windows",
+            "create_file",
+            "file_edit",
+            "web_search",
+            "open_url",
+            "run_in_shell",
+        ] {
+            assert!(names.contains(&need), "{need}");
+        }
+
+        let methods = methods(&source).unwrap();
+        for spec in &specs {
+            let name = text_in(spec, "name");
+            let parameters = field(spec, "parameters");
+            let Json::Dict(props) = field(parameters, "properties") else {
+                panic!("{name}: no properties")
+            };
+            let Json::List(required) = field(parameters, "required") else {
+                panic!("{name}: no required list")
+            };
+            let has = |key: &Json| {
+                props
+                    .iter()
+                    .any(|(name, _)| Some(name.as_str()) == key.as_str())
+            };
+            assert!(required.iter().all(has), "{name}");
+            let sent = dispatch.get(name);
+            if let Some(takes) = methods.get(name) {
+                assert!(sent.is_none(), "{name} has a method and a dispatch verb");
+                let taken = |(prop, _): &(String, Json)| takes.iter().any(|(name, _)| name == prop);
+                assert!(
+                    props.iter().all(taken),
+                    "{name}: parameters the method does not take"
+                );
+            } else {
+                let sent = sent.unwrap_or_else(|| panic!("{name}: no method and no dispatch verb"));
+                assert!(verbs.get(text_in(sent, "verb")).is_some(), "{name}");
+                assert!(
+                    !text_in(sent, "doc").is_empty(),
+                    "{name}: an empty doc becomes the name"
+                );
+            }
+        }
+        let typed = field(&dispatch, "windows_desktop_type_text");
+        assert_eq!(text_in(typed, "verb"), "pc_type");
+        assert_eq!(text_in(typed, "doc"), text(&verbs["pc_type"], "desc"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webui.db");
+        let argv = ["python3", "-I", "-c", PYTHON_SHELL, path.to_str().unwrap()];
+        let sql = |script: &str| query(&argv, script).unwrap();
+        sql("CREATE TABLE tool (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, content TEXT, specs TEXT, meta TEXT, created_at INTEGER, updated_at INTEGER);
+CREATE TABLE model (id TEXT PRIMARY KEY, meta TEXT, updated_at INTEGER);
+CREATE TABLE user (id TEXT, role TEXT, created_at INTEGER);
+INSERT INTO user VALUES ('admin-fixture', 'admin', 1);
+INSERT INTO model VALUES ('mios-ai', '{}', 1);
+").unwrap();
+        assert_eq!(
+            install(&sql, &source, &["mios-ai".into()], &vendor).unwrap(),
+            0
+        );
+        let stored =
+            sql("SELECT json_array(content, specs) FROM tool WHERE id='mios_verbs';\n").unwrap();
+        let (content, stored): (String, String) = serde_json::from_str(&stored[0]).unwrap();
+        assert_eq!(json(&stored), Json::List(specs));
+        assert!(content.starts_with(source.trim_end_matches('\n')));
+        assert!(content.contains(&format!("_CATALOGUE_DISPATCH = {}", literal(&dispatch))));
+    }
+
     #[test]
     fn sets_only_the_agent_pipe_provider_and_the_native_connection() {
         for (a, b, equal) in [

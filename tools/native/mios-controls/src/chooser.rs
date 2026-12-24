@@ -903,22 +903,15 @@ mod tests {
     }
 
     #[test]
-    fn arguments_pick_the_view_or_name_what_is_refused() {
+    fn arguments_configuration_and_child_processes() {
         let none = |_: &str| false;
+        let mon = View::Monitor;
         for (line, view, piped) in [
-            ("", View::Monitor("system"), false),
-            (
-                "--tab global --monitor --root /x",
-                View::Monitor("system"),
-                false,
-            ),
-            ("--tab=build", View::Monitor("build"), false),
-            ("--pipe extra", View::Monitor("build"), false),
-            (
-                "--ui-mode agents --ui-request-stdin",
-                View::Monitor("agents"),
-                true,
-            ),
+            ("", mon("system"), false),
+            ("--tab global --monitor --root /x", mon("system"), false),
+            ("--tab=build", mon("build"), false),
+            ("--pipe extra", mon("build"), false),
+            ("--ui-mode agents --ui-request-stdin", mon("agents"), true),
             ("--ui-mode clients", View::Clients(false), false),
             (
                 "--ui-mode clients --ui-request-stdin --client-chooser",
@@ -927,7 +920,7 @@ mod tests {
             ),
             ("--client-chooser --mini --ai", View::Clients(true), false),
             ("-h --once", View::Help, false),
-            ("--root -1 -- --mini", View::Monitor("system"), false),
+            ("--root -1 -- --mini", mon("system"), false),
         ] {
             assert_eq!(parse(&args(line), none), Ok((view, piped)), "{line}");
         }
@@ -967,15 +960,101 @@ mod tests {
         assert_eq!(parse(&[], compact).unwrap_err().0, 64);
         assert!(parse(&args("--client-chooser"), compact).is_ok());
         assert_eq!(dispatch(&args("mios-controls uses run")), None);
+
+        for (config, agents) in [
+            (
+                json!({"tools": [{"name": "codex"}]}),
+                Some(json!([{"name": "codex", "installed": true}])),
+            ),
+            (json!({"tools": ["codex"]}), None),
+            (json!({"tools": {"name": "codex"}}), None),
+            (json!(1), Some(json!([]))),
+        ] {
+            let found = offline(&json!({"agent_cli": config}));
+            assert_eq!(found.map(|f| f["agents"].clone()), agents, "{config}");
+        }
+        for (theme, clear) in [
+            ("[theme]\nacrylic = true\nopacity = 50", true),
+            ("[theme]\nacrylic = true\nopacity = 100", false),
+            ("[theme]\nacrylic = false\nopacity = 50", false),
+            ("[theme]\nacrylic = true", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                translucent(&toml::from_str(theme).unwrap()),
+                clear,
+                "{theme}"
+            );
+        }
+        // A broken layer leaves the others.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["vendor.toml", "user.toml"].map(|name| dir.path().join(name));
+        fs::write(&paths[0], "[mcp]\npython = \"py\"\n").unwrap();
+        fs::write(&paths[1], "[mcp\n").unwrap();
+        assert_eq!(merged(paths.into())["mcp"]["python"].as_str(), Some("py"));
+
+        // A probe that does not end is stopped.
+        let start = Instant::now();
+        for (script, printed) in [
+            ("printf ok", Some(&b"ok"[..])),
+            ("printf ok; exit 3", None),
+            ("exec sleep 20", None),
+            ("printf ok; exec sleep 20 >&-", None),
+        ] {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", script]);
+            let got = output(sh, Duration::from_millis(400));
+            assert_eq!(got.ok().as_deref(), printed, "{script}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+
+        // A launch passes the role and reports how it failed.
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("mios");
+        let path = program.to_str().unwrap();
+        // Written once: a program another thread's fork still holds open for writing cannot start.
+        fs::write(&program, "#!/bin/sh\n. \"$0.body\"\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        for (script, told) in [
+            ("[ \"$MIOS_AGENT_ROLE $*\" = 'head agent codex' ]", None),
+            ("exit 130", None),
+            ("kill -INT $$", None),
+            ("exit 69", Some("codex exited with status 69.")),
+            ("kill -9 $$", Some("codex stopped on signal 9.")),
+        ] {
+            fs::write(dir.path().join("mios.body"), script).unwrap();
+            assert_eq!(
+                failure("codex", run("codex", path)).as_deref(),
+                told,
+                "{script}"
+            );
+        }
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
+        let gone = |p| failure("codex", run("codex", p)).unwrap();
+        assert_eq!(gone(path), "Could not start codex (PermissionError).");
+        assert_eq!(
+            gone("/nonexistent/mios"),
+            "Could not start codex (FileNotFoundError)."
+        );
     }
 
-    // The rows are the ones the previous program drew for the same clients, sizes and keys.
     #[test]
-    fn frames_match_the_previous_chooser() {
-        let mut c = chooser(true);
-        let first = frame(&mut c, 35, 12);
+    fn frames_keys_taps_and_refreshes() {
+        // The rows are the ones the previous program drew for the same clients, sizes and keys.
+        let drawn = |lean, w, h, downs: usize| {
+            let mut c = chooser(lean);
+            if downs > 0 {
+                frame(&mut c, w, h);
+            }
+            for _ in 0..downs {
+                press(&mut c, K::Down);
+            }
+            // The first arrow only moves the keyboard to the table.
+            assert_eq!(c.cursor, downs.saturating_sub(1));
+            text(&frame(&mut c, w, h))
+        };
         assert_eq!(
-            text(&first),
+            drawn(true, 35, 12, 0),
             [
                 " Choose a head CLI.",
                 " MCP connects visible workers.",
@@ -991,11 +1070,8 @@ mod tests {
                 " Arrows + Enter · F1 refresh",
             ]
         );
-        assert_eq!(first[(2, 3)].bg, Color::Rgb(7, 8, 9));
-        assert_eq!(first[(2, 4)].bg, Color::Rgb(1, 2, 3));
-        let mut c = chooser(true);
         assert_eq!(
-            text(&frame(&mut c, 35, 4)),
+            drawn(true, 35, 4, 0),
             [
                 "  #   Client      Tools",
                 "  1   claude      MCP",
@@ -1003,15 +1079,8 @@ mod tests {
                 " Arrows + Enter · F1 refresh",
             ]
         );
-        // The first arrow only moves the keyboard to the table.
-        let mut c = chooser(true);
-        frame(&mut c, 35, 9);
-        for _ in 0..8 {
-            press(&mut c, K::Down);
-        }
-        assert_eq!(c.cursor, 7);
         assert_eq!(
-            text(&frame(&mut c, 35, 9))[2..7],
+            drawn(true, 35, 9, 8)[2..7],
             [
                 "  #   Client      Tools",
                 "  5   tool1       CLI",
@@ -1020,81 +1089,102 @@ mod tests {
                 "  8   tool4       CLI",
             ]
         );
-        let full = text(&frame(&mut chooser(false), 60, 14));
+        let full = drawn(false, 60, 14, 0);
         assert_eq!(full[11], " Client number / name");
         assert_eq!(full[13], " F1–F5 views · Ctrl+←/→ · Esc quit");
+        let mut c = chooser(true);
+        let first = frame(&mut c, 35, 12);
+        assert_eq!(first[(2, 3)].bg, Color::Rgb(7, 8, 9));
+        assert_eq!(first[(2, 4)].bg, Color::Rgb(1, 2, 3));
         for size in 1..4 {
-            let small = text(&frame(&mut chooser(true), 20, size));
+            let small = drawn(true, 20, size, 0);
             assert!(
                 small.iter().any(|l| l.contains("Client number")),
                 "{small:?}"
             );
         }
-    }
+        for odd in [
+            json!([1]),
+            json!({"agents": [1, {"name": 2}, null], "colors": 3}),
+        ] {
+            frame(&mut Chooser::new(&odd, false), 30, 8);
+        }
 
-    #[test]
-    fn only_an_installed_listed_client_launches() {
-        let mut c = chooser(true);
-        frame(&mut c, 35, 12);
+        // Only an installed, listed client launches.
+        let launch = |client: &str| Step::Launch(client.into());
+        let refused = "Choose an installed client";
         for typed in ["2", "99", "0", "", "codex", "bad;x", "unknown", "+1"] {
             c.status = "";
             assert_eq!(enter(&mut c, typed), Step::Stay, "{typed}");
-            assert_eq!(c.status, "Choose an installed client");
+            assert_eq!(c.status, refused, "{typed}");
         }
         for (typed, client) in [("1", "claude"), ("CLAUDE ", "claude"), ("9", "tool5")] {
-            assert_eq!(enter(&mut c, typed), Step::Launch(client.into()));
+            assert_eq!(enter(&mut c, typed), launch(client), "{typed}");
         }
         press(&mut c, K::Down);
         press(&mut c, K::Char('x'));
         assert_eq!(c.input, "9");
-        assert_eq!(press(&mut c, K::Enter), Step::Launch("claude".into()));
+        assert_eq!(press(&mut c, K::Enter), launch("claude"));
+
         // One tap starts a client, and only once the button is up again.
-        let mouse = |c: &mut Chooser, kind: fn(MouseButton) -> M, x, y| {
-            c.mouse(MouseEvent {
-                kind: kind(MouseButton::Left),
-                column: x,
-                row: y,
-                modifiers: KeyModifiers::NONE,
-            })
-        };
-        assert_eq!(mouse(&mut c, M::Down, 8, 5), Step::Stay);
-        assert_eq!(mouse(&mut c, M::Up, 20, 5), Step::Launch("opencode".into()));
-        assert_eq!(c.cursor, 2);
-        assert_eq!(mouse(&mut c, M::Up, 8, 5), Step::Stay);
-        mouse(&mut c, M::Down, 3, 10);
-        assert!(!c.table);
-        assert_eq!(mouse(&mut c, M::Up, 8, 5), Step::Stay);
-        c.status = "";
-        mouse(&mut c, M::Down, 8, 4);
-        assert_eq!(mouse(&mut c, M::Up, 8, 4), Step::Stay);
-        assert_eq!((c.cursor, c.status), (1, "Choose an installed client"));
         let mut full = chooser(false);
         frame(&mut full, 60, 14);
-        mouse(&mut full, M::Down, 5, 0);
-        assert_eq!(mouse(&mut full, M::Up, 5, 0), Step::Monitor("agents"));
-    }
+        let down = M::Down as fn(MouseButton) -> M;
+        for (small, kind, column, row, step, cursor, table) in [
+            (true, down, 8, 5, Step::Stay, 0, true),
+            (true, M::Up, 20, 5, launch("opencode"), 2, true),
+            (true, M::Up, 8, 5, Step::Stay, 2, true),
+            (true, M::Down, 3, 10, Step::Stay, 2, false),
+            (true, M::Up, 8, 5, Step::Stay, 2, false),
+            (true, M::Down, 8, 4, Step::Stay, 2, true),
+            (true, M::Up, 8, 4, Step::Stay, 1, true),
+            (false, M::Down, 5, 0, Step::Stay, 0, false),
+            (false, M::Up, 5, 0, Step::Monitor("agents"), 0, false),
+        ] {
+            let c = if small { &mut c } else { &mut full };
+            c.status = "";
+            let got = c.mouse(MouseEvent {
+                kind: kind(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+            assert_eq!(
+                (got, c.cursor, c.table),
+                (step, cursor, table),
+                "tap at {column},{row}"
+            );
+        }
+        assert_eq!(c.status, refused);
 
-    #[test]
-    fn input_edits_at_its_cursor() {
+        // View keys leave only the full chooser.
+        let [mut lean, mut full] = [true, false].map(chooser);
+        lean.table = true;
+        assert_eq!(press(&mut lean, K::F(2)), Step::Stay);
+        assert!(!lean.table);
+        assert_eq!(press(&mut lean, K::Esc), Step::Quit);
+        for (table, code, step) in [
+            (false, K::F(3), Step::Monitor("system")),
+            (false, K::Char('4'), Step::Stay),
+            (true, K::Char('2'), Step::Monitor("build")),
+            (true, K::Char('q'), Step::Quit),
+        ] {
+            full.table |= table;
+            assert_eq!(press(&mut full, code), step, "{code}");
+            assert_eq!(full.input == "4", code != K::F(3), "{code}");
+        }
+
+        // Input edits at its cursor.
         let mut c = chooser(true);
-        for code in [
-            "cdex".chars().map(K::Char).collect(),
-            vec![K::Home, K::Right],
-        ]
-        .concat()
-        {
+        let codes = [K::Home, K::Right, K::Char('é'), K::Backspace, K::Char('o')];
+        for code in "cdex".chars().map(K::Char).chain(codes) {
             press(&mut c, code);
         }
-        press(&mut c, K::Char('é'));
-        press(&mut c, K::Backspace);
-        press(&mut c, K::Char('o'));
         assert_eq!((c.input.as_str(), c.at), ("codex", 2));
         press(&mut c, K::Delete);
         assert_eq!(c.input, "coex");
-    }
 
-    #[test]
-    fn a_paste_types_its_first_line_and_launches_nothing() {
+        // A paste types its first line and launches nothing.
         let mut c = chooser(true);
         c.paste("co\x1bdéx\r\nclaude\n");
         assert_eq!((c.input.as_str(), c.at), ("codéx", 5));
@@ -1113,90 +1203,8 @@ mod tests {
         // Wider than a screen coordinate can count.
         c.paste(&"é".repeat(70_000));
         frame(&mut c, 20, 5);
-    }
 
-    #[test]
-    fn odd_configuration_and_requests_never_panic() {
-        let tools = |tools: Value| offline(&json!({"agent_cli": {"tools": tools}}));
-        assert_eq!(
-            tools(json!([{"name": "codex"}])).unwrap()["agents"],
-            json!([{"name": "codex", "installed": true}])
-        );
-        assert_eq!(tools(json!(["codex"])), None);
-        assert_eq!(tools(json!({"name": "codex"})), None);
-        assert_eq!(
-            offline(&json!({"agent_cli": 1})).unwrap()["agents"],
-            json!([])
-        );
-        for odd in [
-            json!([1]),
-            json!({"agents": [1, {"name": 2}, null], "colors": 3}),
-        ] {
-            frame(&mut Chooser::new(&odd, false), 30, 8);
-        }
-    }
-
-    #[test]
-    fn a_broken_layer_leaves_the_others() {
-        let dir = tempfile::tempdir().unwrap();
-        let layer = |name: &str, text: &str| {
-            let path = dir.path().join(name);
-            fs::write(&path, text).unwrap();
-            path
-        };
-        let vendor = layer("vendor.toml", "[mcp]\npython = \"py\"\n");
-        let user = layer("user.toml", "[mcp\n");
-        let found = merged(vec![vendor, user]);
-        assert_eq!(found["mcp"]["python"].as_str(), Some("py"));
-    }
-
-    #[test]
-    fn only_a_translucent_theme_keeps_the_terminal_background() {
-        for (theme, clear) in [
-            ("acrylic = true\nopacity = 50", true),
-            ("acrylic = true\nopacity = 100", false),
-            ("acrylic = false\nopacity = 50", false),
-            ("acrylic = true", false),
-        ] {
-            let config = toml::from_str(&format!("[theme]\n{theme}")).unwrap();
-            assert_eq!(translucent(&config), clear, "{theme}");
-        }
-        assert!(!translucent(&toml::Value::Table(Default::default())));
-    }
-
-    #[test]
-    fn a_probe_that_does_not_end_is_stopped() {
-        let sh = |script: &str| {
-            let mut c = Command::new("sh");
-            c.args(["-c", script]);
-            output(c, Duration::from_millis(400))
-        };
-        assert_eq!(sh("printf ok").unwrap(), b"ok");
-        assert!(sh("printf ok; exit 3").is_err());
-        let start = Instant::now();
-        assert!(sh("exec sleep 20").is_err());
-        assert!(sh("printf ok; exec sleep 20 >&-").is_err());
-        assert!(start.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn view_keys_leave_only_the_full_chooser() {
-        let mut lean = chooser(true);
-        lean.table = true;
-        assert_eq!(press(&mut lean, K::F(2)), Step::Stay);
-        assert!(!lean.table);
-        let mut full = chooser(false);
-        assert_eq!(press(&mut full, K::F(3)), Step::Monitor("system"));
-        assert_eq!(press(&mut full, K::Char('4')), Step::Stay);
-        assert_eq!(full.input, "4");
-        full.table = true;
-        assert_eq!(press(&mut full, K::Char('2')), Step::Monitor("build"));
-        assert_eq!(press(&mut full, K::Char('q')), Step::Quit);
-        assert_eq!(press(&mut lean, K::Esc), Step::Quit);
-    }
-
-    #[test]
-    fn refresh_runs_once_and_keeps_the_list_on_failure() {
+        // A refresh runs once and keeps the list on failure.
         let mut c = chooser(true);
         let settle = |c: &mut Chooser| {
             while !c.refreshed() {
@@ -1226,34 +1234,5 @@ mod tests {
         assert_eq!(c.agents.len(), 9);
         assert_eq!(c.agents[0]["installed"], false);
         assert_eq!(c.agents[1]["installed"], true);
-    }
-
-    #[test]
-    fn a_launch_passes_the_role_and_reports_how_it_failed() {
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("mios");
-        let path = program.to_str().unwrap();
-        // Written once: a program another thread's fork still holds open for writing cannot start.
-        fs::write(&program, "#!/bin/sh\n. \"$0.body\"\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        let said = |script: &str| {
-            fs::write(dir.path().join("mios.body"), script).unwrap();
-            failure("codex", run("codex", path))
-        };
-        assert_eq!(
-            said("[ \"$MIOS_AGENT_ROLE $*\" = 'head agent codex' ]"),
-            None
-        );
-        assert_eq!(said("exit 130"), None);
-        assert_eq!(said("kill -INT $$"), None);
-        assert_eq!(said("exit 69").unwrap(), "codex exited with status 69.");
-        assert_eq!(said("kill -9 $$").unwrap(), "codex stopped on signal 9.");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
-        let gone = |p| failure("codex", run("codex", p)).unwrap();
-        assert_eq!(gone(path), "Could not start codex (PermissionError).");
-        assert_eq!(
-            gone("/nonexistent/mios"),
-            "Could not start codex (FileNotFoundError)."
-        );
     }
 }

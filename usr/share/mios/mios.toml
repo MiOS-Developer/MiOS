@@ -6759,8 +6759,6 @@ oversize = [
 "usr/lib/mios/mios_credentials.py" = 2360
 "usr/lib/mios/mios_mcp_federation.py" = 994
 "usr/lib/mios/mios_toml.py" = 1814
-"usr/lib/mios/mios_translate.py" = 1027
-"usr/lib/mios/mios_worker_launch.py" = 3035
 "usr/libexec/mios/audio/wakeword.py" = 862
 "usr/libexec/mios/mios-blade-enroll" = 821
 "usr/libexec/mios/mios-computer-use" = 1864
@@ -6769,7 +6767,6 @@ oversize = [
 "usr/libexec/mios/mios-gamepad-hypr3d" = 1743
 "usr/libexec/mios/mios-ipkvm-manager" = 923
 "usr/libexec/mios/mios-manual" = 1807
-"usr/libexec/mios/mios-mcp-server" = 4614
 "usr/libexec/mios/mios-mon.py" = 3050
 "usr/libexec/mios/mios-portal-probe" = 922
 "usr/libexec/mios/mios-portal-winpack" = 1203
@@ -7536,9 +7533,9 @@ session_id_charset = "[\\x21-\\x7e]+"
 unknown_session_status = 404
 schema_boundary = "usr/lib/mios/agent-pipe/mios_mcp_schema.py"
 endpoints = [
-  { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
-  { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
-  { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "gateway", transport = "streamable-http", file = "src/mios-rs/mios-runtime/src/port/mios_mcp_gateway.rs", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "computer", transport = "streamable-http", file = "src/mios-rs/mios-runtime/src/port/mios_computer_use_server.rs", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
+  { name = "mcp", transport = "streamable-http", file = "tools/native/mios-agent-relay/src/front/http.rs", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
 ]
 
@@ -8337,6 +8334,8 @@ gemini = "type"
 copilot = "type"
 opencode = "type"
 agy = "type"
+grok = "type"
+cursor-agent = "type"
 
 # miosd head-feed (user unit mios-head-feed.service): keeps the workspace head fed.
 # When the head pane has been quiet for dispatch.head_interval_s with an EMPTY
@@ -8394,8 +8393,8 @@ sha256 = "10ca7af43fa0c83ae0e4e892171bad260a7055caee43507aa5b56f1a1a7e997f"
 [mcp.servers.mios_terminal]
 enabled = true
 transport = "stdio"
-command = "/usr/lib/mios/mcp/.venv/bin/python3"
-args = ["/usr/libexec/mios/mios-mcp-server", "--tmux-only"]
+command = "/usr/libexec/mios/mios-mcp-server"
+args = ["--tmux-only"]
 tier = "common"
 namespace = "terminal_"
 note = "Native MiOS terminal component; installed in every MiOS image."
@@ -29849,16 +29848,13 @@ unit = [
     "tests/test-application-glyphs.py",
     "tests/test-dock-popup-hover.py",
     "tests/test-mios-agy-handoff.py",
-    "tests/test-mios-worker-review.py",
     "tests/test-release-readiness.py",
-    "tests/test_mios_worker_remote_control.py",
     "tests/test_wsl_mirrored_net.py",
     "tools/mios-owui-migration/test_plan.py",
     "tools/patches/portal/test_phone_mode.py",
     "tools/patches/portal/test_private_output_apply.py",
     "tests/test-wait-live-program-trust.sh",
     "tests/test-grok-native-clis.py",
-    "tests/test-grok-native-ancestry.py",
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
@@ -29913,14 +29909,10 @@ unit = [
     "tests/test-pipewire-aec.py",
     "tests/test-audio-sharing.py",
     "tests/test-workspace-supervision.py",
-    "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
-    "tests/test_mios_handoff_dispatch.py",
-    "tests/test_mios_worker_stop.py",
     "tests/test-agent-pipe-lane-hint-render.py",
     "tests/test-k3s-volume.py",
     "tests/test-durable-wake.py",
-    "tests/test-head-worktree.py",
     "tests/test-visible12-view.py",
     "tests/test-mios-tmux-native-float-chrome.py",
     "tests/test-overflow-broker.py",
@@ -30331,12 +30323,10 @@ unit = [
     "tests/test-build-pipeline.py",
     # Claimed by the suite-coverage sweep (PR 818, rechecked on main 2026-12-21): each
     # passed an isolated run (env -i, scratch HOME, 120 s limit) before it was listed.
-    "tests/test-agent-image-packages.py",
     "tests/test-build-journal.py",
     "tests/test-device-role-tmux-os.py",
     "tests/test-greenboot-diff-rollback.py",
     "tests/test-lane-view.py",
-    "tests/test-mcp-tmux-orphan-sweep.py",
     "tests/test-mios-generate-icons.py",
     "tests/test-mios-winapp.py",
     "tests/test-monitor-build-activity.py",
@@ -30587,8 +30577,6 @@ unit = [
     "tests/test-task-928-put-gbnf-compiler-dispatch.py",
     "tests/test-task-941-schema-consumers-collision.py",
     "tests/test-task-943-anchor-stopwords-multilingual.py",
-    "tests/test-workspace-plan.py",
-    "usr/lib/mios/test_mios_mcp_wire.py",
     "usr/libexec/mios/build/test_mios_rechunk.py",
     "usr/libexec/mios/test_config_history.py",
 ]
@@ -31702,7 +31690,7 @@ scope = [
   "usr/lib/mios/agent-pipe/**", "usr/lib/mios/agents/**",
   "usr/lib/mios/gateway-agent/**", "usr/share/mios/owui/**",
   "usr/share/mios/hermes/**", "automation/support/**",
-  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**", "usr/lib/mios/mios_translate.py",
+  "usr/lib/mios/ai/**", "usr/lib/mios/crawl4ai/**",
   "usr/libexec/mios/mios-codemode-api.py", "usr/libexec/mios/prompt/pruning.py",
   "usr/libexec/mios/rag/memory-compact.py", "usr/libexec/mios/graph/traversal.py",
   "automation/cicd/02-distill-agent-weights.py",
@@ -32159,7 +32147,7 @@ Description = "MiOS agent relay observation for the Portal status view"
 ConditionGroup = "mios-ai"
 [user_units."mios-status-agents.service".Service]
 Type = "exec"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish"
+ExecStart = "/usr/libexec/mios/mios-mcp-server --agent-cli --observe-stream --publish"
 Restart = "on-failure"
 RestartSec = 10
 Nice = 10
@@ -36139,7 +36127,7 @@ comment1 = "# The caller's token passes through this process, so no other servic
 DynamicUser = "yes"
 comment2 = "# install.env carries MIOS_PORTS_MCP_GATEWAY; mios-tailscale-sync writes the rest for this machine."
 EnvironmentFile = "/etc/mios/install.env"
-ExecStart = "/usr/lib/mios/mcp/.venv/bin/python3 /usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json"
+ExecStart = "/usr/libexec/mios/mios-mcp-gateway %t/mios-tailscale-sync/mcp-gateway.json"
 Restart = "on-failure"
 RestartSec = "10s"
 MemoryMax = "256M"
@@ -40795,8 +40783,6 @@ files = [
   "usr/lib/mios/mios_oscontrol_client.py",
   "usr/lib/mios/mios_people.py",
   "usr/lib/mios/mios_toml.py",
-  "usr/lib/mios/mios_translate.py",
-  "usr/lib/mios/mios_worker_launch.py",
   "usr/lib/mios/paths.sh",
   "usr/lib/mios/selinux-rdp.sh",
   "usr/lib/mios/test_mios_callers.py",
