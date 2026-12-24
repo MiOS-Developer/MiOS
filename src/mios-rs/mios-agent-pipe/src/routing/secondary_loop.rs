@@ -461,7 +461,7 @@ async fn reflect_on(
 ) -> bool {
     let args = match &call["function"]["arguments"] {
         Value::String(text) if !text.is_empty() => {
-            serde_json::from_str(&whole_characters(text)).unwrap_or_else(|_| text.as_str().into())
+            py::loads(&whole_characters(text)).unwrap_or_else(|_| text.as_str().into())
         }
         args if py::truthy(args) => args.clone(),
         _ => json!({}),

@@ -431,7 +431,7 @@ async fn ask(
     let Ok(bytes) = reply.bytes().await else {
         return Ok(None);
     };
-    let body: Value = match serde_json::from_slice(&bytes) {
+    let body: Value = match py::loads_bytes(&bytes) {
         Ok(body) => body,
         Err(e) => {
             warning!("dci {who} error: {e}");
@@ -893,7 +893,9 @@ mod tests {
                 .unwrap()
                 .0
         };
-        json!({"choices": [{"message": {"content": stage.said[who]}}]}).to_string()
+        let said = json!(stage.said[who]);
+        // Python reads the NaN that an engine writes for a missing number.
+        format!(r#"{{"choices": [{{"message": {{"content": {said}}}, "logprobs": NaN}}]}}"#)
     }
 
     async fn stage(more: &[(&'static str, &'static str)], dci: &str) -> (Arc<App>, Arc<Stage>) {

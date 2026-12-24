@@ -150,12 +150,17 @@ pub(crate) fn query_int(text: &str) -> Option<i64> {
 
 /// A request body as JSON; like the Python service it may be UTF-8, UTF-16 or UTF-32, told apart by its first bytes.
 fn parse_json(body: &[u8]) -> Option<Value> {
+    let read = |text: &str| {
+        let text = py::whole_zeros(text);
+        // Python's reader takes more: NaN, Infinity and half an emoji.
+        let strict = serde_json::from_str(&text).ok();
+        strict.or_else(|| py::loads(&text).ok())
+    };
     if let Some(text) = wide_text(body) {
-        return serde_json::from_str(&py::whole_zeros(&text?)).ok();
+        return read(&text?);
     }
     let text = std::str::from_utf8(body).ok()?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    serde_json::from_str(&py::whole_zeros(text)).ok()
+    read(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
 /// The text of a UTF-16 or UTF-32 body, Some(None) when it is a broken one, and None for any other body.
@@ -994,6 +999,10 @@ mod tests {
             assert_eq!(parse_json(&body), Some(json!({"name": "é\u{1f600}"})));
         }
         assert_eq!(parse_json(b"5\0"), Some(json!(5)));
+        assert_eq!(
+            parse_json(br#"{"ok": NaN, "text": "a \ud83d"}"#),
+            Some(json!({"ok": null, "text": "a \u{fffd}"}))
+        );
         for broken in [&b"{\0}"[..], b"\xff\xfe{\0\0\xd8", b"\0", b""] {
             assert_eq!(parse_json(broken), None);
         }
