@@ -27,7 +27,7 @@ SSOT = Path(os.environ.get('MIOS_VENDOR_TOML', str(TREE / 'usr/share/mios/mios.t
 BIN = os.environ.get('MIOS_INPUTD_BIN', '/usr/libexec/mios/mios-inputd')
 OLD = os.environ.get('MIOS_INPUTD_OLD_BIN', '')
 OLD_SSOT = os.environ.get('MIOS_INPUTD_OLD_SSOT', '')
-SOUTH, EAST, WEST, NORTH, LB, RB, L3, R3 = 0x130, 0x131, 0x134, 0x133, 0x136, 0x137, 0x13d, 0x13e
+SOUTH, EAST, WEST, NORTH, LB, RB, GUIDE, L3, R3 = 0x130, 0x131, 0x134, 0x133, 0x136, 0x137, 0x13c, 0x13d, 0x13e
 EVIOCGRAB = 0x40044590
 res = []
 
@@ -64,7 +64,8 @@ def private_root(name, ssot):
     r = tmp / name
     (r / 'usr/share/mios').mkdir(parents=True)
     text = Path(ssot).read_text()
-    text = text.replace('tmux_sockets = ["mios-human", "mios-nested"]', f'tmux_sockets = ["{sock}"]')
+    text, swapped = re.subn(r'(?m)^tmux_sockets = \[.*\]', f'tmux_sockets = ["{sock}"]', text)
+    assert swapped == 1 or name != 'root', 'the private tmux socket must replace the shipped ones'
     text = re.sub(r'capture_osd_argv = \[.*\]', 'capture_osd_argv = ["/usr/bin/logger", "--no-act", "-s", "{message}"]', text)
     (r / 'usr/share/mios/mios.toml').write_text(text)
     return r
@@ -364,10 +365,10 @@ try:
     check('candidate bridge up (VT tmux)', br.up and wait(lambda: any(r['seat'] == 'console' for r in br.records('seat')), 5), br.log[-3:])
     time.sleep(1.5)
     sess = lambda: tmux('list-clients', '-F', '#{client_session}').stdout.strip()
-    pad.tap(LB)
-    check('console_tmux: LB = previous tmux session for the VT client', wait(lambda: sess() == 's1', 3), (sess(), br.records('tmux')[-1:]))
-    pad.tap(RB)
-    check('console_tmux: RB = next tmux session', wait(lambda: sess() == 's2', 3), sess())
+    pad.send((1, GUIDE, 1)); pad.tap(LB); pad.send((1, GUIDE, 0))
+    check('console_tmux: Guide+LB = previous tmux session for the VT client', wait(lambda: sess() == 's1', 3), (sess(), br.records('tmux')[-1:]))
+    pad.send((1, GUIDE, 1)); pad.tap(RB); pad.send((1, GUIDE, 0))
+    check('console_tmux: Guide+RB = next tmux session', wait(lambda: sess() == 's2', 3), sess())
     pane = lambda: tmux('display', '-p', '-t', 's2', '#{pane_index}').stdout.strip()
     bl = lambda: [json.loads(l) for l in blog.read_text().splitlines() if l.strip()] if blog.exists() else []
     check('C-18: the console bridge holds the evdev pointer while tmux tracks the mouse', wait(lambda: any(r.get('evdev') == 'open' for r in bl()), 5), bl()[-2:])

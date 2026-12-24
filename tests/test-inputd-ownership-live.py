@@ -23,7 +23,7 @@ TREE = Path(__file__).resolve().parents[1]
 SSOT = Path(os.environ.get('MIOS_VENDOR_TOML', str(TREE / 'usr/share/mios/mios.toml')))
 BIN = os.environ.get('MIOS_INPUTD_BIN', '/usr/libexec/mios/mios-inputd')
 OLD = os.environ.get('MIOS_INPUTD_OLD_BIN', '/usr/libexec/mios/mios-inputd')
-NORTH, RB, SELECT, START, GUIDE, L3, R3 = 0x133, 0x137, 0x13a, 0x13b, 0x13c, 0x13d, 0x13e
+NORTH, RB, SELECT, GUIDE, L3, R3 = 0x133, 0x137, 0x13a, 0x13c, 0x13d, 0x13e
 CAP, REL, FS = 'mios-input-captured', 'mios-input-released', 'mios-input-fullscreen'
 res = []
 
@@ -313,10 +313,11 @@ try:
             m = br.mark(); pad.tap(RB)
             got = [e for e in drain(vfd) if e[0] == 1 and e[1] == RB]
             t.append(f"captured RB actions={br.since(m)[0]} app-got-RB={(RB, 1) in [(c, v) for _, c, v in got]}")
-            # Half-capture (Guide+Select): RB and North stay with the app; Start returns to full capture.
+            # Half-capture (Guide+Select): RB and North stay with the app; Guide+Select again returns to full capture.
             m = br.mark()
             pad.send([[1, GUIDE, 1]]); pad.send([[1, SELECT, 1]]); pad.send([[1, SELECT, 0]]); pad.send([[1, GUIDE, 0]]); time.sleep(0.2)
-            pad.tap(RB); pad.tap(NORTH); pad.tap(START)
+            pad.tap(RB); pad.tap(NORTH)
+            pad.send([[1, GUIDE, 1]]); pad.send([[1, SELECT, 1]]); pad.send([[1, SELECT, 0]]); pad.send([[1, GUIDE, 0]]); time.sleep(0.2)
             t.append(f"half-capture={br.since(m)}")
             m = br.mark(); pad.hold([L3, R3])
             wait(lambda: REL in n.tags(cls), 3)
