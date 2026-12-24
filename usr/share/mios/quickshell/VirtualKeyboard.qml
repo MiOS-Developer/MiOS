@@ -104,7 +104,7 @@ KeyboardLayout {
     }
 
     function sendHyprShortcut(mods, keyName) {
-        if (!keyName || !imBridge || !imBridge.local) return
+        if (!keyName || !imBridge || !imBridge.local || !imBridge.keyboardVisible) return
         if (!imBridge.active && !imBridge.navigationRequested) return
         const address = imBridge.targetAddress
         if (!address || DockLamp.addressOf(Hyprland.activeToplevel) !== address) return

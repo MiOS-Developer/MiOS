@@ -112,7 +112,7 @@ QS.Scope {
         if (proc.running) proc.write(JSON.stringify(obj) + "\n")
     }
     function commit(text) {
-        if (active && typeof text === "string" && text.length > 0) send({ commit: text })
+        if (active && keyboardVisible && local && !!targetAddress && typeof text === "string" && text.length > 0) send({ commit: text })
     }
     function handle(line) {
         let msg
