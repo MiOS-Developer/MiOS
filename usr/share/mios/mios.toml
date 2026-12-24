@@ -21107,6 +21107,21 @@ window_controls = [
   { label = "Float",    icon = "\u25A1", action = "hyprctl dispatch 'hl.dsp.window.float({action = \"toggle\", window = \"address:{address}\"})'" },
 ]
 
+# A phone shows a remote desktop edge to edge, with its own clock, signal, battery and camera cutout drawn over the top
+# of the picture. On such an output the status island becomes a header like the Portal's: one glass panel from the top
+# edge down past the phone's status line, with the island's row below it (PanelWindow.qml headerOn, Mobile.statusInset).
+# No remote protocol carries the phone's cutout, so its size comes from the output's shape: every phone with a cutout is
+# at least min_aspect tall, and its status line is about height_per_width of the screen's width (62 of 402 points).
+[desktop.mobile.status_area]
+enabled             = true
+applies_to          = ["remote"]             # which outputs: "local" and/or "remote"
+min_aspect          = 2.0                    # upright and at least this height / width = a whole phone screen with a cutout
+keyboard_max_aspect = 1.6                    # shorter than this after a whole screen = the phone's keyboard is open; the cutout is still there
+height_per_width    = 0.155                  # height of the phone's status line as a share of the output's width
+row_px              = 44                     # height of the island's row in the header (shell px): one touch target
+start_per_width     = 0.13                   # the row starts here (share of the width): the Portal viewer's menu button is left of it
+hide                = ["clock", "network"]   # island items the phone's status line already shows
+
 # Cheaper glass for windows on remote outputs (the RDP display): rendered and captured up to [remote.rdp].target_hz
 # while HDMI keeps its refresh, so it must cost less GPU per frame. mios-gen defines hyprglass preset `preset` as a copy of
 # [desktop.hyprland.hyprglass.presets.<base_preset>] (same palette-resolved tint/fresnel/bevel colours and blur strength:
