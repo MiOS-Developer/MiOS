@@ -29,6 +29,9 @@ impl Launch {
                 .iter()
                 .map(|arg| arg.as_str().map(str::to_owned))
                 .collect(),
+            // What Python's `list` makes of a text or an object where the list should be.
+            Value::String(text) => Some(text.chars().map(String::from).collect()),
+            Value::Object(rows) => Some(rows.keys().cloned().collect()),
             other => (!py::truthy(other)).then(Vec::new),
         };
         if env

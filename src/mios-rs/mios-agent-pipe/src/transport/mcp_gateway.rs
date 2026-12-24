@@ -198,9 +198,9 @@ fn registry_paths(app: &App) -> Vec<PathBuf> {
 fn load_registry(app: &App, paths: &[PathBuf]) -> Vec<Value> {
     let mut by_id = Map::new();
     for path in paths {
-        let registry: Value = std::fs::read(path)
+        let registry = std::fs::read_to_string(path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|text| py::loads(&text).ok())
             .unwrap_or_default();
         for server in registry["servers"].as_array().into_iter().flatten() {
             let id = py::str_or_empty(&setting(server, "id", server["server_label"].clone()));
@@ -767,7 +767,7 @@ mod tests {
             file(
                 "vendor.json",
                 r#"{"servers": [{"id": "a", "url": "http://v"},
-                    {"server_label": " b ", "url": "http://b"}, 7, {"url": "x"}]}"#,
+                    {"server_label": " b ", "url": "http://b", "note": NaN}, 7, {"url": "x"}]}"#,
             ),
             file("broken.json", "{"),
             dir.path().join("absent.json"),

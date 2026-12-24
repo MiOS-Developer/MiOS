@@ -411,11 +411,13 @@ pub fn loads_bytes(bytes: &[u8]) -> Result<Value, String> {
     loads(&json_text(bytes)?)
 }
 
+/// The strings and the words of a JSON text.
+static TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|[-+.\w]+"#).ok());
+
 /// `text` with the words of `words` replaced where they stand outside a string: for what Python's JSON has and serde_json
 /// has not.
 pub fn reworded<'a>(text: &'a str, words: &[(&str, &str)]) -> Cow<'a, str> {
-    static TOKEN: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|[-+.\w]+"#).ok());
     let mut out = String::new();
     let mut done = 0;
     if words.iter().any(|(word, _)| text.contains(word)) {
@@ -436,7 +438,18 @@ pub fn reworded<'a>(text: &'a str, words: &[(&str, &str)]) -> Cow<'a, str> {
 
 /// `json.loads(bytes)` for a request that must arrive unchanged: what a `Value` cannot hold is refused.
 pub fn loads_unchanged(bytes: &[u8]) -> Option<Value> {
-    serde_json::from_str(&reworded(&json_text(bytes).ok()?, &[("-0", "0")])).ok()
+    let text = json_text(bytes).ok()?;
+    let value = serde_json::from_str(&reworded(&text, &[("-0", "0")])).ok()?;
+    // serde_json would round these.
+    let rounded = |word: &str| {
+        let digits = word.strip_prefix('-').unwrap_or(word);
+        digits.len() > 18
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && word.parse::<u64>().is_err()
+            && word.parse::<i64>().is_err()
+    };
+    let mut words = TOKEN.iter().flat_map(|re| re.find_iter(&text));
+    (!words.any(|word| rounded(word.as_str()))).then_some(value)
 }
 
 /// `loads` for a document whose numbers may be ids: a whole number beyond i64 becomes the text of its digits, where
@@ -603,6 +616,16 @@ mod tests {
         );
         for refused in [text, "[--0]", "[1-0]", "[NaN]", "[1e999]", r#""\ud800""#] {
             assert_eq!(read(refused), None, "{refused}");
+        }
+        for (number, held) in [
+            ("18446744073709551615", true),
+            ("18446744073709551616", false),
+            ("-9223372036854775808", true),
+            ("-9223372036854775809", false),
+            ("123456789012345678901.5", true),
+            (r#""18446744073709551616""#, true),
+        ] {
+            assert_eq!(read(number).is_some(), held, "{number}");
         }
         assert_eq!(loads_unchanged(b"\xff\xfe5\0"), Some(json!(5)));
     }

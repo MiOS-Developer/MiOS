@@ -235,12 +235,22 @@ async fn a_child_gets_its_own_settings_but_none_of_the_servers_secrets() {
     assert_eq!(got.get("OTHER_API_KEY"), None);
     client.close().await;
 
-    let client = McpClient::stdio("python3", &json!([1]), &env, None);
-    let said = client.initialize(&app).await;
-    assert_eq!(
-        said["error"]["message"],
-        "the server's args must be a list of strings"
-    );
+    for args in [json!([1]), json!(5)] {
+        let client = McpClient::stdio("python3", &args, &env, None);
+        let said = client.initialize(&app).await;
+        assert_eq!(
+            said["error"]["message"],
+            "the server's args must be a list of strings"
+        );
+    }
+    for (args, read) in [
+        (json!("a é"), &["a", " ", "é"][..]),
+        (json!({"-k": 1, "l": 2}), &["-k", "l"]),
+        (json!(""), &[]),
+    ] {
+        let launch = Launch::plan(&app, "x", &args, &env).unwrap_or_else(|_| panic!("{args}"));
+        assert_eq!(launch.args, read);
+    }
 }
 
 fn shell(script: &str) -> Launch {
