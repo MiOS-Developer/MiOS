@@ -697,41 +697,10 @@ mod tests {
     use super::*;
     use axum::{body::Body as Out, http::HeaderMap, routing::any, Router};
     use serde_json::json;
-
-    async fn server() -> String {
-        let app = Router::new()
-            .route(
-                "/echo",
-                any(|headers: HeaderMap, body: String| async move {
-                    let auth = headers
-                        .get("authorization")
-                        .map(|v| v.to_str().unwrap().to_owned());
-                    (
-                        axum::http::StatusCode::IM_A_TEAPOT,
-                        json!({"body": body, "auth": auth}).to_string(),
-                    )
-                }),
-            )
-            .route("/bom", any(|| async { "\u{feff}{\"a\": 1}" }))
-            .route(
-                "/drip",
-                any(|| async {
-                    Out::from_stream(futures_util::stream::unfold(0, |n| async move {
-                        if n == 2 {
-                            tokio::time::sleep(Duration::from_secs(30)).await;
-                        }
-                        Some((Ok::<_, std::io::Error>(format!("li\u{e9} {n}\r\nx")), n + 1))
-                    }))
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        at
-    }
+    use tokio::net::TcpListener;
 
     #[test]
-    fn a_url_that_only_httpx_takes_is_respelled() {
+    fn urls_headers_and_bodies_are_read_as_httpx_reads_them() {
         for (url, read) in [
             ("http://h:+9101/x", Some("http://h:9101/x")),
             ("http://h:9101 /x", Some("http://h:9101/x")),
@@ -748,98 +717,144 @@ mod tests {
         ] {
             assert_eq!(respelled(url).as_deref(), read, "{url}");
         }
-    }
 
-    #[test]
-    fn a_deflate_body_is_read_with_and_without_its_frame() {
+        for (label, sent, read) in [
+            ("all UTF-8", [&b"caf\xc3\xa9"[..], b"b"], ["caf\u{e9}", "b"]),
+            (
+                "one is not",
+                [b"caf\xc3\xa9", b"\xe9"],
+                ["caf\u{c3}\u{a9}", "\u{e9}"],
+            ),
+        ] {
+            let raw = sent.map(|value| ("a".to_owned(), value.to_vec()));
+            let texts = header_texts(raw.into()).into_iter().map(|(_, text)| text);
+            assert!(texts.eq(read), "header values, {label}");
+        }
+        let given = [("X-A", ""), ("X-B", "a \"b\"")].map(|(k, v)| (k.into(), v.into()));
+        assert_eq!(
+            curl_headers(&given).unwrap(),
+            "header = \"Content-Type:\"\nheader = \"X-A;\"\nheader = \"X-B: a \\\"b\\\"\"\n",
+            "curl's configuration"
+        );
+        for (connect, read, limit) in [(20.0, Some(20.0), Some(20.05)), (3.0, None, None)] {
+            let connect = Some(connect);
+            let got = head_limit(Timeout { connect, read });
+            assert_eq!(got, limit, "head limit of {connect:?} and {read:?}");
+        }
+
         use flate2::{write, Compression};
         let text = "peer ".repeat(20_000);
         let mut framed = write::ZlibEncoder::new(Vec::new(), Compression::default());
         let mut bare = write::DeflateEncoder::new(Vec::new(), Compression::default());
         framed.write_all(text.as_bytes()).unwrap();
         bare.write_all(text.as_bytes()).unwrap();
-        for sent in [framed.finish().unwrap(), bare.finish().unwrap()] {
+        for (label, sent) in [
+            ("framed", framed.finish().unwrap()),
+            ("bare", bare.finish().unwrap()),
+        ] {
             for size in [7, sent.len()] {
                 let mut inflate = Inflate::default();
                 let pieces = sent.chunks(size).map(|piece| inflate.next(piece).unwrap());
-                assert!(pieces.flatten().eq(text.bytes()));
-                assert_eq!(inflate.next(b"more").unwrap(), b"");
+                assert!(
+                    pieces.flatten().eq(text.bytes()),
+                    "{label} deflate by {size}"
+                );
+                let after = inflate.next(b"more").unwrap();
+                assert_eq!(after, b"", "after {label} deflate by {size}");
             }
         }
-        assert!(Inflate::default().next(b"\xff\xff").is_err());
+        let damaged = Inflate::default().next(b"\xff\xff");
+        assert!(damaged.is_err(), "damaged deflate");
     }
 
-    #[tokio::test]
-    async fn a_byte_order_mark_before_json_is_no_error() {
-        let reply = Request::new("GET", format!("{}/bom", server().await)).send();
-        assert_eq!(reply.await.unwrap().json().await.unwrap(), json!({"a": 1}));
+    async fn serve(app: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        at
     }
 
-    #[tokio::test]
-    async fn no_error_text_holds_the_url() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            // No answer to the first request, half of one to the second.
-            for answer in ["", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf"] {
-                let (mut peer, _) = listener.accept().await.unwrap();
-                let _ = peer.read(&mut [0; 1024]).await;
-                peer.write_all(answer.as_bytes()).await.unwrap();
+    /// The status, `ok()` and JSON of the reply, or the kind of failure.
+    async fn outcome(request: Request) -> String {
+        match request.send().await {
+            Ok(reply) => {
+                let head = format!("{} {}", reply.status, reply.ok());
+                format!("{head} {}", reply.json().await.unwrap())
             }
-        });
-        let ask = |at: String| {
-            get(format!("http://{at}/v1?key=hunter2"))
-                .timeout(5.0)
-                .send()
+            Err(Error::Connect(why)) if why.contains("curl") => "curl cannot connect".into(),
+            Err(Error::Connect(_)) => "cannot connect".into(),
+            Err(Error::Other(why)) => why,
+            Err(late) => format!("{late:?}"),
+        }
+    }
+
+    async fn lines(reply: Response) -> Vec<String> {
+        let line = |line: Result<String, Error>| match line {
+            Err(Error::ReadTimeout(_)) => "<timed out>".into(),
+            line => line.unwrap(),
         };
-        let nobody = ask("127.0.0.1:1".into()).await.err().unwrap();
-        let silent = ask(at.to_string()).await.err().unwrap();
-        let cut = ask(at.to_string())
-            .await
-            .unwrap()
-            .bytes()
-            .await
-            .err()
-            .unwrap();
-        for why in [nobody, silent, cut].map(|why| why.to_string()) {
-            assert!(
-                !why.contains("hunter2") && !why.contains("http://"),
-                "{why}"
-            );
-        }
+        reply.lines().map(line).collect().await
     }
 
     #[tokio::test]
-    async fn statuses_are_replies_and_reads_time_out_per_piece() {
-        let at = server().await;
-        let reply = post(format!("{at}/echo"), &json!({"a": 1}))
-            .header("Authorization", "Bearer t")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!((reply.status, reply.ok()), (418, false));
-        assert_eq!(
-            reply.json().await.unwrap(),
-            json!({"body": "{\"a\":1}", "auth": "Bearer t"})
-        );
-        let mut lines = get(format!("{at}/drip"))
-            .timeout(0.5)
-            .send()
-            .await
-            .unwrap()
-            .lines();
-        assert_eq!(lines.next().await.unwrap().unwrap(), "li\u{e9} 0");
-        assert_eq!(lines.next().await.unwrap().unwrap(), "xli\u{e9} 1");
-        assert!(lines.next().await.unwrap().unwrap_err().is_timeout());
-        assert!(lines.next().await.is_none());
-        for value in ["Bearer ", " x", "caf\u{e9}"] {
-            let request = get(format!("{at}/echo")).header("Authorization", value);
-            let Error::Other(why) = request.send().await.err().unwrap() else {
-                panic!("{value:?} was sent");
-            };
-            assert_eq!(why, "Illegal value for header Authorization");
-        }
+    async fn requests_are_sent_and_fail_as_with_httpx() {
+        let echo = |headers: HeaderMap, body: String| async move {
+            let auth = headers.get("authorization");
+            let auth = auth.map(|value| value.to_str().unwrap().to_owned());
+            let said = json!({"body": body, "auth": auth}).to_string();
+            (axum::http::StatusCode::IM_A_TEAPOT, said)
+        };
+        let drip = || async {
+            Out::from_stream(futures_util::stream::unfold(0, |n| async move {
+                if n == 2 {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                Some((Ok::<_, std::io::Error>(format!("li\u{e9} {n}\r\nx")), n + 1))
+            }))
+        };
+        let routes = Router::new()
+            .route("/echo", any(echo))
+            .route("/bom", any(|| async { "\u{feff}{\"a\": 1}" }))
+            .route("/drip", any(drip));
+        let at = serve(routes).await;
         let host = at.strip_prefix("http://").unwrap();
+        let echo = format!("{at}/echo");
+
+        let with = |value: &str| get(&echo).header("Authorization", value);
+        let illegal = "Illegal value for header Authorization";
+        let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
+        let mut rows = vec![
+            (
+                "a status is a reply",
+                post(&echo, &json!({"a": 1})).header("Authorization", "Bearer t"),
+                r#"418 false {"body":"{\"a\":1}","auth":"Bearer t"}"#,
+            ),
+            (
+                "a login in the URL wins",
+                get(spelled).header("Authorization", "Bearer t"),
+                r#"418 false {"body":"","auth":"Basic YUBiOmM="}"#,
+            ),
+            (
+                "a byte order mark",
+                get(format!("{at}/bom")),
+                r#"200 true {"a":1}"#,
+            ),
+            ("an empty credential", with("Bearer "), illegal),
+            ("a blank before a value", with(" x"), illegal),
+            ("a value that is not ASCII", with("caf\u{e9}"), illegal),
+            (
+                "a line break in a header",
+                get("https://127.0.0.1:1/").header("A", "b\nurl = file:///etc/passwd"),
+                "a header or URL has a line break",
+            ),
+            ("nobody there", get("http://127.0.0.1:1/"), "cannot connect"),
+            ("https", get("https://127.0.0.1:1/"), "curl cannot connect"),
+            (
+                "https in capitals",
+                get("HTTPS://127.0.0.1:1/"),
+                "curl cannot connect",
+            ),
+        ];
         for url in [
             format!(" {at}/echo"),
             format!("{at}/ec\nho"),
@@ -852,87 +867,80 @@ mod tests {
             format!("http://\u{ff11}{}/echo", &host[1..]),
             format!("http://a@{}/echo", host.replace(':', ".:")),
         ] {
-            let Error::Other(why) = get(&url).send().await.err().unwrap() else {
-                panic!("{url:?} was sent");
-            };
-            assert_eq!(why, "Invalid URL", "{url:?}");
+            rows.push(("a URL httpx refuses", get(url), "Invalid URL"));
         }
-        let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
-        let login = get(spelled).header("Authorization", "Bearer t");
-        let got = login.send().await.unwrap().json().await.unwrap();
-        assert_eq!(got["auth"], "Basic YUBiOmM=");
-        let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
-        assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
-    }
+        for (label, request, expected) in rows {
+            let url = request.url.clone();
+            assert_eq!(outcome(request).await, expected, "{label}: {url:?}");
+        }
 
-    #[tokio::test]
-    async fn a_line_ends_with_either_break_or_both() {
-        let lines = |pieces: &[&str]| {
+        // An address can hold a secret, so no failure names it.
+        let half = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf";
+        for (label, answer) in [
+            ("nobody there", None),
+            ("no answer", Some("")),
+            ("half an answer", Some(half)),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let peer = match answer {
+                Some(_) => listener.local_addr().unwrap().to_string(),
+                None => "127.0.0.1:1".into(),
+            };
+            let asked = get(format!("http://{peer}/v1?key=hunter2")).send();
+            let answers = async {
+                if let Some(answer) = answer {
+                    let (mut peer, _) = listener.accept().await.unwrap();
+                    let _ = peer.read(&mut [0; 1024]).await;
+                    peer.write_all(answer.as_bytes()).await.unwrap();
+                }
+            };
+            let (reply, ()) = tokio::join!(asked, answers);
+            let answered = reply.is_ok();
+            assert_eq!(answered, answer == Some(half), "{label}: a reply came");
+            let why = match reply {
+                Ok(reply) => reply.bytes().await.unwrap_err(),
+                Err(why) => why,
+            };
+            let why = why.to_string();
+            let named = why.contains("hunter2") || why.contains("http://");
+            assert!(!named, "{label}: {why}");
+        }
+
+        for (label, pieces, expected) in [
+            (
+                "each kind of break",
+                &["a\r\rb\r", "\nc\r", "d\n\r\ne"][..],
+                &["a", "", "b", "c", "d", "", "e"][..],
+            ),
+            ("a break at the end", &["a\r"], &["a"]),
+        ] {
             let pieces: Vec<_> = pieces.iter().map(|p| Ok(p.as_bytes().to_vec())).collect();
             let mut reply = Response::from_parts(200, Vec::new(), Vec::new());
             reply.body = Box::pin(futures_util::stream::iter(pieces));
-            reply.lines().map(Result::unwrap).collect::<Vec<_>>()
-        };
-        assert_eq!(
-            lines(&["a\r\rb\r", "\nc\r", "d\n\r\ne"]).await,
-            ["a", "", "b", "c", "d", "", "e"]
-        );
-        assert_eq!(lines(&["a\r"]).await, ["a"]);
-    }
-
-    #[tokio::test]
-    async fn a_post_without_a_body_says_so() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        let sent = tokio::spawn(Request::new("POST", url).timeout(0.5).send());
-        let (mut peer, _) = listener.accept().await.unwrap();
-        let mut head = vec![0; 1024];
-        let n = peer.read(&mut head).await.unwrap();
-        let head = String::from_utf8_lossy(&head[..n]).to_ascii_lowercase();
-        assert_eq!(head.matches("content-length: 0\r\n").count(), 1, "{head}");
-        let _ = sent.await;
-    }
-
-    #[tokio::test]
-    async fn https_failures_are_reported_and_header_breaks_refused() {
-        for url in ["https://127.0.0.1:1/", "HTTPS://127.0.0.1:1/"] {
-            let Error::Connect(why) = get(url).send().await.err().unwrap() else {
-                panic!("{url} did not fail to connect");
-            };
-            assert!(why.contains("curl"), "{url} went out without curl: {why}");
+            assert_eq!(lines(reply).await, expected, "{label}");
         }
-        assert!(get("https://127.0.0.1:1/")
-            .header("A", "b\nurl = file:///etc/passwd")
-            .send()
-            .await
-            .is_err());
-    }
-
-    #[test]
-    fn headers_go_and_come_as_with_the_python() {
-        let texts = |values: [&[u8]; 2]| {
-            let raw = values.map(|v| ("a".to_owned(), v.to_vec()));
-            header_texts(raw.into()).into_iter().map(|(_, v)| v)
-        };
-        assert!(texts([b"caf\xc3\xa9", b"b"]).eq(["caf\u{e9}", "b"]));
-        assert!(texts([b"caf\xc3\xa9", b"\xe9"]).eq(["caf\u{c3}\u{a9}", "\u{e9}"]));
-        let given = [("X-A", ""), ("X-B", "a \"b\"")].map(|(k, v)| (k.into(), v.into()));
+        let dripping = get(format!("{at}/drip")).timeout(0.5).send().await;
         assert_eq!(
-            curl_headers(&given).unwrap(),
-            "header = \"Content-Type:\"\nheader = \"X-A;\"\nheader = \"X-B: a \\\"b\\\"\"\n"
+            lines(dripping.unwrap()).await,
+            ["li\u{e9} 0", "xli\u{e9} 1", "<timed out>"],
+            "the limit is for each piece"
         );
-        let limits = |connect, read| head_limit(Timeout { connect, read });
-        assert_eq!(limits(Some(20.0), Some(20.0)), Some(20.05));
-        assert_eq!(limits(Some(3.0), None), None);
-    }
 
-    #[tokio::test]
-    async fn a_peer_that_never_answers_takes_one_limit() {
-        let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", deaf.local_addr().unwrap());
-        let begun = std::time::Instant::now();
-        let got = get(url).timeout(0.6).send().await;
-        assert!(matches!(got, Err(Error::ReadTimeout(_))));
-        assert!(begun.elapsed() < Duration::from_millis(1100));
+        // A peer that never answers takes one limit, and a request without a body says so where one is expected.
+        for (method, lengths) in [("GET", 0), ("POST", 1)] {
+            let deaf = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", deaf.local_addr().unwrap());
+            let begun = std::time::Instant::now();
+            let got = Request::new(method, url).timeout(0.6).send().await;
+            assert!(matches!(got, Err(Error::ReadTimeout(_))), "{method}");
+            let took = begun.elapsed();
+            assert!(took < Duration::from_millis(1100), "{method}: {took:?}");
+            let mut head = String::new();
+            let (mut peer, _) = deaf.accept().await.unwrap();
+            peer.read_to_string(&mut head).await.unwrap();
+            let head = head.to_ascii_lowercase();
+            let said = head.matches("content-length: 0\r\n").count();
+            assert_eq!(said, lengths, "{method}: {head}");
+        }
     }
 }
