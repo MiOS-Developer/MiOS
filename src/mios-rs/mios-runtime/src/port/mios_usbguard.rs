@@ -337,6 +337,8 @@ struct Machine<'a> {
     config: &'a toml::Value,
     trusted_tags: BTreeSet<String>,
     approvals: &'a Path,
+    /// The group that may read the approvals.
+    readers: u32,
     log: &'a Path,
     now: i64,
     run: &'a dyn Fn(&[&str], &str) -> io::Result<String>,
@@ -606,11 +608,17 @@ impl Machine<'_> {
             ("payload", Json::Str(payload)),
             ("signature", Json::Str(signature)),
         ]);
-        write_atomic(self.approvals, &envelope.dumps(false, true), 0o640)
+        // The other machines read it as the owner's login, so that login's group must be able to.
+        write_atomic(
+            self.approvals,
+            &envelope.dumps(false, true),
+            0o640,
+            Some(self.readers),
+        )
     }
 }
 
-fn write_atomic(path: &Path, body: &str, mode: u32) -> Outcome<()> {
+fn write_atomic(path: &Path, body: &str, mode: u32, group: Option<u32>) -> Outcome<()> {
     let folder = path.parent().ok_or("the file has no folder")?;
     fs::create_dir_all(folder)?;
     let mut file = tempfile::Builder::new()
@@ -618,6 +626,9 @@ fn write_atomic(path: &Path, body: &str, mode: u32) -> Outcome<()> {
         .suffix(".tmp")
         .tempfile_in(folder)?;
     file.write_all(body.as_bytes())?;
+    if group.is_some() {
+        std::os::unix::fs::fchown(file.as_file(), None, group)?;
+    }
     file.as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
     file.as_file().sync_all()?;
@@ -626,12 +637,7 @@ fn write_atomic(path: &Path, body: &str, mode: u32) -> Outcome<()> {
 }
 
 /// Let only root and the owner account change USBGuard policy; wheel may list and listen.
-fn install_owner_ipc(config: &toml::Value, folder: &Path) -> Outcome<()> {
-    let owner = setting(config, "identity.username").unwrap_or_default();
-    // The name becomes a file name.
-    if !Regex::new(r"\A[a-z_][a-z0-9_-]*\$?\z")?.is_match(owner) {
-        return Err("[identity].username is missing or not a local account name".into());
-    }
+fn install_owner_ipc(config: impl FnOnce() -> Outcome<toml::Value>, folder: &Path) -> Outcome<()> {
     if folder.as_os_str().is_empty() {
         return Err("MIOS_USBGUARD_IPC_DIR is empty".into());
     }
@@ -639,20 +645,38 @@ fn install_owner_ipc(config: &toml::Value, folder: &Path) -> Outcome<()> {
         .recursive(true)
         .mode(0o755)
         .create(folder)?;
+    // USBGuard refuses to start, and then every device is allowed, unless each file here is 0600. Git and the image
+    // deliver the shipped ones as 0644. First, so that it also holds when the owner's name cannot be read.
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    let config = config()?;
+    let owner = setting(&config, "identity.username").unwrap_or_default();
+    // The name becomes a file name.
+    if !Regex::new(r"\A[a-z_][a-z0-9_-]*\$?\z")?.is_match(owner) {
+        return Err("[identity].username is missing or not a local account name".into());
+    }
     for (name, acl) in [
         ("root", OWNER_ACL),
         (owner, OWNER_ACL),
         (":wheel", WHEEL_ACL),
     ] {
-        // USBGuard does not start when others can read these.
-        write_atomic(&folder.join(name), acl, 0o600)?;
+        write_atomic(&folder.join(name), acl, 0o600, None)?;
     }
     Ok(())
 }
 
 fn sync_peers() -> Outcome<()> {
+    let config = root_config()?;
+    let owner = setting(&config, "identity.username")?;
     Machine {
-        config: &root_config()?,
+        config: &config,
+        readers: crate::shared::mios_credentials::account(owner)
+            .ok_or_else(|| format!("the owner's account {owner:?} is absent"))?
+            .gid,
         trusted_tags: load_policy()?,
         approvals: Path::new(APPROVALS),
         log: Path::new(SECURITY_LOG),
@@ -699,7 +723,7 @@ fn main(args: &[String]) -> i32 {
     if ipc || is_set("--sync-peers") {
         let folder = || std::env::var_os("MIOS_USBGUARD_IPC_DIR").unwrap_or(IPC_DIR.into());
         let done = match ipc {
-            true => root_config().and_then(|c| install_owner_ipc(&c, Path::new(&folder()))),
+            true => install_owner_ipc(root_config, Path::new(&folder())),
             false => sync_peers(),
         };
         if let Err(e) = done {
@@ -778,6 +802,15 @@ fn status(rules: &str, options: &str, json: bool) {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// A group other than the writer's own, where the test may give a file away.
+    fn readers() -> u32 {
+        // SAFETY: both calls have no preconditions and cannot fail.
+        match unsafe { (libc::geteuid(), libc::getegid()) } {
+            (0, _) => 12,
+            (_, own) => own,
+        }
+    }
 
     const GENERAL: &str = "allow with-interface match-all { 03:*:* }";
     const DEVICE: &str =
@@ -905,14 +938,20 @@ mod tests {
             ("identity.username = 'owner'", &dir.join("idVendor")),
         ] {
             let config = toml::Value::Table(config.parse().unwrap());
-            assert!(install_owner_ipc(&config, folder).is_err(), "{config}");
-            assert!(!ipc.exists(), "{config}");
+            fs::create_dir_all(&ipc).unwrap();
+            fs::write(ipc.join("root"), "old").unwrap();
+            fs::set_permissions(ipc.join("root"), fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(
+                install_owner_ipc(|| Ok(config.clone()), folder).is_err(),
+                "{config}"
+            );
+            // The shipped files are closed to others even so, and nothing else changes.
+            let mode = fs::metadata(ipc.join("root")).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode, if folder == ipc { 0o600 } else { 0o644 }, "{config}");
+            assert_eq!(names(&ipc), ["root".to_owned()].into(), "{config}");
         }
-        fs::create_dir_all(&ipc).unwrap();
-        fs::write(ipc.join("root"), "old").unwrap();
-        fs::set_permissions(ipc.join("root"), fs::Permissions::from_mode(0o644)).unwrap();
         let config = toml::Value::Table("identity.username = 'own-er$'".parse().unwrap());
-        install_owner_ipc(&config, &ipc).unwrap();
+        install_owner_ipc(|| Ok(config), &ipc).unwrap();
         assert_eq!(
             names(&ipc),
             [":wheel", "own-er$", "root"].map(String::from).into()
@@ -1047,6 +1086,7 @@ mod tests {
                 config: &toml::Value::Table(config.parse().unwrap()),
                 trusted_tags: ["tag:mios-blade".to_owned()].into(),
                 approvals: &self.list(name),
+                readers: readers(),
                 log: &self.dir.path().join("log/events.jsonl"),
                 now: self.now,
                 run: &|argv, input| self.command(name, argv, input),
@@ -1148,7 +1188,8 @@ mod tests {
         fleet.sync("abcab");
         assert_eq!(fleet.has(), [vec![NATIVE.to_owned()], device(), device()]);
         let written = fs::metadata(fleet.list("mios-a")).unwrap();
-        assert_eq!(written.permissions().mode() & 0o7777, 0o640);
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!((written.mode() & 0o7777, written.gid()), (0o640, readers()));
         fleet.remove("mios-b", 2);
         fleet.sync("bc");
         fleet.off = vec!["mios-b"]; // the third one passes the removal on

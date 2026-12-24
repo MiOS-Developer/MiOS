@@ -4150,6 +4150,7 @@ fn dispatch_action(
     } else if router.captured_navigation()
         && !action.starts_with("input:")
         && action != router.policy().controller.guide_double_press_action
+        && action != router.policy().controller.guide_hold_action
     {
         // Captured terminal navigation never executes host-global commands.
     } else if let Some(mode) = action.strip_prefix("input:window ") {

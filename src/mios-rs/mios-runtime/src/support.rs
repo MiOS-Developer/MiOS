@@ -544,6 +544,32 @@ fn curl(
     })
 }
 
+/// Replace a file through a temporary one, but only when its text differs: a refresh that changes nothing is then no
+/// recorded change of a settings file, and nobody reads a half-written one. It keeps its mode. True when it wrote.
+pub fn write_changed(path: &std::path::Path, text: &str) -> std::io::Result<bool> {
+    use std::{fs, io::Write, os::unix::fs::PermissionsExt};
+    if fs::read(path).is_ok_and(|held| held == text.as_bytes()) {
+        return Ok(false);
+    }
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    fs::create_dir_all(folder)?;
+    let mode = fs::metadata(path).map_or(0o644, |held| held.permissions().mode() & 0o7777);
+    let mut file = tempfile::Builder::new()
+        .prefix(".mios-write.")
+        .suffix(".tmp")
+        .tempfile_in(folder)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    fs::File::open(folder)?.sync_all()?;
+    Ok(true)
+}
+
 /// The Python interpreter's own behaviour on a closed pipe: die quietly instead of panicking in println!.
 pub fn quiet_pipe() {
     // Tests share one process: resetting it there would let any test's broken pipe end the whole run.
@@ -557,6 +583,31 @@ pub fn quiet_pipe() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_replaced_whole_and_only_when_its_text_differs() {
+        use std::{fs, os::unix::fs::MetadataExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new/list.json");
+        let mut held = 0;
+        for (text, wrote, mode) in [
+            ("a\n", true, 0o644),
+            ("a\n", false, 0o600),
+            ("b", true, 0o600),
+        ] {
+            assert_eq!(write_changed(&path, text).unwrap(), wrote, "{text:?}");
+            let meta = fs::metadata(&path).unwrap();
+            assert_eq!(
+                (meta.ino() != held, meta.mode() & 0o777),
+                (wrote, if held == 0 { 0o644 } else { mode })
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            held = meta.ino();
+            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+                .unwrap();
+        }
+        assert_eq!(fs::read_dir(dir.path().join("new")).unwrap().count(), 1);
+    }
 
     #[test]
     fn json_floats_and_no_proxy_match_python() {

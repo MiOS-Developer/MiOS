@@ -489,15 +489,18 @@ class AppList(unittest.TestCase):
         apps = [{"id": i, "name": n, "noDisplay": i == "hidden"} for i, n in (
             ("app.zen_browser.zen", "Zen Browser"), ("mios-zen", "Zen Browser"), ("hidden", "Hidden"),
             ("org.gnome.Nautilus", "Files"), ("org.gnome.Nautilus.Devel", "Files"), ("org.one", "Notes"), ("org.two", "Notes"))]
-        script = f"""const DockLamp = {{isPinned: (e, pinned) => pinned.includes(e.id)}};
+        script = f"""const DockLamp = {{isPinned: (e, pinned) => pinned.includes(e.id), canonAppId: e => e.id,
+                desktopVisible: () => true}};
             {choices}
             console.log(JSON.stringify(choices({json.dumps(apps)}, ["app.zen_browser.zen", "org.gnome.Nautilus.Devel"]).map(e => e.id)))"""
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["mios-zen", "org.gnome.Nautilus.Devel", "org.one", "org.two"])
-        for view in ("Search.qml", "Sidebar.qml"):
+        # the drawer reads the same choices through DockLamp, which adds the mesh services
+        self.assertIn("AppLaunch.choices(entries, pinned)", (shell / "DockLamp.qml").read_text(encoding="utf-8"))
+        for view, reader in (("Search.qml", "AppLaunch.choices"), ("Sidebar.qml", "DockLamp.catalogApplications")):
             text = (shell / view).read_text(encoding="utf-8")
-            self.assertIn("AppLaunch.choices(QS.DesktopEntries.applications.values", text)
+            self.assertIn(reader + "(QS.DesktopEntries.applications.values", text)
             self.assertNotIn("applications.values.filter", text)
 
 
