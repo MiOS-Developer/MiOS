@@ -32,6 +32,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
@@ -546,10 +547,10 @@ class TestForgeFirstbootContract(unittest.TestCase):
         values={"services.forge.admin_user":"fixture","ports.forge_http":"8317","network.loopback":"127.0.0.1","services.forge.initial_repo":"mios","units.forge":"mios-forge.service","units.forge_runner":"mios-forgejo-runner.service","services.forge.home":"/data/git","services.forge.app_ini":"/data/forgejo/conf/app.ini","services.forge.runner_instance_url":""}
         cred=self.bin/"credential"
         cred.write_text("#!/usr/bin/python3\nimport json,os,sys\nv="+repr(values)+"\nif sys.argv[1]=='get': print(v[sys.argv[2]])\nelse: sys.exit(int(os.environ.get('FIXTURE_CRED_FAIL','0')))\n");cred.chmod(0o755)
-        for name,body in {"logger":"exit 0", "systemctl":'printf "%s\\n" "$*" >> "$FIXTURE_CALLS"',"podman":'printf "%s\\n" "$FIXTURE_TOKEN"'}.items():
+        for name,body in {"logger":"exit 0", "systemctl":'printf "%s\\n" "$*" >> "$FIXTURE_CALLS"',"podman":'printf "%s\\n" "$FIXTURE_TOKEN"',"shared-data":'[[ "$*" == "admit-forge forge" && -z "${FIXTURE_REFUSED:-}" ]]'}.items():
             p=self.bin/name;p.write_text("#!/bin/bash\n"+body+"\n");p.chmod(0o755)
         self.script=_read(os.path.join(_HERE,"forge-firstboot.sh")).replace("/usr/libexec/mios/mios-credential",str(cred)).replace("/var/lib/mios/forge/.firstboot-done",str(self.sentinel)).replace("/etc/mios/forge",str(self.base/"forge")).replace("-g mios-forge","-g root")
-        self.env=_clean_env(PATH=str(self.bin)+":/usr/bin:/bin",FIXTURE_CALLS=str(self.calls),FIXTURE_TOKEN=self.token)
+        self.env=_clean_env(PATH=str(self.bin)+":/usr/bin:/bin",FIXTURE_CALLS=str(self.calls),FIXTURE_TOKEN=self.token,MIOS_SHARED_DATA_BIN=str(self.bin/"shared-data"))
     def tearDown(self):self.temp.cleanup()
     def run_script(self):return subprocess.run(["bash","-c",self.script],capture_output=True,text=True,timeout=15,env=self.env)
     def test_verified_bootstrap_private_runner_and_nonblocking_activation(self):
@@ -559,9 +560,11 @@ class TestForgeFirstbootContract(unittest.TestCase):
         self.assertEqual(self.calls.read_text().splitlines(),["start --no-block mios-forgejo-runner.service","start --no-block mios-git-root-init.service"])
         previous=self.runner.read_bytes();self.sentinel.unlink();self.env["FIXTURE_TOKEN"]="invalid"
         self.assertEqual(self.run_script().returncode,0);self.assertEqual(self.runner.read_bytes(),previous)
-    def test_failed_credentials_never_register_or_mark_complete(self):
-        self.env["FIXTURE_CRED_FAIL"]="1";result=self.run_script()
-        self.assertNotEqual(result.returncode,0);self.assertFalse(self.sentinel.exists());self.assertFalse(self.runner.exists());self.assertFalse(self.calls.exists())
+    def test_failed_credentials_or_admission_never_register_or_mark_complete(self):
+        for fault,said in (("FIXTURE_CRED_FAIL","operator/repository could not be verified"),("FIXTURE_REFUSED","failed admission")):
+            with self.subTest(fault=fault),mock.patch.dict(self.env,{fault:"1"}):
+                result=self.run_script();self.assertNotEqual(result.returncode,0);self.assertIn(said,result.stderr)
+                self.assertFalse(self.sentinel.exists());self.assertFalse(self.runner.exists());self.assertFalse(self.calls.exists())
     def test_existing_link_conflict_or_duplicate_runner_values_fail_closed(self):
         self.runner.parent.mkdir();outside=self.base/"outside";outside.write_text("preserve")
         self.runner.symlink_to(outside);self.assertNotEqual(self.run_script().returncode,0);self.assertEqual(outside.read_text(),"preserve")
@@ -574,7 +577,8 @@ class TestForgeBuildProvenance(unittest.TestCase):
         text=_read(os.path.join(_HERE,"57-mios-sys-build.sh"))
         body=text.split("# Resolve latest stable once;",1)[1].split("# Update bound-images SBOM",1)[0]
         # Stop at the end of the scoped build call, before unrelated image inspection.
-        body=body.split('SBOM_DIR=',1)[0]
+        body,found,_=body.partition("# Reject a successful build")
+        self.assertTrue(found,"57-mios-sys-build.sh no longer checks the built image where this test stops")
         body=body.split("\n",1)[1]
         body=body.replace("/usr/bin/mios-bake-plan","fixture_latest").replace("sha256sum /usr/share/mios/forge/password-stdin.patch","sha256sum "+os.path.join(_ROOT,"usr/share/mios/forge/password-stdin.patch"))
         pre=r"""set -euo pipefail

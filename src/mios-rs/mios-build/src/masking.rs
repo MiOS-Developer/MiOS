@@ -88,7 +88,7 @@ mod tests {
         let mut m = Masker::new();
         assert_eq!(m.filter(&data), data);
         m.add("super-secret-token-12345");
-        assert_eq!(m.filter(&data).len() >= data.len() - 64, true);
+        assert!(m.filter(&data).len() >= data.len() - 64);
     }
 
     // test_secret_masking

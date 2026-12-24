@@ -6454,7 +6454,7 @@ except (OSError, subprocess.CalledProcessError):
         ds[:] = [x for x in ds if x not in (".git", "target", ".devloop")]
         names += [os.path.relpath(os.path.join(d, f), root) for f in fs]
 bad = sorted(n for n in names if n and os.path.exists(os.path.join(root, n))
-             and any(fnmatch.fnmatch(os.path.basename(n), g) for g in globs))
+             and any(fnmatch.fnmatchcase(os.path.basename(n), g) for g in globs))
 for n in bad:
     print("pending snapshot artifact: %s -- accept or discard it with `just %s`" % (n, recipe))
 sys.exit(1 if bad else 0)

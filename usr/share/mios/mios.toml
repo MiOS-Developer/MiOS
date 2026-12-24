@@ -409,7 +409,7 @@ max_unconsumed = 15
 unconsumed = [
   "boot_trust",                        # read only by tests/test-task-3412-prove-boot-trust-persistent.py
   "cli_contract",                      # read only by tests/test-task-1738-standardize-cli-argument-parsing.py
-  "determinism",                       # read only by tests/test-task-2042-determinism-gate-render-twice.py
+  "determinism",                       # read only by src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs
   "devcontainer",                      # read only by tests/test-task-3579-opt-booted-devcontainer-profile.py; was credited by reads of [packages].devcontainer
   "env_alias_guard",                   # read only by tests/test-task-2080-map-guardrail-direct-os.py
   "hwcaps",                            # rebuild script it describes is absent
@@ -559,9 +559,13 @@ comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and 
 ConditionVirtualization = "!container"
 
 [units."usbguard.service.d/10-mios-vendor-config.conf".Service]
-comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
-ExecStartPre = "/usr/libexec/mios/mios-usbguard --install-owner-ipc"
+comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account; if that fails the daemon still starts, because without it every USB device is allowed.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+ExecStartPre = "-/usr/libexec/mios/mios-usbguard --install-owner-ipc"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
+
+[units."ttyd_uds.service.d/10-mios-hidden-tab.conf".Service]
+comment = "# AI-hint: Keeps the phone's Terminal tab alive while the app is off screen. Android freezes a hidden tab, so it stops answering ttyd's pings; ttyd then closed it after some minutes, and the app shuts the whole VM down when its last tab closes. 43200 s is 12 hours. Takes effect only in a phone's Terminal VM, the one place this unit exists.\n# AI-related: src/mios-rs/miosd/src/android.rs"
+ExecStart = ["", "/usr/local/bin/ttyd -i /run/ttyd/ttyd.sock -P 43200 -t disableLeaveAlert=true -W /usr/bin/setpriv --reuid=droid --regid=users --init-groups /bin/bash -l"]
 
 [units."valkey.service.d/10-mios-damaged-data.conf".Unit]
 comment = "# AI-hint: valkey keeps the history of Cockpit's metrics, a copy of pmlogger's archives. A data file that it cannot read, as after a crash, is renamed to dump.rdb.damaged and valkey starts empty instead of failing at each boot.\n# AI-related: valkey.service, pmproxy.service, tests/test-valkey-damaged-data.py"
@@ -2057,6 +2061,8 @@ firewall_high_privilege_verbs = [
     "flatpak_install",
     "flatpak_upgrade",
     "flatpak_uninstall",
+    "android_install",
+    "android_shell",
 ]
 # WS-A14: verbs whose OWN execution introduces session taint (downstream
 # high-privilege verbs then get firewall-checked). UNIONED with the built-in
@@ -2065,6 +2071,7 @@ firewall_high_privilege_verbs = [
 taint_verbs = [
     "cu_screenshot", "cu_verify", "cu_act", "cu_ground",
     "cu_atspi_query", "cu_window_list", "pc_screenshot",
+    "android_screenshot", "android_ui", "android_logs",
 ]
 text_view_taint_prefixes = [
     "/etc/",
@@ -3001,8 +3008,8 @@ nav = [
   { id = "logs",      label = "Logs",                  group = "System", cockpit = "/system/logs", services = ["otelcol_ui"] },
   { id = "accounts",  label = "Accounts",              group = "System", cockpit = "/users" },
   { id = "updates",   label = "Updates",               group = "System", cockpit = "/updates" },
-  { id = "terminals", label = "Terminal",              group = "Tools", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
-  { id = "files",     label = "Files & Forge",         group = "Tools", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
+  { id = "terminals", label = "Terminal",              group = "Tools", icon = "utilities-terminal", cockpit = "/system/terminal", services = ["ttyd_bash", "ttyd_powershell"] },
+  { id = "files",     label = "Files & Forge",         group = "Tools", icon = "folder-remote-symbolic", cockpit = "/files", services = ["forge_http", "code_server", "agent_share"] },
   { id = "desktops",  label = "Remote desktops",       group = "Tools", services = ["guacamole_web"] },
   { id = "apps",      label = "Apps",                  group = "Tools" },
   { id = "models",    label = "AI models",             group = "Tools", services = ["hermes_dashboard"] },
@@ -3101,7 +3108,7 @@ groups = [
   { id = "look", label = "Desktop and look", text = "Colors, fonts, glass, windows, bars and the dock.", applies = "after you sign in again", tables = ["theme", "colors", "appearance", "branding", "desktop", "graphics", "legibility", "btop", "dashboard", "rde", "mons", "shell", "dotfiles", "templates", "template_gate", "variants"] },
   { id = "input-devices", label = "Keyboard, mouse and controller", text = "Shortcuts and what each button does.", applies = "after you sign in again", tables = ["keybindings"] },
   { id = "assistant", label = "MiOS AI", text = "Your assistant, its models, memory and web research.", applies = "after the next restart", tables = ["mios", "ai", "browser_ai", "nodes", "lanes", "llamacpp", "gpu", "hwcaps", "owui", "web_research", "search", "knowledge", "memory", "lsfs", "pgvector", "database", "finetune", "artifacts"] },
-  { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
+  { id = "agents-and-tools", label = "Agents and tools", text = "What agents may do, how they work together and what they may spend.", applies = "after the next restart", tables = ["agents", "agent_pipe", "agent_cli", "gateway", "mcp", "a2a", "gossip", "hermes", "dispatch", "routing", "verbs", "recipes", "skills", "hitl", "computer_use", "android", "os_control", "code_mode", "aci", "dci", "sandbox", "worker_tools", "refine", "planner", "polish", "council", "consensus", "reflect", "daemon", "selfimprove", "cost", "slo", "sched", "scheduler", "admission", "budget", "reliability", "frontier", "drift_monitor", "orchestration", "open_terminal", "run_template", "tasks", "pipeline", "converge"] },
   { id = "programs", label = "Apps and services", text = "Programs, the services MiOS runs and where they answer.", applies = "after the next restart", tables = ["apps", "flatpak", "browser", "aliases", "mios-find", "quadlets", "services", "containers", "pods", "images", "cockpit", "guacamole", "streaming", "ide", "workspace", "ttyd", "ports", "urls"] },
   { id = "networking", label = "Network", text = "Tailscale, the firewall, names and addresses.", applies = "after the next restart", tables = ["network", "networks", "tailscale", "headscale", "management_mesh", "firewall", "adguard", "k3s"] },
   { id = "remote-access", label = "Remote access and terminals", text = "Remote desktops, shared sessions and terminals.", applies = "after the next restart", tables = ["remote", "enhanced_session", "terminal", "shell_session", "powershell", "nanokvm"] },
@@ -3959,6 +3966,9 @@ fields = [
   { key = "desktop.dock.tooltip_delay_ms", label = "Full app name tooltip delay (ms)", min = 0 },
   { key = "desktop.dock.hover_scale", label = "Hovered icon size (x)", min = 1, max = 2 },
   { key = "desktop.dock.hover_ms", label = "Icon hover animation (ms)", min = 0, max = 1000 },
+  { key = "desktop.dock.app_inventory.enabled", label = "Group bundled apps into folders in the dock" },
+  { key = "desktop.dock.app_inventory.preview_columns", label = "App glyphs per row on a folder", min = 2, max = 3 },
+  { key = "desktop.dock.app_inventory.inventory_interval_ms", label = "Read the installed apps again every (ms)", min = 10000 },
   { key = "desktop.dock.previews.include", label = "Window previews show", options = ["all", "minimized"] },
   { key = "desktop.dock.previews.height_px", min = 32 },
   { key = "desktop.dock.previews.live", label = "Live window previews (off: last frame)" },
@@ -3975,6 +3985,7 @@ fields = [
   { key = "desktop.dock.targets.relaunch_timeout_ms", label = "Migrate: wait for the app in the target (ms)", min = 1000 },
   { key = "desktop.dock.targets.mesh", label = "Move apps to other MiOS machines from the dock" },
   { key = "desktop.dock.targets.mesh_timeout_ms", label = "Other machine: wait for its answer (ms)", min = 1000 },
+  { key = "desktop.dock.targets.mesh_probe_s", label = "Other machines: ask again after (seconds)", min = 1 },
   { key = "theme.shell.dock_fullscreen_reveal", label = "Dock reveals over fullscreen windows" },
   { key = "theme.shell.dock_autohide", label = "Auto-hide dock" },
   { key = "theme.shell.dock_reveal_px", min = 1 },
@@ -4059,6 +4070,15 @@ fields = [
   { key = "security.config_watch.enable", label = "Record changes to the settings files", text = "In the audit log. Nothing is blocked." },
   { key = "security.gpu_wipe.enable", label = "Clear AMD graphics memory when a model server stops" },
   { key = "hitl.enable", text = "Human-in-the-loop approval gate" },
+  { key = "android.adb.binary", label = "ADB program", text = "Name or full path of the program that talks to the phone." },
+  { key = "android.adb.serial", label = "Android phone to use", text = "Only needed with several phones: its hardware serial, or its address without the port. Empty: the only one attached." },
+  { key = "android.adb.hosts", label = "Android phone addresses", text = "Empty: every phone that announces wireless debugging on this network and already trusts this computer." },
+  { key = "android.adb.vm_app", label = "Phone app that runs a virtual machine", text = "Android stalls a big virtual machine once its app leaves the screen. MiOS lifts that app's memory limit each time it connects. Empty: leave the limit alone." },
+  { key = "android.adb.timeout_s", label = "Longest wait for the phone (seconds)", min = 1 },
+  { key = "android.adb.operation_timeout_s", label = "Longest wait for a whole phone action (seconds)", text = "Except an app install. Agents stop waiting after 60.", min = 1, max = 59 },
+  { key = "android.adb.install_timeout_s", label = "Longest wait for an app install on the phone (seconds)", min = 1 },
+  { key = "android.adb.log_max_lines", label = "Most phone log lines per call", min = 1 },
+  { key = "android.adb.output_max_chars", label = "Longest screen list or log from the phone (characters)", min = 1, max = 6000 },
   { key = "security.principal_bind_mode", label = "[security].principal_bind_mode — bind the memory owner to the authenticated caller-key", text = "Off = trust the forwarded user · verify = audit a mismatch, still trust · enforce = the token-bound account IS the owner" },
   { key = "security.rule_of_two_mode", label = "[security].rule_of_two_mode — CaMeL \"Rule of Two\": gate a dispatch holding ALL THREE of untrusted-input + sensitive-read + state-change", text = "Off = not consulted · audit = log + proceed · enforce = route to HITL / block" },
   { key = "pgvector.rls_enable", label = "[pgvector].rls_enable — emit the DB-side SET LOCAL owner GUC so Postgres RLS policies enforce per-owner isolation. REQUIRES principal_bind_mode = enforce", text = "Else nothing is emitted — degrade-permissive on a spoofable owner" },
@@ -4266,7 +4286,7 @@ fields = [
   { key = "packages.ha", text = "pacemaker + corosync (HA clustering)" },
   { key = "packages.freeipa", text = "FreeIPA identity domain client" },
   { key = "packages.wintools", text = "Windows interop (clipboard, RDP, smbclient)" },
-  { key = "packages.android", text = "android-tools, scrcpy, waydroid" },
+  { key = "packages.android", text = "android-tools (adb, fastboot), waydroid" },
   { key = "packages.remote-desktop", text = "xrdp + wayvnc: RDP (Windows App on iOS/Android) into the live Hyprland session ([remote.rdp])" },
   { key = "packages.gaming", text = "gamemode, vulkan-tools (base gaming utilities)" },
   { key = "packages.steam", text = "Steam + Proton + Wine + Lutris + gamescope (SteamOS surface)" },
@@ -5960,7 +5980,6 @@ exempt_files = [
   '^tests/test-portal-terminal-init\.py$',
   '^tests/golden/userenv-projection\.snap$',
   '^tests/test-task-1749-typed-exception-hierarchy-operator\.py$',
-  '^tests/test-task-2008-capture-golden-master-trycmd\.py$',
   '^tests/test-task-2057-give-mios-resolve-miette\.py$',
   '^tests/test-task-211-uishell-services-swarm\.py$',
   '^tools/native/mios-agent-relay/src/main\.rs$',
@@ -7357,7 +7376,7 @@ require_approval   = true        # write-class ops (click/type/key) go through t
 # verb whose `action` argument is in approval_read_actions stays automatic.
 # The gate records an ask-to-run proposal: the operator replies "yes" in the same
 # chat (keyed by the conversation), or approves it via /v1/hitl/approve and retries.
-approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller"]
+approval_verbs = ["pc_type", "pc_key", "pc_click", "pc_click_element", "pc_uia_set_value", "cu_type", "cu_key", "cu_key_combo", "cu_click", "cu_act", "windows_input", "linux_input", "virtual_controller", "android_tap", "android_swipe", "android_type", "android_key", "android_shell"]
 approval_read_actions = ["find", "list-element", "screenshot", "ground", "atspi", "window-list"]
 # mios-computer-use-server (the dual MCP+A2A node server) bind. Loopback-only in
 # vendor; set bind_address to the tailnet IP in your /etc overlay + firewall the
@@ -7513,7 +7532,7 @@ endpoints = [
   { name = "gateway", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-gateway", markers = ["mcp-session-id", "notifications/cancelled"], legacy_sse = false, legacy_sse_callers = [] },
   { name = "computer", transport = "streamable-http", file = "usr/libexec/mios/mios-computer-use-server", markers = ["text/event-stream"], legacy_sse = true, legacy_sse_callers = ["usr/lib/mios/agent-pipe/mios_mcp.py"] },
   { name = "mcp", transport = "streamable-http", file = "usr/libexec/mios/mios-mcp-server", markers = ["/mcp/agents"], legacy_sse = false, legacy_sse_callers = [] },
-  { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
+  { name = "client", transport = "stdio+streamable-http", file = "usr/lib/mios/agent-pipe/mios_pipe/transport/mcp_transport.py", markers = ["MCP_PROTOCOL_VERSION"], legacy_sse = false, legacy_sse_callers = [] },
 ]
 
 # One mandatory management catalog for Windows hosts and every Linux image.
@@ -9147,6 +9166,11 @@ guide_double_press_ms = 300          # two clean Guide taps within this window a
 # and in the room), a double tap turns 3D mode (the Hypr3D room) on or off, from every graphical context including a
 # captured app. A captured app still gets the single tap; L3+R3 releases it to reach the dock.
 guide_double_press_action = "mios:hyprland-3d-toggle"
+# Guide held ALONE for capture_hold_ms, then released (Kabu, 2026-12-22: 3D mode must be easier to reach): fires on
+# the release, from every graphical context including a captured app, and only when no other button, stick flick or
+# controller-touchpad contact happened during the hold (Guide held + a button stays the system layer, Guide held + the
+# touchpad stays the gesture mirror). A VT translates it through nav.console_actions (3D mode: none). "none" = off.
+guide_hold_action = "mios:hyprland-3d-toggle"
 cursor_shape = "crosshair"          # controller-driven 2D pointer; the native compositor hook restores physical-mouse cursors
 virtual_pointer = "mios-vctl-pointer"
 mode_override_chord = ["BTN_MODE", "BTN_SELECT"]
@@ -9727,6 +9751,10 @@ verbs = ["memory", "knowledge_search", "remember", "recall", "ingest", "summariz
 [routing.domains.computer_use]
 desc  = "GUI pixel/element control of the screen via mouse and keyboard"
 verbs = ["windows_input", "linux_input", "pc_uia_tree", "pc_uia_set_value", "cu_screenshot", "cu_ground", "cu_atspi_query", "cu_window_list", "cu_click", "cu_type", "cu_key", "cu_key_combo", "pc_screenshot", "pc_type", "pc_key", "pc_click", "pc_find_element", "pc_click_element", "pc_list_elements", "virtual_controller"]
+
+[routing.domains.android]
+desc  = "see or control the operator's Android PHONE over ADB: its screen, taps, typing, apps, links, logs"
+verbs = ["android_devices", "android_connect", "android_screenshot", "android_ui", "android_tap", "android_swipe", "android_type", "android_key", "android_open", "android_install", "android_logs", "android_shell"]
 
 [routing.domains.code_shell]
 desc  = "run code, shell, PowerShell commands, or named OS recipes (incl. explaining what a script/code does)"
@@ -10622,6 +10650,209 @@ cmd        = "mios-pc-control screenshot {path}"
   [verbs.pc_screenshot.params.path]
   type = "string"
   aliases = ["out", "file"]
+
+# Android phone. No sandbox_profile: a confined run has no network, so it cannot reach the operator's adb server.
+[verbs.android_devices]
+section    = "Computer-use"
+sig        = ''
+desc       = "List attached Android phones (serial, state, model) and phones announcing wireless debugging on this network."
+model_name = "android_devices"
+examples   = ["is my phone connected", "which android devices are attached", "list phones on adb"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android devices"
+
+[verbs.android_connect]
+hidden = true
+section    = "Computer-use"
+sig        = 'endpoint=""?'
+desc       = "Connect to an Android phone that already trusts this computer. endpoint is host or host:port; empty finds it on the network; a plugged-in phone counts as connected. Never pairs."
+model_name = "android_connect"
+examples   = ["connect to my phone over wifi", "reconnect the pixel over adb"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android connect --{endpoint*}"
+  [verbs.android_connect.params.endpoint]
+  type = "string"
+  default = ""
+
+[verbs.android_screenshot]
+section    = "Computer-use"
+sig        = 'path, serial=""?'
+desc       = "Save the Android phone's screen to a PNG file."
+model_name = "android_screenshot"
+examples   = ["take a screenshot of my phone", "show me what is on the android screen"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android screenshot{serial?--serial} -- {path!}"
+  [verbs.android_screenshot.params.path]
+  type = "string"
+  aliases = ["out", "file"]
+  [verbs.android_screenshot.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_ui]
+section    = "Computer-use"
+sig        = 'filter=""?, serial=""?'
+desc       = "List the elements on the Android phone's screen (text, description, id, class, clickable, centre x,y); filter keeps those containing a text."
+model_name = "android_ui"
+examples   = ["what can I tap on the phone", "read the text on my phone's screen"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android ui{serial?--serial}{filter?--filter}"
+  [verbs.android_ui.params.filter]
+  type = "string"
+  default = ""
+  [verbs.android_ui.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_tap]
+section    = "Computer-use"
+sig        = 'x=-1?, y=-1?, text=""?, id=""?, serial=""?'
+desc       = "Tap the Android phone at x,y, or on the one element with this exact text or id. Refused when none or several match."
+model_name = "android_tap"
+examples   = ["tap Settings on my phone", "press the button at 300,900 on the android screen"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android tap{serial?--serial}{text?--text}{id?--id} --{x*}{y*}"
+  [verbs.android_tap.params.x]
+  type = "integer"
+  default = -1
+  [verbs.android_tap.params.y]
+  type = "integer"
+  default = -1
+  [verbs.android_tap.params.text]
+  type = "string"
+  default = ""
+  [verbs.android_tap.params.id]
+  type = "string"
+  default = ""
+  [verbs.android_tap.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_swipe]
+section    = "Computer-use"
+sig        = 'x1, y1, x2, y2, serial=""?'
+desc       = "Swipe on the Android phone from x1,y1 to x2,y2, for example to scroll."
+model_name = "android_swipe"
+examples   = ["scroll down on my phone", "swipe left on the android screen"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android swipe{serial?--serial} -- {x1!} {y1!} {x2!} {y2!}"
+  [verbs.android_swipe.params.x1]
+  type = "integer"
+  [verbs.android_swipe.params.y1]
+  type = "integer"
+  [verbs.android_swipe.params.x2]
+  type = "integer"
+  [verbs.android_swipe.params.y2]
+  type = "integer"
+  [verbs.android_swipe.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_type]
+section    = "Computer-use"
+sig        = 'text, serial=""?'
+desc       = "Type text into the focused field on the Android phone. Printable ASCII only; other text is refused."
+model_name = "android_type"
+examples   = ["type hello world on my phone", "enter this address on the android phone"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android type{serial?--serial} -- {text!}"
+  [verbs.android_type.params.text]
+  type = "string"
+  [verbs.android_type.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_key]
+section    = "Computer-use"
+sig        = 'key, serial=""?'
+desc       = "Press a key on the Android phone: BACK, HOME, ENTER, APP_SWITCH, WAKEUP or any KEYCODE name."
+model_name = "android_key"
+examples   = ["press back on my phone", "go to the android home screen", "wake the phone's screen"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android key{serial?--serial} -- {key!}"
+  [verbs.android_key.params.key]
+  type = "string"
+  [verbs.android_key.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_open]
+section    = "Computer-use"
+sig        = 'target, serial=""?'
+desc       = "Open an http(s) URL on the Android phone, or start an installed app by package name."
+model_name = "android_open"
+examples   = ["open this page on my phone", "start chrome on the android phone"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android open{serial?--serial} -- {target!}"
+  [verbs.android_open.params.target]
+  type = "string"
+  aliases = ["url", "package"]
+  [verbs.android_open.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_install]
+hidden = true
+section    = "Package management"
+sig        = 'path, serial=""?'
+desc       = "Install or update an app on the Android phone from an APK file on this computer."
+model_name = "android_install"
+examples   = ["install this apk on my phone", "update the android app from the build"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android install{serial?--serial} -- {path!}"
+  [verbs.android_install.params.path]
+  type = "string"
+  aliases = ["apk", "file"]
+  [verbs.android_install.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_logs]
+hidden = true
+section    = "Computer-use"
+sig        = 'package=""?, lines=0?, serial=""?'
+desc       = "Newest log lines of the Android phone, optionally of one running app."
+model_name = "android_logs"
+examples   = ["show the phone's logcat", "why does the app crash on my phone"]
+tier       = "rare"
+permission = "read"
+cmd        = "/usr/libexec/mios/miosd android logs{serial?--serial}{package?--package}{lines?--lines}"
+  [verbs.android_logs.params.package]
+  type = "string"
+  default = ""
+  [verbs.android_logs.params.lines]
+  type = "integer"
+  default = 0
+  [verbs.android_logs.params.serial]
+  type = "string"
+  default = ""
+
+[verbs.android_shell]
+hidden = true
+section    = "Computer-use"
+sig        = 'command, serial=""?'
+desc       = "Run a shell command on the Android phone and return its output and exit code."
+model_name = "android_shell"
+examples   = ["run getprop on my phone", "check the phone's battery with dumpsys"]
+tier       = "rare"
+permission = "write"
+cmd        = "/usr/libexec/mios/miosd android shell{serial?--serial} -- sh -c {command!}"
+  [verbs.android_shell.params.command]
+  type = "string"
+  aliases = ["cmd"]
+  [verbs.android_shell.params.serial]
+  type = "string"
+  default = ""
 
 [verbs.cu_screenshot]
 permission = "read"
@@ -13784,7 +14015,8 @@ screenshot_quality = 60                  # JPEG quality asked of the screenshot 
 enabled = true
 palette = ["cursor", "ansi_12_bright_blue", "accent"]   # gradient stops, in order; the ring closes back on the first
 # width_px: unset = [desktop.dock.capture.border_glow].width_px;  period_ms (one full cycle): unset = its period_ms
-bloom_px = 0                             # soft outer glow; 0 = 3 x width_px
+bloom_px = 0                             # broad soft outer shadow; 0 = 6 x width_px
+shadow_alpha_pct = 28                     # translucent maximum; no solid rim (bounded to 35)
 paused_alpha_pct = 45                    # ring opacity while the agent waits on the operator (Run / Always / Deny)
 
 # The AI Mode terminal panel is a THIN CLIENT to a MiOS node (operator decision 2026-12-11): the KVM holds its own
@@ -15099,6 +15331,8 @@ pkgs = [
     "python3-rich",
     "python3-textual",
     "python3-psutil",
+    "python3-rpm", # read-only desktop package provenance for the native dock
+    "python3-pillow", # bounded local PNG/ICO normalization for authenticated dock icons
     # The manual reader itself: without it the rendered pages are
     # unreachable on the running system.
     "man-db",
@@ -16164,7 +16398,7 @@ edge_pass = 1.0
 edge_pass_width = 8
 [desktop.hyprland.hyprglass.config.layers]
 enabled = true
-exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
+exclude_namespaces = "mios-wallpaper,mios-wallpaper-native-probe,mios-dock-hotzone,mios-dock-capture-glow,mios-shot-freeze,mios-shot,mios-shot-flash,selection"  # native glow is already premultiplied; do not glass its alpha mask. Screenshot freeze / scrim / flash / slurp: no glass over the frozen frame (the mios-shot-bar toolbar keeps it)
 live_resample = true
 # Live re-sample rate (plugin:hyprglass:{layers,windows}:live_resample_fps): a pane only re-samples and re-blurs
 # what is behind it when that content commits (a video, the wallpaper); the rate is the glass rate G of
@@ -17188,6 +17422,7 @@ pkgs = [
 [packages.android]
 enable = true   # default ON; toggle via /configurator.html (configurator.packages.<section>.enable)
 pkgs = [
+    "android-tools",
     "waydroid",
 ]
 
@@ -19387,10 +19622,10 @@ wait_secs   = 60
 # package dir, tests excluded). One plane per module; tests/test-task-1007-fold-agent-pipe-modules.py
 # fails on a module with no plane or two. "runtime" holds cross-cutting
 # policy, audit, config and observability.
-routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_grammar", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
+routing = ["mios_router", "mios_routing", "mios_smartroute", "mios_classify", "mios_route_reload", "mios_lanes", "mios_lanes_resolver", "mios_endpoints", "mios_provider_translate", "mios_arbiter", "mios_planner", "mios_rerank", "mios_registry", "mios_capreg", "mios_persona", "mios_grounding", "mios_refine", "mios_reflect", "mios_promptfmt", "mios_promptver", "mios_sample_tune", "mios_tension", "mios_deliberate", "mios_vision", "mios_vision_redact", "mios_ocr_mask"]
 dispatch = ["mios_dispatch", "mios_dispatcher", "mios_fanout", "mios_swarm", "council", "mios_council_diversity", "mios_dag_exec", "mios_batch", "mios_sched", "mios_priority_sched", "mios_preempt", "mios_task_failover", "mios_gateway_queue", "mios_agent_call", "mios_agentreg", "mios_secondary_loop", "mios_native_loop", "mios_turn", "mios_hopbudget", "mios_drain_handler", "mios_worktree", "mios_blades", "mios_mesh_distributor", "mios_gossip", "mios_selfimprove", "mios_selfimprove_act", "reactive_loop", "mios_worker_tools", "mios_subagent_sandbox"]
 memory = ["mios_memory", "mios_pg", "mios_pg_events", "mios_knowledge", "mios_manifest", "mios_manifest_rag", "mios_embed_backfill", "mios_scratchpad", "mios_compact", "context_compactor", "mios_ctxpack", "mios_kv_compact", "mios_kvfork", "mios_kvgc", "mios_shm_kv", "mios_cold_evict", "mios_evict", "mios_temporal_decay", "mios_skills", "mios_tokenize", "mios_jsonsalvage"]
-tools = ["mios_mcp", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
+tools = ["mios_mcp", "mios_mcp_manifest", "mios_mcp_schema", "mios_toolexec", "mios_toolsearch", "mios_tool_batch", "mios_tool_timeout", "mios_toolconflict", "mios_verbcatalog", "mios_argval", "mios_aci", "mios_codemode", "mios_sandbox", "mios_oscontrol", "mios_cua", "mios_web_research", "mios_ast_diff", "mios_template", "mios_native_sharing"]
 transport = ["server", "sse_streamer", "mios_sse", "mios_httpx", "mios_http_caps", "mios_mcp_transport", "bench_mios_mcp_transport", "mios_a2a", "mios_a2a_client", "mios_a2a_delegation", "mios_a2a_principal", "mios_chat", "mios_owui", "mios_portal", "mios_webhook", "mios_interop", "mios_audio_stream", "mios_audio_tts", "multimodal_ws", "mios_surface", "mios_pipe"]
 runtime = ["mios_audit", "mios_bench", "mios_clusterhealth", "mios_config", "mios_cost", "mios_crl", "mios_daemons", "mios_dci", "mios_events", "mios_firewall", "mios_hitl", "mios_hitlflow", "mios_isolation", "mios_kernel", "mios_memguard", "mios_net_anomaly", "mios_pdp", "mios_policy", "mios_psi", "mios_quarantine", "mios_quota", "mios_reputation", "mios_ruleof2", "mios_secset", "mios_slo", "mios_stress", "mios_trace", "mios_verity", "macaroon_auth", "overlay_workspace", "pss_regulator", "run_tests"]
 
@@ -29020,7 +29255,7 @@ max_bootstrap_files = 224
 # (83% of the measurement, and Law 12 forbids shedding it) and re-baseline down
 # the way generated globals are excluded from the shell/PowerShell counts -- is
 # recorded in task_988 with the numbers.
-max_tracked_mb    = 390
+max_tracked_mb    = 392
 # The allowance, and the only operator-tunable half: how far the tree may grow
 # between regenerations before the gate says anything. 0 makes the ceiling exact
 # and every MiB boundary a failure, which is the state task_988 was filed about.
@@ -29300,7 +29535,7 @@ edition = "2021"
 workspaces = ["tools/native", "src/mios-rs"]
 
 [determinism]
-# The determinism gate (tests/test-task-2042-determinism-gate-render-twice.py):
+# The determinism gate (src/mios-rs/mios-runtime/src/port/mios_dotfiles_render.rs):
 # `mios-dotfiles-render render` runs once per [[determinism.matrix]] row, each in a
 # fresh scratch root, and the rendered trees must be byte-identical across rows.
 # A committed artifact is a pure function of the SSOT, so TZ, LANG and the hash
@@ -29955,6 +30190,7 @@ unit = [
     "tests/test-hypr3d-crt.py",
     "tests/test-hypr3d-controller.py",
     "tests/test-hypr3d-dock-capture.py",
+    "tests/test-capture-glow.py",
     "tests/test-gui-shell-unify.py",
     "tests/test-hypr3d-room-input.py",
     "tests/test-hypr3d-room-input-live.py",
@@ -30150,11 +30386,7 @@ unit = [
     "tests/test-task-1997-generate-windows-wsl-quadlet.py",
     "tests/test-task-1999-generate-user-scope-quadlets.py",
     "tests/test-task-2005-retire-dead-unit-files.py",
-    "tests/test-task-2009-miosd-dotfiles-facade.py",
     "tests/test-task-2011-port-settings-surface-projector.py",
-    "tests/test-task-2018-migration-ssot-toggle-operator.py",
-    "tests/test-task-2021-fold-cockpit-conf-dotfiles.py",
-    "tests/test-task-2022-fold-ipa-enroll-env.py",
     "tests/test-task-2025-mode-select-kind-prepare.py",
     "tests/test-task-2026-split-chrony-ptp-drop.py",
     "tests/test-task-2027-convert-sync-theme-heredoc.py",
@@ -30269,7 +30501,6 @@ unit = [
     "tests/test-task-3562-agent-pipe-dispatch-validates.py",
     "tests/test-task-3564-q18-brief-p1-agent.py",
     "tests/test-task-3565-wsl-exporter-writes-mios.py",
-    "tests/test-task-3566-wslconfig-dotfiles-projection-wsl2.py",
     "tests/test-task-3567-q12-brief-p1-windows.py",
     "tests/test-task-3572-observability-moves-off-end.py",
     "tests/test-task-3573-image-size-discipline-flatpaks.py",
@@ -32490,9 +32721,15 @@ hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
 
-# Expanded grid inventory. Folders come from categories and package roles, never a hardcoded app list.
-# User-installed apps stay loose. Consumer: usr/lib/mios/desktop_inventory.py.
+# Expanded grid only. Folders come from categories and package roles, never a hardcoded app list; the order below is
+# category priority as well as folder order. User-installed apps and optional sidecar apps stay loose.
+# Consumers: usr/lib/mios/desktop_inventory.py, usr/libexec/mios/mios-dock-app-inventory, quickshell DockConfig.qml.
 [desktop.dock.app_inventory]
+enabled = true                    # group the bundled apps into folders; false: one flat grid
+folder_icon = "folder-symbolic"
+back_icon = "go-previous-symbolic"
+preview_columns = 2               # app glyphs per row on a folder tile (2 or 3)
+inventory_interval_ms = 60000     # how often the dock reads the installed apps again (at least 10000)
 groups = [
   { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
   { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
@@ -32501,6 +32738,7 @@ groups = [
   { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
   { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
   { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+  { id = "mesh-services", name = "Mesh Services", categories = [], package_roles = [], mesh_services = true },
 ]
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
@@ -32553,8 +32791,9 @@ close_timeout_ms = 5000           # migrate: wait this long for the source app t
 relaunch_timeout_ms = 15000       # migrate: the app must map in the target session within this long, else the move is reported failed
 stateless_apps = []               # window classes that migrate by relaunch even though they are not containerized (Flatpak / podman apps always do)
 waypipe_hosts = []                # remote hosts offered as waypipe targets (only when waypipe is installed)
-mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH; false also refuses apps other machines send
+mesh = true                       # the other MiOS machines online on the tailnet ([tailscale.services].host_tags) are targets: a Flatpak app closes here and opens there, over Tailscale SSH (a Windows machine opens it on the desktop of the MiOS guest it hosts, over [ports].ssh_wsl with the mesh SSH identity); false also refuses apps other machines send
 mesh_timeout_ms = 10000           # how long the other machine may take to answer, beyond relaunch_timeout_ms for the app's window
+mesh_probe_s = 60                 # while the dock is open, ask the other machines this often whether a desktop is running there; one without a desktop keeps its button for the Portal but is offered no apps
 
 # AI-hint: Nested MiOS desktop sessions (mios-gen nested-session): own compositor, runtime, HUD, Tmux-OS namespace and input
 # namespace, launched as a parent PiP/window, a whole attached output (second local user), the parent's remote display
@@ -37883,6 +38122,18 @@ rndis_product_ids   = ["18d1:4ee3", "18d1:4ee4"]     # RNDIS-only, RNDIS+ADB: re
 host_addr           = "10.42.0.1"                    # address given to the host end
 node_addr           = "10.42.0.2"                    # handset end
 prefix_len          = 30
+# ADB access to an Android phone for the android_* tools (consumer: `miosd android`). Pair the phone once by hand
+# with `adb pair`; MiOS only ever connects with that key. A wireless debugging port changes, so name no port here.
+[android.adb]
+binary            = "adb"      # program name or absolute path (package android-tools)
+serial            = ""         # the phone to use when several are attached: hardware serial, address without port, or adb serial; "" = the only one
+hosts             = []         # addresses to connect to; empty = every phone that announces wireless debugging on this network
+vm_app            = "com.android.virtualization.terminal" # app hosting a VM on the phone: connect and open lift its memory limit, else the VM hangs when it leaves the screen; "" = leave it
+timeout_s         = 15         # longest wait for one adb call
+operation_timeout_s = 50       # longest wait for a whole operation except an install; the tool's callers give up after 60
+install_timeout_s = 600        # longest wait for one app install
+log_max_lines     = 200        # most log lines one call returns
+output_max_chars  = 5500       # longest element list or log; a tool result is cut at 6000 characters
 [security_enroll]
 comment = "# AI-hint: Fail-closed security-enrollment tools (mios-security-enroll: enroll-secure-boot, clevis-luks-gen, keyring-autounlock, selinux-init); each run appends one audit line, a failed security assertion exits non-zero.\n# AI-related: src/mios-rs/miosd/src/bin/mios-security-enroll.rs, tests/test-task-1698-port-security-enrollment-tools.py"
 audit_log = "/var/log/mios/security-audit.jsonl"

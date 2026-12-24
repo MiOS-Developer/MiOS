@@ -343,7 +343,10 @@ pub fn reconcile(
             .and_then(|j| j["started_ts"].as_u64())
             .unwrap_or(now);
         let lane_id = sanitize_line(
-            obs["lane_id"].as_str().filter(|l| !l.is_empty()).unwrap_or(job_id),
+            obs["lane_id"]
+                .as_str()
+                .filter(|l| !l.is_empty())
+                .unwrap_or(job_id),
             64,
         );
         let seq = state["next_seq"].as_u64().unwrap_or(1);
@@ -811,7 +814,9 @@ fn write_hud_atomic(path: &Path, hud: &Value, crash_before_rename: bool) -> Resu
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     opts.mode(0o600);
-    let mut f = opts.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
     f.write_all(&serde_json::to_vec(hud).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     f.sync_all().map_err(|e| e.to_string())?;
@@ -823,7 +828,12 @@ fn write_hud_atomic(path: &Path, hud: &Value, crash_before_rename: bool) -> Resu
 }
 
 /// Rewrite the HUD file of every supervised lane; remove files of `released` lanes.
-pub fn sync_hud_files(dir: &Path, state: &Value, released: &[String], now: u64) -> Result<(), String> {
+pub fn sync_hud_files(
+    dir: &Path,
+    state: &Value,
+    released: &[String],
+    now: u64,
+) -> Result<(), String> {
     for lane in released {
         if let Some(name) = hud_file_name(lane) {
             match fs::remove_file(dir.join(name)) {
@@ -833,8 +843,15 @@ pub fn sync_hud_files(dir: &Path, state: &Value, released: &[String], now: u64) 
             }
         }
     }
-    for job in state["jobs"].as_object().into_iter().flat_map(|m| m.values()) {
-        let lane = job["lane_id"].as_str().or(job["job_id"].as_str()).unwrap_or("");
+    for job in state["jobs"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+    {
+        let lane = job["lane_id"]
+            .as_str()
+            .or(job["job_id"].as_str())
+            .unwrap_or("");
         if let Some((name, hud)) = render_hud(job, unread_count(dir, lane), now) {
             write_hud_atomic(&dir.join(name), &hud, false)?;
         }
@@ -861,7 +878,11 @@ pub fn cli_main(args: &[String]) {
         let out = handle_request(&mut state, &request, now)?;
         save_state_atomic(state_path, &state)?;
         let released: Vec<String> = if request["action"] == "release_lane" {
-            request["lane_id"].as_str().map(str::to_owned).into_iter().collect()
+            request["lane_id"]
+                .as_str()
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
         } else {
             Vec::new()
         };
@@ -1088,7 +1109,10 @@ mod tests {
     #[test]
     fn hud_file_fields_match_header_for_waiting_states() {
         // Expected strings are the header's own output (status_segment.rs tests).
-        for (worker, want) in [("auth_needed", "waiting sign-in"), ("blocked_backend", "blocked")] {
+        for (worker, want) in [
+            ("auth_needed", "waiting sign-in"),
+            ("blocked_backend", "blocked"),
+        ] {
             let (name, hud) = render_hud(&hud_job("lane-12", worker), 0, 100).unwrap();
             assert_eq!(name, "lane-12.hud");
             assert_eq!(hud["state"], want);
@@ -1113,7 +1137,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
     }
 
@@ -1124,7 +1151,12 @@ mod tests {
         state["jobs"]["j1"] = hud_job("lane-12", "running");
         sync_hud_files(dir.path(), &state, &[], 100).unwrap();
         assert!(dir.path().join("lane-12.hud").exists());
-        let out = handle_request(&mut state, &json!({"action":"release_lane","lane_id":"lane-12"}), 101).unwrap();
+        let out = handle_request(
+            &mut state,
+            &json!({"action":"release_lane","lane_id":"lane-12"}),
+            101,
+        )
+        .unwrap();
         assert_eq!(out["released"], 1);
         sync_hud_files(dir.path(), &state, &["lane-12".into()], 101).unwrap();
         assert!(!dir.path().join("lane-12.hud").exists());

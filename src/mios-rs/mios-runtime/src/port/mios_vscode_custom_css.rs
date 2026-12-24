@@ -1,13 +1,14 @@
-// AI-hint: Installs the custom-CSS and theme extensions into VS Code and code-server homes, seeds their settings, and bakes, verifies or removes the terminal stylesheet and pixel patches in code-server's workbench.
+// AI-hint: Installs the custom-CSS and theme extensions into VS Code and code-server homes, seeds their settings, and bakes, verifies or removes the terminal stylesheet, web fonts and pixel patches in code-server's workbench.
 // AI-related: usr/libexec/mios/mios-vscode-custom-css, usr/share/mios/themes/code-server-terminal.css
 use crate::support::{at, config, Json};
-use base64::Engine;
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use std::{
     fmt::Display,
     fs, io,
     io::Write,
     ops::Range,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -18,8 +19,19 @@ const CSS_FILE: &str = "/usr/share/mios/themes/code-server-terminal.css";
 const CSS_EXTENSION: &str = "/usr/share/mios/extensions/be5invis.vscode-custom-css";
 const THEME_EXTENSION: &str = "/usr/share/mios/extensions/mios-theme-mobile";
 const VSIX: &str = "/usr/share/mios/extensions/vscode-custom-css-7.5.1.vsix";
-// Browser xterm cannot see fonts installed in the remote filesystem, so the block embeds this one.
-const FONT: &str = "/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf";
+/// The packaged terminal font by weight: a browser cannot see fonts installed on the server.
+const FACES: [(&str, u16); 2] = [
+    (
+        "/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Regular.otf",
+        400,
+    ),
+    (
+        "/usr/share/fonts/geist-nerd/GeistMonoNerdFontMono-Bold.otf",
+        700,
+    ),
+];
+/// The versioned static route of the workbench's own directory, which its `font-src 'self'` allows.
+const FONT_URL: &str = "{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/";
 
 /// Below each home, one per line.
 const HOME_EXTENSION_DIRS: &str = "\
@@ -526,34 +538,73 @@ fn read(path: &Path) -> Result<String, Failure> {
     })
 }
 
-/// Replace a file in one rename, keeping its mode.
-fn write_atomic(path: &Path, text: &str) -> Result<(), Failure> {
+/// Replace a file in one rename, keeping its mode unless one is given.
+fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<(), Failure> {
     let replace = || {
         let dir = path.parent().unwrap_or(Path::new("/"));
         let mut file = tempfile::Builder::new().prefix(".mios-").tempfile_in(dir)?;
-        file.write_all(text.as_bytes())?;
-        fs::set_permissions(file.path(), fs::metadata(path)?.permissions())?;
+        file.write_all(data)?;
+        let mode = match mode {
+            Some(mode) => fs::Permissions::from_mode(mode),
+            None => fs::metadata(path)?.permissions(),
+        };
+        fs::set_permissions(file.path(), mode)?;
         file.persist(path).map(drop).map_err(|e| e.error)
     };
     at_path(path, replace())
 }
 
-fn block(css: &str, perimeter: &str) -> Result<String, Failure> {
-    let font = Path::new(FONT);
-    let face = if font.is_file() {
-        let data = base64::prelude::BASE64_STANDARD.encode(at_path(font, fs::read(font))?);
-        format!(
-            "@font-face{{font-family:'GeistMono Nerd Font Mono';src:url(data:font/otf;base64,{data}) \
-             format('opentype');font-weight:100 900;font-display:block;}}\n"
-        )
-    } else {
-        String::new()
+struct Font {
+    name: String,
+    weight: u16,
+    data: Vec<u8>,
+}
+
+impl Font {
+    /// Whether these bytes are already beside the page, as a file of their own.
+    fn is_beside(&self, html: &Path) -> bool {
+        let path = html.with_file_name(&self.name);
+        fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            && fs::read(&path).is_ok_and(|data| data == self.data)
+    }
+}
+
+/// Each face under a name that changes with its bytes, so a browser may cache it for good.
+fn fonts(faces: &[(&str, u16)]) -> Result<Vec<Font>, Failure> {
+    let load = |&(source, weight): &(&str, u16)| {
+        let path = Path::new(source);
+        if !path.is_file() {
+            return Err((2, format!("terminal webfont missing: {source}")));
+        }
+        let data = at_path(path, fs::read(path))?;
+        let name = format!(
+            "mios-geist-mono-nerd-{weight}-{:x}.otf",
+            Sha256::digest(&data)
+        );
+        Ok(Font { name, weight, data })
     };
-    Ok(format!(
-        "{BLOCK_START}\n<style id=\"mios-custom-terminal-css\">\n{face}{css}\n</style>\n\
+    faces.iter().map(load).collect()
+}
+
+fn block(css: &str, perimeter: &str, fonts: &[Font]) -> String {
+    let (mut preload, mut faces) = (String::new(), String::new());
+    for Font { name, weight, .. } in fonts {
+        preload += &format!(
+            "<link rel=\"preload\" href=\"{FONT_URL}{name}\" as=\"font\" type=\"font/otf\" crossorigin>\n"
+        );
+        // The last face comes first.
+        faces = format!(
+            "@font-face{{font-family:'GeistMono Nerd Font Mono';src:url('{FONT_URL}{name}') \
+             format('opentype');font-weight:{weight};font-style:normal;font-display:block;}}\n{faces}"
+        );
+    }
+    format!(
+        "{BLOCK_START}\n{preload}<style id=\"mios-custom-terminal-css\">\n\
+         .monaco-workbench .xterm,.monaco-workbench .xterm-rows,.monaco-workbench .terminal-wrapper\
+         {{font-family:'GeistMono Nerd Font Mono',monospace !important;}}\n{faces}{css}\n</style>\n\
          <style id=\"mios-edge-perimeter\">.monaco-workbench.floating-panels.modern-ui-compact\
          {{--modern-ui-floating-card-outer-margin:{perimeter}px}}</style>\n{BLOCK_END}\n"
-    ))
+    )
 }
 
 /// Where the bundle holds its scrollbar width and its compact panel margin.
@@ -572,7 +623,13 @@ fn constants(js: &str) -> Result<[Vec<Range<usize>>; 2], Failure> {
 }
 
 /// Every anchor is checked before anything is written.
-fn bake(html: &Path, css: &Path, wanted: &[String; 2], dry_run: bool) -> Result<(), Failure> {
+fn bake(
+    html: &Path,
+    css: &Path,
+    wanted: &[String; 2],
+    faces: &[(&str, u16)],
+    dry_run: bool,
+) -> Result<(), Failure> {
     let missing = |path: &Path, anchor: &str| {
         let why = format!("anchor not found: {}: {anchor}", path.display());
         Err((2, why))
@@ -614,18 +671,22 @@ fn bake(html: &Path, css: &Path, wanted: &[String; 2], dry_run: bool) -> Result<
     for (place, value) in edits {
         js.replace_range(place, value);
     }
-    let head = block(&read(css)?, &wanted[1])? + "</head>";
+    let fonts = fonts(faces)?;
+    let head = block(&read(css)?, &wanted[1], &fonts) + "</head>";
     let page = page.replace("</head>", &head);
     let (html_name, js_name) = (html.display(), bundle.display());
     if dry_run {
         log(format_args!("Would bake {html_name} and {js_name}"));
         return Ok(());
     }
+    for font in fonts.iter().filter(|font| !font.is_beside(html)) {
+        write_atomic(&html.with_file_name(&font.name), &font.data, Some(0o644))?;
+    }
     if !baked_before {
         at_path(&pristine, copy(&bundle, &pristine))?;
     }
-    write_atomic(&bundle, &js)?;
-    write_atomic(html, &page)?;
+    write_atomic(&bundle, js.as_bytes(), None)?;
+    write_atomic(html, page.as_bytes(), None)?;
     let [scrollbar, perimeter] = wanted;
     log(format_args!(
         "Baked {html_name} (scrollbar {scrollbar}px, perimeter {perimeter}px)"
@@ -634,20 +695,33 @@ fn bake(html: &Path, css: &Path, wanted: &[String; 2], dry_run: bool) -> Result<
 }
 
 /// What differs between the baked tree and the stylesheet and pixel values.
-fn differences(html: &Path, css: &Path, wanted: &[String; 2]) -> Result<Vec<String>, Failure> {
+fn differences(
+    html: &Path,
+    css: &Path,
+    wanted: &[String; 2],
+    faces: &[(&str, u16)],
+) -> Result<Vec<String>, Failure> {
     let text = |path: &Path| path.is_file().then(|| read(path)).transpose();
     let mut found = Vec::new();
     let page = text(html)?.unwrap_or_default();
     let pattern = regex(BLOCK)?;
     let blocks: Vec<_> = pattern.find_iter(&page).map(|m| m.as_str()).collect();
-    let same = match text(css)? {
-        Some(css) => blocks == [block(&css, &wanted[1])?],
+    let css_text = text(css)?;
+    let fonts = fonts(faces)?;
+    let same = match css_text {
+        Some(css) => blocks == [block(&css, &wanted[1], &fonts)],
         None => false,
     };
     if !same {
         found.push(format!(
             "code-server workbench.html: injected block differs from {}",
             css.display()
+        ));
+    }
+    for font in fonts.iter().filter(|font| !font.is_beside(html)) {
+        let name = &font.name;
+        found.push(format!(
+            "code-server static font missing or differs: {name}"
         ));
     }
     let js = text(&html.with_file_name("workbench.js"))?.unwrap_or_default();
@@ -688,7 +762,7 @@ fn unpatch(html: &Path, dry_run: bool) -> Result<(), Failure> {
     let (page, pattern) = (read(html)?, regex(BLOCK)?);
     if pattern.is_match(&page) {
         if !dry_run {
-            write_atomic(html, &pattern.replace_all(&page, ""))?;
+            write_atomic(html, pattern.replace_all(&page, "").as_bytes(), None)?;
         }
         log(format_args!("Cleaned patch block from: {}", html.display()));
     }
@@ -784,9 +858,9 @@ fn workbench(args: &Args, targets: &[PathBuf]) -> Result<i32, Failure> {
     let mut violations = Vec::new();
     for html in targets {
         if args.command == "patch" {
-            bake(html, css, &wanted, args.has("--dry-run"))?;
+            bake(html, css, &wanted, &FACES, args.has("--dry-run"))?;
         } else {
-            violations.extend(differences(html, css, &wanted)?);
+            violations.extend(differences(html, css, &wanted, &FACES)?);
         }
     }
     for violation in &violations {
@@ -816,7 +890,6 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     const PAGE: &str = "<head>\n<meta http-equiv=\"Content-Security-Policy\" content=\"x\"/>\n<title>W</title></head>\n";
     const BUNDLE: &str = r#"var L0e=4,fGn=0,vGn=4,Wre=0;function Hre(s){return s.isModernUICompact()?fGn:L0e}function P0e(s){return s.isModernUICompact()?vGn:L0e}class X{get scrollbarWidth(){return this._configurationService.getValue("workbench.experimental.modernUI")===!0?10:14}}"#;
@@ -834,6 +907,15 @@ mod tests {
         let [html, js, css] =
             ["workbench.html", "workbench.js", "t.css"].map(|name| root.join(name));
         put(&css, "a{}\r\n");
+        // Names and markup as the Python wrote them for these bytes.
+        let files = ["400", "700"].map(|weight| root.join(format!("face-{weight}")));
+        let sources = files.each_ref().map(|path| path.to_str().unwrap());
+        let faces = [(sources[0], 400), (sources[1], 700)];
+        let names = [
+            "mios-geist-mono-nerd-400-c5f1237d8b75e057cea3e42d916a8a935f28f4b47f834f7cb68d28e036b46801.otf",
+            "mios-geist-mono-nerd-700-4ab5bd0a586c2bcfebcd20d195ab6d7eb601809cae5bd8a16b5e3771131522a8.otf",
+        ];
+        put(&files[0], "OTTO400");
 
         let (scrollbar, perimeter) = ("get scrollbarWidth", "COMPACT_FLOATING_PANEL_OUTER_MARGIN");
         for (bundle, anchor) in [
@@ -844,36 +926,85 @@ mod tests {
         ] {
             put(&html, PAGE);
             put(&js, &bundle);
-            let refused = bake(&html, &css, &pair("0", "0"), false).unwrap_err();
+            let refused = bake(&html, &css, &pair("0", "0"), &faces, false).unwrap_err();
             let why = format!("anchor not found: {}: {anchor}", js.display());
             assert_eq!(refused, (2, why), "{bundle}");
             assert_eq!((get(&html), get(&js)), (PAGE.to_owned(), bundle));
-            assert_eq!(fs::read_dir(root).unwrap().count(), 3, "{anchor}");
+            assert_eq!(fs::read_dir(root).unwrap().count(), 4, "{anchor}");
         }
 
         put(&js, BUNDLE);
+        let missing = Err((2, format!("terminal webfont missing: {}", sources[1])));
+        assert_eq!(
+            bake(&html, &css, &pair("0", "0"), &faces, false),
+            missing.clone()
+        );
+        assert_eq!(
+            differences(&html, &css, &pair("0", "0"), &faces).map(drop),
+            missing
+        );
+        assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+        put(&files[1], "OTTO700");
         fs::set_permissions(&js, fs::Permissions::from_mode(0o604)).unwrap();
         for (scroll, edge) in [("9", "9"), ("3", "12")] {
-            bake(&html, &css, &pair(scroll, edge), false).unwrap();
+            bake(&html, &css, &pair(scroll, edge), &faces, false).unwrap();
         }
         let baked = BUNDLE.replace("vGn=4", "vGn=12").replace("10:14", "3:14");
         assert_eq!(get(&js), baked);
         let mode = fs::metadata(&js).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o604);
-        let page = get(&html);
-        let tail = "a{}\n\n</style>\n<style id=\"mios-edge-perimeter\">.monaco-workbench.floating-panels.modern-ui-compact{--modern-ui-floating-card-outer-margin:12px}</style>\n<!-- !! VSCODE-CUSTOM-CSS-END !! -->\n</head>\n";
-        assert!(page.starts_with(&format!("<head>\n\n<title>W</title>{BLOCK_START}\n")));
-        assert!(page.ends_with(tail), "{page}");
-        let rows: [(&str, &[&str]); 2] = [
-            ("3", &[]),
+        let url = "{{WORKBENCH_WEB_BASE_URL}}/out/vs/code/browser/workbench/";
+        let preload = names.map(|name| {
+            format!(
+                r#"<link rel="preload" href="{url}{name}" as="font" type="font/otf" crossorigin>"#
+            )
+        });
+        let face = [(names[1], 700), (names[0], 400)].map(|(name, weight)| {
+            format!("@font-face{{font-family:'GeistMono Nerd Font Mono';src:url('{url}{name}') format('opentype');font-weight:{weight};font-style:normal;font-display:block;}}")
+        });
+        let want = [
+            "<head>\n\n<title>W</title><!-- !! VSCODE-CUSTOM-CSS-START !! -->",
+            &preload.join("\n"),
+            r#"<style id="mios-custom-terminal-css">"#,
+            ".monaco-workbench .xterm,.monaco-workbench .xterm-rows,.monaco-workbench .terminal-wrapper{font-family:'GeistMono Nerd Font Mono',monospace !important;}",
+            &face.join("\n"),
+            "a{}\n\n</style>",
+            r#"<style id="mios-edge-perimeter">.monaco-workbench.floating-panels.modern-ui-compact{--modern-ui-floating-card-outer-margin:12px}</style>"#,
+            "<!-- !! VSCODE-CUSTOM-CSS-END !! -->\n</head>\n",
+        ];
+        assert_eq!(get(&html), want.join("\n"));
+        let staged = names.map(|name| root.join(name));
+        let font = format!("code-server static font missing or differs: {}", names[1]);
+        let width = "code-server workbench.js: scrollbarWidth ModernUI=3 want 5".to_owned();
+        type Damage<'a> = &'a dyn Fn(&Path);
+        let rows: [(&str, Damage, Vec<String>); 5] = [
+            ("3", &|_| (), vec![]),
+            ("5", &|_| (), vec![width]),
             (
-                "5",
-                &["code-server workbench.js: scrollbarWidth ModernUI=3 want 5"],
+                "3",
+                &|path| fs::remove_file(path).unwrap(),
+                vec![font.clone()],
+            ),
+            ("3", &|path| put(path, "OTTO"), vec![font.clone()]),
+            (
+                "3",
+                &|path| {
+                    fs::remove_file(path).unwrap();
+                    std::os::unix::fs::symlink(&files[1], path).unwrap();
+                },
+                vec![font],
             ),
         ];
-        for (scroll, want) in rows {
-            let found = differences(&html, &css, &pair(scroll, "12")).unwrap();
-            assert_eq!(found, want, "scrollbar {scroll}");
+        for (index, (scroll, damage, want)) in rows.into_iter().enumerate() {
+            damage(&staged[1]);
+            let check = |scroll| differences(&html, &css, &pair(scroll, "12"), &faces).unwrap();
+            assert_eq!(check(scroll), want, "row {index}");
+            bake(&html, &css, &pair("3", "12"), &faces, false).unwrap();
+            assert_eq!(check("3"), [""; 0], "row {index}");
+            let kept = fs::symlink_metadata(&staged[1]).unwrap();
+            assert!(kept.is_file(), "row {index}");
+            assert_eq!(kept.permissions().mode() & 0o777, 0o644, "row {index}");
+            assert_eq!(get(&files[1]), "OTTO700", "row {index}");
         }
         unpatch(&html, false).unwrap();
         assert_eq!(get(&js), BUNDLE);

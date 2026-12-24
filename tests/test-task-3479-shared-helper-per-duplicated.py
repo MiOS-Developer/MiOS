@@ -29,8 +29,7 @@ SH_COPIES = {            # bash helper name -> the scripts that used to define t
 SHARED = {"usr/lib/mios/mios_agent_helpers.py": ("py", ["pg_rows", "admin_user_id", "extract_artifact_text",
                                                          "kb_embed", "finetune_cfg"]),
           "usr/lib/mios/envelope.sh": ("sh", ["mios_emit_envelope"]),
-          "automation/lib/mios-toml-scalar.sh": ("sh", ["mios_toml_scalar"]),
-          "usr/lib/mios/mios_toml.py": ("py", ["port_keys"])}
+          "automation/lib/mios-toml-scalar.sh": ("sh", ["mios_toml_scalar"])}
 IMPORT_MARK = {"usr/libexec/mios/mios-flatpak": "envelope.sh", "usr/libexec/mios/mios-winget": "envelope.sh",
                "usr/libexec/mios/mios-flatpak-init": "mios-toml-get",
                "automation/77-composefs-verity.sh": "mios-toml-scalar.sh",
@@ -176,8 +175,8 @@ class SharedHelpersTest(unittest.TestCase):
             self.assertTrue(any("mios-flatpak-init" in p and "_toml_get" in p for p in audit(d)))
             shutil.copy(os.path.join(ROOT, "usr/libexec/mios/mios-flatpak-init"), plant)
             with open(os.path.join(d, "usr/lib/mios/mios_toml.py"), "a") as f:
-                f.write("\ndef port_keys(data):\n    return set()\n")
-            self.assertTrue(any("port_keys" in p for p in audit(d)))
+                f.write("\ndef pg_rows(data):\n    return []\n")
+            self.assertTrue(any("pg_rows" in p for p in audit(d)))
 
 
 if __name__ == "__main__":

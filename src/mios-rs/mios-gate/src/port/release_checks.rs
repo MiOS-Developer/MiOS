@@ -134,7 +134,7 @@ fn read_ssot_key(args: &[String]) -> i32 {
 const GIB: i128 = 1 << 30;
 const UNREADABLE: &str = "unreadable build storage, SSOT or evidence";
 const USAGE: &str =
-    "usage: check-release-readiness.py [-h] [--backing-store BACKING_STORE] evidence hosts [hosts ...]";
+    "usage: check-release-readiness.py [-h] [--backing-store BACKING_STORE] [--remote-build-mount REMOTE_BUILD_MOUNT] [--remote-build-fs-uuid REMOTE_BUILD_FS_UUID] evidence hosts [hosts ...]";
 
 fn unreadable<E>(_: E) -> String {
     UNREADABLE.to_owned()
@@ -281,7 +281,107 @@ fn check_backing_volume(host: &Host, store: Option<&Path>) -> Result<(), String>
     Ok(())
 }
 
-fn check_headroom(root: &Path, backing_store: Option<&Path>, host: &Host) -> Result<(), String> {
+/// Where the caller says the build may write, beyond what Podman reports.
+#[derive(Default)]
+struct Stores {
+    /// Directory on the Windows volume that holds the build disk of WSL.
+    backing: Option<PathBuf>,
+    /// The mount an opted-in remote builder writes to, and the UUID of its filesystem.
+    remote_mount: Option<PathBuf>,
+    remote_uuid: Option<String>,
+}
+
+/// The five hyphenated groups of a UUID, which may come without hyphens, in braces or as a URN.
+fn canonical_uuid(text: &str) -> Option<String> {
+    let hex = text.replace("urn:", "").replace("uuid:", "");
+    let hex = hex.trim_matches(['{', '}']).replace('-', "");
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let groups = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    Some(groups.join("-").to_lowercase())
+}
+
+/// An opted-in remote builder must never fall back to the guest's root disk.
+fn check_remote_mount(
+    run: Run,
+    stores: &Stores,
+    writable: &[(&str, PathBuf)],
+) -> Result<(), String> {
+    let (mount, uuid) = match (&stores.remote_mount, &stores.remote_uuid) {
+        (None, None) => return Ok(()),
+        (Some(mount), Some(uuid)) => (mount, uuid),
+        _ => {
+            return Err("remote build storage requires both mount path and filesystem UUID".into())
+        }
+    };
+    // Compared as text: `/vault/` and `/vault` are one Path, and findmnt prints the second.
+    let at = mount.to_str().ok_or(UNREADABLE)?.trim_end_matches('/');
+    let canonical = mount.canonicalize().is_ok_and(|real| real == *mount);
+    if !mount.is_absolute() || !mount.is_dir() || !canonical {
+        return Err("remote build mount must be an existing canonical absolute directory".into());
+    }
+    let expected = canonical_uuid(uuid).ok_or("remote build filesystem UUID is invalid")?;
+    let verify = |path: &Path, selector: &str| -> Result<(), String> {
+        let shown = path.display();
+        let asked = [
+            "findmnt",
+            "--json",
+            selector,
+            path.to_str().ok_or(UNREADABLE)?,
+            "--output",
+            "TARGET,FSTYPE,UUID,OPTIONS",
+        ];
+        let data = run(&asked)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(Value::is_object)
+            .ok_or_else(|| format!("remote build mount is not verifiable: {shown}"))?;
+        let row = match data["filesystems"].as_array().map(Vec::as_slice) {
+            Some([row]) if row.is_object() => row,
+            _ => {
+                return Err(format!(
+                    "remote build mount is not unambiguously mounted: {shown}"
+                ))
+            }
+        };
+        let text = |key: &str| row[key].as_str().unwrap_or_default();
+        if text("target").trim_end_matches('/') != at
+            || !matches!(text("fstype"), "ext4" | "xfs")
+            || text("uuid").to_lowercase() != expected
+            || !text("options").split(',').any(|option| option == "rw")
+        {
+            return Err(format!(
+                "remote build storage has wrong mount, filesystem UUID or access: {shown}"
+            ));
+        }
+        Ok(())
+    };
+    // --mountpoint requires the named mount itself; --target alone could return the guest root
+    // after a disconnected mount silently exposes the directory.
+    verify(mount, "--mountpoint")?;
+    for (label, path) in writable {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(format!("{label} is not an accessible absolute directory"));
+        }
+        let path = path.canonicalize().map_err(unreadable)?;
+        if !path.starts_with(mount) {
+            return Err(format!(
+                "{label} is outside the configured remote build mount"
+            ));
+        }
+        verify(&path, "--target")?;
+    }
+    Ok(())
+}
+
+fn check_headroom(root: &Path, stores: &Stores, host: &Host) -> Result<(), String> {
     let ssot = support::ssot(root).map_err(unreadable)?;
     let floor = match support::at(&ssot, "preflight.build.min_disk_free_gb") {
         None => return Err(UNREADABLE.into()),
@@ -290,7 +390,7 @@ fn check_headroom(root: &Path, backing_store: Option<&Path>, host: &Host) -> Res
             .filter(|n| *n >= 1)
             .ok_or("invalid SSOT build disk floor")?,
     };
-    check_backing_volume(host, backing_store)?;
+    check_backing_volume(host, stores.backing.as_deref())?;
     let env = |name| (host.env)(name).filter(|v| !v.is_empty());
     if env("CONTAINER_HOST").is_some() || env("CONTAINER_CONNECTION").is_some() {
         return Err("select the local Podman builder, not a remote connection".into());
@@ -310,9 +410,10 @@ fn check_headroom(root: &Path, backing_store: Option<&Path>, host: &Host) -> Res
     };
     let mut disks = vec![
         ("checkout", root.to_owned()),
-        ("Podman graph root", graph),
+        ("Podman graph root", graph.clone()),
         ("Podman temporary files", temp),
     ];
+    let mut writable = vec![("Podman graph root", graph)];
     // Store.imageStore reports image counts. Writable image-store paths are in graphOptions;
     // additionalImageStores are read-only and not build destinations.
     let options = &store["graphOptions"];
@@ -325,9 +426,12 @@ fn check_headroom(root: &Path, backing_store: Option<&Path>, host: &Host) -> Res
     ] {
         if let Some(dir) = optional_text(&options[option])? {
             disks.push((label, dir.into()));
+            writable.push((label, dir.into()));
         }
     }
-    disks.extend(backing_store.map(|p| ("backing host volume", p.to_owned())));
+    check_remote_mount(host.run, stores, &writable)?;
+    let backing = stores.backing.clone();
+    disks.extend(backing.map(|p| ("backing host volume", p)));
     for (label, disk) in disks {
         check_free(host.run, label, &disk, floor)?;
     }
@@ -501,7 +605,7 @@ fn check_evidence(
 }
 
 /// The commit release inputs were checked for, or why release is refused.
-fn admit(evidence: &str, hosts: &[String], backing: Option<&Path>) -> Result<String, String> {
+fn admit(evidence: &str, hosts: &[String], stores: &Stores) -> Result<String, String> {
     let required: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
     if required.len() != hosts.len() || hosts.iter().any(|h| blank(h)) {
         return Err("required host names must be nonempty and unique".into());
@@ -515,12 +619,25 @@ fn admit(evidence: &str, hosts: &[String], backing: Option<&Path>) -> Result<Str
         env: &|name| std::env::var_os(name),
         run: &run,
     };
-    check_headroom(&root, backing, &host)?;
+    check_headroom(&root, stores, &host)?;
     let data = support::text(Path::new(evidence)).map_err(unreadable)?;
     let data = serde_json::from_str(&data).map_err(unreadable)?;
     let now = now_micros().map_err(unreadable)?;
     check_evidence(&data, &commit, &required, now)?;
     Ok(commit)
+}
+
+/// The option that `flag` names in full or, unlike any other, begins.
+fn option(flag: &str) -> Option<&'static str> {
+    const OPTIONS: [&str; 3] = [
+        "--backing-store",
+        "--remote-build-mount",
+        "--remote-build-fs-uuid",
+    ];
+    let mut named = OPTIONS
+        .into_iter()
+        .filter(|o| flag.len() > 2 && o.starts_with(flag));
+    named.next().filter(|_| named.next().is_none())
 }
 
 /// Checks the release inputs of the clone in the current directory without cleaning, building,
@@ -530,9 +647,17 @@ fn release_readiness(args: &[String]) -> i32 {
         eprintln!("{USAGE}\ncheck-release-readiness.py: error: {why}");
         2
     };
-    let mut backing = std::env::var_os("MIOS_RELEASE_BACKING_STORE")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    let dir = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let mut stores = Stores {
+        backing: dir("MIOS_RELEASE_BACKING_STORE"),
+        remote_mount: dir("MIOS_RELEASE_REMOTE_BUILD_MOUNT"),
+        remote_uuid: std::env::var_os("MIOS_RELEASE_REMOTE_BUILD_FS_UUID")
+            .map(|v| v.to_string_lossy().into_owned()),
+    };
     let mut positional: Vec<String> = Vec::new();
     let (mut only_positional, mut hosts_closed) = (false, false);
     let mut args = args.iter();
@@ -553,7 +678,7 @@ fn release_readiness(args: &[String]) -> i32 {
         } else if arg == "-h" || arg == "--help" {
             println!("{USAGE}\n\nCheck release inputs without cleaning, building, deploying or creating evidence.");
             return 0;
-        } else if flag.len() > 2 && "--backing-store".starts_with(flag) {
+        } else if let Some(option) = option(flag) {
             hosts_closed = positional.len() > 1;
             let next = || {
                 args.next()
@@ -561,9 +686,13 @@ fn release_readiness(args: &[String]) -> i32 {
                     .filter(|v| !v.starts_with('-'))
             };
             let Some(value) = inline.or_else(next) else {
-                return usage("argument --backing-store: expected one argument");
+                return usage(&format!("argument {option}: expected one argument"));
             };
-            backing = Some(value.into());
+            match option {
+                "--backing-store" => stores.backing = Some(value.into()),
+                "--remote-build-mount" => stores.remote_mount = Some(value.into()),
+                _ => stores.remote_uuid = Some(value.to_owned()),
+            }
         } else {
             return usage(&format!("unrecognized arguments: {arg}"));
         }
@@ -571,7 +700,7 @@ fn release_readiness(args: &[String]) -> i32 {
     let Some((evidence, hosts)) = positional.split_first().filter(|(_, h)| !h.is_empty()) else {
         return usage("the following arguments are required: evidence, hosts");
     };
-    match admit(evidence, hosts, backing.as_deref()) {
+    match admit(evidence, hosts, &stores) {
         Ok(commit) => {
             println!("[release-prep] {commit}: inputs checked against operator-reviewed evidence; no build started");
             0
@@ -858,7 +987,11 @@ mod tests {
             ("hosts: one named twice", ["one", "one"]),
             ("hosts: a blank name", ["one", " "]),
         ] {
-            let got = admit("evidence.json", &hosts.map(str::to_owned), None);
+            let got = admit(
+                "evidence.json",
+                &hosts.map(str::to_owned),
+                &Stores::default(),
+            );
             let want = "required host names must be nonempty and unique";
             rows.push(row(case, got, Err(want)));
         }
@@ -994,10 +1127,215 @@ mod tests {
                 run: &run,
             };
             let backing = root.join("host");
-            let backing = (kernel != WSL).then_some(&*backing);
-            let got = counted(check_headroom(root, backing, &host), &asked);
+            let stores = Stores {
+                backing: (kernel != WSL).then_some(backing),
+                ..Stores::default()
+            };
+            let got = counted(check_headroom(root, &stores, &host), &asked);
             let got = got.map(|()| asked.borrow()[1..].join(" "));
             rows.push(row(case, got, want));
+        }
+
+        // The remote mount: case, whether each flag is given, how findmnt describes the mount and
+        // then a store, the graph root, outcome.
+        const UUID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const OTHER: &str = "11111111-1111-1111-1111-111111111111";
+        const BOTH: &str = "remote build storage requires both mount path and filesystem UUID";
+        const WRONG: &str = "remote build storage has wrong mount, filesystem UUID or access: ";
+        let vault = root.canonicalize().unwrap().join("vault");
+        for dir in ["graph", "images"] {
+            std::fs::create_dir_all(vault.join(dir)).unwrap();
+        }
+        let here = vault.to_str().unwrap().to_owned();
+        let up = vault.parent().unwrap().to_str().unwrap().to_owned();
+        let nested = format!("{here}/graph");
+        let good = [&*here, "ext4", UUID, "rw,relatime"];
+        let with = |i: usize, value| {
+            let mut row = good;
+            row[i] = value;
+            row
+        };
+        let upper = UUID.to_uppercase();
+        for (case, mount, uuid, first, later, graph, want) in [
+            (
+                "remote: every store is on the mount",
+                Some(&*here),
+                Some(UUID),
+                good,
+                good,
+                "graph",
+                Ok("--mountpoint=vault --target=graph --target=images"),
+            ),
+            (
+                "remote: xfs and a UUID in capitals",
+                Some(&*here),
+                Some(&*upper),
+                with(1, "xfs"),
+                with(2, &upper),
+                "graph",
+                Ok("--mountpoint=vault --target=graph --target=images"),
+            ),
+            (
+                "remote: not asked for",
+                None,
+                None,
+                good,
+                good,
+                "graph",
+                Ok(""),
+            ),
+            (
+                "remote: no UUID",
+                Some(&*here),
+                None,
+                good,
+                good,
+                "graph",
+                Err(BOTH.to_owned()),
+            ),
+            (
+                "remote: no mount",
+                None,
+                Some(UUID),
+                good,
+                good,
+                "graph",
+                Err(BOTH.to_owned()),
+            ),
+            (
+                "remote: a UUID in words",
+                Some(&*here),
+                Some("vault"),
+                good,
+                good,
+                "graph",
+                Err("remote build filesystem UUID is invalid".to_owned()),
+            ),
+            (
+                "remote: no such directory",
+                Some("/no/such/vault"),
+                Some(UUID),
+                good,
+                good,
+                "graph",
+                Err(
+                    "remote build mount must be an existing canonical absolute directory"
+                        .to_owned(),
+                ),
+            ),
+            (
+                "remote: not mounted",
+                Some(&*here),
+                Some(UUID),
+                with(0, &up),
+                good,
+                "graph",
+                Err(format!("{WRONG}{here}")),
+            ),
+            (
+                "remote: another filesystem",
+                Some(&*here),
+                Some(UUID),
+                with(2, OTHER),
+                good,
+                "graph",
+                Err(format!("{WRONG}{here}")),
+            ),
+            (
+                "remote: a network share",
+                Some(&*here),
+                Some(UUID),
+                with(1, "cifs"),
+                good,
+                "graph",
+                Err(format!("{WRONG}{here}")),
+            ),
+            (
+                "remote: read-only",
+                Some(&*here),
+                Some(UUID),
+                with(3, "ro,relatime"),
+                good,
+                "graph",
+                Err(format!("{WRONG}{here}")),
+            ),
+            (
+                "remote: another mount below it",
+                Some(&*here),
+                Some(UUID),
+                good,
+                with(0, &nested),
+                "graph",
+                Err(format!("{WRONG}{nested}")),
+            ),
+            (
+                "remote: the graph root is outside",
+                Some(&*here),
+                Some(UUID),
+                good,
+                good,
+                "..",
+                Err("Podman graph root is outside the configured remote build mount".to_owned()),
+            ),
+            (
+                "remote: findmnt fails",
+                Some(&*here),
+                Some(UUID),
+                with(0, "!"),
+                good,
+                "graph",
+                Err(format!("remote build mount is not verifiable: {here}")),
+            ),
+            (
+                "remote: two mounts",
+                Some(&*here),
+                Some(UUID),
+                with(0, "2"),
+                good,
+                "graph",
+                Err(format!(
+                    "remote build mount is not unambiguously mounted: {here}"
+                )),
+            ),
+        ] {
+            asked.borrow_mut().clear();
+            let run = |args: &[&str]| {
+                let name = Path::new(args[3]).file_name().unwrap().to_string_lossy();
+                asked.borrow_mut().push(format!("{}={name}", args[2]));
+                let [target, fstype, uuid, options] = if args[2] == "--mountpoint" {
+                    first
+                } else {
+                    later
+                };
+                let row =
+                    json!({"target": target, "fstype": fstype, "uuid": uuid, "options": options});
+                match target {
+                    "!" => Err("could not verify findmnt".to_owned()),
+                    "2" => Ok(json!({"filesystems": [row, row]}).to_string()),
+                    _ => Ok(json!({"filesystems": [row]}).to_string()),
+                }
+            };
+            let stores = Stores {
+                backing: None,
+                remote_mount: mount.map(PathBuf::from),
+                remote_uuid: uuid.map(str::to_owned),
+            };
+            let writable = [
+                ("Podman graph root", vault.join(graph)),
+                ("Podman imagestore", vault.join("images")),
+            ];
+            let got = check_remote_mount(&run, &stores, &writable);
+            let got = got.map(|()| asked.borrow().join(" "));
+            rows.push((case.to_owned(), got, want.map(str::to_owned)));
+        }
+        for (flag, want) in [
+            ("--b", Some("--backing-store")),
+            ("--remote-build-m", Some("--remote-build-mount")),
+            ("--remote-build", None),
+            ("--", None),
+        ] {
+            let shown = |o: Option<&str>| Ok(format!("{o:?}"));
+            rows.push((format!("option {flag}"), shown(option(flag)), shown(want)));
         }
 
         // The commands themselves, against this machine.

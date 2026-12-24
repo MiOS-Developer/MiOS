@@ -278,6 +278,7 @@ fn doc_port_scheme(root: &Path) -> Result<Vec<String>, String> {
     let provenance =
         regex(r"<!-- mios-src:[0-9a-f]{12} from [^<>\r\n]+:[1-9][0-9]*-[1-9][0-9]* -->")?;
     let block_start = regex(r"^<!-- MIOS-GEN:ports:([a-z0-9_-]+) -->$")?;
+    let uuid = regex(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")?;
 
     for doc in &port_clean {
         let path = root.join(doc);
@@ -355,7 +356,8 @@ fn doc_port_scheme(root: &Path) -> Result<Vec<String>, String> {
                 if rel.ends_with(".rs") && line.starts_with("#[cfg(test)]") {
                     break;
                 }
-                let Some(hit) = port_in.captures(line) else {
+                let scanned = uuid.replace_all(line, "");
+                let Some(hit) = port_in.captures(&scanned) else {
                     continue;
                 };
                 if exempt.contains(&rel) {
@@ -666,6 +668,12 @@ mod tests {
                         code("usr/lib/mios/a.py", 2, 8640, "PORT = 8640"),
                         code("src/mios-rs/mios-runtime/src/port/a.rs", 1, 8640, "const PORT: u16 = 8640;"),
                     ]),
+                ),
+                row(
+                    "digits of a UUID, and a port beside one",
+                    &[],
+                    &[("usr/lib/mios/id", "ID=1b2c8888-8640-4a11-8888-0123456789ab\nID=1b2c8888-8640-4a11-8888-0123456789ab:8640\n")],
+                    &trimmed(&[code("usr/lib/mios/id", 2, 8640, "ID=1b2c8888-8640-4a11-8888-0123456789ab:8640")]),
                 ),
                 row("a document that is a binary", &[], &[("README.md", "raw:\u{7f}ELF\0\n11450")], &unread("README.md", "NUL byte in a text input")),
                 row("a document that is not UTF-8", &[], &[("README.md", "raw:clean\n\u{ff}")], &unread("README.md", "invalid utf-8...")),

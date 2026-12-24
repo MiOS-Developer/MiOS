@@ -3,7 +3,10 @@
 //! A person of MiOS is an enabled row of `account` in PostgreSQL (mios_access's signed copy while PostgreSQL does not
 //! answer); the owner always is one. In Open WebUI each is <name>@[owui.accounts].email_domain, an administrator only when
 //! MiOS says so. People sign in through mios-owui-signin, which sends the trusted header; its name is this machine's secret.
-use super::mios_access::{self, OWNER_UID};
+use super::{
+    mios_access::{self, OWNER_UID},
+    sqlite::{first, Sqlite},
+};
 use crate::support::{at, run, Json, Outcome};
 use base64::Engine as _;
 use mios_resolver::{emit, layers, merge, ports};
@@ -11,13 +14,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     fs::{self, File},
-    io::{self, BufReader, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt},
-    },
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub const TOOLS: &[crate::Tool] = &[];
@@ -598,21 +598,30 @@ pub(crate) fn admin_session_of(
 /// The addresses of Open WebUI's administrators, read from its database without changing it. Refused when it cannot be
 /// read: nobody is signed in by guess.
 pub fn admins_in(database: &str) -> Result<BTreeSet<String>, Refused> {
-    let admins = |db: &Snapshot| {
-        let mut found = BTreeSet::new();
-        db.select("user", ["email", "role"], &mut |[email, role]| {
-            let email = email.trim().to_lowercase();
-            if role == "admin" && !email.is_empty() {
-                found.insert(email);
-            }
-        })?;
-        Ok(found)
-    };
-    Snapshot::read(Path::new(database), admins).or_else(|wrong| {
-        because(format!(
+    // As Open WebUI compares the role: a collation of the column does not count.
+    let admins =
+        "SELECT email FROM user WHERE role = 'admin' COLLATE BINARY AND typeof(email) = 'text'";
+    let read = owui(database).read(admins);
+    match read {
+        Ok(emails) => {
+            let emails = first(&emails)
+                .into_iter()
+                .map(|email| email.trim().to_lowercase());
+            Ok(emails.filter(|email| !email.is_empty()).collect())
+        }
+        Err(wrong) => because(format!(
             "Open WebUI's database {database} cannot be read ({wrong}): nobody is signed in"
-        ))
-    })
+        )),
+    }
+}
+
+/// Open WebUI's database.
+fn owui(database: &str) -> Sqlite<'_> {
+    Sqlite {
+        path: Path::new(database),
+        wait: Duration::from_secs(30),
+        limit: None,
+    }
 }
 
 /// A consistent copy of Open WebUI's database, taken while Open WebUI writes, private to root. Returns its path; the
@@ -627,442 +636,32 @@ pub fn backup(database: &str, folder: &str, keep: usize) -> Outcome<String> {
         .mode(0o700)
         .create(folder)?;
     fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
-    let prefix = "webui.db.";
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%6fZ");
-    let target = folder.join(format!("{prefix}{stamp}"));
+    let (prefix, form) = ("webui.db.", "%Y%m%dT%H%M%S%6fZ");
+    let target = folder.join(format!("{prefix}{}", chrono::Utc::now().format(form)));
+    // SQLite writes a journal beside the copy, and leaves it when the disk is full or this process dies.
+    let journal = |copy: &Path| fs::remove_file(format!("{}-journal", copy.display()));
     let mut new = fs::OpenOptions::new();
-    let copy = new.write(true).create_new(true).mode(0o600).open(&target)?;
-    if let Err(wrong) = Snapshot::read(Path::new(database), |db| db.copy_to(&copy)) {
-        let _ = fs::remove_file(&target);
+    new.write(true).create_new(true).mode(0o600).open(&target)?;
+    let copied = owui(database).copy_to(&target);
+    if let Err(wrong) = copied {
+        let _ = (fs::remove_file(&target), journal(&target));
         return Err(format!("{database} cannot be copied: {wrong}").into());
     }
     let mut old: Vec<_> = fs::read_dir(folder)?
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| name.starts_with(prefix))
+        .filter(|name| {
+            let stamp = name.strip_prefix(prefix);
+            stamp.is_some_and(|s| chrono::NaiveDateTime::parse_from_str(s, form).is_ok())
+        })
         .collect();
     old.sort_unstable();
     if keep > 0 {
         for name in &old[..old.len().saturating_sub(keep)] {
+            let _ = journal(&folder.join(name));
             fs::remove_file(folder.join(name))?;
         }
     }
     Ok(target.to_string_lossy().into_owned())
-}
-
-/// SQLite's locks, as its file format names them: (first byte, length).
-const PENDING: (i64, i64) = (0x4000_0000, 1);
-const RESERVED: (i64, i64) = (0x4000_0001, 1);
-const SHARED: (i64, i64) = (0x4000_0002, 510);
-const CHECKPOINT: (i64, i64) = (121, 1);
-const LAST_READER: (i64, i64) = (127, 1);
-
-fn flock(kind: libc::c_int, (start, len): (i64, i64)) -> libc::flock {
-    // SAFETY: flock is plain numbers, for which zero is valid.
-    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = kind as libc::c_short;
-    lock.l_whence = libc::SEEK_SET as libc::c_short;
-    (lock.l_start, lock.l_len) = (start, len);
-    lock
-}
-
-/// Takes a shared lock, waiting for a writer as long as Python's sqlite3 was told to.
-fn share(file: &File, range: (i64, i64)) -> io::Result<()> {
-    let end = Instant::now() + Duration::from_secs(30);
-    let lock = flock(libc::F_RDLCK, range);
-    loop {
-        // SAFETY: the descriptor is open and `lock` lives through the call.
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &lock) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        let busy = [libc::EAGAIN, libc::EACCES, libc::EINTR];
-        if !error
-            .raw_os_error()
-            .is_some_and(|code| busy.contains(&code))
-            || Instant::now() > end
-        {
-            return Err(error);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// A steady read-only view of an SQLite file with its committed write-ahead log. It keeps SQLite's own shared locks, so
-/// no rollback-mode write and no checkpoint changes the file meanwhile, and the log only grows.
-struct Snapshot {
-    file: File,
-    /// Whether the file keeps a write-ahead log.
-    logs: bool,
-    wal: Option<File>,
-    index: Option<File>,
-    /// The log's head when the view was made: another one means the log began again.
-    head: Option<[u8; 32]>,
-    /// Page number to its newest committed place in the log.
-    frames: HashMap<usize, u64>,
-    pages: Option<usize>,
-    page: usize,
-    usable: usize,
-}
-
-impl Snapshot {
-    fn read<T>(path: &Path, mut work: impl FnMut(&Snapshot) -> Outcome<T>) -> Outcome<T> {
-        for _ in 0..5 {
-            let view = Snapshot::open(path)?;
-            let done = work(&view);
-            // Without its index nobody had the log open, so nothing kept a new writer from starting.
-            let started = view.logs && view.index.is_none() && beside(path, "-shm").exists();
-            if !started && view.head == view.wal.as_ref().and_then(log_head) {
-                return done;
-            }
-        }
-        Err("it keeps changing".into())
-    }
-
-    fn open(path: &Path) -> Outcome<Snapshot> {
-        let file = File::open(path)?;
-        share(&file, PENDING)?;
-        share(&file, SHARED)?;
-        let unlock = flock(libc::F_UNLCK, PENDING);
-        // SAFETY: as in `share`.
-        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &unlock) };
-        let mut start = [0; 100];
-        file.read_exact_at(&mut start, 0)?;
-        if !start.starts_with(b"SQLite format 3\0") {
-            return Err("file is not a database".into());
-        }
-        if let Some(journal) = open_beside(path, "-journal")? {
-            let mut writer = flock(libc::F_WRLCK, RESERVED);
-            // SAFETY: as in `share`; the kernel writes who holds the lock into `writer`.
-            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_GETLK, &mut writer) };
-            let mut first = [0];
-            let live = journal.read_exact_at(&mut first, 0).is_ok() && first != [0];
-            if live && writer.l_type == libc::F_UNLCK as libc::c_short {
-                return Err("a write was cut short and is not rolled back yet".into());
-            }
-        }
-        let page = match be(&start, 16, 2)? {
-            1 => 65536,
-            size => size,
-        };
-        let usable = page.saturating_sub(start[20].into());
-        if usable < 480 {
-            return Err("file is not a database".into());
-        }
-        let (mut wal, mut index) = (None, None);
-        let logs = start[19] == 2;
-        if logs {
-            index = open_beside(path, "-shm")?;
-            if let Some(index) = &index {
-                share(index, CHECKPOINT)?;
-                share(index, LAST_READER)?;
-            }
-            wal = open_beside(path, "-wal")?;
-        }
-        let mut view = Snapshot {
-            file,
-            logs,
-            head: wal.as_ref().and_then(log_head),
-            wal,
-            index,
-            frames: HashMap::new(),
-            pages: None,
-            page,
-            usable,
-        };
-        view.index_log()?;
-        // SQLite's own number of pages; older versions left it out or let it go stale.
-        let stated = if start[24..28] == start[92..96] {
-            be(&start, 28, 4)?
-        } else {
-            0
-        };
-        let last = view.frames.keys().max().copied().unwrap_or(0);
-        let there = (view.file.metadata()?.len() as usize / page).max(last);
-        if there < view.pages.unwrap_or(stated) {
-            return Err("database disk image is malformed".into());
-        }
-        Ok(view)
-    }
-
-    /// Finds the committed pages of the log: each frame has the head's salts and continues its checksum.
-    fn index_log(&mut self) -> Outcome<()> {
-        let (Some(head), Some(wal)) = (self.head, &self.wal) else {
-            return Ok(());
-        };
-        let big = head[3] & 1 == 1;
-        let sum = |(mut a, mut b): (u32, u32), data: &[u8]| {
-            let word = |w: &[u8]| match (w.try_into().unwrap_or_default(), big) {
-                (w, true) => u32::from_be_bytes(w),
-                (w, false) => u32::from_le_bytes(w),
-            };
-            for pair in data.as_chunks::<8>().0 {
-                a = a.wrapping_add(word(&pair[..4])).wrapping_add(b);
-                b = b.wrapping_add(word(&pair[4..])).wrapping_add(a);
-            }
-            (a, b)
-        };
-        let stated = |bytes: &[u8], at| -> Outcome<(u32, u32)> {
-            Ok((be(bytes, at, 4)? as u32, be(bytes, at + 4, 4)? as u32))
-        };
-        let mut running = sum((0, 0), &head[..24]);
-        if be(&head, 0, 4)? & !1 != 0x377f_0682
-            || be(&head, 8, 4)? != self.page
-            || running != stated(&head, 24)?
-        {
-            return Ok(());
-        }
-        // Only what is there now: a busy writer could add faster than this reads.
-        let mut log = BufReader::with_capacity(1 << 16, wal.take(wal.metadata()?.len()));
-        log.read_exact(&mut [0; 32])?;
-        let (mut frame, mut place, mut open) = (vec![0; 24 + self.page], 32 + 24, Vec::new());
-        while log.read_exact(&mut frame).is_ok() {
-            running = sum(sum(running, &frame[..8]), &frame[24..]);
-            if frame[8..16] != head[16..24] || running != stated(&frame, 16)? {
-                break;
-            }
-            open.push((be(&frame, 0, 4)?, place));
-            place += frame.len() as u64;
-            let pages = be(&frame, 4, 4)?;
-            if pages != 0 {
-                self.pages = Some(pages);
-                self.frames.extend(open.drain(..));
-            }
-        }
-        Ok(())
-    }
-
-    fn copy_to(&self, mut target: &File) -> Outcome<()> {
-        target.set_len(0)?;
-        io::Seek::rewind(&mut target)?;
-        io::copy(&mut &self.file, &mut target)?;
-        for number in self.frames.keys() {
-            target.write_all_at(&self.load(*number)?, ((number - 1) * self.page) as u64)?;
-        }
-        if let Some(pages) = self.pages {
-            target.set_len((pages * self.page) as u64)?;
-        }
-        Ok(target.sync_all()?)
-    }
-
-    fn load(&self, number: usize) -> Outcome<Vec<u8>> {
-        let mut bytes = vec![0; self.page];
-        let before = number
-            .checked_sub(1)
-            .ok_or("database disk image is malformed")?;
-        match (self.frames.get(&number), &self.wal) {
-            (Some(place), Some(wal)) => wal.read_exact_at(&mut bytes, *place)?,
-            _ => self
-                .file
-                .read_exact_at(&mut bytes, (before * self.page) as u64)?,
-        }
-        Ok(bytes)
-    }
-
-    /// The text of these columns of every row; "" for NULL and for what is no text.
-    fn select<const N: usize>(
-        &self,
-        table: &str,
-        columns: [&str; N],
-        each: &mut dyn FnMut([&str; N]),
-    ) -> Outcome<()> {
-        // 1 is UTF-8.
-        if be(&self.load(1)?, 56, 4)? != 1 {
-            return Err("its text is not UTF-8".into());
-        }
-        let mut found = None;
-        self.rows(1, &mut |row| {
-            if let [Json::Str(kind), Json::Str(name), _, Json::Int(root), Json::Str(sql)] = row {
-                if kind == "table" && name.eq_ignore_ascii_case(table) {
-                    found = Some((*root as usize, sql.clone()));
-                }
-            }
-        })?;
-        let (root, sql) = found.ok_or_else(|| format!("no such table: {table}"))?;
-        let names = column_names(&sql);
-        let mut places = [0; N];
-        for (place, column) in places.iter_mut().zip(columns) {
-            let named = names.iter().position(|n| n.eq_ignore_ascii_case(column));
-            *place = named.ok_or_else(|| format!("no such column: {column}"))?;
-        }
-        self.rows(root, &mut |row| {
-            each(places.map(|i| row.get(i).and_then(Json::as_str).unwrap_or_default()))
-        })
-    }
-
-    fn rows(&self, root: usize, each: &mut dyn FnMut(&[Json])) -> Outcome<()> {
-        let (mut pages, mut visited) = (vec![root], HashSet::new());
-        while let Some(number) = pages.pop() {
-            let page = self.load(number)?;
-            let base = if number == 1 { 100 } else { 0 };
-            let cells = be(&page, base + 3, 2)?;
-            // An inner page points to its children, a leaf holds the rows.
-            let pointers = match page[base] {
-                5 if visited.insert(number) => base + 12,
-                13 => base + 8,
-                _ => return Err("database disk image is malformed".into()),
-            };
-            for i in 0..cells {
-                let cell = be(&page, pointers + 2 * i, 2)?;
-                if page[base] == 5 {
-                    pages.push(be(&page, cell, 4)?);
-                } else {
-                    each(&record(&self.payload(&page, cell)?)?);
-                }
-            }
-            if page[base] == 5 {
-                pages.push(be(&page, base + 8, 4)?);
-            }
-        }
-        Ok(())
-    }
-
-    fn payload(&self, page: &[u8], mut at: usize) -> Outcome<Vec<u8>> {
-        let size = varint(page, &mut at)?;
-        varint(page, &mut at)?; // the row's number
-        let (most, least) = (self.usable - 35, (self.usable - 12) * 32 / 255 - 23);
-        let spill = least + size.saturating_sub(least) % (self.usable - 4);
-        let local = match size {
-            size if size <= most => size,
-            _ if spill <= most => spill,
-            _ => least,
-        };
-        let short = "database disk image is malformed";
-        let mut data = page.get(at..at + local).ok_or(short)?.to_vec();
-        let mut next = if local < size {
-            be(page, at + local, 4)?
-        } else {
-            0
-        };
-        while data.len() < size {
-            let more = self.load(next)?;
-            next = be(&more, 0, 4)?;
-            data.extend_from_slice(&more[4..self.usable.min(4 + size - data.len())]);
-        }
-        Ok(data)
-    }
-}
-
-fn beside(path: &Path, suffix: &str) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    name.into()
-}
-
-/// The file beside the database, or None when there is none. One that is there and cannot be read is an error: without
-/// it the database would look older than it is.
-fn open_beside(path: &Path, suffix: &str) -> Outcome<Option<File>> {
-    match File::open(beside(path, suffix)) {
-        Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", beside(path, suffix).display()).into()),
-    }
-}
-
-fn log_head(wal: &File) -> Option<[u8; 32]> {
-    let mut head = [0; 32];
-    wal.read_exact_at(&mut head, 0).ok().map(|()| head)
-}
-
-/// The big-endian number of up to eight bytes at `at`.
-fn be(bytes: &[u8], at: usize, len: usize) -> Outcome<usize> {
-    let bytes = bytes
-        .get(at..at + len)
-        .ok_or("database disk image is malformed")?;
-    Ok(bytes.iter().fold(0, |n, b| n << 8 | usize::from(*b)))
-}
-
-fn varint(bytes: &[u8], at: &mut usize) -> Outcome<usize> {
-    let mut value = 0;
-    for last in [false, false, false, false, false, false, false, false, true] {
-        let byte = be(bytes, *at, 1)?;
-        *at += 1;
-        if last {
-            value = value << 8 | byte;
-        } else {
-            value = value << 7 | byte & 0x7f;
-        }
-        if last || byte < 0x80 {
-            break;
-        }
-    }
-    // Every number read here is a size or a type, so a larger one is damage and must not overflow.
-    if value > 1 << 31 {
-        return Ok(0);
-    }
-    Ok(value)
-}
-
-/// The values of a row that this module needs: whole numbers and text; anything else is Null.
-fn record(data: &[u8]) -> Outcome<Vec<Json>> {
-    let mut head = 0;
-    let end = varint(data, &mut head)?;
-    let (mut place, mut row) = (end, Vec::new());
-    while head < end {
-        let kind = varint(data, &mut head)?;
-        let len = match kind {
-            0 | 8..=11 => 0,
-            1..=4 => kind,
-            5 => 6,
-            6 | 7 => 8,
-            _ => (kind - 12) / 2,
-        };
-        let bytes = data
-            .get(place..place + len)
-            .ok_or("database disk image is malformed")?;
-        place += len;
-        row.push(match kind {
-            1..=4 => Json::Int(be(bytes, 0, len)? as i64),
-            9 => Json::Int(1),
-            _ if kind >= 13 && kind % 2 == 1 => {
-                Json::Str(String::from_utf8_lossy(bytes).into_owned())
-            }
-            _ => Json::Null,
-        });
-    }
-    Ok(row)
-}
-
-/// The first word of every part of a CREATE TABLE: the columns come first and in the order of a row's values.
-fn column_names(sql: &str) -> Vec<String> {
-    let (mut depth, mut quoted, mut parts) = (0, None, vec![String::new()]);
-    let mut text = sql.chars().peekable();
-    while let Some(mut c) = text.next() {
-        if quoted.is_none() && (c, text.peek()) == ('-', Some(&'-')) {
-            text.by_ref().find(|c| *c == '\n');
-            c = ' ';
-        } else if quoted.is_none() && (c, text.peek()) == ('/', Some(&'*')) {
-            text.next();
-            while text.next().is_some_and(|c| c != '*') || text.peek().is_some_and(|c| *c != '/') {}
-            text.next();
-            c = ' ';
-        }
-        match (quoted, c) {
-            (Some(end), _) if end == c => quoted = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"' | '`') => quoted = Some(c),
-            (None, '[') => quoted = Some(']'),
-            (None, '(') => {
-                depth += 1;
-                if depth == 1 {
-                    continue;
-                }
-            }
-            (None, ')') => depth -= 1,
-            (None, ',') if depth == 1 => {
-                parts.push(String::new());
-                continue;
-            }
-            _ => {}
-        }
-        if let Some(part) = parts.last_mut().filter(|_| depth > 0) {
-            part.push(c);
-        }
-    }
-    let name = |part: &String| {
-        let word = part.split_whitespace().next().unwrap_or_default();
-        word.trim_matches(['"', '`', '[', ']']).to_owned()
-    };
-    parts.iter().map(name).collect()
 }
 
 /// Writes {uid: address} for mios-owui-signin: whom the kernel's answer about a caller on this machine names.
@@ -1118,26 +717,12 @@ pub fn read_header_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::{
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
 
-    type Sparse = (usize, &'static [(usize, &'static str)]);
-    /// Accounts as SQLite wrote them with 512-byte pages, an overflowing row and an inner page; the log makes Bo a user
-    /// and Ana an administrator, and adds a column.
-    #[rustfmt::skip]
-    const DATABASE: Sparse = (4096, &[(0, "53514c69746520666f726d617420330002000202004020200000000200000008"), (38, "00000000000100000004"), (54, "000000000001"), (90, "000000000002002e9d980d01f80002012f00012f01cf"), (298, "0000000000811d010717151501821d7461626c65757365727573657202435245415445205441424c452022757365722220280a092269642220564152434841522832353529204e4f54204e554c4c2c200a096e6f746520544558542044454641554c54202827612c6227292c20656d61696c205641524348415228323535292c20726f6c65205641524348415228323535292c205052494d415259204b4559202869642929270206173b150100696e64657873716c6974655f6175746f696e6465785f757365725f3175736572030000000800000000050000000201f6000000000801fb01f6"), (661, "0000000000813002060f8238291731"), (821, "000000000020426f404c6f63616c486f73742061646d696e813001060f8238291730"), (1000, "00000000006d696f73406c6f6361000000070400000006020a0000000501e30001fb01f501ef01e901e3"), (1502, "000000000005030f01340505030f01330405030f01320305030f01310204030f093000000005"), (2538, "0000000000616e61406c6f63616c686f7374757365720d00000002009a00014d009a"), (2709, "0000000000813002060f8238291731"), (2869, "000000000020426f404c6f63616c486f73742061646d696e813001060f8238291730"), (3048, "00000000006d696f73406c6f63616c686f737461646d696e0d0000000200130000c50013"), (3086, "0000000000812f04060f8238231b33"), (3246, "000000000078406c6f63616c686f737470656e64696e678a2c03060f9434271532"), (3578, "0000000000040d00000001015b00015b"), (3926, "0000000000812205060f8238001734"), (4086, "000000000061646d696e")]);
-    #[rustfmt::skip]
-    const LOG: Sparse = (3784, &[(0, "377f0682002de2180000020000000001bc94cff1d791ad73c79a97cff422014b0000000100000000bc94cff1d791ad73a86dbfe5dfe2d78253514c69746520666f726d61742033000200020200402020000000020000000a00000004000000020000000100000004"), (110, "000000000001"), (146, "000000000002002e9d980d01f80002012f00012f01cf"), (354, "0000000000811d010717151501821d7461626c65757365727573657202435245415445205441424c452022757365722220280a092269642220564152434841522832353529204e4f54204e554c4c2c200a096e6f746520544558542044454641554c54202827612c6227292c20656d61696c205641524348415228323535292c20726f6c65205641524348415228323535292c205052494d415259204b4559202869642929270206173b150100696e64657873716c6974655f6175746f696e6465785f757365725f31757365720300000008"), (566, "00000000000400000000bc94cff1d791ad73e69319f807232bf5"), (594, "00000000000100000005"), (1102, "00000000000600000000bc94cff1d791ad73559c10e2f7357c9e0d00000002009b00014d009b"), (1277, "000000000081812f02060f8238291531"), (1438, "000000000020426f404c6f63616c486f73742075736572813001060f8238291730"), (1616, "00000000006d696f73406c6f63616c686f737461646d696e0000000700000000bc94cff1d791ad7327e50b3244709a710d000000020012000012014e"), (1677, "00000000008a2d03060f9434271732"), (1992, "000000000009812f04060f8238231b33"), (2153, "000000000078406c6f63616c686f737470656e64696e670000000900000000bc94cff1d791ad73889c3adb22028e170000000a"), (2710, "00000000000a0000000abc94cff1d791ad73918ecceb02f5aae8"), (3225, "0000000000616e61406c6f63616c686f737461646d696e000000010000000abc94cff1d791ad7391b23a529cd946f553514c69746520666f726d61742033000200020200402020000000020000000a00000004000000020000000200000004"), (3326, "000000000001"), (3362, "000000000002002e9d980d01f80002012500012501cf"), (3560, "0000000000812701071715150182317461626c65757365727573657202435245415445205441424c452022757365722220280a092269642220564152434841522832353529204e4f54204e554c4c2c200a096e6f746520544558542044454641554c54202827612c6227292c20656d61696c205641524348415228323535292c20726f6c65205641524348415228323535292c2062696f20544558542c205052494d415259204b4559202869642929270206173b150100696e64657873716c6974655f6175746f696e6465785f757365725f3175736572030000000800000000")]);
     const HEADER: &str = "X-MiOS-Signin-abab";
-
-    fn unpack((size, parts): Sparse) -> Vec<u8> {
-        let mut bytes = vec![0; size];
-        for (at, hex) in parts {
-            for i in 0..hex.len() / 2 {
-                bytes[at + i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
-            }
-        }
-        bytes
-    }
 
     fn cfg(folder: &Path, more: &str) -> Outcome<Settings> {
         let at = folder.display();
@@ -1310,10 +895,6 @@ mod tests {
             assert_eq!(notes.len(), usize::from(!note.is_empty()), "{note}");
             assert!(notes.iter().all(|found| found.contains(note)), "{notes:?}");
         }
-
-        let sql = "CREATE TABLE \"user\" /* (x) */ (id TEXT DEFAULT 'a,/*' /* a, **/, -- it's, b\n [name] \
-                   NUMERIC(1, 2), \"email\" TEXT, role TEXT, UNIQUE (email))";
-        assert_eq!(column_names(sql)[..4], ["id", "name", "email", "role"]);
     }
 
     #[test]
@@ -1357,7 +938,12 @@ mod tests {
         assert!(refused.contains("cannot be read") && refused.ends_with("nobody is signed in"));
         let asked = log.lock().unwrap().clone();
         assert!(!asked.iter().any(|line| line.starts_with("POST")));
-        fs::write(&cfg.database, unpack(DATABASE)).unwrap();
+        rusqlite::Connection::open(&cfg.database)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE user (email TEXT, role TEXT); INSERT INTO user VALUES ('mios@localhost', 'admin');",
+            )
+            .unwrap();
         let (url, session) = admin_session_of(&cfg, password).unwrap();
         assert_eq!((&url, text(&session, "id")), (&cfg.url, "k"));
         assert_eq!(
@@ -1398,46 +984,6 @@ mod tests {
         assert!(matches!(down, Err(Refused::NotAnswering(_))));
         let open = OpenWebUi::new(&format!("{url}/open"), HEADER).ready();
         assert!(matches!(open, Err(Refused::Because(why)) if why.contains("lets anyone sign up")));
-
-        // Its database is read and copied with its log, and the copy needs none.
-        let admins =
-            |file: &str| admins_in(file).map(|found| found.into_iter().collect::<Vec<_>>());
-        let copy = || backup(&cfg.database, &cfg.backup_dir, 2);
-        let copies = || fs::read_dir(&cfg.backup_dir).unwrap().count();
-        let (old, new) = (
-            ["bo@localhost", "mios@localhost"],
-            ["ana@localhost", "mios@localhost"],
-        );
-        assert_eq!(admins(&cfg.database).unwrap(), old);
-        let (mut log, wal) = (unpack(LOG), format!("{}-wal", cfg.database));
-        fs::write(&wal, &log).unwrap();
-        assert_eq!(admins(&cfg.database).unwrap(), new);
-        let first = copy().unwrap();
-        assert_eq!((mode(&cfg.backup_dir), mode(&first)), (0o700, 0o600));
-        assert_eq!(admins(&first).unwrap(), new);
-        for _ in 0..2 {
-            copy().unwrap();
-        }
-        assert!(copies() == 2 && !Path::new(&first).exists());
-
-        // A torn commit is none.
-        log[60] ^= 1;
-        log.pop();
-        fs::write(&wal, &log).unwrap();
-        assert_eq!(admins(&cfg.database).unwrap(), old);
-
-        // A log that is there and cannot be read is not ignored, and half a database is none.
-        fs::remove_file(&wal).unwrap();
-        std::os::unix::fs::symlink(&wal, &wal).unwrap();
-        assert!(admins(&cfg.database).is_err());
-        fs::remove_file(&wal).unwrap();
-        fs::write(&cfg.database, &unpack(DATABASE)[..3584]).unwrap();
-        assert!(admins(&cfg.database).is_err() && copy().is_err());
-        fs::write(&cfg.database, unpack(DATABASE)).unwrap();
-        fs::write(format!("{}-journal", cfg.database), "x").unwrap();
-        let cut = admins(&cfg.database).unwrap_err().to_string();
-        assert!(cut.contains("cut short") && copy().is_err());
-        assert_eq!(copies(), 2, "no broken copy stays");
     }
 
     /// Where the people come from, and the form that makes an account or changes its role.
@@ -1474,5 +1020,153 @@ mod tests {
             assert!(line.contains(wanted), "{line}");
         }
         assert_eq!(log.len(), 3);
+    }
+
+    #[test]
+    fn its_database_is_read_and_copied_with_its_log() {
+        let folder = tempfile::tempdir().unwrap();
+        let cfg = cfg(folder.path(), "").unwrap();
+        let admins_of = |path: &str| admins_in(path).map(|a| a.into_iter().collect::<Vec<_>>());
+        let admins = || admins_of(&cfg.database);
+        let copy = || backup(&cfg.database, &cfg.backup_dir, 2);
+        let copies = Path::new(&cfg.backup_dir);
+        let count = || fs::read_dir(copies).unwrap().count();
+        let beside = |suffix| format!("{}{suffix}", cfg.database);
+
+        assert!(admins().is_err() && copy().is_err() && count() == 0);
+        assert!(!Path::new(&cfg.database).exists());
+        let owui = rusqlite::Connection::open(&cfg.database).unwrap();
+        let sql = |script: &str| owui.execute_batch(script).unwrap();
+        sql("CREATE TABLE user (id TEXT, email TEXT)");
+        assert!(admins().unwrap_err().to_string().contains("no such column"));
+        sql("ALTER TABLE user ADD role TEXT COLLATE NOCASE;
+             INSERT INTO user VALUES ('1', 'mios@localhost', 'admin'), ('2', ' Bo@Localhost', 'admin'),
+             ('3', 'ana@localhost', 'user'), ('4', NULL, 'admin'), ('5', ' ', 'admin'),
+             ('6', x'6162', 'admin'), ('7', 'x@localhost', 'Admin'), ('8', 'y@localhost', NULL)");
+        assert_eq!(admins().unwrap(), ["bo@localhost", "mios@localhost"]);
+
+        // Open WebUI is in the middle of a change: what it has committed counts, also while it is only in the log.
+        sql("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             UPDATE user SET role = 'user' WHERE id = '2'; UPDATE user SET role = 'admin' WHERE id = '3';
+             BEGIN IMMEDIATE; DELETE FROM user");
+        let now = ["ana@localhost", "mios@localhost"];
+        assert_eq!(admins().unwrap(), now);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let oldest = copy().unwrap();
+        assert_eq!((mode(copies), mode(Path::new(&oldest))), (0o700, 0o600));
+        assert_eq!(count(), 1, "the copy needs no log");
+        assert_eq!(admins_of(&oldest).unwrap(), now);
+        copy().unwrap();
+        copy().unwrap();
+        assert!(count() == 2 && !Path::new(&oldest).exists());
+        sql("ROLLBACK; PRAGMA journal_mode = DELETE");
+        drop(owui);
+
+        // A log that is there and cannot be read is not ignored, and half a database is none.
+        let whole = fs::read(&cfg.database).unwrap();
+        let mut logs = whole.clone();
+        logs[18..20].fill(2);
+        fs::write(&cfg.database, logs).unwrap();
+        fs::create_dir(beside("-wal")).unwrap();
+        assert!(admins().is_err() && copy().is_err());
+        fs::remove_dir(beside("-wal")).unwrap();
+        fs::write(&cfg.database, &whole[..whole.len() / 2]).unwrap();
+        assert!(admins().is_err() && copy().is_err());
+        fs::write(
+            &cfg.database,
+            "no database at all, but long enough to be read as one",
+        )
+        .unwrap();
+        assert!(admins().is_err() && copy().is_err());
+
+        // What a write left behind that was cut short stays for Open WebUI.
+        fs::write(&cfg.database, &whole).unwrap();
+        fs::write(beside("-journal"), "x").unwrap();
+        assert_eq!(admins().unwrap(), now);
+        assert_eq!(fs::read(beside("-journal")).unwrap(), b"x");
+        assert_eq!(count(), 2, "no broken copy stays");
+    }
+
+    #[test]
+    fn a_database_cut_short_or_with_a_log_out_of_reach_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("webui.db");
+        let database = path.to_str().unwrap();
+        let copies = folder.path().join("copies");
+        let copy = || backup(database, copies.to_str().unwrap(), 2);
+        let refused = |why: &str| {
+            let said = [
+                admins_in(database).unwrap_err().to_string(),
+                copy().unwrap_err().to_string(),
+            ];
+            assert!(said.iter().all(|said| said.contains(why)), "{said:?}");
+            assert_eq!(fs::read_dir(&copies).unwrap().count(), 0);
+        };
+        let owui = rusqlite::Connection::open(&path).unwrap();
+        // The last page is the chats'.
+        owui.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE user (email TEXT, role TEXT); CREATE TABLE chat (x);
+             INSERT INTO user VALUES ('a@b', 'admin'); INSERT INTO chat VALUES ('one'), ('two');
+             PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        let whole = fs::read(&path).unwrap();
+        fs::write(&path, &whole[..whole.len() - 100]).unwrap();
+        refused("malformed");
+        fs::write(&path, &whole).unwrap();
+        drop(owui);
+
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let beside = PathBuf::from(format!("{database}{suffix}"));
+            std::os::unix::fs::symlink(&beside, &beside).unwrap();
+            refused(beside.to_str().unwrap());
+            fs::remove_file(beside).unwrap();
+        }
+        assert!(copy().is_ok());
+    }
+
+    /// Runs itself again under a limit on the size of a file, which fails a copy as a full disk does.
+    #[test]
+    fn a_failed_copy_leaves_nothing_and_costs_no_good_one() {
+        let name =
+            "shared::mios_owui_accounts::tests::a_failed_copy_leaves_nothing_and_costs_no_good_one";
+        if let Ok(folder) = std::env::var("MIOS_TEST_FULL_DISK") {
+            let failed = backup(
+                &format!("{folder}/webui.db"),
+                &format!("{folder}/copies"),
+                2,
+            );
+            assert!(failed.unwrap_err().to_string().contains("cannot be copied"));
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().to_str().unwrap();
+        let (database, copies) = (format!("{dir}/webui.db"), format!("{dir}/copies"));
+        let owui = rusqlite::Connection::open(&database).unwrap();
+        // More than SQLite keeps in memory, so that it writes before the copy is complete.
+        owui.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (randomblob(6000000))")
+            .unwrap();
+        let good = backup(&database, &copies, 2).unwrap();
+        let there = || {
+            let files = fs::read_dir(&copies).unwrap();
+            let files = files.map(|file| file.unwrap().path().to_str().unwrap().to_owned());
+            files.collect::<BTreeSet<_>>()
+        };
+        for _ in 0..2 {
+            let limited = "trap '' XFSZ; ulimit -f 4096; exec \"$0\" --exact \"$1\"";
+            let exe = std::env::current_exe().unwrap();
+            let mut again = std::process::Command::new("sh");
+            again.args(["-c", limited]).arg(exe).arg(name);
+            let done = again.env("MIOS_TEST_FULL_DISK", dir).output().unwrap();
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success() && said.contains("1 passed"), "{said}");
+            assert_eq!(there(), [good.clone()].into());
+        }
+        // What a killed pass leaves is no copy, and goes with the copy it is beside.
+        let (beside, other) = (format!("{good}-journal"), format!("{copies}/webui.db.mine"));
+        fs::write(&beside, "x").unwrap();
+        fs::write(&other, "x").unwrap();
+        let second = backup(&database, &copies, 2).unwrap();
+        let kept = [good, beside, second.clone(), other.clone()];
+        assert_eq!(there(), kept.into());
+        let third = backup(&database, &copies, 2).unwrap();
+        assert_eq!(there(), [second, third, other].into());
     }
 }

@@ -7449,16 +7449,17 @@ test_hint_coverage() (
     # (1) A second untagged file crosses it, and both are named.
     printf '#!/bin/bash\ntrue\n' > "${s}/${b}"
     _neg_scratch_gate "$s" check_hint_coverage && die "check_hint_coverage passed with 2 untagged files over a ceiling of 1"
-    grep -qF "untagged=2 ceiling=1" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without the count: ${_NEG_GATE_OUT}"
-    grep -qF "    ${s}/${a}" <<<"$_NEG_GATE_OUT" && grep -qF "    ${s}/${b}" <<<"$_NEG_GATE_OUT" \
+    grep -qF "2 untagged > [ai_tag].max_untagged 1" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without the count: ${_NEG_GATE_OUT}"
+    grep -qF "${a}:1: taggable file has no AI-hint header" <<<"$_NEG_GATE_OUT" \
+        && grep -qF "${b}:1: taggable file has no AI-hint header" <<<"$_NEG_GATE_OUT" \
         || die "check_hint_coverage went red without naming both untagged files: ${_NEG_GATE_OUT}"
     rm -f "${s}/${b}"
     # (2) The ceiling is read from the SSOT: lowering it to 0 reds the single file.
     _neg_scratch_sed "$s" "$t" "s/^(max_untagged *= *)1$/\\10/"
     _neg_scratch_gate "$s" check_hint_coverage && die "check_hint_coverage passed with [ai_tag].max_untagged=0 and one untagged file"
-    grep -qF "untagged=1 ceiling=0 [[ai_tag].max_untagged]" <<<"$_NEG_GATE_OUT" \
+    grep -qF "1 untagged > [ai_tag].max_untagged 0" <<<"$_NEG_GATE_OUT" \
         || die "check_hint_coverage went red without naming the SSOT ceiling: ${_NEG_GATE_OUT}"
-    grep -qF "    ${s}/${a}" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without naming ${a}: ${_NEG_GATE_OUT}"
+    grep -qF "${a}:1: taggable file has no AI-hint header" <<<"$_NEG_GATE_OUT" || die "check_hint_coverage went red without naming ${a}: ${_NEG_GATE_OUT}"
     cp -p "${ROOT}/${t}" "${s}/${t}"; rm -f "${s}/${a}"
     _neg_scratch_gate "$s" check_hint_coverage || die "check_hint_coverage failed after restoring the copy: ${_NEG_GATE_OUT}"
     log "check_hint_coverage negative test passed"

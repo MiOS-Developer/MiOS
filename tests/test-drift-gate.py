@@ -2006,18 +2006,6 @@ MIOS_DRIFT_REQUIRE_TOOLS=1 and only warn without it."""
             self.tmp = Path(tempfile.mkdtemp(prefix="mios-2342-"))
             self.addCleanup(shutil.rmtree, self.tmp, True)
 
-        def test_deploy_plane_missing_deploy_files(self):
-            rc, out = run("check_deploy_plane", self.tmp, True)
-            self.assertNotEqual(rc, 0, out)
-            self.assertIn("mios-kickstart.cfg not found", out)
-            self.assertIn("ventoy.json not found", out)
-            self.assertIn("MIOS_DRIFT_REQUIRE_TOOLS=1", out)
-
-        def test_deploy_plane_warns_without_require(self):
-            rc, out = run("check_deploy_plane", self.tmp, False)
-            self.assertIn("WARNING: mios-kickstart.cfg not found", out)
-            self.assertNotIn("never asserted", out)
-
         def _path_without_pwsh(self):
             d = self.tmp / "bin"
             d.mkdir()

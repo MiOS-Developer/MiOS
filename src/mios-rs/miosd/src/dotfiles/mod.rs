@@ -84,21 +84,24 @@ mod facade_tests {
     use super::*;
 
     #[test]
-    fn facade_args_forward_verb_names_and_dry_run() {
-        let n = vec!["btop".to_string()];
-        assert_eq!(engine_args("apply", &n, true).unwrap(), ["apply", "btop", "--dry-run"]);
-        assert_eq!(engine_args("check", &[], false).unwrap(), ["check"]);
-    }
-
-    #[test]
-    fn facade_rejects_unknown_verb_and_misplaced_dry_run() {
-        assert!(engine_args("bogus", &[], false).is_err());
-        assert!(engine_args("render", &[], true).is_err());
-    }
-
-    #[test]
-    fn facade_forwards_child_exit_code() {
+    fn facade_builds_engine_args_and_forwards_the_exit_code() {
+        let btop = ["btop".to_string()];
+        for (verb, names, dry_run, want) in [
+            (
+                "apply",
+                &btop[..],
+                true,
+                Some(&["apply", "btop", "--dry-run"][..]),
+            ),
+            ("check", &[], false, Some(&["check"])),
+            ("bogus", &[], false, None),
+            ("render", &[], true, None),
+        ] {
+            let got = engine_args(verb, names, dry_run).ok();
+            let want = want.map(|args| args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            assert_eq!(got, want, "{verb}, dry run {dry_run}");
+        }
         std::env::set_var(ENGINE_ENV, "/bin/false");
-        assert_eq!(run("check", &[], false).unwrap(), 1);
+        assert_eq!(run("check", &[], false).unwrap(), 1, "child exit code");
     }
 }

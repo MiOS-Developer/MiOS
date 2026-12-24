@@ -189,12 +189,10 @@ pub fn quorum(eligible: usize, servers: usize) -> usize {
 /// Whether this host already holds embedded-etcd member data: a sitting voter keeps its server role
 /// when the roster shrinks the server count, because turning one of two live voters into an agent
 /// loses quorum instead of avoiding it.
-fn etcd_member(section: &Table) -> bool {
-    let path = section.get("etcd_member_dir").and_then(Value::as_str);
-    path.map(str::trim)
-        .filter(|path| !path.is_empty())
-        .and_then(|path| fs::read_dir(path).ok())
-        .is_some_and(|mut entries| entries.next().is_some())
+fn etcd_member(section: &Table) -> Result<bool, String> {
+    // Unset reads as "", which no directory answers to.
+    let path = string(section, "etcd_member_dir")?;
+    Ok(fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some()))
 }
 
 /// The section as this host must run it: its place in the roster and its disk class decide
@@ -300,7 +298,7 @@ pub fn cluster_section(k3s: &Table) -> Result<Table, String> {
     if !voters.contains(&local) {
         if !role.is_empty() && role != "agent" {
             refuse_class()?;
-            if role == "server" && !agents.contains(&local) && etcd_member(&section) {
+            if role == "server" && !agents.contains(&local) && etcd_member(&section)? {
                 return Ok(section);
             }
             return Err(format!(
@@ -620,6 +618,10 @@ mod tests {
             (
                 "machines = ['a', 'b'], machine_name = 'b', cluster = {role = 'server'}",
                 "this fleet of 2 machines runs 1 server(s): a",
+            ),
+            (
+                "machines = ['a', 'b'], machine_name = 'b', cluster = {role = 'server', etcd_member_dir = 5}",
+                "etcd_member_dir must be a string",
             ),
             (
                 "cluster = {role = 'server-init', token_file = 'x'}",

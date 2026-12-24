@@ -5,8 +5,9 @@ use crate::{
     shared::{
         mios_credentials::{operator_load, surface_password, RANDOM_OPT_IN},
         mios_owui_accounts::admin_session,
+        sqlite::{first, Sqlite},
     },
-    support::{at, config, http, quiet_pipe, run, Json, Outcome},
+    support::{at, config, http, quiet_pipe, Json, Outcome},
 };
 use mios_resolver::runtime;
 use sha2::{Digest, Sha256};
@@ -37,12 +38,6 @@ const CAPABILITIES: [&str; 10] = [
 ];
 const MODEL: &str = "id,name,base_model_id,meta,params,is_active";
 const FUNCTION: &str = "id,name,content,type,is_active,is_global";
-/// One statement a line, as the sqlite3 shell takes them, for a host without that shell.
-const PYTHON_SHELL: &str = r#"import pathlib, sqlite3, sys
-c = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + "?mode=" + sys.argv[2], uri=True, isolation_level=None)
-for line in sys.stdin:
-    for row in c.execute(line):
-        print(row[0])"#;
 
 /// Why it stopped: "HTTP <status>" or a fixed text. Bodies, addresses and other programs' errors can hold secrets, so
 /// they never get in here.
@@ -247,7 +242,7 @@ struct Workspace {
     legacy_id: String,
     endpoint: String,
     prompt: PathBuf,
-    db: String,
+    db: PathBuf,
     pipe: PathBuf,
     shipped: &'static [&'static str],
 }
@@ -271,7 +266,9 @@ impl Workspace {
             display: setting("MIOS_OWUI_DISPLAY_NAME")?,
             legacy_id: setting("MIOS_AI_AGENT_MODEL")?,
             endpoint: setting("MIOS_AI_ENDPOINT")?,
-            db: env::var("MIOS_OWUI_DB").unwrap_or_else(|_| DB.into()),
+            db: env::var("MIOS_OWUI_DB")
+                .unwrap_or_else(|_| DB.into())
+                .into(),
             pipe: PIPE.into(),
             shipped: &SHIPPED_PIPES,
             model_id,
@@ -450,30 +447,29 @@ impl Workspace {
     /// Finds the aliases and the pipe that are provably MiOS's own. The API refuses historical IDs with spaces, so
     /// these rows are read and changed in the database itself.
     fn plan(&self, hide: bool) -> Res<Plan> {
-        ensure(
-            Path::new(&self.db).is_file(),
-            "workspace database unavailable",
-        )?;
+        ensure(self.db.is_file(), "workspace database unavailable")?;
         let mut ids = vec![self.legacy_id.as_str()];
         ids.extend(ALIASES.iter().filter(|id| **id != self.legacy_id));
         ids.retain(|id| *id != self.model_id);
         let mut script = String::new();
         for id in &ids {
             script += &format!(
-                "SELECT json_array({},id,name,base_model_id,meta) FROM model WHERE id={};\n",
+                "SELECT hex(json_array({},id,name,base_model_id,meta)) FROM model WHERE id={};\n",
                 columns(MODEL),
                 literal(id)
             );
         }
         script += &format!(
-            "SELECT json_array({},'',name,content,type) FROM function WHERE id='mios_agent' AND (is_active OR is_global);\n",
+            "SELECT hex(json_array({},'',name,content,type)) FROM function WHERE id='mios_agent' AND (is_active OR is_global);\n",
             columns(FUNCTION)
         );
         let mut plan = Plan::default();
-        for line in self.sql(&script, "ro")? {
-            let row = match Json::parse(&line) {
-                Ok(Json::List(row)) => row,
-                _ => return Err(wrong("a legacy row cannot be read")),
+        let unread = |_| wrong("workspace database cannot be read");
+        for digits in first(&self.database().read(&script).map_err(unread)?) {
+            let Json::List(row) =
+                Json::parse(&unhex(&digits)?).map_err(|_| wrong("a legacy row cannot be read"))?
+            else {
+                return Err(wrong("a legacy row cannot be read"));
             };
             let [Json::Str(was), Json::Str(id), name, base, last] = &row[..] else {
                 return Err(wrong("a legacy row cannot be read"));
@@ -529,24 +525,16 @@ impl Workspace {
                 .iter()
                 .map(|was| ("function", FUNCTION, "mios_agent", was)),
         );
-        // Handed over in parts, before the lock: a picture in a row can exceed the longest statement SQLite takes.
-        let mut script = String::from("CREATE TEMP TABLE planned(place,part);\n");
-        let mut guards = guard(&format!(
-            "FROM model WHERE id={model} AND base_model_id IS NULL{active}"
-        ));
+        let mut script = format!(
+            "BEGIN IMMEDIATE;\n{}",
+            guard(&format!(
+                "FROM model WHERE id={model} AND base_model_id IS NULL{active}"
+            ))
+        );
         for (table, names, id, was) in rows {
-            let (place, id, row) = (
-                literal(&format!("{table} {id}")),
-                literal(id),
-                columns(names),
-            );
-            for part in was.chars().collect::<Vec<_>>().chunks(50_000) {
-                let part = literal(&part.iter().collect::<String>());
-                script += &format!("INSERT INTO planned VALUES({place},{part});\n");
-            }
-            guards += &guard(&format!("FROM {table} WHERE id={id} AND {row}=(SELECT group_concat(part,'') FROM (SELECT part FROM planned WHERE place={place} ORDER BY rowid))"));
+            let (id, row, was) = (literal(id), columns(names), literal(was));
+            script += &guard(&format!("FROM {table} WHERE id={id} AND {row}={was}"));
         }
-        script += &format!("BEGIN IMMEDIATE;\n{guards}");
         let hidden = "json_set(coalesce(nullif(meta,''),'{}'),'$.hidden',json('true'))";
         let meta = if hide { hidden } else { "meta" };
         for (id, _) in &plan.aliases {
@@ -558,33 +546,17 @@ impl Workspace {
         if plan.function.is_some() {
             script += "UPDATE function SET is_active=0,is_global=0 WHERE id='mios_agent';\n";
         }
-        self.sql(&(script + "COMMIT;\n"), "rw").map(drop)
+        let done = self.database().write(&(script + "COMMIT;\n"));
+        done.map(drop)
+            .map_err(|_| wrong("legacy identities changed concurrently or cannot be written"))
     }
 
-    /// Runs one statement per line, stops at the first that fails, and returns the first column of every row.
-    fn sql(&self, script: &str, mode: &str) -> Res<Vec<String>> {
-        let access = if mode == "ro" { "-readonly" } else { "-batch" };
-        #[rustfmt::skip]
-        let clients: [&[&str]; 3] = [
-            &["sqlite3", "-batch", "-bail", "-init", "/dev/null", "-cmd", ".timeout 5000", access, &self.db],
-            &["python3", "-I", "-X", "utf8", "-c", PYTHON_SHELL, &self.db, mode],
-            &["podman", "exec", "-i", "mios-open-webui", "python3", "-c", PYTHON_SHELL, "/app/backend/data/webui.db", mode],
-        ];
-        // The container holds the default database only.
-        for argv in &clients[..if self.db == DB { 3 } else { 2 }] {
-            let done = match run(argv, Some(script.as_bytes()), None) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                done => done.ok().filter(|done| done.code == 0),
-            };
-            return done
-                .and_then(|done| String::from_utf8(done.stdout).ok())
-                .map(|out| out.lines().map(String::from).collect())
-                .ok_or_else(|| match mode {
-                    "ro" => wrong("workspace database cannot be read"),
-                    _ => wrong("legacy identities changed concurrently or cannot be written"),
-                });
+    fn database(&self) -> Sqlite<'_> {
+        Sqlite {
+            path: &self.db,
+            wait: Duration::from_secs(5),
+            limit: None,
         }
-        Err(wrong("no program here can open the workspace database"))
     }
 }
 
@@ -594,10 +566,28 @@ fn columns(names: &str) -> String {
     quoted.join("||' '||")
 }
 
-/// A text for SQL. Hex keeps any content inside its one line and its own literal.
+/// A text for SQL.
 fn literal(value: &str) -> String {
-    let hex: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
-    format!("CAST(X'{hex}' AS TEXT)")
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// The JSON text of SQL's hex(), which gives the bytes in the encoding of the database; the first is "[" and shows
+/// which that is. A text that is not valid in it is refused here; read as it is, it would be taken for another one.
+fn unhex(digits: &str) -> Res<String> {
+    let byte = |at| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
+    let bytes: Option<Vec<_>> = (0..digits.len()).step_by(2).map(byte).collect();
+    let text = bytes.and_then(|bytes| {
+        let wide = |unit: fn([u8; 2]) -> u16| {
+            let units: Vec<_> = bytes.as_chunks().0.iter().map(|b| unit(*b)).collect();
+            String::from_utf16(&units).ok()
+        };
+        match bytes[..] {
+            [b'[', 0, ..] => wide(u16::from_le_bytes),
+            [0, b'[', ..] => wide(u16::from_be_bytes),
+            _ => String::from_utf8(bytes).ok(),
+        }
+    });
+    text.ok_or_else(|| wrong("workspace database cannot be read"))
 }
 
 /// A statement that fails, and with it the transaction, when `rows` (FROM …) has no row.
@@ -848,6 +838,9 @@ mod tests {
         posts: Vec<String>,
     }
 
+    const TABLES: &str = "CREATE TABLE model(id TEXT PRIMARY KEY,name TEXT,base_model_id TEXT,meta JSON,params TEXT,is_active INTEGER);
+    CREATE TABLE function(id TEXT,name TEXT,content TEXT,type TEXT,is_active INTEGER,is_global INTEGER);";
+
     fn json(text: &str) -> Json {
         Json::parse(text).unwrap()
     }
@@ -960,17 +953,17 @@ mod tests {
             legacy_id: "MiOS AI".into(),
             endpoint: "http://localhost:9/v1".into(),
             prompt: file("prompt.md", "MiOS-managed\r\nprompt"),
-            db: file("webui.db", "").to_str().unwrap().into(),
+            db: file("webui.db", ""),
             pipe: file("pipe.py", "# the pipe"),
             shipped: &[],
         };
         let state = || state.lock().unwrap();
         let seed = |write| wanted.seed(&ui, write).map_err(|why| why.0);
-        let sql = |script: &str| wanted.sql(script, "rw").unwrap();
-        sql("CREATE TABLE model(id TEXT PRIMARY KEY,name TEXT,base_model_id TEXT,meta JSON,params TEXT,is_active INTEGER);\nCREATE TABLE function(id TEXT,name TEXT,content TEXT,type TEXT,is_active INTEGER,is_global INTEGER);\n");
+        let sql = |script: &str| wanted.database().create(script).map(drop).unwrap();
+        sql(TABLES);
         let rows = || {
             let all = "SELECT json_array(id,base_model_id,meta,params) FROM model ORDER BY id;\nSELECT is_active||is_global FROM function;\n";
-            wanted.sql(all, "ro").unwrap()
+            first(&wanted.database().read(all).unwrap())
         };
         let row = |id: &str, base: &str, meta: &str| {
             let meta = literal(meta);
@@ -1085,7 +1078,7 @@ mod tests {
     }
 
     struct Fake {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         state: Arc<Mutex<State>>,
         ui: OpenWebUi,
         wanted: Workspace,
@@ -1118,18 +1111,16 @@ mod tests {
                 legacy_id: "MiOS AI".into(),
                 endpoint: "http://localhost:9/v1".into(),
                 prompt: file("prompt.md"),
-                db: file("webui.db").to_str().unwrap().into(),
+                db: file("webui.db"),
                 pipe: file("pipe.py"),
                 // Of "an earlier release".
                 shipped: &["1f7c3fac0652a12b659186f5652709d16b8c3f60c59cf773aaba6a1bf5669e05"],
             };
-            wanted
-                .sql("CREATE TABLE model(id TEXT PRIMARY KEY,name TEXT,base_model_id TEXT,meta JSON,params TEXT,is_active INTEGER);\nCREATE TABLE function(id TEXT,name TEXT,content TEXT,type TEXT,is_active INTEGER,is_global INTEGER);\n", "rw")
-                .unwrap();
+            wanted.database().create(TABLES).unwrap();
             let token = "t".into();
             let ui = OpenWebUi { base, token };
             Fake {
-                _dir: dir,
+                dir,
                 state,
                 ui,
                 wanted,
@@ -1145,12 +1136,12 @@ mod tests {
             let row = format!(
                 "INSERT INTO model VALUES('{id}','MiOS AI',{base},{meta},'{{\"t\": 1}}',1);\n"
             );
-            self.wanted.sql(&row, "rw").unwrap();
+            self.wanted.database().write(&row).unwrap();
         }
 
         fn rows(&self) -> Vec<String> {
             let all = "SELECT json_array(id,base_model_id,meta,params) FROM model ORDER BY id;\nSELECT is_active||is_global FROM function;\n";
-            self.wanted.sql(all, "ro").unwrap()
+            first(&self.wanted.database().read(all).unwrap())
         }
 
         fn legacy(&self) {
@@ -1173,7 +1164,7 @@ mod tests {
         let fake = Fake::new();
         fake.row("mios-ai", "NULL", "{}");
         let functions = "INSERT INTO function VALUES('mios_agent','MiOS AI','an earlier release','pipe',1,1), ('operator_filter','Mine','x','filter',1,1);\n";
-        fake.wanted.sql(functions, "rw").unwrap();
+        fake.wanted.database().write(functions).unwrap();
         fake.wanted.seed(&fake.ui, true).unwrap();
         assert_eq!(fake.rows()[1..], ["00", "11"]);
     }
@@ -1387,7 +1378,7 @@ mod tests {
             fake.legacy();
             fake.row("mios-ai", "NULL", "{}");
             let stamp = "ALTER TABLE model ADD COLUMN updated_at DEFAULT 123;\n";
-            fake.wanted.sql(stamp, "rw").unwrap();
+            fake.wanted.database().write(stamp).unwrap();
             put(&mut fake.state().models, id, model(id, base, active));
             fake.wanted.seed(&fake.ui, true).unwrap();
             let mut wanted = model("mios-ai", "null", active);
@@ -1401,7 +1392,7 @@ mod tests {
             let legacy = "SELECT json_array(base_model_id,params,is_active,updated_at,coalesce(json_extract(meta,'$.hidden'),0)) FROM model WHERE id='MiOS AI';\n";
             let hidden = u8::from(active);
             assert_eq!(
-                fake.wanted.sql(legacy, "ro").unwrap(),
+                first(&fake.wanted.database().read(legacy).unwrap()),
                 [format!(r#"["mios-ai","{{\"t\": 1}}",1,123,{hidden}]"#)]
             );
             // Switched off for this workspace, it stays off when images become available.
@@ -1433,6 +1424,66 @@ mod tests {
             assert_eq!(fake.wanted.seed(&ui, true).unwrap_err().0, why);
             assert_eq!(log.lock().unwrap().len(), 2 + replies.len());
             assert_eq!(fake.rows(), before, "the legacy rows stay visible");
+        }
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_used_changes_nothing() {
+        let fake = Fake::new();
+        fake.legacy();
+        fake.row("mios-ai", "NULL", "{}");
+        let write = |script: &str| fake.wanted.database().write(script).unwrap();
+        let read = || fake.wanted.plan(true).map_err(|why| why.0);
+        let unread = "workspace database cannot be read";
+
+        // Open WebUI works on it, and has rows only its log holds.
+        write("PRAGMA journal_mode=WAL;");
+        let other = rusqlite::Connection::open(&fake.wanted.db).unwrap();
+        other
+            .execute_batch("UPDATE model SET params='{}'; BEGIN IMMEDIATE;")
+            .unwrap();
+        let (plan, before) = (read().unwrap(), fake.rows());
+        assert_eq!(plan.aliases.len(), 2);
+        assert_eq!(
+            fake.wanted.apply(&plan, true).unwrap_err().0,
+            "legacy identities changed concurrently or cannot be written"
+        );
+        assert_eq!(fake.rows(), before);
+        other.execute_batch("COMMIT;").unwrap();
+        fake.wanted.apply(&plan, true).unwrap();
+        drop(other);
+
+        // Neither a text that is not UTF-8 nor a blob passes for another value.
+        for value in ["CAST(X'61ff' AS TEXT)", "X'61'"] {
+            write(&format!("UPDATE model SET name={value};"));
+            assert_eq!(read().unwrap_err(), unread, "{value}");
+        }
+        write("PRAGMA journal_mode=DELETE;");
+        let other = rusqlite::Connection::open(&fake.wanted.db).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        assert_eq!(read().unwrap_err(), unread);
+        drop(other);
+        fs::write(&fake.wanted.db, "no database at all, only text").unwrap();
+        assert_eq!(read().unwrap_err(), unread);
+        fs::remove_file(&fake.wanted.db).unwrap();
+        assert_eq!(read().unwrap_err(), "workspace database unavailable");
+        assert!(!fake.wanted.db.exists());
+    }
+
+    #[test]
+    fn a_database_in_utf_16_is_read_too() {
+        for encoding in ["UTF-16le", "UTF-16be"] {
+            let mut fake = Fake::new();
+            fake.wanted.db = fake.dir.path().join("wide.db");
+            let tables = format!("PRAGMA encoding='{encoding}'; {TABLES}");
+            fake.wanted.database().create(&tables).unwrap();
+            fake.legacy();
+            fake.row("mios-ai", "NULL", "{}");
+            let plan = fake.wanted.plan(true).unwrap();
+            assert_eq!(plan.aliases.len(), 2, "{encoding}");
+            assert!(plan.aliases[0].1.contains('é'), "{encoding}");
+            fake.wanted.apply(&plan, true).unwrap();
+            assert!(fake.wanted.plan(true).unwrap().aliases.is_empty());
         }
     }
 }

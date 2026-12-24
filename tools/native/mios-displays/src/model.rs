@@ -179,7 +179,7 @@ pub fn recommend(m: &Monitor, scales: &[f64], reference_dpi: f64) -> Option<Reco
     // EDID sizes of 0 (virtual GPUs, headless) or nonsense (projectors report e.g. 160x90 cm
     // or 1x1) give no usable density: stay at scale 1 there.
     let dpi = (m.physical_w_mm >= 100 && m.physical_w_mm <= 2000)
-        .then(|| mode.width as f64 / (m.physical_w_mm as f64 / 25.4));
+        .then_some(mode.width as f64 / (m.physical_w_mm as f64 / 25.4));
     let wanted = dpi.map(|d| d / reference_dpi).unwrap_or(1.0).max(1.0);
     let scale = scales
         .iter()
