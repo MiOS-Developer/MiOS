@@ -123,11 +123,28 @@ pub const CASES: &[Case] = &[
         for dir in "automation tools installation tests usr/lib/mios usr/libexec/mios".split(' ') {
             assert!(dirs.contains(&dir), "{dir}");
         }
-        let bin = tempfile::tempdir()?;
-        stand_in(bin.path(), "mios-gate", "#!/bin/sh\necho \"$@\"\n");
-        let lint = run("bash").args(["automation/lint-shell.sh"]);
-        let asked = lint.env("MIOS_NATIVE_BIN_DIR", bin.path()).ok()?;
-        has(&asked, &["shell-lint --root "])
+        Ok(())
+    }),
+    ("the lint scripts run their program over this tree", || {
+        let top = repo().canonicalize()?;
+        for (script, program, asked) in [
+            ("lint-shell.sh", "mios-gate", "shell-lint --root ROOT ::"),
+            ("97-ssot-lint.sh", "mios-ssot-lint", ":: ROOT"),
+        ] {
+            let bin = tempfile::tempdir()?;
+            let lint = || {
+                run("bash")
+                    .args([format!("automation/{script}")])
+                    .env("MIOS_NATIVE_BIN_DIR", bin.path())
+            };
+            lint().refused(&format!("required native {program} is unavailable"))?;
+            let body = "#!/bin/sh\necho \"$* :: $MIOS_SSOT_LINT_ROOT\"\nexit 3\n";
+            stand_in(bin.path(), program, body);
+            let done = lint().done()?;
+            assert_eq!(done.code, 3, "{script} passes the verdict on");
+            has(&done.out, &[&asked.replace("ROOT", top.to_str().unwrap())])?;
+        }
+        Ok(())
     }),
     ("the Python lint covers every tracked Python file", || {
         let python = "#!/usr/bin/env python3\n";
@@ -229,6 +246,7 @@ pub const CASES: &[Case] = &[
             "import mios_toml\nimport tomllib\nimport tomlisten\n"
         ));
         let roots = files(&format!("^({})/", list("scan_roots").join("|")));
+        assert!(roots.contains(&list("shared")[0]), "the scan sees no files");
         let found: BTreeSet<_> = roots
             .into_iter()
             .filter(|path| !path.contains("/native/") && !path.ends_with(".json"))
@@ -309,6 +327,7 @@ pub const CASES: &[Case] = &[
                 start
                     .args([flag])
                     .env("MIOS_VERSION_FILE", dir.path().join("VERSION"))
+                    .env("PYTHONDONTWRITEBYTECODE", "1")
             };
             let help = ask("--help").ok().map_err(|e| format!("{tool}: {e}"))?;
             assert!(!help.trim().is_empty(), "{tool}");
@@ -318,6 +337,7 @@ pub const CASES: &[Case] = &[
         // Data after `--`, a longer flag, and an import are no request.
         let code = "import mios_cli as c\nc.standard_flags(argv=['--', '--help'])\nc.standard_flags(argv=['--helpful', '--versions'])\nexec('c.standard_flags(argv=[\"--help\"])', {'c': c, '__name__': 'lib'})\nprint('went on')\nc.standard_flags(argv=['--version'])\nprint('too far')";
         let folder = repo().join(scaffold);
+        assert!(folder.is_file(), "{scaffold}");
         let said = run("python3")
             .args(["-c", code])
             .env("PYTHONPATH", folder.parent().unwrap())
