@@ -36,8 +36,9 @@ if [[ "${_native:-true}" != "false" && "${_native:-true}" != "0" ]] && command -
     done
     export MIOS_SYNC_THEME_LIBEXEC="${MIOS_SYNC_THEME_LIBEXEC:-$(dirname "$0")}"
     miosd dotfiles sync --global ${_flags[@]+"${_flags[@]}"} && exit 0 || _rc=$?
-    # 2 = this miosd predates the subcommand (clap usage error), 127 = not runnable: degrade open to bash.
-    [[ "$_rc" == 2 || "$_rc" == 127 ]] || exit "$_rc"
+    # 2 = this miosd predates the subcommand (clap usage error); 126 = present but the host refuses to
+    # run it; 127 = gone between the lookup and the call: degrade open to bash.
+    [[ "$_rc" == 2 || "$_rc" == 126 || "$_rc" == 127 ]] || exit "$_rc"
     echo "[mios-sync-theme] miosd unavailable (rc=$_rc); using the bash path" >&2
 fi
 

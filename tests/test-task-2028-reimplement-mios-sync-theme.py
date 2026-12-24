@@ -88,6 +88,16 @@ class SyncThemeShim(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertTrue((out / "mios-theme.css").is_file())
 
+    def test_degrade_open_when_miosd_cannot_be_run(self):
+        """126 is what the shell reports for a miosd that is present but refused (no exec bit, exec policy)."""
+        for rc in (126, 127):
+            with self.subTest(rc=rc):
+                r, calls, out = Harness(self, rc).run("--bridge-only")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue((out / "theme.json").is_file())
+                self.assertIn(f"miosd unavailable (rc={rc})", r.stderr)
+
     def test_toggle_off_uses_bash_path(self):
         r, calls, out = Harness(self, 0).run("--bridge-only", native="false")
         self.assertEqual(calls, [])
@@ -99,6 +109,12 @@ class RustPort(unittest.TestCase):
         self.assertTrue((RS / "sync_theme.rs").is_file())
         self.assertIn("pub mod sync_theme;", (RS / "mod.rs").read_text())
         self.assertIn("sync_theme::selects", (RS / "cmd.rs").read_text())
+
+    def test_check_scratch_directory_is_created_not_adopted(self):
+        """The bash path used `mktemp -d`; a fixed name under the shared temp dir can be planted."""
+        src = (RS / "sync_theme.rs").read_text()
+        self.assertIn("fn scratch_dir()", src)
+        self.assertNotIn("create_dir_all(", src)
 
     def test_native_module_does_not_call_the_shim(self):
         src = (RS / "sync_theme.rs").read_text()

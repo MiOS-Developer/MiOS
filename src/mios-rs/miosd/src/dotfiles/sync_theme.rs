@@ -52,6 +52,29 @@ fn py(script: &Path, args: &[&str]) -> std::io::Result<std::process::ExitStatus>
         .status()
 }
 
+/// A fresh private directory for `--check`, the bash path's `mktemp -d`: created, never adopted, so a
+/// directory or link already sitting under the shared temp dir is not written through.
+fn scratch_dir() -> std::io::Result<PathBuf> {
+    let base = std::env::temp_dir();
+    let mut last = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+    for n in 0..64u32 {
+        let d = base.join(format!("mios-sync-theme-{}-{n}", std::process::id()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
 #[cfg(unix)]
 fn chmod(p: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
@@ -68,16 +91,13 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         std::env::var_os("MIOS_THEME_OUT_DIR").unwrap_or_else(|| "/etc/mios/theme".into()),
     );
     let bridge_dir = if o.check {
-        let d = std::env::temp_dir().join(format!("mios-sync-theme-{}", std::process::id()));
-        if fs::create_dir_all(&d).is_err() {
-            let _ = writeln!(
-                err,
-                "[mios-sync-theme] cannot create scratch dir {}",
-                d.display()
-            );
-            return 1;
+        match scratch_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                let _ = writeln!(err, "[mios-sync-theme] cannot create scratch dir: {e}");
+                return 1;
+            }
         }
-        d
     } else {
         out_dir.clone()
     };
@@ -94,6 +114,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let rc = match rendered {
         Ok(s) => s.code().unwrap_or(1),
         Err(_) => {
+            if o.check {
+                let _ = fs::remove_dir_all(&bridge_dir);
+            }
             let _ = writeln!(err, "[mios-sync-theme] python3 not found");
             return 1;
         }
@@ -107,7 +130,15 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     if o.check {
         for f in ["theme.json", "mios-theme.css"] {
             let _ = writeln!(out, "-- would write {}/{} --", out_dir.display(), f);
-            let body = fs::read(bridge_dir.join(f)).unwrap_or_default();
+            // The bash path `cat`s the file under `set -e`: an engine that wrote nothing is a failure.
+            let body = match fs::read(bridge_dir.join(f)) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = writeln!(err, "[mios-sync-theme] {}: {e}", bridge_dir.join(f).display());
+                    let _ = fs::remove_dir_all(&bridge_dir);
+                    return 1;
+                }
+            };
             let _ = out.write_all(&body);
         }
         let _ = fs::remove_dir_all(&bridge_dir);
@@ -213,5 +244,19 @@ mod tests {
                 bridge_only: false
             }
         );
+    }
+
+    #[test]
+    fn scratch_dir_is_new_each_time_and_private() {
+        let (a, b) = (scratch_dir().unwrap(), scratch_dir().unwrap());
+        assert_ne!(a, b, "an existing directory is never adopted");
+        assert!(a.is_dir() && b.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let _ = fs::remove_dir_all(a);
+        let _ = fs::remove_dir_all(b);
     }
 }
