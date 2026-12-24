@@ -354,7 +354,13 @@ pub fn router() -> Router<Arc<App>> {
 async fn hitl_pending(State(app): State<Arc<App>>) -> Json<Value> {
     let sql = "SELECT id, tool, args, action_hash, status, ts FROM pending_action \
                WHERE status = 'pending' ORDER BY ts DESC LIMIT 100";
-    let pending = rows(db::read(&app, &format!("{sql};"), Some(sql), &Value::Null).await);
+    let mut pending = rows(db::read(&app, &format!("{sql};"), Some(sql), &Value::Null).await);
+    for row in &mut pending {
+        // `isoformat` of a time, where a row holds its `str`.
+        if let Some(Value::String(ts)) = row.get_mut("ts") {
+            *ts = ts.replacen(' ', "T", 1);
+        }
+    }
     let settings = app.part::<Settings>();
     Json(json!({
         "object": "mios.hitl.pending", "enabled": settings.hitl_enable,
@@ -577,7 +583,7 @@ mod tests {
             listed.json().await.unwrap(),
             json!({"object": "mios.hitl.pending", "enabled": true, "mode": "gate",
                 "scope": ["a", "b"], "count": 1,
-                "pending": [{"id": 1, "ts": "2026-01-02 03:04:05+00:00"}]})
+                "pending": [{"id": 1, "ts": "2026-01-02T03:04:05+00:00"}]})
         );
         // No approval can be stored from outside, whatever the body says.
         let before = seen.lock().unwrap().len();
