@@ -1,4 +1,4 @@
-# AI-hint: Native dock capture glow uses the room window material, transformed mesh, rounded/curved SDF and existing depth ordering; bounded monotonic heartbeats fail closed.
+# AI-hint: Native dock capture glow uses padded exterior face-plane shadow polygons in existing BSP depth ordering; shared palette, soft opacity and bounded leases.
 # AI-related: usr/share/mios/mios.toml [desktop.hyprland.hypr3d], usr/share/mios/quickshell/Config.qml, tests/test-hypr3d-dock-capture.py
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 94baba5..f7f4f1d 100644
@@ -30,10 +30,9 @@ index 6fb7237..56d602e 100644
  
 diff --git a/src/Input/DockCaptureFeedback.hpp b/src/Input/DockCaptureFeedback.hpp
 new file mode 100644
-index 0000000..91e710a
 --- /dev/null
 +++ b/src/Input/DockCaptureFeedback.hpp
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,129 @@
 +// AI-hint: Pure monotonic lease and style validation for native room-plane dock capture feedback.
 +// AI-related: src/main.cpp dock_capture_feedback, src/Render/GLScene.cpp
 +#pragma once
@@ -44,6 +43,7 @@ index 0000000..91e710a
 +#include <optional>
 +#include <string>
 +#include <string_view>
++#include <vector>
 +
 +namespace MiosDockCapture {
 +using Clock = std::chrono::steady_clock;
@@ -94,19 +94,44 @@ index 0000000..91e710a
 +    if (found==factors.end()) return false;
 +    factors.erase(found);return true;
 +}
++// Coordinates of a padded halo quad in the same normalized capture box and local
++// material UVs as the visible face. No screen-space bounds or picking geometry.
++struct HaloCorner { float x, y, u, v; };
++inline std::optional<std::array<HaloCorner,4>> exteriorQuad(
++    const std::array<float,4>& surface, const std::array<float,4>& metrics, float bloom) {
++    if (!std::isfinite(bloom) || bloom<=0.f || bloom>96.f) return {};
++    for (float n:surface) if (!std::isfinite(n)) return {};
++    if (!std::isfinite(metrics[0]) || !std::isfinite(metrics[1]) ||
++        metrics[0]<1.f || metrics[1]<1.f || surface[2]<=0.f || surface[3]<=0.f) return {};
++    const float bx=bloom/metrics[0], by=bloom/metrics[1];
++    const std::array<float,4> us{-bx,1.f+bx,1.f+bx,-bx};
++    const std::array<float,4> vs{-by,-by,1.f+by,1.f+by};
++    std::array<HaloCorner,4> result{};
++    for (size_t i=0;i<4;++i)
++        result[i]={surface[0]+us[i]*surface[2],surface[1]+vs[i]*surface[3],us[i],vs[i]};
++    return result;
++}
 +struct Feedback {
 +    bool active = false;
 +    std::string output;
 +    std::array<float,4> rgba{};
-+    float widthPx = 0.f;
++    float widthPx = 0.f, bloomPx = 0.f, shadowOpacity = 0.28f;
++    std::vector<std::array<float,4>> palette;
 +    int periodMs = 0;
 +    Clock::time_point deadline{}, phaseOrigin{};
 +    bool clear() { const bool was=active; active=false; return was; }
 +    bool live(Clock::time_point now) const { return active && now<deadline; }
 +    bool expire(Clock::time_point now) { return active && now>=deadline ? clear() : false; }
 +    bool update(std::string_view nextOutput, std::string_view nextColor, double width,
-+                double period, double lease, Clock::time_point now) {
++                double period, double lease, Clock::time_point now,
++                const std::vector<std::array<float,4>>& colors = {}, double bloom = 0.0,
++                double alphaPct = 28.0) {
 +        const auto parsed=color(nextColor);
++        if (!std::isfinite(bloom) || bloom<0.0 || bloom>96.0 ||
++            !std::isfinite(alphaPct) || alphaPct<0.0 || alphaPct>35.0 ||
++            (!colors.empty() && (colors.size()<2 || colors.size()>32))) {clear();return false;}
++        for (const auto& c:colors) for (float v:c)
++            if (!std::isfinite(v) || v<0.f || v>1.f) {clear();return false;}
 +        if (!physicalOutput(nextOutput) || !parsed || !std::isfinite(width) || width<=0.0 || width>32.0
 +            || !std::isfinite(period) || period<100.0 || period>20000.0 || std::floor(period)!=period
 +            || !std::isfinite(lease) || lease<100.0 || lease>10000.0 || std::floor(lease)!=lease) {
@@ -114,8 +139,21 @@ index 0000000..91e710a
 +        }
 +        if (!live(now) || output!=nextOutput) phaseOrigin=now;
 +        active=true; output=nextOutput; rgba=*parsed; widthPx=static_cast<float>(width);
++        palette=colors;bloomPx=static_cast<float>(bloom>0.0?bloom:std::min(96.0,6.0*width));
++        shadowOpacity=static_cast<float>(alphaPct/100.0);
 +        periodMs=static_cast<int>(period); deadline=now+std::chrono::milliseconds(static_cast<int>(lease));
 +        return true;
++    }
++    std::array<float,4> colorAt(Clock::time_point now) const {
++        if (!live(now)) return {};
++        if (palette.empty()) return rgba;
++        const float t=orbitPhase(now)*static_cast<float>(palette.size());
++        const size_t current=std::min(static_cast<size_t>(t),palette.size()-1);
++        const size_t next=(current+1)%palette.size();
++        const float f=t-static_cast<float>(current);
++        std::array<float,4> result{};
++        for (size_t i=0;i<4;++i) result[i]=palette[current][i]+f*(palette[next][i]-palette[current][i]);
++        return result;
 +    }
 +    float orbitPhase(Clock::time_point now) const {
 +        if (!live(now)) return 0.f;
@@ -125,101 +163,120 @@ index 0000000..91e710a
 +};
 +}
 diff --git a/src/Render/GLScene.cpp b/src/Render/GLScene.cpp
-index 3eb7142..67688f1 100644
 --- a/src/Render/GLScene.cpp
 +++ b/src/Render/GLScene.cpp
-@@ -133,6 +133,8 @@ struct SWPoly {
+@@ -1,4 +1,5 @@
+ #include "GLScene.hpp"
++#include "../Input/DockCaptureFeedback.hpp"
+ 
+ #include "../../third_party/font8x8_basic.h"
+ 
+@@ -133,6 +134,9 @@
      std::array<float, 4> glassSurface{0.f, 0.f, 1.f, 1.f};
      std::array<float, 4> glassMetrics{800.f, 600.f, 12.f, 0.f};
      std::array<float, 4> glassDeco{0.f, 0.f, 0.f, 0.f}; // MiOS: solid decoration extents
 +    std::array<float,4> dockCaptureColor{};
 +    std::array<float,2> dockCaptureGlow{};
++    float dockCaptureBloom=0.f, dockCaptureOpacity=0.28f;
      float glassWindowAlpha = 1.0f;                       // MiOS: the client's composite opacity
  };
  
-@@ -160,6 +162,8 @@ static void bspSplitPoly(const SWPoly& poly, const Vec3& pl, const Vec3& n,
+@@ -160,6 +164,10 @@
      front.glassMetrics = back.glassMetrics = poly.glassMetrics;
      front.glassDeco = back.glassDeco = poly.glassDeco;
      front.glassWindowAlpha = back.glassWindowAlpha = poly.glassWindowAlpha;
 +    front.dockCaptureColor = back.dockCaptureColor = poly.dockCaptureColor;
 +    front.dockCaptureGlow = back.dockCaptureGlow = poly.dockCaptureGlow;
++    front.dockCaptureBloom = back.dockCaptureBloom = poly.dockCaptureBloom;
++    front.dockCaptureOpacity = back.dockCaptureOpacity = poly.dockCaptureOpacity;
      hasFront = hasBack = false;
  
      const size_t COUNT = poly.verts.size();
-@@ -610,6 +614,8 @@ uniform vec2 uGlassViewport;
+@@ -255,7 +263,7 @@
+     const size_t candidates=std::min<size_t>(polys.size(),16);
+     for (size_t k=0;k<candidates;++k) {
+         const size_t index=k*polys.size()/candidates;
+-        if (polys[index].glassWall) continue; // NEVER choose perimeter wall quads as splitting planes
++        if (polys[index].glassWall || polys[index].dockCaptureGlow[0]<0.f) continue; // NEVER choose perimeter wall quads as splitting planes
+         const auto point=polys[index].verts[0].p, normal=planeNormal(polys[index]);
+         if (dot(normal, normal) < 0.5f) continue;
+         size_t front=0,back=0,split=0;
+@@ -273,7 +281,7 @@
+     }
+     if (bestCost == ~size_t(0)) {
+         for (size_t i = 0; i < polys.size(); ++i) {
+-            if (!polys[i].glassWall && dot(planeNormal(polys[i]), planeNormal(polys[i])) >= 0.5f) {
++            if (!polys[i].glassWall && polys[i].dockCaptureGlow[0]>=0.f && dot(planeNormal(polys[i]), planeNormal(polys[i])) >= 0.5f) {
+                 best = i;
+                 break;
+             }
+@@ -610,6 +618,10 @@
  uniform vec4 uGlassSurface;
  uniform vec4 uGlassMetrics;
  uniform vec4 uGlassDeco;          // MiOS: solid decoration extents l,t,r,b (logical px)
 +uniform vec4 uDockCaptureColor;
-+uniform vec2 uDockCaptureGlow; // logical border width, 1 + normalized orbit phase (0 disables feedback)
++uniform vec2 uDockCaptureGlow; // negative width marks a padded exterior halo, 1 + phase
++uniform float uDockCaptureBloom;
++uniform float uDockCaptureOpacity;
  uniform float uGlassWindowAlpha;  // MiOS: the client's composite opacity (desktop transmission = 1 - it)
  uniform vec2 uControls; // per-window reveal and configured horizontal inset
  uniform vec4 uControlStyle[12];
-@@ -1258,6 +1264,33 @@ vec4 hgEdgePass(vec2 uv, float cornerSdf) {
+@@ -1258,7 +1270,43 @@
      return vec4((1.0 - h) * ((1.0 - s) * L * b + F), 1.0 - (1.0 - h) * (1.0 - s) * (1.0 - b));
  }
  
-+// The same rounded material SDF and interpolated mesh UVs as the window face.
-+// No screen-space bounds, extra quad, depth change or second texture capture.
-+vec4 miosDockCapture(vec4 base, vec2 coord) {
-+    if (uDockCaptureGlow.y<=0.0 || uTextured==0 || uGlassWall!=0) return base;
++// The exterior halo is a separate padded world-plane polygon in the same BSP
++// traversal as its content face. This branch does not sample window content.
++vec4 miosDockCaptureHalo(vec2 coord) {
 +    fullSize=max(uGlassMetrics.xy,vec2(1.0));
 +    invFullSize=1.0/fullSize; glassBoxSizePx=fullSize; radii=vec4(uGlassMetrics.z);
-+    float sd=getCornerSDF(coord);
++    vec2 edgeCoord=coord;
++    // Match the visible native CRT-rounded edge without ever sampling its texture.
++    if (uCrtCurvature != 0) {
++        vec2 cc=(coord-0.5)*2.0;
++        float aspect=fullSize.x/max(fullSize.y,1.0);
++        vec2 ca=vec2(cc.x*aspect,cc.y);
++        float r2=dot(ca,ca)/(aspect*aspect);
++        float R=max(uCrtRadius,0.1);
++        edgeCoord=cc*(1.0+r2/(R*R))*0.5+0.5;
++    }
++    float sd=getCornerSDF(edgeCoord);
 +    float pixel=max(fwidth(sd),0.001);
-+    float coverage=clamp(0.5-sd/pixel,0.0,1.0);
-+    float inside=max(-sd,0.0);
-+    float width=max(uDockCaptureGlow.x,0.001);
-+    float rim=1.0-smoothstep(max(width-pixel,0.0),width+pixel,inside);
-+    float halo=0.22*exp(-inside/max(width*1.75,0.001));
-+    // Clockwise conical comet, evaluated in the same aspect-correct local
-+    // material coordinates as the rounded/CRT edge. The centre has no angle.
-+    vec2 edge=(coord-vec2(0.5))*fullSize;
++    float width=max(-uDockCaptureGlow.x,pixel);
++    float bloom=max(uDockCaptureBloom,0.001);
++    float innerFade=min(bloom*0.5,max(pixel,min(bloom*0.34,width*1.5)));
++    float outside=smoothstep(0.0,innerFade,sd);
++    float feather=1.0-smoothstep(innerFade,bloom,sd);
++    vec2 edge=(edgeCoord-vec2(0.5))*fullSize;
 +    float angle=dot(edge,edge)>0.00000001 ? atan(edge.x,-edge.y)/6.283185307179586 : 0.0;
 +    float orbit=fract(angle-(uDockCaptureGlow.y-1.0));
-+    float comet=orbit<0.12 ? mix(1.0,0.6,orbit/0.12) :
-+                orbit<0.4 ? mix(0.6,0.0,(orbit-0.12)/0.28) :
-+                orbit<0.9 ? 0.0 : (orbit-0.9)/0.1;
-+    float a=clamp(max(rim,halo)*coverage*uDockCaptureColor.a*comet*uColor.a,0.0,1.0);
-+    float combined=a+base.a*(1.0-a);
-+    vec3 rgb=combined>0.00001 ? (uDockCaptureColor.rgb*a+base.rgb*base.a*(1.0-a))/combined : vec3(0.0);
-+    return vec4(rgb,combined);
++    float comet=1.0-smoothstep(0.0,0.4,min(orbit,1.0-orbit));
++    float a=clamp(outside*feather*clamp(uDockCaptureOpacity,0.0,0.35)*(0.5+0.5*comet)
++                  *uDockCaptureColor.a*uColor.a,0.0,0.35);
++    if (a<=0.0) return vec4(0.0);
++    return vec4(uPremult!=0?uDockCaptureColor.rgb*a:uDockCaptureColor.rgb,a);
 +}
 +
  void main() {
++    if (uDockCaptureGlow.x<0.0 && uDockCaptureGlow.y>0.0) {
++        fragColor=miosDockCaptureHalo(vUV);
++        return;
++    }
      if (uTextured != 0 && uGlassWall != 0) {
          vec4 t=texSS(uTexture, vUV);
-@@ -1399,11 +1432,19 @@ void main() {
-             float dissolveGlow = clamp(1.0 - abs(v_texcoord.y) * 3.5, 0.0, 1.0) * abs(lampP);
-             rgb = mix(rgb, bevelColor, dissolveGlow * 0.65);
-         }
--        fragColor = vec4(uPremult != 0 ? rgb * a : rgb, a);
-+        vec4 feedback=miosDockCapture(vec4(rgb,a),edge_coord);
-+        fragColor = vec4(uPremult != 0 ? feedback.rgb * feedback.a : feedback.rgb, feedback.a);
-         return;
-     }
-     vec4 c = uTextured != 0 ? texSS(uTexture, vUV) * uColor : uColor;
- 
-+    if (uDockCaptureGlow.y>0.0 && uTextured!=0) {
-+        vec2 capture=(vUV-uGlassUV.xy)/uGlassUV.zw;
-+        capture.y=1.0-capture.y;
-+        vec2 coord=(capture-uGlassSurface.xy)/uGlassSurface.zw;
-+        c=miosDockCapture(c,coord);
-+    }
-+
-     // Premultiplied mode (the 2D<->3D view morph): the scene buffer holds
-     // color-already-multiplied-by-alpha, so the composite can stack the
-     // environment and the window quads with (ONE, ONE_MINUS_SRC_ALPHA)
-@@ -1771,6 +1812,8 @@ void main() {
+         vec3 surface=t.rgb/max(t.a,0.001);
+@@ -1771,6 +1819,10 @@
      m_sceneTexSharp = glGetUniformLocation(m_sceneProgram, "uTexSharp");
      m_glassDeco = glGetUniformLocation(m_sceneProgram, "uGlassDeco");
      m_glassWindowAlpha = glGetUniformLocation(m_sceneProgram, "uGlassWindowAlpha");
 +    m_dockCaptureColor = glGetUniformLocation(m_sceneProgram, "uDockCaptureColor");
 +    m_dockCaptureGlow = glGetUniformLocation(m_sceneProgram, "uDockCaptureGlow");
++    m_dockCaptureBloom = glGetUniformLocation(m_sceneProgram, "uDockCaptureBloom");
++    m_dockCaptureOpacity = glGetUniformLocation(m_sceneProgram, "uDockCaptureOpacity");
      m_controls = glGetUniformLocation(m_sceneProgram, "uControls");
      m_controlStyle = glGetUniformLocation(m_sceneProgram, "uControlStyle[0]");
      m_crtCurvature = glGetUniformLocation(m_sceneProgram, "uCrtCurvature");
-@@ -2309,6 +2352,7 @@ void GLScene::drawQuad(
+@@ -2309,6 +2361,7 @@
      float r, float g, float b, float a
  ) {
      glUseProgram(m_sceneProgram);
@@ -227,7 +284,7 @@ index 3eb7142..67688f1 100644
  
      glUniformMatrix4fv(
          m_sceneMVP,
-@@ -2842,6 +2886,7 @@ void GLScene::drawGrid(
+@@ -2842,6 +2895,7 @@
      // Lines, not triangles, and translucent: the grid is the visual floor and
      // sits just above the solid ground quad so the two never z-fight.
      glUseProgram(m_sceneProgram);
@@ -235,25 +292,51 @@ index 3eb7142..67688f1 100644
  
      glUniformMatrix4fv(
          m_sceneMVP,
-@@ -3172,6 +3217,8 @@ void GLScene::drawWindows(
-         slab.front.glassMetrics = window.glassMetrics;
-         slab.front.glassDeco = window.glassDeco;
-         slab.front.glassWindowAlpha = window.glassWindowAlpha;
-+        slab.front.dockCaptureColor = window.dockCaptureColor;
-+        slab.front.dockCaptureGlow = window.dockCaptureGlow;
-         slab.front.glassUV = {window.u0, window.v0,
-                              window.u1 - window.u0, window.v1 - window.v0};
+@@ -3119,6 +3173,7 @@
+     struct SWinSlab {
+         SWPoly              front{}; // the content face
+         SWPoly              back{};  // the mirrored content face
++        SWPoly              halo{};  // padded exterior, same visible plane
+         std::vector<SWPoly> inner;   // the walls
+         float               dist = 0.f;
+         bool                fromBehind = false; // eye on the back side
+@@ -3307,6 +3362,26 @@
+             }
+         }
  
-@@ -3216,6 +3263,8 @@ void GLScene::drawWindows(
-             slab.back.glassMetrics = slab.front.glassMetrics;
-             slab.back.glassDeco = slab.front.glassDeco;
-             slab.back.glassWindowAlpha = slab.front.glassWindowAlpha;
-+            slab.back.dockCaptureColor = slab.front.dockCaptureColor;
-+            slab.back.dockCaptureGlow = slab.front.dockCaptureGlow;
-             slab.back.glassUV = slab.front.glassUV;
++        // Match the actual glass surface coordinates, not the potentially larger capture
++        // texture. Extend only rendering geometry; never change the pickable slab.
++        if (slab.front.glassFace && window.dockCaptureGlow[0]>0.f &&
++            window.dockCaptureGlow[1]>0.f && window.dockCaptureOpacity>0.f && std::abs(window.glassDeco[3])<0.001f) {
++            if (const auto quad=MiosDockCapture::exteriorQuad(window.glassSurface,window.glassMetrics,
++                                                              window.dockCaptureBloom)) {
++                slab.halo=slab.front;
++                slab.halo.verts.clear();
++                slab.halo.glassFace=false; // no extra frost/snapshot pass
++                slab.halo.controls={};   // do not paint any captured controls; face draws over the halo
++                slab.halo.dockCaptureColor=window.dockCaptureColor;
++                slab.halo.dockCaptureGlow={-window.dockCaptureGlow[0],window.dockCaptureGlow[1]};
++                slab.halo.dockCaptureBloom=window.dockCaptureBloom;
++                slab.halo.dockCaptureOpacity=window.dockCaptureOpacity;
++                const Vec3 offset=slab.fromBehind && window.depth>0.f ? NORMAL * window.depth : Vec3{};
++                for (const auto& c:*quad)
++                    slab.halo.verts.push_back(SWVert{WORLD(c.x-.5f,.5f-c.y,0.f)-offset,c.u,c.v});
++            }
++        }
++
+         const float DX = slab.front.verts[0].p.x - eye.x;
+         const float DY = slab.front.verts[0].p.y - eye.y;
+         const float DZ = slab.front.verts[0].p.z - eye.z;
+@@ -3342,6 +3417,8 @@
+         for (auto& P : S.inner)
+             polys.push_back(std::move(P));
  
-             for (int c = 0; c < 4; ++c) {
-@@ -3378,6 +3427,7 @@ void GLScene::drawWindows(
++        if (!S.halo.verts.empty())
++            polys.push_back(std::move(S.halo)); // exterior behind own face, other windows use BSP order
+         polys.push_back(std::move(S.fromBehind && !S.back.verts.empty() ? S.back : S.front));
+     }
+ 
+@@ -3378,6 +3455,7 @@
      }
  
      glUseProgram(m_sceneProgram);
@@ -261,16 +344,18 @@ index 3eb7142..67688f1 100644
      glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, vp.m.data());
      glUniform4f(m_sceneUVRect, 0.f, 0.f, 1.f, 1.f);
      glUniform1i(m_sceneTexture, 0);
-@@ -3463,6 +3513,8 @@ void GLScene::drawWindows(
+@@ -3463,6 +3541,10 @@
                 ordered[j].glassMetrics == ordered[i].glassMetrics &&
                 ordered[j].glassDeco == ordered[i].glassDeco &&
                 ordered[j].glassWindowAlpha == ordered[i].glassWindowAlpha &&
 +               ordered[j].dockCaptureColor == ordered[i].dockCaptureColor &&
 +               ordered[j].dockCaptureGlow == ordered[i].dockCaptureGlow &&
++               ordered[j].dockCaptureBloom == ordered[i].dockCaptureBloom &&
++               ordered[j].dockCaptureOpacity == ordered[i].dockCaptureOpacity &&
                 ordered[j].crtEnabled == ordered[i].crtEnabled &&
                 ordered[j].controls == ordered[i].controls &&
                 ordered[j].controlStyle == ordered[i].controlStyle)
-@@ -3568,6 +3620,7 @@ void GLScene::drawWindows(
+@@ -3568,6 +3650,7 @@
              }
              }
              glUseProgram(m_sceneProgram);
@@ -278,13 +363,13 @@ index 3eb7142..67688f1 100644
              glBindVertexArray(m_polyVAO);
              glBindBuffer(GL_ARRAY_BUFFER, m_polyVBO);
              glViewport(0, 0, m_sceneWidth, m_sceneHeight);
-@@ -3580,6 +3633,24 @@ void GLScene::drawWindows(
+@@ -3580,6 +3663,28 @@
              glActiveTexture(GL_TEXTURE0);
              glBindTexture(GL_TEXTURE_2D, ordered[i].tex);
          }
 +        const auto& feedback=ordered[i];
 +        const bool captureFeedback=feedback.owner!=0 && !feedback.glassWall &&
-+            feedback.glassMetrics[3]>.5f && feedback.dockCaptureGlow[1]>0.f &&
++            feedback.glassMetrics[3]>.5f && feedback.dockCaptureGlow[0]<0.f && feedback.dockCaptureGlow[1]>0.f &&
 +            std::abs(uv[2])>1e-6f && std::abs(uv[3])>1e-6f &&
 +            feedback.glassSurface[2]>0.f && feedback.glassSurface[3]>0.f;
 +        if (captureFeedback) {
@@ -297,13 +382,17 @@ index 3eb7142..67688f1 100644
 +            glUniform4fv(m_controlStyle,12,feedback.controlStyle.data());
 +            const auto& deco=feedback.glassDeco;
 +            glUniform4f(m_glassDeco,deco[0],deco[1],deco[2],deco[3]);
++            glUniform1i(m_crtCurvature, (feedback.crtEnabled && m_rq.crtCurvature) ? 1 : 0);
++            glUniform1f(m_crtRadius, m_rq.crtRadius);
 +            glUniform4fv(m_dockCaptureColor,1,feedback.dockCaptureColor.data());
++            glUniform1f(m_dockCaptureBloom,feedback.dockCaptureBloom);
++            glUniform1f(m_dockCaptureOpacity,feedback.dockCaptureOpacity);
 +            glUniform2f(m_dockCaptureGlow,feedback.dockCaptureGlow[0],feedback.dockCaptureGlow[1]);
 +        } else glUniform2f(m_dockCaptureGlow,0.f,0.f);
          glDrawArrays(GL_TRIANGLES, 0,
                       static_cast<GLint>(verts.size() / 5));
  
-@@ -3588,6 +3659,7 @@ void GLScene::drawWindows(
+@@ -3588,6 +3693,7 @@
  
      glUniform1i(m_glassFace, 0);
      glUniform1i(m_glassWall, 0);
@@ -311,7 +400,7 @@ index 3eb7142..67688f1 100644
      // MiOS frame rate: a due frame drops the slots no batch used (closed or hidden windows).
      if (GLASS_DUE && m_glassFps > 0.f) {
          for (auto it = m_glassSlots.begin(); it != m_glassSlots.end();) {
-@@ -3665,6 +3737,7 @@ void GLScene::drawCrosshair(int width, int height) {
+@@ -3665,6 +3771,7 @@
          addRect(verts, -halfTX, -outerY, halfTX, -innerY);
  
          glUseProgram(m_sceneProgram);
@@ -319,7 +408,7 @@ index 3eb7142..67688f1 100644
  
          const Mat4 IDENTITY = Mat4::identity();
          glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -3768,6 +3841,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
+@@ -3768,6 +3875,7 @@
          }
  
          glUseProgram(m_sceneProgram);
@@ -327,7 +416,7 @@ index 3eb7142..67688f1 100644
  
          const Mat4 IDENTITY = Mat4::identity();
          glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -3812,6 +3886,7 @@ void GLScene::drawPointer(const Mat4& vp, int width, int height) {
+@@ -3812,6 +3920,7 @@
          }
  
          glUseProgram(m_sceneProgram);
@@ -335,7 +424,7 @@ index 3eb7142..67688f1 100644
  
          const Mat4 IDENTITY = Mat4::identity();
          glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -3938,6 +4013,7 @@ void GLScene::drawEnvFade(float a) {
+@@ -3938,6 +4047,7 @@
      }
  
      glUseProgram(m_sceneProgram);
@@ -343,7 +432,7 @@ index 3eb7142..67688f1 100644
  
      const Mat4 IDENTITY = Mat4::identity();
      glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, IDENTITY.m.data());
-@@ -4075,6 +4151,7 @@ void GLScene::drawDebugOverlay(int width, int height) {
+@@ -4075,6 +4185,7 @@
          Mat4::scale(Vec3{2.0f / width, -2.0f / height, 1.0f});
  
      glUseProgram(m_sceneProgram);
@@ -351,7 +440,7 @@ index 3eb7142..67688f1 100644
      glUniformMatrix4fv(m_sceneMVP, 1, GL_FALSE, ORTHO.m.data());
      glUniform4f(m_sceneUVRect, 0.f, 0.f, 1.f, 1.f);
      glUniform1i(m_sceneTextured, 0);
-@@ -4313,6 +4390,7 @@ bool GLScene::render(
+@@ -4313,6 +4424,7 @@
  
      // Everything after the windows (F3 HUD text) draws straight again.
      glUseProgram(m_sceneProgram);
@@ -360,28 +449,27 @@ index 3eb7142..67688f1 100644
  
      glDepthMask(GL_TRUE);
 diff --git a/src/Render/GLScene.hpp b/src/Render/GLScene.hpp
-index 06921e9..e22c74d 100644
 --- a/src/Render/GLScene.hpp
 +++ b/src/Render/GLScene.hpp
-@@ -141,6 +141,8 @@ class GLScene {
+@@ -141,6 +141,9 @@
          // logical px l/t/r/b -- the 3D face keeps these and drops the drop shadow) and
          // the opacity the client was composited with (the desktop's transmission).
          std::array<float,4> glassDeco{0.f,0.f,0.f,0.f};
 +        std::array<float,4> dockCaptureColor{};
 +        std::array<float,2> dockCaptureGlow{}; // logical width, 1 + lease orbit phase (0 disables)
++        float dockCaptureBloom=0.f, dockCaptureOpacity=0.28f;
          float glassWindowAlpha = 1.0f;
          float alpha = 1.0f;
          bool crtEnabled = false;
-@@ -564,6 +566,7 @@ class GLScene {
+@@ -564,6 +567,7 @@
      int m_glassLiveWallpaper = -1, m_panoramaLiveWallpaper = -1;
      int m_glassUV = -1, m_glassViewport = -1;
      int m_glassSurface = -1, m_glassMetrics = -1;
-+    int m_dockCaptureColor = -1, m_dockCaptureGlow = -1;
++    int m_dockCaptureColor = -1, m_dockCaptureGlow = -1, m_dockCaptureBloom = -1, m_dockCaptureOpacity = -1;
      int m_glassDeco = -1, m_glassWindowAlpha = -1, m_sceneTexMip = -1; // MiOS edge quality
      int m_sceneTexSharp = -1; // MiOS retina spawn
      int m_outTransform = 0, m_blitOutTransform = -1; // MiOS rotated outputs
 diff --git a/src/main.cpp b/src/main.cpp
-index a5e9f1d..5b0444e 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -1,9 +1,12 @@
@@ -397,7 +485,7 @@ index a5e9f1d..5b0444e 100644
  #include <dlfcn.h>
  #include <spawn.h>
  #include <cstring>
-@@ -116,6 +119,8 @@ static std::unordered_set<std::uintptr_t> g_shaderComposited;
+@@ -116,6 +119,8 @@
  static Compat::CWindowCapture g_environmentCapture;
  
  static bool g_active = false;
@@ -406,7 +494,7 @@ index a5e9f1d..5b0444e 100644
  
  static float g_transition = 0.0f;
  static float g_transitionTarget = 0.0f;
-@@ -1514,6 +1519,83 @@ static PHLMONITOR targetMonitor() {
+@@ -1514,6 +1519,84 @@
      return g_monitor;
  }
  
@@ -474,13 +562,14 @@ index a5e9f1d..5b0444e 100644
 +    const bool expired=g_dockCaptureFeedback.expire(now);
 +    if (expired && g_dockCapturePainted) damageCurrentMonitor();
 +    const bool visible=mon && mon->m_name==g_dockCaptureFeedback.output &&
-+        dockCaptureSceneVisible(g_dockCaptureFeedback.output) && g_dockCaptureFeedback.live(now) &&
-+        g_dockCaptureFeedback.rgba[3]>0.f;
++        dockCaptureSceneVisible(g_dockCaptureFeedback.output) && g_dockCaptureFeedback.live(now);
 +    bool painted=false;
 +    for (auto& window:g_renderWindows) {
-+        window.dockCaptureColor={};window.dockCaptureGlow={};
++        window.dockCaptureColor={};window.dockCaptureGlow={};window.dockCaptureBloom=0.f;window.dockCaptureOpacity=0.f;
 +        if (!visible || !window.texture || window.alpha<=0.f || window.glassMetrics[3]<=.5f) continue;
-+        window.dockCaptureColor=g_dockCaptureFeedback.rgba;
++        window.dockCaptureColor=g_dockCaptureFeedback.colorAt(now);
++        window.dockCaptureBloom=g_dockCaptureFeedback.bloomPx;
++        window.dockCaptureOpacity=g_dockCaptureFeedback.shadowOpacity;
 +        window.dockCaptureGlow={g_dockCaptureFeedback.widthPx,1.f+g_dockCaptureFeedback.orbitPhase(now)};
 +        painted=true;
 +    }
@@ -490,7 +579,7 @@ index a5e9f1d..5b0444e 100644
  // Where the crosshair sits in logical coordinates: the centre of the monitor
  // the view is built for. The pointer is pinned around this point, and the
  // picking ray is independent of the cursor and comes from the camera.
-@@ -1804,6 +1886,9 @@ static void startFramePump() {
+@@ -1804,6 +1887,9 @@
          g_framePump = makeShared<CEventLoopTimer>(
              std::nullopt,
              [](SP<CEventLoopTimer> self, void*) {
@@ -500,7 +589,7 @@ index a5e9f1d..5b0444e 100644
                  if (!g_active) {
                      self->updateTimeout(std::nullopt);
                      return;
-@@ -6489,6 +6574,7 @@ static void update3D(float dt) {
+@@ -6489,6 +6575,7 @@
      // poses (same slot the fullscreen animation occupies -- the two never
      // run together, applyViewMorph lands instantly when a FS phase starts).
      applyViewMorph(MON);
@@ -508,7 +597,7 @@ index a5e9f1d..5b0444e 100644
  
      // Normal client interaction is a virtual pointer located exactly at the
      // crosshair. It is updated every frame after camera motion, so buttons,
-@@ -8721,6 +8807,54 @@ static int luaFirstPersonBody(lua_State* L) {
+@@ -8721,6 +8808,86 @@
  
  // Whether the effect pane is currently represented by a room capture. Native
  // fullscreen passthrough owns 2D composition and needs its real overlay visible.
@@ -547,13 +636,45 @@ index a5e9f1d..5b0444e 100644
 +    field("lease_ms");
 +    if (!lua_isinteger(L,-1)) {lua_pop(L,1);return fail("lease_ms must be integer");}
 +    const double lease=static_cast<double>(lua_tointeger(L,-1));lua_pop(L,1);
++    // Optional fields keep older shell clients compatible; malformed new payloads fail closed.
++    std::vector<std::array<float,4>> colors;
++    field("palette");
++    if (lua_type(L,-1)!=LUA_TNIL) {
++        if (lua_type(L,-1)!=LUA_TTABLE) {lua_pop(L,1);return fail("palette must be a list");}
++        const auto n=lua_rawlen(L,-1);
++        if (n<2 || n>32) {lua_pop(L,1);return fail("palette must have 2..32 colors");}
++        for (size_t i=1;i<=n;++i) {
++            lua_rawgeti(L,-1,static_cast<lua_Integer>(i));
++            if (lua_type(L,-1)!=LUA_TSTRING) {lua_pop(L,2);return fail("palette colors must be strings");}
++            size_t sz=0; const char* value=lua_tolstring(L,-1,&sz);
++            const auto parsed=MiosDockCapture::color(std::string_view(value,sz));
++            lua_pop(L,1);
++            if (!parsed) {lua_pop(L,1);return fail("invalid palette color");}
++            colors.push_back(*parsed);
++        }
++    }
++    lua_pop(L,1);
++    field("bloom_px");
++    double bloom=0.0;
++    if (lua_type(L,-1)!=LUA_TNIL) {
++        if (lua_type(L,-1)!=LUA_TNUMBER) {lua_pop(L,1);return fail("bloom_px must be finite");}
++        bloom=lua_tonumber(L,-1);
++    }
++    lua_pop(L,1);
++    field("shadow_alpha_pct");
++    double alphaPct=28.0;
++    if (lua_type(L,-1)!=LUA_TNIL) {
++        if (lua_type(L,-1)!=LUA_TNUMBER) {lua_pop(L,1);return fail("shadow_alpha_pct must be finite");}
++        alphaPct=lua_tonumber(L,-1);
++    }
++    lua_pop(L,1);
 +    bool present=false;
 +    if (State::monitorState()) for (const auto& mon:State::monitorState()->monitors())
 +        if (mon && mon->m_name==output && MiosDockCapture::physicalOutput(mon->m_name)) {present=true;break;}
-+    if (!present || !g_dockCaptureFeedback.update(output,color,width,period,lease,MiosDockCapture::Clock::now()))
++    if (!present || !g_dockCaptureFeedback.update(output,color,width,period,lease,MiosDockCapture::Clock::now(),colors,bloom,alphaPct))
 +        return fail("invalid output, color, width (0..32], period (100..20000), or lease (100..10000)");
 +    bool visibleWindow=false;
-+    if (dockCaptureSceneVisible(output) && g_dockCaptureFeedback.rgba[3]>0.f)
++    if (dockCaptureSceneVisible(output))
 +        for (const auto& window:g_renderWindows)
 +            visibleWindow=visibleWindow || (window.texture && window.alpha>0.f && window.glassMetrics[3]>.5f);
 +    if (g_dockCapturePainted || visibleWindow) damageCurrentMonitor();
@@ -563,7 +684,7 @@ index a5e9f1d..5b0444e 100644
  static int luaEffectInRoom(lua_State* L) {
      lua_pushboolean(L,g_active && g_transition>0.f && g_fsPhase!=EFullscreenPhase::In2D);
      return 1;
-@@ -11177,6 +11311,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -11177,6 +11344,9 @@
      }))
          throw std::runtime_error("[hypr3d] failed to register Lua posture");
  
@@ -573,7 +694,7 @@ index a5e9f1d..5b0444e 100644
      if (!HyprlandAPI::addLuaFunction(PHANDLE, "hypr3d", "input_owner", [](lua_State* L) -> int {
          const auto W=g_appInputWindow.lock();
          lua_pushinteger(L,appOwnsInput() ? static_cast<lua_Integer>(Compat::windowId(W)) : 0);
-@@ -11335,6 +11472,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -11335,6 +11505,7 @@
              [](PHLMONITOR mon) {
                  try {
                      onRenderPre(mon);
@@ -581,7 +702,7 @@ index a5e9f1d..5b0444e 100644
                  } catch (const std::exception& e) {
                      dumpErrorNow(std::string{"renderPre: "} + e.what());
                  } catch (...) {
-@@ -11445,6 +11583,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+@@ -11445,6 +11616,7 @@
  }
  
  APICALL EXPORT void PLUGIN_EXIT() {
@@ -593,7 +714,7 @@ diff --git a/tests/mios-dock-capture-feedback.cpp b/tests/mios-dock-capture-feed
 new file mode 100644
 --- /dev/null
 +++ b/tests/mios-dock-capture-feedback.cpp
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,102 @@
 +// AI-hint: Deterministic clock, fail-closed validation and enter/exit visibility regression tests.
 +// AI-related: src/Input/DockCaptureFeedback.hpp, src/main.cpp dock_capture_feedback
 +#include "../src/Input/DockCaptureFeedback.hpp"
@@ -676,6 +797,24 @@ new file mode 100644
 +    require(!removeFactor(factors,ours) && factors.size()==2,"stale factor token harmless");
 +    *factors[0]=0.f; // native unmap/fade is never restored to an earlier alpha.
 +    require(!removeFactor(factors,ours) && *factors[0]==0.f,"unmapped layer never revived");
++    f.clear();
++    const std::vector<std::array<float,4>> colors{{1.f,0.f,0.f,1.f},{0.f,0.f,1.f,1.f}};
++    require(f.update("DP-1","#ffffff",4,1000,1000,t,colors,20),"shared palette and bloom");
++    require(f.bloomPx==20.f && std::abs(f.shadowOpacity-.28f)<.001f,"explicit shared bloom and soft opacity");
++    const auto midway=f.colorAt(t+std::chrono::milliseconds(250));
++    require(std::abs(midway[0]-.5f)<.001f && std::abs(midway[2]-.5f)<.001f,"interpolated cyclic palette");
++    require(f.colorAt(t+std::chrono::milliseconds(500))[2]==1.f,"blue palette phase");
++    require(f.colorAt(t+std::chrono::milliseconds(1000))[3]==0.f,"expired palette transparent");
++    require(!f.update("DP-1","#ffffff",4,1000,1000,t,colors,97),"unsafe bloom refused");
++    require(!f.update("DP-1","#ffffff",4,1000,1000,t,colors,20,36),"opaque rim refused");
++    const auto halo=exteriorQuad({.1f,.2f,.8f,.6f},{160.f,80.f,12.f,1.f},20.f);
++    require(halo.has_value(),"padded normalized quad");
++    require(std::abs((*halo)[0].x-0.f)<.001f && std::abs((*halo)[0].y-.05f)<.001f,
++             "padded geometry follows surface rect instead of screen-space box");
++    require((*halo)[0].u<0.f && (*halo)[2].u>1.f && (*halo)[0].v<0.f && (*halo)[2].v>1.f,
++             "halo outer UVs extend beyond content");
++    require(!exteriorQuad({0.f,0.f,0.f,1.f},{160.f,80.f,12.f,1.f},20.f),
++             "invalid geometry refused");
 +    std::cout<<"dock capture validation, lease, circling phase and morph regressions passed\n";
 +}
 diff --git a/tests/mios-bsp-regression.cpp b/tests/mios-bsp-regression.cpp
@@ -683,14 +822,14 @@ diff --git a/tests/mios-bsp-regression.cpp b/tests/mios-bsp-regression.cpp
 +++ b/tests/mios-bsp-regression.cpp
 @@ -3,6 +3,8 @@
  #include "../src/Render/GLScene.cpp"
-
+ 
  #include <stdexcept>
 +#include <fstream>
 +#include <iterator>
  #include <EGL/egl.h>
  #include <EGL/eglext.h>
-
-@@ -146,6 +148,75 @@
+ 
+@@ -146,6 +148,74 @@
      glDeleteProgram(program);
      glDeleteShader(vs);
      glDeleteShader(fs);
@@ -732,29 +871,28 @@ diff --git a/tests/mios-bsp-regression.cpp b/tests/mios-bsp-regression.cpp
 +    glUniform4f(uniform("uGlassUV"),0,0,1,1);glUniform4f(uniform("uGlassSurface"),0,0,1,1);
 +    glUniform4f(uniform("uGlassMetrics"),640,400,24,1);
 +    glUniform4f(uniform("uDockCaptureColor"),1,0,0,1);
-+    glUniform2f(uniform("uDockCaptureGlow"),4,1.75f);
++    glUniform2f(uniform("uDockCaptureGlow"),-4,1.75f);
++    glUniform1f(uniform("uDockCaptureBloom"),24.f);
++    glUniform1f(uniform("uDockCaptureOpacity"),.28f);
 +    const auto capturePixel=[&](float x,float y) {
 +        glUniform2f(uniform("coord"),x,y);glDrawArrays(GL_TRIANGLES,0,3);
 +        std::array<unsigned char,4> pixel{};
 +        glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel.data());
 +        require(glGetError()==GL_NO_ERROR);return pixel;
 +    };
-+    require(capturePixel(.001f,.5f)[0]>240); // exact logical left border
-+    require(capturePixel(.5f,.5f)[0]<2); // centre does not become a frame fill
-+    require(capturePixel(.001f,.001f)[0]<2); // rounded corner clips the glow
-+    // A uniform pulse fails: at each quarter cycle one new side is bright
-+    // while the side a quarter turn behind is dark, with unchanged material.
-+    const std::array<std::array<float,2>,4> sides{{{{.5f,.999f}},{{.999f,.5f}},{{.5f,.001f}},{{.001f,.5f}}}};
-+    for (size_t quarter=0;quarter<sides.size();++quarter) {
-+        glUniform2f(uniform("uDockCaptureGlow"),4,1.f+static_cast<float>(quarter)*.25f);
-+        const auto& head=sides[quarter];const auto& previous=sides[(quarter+3)%4];
-+        require(capturePixel(head[0],head[1])[0]>240); // circling head moves to next side
-+        require(capturePixel(previous[0],previous[1])[0]<2); // previous side is no longer lit
-+        require(capturePixel(.5f,.5f)[0]<2); // finite atan at centre, no fill
-+    }
-+    glUniform2f(uniform("uDockCaptureGlow"),4,1.75f);
++    const auto near=capturePixel(-6.f/640.f,.5f);
++    const auto far=capturePixel(-16.f/640.f,.5f);
++    require(near[3]>far[3] && far[3]>0 && near[3]<=72); // actual outward translucent alpha feather
++    require(capturePixel(-.5f/640.f,.5f)[3]<near[3]); // smooth inner fade, no solid rim
++    require(capturePixel(-25.f/640.f,.5f)[3]==0); // zero alpha beyond padding
++    require(capturePixel(.5f,.5f)[3]==0); // exact interior content remains untouched
++    require(capturePixel(.001f,.5f)[3]==0); // no inward colored line
++    require(capturePixel(-.04f,-.04f)[3]==0); // rounded corner distance exceeds feather
++    // Change orbit phase: same pixel has a brighter passing comet, with no interior fill.
++    glUniform2f(uniform("uDockCaptureGlow"),-4,1.25f);
++    require(capturePixel(-6.f/640.f,.5f)[3]<near[3]); // orbit moves to opposite side
 +    glUniform4f(uniform("uDockCaptureColor"),1,0,0,0);
-+    require(capturePixel(.001f,.5f)[0]<2); // transparent operator style
++    require(capturePixel(-2.f/640.f,.5f)[3]==0); // transparent operator style
 +    glUniform4f(uniform("uDockCaptureColor"),1,0,0,1);
 +    glUniform2f(uniform("uDockCaptureGlow"),0,0);
 +    require(capturePixel(.001f,.5f)[0]<2); // clearing frame has no residual uniforms
@@ -766,21 +904,25 @@ diff --git a/tests/mios-bsp-regression.cpp b/tests/mios-bsp-regression.cpp
      eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
      eglDestroyContext(display, context);
      eglDestroySurface(display, surface);
-@@ -199,6 +270,8 @@
+@@ -199,6 +269,10 @@
      warped.glassUV = {0.1f, 0.2f, 0.8f, 0.6f};
      warped.glassSurface = {0.05f, 0.05f, 0.9f, 0.9f};
      warped.glassMetrics = {640.f, 400.f, 24.f, 1.f};
 +    warped.dockCaptureColor={1.f,.5f,0.f,1.f};
-+    warped.dockCaptureGlow={3.f,.7f};
++    warped.dockCaptureGlow={-3.f,1.7f};
++    warped.dockCaptureBloom=24.f;
++    warped.dockCaptureOpacity=.28f;
      // Rounding/clipping can leave the fourth vertex off the plane selected
      // from the first triangle. The splitter must still leave the input set.
      warped.verts = {{{0,0,0},0,0}, {{1,0,0},1,0},
-@@ -234,6 +307,8 @@
+@@ -234,6 +308,10 @@
          require(p->glassSurface == warped.glassSurface);
          require(p->glassMetrics == warped.glassMetrics);
          require(p->controlStyle == warped.controlStyle);
 +        require(p->dockCaptureColor == warped.dockCaptureColor);
 +        require(p->dockCaptureGlow == warped.dockCaptureGlow);
++        require(p->dockCaptureBloom == warped.dockCaptureBloom);
++        require(p->dockCaptureOpacity == warped.dockCaptureOpacity);
          for (const auto& v : p->verts)
              require(v.u >= 0.f && v.u <= 1.f && v.v >= 0.f && v.v <= 1.f);
      }
