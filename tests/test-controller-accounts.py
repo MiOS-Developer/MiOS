@@ -60,7 +60,7 @@ class OnScreenKeyboard(unittest.TestCase):
 
     def test_auto_open_only_without_physical_keyboard(self):
         config = _read(QS / "Config.qml")
-        self.assertIn("readonly property bool oskAuto: MiOS.DockConfig.oskAuto && oskBridge.active && oskBridge.local", config)
+        self.assertIn("readonly property bool oskAuto: MiOS.DockConfig.oskAuto && oskBridge.fieldActive && oskBridge.local", config)
         self.assertIn("&& oskBridge.physicalKeyboard === false", config)
         self.assertIn("readonly property bool oskShown: MiOS.DockConfig.oskEnabled && (oskManual || (oskAuto && !oskDismissed))", config)
         self.assertTrue(osk_auto(True, True, True, True, False))

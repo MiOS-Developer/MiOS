@@ -75,7 +75,7 @@ distinct capabilities, and each is defined once.
 
 <!-- BEGIN GENERATED: names-registry (mios-gen names-registry; do not hand-edit) -->
 
-Registry total: 14640 keys.
+Registry total: 14934 keys.
 
 | Section | Keys | Env prefix |
 |---|---|---|
@@ -166,8 +166,8 @@ Registry total: 14640 keys.
 | `gossip` | 3 | `MIOS_GOSSIP_` |
 | `agntcy` | 5 | `MIOS_AGNTCY_` |
 | `a2a` | 16 | `MIOS_A2A_` |
-| `agent_cli` | 58 | `MIOS_AGENT_CLI_` |
-| `ide` | 58 | `MIOS_IDE_` |
+| `agent_cli` | 347 | `MIOS_AGENT_CLI_` |
+| `ide` | 57 | `MIOS_IDE_` |
 | `monitor` | 2 | `MIOS_MONITOR_` |
 | `keymap` | 22 | `MIOS_KEYMAP_` |
 | `keybindings` | 589 | `MIOS_KEYBINDINGS_` |
@@ -191,7 +191,7 @@ Registry total: 14640 keys.
 | `appearance` | 6 | `MIOS_APPEARANCE_` |
 | `graphics` | 5 | `MIOS_GRAPHICS_` |
 | `ai` | 99 | `MIOS_AI_` |
-| `desktop` | 1275 | `MIOS_DESKTOP_` |
+| `desktop` | 1277 | `MIOS_DESKTOP_` |
 | `image` | 32 | `MIOS_IMAGE_` |
 | `install` | 4 | `MIOS_INSTALL_` |
 | `bootc_install` | 6 | `MIOS_BOOTC_INSTALL_` |
@@ -230,7 +230,7 @@ Registry total: 14640 keys.
 | `btop` | 61 | `MIOS_BTOP_` |
 | `dashboard` | 9 | `MIOS_DASHBOARD_` |
 | `apps` | 15 | `MIOS_APPS_` |
-| `preflight` | 8 | `MIOS_PREFLIGHT_` |
+| `preflight` | 12 | `MIOS_PREFLIGHT_` |
 | `quadlets` | 11 | `MIOS_QUADLETS_` |
 | `env` | 11 | `MIOS_ENV_` |
 | `finetune` | 54 | `MIOS_FINETUNE_` |
