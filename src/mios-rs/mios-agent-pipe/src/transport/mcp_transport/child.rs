@@ -196,7 +196,7 @@ impl Session {
                 _reader: reader,
             })),
         };
-        Ok(Session::new(peer, Link::Stdio(child)))
+        Ok(Session::new(peer, Link::Stdio(Box::new(child))))
     }
 }
 

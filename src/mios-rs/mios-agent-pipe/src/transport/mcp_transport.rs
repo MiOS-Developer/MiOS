@@ -454,7 +454,7 @@ impl Peer {
 }
 
 enum Link {
-    Stdio(Child),
+    Stdio(Box<Child>),
     Http {
         http: Arc<Http>,
         /// Reads what the server sends of its own accord, on a connection with a session id.
