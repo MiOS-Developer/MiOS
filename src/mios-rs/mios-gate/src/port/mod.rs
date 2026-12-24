@@ -20,6 +20,7 @@ mod registrations;
 mod registry_checks;
 mod release_checks;
 mod resolver_checks;
+mod rollout_preflight;
 mod runtime_exec;
 mod runtime_images;
 mod runtime_provision;
@@ -66,6 +67,7 @@ const CHECKS: &[&[Named]] = &[
     registry_checks::CHECKS,
     release_checks::CHECKS,
     resolver_checks::CHECKS,
+    rollout_preflight::CHECKS,
     runtime_exec::CHECKS,
     runtime_images::CHECKS,
     runtime_provision::CHECKS,
@@ -104,6 +106,7 @@ const TOOLS: &[&[Tool]] = &[
     registry_checks::TOOLS,
     release_checks::TOOLS,
     resolver_checks::TOOLS,
+    rollout_preflight::TOOLS,
     runtime_exec::TOOLS,
     runtime_images::TOOLS,
     runtime_provision::TOOLS,

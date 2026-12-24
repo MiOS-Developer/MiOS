@@ -88,13 +88,17 @@ pub fn text_lossy(path: &Path) -> io::Result<String> {
 
 /// A TOML file; a leading byte-order mark is an error here, as tomllib treats it.
 pub fn toml_file(path: &Path) -> Result<toml::Value, String> {
-    let body = text(path)?;
+    toml_text(&text(path)?).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The TOML document `body`; see `toml_file`.
+pub fn toml_text(body: &str) -> Result<toml::Value, String> {
     if body.starts_with('\u{feff}') {
-        return Err(format!("{}: starts with a byte-order mark", path.display()));
+        return Err("starts with a byte-order mark".into());
     }
     body.parse::<toml::Table>()
         .map(toml::Value::Table)
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(|e| e.to_string())
 }
 
 /// The vendor mios.toml of the tree under test, unmerged.
@@ -371,6 +375,33 @@ pub fn repr_str(s: &str) -> String {
         }
     }
     out.push(quote);
+    out
+}
+
+/// An I/O error as Python words it.
+pub fn os_error(e: &io::Error, path: &Path) -> String {
+    let text = e.to_string();
+    let message = text.split(" (os error").next().unwrap_or(&text);
+    let path = repr_str(&path.to_string_lossy());
+    match e.raw_os_error() {
+        Some(code) => format!("[Errno {code}] {message}: {path}"),
+        None => format!("{message}: {path}"),
+    }
+}
+
+/// JSON text with every character outside printable ASCII escaped, as Python's `json.dumps`
+/// writes it. The line breaks of an indented document stay.
+pub fn json_ascii(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c == '\n' || (' '..='~').contains(&c) {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
     out
 }
 

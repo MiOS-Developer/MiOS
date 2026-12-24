@@ -5,9 +5,9 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -148,16 +148,31 @@ fn command(root: &Path, args: &[&str]) -> Result<String, String> {
         format!("could not verify {}", name.join(" "))
     };
     let (program, rest) = args.split_first().ok_or_else(refused)?;
-    let mut child = Command::new(program)
+    let mut child = Command::new(program);
+    child
         .args(rest)
         .current_dir(root)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let (status, bytes) =
+        stdout_within(&mut child, Duration::from_secs(25)).map_err(|_| refused())?;
+    if !status.success() {
+        return Err(refused());
+    }
+    let text = String::from_utf8(bytes).map_err(unreadable)?;
+    Ok(text.trim().to_owned())
+}
+
+/// How a command ended and what it printed; one still printing after `limit` is killed, an error.
+pub(super) fn stdout_within(
+    command: &mut Command,
+    limit: Duration,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| refused())?;
-    let mut pipe = child.stdout.take().ok_or_else(refused)?;
+        .spawn()?;
+    let mut pipe = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
     let (sender, output) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -165,17 +180,13 @@ fn command(root: &Path, args: &[&str]) -> Result<String, String> {
         // The receiver is gone once the command has timed out.
         let _ = sender.send(read);
     });
-    let Ok(Ok(bytes)) = output.recv_timeout(Duration::from_secs(25)) else {
-        // Already refusing; a child that is gone needs no kill.
+    let Ok(Ok(bytes)) = output.recv_timeout(limit) else {
+        // Already failing; a child that is gone needs no kill.
         let _ = child.kill();
         let _ = child.wait();
-        return Err(refused());
+        return Err(io::ErrorKind::TimedOut.into());
     };
-    if !child.wait().is_ok_and(|status| status.success()) {
-        return Err(refused());
-    }
-    let text = String::from_utf8(bytes).map_err(unreadable)?;
-    Ok(text.trim().to_owned())
+    Ok((child.wait()?, bytes))
 }
 
 /// Runs a command in the checkout; see `command`.
@@ -358,7 +369,7 @@ fn clock(text: &str) -> Option<[i64; 4]> {
 }
 
 /// Microseconds since the epoch of an ISO 8601 calendar date and time that names its zone.
-fn instant(text: &str) -> Option<i64> {
+pub(super) fn instant(text: &str) -> Option<i64> {
     let re = Regex::new(
         r"^([0-9]{4})(-?)([0-9]{2})(-?)([0-9]{2})(?s:.)([0-9:.,]+) ?(?:Z|([+-])([0-9:.,]+))$",
     )
@@ -396,6 +407,34 @@ fn instant(text: &str) -> Option<i64> {
         past * 365 + past / 4 - past / 100 + past / 400 + months[..index].iter().sum::<i64>() + day;
     // 719163 is the ordinal of 1970-01-01, counting 0001-01-01 as 1.
     Some((days - 719_163) * DAY + micros(time) - offset)
+}
+
+/// Microseconds since the epoch.
+pub(super) fn now_micros() -> Result<i64, String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_err(|e| e.to_string())?.as_micros();
+    i64::try_from(now).map_err(|e| e.to_string())
+}
+
+/// The second of `micros` as `instant` reads it back: `YYYY-MM-DDTHH:MM:SSZ`.
+pub(super) fn utc(micros: i64) -> String {
+    let seconds = micros.div_euclid(1_000_000);
+    let (days, time) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Years that begin in March put the leap day last; 719468 days separate 0000-03-01 from 1970.
+    let days = days + 719_468;
+    let (era, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let march = (5 * day + 2) / 153;
+    let month = if march < 10 { march + 3 } else { march - 9 };
+    let year = era * 400 + year + i64::from(month < 3);
+    format!(
+        "{year:04}-{month:02}-{:02}T{:02}:{:02}:{:02}Z",
+        day - (153 * march + 2) / 5 + 1,
+        time / 3600,
+        time / 60 % 60,
+        time % 60
+    )
 }
 
 fn timestamp(value: &Value) -> Result<i64, String> {
@@ -479,10 +518,7 @@ fn admit(evidence: &str, hosts: &[String], backing: Option<&Path>) -> Result<Str
     check_headroom(&root, backing, &host)?;
     let data = support::text(Path::new(evidence)).map_err(unreadable)?;
     let data = serde_json::from_str(&data).map_err(unreadable)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(unreadable)?;
-    let now = i64::try_from(now.as_micros()).map_err(unreadable)?;
+    let now = now_micros().map_err(unreadable)?;
     check_evidence(&data, &commit, &required, now)?;
     Ok(commit)
 }

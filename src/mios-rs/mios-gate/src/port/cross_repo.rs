@@ -1,6 +1,6 @@
 // AI-hint: Compares the shared surfaces of this checkout with a mios-bootstrap checkout, and requires every MIOS_* name to come from one SSOT path.
 // AI-related: usr/share/mios/mios.toml, usr/share/mios/reference/alias-derivation.tsv, tools/native/mios-resolver/src/names.rs
-use super::support::{at, text, toml_file, Check, Ctx, SSOT};
+use super::support::{at, json_ascii, text, toml_file, Check, Ctx, SSOT};
 use mios_resolver::names::{canonical_name, get_aliases};
 use mios_resolver::walk::walk;
 use sha2::{Digest, Sha256};
@@ -227,15 +227,7 @@ fn python_json(value: &Value, out: &mut String) -> Result<(), String> {
     match value {
         Value::String(s) => {
             let quoted = serde_json::to_string(s).map_err(|e| e.to_string())?;
-            for c in quoted.chars() {
-                if (' '..='~').contains(&c) {
-                    out.push(c);
-                } else {
-                    for unit in c.encode_utf16(&mut [0; 2]) {
-                        out.push_str(&format!("\\u{unit:04x}"));
-                    }
-                }
-            }
+            out.push_str(&json_ascii(&quoted));
         }
         Value::Integer(i) => out.push_str(&i.to_string()),
         Value::Float(f) => out.push_str(&format!("{f:?}")),

@@ -1,6 +1,8 @@
 // AI-hint: Checks of the verb and agent tables in mios.toml: backend scripts exist and do something, agents are fully declared, the committed verb catalog is current, and the smoke manifest names only real things.
 // AI-related: src/mios-rs/mios-gate/src/port/support.rs, usr/share/mios/mios.toml, usr/share/mios/ai/v1/tools.generated.json, usr/lib/mios/agent-pipe/mios_pipe/lifecycle/manifest.py
-use super::support::{at, present, repr, repr_list, repr_str, ssot, strings, toml_file, under};
+use super::support::{
+    at, os_error, present, repr, repr_list, repr_str, ssot, strings, toml_file, under,
+};
 use super::support::{tool_present, Check, Ctx, SSOT};
 use regex::Regex;
 use serde_json::json;
@@ -87,17 +89,6 @@ fn py_int(value: Option<&Value>) -> Option<i64> {
         Some(Value::String(s)) if !s.is_empty() => s.trim().parse().ok(),
         Some(v) if truthy(v) => v.as_bool().map(i64::from),
         _ => Some(0),
-    }
-}
-
-/// An I/O error as Python words it.
-fn os_error(e: &std::io::Error, path: &Path) -> String {
-    let text = e.to_string();
-    let message = text.split(" (os error").next().unwrap_or(&text);
-    let path = repr_str(&path.to_string_lossy());
-    match e.raw_os_error() {
-        Some(code) => format!("[Errno {code}] {message}: {path}"),
-        None => format!("{message}: {path}"),
     }
 }
 
