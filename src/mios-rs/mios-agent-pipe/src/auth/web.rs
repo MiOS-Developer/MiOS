@@ -86,7 +86,7 @@ pub(super) fn quote_cookie(value: &str) -> String {
 }
 
 /// Undoes percent-encoding, in a form also "+" for a space.
-pub(super) fn unquote(text: &str, form: bool) -> String {
+pub(crate) fn unquote(text: &str, form: bool) -> String {
     let (mut bytes, mut rest) = (Vec::new(), text.as_bytes());
     while let [first, after @ ..] = rest {
         rest = after;
@@ -105,7 +105,7 @@ pub(super) fn unquote(text: &str, form: bool) -> String {
 }
 
 /// `urllib.parse.quote`, for the characters that need it.
-pub(super) fn quote(text: &str, safe: &str) -> String {
+pub(crate) fn quote(text: &str, safe: &str) -> String {
     text.bytes().fold(String::new(), |mut quoted, byte| {
         let c = byte as char;
         if c.is_ascii_alphanumeric() || "_.-~".contains(c) || safe.contains(c) {
@@ -155,7 +155,7 @@ pub(super) fn is_websocket(headers: &HeaderMap) -> bool {
     has("connection", "upgrade") && has("upgrade", "websocket")
 }
 
-/// The path without percent-encoding. Only refusals go by it: the routes match the path as it was sent.
+/// The path without percent-encoding. In the gates only refusals go by it.
 pub(super) fn decoded_path(conn: &Parts) -> String {
     unquote(conn.uri.path(), false)
 }

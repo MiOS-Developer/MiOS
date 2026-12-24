@@ -1,8 +1,7 @@
 // AI-hint: Tamper-evident SHA-256 hash chains over the event and session tables: stamping new rows, seeding from the database, verifying, and the verify route.
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/observability/audit.py, usr/libexec/mios/mios-chain-verify
 use std::{
-    collections::HashMap,
-    io::{self, Write},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 
@@ -14,12 +13,8 @@ use axum::{
 };
 use futures_util::future::BoxFuture;
 use mios_runtime::support::float_repr;
-use serde::Serialize;
-use serde_json::{
-    json,
-    ser::{Formatter, Serializer},
-    Map, Value,
-};
+use regex::Regex;
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -86,14 +81,134 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Compact JSON with floats as Python writes them. Not `py::json`, which turns integers beyond i64
-/// into floats and would so break the chain at rows already stored.
-struct PythonFloats;
+/// Whole numbers of more digits than this PostgreSQL does not store.
+const NUMERIC_DIGITS: i64 = 131_072;
 
-impl Formatter for PythonFloats {
-    fn write_f64<W: Write + ?Sized>(&mut self, out: &mut W, value: f64) -> io::Result<()> {
-        out.write_all(float_repr(value).as_bytes())
+/// A JSON number as Python prints it once PostgreSQL has stored it. There 1e+20 becomes the integer
+/// 100000000000000000000 and -0.0 becomes 0.0, and only a hash over those can be checked later.
+fn stored_number(text: &str) -> Option<String> {
+    let float = |text: &str| {
+        let value: f64 = text.parse().ok()?;
+        Some(float_repr(if value == 0.0 { 0.0 } else { value }))
+    };
+    let Some((mantissa, power)) = text.split_once(['e', 'E']) else {
+        return match text {
+            "-0" => Some("0".into()),
+            text if text.contains('.') => float(text),
+            whole => Some(whole.into()),
+        };
+    };
+    let (sign, mantissa) = mantissa
+        .strip_prefix('-')
+        .map_or(("", mantissa), |rest| ("-", rest));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let zeros = power.parse::<i64>().unwrap_or(i64::MAX) - fraction.len() as i64;
+    if !(0..NUMERIC_DIGITS).contains(&zeros) {
+        return float(text);
     }
+    let digits = format!("{whole}{fraction}{}", "0".repeat(zeros as usize));
+    Some(match digits.trim_start_matches('0') {
+        "" => "0".into(),
+        digits => format!("{sign}{digits}"),
+    })
+}
+
+/// The text of a JSON string that `text` starts with, and what follows it.
+fn string(text: &str) -> Option<(String, &str)> {
+    let mut escaped = false;
+    let end = text.strip_prefix('"')?.bytes().position(|byte| {
+        let ends = byte == b'"' && !escaped;
+        escaped = byte == b'\\' && !escaped;
+        ends
+    })?;
+    let (string, rest) = text.split_at(end + 2);
+    Some((serde_json::from_str(string).ok()?, rest))
+}
+
+fn quoted(text: &str) -> String {
+    Value::from(text).to_string()
+}
+
+/// `json.dumps(json.loads(text), sort_keys=True, ensure_ascii=False, separators=(",", ":"))`, None where the text is no
+/// JSON. It works on the text, because a `Value` holds neither every digit nor every depth that the database does, and
+/// without recursion.
+fn canonical_json(text: &str) -> Option<String> {
+    enum Open {
+        List(Vec<String>),
+        /// The members so far, and the name of the one being read.
+        Dict(BTreeMap<String, String>, String),
+    }
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+            .expect("a fixed pattern")
+    });
+    let space = |text| str::trim_start_matches(text, [' ', '\t', '\n', '\r']);
+    let name = |text| {
+        let (name, rest) = string(space(text))?;
+        Some((name, space(rest).strip_prefix(':')?))
+    };
+    let mut open: Vec<Open> = Vec::new();
+    let mut rest = text;
+    loop {
+        rest = space(rest);
+        let mut done;
+        if let Some(inside) = rest.strip_prefix('[') {
+            let Some(after) = space(inside).strip_prefix(']') else {
+                open.push(Open::List(Vec::new()));
+                rest = inside;
+                continue;
+            };
+            (done, rest) = ("[]".to_owned(), after);
+        } else if let Some(inside) = rest.strip_prefix('{') {
+            let Some(after) = space(inside).strip_prefix('}') else {
+                let (first, after) = name(inside)?;
+                open.push(Open::Dict(BTreeMap::new(), first));
+                rest = after;
+                continue;
+            };
+            (done, rest) = ("{}".to_owned(), after);
+        } else if let Some((text, after)) = string(rest) {
+            (done, rest) = (quoted(&text), after);
+        } else if let Some(number) = NUMBER.find(rest) {
+            (done, rest) = (stored_number(number.as_str())?, &rest[number.end()..]);
+        } else {
+            let words = ["null", "true", "false", "NaN", "Infinity", "-Infinity"];
+            let word = words.into_iter().find(|word| rest.starts_with(word))?;
+            (done, rest) = (word.to_owned(), &rest[word.len()..]);
+        }
+        // The value is whole; so may be what holds it.
+        loop {
+            rest = space(rest);
+            let Some(mut holder) = open.pop() else {
+                return rest.is_empty().then_some(done);
+            };
+            let next = rest.strip_prefix(',');
+            match &mut holder {
+                Open::List(rows) => rows.push(done),
+                Open::Dict(rows, name) => _ = rows.insert(std::mem::take(name), done),
+            }
+            if let Some(next) = next {
+                rest = next;
+                if let Open::Dict(_, member) = &mut holder {
+                    (*member, rest) = name(next)?;
+                }
+                open.push(holder);
+                break;
+            }
+            (done, rest) = match holder {
+                Open::List(rows) => (format!("[{}]", rows.join(",")), rest.strip_prefix(']')?),
+                Open::Dict(rows, _) => (members(&rows), rest.strip_prefix('}')?),
+            };
+        }
+    }
+}
+
+fn members(rows: &BTreeMap<String, String>) -> String {
+    let rows = rows.iter();
+    let rows: Vec<_> = rows
+        .map(|(name, value)| format!("{}:{value}", quoted(name)))
+        .collect();
+    format!("{{{}}}", rows.join(","))
 }
 
 /// What of a row is hashed.
@@ -115,25 +230,44 @@ const SESSION: Core = Core {
 
 impl Core {
     /// The row's hashed fields as sorted compact JSON, without the null ones.
-    fn canonical(&self, row: &Map<String, Value>) -> Vec<u8> {
-        let mut core: Map<String, Value> = self
-            .fields
-            .iter()
-            .filter_map(|&name| {
-                let value = row.get(name).filter(|value| !value.is_null())?;
-                let parsed = value
-                    .as_str()
-                    .filter(|_| name == self.json)
-                    .and_then(|text| serde_json::from_str(text).ok());
-                Some((name.to_owned(), parsed.unwrap_or_else(|| value.clone())))
-            })
-            .collect();
-        core.sort_keys();
-        core.values_mut().for_each(Value::sort_all_objects);
-        let mut text = Vec::new();
-        // Writing to memory does not fail.
-        let _ = core.serialize(&mut Serializer::with_formatter(&mut text, PythonFloats));
-        text
+    fn canonical(&self, row: &Map<String, Value>) -> String {
+        let fields = self.fields.iter().filter_map(|&name| {
+            let text = match row.get(name)? {
+                Value::Null => return None,
+                Value::String(text) if name == self.json => canonical_json(text),
+                Value::String(_) => None,
+                // The text that is written to the database.
+                value => canonical_json(&py::dumps(value)),
+            };
+            let text = text.unwrap_or_else(|| quoted(&py::str(&row[name])));
+            Some((name.to_owned(), text))
+        });
+        members(&fields.collect())
+    }
+
+    /// The columns to read for `verify`: the jsonb one as its text, which `Value` might not hold.
+    fn columns(&self, names: &[&str]) -> String {
+        let names = names.iter().map(|&name| {
+            if name == self.json {
+                format!("{name}::text AS {name}")
+            } else {
+                name.to_owned()
+            }
+        });
+        names.collect::<Vec<_>>().join(", ")
+    }
+
+    /// A row read with `columns`, as Python has it: a jsonb column that holds a text gives that text, which may be JSON
+    /// itself.
+    fn read(&self, row: &mut Value) {
+        if let Some(value) = row.get_mut(self.json) {
+            let Value::String(column) = value else { return };
+            if column == "null" {
+                *value = Value::Null;
+            } else if let Some((text, "")) = string(column) {
+                *column = text;
+            }
+        }
     }
 
     fn link(&self, previous: &str, row: &Map<String, Value>) -> String {
@@ -265,15 +399,17 @@ async fn chain_verify(
     };
     let sql = format!(
         "SELECT {} FROM {from} WHERE chain_hash IS NOT NULL ORDER BY chain_seq",
-        columns.join(", ")
+        core.columns(columns)
     );
-    let rows = pg::execute(&app, &sql, &Value::Null)
+    let mut rows = pg::execute(&app, &sql, &Value::Null)
         .await
         .unwrap_or_default();
     // Hashing a long table takes a while.
-    let found = tokio::task::spawn_blocking(move || core.verify(&rows))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let found = tokio::task::spawn_blocking(move || {
+        rows.iter_mut().for_each(|row| core.read(row));
+        core.verify(&rows)
+    });
+    let found = found.await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(report(table, app.part::<Chains>().enabled, found)))
 }
 
@@ -319,8 +455,8 @@ mod tests {
             [
                 "12017e8195423e1785d3a698de3d856fc3fd453c7741906b6451f36e48123dfe",
                 "3744b07a7d187fd723c671d48a8fe5386b3324c3de4539b454c693fae448aeb8",
-                "5565902be596f71a49fc3ed1683bd33758b75460f135b6b0522fd268eeb707c6",
-                "14fe5472a20bc4663f5cd09d07d17e9e452f593ec50852e13c8bf415956d331e",
+                "80f1510debe38a0dd708adfebad2dcbcc6e519c920f9616699013c9edfb8a76d",
+                "2a96e7ac90fc54f7eb7941edbbf1df016c68f11ad0753b1fa35461ce1fd78898",
             ]
         );
         assert_eq!(
@@ -385,6 +521,52 @@ mod tests {
         assert_eq!(
             stamp(&app, serde_json::from_str(row).unwrap())["chain_hash"],
             "412e94ed5e92b727730c8bc2bb03dd282387c473130c5ce3cc13bde1ce2dab4e"
+        );
+    }
+
+    #[test]
+    fn a_row_the_other_server_wrote_verifies_however_deep_or_large() {
+        let (deep, up) = ("[".repeat(200), "]".repeat(200));
+        let huge = format!("1{}", "0".repeat(400));
+        let payload = format!(
+            r#"{{"b": [123456789012345678901234567890, -9223372036854775809, {{}}], "a": {deep}{up}, "z": {huge}, "f": 1.50}}"#
+        );
+        let mut row = json!({"chain_seq": 1, "source": "s", "kind": "k", "payload": payload,
+            "chain_hash": "7b956a3c43483d9a11d59b5d56178b727575dd466ff046121028b1852d5a99c8"});
+        EVENT.read(&mut row);
+        assert_eq!(EVENT.verify(&[row.clone()])["ok"], true);
+        row["payload"] = payload.replace("1.50", "1.51").into();
+        assert_eq!(EVENT.verify(&[row])["first_broken_seq"], 1);
+    }
+
+    #[test]
+    fn json_is_read_as_the_database_and_python_have_it() {
+        for (text, read) in [
+            (
+                "[-0, -0.0, 1e2, 1.5E+3, 12e-1, 1e+20, 0e9]",
+                "[0,0.0,100,1500,1.2,100000000000000000000,0]",
+            ),
+            (
+                r#" {"b":1 , "a":"\u00e9\"\\","b":[2]} "#,
+                r#"{"a":"é\"\\","b":[2]}"#,
+            ),
+            ("[[], {}, [[null,true]]]", "[[],{},[[null,true]]]"),
+        ] {
+            assert_eq!(canonical_json(text).as_deref(), Some(read));
+        }
+        for broken in [
+            "", "[1,]", "{\"a\"}", "[1", "1 2", "01", "{1:2}", "\"\\\"", "]", "[1}",
+        ] {
+            assert_eq!(canonical_json(broken), None, "{broken}");
+        }
+        let mut rows = [
+            json!({"payload": "null"}),
+            json!({"payload": r#""{\"a\":1}""#}),
+        ];
+        rows.iter_mut().for_each(|row| EVENT.read(row));
+        assert_eq!(
+            rows,
+            [json!({"payload": null}), json!({"payload": "{\"a\":1}"})]
         );
     }
 

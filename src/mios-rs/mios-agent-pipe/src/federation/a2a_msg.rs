@@ -46,7 +46,7 @@ pub(super) fn uuid4() -> String {
 /// A role as the current protocol writes it; an unknown one is the user's.
 fn role_v1(role: &Value) -> String {
     let role = py::str_or_empty(role);
-    let role = role.trim();
+    let role = py::strip(&role);
     match role.to_lowercase().as_str() {
         "agent" => ROLE_AGENT,
         _ if role.starts_with("ROLE_") => role,
@@ -116,7 +116,7 @@ pub fn a2a_reply_format(params: &Value, frames: bool) -> &'static str {
 /// A new submitted task holding the message, in the message's own context or a new one.
 pub fn a2a_make_task(in_msg: &Value) -> Value {
     let task_id = uuid4();
-    let mut context_id = py::str_or_empty(&in_msg["contextId"]).trim().to_owned();
+    let mut context_id = py::strip(&py::str_or_empty(&in_msg["contextId"])).to_owned();
     if context_id.is_empty() {
         context_id = uuid4();
     }
@@ -198,7 +198,8 @@ mod tests {
 
     #[test]
     fn a_new_task_holds_the_message_under_fresh_ids() {
-        let task = a2a_make_task(&json!({"role": "Agent", "contextId": " c ", "messageId": "m"}));
+        let task =
+            a2a_make_task(&json!({"role": "Agent", "contextId": "\u{1f} c ", "messageId": "m"}));
         assert_eq!(task["contextId"], "c");
         assert_eq!(task["status"]["state"], TS_SUBMITTED);
         assert_eq!(

@@ -2,7 +2,7 @@
 // AI-related: usr/lib/mios/agent-pipe/mios_pipe/routing/chat.py, usr/share/mios/mios.toml
 use crate::{
     app::{App, Part},
-    kernel::config::{cfg_num, env_str, toml_section},
+    kernel::config::{cfg_num, env_str, toml_section, Config},
     py,
 };
 use std::{
@@ -61,11 +61,7 @@ impl Part for Budget {
             window_s: seconds("MIOS_BUDGET_WINDOW_S", "window_s", 3600.0),
             per_turn: whole("MIOS_BUDGET_PER_TURN_ESTIMATE", "per_turn_estimate", 8192),
             inflight_ttl_s: seconds("MIOS_BUDGET_INFLIGHT_TTL_S", "inflight_ttl_s", 900.0),
-            max_keys: env_str(app, "MIOS_BUDGET_LEDGER_MAX", "1024")
-                .trim()
-                .parse()
-                .unwrap_or(1024)
-                .max(16),
+            max_keys: app.part::<Config>().budget_ledger_max.max(16) as usize,
             state: Mutex::default(),
         }
     }

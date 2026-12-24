@@ -12,7 +12,11 @@ use axum::{
         ws::{self, WebSocket, WebSocketUpgrade},
         Request,
     },
-    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{
+        header::{self, InvalidHeaderValue},
+        request::Parts,
+        HeaderMap, HeaderName, HeaderValue, StatusCode,
+    },
     response::{IntoResponse, Response},
     Json,
 };
@@ -31,8 +35,9 @@ use tokio::{
 use tokio_tungstenite::{
     tungstenite::{
         self,
+        error::ProtocolError,
         handshake::{client::generate_key, derive_accept_key},
-        protocol::{frame::coding::CloseCode, CloseFrame, Role, WebSocketConfig},
+        protocol::{CloseFrame, Role, WebSocketConfig},
         Message,
     },
     WebSocketStream,
@@ -67,8 +72,8 @@ const DIRECT_HTTP_MARKERS: &[&str] = &[
     "code server",
     "guacamole",
 ];
-/// The WebSocket limits the Python server and client libraries applied: a ping every 20 s answered within 20 s,
-/// 10 s to connect or to close, 16 MiB for one message from a browser.
+/// The WebSocket limits the Python server and client libraries applied: a ping to the service every 20 s answered within
+/// 20 s, 10 s to connect or to close, 16 MiB for one message from a browser.
 const WS_PING: Duration = Duration::from_secs(20);
 const WS_OPEN_CLOSE: Duration = Duration::from_secs(10);
 const WS_BROWSER_MAX: usize = 16 << 20;
@@ -196,7 +201,7 @@ pub fn embed_metadata(request: &Parts, svc: &Value, public_url: &str) -> (bool, 
 // ---- what the proxy refuses and rewrites -------------------------------------------------------
 
 /// `urllib.parse.unquote`
-fn unquote(text: &str) -> String {
+pub(crate) fn unquote(text: &str) -> String {
     let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
     let (from, mut to, mut at) = (text.as_bytes(), Vec::with_capacity(text.len()), 0);
     while at < from.len() {
@@ -215,7 +220,7 @@ fn unquote(text: &str) -> String {
 }
 
 /// `urllib.parse.quote(text, safe=safe)`
-fn quote(text: &str, safe: &str) -> String {
+pub(crate) fn quote(text: &str, safe: &str) -> String {
     text.bytes()
         .map(|b| match char::from(b) {
             c if c.is_ascii_alphanumeric() || "_.-~".contains(c) || safe.contains(c) => c.into(),
@@ -434,9 +439,17 @@ fn upstream_headers(headers: &HeaderMap, origin: &str, port: i64) -> Option<Vec<
     if !cookies.is_empty() {
         out.push(("cookie".into(), cookies.join("; ")));
     }
+    // Named here because the client leaves it out of a request for a range.
+    out.push(("accept-encoding".into(), "gzip, deflate".into()));
     out.push(("host".into(), format!("127.0.0.1:{port}")));
     out.push(("origin".into(), origin.into()));
     Some(out)
+}
+
+/// The value in the one byte per character it came in; text beyond that goes out as the UTF-8 it was.
+fn header_value(text: &str) -> Result<HeaderValue, InvalidHeaderValue> {
+    let bytes: Option<Vec<u8>> = text.chars().map(|c| u8::try_from(c).ok()).collect();
+    HeaderValue::from_bytes(&bytes.unwrap_or_else(|| text.into()))
 }
 
 /// The service's answer as the browser gets it.
@@ -450,11 +463,13 @@ fn relayed(
     scheme: &str,
 ) -> Response {
     let find = |name: &str| {
-        let found = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name));
-        found.map_or("", |(_, value)| value.as_str())
+        let found = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name));
+        let values: Vec<&str> = found.map(|(_, value)| value.as_str()).collect();
+        values.join(", ")
     };
-    // No encoding was asked for; a body that comes encoded all the same is passed on with its label, unread.
-    let coding = find("content-encoding").trim();
+    // The client has undone gzip and deflate; any other encoding was not asked for and is passed on with its label.
+    let coding = find("content-encoding");
+    let coding = coding.trim();
     let encoded = !decoded && !coding.is_empty() && !coding.eq_ignore_ascii_case("identity");
     let content_type = find("content-type");
     let html = content_type.to_lowercase().contains("text/html");
@@ -466,7 +481,7 @@ fn relayed(
     let out = response.headers_mut();
     let mut add = |name: &str, value: &str| {
         let name = HeaderName::from_bytes(name.as_bytes());
-        if let (Ok(name), Ok(value)) = (name, HeaderValue::from_bytes(value.as_bytes())) {
+        if let (Ok(name), Ok(value)) = (name, header_value(value)) {
             out.append(name, value);
         }
     };
@@ -502,7 +517,8 @@ fn relayed(
 }
 
 /// Forward `request` to the entry of `services` (the Portal's service list) whose "port" is `port`; `path` is the
-/// decoded rest of the route. An unknown port is a 404, a path that climbs is a 400, a failed upstream is a 502.
+/// decoded rest of the route. An unknown port is a 404, a path that climbs or a body that breaks off is a 400, a failed
+/// upstream is a 502.
 pub fn proxy_http<'a>(
     app: &'a Arc<App>,
     request: Request,
@@ -519,13 +535,13 @@ pub fn proxy_http<'a>(
         }
         let scheme = local_scheme(svc);
         let (parts, body) = request.into_parts();
+        let Ok(body) = to_bytes(body, usize::MAX).await else {
+            return (StatusCode::BAD_REQUEST, "Invalid HTTP request received.").into_response();
+        };
         let sent = async {
             let url = target(&scheme, port, path, parts.uri.query()).ok_or("InvalidURL")?;
             let origin = format!("{scheme}://127.0.0.1:{port}");
             let headers = upstream_headers(&parts.headers, &origin, port).ok_or("InvalidHeader")?;
-            let body = to_bytes(body, usize::MAX)
-                .await
-                .map_err(|_| "ClientDisconnect")?;
             let reply = http::Request::new(parts.method.as_str(), url)
                 .headers(headers)
                 .body(body)
@@ -534,6 +550,10 @@ pub fn proxy_http<'a>(
                 .send()
                 .await
                 .map_err(|e| error_name(&e))?;
+            if reply.status < 200 {
+                // Nobody asked it to change the protocol.
+                return Err("RemoteProtocolError");
+            }
             let (status, headers) = (reply.status, reply.headers.clone());
             let content = reply.bytes_limited(usize::MAX).await;
             Ok::<_, &str>((status, headers, content.map_err(|e| error_name(&e))?))
@@ -584,34 +604,22 @@ pub fn proxy_search(app: &Arc<App>, request: Request) -> BoxFuture<'_, Response>
 
 // ---- WebSocket -------------------------------------------------------------------------------
 
-/// How often to ping one side, and how long its answer may take.
-type Beat = (Duration, Duration);
-
-/// The ping to browsers: `[portal.terminal].ws_ping_interval_s` and `ws_ping_timeout_s`.
-fn browser_beat(app: &App) -> Beat {
-    let terminal = &config::toml_section(app, "portal")["terminal"];
-    let seconds = |key: &str| {
-        let set = terminal[key].as_u64().filter(|s| *s > 0);
-        set.map_or(WS_PING, Duration::from_secs)
-    };
-    (seconds("ws_ping_interval_s"), seconds("ws_ping_timeout_s"))
-}
-
-/// Returns once the other side has left a ping unanswered.
-async fn silent<M, S: Sink<M> + Unpin>(to: &Mutex<S>, ping: fn() -> M, pong: &Notify, beat: Beat) {
+/// Returns once the service has left a ping unanswered. (The server itself pings every browser: `server::run`.)
+async fn silent<S: Sink<Message> + Unpin>(to: &Mutex<S>, pong: &Notify) {
     loop {
-        sleep(beat.0).await;
+        sleep(WS_PING).await;
         // The wait starts once the ping is out: a large frame may take a slow link longer than the limit.
-        let _ = to.lock().await.send(ping()).await;
-        if timeout(beat.1, pong.notified()).await.is_err() {
+        let _ = to.lock().await.send(Message::Ping(Bytes::new())).await;
+        if timeout(WS_PING, pong.notified()).await.is_err() {
             return;
         }
     }
 }
 
-/// Send the close frame and read on until the other side has closed too, for at most `WS_OPEN_CLOSE`. When it closed
-/// first the frame is refused, and reading on is what sends the answer to its own.
-async fn close<M, S: Sink<M> + Unpin, R: Stream + Unpin>(to: &Mutex<S>, from: &mut R, frame: M) {
+/// Send the close frame and read on until the other side has closed too, for at most `WS_OPEN_CLOSE`; the connection
+/// ends with this, however long the other one takes. When it closed first the frame is refused, and reading on is what
+/// sends the answer to its own.
+async fn close<M, S: Sink<M> + Unpin, R: Stream + Unpin>(to: Mutex<S>, mut from: R, frame: M) {
     let closing = async {
         let _ = to.lock().await.send(frame).await;
         while from.next().await.is_some() {}
@@ -669,29 +677,32 @@ impl Counts {
     }
 }
 
-/// The browser sent more than `WS_BROWSER_MAX` in one message.
-fn over_limit(why: &axum::Error) -> bool {
-    let why =
-        std::error::Error::source(why).and_then(|why| why.downcast_ref::<tungstenite::Error>());
-    matches!(why, Some(tungstenite::Error::Capacity(_)))
+/// The close code for a side that broke the protocol; None when its connection just ended.
+fn fault(why: &tungstenite::Error) -> Option<u16> {
+    match why {
+        tungstenite::Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => None,
+        tungstenite::Error::Protocol(_) => Some(1002),
+        tungstenite::Error::Utf8(_) => Some(1007),
+        tungstenite::Error::Capacity(_) => Some(1009),
+        _ => None,
+    }
 }
 
-/// Which side ended a connection, and the close code or the kind of failure.
-type Ended = (&'static str, String);
+/// Which side ended a connection, the close code or the kind of failure, and what a side that broke the protocol is told.
+type Ended = (&'static str, String, u16);
 
 async fn bridge<S>(
     ws: WebSocket,
     upstream: WebSocketStream<S>,
     encode_text: bool,
     trace_desktop: bool,
-    beat: Beat,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (to_browser, mut browser) = ws.split();
     let (to_upstream, mut service) = upstream.split();
     let (to_browser, to_upstream) = (Mutex::new(to_browser), Mutex::new(to_upstream));
-    let (browser_pong, service_pong) = (Notify::new(), Notify::new());
+    let pong = Notify::new();
     let started = Instant::now();
     let (sent, received) = (Traffic::new(started), Traffic::new(started));
 
@@ -701,16 +712,21 @@ async fn bridge<S>(
                 Some(Ok(ws::Message::Text(text))) if encode_text => Message::Binary(text.into()),
                 Some(Ok(ws::Message::Text(text))) => Message::text(text.as_str()),
                 Some(Ok(ws::Message::Binary(bytes))) => Message::Binary(bytes),
-                Some(Ok(ws::Message::Ping(_))) => continue,
-                Some(Ok(ws::Message::Pong(_))) => {
-                    browser_pong.notify_one();
-                    continue;
-                }
+                Some(Ok(ws::Message::Ping(_) | ws::Message::Pong(_))) => continue,
                 Some(Ok(ws::Message::Close(frame))) => {
-                    break ("browser", frame.map_or(1005, |f| f.code).to_string())
+                    let code = frame.map_or(1005, |f| f.code);
+                    break ("browser", code.to_string(), 1000);
                 }
-                Some(Err(why)) if over_limit(&why) => break ("browser", "1009".into()),
-                Some(Err(_)) | None => break ("browser", "1006".into()),
+                Some(Err(why)) => {
+                    let why = std::error::Error::source(&why);
+                    let code = why.and_then(|why| why.downcast_ref()).and_then(fault);
+                    break (
+                        "browser",
+                        code.unwrap_or(1006).to_string(),
+                        code.unwrap_or(1000),
+                    );
+                }
+                None => break ("browser", "1006".into(), 1000),
             };
             let units = match &message {
                 Message::Text(text) if trace_desktop => text.chars().count(),
@@ -718,7 +734,7 @@ async fn bridge<S>(
             };
             sent.start_write();
             if to_upstream.lock().await.send(message).await.is_err() {
-                break ("desktop-write", "ConnectionClosed".into());
+                break ("desktop-write", "ConnectionClosed".into(), 1000);
             }
             sent.finish_write(units);
         }
@@ -729,7 +745,7 @@ async fn bridge<S>(
                 Some(Ok(Message::Text(text))) => ws::Message::text(text.as_str()),
                 Some(Ok(Message::Binary(bytes))) => ws::Message::Binary(bytes),
                 Some(Ok(Message::Pong(_))) => {
-                    service_pong.notify_one();
+                    pong.notify_one();
                     continue;
                 }
                 Some(Ok(Message::Ping(_) | Message::Frame(_))) => continue,
@@ -737,9 +753,12 @@ async fn bridge<S>(
                     let code = frame.map_or(1005, |f| u16::from(f.code));
                     let clean = matches!(code, 1000 | 1001 | 1005);
                     let side = if clean { "desktop" } else { "desktop-read" };
-                    break (side, code.to_string());
+                    break (side, code.to_string(), 1000);
                 }
-                Some(Err(_)) | None => break ("desktop-read", "1006".into()),
+                Some(Err(why)) => {
+                    break ("desktop-read", "1006".into(), fault(&why).unwrap_or(1000))
+                }
+                None => break ("desktop-read", "1006".into(), 1000),
             };
             let units = match &message {
                 ws::Message::Text(text) if trace_desktop => text.chars().count(),
@@ -748,20 +767,15 @@ async fn bridge<S>(
             };
             received.start_write();
             if to_browser.lock().await.send(message).await.is_err() {
-                break ("browser-write", "ConnectionClosed".into());
+                break ("browser-write", "ConnectionClosed".into(), 1000);
             }
             received.finish_write(units);
         }
     };
-    let ping_browser = || ws::Message::Ping(Bytes::new());
-    let ping_service = || Message::Ping(Bytes::new());
-    let (side, status): Ended = tokio::select! {
+    let (side, status, told): Ended = tokio::select! {
         ended = upward => ended,
         ended = downward => ended,
-        () = silent(&to_browser, ping_browser, &browser_pong, beat) => ("browser", "1006".into()),
-        () = silent(&to_upstream, ping_service, &service_pong, (WS_PING, WS_PING)) => {
-            ("desktop-read", "1006".into())
-        }
+        () = silent(&to_upstream, &pong) => ("desktop-read", "1006".into(), 1011),
     };
     if trace_desktop {
         let (sent, received) = (sent.counts(), received.counts());
@@ -784,27 +798,27 @@ async fn bridge<S>(
             received.pending_ms()
         );
     }
+    let (to_tell_browser, to_tell_service) = match side {
+        "browser" => (told, 1000),
+        _ => (1000, told),
+    };
     let browser_end = ws::Message::Close(Some(ws::CloseFrame {
-        code: match (side, status.as_str()) {
-            ("browser", "1009") => ws::close_code::SIZE,
-            _ => ws::close_code::NORMAL,
-        },
+        code: to_tell_browser,
         reason: "".into(),
     }));
     let service_end = Message::Close(Some(CloseFrame {
-        code: CloseCode::Normal,
+        code: to_tell_service.into(),
         reason: "".into(),
     }));
     tokio::join!(
-        close(&to_browser, &mut browser, browser_end),
-        close(&to_upstream, &mut service, service_end)
+        close(to_browser, browser, browser_end),
+        close(to_upstream, service, service_end)
     );
 }
 
 /// Copy frames both ways until either side ends, then close both. `encode_text` sends the browser's text frames as
 /// binary (the terminal); `trace_desktop` logs which side closed first, never a payload.
 pub fn bridge_ws<S>(
-    app: &Arc<App>,
     ws: WebSocket,
     upstream: WebSocketStream<S>,
     encode_text: bool,
@@ -813,8 +827,7 @@ pub fn bridge_ws<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let beat = browser_beat(app);
-    Box::pin(bridge(ws, upstream, encode_text, trace_desktop, beat))
+    Box::pin(bridge(ws, upstream, encode_text, trace_desktop))
 }
 
 /// Open a WebSocket to a loopback service. The handshake is done here because the client library refuses a service
@@ -847,6 +860,15 @@ async fn connect(
     if reply.status() != StatusCode::SWITCHING_PROTOCOLS {
         return Err("InvalidStatus");
     }
+    let answer = |name| first_header(reply.headers(), name).to_lowercase();
+    let mut connection = answer("connection");
+    connection.retain(|c| c != ' ');
+    if answer("upgrade") != "websocket"
+        || !connection.split(',').any(|token| token == "upgrade")
+        || !answer("sec-websocket-extensions").is_empty()
+    {
+        return Err("InvalidUpgrade");
+    }
     let answer = |name| first_header(reply.headers(), name);
     if answer("sec-websocket-accept") != derive_accept_key(key.as_bytes()) {
         return Err("InvalidHandshake");
@@ -865,7 +887,6 @@ async fn connect(
 /// The answer to a WebSocket request for a service in `services`: the upgrade, whose task connects and bridges, or a
 /// 403 for an unknown port or a path that climbs. `request` is the upgrade request itself.
 pub fn proxy_ws(
-    app: &Arc<App>,
     upgrade: WebSocketUpgrade,
     request: &Parts,
     port: i64,
@@ -877,7 +898,8 @@ pub fn proxy_ws(
     };
     let scheme = local_scheme(svc);
     let origin = format!("{scheme}://127.0.0.1:{port}");
-    let url = target(&scheme, port, path, request.uri.query());
+    // The Python's client refused a fragment.
+    let url = target(&scheme, port, path, request.uri.query()).filter(|_| !path.contains('#'));
     let offered = first_header(&request.headers, "sec-websocket-protocol");
     let subprotocols: Vec<String> = offered
         .split(',')
@@ -885,7 +907,6 @@ pub fn proxy_ws(
         .filter(|s| !s.is_empty())
         .collect();
     let trace_desktop = path.trim_start_matches('/') == "guacamole/websocket-tunnel";
-    let beat = browser_beat(app);
     upgrade
         .protocols(subprotocols.first().cloned())
         .max_message_size(WS_BROWSER_MAX)
@@ -896,7 +917,7 @@ pub fn proxy_ws(
                 .await
                 .unwrap_or(Err("TimeoutError"))
             {
-                Ok(upstream) => bridge(ws, upstream, false, trace_desktop, beat).await,
+                Ok(upstream) => bridge(ws, upstream, false, trace_desktop).await,
                 Err(why) => {
                     warning!("portal proxy WS :{port} failed ({why})");
                     let failed = ws::Message::Close(Some(ws::CloseFrame {
@@ -925,7 +946,9 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_tungstenite::{
         connect_async,
-        tungstenite::{client::IntoClientRequest, Error as WsError},
+        tungstenite::{
+            client::IntoClientRequest, protocol::frame::coding::CloseCode, Error as WsError,
+        },
     };
 
     fn parts(headers: &[(&str, &str)], scheme: &str) -> Parts {
@@ -1221,6 +1244,17 @@ mod tests {
 
         assert_eq!(send("a/..%2fb", &[], "").await.status(), 400);
         assert_eq!(send("a\nb", &[], "").await.status(), 502);
+        let ranged = send("empty", &[("range", "bytes=0-1")], "").await;
+        assert_eq!(saw(&ranged)["accept-encoding"], "gzip, deflate");
+        let mut broken = Request::new(Body::from_stream(futures_util::stream::iter([Err::<
+            Bytes,
+            _,
+        >(
+            "cut"
+        )])));
+        *broken.method_mut() = axum::http::Method::POST;
+        let refused = proxy_http(&app, broken, upstream, "x", &services).await;
+        assert_eq!(refused.status(), 400);
         let ask = |port, services| proxy_http(&app, Request::default(), port, "", services);
         assert_eq!(ask(1, &services[..]).await.status(), 404);
         let dead = ask(1, &[json!({"port": 1})]).await;
@@ -1243,20 +1277,38 @@ mod tests {
         assert!(!reply(true).headers().contains_key("content-encoding"));
     }
 
-    type Shared = (Arc<App>, Arc<Vec<Value>>);
+    #[test]
+    fn header_values_keep_their_bytes_and_repeats_are_joined() {
+        let headers = [
+            ("content-type", "text/plain"),
+            ("content-type", "text/html"),
+            ("x-name", "caf\u{e9}\u{ff}"),
+            ("x-price", "1 \u{20ac}"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let reply = relayed(200, &headers, Vec::new(), false, 1, "/", "http");
+        let value = |name: &str| reply.headers()[name].as_bytes();
+        assert_eq!(value("x-name"), b"caf\xe9\xff");
+        assert_eq!(value("x-price"), "1 \u{20ac}".as_bytes());
+        assert_eq!(
+            value("content-type"),
+            b"text/plain, text/html; charset=utf-8"
+        );
+    }
+
+    type Shared = Arc<Vec<Value>>;
 
     async fn portal(services: Vec<Value>) -> i64 {
-        let route = |State((app, services)): State<Shared>,
+        let route = |State(services): State<Shared>,
                      Path((port, path)): Path<(i64, String)>,
                      upgrade: WebSocketUpgrade,
                      request: Parts| async move {
-            proxy_ws(&app, upgrade, &request, port, &path, &services)
+            proxy_ws(upgrade, &request, port, &path, &services)
         };
-        let shared = (App::for_test("", &[]), Arc::new(services));
         serve(
             Router::new()
                 .route("/p/{port}/{*path}", any(route))
-                .with_state(shared),
+                .with_state(Arc::new(services)),
         )
         .await
     }
@@ -1335,14 +1387,11 @@ mod tests {
     }
 
     /// A bridge between a client and the server side of a second connection, both held by the test.
-    async fn bridged(
-        toml: &str,
-    ) -> (
+    async fn bridged() -> (
         impl Stream<Item = Message> + Unpin,
         impl Sink<Message> + Unpin,
         WebSocket,
     ) {
-        let app = App::for_test(toml, &[]);
         let (hand, mut given) = tokio::sync::mpsc::unbounded_channel();
         let service = serve(Router::new().fallback(any(
             move |upgrade: WebSocketUpgrade| async move {
@@ -1358,7 +1407,7 @@ mod tests {
                     let upstream = connect_async(format!("ws://127.0.0.1:{service}/"))
                         .await
                         .unwrap();
-                    bridge_ws(&app, ws, upstream.0, true, true).await;
+                    bridge_ws(ws, upstream.0, true, true).await;
                 })
             },
         )))
@@ -1375,19 +1424,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_terminal_gets_bytes_and_a_vanished_browser_ends_it() {
-        let (_silent, mut to, mut service) =
-            bridged("[portal.terminal]\nws_ping_interval_s = 1\nws_ping_timeout_s = 1").await;
-        // The client is never read, so it answers no ping.
+    async fn a_terminal_gets_bytes_and_each_side_ends_by_itself() {
+        let (mut from, mut to, mut service) = bridged().await;
         assert!(to.send(Message::text("0ls")).await.is_ok());
         let first = service.recv().await.unwrap().unwrap();
         assert_eq!(first, ws::Message::Binary("0ls".into()));
-        let end = timeout(Duration::from_secs(5), service.recv())
-            .await
-            .unwrap();
+        // The service does not answer the close, and the browser does not wait for it.
+        assert!(to.send(Message::Close(None)).await.is_ok());
+        let ended = async { while from.next().await.is_some() {} };
+        timeout(Duration::from_secs(5), ended).await.unwrap();
+        let end = service.recv().await;
         assert!(matches!(end, Some(Ok(ws::Message::Close(Some(f)))) if f.code == 1000));
 
-        let (mut from, _to, service) = bridged("").await;
+        let (mut from, _to, service) = bridged().await;
         drop(service);
         let end = timeout(Duration::from_secs(5), from.next()).await.unwrap();
         assert!(matches!(end, Some(Message::Close(Some(f))) if f.code == CloseCode::Normal));
@@ -1406,5 +1455,45 @@ mod tests {
         assert_eq!((counts.frames, counts.units), (2, 10), "totals");
         assert!(counts.slowest_ms() >= 20.0, "slowest");
         assert_eq!(counts.pending_ms(), 0.0, "finished");
+    }
+
+    #[tokio::test]
+    async fn a_broken_handshake_or_frame_gets_its_own_close_code() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let upstream = serve(Router::new().fallback(any(
+            |upgrade: WebSocketUpgrade, request: Parts| async move {
+                let mut reply =
+                    upgrade.on_upgrade(|mut ws| async move { while ws.recv().await.is_some() {} });
+                if request.uri.path() == "/extended" {
+                    let name = header::SEC_WEBSOCKET_EXTENSIONS;
+                    reply.headers_mut().insert(name, "x".parse().unwrap());
+                }
+                reply
+            },
+        )))
+        .await;
+        let portal = portal(vec![json!({"port": upstream})]).await;
+        for (path, frame, code) in [
+            ("extended", &[][..], 1011u16),
+            ("a%23b", &[], 1011),
+            ("ok", &[0x83, 0x80, 0, 0, 0, 0], 1002),
+            ("ok", &[0x81, 0x81, 0, 0, 0, 0, 0xff], 1007),
+        ] {
+            let mut client = tokio::net::TcpStream::connect(format!("127.0.0.1:{portal}"))
+                .await
+                .unwrap();
+            let head = format!(
+                "GET /p/{upstream}/{path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            );
+            client.write_all(head.as_bytes()).await.unwrap();
+            client.write_all(frame).await.unwrap();
+            let mut got = Vec::new();
+            while !got.ends_with(&code.to_be_bytes()) {
+                let byte = timeout(Duration::from_secs(5), client.read_u8()).await;
+                got.push(byte.expect(path).expect(path));
+            }
+            assert!(got.ends_with(&[&[0x88, 2][..], &code.to_be_bytes()].concat()));
+        }
     }
 }
