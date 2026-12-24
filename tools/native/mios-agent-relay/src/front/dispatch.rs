@@ -1727,8 +1727,8 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         let mut state = parse(
             r#"{"agents":{"w":{"parent_agent_id":"h","expires":9000000000}},"messages":[{"from":"w","to":"h","message_id":"r","status":"received","created":9}]}"#,
         );
-        let save = |state: &Json, start: u64| {
-            let head = obj! { "expires" => 9_000_000_000_i64, "runtime_pid" => own, "runtime_start" => start };
+        let save = |state: &Json, pid: i64, start: u64| {
+            let head = obj! { "expires" => 9_000_000_000_i64, "runtime_pid" => pid, "runtime_start" => start };
             let agents = state.get("agents").unwrap().clone();
             let agents = agents.with(&obj! { "h" => head });
             let state = state.clone().with(&obj! { "agents" => agents });
@@ -1751,11 +1751,15 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
                 Ok(same)
             })
         };
-        save(&state, 1);
-        assert_eq!(code(bind("w", false, true)), "handoff_head_changed");
+        // The head's number now belongs to another process, or this process is not under it.
+        for (head, start) in [(own, 1), (pid, start(pid))] {
+            save(&state, head, start);
+            let refused = code(bind("w", false, true));
+            assert_eq!(refused, "handoff_head_changed", "{head}");
+        }
         let kept = ledger.get(&id).unwrap().unwrap();
         assert_eq!(ledger::canonical(&kept), ledger::canonical(&row));
-        save(&state, start(own));
+        save(&state, own, start(own));
         assert_eq!(code(bind("w", false, true)), "handoff_worker_changed");
         for (tag, value) in [
             ("@mios-workspace-worker", "%99"),
@@ -1833,7 +1837,7 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         );
         assert!(!shown.has("handoff_digest"));
         state.put("messages", Json::Null);
-        save(&state, start(own));
+        save(&state, own, start(own));
         assert!(matches!(bind("w", false, true), Err(Fail::Other(_))));
     }
 }
