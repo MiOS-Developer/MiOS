@@ -6,15 +6,19 @@ creates host uinput devices, and never talks to the live inputd socket.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import pathlib
 import shutil
 import signal
 import socket
+import stat
+import sys
 import subprocess
 import tempfile
 import time
+from urllib.parse import unquote
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 HELPER = ROOT / "usr/libexec/mios/mios-osk-focus.py"
@@ -32,7 +36,7 @@ def _which(*names):
 def nested_supported():
     missing = []
     for label, names in (
-        ("dbus-launch", ("dbus-launch",)),
+        ("dbus-daemon", ("dbus-daemon",)),
         ("Hyprland", ("Hyprland",)),
         ("mutter", ("mutter",)),
         ("at-spi-bus-launcher", ("/usr/libexec/at-spi-bus-launcher",)),
@@ -43,13 +47,68 @@ def nested_supported():
                 missing.append(label)
         elif not _which(*names):
             missing.append(label)
-    try:
-        import gi  # noqa: F401
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi  # noqa: F401
-    except Exception:
+    # Never import GI/AT-SPI in the long-lived parent before isolation.
+    if importlib.util.find_spec("gi") is None:
         missing.append("Atspi")
     return missing
+
+
+def require_private_runtime(runtime):
+    root = pathlib.Path(runtime).resolve(strict=True)
+    st = root.stat()
+    if (root == LIVE_RUNTIME.resolve() or root.parent != pathlib.Path("/tmp")
+            or not root.name.startswith("oskqa") or st.st_uid != os.getuid()
+            or not stat.S_ISDIR(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o700):
+        raise RuntimeError("refusing non-private QA runtime")
+    return root
+
+
+def private_env(runtime, source):
+    runtime = require_private_runtime(runtime)
+    env = dict(source)
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE",
+                "DBUS_SESSION_BUS_ADDRESS", "DBUS_SESSION_BUS_PID",
+                "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE",
+                "AT_SPI_BUS_ADDRESS", "SESSION_MANAGER", "DESKTOP_AUTOSTART_ID",
+                "XAUTHORITY", "XDG_SESSION_ID"):
+        env.pop(key, None)
+    env.update({
+        "HOME": str(runtime / "home"), "XDG_RUNTIME_DIR": str(runtime),
+        "XDG_CONFIG_HOME": str(runtime / "config"), "XDG_CACHE_HOME": str(runtime / "cache"),
+        "XDG_DATA_HOME": str(runtime / "data"), "XDG_STATE_HOME": str(runtime / "state"),
+        "GSETTINGS_BACKEND": "memory",
+        # Upstream broker unlinks its target pathname before bind; use a
+        # standalone daemon for a QA session which is not a systemd user unit.
+        "ATSPI_DBUS_IMPLEMENTATION": "dbus-daemon",
+        "NO_AT_BRIDGE": "0", "GTK_A11Y": "atspi",
+        "QT_ACCESSIBILITY": "1", "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
+        "QT_QPA_PLATFORM": "wayland",
+    })
+    return env
+
+
+def private_bus_address(address, runtime):
+    runtime = require_private_runtime(runtime)
+    if not address.startswith("unix:path=") or ";" in address:
+        raise RuntimeError("QA bus must use a private filesystem socket")
+    path = pathlib.Path(unquote(address.split(",", 1)[0][len("unix:path="):]))
+    if not path.is_absolute() or path.parent.resolve(strict=True) not in (runtime, runtime / "at-spi"):
+        raise RuntimeError("QA bus escaped private runtime")
+    st = path.lstat()
+    if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+        raise RuntimeError("QA bus is not an owned socket")
+    return address
+
+
+def live_a11y_fingerprint():
+    # Metadata only: any change during a QA session fails the isolation gate.
+    try:
+        return sorted((p.name, st.st_ino, st.st_ctime_ns)
+                      for p in (LIVE_RUNTIME / "at-spi").iterdir()
+                      if stat.S_ISSOCK((st := p.lstat()).st_mode))
+    except FileNotFoundError:
+        return []
+
 
 
 class NestedSession:
@@ -82,42 +141,20 @@ class NestedSession:
             "misc { disable_hyprland_logo = true; disable_splash_rendering = true; force_default_wallpaper = 0 }\n"
             "xwayland { enabled = true }\n"
         )
-        dbus = subprocess.run(
-            ["dbus-launch", "--sh-syntax"],
-            check=True,
-            capture_output=True,
-            text=True,
-            env={**os.environ, "XDG_RUNTIME_DIR": str(self.runtime)},
-        )
-        dbus_addr = None
-        for line in dbus.stdout.splitlines():
-            if line.startswith("DBUS_SESSION_BUS_PID="):
-                self._dbus_pid = int(line.split("=", 1)[1].rstrip(";"))
-            elif line.startswith("DBUS_SESSION_BUS_ADDRESS="):
-                dbus_addr = line.split("=", 1)[1].strip().rstrip(";")
-                if len(dbus_addr) >= 2 and dbus_addr[0] == dbus_addr[-1] == "'":
-                    dbus_addr = dbus_addr[1:-1]
-        if not dbus_addr:
-            raise RuntimeError("dbus-launch did not publish a session address")
-        self.env = dict(os.environ)
-        self.env.update(
-            {
-                "HOME": str(self.runtime / "home"),
-                "XDG_RUNTIME_DIR": str(self.runtime),
-                "DBUS_SESSION_BUS_ADDRESS": dbus_addr,
-                "NO_AT_BRIDGE": "0",
-                "GTK_A11Y": "atspi",
-                "QT_ACCESSIBILITY": "1",
-                "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
-                "QT_QPA_PLATFORM": "wayland",
-            }
-        )
-        for key in ("DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"):
-            self.env.pop(key, None)
+        self.env = private_env(self.runtime, os.environ)
         pathlib.Path(self.env["HOME"]).mkdir()
+        self._live_a11y_before = live_a11y_fingerprint()
+        session_path = self.runtime / "session-bus"
+        session_addr = "unix:path=" + str(session_path)
+        # No dbus-launch with the host DISPLAY, no implicit session activation.
+        self._spawn(["dbus-daemon", "--session", "--nofork", "--nopidfile",
+                     "--address=" + session_addr])
+        self._wait(session_path.is_socket, 4, "private session bus")
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = private_bus_address(session_addr, self.runtime)
         before_x = self._x_sockets()
         self._spawn(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately"])
         self._wait(lambda: self._a11y_ready(), 4, "AT-SPI bus")
+        self._assert_live_a11y_unchanged()
         self._spawn(["/usr/libexec/at-spi2-registryd"])
         self._enable_a11y()
         self._spawn(
@@ -142,8 +179,7 @@ class NestedSession:
         new = sorted(s for s in after_x - before_x if not s.endswith("_"))
         if new:
             self.x_display = ":" + new[0][1:]
-        if self.runtime.resolve() == LIVE_RUNTIME.resolve():
-            raise RuntimeError("refusing to reuse the live user runtime")
+        self._assert_live_a11y_unchanged()
         return self
 
     def close(self):
@@ -170,6 +206,8 @@ class NestedSession:
                 pass
         self._kill_runtime_processes()
         shutil.rmtree(self.runtime, ignore_errors=True)
+        if hasattr(self, "_live_a11y_before"):
+            self._assert_live_a11y_unchanged()
 
     def _kill_runtime_processes(self):
         runtime = str(self.runtime)
@@ -181,11 +219,10 @@ class NestedSession:
             if pid in (os.getpid(), os.getppid()):
                 continue
             try:
-                cmd = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
                 env = (entry / "environ").read_bytes().replace(b"\x00", b"\n").decode("utf-8", "replace")
             except OSError:
                 continue
-            if runtime in cmd or f"XDG_RUNTIME_DIR={runtime}" in env:
+            if f"XDG_RUNTIME_DIR={runtime}" in env.splitlines():
                 pids.append(pid)
         for pid in pids:
             try:
@@ -213,7 +250,12 @@ class NestedSession:
     def launch(self, argv, extra_env=None, stdin=None):
         env = dict(self.env)
         if extra_env:
+            forbidden = {"HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+                         "AT_SPI_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "ATSPI_DBUS_IMPLEMENTATION"}
+            if forbidden.intersection(extra_env):
+                raise RuntimeError("QA app cannot override its private bus/runtime")
             env.update(extra_env)
+        require_private_runtime(env["XDG_RUNTIME_DIR"])
         proc = subprocess.Popen(
             argv,
             env=env,
@@ -266,29 +308,15 @@ class NestedSession:
                 buf.extend(chunk)
         return json.loads(buf.decode() or "{}")
 
+    def _private_probe(self, *args):
+        self._assert_live_a11y_unchanged()
+        result = subprocess.run([sys.executable, __file__, "--private-probe", *args],
+                                env=self.env, text=True, capture_output=True, timeout=8, check=True)
+        self._assert_live_a11y_unchanged()
+        return json.loads(result.stdout)
+
     def atspi_snapshot(self):
-        import gi
-
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi
-
-        Atspi.init()
-        desktop = Atspi.get_desktop(0)
-        apps = []
-        if desktop is None:
-            return apps
-        for i in range(desktop.get_child_count()):
-            app = desktop.get_child_at_index(i)
-            if app is None:
-                continue
-            rec = {
-                "name": app.get_name() or "",
-                "pid": _safe_pid(app),
-                "nodes": [],
-            }
-            _walk_meta(app, rec["nodes"])
-            apps.append(rec)
-        return apps
+        return self._private_probe("snapshot")
 
     def find_app(self, pid=None, name_substr=None, timeout=5):
         deadline = time.time() + timeout
@@ -304,26 +332,7 @@ class NestedSession:
         raise AssertionError(f"AT-SPI app not found pid={pid} name={name_substr} seen={[a['name'] for a in last]}")
 
     def grab_editable(self, app_name, password=False):
-        import gi
-
-        gi.require_version("Atspi", "2.0")
-        from gi.repository import Atspi
-
-        Atspi.init()
-        desktop = Atspi.get_desktop(0)
-        target_role = 40 if password else None
-        for i in range(desktop.get_child_count()):
-            app = desktop.get_child_at_index(i)
-            if app is None or app_name.lower() not in (app.get_name() or "").lower():
-                continue
-            node = _find_editable(app, target_role)
-            if node is None:
-                raise AssertionError(f"no editable AT-SPI node in {app_name}")
-            if not node.grab_focus():
-                raise AssertionError(f"AT-SPI grab_focus failed for {app_name}")
-            time.sleep(0.35)
-            return _node_meta(node)
-        raise AssertionError(f"AT-SPI application {app_name} missing")
+        return self._private_probe("grab", app_name, "1" if password else "0")
 
     def start_helper(self):
         proc = self.launch(["python3", str(HELPER)])
@@ -389,9 +398,12 @@ class NestedSession:
         return rows
 
     def _spawn(self, argv, env=None):
+        env = env or self.env
+        if require_private_runtime(env["XDG_RUNTIME_DIR"]) != self.runtime.resolve():
+            raise RuntimeError("QA child runtime differs from its session")
         proc = subprocess.Popen(
             argv,
-            env=env or self.env,
+            env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -407,33 +419,32 @@ class NestedSession:
             time.sleep(0.1)
         raise RuntimeError(f"timed out waiting for {label}")
 
+    def _assert_live_a11y_unchanged(self):
+        if live_a11y_fingerprint() != self._live_a11y_before:
+            raise RuntimeError("live accessibility socket changed during private QA")
+
     def _a11y_ready(self):
         try:
-            import gi
-
-            gi.require_version("Gio", "2.0")
             from gi.repository import Gio, GLib
-
             bus = Gio.DBusConnection.new_for_address_sync(
                 self.env["DBUS_SESSION_BUS_ADDRESS"],
                 Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
-                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
-                None,
-                None,
+                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None,
             )
-            bus.call_sync(
-                "org.a11y.Bus",
-                "/org/a11y/bus",
-                "org.a11y.Bus",
-                "GetAddress",
-                None,
-                GLib.VariantType.new("(s)"),
-                Gio.DBusCallFlags.NONE,
-                500,
-                None,
+            result = bus.call_sync(
+                "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress",
+                None, GLib.VariantType.new("(s)"), Gio.DBusCallFlags.NONE, 500, None,
             )
+            address = private_bus_address(result.unpack()[0], self.runtime)
+            # Verify actual connection, not merely launcher activation.
+            conn = Gio.DBusConnection.new_for_address_sync(
+                address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None,
+            )
+            conn.close_sync(None)
+            self.env["AT_SPI_BUS_ADDRESS"] = address
             return True
-        except Exception:
+        except (OSError, GLib.Error):
             return False
 
     def _enable_a11y(self):
@@ -558,3 +569,69 @@ def _find_editable(acc, role=None):
         if found is not None:
             return found
     return None
+
+
+def _atspi_snapshot_private():
+    import gi
+
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    apps = []
+    if desktop is None:
+        return apps
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app is None:
+            continue
+        rec = {
+            "name": app.get_name() or "",
+            "pid": _safe_pid(app),
+            "nodes": [],
+        }
+        _walk_meta(app, rec["nodes"])
+        apps.append(rec)
+    return apps
+
+
+
+def _grab_editable_private(app_name, password=False):
+    import gi
+
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi
+
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    target_role = 40 if password else None
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app is None or app_name.lower() not in (app.get_name() or "").lower():
+            continue
+        node = _find_editable(app, target_role)
+        if node is None:
+            raise AssertionError(f"no editable AT-SPI node in {app_name}")
+        if not node.grab_focus():
+            raise AssertionError(f"AT-SPI grab_focus failed for {app_name}")
+        time.sleep(0.35)
+        return _node_meta(node)
+    raise AssertionError(f"AT-SPI application {app_name} missing")
+
+
+
+if __name__ == "__main__":
+    # A fresh process is required: GLib/libatspi caches session state.
+    if len(sys.argv) < 3 or sys.argv[1] != "--private-probe":
+        raise SystemExit("only private QA metadata probes are supported")
+    runtime = require_private_runtime(os.environ["XDG_RUNTIME_DIR"])
+    private_bus_address(os.environ["DBUS_SESSION_BUS_ADDRESS"], runtime)
+    private_bus_address(os.environ["AT_SPI_BUS_ADDRESS"], runtime)
+    if sys.argv[2:] == ["snapshot"]:
+        result = _atspi_snapshot_private()
+    elif len(sys.argv) == 5 and sys.argv[2] == "grab" and sys.argv[4] in ("0", "1"):
+        result = _grab_editable_private(sys.argv[3], sys.argv[4] == "1")
+    else:
+        raise SystemExit("invalid private QA probe")
+    print(json.dumps(result))

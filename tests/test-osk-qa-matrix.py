@@ -120,25 +120,73 @@ class PrivacyAndPolicyTests(unittest.TestCase):
         self.assertEqual(data.get("seat"), os.environ.get("XDG_SEAT", "seat0"))
 
 
+class RuntimeIsolationTests(unittest.TestCase):
+    def test_scrubs_live_session_and_accessibility_variables(self):
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="oskqa-isolation-", dir="/tmp") as raw:
+            runtime = pathlib.Path(raw)
+            os.chmod(runtime, 0o700)
+            contaminated = {
+                "HOME": "/home/live", "XDG_RUNTIME_DIR": "/run/user/1000",
+                "DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-1",
+                "HYPRLAND_INSTANCE_SIGNATURE": "live", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+                "AT_SPI_BUS_ADDRESS": "unix:path=/run/user/1000/at-spi/bus_0",
+                "DBUS_STARTER_ADDRESS": "host", "DBUS_STARTER_BUS_TYPE": "session",
+                "XDG_CONFIG_HOME": "/home/live/.config", "ATSPI_DBUS_IMPLEMENTATION": "dbus-broker",
+            }
+            env = oskqa.private_env(runtime, contaminated)
+            for key in ("DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE",
+                        "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS",
+                        "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"):
+                self.assertNotIn(key, env)
+            self.assertEqual(env["XDG_RUNTIME_DIR"], str(runtime))
+            self.assertEqual(env["ATSPI_DBUS_IMPLEMENTATION"], "dbus-daemon")
+            self.assertEqual(env["GSETTINGS_BACKEND"], "memory")
+            self.assertTrue(pathlib.Path(env["XDG_CONFIG_HOME"]).is_relative_to(runtime))
+            self.assertEqual(contaminated["DISPLAY"], ":0")
+
+    def test_rejects_foreign_runtime_before_spawn(self):
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="not-oskqa-", dir="/tmp") as raw:
+            with self.assertRaises(RuntimeError):
+                oskqa.require_private_runtime(raw)
+
+    def test_private_bus_address_rejects_foreign_and_nonsocket_paths(self):
+        import socket
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="oskqa-isolation-", dir="/tmp") as raw:
+            runtime = pathlib.Path(raw)
+            os.chmod(runtime, 0o700)
+            path = runtime / "session-bus"
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(str(path))
+                self.assertEqual(oskqa.private_bus_address("unix:path=" + str(path), runtime),
+                                 "unix:path=" + str(path))
+                for addr in ("unix:path=/run/user/1000/at-spi/bus_0", "unix:abstract=host",
+                             "unix:path=" + str(path) + ";unix:path=/run/user/1000/bus"):
+                    with self.assertRaises((RuntimeError, OSError)):
+                        oskqa.private_bus_address(addr, runtime)
+            regular = runtime / "file"
+            regular.write_text("fixture")
+            with self.assertRaises(RuntimeError):
+                oskqa.private_bus_address("unix:path=" + str(regular), runtime)
+
+
 NESTED_MISSING = oskqa.nested_supported()
 
 
 @unittest.skipUnless(not NESTED_MISSING, "nested compositor/AT-SPI stack missing: " + ", ".join(NESTED_MISSING))
 class NestedMatrixTests(unittest.TestCase):
     session = None
-    saved_env = None
 
     @classmethod
     def setUpClass(cls):
-        cls.saved_env = os.environ.copy()
         cls.session = oskqa.NestedSession()
         try:
             cls.session.start()
         except Exception:
             cls.session.close()
             raise
-        os.environ.update(cls.session.env)
-        os.environ.pop("DISPLAY", None)
 
     def setUp(self):
         self._apps = []
@@ -158,8 +206,6 @@ class NestedMatrixTests(unittest.TestCase):
     def tearDownClass(cls):
         if cls.session:
             cls.session.close()
-        os.environ.clear()
-        os.environ.update(cls.saved_env)
 
     def _helper_after_transition(self, app_name, password=False):
         helper = self.session.start_helper()
