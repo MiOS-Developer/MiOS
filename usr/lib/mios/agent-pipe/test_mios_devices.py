@@ -4,7 +4,6 @@
 import asyncio
 import base64
 import hashlib
-import http.client
 import http.server
 import json
 import os
@@ -525,21 +524,18 @@ def second_step(shared):
         approvals._write_store("owner", {"secret": secret, "since": 0, "last": -1})
 
         def ask(path, body=None, cookie="", address=phone):
-            conn = http.client.HTTPConnection("127.0.0.1", pipe.tailnet, timeout=20)
-            pipe.send(conn, path, "GET" if body is None else "POST", None if body is None else urlencode(body),
-                      Cookie=cookie, X_Forwarded_For=address, Origin=pipe.PORTAL, Accept="text/html", **HERE)
-            resp = conn.getresponse()       # one that signs in sets two cookies
-            return resp.status, {"location": resp.getheader("location"), "cookies": resp.headers.get_all("set-cookie") or [""]}, resp.read()
+            return pipe.ask(pipe.tailnet, path, "GET" if body is None else "POST", None if body is None else urlencode(body),
+                            Cookie=cookie, X_Forwarded_For=address, Origin=pipe.PORTAL, Accept="text/html", **HERE)
 
         def password():
             got = ask("/portal/login", {"username": "owner", "password": "planted login"})
-            return got[0], got[1]["location"], got[1]["cookies"][0]
+            return got[0], got[1].get("location"), got[1].get("set-cookie", "")
         status, place, cookie = password()
         check(f"a browser keeps the cookie of the second step {label}", (status, place) == (303, "/portal/second-step")
               and cookie.startswith("__Host-") and "; Path=/;" in f"{cookie};" and "; Secure" in cookie, (status, place, cookie))
         step = cookie.partition(";")[0]
         got = ask("/portal/second-step", {"code": code(secret, -1)}, step)
-        session = got[1]["cookies"][0].partition(";")[0]
+        session = got[1].get("set-cookie", "").partition(";")[0]
         check(f"the right code signs in {label}", got[0] == 303 and "mios_portal=" in session, got)
         got = [ask("/v1", cookie=session, address=a)[0] for a in (phone, other)]
         check(f"that login opens on its own device and no other {label}", got == [200, 303], got)
