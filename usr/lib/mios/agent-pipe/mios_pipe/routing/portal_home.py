@@ -1058,12 +1058,12 @@ def origin_allowed(origin: str, host_header: str) -> bool:
 
 def portal_origins(ssot: Json, tailnet: Json) -> list[str]:
     """The https origins of the mesh's own Portals, which may show this machine's desktop on top of their page: the names
-    of the Tailscale Services that carry the portal route, and each machine with a [tailscale.services].host_tags tag.
+    of the Tailscale Services that carry the portal route (also one only other machines serve), and each machine with a [tailscale.services].host_tags tag.
     Never a wildcard: a phone, a guest or an untagged device of the tailnet is not in it. [] when the tailnet is unknown."""
     suffix = str(tailnet.get("suffix") or "").strip(".").lower()
     if suffix.count(".") < 2 or not suffix.endswith(".ts.net") or not _LABELS.fullmatch(suffix):
         return []
-    names = {f"{label}.{suffix}" for label, s in ssot["services"]["items"].items() if s["enabled"] and "portal" in s["routes"]}
+    names = {f"{label}.{suffix}" for label, s in ssot["services"]["items"].items() if "portal" in s["routes"]}
     tags = set(ssot["host_tags"])
     for host in [tailnet.get("self") or {}, *(tailnet.get("peers") or [])]:
         dns = str(host.get("dns_name") or "").rstrip(".").lower()
