@@ -897,8 +897,10 @@ mod tests {
             unused_ref = "identity.hostname"
             vm.name = "box"
             winrm.enable = true
+            preferences.task_view_button = 0
             [windows.xbox.xbox]
             enable = true
+            auto_hdr = 0
             override_key = 'O'
             override_hive = "SYSTEM"
             override_state = 2
@@ -925,6 +927,18 @@ mod tests {
         ] {
             assert!(spec["registry"].rows().contains(&row), "{}", row.repr());
         }
+        for (name, field) in [
+            ("ShowTaskViewButton", Value::Null),
+            ("DirectXUserGlobalSettings", "AutoHDREnable".into()),
+        ] {
+            let rows = spec["registry"].rows().iter();
+            let rows: Vec<_> = rows.filter(|row| row["name"].text() == name).collect();
+            assert_eq!(rows.len(), 1, "{name}");
+            assert_eq!(
+                (&rows[0]["data"], &rows[0]["kv_field"]),
+                (&Value::Int(0), &field)
+            );
+        }
 
         // Only `users` holds a password, and the image's copy holds none.
         let password = spec["users"]["desktop"]["password"].text();
@@ -945,6 +959,13 @@ mod tests {
     fn a_bad_setting_is_named() {
         for (extra, named, why) in [
             ("preferences.taskbar_align = true", "preferences.taskbar_align", "must be an integer"),
+            ("shell.execution_policy = 'Bypass'", "shell.execution_policy", "never a machine-wide Bypass"),
+            ("users.desktop.password_ref = 'identity.gone'", "users.desktop.password_ref", "missing key identity.gone"),
+            (
+                "[locale]\ntimezone = 'Mars/Olympus_Mons'",
+                "settings.region.timezone_map.Mars/Olympus_Mons",
+                "no Windows timezone id",
+            ),
             ("shell.font_ref = 'no.such'", "shell.font_ref", "references missing key no.such"),
             ("drivers.gpu = 'x'", "drivers.gpu", "must be one of"),
             ("vm.worker.gpu_passthrough = true", "vm.worker.gpu_passthrough", "never holds a GPU"),
@@ -1124,9 +1145,138 @@ mod tests {
             ("--check --pack a", "go with --portal-home-config"),
             ("--portal-home-config a", "needs --pack"),
             ("--write-oem-logo --layers a", "image inputs"),
+            ("--check-fixture . --layers a", "vendor SSOT"),
+            ("--check-fixture . --with-fragment a", "vendor SSOT"),
             ("--check --bogus", "unrecognized"),
         ] {
             assert!(parse(line).unwrap_err().contains(why), "{line}");
         }
+    }
+
+    #[test]
+    fn the_shipped_settings_render_as_meant() {
+        let (merged, doc) = testing::live();
+        let (x, rows) = (&doc["spec"], doc["registry"].rows());
+        let data = |name: &str| {
+            let found: Vec<_> = rows
+                .iter()
+                .filter(|row| row["name"].text() == name)
+                .collect();
+            assert_eq!(found.len(), 1, "{name}");
+            found[0]["data"].clone()
+        };
+        let folders = ["PersonalFolder", "Network", "FileExplorer", "Settings"];
+        for (key, want) in [
+            ("preferences.taskbar_align", Value::Int(1)),
+            ("start.folders", folders.to_vec().into()),
+            ("start.taskbar_pins", Value::List(vec![])),
+            ("drivers.gpu", "detect".into()),
+            ("vm.name", "mios-xbox".into()),
+            ("vm.worker.name", "mios-xbox-worker".into()),
+            ("vm.worker.gpu_passthrough", false.into()),
+            (
+                "drivers.looking_glass_idd.required_device",
+                "ivshmem".into(),
+            ),
+        ] {
+            assert_eq!(x.at(key), Some(&want), "{key}");
+        }
+        assert_eq!(data("TaskbarAl"), Value::Int(1));
+        assert_eq!(data("SearchboxTaskbarMode"), Value::Int(0));
+        assert_eq!(data("ConfigureStartPins").text(), r#"{"pinnedList":[]}"#);
+        let of = |folder: &str| data(&format!("AllowPinnedFolder{folder}"));
+        for folder in x["start"]["folders_universe"].rows() {
+            let shown = folders.contains(&folder.text());
+            assert_eq!(of(folder.text()), Value::Int(shown.into()), "{folder}");
+        }
+        assert_eq!(
+            [of("Downloads"), of("Documents")],
+            [Value::Int(0), Value::Int(0)]
+        );
+
+        for (path, target) in base::walk_refs(x, "", None) {
+            if !base::CREDENTIAL_REFS.contains(&path.as_str()) {
+                assert_eq!(doc["resolved"].get(&path), merged.at(&target), "{path}");
+            }
+        }
+        // The image bakes no password: each account has one made for this render.
+        let users = &doc["users"];
+        let (desktop, admin) = (&users["desktop"], &users["builtin_administrator"]);
+        assert_eq!(desktop["name"], merged["identity"]["username"]);
+        assert_eq!(desktop["one_off"], Value::Bool(true));
+        assert_eq!(admin["disable_at"].text(), "finalize");
+        assert_ne!(desktop["password"], admin["password"]);
+        for account in [desktop, admin] {
+            let password = account["password"].text();
+            assert_ne!(account["password"], merged["identity"]["default_password"]);
+            assert_eq!(password.len(), 24);
+            for kind in [char::is_uppercase, char::is_lowercase, char::is_numeric] {
+                assert!(password.contains(kind));
+            }
+        }
+
+        let features = doc["feature_overrides"].rows();
+        for id in [58989070, 59765208] {
+            assert!(
+                features.iter().any(|row| row["id"] == Value::Int(id)),
+                "{id}"
+            );
+        }
+        let written = rows
+            .iter()
+            .filter(|row| row["name"].text() == "EnabledState");
+        let written: HashSet<_> = written
+            .map(|row| row["key"].text().rsplit('\\').next().unwrap().to_owned())
+            .collect();
+        let on = features.iter().filter(|row| row["enabled"].truthy());
+        assert_eq!(written, on.map(|row| row["id"].to_string()).collect());
+
+        let text = x.json().dumps(false, true);
+        let pin = Regex::new(r#""(build|version|[a-z_]*_version)": "\d"#).unwrap();
+        assert!(!text.contains("stable-virtio") && !pin.is_match(&text));
+        let devices = &x["devices"];
+        for device in ["virtio", "virtio_serial", "viofs", "ivshmem"] {
+            assert!(devices[device].as_dict().is_some(), "{device}");
+        }
+        assert!(devices["ivshmem"]["pci"]
+            .rows()
+            .contains(&"1AF4:1110".into()));
+        for (name, tool) in x["guest_tools"].as_dict().unwrap().items() {
+            assert_eq!(tool.get("version"), None, "{name}");
+            let device = &devices[tool["required_device"].text()];
+            assert!(device.as_dict().is_some(), "{name}");
+        }
+        assert!(x["provision"]["mirror_task"].text().starts_with("MiOS\\"));
+    }
+
+    #[test]
+    fn a_missing_or_blank_setting_is_named() {
+        let (merged, _) = testing::live();
+        let refused = |merged: Value, key: &str| {
+            let error = testing::render(&merged, None).unwrap_err();
+            assert_eq!(error.downcast::<SpecError>().unwrap().key, key);
+        };
+        for (table, key) in [
+            ("preferences", "taskbar_align"),
+            ("guest_tools.qemu_ga", "required_device"),
+        ] {
+            let (mut merged, table) = (merged.clone(), full(table));
+            let rows = testing::at_mut(&mut merged, &table).as_dict_mut();
+            rows.unwrap().remove(key).unwrap();
+            refused(merged, &format!("{table}.{key}"));
+        }
+        let mut bare = merged.clone();
+        let record = &merged["windows"]["xbox"]["devices"]["record"];
+        testing::set(&mut bare, &full("devices"), dict! {"record" => record});
+        refused(bare, &full("devices"));
+        // A layer that names a password again must supply one.
+        let mut blank = merged.clone();
+        let (key, setting) = (
+            "identity.default_password",
+            full("users.desktop.password_ref"),
+        );
+        testing::set(&mut blank, &setting, key);
+        testing::set(&mut blank, key, "");
+        refused(blank, key);
     }
 }

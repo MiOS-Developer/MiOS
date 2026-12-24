@@ -109,6 +109,36 @@ pub(crate) fn put(root: &Path, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
     path
 }
 
+/// Replaces text in a file, UTF-16 as it is; each text must be there.
+pub(crate) fn edit(root: &Path, rel: &str, edits: &[(&str, &str)]) {
+    let path = root.join(rel);
+    let mut text = read_utf(&path);
+    let utf16 = fs::read(&path).unwrap().starts_with(b"\xff\xfe");
+    for (from, to) in edits {
+        assert!(text.contains(from), "{rel} has no {from}");
+        text = text.replace(from, to);
+    }
+    let data = match utf16 {
+        true => {
+            let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+            b"\xff\xfe".iter().copied().chain(units).collect()
+        }
+        false => text.into_bytes(),
+    };
+    fs::write(path, data).unwrap();
+}
+
+/// A file as text: UTF-16 with its mark, else UTF-8.
+pub(crate) fn read_utf(path: &Path) -> String {
+    let data = fs::read(path).unwrap();
+    let Some(units) = data.strip_prefix(b"\xff\xfe") else {
+        return String::from_utf8(data).unwrap();
+    };
+    let (units, _) = units.as_chunks();
+    let units: Vec<_> = units.iter().map(|unit| u16::from_le_bytes(*unit)).collect();
+    String::from_utf16(&units).unwrap()
+}
+
 pub(crate) fn put_json(root: &Path, rel: &str, data: &Value) -> PathBuf {
     put(root, rel, data.json().pretty(2, false, true))
 }
@@ -167,6 +197,17 @@ fn tool(argv: &[&str], input: Option<&[u8]>) {
     let done = support::run(argv, input, None).unwrap();
     let said = String::from_utf8_lossy(&done.stderr);
     assert_eq!(done.code, 0, "{}: {said}", argv[0]);
+}
+
+/// What a script prints in PowerShell 7; it must succeed.
+pub(crate) fn pwsh(dir: &Path, script: &str) -> String {
+    let path = put(dir, "run.ps1", format!("\u{feff}{script}"));
+    let argv = "pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File".split(' ');
+    let argv: Vec<_> = argv.chain([path.to_str().unwrap()]).collect();
+    let done = support::run(&argv, None, None).unwrap();
+    let said = [done.stdout, done.stderr].map(|out| String::from_utf8(out).unwrap());
+    assert_eq!(done.code, 0, "{}", said.join("\n"));
+    said[0].clone()
 }
 
 // ---- build inputs, as the fetch step records them ----
@@ -886,6 +927,34 @@ impl Case {
         let obs = collect_rendered(inputs).unwrap();
         let gpu = spec_policy(&self.doc).unwrap();
         conform::evaluate(&self.items, &obs, false, &gpu).unwrap()
+    }
+
+    /// The items whose id holds one of `parts`.
+    pub fn part(&self, parts: &[&str]) -> Vec<Value> {
+        let held = |item: &&Value| parts.iter().any(|part| item["id"].text().contains(part));
+        self.items.iter().filter(held).cloned().collect()
+    }
+
+    /// The findings of a payload folder that name one of `parts`, sorted.
+    pub fn found(&self, dir: &Path, parts: &[&str]) -> Vec<String> {
+        let obs = collect_rendered(&[dir]).unwrap();
+        let gpu = spec_policy(&self.doc).unwrap();
+        let (_, found) = conform::evaluate(&self.part(parts), &obs, false, &gpu).unwrap();
+        let mut found: Vec<_> = found.into_iter().map(|finding| finding.id).collect();
+        found.retain(|id| parts.iter().any(|part| id.contains(part)));
+        found.sort();
+        found
+    }
+
+    /// The verdict on a guest that matches `parts` of the items except for what `seen` answers.
+    pub fn guest(&self, parts: &[&str], seen: &[(&str, Value)]) -> Verdict {
+        let mut answer = conforming_probe(&self.items, &self.branch);
+        let rows = at_mut(&mut answer, "observations").as_dict_mut().unwrap();
+        for (id, value) in seen {
+            assert!(rows.contains(id), "{id}");
+            rows.insert(*id, value);
+        }
+        probe::evaluate(&self.part(parts), &answer, &Value::Null).unwrap()
     }
 
     /// The gate over an image whose bundle and hives carry `items`, against the spec's. Needs [`IMAGE_TOOLS`].

@@ -673,12 +673,18 @@ mod tests {
         let drive = rel("C:\\Program Files\\MiOS", "d", true);
         assert_eq!(drive.unwrap(), "Program Files\\MiOS");
         let why = |path: &str| checked_relative(path, "f", false).unwrap_err().why;
-        for path in ["a/../b", "a/.. /b", "a//b", "a/./b", "a/b:s", "a/", ".."] {
+        for path in [
+            "a/../b", "a/.. /b", "a//b", "a/./b", "a/b:s", "a/", "..", r"..\..\a",
+        ] {
             assert!(why(path).starts_with("path contains traversal"), "{path}");
         }
         for path in ["C:\\a", "C:a", "d:/a", "C:é"] {
             assert!(why(path).starts_with("drive paths"), "{path}");
             assert_eq!(rel(path, "f", true).is_ok(), path == "C:\\a", "{path}");
+        }
+        for path in [r"\\h\s\a", r"C:\..\a", r"D:\a"] {
+            assert!(rel(path, "f", true).is_err(), "{path}");
+            assert!(checked_path(Path::new("/"), path, "f", false).is_err());
         }
         assert!(why("//h/s").starts_with("UNC") && why("\\\\?\\C:\\a").starts_with("UNC"));
         assert!(why("/a").starts_with("absolute"));
@@ -694,7 +700,11 @@ mod tests {
         symlink("files", root.join("alias")).unwrap();
         symlink("../gone", root.join("out")).unwrap();
         symlink("loop", root.join("loop")).unwrap();
-        assert!(checked_tree_file(&root, "alias/a", "k", false).is_ok());
+        let file = root.join("files/a").canonicalize().unwrap();
+        for (path, fhs) in [("files/a", false), ("/files/a", true), ("alias/a", false)] {
+            let found = checked_tree_file(&root, path, "k", fhs).unwrap();
+            assert_eq!(found.canonicalize().unwrap(), file, "{path}");
+        }
         assert!(checked_path(&root, "new/a", "k", false).is_ok());
         assert!(checked_path(&root, "loop/a", "k", false).is_ok());
         assert_eq!(

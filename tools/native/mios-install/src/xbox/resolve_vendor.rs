@@ -1102,7 +1102,11 @@ mod tests {
         let good = release(Some(&digest), "o/r", "P-7.9-arm64.msi");
         let got = resolve_github_asset(&cfg, &good, "x", false).unwrap();
         assert_eq!((got["version"].text(), got["tag"].text()), ("7.9", "v7.9"));
-        assert_eq!(got["integrity"]["value"].text(), &digest[7..]);
+        assert_eq!(got["asset"].text(), "P-7.9-x64.msi");
+        assert_eq!(
+            got["integrity"],
+            dict! {"kind" => "sha256", "value" => &digest[7..], "source" => "GitHub release asset digest"}
+        );
         assert_eq!(
             why(resolve_winfsp(&cfg, &good)),
             "WinFsp latest release 'v7.9': expected exactly one P-[0-9]* asset, got 2"
@@ -1110,19 +1114,70 @@ mod tests {
         let bare = release(None, "o/r", "");
         let seen = resolve_github_asset(&cfg, &bare, "x", true).unwrap();
         assert_eq!(seen["integrity"]["kind"].text(), "sha256-observed");
+        assert_eq!(seen["integrity"]["size"], Value::Int(5));
+        let source = seen["integrity"]["source"].text();
+        assert!(source.contains("not publisher authentication"));
         assert_eq!(
             why(resolve_github_asset(&cfg, &bare, "x", false)),
             "o/r P-7.9-x64.msi: GitHub published no sha256 digest"
         );
+        // Only the cursor may go without a digest.
+        for (row, tool) in [
+            ("pwsh", "pwsh"),
+            ("oh_my_posh", "oh_my_posh"),
+            ("fastfetch", "fastfetch"),
+            ("cursor_windows", "cursor"),
+        ] {
+            let cfg = [
+                ("api", "https://api.test"),
+                ("repo", "o/r"),
+                ("asset", "P-*-x64.msi"),
+            ];
+            let cfg = cfg.map(|(key, value)| match key {
+                "api" => ("github_api".to_owned(), value),
+                key => (format!("{tool}_{key}"), value),
+            });
+            let resolver = RESOLVERS.iter().find(|known| known.0 == row).unwrap().1;
+            let got = resolver(&cfg.into_iter().collect(), &bare, &Value::dict());
+            assert_eq!(got.is_ok(), tool == "cursor", "{row}");
+        }
         let elsewhere = release(Some(&digest), "evil/r", "");
         assert!(why(resolve_github_asset(&cfg, &elsewhere, "x", true))
             .contains("is not this repository's release asset"));
-        let draft = dict! {"tag_name" => "v8", "prerelease" => true};
-        let draft = Fake::default().json(&format!("{API}/releases/latest"), draft);
-        assert_eq!(
-            why(resolve_github_asset(&cfg, &draft, "x", true)),
-            "o/r releases/latest returned a draft/prerelease"
-        );
+        let one = |digest: &str, size: i64| {
+            let url = "https://github.com/o/r/releases/download/v8/P";
+            vec![
+                dict! {"name" => "P-8-x64.msi", "size" => size, "digest" => digest, "browser_download_url" => url},
+            ]
+        };
+        let none = "o/r latest release 'v8': expected exactly one P-*-x64.msi asset, got 0";
+        for (flag, assets, want) in [
+            (
+                "draft",
+                vec![],
+                "o/r releases/latest returned a draft/prerelease",
+            ),
+            (
+                "prerelease",
+                vec![],
+                "o/r releases/latest returned a draft/prerelease",
+            ),
+            ("-", vec![dict! {"name" => "P-8-arm64.msi"}], none),
+            (
+                "-",
+                one("md5:0", 5),
+                "o/r P-8-x64.msi: GitHub published no sha256 digest",
+            ),
+            (
+                "-",
+                one("", 0),
+                "o/r P-8-x64.msi: no digest and no size: nothing to check the download against",
+            ),
+        ] {
+            let release = dict! {"tag_name" => "v8", flag => true, "assets" => assets};
+            let release = Fake::default().json(&format!("{API}/releases/latest"), release);
+            assert_eq!(why(resolve_github_asset(&cfg, &release, "x", true)), want);
+        }
     }
 
     #[test]

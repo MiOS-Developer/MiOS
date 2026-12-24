@@ -1144,7 +1144,7 @@ mod tests {
     use super::*;
     use crate::{
         dict,
-        xbox::testing::{have, live, setup_stage, Case},
+        xbox::testing::{self, have, live, setup_stage, Case},
     };
     use mios_runtime::support;
 
@@ -1273,6 +1273,7 @@ mod tests {
             ("spec/guest_tools/qemu_ga/required_device", "gone".into(), "windows.xbox.guest_tools.qemu_ga.required_device: 'gone' is not a [windows.xbox.devices] table"),
             ("spec/guest_tools/winfsp/asset", "x*".into(), "build input winfsp: winfsp does not match guest_tools.winfsp.asset"),
             ("spec/guest_tools/virtio_win_guest_tools/file", "all.EXE".into(), "windows.xbox.guest_tools.virtio_win_guest_tools.file: the composite bundle .exe is never run (silent session-0 install exits 1603); name the virtio-win-gt MSI"),
+            ("spec/shell/pwsh/asset", "x*".into(), "build input pwsh: pwsh does not match shell.pwsh.asset"),
             ("spec/services/d/args_from", "tool".into(), "windows.xbox.services.d.args_from: not a shipped config"),
             ("spec/provision/serial_baud", "fast".into(), "spec.provision.serial_baud: not an integer in xbox-spec.json"),
             ("spec/provision/verify_task", "\\".into(), "task name '\\\\' is empty"),
@@ -1307,15 +1308,17 @@ mod tests {
             render(&inputs),
             "MiOS-Xbox release publisher certificate digest mismatch"
         );
-        fs::write(
-            root.path().join("win/idd.ps1"),
+        let begin = "# BEGIN Protect-MiOSDir\n";
+        for text in [
             "function Protect-MiOSDir {}",
-        )
-        .unwrap();
-        assert_eq!(
-            render(&inputs),
-            "canonical Protect-MiOSDir function markers are missing or duplicated"
-        );
+            &format!("{begin}{begin}# END Protect-MiOSDir"),
+        ] {
+            fs::write(root.path().join("win/idd.ps1"), text).unwrap();
+            assert_eq!(
+                render(&inputs),
+                "canonical Protect-MiOSDir function markers are missing or duplicated"
+            );
+        }
         let config = root.path().join("win/tool.cfg");
         fs::write(&config, "C:\\x.exe\n").unwrap();
         assert_eq!(
@@ -1576,5 +1579,218 @@ $removed = @()\n";
         }
         let log = read("setup.log");
         assert!(log.contains("hello host") && log.contains("boom FAILED: x"));
+    }
+
+    const GUEST_STEPS: [&str; 6] = [
+        "virtio_win_guest_tools",
+        "qemu_ga",
+        "spice_vdagent",
+        "winfsp",
+        "virtiofs",
+        "looking_glass_idd",
+    ];
+
+    #[test]
+    fn the_shipped_stage_secures_its_folders_and_gates_each_guest_step() {
+        let case = Case::live_payload();
+        let (x, (text, steps)) = (&case.doc["spec"], setup_stage(&case.good));
+        let step = |name: &str| &steps.iter().find(|step| step.0 == name).unwrap().2;
+        let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("no {part}"));
+        assert_eq!(text.matches("function Protect-MiOSDir(").count(), 1);
+        assert_eq!(
+            text.matches(&shared_directory_acl(&case.doc, &case.root).unwrap())
+                .count(),
+            1
+        );
+        let state = &x["provision"]["state_dir"];
+        let protect = format!("foreach ($d in @($MiOS, '{state}') | Select-Object -Unique) {{ Protect-MiOSDir $d $true $false }}");
+        for later in [
+            "\nNew-Item -ItemType Directory -Force -Path",
+            "Write-MiOSLog ('SYSTEM stage start",
+            "Invoke-MiOSStep 'environment_probe'",
+            "Invoke-MiOSGuestStep 'looking_glass_idd'",
+        ] {
+            assert!(at(&protect) < at(later), "{later}");
+        }
+
+        assert_eq!(steps[0].0, "environment_probe");
+        assert!(!steps.iter().any(|step| step.0 == "looking_glass_host"));
+        for name in GUEST_STEPS {
+            let device = match name {
+                "looking_glass_idd" => "ivshmem",
+                name => x["guest_tools"][name]["required_device"].text(),
+            };
+            let found = steps.iter().find(|step| step.0 == name).unwrap();
+            assert_eq!(found.1, device, "{name}");
+        }
+        let task = format!("-MirrorTask '{}'", x["provision"]["mirror_task"]);
+        assert!(step("looking_glass_idd").contains(&task));
+        // Whether there is a hypervisor is a fact in the record and decides nothing.
+        let probe = step("environment_probe");
+        assert!(probe.contains("HypervisorPresent") && !probe.contains("if ($hv"));
+
+        let input = &case.inputs["installers"]["pwsh"];
+        let msi = file_name(input["path"].text());
+        let below = x["components"]["dest_dir"].text()[3..].replace('\\', "/");
+        assert!(case
+            .good
+            .join(format!("{below}/installers/{msi}"))
+            .is_file());
+        let properties = quoted(x["shell"]["pwsh"]["msi_properties"].rows());
+        let exe = case.doc["shell"]["tools"]["pwsh"]["exe"]
+            .text()
+            .replace('/', "\\");
+        for part in [
+            format!("Join-Path $Inst '{msi}'"),
+            format!("Assert-MiOSSha256 $f '{}'", input["sha256"]),
+            format!("Assert-MiOSSigned $f '{}'", input["signer"]),
+            format!("Invoke-MiOSMsi $f 'pwsh' @({properties})"),
+            exe,
+        ] {
+            assert!(step("shell_pwsh").contains(&part), "{part}");
+        }
+
+        const PART: &[&str] = &["guest_tools.", "looking_glass."];
+        assert_eq!(case.found(&case.good, PART), [""; 0]);
+        let bad = case.copy();
+        let device = |name: &str| x["guest_tools"][name]["required_device"].text();
+        let (agent, share) = (device("qemu_ga"), device("virtiofs"));
+        testing::edit(
+            &bad,
+            &format!("Windows/Setup/Scripts/{SETUP_SCRIPT}"),
+            &[
+                (&format!("GuestStep 'qemu_ga' '{agent}'"), "Step 'qemu_ga'"),
+                (&format!("GuestStep 'virtiofs' '{share}'"), "GuestStep 'virtiofs' 'virtio'"),
+                (
+                    "Invoke-MiOSGuestStep 'winfsp'",
+                    "Invoke-MiOSGuestStep 'looking_glass_host' 'ivshmem' {\n}\nInvoke-MiOSGuestStep 'winfsp'",
+                ),
+                (&task, "-MirrorTask 'MiOS display mirror'"),
+            ],
+        );
+        let want = [
+            "guest_tools.ungated:guest_tools.qemu_ga",
+            "guest_tools.wrong-device:guest_tools.virtiofs",
+            "looking_glass.mirror-task-path",
+            "looking_glass.two-servers",
+        ];
+        assert_eq!(case.found(&bad, PART), want);
+    }
+
+    #[test]
+    fn the_shipped_stage_runs_in_powershell() {
+        if !have(&["pwsh"]) {
+            return;
+        }
+        let case = Case::live_payload();
+        let (x, (text, steps)) = (&case.doc["spec"], setup_stage(&case.good));
+        let (prefix, _) = text
+            .split_once("Invoke-MiOSStep 'environment_probe' {")
+            .unwrap();
+        let acl = shared_directory_acl(&case.doc, &case.root).unwrap();
+        // The real start of the stage; what would touch the machine only records itself.
+        let start = |present: bool, fail: bool| {
+            let dir = case.scratch();
+            let fakes = format!(
+                "function Protect-MiOSDir([string]$Path, [bool]$UsersRead, [bool]$Quarantine) {{\n\
+                 $script:Events.Add(('acl:{{0}}:{{1}}:{{2}}' -f $Path, $UsersRead, $Quarantine))\n\
+                 if (${fail}) {{ throw 'planted' }}\n}}\n\
+                 function New-Item {{ param($ItemType, [switch]$Force, $Path) $script:Events.Add('write:directories') }}\n\
+                 function Write-MiOSLog($m) {{ $script:Events.Add('write:log') }}\n\
+                 function Get-MiOSAccount {{ 'fixture SYSTEM' }}\n\
+                 $MiOSDevices['ivshmem'] = @{{ present = ${present} }}\n"
+            );
+            let said = testing::pwsh(
+                &dir,
+                &format!(
+                    "$script:Events = New-Object 'System.Collections.Generic.List[string]'\n\
+                     $env:SystemRoot = '{}'\ntry {{\n{}\n$script:Events.Add('write:environment')\n}} \
+                     catch {{ $script:Events.Add('failed:' + $_.Exception.Message) }}\n$script:Events\n",
+                    dir.display(),
+                    prefix.replace(&acl, &fakes)
+                ),
+            );
+            said.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let secured = |dir: &Value| format!("acl:{dir}:True:False");
+        let dirs = [&x["components"]["dest_dir"], &x["provision"]["state_dir"]].map(secured);
+        for present in [false, true] {
+            let wrote = ["write:directories", "write:log", "write:environment"].map(str::to_owned);
+            assert_eq!(start(present, false), [&dirs[..], &wrote].concat());
+        }
+        assert_eq!(start(false, true), [dirs[0].as_str(), "failed:planted"]);
+
+        // The real library, device probe and gates over a list of PCI functions.
+        let run = |pci: &[&str]| {
+            let dir = case.scratch();
+            let file = |name: &str| dir.join(name).display().to_string();
+            let pci = pci.iter().map(|id| {
+                let (vendor, device) = id.split_once(':').unwrap();
+                format!(r"'PCI\VEN_{vendor}&DEV_{device}&SUBSYS_00000000&REV_00\3&0&0'")
+            });
+            let pci: Vec<_> = pci.collect();
+            let record = x["devices"]["record"].text();
+            let gates = steps.iter().filter(|step| !step.1.is_empty());
+            let gates = gates.map(|(name, device, _)| {
+                format!("Invoke-MiOSGuestStep '{name}' '{device}' {{ $null = 1 }}")
+            });
+            let gates: Vec<_> = gates.collect();
+            assert_eq!(gates.len(), GUEST_STEPS.len());
+            testing::pwsh(
+                &dir,
+                &format!(
+                    "$MiOSStage = 'test'; $MiOSLogFile = '{}'; $MiOSLogDir = '{}'\n\
+                     $MiOSSerialPort = 'COM250'; $MiOSSerialBaud = 115200\n{PS_LIB}\n\
+                     function Get-PnpDevice {{ param([switch]$PresentOnly, $ErrorAction) @({}) | ForEach-Object {{ [pscustomobject]@{{ InstanceId = $_ }} }} }}\n\
+                     function Get-CimInstance {{ param($ClassName, $ErrorAction) [pscustomobject]@{{ HypervisorPresent = $true }} }}\n\
+                     Invoke-MiOSStep 'environment_probe' {{\n{}\n}}\n{}\nSave-MiOSState '{}' | Out-Null\n",
+                    file("setup.log"),
+                    dir.display(),
+                    pci.join(", "),
+                    steps[0].2.replace(record, &file("environment.json")),
+                    gates.join("\n"),
+                    file("state.json"),
+                ),
+            );
+            let read = |name: &str| Value::parse_json(&testing::read_utf(&dir.join(name))).unwrap();
+            (
+                read("state.json")["steps"].clone(),
+                read("environment.json"),
+            )
+        };
+        // GPU, host bridges, network and disk of a real machine.
+        let metal = [
+            "10DE:2489",
+            "1022:1480",
+            "1022:1481",
+            "8086:1539",
+            "1987:5021",
+        ];
+        let (steps, seen) = run(&metal);
+        assert_eq!(steps["environment_probe"].text(), "ok");
+        for name in GUEST_STEPS {
+            let state = steps[name].text();
+            assert!(state.starts_with("not applicable"), "{name}: {state}");
+        }
+        assert_eq!(steps.as_dict().unwrap().len(), 1 + GUEST_STEPS.len());
+        assert!(steps["qemu_ga"].text().contains("no virtio_serial device"));
+        assert!(steps["looking_glass_idd"].text().contains("1AF4:1110"));
+        assert_eq!(seen["hypervisor_present"], Value::Bool(true));
+        assert_eq!(seen["devices"]["ivshmem"]["present"], Value::Bool(false));
+        let guest = [
+            "1AF4:1000",
+            "1AF4:1003",
+            "1AF4:1041",
+            "1AF4:105A",
+            "1AF4:1110",
+            "1B36:0001",
+            "10DE:2489",
+        ];
+        let (steps, seen) = run(&guest);
+        for name in GUEST_STEPS {
+            assert_eq!(steps[name].text(), "ok", "{name}");
+        }
+        let devices = seen["devices"].as_dict().unwrap();
+        assert!(devices.items().all(|device| device.1["present"].truthy()));
     }
 }

@@ -1178,7 +1178,8 @@ fn run(args: &Args, doc: &Value, items: &[Value]) -> Outcome<i32> {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        testing::{ids, recorded, repo},
+        setup_script::render_setup_script,
+        testing::{ids, recorded, repo, Case},
         winrm::{self, Kind, Reply},
     };
     use super::*;
@@ -1378,5 +1379,224 @@ mod tests {
             "argument --port: invalid int value: 'x'"
         );
         assert!(refused("evaluate").ends_with("required: --recorded"));
+    }
+
+    #[test]
+    fn guest_tools_are_judged_by_the_devices_the_guest_lists() {
+        let case = Case::live_payload();
+        let guest = |item: &Value| ["guest_tool", "looking_glass"].contains(&item["kind"].text());
+        let items: Vec<_> = case
+            .items
+            .iter()
+            .filter(|item| guest(item))
+            .cloned()
+            .collect();
+        let services = items
+            .iter()
+            .filter(|item| item["install"] != Value::Bool(false));
+        let services: Vec<_> = services.map(|item| item["service"].text()).collect();
+        const METAL: &[&str] = &[
+            "10DE:2489",
+            "1022:1480",
+            "1022:1481",
+            "8086:1539",
+            "1987:5021",
+        ];
+        const VM: &[&str] = &[
+            "1AF4:1000",
+            "1AF4:1003",
+            "1AF4:1041",
+            "1AF4:105A",
+            "1AF4:1110",
+            "1B36:0001",
+            "10DE:2489",
+        ];
+        let no_shm: Vec<_> = VM.iter().copied().filter(|id| *id != "1AF4:1110").collect();
+        /// What the guest answers: its PCI functions, running and stopped services, and the display server's state.
+        #[derive(Clone, Copy)]
+        struct Seen<'a> {
+            pci: Option<&'a [&'a str]>,
+            running: &'a [&'a str],
+            stopped: &'a str,
+            idd: bool,
+            task: Option<&'a str>,
+            old: &'a [&'a str],
+            host: bool,
+        }
+        let judge = |items: &[Value], seen: Seen| {
+            let service = |name: &str| {
+                let state = match name {
+                    name if name == seen.stopped => "Stopped",
+                    name if seen.running.contains(&name) => "Running",
+                    _ => return dict! {"present" => false},
+                };
+                dict! {"present" => true, "status" => state, "start" => "Automatic"}
+            };
+            let rows = items.iter().map(|item| {
+                let row = match (item["kind"].text(), item["service"].text()) {
+                    ("guest_tool", "") => Value::dict(),
+                    ("guest_tool", name) => dict! {"service" => service(name)},
+                    _ => dict! {
+                        "idd" => seen.idd, "legacy_tasks" => seen.old.to_vec(),
+                        "task" => dict! {"present" => seen.task.is_some(), "state" => seen.task},
+                        "host_service" => dict! {"present" => seen.host, "status" => "Stopped", "start" => "Automatic"},
+                    },
+                };
+                (item["id"].text(), row)
+            });
+            let mut answer =
+                dict! {"schema" => PROBE_SCHEMA, "observations" => rows.collect::<Value>()};
+            if let (Some(pci), Some(answer)) = (seen.pci, answer.as_dict_mut()) {
+                answer.insert("pci_present", pci.to_vec());
+            }
+            let (rows, found) = evaluate(items, &answer, &Value::Null).unwrap();
+            let status = |id: &str| {
+                let row = rows.iter().find(|row| row["id"].text() == id);
+                row.map_or("", |row| row["status"].text()).to_owned()
+            };
+            let state = [
+                status("looking_glass.idd"),
+                status("guest_tools.qemu_ga"),
+                status("guest_tools.looking_glass_host"),
+            ];
+            (rows, state.join(" "), ids(&found).join(" "))
+        };
+
+        let metal = Seen {
+            pci: Some(METAL),
+            running: &[],
+            stopped: "",
+            idd: false,
+            task: None,
+            old: &[],
+            host: false,
+        };
+        let vm = Seen {
+            pci: Some(VM),
+            running: &services,
+            idd: true,
+            task: Some("Ready"),
+            ..metal
+        };
+        let (rows, _, found) = judge(&items, metal);
+        assert_eq!(found, "");
+        for row in rows {
+            assert_eq!(row["status"].text(), "not-applicable", "{}", row["id"]);
+            let why = row["detail"].text();
+            let absent = why.contains(" device (PCI ") && why.contains(" absent");
+            assert!(absent || why.contains("not installed by the SSOT"), "{why}");
+        }
+        let (idle, none) = ("missing:looking_glass.idd.task", "not-applicable");
+        for (seen, state, want) in [
+            // One display server: the driver, so the host service is not installed.
+            (vm, "pass pass", ""),
+            (
+                Seen { idd: false, ..vm },
+                "fail pass",
+                "missing:looking_glass.idd",
+            ),
+            (Seen { task: None, ..vm }, "fail pass", idle),
+            (
+                Seen {
+                    task: Some("Disabled"),
+                    ..vm
+                },
+                "fail pass",
+                idle,
+            ),
+            (
+                Seen {
+                    pci: Some(&no_shm),
+                    task: None,
+                    ..vm
+                },
+                "fail pass",
+                "looking_glass.idd-without-ivshmem",
+            ),
+            (
+                Seen {
+                    task: Some("Ready"),
+                    ..metal
+                },
+                "fail not-applicable",
+                "looking_glass.mirror-without-ivshmem",
+            ),
+            (
+                Seen {
+                    running: &["QEMU-GA"],
+                    ..metal
+                },
+                "not-applicable fail",
+                "guest_tools.running-not-applicable:guest_tools.qemu_ga",
+            ),
+            (
+                Seen {
+                    old: &["\\MiOS display mirror"],
+                    ..vm
+                },
+                "fail pass",
+                "looking_glass.legacy-mirror-task",
+            ),
+            (
+                Seen { host: true, ..vm },
+                "fail pass",
+                "looking_glass.two-servers",
+            ),
+            (
+                Seen {
+                    stopped: "QEMU-GA",
+                    ..vm
+                },
+                "pass fail",
+                "guest_tools.not-running:guest_tools.qemu_ga",
+            ),
+            (
+                Seen { pci: None, ..vm },
+                "fail pass",
+                "probe.device-unknown:looking_glass.idd",
+            ),
+        ] {
+            let (_, got, found) = judge(&items, seen);
+            assert_eq!((got, found), (format!("{state} {none}"), want.into()));
+        }
+        // Without a list nothing is waived.
+        let (_, _, found) = judge(&items, Seen { pci: None, ..metal });
+        for id in [
+            "missing:guest_tools.qemu_ga",
+            "probe.device-unknown:looking_glass.idd",
+            "missing:looking_glass.idd",
+            idle,
+        ] {
+            assert!(found.split(' ').any(|have| have == id), "{id}: {found}");
+        }
+
+        // The settings can do without the mirror task.
+        let mut doc = case.doc.clone();
+        let display = doc.as_dict_mut().unwrap().get_mut("resolved");
+        let display = display
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .get_mut("vm.display_ref");
+        display
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .insert("mirror_displays", false);
+        let stage = render_setup_script(&doc, &case.inputs, &case.root).unwrap();
+        assert!(stage.contains("-MirrorDisplays 0"));
+        let part = |items: Vec<Value>| -> Vec<Value> {
+            let kept = items.into_iter();
+            kept.filter(|item| item["kind"].text() == "looking_glass")
+                .collect()
+        };
+        let free = part(items_from_spec(&doc, Some(&case.root)).unwrap());
+        assert_eq!(free.len(), 1);
+        assert_eq!(free[0]["mirror_required"], Value::Bool(false));
+        assert_eq!(part(items.clone())[0]["mirror_required"], Value::Bool(true));
+        for task in [None, Some("Disabled")] {
+            let (_, state, found) = judge(&free, Seen { task, ..vm });
+            assert_eq!((state.trim(), &*found), ("pass", ""));
+        }
     }
 }

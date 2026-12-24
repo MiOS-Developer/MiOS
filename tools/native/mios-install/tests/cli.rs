@@ -295,3 +295,97 @@ fn a_signed_download_is_checked_with_the_tool_the_environment_names() {
         assert!(text.contains(says), "{text}");
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_spec_is_written_private_and_the_logo_copy_follows_its_own_tree() {
+    use std::os::unix::fs::PermissionsExt;
+    const PASSWORD: &str = "Fixture-Only-Pw-7x!";
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let settings = repo.join("usr/share/mios/mios.toml");
+    let t = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let render = |args: &[&Path]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_mios-install"))
+            .args(["run", "render_spec.py"])
+            .args(args)
+            .env("MIOS_ROOT", &repo)
+            // Another settings file must not decide what a tree's own logo is.
+            .env("MIOS_VENDOR_TOML", t.path().join("absent.toml"))
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert!(!said.contains(PASSWORD), "{said}");
+        (out.status.code().unwrap_or(-1), said)
+    };
+    let read = |path: &Path| fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let write = |name: &str, data: &[u8]| {
+        let path = t.path().join(name);
+        fs::create_dir_all(path.parent().unwrap_or(t.path())).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(&path, data).unwrap_or_else(|e| panic!("{e}"));
+        path
+    };
+    let layers = Path::new("--layers");
+    let fixture = repo.join("tests/fixtures/mios-xbox/fixture-identity.toml");
+    assert!(String::from_utf8_lossy(&read(&fixture)).contains(PASSWORD));
+
+    let bad = write(
+        "bad.toml",
+        b"[windows.xbox.shell]\nexecution_policy = 'Bypass'\n",
+    );
+    let dest = t.path().join("refused.json");
+    let (code, said) = render(&[layers, &settings, &fixture, &bad, Path::new("--out"), &dest]);
+    assert_eq!(code, 2, "{said}");
+    assert!(
+        said.contains("windows.xbox.shell.execution_policy"),
+        "{said}"
+    );
+    assert!(!dest.exists());
+
+    let dest = t.path().join("xbox-spec.json");
+    let (code, said) = render(&[layers, &settings, &fixture, Path::new("--out"), &dest]);
+    assert_eq!(code, 0, "{said}");
+    let mode = fs::metadata(&dest).map(|meta| meta.permissions().mode() & 0o777);
+    assert_eq!(mode.unwrap_or_else(|e| panic!("{e}")), 0o600);
+    let doc: serde_json::Value =
+        serde_json::from_slice(&read(&dest)).unwrap_or_else(|e| panic!("{e}"));
+    let given: toml::Value = String::from_utf8_lossy(&read(&settings))
+        .parse()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let given = serde_json::to_value(&given["windows"]["xbox"]);
+    assert_eq!(doc["spec"], given.unwrap_or_else(|e| panic!("{e}")));
+
+    let tree = t.path().join("tree");
+    let source = doc["identity"]["oem_logo"]["source"].as_str();
+    let source = source.unwrap_or_else(|| panic!("no logo source"));
+    for name in ["usr/share/mios/mios.toml", source] {
+        write(&format!("tree/{name}"), &read(&repo.join(name)));
+    }
+    let logo = "usr/share/mios/branding/mios-oem-logo.bmp";
+    write("tree/usr/share/mios/branding/other", b"");
+    let at_tree = |flag: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_mios-install"))
+            .args(["run", "render_spec.py", flag])
+            .args((flag == "--check-fixture").then_some(&tree))
+            .env("MIOS_ROOT", &tree)
+            .env("MIOS_VENDOR_TOML", t.path().join("absent.toml"))
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code().unwrap_or(-1), said)
+    };
+    let (code, said) = at_tree("--check-fixture");
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains(&format!("{logo}: missing")), "{said}");
+    for flag in ["--write-oem-logo", "--check-fixture"] {
+        let (code, said) = at_tree(flag);
+        assert_eq!(code, 0, "{flag}: {said}");
+    }
+    let mut changed = read(&tree.join(logo));
+    changed[200] ^= 1;
+    write(&format!("tree/{logo}"), &changed);
+    let (code, said) = at_tree("--check-fixture");
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains(&format!("{logo}: sha256")), "{said}");
+    assert!(!said.contains(&format!("{logo}.json:")), "{said}");
+}

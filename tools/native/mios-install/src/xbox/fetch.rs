@@ -647,7 +647,10 @@ mod tests {
         fn tries(&self) -> u32 {
             1
         }
-        fn get(&self, _: &str, dest: &Path, _: Option<u64>) -> Result<()> {
+        fn get(&self, _: &str, dest: &Path, size: Option<u64>) -> Result<()> {
+            if size.is_some_and(|size| size != self.0.len() as u64) {
+                return refuse("another size than the release lists");
+            }
             fs::write(dest, self.0).map_err(at(dest))
         }
     }
@@ -771,10 +774,26 @@ mod tests {
         let url = "https://github.com/o/c/releases/download/v2/C.zip";
         let new = sha256_bytes(b"new");
         let pin = |value: &str| dict! {"kind" => "sha256", "value" => value};
-        for integrity in [pin(&new), dict! {"kind" => "sha256-observed", "size" => 3}] {
+        let seen = |size: i64| dict! {"kind" => "sha256-observed", "size" => size};
+        for (integrity, anchor) in [
+            (pin(&new), "upstream GitHub release asset digest (verified)"),
+            (
+                seen(3),
+                "OBSERVED at download: upstream publishes no digest (not publisher authentication)",
+            ),
+        ] {
+            let kind = integrity["kind"].clone();
             let got = get(url, integrity).unwrap();
             assert_eq!((got["sha256"].text(), got["tag"].text()), (&*new, ""));
+            assert_eq!((got["version"].text(), got["url"].text()), ("2", url));
+            assert_eq!(got["integrity"], kind);
+            assert!(got["anchor"].text().contains(anchor));
         }
+        assert_eq!(
+            why(get(url, seen(4))),
+            "another size than the release lists"
+        );
+        assert!(!cached.exists());
         let zero = "0".repeat(64);
         let differs = format!(
             "[identity.cursor] C.zip: sha256 {new} differs from the expected digest {zero}"
@@ -803,6 +822,11 @@ mod tests {
                 "[identity.cursor] unsafe file name ''",
             ),
             (
+                "https://github.com/o/c/releases/download/v2/..",
+                pin(&new),
+                "[identity.cursor] unsafe file name '..'",
+            ),
+            (
                 "https://github.com/o/d/releases/download/v2/C.zip",
                 pin(&new),
                 "[cursor_windows] the manifest's 'C.zip' is not the spec's 'C.zip' from o/c",
@@ -810,6 +834,13 @@ mod tests {
         ] {
             assert_eq!(why(get(url, integrity)), want);
         }
+        let art = dict! {"asset" => "Other.zip", "fetch" => url, "integrity" => pin(&new)};
+        let manifest = dict! {"artifacts" => dict! {"cursor_windows" => art}};
+        let got = fetch_cursor(&manifest, &spec, dir.path(), &Upstream(b"new", Value::Null));
+        assert_eq!(
+            why(got),
+            "[cursor_windows] the manifest's 'Other.zip' is not the spec's 'C.zip' from o/c"
+        );
     }
 
     #[test]

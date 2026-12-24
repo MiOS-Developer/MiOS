@@ -877,6 +877,8 @@ mod tests {
             ("Release Preview", "nightly", "unknown source channel 'nightly'; expected one of ['beta', 'canary',"),
             ("\"amd64\"", "\"x86\"", "unsupported source arch 'x86'"),
             ("\"*.msi\"}\n        shell.oh", "\"P-7.4.msi\"}\n        shell.oh", "shell.pwsh.asset='P-7.4.msi' (a glob"),
+            ("https://github.com/p/p\"", "https://p.test/p\"", "missing resolver inputs: pwsh_repo ("),
+            ("\"https://github.com/p/p\",", "\"https://github.com/p/p\", channel = \"7.4\",", "windows.xbox.shell.pwsh.channel='7.4' (expected 'latest')"),
             ("latest-virtio", "stable-virtio", "virtio_iso=https://v.test/stable-virtio/v.iso; windows.xbox.drivers.virtio_win.upstream="),
             ("channel = \"latest\"", "channel = \"v2\"", "build.converter.channel='v2' (expected 'latest')"),
             ("lg_signer =", "lg_sha256 = \"a\", lg_signer =", "pins are forbidden; resolve latest at build time): windows.xbox.resolve.lg_sha256"),
