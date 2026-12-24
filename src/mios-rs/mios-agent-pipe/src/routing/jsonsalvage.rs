@@ -63,8 +63,14 @@ fn paired(text: &str) -> Cow<'_, str> {
     })
 }
 
+/// The object `text` is as it stands. Python also reads a bare NaN or Infinity there.
 fn object(text: &str) -> Option<Map<String, Value>> {
-    serde_json::from_str(&py::whole_zeros(text)).ok()
+    serde_json::from_str(&py::whole_zeros(text))
+        .ok()
+        .or_else(|| match py::loads(text) {
+            Ok(Value::Object(object)) => Some(object),
+            _ => None,
+        })
 }
 
 /// `text` with its brackets closed: the lists first, then the objects.
@@ -269,6 +275,12 @@ mod tests {
         assert_eq!(
             loads_lenient(r#"{"a": NaN, "b": 1}"#),
             Some(serde_json::json!({"a": null, "b": 1}))
+        );
+        // The words inside a text are not repaired when the document reads as it is.
+        let reply = r#"{"stdout": "NaN None True // x", "x": NaN, "y": -Infinity}"#;
+        assert_eq!(
+            loads_lenient(reply),
+            Some(serde_json::json!({"stdout": "NaN None True // x", "x": null, "y": null}))
         );
     }
 }

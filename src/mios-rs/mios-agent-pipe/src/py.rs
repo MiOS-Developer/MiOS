@@ -235,53 +235,118 @@ pub fn squeeze(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn ordered(value: &Value) -> Json {
-    match value {
-        Value::Null => Json::Null,
-        Value::Bool(b) => Json::Bool(*b),
-        Value::Number(n) => n
-            .as_i64()
-            .map_or_else(|| Json::Float(n.as_f64().unwrap_or(f64::NAN)), Json::Int),
-        Value::String(s) => Json::Str(s.clone()),
-        Value::Array(rows) => Json::List(rows.iter().map(ordered).collect()),
-        Value::Object(rows) => {
-            Json::Dict(rows.iter().map(|(k, v)| (k.clone(), ordered(v))).collect())
-        }
-    }
-}
-
 /// `json.dumps(value)`: ", " and ": " separators, non-ASCII escaped.
 pub fn dumps(value: &Value) -> String {
-    text_of(value, true)
+    json(value).dumps(false, true)
 }
 /// `json.dumps(value, ensure_ascii=False)`
 pub fn dumps_utf8(value: &Value) -> String {
-    text_of(value, false)
-}
-/// Kept apart from `Json`, whose integers stop at i64::MAX.
-fn text_of(value: &Value, ascii: bool) -> String {
-    match value {
-        Value::Number(n) if n.as_i64().is_none() && n.is_u64() => n.to_string(),
-        Value::Array(rows) => {
-            let rows: Vec<_> = rows.iter().map(|row| text_of(row, ascii)).collect();
-            format!("[{}]", rows.join(", "))
-        }
-        Value::Object(rows) => {
-            let pair = |(key, row): (&String, &Value)| {
-                let key = Json::Str(key.clone()).dumps(false, ascii);
-                format!("{key}: {}", text_of(row, ascii))
-            };
-            format!(
-                "{{{}}}",
-                rows.iter().map(pair).collect::<Vec<_>>().join(", ")
-            )
-        }
-        leaf => ordered(leaf).dumps(false, ascii),
-    }
+    json(value).dumps(false, false)
 }
 /// Every other json.dumps form: `py::json(value).compact(sort, ascii)`, `.dumps(sort, ascii)`, `.pretty(indent, sort, ascii)`.
-pub fn json(value: &Value) -> Json {
-    ordered(value)
+pub fn json(value: &Value) -> Text<'_> {
+    Text(value)
+}
+
+/// A value to print the way json.dumps does. `Json` prints the leaves; its own integers stop at i64::MAX, a `Value`'s do not.
+pub struct Text<'a>(&'a Value);
+
+struct Style {
+    sort: bool,
+    ascii: bool,
+    comma: &'static str,
+    colon: &'static str,
+    indent: Option<usize>,
+}
+
+impl Text<'_> {
+    /// `json.dumps(value)`; `sort` is sort_keys, `ascii` is ensure_ascii.
+    pub fn dumps(&self, sort: bool, ascii: bool) -> String {
+        self.print(sort, ascii, (", ", ": "), None)
+    }
+    /// `json.dumps(value, separators=(",", ":"))`
+    pub fn compact(&self, sort: bool, ascii: bool) -> String {
+        self.print(sort, ascii, (",", ":"), None)
+    }
+    /// `json.dumps(value, indent=width)`
+    pub fn pretty(&self, width: usize, sort: bool, ascii: bool) -> String {
+        self.print(sort, ascii, (",", ": "), Some(width))
+    }
+    fn print(
+        &self,
+        sort: bool,
+        ascii: bool,
+        (comma, colon): (&'static str, &'static str),
+        indent: Option<usize>,
+    ) -> String {
+        let style = Style {
+            sort,
+            ascii,
+            comma,
+            colon,
+            indent,
+        };
+        let mut out = String::new();
+        style.write(&mut out, self.0, 0);
+        out
+    }
+}
+
+impl Style {
+    fn write(&self, out: &mut String, value: &Value, depth: usize) {
+        let leaf = match value {
+            Value::Array(rows) if !rows.is_empty() => {
+                return self.block(out, ('[', ']'), rows, depth, |out, row| {
+                    self.write(out, row, depth + 1)
+                });
+            }
+            Value::Object(rows) if !rows.is_empty() => {
+                let mut rows: Vec<_> = rows.iter().collect();
+                if self.sort {
+                    rows.sort_by_key(|(key, _)| *key);
+                }
+                return self.block(out, ('{', '}'), rows, depth, |out, (key, row)| {
+                    out.push_str(&Json::Str(key.clone()).dumps(false, self.ascii));
+                    out.push_str(self.colon);
+                    self.write(out, row, depth + 1);
+                });
+            }
+            Value::Array(_) => Json::List(Vec::new()),
+            Value::Object(_) => Json::Dict(Vec::new()),
+            Value::Null => Json::Null,
+            Value::Bool(b) => Json::Bool(*b),
+            Value::String(s) => Json::Str(s.clone()),
+            Value::Number(n) if !n.is_f64() => return out.push_str(&n.to_string()),
+            Value::Number(n) => Json::Float(n.as_f64().unwrap_or(f64::NAN)),
+        };
+        out.push_str(&leaf.dumps(false, self.ascii));
+    }
+
+    fn block<T>(
+        &self,
+        out: &mut String,
+        (open, close): (char, char),
+        rows: impl IntoIterator<Item = T>,
+        depth: usize,
+        mut write: impl FnMut(&mut String, T),
+    ) {
+        let line = |out: &mut String, depth: usize| {
+            if let Some(width) = self.indent {
+                out.push('\n');
+                out.push_str(&" ".repeat(width * depth));
+            }
+        };
+        out.push(open);
+        for (at, row) in rows.into_iter().enumerate() {
+            if at > 0 {
+                out.push_str(self.comma);
+            }
+            line(out, depth + 1);
+            write(out, row);
+        }
+        line(out, depth);
+        out.push(close);
+    }
 }
 
 /// The text of `json.loads(bytes)`, decoded the way the first bytes tell: UTF-8, UTF-16 or UTF-32.
@@ -612,6 +677,15 @@ mod tests {
         assert_eq!(
             dumps(&json!([12345678901234567890u64, {}, [], {"é": -1}])),
             r#"[12345678901234567890, {}, [], {"\u00e9": -1}]"#
+        );
+        let v = json!({"b": [u64::MAX, 1e22, []], "a": {"é": i64::MIN}, "c": {}});
+        assert_eq!(
+            json(&v).compact(true, true),
+            r#"{"a":{"\u00e9":-9223372036854775808},"b":[18446744073709551615,1e+22,[]],"c":{}}"#
+        );
+        assert_eq!(
+            json(&v).pretty(2, false, false),
+            "{\n  \"b\": [\n    18446744073709551615,\n    1e+22,\n    []\n  ],\n  \"a\": {\n    \"é\": -9223372036854775808\n  },\n  \"c\": {}\n}"
         );
         assert_eq!(
             (head("éab", 2), tail("éab", 2), tail("a", 5)),
