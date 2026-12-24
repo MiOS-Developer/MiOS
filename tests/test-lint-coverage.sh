@@ -45,7 +45,6 @@ REQUIRED_FILES=(
     "usr/lib/mios/agent-pipe/server.py"
     "tools/check-runtime.py"
     "tools/check-module-length.py"
-    "automation/validate-kargs.py"
     "tests/test-theme-merge.py"
     "usr/bin/mios"
 )

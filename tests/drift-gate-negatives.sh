@@ -7668,7 +7668,7 @@ test_kargs_projection() (
     miosd="$(native_bin miosd)" || die "check_kargs_projection needs native miosd to be tested (cd src/mios-rs && cargo build -p miosd)"
     export MIOS_MIOSD_BIN="$miosd"
     local t="usr/share/mios/mios.toml" kd="usr/lib/bootc/kargs.d"
-    _neg_scratch_copy "$s" "$t" "$kd" automation/75-kargs-render.sh automation/validate-kargs.py usr/lib/mios/log.sh \
+    _neg_scratch_copy "$s" "$t" "$kd" automation/75-kargs-render.sh usr/lib/mios/log.sh \
         || die "check_kargs_projection: a source it reads is missing from the tree"
     [[ -e "${s}/${kd}/99-mios-kargs.toml" ]] && die "check_kargs_projection: 99-mios-kargs.toml is committed now; re-derive plants (2) and (3)"
     _neg_scratch_gate "$s" check_kargs_projection \
@@ -7737,8 +7737,8 @@ test_plane_boundary() (
     log "Testing check_plane_boundary"
     local s; s="$(mktemp -d)"
     trap 'rm -rf "$s"' EXIT
-    local t="usr/share/mios/mios.toml" g="tools/check-plane-boundary.py" u="usr/lib/systemd/system/mios-hostapd.service"
-    _neg_scratch_copy "$s" "$t" "$g" "${u}.d" || die "check_plane_boundary: a source it reads is missing from the tree"
+    local t="usr/share/mios/mios.toml" u="usr/lib/systemd/system/mios-hostapd.service"
+    _neg_scratch_copy "$s" "$t" "${u}.d" || die "check_plane_boundary: a source it reads is missing from the tree"
     # The fixture: a hardware-role unit that exists, as tasks 929 and 931 will add one.
     printf '[Unit]\nDescription=planted access point\n[Service]\nExecStart=/bin/true\n' > "${s}/${u}"
     _neg_scratch_gate "$s" check_plane_boundary \
