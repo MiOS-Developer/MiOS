@@ -1,9 +1,14 @@
-// AI-hint: Tests of the databases, storage and backups, as one table of cases.
+// AI-hint: Tests of PostgreSQL, Ceph and what MiOS stores in them: one table over the topic files in database_and_storage/.
 // AI-related: src/mios-rs/mios-tests/src/support.rs, usr/share/mios/mios.toml
 use crate::support::*;
 
-const CASES: &[Case] = &[];
+mod login;
+mod settings_rows;
+mod storage;
+mod upkeep;
+mod tools;
+
 #[test]
 fn database_and_storage() {
-    table(CASES);
+    table(&[login::CASES, settings_rows::CASES, storage::CASES, upkeep::CASES, tools::CASES].concat());
 }
