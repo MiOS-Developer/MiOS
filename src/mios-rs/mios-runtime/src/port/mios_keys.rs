@@ -2849,7 +2849,7 @@ mod tests {
 
         let file = tempfile::NamedTempFile::new().unwrap();
         assert_eq!(
-            read_usb_rules(Path::new("/nonexistent")),
+            read_usb_rules(&file.path().with_extension("missing")),
             Ok(Default::default())
         );
         for (mode, content, found) in [
