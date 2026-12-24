@@ -439,158 +439,152 @@ mod tests {
     const BINARY: &str = "/usr/lib/mios/portal/firefox-bin";
     const HTTPS: &str = "x-scheme-handler/https";
 
-    struct Home(tempfile::TempDir);
-
-    impl Home {
-        fn new(preferences: &str) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            fs::create_dir_all(dir.path().join("applications")).unwrap();
-            let home = Home(dir);
-            fs::write(home.list(), preferences).unwrap();
-            home.alias(&format!(
-                "[Desktop Entry]\nType=Application\nNoDisplay=true\nExec={BINARY} %u\nName=MiOS Portal\n"
-            ));
-            home
-        }
-        fn list(&self) -> PathBuf {
-            self.0.path().join("mimeapps.list")
-        }
-        fn alias(&self, text: &str) {
-            fs::write(self.0.path().join("applications").join(ALIAS), text).unwrap();
-        }
-        fn repair(&self, active: impl Fn(&str) -> Outcome<String>) -> Outcome<bool> {
-            let shipped = parse_entry("[Desktop Entry]\nExec=/usr/bin/mios-portal %u\n").unwrap();
-            let user = unsafe { libc::getuid() };
-            let dir = self.0.path();
-            repair(dir, dir, user, &shipped, active, BINARY, "MiOS Portal")
-        }
-    }
-
     #[test]
-    fn only_an_active_generated_default_is_replaced() {
-        let before = format!(
+    fn a_generated_browser_alias_is_repaired_and_package_power_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        let count = |path: &Path| fs::read_dir(path).unwrap().count();
+
+        let home = dir.path().join("home");
+        let alias = home.join("applications").join(ALIAS);
+        let list = home.join("mimeapps.list");
+        fs::create_dir_all(home.join("applications")).unwrap();
+        fs::write(&list, "").unwrap();
+        fs::set_permissions(&list, Permissions::from_mode(0o640)).unwrap();
+        let user = home.metadata().unwrap().uid();
+        let shipped = parse_entry("[Desktop Entry]\nExec=/usr/bin/mios-portal %u\n").unwrap();
+        let repair_with = |active: &dyn Fn(&str) -> Outcome<String>| {
+            repair(&home, &home, user, &shipped, active, BINARY, "MiOS Portal")
+        };
+        let active = |kind: &str| -> Outcome<String> {
+            let id = if kind == HTTPS {
+                ALIAS
+            } else {
+                "other.desktop"
+            };
+            Ok(id.to_owned())
+        };
+
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nNoDisplay=true\nExec={BINARY} %u\nName=MiOS Portal\n"
+        );
+        let mixed = format!(
             "# keep comments\n[Default Applications]\n{HTTPS}={ALIAS};other.desktop;\r\n\
              x-scheme-handler/http=other.desktop;{ALIAS};\ntext/html={ALIAS};\n\
              x-scheme-handler/chrome={ALIAS};\n[Added Associations]\n{HTTPS}={ALIAS};"
         );
-        let home = Home::new(&before);
-        fs::set_permissions(home.list(), Permissions::from_mode(0o640)).unwrap();
-        let active = |kind: &str| {
-            Ok(if kind == HTTPS {
-                ALIAS
-            } else {
-                "other.desktop"
-            }
-            .into())
-        };
-        assert!(home.repair(active).unwrap());
-        let first = format!("{HTTPS}={ALIAS};other");
-        assert_eq!(
-            fs::read_to_string(home.list()).unwrap(),
-            before.replace(&first, &format!("{HTTPS}={PORTAL};other"))
+        let fixed = mixed.replace(
+            &format!("{HTTPS}={ALIAS};other"),
+            &format!("{HTTPS}={PORTAL};other"),
         );
-        assert_eq!(
-            home.list().metadata().unwrap().permissions().mode() & 0o777,
-            0o640
-        );
-        assert!(!home.repair(active).unwrap());
-        assert_eq!(fs::read_dir(home.0.path()).unwrap().count(), 2);
-    }
-
-    #[test]
-    fn other_choices_and_concurrent_edits_are_left_alone() {
-        let active = |_: &str| Ok(ALIAS.to_owned());
-        let before = format!("[Default Applications]\n{HTTPS}={ALIAS};\n");
-        let unchanged =
-            |home: &Home, text: &str| assert_eq!(fs::read_to_string(home.list()).unwrap(), text);
-
-        let own = format!(
-            "[Desktop Entry]\nType=Application\nNoDisplay=true\nExec={BINARY} %u\nName=MiOS Portal\n"
-        );
-        for (from, to) in [
-            (BINARY, "/usr/bin/custom"),
-            ("Type=Application", "Type=Link"),
-            ("NoDisplay=true", "NoDisplay=false"),
-            ("Name=MiOS Portal", "Name=Other"),
-            ("Type=", "DBusActivatable=true\nType="),
+        let plain = format!("[Default Applications]\n{HTTPS}={ALIAS};\n");
+        let removed = format!("{plain}[Removed Associations]\n{HTTPS}={PORTAL};\n");
+        let repeated = format!("{plain}{HTTPS}=other.desktop\n");
+        // An edit of the alias entry, then the preferences before and after.
+        for (from, to, before, after) in [
+            ("", "", &mixed, &fixed),
+            ("", "", &fixed, &fixed),
+            (BINARY, "/usr/bin/custom", &plain, &plain),
+            ("Type=Application", "Type=Link", &plain, &plain),
+            ("NoDisplay=true", "NoDisplay=false", &plain, &plain),
+            ("Name=MiOS Portal", "Name=Other", &plain, &plain),
+            ("Type=", "DBusActivatable=true\nType=", &plain, &plain),
+            ("", "", &removed, &removed),
         ] {
-            let home = Home::new(&before);
-            home.alias(&own.replace(from, to));
-            assert!(!home.repair(active).unwrap(), "{to}");
-            unchanged(&home, &before);
+            let label = format!("{from:?} -> {to:?}\n{before}");
+            fs::write(&alias, entry.replace(from, to)).unwrap();
+            fs::write(&list, before).unwrap();
+            assert_eq!(repair_with(&active).unwrap(), before != after, "{label}");
+            assert_eq!(&read(&list), after, "{label}");
+            assert_eq!((mode(&list), count(&home)), (0o640, 2), "{label}");
         }
 
-        let removed = format!("{before}[Removed Associations]\n{HTTPS}={PORTAL};\n");
-        let home = Home::new(&removed);
-        assert!(!home.repair(active).unwrap());
-        unchanged(&home, &removed);
+        fs::write(&list, &repeated).unwrap();
+        assert!(repair_with(&active).is_err());
+        assert_eq!(read(&list), repeated);
 
-        let repeated = format!("{before}{HTTPS}=other.desktop\n");
-        let home = Home::new(&repeated);
-        assert!(home.repair(active).is_err());
-        unchanged(&home, &repeated);
-
-        let home = Home::new(&before);
-        let raced = home.repair(|_| {
-            fs::write(home.list(), "changed").unwrap();
+        fs::write(&list, &plain).unwrap();
+        let raced = repair_with(&|_: &str| {
+            fs::write(&list, "changed").unwrap();
             Ok(ALIAS.into())
         });
         assert!(!raced.unwrap());
-        unchanged(&home, "changed");
+        assert_eq!(read(&list), "changed");
 
-        let home = Home::new(&before);
-        let target = home.0.path().join("target");
-        fs::rename(home.list(), &target).unwrap();
-        std::os::unix::fs::symlink(&target, home.list()).unwrap();
-        assert!(home.repair(active).is_err());
-        let user = target.metadata().unwrap().uid();
+        let target = home.join("target");
+        fs::write(&list, &plain).unwrap();
+        fs::rename(&list, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &list).unwrap();
+        assert!(repair_with(&active).is_err());
+        assert!(list.is_symlink());
+        assert_eq!(read(&target), plain);
         assert!(read_regular(&target, user).is_ok());
         assert!(read_regular(&target, user + 1).is_err());
-        assert_eq!(fs::read_to_string(target).unwrap(), before);
-    }
 
-    #[test]
-    fn a_stuck_or_failing_helper_reads_as_no_handler() {
-        let dir = tempfile::tempdir().unwrap();
-        let ask = |body: &str| {
-            let helper = dir.path().join("helper").display().to_string();
+        let helper = dir.path().join("helper").display().to_string();
+        let args = format!("query default {HTTPS}");
+        for (body, answer) in [
+            ("echo \" $* \"; echo noise >&2", Some(args.as_str())),
+            ("echo x; exit 1", Some("")),
+            ("sleep 7 & echo x", Some("x")),
+            ("echo x; sleep 7; :", Some("")),
+            ("printf '\\351'", None),
+        ] {
             // Written by another process: a descriptor held here could make running it fail as busy.
             let write = ["sh", "-c", "cat >\"$0\" && chmod 755 \"$0\"", &helper];
             let script = format!("#!/bin/sh\n{body}\n");
             support::run(&write, Some(script.as_bytes()), None).unwrap();
             let start = Instant::now();
-            let answer = browser_for(&helper, HTTPS);
+            let got = browser_for(&helper, HTTPS).ok();
+            assert_eq!(got.as_deref(), answer, "{body}");
             assert!(start.elapsed() < Duration::from_secs(6), "{body}");
-            answer
-        };
-        let args = format!("query default {HTTPS}");
-        assert_eq!(ask("echo \" $* \"; echo noise >&2").unwrap(), args);
-        assert_eq!(ask("echo x; exit 1").unwrap(), "");
-        assert_eq!(ask("sleep 7 & echo x").unwrap(), "x");
-        assert_eq!(ask("echo x; sleep 7; :").unwrap(), "");
-        assert!(ask("printf '\\351'").is_err());
+        }
         assert_eq!(browser_for("/no/such/helper", HTTPS).unwrap(), "");
+
+        let root = dir.path().to_str().unwrap();
+        assert!(package_zone(root).is_none());
+        for (name, kind, energy, found) in [
+            ("intel-rapl:0", "psys\n", "1\n", false),
+            ("intel-rapl:0:0", "package-9\n", "1\n", false),
+            ("intel-rapl:1", "package-0\n", "broken\n", false),
+            ("intel-rapl:2", "package-1\n", "7\n", true),
+        ] {
+            let zone = dir.path().join("sys/class/powercap").join(name);
+            fs::create_dir_all(&zone).unwrap();
+            fs::write(zone.join("name"), kind).unwrap();
+            fs::write(zone.join("energy_uj"), energy).unwrap();
+            assert_eq!(package_zone(root).is_some(), found, "{name}");
+        }
+        let (energy, range) = package_zone(root).unwrap();
+        assert!(energy.ends_with("intel-rapl:2/energy_uj"));
+        assert_eq!((read_int(&energy).unwrap(), range), (7, 0));
+
+        let out = dir.path().join("run/power");
+        let file = out.join(OUT_NAME);
+        publish(&out, 5_000_000).unwrap();
+        assert_eq!(read(&file), "5000000\n");
+        assert_eq!((mode(&file), count(&out)), (0o644, 1));
+        withdraw(&out).unwrap();
+        withdraw(&out).unwrap();
+        assert!(!file.exists());
     }
 
     #[test]
-    fn desktop_entries_read_as_configparser_reads_them() {
-        let head = "[Desktop Entry]\n";
+    fn entries_shell_words_and_power_readings_are_parsed() {
+        // As Python's configparser reads them.
         for (text, exec, name) in [
-            ("Exec=a %u\nName : x \n", Some("a %u"), Some("x")),
-            (
-                "Exec=a\n  %u\n\n# c\n; d\nName=y\n",
-                Some("a\n%u"),
-                Some("y"),
-            ),
-            ("  Exec=a\nName=n\n", Some("a"), Some("n")),
-            ("exec=low\nExec=up\n", Some("up"), None),
-            ("Exec=a:b=c\nName:z=1\n", Some("a:b=c"), Some("z=1")),
-            ("Exec=\r\n", Some(""), None),
-            ("Name=n\n[DEFAULT]\nExec=d\nName=e\n", Some("d"), Some("n")),
+            ("Exec=a %u\nName : x \n", "a %u", Some("x")),
+            ("Exec=a\n  %u\n\n# c\n; d\nName=y\n", "a\n%u", Some("y")),
+            ("  Exec=a\nName=n\n", "a", Some("n")),
+            ("exec=low\nExec=up\n", "up", None),
+            ("Exec=a:b=c\nName:z=1\n", "a:b=c", Some("z=1")),
+            ("Exec=\r\n", "", None),
+            ("Name=n\n[DEFAULT]\nExec=d\nName=e\n", "d", Some("n")),
         ] {
-            let entry = parse_entry(&format!("{head}{text}")).unwrap();
+            let entry = parse_entry(&format!("[Desktop Entry]\n{text}")).unwrap();
             let got = |key: &str| entry.get(key).map(String::as_str);
-            assert_eq!((got("Exec"), got("Name")), (exec, name), "{text:?}");
+            assert_eq!((got("Exec"), got("Name")), (Some(exec), name), "{text:?}");
         }
         for text in [
             "[Desktop Entry]\nExec=a\nExec=b\n",
@@ -606,10 +600,8 @@ mod tests {
         ] {
             assert!(parse_entry(text).is_err(), "{text:?}");
         }
-    }
 
-    #[test]
-    fn words_split_as_shlex_splits_them() {
+        // As Python's shlex splits them.
         for (text, words) in [
             ("\"/usr/bin/a b\" %u", Some(vec!["/usr/bin/a b", "%u"])),
             ("a\\ b 'c d'e", Some(vec!["a b", "c de"])),
@@ -623,52 +615,19 @@ mod tests {
             let want = words.map(|w| w.into_iter().map(String::from).collect::<Vec<_>>());
             assert_eq!(shell_words(text), want, "{text:?}");
         }
-    }
 
-    #[test]
-    fn power_is_averaged_wrapped_and_quantised() {
-        let second = Duration::from_secs(1);
-        assert_eq!(quantised_uw(25_049_999, second, 0), Some(25_000_000));
-        assert_eq!(quantised_uw(150_000, second, 0), Some(200_000));
-        assert_eq!(quantised_uw(250_000, second, 0), Some(200_000));
-        assert_eq!(
-            quantised_uw(-95_000_000, second, 100_000_000),
-            Some(5_000_000)
-        );
-        assert_eq!(quantised_uw(-1, second, 0), None);
-        assert_eq!(quantised_uw(0, second, 0), None);
-        assert_eq!(quantised_uw(2_000_000_000, second, 0), None);
-        assert_eq!(quantised_uw(5, Duration::ZERO, 0), None);
-    }
-
-    #[test]
-    fn a_package_zone_is_found_and_its_reading_published() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_str().unwrap();
-        let zone = |name: &str, kind: &str, energy: &str| {
-            let zone = dir.path().join("sys/class/powercap").join(name);
-            fs::create_dir_all(&zone).unwrap();
-            fs::write(zone.join("name"), kind).unwrap();
-            fs::write(zone.join("energy_uj"), energy).unwrap();
-        };
-        assert!(package_zone(root).is_none());
-        zone("intel-rapl:0", "psys\n", "1\n");
-        zone("intel-rapl:0:0", "package-9\n", "1\n");
-        zone("intel-rapl:1", "package-0\n", "broken\n");
-        assert!(package_zone(root).is_none());
-        zone("intel-rapl:2", "package-1\n", "7\n");
-        let (energy, range) = package_zone(root).unwrap();
-        assert!(energy.ends_with("intel-rapl:2/energy_uj"));
-        assert_eq!((read_int(&energy).unwrap(), range), (7, 0));
-
-        let out = dir.path().join("run/power");
-        publish(&out, 5_000_000).unwrap();
-        let file = out.join(OUT_NAME);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "5000000\n");
-        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o644);
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
-        withdraw(&out).unwrap();
-        withdraw(&out).unwrap();
-        assert!(!file.exists());
+        for (label, energy, seconds, range, uw) in [
+            ("rounds down", 25_049_999, 1, 0, Some(25_000_000)),
+            ("half to even, up", 150_000, 1, 0, Some(200_000)),
+            ("half to even, down", 250_000, 1, 0, Some(200_000)),
+            ("wrapped", -95_000_000, 1, 100_000_000, Some(5_000_000)),
+            ("wrapped, no range", -1, 1, 0, None),
+            ("idle", 0, 1, 0, None),
+            ("too much", 2_000_000_000, 1, 0, None),
+            ("no time", 5, 0, 0, None),
+        ] {
+            let got = quantised_uw(energy, Duration::from_secs(seconds), range);
+            assert_eq!(got, uw, "{label}");
+        }
     }
 }

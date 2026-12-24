@@ -633,80 +633,76 @@ mod tests {
         r#"{"block_hash":"3ae23bc23c7d61e9bd56efdc13575a00bb6aa5dc261d5166ff8aec21fcf636c2","index":1,"payload":"s","payload_hash":"0f4657778ae14ff7aeeb2c2190ede79099aa9c4e8a9e54829462f0e92af659e5","prev_hash":"6c4227d4defbd2b8a109f31e95dd00b07056ab207712cd3d2d18d4b8cc91274d","signature":"8e4c146e0da83643abeccd53def67e5555f600d3c8bd1b208b7485da21f97f5a","timestamp":"2026-12-21T23:10:20.638994+00:00"}"#,
     ];
 
-    fn ledger(root: &Path, name: &str) -> String {
-        let dir = root.join(name).display().to_string();
-        blocks(&dir).unwrap();
-        for row in PYTHON_BLOCKS {
-            commit(&dir, &Block::from_json(&parse(row).unwrap()).unwrap()).unwrap();
-        }
-        dir
-    }
-
     #[test]
-    fn a_python_ledger_verifies_and_replicates_byte_for_byte() {
+    fn ledgers_replicate_byte_for_byte_and_bad_chains_are_refused() {
         let root = tempfile::tempdir().unwrap();
-        let (src, dst) = (
-            ledger(root.path(), "a"),
-            root.path().join("b").display().to_string(),
-        );
-        assert!(verify(&blocks(&src).unwrap(), Some("k1"))
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            verify(&blocks(&src).unwrap(), Some("no")).unwrap(),
-            [
-                "Block 0 signature verification failed",
-                "Block 1 signature verification failed"
-            ]
-        );
-        let log = root.path().join("r/x.log").display().to_string();
-        assert_eq!(replicate(&src, &dst, &log, Some("k1")).unwrap().0, 2);
-        assert_eq!(replicate(&src, &dst, &log, Some("k1")).unwrap().0, 0);
+        let dir = |name: &str| root.path().join(name).display().to_string();
+        let (src, dst, fork, empty) = (dir("a"), dir("b"), dir("fork"), dir("c"));
+        blocks(&src).unwrap();
+        for row in PYTHON_BLOCKS {
+            commit(&src, &Block::from_json(&parse(row).unwrap()).unwrap()).unwrap();
+        }
+        let wrong_key = vec![
+            "Block 0 signature verification failed",
+            "Block 1 signature verification failed",
+        ];
+        for (key, want) in [("k1", vec![]), ("no", wrong_key)] {
+            assert_eq!(
+                verify(&blocks(&src).unwrap(), Some(key)).unwrap(),
+                want,
+                "{key}"
+            );
+        }
+        let log = dir("r/x.log");
+        for copied in [2, 0] {
+            assert_eq!(replicate(&src, &dst, &log, Some("k1")).unwrap().0, copied);
+        }
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
         let journal = fs::read_to_string(Path::new(&dst).join("ledger.jsonl")).unwrap();
         assert_eq!(journal, PYTHON_BLOCKS.join("\n") + "\n");
-    }
 
-    #[test]
-    fn tampered_and_forked_ledgers_are_refused_without_a_write() {
-        let root = tempfile::tempdir().unwrap();
-        let (src, dst) = (
-            ledger(root.path(), "a"),
-            root.path().join("b").display().to_string(),
-        );
-        blocks(&dst).unwrap();
-        commit(&dst, &Block::next(None, Json::Int(7), None).unwrap()).unwrap();
-        let error = replicate(&src, &dst, "", None).unwrap_err().to_string();
-        assert!(error.starts_with("Ledger fork/divergence detected at block index 0"));
-        assert_eq!(blocks(&dst).unwrap().len(), 1);
-
+        let refused = |dst: &str, start: &str, held: usize| {
+            let error = replicate(&src, dst, "", None).unwrap_err().to_string();
+            assert!(error.starts_with(start), "{error}");
+            assert_eq!(blocks(dst).unwrap().len(), held, "{start}");
+        };
+        blocks(&fork).unwrap();
+        commit(&fork, &Block::next(None, Json::Int(7), None).unwrap()).unwrap();
+        refused(&fork, "Ledger fork/divergence detected at block index 0", 1);
         let path = Path::new(&src).join("blocks/block_00000001.json");
         fs::write(&path, PYTHON_BLOCKS[1].replace("\"s\"", "\"t\"")).unwrap();
-        let empty = root.path().join("c").display().to_string();
-        let error = replicate(&src, &empty, "", None).unwrap_err().to_string();
-        assert!(error.starts_with("Source ledger integrity failure: Block 1 payload hash mismatch"));
-        assert!(blocks(&empty).unwrap().is_empty());
-        let through_missing = format!("{empty}/../gone/../b");
-        assert_eq!(blocks(&through_missing).unwrap().len(), 1);
-        assert!(!root.path().join("gone").exists());
+        refused(
+            &empty,
+            "Source ledger integrity failure: Block 1 payload hash mismatch",
+            0,
+        );
         fs::write(&path, "{}").unwrap();
         let error = blocks(&src).err().unwrap().to_string();
-        assert!(error.ends_with("Corrupted block missing field 'index'"));
+        assert!(
+            error.ends_with("Corrupted block missing field 'index'"),
+            "{error}"
+        );
+
+        // `..` is folded in the text, so a missing directory on the way is neither needed nor made.
+        let through_missing = format!("{empty}/../gone/../fork");
+        assert_eq!(blocks(&through_missing).unwrap().len(), 1);
+        assert!(!root.path().join("gone").exists());
     }
 
     #[test]
-    fn parsing_keeps_numbers_exact_and_rejects_what_python_rejects() {
-        let source =
-            r#"{"a":[-0,-0.0,0.1,1e400,NaN,8.41e21,123456789.12345679],"n1":"n\"2","s":null}"#;
-        assert_eq!(
-            parse(source).unwrap().compact(true, false),
-            r#"{"a":[0,-0.0,0.1,Infinity,NaN,8.41e+21,123456789.12345679],"n1":"n\"2","s":null}"#
-        );
-        let wide = parse(r#"{"b":18446744073709551616,"a":["\"",-99999999999999999999]}"#).unwrap();
-        assert_eq!(
-            canonical(&wide),
-            r#"{"a":["\"",-99999999999999999999],"b":18446744073709551616}"#
-        );
+    fn json_and_arguments_parse_exactly_or_are_refused() {
+        for (source, want) in [
+            (
+                r#"{"a":[-0,-0.0,0.1,1e400,NaN,8.41e21,123456789.12345679],"n1":"n\"2","s":null}"#,
+                r#"{"a":[0,-0.0,0.1,Infinity,NaN,8.41e+21,123456789.12345679],"n1":"n\"2","s":null}"#,
+            ),
+            (
+                r#"{"b":18446744073709551616,"a":["\"",-99999999999999999999]}"#,
+                r#"{"a":["\"",-99999999999999999999],"b":18446744073709551616}"#,
+            ),
+        ] {
+            assert_eq!(canonical(&parse(source).unwrap()), want);
+        }
         for bad in [
             "{1:2}",
             "01",
@@ -721,28 +717,23 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn argument_errors_never_repeat_a_value() {
-        let parse = |line: &str| arguments(&line.split(' ').map(String::from).collect::<Vec<_>>());
-        assert!(parse("--json --secret-key=k append --dir=d --payload -5").is_ok());
-        for (line, message) in [
-            ("verify", "the following arguments are required: --dir"),
+        // The messages never repeat a value: one could be the signing key.
+        let unknown_key = Some("unrecognized arguments: --secret-key");
+        for (line, want) in [
+            ("--json --secret-key=k append --dir=d --payload -5", None),
             (
-                "sync --secret-key hush",
-                "unrecognized arguments: --secret-key",
+                "verify",
+                Some("the following arguments are required: --dir"),
             ),
-            (
-                "sync --secret-key=hush",
-                "unrecognized arguments: --secret-key",
-            ),
+            ("sync --secret-key hush", unknown_key),
+            ("sync --secret-key=hush", unknown_key),
             (
                 "sync --src --dst x",
-                "argument --src: wrong number of values",
+                Some("argument --src: wrong number of values"),
             ),
         ] {
-            assert_eq!(parse(line).err().unwrap(), message);
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            assert_eq!(arguments(&args).err().as_deref(), want, "{line}");
         }
     }
 }

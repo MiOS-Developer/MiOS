@@ -1164,96 +1164,29 @@ size = 32
 [colors]
 bg = "#123456"
 "##;
+    const MIOS_CSS: &str = "/* AI-hint: MiOS browser chrome for Zen/Firefox */\nnew";
 
     #[test]
-    fn gtk_files_keep_what_the_user_wrote() {
-        let temp = tempfile::tempdir().unwrap();
-        let gtk = temp.path().join("gtk-4.0");
-        fs::create_dir(&gtk).unwrap();
-        fs::write(gtk.join("gtk.css"), "label { x: y; }\r\n").unwrap();
-        fs::set_permissions(gtk.join("gtk.css"), fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(
-            gtk.join("settings.ini"),
-            "# c\n[Settings]\nGTK-Foo = a:b=c\ncont = 1\n   two\n\n   three\n\ngtk-font-name: old\n[Other]\nk=\n",
-        )
-        .unwrap();
-        let data = data(THEME);
-        let roots = [temp.path().to_owned()];
-        for _ in 0..2 {
-            apply_gtk(
-                &data,
-                &palette::resolve(&data),
-                Path::new("/none"),
-                &roots,
-                false,
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            fs::read_to_string(gtk.join("gtk.css")).unwrap(),
-            "@import url(\"mios-colors.css\");\nlabel { x: y; }\n"
-        );
-        assert_eq!(
-            fs::metadata(gtk.join("gtk.css")).unwrap().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::read_to_string(gtk.join("settings.ini")).unwrap(),
-            "[Settings]\ngtk-foo = a:b=c\ncont = 1\n\ttwo\n\t\n\tthree\ngtk-font-name = Operator Font 15.5\n\
-             gtk-theme-name = operator-dark\ngtk-icon-theme-name = Operator-Icons\n\
-             gtk-application-prefer-dark-theme = 1\ngtk-cursor-theme-name = Operator-Cursor\n\
-             gtk-cursor-theme-size = 32\ngtk-decoration-layout = :\n\n[Other]\nk = \n\n"
-        );
-        fs::write(gtk.join("settings.ini"), "[Settings]\na=1\nA=2\n").unwrap();
-        let colors = palette::resolve(&data);
-        assert!(apply_gtk(&data, &colors, Path::new("/none"), &roots, false).is_err());
-        assert_eq!(
-            fs::read_to_string(gtk.join("settings.ini")).unwrap(),
-            "[Settings]\na=1\nA=2\n"
-        );
-    }
-
-    #[test]
-    fn a_bad_colour_costs_only_itself_and_a_broken_layer_only_that_layer() {
-        let temp = tempfile::tempdir().unwrap();
-        let put = |path: &str, text: &str| {
-            let path = temp.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
-        assert!(load(temp.path()).is_err());
-        put("usr/share/mios/mios.toml", THEME);
-        put(
-            "etc/mios/mios.toml",
-            "[theme.font]\nsize = 9\n[colors]\naccent = \"red\"\n",
-        );
-        put("etc/mios/mios.d/50-x.toml", "[theme.font\nsize = 1");
-        let data = load(temp.path()).unwrap();
-        assert_eq!(
-            support::at(&data, "theme.font.size"),
-            Some(&Value::Integer(9))
-        );
-        assert_eq!(palette::resolve(&data)["accent"], "red");
-        assert_eq!(palette::resolve(&data)["bg"], "#123456");
-        put("usr/share/mios/mios.toml", "a = [");
-        assert!(load(temp.path()).is_err());
-    }
-
-    #[test]
-    fn glass_fades_backgrounds_only() {
+    fn theme_values_render_for_each_program() {
         let colors = palette::resolve(&data(THEME));
         let css = gtk_css(&colors, true, 0.375, 0).unwrap();
-        assert!(css.contains("@define-color window_bg_color rgba(18, 52, 86, 0.375);\n"));
-        assert!(css.contains("  --secondary-sidebar-backdrop-color: rgba(18, 52, 86, 0.375);\n"));
-        assert!(css.contains("  --window-fg-color: #E7DFD3;\n"));
+        for line in [
+            "@define-color window_bg_color rgba(18, 52, 86, 0.375);\n",
+            "  --secondary-sidebar-backdrop-color: rgba(18, 52, 86, 0.375);\n",
+            "  --window-fg-color: #E7DFD3;\n",
+        ] {
+            assert!(css.contains(line), "{line}");
+        }
         assert!(!gtk_css(&colors, false, 1.0, 0).unwrap().contains(":root"));
-    }
 
-    #[test]
-    fn bad_fonts_and_radii_are_refused() {
-        let font = |edit: &dyn Fn(&str) -> String| qt_font(&data(&edit(THEME)), true);
+        let payload = osc_payload(&colors);
+        assert!(payload.starts_with(
+            "\x1b]10;#E7DFD3\x1b\\\x1b]11;#123456\x1b\\\x1b]12;#F35C15\x1b\\\x1b]4;0;#282262\x1b\\\x1b]4;1;#DC271B\x1b\\"
+        ));
+        assert!(payload.ends_with("\x1b]4;15;#FFFFFF\x1b\\"));
+
         assert_eq!(
-            font(&|t| t.into()).unwrap(),
+            qt_font(&data(THEME), true).unwrap(),
             "\"Operator Font,15.5,-1,5,63,0,0,0,1,0\""
         );
         for (from, to) in [
@@ -1263,28 +1196,17 @@ bg = "#123456"
             ("15.5", "nan"),
             ("Semi-Bold", "invented"),
         ] {
-            assert!(font(&|t| t.replace(from, to)).is_err(), "{to}");
+            let edited = data(&THEME.replace(from, to));
+            assert!(qt_font(&edited, true).is_err(), "font {to}");
         }
         for bad in ["-1", "true", "2.5"] {
-            assert!(radius(&data(&THEME.replace("28", bad))).is_err(), "{bad}");
+            let edited = data(&THEME.replace("28", bad));
+            assert!(radius(&edited).is_err(), "radius {bad}");
         }
         assert!(config_dirs(Some("../outside/target")).is_err());
-    }
 
-    #[test]
-    fn terminals_get_the_whole_palette() {
-        let payload = osc_payload(&palette::resolve(&data(THEME)));
-        assert!(payload.starts_with(
-            "\x1b]10;#E7DFD3\x1b\\\x1b]11;#123456\x1b\\\x1b]12;#F35C15\x1b\\\x1b]4;0;#282262\x1b\\\x1b]4;1;#DC271B\x1b\\"
-        ));
-        assert!(payload.ends_with("\x1b]4;15;#FFFFFF\x1b\\"));
-    }
-
-    #[test]
-    fn user_css_survives_every_state_of_the_file() {
         let block = |css: &str| format!("{CSS_BEGIN}\n{css}\n{CSS_END}\n");
-        let mios = "/* AI-hint: MiOS browser chrome for Zen/Firefox */\nnew";
-        let ours = block(mios);
+        let (mios, ours) = (MIOS_CSS, block(MIOS_CSS));
         for (current, wanted, backup) in [
             (" \n".to_owned(), ours.clone(), false),
             (format!("{mios}\n"), ours.clone(), false),
@@ -1299,22 +1221,7 @@ bg = "#123456"
         ] {
             assert_eq!(merge_css(&current, mios), (wanted, backup), "{current}");
         }
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("userChrome.css");
-        fs::write(&path, "mine").unwrap();
-        let first = write_css(&path, mios).unwrap().unwrap();
-        fs::write(&path, "mine 2").unwrap();
-        let second = write_css(&path, mios).unwrap().unwrap();
-        assert_eq!(fs::read_to_string(first).unwrap(), "mine");
-        assert_eq!(fs::read_to_string(second).unwrap(), "mine 2");
-        assert_eq!(write_css(&path, mios).unwrap(), None);
-        fs::write(&path, b"\xff\xfe").unwrap();
-        assert_eq!(write_css(&path, mios).unwrap(), None);
-        assert_eq!(fs::read(&path).unwrap(), b"\xff\xfe");
-    }
 
-    #[test]
-    fn user_js_block_is_replaced_in_place_of_the_old_one() {
         let prefs = ["a|bool|True", "b|int| 07", "c|string|q\"|é"].map(str::to_owned);
         let block = user_js_block(prefs.iter()).unwrap();
         let lines =
@@ -1324,62 +1231,116 @@ bg = "#123456"
         assert_eq!(merge_user_js(&old, &block), format!("x\ny\n{block}"));
         assert_eq!(merge_user_js("", &block), block);
         assert!(user_js_block(["a|int|x".to_owned()].iter()).is_err());
-    }
 
-    #[test]
-    fn only_a_loopback_v1_endpoint_is_accepted() {
-        for good in [
-            "http://localhost:8700/v1",
-            "https://127.0.0.2/v1//",
-            "http://[::1]:19001/v1/",
+        for (endpoint, local) in [
+            ("http://localhost:8700/v1", true),
+            ("https://127.0.0.2/v1//", true),
+            ("http://[::1]:19001/v1/", true),
+            ("https://example.invalid/v1", false),
+            ("http://10.0.0.1/v1", false),
+            ("http://[127.0.0.1]/v1", false),
+            ("http://127.0.0.1:0/v1", false),
+            ("http://localhost:99999/v1", false),
+            ("http://user@localhost/v1", false),
+            ("http://localhost@example.invalid/v1", false),
+            ("http://localhost/v1?key=x", false),
+            ("http://localhost/chat/completions", false),
+            ("http://localhost/v1\n", false),
         ] {
-            assert!(is_local_v1(good).unwrap(), "{good}");
-        }
-        for bad in [
-            "https://example.invalid/v1",
-            "http://10.0.0.1/v1",
-            "http://[127.0.0.1]/v1",
-            "http://127.0.0.1:0/v1",
-            "http://localhost:99999/v1",
-            "http://user@localhost/v1",
-            "http://localhost@example.invalid/v1",
-            "http://localhost/v1?key=x",
-            "http://localhost/chat/completions",
-            "http://localhost/v1\n",
-        ] {
-            assert!(!is_local_v1(bad).unwrap(), "{bad}");
+            assert_eq!(is_local_v1(endpoint).unwrap(), local, "{endpoint}");
         }
     }
 
     #[test]
-    fn an_ai_window_the_user_set_up_is_left_alone() {
+    fn theme_files_keep_what_the_user_wrote() {
         let temp = tempfile::tempdir().unwrap();
-        assert!(!own_smart_window(temp.path(), "").unwrap());
+        let root = temp.path();
+        let put = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let text = |path: &Path| fs::read_to_string(path).unwrap();
+
+        // A bad colour costs only itself and a broken layer only that layer.
+        let vendor = "usr/share/mios/mios.toml";
+        assert!(load(root).is_err(), "no vendor file");
+        put(vendor, THEME);
+        put(
+            "etc/mios/mios.toml",
+            "[theme.font]\nsize = 9\n[colors]\naccent = \"red\"\n",
+        );
+        put("etc/mios/mios.d/50-x.toml", "[theme.font\nsize = 1");
+        let merged = load(root).unwrap();
+        let size = support::at(&merged, "theme.font.size");
+        assert_eq!(size, Some(&Value::Integer(9)));
+        let colors = palette::resolve(&merged);
+        assert_eq!((&*colors["accent"], &*colors["bg"]), ("red", "#123456"));
+        put(vendor, "a = [");
+        assert!(load(root).is_err(), "broken vendor file");
+
+        let css = put("gtk-4.0/gtk.css", "label { x: y; }\r\n");
+        fs::set_permissions(&css, fs::Permissions::from_mode(0o600)).unwrap();
+        let ini = put(
+            "gtk-4.0/settings.ini",
+            "# c\n[Settings]\nGTK-Foo = a:b=c\ncont = 1\n   two\n\n   three\n\ngtk-font-name: old\n[Other]\nk=\n",
+        );
+        let (theme, roots) = (data(THEME), [root.to_owned()]);
+        let colors = palette::resolve(&theme);
+        let apply = || apply_gtk(&theme, &colors, Path::new("/none"), &roots, false);
+        for _ in 0..2 {
+            apply().unwrap();
+        }
+        assert_eq!(
+            text(&css),
+            "@import url(\"mios-colors.css\");\nlabel { x: y; }\n"
+        );
+        assert_eq!(fs::metadata(&css).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            text(&ini),
+            "[Settings]\ngtk-foo = a:b=c\ncont = 1\n\ttwo\n\t\n\tthree\ngtk-font-name = Operator Font 15.5\n\
+             gtk-theme-name = operator-dark\ngtk-icon-theme-name = Operator-Icons\n\
+             gtk-application-prefer-dark-theme = 1\ngtk-cursor-theme-name = Operator-Cursor\n\
+             gtk-cursor-theme-size = 32\ngtk-decoration-layout = :\n\n[Other]\nk = \n\n"
+        );
+        let twice = "[Settings]\na=1\nA=2\n";
+        fs::write(&ini, twice).unwrap();
+        assert!(apply().is_err(), "duplicate key");
+        assert_eq!(text(&ini), twice);
+
+        // Two backups in the same second must not overwrite each other.
+        let chrome = root.join("userChrome.css");
+        let backups = ["mine", "mine 2"].map(|mine| {
+            fs::write(&chrome, mine).unwrap();
+            (write_css(&chrome, MIOS_CSS).unwrap().unwrap(), mine)
+        });
+        for (backup, mine) in &backups {
+            assert_eq!(text(backup), *mine);
+        }
+        assert_eq!(write_css(&chrome, MIOS_CSS).unwrap(), None, "unchanged");
+        fs::write(&chrome, b"\xff\xfe").unwrap();
+        assert_eq!(write_css(&chrome, MIOS_CSS).unwrap(), None, "not UTF-8");
+        assert_eq!(fs::read(&chrome).unwrap(), b"\xff\xfe");
+
+        assert!(!own_smart_window(root, "").unwrap(), "no prefs.js");
         let ours = "smartwindow.firstrun.modelChoice";
         for (choice, user_js, own) in [("1", ours, true), ("0", "", true), ("0", ours, false)] {
             let pref = format!("user_pref(\"browser.{ours}\", \"{choice}\");\n");
-            fs::write(temp.path().join("prefs.js"), pref).unwrap();
-            assert_eq!(own_smart_window(temp.path(), user_js).unwrap(), own);
+            put("prefs.js", &pref);
+            let found = own_smart_window(root, user_js).unwrap();
+            assert_eq!(found, own, "choice {choice}, user.js {user_js:?}");
         }
-    }
 
-    #[test]
-    fn unregistered_colours_fail_the_gate() {
-        let temp = tempfile::tempdir().unwrap();
-        let put = |path: &str, text: &str| {
-            let path = temp.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
         put(
-            "usr/share/mios/mios.toml",
+            vendor,
             "[theme.surface_gate]\nextensions=[\".conf\"]\nexempt_prefixes=[\"etc/x/\"]\n[dotfiles.registry.a]\ntarget=\"etc/a.conf\"\n",
         );
         put("etc/a.conf", "#abcdef");
         put("etc/x/b.conf", "#abcdef");
         put("etc/c.conf", "issue = #12");
-        assert_eq!(check_surfaces(temp.path()).unwrap(), 0);
+        assert_eq!(check_surfaces(root).unwrap(), 0, "registered or exempt");
         put("etc/d.conf", "rgba( 1, 2, 3)");
-        assert_eq!(check_surfaces(temp.path()).unwrap(), 1);
+        assert_eq!(check_surfaces(root).unwrap(), 1, "unregistered colour");
     }
 }

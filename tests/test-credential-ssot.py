@@ -2064,7 +2064,7 @@ class TestApply(unittest.TestCase):
             with open(p, "w") as fh:
                 fh.write(_RECORDER)
             os.chmod(p, 0o755)
-        for tool in ("python3", "sh", "bash", "dirname", "grep"):       # no git: the scrub leaves / alone
+        for tool in ("python3", "sh", "bash", "dirname", "grep", "find"):       # no git: the scrub leaves / alone
             os.symlink(shutil.which(tool), os.path.join(self.bin, tool))
         for sub in ("inbox", "libexec"):
             os.mkdir(os.path.join(self.d, sub))

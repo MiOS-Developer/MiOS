@@ -12,6 +12,15 @@ TIMER_UNIT="$REPO_ROOT/usr/lib/systemd/system/mios-ceph-snap.timer"
 passed=0
 failed=0
 
+snap() { "$REPO_ROOT/tools/lib/miosd.sh" mios-ceph-snap "$@"; }
+
+rc=0
+snap --help >/dev/null || rc=$?
+if [[ "$rc" -eq 127 ]]; then
+    echo "[test-ceph-snap] SKIP: no miosd build"
+    exit 77
+fi
+
 _pass() {
     echo "  [PASS] $1"
     passed=$((passed + 1))
@@ -26,10 +35,10 @@ echo "[test-ceph-snap] === MiOS CephFS Atomic Snapshot & Instant Rollback Test S
 
 # 1. Binary and systemd unit verification
 echo "[test-ceph-snap] Test 1: Verifying binary and systemd units"
-if [[ -x "$SNAP_BIN" ]]; then
-    _pass "Found executable $SNAP_BIN"
+if [[ "$(readlink "$SNAP_BIN")" == ../../bin/miosd ]]; then
+    _pass "$SNAP_BIN starts from miosd"
 else
-    _fail "$SNAP_BIN is missing or not executable"
+    _fail "$SNAP_BIN is not a link to miosd"
 fi
 
 if [[ -f "$SERVICE_UNIT" && -f "$TIMER_UNIT" ]]; then
@@ -57,7 +66,7 @@ _pass "Populated workspace with $FILE_COUNT files (Baseline tree SHA-256: ${BASE
 
 # 3. Take atomic snapshot and verify <10ms SLA
 echo "[test-ceph-snap] Test 3: Atomic snapshot creation (<10ms SLA)"
-SNAP_OUT=$("$SNAP_BIN" create "$WS_DIR" --name "v1_clean" --json)
+SNAP_OUT=$(snap create "$WS_DIR" --name "v1_clean" --json)
 SNAP_LAT=$(python3 -c "import json, sys; d = json.loads('''$SNAP_OUT'''); print(d['creation_latency_ms'])")
 SLA_OK=$(python3 -c "import json, sys; d = json.loads('''$SNAP_OUT'''); print(d['meets_latency_sla'])")
 
@@ -86,7 +95,7 @@ fi
 
 # 5. Instant rollback to snapshot
 echo "[test-ceph-snap] Test 5: Instant rollback (<10ms SLA)"
-ROLLBACK_OUT=$("$SNAP_BIN" rollback "$WS_DIR" --name "v1_clean" --json)
+ROLLBACK_OUT=$(snap rollback "$WS_DIR" --name "v1_clean" --json)
 ROLLBACK_LAT=$(python3 -c "import json, sys; d = json.loads('''$ROLLBACK_OUT'''); print(d['rollback_latency_ms'])")
 ROLLBACK_SLA=$(python3 -c "import json, sys; d = json.loads('''$ROLLBACK_OUT'''); print(d['meets_latency_sla'])")
 
@@ -113,7 +122,7 @@ for s in $(seq 1 25); do
     mkdir -p "$WS_DIR/.snap/mock_snap_$s"
 done
 
-PRUNE_OUT=$("$SNAP_BIN" prune "$WS_DIR" --hourly 12 --daily 7 --weekly 4 --json)
+PRUNE_OUT=$(snap prune "$WS_DIR" --hourly 12 --daily 7 --weekly 4 --json)
 PRUNED_COUNT=$(python3 -c "import json, sys; d = json.loads('''$PRUNE_OUT'''); print(d['pruned'])")
 REMAINING_COUNT=$(python3 -c "import json, sys; d = json.loads('''$PRUNE_OUT'''); print(d['remaining'])")
 
@@ -125,7 +134,7 @@ fi
 
 # 8. Negative Control: Rollback to non-existent snapshot
 echo "[test-ceph-snap] Test 8: Negative control: non-existent snapshot rollback rejection"
-if "$SNAP_BIN" rollback "$WS_DIR" --name "ghost_snapshot_does_not_exist" 2>/dev/null; then
+if snap rollback "$WS_DIR" --name "ghost_snapshot_does_not_exist" 2>/dev/null; then
     _fail "Rollback to non-existent snapshot unexpectedly succeeded"
 else
     _pass "Rollback to non-existent snapshot failed cleanly with exit code > 0"

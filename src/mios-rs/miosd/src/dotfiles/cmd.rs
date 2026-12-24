@@ -6,7 +6,7 @@
 //! the backup + HOME-scope guarantees.
 
 use regex::Regex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,13 +111,7 @@ fn summary(surfaces: &[(String, Vec<String>)], apply: bool, out: &mut String) ->
             }
             _ => dest_of(rests),
         };
-        out.push_str(&format!(
-            "  {:<w$}  {:<12}  {}\n",
-            name,
-            label(apply, c),
-            note,
-            w = width
-        ));
+        out.push_str(&format!("  {:<w$}  {:<12}  {}\n", name, label(apply, c), note, w = width));
     }
     let verb = if apply { "changed" } else { "would change" };
     out.push_str(&format!(
@@ -139,9 +133,7 @@ pub fn rc_for(engine_rc: i32, refused: usize) -> i32 {
 }
 
 fn root() -> PathBuf {
-    std::env::var_os("MIOS_THEME_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("MIOS_THEME_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn engine_path() -> PathBuf {
@@ -150,16 +142,12 @@ fn engine_path() -> PathBuf {
         .unwrap_or_else(|| root().join("usr/libexec/mios/mios-dotfiles-render"))
 }
 
-fn run_engine(verb: &str, names: &[String]) -> (i32, String) {
-    let eng = engine_path();
+fn run_engine(eng: &Path, verb: &str, names: &[String]) -> (i32, String) {
     if !eng.is_file() {
-        eprintln!(
-            "[miosd dotfiles] projection engine not found: {}",
-            eng.display()
-        );
+        eprintln!("[miosd dotfiles] projection engine not found: {}", eng.display());
         return (127, String::new());
     }
-    match Command::new(&eng)
+    match Command::new(eng)
         .arg(verb)
         .args(names)
         .env("MIOS_THEME_ROOT", root())
@@ -207,7 +195,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn dry(status: bool, names: &[String]) -> i32 {
-    let (rc, raw) = run_engine("diff", names);
+    let (rc, raw) = run_engine(&engine_path(), "diff", names);
     let surfaces = parse_surfaces(&raw);
     if surfaces.is_empty() {
         eprintln!("[miosd dotfiles] no surfaces reported by the engine");
@@ -216,14 +204,10 @@ fn dry(status: bool, names: &[String]) -> i32 {
     let mut out = String::new();
     let refused;
     if status {
-        let (skipped, applies): (Vec<_>, Vec<_>) = surfaces
-            .into_iter()
-            .partition(|(_, r)| classify(r) == Class::Skip);
+        let (skipped, applies): (Vec<_>, Vec<_>) =
+            surfaces.into_iter().partition(|(_, r)| classify(r) == Class::Skip);
         out.push_str("MiOS dotfiles -- SSOT projection status (linux)\n\n");
-        out.push_str(&format!(
-            "Applicable on this platform ({}):\n",
-            applies.len()
-        ));
+        out.push_str(&format!("Applicable on this platform ({}):\n", applies.len()));
         refused = if applies.is_empty() {
             out.push_str("  (none)\n");
             0
@@ -231,19 +215,11 @@ fn dry(status: bool, names: &[String]) -> i32 {
             summary(&applies, false, &mut out).1
         };
         if !skipped.is_empty() {
-            out.push_str(&format!(
-                "\nNot applicable here ({} -- other-OS/system surfaces):\n",
-                skipped.len()
-            ));
+            out.push_str(&format!("\nNot applicable here ({} -- other-OS/system surfaces):\n", skipped.len()));
             let w = skipped.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
             for (n, r) in &skipped {
                 let j = r.join(" ");
-                out.push_str(&format!(
-                    "  {:<w$}  {}\n",
-                    n,
-                    j.split(" -- ").next().unwrap_or(""),
-                    w = w
-                ));
+                out.push_str(&format!("  {:<w$}  {}\n", n, j.split(" -- ").next().unwrap_or(""), w = w));
             }
         }
         out.push_str("\nRun `mios dotfiles diff` to preview, `mios dotfiles sync` to apply.\n");
@@ -256,7 +232,7 @@ fn dry(status: bool, names: &[String]) -> i32 {
 }
 
 fn sync(names: &[String]) -> i32 {
-    let (rc, raw) = run_engine("apply", names);
+    let (rc, raw) = run_engine(&engine_path(), "apply", names);
     let surfaces = parse_surfaces(&raw);
     if surfaces.is_empty() {
         eprintln!("[miosd dotfiles] no surfaces reported by the engine");
@@ -300,5 +276,18 @@ mod tests {
         assert_eq!(classify(&["REFUSED x".into()]), Class::Refuse);
         assert_eq!(rc_for(3, 0), 3);
         assert_eq!(rc_for(0, 1), 1);
+    }
+
+    #[test]
+    fn from_test_task_2034_repoint_three_runtime_call() {
+        // echo repeats its arguments, so a surface name can carry what the engine would report.
+        let said = "\n[mios-dotfiles-render] diff a: up-to-date (/h/a)\n[mios-dotfiles-render] diff b: skipping -- win";
+        let (rc, raw) = run_engine(Path::new("/bin/echo"), "diff", &[said.into()]);
+        assert_eq!((rc, raw), (0, format!("diff {said}\n")), "the engine runs as a program");
+        let mut out = String::new();
+        let (_, refused) = summary(&parse_surfaces(said), false, &mut out);
+        assert_eq!(rc_for(rc, refused), 0, "diff");
+        assert!(out.contains("up-to-date"), "diff: {out}");
+        assert_eq!(run(&["bogus".into()]), 2, "bogus");
     }
 }

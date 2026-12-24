@@ -467,95 +467,124 @@ dest_dir = "native"
 emit = "directory"
 "##;
 
-    fn new(root: &Path, args: &[&str]) -> Outcome<i32> {
-        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        let config = toml::from_str(CONFIG)?;
-        scaffold(&args, &config, root, &root.join("t"), "2026-01-02")
-    }
-
-    fn fixture(files: &[(&str, &str)]) -> tempfile::TempDir {
+    #[test]
+    fn a_new_file_or_crate_is_scaffolded_from_its_template() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, text) in files {
-            let path = dir.path().join("t").join(name);
+        let root = dir.path();
+        let config: Value = toml::from_str(CONFIG).unwrap();
+        let new = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            scaffold(&args, &config, root, &root.join("t"), "2026-01-02")
+        };
+        let template = |name: &str, text: &str| {
+            let path = root.join("t").join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
-        }
-        dir
-    }
+        };
 
-    #[test]
-    fn a_numbered_type_takes_the_first_free_number_and_says_so_inside() {
-        let dir = fixture(&[(
-            "adr",
-            "{{id}}|{{title}}|{{status}}|{{date}}|{{path}}|{{uid}}\r\n",
-        )]);
-        let read = |name: &str| fs::read_to_string(dir.path().join("adr").join(name)).unwrap();
-        assert_eq!(new(dir.path(), &["adr", "0002-taken"]).unwrap(), 0);
-        assert_eq!(new(dir.path(), &["adr", "My_New-thing"]).unwrap(), 0);
+        template("adr", "{{zz}} {{nope}} {{zz}}");
         assert_eq!(
-            new(dir.path(), &["adr", "--desc=q", "-z", "--", "-y"]).unwrap(),
-            0
+            new(&["adr", "x"]).unwrap_err().to_string(),
+            "Error: template 'adr' uses undeclared placeholder(s) {{nope}}, {{zz}}; declare them in [templates.placeholders]"
         );
-        assert_eq!(
-            read("0001-My_New-thing.md"),
-            "0001|My new thing|accepted|2026-01-02|/adr/0001-My_New-thing.md|1000\n"
-        );
-        assert_eq!(
-            read("0002-taken.md"),
-            "0002|Taken|accepted|2026-01-02|/adr/0002-taken.md|1000\n"
-        );
-        assert_eq!(
-            read("0003--y.md"),
-            "0003|Y|accepted|2026-01-02|/adr/0003--y.md|1000\n"
-        );
-        // A token inside the description gets its declared default, not this run's value.
-        fs::write(
-            dir.path().join("t/drift-check"),
-            "{{date}} {{description}} {{on}}",
-        )
-        .unwrap();
-        let out = dir.path().join("d");
-        let args = [
-            "drift-check",
-            "x",
-            "-d",
-            "{{date}}",
-            "-o",
-            out.to_str().unwrap(),
-        ];
-        assert_eq!(new(dir.path(), &args).unwrap(), 0);
-        assert_eq!(fs::read_to_string(&out).unwrap(), "2026-01-02 mock True");
-        // An existing file is refused unless --out names it.
-        assert_eq!(new(dir.path(), &["adr", "0002-taken"]).unwrap(), 1);
-        let out = dir.path().join("x/../adr/0002-taken.md");
-        assert_eq!(
-            new(dir.path(), &["-o", out.to_str().unwrap(), "adr", "5-b"]).unwrap(),
-            0
-        );
-        assert!(read("0002-taken.md").starts_with("5|B|"));
-    }
-
-    #[test]
-    fn the_next_number_is_the_first_the_listing_leaves_free() {
-        for (listing, width, want) in [
-            (&[][..], 4, 1),
-            (&["0001-a.md", "0002-b.md", "0003-c.md"], 4, 4),
-            (&["0001-a.md", "0003-c.md"], 4, 2),
-            (&["README.md", "0001-a.md"], 4, 2),
-            (&["0001-a.md"], 2, 1),
+        for (args, code) in [
+            (&["adr"][..], 1),
+            (&["--help"], 0),
+            (&["placeholders", "x"], 1),
+            // Registered, but without a template file.
+            (&["python-tool", "x"], 1),
+            (&["adr", "x", "-d", "-foo"], 2),
+            (&["adr", "x", "-d", "-5e3"], 2),
+            (&["adr", "x", "--out"], 2),
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            for name in listing {
-                fs::write(dir.path().join(name), "").unwrap();
-            }
-            assert_eq!(next_ordinal(dir.path(), width), want, "{listing:?} {width}");
-            assert_eq!(next_ordinal(&dir.path().join("absent"), width), 1);
+            assert_eq!(new(args).unwrap(), code, "{args:?}");
+        }
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1, "only t is there");
+
+        for (name, text) in [
+            (
+                "adr",
+                "{{id}}|{{title}}|{{status}}|{{date}}|{{path}}|{{uid}}\r\n",
+            ),
+            ("drift-check", "{{date}} {{description}} {{on}}"),
+            ("python-tool", "#!/x\n"),
+            ("automation-step", "{{PascalName}}"),
+            ("rust-crate/Cargo.toml", "{{name}}"),
+            ("rust-crate/src/main.rs", "m"),
+        ] {
+            template(name, text);
+        }
+        let [plain, taken] =
+            ["d", "x/../adr/0002-taken.md"].map(|name| root.join(name).display().to_string());
+        // In order: an unnumbered adr takes the first number the rows above it left free.
+        for (args, file, want) in [
+            (
+                &["adr", "0002-taken"][..],
+                "adr/0002-taken.md",
+                "0002|Taken|accepted|2026-01-02|/adr/0002-taken.md|1000\n",
+            ),
+            (
+                &["adr", "My_New-thing"],
+                "adr/0001-My_New-thing.md",
+                "0001|My new thing|accepted|2026-01-02|/adr/0001-My_New-thing.md|1000\n",
+            ),
+            (
+                &["adr", "--desc=q", "-z", "--", "-y"],
+                "adr/0003--y.md",
+                "0003|Y|accepted|2026-01-02|/adr/0003--y.md|1000\n",
+            ),
+            // --out may replace a file.
+            (
+                &["-o", &taken, "adr", "5-b"],
+                "adr/0002-taken.md",
+                "5|B|accepted|2026-01-02|/adr/0002-taken.md|1000\n",
+            ),
+            // A token inside the description gets its declared default, not this run's value.
+            (
+                &["drift-check", "x", "-d", "{{date}}", "-o", &plain],
+                "d",
+                "2026-01-02 mock True",
+            ),
+            (&["python-tool", "w"], "bin/mios-w.py", "#!/x\n"),
+            (
+                &["automation-step", "a_bC-d"],
+                "automation/99-a_bC-d.sh",
+                "ABcD",
+            ),
+            (&["automation-step", "45-m"], "automation/45-m.sh", "45M"),
+            (&["rust-crate", "k"], "native/k/Cargo.toml", "k"),
+        ] {
+            assert_eq!(new(args).unwrap(), 0, "{args:?}");
+            let text = fs::read_to_string(root.join(file)).unwrap();
+            assert_eq!(text, want, "{args:?}");
+        }
+        assert!(root.join("native/k/src/main.rs").is_file());
+        let script = fs::metadata(root.join("bin/mios-w.py")).unwrap();
+        assert_eq!(script.permissions().mode() & 0o777, 0o755);
+        for args in [["adr", "0002-taken"], ["rust-crate", "k"]] {
+            assert_eq!(new(&args).unwrap(), 1, "{args:?} exists");
         }
     }
 
     #[test]
-    fn a_miosd_built_in_a_checkout_works_there_and_any_other_where_it_is_started() {
+    fn the_tree_and_the_next_number_are_found() {
         let dir = tempfile::tempdir().unwrap();
+        for (label, listing, width, want) in [
+            ("empty", &[][..], 4, 1),
+            ("no gap", &["0001-a.md", "0002-b.md", "0003-c.md"], 4, 4),
+            ("a gap", &["0001-a.md", "0003-c.md"], 4, 2),
+            ("no number", &["README.md", "0001-a.md"], 4, 2),
+            ("another width", &["0001-a.md"], 2, 1),
+        ] {
+            let numbered = dir.path().join(label);
+            fs::create_dir(&numbered).unwrap();
+            for name in listing {
+                fs::write(numbered.join(name), "").unwrap();
+            }
+            assert_eq!(next_ordinal(&numbered, width), want, "{label}");
+        }
+        assert_eq!(next_ordinal(&dir.path().join("absent"), 4), 1);
+
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         for tree in [&a, &b] {
             fs::create_dir_all(tree.join(TEMPLATES)).unwrap();
@@ -577,65 +606,6 @@ emit = "directory"
                 want,
                 "{here:?} {programs:?} {named}"
             );
-        }
-    }
-
-    #[test]
-    fn names_follow_the_type_and_a_script_is_executable() {
-        let dir = fixture(&[
-            ("python-tool", "#!/x\n"),
-            ("automation-step", "{{PascalName}}"),
-        ]);
-        for args in [
-            ["python-tool", "w"],
-            ["automation-step", "a_bC-d"],
-            ["automation-step", "45-m"],
-        ] {
-            assert_eq!(new(dir.path(), &args).unwrap(), 0);
-        }
-        let mode = fs::metadata(dir.path().join("bin/mios-w.py"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o755);
-        let step = fs::read_to_string(dir.path().join("automation/99-a_bC-d.sh")).unwrap();
-        assert_eq!(step, "ABcD");
-        assert!(dir.path().join("automation/45-m.sh").is_file());
-    }
-
-    #[test]
-    fn a_crate_is_copied_whole_and_never_over_another() {
-        let dir = fixture(&[
-            ("rust-crate/Cargo.toml", "{{name}}"),
-            ("rust-crate/src/main.rs", "m"),
-        ]);
-        assert_eq!(new(dir.path(), &["rust-crate", "k"]).unwrap(), 0);
-        assert_eq!(
-            fs::read_to_string(dir.path().join("native/k/Cargo.toml")).unwrap(),
-            "k"
-        );
-        assert!(dir.path().join("native/k/src/main.rs").is_file());
-        assert_eq!(new(dir.path(), &["rust-crate", "k"]).unwrap(), 1);
-    }
-
-    #[test]
-    fn refusals_write_nothing() {
-        let dir = fixture(&[("adr", "{{zz}} {{nope}} {{zz}}")]);
-        assert_eq!(
-            new(dir.path(), &["adr", "x"]).unwrap_err().to_string(),
-            "Error: template 'adr' uses undeclared placeholder(s) {{nope}}, {{zz}}; declare them in [templates.placeholders]"
-        );
-        assert!(!dir.path().join("adr").exists());
-        for (args, code) in [
-            (&["adr"][..], 1),
-            (&["--help"], 0),
-            (&["placeholders", "x"], 1),
-            (&["python-tool", "x"], 1),
-            (&["adr", "x", "-d", "-foo"], 2),
-            (&["adr", "x", "-d", "-5e3"], 2),
-            (&["adr", "x", "--out"], 2),
-        ] {
-            assert_eq!(new(dir.path(), args).unwrap(), code, "{args:?}");
         }
     }
 }

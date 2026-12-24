@@ -169,7 +169,11 @@ impl<'a> Optimizer<'a> {
         transport: &'a str,
     ) -> Outcome<Self> {
         let env = |name: &str| env(name).filter(|value| !value.is_empty());
-        let ports = at(ssot, "ports").and_then(toml::Value::as_table);
+        let ports = at(ssot, "ports");
+        if ports.is_some_and(|table| !table.is_table()) {
+            return Err("SSOT [ports] must be a table".into());
+        }
+        let ports = ports.and_then(toml::Value::as_table);
         let malformed = ports
             .into_iter()
             .flatten()
@@ -479,50 +483,120 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    fn args(line: &str) -> Vec<String> {
-        line.split_whitespace().map(String::from).collect()
-    }
 
     const SSOT: &str = "[ports]\nstack_id = 0\npgvector = 32109\n[ports.categories]\n[pgvector]\nhost = '127.0.0.7'\ndb = 'd'\nuser = 'u'\n[database.pgvector_maintenance]\nvacuum_parallel_workers = 3";
 
-    fn ssot() -> toml::Value {
-        toml::from_str(SSOT).unwrap()
-    }
-
-    /// Runs against a stub client that logs its settings, SQL and any argument, then does what `body` says.
-    fn with_stub(line: &str, body: &str) -> (Outcome<(String, bool)>, String) {
-        let asked = parse(&args(line)).unwrap();
-        stubbed(&asked, body, |tool| {
-            tool.optimize(&asked.tables, asked.json)
-        })
-    }
-
-    fn stubbed<T>(asked: &Options, body: &str, work: impl FnOnce(&Optimizer) -> T) -> (T, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let (stub, log) = (dir.path().join("query"), dir.path().join("log"));
-        let script = format!(
-            "#!/bin/sh\nsql=$(cat)\necho \"$MIOS_PGVECTOR_USER@$MIOS_PGVECTOR_HOST:$MIOS_PG_PORT:$MIOS_PORTS_PGVECTOR/$MIOS_PGVECTOR_DB $MIOS_PG_QUERY_TIMEOUT_S $sql$*\" >> {}\n{body}\n",
-            log.display()
-        );
-        // Written by a child: a parallel test's fork cannot then hold it open and make exec fail as busy.
-        let write = ["sh", "-c", "cat > \"$0\"", stub.to_str().unwrap()];
-        run(&write, Some(script.as_bytes()), None).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let tool = Optimizer::new(asked, &ssot(), |_| None, stub.to_str().unwrap()).unwrap();
-        let done = work(&tool);
-        (done, std::fs::read_to_string(log).unwrap_or_default())
+    fn asked(line: &str) -> Result<Options, String> {
+        let args: Vec<_> = line.split_whitespace().map(String::from).collect();
+        parse(&args)
     }
 
     #[test]
-    fn mock_text_matches_python() {
-        let asked = parse(&args("--mock --db x --tables a b --parallel -5")).unwrap();
-        let tool = Optimizer::new(&asked, &ssot(), |_| None, "/nonexistent").unwrap();
-        assert_eq!(tool.parallel, 1);
-        let (text, clean) = tool.optimize(&asked.tables, false).unwrap();
+    fn arguments_and_settings_are_resolved_or_refused() {
+        for (line, why) in [
+            (
+                "--parallel x",
+                "argument --parallel: invalid int value: 'x'",
+            ),
+            ("--db --mock", "argument --db: expected one argument"),
+            ("--db -inf", "argument --db: expected one argument"),
+            ("foo", "unrecognized arguments: foo"),
+        ] {
+            assert_eq!(asked(line).err().as_deref(), Some(why), "{line}");
+        }
+        let listener = "SSOT [ports].pgvector must resolve to a host listener";
+        let identity = "SSOT PostgreSQL identity/host/port is missing or invalid";
+        let quoted = "SSOT [ports].other is not valid: \"86\"";
+        let missing = "SSOT [ports].stack_id is missing";
+        let negative = "SSOT [ports].stack_id is not valid: -1";
+        let named =
+            "SSOT [database.pgvector_maintenance].vacuum_parallel_workers must be an integer";
+        let scalar = "SSOT [ports] must be a table";
+        // An empty variable counts as unset.
+        let unset = "MIOS_PG_PORT=";
+        let all = "MIOS_PGVECTOR_DB=env-db MIOS_PGVECTOR_HOST=127.0.0.8 MIOS_PGVECTOR_USER=env-user MIOS_PORTS_PGVECTOR=32110 MIOS_PG_PORT=5432";
+        let explicit = "--db explicit-db --host 127.0.0.9 --user explicit-user --port 32111";
+        // The SSOT with `from` made `to`, and the login and parallel workers or the refusal it leads to.
+        for (line, vars, from, to, expected) in [
+            ("", "MIOS_PG_PORT=5", "", "", Ok("u@127.0.0.7:5/d 3")),
+            ("--parallel -5", unset, "", "", Ok("u@127.0.0.7:32109/d 1")),
+            (
+                "",
+                unset,
+                "workers = 3",
+                "workers = ''",
+                Ok("u@127.0.0.7:32109/d 4"),
+            ),
+            ("", all, "", "", Ok("env-user@127.0.0.8:32110/env-db 3")),
+            (
+                explicit,
+                all,
+                "",
+                "",
+                Ok("explicit-user@127.0.0.9:32111/explicit-db 3"),
+            ),
+            ("", "MIOS_PG_PORT=zz", "", "", Err(listener)),
+            ("", unset, SSOT, "", Err(listener)),
+            ("", "MIOS_PG_PORT=5", SSOT, "", Err(identity)),
+            ("--port 99999", unset, "", "", Err(identity)),
+            (
+                "--port 5",
+                unset,
+                SSOT,
+                "[ports]\nother = '86'",
+                Err(quoted),
+            ),
+            ("--port 5", unset, SSOT, "ports = 5", Err(scalar)),
+            ("", unset, "stack_id = 0", "", Err(missing)),
+            ("", unset, "stack_id = 0", "stack_id = -1", Err(negative)),
+            ("", unset, "workers = 3", "workers = 'x'", Err(named)),
+        ] {
+            let ssot = toml::from_str(&SSOT.replace(from, to)).unwrap();
+            let env = |name: &str| {
+                let mut vars = vars.split(' ').filter_map(|var| var.split_once('='));
+                vars.find(|var| var.0 == name).map(|var| var.1.to_owned())
+            };
+            let done = Optimizer::new(&asked(line).unwrap(), &ssot, env, "")
+                .map(|t| format!("{}@{}:{}/{} {}", t.user, t.host, t.port, t.db, t.parallel))
+                .map_err(|why| why.to_string());
+            let expected = expected.map(String::from).map_err(String::from);
+            assert_eq!(done, expected, "{line:?} {vars:?} {from:?} -> {to:?}");
+        }
+    }
+
+    #[test]
+    fn runs_report_every_statement_and_stop_at_a_failed_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let (stub, log, body) = (path("query"), path("query.log"), path("query.body"));
+        // The client logs its settings, SQL and any argument, then does what the case's body says. Written by
+        // a child: a parallel test's fork cannot then hold it open and make exec fail as busy.
+        let script = r#"#!/bin/sh
+sql=$(cat)
+echo "$MIOS_PGVECTOR_USER@$MIOS_PGVECTOR_HOST:$MIOS_PG_PORT:$MIOS_PORTS_PGVECTOR/$MIOS_PGVECTOR_DB $MIOS_PG_QUERY_TIMEOUT_S $sql$*" >> "$0.log"
+. "$0.body"
+"#;
+        let write = ["sh", "-c", "cat > \"$0\" && chmod 755 \"$0\"", &stub];
+        assert_eq!(run(&write, Some(script.as_bytes()), None).unwrap().code, 0);
+        let ssot = toml::from_str(SSOT).unwrap();
+        let client = |does: &str| {
+            let _ = std::fs::remove_file(&log);
+            std::fs::write(&body, does).unwrap();
+        };
+        let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+        let optimize = |line: &str, does: &str| {
+            client(does);
+            let asked = asked(line).unwrap();
+            let done = Optimizer::new(&asked, &ssot, |_| None, &stub)
+                .unwrap()
+                .optimize(&asked.tables, asked.json);
+            (done, logged())
+        };
+
+        let (done, log) = optimize("--mock --db x --tables a b --parallel -5", "exit 9");
+        let (text, clean) = done.unwrap();
+        assert!(clean && log.is_empty());
         let times = regex::Regex::new(r"\d+\.\d+ms").unwrap();
-        assert!(clean);
         assert_eq!(
             times.replace_all(&text, "Tms"),
             "[mios-pgvector-optimize] Starting optimization for DB 'x' on 127.0.0.7:32109
@@ -538,11 +612,8 @@ mod tests {
 [mios-pgvector-optimize] Total execution time: Tms (Status: completed)
 "
         );
-    }
 
-    #[test]
-    fn a_failed_statement_is_reported_and_the_rest_still_run() {
-        let (done, log) = with_stub(
+        let (done, log) = optimize(
             "--json --tables bad good",
             r#"case "$sql" in
 *pg_stat*) printf 'public\tgood\t10\t5\t33.33\npublic\todd\t-1\t\tNaN\n';;
@@ -550,45 +621,32 @@ mod tests {
 *bad*) echo secret >&2; exit 1;; esac"#,
         );
         let (text, clean) = done.unwrap();
-        let report = Json::parse(&text).unwrap();
         assert!(!clean && !text.contains("secret"));
+        let report = Json::parse(&text).unwrap();
+        let shown = |key: &str| report.get(key).unwrap().compact(false, false);
+        assert_eq!(shown("status"), r#""completed_with_errors""#);
         assert_eq!(
-            report.get("status").unwrap().as_str(),
-            Some("completed_with_errors")
-        );
-        assert_eq!(
-            report
-                .get("dead_tuple_stats")
-                .unwrap()
-                .compact(false, false),
+            shown("dead_tuple_stats"),
             r#"[{"schemaname":"public","table_name":"good","live_tuples":10,"dead_tuples":5,"dead_tuple_pct":33.33},{"schemaname":"public","table_name":"odd","live_tuples":0,"dead_tuples":0,"dead_tuple_pct":0.0}]"#
         );
-        let details = report.get("vacuum_details").unwrap().compact(false, false);
-        assert!(details
+        assert!(shown("vacuum_details")
             .contains(r#""status":"error","error":"PostgreSQL transport failed (exit 1)"},{"table":"good","command":"VACUUM (ANALYZE, PARALLEL 3) good;""#));
         assert!(log.contains("u@127.0.0.7:32109:32109/d 60 "));
         assert!(log.ends_with("u@127.0.0.7:32109:32109/d 600 REINDEX INDEX CONCURRENTLY i1;\n"));
-    }
 
-    #[test]
-    fn a_dry_run_only_reads_and_a_failed_read_is_fatal() {
-        let (done, log) = with_stub("--dry-run --tables a", "");
+        let (done, log) = optimize("--dry-run --tables a", "");
         assert!(done.unwrap().0.contains("Table 'a': dry_run"));
         assert_eq!(log.matches("SELECT schemaname").count(), 1);
         assert!(!log.contains("VACUUM"));
-        let (done, log) = with_stub("--tables a", "exit 7");
-        assert_eq!(
-            done.unwrap_err().to_string(),
-            "PostgreSQL transport failed (exit 7)"
-        );
-        assert!(!log.contains("VACUUM"));
-    }
 
-    /// MiOS ships no psql: every statement goes to the shared client, as its input, with the login of mios.toml.
-    #[test]
-    fn every_statement_goes_through_the_shared_client() {
+        let (done, log) = optimize("--tables a", "exit 7");
+        let why = done.unwrap_err().to_string();
+        assert_eq!(why, "PostgreSQL transport failed (exit 7)");
+        assert!(!log.contains("VACUUM"));
+
+        // The whole log: each statement reaches the shared client once, as its input and never as an argument.
         let rows = r#"case "$sql" in *pg_index*) printf 'i1\ta\thnsw\n';; esac"#;
-        let (done, log) = with_stub("--tables a", rows);
+        let (done, log) = optimize("--tables a", rows);
         assert!(done.unwrap().1);
         let login = "u@127.0.0.7:32109:32109/d";
         assert_eq!(
@@ -597,93 +655,19 @@ mod tests {
                 "{login} 60 {DEAD_TUPLES}{login} 600 VACUUM (ANALYZE, PARALLEL 3) a;\n{login} 60 {VECTOR_INDEXES}{login} 600 REINDEX INDEX CONCURRENTLY i1;\n"
             )
         );
-    }
 
-    #[test]
-    fn a_refusal_or_a_silent_client_is_an_error_and_asked_once() {
-        for (body, why) in [
+        for (does, why) in [
             (
                 "echo unsupported authentication fixture-secret >&2; exit 1",
                 "PostgreSQL transport failed (exit 1)",
             ),
             ("exec sleep 30", "PostgreSQL transport timed out after 1s"),
         ] {
-            let asked = Options::default();
-            let (done, log) = stubbed(&asked, body, |tool| tool.send("SELECT 1", 1));
-            assert_eq!(done.unwrap_err().to_string(), why);
-            assert_eq!(log, "u@127.0.0.7:32109:32109/d 1 SELECT 1\n");
-        }
-    }
-
-    #[test]
-    fn arguments_win_over_the_environment_and_that_over_mios_toml() {
-        let env = |name: &str| {
-            let set = match name {
-                "MIOS_PGVECTOR_DB" => "env-db",
-                "MIOS_PGVECTOR_HOST" => "127.0.0.8",
-                "MIOS_PGVECTOR_USER" => "env-user",
-                "MIOS_PORTS_PGVECTOR" => "32110",
-                "MIOS_PG_PORT" => "5432",
-                _ => return None,
-            };
-            Some(set.to_owned())
-        };
-        let found = |line: &str| {
-            let tool = Optimizer::new(&parse(&args(line)).unwrap(), &ssot(), env, "").unwrap();
-            format!("{}@{}:{}/{}", tool.user, tool.host, tool.port, tool.db)
-        };
-        assert_eq!(found(""), "env-user@127.0.0.8:32110/env-db");
-        assert_eq!(
-            found("--db explicit-db --host 127.0.0.9 --user explicit-user --port 32111"),
-            "explicit-user@127.0.0.9:32111/explicit-db"
-        );
-    }
-
-    #[test]
-    fn invalid_settings_are_refused() {
-        let refusal = |line: &str, ssot: &toml::Value, port: &str| {
-            let env = |name: &str| (name == "MIOS_PG_PORT").then(|| port.to_owned());
-            Optimizer::new(&parse(&args(line)).unwrap(), ssot, env, "")
-                .err()
-                .map(|e| e.to_string())
-        };
-        let (good, listener) = (
-            ssot(),
-            "SSOT [ports].pgvector must resolve to a host listener",
-        );
-        let identity = "SSOT PostgreSQL identity/host/port is missing or invalid";
-        assert_eq!(refusal("", &good, "5"), None);
-        assert_eq!(refusal("", &good, "zz").as_deref(), Some(listener));
-        assert_eq!(
-            refusal("--port 99999", &good, "").as_deref(),
-            Some(identity)
-        );
-        let empty = toml::from_str("").unwrap();
-        assert_eq!(refusal("", &empty, "").as_deref(), Some(listener));
-        assert_eq!(refusal("", &empty, "5").as_deref(), Some(identity));
-        let quoted = toml::from_str("[ports]\nother = '86'").unwrap();
-        assert!(refusal("--port 5", &quoted, "").is_some_and(|e| e.contains("[ports].other")));
-        for (from, to, why) in [
-            ("stack_id = 0", "", "stack_id is missing"),
-            ("stack_id = 0", "stack_id = -1", "stack_id is not valid"),
-            ("workers = 3", "workers = 'x'", "must be an integer"),
-        ] {
-            let bad = toml::from_str(&SSOT.replace(from, to)).unwrap();
-            assert!(refusal("", &bad, "").unwrap().contains(why));
-        }
-        let text = toml::from_str(&SSOT.replace("workers = 3", "workers = ''")).unwrap();
-        let tool = Optimizer::new(&Options::default(), &text, |_| None, "").unwrap();
-        assert_eq!(tool.parallel, 4);
-        for (line, why) in [
-            (
-                "--parallel x",
-                "argument --parallel: invalid int value: 'x'",
-            ),
-            ("--db --mock", "argument --db: expected one argument"),
-            ("--db -inf", "argument --db: expected one argument"),
-            ("foo", "unrecognized arguments: foo"),
-        ] {
-            assert_eq!(parse(&args(line)).err().as_deref(), Some(why));
+            client(does);
+            let tool = Optimizer::new(&Options::default(), &ssot, |_| None, &stub).unwrap();
+            let refused = tool.send("SELECT 1", 1).unwrap_err().to_string();
+            assert_eq!(refused, why, "{does}");
+            assert_eq!(logged(), format!("{login} 1 SELECT 1\n"), "{does}");
         }
     }
 }

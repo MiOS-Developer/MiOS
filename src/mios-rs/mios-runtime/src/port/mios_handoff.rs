@@ -508,65 +508,52 @@ fn generate(args: &[String], root: &Path) -> Outcome<i32> {
 mod tests {
     use super::*;
 
-    fn words(args: &[&str]) -> Vec<String> {
-        args.iter().map(|arg| arg.to_string()).collect()
+    /// The arguments in `line`, separated by `|`.
+    fn words(line: &str) -> Vec<String> {
+        let args = line.split('|').filter(|arg| !arg.is_empty());
+        args.map(str::to_owned).collect()
     }
 
     #[test]
-    fn options_follow_argparse() {
-        let given = parse(&words(&[
-            "--to",
-            "-5",
-            "--con=c 1",
-            "--goal",
-            "-a b",
-            "--time",
-            "2",
-        ]))
-        .unwrap();
-        for (name, value) in [
+    fn a_handoff_reads_its_options_the_history_and_the_reply() {
+        let given = [
             ("--to", "-5"),
             ("--context-id", "c 1"),
             ("--goal", "-a b"),
             ("--timeout", "2"),
+        ];
+        let given = HashMap::from(given.map(|(name, value)| (name, value.to_owned())));
+        let line = "--to|-5|--con=c 1|--goal|-a b|--time|2";
+        assert_eq!(parse(&words(line)), Ok(given));
+        let help = HashMap::from([("--help", String::new())]);
+        assert_eq!(parse(&words("zz|-h")), Ok(help));
+        let no_value = "argument --to: expected one argument";
+        let not_seconds = "argument --timeout: invalid float value: 'x'";
+        let two_names = "ambiguous option: --t could match --to, --timeout";
+        for (line, why) in [
+            ("--t|p", two_names),
+            ("--to", no_value),
+            ("--to|-x", no_value),
+            ("--to|--goal=a b", no_value),
+            ("--timeout|x", not_seconds),
+            ("zz", "unrecognized arguments: zz"),
+            ("--", "unrecognized arguments: --"),
+            ("zz|--to|p|-y|--|-h", "unrecognized arguments: zz -y -- -h"),
         ] {
-            assert_eq!(given[name], value);
+            assert_eq!(parse(&words(line)), Err(why.to_owned()), "{line}");
         }
-        for bad in [
-            &["--t", "p"][..],
-            &["--to"],
-            &["--to", "-x"],
-            &["--to", "--goal=a b"],
-            &["--timeout", "x"],
-            &["zz"],
-            &["--"],
-        ] {
-            assert!(parse(&words(bad)).is_err(), "{bad:?}");
-        }
-        let all = parse(&words(&["zz", "--to", "p", "-y", "--", "-h"]));
-        assert_eq!(all, Err("unrecognized arguments: zz -y -- -h".into()));
-        assert!(parse(&words(&["zz", "-h"])).unwrap().contains_key("--help"));
-    }
 
-    #[test]
-    fn history_lines_match_python() {
-        let context = Json::parse(
-            r#"{"messages":[],"notes":[{"role":"user","parts":[{"kind":"text","text":" hi é "},{"kind":"data"},
-                {"kind":"text","text":"x"}]},"junk",{"source":"b","note":"n"},{"parts":[],"content":"  "},{"text":5}]}"#,
-        )
-        .unwrap();
-        assert_eq!(history(&context), "  [user] hi é  x\n  [b] n\n  [?] 5");
-        let long = Json::Str("é".repeat(400));
-        let many = dict([("messages", Json::List(vec![dict([("text", long)]); 20]))]);
+        let notes = r#"{"messages":[],"notes":[{"role":"user","parts":[{"kind":"text","text":" hi é "},{"kind":"data"},
+            {"kind":"text","text":"x"}]},"junk",{"source":"b","note":"n"},{"parts":[],"content":"  "},{"text":5}]}"#;
+        let lines = "  [user] hi é  x\n  [b] n\n  [?] 5";
+        for (context, want) in [(notes, lines), (r#"{"messages":{"a":1}}"#, "")] {
+            assert_eq!(history(&Json::parse(context).unwrap()), want, "{context}");
+        }
+        let long = dict([("text", text("é".repeat(400)))]);
+        let many = dict([("messages", Json::List(vec![long; 20]))]);
         assert_eq!(history(&many).chars().count(), 12 * 306 + 11);
-        assert_eq!(
-            history(&Json::parse(r#"{"messages":{"a":1}}"#).unwrap()),
-            ""
-        );
-    }
 
-    #[test]
-    fn a_failed_call_is_an_error_object() {
+        // A failed call is an error object.
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}/x", server.server_addr());
         let peer = std::thread::spawn(move || {
@@ -577,18 +564,18 @@ mod tests {
                 request.respond(reply).unwrap();
             }
         });
-        let refused = call(&url, Some(&dict([])), 5.0);
-        assert_eq!(
-            refused,
-            dict([("error", text("http 502")), ("body", text("é".repeat(400)))])
-        );
-        assert!(first(&call(&url, None, 5.0), &["error"]).is_some());
+        let reply = call(&url, Some(&dict([])), 5.0);
+        let body = text("é".repeat(400));
+        assert_eq!(reply, dict([("error", text("http 502")), ("body", body)]));
+        for (label, limit) in [("not JSON", 5.0), ("negative limit", -1.0)] {
+            let reply = call(&url, None, limit);
+            assert!(first(&reply, &["error"]).is_some(), "{label}");
+        }
         peer.join().unwrap();
-        assert!(first(&call(&url, None, -1.0), &["error"]).is_some());
     }
 
     #[test]
-    fn the_config_follows_the_settings_and_is_written_once() {
+    fn the_headscale_config_follows_the_settings_and_is_written_once() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let put = |name: &str, body: &str| {
@@ -596,18 +583,18 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, body).unwrap();
         };
-        let boot = |args: &[&str]| firstboot(&words(args), root);
+        let boot = |line: &str| firstboot(&words(line), root);
         put(
             "usr/share/mios/mios.toml",
             "[headscale]\nenabled = false\ndb_path = \"/db\"\n[ports]\nheadscale = 9123\n[metal.mesh]\nheadscale_domain = \"t.test\"\n",
         );
         put("etc/mios/mios.d/10-broken.toml", "not toml =");
         let config = root.join("etc/headscale/config.yaml");
-        assert_eq!((boot(&["--enabled-check"]), boot(&[])), (1, 0));
+        assert_eq!((boot("--enabled-check"), boot("")), (1, 0));
         assert!(!config.parent().unwrap().exists());
 
         put("etc/mios/mios.toml", "[headscale]\nenabled = true\ndb_path = \"\"\n[colors]\nbg = \"red\"\n[ports]\nother = 70000\n");
-        assert_eq!((boot(&["--enabled-check"]), boot(&[])), (0, 0));
+        assert_eq!((boot("--enabled-check"), boot("")), (0, 0));
         let yaml = fs::read_to_string(&config).unwrap();
         for line in [
             "server_url: http://control.t.test:9123\nlisten_addr: 0.0.0.0:9123\n",
@@ -616,21 +603,73 @@ mod tests {
         ] {
             assert!(yaml.contains(line), "{yaml}");
         }
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&config), 0o640);
-        assert_eq!(mode(config.parent().unwrap()), 0o750);
+        for (path, want) in [(&*config, 0o640), (config.parent().unwrap(), 0o750)] {
+            let mode = fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, want, "{}", path.display());
+        }
 
         fs::write(&config, "kept").unwrap();
-        assert_eq!(boot(&[]), 0);
-        assert_eq!(fs::read_to_string(&config).unwrap(), "kept");
-        assert_eq!(boot(&["--force"]), 0);
-        assert_eq!(fs::read_to_string(&config).unwrap(), yaml);
+        let kept = || fs::read_to_string(&config).unwrap();
+        assert_eq!((boot(""), kept()), (0, "kept".to_owned()));
+        assert_eq!((boot("--force"), kept()), (0, yaml.clone()));
+        let bad_port = "[headscale]\nenabled = true\n[ports]\nheadscale = \"x\"\n";
+        put("etc/mios/mios.toml", bad_port);
+        assert_eq!((boot("--force"), kept()), (1, yaml));
+    }
 
-        put(
-            "etc/mios/mios.toml",
-            "[headscale]\nenabled = true\n[ports]\nheadscale = \"x\"\n",
+    #[test]
+    fn the_addresses_come_from_the_shipped_settings_unless_set() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
         );
-        assert_eq!(boot(&["--force"]), 1);
-        assert_eq!(fs::read_to_string(&config).unwrap(), yaml);
+        let shipped: toml::Table = fs::read_to_string(path).unwrap().parse().unwrap();
+        let shipped = toml::Value::Table(shipped);
+        let addresses = |changes: &str| {
+            let mut settings = shipped.clone();
+            let changes = toml::Value::Table(changes.parse().unwrap());
+            merge::deep_merge(&mut settings, changes);
+            let yaml = render(&settings).unwrap();
+            ["server_url: ", "listen_addr: "].map(|key| {
+                let value = yaml.lines().find_map(|line| line.strip_prefix(key));
+                value.unwrap().to_owned()
+            })
+        };
+        let port = at(&shipped, "ports.headscale").unwrap();
+        let domain = at(&shipped, "metal.mesh.headscale_domain").unwrap();
+        let domain = domain.as_str().unwrap();
+        let derived = [
+            format!("http://control.{domain}:{port}"),
+            format!("0.0.0.0:{port}"),
+        ];
+        assert_eq!(addresses(""), derived);
+        assert_eq!(
+            addresses(
+                "ports.headscale = 9123\nmetal.mesh.headscale_domain = \"tail.example.test\""
+            ),
+            ["http://control.tail.example.test:9123", "0.0.0.0:9123"]
+        );
+        assert_eq!(
+            addresses("[headscale]\nserver_url = \"https://hs.example.test\"\nlisten_addr = \"127.0.0.1:1\""),
+            ["https://hs.example.test", "127.0.0.1:1"]
+        );
+    }
+
+    #[test]
+    fn from_test_task_3583_headscale_server_url_listen() {
+        // The shipped table leaves the two addresses out, and no other key repeats their parts.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../usr/share/mios/mios.toml"
+        );
+        let shipped: toml::Value = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let port = at(&shipped, "ports.headscale").unwrap().to_string();
+        let domain = at(&shipped, "metal.mesh.headscale_domain").unwrap();
+        let table = at(&shipped, "headscale").unwrap().as_table().unwrap();
+        for (key, value) in table {
+            let value = value.to_string();
+            assert!(!["server_url", "listen_addr"].contains(&key.as_str()));
+            assert!(!value.contains(&port) && !value.contains(domain.as_str().unwrap()));
+        }
     }
 }

@@ -675,24 +675,24 @@ mod tests {
         Ok(process_file(&path, threshold, false)?.0)
     }
 
-    fn heard(report: &Json) -> Vec<(Json, f64)> {
+    /// Each detection's frame and confidence.
+    fn heard(report: &Json) -> Vec<(i64, f64)> {
         let Some(Json::List(rows)) = report.get("detections") else {
             panic!("no detections list");
         };
-        rows.iter()
-            .map(
-                |row| match (row.get("frame_index"), row.get("confidence")) {
-                    (Some(frame), Some(Json::Float(score))) => (frame.clone(), *score),
-                    _ => panic!("bad detection"),
-                },
-            )
-            .collect()
+        let detection = |row: &Json| match [row.get("frame_index"), row.get("confidence")] {
+            [Some(Json::Int(frame)), Some(Json::Float(score))] => (*frame, *score),
+            _ => panic!("bad detection"),
+        };
+        rows.iter().map(detection).collect()
     }
 
     #[test]
-    fn the_phrase_scores_as_it_did_in_python() {
+    fn the_phrase_is_found_in_audio_files() {
         let raw = signal(true);
-        let result = report(&raw, THRESHOLD).unwrap();
+        let phrase = report(&raw, THRESHOLD).unwrap();
+        let found = heard(&phrase);
+        // The scores of the Python version for the same samples.
         let expected = [
             (37, 0.821310662489014),
             (38, 0.8443287581732902),
@@ -701,46 +701,34 @@ mod tests {
             (41, 0.8926821000265308),
             (42, 0.8796276070462226),
         ];
-        let found = heard(&result);
         assert_eq!(found.len(), expected.len());
         for ((frame, score), (python_frame, python_score)) in found.iter().zip(expected) {
-            assert_eq!(*frame, Json::Int(python_frame));
-            assert!((score - python_score).abs() < 1e-12, "{score}");
+            assert_eq!(*frame, python_frame);
+            assert!((score - python_score).abs() < 1e-12, "{frame}: {score}");
         }
-        let status = result.get("pipeline_status").unwrap();
-        assert_eq!(status.get("state"), Some(&Json::Str("triggered".into())));
-        assert_eq!(status.get("denoise_db"), Some(&Json::Float(2.69)));
-        assert_eq!(status.get("vad_probability"), Some(&Json::Float(0.05)));
-        assert!(heard(&report(&raw, 0.95).unwrap()).is_empty());
-        assert_eq!(
-            heard(&report(&wave(1, 16, &raw), THRESHOLD).unwrap()),
-            found
-        );
         let stereo: Vec<u8> = raw.chunks(2).flat_map(|s| [s, s].concat()).collect();
-        assert_eq!(
-            heard(&report(&wave(2, 16, &stereo), THRESHOLD).unwrap()),
-            found
-        );
-    }
+        let scan = |bytes: &[u8], threshold| report(bytes, threshold).unwrap();
+        let voice = scan(&signal(false), THRESHOLD);
+        for (label, result, expected) in [
+            ("mono", &scan(&wave(1, 16, &raw), THRESHOLD), &found[..]),
+            ("stereo", &scan(&wave(2, 16, &stereo), THRESHOLD), &found),
+            ("higher threshold", &scan(&raw, 0.95), &[]),
+            ("voice without the phrase", &voice, &[]),
+        ] {
+            assert_eq!(heard(result), expected, "{label}");
+        }
+        let status = |result: &Json, key| {
+            let status = result.get("pipeline_status").unwrap();
+            status.get(key).unwrap().dumps(false, true)
+        };
+        let shown = ["state", "denoise_db", "vad_probability"].map(|key| status(&phrase, key));
+        assert_eq!(shown, [r#""triggered""#, "2.69", "0.05"]);
+        let shown = ["vad_active", "denoise_db"].map(|key| status(&voice, key));
+        assert_eq!(shown, ["true", "12.49"]);
+        let missing = process_file("/no/a.wav", THRESHOLD, false).unwrap_err();
+        assert_eq!(missing.to_string(), "Audio file not found: /no/a.wav");
 
-    #[test]
-    fn a_voice_without_the_phrase_is_speech_but_no_detection() {
-        let result = report(&signal(false), THRESHOLD).unwrap();
-        assert!(heard(&result).is_empty());
-        let status = result.get("pipeline_status").unwrap();
-        assert_eq!(status.get("vad_active"), Some(&Json::Bool(true)));
-        assert_eq!(status.get("denoise_db"), Some(&Json::Float(12.49)));
-    }
-
-    #[test]
-    fn damaged_files_are_refused_and_other_formats_read_raw() {
         let whole = wave(1, 16, &[7; 2000]);
-        assert_eq!(wave_data(&whole), Ok(Some((1, &[7; 2000][..]))));
-        assert!(wave_data(&whole[..900]).is_err());
-        assert!(wave_data(b"RIFF").is_err());
-        assert_eq!(wave_data(&whole[..36]), Ok(None));
-        assert_eq!(wave_data(&wave(1, 24, &[7; 2000])), Ok(None));
-        assert_eq!(wave_data(&[7; 2000]), Ok(None));
         let extensible = |guid: &[u8]| {
             let mut bytes = b"RIFF\x40\0\0\0WAVEfmt \x28\0\0\0\xfe\xff\x01\0".to_vec();
             bytes.extend(b"\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0\x16\0\x10\0\x04\0\0\0");
@@ -749,9 +737,19 @@ mod tests {
             bytes
         };
         let pcm = extensible(b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71");
-        assert_eq!(wave_data(&pcm), Ok(Some((1, &b"abcd"[..]))));
-        assert_eq!(wave_data(&extensible(&[3; 16])), Ok(None));
-        assert!(process_file("/nonexistent/a.wav", THRESHOLD, false).is_err());
+        let short = Err("audio file ends too early");
+        for (label, bytes, expected) in [
+            ("whole", &whole[..], Ok(Some((1, &[7; 2000][..])))),
+            ("cut in the data", &whole[..900], short),
+            ("cut in the header", &b"RIFF"[..], short),
+            ("no data chunk", &whole[..36], Ok(None)),
+            ("24-bit", &wave(1, 24, &[7; 2000])[..], Ok(None)),
+            ("no header", &[7; 2000][..], Ok(None)),
+            ("extensible PCM", &pcm[..], Ok(Some((1, &b"abcd"[..])))),
+            ("extensible other", &extensible(&[3; 16])[..], Ok(None)),
+        ] {
+            assert_eq!(wave_data(bytes), expected, "{label}");
+        }
     }
 
     #[test]
@@ -781,7 +779,7 @@ mod tests {
             ("--model -1.2.3", "argument --model: expected one argument"),
             ("--aud missing a b", "unrecognized arguments: a b"),
         ] {
-            assert_eq!(parse(line).unwrap_err(), error);
+            assert_eq!(parse(line).unwrap_err(), error, "{line}");
         }
     }
 }

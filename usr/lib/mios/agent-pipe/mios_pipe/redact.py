@@ -1,6 +1,8 @@
 # AI-hint: Redaction utilities for secrets and PII.
+import json
 import logging
 import re
+from typing import Any
 
 API_KEY_PATTERNS = [
     re.compile(r"\b(sk-[a-zA-Z0-9_-]{32,})\b"),
@@ -53,6 +55,25 @@ def redact(text: str) -> tuple[str, bool]:
         redacted = True
 
     return text, redacted
+
+
+def redact_value(value: Any) -> Any:
+    """Redact every string inside a JSON-shaped value. Strings holding a JSON object or
+    array are redacted inside and written back, so the result still parses."""
+    if isinstance(value, dict):
+        return {k: redact_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)([redact_value(v) for v in value])
+    if not isinstance(value, str):
+        return value
+    if value.lstrip()[:1] in ("{", "["):
+        try:
+            data = json.loads(value)
+        except ValueError:
+            return redact(value)[0]
+        clean = redact_value(data)
+        return value if clean == data else json.dumps(clean, default=str)
+    return redact(value)[0]
 
 
 class RedactingLogFilter(logging.Filter):

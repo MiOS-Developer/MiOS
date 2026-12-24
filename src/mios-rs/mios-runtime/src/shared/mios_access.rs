@@ -322,28 +322,10 @@ mod tests {
     // What json.dumps gave for the signed copy's people above the owner.
     const IMAGE: &str = r#"[{"display": "Ann\u00e1 \u0928\u093f \u00b2 <x>:O'N-1._\n", "groups": " video ,docker,-bad,", "is_admin": true, "meta": {"services": ["open-webui", "portal"], "tailscale": "anna@example.com"}, "name": "anna", "os_targets": "linux", "uid": 2001}, {"meta": {"services": "x", "tailscale": "a@b\", \"*"}, "name": "eve", "uid": 2003}, {"name": "a:b", "uid": 2004}]"#;
 
-    /// The rows a stand-in for the PostgreSQL client gives: it prints `answer` and exits with `code`.
-    fn database(answer: &[u8], code: i32) -> Option<Vec<Json>> {
-        let folder = tempfile::tempdir().unwrap();
-        fs::write(folder.path().join("answer"), answer).unwrap();
-        let (source, program) = (folder.path().join("source"), folder.path().join("query"));
-        let script = format!("#!/bin/sh\ncat \"${{0%/*}}/answer\"\nexit {code}\n");
-        fs::write(&source, script).unwrap();
-        // Another process writes the program: a file this one holds open for writing, even through a
-        // test forking next to it, cannot be executed.
-        let (source, program) = (source.to_str().unwrap(), program.to_str().unwrap());
-        run(&["install", "-m", "755", source, program], None, None).unwrap();
-        ask(program)
-    }
-
-    fn set(names: &[&str]) -> BTreeSet<String> {
-        names.iter().map(|name| name.to_string()).collect()
-    }
-
     #[test]
     fn rows_become_harmless_people() {
-        let rows = rows_of(ROWS.as_bytes()).unwrap();
-        let found = people(&rows);
+        let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let found = people(&rows_of(ROWS.as_bytes()).unwrap());
         let names: Vec<_> = found.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["user", "mios-cli-1", "anna", "bob", "eve"]);
         assert_eq!(
@@ -370,81 +352,86 @@ mod tests {
     }
 
     #[test]
-    fn the_database_has_to_answer_and_know_the_owner() {
-        let rows = database(ROWS.as_bytes(), 0).unwrap();
-        let names: Vec<_> = rows.iter().map(|row| text(row, "name")).collect();
-        assert_eq!(names, ["user", "anna", "bob", "eve", "a:b"]);
-        assert_eq!(database(ROWS.as_bytes(), 1), None);
-        for answer in [
-            &b"[]"[..],
-            b"nope",
-            b"\xff",
-            br#"[{"uid":2001,"password_hash":"x"}]"#,
+    fn the_database_feeds_a_signed_copy_and_the_image_list() {
+        let scratch = tempfile::tempdir().unwrap();
+        let at = |name: &str| scratch.path().join(name);
+        // Stands in for the PostgreSQL client. Another process writes it: a file this one holds open
+        // for writing, even through a test forking next to it, cannot be executed.
+        let program = path(scratch.path(), "query");
+        let script = b"#!/bin/sh\ncd \"${0%/*}\" && cat answer && exit \"$(cat code)\"\n";
+        let install = ["sh", "-c", "cat >\"$0\" && chmod 755 \"$0\"", &program];
+        assert_eq!(run(&install, Some(script), None).unwrap().code, 0);
+        let database = |answer: &[u8], code: &str| {
+            fs::write(at("answer"), answer).unwrap();
+            fs::write(at("code"), code).unwrap();
+            ask(&program)
+        };
+        for (label, answer, code) in [
+            ("a failed query", ROWS.as_bytes(), "1"),
+            ("no rows", b"[]", "0"),
+            ("no JSON", b"nope", "0"),
+            ("no UTF-8", b"\xff", "0"),
+            ("no owner", br#"[{"uid":2001,"password_hash":"x"}]"#, "0"),
         ] {
-            assert_eq!(database(answer, 0), None);
+            assert_eq!(database(answer, code), None, "{label}");
         }
         assert_eq!(ask("/nonexistent"), None);
-    }
+        let rows = database(ROWS.as_bytes(), "0").unwrap();
+        let names: Vec<_> = rows.iter().map(|row| text(row, "name")).collect();
+        assert_eq!(names, ["user", "anna", "bob", "eve", "a:b"]);
 
-    #[test]
-    fn a_signed_copy_holds_no_password_and_no_change() {
-        let folder = tempfile::tempdir().unwrap();
-        let folder = &folder.path().join("access");
+        let folder = &at("access");
+        let image = |config: &str| image_list_of(load_from(folder), || Ok(toml::from_str(config)?));
         assert_eq!(load_from(folder), None);
-        let rows = database(ROWS.as_bytes(), 0).unwrap();
+        assert_eq!(image("bad = = ").unwrap(), "", "nobody to carry");
         save_to(folder, &rows).unwrap();
-        let mode = |name| {
-            fs::metadata(folder.join(name))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777
-        };
+        let info = |name: &str| fs::metadata(folder.join(name)).unwrap();
         assert_eq!(
-            ["key", "people.json", "people.json.sig", "signers"].map(mode),
+            ["key", "people.json", "people.json.sig", "signers"]
+                .map(|name| info(name).permissions().mode() & 0o777),
             [0o600, 0o644, 0o644, 0o644]
         );
-        let kept = fs::read_to_string(folder.join("people.json")).unwrap();
+        let list = folder.join("people.json");
+        let kept = fs::read_to_string(&list).unwrap();
         assert!(kept.starts_with(
             "[\n {\n  \"enabled\": true,\n  \"groups\": \"\",\n  \"meta\": [\n   \"x\"\n  ],"
         ));
         assert!(kept.ends_with(" {\n  \"name\": \"a:b\",\n  \"uid\": 2004\n }\n]\n"));
         assert!(!kept.contains("$6$") && !kept.contains("password_hash"));
 
-        let written = fs::metadata(folder.join("people.json")).unwrap().modified();
-        save_to(folder, &rows).unwrap();
-        let again = fs::metadata(folder.join("people.json")).unwrap().modified();
-        assert_eq!(written.unwrap(), again.unwrap());
+        for (config, carried) in [
+            ("[accounts]\napply = []", ""),
+            ("[accounts]\napply = [\"logins\", \"userdb\"]", ""),
+            ("[accounts]", ""),
+            ("[accounts]\napply = [\"image\"]", IMAGE),
+        ] {
+            assert_eq!(image(config).unwrap(), carried, "{config}");
+        }
+        for config in ["[x]\na = 1", "bad = = "] {
+            assert!(image(config).is_err(), "{config}");
+        }
 
-        fs::write(folder.join("people.json"), kept.replace("anna", "mona")).unwrap();
-        assert_eq!(load_from(folder), None);
+        let written = info("people.json").modified().unwrap();
+        save_to(folder, &rows).unwrap();
+        let again = info("people.json").modified().unwrap();
+        assert_eq!(written, again, "the same rows were written again");
+
+        fs::write(&list, kept.replace("anna", "mona")).unwrap();
+        assert_eq!(load_from(folder), None, "a changed copy was trusted");
         save_to(folder, &rows).unwrap();
         assert_eq!(load_from(folder).map(|rows| rows.len()), Some(5));
 
-        fs::write(folder.join("people.json"), "[]").unwrap();
+        fs::write(&list, "[]").unwrap();
         fs::write(folder.join("key"), "junk").unwrap();
         let refused = save_to(folder, &rows).unwrap_err().to_string();
-        assert!(refused.starts_with("ssh-keygen: exit status 255: "));
+        assert!(
+            refused.starts_with("ssh-keygen: exit status 255: "),
+            "{refused}"
+        );
         assert_eq!(
-            fs::read_to_string(folder.join("people.json")).unwrap(),
+            fs::read_to_string(&list).unwrap(),
             "[]",
             "a list that could not be signed was written"
         );
-    }
-
-    #[test]
-    fn an_image_carries_people_only_when_the_owner_says_so() {
-        let folder = tempfile::tempdir().unwrap();
-        let with =
-            |text: &str| image_list_of(load_from(folder.path()), || Ok(toml::from_str(text)?));
-        assert_eq!(with("bad = = ").unwrap(), "", "nobody to carry");
-        save_to(folder.path(), &database(ROWS.as_bytes(), 0).unwrap()).unwrap();
-        assert_eq!(with("[accounts]\napply = []").unwrap(), "");
-        let others = "[accounts]\napply = [\"logins\", \"userdb\"]";
-        assert_eq!(with(others).unwrap(), "");
-        assert_eq!(with("[accounts]").unwrap(), "");
-        assert_eq!(with("[accounts]\napply = [\"image\"]").unwrap(), IMAGE);
-        assert!(with("[x]\na = 1").is_err());
-        assert!(with("bad = = ").is_err());
     }
 }

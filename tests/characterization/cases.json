@@ -1,5 +1,6 @@
 {
   "cases": [
-    {"id": "computer-use-openai-tools", "argv": ["usr/libexec/mios/mios-computer-use", "--openai-tools"]}
+    {"id": "computer-use-openai-tools", "argv": ["usr/libexec/mios/mios-computer-use", "--openai-tools"]},
+    {"id": "daemon-endpoint", "argv": ["tests/characterization/probe_daemon.py"]}
   ]
 }

@@ -506,73 +506,14 @@ mod tests {
     }
 
     #[test]
-    fn projections_match_the_captured_bytes() {
-        let merged = toml::Table::new().into();
-        let palette = mios_resolver::palette::resolve(&merged);
-        let digest = |text: String| format!("{:x}", Sha256::digest(text));
-        assert_eq!(
-            digest(windows_reg(&palette, &merged, true).unwrap()),
-            "8ab759a9a79ff66381bc76d26769d9b27131dab30df83d61526d960af89d16a8"
-        );
-        assert_eq!(
-            digest(gtk3_css(&palette)),
-            "7181ff02ba5bd08636dc14ff3e7cef726abe8a2a259f4dd4642c58406ab2bd53"
-        );
-        assert_eq!(
-            digest(gtk4_css(&palette)),
-            "0b46770e88add7f6adbb4342d5e6eae746dc84182e5a7921ad538b7aabc4aff9"
-        );
-    }
-
-    #[test]
-    fn colours_convert_or_are_refused() {
-        assert_eq!(bgr("#1A407F").unwrap(), Some(0x7f401a));
-        assert_eq!(bgr("#abc").unwrap(), None);
-        assert!(bgr("#zzzzzz").is_err());
-    }
-
-    #[test]
-    fn files_are_written_only_outside_a_dry_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("new/a.reg");
-        let name = path.to_str().unwrap();
-        let merged = toml::Table::new().into();
-        let result = sync(&options(&["--dry", "--out", name]).unwrap(), &merged).unwrap();
-        assert_eq!(
-            result.get("written_files"),
-            Some(&Json::List(vec![Json::Str(name.into())]))
-        );
-        assert!(!path.exists());
-        sync(&options(&["--out", name]).unwrap(), &merged).unwrap();
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .starts_with("Windows Registry Editor Version 5.00\r\n"));
-        let below_a_file = format!("{name}/x");
-        assert!(sync(&options(&["--out", &below_a_file]).unwrap(), &merged).is_err());
-    }
-
-    #[test]
-    fn a_blank_colour_keeps_the_rest_of_its_layer() {
-        let dir = tempfile::tempdir().unwrap();
-        let layers = [
-            r##"colors = { bg = "#010203", fg = "#040506" }"##,
-            "[broken",
-            r##"colors = { bg = "#0A0B0C", fg = "" }"##,
-        ];
-        let paths = layers.iter().enumerate().map(|(rank, text)| {
-            let path = dir.path().join(rank.to_string());
-            std::fs::write(&path, text).unwrap();
-            path
-        });
-        let palette = mios_resolver::palette::resolve(&layers_that_parse(paths.collect()));
-        assert_eq!(
-            (&*palette["bg"], &*palette["fg"], &*palette["accent"]),
-            ("#0A0B0C", "#040506", "#1A407F")
-        );
-    }
-
-    #[test]
-    fn bad_arguments_are_refused() {
+    fn colours_and_arguments_convert_or_are_refused() {
+        for (hex, expected) in [
+            ("#1A407F", Some(Some(0x7f401a))),
+            ("#abc", Some(None)),
+            ("#zzzzzz", None),
+        ] {
+            assert_eq!(bgr(hex).ok(), expected, "{hex}");
+        }
         for (args, error) in [
             (
                 &["--exp", "x"][..],
@@ -593,15 +534,63 @@ mod tests {
     }
 
     #[test]
-    fn prompt_keeps_nerd_glyphs_locally_and_falls_back_to_ascii_remotely() {
+    fn the_palette_is_projected_to_files_and_the_prompt() {
         let dir = tempfile::tempdir().unwrap();
+        let merged: toml::Value = toml::Table::new().into();
+        let palette = mios_resolver::palette::resolve(&merged);
+        let projections = [
+            windows_reg(&palette, &merged, true).unwrap(),
+            gtk3_css(&palette),
+            gtk4_css(&palette),
+        ];
+        assert_eq!(
+            projections.map(|text| format!("{:x}", Sha256::digest(text))),
+            [
+                "8ab759a9a79ff66381bc76d26769d9b27131dab30df83d61526d960af89d16a8",
+                "7181ff02ba5bd08636dc14ff3e7cef726abe8a2a259f4dd4642c58406ab2bd53",
+                "0b46770e88add7f6adbb4342d5e6eae746dc84182e5a7921ad538b7aabc4aff9"
+            ]
+        );
+
+        // Files are written only outside a dry run.
+        let path = dir.path().join("new/a.reg");
+        let name = path.to_str().unwrap();
+        let project = |args: &[&str]| sync(&options(args).unwrap(), &merged);
+        let planned = project(&["--dry", "--out", name]).unwrap();
+        let written = Json::List(vec![Json::Str(name.into())]);
+        assert_eq!(planned.get("written_files"), Some(&written));
+        assert!(!path.exists());
+        project(&["--out", name]).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("Windows Registry Editor Version 5.00\r\n"));
+        assert!(project(&["--out", &format!("{name}/x")]).is_err());
+
+        // A blank colour keeps the rest of its layer, and an unreadable layer is left out.
+        let layers = [
+            r##"colors = { bg = "#010203", fg = "#040506" }"##,
+            "[broken",
+            r##"colors = { bg = "#0A0B0C", fg = "" }"##,
+        ];
+        let paths = layers.iter().enumerate().map(|(rank, text)| {
+            let path = dir.path().join(rank.to_string());
+            std::fs::write(&path, text).unwrap();
+            path
+        });
+        let palette = mios_resolver::palette::resolve(&layers_that_parse(paths.collect()));
+        assert_eq!(
+            (&*palette["bg"], &*palette["fg"], &*palette["accent"]),
+            ("#0A0B0C", "#040506", "#1A407F")
+        );
+
+        // The prompt keeps its glyphs locally and falls back to ASCII remotely.
         let template = r#"{"blocks": [{"segments": [
             {"type": "text", "style": "powerline", "powerline_symbol": "\ue0b0", "template": "x"},
             {"type": "git", "style": "plain", "background": "@MIOS:bg@", "n": "@MIOS:fg.hex@", "template": "{{ .UpstreamIcon }}{{ .HEAD }} ✎"},
             {"type": "path", "style": "diamond", "template": "é"}, {"type": "os", "style": "diamond"},
             {"type": "status", "style": "plain", "template": "y"}]}]}"#;
         std::fs::write(dir.path().join("t.json"), template).unwrap();
-        let mut merged: toml::Value = toml::from_str(
+        let mut settings: toml::Value = toml::from_str(
             r##"
             [dotfiles.registry.oh-my-posh]
             template = "t.json"
@@ -614,18 +603,23 @@ mod tests {
             "##,
         )
         .unwrap();
-        let compact = |text: String| Json::parse(&text).unwrap().dumps(false, true);
-        assert_eq!(
-            compact(render_prompt(dir.path(), &merged, false).unwrap()),
-            r##"{"blocks": [{"segments": [{"type": "text", "style": "powerline", "powerline_symbol": "\ue0b0", "template": "x"}, {"type": "git", "style": "plain", "background": "#282262", "n": "E7DFD3", "template": "{{ .UpstreamIcon }}{{ .HEAD }} \u270e"}, {"type": "path", "style": "diamond", "template": "\u00e9"}, {"type": "os", "style": "diamond"}, {"type": "status", "style": "plain", "template": "y"}]}]}"##
-        );
-        assert_eq!(
-            compact(render_prompt(dir.path(), &merged, true).unwrap()),
-            r##"{"blocks": [{"segments": [{"type": "text", "style": "plain", "template": "+-"}, {"type": "git", "style": "plain", "background": "#282262", "n": "E7DFD3", "template": "{{ .HEAD }} ~|", "properties": {"fetch_upstream_icon": false, "branch_icon": "git ", "commit_icon": "@"}}, {"type": "path", "style": "diamond", "template": "\u00e9"}, {"type": "os", "style": "diamond"}, {"type": "status", "style": "plain", "template": "> "}]}]}"##
-        );
-        merged["theme"]["prompt"]["glyph_mode"] = "odd".into();
-        assert!(render_prompt(dir.path(), &merged, false).is_err());
+        for (remote, expected) in [
+            (
+                false,
+                r##"{"blocks": [{"segments": [{"type": "text", "style": "powerline", "powerline_symbol": "\ue0b0", "template": "x"}, {"type": "git", "style": "plain", "background": "#282262", "n": "E7DFD3", "template": "{{ .UpstreamIcon }}{{ .HEAD }} \u270e"}, {"type": "path", "style": "diamond", "template": "\u00e9"}, {"type": "os", "style": "diamond"}, {"type": "status", "style": "plain", "template": "y"}]}]}"##,
+            ),
+            (
+                true,
+                r##"{"blocks": [{"segments": [{"type": "text", "style": "plain", "template": "+-"}, {"type": "git", "style": "plain", "background": "#282262", "n": "E7DFD3", "template": "{{ .HEAD }} ~|", "properties": {"fetch_upstream_icon": false, "branch_icon": "git ", "commit_icon": "@"}}, {"type": "path", "style": "diamond", "template": "\u00e9"}, {"type": "os", "style": "diamond"}, {"type": "status", "style": "plain", "template": "> "}]}]}"##,
+            ),
+        ] {
+            let prompt = render_prompt(dir.path(), &settings, remote).unwrap();
+            let compact = Json::parse(&prompt).unwrap().dumps(false, true);
+            assert_eq!(compact, expected, "remote: {remote}");
+        }
+        settings["theme"]["prompt"]["glyph_mode"] = "odd".into();
+        assert!(render_prompt(dir.path(), &settings, false).is_err());
         std::fs::write(dir.path().join("t.json"), r#"["@MIOS:nope@"]"#).unwrap();
-        assert!(render_prompt(dir.path(), &merged, true).is_err());
+        assert!(render_prompt(dir.path(), &settings, true).is_err());
     }
 }

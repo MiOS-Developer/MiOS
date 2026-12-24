@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-# AI-hint: Tests for the vendor serve defaults (operator decision "Enable serve"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes), the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV's own ports through its tailnet-only portproxy, never `tailscale serve`.
+# AI-hint: Tests for the vendor serve defaults (operator decision "Enable serve"): [tailscale.serve] is on with the portal, Guacamole and ttyd routes (each still proving its login before it publishes) and one set of route defaults, the node-name RDP routes and svc:rdp stay off because the RDP servers listen on the tailnet themselves, svc:rdp-gnome is on, and a Windows host serves MiOS-DEV's own ports through its tailnet-only portproxy, never `tailscale serve`.
 # AI-related: usr/share/mios/mios.toml, mios.toml [tailscale.serve] [tailscale.services] [firewall.windows], usr/libexec/mios/mios-tailscale-sync, Get-MiOS.ps1, build-mios.ps1
 from __future__ import annotations
 
@@ -31,10 +31,19 @@ class TestServeDefaults(unittest.TestCase):
             self.assertIs(routes[on].get("require_auth"), True, on)  # each still proves its login before it publishes
         for off in ("rdp", "rdp_gnome", "agent_share", "pgvector", "ttyd_bash"):      # the Portal shows the terminal
             self.assertIs(routes[off]["enabled"], False, off)
+        self.assertIs(ts["serve"]["reclaim_root"], True)  # the portal takes the root from a hand-made handler
+        self.assertEqual(routes["portal"]["path"], "/")
         self.assertIs(ts["services"]["enabled"], True)
         self.assertIs(ts["services"]["rdp-gnome"]["enabled"], True)
         self.assertEqual(ts["services"]["rdp-gnome"]["routes"], ["rdp_gnome"])
         self.assertNotIn("rdp", ts["services"])  # the native server binds tailscale0 only
+
+    def test_route_defaults_are_declared_once(self):
+        serve = SSOT["tailscale"]["serve"]
+        self.assertEqual(serve["defaults"], {"proto": "https", "path": "/"})
+        for name in ("agent_share", "code_server", "forge_http", "portal", "ttyd_bash"):
+            self.assertNotIn("proto", serve["routes"][name], name)
+        self.assertEqual(serve["routes"]["forge_ssh"]["proto"], "tcp")
 
     def test_windows_hosts_serve_through_the_portproxy_never_tailscale_serve(self):
         fw = SSOT["firewall"]["windows"]

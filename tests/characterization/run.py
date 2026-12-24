@@ -33,7 +33,7 @@ def run_case(case, root=ROOT):
         cmd = command(case["argv"], root)
         p = subprocess.run(cmd, cwd=root, env=env,
                            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    if p.returncode == 127 and cmd[0] == "bash":
+    if p.returncode == 127 and "needs miosd" in p.stderr:
         raise NotBuilt(p.stderr.strip())
     norm = lambda s: s.replace(root, "[CWD]").replace(home, "[HOME]")
     return {"id": case["id"], "argv": case["argv"], "rc": p.returncode,

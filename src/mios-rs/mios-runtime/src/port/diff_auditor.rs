@@ -904,64 +904,15 @@ pub fn main(argv: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const PAM: &str = "etc/pam.d/system-auth";
+    const RC: &str = "etc/skel/.bashrc";
 
-    /// The Python suite's ledger in a scratch root, and the arguments that point at it.
-    fn sandbox(extra: &[&str]) -> (tempfile::TempDir, Args) {
-        let dir = tempfile::tempdir().unwrap();
-        let ledger = r#"{"entries": [
-            {"path": "etc/skel/.bashrc", "status": "M ", "size_bytes": 40, "risk": "safe", "last_observed": "t1"},
-            {"path": ".config/mios/theme.toml", "status": "??", "size_bytes": 9, "risk": "safe", "last_observed": "t1"},
-            {"path": "etc/pam.d/system-auth", "status": "M ", "size_bytes": 28, "risk": "high-risk", "last_observed": "t1"},
-            {"path": "srv/x.conf", "status": "??", "size_bytes": 4, "risk": "review", "last_observed": "t1"}]}"#;
-        fs::write(dir.path().join("ledger.json"), ledger).unwrap();
-        fs::create_dir_all(dir.path().join("etc/skel")).unwrap();
-        fs::write(
-            dir.path().join("etc/skel/.bashrc"),
-            "alias ll=\"ls -l\"\npassword = hunter2\npsk=correct horse\n",
-        )
-        .unwrap();
-        let args = args_in(&dir, extra);
-        (dir, args)
-    }
-
-    fn args_in(dir: &tempfile::TempDir, extra: &[&str]) -> Args {
-        let at = |name: &str| dir.path().join(name).display().to_string();
-        let mut argv = vec![
-            "--ledger".into(),
-            at("ledger.json"),
-            format!("--staged-out={}", at("run/staged.json")),
-            "--root".into(),
-            at(""),
-        ];
-        argv.extend(extra.iter().map(|a| a.to_string()));
-        Args::parse(&argv).unwrap()
-    }
-
-    fn play(args: &Args, answers: &str) -> (i32, String) {
-        let mut answers = answers.split_whitespace().map(str::to_owned);
-        let mut out = Vec::new();
-        let code = session(args, &mut |_| answers.next(), &mut out).unwrap();
-        (code, String::from_utf8(out).unwrap())
-    }
-
-    fn decide(args: &Args) -> Outcome<Staging> {
-        let entries = load_entries(args)?;
-        stage(
-            args,
-            &entries,
-            args.many("--approve"),
-            args.many("--reject"),
-            true,
-        )
+    fn parse(line: &str) -> Result<Args, String> {
+        let argv: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        Args::parse(&argv)
     }
 
     #[test]
     fn arguments_read_as_argparse_does() {
-        let parse = |line: &str| {
-            let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            Args::parse(&argv)
-        };
         let args = parse("--approve a b --dry --inp=x -iv").unwrap();
         assert_eq!(args.many("--approve"), ["a", "b"]);
         assert_eq!(args.one("--ledger", ""), "x");
@@ -984,55 +935,43 @@ mod tests {
             ("bake --nope", "unrecognized arguments: bake --nope"),
             ("--approve a -- b", "unrecognized arguments: -- b"),
         ] {
-            assert_eq!(parse(line).err().as_deref(), Some(error));
+            assert_eq!(parse(line).err().as_deref(), Some(error), "{line}");
         }
     }
 
     #[test]
-    fn unknown_paths_and_broken_ledgers_are_refused() {
-        let (dir, args) = sandbox(&["--approve", "etc/skel/.bashrc", "usr/bin/no", "--reject=/a"]);
-        let error = decide(&args).err().unwrap();
-        assert_eq!(
-            error.downcast_ref::<UnknownPaths>().unwrap().0,
-            ["a", "usr/bin/no"]
-        );
-        let entries = load_entries(&args).unwrap();
-        assert!(entry_patch("/", &entries, "../../etc/shadow").is_err());
-        fs::write(dir.path().join("ledger.json"), "{ not json").unwrap();
-        assert!(load_entries(&args).is_err());
-        assert!(!Path::new(args.staged_out()).exists());
-    }
-
-    #[test]
-    fn decisions_stand_until_the_diff_is_observed_again() {
-        let (dir, args) = sandbox(&[
-            "--approve",
-            "./.config/mios/theme.toml",
-            "--approve-safe",
-            "--reject",
-            "srv/x.conf",
-            "etc/skel/.bashrc",
-        ]);
-        assert_eq!(decide(&args).unwrap().counts, [1, 2, 1]);
-        let kept = args_in(&dir, &["--approve", "srv/x.conf", "--keep-prior"]);
-        assert_eq!(decide(&kept).unwrap().counts, [2, 1, 1]);
+    fn accrued_diffs_are_shown_redacted_and_staged_as_decided() {
+        let dir = tempfile::tempdir().unwrap();
         let ledger = dir.path().join("ledger.json");
-        let text = fs::read_to_string(&ledger).unwrap().replace("t1", "t2");
-        fs::write(&ledger, text).unwrap();
-        assert!(prior_decisions(&args, &load_entries(&args).unwrap()).is_empty());
-        assert!(reset(&args).unwrap());
-        assert!(!reset(&args).unwrap());
-    }
+        let entries = r#"{"entries": [
+            {"path": "etc/skel/.bashrc", "status": "M ", "size_bytes": 40, "risk": "safe", "last_observed": "t1"},
+            {"path": ".config/mios/theme.toml", "status": "??", "size_bytes": 9, "risk": "safe", "last_observed": "t1"},
+            {"path": "etc/pam.d/system-auth", "status": "M ", "size_bytes": 28, "risk": "high-risk", "last_observed": "t1"},
+            {"path": "srv/x.conf", "status": "??", "size_bytes": 4, "risk": "review", "last_observed": "t1"}]}"#;
+        fs::write(&ledger, entries).unwrap();
+        fs::create_dir_all(dir.path().join("etc/skel")).unwrap();
+        let root = dir.path().to_str().unwrap();
+        let with = |extra: &str| {
+            let paths = format!("--ledger {root}/ledger.json --staged-out={root}/run/staged.json");
+            parse(&format!("{paths} --root {root} {extra}")).unwrap()
+        };
+        let decide = |extra: &str| -> Outcome<Staging> {
+            let args = with(extra);
+            let (approve, reject) = (args.many("--approve"), args.many("--reject"));
+            stage(&args, &load_entries(&args)?, approve, reject, true)
+        };
+        let args = with("");
+        let staged = || Path::new(args.staged_out()).exists();
 
-    #[test]
-    fn patches_are_redacted_and_binaries_withheld() {
-        let (dir, args) = sandbox(&[]);
+        // Without a git tree the whole file is the change.
         let entries = load_entries(&args).unwrap();
-        let root = args.one("--root", "");
+        let patch = |text: &str| {
+            fs::write(dir.path().join(RC), text).unwrap();
+            entry_patch(root, &entries, RC).unwrap()
+        };
+        assert_eq!(patch("\0\x01").unwrap_err(), "binary file");
         assert_eq!(
-            entry_patch(root, &entries, "etc/skel/.bashrc")
-                .unwrap()
-                .unwrap(),
+            patch("alias ll=\"ls -l\"\npassword = hunter2\npsk=correct horse\n").unwrap(),
             [
                 "--- /dev/null",
                 "+++ b/etc/skel/.bashrc",
@@ -1041,59 +980,71 @@ mod tests {
                 "+psk=[REDACTED]"
             ]
         );
-        fs::write(dir.path().join("etc/skel/.bashrc"), b"\0\x01").unwrap();
-        let withheld = entry_patch(root, &entries, "etc/skel/.bashrc").unwrap();
-        assert_eq!(withheld.unwrap_err(), "binary file");
-        let key = "-----BEGIN RSA PRIVATE KEY-----\n+x\n+-----END RSA PRIVATE KEY-----";
+        for tail in ["init -q", "add etc", "-c commit.gpgsign=false commit -qm t"] {
+            let mut argv = vec!["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t"];
+            argv.extend(tail.split(' '));
+            assert_eq!(support::run(&argv, None, None).unwrap().code, 0, "{tail}");
+        }
+        // A line separator inside a secret does not expose its tail.
+        let text = patch("psk=abc\u{c}tail\npin=1\u{2028}tail\npassword\u{1f}=tail\n");
+        let text = text.unwrap().join("\n");
+        assert!(text.starts_with("diff --git ") && text.contains("+psk=[REDACTED]"));
+        assert!(!text.contains("tail"), "{text}");
         assert_eq!(
-            redact(&format!("+{}\n", key.replace("+-", "-"))).unwrap(),
+            redact("+-----BEGIN RSA PRIVATE KEY-----\n+x\n-----END RSA PRIVATE KEY-----\n")
+                .unwrap(),
             "+[REDACTED_PRIVATE_KEY]\n"
         );
-    }
+        assert!(entry_patch("/", &entries, "../../etc/shadow").is_err());
 
-    #[test]
-    fn a_line_separator_inside_a_secret_does_not_expose_its_tail() {
-        let (dir, args) = sandbox(&[]);
-        let root = args.one("--root", "");
-        let git = |tail: &[&str]| {
-            let mut argv = vec!["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t"];
-            argv.extend(tail);
-            assert_eq!(support::run(&argv, None, None).unwrap().code, 0);
+        let error = decide("--approve etc/skel/.bashrc usr/bin/no --reject=/a");
+        let error = error.err().unwrap();
+        let unknown = error.downcast_ref::<UnknownPaths>().unwrap();
+        assert_eq!(unknown.0, ["a", "usr/bin/no"]);
+        assert!(!staged());
+
+        let play = |answers: &str| {
+            let mut answers = answers.split(' ').map(str::to_owned);
+            let mut out = Vec::new();
+            let code = session(&args, &mut |_| answers.next(), &mut out).unwrap();
+            (code, String::from_utf8(out).unwrap())
         };
-        git(&["init", "-q"]);
-        git(&["add", "etc"]);
-        git(&["-c", "commit.gpgsign=false", "commit", "-qm", "t"]);
-        fs::write(
-            dir.path().join("etc/skel/.bashrc"),
-            "psk=abc\u{c}tail\npin=1\u{2028}tail\npassword\u{1f}=tail\n",
-        )
-        .unwrap();
-        let entries = load_entries(&args).unwrap();
-        let patch = entry_patch(root, &entries, "etc/skel/.bashrc")
-            .unwrap()
-            .unwrap()
-            .join("\n");
-        assert!(patch.starts_with("diff --git ") && patch.contains("+psk=[REDACTED]"));
-        assert!(!patch.contains("tail"), "{patch}");
-    }
-
-    #[test]
-    fn a_session_stages_only_after_confirmation() {
-        let (_dir, args) = sandbox(&[]);
         for left in ["a yes r q", "a yes r", "r r a a n"] {
-            assert_eq!(play(&args, left).0, 1);
-            assert!(!Path::new(args.staged_out()).exists());
+            assert_eq!(play(left).0, 1, "{left}");
+            assert!(!staged(), "{left}");
         }
         // "y" is not "yes" for the high-risk diff: asked again, then skipped.
-        let (code, text) = play(&args, "a y s r s a y");
+        let (code, text) = play("a y s r s a y");
         assert_eq!(code, 0);
-        assert!(text.contains(&format!(
-            "(1/4) [HIGH-RISK]  M   {PAM} (28 bytes)\n  not approved\n"
-        )));
-        assert!(text.contains("\n[diff-auditor] 1 approved, 1 rejected, 2 pending\n  + etc/skel/.bashrc\n  - srv/x.conf\n[diff-auditor] Manifest written to: "));
-        let (code, text) = play(&args, "s u s u y");
+        for part in [
+            "(1/4) [HIGH-RISK]  M   etc/pam.d/system-auth (28 bytes)\n  not approved\n",
+            "\n[diff-auditor] 1 approved, 1 rejected, 2 pending\n  + etc/skel/.bashrc\n  - srv/x.conf\n[diff-auditor] Manifest written to: ",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+        let (code, text) = play("s u s u y");
         assert_eq!(code, 0);
-        assert!(text.ends_with(&format!("{WITHDRAWN}\n")));
-        assert!(!Path::new(args.staged_out()).exists());
+        assert!(text.ends_with(&format!("{WITHDRAWN}\n")), "{text}");
+        assert!(!staged());
+
+        for (extra, counts) in [
+            (
+                "--approve ./.config/mios/theme.toml --approve-safe --reject srv/x.conf etc/skel/.bashrc",
+                [1, 2, 1],
+            ),
+            ("--approve srv/x.conf --keep-prior", [2, 1, 1]),
+        ] {
+            assert_eq!(decide(extra).unwrap().counts, counts, "{extra}");
+        }
+        // A diff observed again is pending again.
+        let text = fs::read_to_string(&ledger).unwrap().replace("t1", "t2");
+        fs::write(&ledger, text).unwrap();
+        assert!(prior_decisions(&args, &load_entries(&args).unwrap()).is_empty());
+        assert!(reset(&args).unwrap());
+        assert!(!reset(&args).unwrap());
+
+        fs::write(&ledger, "{ not json").unwrap();
+        assert!(load_entries(&args).is_err());
+        assert!(!staged());
     }
 }

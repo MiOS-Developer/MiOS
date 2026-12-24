@@ -708,13 +708,16 @@ fn main(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    const DIGEST: &str = "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c";
 
     fn words(line: &str) -> Vec<String> {
         line.split(' ').map(str::to_owned).collect()
     }
 
     #[test]
-    fn options_follow_argparse() {
+    fn options_follow_argparse_and_backends_follow_the_target() {
         let line = "--dry --remote=u@h:/x --ret -1 --source s --verify";
         let args = parse(&words(line)).unwrap().unwrap();
         assert!(args.dry_run && args.verify && !args.json);
@@ -745,12 +748,8 @@ mod tests {
                 "argument --chunk-size: must be at least 1",
             ),
         ] {
-            assert_eq!(parse(&words(line)).err().as_deref(), Some(error));
+            assert_eq!(parse(&words(line)).err().as_deref(), Some(error), "{line}");
         }
-    }
-
-    #[test]
-    fn backends_follow_the_target() {
         for (target, backend) in [
             ("s3:b/user@x", "rclone"),
             ("remote:store", "rclone"),
@@ -758,124 +757,144 @@ mod tests {
             ("rsync://h/x", "rsync"),
             ("/srv/x", "local"),
         ] {
-            assert_eq!(pick_backend(target), backend);
+            assert_eq!(pick_backend(target), backend, "{target}");
         }
     }
 
     #[test]
-    fn a_manifest_matches_the_python_text() {
+    fn snapshots_are_recorded_once_delivered_and_verified() {
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("src");
-        fs::create_dir_all(source.join("sub")).unwrap();
-        fs::write(source.join("z"), [0; 10000]).unwrap();
-        fs::write(source.join("sub/é"), "é\n").unwrap();
-        std::os::unix::fs::symlink("z", source.join("link")).unwrap();
-        let when = std::time::UNIX_EPOCH + std::time::Duration::new(1700000000, 123456789);
-        let file = File::options().write(true).open(source.join("z")).unwrap();
-        file.set_modified(when).unwrap();
-        let taken = snapshot(&dir.path().join("src/../src"), "S", 4096).unwrap();
+        let at = |name: &str| dir.path().join(name).display().to_string();
+        for name in ["tree/sub", "cut", "named/x.json", "src", "m", "d", "v"] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
+        let write_dated = |name: &str, data: &[u8], age: Duration| {
+            fs::write(at(name), data).unwrap();
+            let file = File::options().write(true).open(at(name)).unwrap();
+            file.set_modified(UNIX_EPOCH + age).unwrap();
+        };
+
+        // The manifest has the text Python writes.
+        write_dated("tree/z", &[0; 10000], Duration::new(1700000000, 123456789));
+        fs::write(at("tree/sub/é"), "é\n").unwrap();
+        std::os::unix::fs::symlink("z", at("tree/link")).unwrap();
+        let taken = snapshot(Path::new(&at("tree/../tree")), "S", 4096).unwrap();
         assert_eq!(
             (taken.files, taken.bytes, taken.chunks.len()),
             (2, 10003, 3)
         );
         let text = taken.manifest.dumps(false, true);
-        assert!(text.contains(&format!("\"source_dir\": \"{}\"", source.display())));
+        assert!(text.contains(&format!("\"source_dir\": \"{}\"", at("tree"))));
         assert!(text.contains(r#""total_chunks": 4, "files": {"z": {"size": 10000, "mtime": 1700000000.1234567, "chunks": [{"index": 0, "offset": 0, "length": 4096, "sha256": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7"}, {"index": 1,"#));
         assert!(text.ends_with(r#""285d27b52114b97387abdce62bf55e9e613a68e56e5c5727e4c056d76f211d6b": {"file": "z", "offset": 8192, "length": 1808}, "edd3a863872a04239eb29ad4bc12fc892b3d4ae57cc7e786a3697816f8e141c2": {"file": "sub/\u00e9", "offset": 0, "length": 3}}}"#));
 
         // A source that changed after hashing is refused before anything is staged under its digest.
-        fs::write(source.join("z"), [1; 10000]).unwrap();
+        fs::write(at("tree/z"), [1; 10000]).unwrap();
         let staging = dir.path().join("staging");
         let wanted: Vec<_> = taken.chunks.keys().take(1).collect();
         let error = stage(&taken, &wanted, ("m", "{}"), &staging, 3).unwrap_err();
         assert!(error.to_string().starts_with("Source chunk changed"));
         assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
-    }
 
-    #[test]
-    fn only_a_delivered_snapshot_is_recorded_as_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name).display().to_string();
-        for name in ["src", "m", "d"] {
-            fs::create_dir_all(at(name)).unwrap();
+        // A file is cut at every full chunk.
+        for (size, lengths) in [
+            (0, vec![]),
+            (2048, vec![1024; 2]),
+            (2049, vec![1024, 1024, 1]),
+        ] {
+            fs::write(at("cut/f"), vec![7; size]).unwrap();
+            let taken = snapshot(Path::new(&at("cut")), "S", 1024).unwrap();
+            let file = taken.manifest.get("files").unwrap().get("f").unwrap();
+            let Some(Json::List(rows)) = file.get("chunks") else {
+                panic!("no chunks: {size}")
+            };
+            let lengths: Vec<_> = lengths.into_iter().map(Json::Int).collect();
+            let seen: Vec<_> = rows.iter().map(|row| row.get("length").unwrap()).collect();
+            assert_eq!(seen, lengths.iter().collect::<Vec<_>>(), "{size}");
         }
+
+        // A staged file whose name is taken by a directory leaves nothing behind.
+        let named = at("named/x.json");
+        assert!(write_staged(Path::new(&named), b"complete bytes").is_err());
+        assert_eq!(fs::read_dir(at("named")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&named).unwrap().count(), 0);
+
         fs::write(at("src/a"), "new\n").unwrap();
-        let digest = "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c";
         let record = |name: &str, seconds: u64, target: &str| {
             let mark = target_id(&at(target));
-            let text = format!(r#"{{"chunk_index": {{"{digest}": {{}}}}, "synced_to": "{mark}"}}"#);
-            fs::write(at(name), text).unwrap();
-            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
-            let file = File::options().write(true).open(at(name)).unwrap();
-            file.set_modified(when).unwrap();
+            let text = format!(r#"{{"chunk_index": {{"{DIGEST}": {{}}}}, "synced_to": "{mark}"}}"#);
+            write_dated(name, text.as_bytes(), Duration::from_secs(seconds));
         };
-        // A record without the mark, as earlier versions left after a dry run, is not trusted.
-        let unmarked = format!(r#"{{"chunk_index": {{"{digest}": {{}}}}}}"#);
-        fs::write(at("m/manifest_z.json"), unmarked).unwrap();
         let known = |target: &str| baseline(Path::new(&at("m")), &at(target)).unwrap();
+        // A dry run or a failed sync may leave a record without the mark, so it is not trusted.
+        let unmarked = format!(r#"{{"chunk_index": {{"{DIGEST}": {{}}}}}}"#);
+        fs::write(at("m/manifest_z.json"), unmarked).unwrap();
         assert!(known("d").is_empty());
         record("m/manifest_a.json", 2, "d");
-        assert!(known("d").contains(digest) && known("other").is_empty());
+        assert!(known("d").contains(DIGEST) && known("other").is_empty());
 
         // Nothing is new, so these need no encoder: only the manifest is sent.
-        let line = |target: &str| {
-            let (source, records) = (at("src"), at("m"));
-            let target = at(target);
-            format!(
-                "--source {source} --manifest-dir {records} --dest {target} --retention-count 1"
-            )
+        // Each returns the exit status and how many records are left.
+        let run = |target: &str, flag: &str| {
+            let (source, records, target) = (at("src"), at("m"), at(target));
+            let line = format!(
+                "--source {source} --manifest-dir {records} --retention-count 1 --dest {target}{flag}"
+            );
+            let status = backup(&parse(&words(&line)).unwrap().unwrap()).unwrap();
+            (status, manifests(Path::new(&records)).unwrap().len())
         };
-        let mut args = parse(&words(&line("d"))).unwrap().unwrap();
-        let records = || manifests(Path::new(&at("m"))).unwrap().len();
-        args.dry_run = true;
-        assert_eq!((backup(&args).unwrap(), records()), (0, 2));
+        assert_eq!(run("d", " --dry-run"), (0, 2));
         // The chunk never reached this target, which verification reports.
-        (args.dry_run, args.verify) = (false, true);
-        assert_eq!((backup(&args).unwrap(), records()), (1, 2));
+        assert_eq!(run("d", " --verify"), (1, 2));
         record("m/manifest_b.json", 3, "src/a/blocked");
-        let blocked = parse(&words(&line("src/a/blocked"))).unwrap().unwrap();
-        assert_eq!((backup(&blocked).unwrap(), records()), (1, 3));
-
-        args.verify = false;
+        assert_eq!(run("src/a/blocked", ""), (1, 3));
         fs::remove_file(at("m/manifest_z.json")).unwrap();
-        assert_eq!((backup(&args).unwrap(), records()), (0, 1));
-        assert!(known("d").contains(digest));
+        assert_eq!(run("d", ""), (0, 1));
+        assert!(known("d").contains(DIGEST));
         let sent = manifests(Path::new(&at("d"))).unwrap();
         assert_eq!(sent[0].metadata().unwrap().mode() & 0o777, 0o600);
         assert!(!fs::read_to_string(&sent[0]).unwrap().contains("synced_to"));
-    }
 
-    #[test]
-    fn verification_refuses_bad_manifests_and_chunks() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().to_str().unwrap();
         let says = |text: &str| {
-            fs::write(dir.path().join("manifest_S.json"), text).unwrap();
-            verify(target, "S", "local").unwrap_err().to_string()
+            fs::write(at("v/manifest_S.json"), text).unwrap();
+            verify(&at("v"), "S", "local").unwrap_err().to_string()
         };
-        let digest = "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c";
         let good = format!(
-            r#"{{"snapshot_id": "S", "files": {{}}, "chunk_index": {{"{digest}": {{"length": 4}}}}}}"#
+            r#"{{"snapshot_id": "S", "files": {{}}, "chunk_index": {{"{DIGEST}": {{"length": 4}}}}}}"#
         );
-        assert_eq!(
-            says(&good.replace("\"S\"", "\"T\"")),
-            "Invalid snapshot manifest identity or structure"
-        );
-        assert_eq!(
-            says(&good.replace(": 4", ": 0")),
-            "Invalid snapshot chunk digest or length"
-        );
-        assert_eq!(says(&good), "Missing 1 chunk archives on target");
-        fs::write(dir.path().join(format!("{digest}.chunk.zst")), "new\n").unwrap();
+        for (from, to, error) in [
+            (
+                "\"S\"",
+                "\"T\"",
+                "Invalid snapshot manifest identity or structure",
+            ),
+            (
+                good.as_str(),
+                "{}",
+                "Invalid snapshot manifest identity or structure",
+            ),
+            (": 4", ": 0", "Invalid snapshot chunk digest or length"),
+            (
+                DIGEST,
+                "../outside",
+                "Invalid snapshot chunk digest or length",
+            ),
+            ("", "", "Missing 1 chunk archives on target"),
+        ] {
+            assert_eq!(says(&good.replace(from, to)), error, "{from} -> {to}");
+        }
+        fs::write(at(&format!("v/{DIGEST}.chunk.zst")), "new\n").unwrap();
         assert_eq!(
             says(&good),
-            format!("Chunk {digest} failed restore validation: Payload is not a Zstandard frame: invalid magic bytes")
+            format!("Chunk {DIGEST} failed restore validation: Payload is not a Zstandard frame: invalid magic bytes")
         );
-        assert_eq!(
-            verify("remote:store", "S", "rclone")
-                .unwrap_err()
-                .to_string(),
-            "Restore verification unavailable for non-local backend: rclone"
-        );
+        for backend in ["rclone", "rsync"] {
+            assert_eq!(
+                verify("remote:store", "S", backend)
+                    .unwrap_err()
+                    .to_string(),
+                format!("Restore verification unavailable for non-local backend: {backend}")
+            );
+        }
     }
 }
