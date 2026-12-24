@@ -60,13 +60,18 @@ To build a separate browser app for a TV, set `-PmiosTvBrowser=true`:
 ```
 
 This package is `io.mios.portal.tv`, has a Leanback launcher entry and does not
-register a HOME activity or keyboard service. The mobile build is unchanged.
+register a HOME activity. The existing MiOS Keyboard remains an optional
+system input method; the mobile build is unchanged.
 It uses the normal Portal browser, keeps system navigation, and exposes the
 focus state of its native controls for remote navigation. Use the ordinary
 release signing flow before device installation. A manifest and compile test
 alone do not prove full TV usability; verify D-pad navigation, input, Back,
 HTTPS Portal access, stock Home return and the TV's current firmware on-device.
-Do not select MiOS as the system Home or input method.
+Keep Google TV Home. To try the keyboard, enable MiOS Keyboard under
+Settings → System → Keyboard → Manage keyboards, then choose it using the
+Android input-method picker. The system default keyboard remains available.
+TV remote D-pad moves between visible MiOS keys; Center commits the selected
+key, and Back is left to Android. No automatic keyboard switch is performed.
 
 ## Alternative — Bubblewrap (TWA from the PWA, uses the manifest)
 `node`/`npm` are present in the MiOS VM. With a build host that has internet

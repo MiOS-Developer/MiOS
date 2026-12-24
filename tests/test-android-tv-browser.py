@@ -18,12 +18,18 @@ class TvBrowserContract(unittest.TestCase):
         services = list(manifest.iter("service"))
         self.assertTrue(any(x.get(ANDROID + "name") == ".MiOSKeyboardService" for x in services))
 
-    def test_tv_overlay_removes_home_and_ime_only_browser_launches(self):
+    def test_tv_overlay_removes_home_but_retains_optional_ime(self):
         tv = ET.parse(APP / "src/tv/AndroidManifest.xml").getroot()
         app = tv.find("application")
         self.assertEqual(app.find("activity").get(TOOLS + "node"), "remove")
         self.assertEqual(app.find("activity").get(ANDROID + "name"), ".HomeLauncherActivity")
-        self.assertEqual(app.find("service").get(TOOLS + "node"), "remove")
+        self.assertIsNone(app.find("service"))  # inherited IME is not removed
+        base = ET.parse(APP / "src/main/AndroidManifest.xml").getroot()
+        service = base.find("application/service")
+        self.assertEqual(service.get(ANDROID + "name"), ".MiOSKeyboardService")
+        self.assertEqual(service.get(ANDROID + "permission"), "android.permission.BIND_INPUT_METHOD")
+        ime = ET.parse(APP / "src/main/res/xml/mios_method.xml").getroot()
+        self.assertEqual(ime.get(ANDROID + "isDefault"), "false")
         alias = app.find("activity-alias")
         self.assertEqual(alias.get(TOOLS + "node"), "replace")
         self.assertEqual(alias.get(ANDROID + "targetActivity"), ".MainActivity")
@@ -43,6 +49,17 @@ class TvBrowserContract(unittest.TestCase):
         self.assertIn('applicationId(tvBrowser ? "io.mios.portal.tv" : "io.mios.portal")', gradle)
         self.assertIn('sourceSets.release.manifest.srcFile "src/tv/AndroidManifest.xml"', gradle)
         self.assertIn('sourceSets.debug.manifest.srcFile "src/tv/AndroidManifest.xml"', gradle)
+
+    def test_ime_remote_navigation_is_tv_only_and_does_not_claim_back(self):
+        folder = APP / "src/main/java/io/mios/portal"
+        service = (folder / "MiOSKeyboardService.java").read_text()
+        view = (folder / "MiOSKeyboardView.java").read_text()
+        self.assertIn("BuildConfig.MIOS_TV_BROWSER && isInputViewShown()", service)
+        self.assertIn("return super.onKeyDown(keyCode, event)", service)
+        self.assertIn("if (repeat == 0) fire(", view)
+        handler = view.split("static boolean isRemoteNavigationKey(int code)", 1)[1].split("boolean handleRemoteKeyDown", 1)[0]
+        self.assertNotIn("KEYCODE_BACK", handler)
+        self.assertIn("MiOSKeyboardNavigation.closest(center, centers)", view)
 
     def test_browser_handles_leanback_and_uses_tv_focus_only(self):
         java = (APP / "src/main/java/io/mios/portal/MainActivity.java").read_text()
