@@ -648,22 +648,33 @@ class TestWaylandCuaCliIntegration(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No unique operator desktop session is ready"):
                 CU._invocation_window_list(True, local_only=True)
 
-    def test_tools_start_from_another_directory(self):
-        """The Python CUA script finds ../../lib/mios through a symlink; the native ones start by name."""
-        libexec = ROOT / "usr" / "libexec" / "mios"
+    def test_symlinked_libexec_tools_start(self):
+        """All 4 CUA/PC-control tools start through symlinks outside their tree."""
         with tempfile.TemporaryDirectory(prefix="mios-symlink-cua-") as tmp:
-            link = Path(tmp) / "local" / "bin" / "mios-computer-use"
-            link.parent.mkdir(parents=True)
-            link.symlink_to(libexec / link.name)
-            native = ["bash", str(ROOT / "tools" / "lib" / "miosd.sh")]
+            for made, target in (
+                *((f"usr/bin/{name}", f"usr/libexec/mios/{name}") for name in (
+                    "mios-computer-use", "mios-pc-control", "mios-pc-vision", "mios-computer-use-server")),
+                ("tools/lib/miosd.sh", "tools/lib/miosd.sh"),
+                ("src/mios-rs/target", "src/mios-rs/target"),
+            ):
+                link = Path(tmp) / made
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(ROOT / target)
+            # The runner starts a compiled tool under the link it finds in its own tree, here the temporary one.
+            native = ["bash", f"{tmp}/tools/lib/miosd.sh"]
             env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
             for argv in (
-                [sys.executable, str(link), "--openai-tools"],
+                [sys.executable, f"{tmp}/usr/bin/mios-computer-use", "--openai-tools"],
                 [*native, "mios-pc-control", "--help"],
                 [*native, "mios-pc-vision", "--help"],
             ):
                 res = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=tmp)
                 self.assertEqual(res.returncode, 0, f"{argv} failed: {res.stderr}")
+            # The server reads its settings and refuses this port, so it never listens.
+            res = subprocess.run([*native, "mios-computer-use-server"], capture_output=True, text=True,
+                                 env=dict(env, MIOS_CU_SERVER_PORT="70000"), cwd=tmp, timeout=60)
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertRegex(res.stderr, r"^\[mios-computer-use-server\] .*server_port")
 
 
 if __name__ == "__main__":
