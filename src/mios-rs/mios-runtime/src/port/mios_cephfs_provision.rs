@@ -369,88 +369,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layers_override_but_empty_and_broken_ones_do_not() {
+    fn settings_accounts_commands_and_events() {
         let dir = tempfile::tempdir().unwrap();
-        let layers: Vec<_> = [
+        let layers = [
             "[storage.cephfs]\nenable = false\ntenant_id = \"a\"\nfs_name = \"one\"",
             "[storage.cephfs]\nenable = \"Yes\"\ntenant_id = \"\"\nfs_name = \"two\"",
             "[storage.cephfs]\nenable = false\nbroken",
-        ]
-        .iter()
-        .enumerate()
-        .map(|(index, text)| {
-            let path = dir.path().join(index.to_string());
-            fs::write(&path, text).unwrap();
-            path
-        })
-        .chain([dir.path().join("missing")])
-        .collect();
-        assert!(!enabled(&settings(&layers[..1])));
-        let cfg = settings(&layers);
-        assert!(enabled(&cfg));
-        assert_eq!(setting(&cfg, "tenant_id", "mios"), "a");
-        assert_eq!(setting(&cfg, "fs_name", "cephfs"), "two");
-        assert_eq!(setting(&cfg, "subvolume_mode", "0700"), "0700");
-    }
-
-    #[test]
-    fn unknown_users_and_out_of_range_ids() {
-        assert_eq!(account("0").unwrap(), ("root".into(), 0, 0));
-        assert_eq!(
-            account("3999999999").unwrap(),
-            ("user_3999999999".into(), 3999999999, 3999999999)
-        );
-        assert_eq!(
-            account("no-such-user").unwrap(),
-            ("no-such-user".into(), 1000, 1000)
-        );
-        for number in ["4294967296", "99999999999"] {
-            assert!(account(number).is_err(), "{number}");
+        ];
+        let mut paths = vec![];
+        for (index, text) in layers.iter().enumerate() {
+            paths.push(dir.path().join(index.to_string()));
+            fs::write(&paths[index], text).unwrap();
         }
-        for signed in ["+0", "-0", "-4294967296"] {
-            assert_eq!(account(signed).unwrap(), (signed.into(), 1000, 1000));
-        }
-    }
+        paths.push(dir.path().join("missing"));
+        let cfg = settings(&paths);
+        assert!(!enabled(&settings(&paths[..1])), "lowest layer is off");
+        assert!(enabled(&cfg), "a higher layer turns it on");
 
-    #[test]
-    fn paths_and_modes_must_be_text() {
-        let new = |cfg| Home::new("0", &cfg).map(|_| ());
-        assert!(new(toml::toml! { keyring_dir = "" }).is_err());
-        assert!(new(toml::toml! { fs_name = 3 }).is_err());
-        assert!(text_setting(
-            &toml::toml! { subvolume_mode = 0o777 },
-            "subvolume_mode",
-            ""
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn failed_commands_say_why() {
-        let text = |argv: &[&str]| check(argv).unwrap_err().to_string();
-        assert_eq!(
-            text(&["sh", "-c", "echo out; exit 3"]),
-            "Command 'sh -c echo out; exit 3' failed (rc=3): out"
-        );
-        assert_eq!(
-            text(&["no-such-command"]),
-            "Command not found: no-such-command"
-        );
-    }
-
-    #[test]
-    fn the_event_is_the_envelope_the_datastore_client_reads() {
+        let failure = |argv: &[&str]| check(argv).unwrap_err().to_string();
         let mut home = Home::new("0", &toml::toml! { tenant_id = "tén" }).unwrap();
-        assert_eq!(home.keyring, Path::new("/etc/ceph/keyring.d/client.0"));
+        let keyring = home.keyring.display().to_string();
         (home.user, home.uid, home.gid) = ("ubuntu".into(), 1000, 1000);
-        assert_eq!(
-            home.event("create", "provisioned"),
-            r#"{"sql": "INSERT INTO event (source, kind, severity, summary, payload) VALUES ($1, $2, $3, $4, $5::jsonb)", "params": ["cephfs", "storage_provision", "info", "CephFS subvolume and keyring provisioned for user ubuntu (UID=1000)", "{\"uid\": 1000, \"gid\": 1000, \"action\": \"create\", \"tenant_id\": \"t\\u00e9n\"}"]}"#
-        );
+        for (case, got, want) in [
+            (
+                "empty value does not override",
+                setting(&cfg, "tenant_id", "mios"),
+                "a",
+            ),
+            (
+                "higher layer wins",
+                setting(&cfg, "fs_name", "cephfs"),
+                "two",
+            ),
+            ("default", setting(&cfg, "subvolume_mode", "0700"), "0700"),
+            ("default keyring", keyring, "/etc/ceph/keyring.d/client.0"),
+            (
+                "command fails",
+                failure(&["sh", "-c", "echo out; exit 3"]),
+                "Command 'sh -c echo out; exit 3' failed (rc=3): out",
+            ),
+            (
+                "command is missing",
+                failure(&["no-such-command"]),
+                "Command not found: no-such-command",
+            ),
+            (
+                "event for the datastore client",
+                home.event("create", "provisioned"),
+                r#"{"sql": "INSERT INTO event (source, kind, severity, summary, payload) VALUES ($1, $2, $3, $4, $5::jsonb)", "params": ["cephfs", "storage_provision", "info", "CephFS subvolume and keyring provisioned for user ubuntu (UID=1000)", "{\"uid\": 1000, \"gid\": 1000, \"action\": \"create\", \"tenant_id\": \"t\\u00e9n\"}"]}"#,
+            ),
+        ] {
+            assert_eq!(got, want, "{case}");
+        }
+
+        for (who, name, uid, gid) in [
+            ("0", "root", 0, 0),
+            ("root", "root", 0, 0),
+            ("3999999999", "user_3999999999", 3999999999, 3999999999),
+            ("no-such-user", "no-such-user", 1000, 1000),
+            ("+0", "+0", 1000, 1000),
+            ("-0", "-0", 1000, 1000),
+            ("-4294967296", "-4294967296", 1000, 1000),
+            ("", "", 1000, 1000),
+            ("!@#$%^", "!@#$%^", 1000, 1000),
+        ] {
+            assert_eq!(account(who).unwrap(), (name.into(), uid, gid), "{who:?}");
+        }
+        // The host decides the name and group of these.
+        for (who, uid) in [("1000", 1000), ("  65534  ", 65534)] {
+            let found = account(who).unwrap();
+            assert_eq!(found.1, uid, "{who:?}");
+            assert!(!found.0.is_empty(), "{who:?} has a name");
+        }
+
+        let new = |cfg| Home::new("0", &cfg).is_err();
+        let mode = toml::toml! { subvolume_mode = 0o777 };
+        for (case, refused) in [
+            ("uid 4294967296", account("4294967296").is_err()),
+            ("uid 99999999999", account("99999999999").is_err()),
+            ("empty keyring_dir", new(toml::toml! { keyring_dir = "" })),
+            ("fs_name as a number", new(toml::toml! { fs_name = 3 })),
+            (
+                "mode as a number",
+                text_setting(&mode, "subvolume_mode", "").is_err(),
+            ),
+        ] {
+            assert!(refused, "{case} is refused");
+        }
     }
 
     #[test]
-    fn from_test_storage_ceph() {
+    fn logins_make_only_the_expected_ceph_calls() {
         // The test program runs itself as the tool, because the tool reads its settings and commands from the environment.
         if let Ok(args) = std::env::var("CEPHFS_TEST_ARGS") {
             let args: Vec<_> = args.split(' ').map(String::from).collect();
@@ -538,7 +547,7 @@ mod tests {
             let done = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "port::mios_cephfs_provision::tests::from_test_storage_ceph",
+                    "port::mios_cephfs_provision::tests::logins_make_only_the_expected_ceph_calls",
                     "--nocapture",
                 ])
                 .env("CEPHFS_TEST_ARGS", args)
@@ -564,21 +573,5 @@ mod tests {
         for part in ["pam_exec.so", NAME, "validate %u %g"] {
             assert!(pam.contains(part), "PAM file has {part}: {pam}");
         }
-    }
-
-    #[test]
-    fn from_test_sec() {
-        for (user, uid) in [
-            ("1000", 1000),
-            ("0", 0),
-            ("  65534  ", 65534),
-            ("root", 0),
-            ("", 1000),
-            ("!@#$%^", 1000),
-        ] {
-            assert_eq!(account(user).unwrap().1, uid, "{user:?}");
-        }
-        assert_eq!(account("root").unwrap().0, "root");
-        assert!(!account("1000").unwrap().0.is_empty());
     }
 }

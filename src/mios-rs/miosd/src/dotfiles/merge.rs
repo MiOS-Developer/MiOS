@@ -731,17 +731,15 @@ mod tests {
 
     use super::*;
     use crate::dotfiles::registry::Registry;
-    use std::path::PathBuf;
 
-    fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-
-    fn load() -> (Registry, MiosConfig, toml::Value) {
-        let path = root().join("usr/share/mios/mios.toml");
+    #[test]
+    fn merges_match_the_fixtures_follow_the_policy_and_refuse_bad_input() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
         // Hermetic: the vendor file alone, never the host MIOS_* environment layer.
-        let text = std::fs::read_to_string(&path).unwrap();
-        let vendor: toml::Value = text.parse().expect("vendor SSOT parses");
+        let vendor: toml::Value = read("usr/share/mios/mios.toml")
+            .parse()
+            .expect("vendor SSOT parses");
         // The committed fixtures were generated before the palette and operator
         // name moved on in the vendor SSOT; pin the values they were built from.
         let mut pinned = vendor.clone();
@@ -749,82 +747,17 @@ mod tests {
         pinned["colors"]["bg"] = "#282262".into();
         let config: MiosConfig = pinned.try_into().expect("vendor SSOT loads");
         let registry = Registry::from_config(&config).expect("registry loads");
-        (registry, config, vendor)
-    }
 
-    fn derive_named(name: &str) -> (String, String) {
-        let (registry, config, vendor) = load();
-        let surface = registry.get(name).expect("surface registered");
-        let got = derive_merge(&root(), surface, &config, Some(&vendor)).expect("derive");
-        let expected =
-            std::fs::read_to_string(root().join(&surface.fixture.as_ref().unwrap().expected))
-                .unwrap();
-        (got, expected)
-    }
-
-    #[test]
-    fn fixtures_byte_match() {
         for name in ["gitconfig-live", "ssh-config", "windows-registry"] {
-            let (got, expected) = derive_named(name);
+            let surface = registry.get(name).expect("surface registered");
+            let got = derive_merge(&root, surface, &config, Some(&vendor)).expect("derive");
+            let expected = read(&surface.fixture.as_ref().unwrap().expected);
             assert_eq!(got, expected, "{name} diverges from fixture.expected");
         }
-    }
-
-    #[test]
-    fn registry_rejects_non_hkcu_and_bad_json() {
-        let err = registry_text("x", r#"{"HKLM\\Software\\X": {"a": 1}}"#).unwrap_err();
-        assert_eq!(err.exit_code, 3);
-        assert!(err.message.contains("only HKCU paths allowed"));
-        assert!(registry_text("x", "{not json").is_err());
-        let ok = registry_text("x", r#"{"//c": 1, "HKCU\\B": {"z": 1, "a": 2}}"#).unwrap();
-        assert_eq!(
-            ok,
-            "{\n  \"HKCU\\\\B\": {\n    \"a\": 2,\n    \"z\": 1\n  }\n}\n"
-        );
-    }
-
-    #[test]
-    fn enforce_overwrites_but_seed_only_keeps_foreign_and_lines_survive() {
-        let (_, config, _) = load();
-        let merged = merged_tree(&config);
-        let ctx = Ctx {
-            merged: &merged,
-            vendor: None,
-            resolved: resolved_for(&config, Some("gitconfig")).unwrap(),
-            section: Some("gitconfig".into()),
-        };
-        let tmpl =
-            std::fs::read_to_string(root().join("usr/share/mios/theme/templates/gitconfig.tmpl"))
-                .unwrap();
-        let base = "[core]\r\n\teditor = emacs\r\n[credential]\r\n\thelper = store\r\n";
-        let enforced = merge_ini_text(&ctx, &tmpl, base, Policy::Enforce).unwrap();
-        assert!(!enforced.contains("emacs"));
-        assert!(enforced.contains("[credential]\r\n\thelper = store\r\n"));
-        let kept = merge_ini_text(&ctx, &tmpl, base, Policy::SeedOnly).unwrap();
-        assert!(kept.contains("editor = emacs\r\n"));
-        assert!(kept.contains("[user]"));
-    }
-
-    #[test]
-    fn merge_kind_without_fixture_is_refused() {
-        let section: toml::Value = r#"
-[a]
-template = "t"
-target = "x"
-kind = "ini-merge"
-"#
-        .parse()
-        .unwrap();
-        assert!(Registry::from_section(&section).is_err());
-    }
-
-    #[test]
-    fn from_test_task_2016_port_ini_merge_ssh() {
-        let (registry, config, vendor) = load();
         for name in ["gitconfig-live", "ssh-config"] {
             let mut surface = registry.get(name).unwrap().clone();
             surface.fixture = None;
-            let err = derive_merge(&root(), &surface, &config, Some(&vendor)).unwrap_err();
+            let err = derive_merge(&root, &surface, &config, Some(&vendor)).unwrap_err();
             assert_eq!(err.exit_code, 3, "{name}: fixture guard");
             assert!(
                 err.message.contains("MUST declare fixture.base"),
@@ -832,16 +765,56 @@ kind = "ini-merge"
                 err.message
             );
         }
-        // load() changes identity.fullname from the vendor value and leaves the editor alone.
-        let base = "[user]\n\tname = Bob\n[core]\n\teditor = emacs\n";
-        let template = "[user]\n\tname = @MIOS:identity_fullname@\n[core]\n\teditor = @MIOS:gitconfig_core_editor@\n";
+        let section = "[a]\ntemplate = \"t\"\ntarget = \"x\"\nkind = \"ini-merge\"\n";
+        let section: toml::Value = section.parse().unwrap();
+        assert!(
+            Registry::from_section(&section).is_err(),
+            "ini-merge without fixture"
+        );
+
+        let err = registry_text("x", r#"{"HKLM\\Software\\X": {"a": 1}}"#).unwrap_err();
+        assert_eq!(err.exit_code, 3, "HKLM path");
+        assert!(
+            err.message.contains("only HKCU paths allowed"),
+            "HKLM path: {}",
+            err.message
+        );
+        assert!(registry_text("x", "{not json").is_err(), "bad JSON");
+        assert_eq!(
+            registry_text("x", r#"{"//c": 1, "HKCU\\B": {"z": 1, "a": 2}}"#).unwrap(),
+            "{\n  \"HKCU\\\\B\": {\n    \"a\": 2,\n    \"z\": 1\n  }\n}\n",
+            "HKCU path: comment dropped, keys sorted"
+        );
+
         let merged = merged_tree(&config);
-        let ctx = Ctx {
+        let mut ctx = Ctx {
             merged: &merged,
-            vendor: Some(&vendor),
+            vendor: None,
             resolved: resolved_for(&config, Some("gitconfig")).unwrap(),
             section: Some("gitconfig".into()),
         };
+        let template = read("usr/share/mios/theme/templates/gitconfig.tmpl");
+        let base = "[core]\r\n\teditor = emacs\r\n[credential]\r\n\thelper = store\r\n";
+        let enforced = merge_ini_text(&ctx, &template, base, Policy::Enforce).unwrap();
+        assert!(
+            !enforced.contains("emacs"),
+            "enforce overwrites: {enforced}"
+        );
+        assert!(
+            enforced.contains("[credential]\r\n\thelper = store\r\n"),
+            "enforce keeps foreign lines: {enforced}"
+        );
+        let kept = merge_ini_text(&ctx, &template, base, Policy::SeedOnly).unwrap();
+        assert!(
+            kept.contains("editor = emacs\r\n"),
+            "seed-only keeps values: {kept}"
+        );
+        assert!(kept.contains("[user]"), "seed-only adds sections: {kept}");
+
+        // The pinned config changes identity.fullname from the vendor value and leaves the editor alone.
+        ctx.vendor = Some(&vendor);
+        let base = "[user]\n\tname = Bob\n[core]\n\teditor = emacs\n";
+        let template = "[user]\n\tname = @MIOS:identity_fullname@\n[core]\n\teditor = @MIOS:gitconfig_core_editor@\n";
         for (policy, name, editor) in [
             (Policy::Enforce, "MiOS Operator", "nano"),
             (Policy::SeedOnly, "Bob", "emacs"),

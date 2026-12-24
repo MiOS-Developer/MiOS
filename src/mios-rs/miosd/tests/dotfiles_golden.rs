@@ -7,6 +7,7 @@ use miosd::dotfiles::registry::Registry;
 use regex::Regex;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -99,10 +100,6 @@ fn engine(root: &Path, args: &[&str]) -> Output {
     start(&root.join(TOOL), root, args)
 }
 
-fn miosd(root: &Path, args: &[&str]) -> Output {
-    start(Path::new(MIOSD), root, args)
-}
-
 fn start(program: &Path, root: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(root).env_clear();
@@ -113,143 +110,69 @@ fn start(program: &Path, root: &Path, args: &[&str]) -> Output {
     cmd.output().expect("miosd runs")
 }
 
-/// insta: `render` every surface, then snapshot every rendered artifact (one .snap each).
-#[test]
-fn rendered_artifacts_match_snapshots() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = scratch_root(tmp.path());
-    let out = engine(&root, &["render"]);
-    assert!(
-        out.status.success(),
-        "render failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let surfaces = registry(&root);
-    assert!(
-        surfaces.len() >= 30,
-        "registry shrank to {} surfaces",
-        surfaces.len()
-    );
-    let mut settings = insta::Settings::clone_current();
-    settings.set_snapshot_path("snapshots");
-    settings.set_prepend_module_to_snapshot(false);
-    settings.set_omit_expression(true);
-    settings.bind(|| {
-        for (name, art) in &surfaces {
-            let bytes =
-                fs::read(root.join(art)).unwrap_or_else(|_| panic!("{name}: {art} not rendered"));
-            insta::assert_snapshot!(format!("artifact-{name}"), String::from_utf8_lossy(&bytes));
-        }
-    });
-}
-
-fn trycmd_cases(cases: &str) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = scratch_root(tmp.path());
-    let t = trycmd::TestCases::new();
-    // The recordings hold stderr before stdout; the program writes them in turn.
-    let ordered = tmp.path().join("ordered");
-    let tool = root.join(TOOL);
-    let script = format!(
-        "#!/bin/sh\nout=$('{}' \"$@\"); code=$?\n[ -z \"$out\" ] || printf '%s\\n' \"$out\"\nexit $code\n",
-        tool.display()
-    );
-    fs::write(&ordered, script).unwrap();
-    fs::set_permissions(&ordered, fs::Permissions::from_mode(0o755)).unwrap();
-    t.register_bin("mios-dotfiles-render", ordered);
-    for (k, v) in pinned_env(&root) {
-        t.env(k, v);
-    }
-    t.case(cases);
-    t.run();
-}
-
-/// trycmd, read-only verbs: whole-tree and per-surface `check`, `diff`, usage and error exits.
-#[test]
-fn replay_read_only_verbs() {
-    trycmd_cases("tests/cmd/ro-*.trycmd");
-}
-
-/// trycmd, verbs that write into the scratch root (`render`, `capture`), on their own root.
-#[test]
-fn replay_writing_verbs() {
-    trycmd_cases("tests/cmd/rw-*.trycmd");
-}
-
-/// Negative: a palette edit in the scratch SSOT must change a rendered artifact (the fixtures bite).
-#[test]
-fn palette_edit_changes_the_projection() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = scratch_root(tmp.path());
-    let before = engine(&root, &["render", "btop"]);
-    assert!(before.status.success());
-    let theme = root.join("etc/btop/themes/mios.theme");
-    let was = fs::read_to_string(&theme).unwrap();
-    let toml_path = root.join("usr/share/mios/mios.toml");
-    let toml = fs::read_to_string(&toml_path).unwrap();
-    assert!(
-        toml.contains("#363450"),
-        "main bg token moved; update this negative case"
-    );
-    fs::write(&toml_path, toml.replace("#363450", "#010203")).unwrap();
-    assert!(engine(&root, &["render", "btop"]).status.success());
-    assert_ne!(
-        was,
-        fs::read_to_string(&theme).unwrap(),
-        "palette edit left the artifact unchanged"
-    );
-    assert_eq!(engine(&root, &["check", "btop"]).status.code(), Some(0));
-}
-
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// `miosd dotfiles status|sync` starts the engine by its installed path and reads what it reports.
+/// The recordings of the engine itself: one insta .snap per artifact, one trycmd file per verb.
 #[test]
-fn status_and_sync_run_the_engine() {
+fn engine_replays_the_recorded_artifacts_and_verbs() {
     let tmp = tempfile::tempdir().unwrap();
     let root = scratch_root(tmp.path());
-    let home = tmp.path().join("home");
-    fs::create_dir(&home).unwrap();
-    let run = |args: &[&str]| {
-        let mut cmd = Command::new(MIOSD);
-        cmd.arg("dotfiles")
-            .args(args)
-            .env_clear()
-            .envs(pinned_env(&root));
-        cmd.env("PATH", std::env::var("PATH").unwrap_or_default())
-            .env("HOME", &home)
-            .output()
-            .unwrap()
-    };
-    let live = home.join(".config/btop/themes/mios.theme");
-    for (args, says, written) in [
-        (["status", "btop"], "  btop  would-change  ", false),
-        (["sync", "btop"], "  btop  applied       ", true),
-        (["status", "btop"], "  btop  up-to-date    ", true),
-    ] {
-        let out = run(&args);
-        let line = format!("{says}{}\n", live.display());
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{args:?}: {}",
-            text(&out.stderr)
-        );
-        assert!(
-            text(&out.stdout).contains(&line),
-            "{args:?}: {}",
-            text(&out.stdout)
-        );
-        assert_eq!(live.is_file(), written, "{args:?}");
+    let out = engine(&root, &["render"]);
+    assert!(out.status.success(), "render: {}", text(&out.stderr));
+    let surfaces = registry(&root);
+    let count = surfaces.len();
+    assert!(count >= 30, "registry shrank to {count} surfaces");
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_path("snapshots");
+    settings.set_prepend_module_to_snapshot(false);
+    settings.set_omit_expression(true);
+    // Every recording is replayed before the test fails, so one stale recording hides no other.
+    let mut failed = Vec::new();
+    for (name, art) in &surfaces {
+        let replay = || {
+            let bytes =
+                fs::read(root.join(art)).unwrap_or_else(|_| panic!("{name}: {art} not rendered"));
+            insta::assert_snapshot!(format!("artifact-{name}"), String::from_utf8_lossy(&bytes));
+        };
+        if catch_unwind(AssertUnwindSafe(|| settings.bind(replay))).is_err() {
+            failed.push(name.as_str());
+        }
     }
+
+    // Verbs that write into the scratch root (`render`, `capture`), then the read-only ones
+    // (`check`, `diff`, usage and error exits), each on a root of its own.
+    for cases in ["tests/cmd/rw-*.trycmd", "tests/cmd/ro-*.trycmd"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = scratch_root(tmp.path());
+        let t = trycmd::TestCases::new();
+        // The recordings hold stderr before stdout; the program writes them in turn.
+        let ordered = tmp.path().join("ordered");
+        let script = format!(
+            "#!/bin/sh\nout=$('{}' \"$@\"); code=$?\n[ -z \"$out\" ] || printf '%s\\n' \"$out\"\nexit $code\n",
+            root.join(TOOL).display()
+        );
+        fs::write(&ordered, script).unwrap();
+        fs::set_permissions(&ordered, fs::Permissions::from_mode(0o755)).unwrap();
+        t.register_bin("mios-dotfiles-render", ordered);
+        for (k, v) in pinned_env(&root) {
+            t.env(k, v);
+        }
+        t.case(cases);
+        if catch_unwind(AssertUnwindSafe(|| t.run())).is_err() {
+            failed.push(cases);
+        }
+    }
+    assert!(failed.is_empty(), "recordings that differ: {failed:?}");
 }
 
-/// Every verb reaches its program with the names and flags it was given; any other verb is refused.
+/// `miosd dotfiles` verbs and `json_merge` on live runs, where the text depends on the SSOT.
 #[test]
-fn from_test_task_2009_miosd_dotfiles_facade() {
+fn dotfiles_verbs_forward_sync_render_capture_and_merge() {
     let tmp = tempfile::tempdir().unwrap();
+
+    // Every verb reaches its program with the names and flags it was given; any other verb is refused.
     for (args, code, stdout, stderr) in [
         (
             &["render", "x"][..],
@@ -275,30 +198,67 @@ fn from_test_task_2009_miosd_dotfiles_facade() {
             .current_dir(tmp.path())
             .env("MIOS_DOTFILES_ENGINE", "/bin/echo");
         let out = cmd.output().unwrap();
-        assert_eq!(out.status.code(), Some(code), "{args:?}");
+        let err = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {err}");
         assert_eq!(text(&out.stdout), stdout, "{args:?}");
-        assert!(
-            text(&out.stderr).starts_with(stderr),
-            "{args:?}: {}",
-            text(&out.stderr)
-        );
+        assert!(err.starts_with(stderr), "{args:?}: {err}");
     }
-}
 
-/// `miosd dotfiles render|capture --root`: byte fidelity, the lossy refusal and the guards.
-#[test]
-fn from_test_task_2014_port_render_capture_verbs() {
-    let tmp = tempfile::tempdir().unwrap();
     let root = scratch_root(tmp.path());
-    let run = |args: &[&str]| {
-        let at = root.display().to_string();
-        let out = miosd(&root, &[&["dotfiles"], args, &["--root", &at]].concat());
-        (out.status.code().unwrap(), text(&out.stderr))
-    };
+    let toml_path = root.join("usr/share/mios/mios.toml");
+    let ssot = fs::read_to_string(&toml_path).unwrap();
     let template = root.join("usr/share/mios/theme/templates/btop-mios.theme.tmpl");
     let artifact = root.join("etc/btop/themes/mios.theme");
-    fs::remove_file(&artifact).unwrap();
 
+    // `status` and `sync` start the engine by its installed path and read what it reports.
+    let home = tmp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let live = home.join(".config/btop/themes/mios.theme");
+    for (args, says, written) in [
+        (["status", "btop"], "  btop  would-change  ", false),
+        (["sync", "btop"], "  btop  applied       ", true),
+        (["status", "btop"], "  btop  up-to-date    ", true),
+    ] {
+        let mut cmd = Command::new(MIOSD);
+        cmd.arg("dotfiles")
+            .args(args)
+            .env_clear()
+            .envs(pinned_env(&root))
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", &home);
+        let out = cmd.output().unwrap();
+        let (stdout, err) = (text(&out.stdout), text(&out.stderr));
+        let line = format!("{says}{}\n", live.display());
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {err}");
+        assert!(stdout.contains(&line), "{args:?}: {stdout}");
+        assert_eq!(live.is_file(), written, "{args:?}");
+    }
+
+    let label = "a palette edit changes the artifact";
+    assert!(engine(&root, &["render", "btop"]).status.success());
+    let was = fs::read_to_string(&artifact).unwrap();
+    assert!(
+        ssot.contains("#363450"),
+        "main bg token moved; update this negative case"
+    );
+    fs::write(&toml_path, ssot.replace("#363450", "#010203")).unwrap();
+    assert!(
+        engine(&root, &["render", "btop"]).status.success(),
+        "{label}"
+    );
+    assert_ne!(was, fs::read_to_string(&artifact).unwrap(), "{label}");
+    let check = engine(&root, &["check", "btop"]).status.code();
+    assert_eq!(check, Some(0), "{label}");
+    fs::write(&toml_path, &ssot).unwrap();
+
+    // `render` and `capture` with --root: byte fidelity, the lossy refusal and the guards.
+    let run = |args: &[&str]| {
+        let at = root.display().to_string();
+        let args = [&["dotfiles"], args, &["--root", &at]].concat();
+        let out = start(Path::new(MIOSD), &root, &args);
+        (out.status.code().unwrap(), text(&out.stderr))
+    };
+    fs::remove_file(&artifact).unwrap();
     let label = "render writes bytes and capture round trips";
     assert_eq!(run(&["render", "btop"]), (0, String::new()), "{label}");
     let rendered = fs::read_to_string(&artifact).unwrap();
@@ -353,23 +313,15 @@ fn from_test_task_2014_port_render_capture_verbs() {
             "{args:?}: {err}"
         );
     }
-}
 
-/// `json_merge` against the renderer, the committed fixtures and small documents.
-#[test]
-fn from_test_task_2015_port_json_merge_kind() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = scratch_root(tmp.path());
-    let settings = root.join("usr/share/mios/mios.toml");
+    // `json_merge` against the renderer, the committed fixtures and small documents.
     let surfaces = Registry::from_root(&root).unwrap();
     let color = Regex::new("#[0-9A-Fa-f]{6,8}").unwrap();
     let colorless = |text: &str| color.replace_all(text, "#").into_owned();
     let names = |merged: &str| -> Vec<String> {
         let doc: serde_json::Value = serde_json::from_str(merged).unwrap();
-        doc["schemes"]
-            .as_array()
-            .unwrap()
-            .iter()
+        let schemes = doc["schemes"].as_array().unwrap().iter();
+        schemes
             .map(|s| s["name"].as_str().unwrap().into())
             .collect()
     };
@@ -380,7 +332,7 @@ fn from_test_task_2015_port_json_merge_kind() {
         // The same template as a whole-file surface is the owned subtree before the merge.
         let template = &surfaces.get(name).unwrap().template;
         let more = format!("\n[dotfiles.registry.owned-{name}]\ntemplate = \"{template}\"\ntarget = \"owned-{name}\"\n");
-        fs::write(&settings, fs::read_to_string(&settings).unwrap() + &more).unwrap();
+        fs::write(&toml_path, format!("{ssot}{more}")).unwrap();
         let render = |surface: &str| {
             let to = tmp.path().join(surface);
             let out = engine(&root, &["render", surface, "--out", to.to_str().unwrap()]);
@@ -388,10 +340,8 @@ fn from_test_task_2015_port_json_merge_kind() {
             fs::read_to_string(to).unwrap()
         };
         let committed = |kind: &str| {
-            fs::read_to_string(repo().join(format!(
-                "usr/share/mios/theme/fixtures/{fixture}.{kind}.json"
-            )))
-            .unwrap()
+            let path = format!("usr/share/mios/theme/fixtures/{fixture}.{kind}.json");
+            fs::read_to_string(repo().join(path)).unwrap()
         };
         let merged = json_merge(&render(&format!("owned-{name}")), &committed("base")).unwrap();
         assert_eq!(
@@ -411,30 +361,28 @@ fn from_test_task_2015_port_json_merge_kind() {
                 schemes.iter().any(|s| s == "Campbell"),
                 "foreign scheme survives: {schemes:?}"
             );
-            assert_eq!(
-                schemes.iter().filter(|s| *s == "MiOS").count(),
-                1,
-                "one MiOS scheme"
-            );
+            let ours = schemes.iter().filter(|s| *s == "MiOS").count();
+            assert_eq!(ours, 1, "one MiOS scheme");
             let doc: serde_json::Value = serde_json::from_str(&merged).unwrap();
-            assert_eq!(
-                doc["$help"], "https://aka.ms/terminal-documentation",
-                "url survives"
-            );
+            let help = "https://aka.ms/terminal-documentation";
+            assert_eq!(doc["$help"], help, "url survives");
         }
     }
-    let refused = json_merge("{\"a\": 1}", "{\"schemes\": [").unwrap_err();
-    assert_eq!(refused.exit, 2, "unparseable base");
-    assert!(
-        refused.message.contains("REFUSED"),
-        "unparseable base: {}",
-        refused.message
-    );
-    assert_eq!(
-        json_merge("{\"a\": ", "{}").unwrap_err().exit,
-        3,
-        "unparseable owned"
-    );
+    for (label, owned, base, exit, says) in [
+        (
+            "unparseable base",
+            "{\"a\": 1}",
+            "{\"schemes\": [",
+            2,
+            "REFUSED",
+        ),
+        ("unparseable owned", "{\"a\": ", "{}", 3, ""),
+    ] {
+        let refused = json_merge(owned, base).unwrap_err();
+        assert_eq!(refused.exit, exit, "{label}");
+        let message = refused.message;
+        assert!(message.contains(says), "{label}: {message}");
+    }
     let schemes = json_merge(
         r#"{"schemes": [{"name": "MiOS", "x": 1}]}"#,
         r#"{"schemes": [{"name": "Mine"}, {"name": "Other"}]}"#,

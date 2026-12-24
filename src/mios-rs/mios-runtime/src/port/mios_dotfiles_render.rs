@@ -1750,6 +1750,9 @@ fn start(args: &[String]) -> Res<i32> {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    use std::os::unix::fs::symlink;
+
+    const SETTINGS: &str = "usr/share/mios/mios.toml";
 
     /// Every expected text here is what the Python wrote for the same input.
     fn tool(root: &Path, registry: &str) -> Res<Render> {
@@ -1771,179 +1774,341 @@ mod tests {
         format!("[dotfiles.registry.s]\ntemplate = \"t\"\ntarget = \"out/s\"\n{more}")
     }
 
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).into()).collect()
+    fn repository() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
     }
 
+    fn shipped() -> Value {
+        read(&repository().join(SETTINGS)).unwrap().parse().unwrap()
+    }
+
+    /// `text` with the first `from` in it changed.
+    fn swap(text: &str, from: &str, to: &str) -> String {
+        assert!(text.contains(from), "no {from:?} in {text}");
+        text.replacen(from, to, 1)
+    }
+
+    /// Whether any `args` list in these settings starts with `word`.
+    fn args_start_with(value: &Value, word: &str) -> bool {
+        match value {
+            Value::Table(table) => table.iter().any(|(key, value)| {
+                let first = value.as_array().and_then(|args| args.first());
+                (key == "args" && first.and_then(Value::as_str) == Some(word))
+                    || args_start_with(value, word)
+            }),
+            Value::Array(items) => items.iter().any(|item| args_start_with(item, word)),
+            _ => false,
+        }
+    }
+
+    /// What it does, files to write, verb, names, result, files after it.
+    type Call<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        &'a str,
+        &'a [&'a str],
+        Result<i32, i32>,
+        &'a [(&'a str, &'a str)],
+    );
+
     #[test]
-    fn a_template_renders_keeps_the_mode_and_checks_clean_until_it_drifts() {
-        let dir = tempfile::tempdir().unwrap();
-        let (template, out) = (dir.path().join("t"), dir.path().join("out/s"));
-        let text = "@MIOS:bg_alpha@ @MIOS:accent.hex@ @MIOS:git_pager@ @MIOS:git.pager@ @MIOS:edge.left_px@ \
-                    @MIOS:edge.scrollbar_display@\n";
-        fs::write(&template, text).unwrap();
-        let tool = tool(dir.path(), &surface("literals = \"js\"\n")).unwrap();
-        assert_eq!(tool.cmd_check(&[]).unwrap(), 1);
-        assert_eq!(tool.cmd_render(&[], None).unwrap(), 0);
-        assert_eq!(
-            fs::read_to_string(&out).unwrap(),
-            "#10101080 ABCDEF false false 8 none\n"
-        );
-        fs::set_permissions(&out, fs::Permissions::from_mode(0o640)).unwrap();
-        assert_eq!(tool.cmd_render(&names(&["s"]), None).unwrap(), 0);
-        assert_eq!(
-            fs::metadata(&out).unwrap().permissions().mode() & 0o7777,
-            0o640
-        );
-        assert_eq!(fs::read_dir(out.parent().unwrap()).unwrap().count(), 1);
-        assert_eq!(tool.cmd_check(&[]).unwrap(), 0);
-        fs::write(dir.path().join("lost.tmpl"), "").unwrap();
-        assert_eq!(tool.cmd_check(&[]).unwrap(), 1);
-        assert_eq!(tool.expand_names(names(&["x*"])).unwrap_err().0, 2);
-        fs::write(
-            &template,
-            "@MIOS:panel.pad_px@ @MIOS:panel.inner_radius_px@",
-        )
-        .unwrap();
+    fn surfaces_render_check_capture_and_merge_as_registered() {
+        let nowhere = Path::new("/nonexistent");
+        for (label, registry) in [
+            ("unknown kind", surface("kind = \"wat\"")),
+            ("json-merge alone", surface("kind = \"json-merge\"")),
+            ("mode-select alone", surface("kind = \"mode-select\"")),
+            ("unknown literals", surface("literals = \"x\"")),
+            ("edge without props", surface("edge = true")),
+            (
+                "edge prop without a group",
+                surface("edge = true\nedge_props.a = \"no group\""),
+            ),
+            (
+                "edge prop with a look-behind",
+                surface("edge = true\nedge_props.a = \"(?<!x)(y)\""),
+            ),
+            ("no surfaces", String::new()),
+        ] {
+            let refused = tool(nowhere, &registry).err().unwrap().0;
+            assert_eq!(refused, 3, "registry: {label}");
+        }
+
+        let every = "@MIOS:bg_alpha@ @MIOS:accent.hex@ @MIOS:git_pager@ @MIOS:git.pager@ @MIOS:edge.left_px@ \
+                     @MIOS:edge.scrollbar_display@\n";
+        let rendered = "#10101080 ABCDEF false false 8 none\n";
+        let named = "a @MIOS:accent@ #FFFFFF #ABCDEF0\n";
+        #[rustfmt::skip]
+        let trees: [(&str, &[Call]); 2] = [
+            ("literals = \"js\"\n", &[
+                ("check, nothing rendered", &[("t", every)], "check", &[], Ok(1), &[]),
+                ("render all", &[], "render", &[], Ok(0), &[("out/s", rendered)]),
+                ("render one again", &[], "render", &["s"], Ok(0), &[]),
+                ("check, rendered", &[], "check", &[], Ok(0), &[]),
+                ("check, orphan template", &[("lost.tmpl", "")], "check", &[], Ok(1), &[]),
+                ("glob without a match", &[], "expand", &["x*"], Err(2), &[]),
+                ("no such key", &[("t", "@MIOS:a@")], "render", &[], Err(1), &[]),
+                ("unset variable", &[("t", "@MIOS:a.b@")], "render", &[], Err(1), &[]),
+                ("no such token", &[("t", "@MIOS:nope@")], "render", &[], Err(1), &[]),
+                ("no such bridge", &[("t", "@MIOS:bridge.zz@")], "render", &[], Err(1), &[]),
+            ]),
+            ("", &[
+                ("capture prefers the named colour", &[("out/s", "a #ABCDEF #FFFFFF #ABCDEF0\n")],
+                    "capture", &["all"], Ok(0), &[("t", named)]),
+                ("capture refuses a lossy file", &[("out/s", "#abcdef")],
+                    "capture", &["s"], Ok(1), &[("t", named)]),
+            ]),
+        ];
+        for (more, calls) in trees {
+            let dir = tempfile::tempdir().unwrap();
+            let (tool, out) = (
+                tool(dir.path(), &surface(more)).unwrap(),
+                dir.path().join("out/s"),
+            );
+            for (label, writes, verb, names, want, reads) in calls {
+                for (file, text) in *writes {
+                    let file = dir.path().join(file);
+                    if *verb == "capture" {
+                        fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    }
+                    fs::write(file, text).unwrap();
+                }
+                let old = out.exists();
+                if old {
+                    fs::set_permissions(&out, fs::Permissions::from_mode(0o640)).unwrap();
+                }
+                let names: Vec<String> = names.iter().map(|name| (*name).into()).collect();
+                let got = match *verb {
+                    "check" => tool.cmd_check(&names),
+                    "render" => tool.cmd_render(&names, None),
+                    "capture" => tool.cmd_capture(&names),
+                    _ => tool.expand_names(names).map(|_| 0),
+                };
+                assert_eq!(got.map_err(|error| error.0), *want, "{label}");
+                for (file, text) in *reads {
+                    assert_eq!(
+                        read(&dir.path().join(file)).unwrap(),
+                        *text,
+                        "{label}: {file}"
+                    );
+                }
+                if old {
+                    let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o7777;
+                    assert_eq!(mode, 0o640, "{label}: mode kept");
+                    let count = fs::read_dir(out.parent().unwrap()).unwrap().count();
+                    assert_eq!(count, 1, "{label}: nothing left beside it");
+                }
+            }
+        }
+
         for (inset, want) in [("4", "14 14"), ("14.0", "14.0 14.0"), ("30", "30 0")] {
-            let mut tool = super::tests::tool(dir.path(), &surface("")).unwrap();
+            let mut tool = tool(nowhere, &surface("")).unwrap();
             let more = format!("[theme.shell]\ntop_height_px = 28\ninset_px = {inset}\n[desktop.hyprland.config.decoration]\nrounding = 28");
             tool.merged = more.parse().unwrap();
-            let text = fs::read_to_string(&template).unwrap();
-            assert_eq!(tool.render(&text, &BTreeMap::new(), false).unwrap(), want);
+            let text = "@MIOS:panel.pad_px@ @MIOS:panel.inner_radius_px@";
+            let got = tool.render(text, &BTreeMap::new(), false).unwrap();
+            assert_eq!(got, want, "panel inset {inset}");
         }
-        for bad in ["@MIOS:a@", "@MIOS:a.b@", "@MIOS:nope@", "@MIOS:bridge.zz@"] {
-            fs::write(&template, bad).unwrap();
-            assert_eq!(tool.cmd_render(&[], None).unwrap_err().0, 1, "{bad}");
+
+        let git = "[user]\n\tname = @MIOS:identity_name@\n[core]\n\teditor = @MIOS:git_editor@\n[init]\n\tdefaultBranch = main\n";
+        let ssh = "Host M-*\n\tUser @MIOS:identity_name@\n\tPort 7\n";
+        let ours = "[user]\r\n  NAME=Bob\r\n\r\n[core]\r\n# c\r\neditor = nano";
+        let gits = |name, editor| {
+            format!("[user]\r\n  NAME={name}\r\n\r\n[core]\r\n# c\r\neditor = {editor}\r\n\r\n[init]\r\n\tdefaultBranch = main\r\n")
+        };
+        #[rustfmt::skip]
+        let merges = [
+            ("git seed-or-enforce", "policy = \"seed-or-enforce\"\nkind = \"ini-merge\"", git, ours, gits("Ann", "nano")),
+            ("git seed-only", "policy = \"seed-only\"\nkind = \"ini-merge\"", git, ours, gits("Bob", "nano")),
+            ("git enforce", "policy = \"enforce\"\nkind = \"ini-merge\"", git, ours, gits("Ann", "vi")),
+            ("ssh, a host there already", "kind = \"ssh-merge\"", ssh, "Host m-*\n  user   bob\n\nHost b\n",
+                "Host m-*\n  user Ann\n\tPort 7\n\nHost b\n".into()),
+            ("ssh, a new host", "kind = \"ssh-merge\"", ssh, "Host b", "Host b\n\nHost M-*\n\tUser Ann\n\tPort 7\n".into()),
+        ];
+        for (label, more, template, live, want) in merges {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("t"), template).unwrap();
+            let more = format!(
+                "section = \"git\"\nfixture = {{ base = \"b\", expected = \"e\" }}\n{more}"
+            );
+            let tool = tool(dir.path(), &surface(&more)).unwrap();
+            let got = tool.project(&tool.surfaces[0], Some(Some(live))).unwrap();
+            assert_eq!(got.unwrap(), want, "{label}");
         }
-    }
 
-    #[test]
-    fn a_registry_that_cannot_be_checked_is_refused() {
-        let root = Path::new("/nonexistent");
-        for more in [
-            "kind = \"wat\"",
-            "kind = \"json-merge\"",
-            "kind = \"mode-select\"",
-            "literals = \"x\"",
-            "edge = true",
-            "edge = true\nedge_props.a = \"no group\"",
-            "edge = true\nedge_props.a = \"(?<!x)(y)\"",
-        ] {
-            assert_eq!(tool(root, &surface(more)).err().unwrap().0, 3, "{more}");
-        }
-        assert_eq!(tool(root, "").err().unwrap().0, 3);
-    }
-
-    #[test]
-    fn capture_prefers_the_named_colour_and_refuses_a_lossy_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("out")).unwrap();
-        let tool = tool(dir.path(), &surface("")).unwrap();
-        fs::write(dir.path().join("out/s"), "a #ABCDEF #FFFFFF #ABCDEF0\n").unwrap();
-        assert_eq!(tool.cmd_capture(&names(&["all"])).unwrap(), 0);
-        let template = fs::read_to_string(dir.path().join("t")).unwrap();
-        assert_eq!(template, "a @MIOS:accent@ #FFFFFF #ABCDEF0\n");
-        fs::write(dir.path().join("out/s"), "#abcdef").unwrap();
-        assert_eq!(tool.cmd_capture(&names(&["s"])).unwrap(), 1);
-        assert_eq!(fs::read_to_string(dir.path().join("t")).unwrap(), template);
-    }
-
-    #[test]
-    fn json_merges_keep_foreign_keys_and_refuse_a_broken_file() {
         let base = "// c\n{\n\t\"u\": \"http://x, ]\", /* z */\n\t\"o\": {\"q\": 1,},\n\t\"schemes\": [{\"name\": \"A\", \"k\": 1}, {\"name\": \"B\"}]\n}\n";
         let owned = "{\"o\": {\"r\": [2]}, \"schemes\": [{\"name\": \"B\", \"x\": 1.0}, {\"name\": \"C\"}]}";
-        assert_eq!(
-            json_merge(owned, base).unwrap(),
-            "{\n\t\"u\": \"http://x, ]\",\n\t\"o\": {\n\t\t\"q\": 1,\n\t\t\"r\": [\n\t\t\t2\n\t\t]\n\t},\n\t\"schemes\": [\n\t\t{\n\t\t\t\"name\": \"A\",\n\t\t\t\"k\": 1\n\t\t},\n\t\t{\n\t\t\t\"name\": \"B\",\n\t\t\t\"x\": 1.0\n\t\t},\n\t\t{\n\t\t\t\"name\": \"C\"\n\t\t}\n\t]\n}\n"
-        );
-        assert_eq!(
-            json_merge(
-                "{}",
-                "{\"n\": -123456789012345678901, \"s\": \"99999999999999999999\"}"
-            )
-            .unwrap(),
-            "{\n  \"n\": -123456789012345678901,\n  \"s\": \"99999999999999999999\"\n}\n"
-        );
-        assert_eq!(json_merge("{}", r#"{"s": "\ud800"}"#).unwrap_err().0, 2);
-        assert_eq!(json_merge(owned, "{bad").unwrap_err().0, 2);
-        assert_eq!(json_merge("{bad", base).unwrap_err().0, 3);
-        assert_eq!(
-            registry_values("s", "{\"HKLM\\\\x\": {}}").unwrap_err().0,
-            3
-        );
-    }
-
-    #[test]
-    fn git_and_ssh_merges_change_only_what_the_policy_allows() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = "[user]\n\tname = @MIOS:identity_name@\n[core]\n\teditor = @MIOS:git_editor@\n[init]\n\tdefaultBranch = main\n";
-        fs::write(dir.path().join("t"), git).unwrap();
-        let more = "section = \"git\"\nfixture = { base = \"b\", expected = \"e\" }\nkind = ";
-        let base = "[user]\r\n  NAME=Bob\r\n\r\n[core]\r\n# c\r\neditor = nano";
-        for (policy, name, editor) in [
-            ("seed-or-enforce", "Ann", "nano"),
-            ("seed-only", "Bob", "nano"),
-            ("enforce", "Ann", "vi"),
-        ] {
-            let tool = tool(
-                dir.path(),
-                &surface(&format!("policy = \"{policy}\"\n{more}\"ini-merge\"")),
-            )
-            .unwrap();
-            assert_eq!(
-                tool.project(&tool.surfaces[0], Some(Some(base))).unwrap().unwrap(),
-                format!("[user]\r\n  NAME={name}\r\n\r\n[core]\r\n# c\r\neditor = {editor}\r\n\r\n[init]\r\n\tdefaultBranch = main\r\n")
-            );
+        #[rustfmt::skip]
+        let merges = [
+            ("foreign keys stay", json_merge(owned, base),
+                Ok("{\n\t\"u\": \"http://x, ]\",\n\t\"o\": {\n\t\t\"q\": 1,\n\t\t\"r\": [\n\t\t\t2\n\t\t]\n\t},\n\t\"schemes\": [\n\t\t{\n\t\t\t\"name\": \"A\",\n\t\t\t\"k\": 1\n\t\t},\n\t\t{\n\t\t\t\"name\": \"B\",\n\t\t\t\"x\": 1.0\n\t\t},\n\t\t{\n\t\t\t\"name\": \"C\"\n\t\t}\n\t]\n}\n")),
+            ("long numbers", json_merge("{}", "{\"n\": -123456789012345678901, \"s\": \"99999999999999999999\"}"),
+                Ok("{\n  \"n\": -123456789012345678901,\n  \"s\": \"99999999999999999999\"\n}\n")),
+            ("half a surrogate pair", json_merge("{}", r#"{"s": "\ud800"}"#), Err(2)),
+            ("broken file", json_merge(owned, "{bad"), Err(2)),
+            ("broken template", json_merge("{bad", base), Err(3)),
+            ("registry key without values", registry_values("s", "{\"HKLM\\\\x\": {}}"), Err(3)),
+        ];
+        for (label, got, want) in merges {
+            let got = got.map_err(|error| error.0);
+            assert_eq!(got, want.map(str::to_owned), "json: {label}");
         }
-        fs::write(
-            dir.path().join("t"),
-            "Host M-*\n\tUser @MIOS:identity_name@\n\tPort 7\n",
-        )
-        .unwrap();
-        let tool = tool(dir.path(), &surface(&format!("{more}\"ssh-merge\""))).unwrap();
-        let live = |base| {
-            tool.project(&tool.surfaces[0], Some(Some(base)))
-                .unwrap()
-                .unwrap()
-        };
-        assert_eq!(
-            live("Host m-*\n  user   bob\n\nHost b\n"),
-            "Host m-*\n  user Ann\n\tPort 7\n\nHost b\n"
-        );
-        assert_eq!(live("Host b"), "Host b\n\nHost M-*\n\tUser Ann\n\tPort 7\n");
-    }
 
-    #[test]
-    fn edge_values_must_come_from_tokens() {
         let more = r#"edge = true
 [dotfiles.registry.s.edge_props]
 pad = '\.x(?![-\w])[^{}]*\{[^}]*?(?<![-\w])padding(?:-left)?\s*:\s*([^;}]+)'
 pin = { re = 'margin:([^;}]+)', pin = "0" }
 chrome = { scope = 'term', props = 'left' }"#;
-        let tool = tool(Path::new("/nonexistent"), &surface(more)).unwrap();
-        let drift = |template: &str| {
-            let mut drift = Vec::new();
-            edge_literals(&tool.surfaces[0], template, &mut drift).unwrap();
-            drift
-        };
-        let good =
-            ".x{a-padding: 1px; padding: @MIOS:p@px !important;margin:0} .term{left:@MIOS:a.b@}";
-        assert_eq!(drift(good), [""; 0]);
-        assert_eq!(
-            drift(".x-y{padding: 1px} .x {-padding:2px;padding-left: 3-px;margin:1} .term, p{left: 1px}"),
-            [
+        let edge = tool(nowhere, &surface(more)).unwrap();
+        #[rustfmt::skip]
+        let templates: [(&str, &[&str]); 2] = [
+            (".x{a-padding: 1px; padding: @MIOS:p@px !important;margin:0} .term{left:@MIOS:a.b@}", &[]),
+            (".x-y{padding: 1px} .x {-padding:2px;padding-left: 3-px;margin:1} .term, p{left: 1px}", &[
                 "edge-literal s: pad: 3-px",
                 "edge-literal s: pin: 1",
                 "edge-scope s: chrome: p",
                 "edge-literal s: chrome: left: 1px",
-            ]
-        );
+            ]),
+        ];
+        for (template, want) in templates {
+            let mut drift = Vec::new();
+            edge_literals(&edge.surfaces[0], template, &mut drift).unwrap();
+            assert_eq!(drift, want, "edge values come from tokens: {template}");
+        }
+
+        for (text, want) in [
+            ("plain é \u{301}", "'plain é \u{301}'"),
+            ("it's", "\"it's\""),
+            ("it's \"x\"", "'it\\'s \"x\"'"),
+            ("\"x\"", "'\"x\"'"),
+            ("a\\b\t\0\x1b\x7f\u{a0}", r"'a\\b\t\x00\x1b\x7f\xa0'"),
+            ("\u{200b}\u{f0a0}\u{f0001}", r"'\u200b\uf0a0\U000f0001'"),
+        ] {
+            assert_eq!(repr(text).unwrap(), want, "quoted as Python does: {text:?}");
+        }
+
+        let vendor = shipped();
+        let prepare = "usr/lib/ostree/prepare-root.conf";
+        #[rustfmt::skip]
+        let entries = [
+            ("cockpit.template", "usr/share/mios/theme/templates/cockpit.conf.tmpl"),
+            ("cockpit.target", "etc/cockpit/cockpit.conf"),
+            ("cockpit.section", "cockpit"),
+            ("ipa-enroll.target", "etc/mios/ipa-enroll.env"),
+            ("prepare-root.kind", "mode-select"),
+            ("prepare-root.target", prepare),
+            ("prepare-root.mode_key", "security.composefs_mode"),
+            ("wslconfig.apply.target.windows", "%USERPROFILE%/.wslconfig"),
+        ];
+        for (key, want) in entries {
+            let got = text_of(&vendor, &format!("dotfiles.registry.{key}"));
+            assert_eq!(got, Some(want), "shipped registry: {key}");
+        }
+        let committed = read(&repository().join(prepare)).unwrap();
+        let yes = committed.replace("enabled = verity", "enabled = yes");
+        let modes: Vec<_> = table(&vendor, "dotfiles.registry.prepare-root.modes")
+            .map(|(mode, body)| (mode.as_str(), body.as_str().unwrap()))
+            .collect();
+        // off has no body: it projects nothing.
+        let want = [("verity", committed.as_str()), ("yes", yes.as_str())];
+        assert_eq!(modes, want, "shipped registry: prepare-root mode bodies");
+
+        // The unit generator can write ipa-enroll.env too: the sync plan must not ask it to.
+        let plan: Vec<_> = strings(&vendor, "generation.sync.unit_projections").collect();
+        assert!(!plan.is_empty(), "no second writer: unit_projections");
+        assert!(!plan.contains(&"ipa-enroll"), "no second writer: {plan:?}");
+        let step = "s = [{ calls = [{ args = [\"ipa-enroll\", \"x\"] }] }]";
+        for (label, settings, want) in [
+            ("shipped args", &vendor, false),
+            ("such a step is found", &step.parse().unwrap(), true),
+        ] {
+            let got = args_start_with(settings, "ipa-enroll");
+            assert_eq!(got, want, "no second writer: {label}");
+        }
+
+        let (mut sections, mut rows) = (Vec::new(), BTreeMap::new());
+        let wslconfig = read(&repository().join("usr/share/mios/wsl/wslconfig")).unwrap();
+        for line in wslconfig.lines().filter(|line| !line.starts_with('#')) {
+            if let Some(name) = line.strip_prefix('[') {
+                sections.push(name.trim_end_matches(']'));
+            } else if let Some((key, value)) = line.split_once('=') {
+                rows.insert(format!("{}.{key}", sections.last().unwrap()), value);
+            }
+        }
+        let want = ["wsl2", "general", "experimental"];
+        assert_eq!(sections, want, "wslconfig: sections");
+        for (key, want) in [
+            ("general.instanceIdleTimeout", Some("-1")),
+            ("wsl2.networkingMode", Some("NAT")),
+            ("wsl2.firewall", Some("true")),
+            ("experimental.networkingMode", None),
+        ] {
+            assert_eq!(rows.get(key).copied(), want, "wslconfig: {key}");
+        }
+        let path = rows["general.distributionInstallPath"];
+        assert_ne!(path, "", "wslconfig: distributionInstallPath");
+        let loopback = rows.contains_key("experimental.hostAddressLoopback");
+        assert!(loopback, "wslconfig: hostAddressLoopback");
+
+        let bound = |end: usize| at(&vendor, "accounts.people.uids")?.get(end)?.as_integer();
+        let (first, last) = (bound(0).unwrap(), bound(1).unwrap());
+        let apps = at(&vendor, "security.fapolicyd_apps").unwrap();
+        let rules = |users: String| -> Vec<String> {
+            let mut settings = vendor.clone();
+            let table = settings.as_table_mut().unwrap();
+            table.insert("users".into(), users.parse().unwrap());
+            let tool = Render::new(repository(), settings).unwrap();
+            let rules = tool.home_app_rules().unwrap();
+            rules.lines().map(Into::into).collect()
+        };
+        // Without people only the owner's rules are left, one for each folder.
+        let owner = rules(String::new());
+        let folders = strings(apps, "folders").count();
+        assert_eq!(owner.len(), folders, "home apps: owner only");
+        let owned = owner.iter().all(|rule| rule.contains(" uid=1000 "));
+        assert!(owned, "home apps: owner only: {owner:?}");
+        for (label, uid, entry, runs) in [
+            ("first uid", first, "os = [\"linux\"]", true),
+            ("last uid", last, "os = [\"linux\"]", true),
+            (
+                "disabled",
+                first + 1,
+                "os = [\"linux\"]\nenabled = false",
+                false,
+            ),
+            ("no linux", last, "os = []", false),
+        ] {
+            // The second person must never show up in the first one's rules.
+            let other = first + 2;
+            let all = rules(format!(
+                "[ann]\nuid = {uid}\n{entry}\n[bob]\nuid = {other}\nos = [\"linux\"]"
+            ));
+            let of = |uid: i64| -> Vec<&String> {
+                let start = format!("allow perm=execute uid={uid} : path=");
+                all.iter().filter(|rule| rule.starts_with(&start)).collect()
+            };
+            let same = owner.iter().collect::<Vec<_>>();
+            assert_eq!(of(1000), same, "home apps: {label}: owner");
+            let folders = if runs { owner.len() } else { 0 };
+            assert_eq!(of(uid).len(), folders, "home apps: {label}: ann");
+            let count = 2 * owner.len() + folders;
+            assert_eq!(all.len(), count, "home apps: {label}: all");
+            for (uid, name) in [(uid, "ann"), (other, "bob")] {
+                for rule in of(uid) {
+                    let globs = rule.split_once(" : path=").unwrap().1;
+                    assert!(
+                        globs.split(',').all(|glob| strings(apps, "homes")
+                            .any(|home| glob.starts_with(&format!("glob:{home}/{name}/")))),
+                        "home apps: {label}: {rule}"
+                    );
+                }
+            }
+        }
     }
 
     /// The program in a process of its own, started by `program`.
     #[test]
-    #[ignore = "other tests start it"]
+    #[ignore = "another test starts it"]
     fn child() {
         let line = env::var("MIOS_TEST_ARGS").unwrap();
         let args: Vec<String> = line.lines().map(str::to_owned).collect();
@@ -1980,29 +2145,6 @@ chrome = { scope = 'term', props = 'left' }"#;
         (done.status.code().unwrap(), out.into(), said)
     }
 
-    const SETTINGS: &str = "usr/share/mios/mios.toml";
-
-    fn repository() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-    }
-
-    fn shipped() -> Value {
-        read(&repository().join(SETTINGS)).unwrap().parse().unwrap()
-    }
-
-    /// Whether any `args` list in these settings starts with `word`.
-    fn args_start_with(value: &Value, word: &str) -> bool {
-        match value {
-            Value::Table(table) => table.iter().any(|(key, value)| {
-                let first = value.as_array().and_then(|args| args.first());
-                (key == "args" && first.and_then(Value::as_str) == Some(word))
-                    || args_start_with(value, word)
-            }),
-            Value::Array(items) => items.iter().any(|item| args_start_with(item, word)),
-            _ => false,
-        }
-    }
-
     /// The committed settings with what their surfaces read and write, in a tree a test may change.
     fn scratch() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -2026,13 +2168,6 @@ chrome = { scope = 'term', props = 'left' }"#;
         dir
     }
 
-    /// Change the one place of a file that reads `from`.
-    fn edit(file: &Path, from: &str, to: &str) {
-        let text = read(file).unwrap();
-        assert!(text.contains(from), "{}: no {from:?}", file.display());
-        fs::write(file, text.replacen(from, to, 1)).unwrap();
-    }
-
     /// A tree with the one surface `s`, for the whole program.
     fn small_tree(more: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -2045,82 +2180,19 @@ chrome = { scope = 'term', props = 'left' }"#;
         dir
     }
 
-    #[test]
-    fn a_home_may_be_absent_but_no_link_may_leave_it() {
-        let dir = small_tree("apply.target.linux = \"~/in/s\"\n");
-        let root = dir.path().canonicalize().unwrap();
-        let home = root.join("home");
-        let diff = || program(&root, &[("HOME", home.to_str().unwrap())], &["diff", "s"]);
-        let shown = home.display();
-        let want = format!("[{NAME}] diff s: WOULD-write {shown}/in/s [create]\n");
-        assert_eq!(diff(), (0, want, String::new()), "no HOME yet");
-        fs::create_dir(&home).unwrap();
-        std::os::unix::fs::symlink(root.join("out"), home.join("in")).unwrap();
-        let (real, why) = (root.display(), "resolves outside HOME via a symlink");
-        let want = format!("[{NAME}] diff s: REFUSED -- {shown}/in/s: {why} ({real}/out/s)\n");
-        assert_eq!(diff(), (2, String::new(), want), "a link out of HOME");
-
-        // Nothing these links name exists yet, or ever will.
-        let link = |to: &Path, at: &Path| {
-            let _ = fs::remove_file(at);
-            std::os::unix::fs::symlink(to, at).unwrap();
-        };
-        let would = format!("[{NAME}] diff s: WOULD-write {shown}/in/s [create]\n");
-        for (label, to) in [
-            ("into HOME", "real/later"),
-            ("into HOME by ..", "../home/real"),
-            ("to itself", "in"),
-        ] {
-            link(Path::new(to), &home.join("in"));
-            assert_eq!(diff(), (0, would.clone(), String::new()), "a link {label}");
-        }
-        for (label, to) in [
-            ("out of HOME", root.join("gone")),
-            ("out of HOME by ..", "../gone".into()),
-        ] {
-            link(&to, &home.join("in"));
-            let want = format!("[{NAME}] diff s: REFUSED -- {shown}/in/s: {why} ({real}/gone/s)\n");
-            assert_eq!(
-                diff(),
-                (2, String::new(), want),
-                "a link to nothing {label}"
-            );
-        }
-        fs::remove_file(home.join("in")).unwrap();
-        fs::remove_dir(&home).unwrap();
-        link(&root.join("later"), &home);
-        assert_eq!(
-            diff(),
-            (0, would, String::new()),
-            "HOME is a link to nothing"
-        );
-    }
+    /// What it shows, edits (file, from, to; an empty `from` removes the file), arguments, status, a part of
+    /// stderr, whole files after it (None: absent).
+    type Step<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str, &'a str)],
+        &'a [&'a str],
+        i32,
+        &'a str,
+        &'a [(&'a str, Option<&'a str>)],
+    );
 
     #[test]
-    fn a_drift_report_quotes_lines_as_python_does() {
-        for (text, want) in [
-            ("plain é \u{301}", "'plain é \u{301}'"),
-            ("it's", "\"it's\""),
-            ("it's \"x\"", "'it\\'s \"x\"'"),
-            ("\"x\"", "'\"x\"'"),
-            ("a\\b\t\0\x1b\x7f\u{a0}", r"'a\\b\t\x00\x1b\x7f\xa0'"),
-            ("\u{200b}\u{f0a0}\u{f0001}", r"'\u200b\uf0a0\U000f0001'"),
-        ] {
-            assert_eq!(repr(text).unwrap(), want);
-        }
-        let dir = small_tree("");
-        fs::write(dir.path().join("t"), "C:\\x\n").unwrap();
-        fs::write(dir.path().join("out/s"), "it's\n").unwrap();
-        let (code, _, said) = program(dir.path(), &[], &["check", "s"]);
-        assert_eq!(code, 1);
-        assert_eq!(
-            said.lines().next().unwrap(),
-            r#"    s: out/s drifted from SSOT projection (line 1: committed="it's" projected='C:\\x')"#
-        );
-    }
-
-    #[test]
-    fn from_dotfiles_render_characterization_goldens() {
+    fn the_program_reports_drift_and_writes_only_where_it_may() {
         let help = "usage: mios-dotfiles-render [--help] [--version] [args...]\n\nGlobal runtime theme + dotfiles projection: render/check/capture/apply theme+dotfile surfaces from the mios.toml SSOT.\n";
         let usage = "usage: mios-dotfiles-render <render|check|capture|apply|diff> [surface...]\n  render [names]   write build-tree artifacts from templates (default: all registered)\n                   [--out PATH] one surface to PATH; [--mode M] force a mode-select mode\n  check  [names]   diff committed artifact vs SSOT projection (drift-gate; exit 1 on drift)\n  capture <names|all>  templatize existing artifact(s), self-verifying the round-trip\n  apply  [names] [--dry-run]  write rendered surface(s) to LIVE HOME (backs up existing)\n  diff   [names]   show what `apply` WOULD write to live HOME (writes nothing)\n";
         let unknown = "[mios-dotfiles-render] unknown command 'bogus'\n";
@@ -2135,20 +2207,233 @@ chrome = { scope = 'term', props = 'left' }"#;
             let got = program(&repository(), &[], args);
             assert_eq!(got, (code, out.into(), said.into()), "{label}");
         }
-    }
 
-    #[test]
-    fn from_test_task_2008_capture_golden_master_trycmd() {
+        // A HOME may be absent, but no link may leave it. The last four links name nothing that exists.
+        #[rustfmt::skip]
+        let homes = [
+            ("no HOME yet", "", "", None),
+            ("a link out of HOME", "home/in", "ROOT/out", Some("out/s")),
+            ("a link to nothing into HOME", "home/in", "real/later", None),
+            ("a link to nothing into HOME by ..", "home/in", "../home/real", None),
+            ("a link to itself", "home/in", "in", None),
+            ("a link to nothing out of HOME", "home/in", "ROOT/gone", Some("gone/s")),
+            ("a link to nothing out of HOME by ..", "home/in", "../gone", Some("gone/s")),
+            ("HOME is a link to nothing", "home", "ROOT/later", None),
+        ];
+        for (label, link, to, leaves) in homes {
+            let dir = small_tree("apply.target.linux = \"~/in/s\"\n");
+            let root = dir.path().canonicalize().unwrap();
+            let shown = root.display().to_string();
+            if !link.is_empty() {
+                let link = root.join(link);
+                fs::create_dir_all(link.parent().unwrap()).unwrap();
+                symlink(to.replace("ROOT", &shown), link).unwrap();
+            }
+            let home = format!("{shown}/home");
+            let got = program(&root, &[("HOME", &home)], &["diff", "s"]);
+            let want = match leaves {
+                None => (0, format!("[{NAME}] diff s: WOULD-write {home}/in/s [create]\n"), String::new()),
+                Some(at) => (2, String::new(), format!(
+                    "[{NAME}] diff s: REFUSED -- {home}/in/s: resolves outside HOME via a symlink ({shown}/{at})\n"
+                )),
+            };
+            assert_eq!(got, want, "{label}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (home, outside) = (top.join("home"), top.join("outside"));
+        for made in [&home, &outside, &top.join("usr/share/mios")] {
+            fs::create_dir_all(made).unwrap();
+        }
+        fs::write(outside.join("f"), "keep").unwrap();
+        symlink(outside.join("f"), home.join("link")).unwrap();
+        symlink(&outside, home.join("dir")).unwrap();
+        let stamp = Regex::new(r"\d{8}T\d{6}Z").unwrap();
+        let run = |verb: &str, target: &str, text: &str| {
+            fs::write(top.join("t"), text).unwrap();
+            let settings = format!(
+                "[theme]\nopacity = 50\nacrylic = true\npadding = \"8, 4\"\nscrollbar_state = \"hidden\"\n\
+                 edge.enforce = true\n[colors]\nbg = \"#101010\"\n{}",
+                surface(&format!("apply.target.linux = '{target}'"))
+            );
+            fs::write(top.join(SETTINGS), settings).unwrap();
+            let (code, out, said) = program(&top, &[("HOME", home.to_str().unwrap())], &[verb]);
+            let [out, said] = [out, said].map(|text| {
+                let text = text.replace(top.to_str().unwrap(), "");
+                let text = text.replace("[mios-dotfiles-render] ", "");
+                stamp.replace(&text, "STAMP").into_owned()
+            });
+            (code, out, said)
+        };
+        #[rustfmt::skip]
+        let applied = [
+            ("diff", "~/.cfg/a", "one", "diff s: WOULD-write /home/.cfg/a [create]\n"),
+            ("apply", "$HOME/.cfg/a", "one", "apply s: wrote /home/.cfg/a\n"),
+            ("apply", "${HOME}/.cfg/a", "one", "apply s: up-to-date (/home/.cfg/a)\n"),
+            ("diff", "~/.cfg/a", "two", "diff s: WOULD-write /home/.cfg/a [update (existing backed up first)]\n"),
+            ("apply", "~/.cfg/a", "two",
+                "apply s: backed up existing -> /home/.cfg/a.mios-bak.STAMP\napply s: wrote /home/.cfg/a\n"),
+        ];
+        for (verb, target, text, want) in applied {
+            let got = run(verb, target, text);
+            assert_eq!(
+                got,
+                (0, want.into(), String::new()),
+                "{verb} {target} {text}"
+            );
+        }
+        #[rustfmt::skip]
+        let refused = [
+            ("~/link", "/home/link: destination is a symlink -- refusing (never written through)"),
+            ("~/dir/f", "/home/dir/f: resolves outside HOME via a symlink (/outside/f)"),
+            ("/etc/x", "/etc/x: resolves outside HOME (/etc/x)"),
+            ("~/../outside/f", "/outside/f: resolves outside HOME (/outside/f)"),
+            ("$NOPE/x", "did not expand"),
+            ("~bob/x", "did not expand"),
+        ];
+        for (target, why) in refused {
+            for verb in ["diff", "apply"] {
+                let (code, out, said) = run(verb, target, "pwn");
+                assert_eq!((code, out.as_str()), (2, ""), "{verb} {target}");
+                let start = format!("{verb} s: REFUSED -- ");
+                assert!(
+                    said.starts_with(&start) && said.contains(why),
+                    "{verb} {target}: {said}"
+                );
+            }
+        }
+        let mut kept = fs::read_dir(home.join(".cfg")).unwrap().flatten();
+        let kept = kept.find(|file| file.file_name() != "a").unwrap();
+        for (label, file, want) in [
+            ("outside HOME", outside.join("f"), "keep"),
+            ("applied", home.join(".cfg/a"), "two"),
+            ("backup", kept.path(), "one"),
+        ] {
+            assert_eq!(read(&file).unwrap(), want, "after apply: {label}");
+        }
+
+        let dir = small_tree("");
+        fs::write(dir.path().join("t"), "C:\\x\n").unwrap();
+        fs::write(dir.path().join("out/s"), "it's\n").unwrap();
+        let (code, _, said) = program(dir.path(), &[], &["check", "s"]);
+        let want = r#"    s: out/s drifted from SSOT projection (line 1: committed="it's" projected='C:\\x')"#;
+        let line = said.lines().next().unwrap();
+        assert_eq!((code, line), (1, want), "a drift report quotes both lines");
+
+        let ipa_file = "etc/mios/ipa-enroll.env";
+        let ipa = read(&repository().join(ipa_file)).unwrap();
+        let lab = swap(
+            &ipa,
+            "MIOS_IPA_REALM=\"MIOS.INTERNAL\"\n",
+            "MIOS_IPA_REALM=\"LAB.EXAMPLE\"\n",
+        );
+        let lab = swap(
+            &lab,
+            "MIOS_IPA_ENABLED=\"false\"\n",
+            "MIOS_IPA_ENABLED=\"true\"\n",
+        );
+        let verity = read(&repository().join("usr/lib/ostree/prepare-root.conf")).unwrap();
+        let yes = swap(&verity, "enabled = verity", "enabled = yes");
+        let wsl_file = "usr/share/mios/wsl/wslconfig";
+        let wsl = read(&repository().join(wsl_file)).unwrap();
+        let mirrored = swap(
+            &wsl,
+            "\nnetworkingMode=NAT\n",
+            "\nnetworkingMode=mirrored\n",
+        );
+        let encrypted = "[cockpit]\nallow_unencrypted = false\n";
+        let plain = "[cockpit]\nallow_unencrypted = true\n";
+        let orphan = "ORPHAN TEMPLATE usr/share/mios/theme/templates/wslconfig.tmpl:";
+        #[rustfmt::skip]
+        let trees: [(&str, &[Step]); 4] = [
+            ("cockpit", &[
+                ("committed file", &[], &["check", "cockpit"], 0, "", &[]),
+                ("login_to changed", &[(SETTINGS, "\nlogin_to = false\n", "\nlogin_to = true\n")],
+                    &["check", "cockpit"], 1, "drift", &[]),
+                ("allow_unencrypted changed", &[
+                    (SETTINGS, "\nlogin_to = true\n", "\nlogin_to = false\n"),
+                    (SETTINGS, plain, encrypted),
+                ], &["check", "cockpit"], 1, "drift", &[]),
+            ]),
+            ("ipa-enroll", &[
+                ("committed file", &[], &["check", "ipa-enroll"], 0, "", &[]),
+                ("missing file", &[(ipa_file, "", "")], &["check", "ipa-enroll"], 1, "", &[]),
+                ("render", &[], &["render", "ipa-enroll"], 0, "", &[(ipa_file, Some(&ipa))]),
+                ("hand edit", &[(ipa_file, "\"admin\"", "\"root\"")], &["check", "ipa-enroll"], 1, "", &[]),
+                ("settings edit makes the file stale", &[
+                    (ipa_file, "\"root\"", "\"admin\""),
+                    (SETTINGS, "realm = \"MIOS.INTERNAL\"", "realm = \"LAB.EXAMPLE\""),
+                ], &["check", "ipa-enroll"], 1, "", &[(ipa_file, Some(&ipa))]),
+                ("settings edit", &[(SETTINGS, "[identity.ipa]\nenabled = false", "[identity.ipa]\nenabled = true")],
+                    &["render", "ipa-enroll"], 0, "", &[(ipa_file, Some(&lab))]),
+                ("settings edit, rendered", &[], &["check", "ipa-enroll"], 0, "", &[]),
+            ]),
+            ("prepare-root", &[
+                ("committed file", &[], &["check", "prepare-root"], 0, "", &[]),
+                ("the mode off writes nothing",
+                    &[(SETTINGS, "\ncomposefs_mode = \"verity\"", "\ncomposefs_mode = \"off\"")],
+                    &["render", "prepare-root", "--out", "o"], 0, "", &[("o", None)]),
+                ("--mode verity", &[], &["render", "prepare-root", "--mode", "verity", "--out", "o"], 0, "",
+                    &[("o", Some(&verity))]),
+                ("--mode yes", &[], &["render", "prepare-root", "--mode", "yes", "--out", "o"], 0, "",
+                    &[("o", Some(&yes))]),
+                ("no mode_key", &[(SETTINGS, "mode_key = \"security.composefs_mode\"\n", "")],
+                    &["check"], 3, "mode-select", &[]),
+            ]),
+            ("wslconfig", &[
+                ("check of the committed file", &[], &["check", "wslconfig"], 0, "", &[]),
+                ("diff of the committed file", &[], &["diff", "wslconfig"], 0, "", &[]),
+                ("a misplaced key is drift", &[
+                    (wsl_file, "networkingMode=NAT\n", ""),
+                    (wsl_file, "[experimental]\n", "[experimental]\nnetworkingMode=NAT\n"),
+                ], &["check", "wslconfig"], 1, "wslconfig", &[]),
+                ("the key put back", &[
+                    (wsl_file, "[experimental]\nnetworkingMode=NAT\n", "[experimental]\n"),
+                    (wsl_file, "[wsl2]\n", "[wsl2]\nnetworkingMode=NAT\n"),
+                ], &["check", "wslconfig"], 0, "", &[(wsl_file, Some(&wsl))]),
+                ("render follows mios.toml",
+                    &[(SETTINGS, "networking_mode      = \"NAT\"", "networking_mode      = \"mirrored\"")],
+                    &["render", "wslconfig"], 0, "", &[(wsl_file, Some(&mirrored))]),
+                ("a template without a surface", &[(SETTINGS,
+                    "template = \"usr/share/mios/theme/templates/wslconfig.tmpl\"",
+                    "template = \"usr/share/mios/theme/templates/btop-mios.theme.tmpl\"",
+                )], &["check"], 1, orphan, &[]),
+            ]),
+        ];
+        for (tree, steps) in trees {
+            let dir = scratch();
+            for (label, edits, args, code, part, files) in steps {
+                for (file, from, to) in *edits {
+                    let file = dir.path().join(file);
+                    if from.is_empty() {
+                        fs::remove_file(file).unwrap();
+                    } else {
+                        fs::write(&file, swap(&read(&file).unwrap(), from, to)).unwrap();
+                    }
+                }
+                let (got, _, said) = program(dir.path(), &[], args);
+                assert_eq!(got, *code, "{tree}: {label}: {said}");
+                assert!(said.contains(part), "{tree}: {label}: {said}");
+                for (file, want) in *files {
+                    let got = fs::read_to_string(dir.path().join(file)).ok();
+                    assert_eq!(got.as_deref(), *want, "{tree}: {label}: {file}");
+                }
+            }
+        }
+
         let dir = scratch();
         let run = |args: &[&str]| program(dir.path(), &[], args);
-        assert_eq!(run(&["render"]).0, 0, "render");
-        assert_eq!(run(&["check"]).0, 0, "check after render is clean");
-        for args in [["capture", "no-such-surface"], ["render", "zz*"]] {
-            assert_eq!(run(&args).0, 2, "unknown surface: {args:?}");
+        for (args, want) in [
+            (&["render"][..], 0),
+            (&["check"], 0),
+            (&["capture", "no-such-surface"], 2),
+            (&["render", "zz*"], 2),
+        ] {
+            assert_eq!(run(args).0, want, "all surfaces: {args:?}");
         }
-        let file = dir.path().join("etc/btop/themes/mios.theme");
-
         // A colour that two names share is captured as the first of them: `cursor`, not `warning`.
+        let file = dir.path().join("etc/btop/themes/mios.theme");
         let template = "usr/share/mios/theme/templates/btop-mios.theme.tmpl";
         let committed = read(&repository().join(template)).unwrap();
         let capture = || {
@@ -2180,176 +2465,22 @@ chrome = { scope = 'term', props = 'left' }"#;
         ] {
             let colour = |name| text_of(&settings, &format!("colors.{name}")).unwrap();
             for twin in twins {
-                assert_eq!(
-                    colour(token),
-                    colour(twin),
-                    "{token} and {twin} share a colour"
-                );
+                let (one, two) = (colour(token), colour(twin));
+                assert_eq!(one, two, "{token} and {twin} share a colour");
             }
             fs::write(&file, colour(token)).unwrap();
             let want = format!("@MIOS:{token}@");
             assert_eq!(capture(), want, "capture btop: {token} before {twins:?}");
         }
-        fs::write(&file, rendered).unwrap();
         fs::write(dir.path().join(template), committed).unwrap();
-
-        fs::write(&file, read(&file).unwrap() + "\n# hand edit\n").unwrap();
+        fs::write(&file, rendered + "\n# hand edit\n").unwrap();
         let (code, _, said) = run(&["check", "btop"]);
-        assert_eq!(code, 1, "hand edit is drift");
+        assert_eq!(code, 1, "hand edit is drift: {said}");
         let want = "drifted from SSOT projection";
         assert!(said.contains(want), "hand edit is drift: {said}");
-    }
 
-    #[test]
-    fn from_test_task_2021_fold_cockpit_conf_dotfiles() {
-        let shipped = shipped();
-        for (key, want) in [
-            (
-                "template",
-                "usr/share/mios/theme/templates/cockpit.conf.tmpl",
-            ),
-            ("target", "etc/cockpit/cockpit.conf"),
-            ("section", "cockpit"),
-        ] {
-            let got = text_of(&shipped, &format!("dotfiles.registry.cockpit.{key}"));
-            assert_eq!(got, Some(want), "registry entry: {key}");
-        }
-        let dir = scratch();
-        let check = || program(dir.path(), &[], &["check", "cockpit"]);
-        let (code, _, said) = check();
-        assert_eq!(code, 0, "committed file: {said}");
-        for (from, to) in [
-            ("\nlogin_to = false\n", "\nlogin_to = true\n"),
-            (
-                "[cockpit]\nallow_unencrypted = true\n",
-                "[cockpit]\nallow_unencrypted = false\n",
-            ),
-        ] {
-            let settings = dir.path().join(SETTINGS);
-            edit(&settings, from, to);
-            let (code, _, said) = check();
-            assert_eq!(code, 1, "settings change: {to}");
-            assert!(said.contains("drift"), "settings change: {to}: {said}");
-            edit(&settings, to, from);
-        }
-    }
-
-    #[test]
-    fn from_test_task_2022_fold_ipa_enroll_env() {
-        let shipped = shipped();
-        assert_eq!(
-            text_of(&shipped, "dotfiles.registry.ipa-enroll.target"),
-            Some("etc/mios/ipa-enroll.env"),
-            "registry block"
-        );
-        // The unit generator can write this file too: the sync plan must not ask it to.
-        let plan: Vec<_> = strings(&shipped, "generation.sync.unit_projections").collect();
-        assert!(!plan.is_empty(), "no second writer: unit_projections");
-        assert!(
-            !plan.contains(&"ipa-enroll"),
-            "no second writer: unit_projections: {plan:?}"
-        );
-        assert!(
-            !args_start_with(&shipped, "ipa-enroll"),
-            "no second writer: args"
-        );
-        let step: Value = "s = [{ calls = [{ args = [\"ipa-enroll\", \"x\"] }] }]"
-            .parse()
-            .unwrap();
-        assert!(
-            args_start_with(&step, "ipa-enroll"),
-            "no second writer: such a step is found"
-        );
-        let dir = scratch();
-        let run = |verb| program(dir.path(), &[], &[verb, "ipa-enroll"]).0;
-        let file = dir.path().join("etc/mios/ipa-enroll.env");
-        let settings = dir.path().join(SETTINGS);
-        let committed = read(&file).unwrap();
-        assert_eq!(run("check"), 0, "committed file");
-        fs::remove_file(&file).unwrap();
-        assert_eq!(run("check"), 1, "missing file");
-        assert_eq!(run("render"), 0, "render");
-        assert_eq!(read(&file).unwrap(), committed, "render is byte identical");
-        edit(&file, "\"admin\"", "\"root\"");
-        assert_eq!(run("check"), 1, "hand edit");
-        fs::write(&file, &committed).unwrap();
-        edit(
-            &settings,
-            "realm = \"MIOS.INTERNAL\"",
-            "realm = \"LAB.EXAMPLE\"",
-        );
-        assert_eq!(run("check"), 1, "settings edit makes the file stale");
-        edit(
-            &settings,
-            "[identity.ipa]\nenabled = false",
-            "[identity.ipa]\nenabled = true",
-        );
-        assert_eq!(run("render"), 0, "settings edit");
-        let text = read(&file).unwrap();
-        for line in [
-            "MIOS_IPA_REALM=\"LAB.EXAMPLE\"\n",
-            "MIOS_IPA_ENABLED=\"true\"\n",
-        ] {
-            assert!(text.contains(line), "settings edit: {line}");
-        }
-        assert_eq!(run("check"), 0, "settings edit, rendered");
-    }
-
-    #[test]
-    fn from_test_task_2025_mode_select_kind_prepare() {
-        let shipped = shipped();
-        let entry = at(&shipped, "dotfiles.registry.prepare-root").unwrap();
-        let target = "usr/lib/ostree/prepare-root.conf";
-        for (key, want) in [
-            ("kind", "mode-select"),
-            ("target", target),
-            ("mode_key", "security.composefs_mode"),
-        ] {
-            assert_eq!(text_of(entry, key), Some(want), "registry: {key}");
-        }
-        let committed = read(&repository().join(target)).unwrap();
-        let yes = committed.replace("enabled = verity", "enabled = yes");
-        let modes: Vec<_> = table(entry, "modes")
-            .map(|(mode, body)| (mode.as_str(), body.as_str().unwrap()))
-            .collect();
-        // off has no body: it projects nothing.
-        let want = [("verity", committed.as_str()), ("yes", yes.as_str())];
-        assert_eq!(modes, want, "mode bodies");
-
-        let dir = scratch();
-        let run = |args: &[&str]| program(dir.path(), &[], args);
-        assert_eq!(run(&["check", "prepare-root"]).0, 0, "committed file");
-        let settings = dir.path().join(SETTINGS);
-        edit(
-            &settings,
-            "\ncomposefs_mode = \"verity\"",
-            "\ncomposefs_mode = \"off\"",
-        );
-        let out = dir.path().join("o");
-        let (code, ..) = run(&["render", "prepare-root", "--out", "o"]);
-        assert_eq!(
-            (code, out.exists()),
-            (0, false),
-            "the mode off writes nothing"
-        );
-        for (mode, want) in want {
-            let (code, ..) = run(&["render", "prepare-root", "--mode", mode, "--out", "o"]);
-            assert_eq!(
-                (code, read(&out).unwrap().as_str()),
-                (0, want),
-                "--mode {mode}"
-            );
-        }
-        edit(&settings, "mode_key = \"security.composefs_mode\"\n", "");
-        let (code, _, said) = run(&["check"]);
-        assert_eq!(code, 3, "no mode_key");
-        assert!(said.contains("mode-select"), "no mode_key: {said}");
-    }
-
-    #[test]
-    fn from_test_task_2042_determinism_gate_render_twice() {
-        let shipped = shipped();
-        let rows = at(&shipped, "determinism.matrix").unwrap();
+        // A render depends on the settings only, not on zone, language, session or day.
+        let rows = at(&settings, "determinism.matrix").unwrap();
         let rows = rows.as_array().unwrap();
         assert!(rows.len() >= 3, "matrix is varied");
         for key in ["tz", "lang"] {
@@ -2363,14 +2494,14 @@ chrome = { scope = 'term', props = 'left' }"#;
             "WAYLAND_DISPLAY", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
             "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "SOURCE_DATE_EPOCH"];
         for name in session {
-            let own = strings(&shipped, "determinism.env_allowed_prefixes")
+            let own = strings(&settings, "determinism.env_allowed_prefixes")
                 .any(|prefix| name.starts_with(prefix));
-            let own = own || strings(&shipped, "determinism.env_allowed_names").any(|n| n == name);
+            let own = own || strings(&settings, "determinism.env_allowed_names").any(|n| n == name);
             assert!(!own, "{name} is an input of the renderer");
         }
 
-        let surfaces = surfaces(&shipped).unwrap();
-        let (mut sources, mut files) = (vec![shipped.to_string()], BTreeSet::new());
+        let surfaces = surfaces(&settings).unwrap();
+        let (mut sources, mut files) = (vec![settings.to_string()], BTreeSet::new());
         for surface in &surfaces {
             sources.push(read(&repository().join(&surface.template)).unwrap());
             files.insert(if is_merge(&surface.kind) {
@@ -2414,18 +2545,21 @@ chrome = { scope = 'term', props = 'left' }"#;
         let before = days();
         let first = render(&rows[0], &[]);
         let days: BTreeSet<_> = before.into_iter().chain(days()).collect();
-        assert!(first.values().any(|text| !text.is_empty()));
+        let empty = first.values().all(String::is_empty);
+        assert!(!empty, "some rendered file has text");
 
-        let same = |label: &str, tree: BTreeMap<String, String>| {
-            let differ: Vec<_> = files.iter().filter(|f| first[*f] != tree[*f]).collect();
-            assert_eq!(differ, [""; 0], "{label}");
-        };
-        same("twice in one environment", render(&rows[0], &[]));
-        for row in &rows[1..] {
-            same(&format!("other zone or language: {row}"), render(row, &[]));
-        }
         let session = session.map(|name| (name, "/ambient"));
-        same("session environment", render(&rows[0], &session));
+        let mut again = vec![
+            ("twice in one environment", &rows[0], &[][..]),
+            ("session environment", &rows[0], &session),
+        ];
+        let others = rows[1..].iter();
+        again.extend(others.map(|row| ("other zone or language", row, &[][..])));
+        for (label, row, more) in again {
+            let tree = render(row, more);
+            let differ: Vec<_> = files.iter().filter(|f| first[*f] != tree[*f]).collect();
+            assert_eq!(differ, [""; 0], "{label}: {row}");
+        }
 
         for day in days {
             for form in ["%Y-%m-%d", "%Y%m%d", "%Y/%m/%d", "%d %b %Y", "%b %d %Y"] {
@@ -2437,250 +2571,5 @@ chrome = { scope = 'term', props = 'left' }"#;
                 assert_eq!(dated, [""; 0], "carries the render date {form}");
             }
         }
-    }
-
-    #[test]
-    fn from_test_task_3566_wslconfig_dotfiles_projection_wsl2() {
-        let target = "usr/share/mios/wsl/wslconfig";
-        // (section, key, value) of each setting, and the sections in order.
-        let settings = |text: &str| {
-            let (mut sections, mut rows) = (Vec::new(), Vec::new());
-            for line in text.lines().filter(|line| !line.starts_with('#')) {
-                if let Some(name) = line.strip_prefix('[') {
-                    sections.push(name.trim_end_matches(']').to_owned());
-                } else if let Some((key, value)) = line.split_once('=') {
-                    let section = sections.last().unwrap();
-                    rows.push((format!("{section}.{key}"), value.to_owned()));
-                }
-            }
-            (sections, rows.into_iter().collect::<BTreeMap<_, _>>())
-        };
-        let (sections, rows) = settings(&read(&repository().join(target)).unwrap());
-        assert_eq!(sections, ["wsl2", "general", "experimental"], "sections");
-        for (key, want) in [
-            ("general.instanceIdleTimeout", "-1"),
-            ("wsl2.networkingMode", "NAT"),
-            ("wsl2.firewall", "true"),
-        ] {
-            assert_eq!(rows[key], want, "keys: {key}");
-        }
-        assert_ne!(rows["general.distributionInstallPath"], "", "keys");
-        assert!(rows.contains_key("experimental.hostAddressLoopback"));
-        assert!(!rows.contains_key("experimental.networkingMode"));
-        assert_eq!(
-            text_of(
-                &shipped(),
-                "dotfiles.registry.wslconfig.apply.target.windows"
-            ),
-            Some("%USERPROFILE%/.wslconfig"),
-            "apply target"
-        );
-
-        let dir = scratch();
-        let run = |args: &[&str]| program(dir.path(), &[], args);
-        for verb in ["check", "diff"] {
-            assert_eq!(
-                run(&[verb, "wslconfig"]).0,
-                0,
-                "{verb} of the committed file"
-            );
-        }
-        let file = dir.path().join(target);
-        let good = read(&file).unwrap();
-        edit(&file, "networkingMode=NAT\n", "");
-        edit(
-            &file,
-            "[experimental]\n",
-            "[experimental]\nnetworkingMode=NAT\n",
-        );
-        let (code, _, said) = run(&["check", "wslconfig"]);
-        assert_eq!(code, 1, "a misplaced key is drift");
-        assert!(
-            said.contains("wslconfig"),
-            "a misplaced key is drift: {said}"
-        );
-        fs::write(&file, good).unwrap();
-
-        let toml = dir.path().join(SETTINGS);
-        edit(
-            &toml,
-            "networking_mode      = \"NAT\"",
-            "networking_mode      = \"mirrored\"",
-        );
-        assert_eq!(
-            run(&["render", "wslconfig"]).0,
-            0,
-            "render follows mios.toml"
-        );
-        let (_, rows) = settings(&read(&file).unwrap());
-        assert_eq!(
-            rows["wsl2.networkingMode"], "mirrored",
-            "render follows mios.toml"
-        );
-
-        edit(
-            &toml,
-            "template = \"usr/share/mios/theme/templates/wslconfig.tmpl\"",
-            "template = \"usr/share/mios/theme/templates/btop-mios.theme.tmpl\"",
-        );
-        let (code, _, said) = run(&["check"]);
-        assert_eq!(code, 1, "a template without a surface");
-        let orphan = "ORPHAN TEMPLATE usr/share/mios/theme/templates/wslconfig.tmpl:";
-        assert!(
-            said.contains(orphan),
-            "a template without a surface: {said}"
-        );
-    }
-
-    #[test]
-    fn from_test_trust_refresh_scope() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
-        let ssot = fs::read_to_string(format!("{root}/usr/share/mios/mios.toml")).unwrap();
-        let mut vendor: Value = ssot.parse().unwrap();
-        let bound = |end: usize| at(&vendor, "accounts.people.uids")?.get(end)?.as_integer();
-        let (first, last) = (bound(0).unwrap(), bound(1).unwrap());
-        let apps = at(&vendor, "security.fapolicyd_apps").unwrap().clone();
-        let mut rules = |users: String| -> Vec<String> {
-            let table = vendor.as_table_mut().unwrap();
-            table.insert("users".into(), users.parse().unwrap());
-            let rules = Render::new(root.into(), vendor.clone())
-                .unwrap()
-                .home_app_rules()
-                .unwrap();
-            rules.lines().map(Into::into).collect()
-        };
-        // Without people only the owner's rules are left, one for each folder.
-        let owner = rules(String::new());
-        assert_eq!(owner.len(), strings(&apps, "folders").count());
-        assert!(owner.iter().all(|rule| rule.contains(" uid=1000 ")));
-        for (uid, entry, runs) in [
-            (first, "os = [\"linux\"]", true),
-            (last, "os = [\"linux\"]", true),
-            (first + 1, "os = [\"linux\"]\nenabled = false", false),
-            (last, "os = []", false),
-        ] {
-            // The second person must never show up in the first one's rules.
-            let other = first + 2;
-            let all = rules(format!(
-                "[ann]\nuid = {uid}\n{entry}\n[bob]\nuid = {other}\nos = [\"linux\"]"
-            ));
-            let of = |uid: i64| -> Vec<&String> {
-                let start = format!("allow perm=execute uid={uid} : path=");
-                all.iter().filter(|rule| rule.starts_with(&start)).collect()
-            };
-            assert_eq!(of(1000), owner.iter().collect::<Vec<_>>(), "{entry}");
-            let folders = if runs { owner.len() } else { 0 };
-            assert_eq!(of(uid).len(), folders, "{entry}");
-            assert_eq!(all.len(), 2 * owner.len() + folders, "{entry}");
-            for (uid, name) in [(uid, "ann"), (other, "bob")] {
-                for rule in of(uid) {
-                    let globs = rule.split_once(" : path=").unwrap().1;
-                    assert!(
-                        globs.split(',').all(|glob| strings(&apps, "homes")
-                            .any(|home| glob.starts_with(&format!("glob:{home}/{name}/")))),
-                        "{rule}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn from_test_task_2017_port_live_home_apply() {
-        // HOME belongs to the whole process, so each run is this test again in a child.
-        if let Ok(verb) = env::var("MIOS_TEST_VERB") {
-            std::process::exit(main(&[verb]));
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let top = dir.path().canonicalize().unwrap();
-        let (home, outside) = (top.join("home"), top.join("outside"));
-        for made in [&home, &outside, &top.join("usr/share/mios")] {
-            fs::create_dir_all(made).unwrap();
-        }
-        fs::write(outside.join("f"), "keep").unwrap();
-        std::os::unix::fs::symlink(outside.join("f"), home.join("link")).unwrap();
-        std::os::unix::fs::symlink(&outside, home.join("dir")).unwrap();
-        let run = |verb: &str, target: &str, text: &str| {
-            fs::write(top.join("t"), text).unwrap();
-            let more = format!("apply.target.linux = '{target}'");
-            let settings = format!(
-                "[theme]\nopacity = 50\nacrylic = true\npadding = \"8, 4\"\nscrollbar_state = \"hidden\"\n\
-                 edge.enforce = true\n[colors]\nbg = \"#101010\"\n{}",
-                surface(&more)
-            );
-            fs::write(top.join("usr/share/mios/mios.toml"), settings).unwrap();
-            let done = std::process::Command::new(env::current_exe().unwrap())
-                .args(["--exact", "--nocapture"])
-                .arg("port::mios_dotfiles_render::tests::from_test_task_2017_port_live_home_apply")
-                .env_clear()
-                .env("HOME", &home)
-                .env("MIOS_THEME_ROOT", &top)
-                .env("MIOS_TEST_VERB", verb)
-                .output()
-                .unwrap();
-            let said = String::from_utf8([done.stdout, done.stderr].concat()).unwrap();
-            let said: Vec<&str> = said
-                .lines()
-                .filter_map(|line| Some(line.split_once("[mios-dotfiles-render] ")?.1))
-                .collect();
-            let said = said.join("\n").replace(top.to_str().unwrap(), "");
-            let stamp = Regex::new(r"\d{8}T\d{6}Z").unwrap();
-            (
-                done.status.code(),
-                stamp.replace(&said, "STAMP").into_owned(),
-            )
-        };
-        for (verb, target, text, want) in [
-            ("diff", "~/.cfg/a", "one", "diff s: WOULD-write /home/.cfg/a [create]"),
-            ("apply", "$HOME/.cfg/a", "one", "apply s: wrote /home/.cfg/a"),
-            ("apply", "${HOME}/.cfg/a", "one", "apply s: up-to-date (/home/.cfg/a)"),
-            (
-                "diff",
-                "~/.cfg/a",
-                "two",
-                "diff s: WOULD-write /home/.cfg/a [update (existing backed up first)]",
-            ),
-            (
-                "apply",
-                "~/.cfg/a",
-                "two",
-                "apply s: backed up existing -> /home/.cfg/a.mios-bak.STAMP\napply s: wrote /home/.cfg/a",
-            ),
-        ] {
-            let got = run(verb, target, text);
-            assert_eq!(got, (Some(0), want.into()), "{verb} {target} {text}");
-        }
-        for (target, why) in [
-            (
-                "~/link",
-                "/home/link: destination is a symlink -- refusing (never written through)",
-            ),
-            (
-                "~/dir/f",
-                "/home/dir/f: resolves outside HOME via a symlink (/outside/f)",
-            ),
-            ("/etc/x", "/etc/x: resolves outside HOME (/etc/x)"),
-            (
-                "~/../outside/f",
-                "/outside/f: resolves outside HOME (/outside/f)",
-            ),
-            ("$NOPE/x", "did not expand"),
-            ("~bob/x", "did not expand"),
-        ] {
-            for verb in ["diff", "apply"] {
-                let (code, said) = run(verb, target, "pwn");
-                assert_eq!(code, Some(2), "{verb} {target}");
-                let start = format!("{verb} s: REFUSED -- ");
-                assert!(
-                    said.starts_with(&start) && said.contains(why),
-                    "{verb} {target}: {said}"
-                );
-            }
-        }
-        assert_eq!(fs::read_to_string(outside.join("f")).unwrap(), "keep");
-        assert_eq!(fs::read_to_string(home.join(".cfg/a")).unwrap(), "two");
-        let mut kept = fs::read_dir(home.join(".cfg")).unwrap().flatten();
-        let kept = kept.find(|file| file.file_name() != "a").unwrap();
-        assert_eq!(fs::read_to_string(kept.path()).unwrap(), "one", "backup");
     }
 }

@@ -504,30 +504,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn url_in_string_survives_comment_strip() {
-        let t = "{\"u\": \"https://x/*y*/,}\", // c\n \"a\": [1,],}";
+    fn json_merge_keeps_urls_and_foreign_schemes_and_refuses_bad_json() {
+        let jsonc = "{\"u\": \"https://x/*y*/,}\", // c\n \"a\": [1,],}";
         assert_eq!(
-            parse(&jsonc_to_json(t)).unwrap(),
-            parse("{\"u\":\"https://x/*y*/,}\",\"a\":[1]}").unwrap()
+            parse(&jsonc_to_json(jsonc)).unwrap(),
+            parse("{\"u\":\"https://x/*y*/,}\",\"a\":[1]}").unwrap(),
+            "url in a string survives the comment strip"
         );
-    }
-
-    #[test]
-    fn schemes_merge_by_key_and_keep_foreign() {
-        let base = "{\"k\":1,\"schemes\":[{\"name\":\"Campbell\",\"x\":1},{\"name\":\"MiOS\",\"x\":0,\"z\":9}]}";
-        let owned = "{\"schemes\":[{\"name\":\"MiOS\",\"x\":2},{\"name\":\"New\"}]}";
-        let out = json_merge(owned, base).unwrap();
-        let got = parse(&out).unwrap();
-        let want = parse(
-            "{\"k\":1,\"schemes\":[{\"name\":\"Campbell\",\"x\":1},{\"name\":\"MiOS\",\"x\":2,\"z\":9},{\"name\":\"New\"}]}",
-        )
-        .unwrap();
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn unparseable_base_is_exit_2_and_owned_exit_3() {
-        assert_eq!(json_merge("{}", "{\"a\": ").unwrap_err().exit, 2);
-        assert_eq!(json_merge("{", "{}").unwrap_err().exit, 3);
+        for (label, owned, base, want) in [
+            (
+                "schemes merge by name",
+                r#"{"schemes":[{"name":"MiOS","x":2},{"name":"New"}]}"#,
+                r#"{"k":1,"schemes":[{"name":"Campbell","x":1},{"name":"MiOS","x":0,"z":9}]}"#,
+                Ok(
+                    r#"{"k":1,"schemes":[{"name":"Campbell","x":1},{"name":"MiOS","x":2,"z":9},{"name":"New"}]}"#,
+                ),
+            ),
+            ("unparseable base", "{}", "{\"a\": ", Err(2)),
+            ("unparseable owned", "{", "{}", Err(3)),
+        ] {
+            let got = json_merge(owned, base).map(|out| parse(&out).unwrap());
+            let want = want.map(|text| parse(text).unwrap());
+            assert_eq!(got.map_err(|e| e.exit), want, "{label}");
+        }
     }
 }
