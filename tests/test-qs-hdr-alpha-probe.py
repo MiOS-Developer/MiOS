@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 import importlib.util
+import hashlib
+import json
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -114,6 +117,104 @@ class NativeSourceContract(unittest.TestCase):
         glow=(base/"mios-glow-linear-authoring-501b.patch").read_text()
         self.assertIn("nativeHdrLinearAuthored: true",glow)
         self.assertIn("if (halo.hdrLinearActive)",glow)
+
+def load_private_gate():
+    path = Path(__file__).parents[1] / "src/quickshell/hdr/packaging/verify-private-canary.py"
+    spec = importlib.util.spec_from_file_location("private_canary", path)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate
+
+
+class PrivateCanaryGate(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.receipts = Path(self.scratch.name)
+        self.stage = self.receipts / "qt-hdr-stage"
+        self.gate = load_private_gate()
+        self.manifest = json.loads(self.gate.MANIFEST.read_text())
+        self.manifest["binaries"] = {}
+        for name in self.gate.BINARIES:
+            path = self.stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+            self.manifest["binaries"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.manifest["files"] = {}
+        fixtures = {
+            "qt-nested-final.log":
+                "MIOS_QT_NESTED_WAYLAND_RECEIPT_ABI_SDR_ONLY_PASS\n"
+                "MIOS_QT_NESTED_LINEAR_RESULT=21 (not a physical HDR claim)\n"
+                "MIOS_QT_NESTED_ABI_PROOF_COMPLETE\n",
+            "qt-nested7-systemd-receipt.txt":
+                "ActiveState=inactive\nResult=success\nExecMainStatus=0\n",
+            "qt-abi-retry.log":
+                "MIOS_QT_TARGET_ABI_RETRY_COMPLETE\n"
+                "Removed dynamic-symbol ABI count: 0\nAdded dynamic-symbol ABI count: 0\n",
+            "qt-hdr-stage/sha256": "".join(
+                f"{sha}  /receipts/qt-hdr-stage/{name}\n"
+                for name, sha in self.manifest["binaries"].items()),
+            "qt-nested-proof/stock.log":
+                "MIOS_QT_QPA_LOADED_PATH stock plugin=0 library=0\n"
+                "MIOS_QT_NESTED_PLAIN_WAYLAND_PASS stock abi=0 no unsolicited HDR epoch\n",
+            "qt-nested-proof/candidate.log":
+                "MIOS_QT_QPA_LOADED_PATH private plugin=1 library=1\n"
+                "MIOS_QT_NESTED_PLAIN_WAYLAND_PASS candidate abi=1 no unsolicited HDR epoch\n",
+            "qt-nested-proof/linear-receipt.log":
+                "MIOS_QT_QPA_LOADED_PATH private plugin=1 library=1\n"
+                "MIOS_FP16_RHI actual=0 supported=0 premul=1\n"
+                "MIOS_QT_LINEAR_CAPABILITY_UNPROVEN epoch=1 assigned=0 rhi=4\n",
+            "qt-nested-proof/linear-exit-status": "21\n",
+            "qt-nested-proof/isolated-candidate/qt.conf":
+                "[Paths]\nPlugins=/receipts/qt-hdr-stage/plugins\n",
+        }
+        for name, value in fixtures.items():
+            self.change(name, value)
+
+    def change(self, name, value):
+        path = self.receipts / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+        self.manifest["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def verify(self):
+        self.gate.verify(self.receipts, self.stage, self.manifest)
+
+    def test_exact_sdr_abi_and_unsupported_linear_is_admitted(self):
+        self.verify()
+
+    def test_stock_plugin_regression_denied_even_if_rehashed(self):
+        name = "qt-nested-proof/candidate.log"
+        self.change(name, (self.receipts/name).read_text().replace("plugin=1","plugin=0"))
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_substituted_binary_denied(self):
+        (self.stage/"plugins/platforms/libqwayland.so").write_text("different")
+        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+            self.verify()
+
+    def test_modified_receipt_denied(self):
+        with (self.receipts/"qt-nested-final.log").open("a") as out:
+            out.write("forged\n")
+        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+            self.verify()
+
+    def test_different_linear_result_denied_even_if_rehashed(self):
+        self.change("qt-nested-proof/linear-exit-status", "0\n")
+        with self.assertRaisesRegex(ValueError, "unexpected linear"):
+            self.verify()
+
+    def test_source_recipe_cannot_provide_public_qt(self):
+        root = self.gate.MANIFEST.parent
+        spec = (root/"mios-qtwayland-hdr-private.spec").read_text()
+        script = (root/"package-qt-private.sh").read_text()
+        self.assertIn("__provides_exclude_from", spec)
+        self.assertIn("verify-private-canary.py", script)
+        self.assertNotIn("/receipts/qt-nested.log", script)
+        self.assertIn("CANARY-SCOPE.json", spec)
+        self.assertIn("SDR_ABI_ONLY", script)
+
 
 if __name__ == "__main__":
     unittest.main()
