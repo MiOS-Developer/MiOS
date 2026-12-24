@@ -1026,7 +1026,7 @@ impl Host for Attended {
     fn sleep(&self, time: Duration) {
         // Not thread::sleep: that one goes on after a signal.
         let time = libc::timespec {
-            tv_sec: time.as_secs() as libc::time_t,
+            tv_sec: time.as_secs() as _,
             tv_nsec: time.subsec_nanos().into(),
         };
         // SAFETY: `time` is a valid timespec and the remaining time is not asked for.
