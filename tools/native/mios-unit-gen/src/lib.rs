@@ -2781,7 +2781,7 @@ mod tests {
         let rows = editor.as_array().unwrap();
         assert_eq!(rows.len(), workspace.len() + actions * 3 + direct);
         for (row, binding) in rows.iter().zip(workspace) {
-            assert_eq!(row["command"], binding["command"]);
+            assert_eq!(row["command"], binding["command"].as_str().unwrap());
             assert_eq!(row["key"], binding["key"].as_str().unwrap().to_lowercase());
             assert!(row.get("when").is_none());
         }
