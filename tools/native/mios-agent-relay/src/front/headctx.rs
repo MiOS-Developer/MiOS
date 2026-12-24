@@ -574,12 +574,14 @@ mod tests {
                 exe.to_string_lossy().into_owned(),
             ]);
             words.extend(PROBE.split(' ').map(String::from));
+            let vars = ask.get("env").into_iter().flat_map(Json::rows);
+            let vars = vars.map(|(key, value)| format!("{key}={}", value.as_str().unwrap()));
+            let first = clean.split(' ').count();
+            words.splice(first..first, vars);
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let Some(pane) = pane else {
-                let vars = ask.get("env").into_iter().flat_map(Json::rows);
                 run(Command::new(words[0])
                     .args(&words[1..])
-                    .envs(vars.map(|(key, value)| (key, value.as_str().unwrap())))
                     .current_dir(self.path(dir)));
                 return strict_json(&fs::read_to_string(out).unwrap()).unwrap();
             };
@@ -611,14 +613,14 @@ mod tests {
             "launch_id" => launch, "pane" => "%1", "head_pane" => "%0", "socket" => desk.path("mios-human"),
             "window" => "@0", "session" => "ops", "generation" => "g1", "state" => "cli_started",
         };
-        let bound = |what: &str, change: Json| {
-            desk.ask(Some("%1"), "repo", obj! { "do" => what }, |pid| {
+        let bound = |ask: Json, change: Json| {
+            desk.ask(Some("%1"), "repo", ask, |pid| {
                 let start = ledger::process_identity(pid).unwrap().1;
                 let own = obj! { "bootstrap_pid" => pid, "bootstrap_start" => start };
                 store.write(&row.clone().with(&own).with(&change)).unwrap();
             })
         };
-        let find = |change| bound("find", change);
+        let find = |change| bound(obj! { "do" => "find" }, change);
         let witness = |launch: &str, row: &Json| {
             let ask = obj! { "do" => "witness", "launch" => launch, "row" => row };
             desk.ask(Some("%1"), "repo", ask, |_| ())
@@ -633,8 +635,13 @@ mod tests {
         desk.tag("%1", "@mios-workspace-worker", "%0");
         let found = find(obj! {});
         assert_eq!(found.get("ok").unwrap().s("launch_id"), launch, "{found:?}");
+        // Its own launch id is accepted, another one never, whatever the receipt says.
+        for (id, code) in [(&launch, ""), (&"b".repeat(64), "worker_binding_changed")] {
+            let named = obj! { "do" => "find", "env" => obj! { "MIOS_WORKER_LAUNCH_ID" => id } };
+            assert_eq!(bound(named, obj! {}).s("blocked"), code, "{id}");
+        }
         // A worker adopts nothing.
-        let refused = bound("adopt", obj! {});
+        let refused = bound(obj! { "do" => "adopt" }, obj! {});
         assert_eq!(
             refused.get("ok").unwrap().s("blocker"),
             "not_workspace_head"
@@ -802,6 +809,10 @@ mod tests {
             (startup_message_id(&launch, "g", true), hashed),
             (generation_head_id("h", "A-1!b23456789"), "h-a1b23456"),
             (generation_head_id("h", "--"), "h"),
+            (
+                generation_head_id("head-mios-4ae60", "abcdef0123456789"),
+                "head-mios-4ae60-abcdef01",
+            ),
             (generation_head_id("h", "9876543210fedcba"), "h-98765432"),
         ] {
             assert_eq!(got, want);

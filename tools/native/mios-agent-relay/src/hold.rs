@@ -74,7 +74,7 @@ fn wait_code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 256 - status.signal().unwrap_or(1))
 }
 
-fn hold(plan: &Value) -> Outcome<i32> {
+pub(crate) fn hold(plan: &Value) -> Outcome<i32> {
     let command = argv(&plan["argv"])?;
     // Ctrl-C and Ctrl-\ belong to the child in the foreground. Handlers, unlike
     // an ignored signal, reset to the default in the child when it execs.

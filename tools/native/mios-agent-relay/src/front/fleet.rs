@@ -763,16 +763,21 @@ fn fleet_tick(run: &Run, token: &str) -> Res<Option<&'static str>> {
         return blocked("stale_generation");
     }
     let witnessed = verified_workspace().as_deref() == Some("workspace_head");
-    let token = current_lease(&ctx, token, witnessed)?;
-    fleet_lease(&ctx, &token)?;
+    let token = current_lease(&ctx, token, witnessed, fleet_lease)?;
     let page = fleet_workflow(&ctx, None)?.unwrap_or(Json::Null);
     admit_page(run, &page, &token, |request| {
         worker::call(names::LAUNCH, request)
     })
 }
-/// Compaction may have renewed this exact head's lease since refill started.
-fn current_lease(ctx: &Json, token: &str, witnessed: bool) -> Res<String> {
+/// The head's lease now, which PROVE accepts: compaction may have renewed it since refill started.
+fn current_lease(
+    ctx: &Json,
+    token: &str,
+    witnessed: bool,
+    prove: impl Fn(&Json, &str) -> Res<Json>,
+) -> Res<String> {
     if !witnessed {
+        prove(ctx, token)?;
         return Ok(token.to_owned());
     }
     let part = |key| word(ctx, key).map(str::to_owned);
@@ -783,7 +788,11 @@ fn current_lease(ctx: &Json, token: &str, witnessed: bool) -> Res<String> {
         part("head_pane")?,
     );
     let held = lock(&mail::HEAD_LEASES).get(&head).cloned();
-    held.ok_or_else(|| Fail::Blocked("head_registration_required".into()))
+    let Some(held) = held else {
+        return blocked("head_registration_required");
+    };
+    prove(ctx, &held)?;
+    Ok(held)
 }
 /// LAUNCH each task the page offers until the run is stopped. Some(state) ends the run.
 fn admit_page(
@@ -1900,10 +1909,28 @@ mod tests {
         let [head, generation, socket, pane] = key;
         lock(&mail::HEAD_LEASES).insert((head, generation, socket, pane), "new".into());
         let moved = ctx.clone().with(&obj! { "head_pane" => "%9" });
-        assert_eq!(current_lease(&ctx, "old", true), Ok("new".into()));
-        assert_eq!(current_lease(&ctx, "old", false), Ok("old".into()));
-        let lost = blocked("head_registration_required");
-        assert_eq!(current_lease(&moved, "old", true), lost);
+        let (lost, dead) = ("head_registration_required", "head_relay_auth_required");
+        for (ctx, witnessed, live, want, asked) in [
+            (&ctx, true, true, Ok("new".to_owned()), "new"),
+            (&ctx, true, false, blocked(dead), "new"),
+            (&ctx, false, true, Ok("old".to_owned()), "old"),
+            (&ctx, false, false, blocked(dead), "old"),
+            (&moved, true, true, blocked(lost), ""),
+        ] {
+            let proved = std::cell::RefCell::new(String::new());
+            let prove = |of: &Json, token: &str| {
+                assert_eq!(of, ctx);
+                proved.borrow_mut().push_str(token);
+                if live {
+                    Ok(obj! {})
+                } else {
+                    blocked(dead)
+                }
+            };
+            let case = format!("{want:?} {witnessed}");
+            assert_eq!(current_lease(ctx, "old", witnessed, prove), want, "{case}");
+            assert_eq!(proved.into_inner(), asked, "{case}");
+        }
     }
 
     /// Only a launch whose processes, pane and lease are all gone gives its place back.

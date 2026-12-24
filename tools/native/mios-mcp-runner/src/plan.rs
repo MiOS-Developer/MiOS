@@ -2,6 +2,7 @@
 // AI-related: usr/libexec/mios/mcp-server-runner (the bash contract this mirrors)
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 
 pub const SANDBOX_IMAGE: &str = "localhost/mios-coderun-sandbox:latest";
 pub const SERVER_SCRIPT: &str = "/usr/libexec/mios/mios-mcp-server";
@@ -12,6 +13,18 @@ pub struct Exec {
     pub cwd: Option<String>,
     pub set_env: Vec<(String, String)>,
     pub logs: Vec<String>,
+}
+
+impl Exec {
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.argv[0]);
+        command.args(&self.argv[1..]);
+        if let Some(dir) = &self.cwd {
+            command.current_dir(dir);
+        }
+        command.envs(self.set_env.iter().map(|(name, value)| (name, value)));
+        command
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -222,23 +235,17 @@ mod tests {
         .map(|(name, value)| (name.into(), value.into()))
         .into();
         let at = |name: &str| dir.join(name).display().to_string();
-        let http = || vec![("MIOS_MCP_HTTP".to_string(), "1".to_string())];
         // Each row adds a file that goes before those of the rows above it.
         for (file, argv, cwd, set_env) in [
             (
                 "",
-                vec![SERVER_SCRIPT.into(), "--http".into()],
+                "/usr/libexec/mios/mios-mcp-server --http".to_string(),
                 None,
-                http(),
+                Some(("MIOS_MCP_HTTP", "1")),
             ),
-            ("server", vec![at("server")], None, vec![]),
-            ("server.sh", vec![at("server.sh")], None, vec![]),
-            (
-                "server.py",
-                vec!["python3".to_string(), "server.py".into()],
-                Some(dir.display().to_string()),
-                vec![],
-            ),
+            ("server", at("server"), None, None),
+            ("server.sh", at("server.sh"), None, None),
+            ("server.py", "python3 server.py".into(), Some(&*dir), None),
         ] {
             if !file.is_empty() {
                 std::fs::write(dir.join(file), "").unwrap();
@@ -246,9 +253,15 @@ mod tests {
             let Plan::Exec(found) = plan(&[], &env, &dir, false, &|path| path.is_file()) else {
                 panic!("{file}: refused")
             };
+            let found = found.command();
+            let words = std::iter::once(found.get_program()).chain(found.get_args());
+            let words: Vec<_> = words.map(|word| word.to_str().unwrap()).collect();
+            let set = found
+                .get_envs()
+                .map(|(name, value)| (name.to_str().unwrap(), value.unwrap().to_str().unwrap()));
             assert_eq!(
-                (found.argv, found.cwd, found.set_env),
-                (argv, cwd, set_env),
+                (words.join(" "), found.get_current_dir(), set.collect()),
+                (argv, cwd, Vec::from_iter(set_env)),
                 "{file}"
             );
         }

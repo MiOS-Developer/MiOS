@@ -917,23 +917,28 @@ mod tests {
     fn detection_needs_a_parent_and_skips_dependency_trees() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_owned();
-        for path in [".vscode", "app/node_modules/x"] {
+        for path in [".vscode", ".local/share/code-server", "app/node_modules/x"] {
             fs::create_dir_all(home.join(path)).unwrap();
         }
+        let user =
+            [".vscode/extensions", ".local/share/code-server/extensions"].map(|dir| home.join(dir));
         assert_eq!(
             in_homes(
                 std::slice::from_ref(&home),
                 HOME_EXTENSION_DIRS,
                 Path::is_dir
             ),
-            [home.join(".vscode/extensions")]
+            user
         );
         // A global directory is used only when it exists; none is invented under an install root.
         let global = home.join("code-server/extensions");
         fs::create_dir(home.join("code-server")).unwrap();
         for (exists, want) in [
-            (false, vec![home.join(".vscode/extensions")]),
-            (true, vec![home.join(".vscode/extensions"), global.clone()]),
+            (false, sorted(user.to_vec())),
+            (
+                true,
+                sorted([&user[..], std::slice::from_ref(&global)].concat()),
+            ),
         ] {
             if exists {
                 fs::create_dir(&global).unwrap();

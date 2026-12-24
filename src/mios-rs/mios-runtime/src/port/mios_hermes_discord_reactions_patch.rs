@@ -807,8 +807,8 @@ mod tests {
                 "{\"mcp_servers\": {\"mios\": {}}, display: {skin: mios}}\n",
             ),
             (
-                "mcp_servers:\n  mios:\n    command: x\n    enabled: false\n",
-                "mcp_servers:\n  mios:\n    command: x\ndisplay:\n  skin: mios\n",
+                "mcp_servers:\n  mios:\n    command: /usr/libexec/mios/mios-mcp-server\n    enabled: false\n",
+                "mcp_servers:\n  mios:\n    command: /usr/libexec/mios/mios-mcp-server\ndisplay:\n  skin: mios\n",
             ),
             ("display:\n  skin: 'null'\n", "display:\n  skin: 'null'\n"),
             ("display:\n  skin:\n    default\n  x: 1\n", "display:\n  skin: mios\n  x: 1\n"),
@@ -843,8 +843,8 @@ mod tests {
         let art = fs::read_to_string(share.join(of("branding.logo_ascii"))).unwrap();
         let art = art
             .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(str::trim);
         assert!(art.clone().count() > 0);
         for part in art.chain([of("branding.tagline")]) {
             assert!(hero.contains(part), "{part}");
@@ -894,7 +894,8 @@ mod tests {
             .map(|(_, t)| (t.to_string(), format!("#{t}").into()));
         ssot.insert("colors".into(), toml::Value::Table(colors.collect()));
         let ssot = toml::Value::Table(ssot);
-        assert!(render_skin(&ssot, dir.path()).is_err());
+        let missing = render_skin(&ssot, dir.path()).unwrap_err().to_string();
+        assert!(missing.contains("No such file"), "{missing}");
         fs::write(dir.path().join("logo"), "# head\n\n  [a  \n\n b\n\n").unwrap();
         let skin = render_skin(&ssot, dir.path()).unwrap();
         assert_eq!(

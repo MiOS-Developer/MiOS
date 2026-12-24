@@ -847,6 +847,23 @@ esac
         }
         assert_eq!(read("calls").matches("unregister").count(), 0);
 
+        // The real waiter, given this plan, records the exit and gives back the identity and its lease.
+        let mut given: serde_json::Value = serde_json::from_str(&read("plan")).unwrap();
+        given["argv"] = serde_json::json!(["/bin/sh", "-c", "exit 5"]);
+        assert_eq!(crate::hold::hold(&given), Ok(5));
+        let ended = Ledger::new(&dir.path().join("state/worker-launches"), 9).unwrap();
+        let ended = ended.get(ID).unwrap().unwrap();
+        let exit = (
+            ended.s("state"),
+            ended.int("exit_code"),
+            ended.int("cli_pid"),
+        );
+        assert_eq!(exit, ("exited", Some(5), row.int("cli_pid")));
+        assert!(!dir.path().join(&lease).exists());
+        let asked = strict_json(&read("state/asked")).unwrap();
+        let asked = ["action", "agent_id", "token"].map(|key| asked.s(key));
+        assert_eq!(asked, ["unregister", "w1", token]);
+
         let (mode, damaged) = ("unsupported_worker_execution", "worker_startup_unverified");
         let claimed = "bootstrap_already_claimed_or_invalid";
         let refused = [

@@ -18,8 +18,6 @@ FILES = [
     "usr/libexec/mios/mios-k3s-agent-guard",
     "usr/libexec/mios/mios-workspace-peer",
     "usr/lib/mios/agent-pipe/test_mios_conductor.py",
-    "usr/lib/mios/agent-pipe/test_mios_agent_selector.py",
-    "usr/lib/mios/agent-pipe/test_mios_agent_relay_dir.py",
     "usr/share/mios/ventoy/autorun/mios-stage-icons.ps1",
 ]
 
