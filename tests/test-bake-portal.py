@@ -265,6 +265,64 @@ class TestBakePortal(unittest.TestCase):
             [sys.executable, "-I", self.f.tool, "verify-run", "--run", output],
             env=self.f.env(), capture_output=True, text=True, timeout=180))
 
+    def image_context(self, plan, run=None):
+        path = os.path.join(self.f.path, "phase-list")
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(plan)
+        return subprocess.run(
+            [sys.executable, "-I", self.f.tool, "verify-image-context",
+             "--run", run or self.f.run_dir, "--phase-list", path],
+            env=self.f.env(), capture_output=True, text=True, timeout=180)
+
+    def test_image_context_full_rejects_tarball_only_before_system_bake(self):
+        incomplete = os.path.join(self.f.path, "tarball-only")
+        os.mkdir(incomplete)
+        with open(os.path.join(self.f.run_dir, "manifest.json"), encoding="utf-8") as fh:
+            package = json.load(fh)["package"]["file"]
+        shutil.copyfile(os.path.join(self.f.run_dir, package), os.path.join(incomplete, package))
+        result = self.image_context("66-bake-quickshell.sh:true\n67-bake-portal.sh:true\n", incomplete)
+        self.fails(result, "invalid Portal artifact")
+        self.assertIn("manifest.json", result.stderr)
+        self.assertEqual(os.listdir(incomplete), [package])
+
+    def test_image_context_selected_profile_requires_current_tree(self):
+        plan = "67-bake-portal.sh:true\n"
+        result = self.image_context(plan)
+        self.ok(result)
+        self.assertIn("verified before system bake", result.stdout)
+        with open(os.path.join(self.f.run_dir, "install-overlay", "policies.json"), "a") as fh:
+            fh.write("drift")
+        self.fails(self.image_context(plan), "difference(s)")
+
+    def test_image_context_profile_without_portal_accepts_empty_context(self):
+        empty = os.path.join(self.f.path, "empty-context")
+        os.mkdir(empty)
+        for plan in ("01-system-files-overlay.sh:true\n",
+                     "01-system-files-overlay.sh:true\n59-tools.sh:true\n"):
+            with self.subTest(plan=plan):
+                result = self.image_context(plan, empty)
+                self.ok(result)
+                self.assertIn("outside the selected profile", result.stdout)
+                self.assertEqual(os.listdir(empty), [])
+
+    def test_image_context_refuses_invalid_or_empty_native_phase_plan(self):
+        for plan in ("", "not-a-phase\n", "67-bake-portal.sh:maybe\n",
+                     "59-tools.sh:true\n59-tools.sh:true\n"):
+            with self.subTest(plan=plan):
+                result = self.image_context(plan)
+                self.fails(result, "native build phase plan")
+
+    def test_image_context_gate_precedes_the_system_build(self):
+        with open(os.path.join(REPO, "Containerfile"), encoding="utf-8") as fh:
+            text = fh.read()
+        after_deps = text.index("install_packages_strict self-build;")
+        gate = text.index("mios-portal-tree verify-image-context", after_deps)
+        self.assertLess(gate, text.index("55-native-build.sh --toolchain", after_deps))
+        self.assertLess(gate, text.index("automation/build.sh", gate))
+        self.assertIn("miosd build --list --profile", text[after_deps:gate])
+        self.assertIn("miosd build --list >", text[after_deps:gate])
+        self.assertIn("--run /ctx/artifacts/portal", text[gate:gate + 220])
+
     def test_ci_context_missing_artifact_fails_without_placeholder(self):
         empty = os.path.join(self.f.path, "empty")
         os.mkdir(empty)

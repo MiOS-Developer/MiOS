@@ -5,6 +5,7 @@
 
   mios-portal-tree stage --out DIR --versions FILE [--lane LANE]
   mios-portal-tree verify-run --run RUN_DIR
+  mios-portal-tree verify-image-context --run RUN_DIR --phase-list FILE
   mios-portal-tree stage-run --run RUN_DIR --out DIR
   mios-portal-tree check-import --project DIR [--engine DIR]
   mios-portal-tree verify-stage --stage STAGE.json [--overlay DIR]
@@ -364,6 +365,33 @@ def cmd_verify_run(args):
     return 0
 
 
+def cmd_verify_image_context(args):
+    """Admit the Portal artifact before the system bake, using the native phase plan."""
+    script = _table(_merged(), "desktop.portal.gecko").get("phase_script")
+    if not isinstance(script, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+\.sh", script):
+        _die("mios.toml [desktop.portal.gecko].phase_script is invalid")
+    try:
+        with open(args.phase_list, encoding="utf-8") as fh:
+            rows = fh.read().splitlines()
+    except OSError as exc:
+        _die(f"cannot read the native build phase plan: {exc}")
+    selected = set()
+    for row in rows:
+        name, sep, fatal = row.partition(":")
+        if (not sep or not re.fullmatch(r"[a-zA-Z0-9_-]+\.sh", name)
+                or fatal not in ("true", "false") or name in selected):
+            _die("invalid or duplicate entry in the native build phase plan")
+        selected.add(name)
+    if not selected:
+        _die("native build phase plan is empty")
+    if script not in selected:
+        print(f"[mios-portal-tree] image-context: {script} is outside the selected profile")
+        return 0
+    _verified_run(args)
+    print("[mios-portal-tree] image-context: verified before system bake")
+    return 0
+
+
 def cmd_stage_run(args):
     """Export only a verified deliverable, never the artifact store or its logs."""
     filename = _verified_run(args)
@@ -532,6 +560,9 @@ def main(argv=None):
     vs.add_argument("--overlay", help="the artifact's install-overlay/, checked against the staged install/")
     vr = sub.add_parser("verify-run", help="verify successful current-tree Portal artifact provenance and bytes")
     vr.add_argument("--run", required=True)
+    vc = sub.add_parser("verify-image-context", help="preflight the selected profile's Portal artifact")
+    vc.add_argument("--run", required=True)
+    vc.add_argument("--phase-list", required=True, help="native miosd build --list output")
     sr = sub.add_parser("stage-run", help="export a verified off-image artifact as a minimal OCI context")
     sr.add_argument("--run", required=True)
     sr.add_argument("--out", required=True)
@@ -543,7 +574,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     return {"stage": cmd_stage, "check-import": cmd_check_import, "verify-stage": cmd_verify_stage,
             "verify-install": cmd_verify_install, "verify-run": cmd_verify_run,
-            "stage-run": cmd_stage_run}[args.cmd](args)
+            "verify-image-context": cmd_verify_image_context, "stage-run": cmd_stage_run}[args.cmd](args)
 
 
 if __name__ == "__main__":
