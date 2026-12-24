@@ -118,6 +118,24 @@ class NativeSourceContract(unittest.TestCase):
         self.assertIn("nativeHdrLinearAuthored: true",glow)
         self.assertIn("if (halo.hdrLinearActive)",glow)
 
+    def test_exact_032_port_contract(self):
+        base=Path(__file__).parents[1]/"src/quickshell/hdr"
+        patch=(base/"quickshell-4f508be-native-hdr.patch").read_text()
+        self.assertIn('adapter" OFF',patch)
+        self.assertIn("if (NOT MIOS_NATIVE_HDR_BRIDGE)",patch)
+        self.assertIn("add_library(mios-hdr-wayland-protocols STATIC",patch)
+        self.assertIn("Q_PROPERTY(bool hdrLinearActive",patch)
+        self.assertIn("bool nativeHdrPermitted = false;",patch)
+        self.assertIn("bool nativeHdrLinearAuthored = false;",patch)
+        self.assertIn("&& mColor.alpha()==0 && mUpdatesEnabled",patch)
+        self.assertLess(patch.index("setGraphicsConfiguration(graphicsConfig)"),
+                        patch.index("candidate->prepare"))
+        self.assertNotIn("-\tthis->window->setGraphicsConfiguration(graphicsConfig)",patch)
+        self.assertIn("mHdrState->epoch!=epoch",patch)
+        self.assertIn("Retire the old native surface before painting encoded SDR",patch)
+        self.assertIn("4f508be500dea6e5732cc3d50382a0048b17e7b1",(base/"README.md").read_text())
+
+
 def load_private_gate():
     path = Path(__file__).parents[1] / "src/quickshell/hdr/packaging/verify-private-canary.py"
     spec = importlib.util.spec_from_file_location("private_canary", path)
