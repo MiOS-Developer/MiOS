@@ -56,6 +56,7 @@ struct Postgres {
     /// `[security.redact].tables`; empty when redaction is off.
     redacted_tables: Vec<String>,
     warned_unverified: AtomicBool,
+    warned_no_login: AtomicBool,
     pool: Option<Arc<Pool>>,
 }
 
@@ -83,6 +84,7 @@ impl Part for Postgres {
             columns: Mutex::default(),
             redacted_tables,
             warned_unverified: AtomicBool::new(false),
+            warned_no_login: AtomicBool::new(false),
             pool: Pool::of(app),
         }
     }
@@ -182,10 +184,11 @@ fn clean_json(value: &mut Value) -> bool {
     }
 }
 
-/// A row as its table will hold it, for a caller that signs or chains it: a signature over a secret that is then
+/// A row as its table will hold it, for a caller that signs or chains it: a signature over a secret or a NUL that is then
 /// removed would never match.
 pub fn redacted(app: &App, table: &str, fields: &Value) -> Value {
     let mut fields = fields.clone();
+    without_nul(&mut fields);
     if !app.part::<Postgres>().covers(table) {
         return fields;
     }
@@ -738,11 +741,17 @@ impl Drop for Conn {
 }
 
 async fn open(app: &Arc<App>) -> Result<Client, String> {
+    let warned = &app.part::<Postgres>().warned_no_login;
     let app = app.clone();
     // Reads files, and on an installed system asks for the name of this account.
     let dsn = tokio::task::spawn_blocking(move || dsn(&app))
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| e.to_string())?
+        .inspect_err(|why| {
+            if !warned.swap(true, Ordering::Relaxed) {
+                crate::warning!("no login to PostgreSQL, so nothing is stored: {why}");
+            }
+        })?;
     connect(&dsn, CONNECT_TIMEOUT_S).await
 }
 
