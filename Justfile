@@ -95,6 +95,11 @@ preflight:
 release-prep evidence +hosts:
     @python3 ./tools/check-release-readiness.py "$@"
 
+# Dry-run rollout receipt for the existing provisioning workflow. Never applies.
+[positional-arguments]
+rollout-preflight *args:
+    @python3 ./tools/check-rollout-preflight.py "$@"
+
 check-build-urls:
     @./tools/check-build-urls.sh
 

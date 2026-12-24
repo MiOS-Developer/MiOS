@@ -1,0 +1,148 @@
+# AI-hint: xdg-desktop-portal-hyprland 1.5.0 PipeWire reconnect. A stale Hyprland portal backend can still answer SelectSources, then Start fails because the PipeWire core stayed disconnected. Reconnect the core before creating a stream, keep the backend alive across a PipeWire hangup, and exit non-zero so systemd restarts a stale backend.
+# AI-related: tests/test-audio-sharing.py, usr/lib/systemd/user/xdg-desktop-portal-hyprland.service.d/10-mios.conf
+--- a/src/portals/Screencopy.hpp
++++ b/src/portals/Screencopy.hpp
+@@ -162,6 +162,8 @@
+     ~CPipewireConnection();
+ 
+     bool good();
++    bool reconnect();
++    void markCoreError();
+ 
+     bool createStream(CScreencopyPortal::SSession* pSession);
+     void destroyStream(CScreencopyPortal::SSession* pSession);
+@@ -199,4 +201,7 @@
+ 
+     pw_context*                             m_pContext = nullptr;
+     pw_core*                                m_pCore    = nullptr;
++    spa_hook                                m_coreListener;
++    bool                                    m_coreListenerBound = false;
++    bool                                    m_coreError         = false;
+ };
+--- a/src/portals/Screencopy.cpp
++++ b/src/portals/Screencopy.cpp
+@@ -306,6 +306,11 @@
+         return {1, {}};
+     }
+ 
++    if (!m_pPipewire->good() && !m_pPipewire->reconnect()) {
++        Debug::log(ERR, "[screencopy] Start: PipeWire reconnect failed after a stale portal backend");
++        return {2, {}};
++    }
++
+     if (PSESSION->sharingData.active || !startSharing(PSESSION))
+         return {2, {}};
+ 
+@@ -829,9 +834,24 @@
+ }
+ 
+ bool CPipewireConnection::good() {
+-    return m_pContext && m_pCore;
++    return m_pContext && m_pCore && !m_coreError;
++}
++
++void CPipewireConnection::markCoreError() {
++    m_coreError = true;
++}
++
++static void pwCoreError(void* data, uint32_t id, int seq, int res, const char* message) {
++    const auto CONN = (CPipewireConnection*)data;
++    Debug::log(ERR, "[pipewire] core error id {} seq {} res {}: {}", id, seq, res, message ? message : "unknown");
++    CONN->markCoreError();
+ }
+ 
++static const pw_core_events pwCoreEvents = {
++    .version = PW_VERSION_CORE_EVENTS,
++    .error   = pwCoreError,
++};
++
+ CPipewireConnection::CPipewireConnection() {
+     m_pContext = pw_context_new(g_pPortalManager->m_sPipewire.loop, nullptr, 0);
+ 
+@@ -840,14 +860,36 @@
+         return;
+     }
+ 
+-    m_pCore = pw_context_connect(m_pContext, nullptr, 0);
++    reconnect();
++}
+ 
++bool CPipewireConnection::reconnect() {
++    if (m_coreListenerBound) {
++        spa_hook_remove(&m_coreListener);
++        m_coreListenerBound = false;
++    }
++    if (m_pCore) {
++        pw_core_disconnect(m_pCore);
++        m_pCore = nullptr;
++    }
++    m_coreError = false;
++
++    if (!m_pContext) {
++        Debug::log(ERR, "[pipewire] pw didn't allow for a context");
++        return false;
++    }
++
++    m_pCore = pw_context_connect(m_pContext, nullptr, 0);
+     if (!m_pCore) {
+         Debug::log(ERR, "[pipewire] pw didn't allow for a context connection");
+-        return;
++        m_coreError = true;
++        return false;
+     }
+ 
++    pw_core_add_listener(m_pCore, &m_coreListener, &pwCoreEvents, this);
++    m_coreListenerBound = true;
+     Debug::log(LOG, "[pipewire] connected");
++    return true;
+ }
+ 
+ void CPipewireConnection::removeSessionFrameCallbacks(CScreencopyPortal::SSession* pSession) {
+@@ -867,6 +909,8 @@
+ }
+ 
+ CPipewireConnection::~CPipewireConnection() {
++    if (m_coreListenerBound)
++        spa_hook_remove(&m_coreListener);
+     if (m_pCore)
+         pw_core_disconnect(m_pCore);
+     if (m_pContext)
+@@ -1269,6 +1313,11 @@
+ // ------------------------------------------------------- //
+ 
+ bool CPipewireConnection::createStream(CScreencopyPortal::SSession* pSession) {
++    if (!good() && !reconnect()) {
++        Debug::log(ERR, "[pipewire] refused to create stream: reconnect failed");
++        return false;
++    }
++
+     const auto PSTREAM = m_vStreams.emplace_back(std::make_unique<SPWStream>(pSession)).get();
+ 
+     pw_loop_enter(g_pPortalManager->m_sPipewire.loop);
+--- a/src/core/PortalManager.cpp
++++ b/src/core/PortalManager.cpp
+@@ -380,6 +380,15 @@
+                 if (!(m_sEventLoopInternals.pollFds[i].revents & (POLLHUP | POLLERR | POLLNVAL)))
+                     continue;
+ 
++                // PipeWire is pollfd 2. A hangup there is recoverable: keep the
++                // backend alive so a later SelectSources/Start can reconnect.
++                if (i == 2) {
++                    Debug::log(WARN, "[core] PipeWire pollfd hung up; waiting for reconnect");
++                    if (m_sPortals.screencopy)
++                        m_sPortals.screencopy->m_pPipewire->reconnect();
++                    continue;
++                }
++
+                 Debug::log(CRIT, "[core] Disconnected from pollfd id {}", i);
+                 g_pPortalManager->terminate();
+                 break;
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -41,5 +41,5 @@
+ 
+     g_pPortalManager->init();
+ 
+-    return 0;
++    return 1;
+ }

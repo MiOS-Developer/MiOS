@@ -110,6 +110,11 @@ class TestPortalHome(unittest.TestCase):
         self.assertEqual(ssot["ports"]["tailnet_https"], 443)
         self.assertIn("members", ssot["port_categories"]["webui"])
         self.assertNotIn("user_session", [k for k, v in ssot["units"].items() if "${" not in v])
+        self.assertEqual(ssot["cluster"]["workloads"]["open-webui"]["tailscale_service"], "open-webui")
+        self.assertEqual(ssot["cluster"]["workloads"]["portal"]["port_key"], "portal_tailnet")
+        self.assertIn("cockpit", ssot["cluster"]["per_blade"])
+        self.assertEqual(ssot["services"]["items"]["open-webui"]["routes"], ["open_webui"])
+        self.assertTrue(ssot["serve"]["routes"]["open_webui"]["require_auth"])
 
     def test_browser_ssh_uses_the_native_port_not_the_mesh_session_policy(self):
         merged = _vendor()
@@ -489,7 +494,8 @@ class TestPortalHome(unittest.TestCase):
         self.assertNotIn("allow-same-origin", csp)
         css = self._css(portal_home.glass_tokens(_vendor()))
         self.assertIn("--mios-native-backdrop-contract:1", css)
-        self.assertIn(':root[data-mios-native-backdrop="true"] body{background:transparent}', css)
+        self.assertIn(':root[data-mios-native-backdrop="true"] body{background:transparent', css)
+        self.assertNotIn('data-mios-native-backdrop="true"] body{background:var(--mh-backdrop)}', css)
         self.assertIn("prefers-reduced-transparency:reduce", css)
         self.assertIn("prefers-reduced-motion:reduce", css)
 
@@ -930,8 +936,12 @@ globalThis.fetch = async (url, o) => { sent.push(JSON.parse(o.body).messages.map
         merged = _vendor()
         ssot = portal_home.ssot_facts(merged, portal_home.home_config(merged))
         kvm, ai = merged["nanokvm"], merged["nanokvm"]["ai_mode"]
+        hdmi = kvm["hdmi"]
         self.assertEqual(ssot["nanokvm"], {"title": ai["title"], "port": ai["port"], "embedded": ai["embedded"],
-                                           "viewer_port": kvm["viewer"]["port"], "devices": kvm["devices"]})
+                                           "viewer_port": kvm["viewer"]["port"], "devices": kvm["devices"],
+                                           "hdmi": {"capture_modes": hdmi["capture_modes"], "preferred": hdmi["preferred"],
+                                                    "video_modes": hdmi["video_modes"],
+                                                    "passthrough_vrr": hdmi["passthrough_vrr"]}})
         blob = json.dumps(ssot["nanokvm"])
         for needle in (kvm["ssh_user"], kvm["config_path"], "ssh_user", "config_path", "auth"):
             self.assertNotIn(needle, blob, needle)

@@ -559,7 +559,8 @@ comment = "# AI-hint: Keeps rasdaemon to hosts with their own machine-check and 
 ConditionVirtualization = "!container"
 
 [units."usbguard.service.d/10-mios-vendor-config.conf".Service]
-comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+comment = "# AI-hint: Points usbguard-daemon at the vendor policy in /usr/lib/usbguard (Law 1) and keeps /etc/usbguard/usbguard-daemon.conf as the admin override, used whenever it exists. Before the daemon starts, IPC ACL files limit policy changes to the owner account.\n# AI-related: usr/lib/usbguard/usbguard-daemon.conf, usr/libexec/mios/mios-usbguard, usr/lib/systemd/system-preset/90-mios.preset, automation/51-hardening.sh"
+ExecStartPre = "/usr/libexec/mios/mios-usbguard --install-owner-ipc"
 ExecStart = ['', "/bin/sh -c 'c=/etc/usbguard/usbguard-daemon.conf; [ -f \"$$c\" ] || c=/usr/lib/usbguard/usbguard-daemon.conf; exec /usr/sbin/usbguard-daemon -f -s -c \"$$c\"'"]
 
 [units."valkey.service.d/10-mios-damaged-data.conf".Unit]
@@ -2795,6 +2796,26 @@ CREATE TABLE IF NOT EXISTS second_factor (
     since  double precision NOT NULL
 );
 GRANT SELECT, INSERT, UPDATE, DELETE ON second_factor TO portal;
+-- Account identity revision: the login database versions who a person is. Desktop caches never mint this.
+ALTER TABLE account ADD COLUMN IF NOT EXISTS identity_revision bigint NOT NULL DEFAULT 1;
+DO $mios$ BEGIN
+    ALTER TABLE account ADD CONSTRAINT account_identity_revision_range
+        CHECK (identity_revision BETWEEN 1 AND 9007199254740991);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $mios$;
+CREATE OR REPLACE FUNCTION mios_bump_account_identity() RETURNS trigger AS $mios$
+BEGIN
+    IF NEW.uid IS DISTINCT FROM OLD.uid OR NEW.name IS DISTINCT FROM OLD.name
+       OR NEW.display IS DISTINCT FROM OLD.display OR NEW.enabled IS DISTINCT FROM OLD.enabled
+       OR NEW.groups IS DISTINCT FROM OLD.groups OR NEW.gid IS DISTINCT FROM OLD.gid THEN
+        NEW.identity_revision := OLD.identity_revision + 1;
+    END IF;
+    RETURN NEW;
+END;
+$mios$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS mios_account_identity_bump ON account;
+CREATE TRIGGER mios_account_identity_bump BEFORE UPDATE ON account
+    FOR EACH ROW EXECUTE PROCEDURE mios_bump_account_identity();
 '''
 
 [shared_login.settings]   # postgresql.conf
@@ -3745,6 +3766,7 @@ fields = [
   { key = "desktop.scaling.session_min", min = 0.1, max = 8 },
   { key = "desktop.scaling.session_max", min = 0.1, max = 8 },
   { key = "desktop.shaderglass.wine.driver", options = ["x11", "wayland"] },
+  { key = "desktop.shaderglass.wine.max_fps", label = "ShaderGlass overlay FPS cap", min = 15, max = 60 },
   { key = "desktop.shaderglass.launch.cycle_shortcut", label = "Next-shader key" },
   { key = "desktop.shaderglass.state.persist", label = "Keep each app's ShaderGlass profile" },
   { key = "desktop.shaderglass.state.save_timeout_ms", min = 100, max = 60000 },
@@ -7544,6 +7566,8 @@ branch_rule = "^cloud/[a-zA-Z0-9._-]+$"
 # and handed to the IDE terminal by [ide.agents] (non-credential settings only).
 # The payload under linux_prefix is read-only and image-baked, so a CLI's own
 # self-updater is turned off; updates arrive with the image or `mios agents --update`.
+# grok's GROK_AGENT_HOST_RUNTIME_DIR names that baked runtime as the copy source;
+# launch stages a writable per-user directory and points the process at it.
 tools = [
   { name = "hermes", header_glyph = "\u269A", header_ascii = "[he]", kind = "native", executable = "/usr/bin/hermes", payload_executable = "/usr/lib/mios/agents/.venv/bin/hermes", system_owned = true, mcp = false, experimental = false, launch_template = "hermes chat -q {task}", required_credentials = [] },
   { name = "vibe", header_glyph = "󱠾", header_ascii = "[vb]", package = "mistral-vibe", kind = "python", mcp = false, experimental = false, launch_template = "vibe --prompt {task} --output json", required_credentials = ["MISTRAL_API_KEY"] },
@@ -7555,9 +7579,10 @@ tools = [
   { name = "copilot", header_glyph = "", header_ascii = "[cp]", package = "@github/copilot", kind = "npm", mcp = true, experimental = false, launch_template = "copilot --exec {task}", required_credentials = ["GITHUB_TOKEN"] },
   { name = "opencode", header_glyph = "", header_ascii = "[oc]", package = "@opencode/cli", kind = "npm", mcp = true, experimental = false, launch_template = "opencode run {task}", required_credentials = [] },
   { name = "zcode", header_glyph = "󰨞", header_ascii = "[zc]", kind = "native", bundle = "cloud", runtime_backend = "cloud", windows_binary = "zcode.cmd", mcp = true, experimental = false, launch_template = "zcode {task}", required_credentials = [] },
+  { name = "grok", header_glyph = "", header_ascii = "[gr]", kind = "native", mcp = true, experimental = false, launch_template = "grok --no-auto-update -p {task} --output-format json", required_credentials = [], env = { GROK_DISABLE_AUTOUPDATER = "1", GROK_AGENT_HOST_RUNTIME_DIR = "/usr/lib/mios/agent-cli/native/grok-2.0.25/runtime" } },
+  { name = "cursor-agent", header_glyph = "", header_ascii = "[cu]", kind = "native", mcp = true, experimental = false, launch_template = "cursor-agent -p {task} --output-format json", required_credentials = [] },
   { name = "agy", header_glyph = "󰒋", header_ascii = "[ag]", kind = "native", mcp = true, experimental = false, launch_template = "agy -p {task} --output-format json", required_credentials = ["ANTIGRAVITY_API_KEY"] },
   { name = "aider", header_glyph = "󰚩", header_ascii = "[ai]", kind = "python", mcp = false, experimental = false, launch_template = "aider --message {task}", required_credentials = ["OPENAI_API_KEY"] },
-  { name = "jules", header_glyph = "󰊤", header_ascii = "[jl]", package = "@google/jules", kind = "cloud", mcp = false, experimental = false, launch_template = "jules remote new --repo {repo} --session {task}", status_template = "jules remote list --session", result_template = "jules remote pull --session {id}", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GOOGLE_APPLICATION_CREDENTIALS"] },
   { name = "gh-agent-task", header_glyph = "", header_ascii = "[gh]", kind = "cloud", mcp = false, experimental = false, launch_template = "gh agent-task create {task} -b {base} -R {repo}", status_template = "gh agent-task view {id} --json state,pullRequestUrl", result_template = "gh agent-task view {id} --json pullRequestUrl", branch_rule = "^cloud/[a-zA-Z0-9._-]+$", required_credentials = ["GITHUB_TOKEN"] },
 ]
 
@@ -7569,6 +7594,28 @@ tools = [
 # upstream -dev-loop skills (/dev-loop, /goal, /verify ...) come before the MiOS repo's own and the image's.
 # `roots` are searched in order for the repo checkouts ("~" = the agent's home); an image tree needs no root.
 # A link is only ever written over a link this projection made; a user's own folder is never replaced.
+# Vendor release payloads, not the user-specific signed-in worker home. Both
+# commands retain their independent login flow; only Linux payloads are baked.
+[agent_cli.native_assets.grok]
+version = "2.0.25"
+format = "binary"
+[agent_cli.native_assets.grok.x86_64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64"
+sha256 = "beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f"
+[agent_cli.native_assets.grok.aarch64]
+url = "https://x.ai/cli/unified/agent-host-2.0.25-linux-aarch64"
+sha256 = "c44083e5302bb9eae96ab6d2a8b6509d26e871dec356832dd3e60c4cbf7f4f0e"
+
+[agent_cli.native_assets.cursor-agent]
+version = "2026.12.15-99da7c2"
+format = "tar.gz"
+[agent_cli.native_assets.cursor-agent.x86_64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/x64/agent-cli-package.tar.gz"
+sha256 = "af67770ce88e20bd9271acf9f72f2b734aa8a1b4d2d3b557691358ced1c46343"
+[agent_cli.native_assets.cursor-agent.aarch64]
+url = "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/arm64/agent-cli-package.tar.gz"
+sha256 = "9a0046ecf1269b3f58e2254ac2329f2694e40c6ecc1829434597f0bf8bf37c3c"
+
 # Optional, explicit build lane for native graphical agent applications. Not a
 # core/full profile dependency and never boot-activated. Proprietary payloads are
 # admitted only for local personal builds, never redistributed by this catalog.
@@ -7928,7 +7975,6 @@ sha512 = "54a8a0f8e1cad7480970115e059056ddd1fa68d99bd3a07e92aaaa981e09cefd29f2bb
 aider = "First-party browser interface; Python 3.12 and unresolved security/dependency admission required"
 gemini = "CLI transition to Antigravity; no independent native Gemini Desktop"
 agy = "Antigravity CLI; use explicit antigravity-app or antigravity-ide"
-jules = "Retiring cloud-only product; no native desktop payload"
 
 [agent_cli.skills]
 enabled = true
@@ -8039,6 +8085,8 @@ local = { opencode = "--opencode-stdin" }
 aider = { method = "uv-tool", package_key = "aider_package" }
 agy = { method = "script", url_key = "antigravity_linux_installer" }
 hermes = { method = "image" }
+grok = { method = "image" }
+cursor-agent = { method = "image" }
 vibe = { method = "uv-tool", package_key = "vibe_package" }
 zcode = { method = "image" }
 
@@ -8054,7 +8102,8 @@ copilot = [".copilot/"]
 opencode = [".config/opencode/", ".local/share/opencode/"]
 zcode = [".zcode/"]
 agy = [".gemini/antigravity-cli/"]
-jules = [".config/jules/"]
+grok = [".grok/"]
+cursor-agent = [".cursor/"]
 gh-agent-task = [".config/gh/"]
 
 # Extensions code-server installs from its Open VSX gallery on first start and refreshes to their
@@ -8077,9 +8126,10 @@ terminal_only = [
   { agent = "codex-cloud", reason = "the codex row's extension and CLI serve it" },
   { agent = "copilot", reason = "not on Open VSX; the marketplace that carries its extension licenses it to the vendor's own editors only" },
   { agent = "zcode", reason = "no Open VSX extension" },
+  { agent = "grok", reason = "vendor native Terminal UI; available in the IDE terminal" },
+  { agent = "cursor-agent", reason = "vendor native legacy CLI; available in the IDE terminal" },
   { agent = "agy", reason = "no Open VSX extension; the vendor ships it as its own editor" },
   { agent = "aider", reason = "no Open VSX extension" },
-  { agent = "jules", reason = "no Open VSX extension" },
   { agent = "gh-agent-task", reason = "a command of the system gh CLI" },
   { agent = "hermes", reason = "no Open VSX extension; runs as a MiOS system payload" },
   { agent = "vibe", reason = "no Open VSX extension" },
@@ -8285,7 +8335,7 @@ relay_id_prefix = "head-"            # registers as head-<short hostname>
 # Claude head = Fable (most capable tier, 1M context by default), effort high, with
 # Remote Control on (interactive only; headless -p lanes cannot carry it) (operator, Dec 17).
 launch_args = { claude = ["--model", "fable", "--effort", "high", "--remote-control"] }
-prompt_args = { agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
+prompt_args = { grok = ["{prompt}"], cursor-agent = ["{prompt}"], agy = ["-i", "{prompt}"], codex = ["--disable", "daemon_auto_start", "{prompt}"], claude = ["--append-system-prompt", "{prompt}", "Begin now as this node's MiOS workspace head: follow the appended head brief, read any operator handoff under ~/.mios-handoff/ (newest first), and reply with your reconciliation."], gemini = ["-i", "{prompt}"], opencode = ["--prompt", "{prompt}"], copilot = ["-i", "{prompt}"] }
 
 [mcp.tmux.assets.x86_64]
 path = "usr/share/mios/vendored/tmux-mcp/tmux-mcp_linux_amd64.tar.gz"
@@ -13664,6 +13714,16 @@ config_path = "/etc/mios/nanokvm-ai.json" # where the rendered file lands on the
 [nanokvm.viewer]
 port = 8443                                  # the KVM web page as `tailscale serve` fronts it (tailnet cert); 0 = the device's own 443 (self-signed)
 
+# HDMI capture behind a NanoKVM. The Pro LT6911 locks 1080p60 and 1440p60; 1440p144 and 4K120
+# leave the viewer page reachable over HTTPS while the picture stays black. video_modes are the
+# NanoKVM player's own names: native H.264 ("direct"/"h264") and MJPEG, plus WebRTC where the
+# firmware offers it. Capture EDIDs live in tests/fixtures/nanokvm/edid.
+[nanokvm.hdmi]
+capture_modes = ["1920x1080@60", "2560x1440@60"]
+preferred = "1920x1080@60"
+video_modes = ["direct", "h264", "mjpeg", "webrtc"]
+passthrough_vrr = 0                          # adaptive sync on a KVM HDMI path blacks the capture chip
+
 [nanokvm.ai_mode]
 title = "MiOS AI Mode"
 port = 5000
@@ -15463,6 +15523,7 @@ enable = true   # default ON; toggle via /configurator.html (configurator.packag
 pkgs = [
     "gamemode",
     "gnome-shell-extension-gamemode",
+    "retroarch",              # Native libretro frontend; content/BIOS remain user-owned
     "vulkan-tools",
     "steam-devices",
 ]
@@ -16451,6 +16512,7 @@ wineboot = "/usr/bin/wineboot"
 prefix = "mios/shaderglass/prefix" # under $XDG_DATA_HOME, per user (created headless on first attach; never in git)
 driver = "x11"                     # x11 (XWayland: ShaderGlass' Win32 menus and popups) | wayland (winewayland.drv, to evaluate)
 d3d = "dxvk"                       # dxvk (Fedora wine-dxvk, through alternatives) | wined3d (WINEDLLOVERRIDES d3d11,dxgi=b)
+max_fps = 30                       # DXVK presentation ceiling for ShaderGlass Wine children only (15..60); does not change display mode or game FPS
 gpu = "compositor"                 # compositor (DXVK_FILTER_DEVICE_NAME = the vendor of the compositor's first AQ_DRM_DEVICES card, read at run time: no PRIME copy per frame) | any (DXVK's choice)
 debug = "-all"                     # WINEDEBUG
 dll_overrides = "mscoree,mshtml=;winedbg.exe=d"  # no Mono/Gecko installer prompt when the prefix is created; no winedbg crash dialog over the desktop (a crashed pane exits and is relaunched or closed)
@@ -16471,7 +16533,7 @@ PixelSize = "1"
 DPIScaling = "0"
 AspectRatio = "1"
 OutputScale = "Free"
-FrameSkip = "0"
+FrameSkip = "2"                    # upstream mnemonic 2 = every other 60Hz logical shader step (nominal 30); valid 1 = no skip
 Clone = "1"
 Transparent = "0"
 CaptureCursor = "0"
@@ -16572,6 +16634,13 @@ config = "hypr/xdph.conf"
 allow_token_by_default = true
 custom_picker_binary = "/usr/libexec/mios/mios-share-picker"
 stock_picker = "hyprland-share-picker"
+# Stock xdph 1.5.0 connects PipeWire once. After a stale Hyprland portal backend,
+# SelectSources still succeeds and Start fails. The image rebuilds this pin with
+# the reconnect patch so a later screen/window share can recover.
+source_repository = "https://github.com/hyprwm/xdg-desktop-portal-hyprland.git"
+version = "1.5.0"
+patch = "usr/share/mios/xdph/patches/pipewire-reconnect.patch"
+binary = "/usr/libexec/xdg-desktop-portal-hyprland"
 
 # Hypr3DGlass shares the compositor ABI and Hyprglass material with the flat desktop.
 # The MiOS patch supplies the glass pass and compositor graphics/Lua build integration.
@@ -16988,6 +17057,31 @@ pkgs = [
     "python3-evdev",
     "python3-gobject",
     "playerctl",     # the previous and next track keys ([keybindings.global.action_argv])
+    "alsa-ucm",                   # DualSense USB internal-mic UCM; PipeWire ACP needs the maps for capture
+    "pipewire-alsa",
+    "pipewire-pulseaudio",
+    "wireplumber",
+]
+
+[packages.xdph-build]
+enable = true
+pkgs = [
+    "cmake",
+    "ninja-build",
+    "gcc",
+    "gcc-c++",
+    "git",
+    "pkgconf-pkg-config",
+    "wayland-devel",
+    "wayland-protocols-devel",
+    "pipewire-devel",
+    "libdrm-devel",
+    "mesa-libgbm-devel",
+    "libuuid-devel",
+    "sdbus-cpp-devel",
+    "hyprlang-devel",
+    "hyprutils-devel",
+    "hyprwayland-scanner-devel",
 ]
 
 [packages.quickshell-build]
@@ -17833,6 +17927,71 @@ members     = [
   "mios-whisper"
 ]
 doc = """Consolidated AI pod."""
+
+# Minimal Fedora service families. Members stay distinct units or Quadlets.
+# Gate: tests/test-service-families.py (usr/lib/mios/service_families.py).
+[services.families.identity]
+members = ["mios-login-db.container", "mios-account-sync.service", "mios-people.service"]
+isolation = "login-db-quadlet-and-host-account-units"
+auth = "shared-login"
+privilege = "login-db-host-network"
+source = "oci-and-rpm"
+
+[services.families.dns]
+members = ["mios-adguard.container"]
+isolation = "dedicated-quadlet"
+auth = "local-dns"
+privilege = "cap-net-bind-service"
+source = "oci"
+
+[services.families.mesh]
+members = ["mios-headscale.container"]
+isolation = "dedicated-quadlet"
+auth = "mesh-membership"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.storage]
+members = ["mios-radosgw.container"]
+isolation = "dedicated-quadlet"
+auth = "ceph-credentials"
+privilege = "rostered-root"
+source = "oci"
+
+[services.families.cluster]
+members = ["mios-k3s.container"]
+isolation = "dedicated-quadlet-or-host-k3s"
+auth = "cluster-token"
+privilege = "rostered-root"
+source = "oci-and-rpm"
+
+[services.families.remote-desktop]
+members = ["mios-guacamole.container", "mios-guacd.container"]
+isolation = "paired-quadlets"
+auth = "portal-guacamole"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.datastore]
+members = ["mios-pgvector.container"]
+isolation = "dedicated-quadlet"
+auth = "database-roles"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.inference]
+members = ["mios-llm-light.container"]
+isolation = "dedicated-quadlet"
+auth = "local-endpoint"
+privilege = "unprivileged"
+source = "oci"
+
+[services.families.forge]
+members = ["mios-forge.container", "mios-forgejo-runner.container"]
+isolation = "forge-and-runner-stay-separate"
+auth = "forgejo"
+privilege = "rostered-root"
+source = "oci"
 
 [services.adguard]
 user = "mios-adguard"
@@ -20535,7 +20694,7 @@ fps        = false
 # network: status   -- online / offline and each network device with its state
 #          settings -- opens [desktop.topbar.commands].network
 # power:   profile  -- the MiOS power profiles ([desktop.topbar] power_profiles); a click selects one
-#          settings -- Settings, Display, Sound, Network, Power, Account ([desktop.topbar.commands])
+#          settings -- Settings, Display, Sound, Network, Bluetooth, Power, Account ([desktop.topbar.commands])
 #          session  -- Lock, Log out
 #          power    -- Suspend, Restart, Shut down
 [desktop.topbar.popups.sound.modules.output]
@@ -20572,6 +20731,7 @@ settings       = "/usr/libexec/mios/mios-configurator-launch"
 sound          = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center sound"
 network        = "nm-connection-editor"
 display        = "/usr/bin/mios-displays gui"
+bluetooth      = "/usr/libexec/mios/mios-bluetooth settings"
 power_settings = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center power"
 account        = "env XDG_CURRENT_DESKTOP=GNOME gnome-control-center users"
 lock           = "hyprlock"
@@ -22360,6 +22520,15 @@ required_tools    = ["podman", "git", "just"]
 # there: list only files the build needs that no image target declares.
 required_files    = []
 min_disk_free_gb  = 20           # working space for one image build, not the install
+
+# INSTALL/rollout receipt: maps install type to the build-generated manifest and
+# refuses activation. Read by tools/check-rollout-preflight.py. Never deploys.
+[preflight.rollout]
+health_max_age_s = 300
+required_voters  = 2
+expected_arch    = "x86_64"
+# Current Full candidate is not a signed release; never promote it from this gate.
+unverified_full_revisions = ["a458cabcadec4a934ca60e36bb69ef517ae76f11"]
 
 # ----------------------------------------------------------------------------
 # [network.retry] -- transient-error retry schedules (seconds). Used by
@@ -25940,7 +26109,7 @@ unit            = "mios-ide.service"
 image           = "localhost/mios-ide:latest"
 containerfile   = "/usr/share/mios/ide/Containerfile"
 workspaces_dir  = "${MIOS_PATHS_VAR_IDE_DIR}/workspaces"
-open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_PRIMARY}/mios.code-workspace"
+open            = "${MIOS_WORKSPACE_ROOT}/${MIOS_WORKSPACE_CODE_WORKSPACE}"
 # The host's deployed root, read-only beside the checkouts. [workspace].primary is the operator's
 # own checkout, so it can be edited; `mios sync` sends its changes upstream as a pull request.
 system_root     = "/workspaces/system"       # a folder of [workspace].root
@@ -29391,6 +29560,8 @@ unit = [
     "tests/test-mios-xbox-release-publisher.py",
     "tests/test-keybind-collisions.py",
     "tests/test-mios-inputd.py",
+    "tests/test-osk-focused-fallback.py",
+    "tests/test-osk-qa-matrix.py",
     "tests/test-mios-mon-shared-probe.py",
     "tests/test-mios-vm-bindings.py",
     "tests/powershell/run-pester.sh",
@@ -29410,6 +29581,23 @@ unit = [
     "tests/test-blade-port-wiring.py",
     "tests/test-agents-entrypoint.py",
     "tests/test-ide-container.py",
+    "tests/test-ide-live-parity.py",
+    "tests/test-ide-native-preflight.py",
+    # Verified fixture suites: no real service, device, provider or image mutation.
+    "tests/test-android-terminal-themes.py",
+    "tests/test-application-glyphs.py",
+    "tests/test-dock-popup-hover.py",
+    "tests/test-mios-agy-handoff.py",
+    "tests/test-mios-worker-review.py",
+    "tests/test-release-readiness.py",
+    "tests/test_mios_worker_remote_control.py",
+    "tests/test_wsl_mirrored_net.py",
+    "tools/mios-owui-migration/test_plan.py",
+    "tools/patches/portal/test_phone_mode.py",
+    "tools/patches/portal/test_private_output_apply.py",
+    "tests/test-wait-live-program-trust.sh",
+    "tests/test-grok-native-clis.py",
+    "tests/test-grok-native-ancestry.py",
     "tests/test-cpu-node-memory.py",
     "tests/test-journald-kmsg.py",
     "tests/test-offload-overlay.py",
@@ -29459,8 +29647,10 @@ unit = [
     "tests/test-thp-compaction.py",
     "tests/test-pstore-crash.py",
     "tests/test-usbguard-sec.py",
+    "tests/test-controller-accounts.py",
     "tests/test-webrtc-screen-stream.py",
     "tests/test-pipewire-aec.py",
+    "tests/test-audio-sharing.py",
     "tests/test-workspace-supervision.py",
     "tests/test-workspace-dispatch.py",
     "tests/test-workspace-peer.py",
@@ -29722,6 +29912,8 @@ unit = [
     "tests/test-hyprglass-edge-pass.py",
     "tests/test-mios-gpu-driver.py",
     "tests/test-mios-portal-build.sh",
+    "tests/test-android-portal-themes.py",
+    "tests/test-android-tv-browser.py",
     "tests/test-mios-rdp-bridge.py",
     "tests/test-mios-rdp-gnome.py",
     "tests/test-selinux-rdp.py",
@@ -29746,6 +29938,16 @@ unit = [
     "tests/test-xbox-r3-regression.py",
     "tests/test-docklamp-adversarial.py",
     "tests/test-dock-pins-sync.py",
+    "tests/test-jules-retired.py",
+    "tests/test-account-identity.py",
+    "tests/test-dock-catalog.py",
+    "tests/test-agent-apps-launcher.py",
+    "tests/test-mios-agent-apps.py",
+    "tests/test-mios-agent-apps-icons.py",
+    "tests/test-mios-agent-apps-storage-plan.py",
+    "tests/test-mios-agent-apps-waypipe-transport.py",
+    "tests/test-dock-app-inventory.py",
+    "tests/test-service-families.py",
     "tests/test-island-sysmon.py",
     "tests/test-mios-lamp.py",
     "tests/test-mios-xbox-build.py",
@@ -29891,6 +30093,7 @@ unit = [
     "tests/test-named-palette.py",
     "tests/test-ps5-inventory.py",
     "tests/test-ps5-kernel-modules.py",
+    "tests/test-rollout-preflight.py",
     "tests/test-registry-config.sh",
     "tests/test-task-1018-keymap-projected-surface-vim.py",
     "tests/test-task-1019-hyprland-quickshell-second-session.py",
@@ -31861,21 +32064,36 @@ RestartSec = 2
 [user_units."mios-appmenu.service".Install]
 WantedBy = "mios-desktop.target"
 
-# Input methods. GNOME starts an IBus daemon of its own; this session starts this one. Without a daemon the IBus portal
-# that sandboxed apps activate exits at once ("Not connected to the ibus bus"). No panel: IBus's own needs GNOME or X11.
+# Fedora's generic and GNOME IBus units reserve the same systemd BusName, even
+# when the GNOME unit is inactive but loaded. MiOS must not load either unit,
+# alter vendor units, or reserve a third name. Track the real daemon process and
+# independently verify its D-Bus name ownership before accepting readiness.
 [user_units."mios-ibus.service".Unit]
-Description = "MiOS input methods (IBus daemon)"
+Description = "MiOS input methods (IBus for Hyprland)"
 Documentation = "man:ibus-daemon(1)"
 PartOf = "mios-desktop.target"
 After = "graphical-session.target dbus.socket"
 Requisite = "graphical-session.target"
+ConditionEnvironment = "XDG_CURRENT_DESKTOP=Hyprland"
 ConditionFileIsExecutable = "/usr/bin/ibus-daemon"
+
 [user_units."mios-ibus.service".Service]
-Type = "dbus"
-BusName = "org.freedesktop.IBus"
-ExecStart = "/usr/bin/ibus-daemon --panel disable"
-Restart = "on-failure"
-RestartSec = 2
+Type = "exec"
+Slice = "session.slice"
+# Refuse a GNOME transition or an already running IBus owner. Never replace it.
+ExecCondition = [
+  "/usr/bin/bash -c 'state=$$(/usr/bin/systemctl --user show -p ActiveState --value gnome-session-initialized.target) || exit 1; [[ $$state == inactive || $$state == failed ]]'",
+  "/usr/bin/bash -c 'owner=$$(/usr/bin/gdbus call --session --timeout 3 --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus) || exit 1; [[ $$owner == \"(false,)\" ]]'",
+]
+# Enable XIM without an IBus Wayland IM panel: MiOS already owns the seat IM.
+ExecStart = "/usr/bin/ibus-daemon --panel disable --xim"
+ExecStartPost = [
+  "/usr/bin/gdbus wait --session --timeout 10 org.freedesktop.IBus",
+  "/usr/bin/bash -c 'owner=$$(/usr/bin/gdbus call --session --timeout 3 --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetConnectionUnixProcessID org.freedesktop.IBus) || exit 1; [[ $$owner == \"(uint32 $$MAINPID,)\" ]]'",
+]
+Restart = "on-abnormal"
+TimeoutStartSec = "20"
+TimeoutStopSec = "5"
 [user_units."mios-ibus.service".Install]
 WantedBy = "mios-desktop.target"
 
@@ -32316,6 +32534,19 @@ hover_scale = 1.15                # a hovered dock icon grows by this much; the 
 hover_ms = 120                    # the icon grow / indicator animation
 pins_sync_ms = 30000              # how often the dock asks the shared login database for this person's pins; 0: this machine keeps its own
 reorder_idle_ms = 8000            # rearranging the dock ends by itself after this long without a touch, a click or a move
+
+# Expanded grid inventory. Folders come from categories and package roles, never a hardcoded app list.
+# User-installed apps stay loose. Consumer: usr/lib/mios/desktop_inventory.py.
+[desktop.dock.app_inventory]
+groups = [
+  { id = "games", name = "Games & Virtualization", categories = ["Game", "Emulator", "Simulation"], package_roles = ["steam", "gaming", "virt", "xbox"] },
+  { id = "development", name = "Developer Tools", categories = ["Development", "IDE", "TerminalEmulator", "TextEditor", "Debugger", "RevisionControl"], package_roles = ["mcp", "agent_cli", "build-toolchain"] },
+  { id = "graphics", name = "Capture & Graphics", categories = ["Graphics", "Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "ScreenCapture"], package_roles = ["shaderglass"] },
+  { id = "media", name = "Media", categories = ["AudioVideo", "Audio", "Video", "Player", "Music", "AudioVideoEditing"], package_roles = [] },
+  { id = "network", name = "Network & Web", categories = ["Network", "WebBrowser", "Chat", "RemoteAccess", "Email", "Telephony"], package_roles = ["remote-desktop", "network-discovery"] },
+  { id = "office", name = "Office & Documents", categories = ["Office", "DocumentViewer", "WordProcessor", "Spreadsheet", "Presentation"], package_roles = ["docgen"] },
+  { id = "system", name = "System & Administration", categories = ["System", "Settings", "Utility", "FileManager", "PackageManager", "HardwareSettings"], package_roles = ["base", "security", "utils", "gnome-core-apps", "gnome", "phosh", "storage", "cockpit"], fallback = true },
+]
 
 # Dock model-provisioning tile (usr/share/mios/quickshell/ModelProvision.qml): every label, glyph and timing it shows.
 [desktop.dock.model_provision]
@@ -37464,7 +37695,9 @@ StartLimitIntervalSec = '0'
 [user_units."xdg-desktop-portal-hyprland.service.d/10-mios.conf".Service]
 comment = "# xdph reads $XDG_CONFIG_HOME/hypr/xdph.conf ([desktop.hyprland.xdph]) only when it starts. Without it the stock picker\n# answered every ShaderGlass capture (live b550 2026-12-12). \"-\": a missing or failing miosd never keeps the portal down."
 ExecStartPre = '-/usr/bin/miosd shaderglass portal-config --write'
-Restart = 'on-failure'
+# xdph main() returns 0 after terminate(); Restart=on-failure left a stale backend down.
+# always restarts it so SelectSources then Start can recover a PipeWire stream.
+Restart = 'always'
 RestartSec = '2s'
 
 [user_units."xdg-desktop-portal.service.d/10-mios.conf".Unit]
