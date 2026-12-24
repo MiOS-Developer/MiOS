@@ -357,7 +357,7 @@ async fn in_front(parts: &Parts) -> Option<u32> {
 
 /// Whose devices these are: the name of the person who signed in, or of the one in front of this machine, who needs no
 /// password. "" for nobody, None when PostgreSQL gives no answer.
-async fn person(app: &Arc<App>, parts: &Parts) -> Option<String> {
+pub(crate) async fn person(app: &Arc<App>, parts: &Parts) -> Option<String> {
     let found = if auth::scope(parts).tailnet {
         auth::signed_in(app, parts).await?
     } else {

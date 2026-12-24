@@ -23,6 +23,11 @@ pub fn whole_characters(json: &str) -> Cow<'_, str> {
     })
 }
 
+/// Whether JSON text holds half a surrogate pair. Python keeps such a half and then cannot send it to any command.
+pub fn has_half_character(json: &str) -> bool {
+    whole_characters(json) != json
+}
+
 /// The object found in `content`, always a `Value::Object`; None when nothing can be saved.
 pub fn loads_lenient(content: &str) -> Option<Value> {
     if content.is_empty() {
@@ -34,7 +39,6 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
         (Some(open), Some(close)) if open < close => &content[open..=close],
         _ => content,
     };
-    let base = &paired(base);
     let known = fields(base);
     let Some(mut object) = object(base).or_else(|| repaired(base)) else {
         return (!known.is_empty()).then_some(Value::Object(known));
@@ -47,30 +51,20 @@ pub fn loads_lenient(content: &str) -> Option<Value> {
     Some(Value::Object(object))
 }
 
-/// `text` with U+FFFD for each half of a surrogate pair standing alone. A Rust string cannot hold one, and refusing it would
-/// lose the whole field, so that a tool ran on its default instead.
-fn paired(text: &str) -> Cow<'_, str> {
-    static HALVES: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r"(\\\\|\\u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2})|\\u[dD][89a-fA-F][[:xdigit:]]{2}",
-        )
-    });
-    HALVES.replace_all(text, |found: &Captures| {
-        found
-            .get(1)
-            .map_or(r"\ufffd", |kept| kept.as_str())
-            .to_owned()
-    })
+fn object(text: &str) -> Option<Map<String, Value>> {
+    parsed(text)?.as_object_mut().map(std::mem::take)
 }
 
-/// The object `text` is as it stands. Python also reads a bare NaN or Infinity there.
-fn object(text: &str) -> Option<Map<String, Value>> {
-    serde_json::from_str(&py::whole_zeros(text))
+/// A whole number too large for a `Value` becomes the text of its digits: rounded, it would name another window or file.
+fn parsed(text: &str) -> Option<Value> {
+    static LONG: LazyLock<Regex> = LazyLock::new(|| regex("[0-9]{19}"));
+    let zeros = &py::whole_zeros(text);
+    if LONG.is_match(zeros) {
+        return py::loads_ids(zeros).ok();
+    }
+    serde_json::from_str(zeros)
         .ok()
-        .or_else(|| match py::loads(text) {
-            Ok(Value::Object(object)) => Some(object),
-            _ => None,
-        })
+        .or_else(|| py::loads(text).ok())
 }
 
 /// `text` with its brackets closed: the lists first, then the objects.
@@ -154,13 +148,13 @@ fn fields(base: &str) -> Map<String, Value> {
     });
     let mut found = Map::new();
     for (_, [key, list]) in LISTS.captures_iter(base).map(|c| c.extract()) {
-        if let Ok(list) = serde_json::from_str(list) {
+        if let Some(list) = parsed(list) {
             found.insert(key.to_owned(), list);
         }
     }
     for (_, [key, scalar]) in SCALARS.captures_iter(base).map(|c| c.extract()) {
         if !found.contains_key(key) {
-            if let Ok(scalar) = serde_json::from_str(scalar) {
+            if let Some(scalar) = parsed(scalar) {
                 found.insert(key.to_owned(), scalar);
             }
         }
@@ -173,7 +167,12 @@ mod tests {
     use super::*;
 
     /// Each answer with what the Python gives for it, as JSON.
-    const CASES: [(&str, &str); 32] = [
+    const CASES: [(&str, &str); 34] = [
+        (r#"{"a": {"x": -0}}"#, r#"{"a": {"x": 0}, "x": 0}"#),
+        (
+            r#"{"args": {"q": {"k": -0}, "l": [-0]}, "why" oops "z": -0}"#,
+            r#"{"args": {"q": {"k": 0}, "l": [0]}, "l": [0], "k": 0, "z": 0}"#,
+        ),
         (
             "{\"a\": [[1]], \"b\": [\"x\", \"\\u00\u{2028}e9\"]}",
             r#"{"a": [[1]], "b": ["x"]}"#,
@@ -271,6 +270,23 @@ mod tests {
     }
 
     #[test]
+    fn a_number_beyond_64_bits_keeps_its_digits() {
+        // A seed is any number of 64 bits, and a model server takes no text for it.
+        assert_eq!(
+            loads_lenient(r#"{"seed": 18446744073709551615, "low": -9223372036854775809}"#),
+            Some(serde_json::json!({"seed": u64::MAX, "low": "-9223372036854775809"}))
+        );
+        let plan = r#"{"args": {"title": 12345678901234567890123}, "ids": [98765432109876543210], "n": 7,}"#;
+        assert_eq!(
+            loads_lenient(plan),
+            Some(
+                serde_json::json!({"args": {"title": "12345678901234567890123"}, "ids": ["98765432109876543210"],
+                                   "n": 7, "title": "12345678901234567890123"})
+            )
+        );
+    }
+
+    #[test]
     fn a_value_json_cannot_hold_becomes_null() {
         assert_eq!(
             loads_lenient(r#"{"a": NaN, "b": 1}"#),
@@ -281,6 +297,13 @@ mod tests {
         assert_eq!(
             loads_lenient(reply),
             Some(serde_json::json!({"stdout": "NaN None True // x", "x": null, "y": null}))
+        );
+        // What follows it stays, and no word inside a text changes.
+        assert_eq!(
+            loads_lenient(r#"{"a": -Infinity, "b": {"c": "NaN True"}, "d": NaN}"#),
+            Some(
+                serde_json::json!({"a": null, "b": {"c": "NaN True"}, "d": null, "c": "NaN True"})
+            )
         );
     }
 }

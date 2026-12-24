@@ -98,10 +98,6 @@ pub fn db_create(app: &Arc<App>, table: &str, fields: &Value, options: Create<'_
     if table == "event" {
         trace(&mut fields);
     }
-    if options.mirror {
-        // What is hashed and signed below must be what PostgreSQL will hold.
-        pg::without_nul(&mut fields);
-    }
     fields = pg::redacted(app, table, &fields);
     if table == "event" {
         fields = audit::stamp(app, fields);

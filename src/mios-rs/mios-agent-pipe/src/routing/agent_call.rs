@@ -890,7 +890,7 @@ impl Lane<'_> {
         if status != 200 {
             return Ok(Reply::Retry(format!("http {status}")));
         }
-        let reply = serde_json::from_slice(&reply).map_err(|why| why.to_string())?;
+        let reply = py::loads_bytes(&reply)?;
         let choice = first_choice(&reply)?;
         let finish = &choice["finish_reason"];
         if finish != "stop" && (!finish.is_null() || tool_loop) {

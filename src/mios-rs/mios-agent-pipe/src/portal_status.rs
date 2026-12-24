@@ -174,7 +174,7 @@ pub fn ssot(app: &Arc<App>) -> Arc<Value> {
         Some((from, doc)) if *from == key => doc.clone(),
         _ => {
             let doc = Arc::new(portal_spec::pin(
-                &config::reload(app),
+                &config::reload_files(app),
                 &portal_spec::pins(app),
             ));
             *held = Some((key, doc.clone()));

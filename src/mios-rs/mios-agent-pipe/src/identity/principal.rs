@@ -210,7 +210,7 @@ pub fn verify(
         return (Some(false), "unsigned".into(), claims);
     };
     let (ok, reason) = passport_verify(app, passport, Some((TABLE, &claims)));
-    if ok && claims["agent"] != passport["agent"] {
+    if ok && py::str_or_empty(&claims["agent"]) != py::str_or_empty(&passport["agent"]) {
         return (Some(false), "agent_mismatch".into(), claims);
     }
     (Some(ok), reason, claims)
@@ -293,7 +293,7 @@ pub fn agent_kid(app: &Arc<App>, agent: &str) -> String {
     app.part::<PassportKeys>()
         .key_file(agent, "kid")
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|kid| kid.trim().to_owned())
+        .map(|kid| py::strip(&kid).to_owned())
         .filter(|kid| !kid.is_empty())
         .unwrap_or_else(|| format!("{agent}-v1"))
 }

@@ -182,7 +182,11 @@ impl Pipe {
             json!({"host": AI, "sign_in": ORIGIN, "backends": {"/mcp": "", "/mcp/computer": ""}});
         std::fs::write(&settings, known.to_string()).unwrap();
         let shipped = folder.path().join("mios.toml");
-        std::fs::write(&shipped, "[identity]\ndefault_password = \"shipped\"\n").unwrap();
+        let known = format!(
+            "[identity]\ndefault_password = \"shipped\"\n{}",
+            crate::approvals::testing::settings("off", true)
+        );
+        std::fs::write(&shipped, known).unwrap();
         let toml = format!("[mcp.gateway]\nsettings = {:?}\n{extra}", settings);
         let app = App::for_test(
             &toml,
@@ -786,6 +790,20 @@ fn password_hashes_are_those_of_libcrypt() {
     }
 }
 
+#[test]
+fn a_password_longer_than_libcrypt_takes_is_refused() {
+    let longest = "x".repeat(511);
+    for stored in [
+        "$6$rounds=1000$saltsalt$nC35Rjw1qm7lwdxVgg3IU9qZMEaqucKnRYCtC7UyfTbgqAQUZjWQxjc2xeWwMzOTjOEqyGG.T4MAGPm1ptmEK/",
+        "$y$j75$abcdefghijkl$REQwwRA6SGe0c9mRxJ04oeF8efftkaTsRyVhyuq93TD",
+    ] {
+        assert!(crypt_accepts(&longest, stored), "{stored}");
+    }
+    // The sha512-crypt algorithm's own hash of 512 bytes, which libcrypt neither makes nor accepts.
+    let over = "$6$rounds=1000$saltsalt$MsNDYUaAELwHnAHUP8TmEfNQQ8wN2fAx9doijoIjoGVzVzpSiJVQfGNCTbtfK5iBZc9MVcGSPvkWPCu0Rw0S4.";
+    assert!(!crypt_accepts(&"x".repeat(512), over));
+}
+
 #[tokio::test]
 async fn a_copied_session_works_on_no_other_device() {
     let pipe = Pipe::new("");
@@ -1144,7 +1162,18 @@ async fn an_admitted_account_keeps_its_own_mcp_sessions() {
             (status, body.as_str()),
             (503, mios_callers::Refusal::Database.body())
         );
-        return; // no settings on this machine say who may
+        // No settings on this machine say who may, so once more with those of this source tree.
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+        assert_ne!(std::env::var("MIOS_TOML_ROOT").ok().as_deref(), Some(root));
+        let name = "auth::tests::an_admitted_account_keeps_its_own_mcp_sessions";
+        let again = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("MIOS_TOML_ROOT", root)
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&again.stdout);
+        assert!(told.contains(" 1 passed"), "{told}");
+        return;
     }
     assert_eq!((status, body), (200, format!("Some({me})")));
     assert_eq!(headers["seen-without"], "desktop");
@@ -1349,6 +1378,36 @@ impl Program<'_> {
             status,
             body["access_token"].as_str().unwrap_or_default().to_owned(),
         )
+    }
+}
+
+/// As Python's `json.load` of a text file: NaN is a value, and a byte order mark or other encoding is damage.
+#[tokio::test]
+async fn a_damaged_settings_file_signs_no_program_in() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("settings.json");
+    let app = App::for_test(&format!("[mcp.gateway]\nsettings = {file:?}"), &[]);
+    let router = router().with_state(app);
+    let good = json!({"host": AI, "sign_in": ORIGIN, "backends": {"/mcp": ""}}).to_string();
+    let wide: Vec<u8> = good.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (text, status) in [
+        (good.clone().into_bytes(), 200),
+        (good.replacen('{', "{\"x\": NaN, ", 1).into_bytes(), 200),
+        (format!("\u{feff}{good}").into_bytes(), 503),
+        (wide, 503),
+        (good.replace(ORIGIN, "").into_bytes(), 503),
+        (b"{".to_vec(), 503),
+    ] {
+        std::fs::write(&file, &text).unwrap();
+        let asked = Request::get("/.well-known/oauth-authorization-server");
+        let asked = asked.body(Body::empty()).unwrap();
+        let answer = router.clone().oneshot(asked).await.unwrap();
+        assert_eq!(
+            answer.status(),
+            status,
+            "{}",
+            String::from_utf8_lossy(&text)
+        );
     }
 }
 

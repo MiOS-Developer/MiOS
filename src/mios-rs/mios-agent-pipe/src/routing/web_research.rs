@@ -397,19 +397,41 @@ async fn is_port_open(host: &str, port: u16) -> bool {
     )
 }
 
+/// A command and every process it started, killed when this is dropped unless it was let go.
+struct Group(Option<i32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            // SAFETY: kill takes two integers and touches no memory.
+            unsafe { libc::kill(-id, libc::SIGKILL) };
+        }
+    }
+}
+
 /// The JSON object a command prints, or None when it cannot run, prints none, or takes longer than
-/// `limit` seconds; it is killed then, and when the turn is cancelled.
+/// `limit` seconds. It is killed then, and when the turn is cancelled, with what it started: the deep readers run
+/// the plain one when their service fails.
 async fn run_tool(app: &App, name: &str, args: &[&str], limit: f64) -> Option<Value> {
-    let output = tokio::process::Command::new(name)
+    let child = tokio::process::Command::new(name)
         .args(args)
         .env_clear()
         .envs(app.env())
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .kill_on_drop(true)
-        .output();
+        .spawn()
+        .ok()?;
+    let id = child.id().and_then(|id| i32::try_from(id).ok());
     let limit = Duration::try_from_secs_f64(limit.max(0.0)).unwrap_or(Duration::MAX);
-    let output = tokio::time::timeout(limit, output).await.ok()?.ok()?;
+    let work = std::pin::pin!(tokio::time::timeout(limit, child.wait_with_output()));
+    // Last, so that it is dropped first: the command, not yet reaped, still holds the group's number.
+    let mut group = Group(id);
+    let output = work.await.ok()?;
+    group.0 = None;
+    let output = output.ok()?;
     // Repairing is for damaged output only.
     match serde_json::from_slice(&output.stdout) {
         Ok(object @ Value::Object(_)) => Some(object),
@@ -1202,6 +1224,7 @@ case "$name $last" in
   mios-web-search*) echo '{"results": [{"url": "https://news.test/", "title": "Storm news"},
     {"url": "http:///broken/storm", "title": "storm"}, {"url": "https://cats.test/a", "title": "Cats"}]}';;
   "mios-web-extract https://slow.test/a") exec sleep 30;;
+  "mios-crawl https://slow.test/b") sleep 30 & echo $! > "$dir/helper"; wait;;
   "mios-web-extract https://news.test/world/the-big-storm-of-2026") echo "{\"content\": \"STORY $prose\"}";;
   mios-web-extract*) echo '{"content": "thin"}';;
   "mios-crawl https://news.test/") printf %s "{\"success\": true, \"markdown\":
@@ -1449,6 +1472,29 @@ esac
         assert!(started.elapsed() < Duration::from_secs(10));
         let bare = App::for_test("", &[("PATH", "/nonexistent")]);
         assert_eq!(read(bare).await, (nothing, None));
+    }
+
+    #[tokio::test]
+    async fn a_reader_given_up_takes_its_own_helper_with_it() {
+        let slow = tools(&[("MIOS_WEB_RESEARCH_CRAWL_TIMEOUT_S", "0.5")]);
+        let limits = slow.app.part::<Settings>();
+        let reader = Reader {
+            app: &slow.app,
+            limits: &limits,
+            documents: Mutex::default(),
+            crawl_budget: AtomicI64::new(1),
+        };
+        assert_eq!(reader.fetch("https://slow.test/b").await.text, "thin");
+        let helper = std::fs::read_to_string(slow.dir.path().join("helper")).unwrap();
+        let stat = format!("/proc/{}/stat", helper.trim());
+        // Gone, or dead and waiting for whoever inherits it.
+        let ended = async {
+            while std::fs::read_to_string(&stat).is_ok_and(|stat| !stat.contains(") Z ")) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+        assert!(ended.is_ok(), "the helper still runs");
     }
 
     #[tokio::test]

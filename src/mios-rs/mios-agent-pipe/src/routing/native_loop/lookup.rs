@@ -248,8 +248,7 @@ pub(super) async fn files(
 ) {
     static QUOTED: LazyLock<Regex> =
         LazyLock::new(|| pattern(r#"['"]([^'"]+\.[A-Za-z0-9]{1,8})['"]"#));
-    static BARE: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"\b([\p{L}\p{N}_.+-]+\.[A-Za-z0-9]{1,8})\b"));
+    static BARE: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b([\w.+-]+\.[A-Za-z0-9]{1,8})\b"));
     static MORE: LazyLock<Regex> = LazyLock::new(|| {
         pattern(r"(?i)\b(?:read|edit|modify|write|delete|create|open|cat|show\s+contents)\b")
     });

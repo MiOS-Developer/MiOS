@@ -3,6 +3,7 @@
 use crate::{
     access::authn::{self, ip_address},
     app::{App, Part},
+    approvals::{self, Need},
     context::tokenize,
     dispatch::Without,
     kernel::config::{self, toml_section, Config},
@@ -13,7 +14,7 @@ use crate::{
         portal::{self, Portal, PORTAL_COOKIE},
         portal_person,
     },
-    server::settings::Settings,
+    server::{run::is_websocket, settings::Settings},
     shared_login,
 };
 use axum::{
@@ -53,10 +54,13 @@ mod web;
 use crypt::crypt_accepts;
 pub use gate::{local_caller, local_callers, tailnet_sign_in};
 pub use oauth::router;
-use web::*;
-pub(crate) use web::{cookie, form, query, quote, requested_host, same};
-pub use web::{own_page, page, url_hostname};
 pub(crate) use web::unquote;
+use web::*;
+pub(crate) use web::{
+    cookie, escape, fields, forget_cookie, form, header_text, json_answer, query, quote, redirect,
+    requested_host, respond, same, set_cookie, whole, Url, NO_STORE,
+};
+pub use web::{own_page, page, url_hostname};
 
 /// The owner's login on every machine.
 pub const OWNER_UID: u32 = 1000;
@@ -71,7 +75,7 @@ pub const NO_ANSWER: &str =
     "<p>MiOS cannot check your sign-in: its database does not answer. Try again in a minute.</p>";
 
 /// What a browser may load through the tailnet before it is signed in.
-pub const SIGN_IN_PATHS: [&str; 19] = [
+pub const SIGN_IN_PATHS: [&str; 20] = [
     "/login",
     "/portal/login",
     "/portal/logout",
@@ -87,6 +91,7 @@ pub const SIGN_IN_PATHS: [&str; 19] = [
     "/portal/offline",
     "/portal/glass.css",
     "/portal/osk.js",
+    "/portal/second-step",
     "/.well-known/oauth-authorization-server",
     "/portal/register",
     "/portal/authorize",
@@ -387,7 +392,7 @@ fn login_text(app: &Arc<App>, token: &str) -> String {
 }
 
 /// The owner, or someone PostgreSQL gives this [tailscale.services] name.
-fn may_use(person: &Value, service: &str) -> bool {
+pub(crate) fn may_use(person: &Value, service: &str) -> bool {
     let services = person["meta"]["services"].as_array();
     person["uid"] == OWNER_UID || services.is_some_and(|names| names.iter().any(|n| n == service))
 }
@@ -544,7 +549,7 @@ pub fn too_many_attempts(app: &Arc<App>, address: &str) -> bool {
     spent
 }
 
-fn forgive_attempts(app: &App, address: &str) {
+pub(crate) fn forgive_attempts(app: &App, address: &str) {
     let part = app.part::<SignIn>();
     let mut attempts = part.attempts.lock().unwrap_or_else(PoisonError::into_inner);
     attempts.remove(address);
@@ -584,17 +589,22 @@ pub fn local_admin_login<'a>(
     })
 }
 
-/// The Portal login for a request from the tailnet: a user PostgreSQL has, with their password.
-async fn tailnet_login(app: &Arc<App>, conn: &Parts, body: Body) -> Response {
-    let accept = header_text(&conn.headers, "accept").unwrap_or_default();
-    let wants_json = accept.contains("application/json");
+/// The address a caller's attempts are counted under.
+pub(crate) async fn counted_address(conn: &Parts) -> String {
     let scope = scope(conn);
     let (peer, here, client) = (scope.peer, scope.server, scope.client.clone());
     let counted = blocking(move || match here {
         Some(here) => mios_callers::counted_as(peer, here, &client),
         None => "unknown".into(),
     });
-    let address = counted.await.unwrap_or_else(|| "unknown".into());
+    counted.await.unwrap_or_else(|| "unknown".into())
+}
+
+/// The Portal login for a request from the tailnet: a user PostgreSQL has, with their password.
+async fn tailnet_login(app: &Arc<App>, conn: &Parts, body: Body) -> Response {
+    let accept = header_text(&conn.headers, "accept").unwrap_or_default();
+    let wants_json = accept.contains("application/json");
+    let address = counted_address(conn).await;
     let no_answer = || match wants_json {
         true => refuse("temporarily_unavailable", 503),
         false => page(NO_ANSWER, 503),
@@ -632,11 +642,37 @@ async fn tailnet_login(app: &Arc<App>, conn: &Parts, body: Body) -> Response {
         _ => return redirect("/login?e=1"),
     };
     let (place, addresses) = device(app, &address).await;
+    // Where the Portal asks for a second factor, a browser goes on to its page, and a program sends `code` as well.
+    match approvals::portal_needs_second_factor(app).await {
+        Need::No => {}
+        Need::Unknown if wants_json => return no_answer(),
+        Need::Unknown => {
+            return page(
+                "<p>MiOS cannot check your sign-in: the sign-in settings of this machine do not load.</p>",
+                503,
+            )
+        }
+        Need::Yes(_) if !wants_json => {
+            return approvals::start_step(app, conn, user, &place, &address).await
+        }
+        Need::Yes(settings) => {
+            let code = form.get("code").map_or("", String::as_str);
+            if !approvals::totp_ok(app, user, code).await {
+                if settings.mode != "dry-run" {
+                    let why =
+                        "second_factor_required: send the code of your app as `code` with the password";
+                    return refuse(why, 401);
+                }
+                approvals::would_refuse(user, "no right code");
+            }
+        }
+    }
     let ttl = portal.session_ttl;
     let Some(token) = log_in(app, user, stored, &place, &addresses, ttl).await else {
         return no_answer();
     };
     forgive_attempts(app, &address);
+    approvals::connected(app, user, "portal", "", "", &place).await;
     match wants_json {
         true => {
             let answer = json!({"token": token, "user": user, "expires_in": ttl});
@@ -741,7 +777,7 @@ pub fn welcome(conn: &Parts, token: &str, ttl: i64) -> Response {
     let mut response = redirect(next.as_deref().unwrap_or("/"));
     let name = own_cookie(conn, PORTAL_COOKIE);
     let start = format!("{name}={}; HttpOnly; Max-Age={ttl}", quote_cookie(token));
-    set_cookie(&mut response, conn, &start, "/");
+    set_cookie(&mut response, conn, &start, "/", "lax");
     response
 }
 

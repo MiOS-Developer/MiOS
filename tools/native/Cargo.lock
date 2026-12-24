@@ -3046,12 +3046,14 @@ dependencies = [
  "llguidance",
  "minijinja",
  "mios-runtime",
+ "qrcode",
  "rand 0.8.7",
  "regex",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
@@ -4464,6 +4466,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

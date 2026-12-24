@@ -6,10 +6,11 @@ mod wire;
 
 use crate::{
     access::{authn, hitlflow, policy},
+    account_identity, agent_apps_launch,
     app::App,
     auth::{self, Scope},
     context::{promptver::PromptRegistry, tokenize::Tokenizer},
-    ctx, devices, dispatch, dock_pins,
+    ctx, devices, dispatch, dock_catalog, dock_pins,
     federation::{a2a, a2a_client, http_caps},
     host_guard,
     kernel::{
@@ -334,7 +335,7 @@ fn log_offline_posture(app: &Arc<App>) {
 type Routes = fn() -> Router<Arc<App>>;
 
 /// Every router of the server, by the module that owns it. `portal` brings `portal_config` along.
-const ROUTERS: [(&str, Routes); 23] = [
+const ROUTERS: [(&str, Routes); 26] = [
     ("documentation", documentation),
     ("ops", ops::router),
     ("dispatch", dispatch::router),
@@ -355,6 +356,9 @@ const ROUTERS: [(&str, Routes); 23] = [
     ("auth", auth::router),
     ("devices", devices::router),
     ("dock_pins", dock_pins::router),
+    ("account_identity", account_identity::router),
+    ("dock_catalog", dock_catalog::router),
+    ("agent_apps_launch", agent_apps_launch::router),
     ("chat", chat::router),
     ("clusterhealth", clusterhealth::router),
     ("audio", audio::router),
@@ -437,8 +441,9 @@ fn application(
     }))
 }
 
-/// The last of each header counts, and "websocket" must be the only upgrade it offers.
-fn is_websocket(headers: &HeaderMap) -> bool {
+/// Whether the request asks for a websocket. The last of each header counts, and "websocket" must be the only upgrade it
+/// offers. Whatever treats websockets apart asks here: two readings of one request would let it past a gate.
+pub(crate) fn is_websocket(headers: &HeaderMap) -> bool {
     let last = |name| {
         let value = headers.get_all(name).iter().next_back();
         value.and_then(|value| value.to_str().ok()).unwrap_or("")
@@ -799,6 +804,9 @@ async fn answer(
     }
     if websocket {
         scope.scheme = "ws".into();
+        // axum reads the first of several headers.
+        let upgrade = HeaderValue::from_static("Upgrade");
+        request.headers_mut().insert(header::CONNECTION, upgrade);
     }
     request.extensions_mut().insert(scope);
     let abandon = ctx::Abandon::new();
@@ -1217,7 +1225,7 @@ mod tests {
             .into_iter()
             .map(|(m, p)| (m, unnamed(&p)))
             .collect();
-        assert_eq!(python.len(), 142);
+        assert_eq!(python.len(), 155);
         let mut served: BTreeMap<(String, String), &str> = BTreeMap::new();
         let (routers, whole) = ported_routers();
         for (name, router) in routers {
@@ -1659,6 +1667,17 @@ mod tests {
                 ],
                 401,
             ),
+            ("GET", ["Upgrade: h2c\r\n", UPGRADE, KEY], 426),
+            // The last of two headers counts.
+            (
+                "GET",
+                [
+                    "Connection: Upgrade\r\nConnection: keep-alive\r\nUpgrade: websocket\r\n",
+                    KEY,
+                    VERSION,
+                ],
+                401,
+            ),
         ] {
             let mut stream = TcpStream::connect(running.address).await.unwrap();
             let headers = headers.concat();
@@ -1669,6 +1688,16 @@ mod tests {
             let expected = format!("HTTP/1.1 {status}");
             assert_eq!(answer, expected.as_bytes(), "{method} {headers}");
         }
+        // axum, which reads the first, opens it all the same.
+        let mut stream = TcpStream::connect(running.address).await.unwrap();
+        let text = format!(
+            "GET /v1/events/ws HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n{UPGRADE}{KEY}{VERSION}\r\n"
+        );
+        stream.write_all(text.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        stream.read_exact(&mut answer).await.unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 101");
+        drop(stream);
         // A whole one to a path without a websocket: refused as the Python's websocket library does.
         let text = format!("GET /health HTTP/1.1\r\nHost: x\r\n{UPGRADE}{KEY}{VERSION}\r\n");
         let stream = TcpStream::connect(running.address).await.unwrap();

@@ -18,7 +18,7 @@ use crate::{
         reflect,
     },
     schemas::wire::{AgentDirectoryEntry, AgentDirectoryResponse, LoraLoadRequest},
-    server::settings::Settings,
+    server::{run::is_websocket, settings::Settings},
     webhook::{Ingested, WebhookReceiver},
 };
 use axum::{
@@ -27,7 +27,7 @@ use axum::{
         ws::{rejection::WebSocketUpgradeRejection, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, Path, Query, Request, State,
     },
-    http::{header, request::Parts, HeaderMap, Method, StatusCode},
+    http::{header, request::Parts, HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -75,7 +75,7 @@ pub fn psi_shed_load_mw(
 ) -> BoxFuture<'static, Response> {
     Box::pin(async move {
         let sampler = app.part::<PsiSampler>();
-        if !is_websocket(&request)
+        if !is_websocket(request.headers())
             && sampler.is_critical()
             && !stays_open(request.uri().path(), app.part::<Settings>().auth_open_paths)
         {
@@ -87,13 +87,6 @@ pub fn psi_shed_load_mw(
         }
         next.run(request).await
     })
-}
-
-/// Opening a terminal or the event stream is never shed.
-fn is_websocket(request: &Request) -> bool {
-    let upgrade = request.headers().get(header::UPGRADE);
-    request.method() == Method::GET
-        && upgrade.is_some_and(|to| to.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
 fn stays_open(path: &str, open_paths: &[&str]) -> bool {
@@ -1044,15 +1037,6 @@ mod tests {
         }
         for path in ["/v1/agents/x", "/v1/chat/completions", "/v1/system"] {
             assert!(!stays_open(path, &open), "{path}");
-        }
-        for (method, upgrade, expected) in [
-            ("GET", "WebSocket", true),
-            ("GET", "h2c", false),
-            ("POST", "websocket", false),
-        ] {
-            let request = Request::builder().method(method).header("upgrade", upgrade);
-            let request = request.body(Body::empty()).unwrap();
-            assert_eq!(is_websocket(&request), expected, "{method} {upgrade}");
         }
         let metrics = json!({"level": "CRITICAL"});
         let answer = shed(Ok(418), Some(String::new()), metrics.clone());

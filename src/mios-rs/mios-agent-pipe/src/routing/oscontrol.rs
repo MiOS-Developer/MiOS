@@ -978,15 +978,16 @@ async fn act(
          fabricated confirmation -- nothing beyond success + details + \
          follow-ups.\n\n{source}"
     );
+    let limit = json!(app.part::<Limits>().reply_max_tokens);
     let options = PolishOptions {
         session_id,
         original_user_text: &job.user_text,
         persona_system: &job.persona,
-        max_tokens: Some(app.part::<Limits>().reply_max_tokens),
+        max_tokens: Some(&limit),
         ..PolishOptions::default()
     };
     let polished = polish_response(app, &request, Some(&mut refined), options)
-        .await
+        .await?
         .map_or_else(String::new, |text| strip_think_tags(&text));
     if polished.trim().is_empty() {
         return Ok(block);

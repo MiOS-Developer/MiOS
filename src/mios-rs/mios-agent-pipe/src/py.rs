@@ -34,9 +34,14 @@ pub fn str_or_empty(value: &Value) -> String {
     }
 }
 
-/// `text.strip()`, which also takes the control characters 0x1c to 0x1f.
+/// What `strip` and `split` take for white space: Rust leaves out the control characters 0x1c to 0x1f.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `text.strip()`
 pub fn strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+    text.trim_matches(is_space)
 }
 
 /// `repr(value)`
@@ -210,6 +215,33 @@ pub fn float(value: &Value) -> Option<f64> {
     }
 }
 
+/// `pattern` as `re.IGNORECASE` reads it: beyond Rust's `(?i)`, an i is also the Turkish `İ` and `ı`, in a range too.
+pub fn ignore_case(pattern: &str) -> String {
+    let mut out = String::from("(?i)");
+    let (mut escaped, mut class) = (false, false);
+    let mut before = ['\0'; 2];
+    for c in pattern.chars() {
+        let letter = !escaped && matches!(c, 'i' | 'I');
+        if letter && before != ['(', '?'] {
+            out.push_str(if class { "iİı" } else { "[iİı]" });
+        } else {
+            out.push(c);
+        }
+        if class && matches!((before, c), (['a', '-'], 'z') | (['A', '-'], 'Z')) {
+            out.push_str("İı");
+        }
+        match c {
+            _ if escaped => {}
+            '[' => class = true,
+            ']' => class = false,
+            _ => {}
+        }
+        escaped = !escaped && c == '\\';
+        before = [before[1], c];
+    }
+    out
+}
+
 /// `text[:n]`, counted in characters.
 pub fn head(text: &str, n: usize) -> &str {
     text.char_indices()
@@ -232,7 +264,10 @@ pub fn len(text: &str) -> usize {
 
 /// `" ".join(text.split())`
 pub fn squeeze(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split(is_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `json.dumps(value)`: ", " and ": " separators, non-ASCII escaped.
@@ -487,19 +522,25 @@ pub fn loads_with(text: &str, lone: char, number: impl Fn(&str) -> Value) -> Res
     loads(&read)
 }
 
-/// `loads` for a document whose numbers may be ids: a whole number beyond i64 becomes the text of its digits, where
-/// `loads` would round it and `str` then name another id. Like Python, refuses more than 4300 digits.
+/// `loads` for a document whose numbers may be ids: a whole number that a `Value` cannot hold becomes the text of its
+/// digits, where `loads` would round it and `str` then name another id. Like Python, refuses more than 4300 digits.
 pub fn loads_ids(text: &str) -> Result<Value, String> {
     static TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#""(?:[^"\\]|\\.)*"|[-+.0-9eE]+"#).expect("a fixed pattern")
     });
     // First as written: a number in a place where only text may stand has to stay an error.
     let plain = loads(text)?;
+    // Only serde_json reads up to u64::MAX; what it refuses goes to a reader that rounds there.
+    let mut wide = None;
+    let mut wide = || *wide.get_or_insert_with(|| serde_json::from_str::<Value>(text).is_ok());
     let (mut quoted, mut done) = (String::new(), 0);
     for token in TOKEN.find_iter(text) {
         let digits = token.as_str().strip_prefix('-').unwrap_or(token.as_str());
         let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-        if !whole || token.as_str().parse::<i64>().is_ok() {
+        if !whole
+            || token.as_str().parse::<i64>().is_ok()
+            || (token.as_str().parse::<u64>().is_ok() && wide())
+        {
             continue;
         }
         if digits.len() > 4300 {
@@ -516,9 +557,12 @@ pub fn loads_ids(text: &str) -> Result<Value, String> {
 }
 
 /// JSON text in which each whole -0 is the 0 that Python reads there; serde_json would make it the float -0.0.
+/// A string that never ends counts as one up to the end: looking for its end again at every number would take the square
+/// of the time.
 pub fn whole_zeros(json: &str) -> Cow<'_, str> {
     static MINUS_ZERO: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*"|-*[0-9][0-9.eE+-]*"#).expect("a fixed pattern")
+        regex::Regex::new(r#"(?s)"(?:[^"\\]|\\.)*(?:"|\\?\z)|-*[0-9][0-9.eE+-]*"#)
+            .expect("a fixed pattern")
     });
     if !json.contains("-0") {
         return json.into();
@@ -694,6 +738,10 @@ mod tests {
                 "[-9223372036854775809,-9223372036854775808, 9223372036854775807]",
                 json!(["-9223372036854775809", i64::MIN, i64::MAX]),
             ),
+            (
+                "[18446744073709551615, 18446744073709551616]",
+                json!([u64::MAX, "18446744073709551616"]),
+            ),
             // `loads` rounds this one because of its neighbour.
             (
                 "[12345678901234567890, NaN, -Infinity, true]",
@@ -712,6 +760,23 @@ mod tests {
         }
         assert_eq!(strip("\u{1f}\u{85} a\u{1c}b\u{a0}\u{1c}"), "a\u{1c}b");
         assert_eq!(strip("\u{200b}"), "\u{200b}");
+        assert_eq!(squeeze("\u{1c} a\u{1c}b \u{1f} c"), "a b c");
+    }
+
+    #[test]
+    fn a_pattern_without_case_reads_the_turkish_i() {
+        for (pattern, text, matches) in [
+            (r"^in\b", "\u{131}n Oslo", true),
+            (r"^in\b", "\u{130}N Oslo", true),
+            (r"^[a-z]+$", "\u{130}\u{131}", true),
+            (r"^[^i]$", "\u{131}", false),
+            (r"^\[i$", "[\u{130}", true),
+            (r"^(?i:an)$", "AN", true),
+            (r"^on\b", "\u{131}n", false),
+        ] {
+            let read = regex::Regex::new(&ignore_case(pattern)).unwrap();
+            assert_eq!(read.is_match(text), matches, "{pattern} {text}");
+        }
     }
 
     #[test]
@@ -727,6 +792,12 @@ mod tests {
         ] {
             assert_eq!(whole_zeros(sent), read);
         }
+        let started = std::time::Instant::now();
+        for end in ["", "\\"] {
+            let open = format!("[-0, \"-0{}{end}", "1\\\"".repeat(20_000));
+            assert_eq!(whole_zeros(&open), open.replacen("-0", "0 ", 1));
+        }
+        assert!(started.elapsed().as_secs() < 5);
         let table = toml::from_str("a = inf\nb = -inf\nc = nan").unwrap();
         let table = from_toml(&table);
         assert_eq!(table, json!({"a": "inf", "b": "-inf", "c": "nan"}));

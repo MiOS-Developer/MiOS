@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use futures_util::StreamExt;
+use futures_util::{stream::BoxStream, StreamExt};
 use regex::Regex;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -329,7 +329,7 @@ impl Pending {
         let mut refined = None;
         if !self.turn.incoming_turn {
             vram_checkpoint(app).await;
-            refined = plan::plan(app, &self.turn.last_user_text, &self.turn.messages).await;
+            refined = plan::plan(app, &self.turn.last_user_text, &self.turn.messages).await?;
         }
         let next = self.settle(app, refined).await;
         let (chat_id, model) = (self.turn.chat_id.clone(), self.turn.model.clone());
@@ -375,15 +375,15 @@ impl Pending {
         });
         let texts = {
             let app = app.clone();
-            ctx::stream(move |out| async move { self.produce(&app, &out).await })
+            ctx::try_stream(move |out| async move { self.produce(&app, &out).await })
         };
-        event_stream(match saved {
+        sse::sse_response(match saved {
             Some((session, messages)) => keep_answer(app, texts, session, messages),
             None => texts,
         })
     }
 
-    async fn produce(mut self, app: &Arc<App>, out: &ctx::Yield) {
+    async fn produce(mut self, app: &Arc<App>, out: &ctx::Yield) -> Result<(), String> {
         let (chat_id, model) = (self.turn.chat_id.clone(), self.turn.model.clone());
         let status = |emoji: &str, label: &str, detail: Option<&str>| {
             sse::sse_status(app, &chat_id, &model, emoji, label, false, detail)
@@ -398,13 +398,14 @@ impl Pending {
             refined = if plan::rules_plan(app, &self.turn.last_user_text).await {
                 Some(plan::plan_by_rules(app, &self.turn.last_user_text))
             } else {
-                refine_aloud(app, &self.turn, out).await
+                refine_aloud(app, &self.turn, out).await?
             };
         }
         if self.settle(app, refined).await == Next::AskLocation {
             let reply = ask_for_location(app, &self.turn.last_user_text).await;
             out.send(role_chunk(&chat_id, &model)).await;
-            return location::say(app, out, reply, &chat_id, &model).await;
+            location::say(app, out, reply, &chat_id, &model).await;
+            return Ok(());
         }
         if py::truthy(&self.turn.refined) {
             let (label, detail) = describe(&self.turn.refined);
@@ -414,7 +415,10 @@ impl Pending {
         }
         let _held = match self.admit(app) {
             Ok(held) => held,
-            Err(halt) => return location::say(app, out, halt, &chat_id, &model).await,
+            Err(halt) => {
+                location::say(app, out, halt, &chat_id, &model).await;
+                return Ok(());
+            }
         };
         let mode = router::route(app, Some(&self.turn.refined)).mode;
         crate::info!("routing mode={} (stream)", mode.as_str());
@@ -429,11 +433,16 @@ impl Pending {
             out.send(format!("data: {}\n\n", py::dumps(&error))).await;
             out.send(sse::sse_done()).await;
         }
+        Ok(())
     }
 }
 
 /// The plan of the refine model, whose stream is shown while it thinks.
-async fn refine_aloud(app: &Arc<App>, turn: &Turn, out: &ctx::Yield) -> Option<Value> {
+async fn refine_aloud(
+    app: &Arc<App>,
+    turn: &Turn,
+    out: &ctx::Yield,
+) -> Result<Option<Value>, String> {
     let (send, mut events) = mpsc::channel::<Value>(1);
     let on_event: EventSink = Arc::new(move |event| {
         let send = send.clone();
@@ -504,8 +513,8 @@ async fn refine_aloud(app: &Arc<App>, turn: &Turn, out: &ctx::Yield) -> Option<V
     };
     let plan = plan.unwrap_or_else(|why| {
         crate::error!("the refine task failed: {why}");
-        None
-    });
+        Ok(None)
+    })?;
     for (attempt, participant) in &mut attempts {
         if !closed.contains(attempt) {
             let parts = EventParts {
@@ -517,7 +526,7 @@ async fn refine_aloud(app: &Arc<App>, turn: &Turn, out: &ctx::Yield) -> Option<V
                 .await;
         }
     }
-    plan
+    Ok(plan)
 }
 
 /// A plan in one line, and in full.
@@ -600,14 +609,15 @@ async fn pass_on(
 /// The same stream; when it is complete, its answer is added to the stored session.
 fn keep_answer(
     app: &Arc<App>,
-    mut texts: TextStream,
+    mut texts: BoxStream<'static, Result<String, String>>,
     session: String,
     mut messages: Vec<Value>,
-) -> TextStream {
+) -> BoxStream<'static, Result<String, String>> {
     let app = app.clone();
-    ctx::stream(move |out| async move {
+    ctx::try_stream(move |out| async move {
         let mut answer: Option<String> = None;
         while let Some(piece) = texts.next().await {
+            let piece = piece?;
             for data in piece.lines().filter_map(|line| line.strip_prefix("data: ")) {
                 if let Ok(chunk) = serde_json::from_str::<Value>(data) {
                     let choice = &chunk["choices"][0];
@@ -625,6 +635,7 @@ fn keep_answer(
             messages.push(json!({"role": "assistant", "content": answer}));
             save_gateway_session(&app, &session, &messages).await;
         }
+        Ok(())
     })
 }
 
@@ -913,17 +924,13 @@ async fn answer_at_once(app: &Arc<App>, pending: &mut Pending) -> Option<Respons
     Some(prompt_response(app, reply, turn.streaming, chat_id, model))
 }
 
-/// Open the turn's row in the older store; "" when that keeps none.
+/// Open the turn's row. Its id comes from the older store; "" when that keeps none, as while PostgreSQL is primary.
 async fn open_session(app: &Arc<App>, model: &str) -> String {
-    // PostgreSQL's table takes only rows that bring an id, so it would refuse this one.
-    if app.part::<Config>().pg_primary {
-        return String::new();
-    }
     let options = Create {
-        mirror: false,
         now_fields: &["started_at"],
         extra: "RETURN id",
         passport_sign: false,
+        ..Create::default()
     };
     let row = json!({"platform": "mios-agent-pipe", "model": model});
     let answer = db::post(app, &db_create(app, "session", &row, options)).await;
@@ -1004,7 +1011,13 @@ async fn research(app: &Arc<App>, text: &str) -> String {
     static YEAR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\b(?:19|20)[0-9]{2}\b").unwrap_or_else(|e| unreachable!("{e}"))
     });
-    let mut refined = plan::plan(app, text, &[]).await.filter(py::truthy);
+    let mut refined = match plan::plan(app, text, &[]).await {
+        Ok(plan) => plan.filter(py::truthy),
+        Err(why) => {
+            crate::warning!("client tools: web search skipped: {why}");
+            return String::new();
+        }
+    };
     let mut query = text.to_owned();
     if let Some(plan) = &mut refined {
         if plan["intent"] == "chat" {
@@ -1126,6 +1139,19 @@ pub fn router() -> axum::Router<Arc<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::pg::testing::Database;
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_turn_leaves_its_session_row() {
+        let database = Database::with_schema("turn_session").await;
+        let app = database.app("", &[]);
+        // The table keeps neither platform nor model, so the row is its place in the audit chain.
+        crate::observability::audit::seed_session_from_db(&app).await;
+        assert_eq!(open_session(&app, "m").await, "");
+        let row = "SELECT count(*) FROM session WHERE id <> '' AND chain_hash <> ''";
+        database.until(row, 1).await;
+    }
 
     #[test]
     fn a_plan_is_described_and_clients_echoes_are_recognised() {

@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     io::Write,
+    net::Ipv4Addr,
     pin::Pin,
     process::Stdio,
     sync::{LazyLock, Mutex, PoisonError},
@@ -38,6 +39,8 @@ pub struct Request {
     pub timeout: Timeout,
     pub verify_tls: bool,
     pub follow_redirects: bool,
+    /// Pass by the proxy the environment names.
+    pub direct: bool,
 }
 
 /// A transport failure. An HTTP error status is a Response, not an Error.
@@ -96,6 +99,7 @@ impl Request {
             timeout: 5.0.into(),
             verify_tls: true,
             follow_redirects: false,
+            direct: false,
         }
     }
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Request {
@@ -127,9 +131,19 @@ impl Request {
         self.follow_redirects = on;
         self
     }
+    pub fn direct(mut self) -> Request {
+        self.direct = true;
+        self
+    }
 
     /// Send it and wait for the status and headers; the body is read from the Response.
     pub async fn send(mut self) -> Result<Response, Error> {
+        // As in httpx, a login in the address replaces the caller's own credential.
+        let login = |url: reqwest::Url| !url.username().is_empty() || url.password().is_some();
+        if reqwest::Url::parse(&self.url).is_ok_and(login) {
+            self.headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+        }
         if let Some((name, _)) = self.headers.iter().find(|(_, value)| !sendable(value)) {
             return Err(Error::Other(format!("Illegal value for header {name}")));
         }
@@ -299,11 +313,13 @@ fn limited(body: Body, limit: Option<f64>) -> Body {
     ))
 }
 
-fn client(connect: Option<f64>) -> Result<reqwest::Client, Error> {
-    // One pool per connect limit, because reqwest fixes it on the client.
-    static CLIENTS: LazyLock<Mutex<HashMap<Option<u64>, reqwest::Client>>> =
-        LazyLock::new(Mutex::default);
-    let key = connect.map(|s| (s * 1000.0) as u64);
+/// By the connect limit in milliseconds and whether they pass by the proxy.
+type Clients = HashMap<(Option<u64>, bool), reqwest::Client>;
+
+fn client(connect: Option<f64>, direct: bool) -> Result<reqwest::Client, Error> {
+    // One pool per connect limit and proxy choice, because reqwest fixes them on the client.
+    static CLIENTS: LazyLock<Mutex<Clients>> = LazyLock::new(Mutex::default);
+    let key = (connect.map(|s| (s * 1000.0) as u64), direct);
     let mut clients = CLIENTS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(client) = clients.get(&key) {
         return Ok(client.clone());
@@ -313,6 +329,9 @@ fn client(connect: Option<f64>) -> Result<reqwest::Client, Error> {
         .http1_allow_obsolete_multiline_headers_in_responses(true);
     if let Some(seconds) = connect {
         builder = builder.connect_timeout(duration(seconds));
+    }
+    if direct {
+        builder = builder.no_proxy();
     }
     let client = builder.build().map_err(|e| Error::Other(e.to_string()))?;
     // A connection belongs to the runtime that opened it, and each test has its own.
@@ -358,15 +377,20 @@ fn sendable(value: &str) -> bool {
 }
 
 /// Whether httpx would send to this URL. The URL parser here is a browser's: it repairs `http:/host` and
-/// `http:host`, ends the host at a backslash, decodes `%` in it and drops line breaks, so it would reach a host
-/// that the Python refuses to name.
+/// `http:host`, ends the host at a backslash, decodes `%` in it, drops line breaks and turns full-width digits or
+/// `127.0.0.1.` into an address, so it would reach a host that the Python refuses to name.
 fn requestable(url: &str) -> bool {
     let Some((_, rest)) = url.split_once("://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
-    !url.starts_with(char::is_whitespace)
+    let name = host.split(':').next().unwrap_or_default();
+    let address = |url: reqwest::Url| Some(url.host_str()?.parse::<Ipv4Addr>().is_ok());
+    let respelled = !name.is_ascii() || name.ends_with('.');
+    let readdressed = respelled && reqwest::Url::parse(url).ok().and_then(address) == Some(true);
+    !readdressed
+        && !url.starts_with(char::is_whitespace)
         && !url.contains(|c: char| c.is_ascii_control())
         && !host.is_empty()
         && !host.contains('%')
@@ -386,7 +410,8 @@ async fn plain(request: &Request) -> Result<Response, Error> {
     };
     let method = reqwest::Method::from_bytes(request.method.as_bytes())
         .map_err(|e| Error::Other(e.to_string()))?;
-    let mut builder = client(request.timeout.connect)?.request(method, &request.url);
+    let mut builder =
+        client(request.timeout.connect, request.direct)?.request(method, &request.url);
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
@@ -479,6 +504,9 @@ async fn by_curl(request: &Request) -> Result<Response, Error> {
     }
     if !request.verify_tls {
         command.arg("-k");
+    }
+    if request.direct {
+        command.args(["--noproxy", "*"]);
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -657,6 +685,8 @@ mod tests {
             format!("{at}\\echo"),
             format!("{at}\\@{host}/echo"),
             format!("http://%31{}/echo", &host[1..]),
+            format!("http://\u{ff11}{}/echo", &host[1..]),
+            format!("http://a@{}/echo", host.replace(':', ".:")),
         ] {
             let Error::Other(why) = get(&url).send().await.err().unwrap() else {
                 panic!("{url:?} was sent");
@@ -664,7 +694,9 @@ mod tests {
             assert_eq!(why, "Invalid URL", "{url:?}");
         }
         let spelled = format!("HTTP://a%40b:c@{host}/echo?x=\u{85}%");
-        assert!(get(spelled).send().await.is_ok());
+        let login = get(spelled).header("Authorization", "Bearer t");
+        let got = login.send().await.unwrap().json().await.unwrap();
+        assert_eq!(got["auth"], "Basic YUBiOmM=");
         let refused = get("http://127.0.0.1:1/").send().await.err().unwrap();
         assert!(matches!(refused, Error::Connect(_)), "{refused:?}");
     }

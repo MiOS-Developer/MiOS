@@ -645,7 +645,7 @@ fn autonomous_priority(r: &Reader, dispatch: &Value) -> f64 {
 
 /// Any of `[routing].recall_possessives`, or of the words a launch target may begin with, longest first.
 fn possessive(app: &App) -> Regex {
-    let routing = config::section(&config::merged(app), "routing");
+    let routing = config::section(&config::effective(app), "routing");
     let list = |key: &str| {
         let words: BTreeSet<String> = rows(&routing, key)
             .into_iter()

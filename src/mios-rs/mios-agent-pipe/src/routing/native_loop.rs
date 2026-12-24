@@ -992,13 +992,14 @@ async fn run(app: &Arc<App>, turn: &NativeTurn, live: Option<&Live>) -> Result<R
             original_user_text: question,
             persona_system: &turn.persona_system,
             agent_tools: Some(&fired),
-            max_tokens: asked_limit.and_then(py::int),
+            max_tokens: asked_limit,
             chat_template_kwargs: caller_template.filter(|_| on_delta.is_some()),
             on_delta,
         };
-        let polished = polish_response(app, &raw, plan.0.as_mut(), options).await;
-        if let Some(polished) = polished.filter(|text| !text.is_empty()) {
-            answer = polished;
+        match polish_response(app, &raw, plan.0.as_mut(), options).await {
+            Ok(Some(polished)) if !polished.is_empty() => answer = polished,
+            Ok(_) => {}
+            Err(why) => warning!("native-loop: polish skipped: {why}"),
         }
     }
     if !whole(&answer) {

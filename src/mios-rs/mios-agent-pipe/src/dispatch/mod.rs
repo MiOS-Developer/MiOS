@@ -146,7 +146,7 @@ fn normalize_tool_name(tool: &str) -> &str {
 }
 
 /// Whether this very call is the one a person approved for this turn.
-fn approved_now(hash: &str) -> bool {
+pub(crate) fn approved_now(hash: &str) -> bool {
     ctx::get::<HitlApproved>().is_some_and(|approved| approved.0 == hash)
 }
 

@@ -14,7 +14,7 @@ const MAX_UNUSED_CLIENTS: i64 = 1000;
 // authorization flow (OAuth 2.1 with PKCE). The programs and their single-use codes are in PostgreSQL, and no answer
 // from it refuses.
 
-/// Python's `signin_router`: /portal/session, /portal/administrator and the authorization flow for programs.
+/// Python's `signin_router`: /portal/session, /portal/administrator, the authorization flow for programs, and `approvals`.
 pub fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/portal/session", get(portal_session))
@@ -29,14 +29,15 @@ pub fn router() -> Router<Arc<App>> {
             get(oauth_authorize).post(oauth_authorize),
         )
         .route("/portal/token", post(oauth_token))
+        .merge(approvals::router())
 }
 
 /// The Portal's public address, and the addresses a program may ask for, as mios-tailscale-sync wrote them for this
 /// tailnet ([mcp.gateway].settings). Without them no program can sign in.
 async fn public(app: &Arc<App>) -> Option<(String, HashSet<String>)> {
     let mcp = toml_section(app, "mcp");
-    let text = tokio::fs::read(mcp["gateway"]["settings"].as_str()?).await;
-    let known = py::loads_bytes(&text.ok()?).ok()?;
+    let text = tokio::fs::read_to_string(mcp["gateway"]["settings"].as_str()?).await;
+    let known = py::loads(&text.ok()?).ok()?;
     let (portal, host) = (known["sign_in"].as_str()?, known["host"].as_str()?);
     let paths = known["backends"].as_object()?.keys();
     let resources = paths.map(|path| format!("https://{host}{path}")).collect();
@@ -241,7 +242,7 @@ async fn oauth_authorize(State(app): State<Arc<App>>, request: Request) -> Respo
             conn.uri.query().unwrap_or_default()
         );
         let start = format!("mios_next={}; HttpOnly; Max-Age=600", quote_cookie(&page));
-        set_cookie(&mut response, &conn, &start, "/portal");
+        set_cookie(&mut response, &conn, &start, "/portal", "lax");
         return response;
     }
     let to = Url::of(back);

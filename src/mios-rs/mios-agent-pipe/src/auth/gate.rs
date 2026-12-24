@@ -563,7 +563,7 @@ async fn proof(app: &Arc<App>, conn: &Parts, own: bool) -> Option<(Value, Still)
 
 /// `LocalCallers`, the layer between `tailnet_sign_in` and the routes: only an account of this machine that may use the
 /// MiOS tools gets through, and an MCP session stays with its account. Requests `tailnet_sign_in` admitted, /portal/session
-/// and `dock_pins::PATH` pass unchecked. Decisions and refusals are `mios_callers::admit` and `refusal`.
+/// and `dock_pins::DESKTOP_PATHS` pass unchecked. Decisions and refusals are `mios_callers::admit` and `refusal`.
 pub fn local_callers(inner: Router) -> Router {
     let seal = Seal::new().map(Arc::new);
     if let Err(why) = &seal {
@@ -585,7 +585,8 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
     let (mut conn, body) = request.into_parts();
     let scope = conn.extensions.get::<Scope>().cloned();
     if scope.as_ref().is_some_and(|scope| scope.tailnet)
-        || ["/portal/session", dock_pins::PATH].contains(&conn.uri.path())
+        || conn.uri.path() == "/portal/session"
+        || dock_pins::DESKTOP_PATHS.contains(&conn.uri.path())
     {
         return next.run(Request::from_parts(conn, body)).await;
     }
@@ -601,9 +602,9 @@ async fn local_only(seal: Arc<Seal>, request: Request, next: Next) -> Response {
             false => respond(status, headers, why.body()),
         }
     };
-    // The gates that ask what a program of this machine may do see no websocket.
-    if websocket && scope.as_ref().is_some_and(|scope| scope.is_unix_socket) {
-        return refused(Refusal::Account);
+    let on_unix = |scope: &Scope| scope.is_unix_socket || scope.server.is_none();
+    if websocket && scope.as_ref().is_none_or(on_unix) {
+        return refused(Refusal::Account); // the unix socket serves requests only
     }
     const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");
     let sealed = header_text(&conn.headers, SESSION.as_str());

@@ -30,19 +30,14 @@ pub fn swarm_system(app: &Arc<App>) -> String {
 }
 
 /// The tasks (`target_agent`, `refined_text`, `title`) a request splits into, traced as the "plan" stage; empty when
-/// planning is off, fails or the dispatch depth is used up. Without earlier messages `history` is empty.
+/// planning is off, the model fails or the dispatch depth is used up. Without earlier messages `history` is empty. Err when
+/// the prompt cannot be built or the shared inference pool is unavailable.
 pub fn plan_swarm<'a>(
     app: &'a Arc<App>,
     user_text: &'a str,
     history: &'a [Value],
-) -> BoxFuture<'a, Vec<Value>> {
-    let work = Box::pin(async move {
-        plan(app, user_text, history).await.unwrap_or_else(|why| {
-            crate::warning!("swarm planner error: {why}");
-            Vec::new()
-        })
-    });
-    traced_stage(app, "plan", work)
+) -> BoxFuture<'a, Result<Vec<Value>, String>> {
+    traced_stage(app, "plan", Box::pin(plan(app, user_text, history)))
 }
 
 async fn plan(app: &Arc<App>, user_text: &str, history: &[Value]) -> Result<Vec<Value>, String> {
@@ -103,7 +98,13 @@ async fn plan(app: &Arc<App>, user_text: &str, history: &[Value]) -> Result<Vec<
     let Ok(body) = response.bytes().await else {
         return Ok(Vec::new());
     };
-    let body: Value = serde_json::from_slice(&body).map_err(|why| why.to_string())?;
+    let body: Value = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(why) => {
+            crate::warning!("swarm planner error: {why}");
+            return Ok(Vec::new());
+        }
+    };
     let answer = json_part(&either(
         &body["choices"][0]["message"],
         "content",
@@ -173,6 +174,18 @@ fn planned_tasks(parsed: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_turn_fails_when_a_port_the_prompt_names_is_missing() {
+        let env = [
+            ("MIOS_AGENT_PIPE_PLANNER_ENABLED", "true"),
+            ("MIOS_PGVECTOR_ENABLE", "false"),
+        ];
+        let app = App::for_test("[ports]\nagent_pipe = 8640\nllm_light = 8500", &env);
+        let why = plan_swarm(&app, "compare two things", &[]).await;
+        let why = why.unwrap_err();
+        assert!(why.contains("ports.llm_heavy is missing"), "{why}");
+    }
 
     #[test]
     fn the_request_carries_the_last_messages_cut_to_size() {

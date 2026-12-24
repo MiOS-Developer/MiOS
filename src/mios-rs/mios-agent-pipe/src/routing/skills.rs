@@ -406,14 +406,18 @@ struct Invocation<'a> {
     session: Option<&'a str>,
 }
 
-/// What the record of a run is signed over: the text that is stored, so PostgreSQL's stand-in for a NUL too.
-fn signed_fields(skill: &Value, params: &Map<String, Value>, session: Option<&str>) -> Value {
+/// What the record of a run is signed over: the text that is stored, so without its secrets and NULs.
+fn signed_fields(
+    app: &App,
+    skill: &Value,
+    params: &Map<String, Value>,
+    session: Option<&str>,
+) -> Value {
     let mut fields = json!({"started_at": "time::now()", "skill": skill, "params": params});
     if let Some(session) = session.filter(|session| !session.is_empty()) {
         fields["session"] = session.into();
     }
-    pg::without_nul(&mut fields);
-    fields
+    pg::redacted(app, "skill_invocation", &fields)
 }
 
 impl<'a> Invocation<'a> {
@@ -423,7 +427,7 @@ impl<'a> Invocation<'a> {
         params: &Map<String, Value>,
         session: Option<&'a str>,
     ) -> Self {
-        let signed = signed_fields(skill, params, session);
+        let signed = signed_fields(app, skill, params, session);
         let params_text = py::dumps(&signed["params"]);
         let mut sql = format!(
             "CREATE skill_invocation SET started_at = time::now(), skill = {}, params = {params_text}",
@@ -691,6 +695,10 @@ pub fn write_skill_md_fire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        identity::principal::{passport_verify, tests::keyed_app},
+        memory::pg::testing::Database,
+    };
     use axum::{extract::State, routing::post};
     use std::sync::Mutex;
 
@@ -770,13 +778,14 @@ mod tests {
 
     #[test]
     fn a_run_is_signed_over_the_text_that_is_stored() {
+        let app = App::for_test("", &[]);
         let params = json!({"p": "a\0b"});
         let params = params.as_object().unwrap();
         assert_eq!(
-            signed_fields(&json!(7), params, Some("s\0")),
+            signed_fields(&app, &json!(7), params, Some("s\0")),
             json!({"started_at": "time::now()", "skill": 7, "params": {"p": "a\u{fffd}b"}, "session": "s\u{fffd}"})
         );
-        assert!(signed_fields(&json!(7), params, Some(""))
+        assert!(signed_fields(&app, &json!(7), params, Some(""))
             .get("session")
             .is_none());
     }
@@ -910,6 +919,28 @@ mod tests {
         };
         seen.lock().unwrap().push(sql);
         axum::Json(json!([{"status": "OK"}, {"status": "OK", "result": result}]))
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a server in MIOS_TEST_POSTGRES, see memory::pg::testing"]
+    async fn a_run_with_a_secret_is_signed_as_it_is_stored() {
+        let database = Database::with_schema("skill_run").await;
+        let (keys, _) = keyed_app();
+        let app = database.app(
+            "[security.redact]\ntables = ['skill_invocation']",
+            &[("MIOS_PASSPORT_KEY_DIR", keys.path().to_str().unwrap())],
+        );
+        let params = json!({"cmd": "psql password=x", "n": 1});
+        let skill = json!("skill:1");
+        Invocation::open(&app, &skill, params.as_object().unwrap(), Some("s1")).await;
+        let rows = database.rows("SELECT params, passport FROM skill_invocation");
+        let row = rows.await.remove(0);
+        assert_eq!(row["params"]["cmd"], "psql password=[REDACTED_SECRET]");
+        let stored = json!({"started_at": "time::now()", "skill": skill, "params": row["params"],
+                            "session": "s1"});
+        let signed = Some(("skill_invocation", &stored));
+        let checked = passport_verify(&app, &row["passport"], signed);
+        assert_eq!(checked, (true, "ok".into()));
     }
 
     #[tokio::test]
