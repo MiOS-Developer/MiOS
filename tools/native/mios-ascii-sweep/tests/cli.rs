@@ -25,7 +25,7 @@ fn only_text_files_are_reported_and_rewritten() {
         let out = out.unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     };
-    let counts = "decorative_emoji=1, status_emoji=3, status_emoji_pair=1, typographic=";
+    let counts = "n.md: decorative_emoji=1, status_emoji=3, status_emoji_pair=1, typographic=";
     for (line, code, want, text) in [
         ("--bogus", 2, "", SAMPLE),
         ("--paths n.md", 0, "[dry-run] touched 1 files;", SAMPLE),

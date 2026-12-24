@@ -29,7 +29,9 @@ pub const CASES: &[Case] = &[
             "max_toplevel_py_tests: 2 files, ceiling 1",
             "max_toplevel_ps1_tests is not set",
         ];
-        same(&test_files_over(&limits, &tests), &want)
+        same(&test_files_over(&limits, &tests), &want)?;
+        let shipped = setting(&["tests"]).as_table().unwrap();
+        same(&test_files_over(shipped, &[]), &[])
     }),
     ("the grandfather list cannot grow", || {
         let limit = "[ai_tag]\ngrandfather_ceiling = 2\n";
@@ -551,22 +553,28 @@ fn retired_names() -> Check {
     let folded = r"usr/libexec/mios/mios-(living-wallpaper|microvm)([^[:alnum:]_.-]|$)";
     let moved = format!(r"libexec/mios/({})\b", MOVED.map(|m| m.0).join("|"));
     let ratchet = "max_phase_scripts|BuildRatchet";
-    let history = [
-        ".",
-        ":!.devloop",
-        ":!tasks.jsonl",
-        ":!TASKS.md",
+    // Plans, generated files and this rule itself still name them.
+    let but = |more: &[&'static str]| {
+        let always = [
+            ".",
+            ":!.devloop",
+            ":!tasks.jsonl",
+            ":!src/mios-rs/mios-tests/src/repo_checks/ceilings.rs",
+        ];
+        [&always, more].concat()
+    };
+    let not_moved = but(&[
         ":!ROADMAP.md",
-        ":!*manifest.json",
         ":!*/doc/*",
         ":!usr/share/mios/ai/v1",
         ":!usr/share/mios/names.generated.txt",
         ":!usr/share/mios/reference/manual-corpus.tsv",
-        ":!src/mios-rs/mios-tests",
-    ];
+    ]);
+    let not_ratchet = but(&[":!TASKS.md", ":!*manifest.json"]);
     let callers = [
         "automation/ai-bootstrap.sh",
-        "automation/lib/globals.*",
+        "automation/lib/globals.sh",
+        "automation/lib/globals.ps1",
         "tests/drift-gate-negatives.sh",
         SSOT,
         "usr/share/mios/reference/python-untested-baseline.txt",
@@ -577,11 +585,13 @@ fn retired_names() -> Check {
         GRANDFATHERED,
         "usr/libexec/mios/virt/mios_microvm.py",
     ];
+    let read = [&callers[..], &indexes].concat();
+    assert_eq!(present(repo(), &read), read);
     for (pattern, paths) in [
         (dev, &callers[..]),
         (folded, &indexes),
-        (&moved, &history),
-        (ratchet, &history),
+        (&moved, &not_moved),
+        (ratchet, &not_ratchet),
     ] {
         same(&grep(repo(), "-n", pattern, paths)?, &[])?;
     }
