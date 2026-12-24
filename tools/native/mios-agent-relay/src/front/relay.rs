@@ -188,7 +188,9 @@ fn static_hints(name: &str) -> Option<Json> {
         | "mios_tmux_open_pane"
         | "mios_tmux_write_to_display"
         | "mios_tmux_notify" => writes(false, false),
-        "mios_agent_ack" | "mios_tmux_worker_launch" => writes(false, false).with(&idempotent),
+        "mios_agent_ack" | "mios_tmux_worker_launch" | "mios_tmux_worker_adopt" => {
+            writes(false, false).with(&idempotent)
+        }
         "mios_agent_unregister" | "mios_tmux_worker_stop" => writes(true, false).with(&idempotent),
         "mios_workspace_release_slot" | "mios_tmux_session_close" | "mios_tmux_close_pane" => {
             writes(true, false)
@@ -509,6 +511,7 @@ mod tests {
             ("a/b", "file", "service", Ok(at("service/a/b"))),
             // These exist but nobody can write there, like a hardened unit's view of the caller's home.
             ("proc/sys", "/", "file", Ok("/proc/sys".into())),
+            ("proc/sys", "/", "/proc/self/root", Ok("/proc/sys".into())),
             ("proc/sys", "/", "service", Ok(at("service/proc/sys"))),
         ] {
             let row = format!("{relative} in {state} or {service}");

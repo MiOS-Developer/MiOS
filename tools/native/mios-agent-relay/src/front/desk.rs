@@ -573,6 +573,7 @@ self_start = true
         let plain = [("LC_ALL", "C"), ("LANG", "C")];
         assert_eq!(desk.context(socket, "%0", &plain), good);
         assert!(desk.context(socket, "%99", &[]).has("error"));
+        assert_eq!(desk.tmux("list-panes -a -F #{pane_id}"), "%0");
         let mode = |bits| fs::set_permissions(desk.root.path(), fs::Permissions::from_mode(bits));
         mode(0o750).unwrap();
         assert_eq!(
@@ -604,7 +605,8 @@ self_start = true
         let (here, forged) = (desk.ambient(), format!("{},999999,0", desk.socket));
         let (here, forged) = (("TMUX", here.as_str()), ("TMUX", forged.as_str()));
         let pane = ("TMUX_PANE", "%0");
-        for vars in [&[][..], &[here, ("TMUX_PANE", "%9")]] {
+        let none = [("TMUX", ""), ("TMUX_PANE", "")];
+        for vars in [&[][..], &none, &[here, ("TMUX_PANE", "%9")]] {
             let answer = desk.context(&desk.socket, "%0", vars);
             assert_eq!(answer.s("error"), INVALID, "{vars:?}");
         }
@@ -678,6 +680,7 @@ self_start = true
             (sent.s("session"), sent.s("socket")),
             ("ops", desk.socket.as_str())
         );
+        assert_eq!(sent.s("directory"), root);
         // The last row: an ambient pane that does not hold up refuses the call.
         let refused = r#"{"ok": false, "error": "no room"}"#;
         let junk = "failed to parse workspace response: ";
@@ -726,7 +729,14 @@ self_start = true
                 .unwrap();
         }
         let few = format!("{}:{}", desk.file("bin"), desk.file("few"));
-        assert!(deliver(&[("PATH", &few)]).int("pid").is_some());
+        fs::remove_file(desk.file("ready")).unwrap();
+        let run = deliver(&[("PATH", &few)]);
+        let pid = run.int("pid").unwrap();
+        assert!(run.is_true("gone"));
+        assert_eq!(
+            fs::read_to_string(desk.file("ready")).unwrap().trim(),
+            format!("--self-exit {pid} {pid}")
+        );
         desk.stub("systemctl", "exit 1");
         let off = "[mcp.tmux.workspace.dispatch]\nself_start = false\n";
         fs::write(desk.file("user.toml"), off).unwrap();

@@ -31,7 +31,6 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 SSOT = os.path.join(ROOT, "usr", "share", "mios", "mios.toml")
 BASELINE = os.path.join(ROOT, "usr", "share", "mios", "reference", "env-baseline.txt")
 HOOK = os.path.join(ROOT, "usr", "libexec", "mios", "mios-ide-agents")
-MCP = os.path.join(ROOT, "usr", "libexec", "mios", "mios-mcp-server")
 GEN = os.environ.get("MIOS_GEN", "/usr/bin/mios-gen")
 CREDENTIAL = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL")
 
@@ -126,13 +125,11 @@ class Contract(Harness):
                  if c.get("tool") == "mios-gen" and c.get("args", [None])[0] == "ide-agents"]
         self.assertEqual(calls, [["ide-agents", "check", "--root", "{root}"]])
 
-    def test_the_hook_and_the_update_verb_route_to_it(self):
+    def test_the_hook_routes_to_it(self):
         self.assertEqual(subprocess.run(["bash", "-n", HOOK]).returncode, 0)
         self.assertTrue(os.access(HOOK, os.X_OK))
         with open(HOOK, encoding="utf-8") as f:
             self.assertIn('ide-agents "$verb" --root / --runtime "$@"', f.read())
-        with open(MCP, encoding="utf-8") as f:
-            self.assertRegex(f.read(), r'"/usr/libexec/mios/mios-gen",\s*"ide-agents",\s*"update"')
 
 
 @unittest.skipUnless(os.access(GEN, os.X_OK), f"{GEN} not available")

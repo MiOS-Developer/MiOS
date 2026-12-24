@@ -545,11 +545,13 @@ pub fn head_plan(args: &Json) -> Res<Json> {
             send(&binding, worker, item.s("id"), message)
         })
     };
-    let receipts: Vec<Json> = plan
+    Ok(plan_receipts(plan, run))
+}
+fn plan_receipts(plan: &[Json], run: impl Fn(&Json) -> Res<Json>) -> Json {
+    let each = plan
         .iter()
-        .map(|item| arr![item.s("id"), outcome(run(item))])
-        .collect();
-    Ok(obj! { "receipts" => receipts })
+        .map(|item| arr![item.s("id"), outcome(run(item))]);
+    obj! { "receipts" => each.collect::<Vec<_>>() }
 }
 
 /// The witnessed head's list arguments. Malformed values are refused, never defaulted.
@@ -1018,7 +1020,7 @@ pub fn handoff(list: &Json, claim: bool) -> Res<Json> {
     // The claim is a compare-and-set outside the launch lock. The whole live
     // binding, owner and lease are checked again after it.
     let take = |item: &Json| {
-        let claim = ["claim", item.s("task_id"), item.s("worker_id"), "--exact"];
+        let claim = fleet::claim_args(item.s("task_id"), item.s("worker_id"));
         fleet::fleet_task(&root, &claim)?;
         handoff(&arr![item], false)
     };
@@ -1228,6 +1230,13 @@ mod tests {
             assert_eq!(!answer.list("waiting").is_empty(), waiting, "{case}");
             assert!(!answer.compact(false, true).contains("2222"), "{case}");
         }
+        // The registry may not know the reported task.
+        let unknown = brief(obj! { "task_id" => "old" }, "received");
+        assert_eq!(
+            unknown.get("waiting"),
+            Some(&parse(r#"[["w2",null,true,[]]]"#))
+        );
+        assert_eq!(unknown.get("candidates"), Some(&arr![5]));
         let row = |worker: &str, owned: Vec<&str>| {
             obj! { "launch_id" => "l", "worker_id" => worker, "from_task_id" => "old", "report_id" => "r", "owned" => owned }
         };
@@ -1269,7 +1278,7 @@ mod tests {
         ));
         for [change, owner, id, want] in table(
             r#"
-            {} | w3 | new | Ok(Str("queued"))
+            {} | w3 | new | queued
             {"paused":true} | w3 | new | paused
             {"headless_status":"running"} | w3 | new | running
             {"native_goal":"blocked"} | w3 | new | native_goal_blocked
@@ -1283,18 +1292,21 @@ mod tests {
             let row = row.clone().with(&parse(change));
             let claim = obj! { "owner" => owner, "status" => "in_progress" };
             let item = obj! { "worker" => "w3", "task" => "T-3", "objective" => "Go", "id" => id };
-            let mut sent = Vec::new();
-            let done = continue_task(&row, &state, &claim, &item, |message| {
-                sent.push(message);
-                Ok("queued".to_json())
+            let sent = std::cell::RefCell::new(Vec::new());
+            let done = plan_receipts(&[item], |item| {
+                continue_task(&row, &state, &claim, item, |message| {
+                    sent.borrow_mut().push(message);
+                    Ok("queued".to_json())
+                })
             });
-            assert_eq!(code(done), want, "{change} {owner} {id}");
-            let told: &[&str] = if want.starts_with("Ok") {
+            let receipts = obj! { "receipts" => arr![arr![id, want]] };
+            assert_eq!(done, receipts, "{change} {owner} {id}");
+            let told: &[&str] = if want == "queued" {
                 &["/goal T-3 Go"]
             } else {
                 &[]
             };
-            assert_eq!(sent, told, "{change} {owner} {id}");
+            assert_eq!(sent.into_inner(), told, "{change} {owner} {id}");
         }
 
         // Python's strip() counts the separator controls as blank.
@@ -1375,6 +1387,13 @@ mod tests {
             r#"{"send":{"to":"w0","message_id":"dispatch-aabe58d459c1426cea30c2c02634282bbdced2fa4eda","message":"/goal T-0 implement it"}}"#
         );
         assert_eq!(amended, None);
+        // A token that only begins like the task's, or the other way round, is wrong too.
+        for wrong in ["T", "T-00"] {
+            let message = format!("/goal {wrong} implement it");
+            let near = original.clone().with(&obj! { "message" => message });
+            let preview = repair_proposal(&row, &[near], old).unwrap();
+            assert_eq!(preview, (answer.clone(), None), "{wrong}");
+        }
         let sent = original.clone().with(answer.get("send").unwrap());
         let (answer, amended) =
             repair_proposal(&row, &[original.clone(), sent.clone()], old).unwrap();
@@ -1708,8 +1727,8 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         let mut state = parse(
             r#"{"agents":{"w":{"parent_agent_id":"h","expires":9000000000}},"messages":[{"from":"w","to":"h","message_id":"r","status":"received","created":9}]}"#,
         );
-        let save = |state: &Json, start: u64| {
-            let head = obj! { "expires" => 9_000_000_000_i64, "runtime_pid" => own, "runtime_start" => start };
+        let save = |state: &Json, pid: i64, start: u64| {
+            let head = obj! { "expires" => 9_000_000_000_i64, "runtime_pid" => pid, "runtime_start" => start };
             let agents = state.get("agents").unwrap().clone();
             let agents = agents.with(&obj! { "h" => head });
             let state = state.clone().with(&obj! { "agents" => agents });
@@ -1732,11 +1751,15 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
                 Ok(same)
             })
         };
-        save(&state, 1);
-        assert_eq!(code(bind("w", false, true)), "handoff_head_changed");
+        // The head's number now belongs to another process, or this process is not under it.
+        for (head, start) in [(own, 1), (pid, start(pid))] {
+            save(&state, head, start);
+            let refused = code(bind("w", false, true));
+            assert_eq!(refused, "handoff_head_changed", "{head}");
+        }
         let kept = ledger.get(&id).unwrap().unwrap();
         assert_eq!(ledger::canonical(&kept), ledger::canonical(&row));
-        save(&state, start(own));
+        save(&state, own, start(own));
         assert_eq!(code(bind("w", false, true)), "handoff_worker_changed");
         for (tag, value) in [
             ("@mios-workspace-worker", "%99"),
@@ -1814,7 +1837,7 @@ chmod +x "$ROSTER_DIR/relay"; exec "$0" --exact --nocapture "$1""#;
         );
         assert!(!shown.has("handoff_digest"));
         state.put("messages", Json::Null);
-        save(&state, start(own));
+        save(&state, own, start(own));
         assert!(matches!(bind("w", false, true), Err(Fail::Other(_))));
     }
 }

@@ -715,7 +715,7 @@ mod tests {
 ["gemini", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
 ["copilot", false, ["--model", "x", "/go x"], ["--model", "x", "-i", "/go x"]],
 ["gemini", false, ["--include-directories", "/tmp", "/go x"], ["--include-directories", "/tmp", "-i", "/go x"]],
-["gemini", false, ["--policy", "/tmp", "/go x"], ["--policy", "/tmp", "-i", "/go x"]],
+["gemini", false, ["--policy", "/dev/null", "/go x"], ["--policy", "/dev/null", "-i", "/go x"]],
 ["agy", false, ["--model", "x", "fix", "--mode", "y", "it"], ["--model", "x", "-i", "fix it", "--mode", "y"]],
 ["copilot", true, ["--interactive=/go x"], ["--interactive=/go x\n\nBRIEF"]],
 ["copilot", true, ["-i", "fix"], ["-i", "BRIEF\n\nOperator instruction:\nfix"]],
@@ -905,6 +905,11 @@ codex|-m|x|--|--help";
             let mut bad = gone.clone();
             bad.put(key, row[1].clone());
             let why = launch("agy", &[], &bad, true).unwrap_err().to_string();
+            assert_eq!(why, format!("{HEAD}.{want}"), "{key}");
+            // The same with a brief that can be read.
+            let mut bad = head(Path::new(&file));
+            bad.put(key, row[1].clone());
+            let why = head_brief_args("agy", &bad, &[]).unwrap_err().to_string();
             assert_eq!(why, format!("{HEAD}.{want}"), "{key}");
         }
         let mut odd = gone.clone();

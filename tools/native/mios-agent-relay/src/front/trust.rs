@@ -1048,12 +1048,15 @@ mod tests {
             given(mine).unwrap();
         }
         if which("tmux").is_some() {
-            let unnamed = row.clone().with(&obj! { "head_worktree" => "" });
-            let run = |args: &str| {
-                let args = format!("-f /dev/null {args}");
-                tmux_try(row.s("socket"), &args.split(' ').collect::<Vec<_>>()).unwrap()
-            };
             for (place, expected) in [(&head, "trusted"), (&worker, "folder_trust_unowned")] {
+                // A socket each: a server that is still ending refuses a new session.
+                let socket = format!("{root}/{expected}");
+                let unnamed = obj! { "head_worktree" => "", "socket" => &socket };
+                let unnamed = row.clone().with(&unnamed);
+                let run = |args: &str| {
+                    let args = format!("-f /dev/null {args}");
+                    tmux_try(&socket, &args.split(' ').collect::<Vec<_>>()).unwrap()
+                };
                 assert_eq!(run(&format!("new-session -d -c {place} sleep 60")).code, 0);
                 let found = check(&unnamed, &head, true, &worker);
                 run("kill-server");
@@ -1099,8 +1102,11 @@ mod tests {
             let bits = fs::metadata(format!("{home}/{private}")).unwrap().mode();
             assert_eq!(bits & 0o777, 0o700, "{private}");
         }
-        let shared = worktree_identity(&worker).unwrap().1;
-        assert_eq!(shared, format!("{home}/s/base/.git"));
+        let (held, shared) = worktree_identity(&worker).unwrap();
+        assert_eq!(
+            (&held, &shared),
+            (&revision, &format!("{home}/s/base/.git"))
+        );
         for (revision, data, refusal) in [
             ("0", &data, "worktree_revision_or_ownership_mismatch"),
             (
@@ -1130,6 +1136,8 @@ mod tests {
             "{second}"
         );
         assert_eq!(worktree_identity(&second).unwrap(), (held, shared));
+        let next = ensure_worker_worktree(&head, "w-2", &revision, &data, &home).unwrap();
+        assert!(next.starts_with(&format!("{home}/moved/")), "{next}");
         let kept = head_worktree_from(second.clone(), "agy", &data, &home).unwrap();
         assert_eq!(kept, (second, revision.clone(), false));
         let data = settings("~/ws/x");
@@ -1153,7 +1161,7 @@ mod tests {
         for [path, text] in table(
             r#"
             .claude.json | {"n":1.5,"projects":{"/o":{"\u00e9":false}},"z":null}
-            .copilot/config.json | {"trustedFolders":["/o"]}
+            .copilot/config.json | {"model":"gpt","trustedFolders":["/o"]}
             .gemini/antigravity-cli/settings.json | {"trustedWorkspaces":["/o"],"theme":"d\u00e9"}
             "#,
         ) {
@@ -1175,6 +1183,7 @@ mod tests {
             assert_eq!(known(agent), blocked(unverified), "{agent}");
         }
         assert_eq!(known("vibe"), blocked(unsupported));
+        assert_eq!(known("opencode"), Ok(()));
 
         let agy = format!(r#"{{"trustedWorkspaces":["{wt}"],"theme":"d\u00e9"}}"#);
         let codex = format!(r#"projects."{wt}".trust_level="trusted""#);
@@ -1227,7 +1236,10 @@ mod tests {
         assert_eq!(read(".claude.json"), written.replace("WT", &wt));
         assert_eq!(fs::metadata(&claude).unwrap().mode() & 0o777, 0o600);
         let folders = strict_json(&read(".copilot/config.json")).unwrap();
-        assert_eq!(folders, obj! { "trustedFolders" => arr!["/o", wt] });
+        assert_eq!(
+            folders,
+            obj! { "model" => "gpt", "trustedFolders" => arr!["/o", wt] }
+        );
         let codex = format!("[projects.'{wt}']\ntrust_level = 'trusted'\n");
         // The agy settings file only lends its other keys to the session.
         let agy_file = ".gemini/antigravity-cli/settings.json";
