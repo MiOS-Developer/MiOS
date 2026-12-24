@@ -1400,13 +1400,18 @@ mod tests {
         }
         for (value, want) in [
             (Json::Float(2.5), Some(Duration::from_millis(2500))),
+            (Json::Float(12.5), Some(Duration::from_millis(12500))),
+            (Json::Str("3.5".into()), Some(Duration::from_millis(3500))),
+            (Json::Str("0.25".into()), Some(Duration::from_millis(250))),
             (Json::Int(0), None),
             (Json::Float(f64::NAN), None),
             (Json::Str("inf".into()), None),
             (Json::Bool(true), None),
         ] {
-            let got = cli("timeout_s", &value).seconds("timeout_s").ok();
-            assert_eq!(got, want, "timeout_s {value:?}");
+            for key in ["timeout_s", "connect_timeout_s"] {
+                let got = cli(key, &value).seconds(key).ok();
+                assert_eq!(got, want, "{key} {value:?}");
+            }
         }
         let unset = config(Json::Null).retries().unwrap_err().to_string();
         assert!(unset.starts_with("ai.cli must"), "{unset}");

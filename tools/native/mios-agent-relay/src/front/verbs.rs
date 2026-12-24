@@ -1149,6 +1149,13 @@ mod tests {
                 true,
                 &format!("{opener} {}", page("open_webui")),
             ),
+            // Without a page of its own the verb opens its port.
+            (
+                "ai-web",
+                toml::from_str("[ports]\nopen_webui = 8123").unwrap(),
+                true,
+                &format!("{opener} http://localhost:8123/"),
+            ),
             (
                 "vfio",
                 vfio(true),
