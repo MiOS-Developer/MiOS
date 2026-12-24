@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -34,7 +35,11 @@ def _find_inputd():
 
 _INPUTD = _find_inputd()
 
-VENDOR_TOML = "/usr/share/mios/mios.toml"
+# This tree's own vendor SSOT (on a deployed host ROOT is /, so it is the live file).
+VENDOR_TOML = str(ROOT / "usr/share/mios/mios.toml")
+# The columns a host row carries beside its keyboard chord, and the keys of its console projection.
+DEVICE_COLUMNS = ("mouse", "touch", "touchpad", "controller", "console")
+CONSOLE_KEYS = ("tmux", "native", "plain")
 DRAWER_LINE_PREFIX = '"quickshell:drawer-toggle" = ['
 
 
@@ -96,6 +101,68 @@ class TestVmBindings(unittest.TestCase):
         m = re.search(r"exclusive_grab\s*=\s*(true|false)", vendor_text)
         self.assertIsNotNone(m, "vendor controller table lost exclusive_grab")
         self.assertEqual(doc["exclusive_grab"], m.group(1) == "true")
+
+    def rows(self, text=None):
+        return tomllib.loads(text or FIXTURE_TOML)["keybindings"]["global"]["bindings"]
+
+    def check(self, text):
+        (self.root / "usr/share/mios/mios.toml").write_text(text)
+        return run_inputd("check", root=self.root)
+
+    def test_rows_with_device_columns_load_and_every_row_is_counted(self):
+        rows = self.rows()
+        host = [r for r in rows if r.get("scope", "host") == "host"]
+        self.assertGreaterEqual(len(host), 10)
+        for row in host:
+            for column in DEVICE_COLUMNS:
+                self.assertIn(column, row, f"{row['id']}: a host row gives every device a binding or \"none\"")
+            console = row["console"]
+            self.assertTrue(console == "none" or sorted(console) == sorted(CONSOLE_KEYS),
+                            f"{row['id']}: console is \"none\" or {{ tmux, native, plain }}")
+            # shipped behaviour: no new mouse, touch or touchpad binding
+            self.assertEqual([row[c] for c in ("mouse", "touch", "touchpad")], ["none"] * 3, row["id"])
+        r = run_inputd("check", root=self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = json.loads(r.stdout)
+        self.assertTrue(doc["valid"])
+        self.assertEqual(doc["bindings"], len(rows), "a row with device columns was dropped or split")
+        self.assertEqual(doc["unresolved_actions"], [])
+
+    def test_bound_device_columns_change_nothing_mios_inputd_reads(self):
+        """The columns document the row for the compositor, tmux and the editors; the router keeps reading `chord`
+        and [keybindings.global.controller]. Binding every column of the Dock row leaves its report identical."""
+        before = run_inputd("check", root=self.root)
+        self.assertEqual(before.returncode, 0, before.stderr)
+        start = FIXTURE_TOML.index('[[keybindings.global.bindings]]\nid = "app-drawer"\n')
+        stop = FIXTURE_TOML.index("\n[[keybindings.global.bindings]]", start + 1)
+        row = FIXTURE_TOML[start:stop]
+        bound = row
+        for old, new in (
+            ('mouse = "none"', 'mouse = { chord = "SUPER+mouse:274", bypass = "SUPER+CTRL+mouse:274", passthrough = ["vm-passthrough"] }'),
+            ('touch = "none"', 'touch = "touch:edge:bottom:up"'),
+            ('touchpad = "none"', 'touchpad = { chord = "touchpad:swipe:4:up", contexts = ["desktop-2d"] }'),
+            ('controller = "guide:tap"', 'controller = ["guide:tap", "BTN_SELECT:hold"]'),
+        ):
+            self.assertEqual(bound.count(old), 1, f"the Dock row no longer carries {old!r}; update the fixture")
+            bound = bound.replace(old, new)
+        console = next(l for l in row.splitlines() if l.startswith("console = "))
+        bound = bound.replace(console, 'console = "none"')
+        after = self.check(FIXTURE_TOML[:start] + bound + FIXTURE_TOML[stop:])
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertEqual(json.loads(after.stdout), json.loads(before.stdout))
+        self.assertEqual(self.rows((self.root / "usr/share/mios/mios.toml").read_text())[0]["touch"], "touch:edge:bottom:up",
+                         "the fixture really carried the bound columns")
+
+    def test_a_device_column_is_not_a_controller_table_key(self):
+        """The router's strict controller tables refuse a key they do not know: a device column belongs on a
+        row, and one written there must fail loudly, not load as a setting nobody reads."""
+        for table in ("osk", "agent_pad", "teleport"):
+            header = f"[keybindings.global.controller.{table}]\n"
+            self.assertEqual(FIXTURE_TOML.count(header), 1, f"vendor section lost {header.strip()}; update the splice")
+            for planted in ('mouse = "none"', 'touchpad = "touchpad:swipe:4:up"'):
+                r = self.check(FIXTURE_TOML.replace(header, header + planted + "\n"))
+                self.assertNotEqual(r.returncode, 0, f"{planted} under {header.strip()} must be rejected")
+                self.assertIn(planted.split(" = ")[0], r.stderr + r.stdout)
 
     def test_resolve_action_two_sided(self):
         r = run_inputd("resolve-action", "mios:test-true", root=self.root)

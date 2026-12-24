@@ -303,8 +303,8 @@ max_unresolved = 1
 unresolved = ["a2a.security"]
 [ssot_tables]
 doc = "A top-level table nothing reads is dead SSOT: it looks operator-tunable and is not, and every edit to it is silently ignored. The gate demands ACCESS-SHAPED evidence of consumption -- a direct index of the parsed SSOT, a toml-get lookup, a quoted dotted path naming a real key, the [dotfiles.registry] manifest, or a resolver-projected MIOS_\u003cTABLE>_* variable derived from the table's own keys appearing in a hand-written consumer -- because name-appearance was measured and rejected: any doc sentence or word collision kept a dead table alive (task_940, and the task_941 measurement that closed the text-search direction). Projection surfaces are NOT consumption: the generated globals twins render every table and seed-db-config mirrors nearly every table into config_kv wholesale, so crediting either would make the gate vacuous again. Each entry here is a table whose consumption is currently broken, accepted deliberately while its wiring lands: browser (family/flags reach no browser launcher; MIOS_BROWSER_AI_* belongs to [browser_ai]), hwcaps (ld_so_hwcaps_autoselect and native_rebuild reach no consumer; the rebuild script they describe is absent), preflight (the Windows preflight reads none of its thresholds), repos (its repo definitions feed no dnf/bootc surface). Draining an entry: wire a real consumer or delete the table, then lower max_unconsumed. Gate: check_no_inert_ssot_tables."
-max_unconsumed = 15
-unconsumed = ["boot_trust", "cli_contract", "determinism", "devcontainer", "env_alias_guard", "hwcaps", "keymap", "mons_install", "mons_persistence", "offline", "scripts", "security_enroll", "supply_chain", "typing", "unit_templates"]
+max_unconsumed = 14
+unconsumed = ["boot_trust", "cli_contract", "determinism", "devcontainer", "env_alias_guard", "hwcaps", "mons_install", "mons_persistence", "offline", "scripts", "security_enroll", "supply_chain", "typing", "unit_templates"]
 [unit_templates."user@.service"]
 template = true
 instances = ["1000"]
@@ -2346,7 +2346,7 @@ fields = [
 { key = "deployment.target_ova", label = "VSphere OVA (requires ovftool)" },
 { key = "deployment.target_gce", label = "Google Compute Engine" },
 { key = "deployment.target_pxe_tar_xz", label = "PXE network-boot tarball" },
-{ key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"] } },
+{ key = "keybindings.global.bindings", label = "Shortcuts", keep = ["app-drawer", "terminal", "close-window", "toggle-placement", "fullscreen", "hypr3d-toggle", "keymap", "vm-passthrough-toggle", "vm-fullscreen", "vm-command-modifier"], entry = { id = "", label = "", tier = 1, chord = "", action = "", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } } },
 ]
 fixed = ["portal.status.snapshot_dir", "portal.status.repo_root", "portal.status.index_dir", "portal.status.probe_timeout_s", "portal.status.request_timeout_s", "settings_page", "security.secret_keys", "security.operator_tier", "users", "accounts"]
 rules = [
@@ -3783,36 +3783,6 @@ terminal_only = [
 [monitor.build]
 log_dirs = ["/var/log/mios", "/var/tmp/mios-*-build", "/mnt/c/MiOS/logs", "/mnt/m/MiOS/logs", "M:\\MiOS\\logs", "C:\\MiOS\\logs", "C:\\mios-bootstrap\\installation"]
 patterns = ["mios-install-*.log", "mios-build-*.log", "deploy*.log", "build*.log"]
-[keymap]
-active_mode = "default"
-modes = ["default", "vim", "emacs"]
-surfaces = ["hyprland", "quickshell", "tmux", "terminal"]
-anchors = ["close-window", "browser", "terminal"]
-[keymap.bind.close-window]
-chord = "SUPER+q"
-action = "hypr:killactive"
-[keymap.bind.browser]
-chord = "SUPER+b"
-action = "mios:launch-browser"
-[keymap.bind.terminal]
-chord = "SUPER+space"
-action = "exec:mios-terminal"
-[keymap.mode.vim]
-tmux_mode_keys = "vi"
-readline_editing = "vi"
-[keymap.mode.vim.move]
-left = "h"
-down = "j"
-up = "k"
-right = "l"
-[keymap.mode.emacs]
-tmux_mode_keys = "emacs"
-readline_editing = "emacs"
-[keymap.mode.emacs.move]
-left = "C-b"
-down = "C-n"
-up = "C-p"
-right = "C-f"
 [keybindings]
 enabled = true
 tmux_prefix = "C-b"
@@ -4099,25 +4069,23 @@ action_namespaces = ["hypr", "exec", "quickshell", "mios", "tmux", "readline", "
 reserved_terminal = ["CTRL+c", "CTRL+z", "CTRL+d", "CTRL+\\", "CTRL+a", "CTRL+e", "CTRL+k", "CTRL+u", "CTRL+w", "CTRL+r", "CTRL+l", "CTRL+b", "CTRL+s"]
 planned_actions = []
 bindings = [
-{ id = "app-drawer", tier = 1, chord = "SUPER+Space", bypass = "SUPER+CTRL+Space", action = "quickshell:drawer-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "App drawer; the bypass chord reaches the host even in VM passthrough." },
-{ id = "terminal", tier = 1, chord = "SUPER+Return", bypass = "SUPER+CTRL+Return", action = "exec:mios-terminal", realized_by = "hyprland", passthrough = ["vm-passthrough"] },
-{ id = "close-window", tier = 1, chord = "SUPER+c", action = "hypr:killactive", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Super+C, not Super+Q (Q opens the terminal in the shipped session)." },
-{ id = "toggle-placement", tier = 1, chord = "SUPER+v", action = "mios:placement-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"] },
-{ id = "fullscreen", tier = 1, chord = "SUPER+F11", bypass = "SUPER+CTRL+F11", action = "hypr:fullscreen", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass un-fullscreens a captured app or a VM client; fullscreen==2 is itself a capture." },
-{ id = "hypr3d-toggle", tier = 1, chord = "SUPER+F12", action = "mios:hyprland-3d-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"] },
-{ id = "keymap", tier = 1, chord = "SUPER+Escape", bypass = "SUPER+CTRL+Escape", action = "quickshell:keymap-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass shows the bindings over a captured app or a VM." },
-{ id = "tmux-os-launcher", tier = 1, chord = "SUPER+CTRL+Super_L", trigger = "release", action = "mios:tmux-os-launcher", realized_by = "hyprland", note = "Hold CTRL+SUPER and let go: the tmux-os launcher (the focused terminal's client, else a new terminal)." },
-{ id = "session-scale-up", tier = 1, chord = "SUPER+CTRL+equal", action = "mios:session-scale-up", realized_by = "hyprland" },
-{ id = "session-scale-down", tier = 1, chord = "SUPER+CTRL+minus", action = "mios:session-scale-down", realized_by = "hyprland" },
-{ id = "session-scale-reset", tier = 1, chord = "SUPER+CTRL+0", action = "mios:session-scale-reset", realized_by = "hyprland" },
-{ id = "session-scale-wheel-up", tier = 1, chord = "SUPER+CTRL+mouse_up", action = "mios:session-scale-up", realized_by = "hyprland" },
-{ id = "session-scale-wheel-down", tier = 1, chord = "SUPER+CTRL+mouse_down", action = "mios:session-scale-down", realized_by = "hyprland" },
-{ id = "screenshot-region", tier = 1, chord = "Print", bypass = "SUPER+CTRL+Print", action = "mios:screenshot-region", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Print stays a literal compositor bind; the bypass reaches the host over captured apps and VMs." },
-{ id = "vm-passthrough-toggle", tier = 2, chord = "SUPER+CTRL+p", action = "mios:toggle_vm_passthrough", realized_by = "hyprland", contexts = ["desktop-2d", "desktop-3d", "vm-passthrough"], note = "Sends the focused Looking Glass or X11 FreeRDP native escape; capture state remains client-owned." },
-{ id = "vm-fullscreen", tier = 2, chord = "SUPER+CTRL+f", action = "mios:vm-fullscreen", realized_by = "hyprland", contexts = ["vm-passthrough"] },
-{ id = "vm-command-modifier", tier = 2, chord = "SUPER+CTRL+m", action = "mios:vm-command-modifier", realized_by = "hyprland", contexts = ["vm-passthrough"], note = "Hold the Looking Glass native command key; release on chord release, focus loss, or configuration reload." },
-{ id = "terminal-editor-handoff", tier = 3, chord = "CTRL+x CTRL+e", action = "readline:edit-and-execute-command", contexts = ["terminal"], scope = "app" },
-{ id = "terminal-draft-stash", tier = 3, chord = "ALT+s", action = "readline:draft-stash", contexts = ["terminal"], scope = "app" },
+{ id = "app-drawer", label = "Dock", tier = 1, chord = "SUPER+Space", also = ["SUPER+r"], bypass = "SUPER+CTRL+Space", action = "quickshell:drawer-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "App drawer; the bypass chord reaches the host even in VM passthrough.", mouse = "none", touch = "none", touchpad = "none", controller = "guide:tap", console = { tmux = "M-Space", native = "tmux:menu", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "terminal", label = "Terminal", tier = 1, chord = "SUPER+Return", also = ["SUPER+q"], bypass = "SUPER+CTRL+Return", action = "exec:mios-terminal", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "guide:BTN_WEST", console = { tmux = "none", native = "tmux:desktop new", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "close-window", label = "Close window", tier = 1, chord = "SUPER+c", action = "hypr:killactive", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Super+C, not Super+Q (Q opens the terminal in the shipped session).", mouse = "none", touch = "none", touchpad = "none", controller = "guide:BTN_EAST", console = { tmux = "none", native = "tmux:desktop close", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "toggle-placement", label = "Toggle floating window", tier = 1, chord = "SUPER+v", action = "mios:placement-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "fullscreen", label = "Fullscreen", tier = 1, chord = "SUPER+F11", bypass = "SUPER+CTRL+F11", action = "hypr:fullscreen", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass un-fullscreens a captured app or a VM client; fullscreen==2 is itself a capture.", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "hypr3d-toggle", label = "3D mode", tier = 1, chord = "SUPER+F12", action = "mios:hyprland-3d-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "guide:double", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "keymap", label = "Keybind map", tier = 1, chord = "SUPER+Escape", bypass = "SUPER+CTRL+Escape", action = "quickshell:keymap-toggle", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "The bypass shows the bindings over a captured app or a VM.", mouse = "none", touch = "none", touchpad = "none", controller = "BTN_SELECT:hold", console = { tmux = "none", native = "tmux:keymap", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "tmux-os-launcher", label = "Tmux OS launcher", tier = 1, chord = "SUPER+CTRL+Super_L", trigger = "release", action = "mios:tmux-os-launcher", realized_by = "hyprland", note = "Hold CTRL+SUPER and let go: the tmux-os launcher (the focused terminal's client, else a new terminal).", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-up", label = "Scale up", tier = 1, chord = "SUPER+CTRL+equal", action = "mios:session-scale-up", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_up", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-down", label = "Scale down", tier = 1, chord = "SUPER+CTRL+minus", action = "mios:session-scale-down", realized_by = "hyprland", mouse = "SUPER+CTRL+mouse_down", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "session-scale-reset", label = "Scale reset", tier = 1, chord = "SUPER+CTRL+0", action = "mios:session-scale-reset", realized_by = "hyprland", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "screenshot-region", label = "Screenshot region", tier = 1, chord = "Print", bypass = "SUPER+CTRL+Print", action = "mios:screenshot-region", realized_by = "hyprland", passthrough = ["vm-passthrough"], note = "Print stays a literal compositor bind; the bypass reaches the host over captured apps and VMs.", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "vm-passthrough-toggle", label = "VM passthrough", tier = 2, chord = "SUPER+CTRL+p", action = "mios:toggle_vm_passthrough", realized_by = "hyprland", contexts = ["desktop-2d", "desktop-3d", "vm-passthrough"], note = "Sends the focused Looking Glass or X11 FreeRDP native escape; capture state remains client-owned.", mouse = "none", touch = "none", touchpad = "none", controller = "guide:BTN_THUMBR", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "vm-fullscreen", label = "VM fullscreen", tier = 2, chord = "SUPER+CTRL+f", action = "mios:vm-fullscreen", realized_by = "hyprland", contexts = ["vm-passthrough"], mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "vm-command-modifier", label = "VM command key", tier = 2, chord = "SUPER+CTRL+m", action = "mios:vm-command-modifier", realized_by = "hyprland", contexts = ["vm-passthrough"], note = "Hold the Looking Glass native command key; release on chord release, focus loss, or configuration reload.", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "terminal-editor-handoff", label = "Edit the command line in the editor", tier = 3, chord = "CTRL+x CTRL+e", action = "readline:edit-and-execute-command", contexts = ["terminal"], scope = "app", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
+{ id = "terminal-draft-stash", label = "Stash the draft", tier = 3, chord = "ALT+s", action = "readline:draft-stash", contexts = ["terminal"], scope = "app", mouse = "none", touch = "none", touchpad = "none", controller = "none", console = { tmux = "none", native = "none", plain = "none" }, remote = { rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" } },
 ]
 [keybindings.global.native_actions]
 "mios:vm-command-modifier" = "hyprland"

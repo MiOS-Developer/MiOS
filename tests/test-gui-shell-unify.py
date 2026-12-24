@@ -105,6 +105,71 @@ for (const expanded of [false, true]) for (const oskWanted of [false, true]) {
             problems.append("AppMenu.qml grabs Exclusive focus instead of OnDemand")
 
     problems.extend(drawer_global_escape_contract(ref))
+    problems.extend(drawer_device_columns_contract(ref))
+    return problems
+
+
+# The columns of a [[keybindings.global.bindings]] row beside its keyboard chord: one per device, "none" = unbound.
+DEVICE_COLUMNS = ("mouse", "touch", "touchpad", "controller", "console")
+CONSOLE_KEYS = ("tmux", "native", "plain")
+
+
+def drawer_device_columns_contract(ref=None):
+    """The Dock row's device columns against the generated session: every keyboard chord of the row (`chord` and
+    each `also` alternate) and a bound `mouse` chord run the SSOT drawer command there, an unbound ("none") mouse
+    column has no mouse bind on that command, and the row states every device, the console included."""
+    canonical = lambda key: re.sub(r"\s+", "", key).lower()
+    try:
+        data = tomllib.loads(read("usr/share/mios/mios.toml", ref))
+        global_config = data["keybindings"]["global"]
+        drawer = next(row for row in global_config["bindings"] if row.get("id") == "app-drawer")
+        command = global_config["action_argv"][drawer["action"]]
+        keyboard = [drawer["chord"], *drawer.get("also", [])]
+    except (KeyError, StopIteration, tomllib.TOMLDecodeError):
+        return ["Dock row or its action is missing from the SSOT"]
+    problems = []
+    for column in DEVICE_COLUMNS:
+        if column not in drawer:
+            problems.append(f"Dock row has no {column} column (every device takes a binding or \"none\")")
+    console = drawer.get("console")
+    if isinstance(console, dict):
+        for key in CONSOLE_KEYS:
+            if not isinstance(console.get(key), str) or not console[key]:
+                problems.append(f"Dock row console.{key} is missing (a console projection or \"none\")")
+    elif console is not None and console != "none":
+        problems.append("Dock row console must be \"none\" or { tmux, native, plain }")
+    for column in ("mouse", "touch", "touchpad"):
+        value = drawer.get(column)
+        chord = value.get("chord") if isinstance(value, dict) else value
+        if column in drawer and (not isinstance(chord, str) or not chord):
+            problems.append(f"Dock row {column} must be \"none\" or a device chord")
+    # every hl.bind of the session that runs the drawer command, by canonical chord
+    bound = set()
+    decoder = json.JSONDecoder()
+    for line in read("usr/share/mios/hyprland/hyprland.lua", ref).splitlines():
+        line = line.strip()
+        if not line.startswith("hl.bind("):
+            continue
+        try:
+            key, end = decoder.raw_decode(line[len("hl.bind("):])
+            tail = line[len("hl.bind(") + end:].lstrip(", ")
+            if tail.startswith("hl.dsp.exec_cmd("):
+                text, _ = decoder.raw_decode(tail[len("hl.dsp.exec_cmd("):])
+                if shlex.split(text) == command:
+                    bound.add(canonical(key))
+        except ValueError:
+            continue
+    for chord in keyboard:
+        if canonical(chord) not in bound:
+            problems.append(f"Generated session does not bind the Dock keyboard chord {chord}")
+    mouse = drawer.get("mouse")
+    mouse = mouse.get("chord") if isinstance(mouse, dict) else mouse
+    if isinstance(mouse, str) and mouse and mouse != "none":
+        if canonical(mouse) not in bound:
+            problems.append(f"Generated session does not bind the Dock mouse chord {mouse}")
+    else:
+        for key in sorted(k for k in bound if "mouse" in k):
+            problems.append(f"Generated session binds {key} to the Dock, but the row's mouse column is unbound")
     return problems
 
 
@@ -943,6 +1008,73 @@ class TestGuiShellUnify(unittest.TestCase):
         problems = contract_gnome_phosh_app_launching(NEG_REF)
         self.assertTrue(len(problems) > 0, "GNOME/Phosh negative control failed: base revision should have defects")
 
+
+
+class TestDrawerDeviceColumns(unittest.TestCase):
+    """The Dock row's device columns (mouse, touch, touchpad, controller, console) against the generated session.
+    Fixtures are the working tree's own files with one planted change; no compositor, Lua or git history needed."""
+
+    TOML = "usr/share/mios/mios.toml"
+    LUA = "usr/share/mios/hyprland/hyprland.lua"
+
+    def problems(self, **replaced):
+        """The contract with `toml=` and/or `lua=` standing in for the working tree's file."""
+        original = read
+        files = {self.TOML: replaced.get("toml"), self.LUA: replaced.get("lua")}
+        def fixture(rel, ref=None):
+            return files[rel] if ref is None and files.get(rel) is not None else original(rel, ref)
+        with patch.dict(globals(), {"read": fixture}):
+            return drawer_device_columns_contract()
+
+    def drawer_row(self):
+        """(text before the Dock row, the row, text after it) of the working tree's SSOT."""
+        source = read(self.TOML)
+        start = source.index('[[keybindings.global.bindings]]\nid = "app-drawer"\n')
+        stop = source.index("\n[[keybindings.global.bindings]]", start + 1)
+        return source[:start], source[start:stop], source[stop:]
+
+    def with_row(self, old, new):
+        before, row, after = self.drawer_row()
+        self.assertEqual(row.count(old), 1, f"the Dock row no longer carries {old!r}; update the fixture")
+        return before + row.replace(old, new) + after
+
+    def test_positive_the_dock_row_states_every_device_and_the_session_binds_its_chords(self):
+        self.assertEqual(self.problems(), [])
+        row = next(r for r in tomllib.loads(read(self.TOML))["keybindings"]["global"]["bindings"]
+                   if r["id"] == "app-drawer")
+        # shipped behaviour: no new mouse or gesture binding, the Guide tap, and the MiOS-Tmux / VT projections
+        self.assertEqual([row[c] for c in ("mouse", "touch", "touchpad")], ["none"] * 3)
+        self.assertEqual(row["controller"], "guide:tap")
+        self.assertEqual(sorted(row["console"]), sorted(CONSOLE_KEYS))
+        self.assertEqual(row["console"]["plain"], "none", "a bare VT without tmux has no Dock (decision D2)")
+
+    def test_negative_a_missing_device_column_is_reported(self):
+        for column in ("mouse", "touch", "touchpad", "controller"):
+            line = next(l for l in self.drawer_row()[1].splitlines() if l.startswith(column + " = "))
+            self.assertIn(f'Dock row has no {column} column (every device takes a binding or "none")',
+                          self.problems(toml=self.with_row(line + "\n", "")))
+        console = next(l for l in self.drawer_row()[1].splitlines() if l.startswith("console = "))
+        self.assertIn('Dock row has no console column (every device takes a binding or "none")',
+                      self.problems(toml=self.with_row(console + "\n", "")))
+        self.assertIn('Dock row console.plain is missing (a console projection or "none")',
+                      self.problems(toml=self.with_row(console, 'console = { tmux = "M-Space", native = "tmux:menu" }')))
+        self.assertIn('Dock row touch must be "none" or a device chord',
+                      self.problems(toml=self.with_row('touch = "none"', 'touch = ""')))
+
+    def test_negative_an_alternate_chord_the_session_does_not_bind_is_reported(self):
+        self.assertIn("Generated session does not bind the Dock keyboard chord SUPER+F9",
+                      self.problems(toml=self.with_row('also = ["SUPER+r"]', 'also = ["SUPER+r", "SUPER+F9"]')))
+
+    def test_negative_a_mouse_chord_must_match_the_session_both_ways(self):
+        bound = self.with_row('mouse = "none"',
+                              'mouse = { chord = "SUPER+mouse:274", passthrough = ["vm-passthrough"] }')
+        self.assertIn("Generated session does not bind the Dock mouse chord SUPER+mouse:274", self.problems(toml=bound))
+        lua = read(self.LUA)
+        line = next(l for l in lua.splitlines() if l.startswith('hl.bind("SUPER + SPACE", hl.dsp.exec_cmd('))
+        planted = lua.replace(line, line + "\n" + line.replace("SUPER + SPACE", "SUPER + mouse:274"), 1)
+        self.assertEqual(self.problems(toml=bound, lua=planted), [], "the row and the session agree")
+        self.assertIn("Generated session binds super+mouse:274 to the Dock, but the row's mouse column is unbound",
+                      self.problems(lua=planted))
 
 
 class TestBrowserDispatchIntegrity(unittest.TestCase):

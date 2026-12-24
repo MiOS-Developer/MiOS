@@ -3,7 +3,7 @@
   "total_files_scanned": 5759,
   "total_metadata_entries": 4372,
   "total_hints": 4366,
-  "total_functions_indexed": 3573,
+  "total_functions_indexed": 3574,
   "total_related_links": 9700,
   "entries": [
     {
@@ -5080,7 +5080,7 @@
     },
     {
       "path": "src/mios-rs/mios-gate/src/keybinds.rs",
-      "hint": "Audits every effective keyboard binding for collisions against the layered SSOT: [keybindings.global] (tiers, contexts, bypass, passthrough, reserved terminal chords), the Hyprland binding tables, and the literal hl.bind() lines of the generated session; plus the controller map (nav profiles per MiOS-owned context, console-capable namespaces, contract buttons). One chord normalizer; two-sided unit controls. Contract: usr/share/doc/mios/keybinds.md.",
+      "hint": "Gate keybind-collisions: audits the keyboard, mouse, touch, controller and console bindings of [keybindings.global] against the compositor tables and the generated session for collisions, leaks and per-device coverage.",
       "related": [
         "usr/share/mios/mios.toml ([keybindings.global])",
         "usr/share/mios/hyprland/hyprland.lua",
@@ -23290,7 +23290,8 @@
         "src/mios-rs/miosd/src/desktop.rs"
       ],
       "functions": [
-        "render"
+        "render",
+        "key_callback"
       ],
       "doc": null,
       "comment_style": "slash",

@@ -3616,6 +3616,20 @@ pub mod render_hyprland {
         lua(at(value, path)?)
     }
 
+    /// The Lua dispatcher of one [desktop.hyprland].bindings entry (`hl.dsp.<dispatcher>(<args>)`).
+    pub(crate) fn bind_dispatcher(bind: &Value) -> Result<String, String> {
+        let dispatcher = at(bind, "dispatcher")?
+            .as_str()
+            .ok_or("Invalid dispatcher")?;
+        if dispatcher.split('.').any(|part| {
+            part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        }) {
+            return Err("Invalid dispatcher identifier".into());
+        }
+        let args = bind.get("args").map(lua).transpose()?.unwrap_or_default();
+        Ok(format!("hl.dsp.{dispatcher}({args})"))
+    }
+
     /// [desktop.hyprland.mios-appmenu]: the compositor side of the global application menus (the KDE appmenu
     /// protocol, read by `miosd appmenu serve`). Its own section, so a plugin that fails to load costs only the
     /// per-window binding (miosd falls back to bus discovery). Disabled or absent: nothing.
@@ -3917,17 +3931,12 @@ pub mod render_hyprland {
         let mut out = std::collections::BTreeSet::new();
         let h = at(data, "desktop.hyprland")?;
         let main = string_value(h, "main_modifier")?;
-        for key in ["Q", "Return"] {
-            out.insert(key_combo(&format!("{main} + {key}")));
-        }
-        for key in h
-            .get("launcher_keys")
-            .and_then(Value::as_array)
+        // The registry rows the bind sites realise: terminal, dock and (below, beside toggle_key) the room toggle.
+        for key in crate::global_bindings::site_keys(data, crate::global_bindings::TERMINAL_ROW)?
             .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+            .chain(crate::global_bindings::drawer_keys(data)?)
         {
-            out.insert(key_combo(&format!("{main} + {key}")));
+            out.insert(key_combo(&key));
         }
         if let (Some(modifier), Some(actions)) = (
             data.get("keybindings")
@@ -3978,13 +3987,18 @@ pub mod render_hyprland {
                 out.insert(key_combo(key));
             }
         }
-        if let Some(key) = h
+        if let Some(room) = h
             .get("hypr3d")
             .filter(|p| p.get("enabled").and_then(Value::as_bool) == Some(true))
-            .and_then(|p| p.get("toggle_key"))
-            .and_then(Value::as_str)
         {
-            out.insert(key_combo(key));
+            let toggle_key = room.get("toggle_key").and_then(Value::as_str);
+            for key in crate::global_bindings::room_keys(data, toggle_key)?
+                .iter()
+                .map(String::as_str)
+                .chain(toggle_key)
+            {
+                out.insert(key_combo(key));
+            }
         }
         Ok(out)
     }
@@ -4711,40 +4725,33 @@ end
             .iter()
             .find(|a| a.get("id").and_then(Value::as_str) == Some("terminal"))
             .ok_or("Missing terminal action")?;
-        for key in ["Q", "Return"] {
-            let fallback = format!(
-                "{} + {key}",
-                at(h, "main_modifier")?.as_str().ok_or("modifier missing")?
-            );
-            let chord = if key == "Return" {
-                crate::global_bindings::key(data, "terminal", &fallback)
+        // The registry rows drive these binds: every chord of the row (chord, also, mouse) runs the same command.
+        let row_flags = |id: &str| {
+            let release = crate::global_bindings::row(data, id)
+                .and_then(|r| r.get("trigger"))
+                .and_then(Value::as_str)
+                == Some("release");
+            if release {
+                ", {[\"release\"] = true}"
             } else {
-                fallback
-            };
+                ""
+            }
+        };
+        for chord in crate::global_bindings::site_keys(data, crate::global_bindings::TERMINAL_ROW)?
+        {
             out += &format!(
-                "hl.bind({}, hl.dsp.exec_cmd({}))\n",
+                "hl.bind({}, hl.dsp.exec_cmd({}){})\n",
                 lua(&Value::String(chord))?,
-                string(terminal, "desktop_command")?
+                string(terminal, "desktop_command")?,
+                row_flags(crate::global_bindings::TERMINAL_ROW)
             );
         }
-        for key in at(h, "launcher_keys")?
-            .as_array()
-            .ok_or("launcher_keys must be an array")?
-        {
-            let key = key.as_str().ok_or("launcher key missing")?;
-            let fallback = format!(
-                "{} + {key}",
-                at(h, "main_modifier")?.as_str().ok_or("modifier missing")?
-            );
-            let chord = if key.eq_ignore_ascii_case("space") {
-                crate::global_bindings::key(data, "app-drawer", &fallback)
-            } else {
-                fallback
-            };
+        for chord in crate::global_bindings::drawer_keys(data)? {
             out += &format!(
-                "hl.bind({}, hl.dsp.exec_cmd({}))\n",
+                "hl.bind({}, hl.dsp.exec_cmd({}){})\n",
                 lua(&Value::String(chord))?,
-                string(h, "launcher")?
+                string(h, "launcher")?,
+                row_flags(crate::global_bindings::DRAWER_ROW)
             );
         }
         for action in actions {
@@ -4761,33 +4768,32 @@ end
                 string(action, "desktop_command")?
             );
         }
-        for bind in at(h, "bindings")?
-            .as_array()
-            .ok_or("bindings must be an array")?
-        {
-            let dispatcher = at(bind, "dispatcher")?
-                .as_str()
-                .ok_or("Invalid dispatcher")?;
-            if dispatcher.split('.').any(|part| {
-                part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            }) {
-                return Err("Invalid dispatcher identifier".into());
-            }
-            let args = bind.get("args").map(lua).transpose()?.unwrap_or_default();
+        // The compositor table, joined to the registry by what each entry runs: an entry that realises a row is bound
+        // on that row's columns (global_bindings::table_binds).
+        let (mut taken, mut done) = crate::global_bindings::site_claims(data)?;
+        for bind in crate::global_bindings::table_binds(
+            data,
+            at(h, "bindings")?
+                .as_array()
+                .ok_or("bindings must be an array")?,
+            &bind_dispatcher,
+            &mut taken,
+            &mut done,
+        )? {
+            let dispatcher = bind_dispatcher(bind.entry)?;
             let flags = bind
+                .entry
                 .get("flags")
                 .map(lua)
                 .transpose()?
                 .map(|s| format!(", {s}"))
                 .unwrap_or_default();
-            out += &format!(
-                "hl.bind({}, hl.dsp.{dispatcher}({args}){flags})\n",
-                lua(&Value::String(crate::global_bindings::key(
-                    data,
-                    crate::global_bindings::bind_global_id(bind),
-                    at(bind, "key")?.as_str().ok_or("invalid bind key")?
-                )))?
-            );
+            for key in bind.keys {
+                out += &format!(
+                    "hl.bind({}, {dispatcher}{flags})\n",
+                    lua(&Value::String(key))?
+                );
+            }
         }
         // [desktop.screenshot] (mios-shot): keybinds, no-animation layer rules, screencopy permissions.
         out += &screenshot_lua(data)?;
@@ -7154,11 +7160,16 @@ report("again")
                         .any(|c| c == std::path::Component::ParentDir)
             })
             .ok_or("desktop.hyprland.hypr3d.path must be an absolute FHS path")?;
-        let key = table
-            .get("toggle_key")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
-            .ok_or("desktop.hyprland.hypr3d.toggle_key must be a nonempty key chord")?;
+        // toggle_key is the pre-registry spelling of the room chord: optional, unbound here, and the bind itself only
+        // for a host array that has no room row.
+        let key = match table.get("toggle_key") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+                    .ok_or("desktop.hyprland.hypr3d.toggle_key must be a nonempty key chord")?,
+            ),
+        };
         let config = table
             .get("config")
             .filter(|v| v.is_table())
@@ -7234,10 +7245,23 @@ report("again")
                 }
             }
         }
-        Ok(format!(
-            "mios_section(\"hypr3d\", function()\n hl.unbind({})\n hl.bind({}, hl.dsp.exec_cmd(\"/usr/bin/mios-gen hyprland-3d-toggle\"))\nend)\n",
-            lua(&Value::String(key.into()))?, lua(&Value::String(crate::global_bindings::key(data,"hypr3d-toggle",key)))?,
-        ))
+        // The room row drives the bind: its chords (chord, also, mouse) run its action's own argv.
+        let keys = crate::global_bindings::room_keys(data, key)?;
+        let command = lua(&Value::String(crate::global_bindings::room_command(data)?))?;
+        let mut out = String::from("mios_section(\"hypr3d\", function()\n");
+        let mut unbound = std::collections::BTreeSet::new();
+        for k in key.into_iter().chain(keys.iter().map(String::as_str)) {
+            if unbound.insert(k) {
+                out += &format!(" hl.unbind({})\n", lua(&Value::String(k.into()))?);
+            }
+        }
+        for k in &keys {
+            out += &format!(
+                " hl.bind({}, hl.dsp.exec_cmd({command}))\n",
+                lua(&Value::String(k.clone()))?
+            );
+        }
+        Ok(out + "end)\n")
     }
 
     // ---- desktop frame rate ([desktop.framerate], miosd framerate) ------------------------------------------------
@@ -9697,6 +9721,101 @@ for _, e in ipairs(MIOS_SESSION.errors or {}) do print("error " .. e) end
                     "{bad}"
                 );
             }
+        }
+
+        /// The terminal, dock, compositor-table and room binds are the registry rows' columns (chord, also, mouse):
+        /// no chord of theirs is a literal in the renderer. Negative control: each column edit moves its bind.
+        #[test]
+        fn registry_rows_drive_the_terminal_dock_table_and_room_binds() {
+            let binds = |d: &Value| -> Vec<String> {
+                project(d)
+                    .unwrap()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.starts_with("hl.bind("))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let on = |b: &[String], key: &str, runs: &str| {
+                b.iter()
+                    .filter(|l| l.starts_with(&format!("hl.bind(\"{key}\", ")) && l.contains(runs))
+                    .count()
+            };
+            let base = binds(&real_ssot());
+            for (key, runs) in [
+                ("SUPER + Return", "mios-terminal"),
+                ("SUPER + Q", "mios-terminal"),
+                ("SUPER + SPACE", "call drawer toggle"),
+                ("SUPER + R", "call drawer toggle"),
+                ("SUPER + C", "hl.dsp.window.close()"),
+                ("SUPER + V", "miosd placement toggle"),
+                ("SUPER + F11", "\"fullscreen\""),
+                ("SUPER + Escape", "call keymap toggle"),
+                ("SUPER + F12", "/usr/bin/mios-gen hyprland-3d-toggle"),
+            ] {
+                assert_eq!(on(&base, key, runs), 1, "{key}: {base:#?}");
+            }
+            let mut d = real_ssot();
+            let rows = d["keybindings"]["global"]["bindings"]
+                .as_array_mut()
+                .unwrap();
+            let mut set = |id: &str, column: &str, value: &str| {
+                let v: Value = toml::from_str(&format!("v = {value}")).unwrap();
+                rows.iter_mut()
+                    .find(|r| r["id"].as_str() == Some(id))
+                    .unwrap()
+                    .as_table_mut()
+                    .unwrap()
+                    .insert(column.into(), v["v"].clone());
+            };
+            set("terminal", "also", "[]");
+            set("app-drawer", "chord", "\"SUPER+d\"");
+            set(
+                "app-drawer",
+                "mouse",
+                "{ chord = \"SUPER+mouse:274\", passthrough = [\"vm-passthrough\"] }",
+            );
+            set("close-window", "chord", "\"SUPER+x\"");
+            set("hypr3d-toggle", "chord", "\"SUPER+F9\"");
+            set("keymap", "chord", "\"none\"");
+            // While [desktop.hyprland].launcher_keys and hypr3d.toggle_key exist they still bind what a row does not
+            // cover (a host tier's launcher_keys is never a dead knob), so a remapped row adds its chord beside them.
+            let moved = binds(&d);
+            for (key, runs, count) in [
+                ("SUPER + Return", "mios-terminal", 1),
+                ("SUPER + Q", "mios-terminal", 0),
+                ("SUPER + SPACE", "call drawer toggle", 1),
+                ("SUPER + D", "call drawer toggle", 1),
+                ("SUPER + R", "call drawer toggle", 1),
+                ("SUPER + mouse:274", "call drawer toggle", 1),
+                ("SUPER + C", "", 0),
+                ("SUPER + X", "hl.dsp.window.close()", 1),
+                ("SUPER + F12", "/usr/bin/mios-gen hyprland-3d-toggle", 1),
+                ("SUPER + F9", "/usr/bin/mios-gen hyprland-3d-toggle", 1),
+                ("SUPER + Escape", "", 0),
+            ] {
+                assert_eq!(on(&moved, key, runs), count, "{key}: {moved:#?}");
+            }
+            // With those tables agreeing with the rows (or gone) the rows alone decide: the old chords are unbound.
+            d["desktop"]["hyprland"]["launcher_keys"] = Value::Array(vec![]);
+            d["desktop"]["hyprland"]["hypr3d"]["toggle_key"] = Value::String("SUPER + F9".into());
+            let moved = binds(&d);
+            for (key, count) in [
+                ("SUPER + SPACE", 0),
+                ("SUPER + D", 1),
+                ("SUPER + R", 1),
+                ("SUPER + F12", 0),
+                ("SUPER + F9", 1),
+            ] {
+                assert_eq!(on(&moved, key, ""), count, "{key}: {moved:#?}");
+            }
+            // the room command is the row action's argv, not a literal of this renderer
+            d["keybindings"]["global"]["action_argv"]["mios:hyprland-3d-toggle"] =
+                Value::Array(vec!["/usr/bin/mios-gen".into(), "room".into()]);
+            assert_eq!(
+                on(&binds(&d), "SUPER + F9", "\"/usr/bin/mios-gen room\""),
+                1
+            );
         }
 
         #[test]

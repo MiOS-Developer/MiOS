@@ -126,8 +126,8 @@ end
 mios_section("virtual-keyboard", function()
  hl.device({name = "mios-vctl-keyboard", kb_layout = "us"})
 end)
-hl.bind("SUPER + Q", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal"))
 hl.bind("SUPER + Return", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal"))
+hl.bind("SUPER + Q", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal"))
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"))
 hl.bind("SUPER + R", hl.dsp.exec_cmd("quickshell ipc --path /usr/share/mios/quickshell/Config.qml --any-display call drawer toggle"))
 hl.bind("CTRL + ALT + SHIFT + t", hl.dsp.exec_cmd("alacritty -e env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR /usr/libexec/mios/mios-terminal"))
@@ -298,8 +298,10 @@ mios_section("global-input", function()
  local release_tag="mios-input-released"
  policies["SUPER+space"]={contexts={},passthrough={"vm-passthrough"}}
  escapes["SUPER+space"]="SUPER+CTRL+space"
+ policies["SUPER+r"]=policies["SUPER+space"]
  policies["SUPER+return"]={contexts={},passthrough={"vm-passthrough"}}
  escapes["SUPER+return"]="SUPER+CTRL+return"
+ policies["SUPER+q"]=policies["SUPER+return"]
  policies["SUPER+c"]={contexts={},passthrough={"vm-passthrough"}}
  policies["SUPER+v"]={contexts={},passthrough={"vm-passthrough"}}
  policies["SUPER+f11"]={contexts={},passthrough={"vm-passthrough"}}
@@ -327,22 +329,22 @@ mios_section("global-input", function()
  do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:session-scale-up'")
  local b=mios_native_hl.bind("SUPER+CTRL+equal",d,{dont_inhibit=true,submap_universal=true})
  if b then table.insert(mios_input_handles,{handle=b,key="SUPER+CTRL+equal",dispatcher=d,escape=true}) end end
- policies["SUPER+CTRL+minus"]={contexts={},passthrough={}}
- do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:session-scale-down'")
- local b=mios_native_hl.bind("SUPER+CTRL+minus",d,{dont_inhibit=true,submap_universal=true})
- if b then table.insert(mios_input_handles,{handle=b,key="SUPER+CTRL+minus",dispatcher=d,escape=true}) end end
- policies["SUPER+CTRL+0"]={contexts={},passthrough={}}
- do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:session-scale-reset'")
- local b=mios_native_hl.bind("SUPER+CTRL+0",d,{dont_inhibit=true,submap_universal=true})
- if b then table.insert(mios_input_handles,{handle=b,key="SUPER+CTRL+0",dispatcher=d,escape=true}) end end
  policies["SUPER+CTRL+mouse_up"]={contexts={},passthrough={}}
  do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:session-scale-up'")
  local b=mios_native_hl.bind("SUPER+CTRL+mouse_up",d,{dont_inhibit=true,submap_universal=true})
  if b then table.insert(mios_input_handles,{handle=b,key="SUPER+CTRL+mouse_up",dispatcher=d,escape=true}) end end
+ policies["SUPER+CTRL+minus"]={contexts={},passthrough={}}
+ do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:session-scale-down'")
+ local b=mios_native_hl.bind("SUPER+CTRL+minus",d,{dont_inhibit=true,submap_universal=true})
+ if b then table.insert(mios_input_handles,{handle=b,key="SUPER+CTRL+minus",dispatcher=d,escape=true}) end end
  policies["SUPER+CTRL+mouse_down"]={contexts={},passthrough={}}
  do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:session-scale-down'")
  local b=mios_native_hl.bind("SUPER+CTRL+mouse_down",d,{dont_inhibit=true,submap_universal=true})
  if b then table.insert(mios_input_handles,{handle=b,key="SUPER+CTRL+mouse_down",dispatcher=d,escape=true}) end end
+ policies["SUPER+CTRL+0"]={contexts={},passthrough={}}
+ do local d=mios_native_hl.dsp.exec_cmd("/usr/libexec/mios/mios-inputd dispatch 'mios:session-scale-reset'")
+ local b=mios_native_hl.bind("SUPER+CTRL+0",d,{dont_inhibit=true,submap_universal=true})
+ if b then table.insert(mios_input_handles,{handle=b,key="SUPER+CTRL+0",dispatcher=d,escape=true}) end end
  policies["print"]={contexts={},passthrough={"vm-passthrough"}}
  escapes["print"]="SUPER+CTRL+print"
  policies["SUPER+CTRL+p"]={contexts={"desktop-2d","desktop-3d","vm-passthrough"},passthrough={}}

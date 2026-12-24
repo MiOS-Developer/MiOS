@@ -173,6 +173,40 @@ out({ list: part("close-window", "contexts", "terminal, console"), gone: part("a
 """)
         self.assertEqual(got, {"list": ["terminal", "console"], "gone": True, "tier": "2", "text": "SUPER+P", "kind": "rows", "controllers": ["/dev/a", "/dev/b"], "host": False})
 
+    def test_a_shortcut_shows_every_device_and_keeps_what_each_holds(self):
+        """A row of [[keybindings.global.bindings]] holds a column per device beside its chord (mouse, touch,
+        touchpad, controller, console, remote): each is a part of the entry, a new entry starts with all of them
+        unbound, and a part gives back the text, list or table it shows."""
+        got = run_node(r"""
+const m = settings.makeModel(shipped, null, null), where = ["keybindings", "global", "bindings"], f = settings.fieldOf(m, where), rows = f.value, row = (id) => rows.findIndex((r) => r.id === id);
+const plain = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+const html = settings.renderField(m, where), cols = ["mouse", "touch", "touchpad", "controller", "console", "remote"];
+const shown = (i, p) => { const x = new RegExp('data-row="' + i + '" data-part="' + p + '" value="([^"]*)"').exec(html); return x ? plain(x[1]) : null; };
+const part = (id, k, raw) => { try { return settings.withPart(m, f, row(id), k, raw)[row(id)][k]; } catch (e) { return "refused"; } };
+const missing = [], changed = [];
+rows.forEach((r, i) => { for (const c of cols) { const text = shown(i, c);
+  if (text === null) missing.push(r.id + "." + c); else if (!toml.sameValue(settings.withPart(m, f, i, c, text)[i][c], r[c])) changed.push(r.id + "." + c); } });
+const fresh = settings.emptyEntry(f);
+out({ rows: rows.length, missing, changed, fresh: Object.fromEntries(cols.map((c) => [c, fresh[c]])), drawer: Object.fromEntries(cols.map((c) => [c, shown(row("app-drawer"), c)])),
+  also: part("app-drawer", "also", "SUPER+r, SUPER+t"), mouse: part("app-drawer", "mouse", "SUPER+mouse:274"), controller: part("hypr3d-toggle", "controller", "guide:double"),
+  console: part("terminal", "console", '{ tmux = "none", native = "tmux:desktop new", plain = "key:ESC" }'), short: part("terminal", "console", '"none"'),
+  bare: part("terminal", "console", "tmux:menu"), remote: part("terminal", "remote", "rdp_touch = touch") });
+""")
+        self.assertGreater(got["rows"], 10)
+        self.assertEqual(got["missing"], [], "a shipped shortcut does not show one of its devices")
+        self.assertEqual(got["changed"], [], "a device column is not read back as the value it shows")
+        none = {"tmux": "none", "native": "none", "plain": "none"}
+        self.assertEqual(got["fresh"], {"mouse": "none", "touch": "none", "touchpad": "none", "controller": "none", "console": none,
+                                        "remote": {"rdp_touch": "touch", "portal_web": "none", "android": "none", "windows": "none"}})
+        self.assertEqual(got["drawer"], {"mouse": "none", "touch": "none", "touchpad": "none", "controller": "guide:tap",
+                                         "console": '{ tmux = "M-Space", native = "tmux:menu", plain = "none" }',
+                                         "remote": '{ rdp_touch = "touch", portal_web = "none", android = "none", windows = "none" }'})
+        self.assertEqual({k: got[k] for k in ("also", "mouse", "controller", "console", "short")},
+                         {"also": ["SUPER+r", "SUPER+t"], "mouse": "SUPER+mouse:274", "controller": "guide:double",
+                          "console": {"tmux": "none", "native": "tmux:desktop new", "plain": "key:ESC"}, "short": "none"})
+        # the console and remote columns are records: text that is not one is refused, never stored as a string
+        self.assertEqual([got["bare"], got["remote"]], ["refused", "refused"])
+
     def test_a_screen_can_be_turned_and_switched_off(self):
         got = run_node(r"""
 const m = settings.makeModel(shipped, null, null), of = (k) => ["desktop", "hyprland", "monitors", "DP-9", k];
