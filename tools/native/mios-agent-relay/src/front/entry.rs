@@ -870,7 +870,7 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
             let record = format!("OUT={}", at(&out));
             // The gate holds the command until its pane is tagged; tmux gives a pane its client's PATH.
             let script = format!(
-                "PATH=\"$HOME/bin:$PATH\"; tmux wait-for go; sh -c {}; echo $? >\"$OUT/code\"; tmux wait-for -S done; sleep 600",
+                "PATH=\"$HOME/bin:$PATH\"; tmux wait-for go; sh -c {} 2>\"$OUT/err\"; echo $? >\"$OUT/code\"; tmux wait-for -S done; sleep 600",
                 sh_quote(&format!("echo $$ >\"$OUT/launcher\"; {command}"))
             );
             let pane = ask(&[
@@ -907,8 +907,12 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
                 seen("code"),
                 code,
                 "{case}: {}",
-                ask(&["capture-pane", "-p", "-t", &pane])
+                seen("err")
             );
+            if refused {
+                let why = "mios-mcp-server: worker_binding_changed\n";
+                assert_eq!(seen("err"), why, "{case}");
+            }
             assert_eq!(seen("during").trim_end(), during, "{case}");
             assert_eq!(shown(&pane), after, "{case}");
             let ran = !refused && waiter != "waiter";
@@ -923,13 +927,10 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
                 assert_eq!(seen("waiter"), format!("{} --hold\n", launcher.trim_end()));
                 let plan = strict_json(&seen("plan")).unwrap();
                 assert_eq!(plan.list("argv"), [at("cli/npm/bin/opencode").to_json()]);
-                for row in plan.list("after") {
-                    let Json::List(row) = row else {
-                        panic!("{row:?}")
-                    };
-                    let row: Vec<&str> = row.iter().filter_map(Json::as_str).collect();
-                    output(&row, Duration::from_secs(3)).unwrap();
-                }
+                // The real waiter runs what this plan names.
+                let mut plan: serde_json::Value = serde_json::from_str(&seen("plan")).unwrap();
+                plan["argv"] = serde_json::json!(["/bin/sh", "-c", "exit 7"]);
+                assert_eq!(crate::hold::hold(&plan), Ok(7));
                 assert_eq!(shown(&pane), "||");
             }
         }
@@ -940,15 +941,14 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
         // agent, configured provider, words, program, its words, whether MiOS answers for it
         for (row, line) in "\
             codex-cloud - - cli/npm/bin/codex cloud no
-            codex - - cli/npm/bin/codex BRIEF no
-            codex-cloud - - COMPAT cloud no
-            codex-cloud - |cloud|exec|--env|environment COMPAT cloud|exec|--env|environment no
-            codex-cloud - |--help COMPAT cloud|--help no
-            codex-cloud - |--version COMPAT --version no
-            codex - - cli/npm/bin/codex BRIEF no
+            codex-cloud - |cloud|exec|--env|environment cli/npm/bin/codex cloud|exec|--env|environment no
+            codex-cloud - |--help cli/npm/bin/codex cloud|--help no
+            codex-cloud - |--version cli/npm/bin/codex --version no
             codex openai - cli/npm/bin/codex BRIEF no
             codex - |-m|mios-ai cli/npm/bin/codex -c|model_provider=\"mios\"|-m|mios-ai|BRIEF yes
-            agy - - cli/native/agy BRIEF no"
+            agy - - cli/native/agy BRIEF no
+            codex-cloud - - COMPAT cloud no
+            codex - - cli/npm/bin/codex BRIEF no"
             .lines()
             .enumerate()
         {
@@ -961,16 +961,16 @@ echo "$$ $1" >"$OUT/waiter"; cat <&"$2" >"$OUT/plan"; exit 7
                 panic!("{line}")
             };
             let local = local == "yes";
-            if row == 2 {
+            // The pinned build is installed from this row on.
+            if program == compat {
                 put(compat, CLI);
             }
             let out = format!("out/{row}");
             std::fs::create_dir_all(dir.join(&out)).unwrap();
-            let set = match provider {
-                "" => String::new(),
-                named => format!("model_provider = \"{named}\"\n"),
-            };
-            put(&format!("{out}/config.toml"), &set);
+            if !provider.is_empty() {
+                let set = format!("model_provider = \"{provider}\"\n");
+                put(&format!("{out}/config.toml"), &set);
+            }
             let mut shell = clean(Command::new("sh"));
             shell
                 .args(["-c", own])
