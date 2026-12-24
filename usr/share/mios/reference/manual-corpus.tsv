@@ -11664,6 +11664,8 @@ tests/test-android-portal-themes.py			1	5	68afb26c3cb4	STAY	local-scoped		0				0
 tests/test-android-portal-themes.py			1	7	d88a01f5b30a	STAY	local-scoped		0				0
 tests/test-android-terminal-themes.py			3	15	5198d9cebe5e	STAY	ai-header		0				0
 tests/test-android-terminal-themes.py			1	10	d5b284e03f83	STAY	local-scoped		0				0
+tests/test-android-tv-browser.py			1	5	5069589bd6fc	STAY	inline-scoped		0				0
+tests/test-android-tv-browser.py			2	14	9fe369b009ea	STAY	ai-header		0				0
 tests/test-app-launch-health.py			1	11	23da24a93e2a	STAY	local-scoped		0				0
 tests/test-app-launch-health.py			1	9	3412019678be	STAY	local-scoped		0				0
 tests/test-app-launch-health.py			2	25	46200733ea46	STAY	local-scoped		0				0
@@ -17972,7 +17974,9 @@ tests/test-ps-policy-config.py			1	9	67260ed17e42	STAY	local-scoped		0				0
 tests/test-ps-policy-config.py			3	19	e9ca0f6dffcc	STAY	ai-header		0				0
 tests/test-ps5-inventory.py			1	11	6af39d2a579b	STAY	local-scoped		0				0
 tests/test-ps5-inventory.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
+tests/test-ps5-kernel-modules.py			2	19	94241fb06cca	STAY	local-scoped		0				0
 tests/test-ps5-kernel-modules.py			2	20	d7400f55d159	STAY	ai-header		0				0
+tests/test-ps5-kernel-modules.py			1	10	e1c752bdf438	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	12	1d38cdc26c9b	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	9	84214213a605	STAY	local-scoped		0				0
 tests/test-ps5-verify-image.py			1	2	c8a5e92d1c7b	STAY	local-scoped		0				0
@@ -23036,9 +23040,11 @@ tools/check-registrations.py			4	42	423fe169446d	STAY	ai-header		0				0
 tools/check-registrations.py			14	98	8cdee261c683	MIGRATE	narrative-rationale		0				0
 tools/check-registrations.py			1	11	db58017abf2d	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	02334118ba5d	STAY	local-scoped		0				0
+tools/check-release-readiness.py			2	21	11ac6d434d58	STAY	local-scoped		0				0
 tools/check-release-readiness.py			3	21	9ad83fe6e186	STAY	ai-header		0				0
 tools/check-release-readiness.py			2	17	9c4f09865b29	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	aaf1e691e95c	STAY	local-scoped		0				0
+tools/check-release-readiness.py			1	13	b37622c9bd33	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	11	cf858a628b2a	STAY	local-scoped		0				0
 tools/check-release-readiness.py			1	10	faae3aa6a046	STAY	local-scoped		0				0
 tools/check-rollout-preflight.py			3	36	0096cb4682a0	STAY	ai-header		0				0
@@ -31816,9 +31822,6 @@ tools/test_conformance_golden.py			1	5	ae56749c92d9	DROP	generated-artifact		0		
 tools/test_conformance_golden.py			2	19	b216ad74f212	DROP	generated-artifact		0				0
 tools/test_conformance_golden.py			1	4	eb1bb3e47b59	DROP	generated-artifact		0				0
 tools/test_conformance_golden.py			1	6	ec2f637946cd	DROP	generated-artifact		0				0
-tools/test_dedup_helpers.py			1	11	4992dc482b61	DROP	generated-artifact		0				0
-tools/test_dedup_helpers.py			1	11	7e2cd23f37a7	DROP	generated-artifact		0				0
-tools/test_dedup_helpers.py			3	33	86108edc561c	DROP	generated-artifact		0				0
 tools/test_drift-checks.py			3	33	052b79e3854d	DROP	generated-artifact		0				0
 tools/test_drift-checks.py			1	13	1527bfc2b17c	DROP	generated-artifact		0				0
 tools/test_drift-checks.py			1	10	24b17c120906	DROP	generated-artifact		0				0
@@ -38636,7 +38639,6 @@ usr/lib/mios/log.sh			1	3	41d0ac77c4c3	STAY	inline-scoped		0				0
 usr/lib/mios/log.sh			3	13	af0602c9f3e8	STAY	ai-header		0				0
 usr/lib/mios/log.sh			1	5	c06a4bbb9c70	STAY	inline-scoped		0				0
 usr/lib/mios/log.sh			1	2	dd88ffb5372b	STAY	inline-scoped		0				0
-usr/lib/mios/mios-envelope.sh			3	25	3ac28b7cd577	STAY	ai-header		0				0
 usr/lib/mios/mios_access.py			2	33	00895c2e6327	STAY	midsize-why		0				0
 usr/lib/mios/mios_access.py			1	12	1bbbd49c0d25	STAY	inline-scoped		0				0
 usr/lib/mios/mios_access.py			1	15	25c69559b1b8	STAY	local-scoped		0				0
@@ -38983,16 +38985,6 @@ usr/lib/mios/mios_fleet_peers.py			4	38	8cc530564795	MIGRATE	midsize-narrative		
 usr/lib/mios/mios_fleet_peers.py			1	18	bb1027bd47a0	STAY	local-scoped		0				0
 usr/lib/mios/mios_fleet_peers.py			3	36	e9e81ee45c27	STAY	midsize-why		0				0
 usr/lib/mios/mios_fleet_peers.py			3	24	fee178e66b4d	STAY	ai-header		0				0
-usr/lib/mios/mios_kb_common.py			1	9	09932ee8cfb2	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			1	8	2b046cfbb927	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			1	9	3704f29648c0	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			2	37	4922d4b87bbb	STAY	ai-header		0				0
-usr/lib/mios/mios_kb_common.py			2	18	6a5b03b3d92c	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			4	33	a1cf696c4ca2	MIGRATE	midsize-narrative		0				0
-usr/lib/mios/mios_kb_common.py			1	9	b93d8526f63c	STAY	local-scoped		0				0
-usr/lib/mios/mios_kb_common.py			4	30	c57c77c161d1	MIGRATE	midsize-narrative		0				0
-usr/lib/mios/mios_kb_common.py			1	2	f56ee1e18c22	STAY	inline-scoped		0				0
-usr/lib/mios/mios_kb_common.py			1	2	f56ee1e18c22	STAY	inline-scoped		0				0
 usr/lib/mios/mios_mcp_federation.py			2	23	0e481ef95435	STAY	local-scoped		0				0
 usr/lib/mios/mios_mcp_federation.py			2	23	202a78d5cac5	STAY	local-scoped		0				0
 usr/lib/mios/mios_mcp_federation.py			2	24	22a7fa8e8b2a	STAY	local-scoped		0				0
@@ -39175,7 +39167,6 @@ usr/lib/mios/mios_toml.py			1	6	257a4e420b6c	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			5	55	266136aa390d	STAY	midsize-why		0				0
 usr/lib/mios/mios_toml.py			2	24	28379c0a4760	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			1	13	2a86c52852ab	STAY	local-scoped		0				0
-usr/lib/mios/mios_toml.py			2	21	3206ebcb95c4	STAY	local-scoped		0				0
 usr/lib/mios/mios_toml.py			5	54	37b048bb5e86	MIGRATE	midsize-narrative		0				0
 usr/lib/mios/mios_toml.py			1	11	390c3348ee95	STAY	inline-scoped		0				0
 usr/lib/mios/mios_toml.py			2	21	3b80044c7dde	STAY	local-scoped		0				0
@@ -46781,6 +46772,7 @@ usr/libexec/mios/ps5/mios-ps5			3	33	085b7dd47fa7	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	6	0a959de690c2	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	13	14240272928f	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			3	33	16cb244a75e6	STAY	midsize-why		0				0
+usr/libexec/mios/ps5/mios-ps5			5	55	1753cde0d90c	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	11	1b04b013c107	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			3	32	1ff8e1deae65	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	14	21f0fb859c37	STAY	local-scoped		0				0
@@ -46805,6 +46797,7 @@ usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	4b6c6b82c2e5	STAY	inline-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			3	32	4c537d10150a	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			2	19	4c7a4c408a66	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	10	50d80063c0ca	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	25	5357982b38b8	STAY	local-scoped		0				0
@@ -46823,6 +46816,7 @@ usr/libexec/mios/ps5/mios-ps5			2	19	68c6d8f44071	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	8	6a9bc47fcd23	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	3	6ab37b693c54	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	11	72af3ccf9156	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			1	6	7a5dbc7cda33	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	27	7b6fbb8954a6	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	1	84e314b034f3	DROP	commented-out-code		0				0
 usr/libexec/mios/ps5/mios-ps5			1	1	84e314b034f3	DROP	commented-out-code		0				0
@@ -46833,10 +46827,12 @@ usr/libexec/mios/ps5/mios-ps5			1	15	9c9b655192e9	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	14	a86ff8bb2183	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	4	a94135cc97e2	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	17	a9d0ac8dcfc9	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			2	23	a9d39da0cbd4	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	7	aced941359c3	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	13	af053cc221f6	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	9	af07fee59aa2	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			10	88	b3df199aa003	STAY	ai-header		0				0
+usr/libexec/mios/ps5/mios-ps5			1	7	b48078216ef5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			3	38	b79ca0284c4b	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			2	27	b9e6edcdb66c	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			3	30	bc8f9d96b2d3	STAY	midsize-why		0				0
@@ -46859,7 +46855,9 @@ usr/libexec/mios/ps5/mios-ps5			1	3	ea54906f6bf5	STAY	inline-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	19	ebdce499b54e	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	2	ed33f50d8cef	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	5	ee2a2a49186a	STAY	inline-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			2	25	f2ef7bb1307c	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			2	19	f5bc2cacb4ce	STAY	local-scoped		0				0
+usr/libexec/mios/ps5/mios-ps5			3	38	f7f7eba95b96	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			3	30	fb029d041d0e	STAY	midsize-why		0				0
 usr/libexec/mios/ps5/mios-ps5			1	11	fc1783bc2f49	STAY	local-scoped		0				0
 usr/libexec/mios/ps5/mios-ps5			1	2	fdcb3c4be86f	STAY	inline-scoped		0				0
