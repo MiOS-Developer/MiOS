@@ -43,8 +43,8 @@ contains() {
 REQUIRED_FILES=(
     "usr/share/mios/owui/pipes/mios_agent_pipe.py"
     "usr/lib/mios/agent-pipe/server.py"
-    "tools/check-runtime.py"
-    "tools/check-module-length.py"
+    "tools/ci-suites.py"
+    "automation/cicd/02-distill-agent-weights.py"
     "tests/test-theme-merge.py"
     "usr/bin/mios"
 )

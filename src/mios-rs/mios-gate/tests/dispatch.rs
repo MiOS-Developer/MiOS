@@ -276,6 +276,13 @@ fn the_command_line_reports_as_text_and_refuses_what_it_does_not_know() {
             "no such check \"no-such-check\"",
         ),
         (
+            "an argument nobody knows",
+            &["--invalid-flag-abc"],
+            2,
+            "",
+            "unrecognised argument \"--invalid-flag-abc\"",
+        ),
+        (
             "an unknown format",
             &["build-tool-dispatch", "--format", "yaml", "--root", "ROOT"],
             2,
