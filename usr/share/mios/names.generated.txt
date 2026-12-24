@@ -6041,6 +6041,7 @@ desktop.hyprland.mios-appmenu.enabled  MIOS_DESKTOP_HYPRLAND_MIOS_APPMENU_ENABLE
 desktop.hyprland.mios-appmenu.source_path  MIOS_DESKTOP_HYPRLAND_MIOS_APPMENU_SOURCE_PATH
 desktop.hyprland.mios-appmenu.build_system  MIOS_DESKTOP_HYPRLAND_MIOS_APPMENU_BUILD_SYSTEM
 desktop.hyprland.mios-appmenu.path  MIOS_DESKTOP_HYPRLAND_MIOS_APPMENU_PATH
+desktop.hyprland.native_hdr.enabled  MIOS_DESKTOP_HYPRLAND_NATIVE_HDR_ENABLED
 desktop.hyprland.monitor.output  MIOS_DESKTOP_HYPRLAND_MONITOR_OUTPUT
 desktop.hyprland.monitor.mode  MIOS_DESKTOP_HYPRLAND_MONITOR_MODE
 desktop.hyprland.monitor.position  MIOS_DESKTOP_HYPRLAND_MONITOR_POSITION
