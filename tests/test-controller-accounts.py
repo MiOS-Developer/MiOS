@@ -124,7 +124,8 @@ class UsbGuardAccounts(unittest.TestCase):
         conf = _read(DAEMON_CONF)
         self.assertIn("ImplicitPolicyTarget=block", conf)
         self.assertIn("IPCAllowedUsers=root", conf)
-        self.assertIn("IPCAllowedGroups=wheel", conf)
+        self.assertRegex(conf, r"(?m)^IPCAllowedGroups=$")
+        self.assertNotRegex(conf, r"(?m)^IPCAllowedGroups=.*\bwheel\b")
 
     def test_exact_identity_keeps_xbox_gip_serial_and_hash(self):
         self.assertEqual(self.guard._exact(XBOX_GIP), XBOX_EXACT)
@@ -181,6 +182,96 @@ class UsbGuardAccounts(unittest.TestCase):
         self.assertNotRegex(conf, r"(?m)^IPCAllowedUsers=.*\bgaboo\b")
         keys = _read(ROOT / "etc/usbguard/IPCAccessControl.d/:mios-keys")
         self.assertEqual(keys.strip(), "Devices=list,listen")
+
+    def test_usbguard_114_wheel_group_grant_is_not_the_acl(self):
+        # USBGuard 1.1.4 IPCAllowedGroups=wheel grants Policy modify. The :wheel
+        # ACL is list-only and does not replace that grant. Keep the group list empty.
+        conf = _read(DAEMON_CONF)
+        self.assertNotRegex(conf, r"(?m)^IPCAllowedGroups=wheel$")
+        self.assertIn("Policy=list", self.guard._WHEEL_ACL)
+        self.assertNotIn("modify", self.guard._WHEEL_ACL)
+
+    def test_isolated_daemon_denies_wheel_non_owner_policy_modify(self):
+        if os.geteuid() != 0:
+            self.skipTest("isolated USBGuard IPC daemon needs root")
+        if not pathlib.Path("/usr/sbin/usbguard-daemon").exists():
+            self.skipTest("usbguard-daemon is not installed")
+        owner = "user"
+        non_owner = "kabu"
+        people = "gaboo"
+        for name in (owner, non_owner, people):
+            try:
+                import pwd
+                pwd.getpwnam(name)
+            except KeyError:
+                self.skipTest(f"account {name} is not present")
+        tmp = tempfile.TemporaryDirectory(prefix="mios-usbguard-ipc-")
+        self.addCleanup(tmp.cleanup)
+        base = pathlib.Path(tmp.name)
+        acl = base / "acl"
+        empty_usb = base / "empty-usb-devices"
+        empty_dev = base / "empty-usb-dev"
+        acl.mkdir()
+        empty_usb.mkdir()
+        empty_dev.mkdir()
+        rules = base / "rules.conf"
+        rules.write_text("allow id 1d6b:0002\n", encoding="utf-8")
+        conf = base / "usbguard-daemon.conf"
+        text = _read(DAEMON_CONF)
+        replacements = {
+            "RuleFile=/etc/usbguard/rules.conf": f"RuleFile={rules}",
+            "RuleFolder=/etc/usbguard/rules.d/": f"# RuleFolder={base}/rules.d/",
+            "DeviceManagerBackend=uevent": "DeviceManagerBackend=uevent",
+            "PresentDevicePolicy=apply-policy": "PresentDevicePolicy=keep",
+            "IPCAccessControlFiles=/etc/usbguard/IPCAccessControl.d/": f"IPCAccessControlFiles={acl}/",
+            "AuditFilePath=/var/log/usbguard/usbguard-audit.log": f"AuditFilePath={base}/audit.log",
+        }
+        for old, new in replacements.items():
+            self.assertIn(old, text)
+            text = text.replace(old, new, 1)
+        conf.write_text(text, encoding="utf-8")
+        os.chmod(rules, 0o600)
+        os.chmod(conf, 0o600)
+        vendor = base / "mios.toml"
+        vendor.write_text('[identity]\nusername = "user"\n', encoding="utf-8")
+        env = {
+            "MIOS_USBGUARD_IPC_DIR": str(acl),
+            "MIOS_VENDOR_TOML": str(vendor),
+            "MIOS_HOST_TOML": str(base / "missing-host.toml"),
+            "MIOS_USER_TOML": str(base / "missing-user.toml"),
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertEqual(self.guard.install_owner_ipc(), 0)
+        pidfile = base / "usbguard.pid"
+        log = base / "daemon.log"
+        script = f"""
+set -euo pipefail
+ip link set lo up || true
+mount --bind {empty_usb} /sys/bus/usb/devices
+if [ -d /dev/bus/usb ]; then mount --bind {empty_dev} /dev/bus/usb; fi
+/usr/sbin/usbguard-daemon -k -P -p {pidfile} -c {conf} > {log} 2>&1 &
+for i in $(seq 1 25); do
+  usbguard list-rules >/dev/null 2>&1 && break
+  sleep 0.2
+done
+owner_out=$(sudo -u {owner} usbguard append-rule 'this is not a valid usbguard rule' 2>&1 || true)
+non_out=$(sudo -u {non_owner} usbguard append-rule 'this is not a valid usbguard rule' 2>&1 || true)
+non_list=$(sudo -u {non_owner} usbguard list-rules 2>&1 || true)
+people_out=$(sudo -u {people} usbguard list-rules 2>&1 || true)
+printf 'OWNER:%s\\nNONOWNER:%s\\nNONLIST:%s\\nPEOPLE:%s\\n' "$owner_out" "$non_out" "$non_list" "$people_out"
+if [ -f {pidfile} ]; then kill "$(cat {pidfile})" 2>/dev/null || true; fi
+"""
+        proc = subprocess.run(
+            ["unshare", "--net", "--mount", "--pid", "--fork", "--mount-proc", "bash", "-c", script],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr + log.read_text(encoding="utf-8", errors="replace"))
+        out = proc.stdout
+        self.assertIn("RuleParserError", out.split("OWNER:", 1)[1].split("NONOWNER:", 1)[0])
+        self.assertIn("Permission denied", out.split("NONOWNER:", 1)[1].split("NONLIST:", 1)[0])
+        self.assertIn("allow id 1d6b:0002", out.split("NONLIST:", 1)[1].split("PEOPLE:", 1)[0])
+        self.assertIn("Operation not permitted", out.split("PEOPLE:", 1)[1])
 
 
 class XboxDriverFallback(unittest.TestCase):

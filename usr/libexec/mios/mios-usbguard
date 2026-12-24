@@ -379,8 +379,9 @@ def _owner_username() -> str:
 def install_owner_ipc() -> int:
     """Write USBGuard IPC ACL files so only the owner account may modify policy.
 
-    Root keeps full access. wheel may list and listen. People accounts stay off the IPC
-    socket (IPCAllowedUsers=root, IPCAllowedGroups=wheel). Does not change device rules.
+    Root keeps full access. wheel may list and listen through the :wheel ACL file.
+    People accounts stay off the IPC socket. IPCAllowedGroups stays empty so USBGuard
+    1.1.4 cannot grant wheel full policy modify. Does not change device rules.
     """
     ipc_dir = os.environ.get("MIOS_USBGUARD_IPC_DIR", IPC_DIR)
     owner = _owner_username()
