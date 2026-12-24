@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { DesktopFacts, Facts, SpecNode, View } from "../../usr/lib/mios/ts/portal/facts.ts";
-import { appLinks, DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, joinPath, nanokvmCaptureMode, nanokvmStreamPath, nanokvmVideoMode, openTarget, parseRoute, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
+import { appLinks, DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, joinPath, nanokvmCaptureMode, nanokvmStreamPath, nanokvmVideoMode, openTarget, parseRoute, peerDesktopHref, parseUrlTemplate, portalJoinHref, portalRoot, routeHref, serveHref, sshHref, startPlace, webTerminal } from "../../usr/lib/mios/ts/portal/links.ts";
 import { desktopOptions, filterDelivery, ideTiles, rdpFilename } from "../../usr/lib/mios/ts/portal/desktops.ts";
 import { appGroups, buildView, hostRows, laneRows, offReason, stubView } from "../../usr/lib/mios/ts/portal/view.ts";
 import { drawer, esc, MACHINE_PAGES, renderAccounts, renderApps, renderBlockedFrame, renderChart, renderChatOff, renderDesktopLaunch, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderJoin, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "../../usr/lib/mios/ts/portal/render.ts";
@@ -424,6 +424,12 @@ test("a frame opens only https names of one tailnet, and carries no session", ()
   assert.equal(frame("https://eviltail1234.ts.net/"), "");
   assert.equal(frame("https://b550.tail1234.ts.net/", { protocol: "http:", hostname: "localhost" }), "");
   assert.equal(frameHref("https://b550.tail1234.ts.net/", "storage", here, ""), "");
+  // The same rule for a machine's desktop on top of this page: its own page only, never a link this tailnet does not own.
+  const desk = (link: string, at = here) => peerDesktopHref(link, at, "tail1234.ts.net");
+  assert.equal(desk("https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops"), "https://mios-b550.tail1234.ts.net/portal/desktop?own=1");
+  for (const bad of ["https://evil.example/#/@mios-b550/desktops", "http://mios-b550.tail1234.ts.net/#/@mios-b550/desktops",
+    "https://mios-b550.tail1234.ts.net/x#/@mios-b550/desktops", "/portal/desktop?c=a", "javascript:alert(1)"]) assert.equal(desk(bad), "", bad);
+  assert.equal(desk("https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops", { protocol: "http:", hostname: "localhost" }), "");
 });
 
 test("page addresses: a tab, a machine and a service; the last place comes back, search and chat after signing in", () => {
@@ -705,7 +711,7 @@ test("Remote desktops page has exactly one direct primary, alternatives collapse
   assert.equal((html.match(/generated-test/g) || []).length, 1);
   t.browser = "https://mios-b550.tail1234.ts.net/#/@mios-b550/desktops";
   const peer = renderDesktopLaunch(desktopOptions(f).options, "ok", "", []);
-  assert.match(peer.split("<details data-desktop-other>")[0], /href="https:\/\/mios-b550\.tail1234\.ts\.net\/#\/@mios-b550\/desktops" target="_top" rel="noopener" data-act="launch">Open on host Portal/);
+  assert.match(peer.split("<details data-desktop-other>")[0], /href="https:\/\/mios-b550\.tail1234\.ts\.net\/#\/@mios-b550\/desktops" target="_top" rel="noopener" data-act="desktop-over">Open desktop<\/a>/);
   const duplicate = [...options, options.find(o => o.id === "mios:guacamole-browser")!];
   const ambiguous = renderDesktopLaunch(duplicate, "ok", "", []);
   assert.match(ambiguous, /ambiguous connection inventory/);

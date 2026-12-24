@@ -587,11 +587,11 @@ export function renderDesktopLaunch(options: DesktopOption[], state: string, det
       seen.add(key);
       return true;
     }) })).filter((o) => o.actions.length > 0);
-  // A direct user gesture leaves a nested dashboard/WebView frame. The destination's own
-  // Portal still performs its same-origin and owner checks; never inject a connection ID here.
+  // Another machine's desktop opens on top of this page (app.ts openPeerDesktop); its link stays the way out. The
+  // destination's Portal still performs its owner check; never inject a connection ID here.
   const local = !!chosen && chosen.href.startsWith("/");
   const launch = chosen ? '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(chosen.href) +
-      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="launch">Open on host Portal') + "</a></div>" :
+      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="desktop-over">Open desktop') + "</a></div>" :
       '<p class="mh-empty">Fullscreen browser desktop unavailable' + (primary.length > 1 ? ': ambiguous connection inventory' : '') + '.</p>';
   const extra = renderDesktopOptions(other, state, detail) + renderIdeTiles(ide);
   return launch + (other.length || ide.length ? '<details data-desktop-other><summary>Other connection options</summary>' + extra + "</details>" : "");

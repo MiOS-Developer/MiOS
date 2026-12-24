@@ -265,9 +265,9 @@ _PAGE_CSS = (
     # The toolbar: glass capsules that wrap inside the safe area; on a phone or a short screen the rarer buttons fold
     # into the More menu (body[data-wide] is set from [portal.home].phone_max_px and [theme.portal_style].short_at_px).
     "#bar{position:fixed;z-index:5;display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--mh-sp-3);"
-    "max-width:calc(var(--mios-visible-width,100vw) - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 * var(--mh-sp-3));"
-    "top:calc(var(--mios-view-y,0px) + env(safe-area-inset-top) + var(--mh-sp-3));"
-    "left:calc(var(--mios-view-x,0px) + env(safe-area-inset-left) + var(--mh-sp-3))}"
+    "max-width:calc(var(--mios-visible-width,100vw) - var(--mios-safe-left,env(safe-area-inset-left)) - var(--mios-safe-right,env(safe-area-inset-right)) - 2 * var(--mh-sp-3));"
+    "top:calc(var(--mios-view-y,0px) + var(--mios-safe-top,env(safe-area-inset-top)) + var(--mh-sp-3));"
+    "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3))}"
     "body[data-wide] #bar[data-place=top-center]{left:calc(var(--mios-view-x,0px) + var(--mios-visible-width,100vw) / 2);transform:translateX(-50%)}"
     "#bar.hide>:not(#handle){display:none}#bar.hide #handle{opacity:var(--mh-fold-opacity)}"
     "@media (prefers-reduced-motion: no-preference){#bar #handle{transition:opacity var(--mh-motion)}}"
@@ -281,9 +281,9 @@ _PAGE_CSS = (
     ".menu{position:absolute;z-index:6;top:calc(100% + var(--mh-sp-3));left:0;display:flex;flex-direction:column;gap:var(--mh-sp-2);"
     "min-width:var(--mh-menu-width);max-height:min(var(--mh-popover-max),var(--mios-menu-space,var(--mh-popover-max)));overflow:auto;box-sizing:border-box;padding:var(--mh-sp-3);border-radius:var(--mh-rad);"
     "background:var(--mh-raised);box-shadow:var(--mh-g-edge),var(--mh-elevation);-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter)}"
-    "body:not([data-wide]) #bar .menu[data-menu-overlay]{position:fixed;top:calc(var(--mios-view-y,0px) + env(safe-area-inset-top) + var(--mh-sp-3));"
-    "left:calc(var(--mios-view-x,0px) + env(safe-area-inset-left) + var(--mh-sp-3));"
-    "max-width:calc(var(--mios-visible-width,100vw) - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 * var(--mh-sp-3))}"
+    "body:not([data-wide]) #bar .menu[data-menu-overlay]{position:fixed;top:calc(var(--mios-view-y,0px) + var(--mios-safe-top,env(safe-area-inset-top)) + var(--mh-sp-3));"
+    "left:calc(var(--mios-view-x,0px) + var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3));"
+    "max-width:calc(var(--mios-visible-width,100vw) - var(--mios-safe-left,env(safe-area-inset-left)) - var(--mios-safe-right,env(safe-area-inset-right)) - 2 * var(--mh-sp-3))}"
     ".menu[hidden]{display:none}#bar .menu button{justify-content:flex-start;background:var(--mh-hover);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}"
     "#more{display:none}#more.open{display:flex}body[data-wide] #more{display:contents}body[data-wide] #morebtn{display:none}"
     # Unfolded into the bar on a wide screen, the More buttons are bar buttons again (the same glass capsule).
@@ -382,8 +382,10 @@ document.addEventListener("click",function(){try{if(window.parent!==window)windo
 # The full page's controls: toolbar, the two keyboards, touch mode, files, Guacamole's menu, full screen, microphone light.
 _CONTROLS_JS = """
 var bar=$("bar"),full=$("full");
-var installed=standaloneMode(window),phone=window.MiosOsk&&window.MiosOsk.mobile?window.MiosOsk.mobile(window):
+var phone=window.MiosOsk&&window.MiosOsk.mobile?window.MiosOsk.mobile(window):
   window.matchMedia("(pointer:coarse)").matches&&Math.min(window.innerWidth,window.innerHeight)<=cfg.phoneMax,
+    // Shown on top of another machine's Portal (?own=1): that page is the whole screen, so a phone starts as an installed app does.
+    covering=cfg.own&&window.parent!==window,installed=standaloneMode(window)||covering&&phone,
     immersive=immersiveDefault(installed,phone);
 // Wide: a screen wider than a phone and taller than a short one shows every button; otherwise the rarer ones fold into More.
 function wide(){var on=window.innerWidth>cfg.phoneMax&&window.innerHeight>cfg.shortAt;
@@ -532,6 +534,19 @@ if(installed||canFull){
 }
 setImmersive(immersive);
 showMode();
+// The Portal underneath closes its layer on Back, and tells the phone's safe area, which a frame cannot read itself.
+function tellPortal(what){window.parent.postMessage({mios:what},"*");}
+if(covering){
+  $("back").addEventListener("click",function(e){e.preventDefault();tellPortal("desktop-close");});
+  window.addEventListener("message",function(e){var d=e.data;
+    if(e.source!==window.parent||cfg.parents.indexOf(e.origin)<0||!d||d.mios!=="insets")return;
+    var css=document.documentElement.style,most=Math.max(window.innerWidth,window.innerHeight);
+    function px(n){n=Number(n);return (n>=0&&n<=most?n:0)+"px";}
+    css.setProperty("--mios-safe-top",px(d.top));css.setProperty("--mios-safe-right",px(d.right));
+    css.setProperty("--mios-safe-bottom",px(d.bottom));css.setProperty("--mios-safe-left",px(d.left));
+    fitMenus();});
+  tellPortal("desktop-ready");
+}
 """
 
 # The glass on-screen keyboard's CSS, injected once by MiosOsk.mount. Only shared Portal variables (glass_head or
@@ -539,7 +554,7 @@ showMode();
 _OSK_CSS = (
     ".mios-osk{position:fixed;z-index:4;left:0;right:0;bottom:0;box-sizing:border-box;display:flex;flex-direction:column;gap:var(--mh-sp-2);"
     "min-height:min-content;max-height:100vh;max-height:100dvh;"
-    "padding:var(--mh-sp-1) calc(env(safe-area-inset-right) + var(--mh-sp-3)) calc(env(safe-area-inset-bottom) + var(--mh-sp-3)) calc(env(safe-area-inset-left) + var(--mh-sp-3));"
+    "padding:var(--mh-sp-1) calc(var(--mios-safe-right,env(safe-area-inset-right)) + var(--mh-sp-3)) calc(var(--mios-safe-bottom,env(safe-area-inset-bottom)) + var(--mh-sp-3)) calc(var(--mios-safe-left,env(safe-area-inset-left)) + var(--mh-sp-3));"
     "border-radius:var(--mh-rad) var(--mh-rad) 0 0;background:var(--mh-raised);color:var(--c-text);box-shadow:var(--mh-g-edge),var(--mh-elevation);"
     "-webkit-backdrop-filter:var(--mh-g-filter);backdrop-filter:var(--mh-g-filter);font:var(--mh-fs-lg)/var(--mh-line-height-tight) var(--mh-font-sans);"
     "touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}"
@@ -547,7 +562,7 @@ _OSK_CSS = (
     # A short embedded console can be smaller than the keyboard's normal row minimums.
     ".mios-osk[data-compact],.mios-osk[data-compact] :is(.mios-osk-rows,.mios-osk-row){min-height:0}"
     ".mios-osk[data-float=true]{left:50%;right:auto;transform:translateX(-50%);max-width:calc(100vw - 2 * var(--mh-sp-8));"
-    "bottom:calc(env(safe-area-inset-bottom) + var(--mh-sp-8));border-radius:var(--mh-rad);padding:var(--mh-sp-1) var(--mh-sp-4) var(--mh-sp-4)}"
+    "bottom:calc(var(--mios-safe-bottom,env(safe-area-inset-bottom)) + var(--mh-sp-8));border-radius:var(--mh-rad);padding:var(--mh-sp-1) var(--mh-sp-4) var(--mh-sp-4)}"
     ".mios-osk-head{display:flex;align-items:center;gap:var(--mh-sp-3);min-height:var(--mh-compact)}"
     ".mios-osk-grip{flex:1;align-self:stretch;display:flex;align-items:center;justify-content:center;cursor:ns-resize;touch-action:none}"
     ".mios-osk-grip::before{content:\"\";width:var(--mh-sp-12);height:var(--mh-sp-2);border-radius:var(--mh-pill);background:var(--mh-line)}"
@@ -726,13 +741,15 @@ def osk_js(cfg: Json) -> str:
 
 
 def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool = False, glass: str = "",
-                 embed: bool = False, open_href: str = "", theme: str = "dark") -> str:
+                 embed: bool = False, open_href: str = "", theme: str = "dark",
+                 parents: Optional[list[str]] = None) -> str:
     """The full-screen page: edge to edge (viewport-fit=cover, black-translucent status bar), the stream in a frame
     fitted to the screen, a status line until the first picture, a toolbar inside the safe area and the glass keyboard
     (/portal/osk.js). glass: the shared Portal head (portal_glass.glass_head: [colors] roles, [theme.portal_style]
     tokens, the desktop's glass), which every surface is drawn with. embed: the view-only tile (no toolbar, no keyboard,
     no input; a click asks the framing page to open open_href). theme: the page's data-theme (portal_glass.theme_attr:
-    [theme].mode), so its glass is the light or dark Portal glass."""
+    [theme].mode), so its glass is the light or dark Portal glass. parents: for ?own=1, the Portals that may show the page on
+    top of theirs (None: no other page may)."""
     bg = palette.get("bg") if _COLOR.fullmatch(str(palette.get("bg") or "")) else ""
     fg = palette.get("fg") if _COLOR.fullmatch(str(palette.get("fg") or "")) else ""
     vars_ = "".join(f"--{k}:{v};" for k, v in (("bg", bg), ("fg", fg)) if v)
@@ -750,6 +767,8 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
             "shortAt": cfg.get("short_at", 0),
             "signedIn": bool(signed_in),
             "embed": bool(embed),
+            "own": parents is not None,
+            "parents": parents or [],
             # No generator publishes current provider/private-output runtime proof yet.
             # Never infer adaptive capability from catalog hints or requested dimensions.
             "adaptiveDisplay": False,
@@ -764,7 +783,7 @@ def desktop_html(src: str, cfg: Json, palette: Json, title: str, signed_in: bool
         controls = (
             f'<nav id="bar" data-place="{place}" aria-label="Desktop toolbar">'
             '<button type="button" id="handle" aria-label="Show the toolbar" aria-expanded="true">&#8943;</button>'
-            '<a href="/#/desktops" aria-label="Back to Remote desktops">&#8249; Back</a>'
+            '<a id="back" href="/#/desktops" aria-label="Back to Remote desktops">&#8249; Back</a>'
             '<div class="grp"><button type="button" id="keys" aria-label="Keyboard" aria-haspopup="menu" aria-expanded="false" aria-pressed="false">Keyboard</button>'
             '<div id="kmenu" class="menu" role="menu" hidden>'
             '<button type="button" role="menuitem" id="oskbtn">Glass keyboard</button>'
@@ -962,10 +981,11 @@ async def portal_osk_js(request: Request) -> Response:
 
 
 @app_router.get("/portal/desktop")
-async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Response:
+async def portal_desktop(request: Request, c: str = "", embed: str = "", own: str = "") -> Response:
     """One browser stream over the whole screen, for the owner's own Portal sign-in only: the Portal then signs in to
     Guacamole with the owner's login, so no other account (administrator, other person, tailnet identity or caller key)
-    may inherit it; they get a refusal, never the token. ?embed=1 from a frame of this origin: the view-only tile."""
+    may inherit it; they get a refusal, never the token. ?embed=1 from a frame of this origin: the view-only tile. ?own=1: this machine's own MiOS desktop, which the mesh's other
+    Portals open on top of their page; the caller names no connection, and the same owner rule holds."""
     import mios_toml
     from mios_pipe.routing import portal as _portal, portal_glass, portal_home
 
@@ -973,9 +993,20 @@ async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Resp
         return RedirectResponse("/login", status_code=303)
     # Another site may link here, but not open a connection by itself: one may disconnect the person at the machine,
     # which the Remote desktops page asks about first. Typed, bookmarked or from the Home Screen is "none".
-    if request.headers.get("sec-fetch-site", "none") not in ("none", "same-origin"):
+    # This machine's own private desktop disconnects nobody, so another machine of the tailnet may open that one.
+    mine = own == "1" and not c
+    allowed = ("none", "same-origin", "same-site") if mine else ("none", "same-origin")
+    if request.headers.get("sec-fetch-site", "none") not in allowed:
         return RedirectResponse("/#/desktops", status_code=303)
     merged = portal_home._merged()
+    parents: Optional[list[str]] = None
+    if mine:
+        from mios_pipe.routing.portal_guacamole import guacamole_bindings, guacamole_own_binding
+        names, parents = await portal_home.desktop_place(merged)
+        binding = guacamole_own_binding(guacamole_bindings(merged), names)
+        if binding is None:
+            return _message(merged, NO_STREAM, "No browser stream", "Not here", "off", 404)
+        c = base64.b64encode(f"{binding[0]}\0c\0{binding[1]}".encode()).decode()
     if not c:
         # No connection named: the gateway's own page, a full-screen button per desktop of this machine (owner only,
         # like the stream), and Guacamole's own page through the Portal for other browsers.
@@ -1014,10 +1045,12 @@ async def portal_desktop(request: Request, c: str = "", embed: str = "") -> Resp
             embed=embedded(request, embed),
             open_href="/portal/desktop?c=" + quote(c, safe=""),
             theme=_theme(merged),
+            parents=parents,
         ),
         headers={
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "frame-ancestors 'self'",
+            # Only the mesh's own Portals, by name, and only around the machine's own desktop.
+            "Content-Security-Policy": " ".join(["frame-ancestors 'self'", *(parents or [])]),
             "Referrer-Policy": "no-referrer",
         },
     )

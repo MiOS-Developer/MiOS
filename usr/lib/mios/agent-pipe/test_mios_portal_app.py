@@ -218,7 +218,8 @@ class TestOwnerOnly(unittest.TestCase):
     """The page signs in to Guacamole with the OWNER's login, so only the owner's own Portal session may get it: every
     other signed-in account fails closed, and Guacamole is never even asked for a token for them."""
 
-    def _run(self, session, raises=False, cid=CID, bindings=frozenset(), headers=None, embed=""):
+    def _run(self, session, raises=False, cid=CID, bindings=frozenset(), headers=None, embed="",
+             own="", place=(frozenset(), ())):
         import asyncio
         from unittest import mock
         import types
@@ -240,6 +241,10 @@ class TestOwnerOnly(unittest.TestCase):
         fake_portal.PORTAL_USER, fake_portal.PORTAL_PASSWORD = "machine", "not-a-real-password"
         fake_home = types.ModuleType("mios_pipe.routing.portal_home")
         fake_home._merged = lambda: MERGED
+
+        async def desktop_place(_merged):
+            return set(place[0]), list(place[1])
+        fake_home.desktop_place = desktop_place
         import mios_pipe
         import mios_pipe.routing as routing
         with mock.patch.dict(sys.modules, {"mios_pipe.auth": fake_auth, "mios_pipe.routing.portal": fake_portal,
@@ -249,7 +254,7 @@ class TestOwnerOnly(unittest.TestCase):
                 mock.patch.object(routing, "portal_home", fake_home, create=True), \
                 mock.patch.object(portal_app, "guacamole_token", token), \
                 mock.patch.object(portal_guacamole, "guacamole_bindings", lambda merged: set(bindings)):
-            response = asyncio.run(portal_app.portal_desktop(_Req(headers), cid, embed))
+            response = asyncio.run(portal_app.portal_desktop(_Req(headers), cid, embed, own))
         return response, calls
 
     def test_owner_gets_the_stream_signed_in(self):
@@ -269,6 +274,49 @@ class TestOwnerOnly(unittest.TestCase):
             full, _ = self._run(owner, headers=headers, embed="1")
             self.assertNotIn("<body data-embed>", full.body.decode(), headers)
             self.assertIn('id="bar"', full.body.decode(), headers)
+
+    def test_own_desktop_opens_over_the_mesh_portals_only(self):
+        owner = {"uid": 1000, "is_admin": True, "username": "owner"}
+        peers = ["https://mios-ps5.tail1.ts.net", "https://portal.tail1.ts.net"]
+        has = {("mios@mios-b550", "mios"), ("mios@mios-ps5", "mios"), ("gnome@mios-b550", "mios")}
+        framed = {"sec-fetch-dest": "iframe", "sec-fetch-site": "same-site"}
+        page, calls = self._run(owner, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550"}, peers))
+        body = page.body.decode()
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(page.headers["content-security-policy"], "frame-ancestors 'self' " + " ".join(peers))
+        self.assertIn(CID.rstrip("="), body)
+        cfg = json.loads(re.search(r'id="cfg">(.*?)</script>', body)[1])
+        self.assertEqual((cfg["own"], cfg["parents"]), (True, peers))
+        # No known mesh: only this Portal may show it. Another site, or a named connection from a peer, gets no page.
+        alone, _ = self._run(owner, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550"}, ()))
+        self.assertEqual(alone.headers["content-security-policy"], "frame-ancestors 'self'")
+        for cid, own, site in (("", "1", "cross-site"), (CID, "", "same-site"), (CID, "1", "same-site"), ("", "", "same-site")):
+            r, calls = self._run(owner, cid=cid, own=own, bindings=has, headers={**framed, "sec-fetch-site": site},
+                                 place=({"mios-b550"}, peers))
+            self.assertEqual((r.status_code, calls), (303, []), (cid, own, site))
+        plain, _ = self._run(owner, bindings=has)
+        self.assertEqual(plain.headers["content-security-policy"], "frame-ancestors 'self'")
+        # Nobody but the owner, and no guess between two desktops.
+        for who, code in (({"uid": 2000}, 403), (None, 503)):
+            r, calls = self._run(who, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550"}, peers))
+            self.assertEqual((r.status_code, calls), (code, []))
+        r, calls = self._run(owner, cid="", own="1", bindings=has, headers=framed, place=({"mios-b550", "mios-ps5"}, peers))
+        self.assertEqual((r.status_code, calls), (404, []))
+
+    def test_portal_origins_are_the_named_mesh_portals(self):
+        from mios_pipe.routing import portal_home
+        ssot = {"host_tags": ["tag:mios-blade"], "services": {"items": {
+            "portal": {"enabled": True, "routes": ["portal"]}, "forge": {"enabled": True, "routes": ["forge_http"]}}}}
+        net = {"suffix": "tail1.ts.net", "self": {"dns_name": "mios-b550.tail1.ts.net.", "tags": ["tag:mios-blade"]},
+               "peers": [{"dns_name": "mios-ps5.tail1.ts.net", "tags": ["tag:mios-blade"]},
+                         {"dns_name": "iphone.tail1.ts.net", "tags": []}, {"dns_name": "guest.tail1.ts.net", "tags": ["tag:guest"]},
+                         {"dns_name": "x.other.ts.net", "tags": ["tag:mios-blade"]},
+                         {"dns_name": "a;b.tail1.ts.net", "tags": ["tag:mios-blade"]}]}
+        self.assertEqual(portal_home.portal_origins(ssot, net),
+                         ["https://mios-b550.tail1.ts.net", "https://mios-ps5.tail1.ts.net", "https://portal.tail1.ts.net"])
+        for suffix in ("", "ts.net", "tail1.example.com", "*.ts.net"):
+            self.assertEqual(portal_home.portal_origins(ssot, {**net, "suffix": suffix}), [], suffix)
 
     def test_other_accounts_never_inherit_the_owners_login(self):
         for who in ({"uid": 2000, "is_admin": False, "username": "gaboo"},

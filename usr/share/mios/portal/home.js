@@ -405,6 +405,11 @@ function frameHref(portal        , page        , here                           
   return portal + routeHref("", page);
 }
 
+function peerDesktopHref(link        , here                                        , suffix        )         {
+  const m = /^(https:\/\/[A-Za-z0-9.-]+\/)#\/@[A-Za-z0-9-]+\/desktops$/.exec(link);
+  return m && frameHref(m[1], "desktops", here, suffix) ? m[1] + "portal/desktop?own=1" : "";
+}
+
 function portalJoinHref(ssot      , suffix        , here                                    , live                        )         {
   const tail = bareDns(suffix).toLowerCase();
   const svc = ssot.services;
@@ -1425,6 +1430,14 @@ background:color-mix(in srgb,var(--c-page) var(--mh-solid-mix),transparent);line
 .mh-toast{position:fixed;left:50%;bottom:calc(var(--mh-sp-9) + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:90;opacity:0;pointer-events:none;
 background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-pill);padding:var(--mh-sp-5) var(--mh-sp-9);font-size:var(--mh-fs-md);box-shadow:var(--mh-g-edge,0 0 transparent),var(--mh-elevation)}
 .mh-toast.open{opacity:1}
+/* Another machine's desktop over the whole page: below its bar until that machine answers, then edge to edge. The
+   padding is the safe area, which app.ts also tells the frame. */
+.mh-over{position:fixed;inset:0;z-index:98;display:flex;flex-direction:column;overflow:hidden;color:var(--c-text);background:var(--c-page);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.mh-over iframe{flex:1;min-height:0;width:100%;border:0;display:block;background:var(--c-page)}
+.mh-over[data-ready] iframe{position:absolute;inset:0;height:100%}
+.mh-over-bar{display:flex;align-items:center;gap:var(--mh-sp-4);margin:var(--mh-sp-3);padding:var(--mh-sp-4) var(--mh-sp-6);background:var(--mh-raised);border:1px solid var(--mh-line);border-radius:var(--mh-rad-in)}
+.mh-over-bar p{flex:1;min-width:0;margin:0}
+.mh-over[data-ready] .mh-over-bar{display:none}
 .mh-main:has([data-framed]:not([hidden])) .mh-foot{display:none}
 .mh-foot{color:var(--mh-dim);font-size:var(--mh-fs-sm);margin-top:var(--mh-sp-10)}
 .mh-file{flex:1;padding-left:var(--mh-sp-5)}
@@ -2125,7 +2138,7 @@ function renderDesktopLaunch(options                 , state        , detail    
     }) })).filter((o) => o.actions.length > 0);
   const local = !!chosen && chosen.href.startsWith("/");
   const launch = chosen ? '<div class="mh-actions"><a class="mh-btn primary" href="' + esc(chosen.href) +
-      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="launch">Open on host Portal') + "</a></div>" :
+      (local ? '" data-act="desktop-launch">Open desktop' : '" target="_top" rel="noopener" data-act="desktop-over">Open desktop') + "</a></div>" :
       '<p class="mh-empty">Fullscreen browser desktop unavailable' + (primary.length > 1 ? ': ambiguous connection inventory' : '') + '.</p>';
   const extra = renderDesktopOptions(other, state, detail) + renderIdeTiles(ide);
   return launch + (other.length || ide.length ? '<details data-desktop-other><summary>Other connection options</summary>' + extra + "</details>" : "");
@@ -4360,6 +4373,78 @@ function desktopNavigation(win        , href        )          {
   } catch (_e) { return false; }
 }
 
+const DESK_WAIT_MS = 15000;
+const DESK_RETRIES = 2;
+let closeDesk                                   = null;
+
+function openPeerDesktop(src        , link        )       {
+  if (closeDesk) return;
+  const origin = new URL(src).origin;
+  const name = new URL(src).hostname.split(".")[0];
+  const opener = document.activeElement                      ;
+  const shell = q(".mh-shell");
+  const layer = document.createElement("div");
+  layer.className = "mh-over";
+  layer.setAttribute("role", "dialog");
+  layer.setAttribute("aria-label", name + " desktop");
+  layer.innerHTML = '<div class="mh-over-bar"><p role="status">Opening ' + esc(name) + '…</p><button type="button" class="mh-btn">Close</button></div>' +
+    '<iframe title="' + esc(name) + ' desktop" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe>';
+  const frame = layer.querySelector("iframe")                     ;
+  const close = layer.querySelector("button")                     ;
+  let asked = 0;
+  const wait = window.setTimeout(() => {
+    const p = layer.querySelector("p");
+    if (p) p.innerHTML = "If " + esc(name) + ' shows no sign-in or desktop here, <a href="' + esc(link) + '" target="_top" rel="noopener">open its own Portal</a>.';
+  }, DESK_WAIT_MS);
+  const fit = ()       => {
+    const vv = window.visualViewport;
+    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < window.innerHeight) {
+      layer.style.top = vv.offsetTop + "px";
+      layer.style.height = vv.height + "px";
+      layer.style.bottom = "auto";
+    } else layer.removeAttribute("style");
+    if (!layer.hasAttribute("data-ready")) return;
+    const pad = getComputedStyle(layer);
+    frame.contentWindow?.postMessage({ mios: "insets", top: parseFloat(pad.paddingTop), right: parseFloat(pad.paddingRight),
+      bottom: layer.style.height ? 0 : parseFloat(pad.paddingBottom), left: parseFloat(pad.paddingLeft) }, origin);
+  };
+  const heard = (e              )       => {
+    if (e.source !== frame.contentWindow || e.origin !== origin) return;
+    const what = (e.data                            )?.mios;
+    if (what === "desktop-ready") { window.clearTimeout(wait); layer.setAttribute("data-ready", ""); fit(); frame.focus(); }
+    else if (what === "desktop-close") closeDesk?.(true);
+    else if (what === "ready" && asked < DESK_RETRIES) { asked += 1; frame.src = src; }
+  };
+  const gone = ()       => closeDesk?.(false);
+  const key = (e               )       => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeDesk?.(true); } };
+  closeDesk = (back) => {
+    closeDesk = null;
+    window.clearTimeout(wait);
+    window.removeEventListener("message", heard);
+    window.removeEventListener("popstate", gone);
+    window.removeEventListener("resize", fit);
+    window.visualViewport?.removeEventListener("resize", fit);
+    window.visualViewport?.removeEventListener("scroll", fit);
+    layer.remove();
+    if (shell) shell.inert = false;
+    if (back && (window.history.state                                 )?.miosDesk) window.history.back();
+    opener?.focus();
+  };
+  close.addEventListener("click", () => closeDesk?.(true));
+  layer.addEventListener("keydown", key);
+  window.addEventListener("message", heard);
+  window.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("scroll", fit);
+  window.history.pushState({ miosDesk: true }, "");
+  window.addEventListener("popstate", gone);
+  if (shell) shell.inert = true;
+  frame.src = src;
+  document.body.append(layer);
+  fit();
+  close.focus();
+}
+
 function confirmed(el         )          {
   const warning = el.getAttribute("data-confirm");
   return !warning || window.confirm(warning + "\n\nContinue?");
@@ -4418,8 +4503,14 @@ function wire(s           )       {
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
     if (name === "desktop-launch" && act) {
-      e.preventDefault();
-      if (!desktopNavigation(window, act.getAttribute("href") || "")) toast("Open this Portal directly to start the desktop.");
+      if (desktopNavigation(window, act.getAttribute("href") || "")) e.preventDefault();
+      else act.setAttribute("target", "_top");   // framed by another machine's page: leave its frame, which may not show a desktop
+      return;
+    }
+    if (name === "desktop-over" && act) {
+      const link = act.getAttribute("href") || "";
+      const src = embedded ? "" : peerDesktopHref(link, window.location, s.view.suffix);
+      if (src && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); openPeerDesktop(src, link); }
       return;
     }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }

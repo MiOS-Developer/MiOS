@@ -5,7 +5,7 @@
 import type { DesktopFacts, Facts, HostRow, HostStats, SpecNode, View } from "./facts.ts";
 import { DESKTOPS_OBJECT, FACTS_OBJECT } from "./facts.ts";
 import { desktopOptions, filterDelivery, ideTiles, PORTAL_DESKTOP } from "./desktops.ts";
-import { DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, openTarget, parseRoute, routeHref, startPlace } from "./links.ts";
+import { DEVICE_FRAME_ALLOW, deviceFrameHref, frameHref, openTarget, parseRoute, peerDesktopHref, routeHref, startPlace } from "./links.ts";
 import type { Place } from "./links.ts";
 import { homeCss, withVendorStyle } from "./styles.ts";
 import { dockContext, dot, drawer, esc, findHost, hitsOf, MACHINE_PAGES, onSelf, renderAccounts, renderApps, renderBlockedFrame, renderChatOff, renderDesktopLaunch, renderDesktopOptions, renderDesktops, renderFiles, renderHead, renderHomeMore, renderHomeNote, renderHostList, renderHostTitle, renderIdeTiles, renderLog, renderLogPicker, renderMachines, renderModels, renderNav, renderNavSearch, renderNetwork, renderOverview, renderPeer, renderResults, renderServices, renderShell, renderState, renderStorage, renderTerminals, renderTracing, renderUpdates, sampleOf, tilesOf } from "./render.ts";
@@ -865,6 +865,87 @@ export function desktopNavigation(win: Window, href: string): boolean {
   } catch (_e) { return false; }
 }
 
+/** How long another machine's desktop may take before the bar offers its own Portal, and how often it is asked again. */
+const DESK_WAIT_MS = 15000;
+const DESK_RETRIES = 2;
+let closeDesk: ((back: boolean) => void) | null = null;
+
+/**
+ * Another machine's desktop over this whole page, in its own frame: this page's address, window and installed app stay.
+ * That machine signs the person in and decides who may show it. Until its page answers, a bar on top closes the layer
+ * again (a sign-in shows below it) and, after a while, offers the machine's own Portal.
+ */
+function openPeerDesktop(src: string, link: string): void {
+  if (closeDesk) return;
+  const origin = new URL(src).origin;
+  const name = new URL(src).hostname.split(".")[0];
+  const opener = document.activeElement as HTMLElement | null;
+  const shell = q(".mh-shell");
+  const layer = document.createElement("div");
+  layer.className = "mh-over";
+  layer.setAttribute("role", "dialog");
+  layer.setAttribute("aria-label", name + " desktop");
+  layer.innerHTML = '<div class="mh-over-bar"><p role="status">Opening ' + esc(name) + '…</p><button type="button" class="mh-btn">Close</button></div>' +
+    '<iframe title="' + esc(name) + ' desktop" allow="clipboard-read; clipboard-write; fullscreen; keyboard-map; microphone; autoplay" allowfullscreen></iframe>';
+  const frame = layer.querySelector("iframe") as HTMLIFrameElement;
+  const close = layer.querySelector("button") as HTMLButtonElement;
+  let asked = 0;
+  const wait = window.setTimeout(() => {
+    const p = layer.querySelector("p");
+    if (p) p.innerHTML = "If " + esc(name) + ' shows no sign-in or desktop here, <a href="' + esc(link) + '" target="_top" rel="noopener">open its own Portal</a>.';
+  }, DESK_WAIT_MS);
+  // The on-screen keyboard shrinks only the top page's visible part; the frame follows it.
+  const fit = (): void => {
+    const vv = window.visualViewport;
+    if (vv && vv.scale === 1 && vv.height > 0 && vv.height < window.innerHeight) {
+      layer.style.top = vv.offsetTop + "px";
+      layer.style.height = vv.height + "px";
+      layer.style.bottom = "auto";
+    } else layer.removeAttribute("style");
+    if (!layer.hasAttribute("data-ready")) return;
+    const pad = getComputedStyle(layer);
+    frame.contentWindow?.postMessage({ mios: "insets", top: parseFloat(pad.paddingTop), right: parseFloat(pad.paddingRight),
+      bottom: layer.style.height ? 0 : parseFloat(pad.paddingBottom), left: parseFloat(pad.paddingLeft) }, origin);
+  };
+  const heard = (e: MessageEvent): void => {
+    if (e.source !== frame.contentWindow || e.origin !== origin) return;
+    const what = (e.data as { mios?: string } | null)?.mios;
+    if (what === "desktop-ready") { window.clearTimeout(wait); layer.setAttribute("data-ready", ""); fit(); frame.focus(); }
+    else if (what === "desktop-close") closeDesk?.(true);
+    // Its Portal's first page: the person has just signed in there, so ask for the desktop again.
+    else if (what === "ready" && asked < DESK_RETRIES) { asked += 1; frame.src = src; }
+  };
+  const gone = (): void => closeDesk?.(false);
+  const key = (e: KeyboardEvent): void => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeDesk?.(true); } };
+  closeDesk = (back) => {
+    closeDesk = null;
+    window.clearTimeout(wait);
+    window.removeEventListener("message", heard);
+    window.removeEventListener("popstate", gone);
+    window.removeEventListener("resize", fit);
+    window.visualViewport?.removeEventListener("resize", fit);
+    window.visualViewport?.removeEventListener("scroll", fit);
+    layer.remove();
+    if (shell) shell.inert = false;
+    if (back && (window.history.state as { miosDesk?: boolean } | null)?.miosDesk) window.history.back();
+    opener?.focus();
+  };
+  close.addEventListener("click", () => closeDesk?.(true));
+  layer.addEventListener("keydown", key);
+  window.addEventListener("message", heard);
+  window.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("scroll", fit);
+  // The phone's back gesture closes the desktop, not the Portal.
+  window.history.pushState({ miosDesk: true }, "");
+  window.addEventListener("popstate", gone);
+  if (shell) shell.inert = true;
+  frame.src = src;
+  document.body.append(layer);
+  fit();
+  close.focus();
+}
+
 function confirmed(el: Element): boolean {
   const warning = el.getAttribute("data-confirm");
   return !warning || window.confirm(warning + "\n\nContinue?");
@@ -923,8 +1004,14 @@ function wire(s: HomeState): void {
     if (name === "term-close" && act) { act.closest(".mh-frame")?.remove(); return; }
     if (name === "rdp-file" && act) { if (confirmed(act)) downloadRdp(act.getAttribute("data-file") || "", act.getAttribute("data-name") || ""); return; }
     if (name === "desktop-launch" && act) {
-      e.preventDefault();
-      if (!desktopNavigation(window, act.getAttribute("href") || "")) toast("Open this Portal directly to start the desktop.");
+      if (desktopNavigation(window, act.getAttribute("href") || "")) e.preventDefault();
+      else act.setAttribute("target", "_top");   // framed by another machine's page: leave its frame, which may not show a desktop
+      return;
+    }
+    if (name === "desktop-over" && act) {
+      const link = act.getAttribute("href") || "";
+      const src = embedded ? "" : peerDesktopHref(link, window.location, s.view.suffix);
+      if (src && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); openPeerDesktop(src, link); }
       return;
     }
     if (name === "launch" && act) { if (!confirmed(act)) e.preventDefault(); return; }
