@@ -321,7 +321,7 @@ impl Completion<'_> {
     async fn take_whole(&mut self, text: &str) -> Result<(), ChatStreamError> {
         let fault = || code("invalid_completion_fallback");
         self.buffered = true;
-        let mut raw: Value = serde_json::from_str(text).map_err(|_| fault())?;
+        let mut raw = py::loads(text).map_err(|_| fault())?;
         let choices = raw.get_mut("choices").and_then(Value::as_array_mut);
         for choice in choices.into_iter().flatten() {
             let mut message = choice.get("message").ok_or_else(fault)?.clone();
@@ -479,7 +479,7 @@ async fn read_chat_stream(
                 data.clear();
                 break 'reply;
             }
-            match serde_json::from_str(&event) {
+            match py::loads(&event) {
                 Ok(raw) => {
                     data.clear();
                     whole.take(&raw).await?;
@@ -1356,6 +1356,20 @@ mod tests {
             "{\"error\": \"private\"}",
         ] {
             assert_eq!(failure(text).await, "invalid_completion_fallback");
+        }
+    }
+
+    #[tokio::test]
+    async fn json_that_only_python_reads_is_no_fault() {
+        let body =
+            r#"{"n": NaN, "choices": [{"K": {"content": "a \ud83d b"}, "finish_reason": "stop"}]}"#;
+        let piece = format!("data: {}\n\n", body.replace('K', "delta"));
+        for text in [piece, body.replace('K', "message")] {
+            let (result, _) = collect("200 OK", vec![text.into()]).await;
+            assert_eq!(
+                result.unwrap()["choices"][0]["message"]["content"],
+                "a \u{fffd} b"
+            );
         }
     }
 
