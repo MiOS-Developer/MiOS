@@ -568,6 +568,7 @@ fn http_port(words: &[&str], named: Option<String>, data: &Json) -> Res<u16> {
 }
 
 fn serve(words: &[&str]) -> Res<i32> {
+    catalog::agent_pipe_url()?;
     for scope in values(words, "--scope") {
         catalog::add_scope(scope);
     }

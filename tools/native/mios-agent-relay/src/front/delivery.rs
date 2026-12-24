@@ -1326,6 +1326,7 @@ mod tests {
         let row = obj! { "worker_id" => "w", "head_id" => "h", "task_id" => "old", "current_task_id" => "new", "handoff_at" => 10 };
         let first = message("a", "/goal new  implement ");
         let later = message("b", "pause");
+        let wrong = message("b", "/goal new wrong objective");
         let odd = message("a", "/goal new \u{1c} do it \u{1f}\n");
         let as_is = obj! {};
         // A bound dispatch wins over later notes and may be read again, but must be unique.
@@ -1366,7 +1367,19 @@ mod tests {
             ("already read", &read, with(obj! {}), Json::Null),
             ("paused", &paused, with(obj! {}), Json::Null),
             ("a note alone", &as_is, vec![later.clone()], Json::Null),
-            ("bound", &bound, vec![first.clone(), later.clone()], found),
+            (
+                "bound",
+                &bound,
+                vec![first.clone(), later.clone()],
+                found.clone(),
+            ),
+            (
+                "bound, newer goal",
+                &bound,
+                vec![first.clone(), wrong.clone()],
+                found,
+            ),
+            ("bound, other goal", &bound, vec![wrong], Json::Null),
             ("bound, absent", &bound, vec![later], Json::Null),
             (
                 "bound, odd space",
@@ -1529,6 +1542,9 @@ mod tests {
             let writes_seen = count(&asked, "thread/goal/set");
             assert_eq!(writes_seen, writes, "{changes:?} {}", names(&asked));
             assert_eq!(count(&asked, "mios_agent_ack"), 0, "{changes:?}");
+            // A paused worker's goal is not even read.
+            let read = count(&asked, "thread/goal/get") > 0;
+            assert_eq!(read, !changes.is_true("paused"), "{changes:?}");
             assert_eq!(last.s("native_goal"), told, "{changes:?}");
             let state = val(&last, "goal_dispatch").s("state");
             assert_eq!(state, dispatch, "{changes:?}");
@@ -1685,7 +1701,10 @@ mod tests {
 
     fn a_checkout_that_could_lose_work_is_not_touched() {
         let repo = repo();
-        let kept = |status| assert_eq!(repo.sync(&repo.old), (status, repo.old.clone()));
+        let kept = |status| {
+            assert_eq!(repo.sync(&repo.old), (status, repo.old.clone()));
+            assert_eq!(at(&repo.worker, "rev-parse HEAD"), repo.old, "{status}");
+        };
         repo.write("é b", "mine");
         kept("untracked-conflict");
         assert_eq!(repo.read("é b"), "mine");
@@ -1726,7 +1745,10 @@ mod tests {
         let published = at(&repo.main, "rev-parse HEAD");
         at(&repo.main, "revert --no-edit HEAD");
         at(&repo.main, "update-ref refs/remotes/origin/main HEAD");
-        let kept = || assert_eq!(repo.sync(&repo.old), ("unpublished", repo.old.clone()));
+        let kept = || {
+            assert_eq!(repo.sync(&repo.old), ("unpublished", repo.old.clone()));
+            assert_eq!(at(&repo.worker, "rev-parse HEAD"), repo.old);
+        };
         kept();
         at(
             &repo.main,

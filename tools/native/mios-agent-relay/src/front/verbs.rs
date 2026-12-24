@@ -919,6 +919,9 @@ fn daemon(args: &[&str]) -> i32 {
 
 /// ARGS is argv with the program name first; the exit status.
 pub fn main(args: &[String]) -> i32 {
+    answer(args, known)
+}
+fn answer(args: &[String], known: impl Fn(&str) -> Option<&'static [&'static str]>) -> i32 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let root = tree(words.first().copied().unwrap_or_default());
     let Some((&first, rest)) = words.get(1..).and_then(<[&str]>::split_first) else {
@@ -1106,6 +1109,23 @@ mod tests {
             hermes_environment(&names, |name| name == "SEARXNG_URL"),
             BTreeMap::from([("FIRECRAWL_API_URL", "http://127.0.0.1:2".to_string())])
         );
+        let names = BTreeMap::from(
+            [
+                ("MIOS_URLS_SEARXNG", "http://127.0.0.1:8811"),
+                ("MIOS_NETWORK_LOOPBACK", "127.0.0.1"),
+                ("MIOS_PORTS_FIRECRAWL", "3002"),
+                ("MIOS_PORTS_CRAWL4AI", "3003"),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+        );
+        let given = [
+            ("SEARXNG_URL", "http://127.0.0.1:8811"),
+            ("MIOS_CRAWL_SERVICE_URL", "http://127.0.0.1:3003"),
+        ];
+        assert_eq!(
+            hermes_environment(&names, |name| name == "FIRECRAWL_API_URL"),
+            given.map(|(key, value)| (key, value.to_string())).into()
+        );
         assert_eq!(tree("/opt/x/usr/bin/mios"), tree("/opt/x/usr/bin/other"));
     }
 
@@ -1149,6 +1169,13 @@ mod tests {
                 true,
                 &format!("{opener} {}", page("open_webui")),
             ),
+            // Without a page of its own the verb opens its port.
+            (
+                "ai-web",
+                toml::from_str("[ports]\nopen_webui = 8123").unwrap(),
+                true,
+                &format!("{opener} http://localhost:8123/"),
+            ),
             (
                 "vfio",
                 vfio(true),
@@ -1189,11 +1216,18 @@ mod tests {
     #[test]
     fn files_and_programs() {
         if let Some(payload) = env("HERMES_TEST_PAYLOAD") {
-            let args = ["chat", "-q", "hello"];
-            panic!(
-                "not started: {}",
-                run_verb("hermes", &[&payload], &args, Path::new("/"))
-            );
+            let given = env("HERMES_TEST_ARGS").unwrap();
+            let args = ["mios", "hermes"].into_iter().chain(given.split(' '));
+            let args: Vec<_> = args.map(String::from).collect();
+            let row: &[&str] = Box::leak(Box::new([&*payload.leak()]));
+            let code = answer(&args, |verb| {
+                if verb == "hermes" {
+                    Some(row)
+                } else {
+                    known(verb)
+                }
+            });
+            panic!("not started: {code}");
         }
         // The layers come from the environment, so a child process reads them.
         if env("MIOS_USER_TOML").is_some_and(|path| path.ends_with("broken-layer.toml")) {
@@ -1284,30 +1318,32 @@ mod tests {
         let local = |host: &str, name: &str| format!("http://{host}:{}", ports["ports"][name]);
         let payload = dir.path().join("hermes-payload");
         let script =
-            "#!/bin/sh\necho \"ran $* $SEARXNG_URL $FIRECRAWL_API_URL $MIOS_CRAWL_SERVICE_URL\"\n";
+            "#!/bin/sh\nprintf '%s|' ran \"$@\" \"$SEARXNG_URL\" \"$FIRECRAWL_API_URL\" \"$MIOS_CRAWL_SERVICE_URL\"\n";
         std::fs::write(&payload, script).unwrap();
         std::fs::set_permissions(&payload, PermissionsExt::from_mode(0o755)).unwrap();
         let absent = dir.path().join("absent");
         let searxng = local("localhost", "searxng");
         let firecrawl = local("127.0.0.1", "firecrawl");
         let crawl = local("127.0.0.1", "crawl4ai");
-        for (program, set, told) in [
+        for (program, given, set, told) in [
             (
                 &payload,
+                "chat -q hello",
                 &[][..],
-                format!("ran chat -q hello {searxng} {firecrawl} {crawl}\n"),
+                format!("ran|chat|-q|hello|{searxng}|{firecrawl}|{crawl}|"),
             ),
             (
                 &payload,
+                "chat -q hello",
                 &[
                     ("SEARXNG_URL", ""),
                     ("FIRECRAWL_API_URL", "http://custom:1"),
                     ("MIOS_CRAWL_SERVICE_URL", ""),
                 ],
-                format!("ran chat -q hello {searxng} http://custom:1 {crawl}\n"),
+                format!("ran|chat|-q|hello|{searxng}|http://custom:1|{crawl}|"),
             ),
-            (&absent, &[], "not started: 127".into()),
-            (&absent, &[], "direct install not found".into()),
+            (&absent, "status", &[], "not started: 127".into()),
+            (&absent, "status", &[], "direct install not found".into()),
         ] {
             let done = Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -1322,6 +1358,7 @@ mod tests {
                 .env("MIOS_HOST_TOML", &absent)
                 .env("MIOS_USER_TOML", &absent)
                 .env("HERMES_TEST_PAYLOAD", program)
+                .env("HERMES_TEST_ARGS", given)
                 .envs(set.iter().copied())
                 .output()
                 .unwrap();
